@@ -1,11 +1,14 @@
 import type {
-  EpisodeBundleV1,
+  EpisodeBundleV2,
   EpisodeCancelAck,
   EpisodeDecodeReplayRequest,
+  EpisodeExportReplayRequest,
   EpisodeProgressChunk,
   EpisodeSolveRequest,
-  RigConfigV3,
-  SelfTestExpected,
+  FeasibilityEvalRequest,
+  FeasibilityReportV1,
+  PhysicsInputV1,
+  ReplayExportResult,
   SelfTestReport,
 } from '@fs01/protocol';
 
@@ -18,14 +21,14 @@ export type EpisodeSolveHostResult =
       readonly episodeEpoch: number;
       readonly cancelled: false;
       readonly status: 'ready' | 'partial_diverged';
-      readonly bundle: EpisodeBundleV1;
+      readonly bundle: EpisodeBundleV2;
       readonly solveDurationMs?: number;
     };
 
 export interface EpisodeDecodeReplayHostResult {
   readonly episodeEpoch: number;
   readonly status: 'ready' | 'partial_diverged';
-  readonly bundle: EpisodeBundleV1;
+  readonly bundle: EpisodeBundleV2;
   readonly solveDurationMs?: number;
 }
 
@@ -45,9 +48,13 @@ export interface EpisodeSolverHost {
     request: EpisodeDecodeReplayRequest,
     timeoutMs?: number,
   ): Promise<EpisodeDecodeReplayHostResult>;
-  runSelfTests?(
-    config: Partial<RigConfigV3>,
-    expected?: SelfTestExpected,
-  ): Promise<SelfTestReport>;
+  exportReplay?(
+    request: EpisodeExportReplayRequest,
+    timeoutMs?: number,
+  ): Promise<ReplayExportResult>;
+  evaluateFeasibility?(request: FeasibilityEvalRequest): Promise<FeasibilityReportV1>;
+  evaluateFeasibilitySync?(request: FeasibilityEvalRequest): FeasibilityReportV1;
+  computeInputHashSync?(input: PhysicsInputV1): string;
+  runSelfTests?(input: PhysicsInputV1): Promise<SelfTestReport>;
   dispose?(): Promise<void>;
 }

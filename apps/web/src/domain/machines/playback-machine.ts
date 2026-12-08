@@ -1,0 +1,548 @@
+import { batch, createSignal, type Accessor } from 'solid-js';
+import {
+  EPISODE_BUNDLE_SAMPLE_HZ,
+  createDefaultPlaybackState,
+  isCursorAtStartAligned,
+  isEventFlagAligned,
+  isPlaybackRate,
+  type EpisodeBundleV2,
+  type PlaybackMode,
+  type PlaybackRate,
+  type PlaybackStateV1,
+} from '@fs01/protocol';
+
+export interface PlaybackEpisodeMeta {
+  readonly durationS: number;
+  readonly activeExcitationDurationS: number;
+  readonly sampleCount: number;
+  readonly sampleHz?: number;
+  readonly trackIds?: readonly string[];
+  readonly defaultFocusTrackId?: string | null;
+}
+
+export interface BindEpisodeOptions {
+  readonly resetCursor?: boolean;
+  readonly autoPlay?: boolean;
+}
+
+export type PlaybackMachineListener = (state: PlaybackStateV1) => void;
+
+export interface PlaybackMachineOptions {
+  readonly initialLoop?: boolean;
+  readonly initialRate?: PlaybackRate;
+  readonly sampleHz?: number;
+}
+
+export interface PlaybackMachine {
+  readonly state: Accessor<PlaybackStateV1>;
+  readonly mode: Accessor<PlaybackMode>;
+  readonly cursorTimeS: Accessor<number>;
+  readonly cursorSampleIndex: Accessor<number>;
+  readonly durationS: Accessor<number>;
+  readonly activeExcitationDurationS: Accessor<number>;
+  readonly sampleCount: Accessor<number>;
+  readonly sampleHz: Accessor<number>;
+  readonly loop: Accessor<boolean>;
+  readonly rate: Accessor<PlaybackRate>;
+  readonly focusTrackId: Accessor<string | null>;
+  readonly suspended: Accessor<boolean>;
+
+  getSnapshot(): PlaybackStateV1;
+  isStartAligned(): boolean;
+  isFlagAligned(flagTimeS: number, toleranceS?: number): boolean;
+
+  play(): boolean;
+  pause(): void;
+  togglePlay(): void;
+  resetToStart(): void;
+  step(deltaSamples: number): void;
+  seekTime(tSec: number, options?: { readonly snap?: boolean }): void;
+  seekSample(sampleIndex: number): void;
+  seekAndPause(flagTimeS: number): void;
+  advanceWallTime(dtWallS: number): boolean;
+  setLoop(enabled: boolean): void;
+  setRate(rate: PlaybackRate): void;
+  setFocusTrack(trackId: string | null): void;
+  setSuspended(suspended: boolean): void;
+  bindEpisode(meta: PlaybackEpisodeMeta, options?: BindEpisodeOptions): void;
+  bindEpisodeBundle(bundle: Readonly<EpisodeBundleV2>, options?: BindEpisodeOptions): void;
+  subscribe(listener: PlaybackMachineListener): () => void;
+  dispose(): void;
+}
+
+const END_TIME_EPS = 1e-9;
+
+function clamp(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+function timeToSampleIndex(timeS: number, sampleCount: number, sampleHz: number): number {
+  if (sampleCount <= 1) return 0;
+  return clamp(Math.round(timeS * sampleHz), 0, sampleCount - 1);
+}
+
+export function createPlaybackMachine(
+  options: PlaybackMachineOptions = {},
+): PlaybackMachine {
+  const initialState = createDefaultPlaybackState();
+  initialState.loop = Boolean(options.initialLoop);
+  initialState.rate = isPlaybackRate(options.initialRate) ? options.initialRate : 1;
+
+  const [state, setStateSignal] = createSignal<PlaybackStateV1>(initialState);
+  const [mode, setModeSignal] = createSignal<PlaybackMode>(initialState.mode);
+  const [cursorTimeS, setCursorTimeSignal] = createSignal<number>(initialState.cursorTimeS);
+  const [cursorSampleIndex, setCursorSampleSignal] = createSignal<number>(
+    initialState.cursorSampleIndex,
+  );
+  const [durationS, setDurationSignal] = createSignal<number>(initialState.durationS);
+  const [activeExcitationDurationS, setActiveDurationSignal] = createSignal<number>(
+    initialState.activeExcitationDurationS,
+  );
+  const [sampleCount, setSampleCountSignal] = createSignal<number>(0);
+  const [sampleHz, setSampleHzSignal] = createSignal<number>(
+    options.sampleHz && options.sampleHz > 0 ? options.sampleHz : EPISODE_BUNDLE_SAMPLE_HZ,
+  );
+  const [loop, setLoopSignal] = createSignal<boolean>(initialState.loop);
+  const [rate, setRateSignal] = createSignal<PlaybackRate>(initialState.rate);
+  const [focusTrackId, setFocusTrackSignal] = createSignal<string | null>(
+    initialState.focusTrackId,
+  );
+  const [suspended, setSuspendedSignal] = createSignal<boolean>(initialState.suspended);
+
+  let availableTrackIds: readonly string[] = [];
+  const listeners = new Set<PlaybackMachineListener>();
+
+  const commit = (
+    next: PlaybackStateV1,
+    nextSampleCount = sampleCount(),
+    nextSampleHz = sampleHz(),
+  ): void => {
+    const prev = state();
+    const same =
+      prev.mode === next.mode
+      && prev.cursorTimeS === next.cursorTimeS
+      && prev.cursorSampleIndex === next.cursorSampleIndex
+      && prev.durationS === next.durationS
+      && prev.activeExcitationDurationS === next.activeExcitationDurationS
+      && prev.loop === next.loop
+      && prev.rate === next.rate
+      && prev.focusTrackId === next.focusTrackId
+      && prev.suspended === next.suspended
+      && sampleCount() === nextSampleCount
+      && sampleHz() === nextSampleHz;
+    if (same) return;
+
+    const snapshot: PlaybackStateV1 = { ...next };
+    batch(() => {
+      setStateSignal(snapshot);
+      setModeSignal(snapshot.mode);
+      setCursorTimeSignal(snapshot.cursorTimeS);
+      setCursorSampleSignal(snapshot.cursorSampleIndex);
+      setDurationSignal(snapshot.durationS);
+      setActiveDurationSignal(snapshot.activeExcitationDurationS);
+      setSampleCountSignal(nextSampleCount);
+      setSampleHzSignal(nextSampleHz);
+      setLoopSignal(snapshot.loop);
+      setRateSignal(snapshot.rate);
+      setFocusTrackSignal(snapshot.focusTrackId);
+      setSuspendedSignal(snapshot.suspended);
+    });
+
+    for (const listener of listeners) {
+      listener(snapshot);
+    }
+  };
+
+  const canInteractWithTimeline = (cur: PlaybackStateV1): boolean =>
+    !cur.suspended && cur.durationS > 0 && sampleCount() > 1;
+
+  const play = (): boolean => {
+    const cur = state();
+    if (!canInteractWithTimeline(cur)) return false;
+    if (cur.cursorTimeS >= cur.durationS - END_TIME_EPS) {
+      commit({
+        ...cur,
+        mode: 'playing',
+        cursorTimeS: 0,
+        cursorSampleIndex: 0,
+      });
+      return true;
+    }
+    if (cur.mode === 'playing') return true;
+    commit({
+      ...cur,
+      mode: 'playing',
+    });
+    return true;
+  };
+
+  const pause = (): void => {
+    const cur = state();
+    if (cur.mode === 'paused') return;
+    commit({
+      ...cur,
+      mode: 'paused',
+    });
+  };
+
+  const bindEpisode = (
+    meta: PlaybackEpisodeMeta,
+    bindOptions: BindEpisodeOptions = {},
+  ): void => {
+    const cur = state();
+    const hz = Number.isFinite(meta.sampleHz) && (meta.sampleHz as number) > 0
+      ? (meta.sampleHz as number)
+      : sampleHz();
+    const count = Math.max(0, Math.trunc(meta.sampleCount));
+    const derivedDuration = count > 1 ? (count - 1) / hz : 0;
+    const rawDuration = Number.isFinite(meta.durationS) && meta.durationS >= 0
+      ? meta.durationS
+      : derivedDuration;
+    const nextDuration = count <= 1 || rawDuration <= 0 ? 0 : rawDuration;
+    const nextActive = nextDuration <= 0
+      ? 0
+      : clamp(
+          Number.isFinite(meta.activeExcitationDurationS) ? meta.activeExcitationDurationS : 0,
+          0,
+          nextDuration,
+        );
+
+    const trackIds = meta.trackIds ? [...meta.trackIds] : availableTrackIds;
+    availableTrackIds = trackIds;
+    let nextFocus = cur.focusTrackId;
+    if (trackIds.length === 0) {
+      nextFocus = meta.defaultFocusTrackId ?? null;
+    } else if (!nextFocus || !trackIds.includes(nextFocus)) {
+      nextFocus =
+        meta.defaultFocusTrackId && trackIds.includes(meta.defaultFocusTrackId)
+          ? meta.defaultFocusTrackId
+          : trackIds[0]!;
+    }
+
+    if (nextDuration <= 0) {
+      commit(
+        {
+          ...cur,
+          mode: 'paused',
+          cursorTimeS: 0,
+          cursorSampleIndex: 0,
+          durationS: 0,
+          activeExcitationDurationS: 0,
+          focusTrackId: nextFocus,
+        },
+        count,
+        hz,
+      );
+      return;
+    }
+
+    if (bindOptions.resetCursor) {
+      const nextMode: PlaybackMode =
+        bindOptions.autoPlay && !cur.suspended ? 'playing' : 'paused';
+      commit(
+        {
+          ...cur,
+          mode: nextMode,
+          cursorTimeS: 0,
+          cursorSampleIndex: 0,
+          durationS: nextDuration,
+          activeExcitationDurationS: nextActive,
+          focusTrackId: nextFocus,
+        },
+        count,
+        hz,
+      );
+      return;
+    }
+
+    const preservedT = clamp(Math.min(cur.cursorTimeS, nextDuration), 0, nextDuration);
+    const preservedIdx = timeToSampleIndex(preservedT, count, hz);
+
+    if (cur.suspended || cur.mode === 'paused') {
+      commit(
+        {
+          ...cur,
+          mode: 'paused',
+          cursorTimeS: preservedT,
+          cursorSampleIndex: preservedIdx,
+          durationS: nextDuration,
+          activeExcitationDurationS: nextActive,
+          focusTrackId: nextFocus,
+        },
+        count,
+        hz,
+      );
+      return;
+    }
+
+    if (!cur.loop && preservedT >= nextDuration - END_TIME_EPS) {
+      commit(
+        {
+          ...cur,
+          mode: 'paused',
+          cursorTimeS: nextDuration,
+          cursorSampleIndex: Math.max(0, count - 1),
+          durationS: nextDuration,
+          activeExcitationDurationS: nextActive,
+          focusTrackId: nextFocus,
+        },
+        count,
+        hz,
+      );
+      return;
+    }
+
+    commit(
+      {
+        ...cur,
+        mode: 'playing',
+        cursorTimeS: preservedT,
+        cursorSampleIndex: preservedIdx,
+        durationS: nextDuration,
+        activeExcitationDurationS: nextActive,
+        focusTrackId: nextFocus,
+      },
+      count,
+      hz,
+    );
+  };
+
+  return {
+    state,
+    mode,
+    cursorTimeS,
+    cursorSampleIndex,
+    durationS,
+    activeExcitationDurationS,
+    sampleCount,
+    sampleHz,
+    loop,
+    rate,
+    focusTrackId,
+    suspended,
+
+    getSnapshot(): PlaybackStateV1 {
+      return { ...state() };
+    },
+
+    isStartAligned(): boolean {
+      return isCursorAtStartAligned(state());
+    },
+
+    isFlagAligned(flagTimeS: number, toleranceS = 0.005): boolean {
+      return isEventFlagAligned(state(), flagTimeS, toleranceS);
+    },
+
+    play,
+
+    pause,
+
+    togglePlay(): void {
+      const cur = state();
+      if (cur.suspended) return;
+      if (cur.mode === 'playing') {
+        pause();
+      } else {
+        play();
+      }
+    },
+
+    resetToStart(): void {
+      const cur = state();
+      if (!canInteractWithTimeline(cur)) return;
+      commit({
+        ...cur,
+        cursorTimeS: 0,
+        cursorSampleIndex: 0,
+      });
+    },
+
+    step(deltaSamples: number): void {
+      const cur = state();
+      if (!canInteractWithTimeline(cur)) return;
+      if (!Number.isFinite(deltaSamples) || deltaSamples === 0) return;
+      const count = sampleCount();
+      const hz = sampleHz();
+      const targetIdx = clamp(cur.cursorSampleIndex + Math.trunc(deltaSamples), 0, count - 1);
+      const targetTime = clamp(targetIdx / hz, 0, cur.durationS);
+      commit({
+        ...cur,
+        mode: 'paused',
+        cursorTimeS: targetTime,
+        cursorSampleIndex: targetIdx,
+      });
+    },
+
+    seekTime(tSec: number, seekOptions?: { readonly snap?: boolean }): void {
+      const cur = state();
+      if (!canInteractWithTimeline(cur)) return;
+      if (!Number.isFinite(tSec)) return;
+      const count = sampleCount();
+      const hz = sampleHz();
+      const clampedT = clamp(tSec, 0, cur.durationS);
+      const idx = timeToSampleIndex(clampedT, count, hz);
+      const finalT = seekOptions?.snap ? clamp(idx / hz, 0, cur.durationS) : clampedT;
+      commit({
+        ...cur,
+        cursorTimeS: finalT,
+        cursorSampleIndex: idx,
+      });
+    },
+
+    seekSample(sampleIndex: number): void {
+      const cur = state();
+      if (!canInteractWithTimeline(cur)) return;
+      if (!Number.isFinite(sampleIndex)) return;
+      const count = sampleCount();
+      const hz = sampleHz();
+      const idx = clamp(Math.round(sampleIndex), 0, count - 1);
+      const tSec = clamp(idx / hz, 0, cur.durationS);
+      commit({
+        ...cur,
+        cursorTimeS: tSec,
+        cursorSampleIndex: idx,
+      });
+    },
+
+    seekAndPause(flagTimeS: number): void {
+      const cur = state();
+      if (!canInteractWithTimeline(cur)) return;
+      if (!Number.isFinite(flagTimeS)) return;
+      const count = sampleCount();
+      const hz = sampleHz();
+      const clampedT = clamp(flagTimeS, 0, cur.durationS);
+      const idx = timeToSampleIndex(clampedT, count, hz);
+      commit({
+        ...cur,
+        mode: 'paused',
+        cursorTimeS: clampedT,
+        cursorSampleIndex: idx,
+      });
+    },
+
+    advanceWallTime(dtWallS: number): boolean {
+      const cur = state();
+      if (cur.suspended || cur.mode !== 'playing' || cur.durationS <= 0 || sampleCount() <= 1) {
+        return false;
+      }
+      if (!Number.isFinite(dtWallS) || dtWallS <= 0) return false;
+      const count = sampleCount();
+      const hz = sampleHz();
+      const nextRaw = cur.cursorTimeS + dtWallS * cur.rate;
+      if (nextRaw >= cur.durationS - END_TIME_EPS) {
+        if (cur.loop) {
+          const wrapped = cur.durationS > 0 ? nextRaw % cur.durationS : 0;
+          const idx = timeToSampleIndex(wrapped, count, hz);
+          commit({
+            ...cur,
+            mode: 'playing',
+            cursorTimeS: wrapped,
+            cursorSampleIndex: idx,
+          });
+          return true;
+        }
+        commit({
+          ...cur,
+          mode: 'paused',
+          cursorTimeS: cur.durationS,
+          cursorSampleIndex: Math.max(0, count - 1),
+        });
+        return true;
+      }
+      const nextT = clamp(nextRaw, 0, cur.durationS);
+      const idx = timeToSampleIndex(nextT, count, hz);
+      commit({
+        ...cur,
+        cursorTimeS: nextT,
+        cursorSampleIndex: idx,
+      });
+      return true;
+    },
+
+    setLoop(enabled: boolean): void {
+      const cur = state();
+      commit({
+        ...cur,
+        loop: Boolean(enabled),
+      });
+    },
+
+    setRate(nextRate: PlaybackRate): void {
+      if (!isPlaybackRate(nextRate)) return;
+      const cur = state();
+      commit({
+        ...cur,
+        rate: nextRate,
+      });
+    },
+
+    setFocusTrack(trackId: string | null): void {
+      const cur = state();
+      if (trackId !== null && availableTrackIds.length > 0 && !availableTrackIds.includes(trackId)) {
+        return;
+      }
+      commit({
+        ...cur,
+        focusTrackId: trackId,
+      });
+    },
+
+    setSuspended(nextSuspended: boolean): void {
+      const cur = state();
+      const flag = Boolean(nextSuspended);
+      if (cur.suspended === flag && (!flag || cur.mode === 'paused')) return;
+      commit({
+        ...cur,
+        suspended: flag,
+        mode: flag ? 'paused' : cur.mode,
+      });
+    },
+
+    bindEpisode,
+
+    bindEpisodeBundle(
+      bundle: Readonly<EpisodeBundleV2>,
+      bindOptions?: BindEpisodeOptions,
+    ): void {
+      const tracks = bundle.tracks;
+      const trackIds = tracks.map((t) => t.id);
+      let maxDuration = 0;
+      let maxActive = 0;
+      let maxSamples = 0;
+      for (const track of tracks) {
+        if (track.totalDurationS > maxDuration) maxDuration = track.totalDurationS;
+        if (track.activeExcitationDurationS > maxActive) {
+          maxActive = track.activeExcitationDurationS;
+        }
+        if (track.sampleCount > maxSamples) maxSamples = track.sampleCount;
+      }
+      if (bundle.mode === 'steady_trim' || maxSamples <= 1) {
+        maxDuration = 0;
+        maxActive = 0;
+      }
+      bindEpisode(
+        {
+          durationS: maxDuration,
+          activeExcitationDurationS: maxActive,
+          sampleCount: maxSamples,
+          sampleHz: bundle.sampleHz,
+          trackIds,
+          defaultFocusTrackId: trackIds[0] ?? null,
+        },
+        bindOptions,
+      );
+    },
+
+    subscribe(listener: PlaybackMachineListener): () => void {
+      listeners.add(listener);
+      return () => {
+        listeners.delete(listener);
+      };
+    },
+
+    dispose(): void {
+      listeners.clear();
+    },
+  };
+}

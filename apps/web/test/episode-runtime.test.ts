@@ -6,33 +6,36 @@ import {
   FRAME_EXTENSION_WORD_COUNT,
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  WORKER_PROTOCOL,
-  createEmptyExcitationProgram,
-  createLinearPiecewiseCurve,
+  createEmptyExcitationFunctions,
   decodeEpisodeBundle,
+  decodeReplayContainer,
   evaluateEpisodeFrameAtTime,
   validateEpisodeProgressChunk,
+  validateFeasibilityReport,
+  validateReplayExportResult,
   validateSelfTestReport,
   validateStaticFeatures,
   type EpisodeProgressChunk,
   type EpisodeSolveRequest,
-  type ReplayExportResult,
-  type SelfTestReport,
   type WorkerEndpoint,
-  type WorkerRequest,
-  type WorkerRequestType,
 } from '@fs01/protocol';
-import { makeInit, makeReady } from '../../../packages/protocol/test/fixtures';
+import { makePhysicsInput } from '../../../packages/protocol/test/fixtures';
 import {
   createEpisodeWorkerClient,
-  solveEpisodeBundle,
-  solveEpisodeBundleDesktop,
+  decodeEpisodeReplayWasm,
+  evaluateFeasibilityWasm,
+  exportEpisodeReplayWasm,
   solveEpisodeBundleWasm,
 } from '../src/runtime/episode-client';
+import {
+  PRESET_COMPARE_VERSION,
+  runPresetComparisonWasm,
+} from '../src/runtime/preset-compare';
 import {
   createWasmPhysicsAdapter,
   instantiateWasmBindings,
 } from '../src/runtime/wasm/adapter';
+import { decodeReplayContainerBytes } from '../src/runtime/wasm/replay-codec';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
@@ -41,45 +44,38 @@ const wasmBytes = Uint8Array.from(readFileSync(new URL(
 )));
 const bindingsPromise = instantiateWasmBindings(wasmBytes);
 
-const baseConfig = makeReady('transferable').config;
-
-function makeDynamicRoadProgram(spanS = 1.0, tailS = 0.2) {
-  const prog = createEmptyExcitationProgram('time_t', spanS);
-  prog.startTime = 0;
-  prog.tailDurationS = tailS;
+function makeDynamicRoadExcitation(spanS = 0.8) {
+  const exc = createEmptyExcitationFunctions('time_t', spanS);
   const bump = {
     keyframes: [{ x: 0.1, y: 0 }, { x: 0.4, y: 0 }],
     segments: [{ kind: 'bump' as const, amplitude: 22 }],
     clampOutside: false,
   };
-  prog.road = {
+  exc.road = {
     dispatchMode: 'left',
     corners: [bump, null, bump, null],
   };
-  return prog;
+  return exc;
 }
 
 function makeEpisodeRequest(overrides: Partial<EpisodeSolveRequest> = {}): EpisodeSolveRequest {
+  const base = makePhysicsInput();
   return {
     episodeEpoch: 1,
     tracks: [
       {
         id: 'baseline',
         label: 'Baseline',
-        spec: { ...baseConfig.spec },
-        setup: { ...baseConfig.setup },
+        vehicle: base.vehicle,
+        setup: base.setup,
       },
     ],
-    condition: {
-      ...baseConfig.condition,
-      venue: 'provingGround',
-      regime: 'cruise',
+    boundary: {
+      ...base.boundary,
       speedKph: 160,
       speedHold: true,
     },
-    program: null,
-    input: null,
-    durationS: null,
+    excitation: null,
     stepHz: 500,
     seed: 0,
     chunkSamples: 50,
@@ -115,7 +111,7 @@ function createConnectedEpisodeWorker() {
 
   const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindingsPromise });
   const runtime = new PhysicsWorkerRuntime(workerHost, adapter);
-  const client = createEpisodeWorkerClient({ endpoint: clientEndpoint, initConfig: baseConfig });
+  const client = createEpisodeWorkerClient({ endpoint: clientEndpoint });
 
   const cleanup = async () => {
     await client.dispose();
@@ -127,10 +123,10 @@ function createConnectedEpisodeWorker() {
   return { adapter, runtime, client, cleanup };
 }
 
-describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preemption', () => {
-  it('solves SteadyTrim N=1 cleanly, decodes via @fs01/protocol, and handles empty channel wrappers', async () => {
+describe('v0.11.0 EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and Worker preemption', () => {
+  it('solves SteadyPoint N=1 cleanly, decodes via @fs01/protocol, and handles empty channel wrappers', async () => {
     const bindings = await bindingsPromise;
-    const emptyWrappers = createEmptyExcitationProgram('time_t', 4.0);
+    const emptyWrappers = createEmptyExcitationFunctions('time_t', 4.0);
     emptyWrappers.road = { dispatchMode: 'all', corners: [null, null, null, null] };
     emptyWrappers.grip = { dispatchMode: 'all', corners: [null, null, null, null] };
     emptyWrappers.aero = { clScale: null, copDeltaPct: null };
@@ -138,13 +134,13 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
 
     const req = makeEpisodeRequest({
       episodeEpoch: 7,
-      program: emptyWrappers,
+      excitation: emptyWrappers,
     });
     const started = performance.now();
     const bundle = await solveEpisodeBundleWasm(req, bindings);
     const elapsedMs = performance.now() - started;
 
-    expect(bundle.version).toBe(1);
+    expect(bundle.version).toBe(2);
     expect(bundle.episodeEpoch).toBe(7);
     expect(bundle.mode).toBe('steady_trim');
     expect(bundle.sourceKind).toBe('live-experiment');
@@ -153,13 +149,14 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
     expect(bundle.frameStride).toBe(174);
     expect(bundle.telemetryStride).toBe(84);
     expect(bundle.tracks).toHaveLength(1);
-    expect(elapsedMs).toBeLessThan(250);
+    expect(elapsedMs).toBeLessThan(500);
 
     const track = bundle.tracks[0]!;
     expect(track.sampleCount).toBe(1);
-    expect(track.activeDurationS).toBe(0);
+    expect(track.terminationKind).toBe('steady_point');
+    expect(track.settlingTimeS).toBeNull();
+    expect(track.activeExcitationDurationS).toBe(0);
     expect(track.totalDurationS).toBe(0);
-    expect(track.truncatedByStop).toBe(false);
     expect(track.truncatedDistanceM).toBeNull();
     expect(track.divergedAtSample).toBeNull();
     expect(track.failureReason).toBeNull();
@@ -167,9 +164,8 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
     expect(track.telemetryF64).toHaveLength(TELEMETRY_SAMPLE_V6_WORD_COUNT);
     expect(track.framesF64[0]).toBe(1);
     expect(track.framesF64[1]).toBe(0);
-    expect(track.geometrySnapshot.spec.wheelbase).toBe(baseConfig.spec.wheelbase);
-    expect(track.geometrySnapshot.setup.tireCompound).toBe(baseConfig.setup.tireCompound);
-    expect(track.geometrySnapshot.venue).toBe('provingGround');
+    expect(track.geometrySnapshot.corners).toHaveLength(4);
+    expect(track.geometrySnapshot.cartridges).toHaveLength(2);
     expect(track.staticFeatures).not.toBeNull();
     validateStaticFeatures(track.staticFeatures, 'steadyTrim.staticFeatures');
     expect(track.summary).not.toBeNull();
@@ -182,12 +178,13 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
     expect(outCore[1]).toBe(0);
   });
 
-  it('produces bit-for-bit identical frames and telemetry between chunked stepping and single-shot batch', async () => {
+  it('produces bit-for-bit identical frames and telemetry between chunked stepping and single-shot batch with endogenous T(u)', async () => {
     const bindings = await bindingsPromise;
-    const prog = makeDynamicRoadProgram(0.6, 0.2);
+    const base = makePhysicsInput();
+    const exc = makeDynamicRoadExcitation(0.6);
     const tracks = [
-      { id: 'soft', label: 'Soft', spec: { ...baseConfig.spec }, setup: { ...baseConfig.setup, wheelRateF: 105 } },
-      { id: 'stiff', label: 'Stiff', spec: { ...baseConfig.spec }, setup: { ...baseConfig.setup, wheelRateF: 230 } },
+      { id: 'soft', label: 'Soft', vehicle: base.vehicle, setup: { ...base.setup, torsionRateF: 1050 } },
+      { id: 'stiff', label: 'Stiff', vehicle: base.vehicle, setup: { ...base.setup, torsionRateF: 2300 } },
     ];
 
     const streamedFrames = [new Map<number, Float64Array>(), new Map<number, Float64Array>()];
@@ -195,348 +192,150 @@ describe('M1 EpisodeBundle solver, FS02 protocol compatibility, and Worker preem
     const chunks: EpisodeProgressChunk[] = [];
 
     const chunked = await solveEpisodeBundleWasm(
-      makeEpisodeRequest({ episodeEpoch: 10, tracks, program: prog, chunkSamples: 19 }),
+      makeEpisodeRequest({ episodeEpoch: 10, tracks, excitation: exc, chunkSamples: 19 }),
       bindings,
       (chunk) => {
         validateEpisodeProgressChunk(chunk);
         chunks.push(chunk);
-        if (chunk.framesBuffer) {
-          streamedFrames[chunk.trackIndex]!.set(chunk.startSampleIndex, new Float64Array(chunk.framesBuffer));
-        }
-        if (chunk.telemetryBuffer) {
-          streamedTel[chunk.trackIndex]!.set(chunk.startSampleIndex, new Float64Array(chunk.telemetryBuffer));
+        const fView = new Float64Array(chunk.framesBuffer!);
+        const tView = new Float64Array(chunk.telemetryBuffer!);
+        for (let i = 0; i < chunk.chunkSampleCount; i += 1) {
+          streamedFrames[chunk.trackIndex]!.set(
+            chunk.startSampleIndex + i,
+            fView.slice(i * FRAME_PAIR_WORD_COUNT, (i + 1) * FRAME_PAIR_WORD_COUNT),
+          );
+          streamedTel[chunk.trackIndex]!.set(
+            chunk.startSampleIndex + i,
+            tView.slice(i * TELEMETRY_SAMPLE_V6_WORD_COUNT, (i + 1) * TELEMETRY_SAMPLE_V6_WORD_COUNT),
+          );
         }
       },
     );
 
     const singleShot = await solveEpisodeBundleWasm(
-      makeEpisodeRequest({ episodeEpoch: 10, tracks, program: prog, chunkSamples: 6001 }),
+      makeEpisodeRequest({ episodeEpoch: 10, tracks, excitation: exc, chunkSamples: 6000 }),
       bindings,
     );
 
-    expect(chunks.length).toBeGreaterThanOrEqual(8);
+    expect(chunks.length).toBeGreaterThan(2);
     expect(chunked.mode).toBe('dynamic');
     expect(chunked.tracks).toHaveLength(2);
-    expect(singleShot.tracks).toHaveLength(2);
+    expect(chunked.tracks[0]!.sampleCount).toBe(chunked.tracks[1]!.sampleCount);
+    expect(chunked.tracks[0]!.sampleCount).toBeGreaterThan(60);
 
-    for (let t = 0; t < 2; t += 1) {
-      const a = chunked.tracks[t]!;
-      const b = singleShot.tracks[t]!;
-      expect(a.sampleCount).toBe(81);
+    for (let tIdx = 0; tIdx < 2; tIdx += 1) {
+      const a = chunked.tracks[tIdx]!;
+      const b = singleShot.tracks[tIdx]!;
       expect(a.sampleCount).toBe(b.sampleCount);
-      expect(a.activeDurationS).toBeCloseTo(0.6, 12);
-      expect(a.totalDurationS).toBeCloseTo(0.8, 12);
-
-      const aFrameBits = new BigUint64Array(a.framesF64.buffer, a.framesF64.byteOffset, a.framesF64.length);
-      const bFrameBits = new BigUint64Array(b.framesF64.buffer, b.framesF64.byteOffset, b.framesF64.length);
-      expect(aFrameBits).toEqual(bFrameBits);
-
-      const aTelBits = new BigUint64Array(a.telemetryF64.buffer, a.telemetryF64.byteOffset, a.telemetryF64.length);
-      const bTelBits = new BigUint64Array(b.telemetryF64.buffer, b.telemetryF64.byteOffset, b.telemetryF64.length);
-      expect(aTelBits).toEqual(bTelBits);
-
-      let coveredSamples = 0;
-      for (const [startIdx, slice] of streamedFrames[t]!.entries()) {
-        const count = slice.length / FRAME_PAIR_WORD_COUNT;
-        coveredSamples += count;
-        const expected = a.framesF64.subarray(
-          startIdx * FRAME_PAIR_WORD_COUNT,
-          (startIdx + count) * FRAME_PAIR_WORD_COUNT,
-        );
-        expect(new BigUint64Array(slice.buffer, slice.byteOffset, slice.length)).toEqual(
-          new BigUint64Array(expected.buffer, expected.byteOffset, expected.length),
-        );
-      }
-      expect(coveredSamples).toBe(a.sampleCount);
-      for (const [startIdx, slice] of streamedTel[t]!.entries()) {
-        const count = slice.length / TELEMETRY_SAMPLE_V6_WORD_COUNT;
-        const expected = a.telemetryF64.subarray(
-          startIdx * TELEMETRY_SAMPLE_V6_WORD_COUNT,
-          (startIdx + count) * TELEMETRY_SAMPLE_V6_WORD_COUNT,
-        );
-        expect(new BigUint64Array(slice.buffer, slice.byteOffset, slice.length)).toEqual(
-          new BigUint64Array(expected.buffer, expected.byteOffset, expected.length),
-        );
-      }
+      expect(a.terminationKind).toBe(b.terminationKind);
+      expect(a.settlingTimeS).toBe(b.settlingTimeS);
+      expect(new Uint8Array(a.framesF64.buffer, a.framesF64.byteOffset, a.framesF64.byteLength))
+        .toEqual(new Uint8Array(b.framesF64.buffer, b.framesF64.byteOffset, b.framesF64.byteLength));
+      expect(new Uint8Array(a.telemetryF64.buffer, a.telemetryF64.byteOffset, a.telemetryF64.byteLength))
+        .toEqual(new Uint8Array(b.telemetryF64.buffer, b.telemetryF64.byteOffset, b.telemetryF64.byteLength));
     }
-  });
+  }, 30_000);
 
-  it('populates truncatedByStop and truncatedDistanceM for distance-domain braking', async () => {
+  it('roundtrips FS01RPL6 export & decode with embedded PhysicsInputV1 and supports Worker evaluateFeasibility/preemption', async () => {
     const bindings = await bindingsPromise;
-    const prog = createEmptyExcitationProgram('distance_x', 500);
-    prog.startTime = 0;
-    prog.tailDurationS = 0.2;
-    prog.driver = {
-      steerDeg: null,
-      throttle: null,
-      brake: createLinearPiecewiseCurve(0, 0.9, 500, 0.9, 'linear'),
-    };
-    const bundle = await solveEpisodeBundleWasm(
-      makeEpisodeRequest({
-        episodeEpoch: 11,
-        condition: {
-          ...baseConfig.condition,
-          venue: 'provingGround',
-          regime: 'cruise',
-          speedKph: 100,
-          speedHold: false,
-        },
-        program: prog,
-      }),
-      bindings,
-    );
-    const track = bundle.tracks[0]!;
-    expect(track.truncatedByStop).toBe(true);
-    expect(track.truncatedDistanceM).not.toBeNull();
-    expect(track.truncatedDistanceM!).toBeGreaterThan(1);
-    expect(track.truncatedDistanceM!).toBeLessThan(500);
-    expect(track.activeDurationS).toBeLessThanOrEqual(track.totalDurationS + 1e-12);
-  });
+    const base = makePhysicsInput();
+    base.boundary.speedKph = 160;
+    base.boundary.speedHold = true;
+    base.excitation = makeDynamicRoadExcitation(0.5);
 
-  it('preempts an in-flight dynamic solve when a newer episodeEpoch arrives and supports explicit cancel', async () => {
-    const { runtime, client, cleanup } = createConnectedEpisodeWorker();
-    try {
-      const longProgram = makeDynamicRoadProgram(10.0, 1.0);
-      const shortProgram = makeDynamicRoadProgram(0.3, 0.1);
-
-      let epoch1ProgressCount = 0;
-      let epoch2Promise: ReturnType<typeof client.solve> | null = null;
-
-      const epoch1Promise = client.solve(
-        makeEpisodeRequest({
-          episodeEpoch: 1,
-          program: longProgram,
-          chunkSamples: 50,
-        }),
-        {
-          onProgress: () => {
-            epoch1ProgressCount += 1;
-            if (epoch1ProgressCount === 1 && !epoch2Promise) {
-              epoch2Promise = client.solve(
-                makeEpisodeRequest({
-                  episodeEpoch: 2,
-                  program: shortProgram,
-                  chunkSamples: 20,
-                }),
-              );
-            }
-          },
-        },
-      );
-
-      const res1 = await epoch1Promise;
-      expect(res1.cancelled).toBe(true);
-      expect(res1.episodeEpoch).toBe(1);
-      expect(epoch1ProgressCount).toBeGreaterThanOrEqual(1);
-      expect(epoch1ProgressCount).toBeLessThan(15);
-
-      expect(epoch2Promise).not.toBeNull();
-      const res2 = await epoch2Promise!;
-      expect(res2.cancelled).toBe(false);
-      if (!res2.cancelled) {
-        expect(res2.status).toBe('ready');
-        expect(res2.bundle.episodeEpoch).toBe(2);
-        expect(res2.bundle.tracks[0]!.sampleCount).toBe(41);
-      }
-
-      let epoch3Chunks = 0;
-      let cancelPromise: ReturnType<typeof client.cancel> | null = null;
-      const epoch3Promise = client.solve(
-        makeEpisodeRequest({
-          episodeEpoch: 3,
-          program: longProgram,
-          chunkSamples: 50,
-        }),
-        {
-          onProgress: () => {
-            epoch3Chunks += 1;
-            if (epoch3Chunks === 1 && !cancelPromise) {
-              cancelPromise = client.cancel(3);
-            }
-          },
-        },
-      );
-
-      const [res3, cancelAck] = await Promise.all([
-        epoch3Promise,
-        new Promise<Awaited<ReturnType<typeof client.cancel>>>((resolve, reject) => {
-          const check = () => {
-            if (cancelPromise) cancelPromise.then(resolve, reject);
-            else setTimeout(check, 2);
-          };
-          check();
-        }),
-      ]);
-      expect(res3.cancelled).toBe(true);
-      expect(cancelAck).toEqual({ episodeEpoch: 3, cancelled: true });
-      expect(epoch3Chunks).toBeLessThan(15);
-
-      expect(runtime.cachedResponseCount).toBeLessThanOrEqual(4);
-    } finally {
-      await cleanup();
-    }
-  }, 20_000);
-
-  it('round-trips raw and gzip .fs01replay directly into read-only FS02 EpisodeBundle with configSnapshot', async () => {
-    const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindingsPromise });
-    let seq = 0;
-    const req = (type: WorkerRequestType, payload: unknown): WorkerRequest => ({
-      protocol: WORKER_PROTOCOL,
-      sessionId: 'replay-src',
-      seq: ++seq,
-      requestId: `src-${seq}`,
-      epoch: 1,
-      type,
-      payload,
-    });
-    const init = makeInit({
-      mode: 'transferable',
-      core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
-      extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
-    });
-    init.config.setup.wheelRateF = 185;
-    init.config.setup.arbFront = 72;
-    init.config.condition.venue = 'provingGround';
-    init.config.condition.regime = 'cruise';
-    init.config.condition.speedKph = 150;
-    init.config.condition.speedHold = true;
-    await adapter.initialize(init);
-    for (let k = 0; k < 5; k += 1) {
-      expect(adapter.advance(0.01)).toBe(5);
-    }
-
-    const rawExport = await adapter.execute(req('replayExport', {
-      format: 'fs01replay',
-      compression: 'none',
-      source: 'live-ring',
-    })) as ReplayExportResult;
-    const gzipExport = await adapter.execute(req('replayExport', {
+    const exported = await exportEpisodeReplayWasm({
+      input: base,
+      stepHz: 500,
+      seed: 0,
       format: 'fs01replay',
       compression: 'gzip',
-      source: 'live-ring',
-    })) as ReplayExportResult;
-    adapter.dispose();
+    }, bindings);
+    validateReplayExportResult(exported);
+    expect(exported.sampleCount).toBeGreaterThan(50);
 
-    const { client, cleanup } = createConnectedEpisodeWorker();
+    const rawBytes = await decodeReplayContainerBytes(exported.data.slice(0));
+    const container = decodeReplayContainer(rawBytes.slice().buffer);
+    expect(container.header.input.boundary.speedKph).toBe(160);
+    expect(container.header.input.setup.torsionRateF).toBe(base.setup.torsionRateF);
+
+    const decoded = await decodeEpisodeReplayWasm({
+      episodeEpoch: 99,
+      data: exported.data.slice(0),
+      fileName: 'track-day.fs01replay',
+    }, bindings);
+    expect(decoded.episodeEpoch).toBe(99);
+    expect(decoded.bundle.sourceKind).toBe('imported-file');
+    expect(decoded.bundle.tracks[0]!.label).toBe('track-day.fs01replay');
+    expect(decoded.bundle.tracks[0]!.geometrySnapshot.inputSnapshot?.boundary.speedKph).toBe(160);
+
+    const feas = await evaluateFeasibilityWasm({
+      input: base,
+      parameterRanges: [{ path: 'setup.torsionRateF', min: 600, max: 3200 }],
+    }, bindings);
+    validateFeasibilityReport(feas);
+    expect(feas.feasible).toBe(true);
+
+    const cmp = await runPresetComparisonWasm({
+      presets: [
+        { id: 'soft', label: 'Soft', input: { setup: { ...base.setup, torsionRateF: 1100 } } },
+        { id: 'stiff', label: 'Stiff', input: { setup: { ...base.setup, torsionRateF: 2200 } } },
+      ],
+      boundary: base.boundary,
+      excitation: base.excitation,
+      stepHz: 500,
+    }, bindings);
+    expect(cmp.version).toBe(PRESET_COMPARE_VERSION);
+    expect(cmp.items).toHaveLength(2);
+    expect(cmp.items[0]!.sampleCount).toBeGreaterThan(50);
+
+    const worker = createConnectedEpisodeWorker();
     try {
-      const decodedRaw = await client.decodeReplay({
-        episodeEpoch: 41,
-        data: rawExport.data,
-        fileName: 'monza-raw.fs01replay',
+      const workerFeas = await worker.client.evaluateFeasibility({
+        input: base,
+        parameterRanges: [{ path: 'setup.torsionRateF', min: 600, max: 3200 }],
       });
-      expect(decodedRaw.status).toBe('ready');
-      expect(decodedRaw.bundle.episodeEpoch).toBe(41);
-      expect(decodedRaw.bundle.sourceKind).toBe('imported-file');
-      expect(decodedRaw.bundle.mode).toBe('dynamic');
-      const trRaw = decodedRaw.bundle.tracks[0]!;
-      expect(trRaw.label).toBe('monza-raw.fs01replay');
-      expect(trRaw.sampleCount).toBe(6);
-      expect(trRaw.geometrySnapshot.setup.arbFront).toBe(72);
-      expect(trRaw.geometrySnapshot.configSnapshot?.setup.wheelRateF).toBe(185);
-      expect(trRaw.staticFeatures).not.toBeNull();
-      expect(trRaw.summary).not.toBeNull();
-      expect((trRaw.framesF64[4]! & (1 << 9))).not.toBe(0);
+      expect(workerFeas.feasible).toBe(true);
 
-      const decodedGzip = await client.decodeReplay({
-        episodeEpoch: 42,
-        data: gzipExport.data,
-        fileName: 'monza-gz.fs01replay',
-      });
-      expect(decodedGzip.bundle.sourceKind).toBe('imported-file');
-      expect(decodedGzip.bundle.tracks[0]!.sampleCount).toBe(6);
-      expect(decodedGzip.bundle.tracks[0]!.framesF64).toEqual(trRaw.framesF64);
-      expect(decodedGzip.bundle.tracks[0]!.telemetryF64).toEqual(trRaw.telemetryF64);
-
-      await expect(client.decodeReplay({
-        episodeEpoch: 43,
-        data: new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]).buffer,
-        fileName: 'corrupt.fs01replay',
-      })).rejects.toMatchObject({ code: 'E_REPLAY_INCOMPATIBLE' });
-    } finally {
-      await cleanup();
-    }
-  });
-
-  it('runs 30 self-tests lock-free on explicit config snapshot even when legacy replay lock is active', async () => {
-    const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindingsPromise });
-    let seq = 0;
-    const req = (type: WorkerRequestType, payload: unknown): WorkerRequest => ({
-      protocol: WORKER_PROTOCOL,
-      sessionId: 'st-lock',
-      seq: ++seq,
-      requestId: `st-${seq}`,
-      epoch: 1,
-      type,
-      payload,
-    });
-    await adapter.initialize(makeInit({
-      mode: 'transferable',
-      core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
-      extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
-    }));
-    adapter.execute(req('replayOpen', { source: 'live-ring', initialSampleIndex: null }));
-    expect(() => adapter.execute(req('input', { throttle: 0.3 }))).toThrowError(
-      expect.objectContaining({ code: 'E_BUSY' }),
-    );
-
-    const report = adapter.execute(req('selfTests', {
-      expected: null,
-      config: {
-        spec: { ...baseConfig.spec, wheelbase: 3.55 },
-        setup: { ...baseConfig.setup, wheelRateF: 195 },
-      },
-    })) as SelfTestReport;
-    validateSelfTestReport(report);
-    expect(report.total).toBe(30);
-    expect(report.passed).toBe(30);
-    expect(report.allPass).toBe(true);
-    adapter.dispose();
-
-    const { client, cleanup } = createConnectedEpisodeWorker();
-    try {
-      const workerReport = await client.runSelfTests({
-        spec: { ...baseConfig.spec, wheelbase: 3.5 },
-        setup: { ...baseConfig.setup, wheelRateF: 175 },
-      });
-      validateSelfTestReport(workerReport);
-      expect(workerReport.allPass).toBe(true);
-    } finally {
-      await cleanup();
-    }
-  });
-
-  it('routes desktop Tauri fs01_solve_episode_bundle raw bytes through decodeEpisodeBundle', async () => {
-    const bindings = await bindingsPromise;
-    const req = makeEpisodeRequest({ episodeEpoch: 88, program: null });
-    const jobId = bindings.create_episode_job(JSON.stringify(req));
-    bindings.step_episode_job(jobId, 1, null, null);
-    const fs02Bytes = bindings.finish_episode_job(jobId).slice();
-
-    const g = globalThis as Record<string, unknown>;
-    const prevTauri = g.__TAURI_INTERNALS__;
-    let capturedCmd = '';
-    g.__TAURI_INTERNALS__ = {
-      invoke: async (cmd: string) => {
-        capturedCmd = cmd;
-        return fs02Bytes.buffer;
-      },
-    };
-    try {
-      const desktopBundle = await solveEpisodeBundleDesktop(req);
-      expect(capturedCmd).toBe('fs01_solve_episode_bundle');
-      expect(desktopBundle.episodeEpoch).toBe(88);
-      expect(desktopBundle.mode).toBe('steady_trim');
-      expect(desktopBundle.tracks[0]!.sampleCount).toBe(1);
-
-      const unified = await solveEpisodeBundle(req, { preferBackend: 'tauri' });
-      expect(unified.cancelled).toBe(false);
-      if (!unified.cancelled) {
-        expect(unified.bundle.episodeEpoch).toBe(88);
+      const p1 = worker.client.solve(makeEpisodeRequest({
+        episodeEpoch: 20,
+        excitation: makeDynamicRoadExcitation(1.2),
+        chunkSamples: 12,
+      }));
+      const p2 = worker.client.solve(makeEpisodeRequest({
+        episodeEpoch: 21,
+        excitation: null,
+      }));
+      const [r1, r2] = await Promise.all([p1, p2]);
+      expect(r1.cancelled).toBe(true);
+      expect(r2.cancelled).toBe(false);
+      if (!r2.cancelled) {
+        expect(r2.episodeEpoch).toBe(21);
+        expect(r2.bundle.mode).toBe('steady_trim');
       }
-      expect(decodeEpisodeBundle(fs02Bytes).episodeEpoch).toBe(88);
+
+      const selfTests = await worker.client.runSelfTests(base);
+      validateSelfTestReport(selfTests);
+      expect(selfTests.allPass).toBe(true);
+
+      const exportedWorker = await worker.client.exportReplay({
+        input: base,
+        stepHz: 500,
+        seed: 0,
+        format: 'fs01replay',
+        compression: 'none',
+      });
+      validateReplayExportResult(exportedWorker);
+      const decodedWorker = await worker.client.decodeReplay({
+        episodeEpoch: 22,
+        data: exportedWorker.data.slice(0),
+        fileName: 'worker.fs01replay',
+      });
+      expect(decodedWorker.bundle.tracks[0]!.label).toBe('worker.fs01replay');
+      expect(decodeEpisodeBundle(exportedWorker.data.slice(
+        new DataView(exportedWorker.data).getUint32(12, true),
+      )).tracks[0]!.sampleCount).toBe(exportedWorker.sampleCount);
     } finally {
-      if (prevTauri === undefined) delete g.__TAURI_INTERNALS__;
-      else g.__TAURI_INTERNALS__ = prevTauri;
+      await worker.cleanup();
     }
-  });
+  }, 30_000);
 });

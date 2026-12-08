@@ -101,7 +101,7 @@ export function createDefaultSweepPoolFactory(
     }
   };
 
-  return ({ concurrency, view }): SweepPoolRunner => {
+  return ({ concurrency }): SweepPoolRunner => {
     const clients = Array.from({ length: concurrency }, () => createClient());
     const adapter = new WasmSweepWorkerAdapter(
       options.loadBindings ? { loadBindings: options.loadBindings } : {},
@@ -110,7 +110,6 @@ export function createDefaultSweepPoolFactory(
       concurrency,
       sessionIdPrefix: 'carpet-sweep',
       replaceWorkerClient: () => createClient(),
-      view,
     });
     return {
       get activeRunId() {

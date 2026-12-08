@@ -1,19 +1,17 @@
 import {
-  FS01_REPLAY_MAX_UNCOMPRESSED_BYTES, ProtocolException, TELEMETRY_SAMPLE_LAYOUT,
+  EPISODE_BUNDLE_ALIGNMENT_BYTES,
+  FS01_REPLAY_HEADER_PREFIX_BYTES,
+  FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
+  ProtocolException,
+  TELEMETRY_SAMPLE_LAYOUT,
   detectReplayContainerFormat,
+  validateReplayHeader,
+  type ReplayHeaderV2,
 } from '@fs01/protocol';
 
 const CORNER_SUFFIXES = ['FL', 'FR', 'RL', 'RR'] as const;
 const TEXT_ENCODER = new TextEncoder();
 const TEXT_DECODER = new TextDecoder('utf-8', { fatal: true });
-
-export interface ReplayHeaderMeta {
-  readonly formatMajor: number;
-  readonly formatMinor: number;
-  readonly physicsConfigHash: string;
-  readonly experimentConfigHash: string;
-  readonly sampleCount: number;
-}
 
 export function assertReplayWithinUncompressedLimit(
   rawBytes: Uint8Array,
@@ -29,153 +27,48 @@ export function assertReplayWithinUncompressedLimit(
   }
 }
 
-export function readReplayHeaderMeta(rawBytes: Uint8Array): ReplayHeaderMeta {
+export function readReplayHeaderMeta(rawBytes: Uint8Array): ReplayHeaderV2 {
   if (detectReplayContainerFormat(rawBytes) !== 'raw') {
     throw new ProtocolException(
       'E_REPLAY_INCOMPATIBLE',
-      'Expected raw FS01RPL5 container header',
+      'Expected raw FS01RPL6 container header',
     );
   }
-  const view = new DataView(rawBytes.buffer, rawBytes.byteOffset, rawBytes.byteLength);
-  let pos = 8;
-
-  const ensure = (n: number): void => {
-    if (pos + n > rawBytes.byteLength) {
-      throw new ProtocolException('E_SNAPSHOT_INVALID', 'Truncated FS01RPL5 CBOR header');
-    }
-  };
-
-  const readArg = (expectedMajor?: number): { major: number; arg: number } => {
-    ensure(1);
-    const ib = rawBytes[pos++]!;
-    const major = ib >> 5;
-    const ai = ib & 0x1f;
-    if (expectedMajor !== undefined && major !== expectedMajor) {
-      throw new ProtocolException('E_SNAPSHOT_INVALID', 'Unexpected CBOR major type in FS01RPL5 header');
-    }
-    if (ai <= 23) return { major, arg: ai };
-    if (ai === 24) {
-      ensure(1);
-      return { major, arg: rawBytes[pos++]! };
-    }
-    if (ai === 25) {
-      ensure(2);
-      const val = view.getUint16(pos, false);
-      pos += 2;
-      return { major, arg: val };
-    }
-    if (ai === 26) {
-      ensure(4);
-      const val = view.getUint32(pos, false);
-      pos += 4;
-      return { major, arg: val };
-    }
-    if (ai === 27) {
-      ensure(8);
-      const hi = view.getUint32(pos, false);
-      const lo = view.getUint32(pos + 4, false);
-      pos += 8;
-      return { major, arg: hi * 0x1_0000_0000 + lo };
-    }
-    throw new ProtocolException('E_SNAPSHOT_INVALID', 'Unsupported CBOR additional info in FS01RPL5 header');
-  };
-
-  const readText = (): string => {
-    const { arg: len } = readArg(3);
-    ensure(len);
-    const s = TEXT_DECODER.decode(rawBytes.subarray(pos, pos + len));
-    pos += len;
-    return s;
-  };
-
-  const readF64 = (): number => {
-    ensure(9);
-    if (rawBytes[pos++] !== 0xfb) {
-      throw new ProtocolException('E_SNAPSHOT_INVALID', 'Expected CBOR float64 in FS01RPL5 header');
-    }
-    const val = view.getFloat64(pos, false);
-    pos += 8;
-    return val;
-  };
-
-  const skipValue = (depth = 0): void => {
-    if (depth > 32) {
-      throw new ProtocolException('E_SNAPSHOT_INVALID', 'Excessive CBOR nesting in FS01RPL5 header');
-    }
-    ensure(1);
-    const ib = rawBytes[pos]!;
-    const major = ib >> 5;
-    if (major === 7) {
-      if (ib === 0xf4 || ib === 0xf5 || ib === 0xf6) {
-        pos += 1;
-        return;
-      }
-      if (ib === 0xfb) {
-        ensure(9);
-        pos += 9;
-        return;
-      }
-      throw new ProtocolException('E_SNAPSHOT_INVALID', 'Unsupported CBOR simple value in FS01RPL5 header');
-    }
-    const { arg } = readArg();
-    if (major === 0 || major === 1) return;
-    if (major === 2 || major === 3) {
-      ensure(arg);
-      pos += arg;
-      return;
-    }
-    if (major === 4) {
-      for (let i = 0; i < arg; i += 1) skipValue(depth + 1);
-      return;
-    }
-    if (major === 5) {
-      for (let i = 0; i < arg * 2; i += 1) skipValue(depth + 1);
-      return;
-    }
-    throw new ProtocolException('E_SNAPSHOT_INVALID', 'Unsupported CBOR tag in FS01RPL5 header');
-  };
-
-  const { arg: mapLen } = readArg(5);
-  let formatMajor: number | null = null;
-  let formatMinor: number | null = null;
-  let physicsConfigHash: string | null = null;
-  let experimentConfigHash: string | null = null;
-  let sampleCount: number | null = null;
-
-  for (let i = 0; i < mapLen; i += 1) {
-    const key = readText();
-    if (key === 'formatMajor') {
-      formatMajor = readF64();
-    } else if (key === 'formatMinor') {
-      formatMinor = readF64();
-    } else if (key === 'physicsConfigHash') {
-      physicsConfigHash = readText();
-    } else if (key === 'experimentConfigHash') {
-      experimentConfigHash = readText();
-    } else if (key === 'samples') {
-      sampleCount = readArg(4).arg;
-      break;
-    } else {
-      skipValue(0);
-    }
+  if (rawBytes.byteLength < FS01_REPLAY_HEADER_PREFIX_BYTES) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Truncated FS01RPL6 container prefix');
   }
-
+  const view = new DataView(rawBytes.buffer, rawBytes.byteOffset, FS01_REPLAY_HEADER_PREFIX_BYTES);
+  const headerJsonByteLength = view.getUint32(8, true);
+  const payloadByteOffset = view.getUint32(12, true);
+  if (headerJsonByteLength === 0) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'FS01RPL6 header JSON length must be > 0');
+  }
+  const prefixAndHeader = FS01_REPLAY_HEADER_PREFIX_BYTES + headerJsonByteLength;
+  const expectedPayloadOffset = Math.ceil(prefixAndHeader / EPISODE_BUNDLE_ALIGNMENT_BYTES) * EPISODE_BUNDLE_ALIGNMENT_BYTES;
   if (
-    formatMajor === null
-    || formatMinor === null
-    || physicsConfigHash === null
-    || experimentConfigHash === null
-    || sampleCount === null
+    prefixAndHeader > rawBytes.byteLength
+    || payloadByteOffset !== expectedPayloadOffset
+    || payloadByteOffset >= rawBytes.byteLength
   ) {
-    throw new ProtocolException('E_SNAPSHOT_INVALID', 'Missing required FS01RPL5 header metadata');
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Invalid FS01RPL6 payload offset');
   }
-  return {
-    formatMajor,
-    formatMinor,
-    physicsConfigHash,
-    experimentConfigHash,
-    sampleCount,
-  };
+  for (let p = prefixAndHeader; p < payloadByteOffset; p += 1) {
+    if (rawBytes[p] !== 0) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'FS01RPL6 header padding bytes must be 0x00');
+    }
+  }
+  let parsed: unknown;
+  try {
+    const json = TEXT_DECODER.decode(
+      rawBytes.subarray(FS01_REPLAY_HEADER_PREFIX_BYTES, prefixAndHeader),
+    );
+    parsed = JSON.parse(json);
+  } catch (error) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'FS01RPL6 header JSON decode failed', {
+      cause: error,
+    });
+  }
+  return validateReplayHeader(parsed);
 }
 
 const CSV_HEADER_LINE = TELEMETRY_SAMPLE_LAYOUT.entries.flatMap((entry) => {
@@ -196,9 +89,11 @@ function concatUint8Arrays(chunks: readonly Uint8Array[], totalLength: number): 
 }
 
 function toOwnedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
-  if (bytes.buffer instanceof ArrayBuffer
-      && bytes.byteOffset === 0
-      && bytes.byteLength === bytes.buffer.byteLength) {
+  if (
+    bytes.buffer instanceof ArrayBuffer
+    && bytes.byteOffset === 0
+    && bytes.byteLength === bytes.buffer.byteLength
+  ) {
     return bytes.buffer;
   }
   const copy = new Uint8Array(bytes.byteLength);
@@ -322,14 +217,14 @@ export async function decodeReplayContainerBytes(buffer: ArrayBuffer): Promise<U
     if (detectReplayContainerFormat(decompressed) !== 'raw') {
       throw new ProtocolException(
         'E_REPLAY_INCOMPATIBLE',
-        'Gzip-decompressed replay payload does not start with FS01RPL5 magic',
+        'Gzip-decompressed replay payload does not start with FS01RPL6 magic',
       );
     }
     return decompressed;
   }
   throw new ProtocolException(
     'E_REPLAY_INCOMPATIBLE',
-    'Unrecognized replay container magic (expected FS01RPL5 or RFC 1952 gzip)',
+    'Unrecognized replay container magic (expected FS01RPL6 or RFC 1952 gzip)',
   );
 }
 

@@ -22,8 +22,12 @@ const SAMPLE_STATIC_FEATURES: StaticFeatures = {
   frequencies: { heave: 4.1, roll: 5.2, pitch: 4.6 },
   heaveDampingRatio: 0.65,
   dampingRatio: { front: 0.62, rear: 0.68 },
+  wheelRateNPerMm: { front: 140, rear: 160 },
+  motionRatio: { front: 0.92, rear: 0.88 },
   rideHeightStaticMm: { front: 28, rear: 42 },
   bumpStopGapMm: { front: 20, rear: 24 },
+  staticCamberDeg: { front: -3.2, rear: -1.8 },
+  staticToeDeg: { front: -0.08, rear: 0.12 },
   levelLoads: [3900, 3900, 4600, 4600],
   suspKinematicsSweep: { front: [], rear: [] },
 };

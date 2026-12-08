@@ -3,7 +3,7 @@ import {
   type ReplayCompression,
   type ReplayExportFormat,
   type ReplayExportResult,
-  type SweepResultV1,
+  type SweepResult,
   type TransportMode,
 } from '@fs01/protocol';
 import {
@@ -27,13 +27,6 @@ export interface SmokeBootMilestones {
   readonly gpuAdapterInfo: string | null;
 }
 
-export interface SmokeSweepApplySummary {
-  readonly crossBackend: boolean;
-  readonly withinTolerance: boolean;
-  readonly bitExact: boolean;
-  readonly maxAbsDiff: number;
-}
-
 export interface WorkbenchSmokeHost {
   readonly shellReady: () => boolean;
   readonly appReady: () => boolean;
@@ -46,13 +39,11 @@ export interface WorkbenchSmokeHost {
   readonly applyGraphicsPreset?: (tier: 'high' | 'balanced') => { readonly preset: string; readonly shadowResolution: number };
   readonly sweep: {
     readonly setGridSize: (id: '16x16') => void;
-    readonly setManeuver: (id: 'kerbStrike') => void;
-    readonly startSweep: () => Promise<SweepResultV1 | null>;
-    readonly applyCell: (ix: number, iy: number) => Promise<SmokeSweepApplySummary | null>;
+    readonly startSweep: () => Promise<SweepResult | null>;
+    readonly applyCell: (ix: number, iy: number) => Promise<boolean>;
     readonly isNativeBackend: () => boolean;
   };
-  readonly oscilloscope: {
-    readonly loadSyntheticSeriesForBenchmark: (count?: number, pinBaseline?: boolean) => number;
+  readonly replay: {
     readonly exportReplayFile: (
       format?: ReplayExportFormat,
       compression?: ReplayCompression,
@@ -60,8 +51,9 @@ export interface WorkbenchSmokeHost {
     ) => Promise<ReplayExportResult>;
     readonly importReplayFile: (
       input: File | ArrayBuffer | Uint8Array,
-    ) => Promise<{ readonly series: { readonly sampleCount: number } }>;
-    readonly returnToLive: () => Promise<void>;
+      fileName?: string | null,
+    ) => Promise<{ readonly sampleCount: number }>;
+    readonly exitImportedReplay: () => Promise<void>;
   };
 }
 
@@ -209,16 +201,15 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
         };
 
         store.sweep.setGridSize('16x16');
-        store.sweep.setManeuver('kerbStrike');
         const sweepStartMs = performance.now();
         const sweepRes = await store.sweep.startSweep();
         const sweepElapsedMs = performance.now() - sweepStartMs;
         if (!sweepRes || sweepRes.status !== 'completed' || sweepRes.completedCount !== 256) {
           throw new Error(`Native sweep failed: status=${sweepRes?.status}, completed=${sweepRes?.completedCount}`);
         }
-        const applySummary = await store.sweep.applyCell(3, 4);
-        if (!applySummary || !applySummary.crossBackend || !applySummary.withinTolerance) {
-          throw new Error(`Native sweepApply failed: ${JSON.stringify(applySummary)}`);
+        const applied = await store.sweep.applyCell(3, 4);
+        if (!applied) {
+          throw new Error('Native sweep applyCell returned false');
         }
 
         const parquetPath = joinPath(tempDir, 'smoke-sweep.parquet');
@@ -227,12 +218,11 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           throw new Error(`Parquet export failed: ${JSON.stringify(parquetSave)}`);
         }
 
-        store.oscilloscope.loadSyntheticSeriesForBenchmark(6_000, true);
-        const replayExport = await store.oscilloscope.exportReplayFile('fs01replay', 'gzip', false);
+        const replayExport = await store.replay.exportReplayFile('fs01replay', 'gzip', false);
         const replayPath = joinPath(tempDir, 'smoke-replay.fs01replay');
         const replaySave = await saveNativeBinaryFile('fs01replay', replayExport.data, 'smoke-replay.fs01replay', replayPath);
 
-        const csvExport = await store.oscilloscope.exportReplayFile('csv', 'none', false);
+        const csvExport = await store.replay.exportReplayFile('csv', 'none', false);
         const csvPath = joinPath(tempDir, 'smoke-telemetry.csv');
         const csvSave = await saveNativeBinaryFile('csv', csvExport.data, 'smoke-telemetry.csv', csvPath);
 
@@ -244,8 +234,8 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
         if (openedReplay.cancelled || !openedReplay.data || openedReplay.data.byteLength !== replayExport.byteLength) {
           throw new Error('Native open .fs01replay roundtrip mismatch');
         }
-        const importedReplay = await store.oscilloscope.importReplayFile(openedReplay.data);
-        await store.oscilloscope.returnToLive();
+        const importedReplay = await store.replay.importReplayFile(openedReplay.data, openedReplay.fileName);
+        await store.replay.exitImportedReplay();
 
         const openedSetup = await openNativeSetupJson(setupPath);
         if (openedSetup.cancelled || !openedSetup.text) {
@@ -304,8 +294,7 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
             && pageErrors.length === 0
             && consoleErrors.length === 0
             && swRegistrations === 0
-            && applySummary.crossBackend
-            && applySummary.withinTolerance
+            && applied
             && parquetSave.saved
             && replaySave.saved
             && csvSave.saved
@@ -326,19 +315,13 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
             runId: sweepRes.runId,
             completedCount: sweepRes.completedCount,
             elapsedMs: sweepElapsedMs,
-            applySummary: {
-              crossBackend: applySummary.crossBackend,
-              withinTolerance: applySummary.withinTolerance,
-              bitExact: applySummary.bitExact,
-              maxAbsDiff: applySummary.maxAbsDiff,
-            },
           },
           fileIo: {
             parquetSave,
             replaySave,
             csvSave,
             setupSave,
-            importedReplaySampleCount: importedReplay.series.sampleCount,
+            importedReplaySampleCount: importedReplay.sampleCount,
             parquetOpenRejectedCode,
             csvOpenRejectedCode,
           },

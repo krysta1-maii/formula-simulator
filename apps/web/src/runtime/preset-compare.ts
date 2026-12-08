@@ -1,15 +1,15 @@
 import {
+  EPISODE_TERMINATION_KINDS,
   PROTOCOL_ERROR_CODES,
   ProtocolException,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   asProtocolException,
-  type ConditionV3,
-  type ExcitationProgramV1,
-  type InputPatch,
-  type InputV3,
+  type BoundaryConditionV1,
+  type EpisodeTerminationKind,
+  type ExcitationFunctionsV1,
   type ManeuverSummaryV1,
+  type PhysicsInputV1,
   type ProtocolErrorCode,
-  type RigConfigV3,
   type StepHz,
   type TelemetrySampleStride,
 } from '@fs01/protocol';
@@ -74,20 +74,19 @@ export interface PresetCompareWorkerClient {
 }
 
 export const PRESET_COMPARE_MAGIC = 0x31305346 as const;
-export const PRESET_COMPARE_VERSION = 1 as const;
+export const PRESET_COMPARE_VERSION = 2 as const;
 export const PRESET_COMPARE_HEADER_BYTES = 32 as const;
 
 export interface PresetCompareEntry {
   id: string;
   label: string;
-  config: Partial<RigConfigV3> | RigConfigV3;
+  input: Partial<PhysicsInputV1> | PhysicsInputV1;
 }
 
 export interface PresetCompareRequest {
   presets: PresetCompareEntry[];
-  condition?: Partial<ConditionV3> | null;
-  input?: InputPatch | InputV3;
-  program?: ExcitationProgramV1 | null;
+  boundary?: BoundaryConditionV1 | null;
+  excitation?: ExcitationFunctionsV1 | null;
   durationS?: number | null;
   stepHz?: StepHz;
   seed?: number;
@@ -99,6 +98,8 @@ interface PresetCompareWireItemMeta {
   sampleCount: number;
   wordOffset: number;
   durationS: number;
+  terminationKind: EpisodeTerminationKind;
+  settlingTimeS: number | null;
   truncatedByStop: boolean;
   totalDistanceM: number;
   summary: ManeuverSummaryV1 | null;
@@ -109,6 +110,8 @@ export interface PresetCompareItemResult {
   label: string;
   sampleCount: number;
   durationS: number;
+  terminationKind: EpisodeTerminationKind;
+  settlingTimeS: number | null;
   truncatedByStop: boolean;
   totalDistanceM: number;
   summary: ManeuverSummaryV1 | null;
@@ -216,6 +219,15 @@ export function decodePresetComparisonBinary(input: ArrayBuffer | Uint8Array): P
         `Preset "${typeof meta?.id === 'string' ? meta.id : 'unknown'}" has invalid sampleCount or wordOffset`,
       );
     }
+    if (
+      typeof meta.terminationKind !== 'string'
+      || !(EPISODE_TERMINATION_KINDS as readonly string[]).includes(meta.terminationKind)
+    ) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        `Preset "${meta.id}" has invalid terminationKind`,
+      );
+    }
     const wordLen = meta.sampleCount * stride;
     if (!Number.isSafeInteger(wordLen) || meta.wordOffset + wordLen > totalWords) {
       throw new ProtocolException('E_BAD_MESSAGE', `Preset "${meta.id}" word range exceeds payload`);
@@ -227,6 +239,10 @@ export function decodePresetComparisonBinary(input: ArrayBuffer | Uint8Array): P
       label: meta.label,
       sampleCount: meta.sampleCount,
       durationS: meta.durationS,
+      terminationKind: meta.terminationKind,
+      settlingTimeS: typeof meta.settlingTimeS === 'number' && Number.isFinite(meta.settlingTimeS)
+        ? meta.settlingTimeS
+        : null,
       truncatedByStop: meta.truncatedByStop,
       totalDistanceM: meta.totalDistanceM,
       summary: meta.summary,
@@ -570,7 +586,11 @@ export async function runPresetComparison(
   }
   if (
     prefer === 'worker'
-    || (prefer === 'auto' && !options.bindings && (options.worker !== undefined || options.workerFactory !== undefined || typeof Worker !== 'undefined'))
+    || (
+      prefer === 'auto'
+      && !options.bindings
+      && (options.worker !== undefined || options.workerFactory !== undefined || typeof Worker !== 'undefined')
+    )
   ) {
     return runPresetComparisonWorker(request, {
       ...(options.worker !== undefined ? { worker: options.worker } : {}),

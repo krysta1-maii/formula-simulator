@@ -1,12 +1,24 @@
 import {
-  ProtocolException, asProtocolException, createTransferableBufferPairs, resolveSweepAxis, validateSweepRequest,
-  type BackendReady, type PhysicsWorkerClient, type TransportInit,
-  type ResolvedSweepAxis, type SweepCellEvent, type SweepEventSink, type SweepRequestV1,
-  type SweepResultV1, type SweepTrimCell, type ViewV3,
+  PROTOCOL_VERSION,
+  ProtocolException,
+  asProtocolException,
+  resolveSweepAxis,
+  validateSweepRequest,
+  type BackendReady,
+  type PhysicsWorkerClient,
+  type ResolvedSweepAxis,
+  type Sha256Hex,
+  type SweepCellEvent,
+  type SweepEventSink,
+  type SweepRequest,
+  type SweepResult,
+  type SweepTrimCell,
+  type TransportInit,
 } from '@fs01/protocol';
 
 export type SweepPoolClient = Pick<
-  PhysicsWorkerClient, 'init' | 'startSweep' | 'cancelSweep' | 'dispose'
+  PhysicsWorkerClient,
+  'init' | 'startSweep' | 'cancelSweep' | 'dispose'
 > & Partial<Pick<PhysicsWorkerClient, 'prepareSweepGrid' | 'runSweepCellFast' | 'disposeSweepGrid'>>;
 
 export interface SweepWorkerContext {
@@ -16,12 +28,11 @@ export interface SweepWorkerContext {
 }
 
 export interface SweepGridIdentity {
-  readonly physicsConfigHash: string;
-  readonly experimentConfigHash: string;
+  readonly inputHash: Sha256Hex;
 }
 
 export interface SweepCellTask extends SweepWorkerContext {
-  readonly request: SweepRequestV1;
+  readonly request: SweepRequest;
   readonly gridIdentity: SweepGridIdentity;
   readonly cellIndex: number;
   readonly ix: number;
@@ -42,12 +53,11 @@ export type SweepCellEmitter = (cell: SweepWorkerCellResult) => void;
 
 export interface SweepWorkerAdapter {
   readonly maxBatchSize?: number;
-  createEmptyResult(request: SweepRequestV1): SweepResultV1 | Promise<SweepResultV1>;
+  createEmptyResult(request: SweepRequest): SweepResult | Promise<SweepResult>;
   executeCell(task: SweepCellTask, emit: SweepCellEmitter): void | Promise<void>;
   executeBatch?(tasks: readonly SweepCellTask[], emit: SweepCellEmitter): void | Promise<void>;
-  registerResult?(request: SweepRequestV1, result: SweepResultV1): void | Promise<void>;
   cancel?(context: SweepWorkerContext, runId: string): void | Promise<void>;
-  recycleResult?(result: SweepResultV1): void | Promise<void>;
+  recycleResult?(result: SweepResult): void | Promise<void>;
   finishRun?(runId: string): void | Promise<void>;
   dispose?(context: SweepWorkerContext): void | Promise<void>;
 }
@@ -57,7 +67,6 @@ export interface SweepWorkerPoolOptions {
   readonly transportForWorker?: (workerIndex: number) => TransportInit;
   readonly replaceWorkerClient?: (workerIndex: number) => SweepPoolClient;
   readonly sessionIdPrefix?: string;
-  readonly view?: ViewV3;
 }
 
 interface WorkerSlot {
@@ -77,33 +86,25 @@ interface MutableCellTask extends SweepCellTask {
 }
 
 interface RunRecord {
-  readonly request: SweepRequestV1;
+  readonly request: SweepRequest;
   readonly sink: SweepEventSink;
   readonly axes: [ResolvedSweepAxis, ResolvedSweepAxis];
   readonly total: number;
   readonly controller: AbortController;
   nextCell: number;
   completedCount: number;
-  result: SweepResultV1 | null;
+  result: SweepResult | null;
   cancelRequested: boolean;
   cancelPromise: Promise<void> | null;
   failure: ProtocolException | null;
   finalized: boolean;
   settled: boolean;
-  promise: Promise<SweepResultV1> | null;
+  promise: Promise<SweepResult> | null;
 }
 
 const NOOP_SINK: SweepEventSink = {
   onProgress() {},
   onCell() {},
-};
-
-const DEFAULT_VIEW: ViewV3 = {
-  units: 'N', xray: false, showLoads: false, showTireForces: false,
-  showAeroCoP: false, showCG: false, showLabels: false, showParts: false,
-  showTires: false, cameraMode: 'preset', playbackRate: 1,
-  renderBackend: 'auto', qualityPreset: 'balanced', showBrakeGlow: false,
-  showSparks: false, showTireMarks: false, showAeroFlow: false,
 };
 
 export class SweepWorkerPool {
@@ -112,11 +113,10 @@ export class SweepWorkerPool {
   private readonly adapter: SweepWorkerAdapter;
   private readonly workers: readonly WorkerSlot[];
   private readonly activeWorkers: readonly WorkerSlot[];
-  private readonly transportForWorker: (workerIndex: number) => TransportInit;
+  private readonly transportForWorker: ((workerIndex: number) => TransportInit) | null;
   private readonly replaceWorkerClient: ((workerIndex: number) => SweepPoolClient) | null;
   private readonly sessionIdPrefix: string;
   private readonly transportBuffers = new Set<object>();
-  private readonly view: ViewV3;
   private readonly runs = new Map<string, RunRecord>();
   private workerGeneration = 0;
   private active: RunRecord | null = null;
@@ -144,10 +144,7 @@ export class SweepWorkerPool {
     this.adapter = adapter;
     this.sessionIdPrefix = prefix;
     this.replaceWorkerClient = options.replaceWorkerClient ?? null;
-    this.transportForWorker = options.transportForWorker ?? (() => ({
-      mode: 'transferable', ...createTransferableBufferPairs(),
-    }));
-    this.view = { ...(options.view ?? DEFAULT_VIEW) };
+    this.transportForWorker = options.transportForWorker ?? null;
     this.workers = clients.map((client, workerIndex) => ({
       context: { client, workerIndex, sessionId: `${prefix}:${workerIndex}` },
       initPromise: null,
@@ -169,14 +166,18 @@ export class SweepWorkerPool {
     return this.active?.request.runId ?? null;
   }
 
-  startSweep(request: SweepRequestV1, sink: SweepEventSink = NOOP_SINK): Promise<SweepResultV1> {
+  startSweep(request: SweepRequest, sink: SweepEventSink = NOOP_SINK): Promise<SweepResult> {
     if (this.disposed || this.disposing) {
       return Promise.reject(new ProtocolException('E_DISPOSED', 'SweepWorkerPool is disposed'));
     }
     try {
       validateSweepRequest(request);
-      if (typeof sink !== 'object' || sink === null
-          || typeof sink.onCell !== 'function' || typeof sink.onProgress !== 'function') {
+      if (
+        typeof sink !== 'object'
+        || sink === null
+        || typeof sink.onCell !== 'function'
+        || typeof sink.onProgress !== 'function'
+      ) {
         throw new ProtocolException('E_BAD_MESSAGE', 'Sweep sink requires onCell and onProgress');
       }
       if (this.active) throw new ProtocolException('E_BUSY', 'A pooled sweep is already active');
@@ -227,7 +228,7 @@ export class SweepWorkerPool {
     if (cancelErr) throw cancelErr;
   }
 
-  getResult(runId: string): SweepResultV1 | null {
+  getResult(runId: string): SweepResult | null {
     const run = this.runs.get(runId);
     return run?.settled ? run.result : null;
   }
@@ -253,7 +254,7 @@ export class SweepWorkerPool {
     return this.disposePromise;
   }
 
-  private async executeRun(run: RunRecord): Promise<SweepResultV1> {
+  private async executeRun(run: RunRecord): Promise<SweepResult> {
     try {
       const empty = await this.adapter.createEmptyResult(run.request);
       run.result = prepareEmptyResult(empty, run.request, run.axes);
@@ -266,9 +267,6 @@ export class SweepWorkerPool {
       const result = run.result;
       result.status = run.cancelRequested ? 'cancelled' : 'completed';
       result.completedCount = run.completedCount;
-      if (result.status === 'completed') {
-        await this.adapter.registerResult?.(run.request, result);
-      }
       return result;
     } catch (error) {
       const failure = run.failure ?? asProtocolException(error, 'E_INTERNAL');
@@ -287,7 +285,7 @@ export class SweepWorkerPool {
     }
   }
 
-  private async initializeWorkers(request: SweepRequestV1): Promise<void> {
+  private async initializeWorkers(request: SweepRequest): Promise<void> {
     const initializations = this.activeWorkers.map(async (worker) => {
       if (worker.broken || isClientDisposed(worker.context.client)) {
         worker.ready = false;
@@ -309,23 +307,15 @@ export class SweepWorkerPool {
         const { client, sessionId, workerIndex } = worker.context;
         let claimed: object[] = [];
         const initTask = Promise.resolve().then(() => {
-          const transport = this.transportForWorker(workerIndex);
-          claimed = this.claimTransportBuffers(transport);
+          const transport = this.transportForWorker ? this.transportForWorker(workerIndex) : undefined;
+          if (transport) claimed = this.claimTransportBuffers(transport);
           return client.init({
-            protocolVersion: 5,
+            protocolVersion: PROTOCOL_VERSION,
             sessionId,
             epoch: 1,
-            config: {
-              spec: request.base.spec,
-              setup: request.base.setup,
-              condition: request.base.condition,
-              input: request.base.input,
-              view: { ...this.view },
-            },
             stepHz: request.stepHz,
             seed: request.seed,
-            transport,
-            recordReplay: false,
+            ...(transport ? { transport } : {}),
           });
         }).then((ready) => {
           if (ready.sessionId !== sessionId) {
@@ -358,11 +348,16 @@ export class SweepWorkerPool {
 
   private claimTransportBuffers(transport: TransportInit): object[] {
     const buffers: object[] = transport.mode === 'shared'
-      ? [transport.buffer] : [...transport.core, ...transport.extension];
-    if (new Set(buffers).size !== buffers.length
-        || buffers.some((buffer) => this.transportBuffers.has(buffer))) {
-      throw new ProtocolException('E_BAD_MESSAGE',
-        'transportForWorker must return fresh backing stores for every client');
+      ? [transport.buffer]
+      : [...transport.core, ...transport.extension];
+    if (
+      new Set(buffers).size !== buffers.length
+      || buffers.some((buffer) => this.transportBuffers.has(buffer))
+    ) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        'transportForWorker must return fresh backing stores for every client',
+      );
     }
     for (const buffer of buffers) this.transportBuffers.add(buffer);
     return buffers;
@@ -390,10 +385,7 @@ export class SweepWorkerPool {
           batch[offset] = {
             ...worker.context,
             request: run.request,
-            gridIdentity: {
-              physicsConfigHash: run.result!.physicsConfigHash,
-              experimentConfigHash: run.result!.experimentConfigHash,
-            },
+            gridIdentity: { inputHash: run.result!.inputHash },
             cellIndex,
             ix,
             iy,
@@ -414,8 +406,10 @@ export class SweepWorkerPool {
         if (run.finalized || run.failure) return;
         for (const task of batch) {
           if (!task.emitted && !run.cancelRequested) {
-            this.fail(run, new ProtocolException('E_BAD_MESSAGE',
-              `Cell ${task.cellIndex} resolved without emitting a result`));
+            this.fail(
+              run,
+              new ProtocolException('E_BAD_MESSAGE', `Cell ${task.cellIndex} resolved without emitting a result`),
+            );
             return;
           }
         }
@@ -431,10 +425,7 @@ export class SweepWorkerPool {
       const task: MutableCellTask = {
         ...worker.context,
         request: run.request,
-        gridIdentity: {
-          physicsConfigHash: run.result!.physicsConfigHash,
-          experimentConfigHash: run.result!.experimentConfigHash,
-        },
+        gridIdentity: { inputHash: run.result!.inputHash },
         cellIndex,
         ix,
         iy,
@@ -450,8 +441,10 @@ export class SweepWorkerPool {
       }
       if (run.finalized || run.failure) return;
       if (!task.emitted && !run.cancelRequested) {
-        this.fail(run, new ProtocolException('E_BAD_MESSAGE',
-          `Cell ${cellIndex} resolved without emitting a result`));
+        this.fail(
+          run,
+          new ProtocolException('E_BAD_MESSAGE', `Cell ${cellIndex} resolved without emitting a result`),
+        );
       }
     }
   }
@@ -464,8 +457,11 @@ export class SweepWorkerPool {
       if (!run.result || cell.cellIndex !== task.cellIndex) {
         throw new ProtocolException('E_BAD_MESSAGE', 'Sweep cell index does not match its task');
       }
-      if (!Array.isArray(cell.metrics) || cell.metrics.length !== run.request.metrics.length
-          || cell.metrics.some((value) => typeof value !== 'number')) {
+      if (
+        !Array.isArray(cell.metrics)
+        || cell.metrics.length !== run.request.metrics.length
+        || cell.metrics.some((value) => typeof value !== 'number')
+      ) {
         throw new ProtocolException('E_BAD_MESSAGE', 'Sweep cell metrics do not match the request');
       }
       if (!Number.isInteger(cell.status) || cell.status < 0 || cell.status > 5) {
@@ -527,7 +523,7 @@ export class SweepWorkerPool {
     run.controller.abort();
     const cancellations = this.activeWorkers
       .filter((worker) => worker.ready)
-      .map((worker) => Promise.resolve().then(() => {
+      .map((worker) => Promise.resolve().then<unknown>(() => {
         if (this.adapter.cancel) return this.adapter.cancel(worker.context, run.request.runId);
         return worker.context.client.cancelSweep(run.request.runId);
       }));
@@ -547,10 +543,10 @@ export class SweepWorkerPool {
       await cancellation.catch((error) => { errors.push(error); });
       const retained = [...this.runs.values()];
       this.runs.clear();
-      for (const record of retained) {
-        if (!record.result) continue;
+      for (const rec of retained) {
+        if (!rec.result) continue;
         try {
-          await this.adapter.recycleResult?.(record.result);
+          await this.adapter.recycleResult?.(rec.result);
         } catch (error) {
           errors.push(error);
         }
@@ -577,36 +573,33 @@ export class SweepWorkerPool {
 }
 
 function prepareEmptyResult(
-  template: SweepResultV1,
-  request: SweepRequestV1,
+  template: SweepResult,
+  request: SweepRequest,
   axes: [ResolvedSweepAxis, ResolvedSweepAxis],
-): SweepResultV1 {
+): SweepResult {
   const total = request.axes[0].count * request.axes[1].count;
-  if (template.runId !== request.runId || template.metrics.length !== request.metrics.length
-      || !(template.cellStatus instanceof Uint16Array) || template.cellStatus.length !== total
-      || !Array.isArray(template.cellTrim) || template.cellTrim.length !== total) {
+  if (
+    template.runId !== request.runId
+    || template.metrics.length !== request.metrics.length
+    || !(template.cellStatus instanceof Uint16Array)
+    || template.cellStatus.length !== total
+    || !Array.isArray(template.cellTrim)
+    || template.cellTrim.length !== total
+  ) {
     throw new ProtocolException('E_BAD_MESSAGE', 'Adapter returned an invalid empty sweep result');
   }
   request.metrics.forEach((metric, index) => {
     const series = template.metrics[index];
-    if (!series || series.metric !== metric || !(series.values instanceof Float64Array)
-        || series.values.length !== total) {
+    if (
+      !series
+      || series.metric !== metric
+      || !(series.values instanceof Float64Array)
+      || series.values.length !== total
+    ) {
       throw new ProtocolException('E_BAD_MESSAGE', 'Adapter result metrics do not match the request');
     }
     series.values.fill(Number.NaN);
   });
-  const stride = request.stepHz / 100;
-  const totalSteps = Math.round(request.durationS * request.stepHz);
-  let activeSteps = 0;
-  let tailSteps = 0;
-  const excitation = request.base.input.excitation;
-  if (excitation) {
-    activeSteps = Math.round(excitation.duration * request.stepHz);
-    const category = ['kerbStrike', 'kerbSawtooth', 'heaveSweep', 'rollWarp'].includes(excitation.kind)
-      ? 'road' : ['impulseHeave', 'impulseRoll', 'impulsePitch'].includes(excitation.kind) ? 'impulse' : 'maneuver';
-    const tailDuration = category === 'road' ? 0.6 : category === 'impulse' ? 1.4 : 0.4;
-    tailSteps = Math.round(tailDuration * request.stepHz);
-  }
   template.axes = axes;
   template.cellStatus.fill(3);
   for (let index = 0; index < total; index += 1) {
@@ -617,16 +610,9 @@ function prepareEmptyResult(
     };
   }
   template.status = 'completed';
-  template.durationS = request.durationS;
   template.stepHz = request.stepHz;
   template.seed = request.seed;
-  template.totalSteps = totalSteps;
-  template.activeSteps = activeSteps;
-  template.tailSteps = tailSteps;
-  template.sampleStride = stride;
   template.completedCount = 0;
   template.error = null;
-  template.baseRevisions = { ...request.baseRevisions };
-  template.baseInputEventSeq = request.baseInputEventSeq;
   return template;
 }

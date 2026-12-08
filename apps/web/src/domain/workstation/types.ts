@@ -1,68 +1,74 @@
 import type { Accessor } from 'solid-js';
 import type {
   BackendReady,
+  BoundaryConditionV1,
   BuiltinGraphicsPresetTier,
-  ConditionV3,
-  ConfigWarning,
+  CameraAnchorAlignmentState,
+  CameraAnchorId,
+  CameraPoseSnapshotV1,
+  CameraPoseV1,
+  CameraProjectionMode,
   CurveSegmentV1,
   DepartureDiagnosisV1,
-  EpisodeBundleV1,
+  DisplayPreferencesV1,
+  EpisodeBundleV2,
   EpisodeMode,
-  EpisodePlayState,
   EpisodeSourceKind,
   EpisodeStatus,
-  EpisodeTrackDataV1,
+  EpisodeTrackDataV2,
   ExcitationDomain,
-  ExcitationProgramV1,
+  ExcitationFunctionsV1,
+  FeasibilityReportV1,
   GraphicsSettingsV1,
   LoadUnit,
   ManeuverSummaryV1,
+  ParameterFeasibilitySliceV1,
+  PhysicsInputV1,
   PiecewiseCurveV1,
+  PlaybackMode,
   PlaybackRate,
+  PlaybackStateV1,
   RenderBackend,
   ReplayCompression,
   ReplayExportFormat,
   ReplayExportResult,
-  ReplaySessionInfo,
-  RevisionToken,
+  SceneOverlaysV1,
   SelfTestReport,
-  SetupV3,
-  SpecV3,
+  SetupV1,
   StaticFeatures,
   SubsystemId,
   SubsystemMetadata,
   TransportMode,
-  ViewportObserverState,
+  VehicleSpecV1,
   WheelDispatchMode,
 } from '@fs01/protocol';
+import type { PosterExportResult } from '../export/poster';
 import type {
-  CaliperIntervalStats,
+  ApplyPresetPatch,
+  CameraAnchorAlignmentMap,
+  PhysicsCacheStats,
+  PhysicsCommitOptions,
+  PhysicsCommitResult,
+  VehicleNumericKey,
+} from '../machines';
+import type {
+  CaliperIntervalStatsSnapshot,
   CaliperRange,
   DeltaModeConfig,
   FrictionCirclesStateSnapshot,
   GgDiagramSnapshot,
-  KeypointAnchor,
-  MultiTrackCursorReadout,
+  GraphicsTelemetrySnapshot,
+  KeypointFlagSnapshot,
+  MultiTrackCursorReadoutSnapshot,
   OscilloscopeChannelGroupId,
   OscilloscopeLaneSnapshot,
   OscilloscopeLaneSpec,
-  OscilloscopeSeries,
-  PresetLineStyle,
-  SeriesSummary,
   TimeViewportState,
-} from '@fs01/oscilloscope';
-import type {
-  CameraPresetName,
-  CameraProjection,
-  ForceVisualizationLayers,
-  GraphicsTelemetryStats,
-  PickingStats,
-  RendererOverlayVisibility,
-} from '@fs01/renderer';
-import type { PosterExportResult } from '../export/poster';
-import type { PinnedBaselineA, ReplayImportResult } from '../replay/controller';
+  TraceLineStyle,
+  ViewportPickingStats,
+} from '../ports/viewport';
+import type { PinnedBaselineTrack, ReplayImportResult } from '../replay/controller';
 import type { SweepController } from '../sweep/controller';
-import type { ParametricExcitationSummary } from './episode-helpers';
 import type { ExcitationPreviewEstimate } from './premapper-preview';
 import type {
   ExcitationProgramPreset,
@@ -90,18 +96,6 @@ export const EXCITATION_DIMENSION_IDS: readonly ExcitationDimensionId[] = Object
   'driver',
 ] as const);
 
-export const RIG_CAMERA_PRESETS: readonly CameraPresetName[] = Object.freeze([
-  'threeQuarter',
-  'side',
-  'front',
-  'rear',
-  'top',
-  'inspectSteering',
-  'inspectDrivetrain',
-  'inspectArb',
-  'inspectArbRear',
-] as const);
-
 export type CurveTargetRef =
   | { readonly dimension: 'road'; readonly corner: 0 | 1 | 2 | 3 }
   | { readonly dimension: 'grip'; readonly corner: 0 | 1 | 2 | 3 }
@@ -112,15 +106,12 @@ export interface PresetComparisonTrack {
   readonly presetId: string;
   readonly label: string;
   readonly color: string;
-  readonly lineStyle: PresetLineStyle;
+  readonly lineStyle: TraceLineStyle;
   readonly sampleCount: number;
   readonly durationS: number;
-  readonly truncatedByStop: boolean;
-  readonly totalDistanceM: number;
+  readonly settlingTimeS: number | null;
   readonly summary: ManeuverSummaryV1 | null;
-  readonly seriesSummary: SeriesSummary | null;
   readonly departure: DepartureDiagnosisV1;
-  readonly series: OscilloscopeSeries;
 }
 
 export interface WorkstationCapabilities {
@@ -128,11 +119,147 @@ export interface WorkstationCapabilities {
   readonly nativeSweep: boolean;
 }
 
+export interface PhysicsController {
+  readonly input: Accessor<PhysicsInputV1>;
+  readonly vehicle: Accessor<VehicleSpecV1>;
+  readonly setup: Accessor<SetupV1>;
+  readonly boundary: Accessor<BoundaryConditionV1>;
+  readonly excitation: Accessor<ExcitationFunctionsV1 | null>;
+  readonly feasibilityReport: Accessor<FeasibilityReportV1>;
+  readonly suspended: Accessor<boolean>;
+  readonly mode: Accessor<EpisodeMode>;
+  readonly status: Accessor<EpisodeStatus>;
+  readonly progress: Accessor<number>;
+  readonly solvedSampleCount: Accessor<number>;
+  readonly totalSampleCount: Accessor<number>;
+  readonly episodeEpoch: Accessor<number>;
+  readonly failureReason: Accessor<string | null>;
+  readonly tracks: Accessor<readonly EpisodeTrackDataV2[]>;
+  readonly bundle: Accessor<EpisodeBundleV2 | null>;
+  readonly staticFeatures: Accessor<StaticFeatures | null>;
+  readonly sourceKind: Accessor<EpisodeSourceKind>;
+  readonly importedFileName: Accessor<string | null>;
+  readonly alignedSetupPresetId: Accessor<string | null>;
+  readonly alignedExcitationPresetId: Accessor<string | null>;
+  readonly cacheStats: Accessor<PhysicsCacheStats>;
+
+  getSliceForPath(path: string): ParameterFeasibilitySliceV1 | null;
+  commitInput(input: PhysicsInputV1, options?: PhysicsCommitOptions): PhysicsCommitResult;
+  patchVehicle(
+    patch: Partial<Pick<VehicleSpecV1, VehicleNumericKey>>,
+    options?: PhysicsCommitOptions,
+  ): PhysicsCommitResult;
+  patchSetup(patch: Partial<SetupV1>, options?: PhysicsCommitOptions): PhysicsCommitResult;
+  patchBoundary(
+    patch: Partial<BoundaryConditionV1>,
+    options?: PhysicsCommitOptions,
+  ): PhysicsCommitResult;
+  patchExcitation(
+    excitation: ExcitationFunctionsV1 | null,
+    options?: PhysicsCommitOptions,
+  ): PhysicsCommitResult;
+  applyPreset(preset: ApplyPresetPatch, options?: PhysicsCommitOptions): PhysicsCommitResult;
+  cancelSolve(): Promise<void>;
+  cloneImportedToEditable(): PhysicsCommitResult | null;
+  exitImportedFile(): PhysicsCommitResult;
+}
+
+export interface PlaybackController {
+  readonly state: Accessor<PlaybackStateV1>;
+  readonly mode: Accessor<PlaybackMode>;
+  readonly cursorTimeS: Accessor<number>;
+  readonly cursorSampleIndex: Accessor<number>;
+  readonly durationS: Accessor<number>;
+  readonly activeExcitationDurationS: Accessor<number>;
+  readonly sampleCount: Accessor<number>;
+  readonly loop: Accessor<boolean>;
+  readonly rate: Accessor<PlaybackRate>;
+  readonly focusTrackId: Accessor<string | null>;
+  readonly suspended: Accessor<boolean>;
+
+  isStartAligned(): boolean;
+  isFlagAligned(flagTimeS: number, toleranceS?: number): boolean;
+  play(): boolean;
+  pause(): void;
+  togglePlay(): void;
+  resetToStart(): void;
+  step(deltaSamples: number): void;
+  seekTime(tSec: number, options?: { readonly snap?: boolean }): void;
+  seekSample(sampleIndex: number): void;
+  seekAndPause(flagTimeS: number): void;
+  setLoop(enabled: boolean): void;
+  setRate(rate: PlaybackRate): void;
+  setFocusTrack(trackId: string | null): void;
+}
+
+export interface CameraController {
+  readonly poseSnapshot: Accessor<CameraPoseSnapshotV1>;
+  readonly projection: Accessor<CameraProjectionMode>;
+  readonly goalProjection: Accessor<CameraProjectionMode>;
+  readonly anchorStates: Accessor<CameraAnchorAlignmentMap>;
+  readonly alignedAnchorId: Accessor<CameraAnchorId | null>;
+  readonly transitioningAnchorId: Accessor<CameraAnchorId | null>;
+  readonly dragging: Accessor<boolean>;
+  readonly transitioning: Accessor<boolean>;
+
+  getAnchorState(anchorId: CameraAnchorId): CameraAnchorAlignmentState;
+  resolveAnchorPose(anchorId: CameraAnchorId): CameraPoseV1;
+  driveToAnchor(anchorId: CameraAnchorId, options?: { readonly immediate?: boolean }): void;
+  setProjection(mode: CameraProjectionMode): void;
+  reset(immediate?: boolean): void;
+}
+
+export interface SceneOverlaysController {
+  readonly overlays: Accessor<SceneOverlaysV1>;
+  setOverlay<K extends keyof SceneOverlaysV1>(key: K, value: boolean): SceneOverlaysV1;
+  toggleOverlay<K extends keyof SceneOverlaysV1>(key: K): SceneOverlaysV1;
+  patchOverlays(patch: Partial<SceneOverlaysV1>): SceneOverlaysV1;
+  resetOverlays(): SceneOverlaysV1;
+}
+
+export interface ViewportController {
+  readonly camera: CameraController;
+  readonly overlays: SceneOverlaysController;
+  readonly displayPreferences: Accessor<DisplayPreferencesV1>;
+  readonly graphics: Accessor<GraphicsSettingsV1>;
+  readonly graphicsTelemetry: Accessor<GraphicsTelemetrySnapshot>;
+  readonly graphicsPanelOpen: Accessor<boolean>;
+  readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
+  readonly mounted: Accessor<boolean>;
+  readonly suspended: Accessor<boolean>;
+  readonly hoveredSubsystem: Accessor<SubsystemId | null>;
+  readonly selectedSubsystem: Accessor<SubsystemId | null>;
+  readonly vehicleSummaryOpen: Accessor<boolean>;
+  readonly layersPopoverOpen: Accessor<boolean>;
+  readonly pickingStats: Accessor<ViewportPickingStats>;
+
+  mountViewport(container: HTMLElement): Promise<void>;
+  unmountViewport(): void;
+  hoverAt(clientX: number, clientY: number): SubsystemId | null;
+  pickAt(clientX: number, clientY: number): SubsystemId | null;
+  clearHover(): void;
+
+  setVehicleSummaryOpen(open: boolean): void;
+  toggleVehicleSummary(): void;
+  setLayersPopoverOpen(open: boolean): void;
+  toggleLayersPopover(): void;
+  setGraphicsPanelOpen(open: boolean): void;
+  toggleGraphicsPanel(): void;
+
+  setUnits(units: LoadUnit): void;
+  updateDisplayPreferences(patch: Partial<DisplayPreferencesV1>): DisplayPreferencesV1;
+  setGraphicsPreset(tier: BuiltinGraphicsPresetTier): GraphicsSettingsV1;
+  updateGraphicsSettings(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1;
+  resetGraphicsDefaults(): GraphicsSettingsV1;
+  setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'>;
+  refreshTelemetry(): GraphicsTelemetrySnapshot;
+}
+
 export interface SetupTabsController {
-  readonly spec: Accessor<SpecV3>;
-  readonly setup: Accessor<SetupV3>;
-  readonly baselineSpec: Accessor<SpecV3>;
-  readonly baselineSetup: Accessor<SetupV3>;
+  readonly vehicle: Accessor<VehicleSpecV1>;
+  readonly setup: Accessor<SetupV1>;
+  readonly baselineVehicle: Accessor<VehicleSpecV1>;
+  readonly baselineSetup: Accessor<SetupV1>;
   readonly openTabs: Accessor<readonly SubsystemId[]>;
   readonly activeTab: Accessor<SubsystemId | null>;
   readonly modifiedSubsystems: Accessor<readonly SubsystemId[]>;
@@ -141,51 +268,51 @@ export interface SetupTabsController {
   readonly activeSketchState: Accessor<SketchPlatePlaybackState | null>;
   readonly vehicleSummary: Accessor<VehicleKeySummary>;
   readonly presets: Accessor<readonly VehicleTuningPreset[]>;
-  readonly activePresetId: Accessor<string | null>;
+  readonly alignedPresetId: Accessor<string | null>;
 
   openTab(subsystemId: SubsystemId): void;
   activateTab(subsystemId: SubsystemId | null): void;
-  closeTab(subsystemId: SubsystemId): Promise<void>;
-  updateSpecField<K extends keyof SpecV3>(key: K, value: SpecV3[K]): Promise<void>;
-  updateSetupField<K extends keyof SetupV3>(key: K, value: SetupV3[K]): Promise<void>;
+  closeTab(subsystemId: SubsystemId): void;
+  updateVehicleField<K extends VehicleNumericKey>(key: K, value: VehicleSpecV1[K]): void;
+  updateSetupField<K extends keyof SetupV1>(key: K, value: SetupV1[K]): void;
   patchSubsystem(
     subsystemId: SubsystemId,
-    patch: { readonly spec?: Partial<SpecV3>; readonly setup?: Partial<SetupV3> },
-  ): Promise<void>;
-  resetSubsystem(subsystemId: SubsystemId): Promise<void>;
-  resetAllToBaseline(): Promise<void>;
+    patch: {
+      readonly vehicle?: Partial<Pick<VehicleSpecV1, VehicleNumericKey>>;
+      readonly setup?: Partial<SetupV1>;
+    },
+  ): void;
+  resetSubsystem(subsystemId: SubsystemId): void;
+  resetAllToBaseline(): void;
 
   getSketchPlate(subsystemId: SubsystemId): SketchPlateDescriptor;
   getSketchState(subsystemId: SubsystemId): SketchPlatePlaybackState;
   reportSketchVideoError(subsystemId: SubsystemId, reason?: string): void;
   getSubsystemDiffs(subsystemId: SubsystemId): readonly SubsystemFieldDiff[];
 
-  applyPreset(presetId: string): Promise<void>;
+  applyPreset(presetId: string): void;
   savePreset(
     name: string,
     options?: { readonly id?: string; readonly description?: string },
   ): PresetSaveResult<VehicleTuningPreset>;
   deletePreset(presetId: string): PresetDeleteResult;
   exportPresetJson(presetId?: string): string;
-  importPresetJson(rawJson: string): Promise<PresetJsonImportResult<VehicleTuningPreset>>;
+  importPresetJson(rawJson: string): PresetJsonImportResult<VehicleTuningPreset>;
 }
 
 export interface ExcitationTabsController {
-  readonly condition: Accessor<ConditionV3>;
-  readonly program: Accessor<ExcitationProgramV1>;
+  readonly boundary: Accessor<BoundaryConditionV1>;
+  readonly excitation: Accessor<ExcitationFunctionsV1 | null>;
   readonly openTabs: Accessor<readonly ExcitationDimensionId[]>;
   readonly activeTab: Accessor<ExcitationDimensionId | null>;
-  readonly preview: Accessor<ExcitationPreviewEstimate>;
+  readonly preview: Accessor<ExcitationPreviewEstimate | null>;
   readonly presets: Accessor<readonly ExcitationProgramPreset[]>;
-  readonly activePresetId: Accessor<string | null>;
-  readonly isProgramActive: Accessor<boolean>;
-  readonly activeParametricExcitation: Accessor<ParametricExcitationSummary | null>;
-  readonly migratedFromProvingGround: Accessor<boolean>;
+  readonly alignedPresetId: Accessor<string | null>;
+  readonly isExcitationActive: Accessor<boolean>;
 
-  updateCondition(patch: Partial<ConditionV3>): Promise<void>;
+  updateBoundary(patch: Partial<BoundaryConditionV1>): void;
   setDomain(domain: ExcitationDomain): void;
   setSpan(span: number): void;
-  setTailDuration(tailDurationS: number): void;
 
   openDimension(dimension: ExcitationDimensionId): void;
   activateDimension(dimension: ExcitationDimensionId | null): void;
@@ -200,18 +327,17 @@ export interface ExcitationTabsController {
   deleteKeyframe(target: CurveTargetRef, index: number): void;
   setSegment(target: CurveTargetRef, segmentIndex: number, patch: Partial<CurveSegmentV1>): void;
 
-  applyModalHammerPulse(axis?: 'heave' | 'roll' | 'pitch', amplitudeMm?: number): Promise<void>;
-  injectProgram(options?: { readonly loop?: boolean }): Promise<void>;
-  clearProgram(): Promise<void>;
+  applyModalHammerPulse(axis?: 'heave' | 'roll' | 'pitch', amplitudeMm?: number): void;
+  clearExcitation(): void;
 
-  applyPreset(presetId: string, options?: { readonly autoInject?: boolean }): Promise<void>;
+  applyPreset(presetId: string): void;
   savePreset(
     name: string,
     options?: { readonly id?: string; readonly description?: string },
   ): PresetSaveResult<ExcitationProgramPreset>;
   deletePreset(presetId: string): PresetDeleteResult;
   exportPresetJson(presetId?: string): string;
-  importPresetJson(rawJson: string): Promise<PresetJsonImportResult<ExcitationProgramPreset>>;
+  importPresetJson(rawJson: string): PresetJsonImportResult<ExcitationProgramPreset>;
 }
 
 export interface OscilloscopeStackController {
@@ -220,28 +346,27 @@ export interface OscilloscopeStackController {
   readonly sharedViewport: Accessor<TimeViewportState>;
   readonly sampleCount: Accessor<number>;
   readonly durationSec: Accessor<number>;
-  readonly totalDropped: Accessor<number>;
-  readonly sourceMode: Accessor<'live' | 'file' | 'compare'>;
+  readonly suspended: Accessor<boolean>;
   readonly cursorIndex: Accessor<number | null>;
   readonly cursorTimeSec: Accessor<number | null>;
   readonly caliperRange: Accessor<CaliperRange | null>;
-  readonly caliperStatsByLane: Accessor<Readonly<Record<string, CaliperIntervalStats | null>>>;
+  readonly caliperStatsByLane: Accessor<Readonly<Record<string, CaliperIntervalStatsSnapshot | null>>>;
   readonly alignToTrigger: Accessor<boolean>;
   readonly deltaMode: Accessor<DeltaModeConfig>;
   readonly comparePresetIds: Accessor<readonly string[]>;
   readonly compareResults: Accessor<readonly PresetComparisonTrack[]>;
   readonly compareBusy: Accessor<boolean>;
   readonly compareError: Accessor<string | null>;
-  readonly keypoints: Accessor<readonly KeypointAnchor[]>;
+  readonly keypoints: Accessor<readonly KeypointFlagSnapshot[]>;
   readonly departureDiagnosis: Accessor<DepartureDiagnosisV1>;
   readonly bottomWidgetMode: Accessor<OscilloscopeBottomWidgetMode>;
   readonly frictionState: Accessor<FrictionCirclesStateSnapshot | null>;
   readonly ggSnapshot: Accessor<GgDiagramSnapshot | null>;
-  readonly baselineA: Accessor<PinnedBaselineA | null>;
+  readonly baselineA: Accessor<PinnedBaselineTrack | null>;
   readonly busyIo: Accessor<boolean>;
   readonly units: Accessor<LoadUnit>;
   readonly focusTrackId: Accessor<string | null>;
-  readonly multiTrackReadout: Accessor<MultiTrackCursorReadout | null>;
+  readonly multiTrackReadout: Accessor<MultiTrackCursorReadoutSnapshot | null>;
 
   addLane(channelGroup?: OscilloscopeChannelGroupId): string | null;
   removeLane(laneId: string): boolean;
@@ -260,23 +385,22 @@ export interface OscilloscopeStackController {
   setBottomWidgetMode(mode: OscilloscopeBottomWidgetMode): void;
   toggleBottomWidgetMode(): void;
   setAlignToTrigger(enabled: boolean): void;
-  setDeltaMode(enabled: boolean, options?: { readonly presetAIndex?: number; readonly presetBIndex?: number }): void;
+  setDeltaMode(
+    enabled: boolean,
+    options?: { readonly presetAIndex?: number; readonly presetBIndex?: number },
+  ): void;
   setCaliperRange(t1: number | null, t2: number | null): void;
   clearCaliper(): void;
-  scrubToIndex(sampleIndex: number, pinned?: boolean): void;
-  clearCursor(): void;
-  jumpToFlag(flag: KeypointAnchor): Promise<void>;
+  scrubToIndex(sampleIndex: number): void;
+  jumpToFlag(flagTimeS: number): void;
 
   toggleComparePreset(presetId: string): void;
   setComparePresetIds(presetIds: readonly string[]): void;
-  runPresetCompare(presetIds?: readonly string[]): Promise<readonly PresetComparisonTrack[]>;
   clearPresetCompare(): void;
 
-  pinBaselineA(label?: string): PinnedBaselineA | null;
+  pinBaselineA(label?: string): PinnedBaselineTrack | null;
   clearBaselineA(): void;
-  drainFromBackend(): number;
   renderFrame(): void;
-  returnToLive(): Promise<void>;
 
   exportReplayFile(
     format: ReplayExportFormat,
@@ -293,151 +417,20 @@ export interface OscilloscopeStackController {
   resetView(): void;
 }
 
-export interface RigViewportController {
-  readonly mounted: Accessor<boolean>;
-  readonly hoveredSubsystem: Accessor<SubsystemId | null>;
-  readonly selectedSubsystem: Accessor<SubsystemId | null>;
-  readonly vehicleSummaryOpen: Accessor<boolean>;
-  readonly layersPopoverOpen: Accessor<boolean>;
-  readonly forceLayers: Accessor<ForceVisualizationLayers>;
-  readonly overlayVisibility: Accessor<RendererOverlayVisibility>;
-  readonly cameraPreset: Accessor<CameraPresetName>;
-  readonly cameraProjection: Accessor<CameraProjection>;
-  readonly frozenAtFlag: Accessor<KeypointAnchor | null>;
-  readonly pickingStats: Accessor<PickingStats>;
-
-  mountViewport(container: HTMLElement): Promise<void>;
-  unmountViewport(): void;
-  hoverAt(clientX: number, clientY: number): SubsystemId | null;
-  pickAt(clientX: number, clientY: number): SubsystemId | null;
-  clearHover(): void;
-
-  setVehicleSummaryOpen(open: boolean): void;
-  toggleVehicleSummary(): void;
-  setLayersPopoverOpen(open: boolean): void;
-  toggleLayersPopover(): void;
-  setForceLayers(patch: Partial<ForceVisualizationLayers>): void;
-  setOverlayVisibility(patch: Partial<RendererOverlayVisibility>): void;
-  highlightDualForceXray(enabled?: boolean): void;
-
-  setCameraPreset(preset: CameraPresetName): void;
-  setCameraProjection(projection: CameraProjection): void;
-  freezeAtFlag(flag: KeypointAnchor | null): void;
-}
-
-export interface GraphicsSettingsController {
-  readonly settings: Accessor<GraphicsSettingsV1>;
-  readonly telemetry: Accessor<GraphicsTelemetryStats>;
-  readonly panelOpen: Accessor<boolean>;
-  readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
-
-  setPreset(tier: BuiltinGraphicsPresetTier): GraphicsSettingsV1;
-  updateSettings(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1;
-  resetDefaults(): GraphicsSettingsV1;
-  setPanelOpen(open: boolean): void;
-  togglePanel(): void;
-  setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'>;
-  refreshTelemetry(): GraphicsTelemetryStats;
-}
-
-export interface PhysicsEpisodeController {
-  readonly mode: Accessor<EpisodeMode>;
-  readonly status: Accessor<EpisodeStatus>;
-  readonly progress: Accessor<number>;
-  readonly solvedSampleCount: Accessor<number>;
-  readonly totalSampleCount: Accessor<number>;
-  readonly episodeEpoch: Accessor<number>;
-  readonly failureReason: Accessor<string | null>;
-  readonly truncatedByStop: Accessor<boolean>;
-  readonly truncatedDistanceM: Accessor<number | null>;
-  readonly autoSolve: Accessor<boolean>;
-  readonly isDirty: Accessor<boolean>;
-  readonly tracks: Accessor<readonly EpisodeTrackDataV1[]>;
-  readonly bundle: Accessor<EpisodeBundleV1 | null>;
-  readonly sourceKind: Accessor<EpisodeSourceKind>;
-  readonly importedFileName: Accessor<string | null>;
-
-  setAutoSolve(enabled: boolean): void;
-  solveNow(options?: { readonly resetCursor?: boolean; readonly autoPlay?: boolean }): Promise<EpisodeBundleV1 | null>;
-  cancelSolve(): Promise<void>;
-  cloneImportedToEditable(): Promise<EpisodeBundleV1 | null>;
-  exitImportedFile(): Promise<EpisodeBundleV1 | null>;
-}
-
-export interface TimelineTransportController {
-  readonly playState: Accessor<EpisodePlayState>;
-  readonly cursorTimeS: Accessor<number>;
-  readonly cursorSampleIndex: Accessor<number>;
-  readonly durationS: Accessor<number>;
-  readonly activeDurationS: Accessor<number>;
-  readonly loop: Accessor<boolean>;
-  readonly playbackRate: Accessor<PlaybackRate>;
-  readonly focusTrackId: Accessor<string | null>;
-
-  play(): void;
-  pause(): void;
-  togglePlay(): void;
-  resetToStart(): void;
-  step(deltaSamples: number): void;
-  seekTime(tSec: number, snap?: boolean): void;
-  setLoop(enabled: boolean): void;
-  setPlaybackRate(rate: PlaybackRate): void;
-  cyclePlaybackRate(): PlaybackRate;
-  setFocusTrack(trackId: string): void;
-}
-
-export interface ViewportObserverController {
-  readonly state: Accessor<ViewportObserverState>;
-  readonly overlayVisibility: Accessor<RendererOverlayVisibility>;
-  readonly forceLayers: Accessor<ForceVisualizationLayers>;
-  readonly opaqueBody: Accessor<boolean>;
-  readonly cameraPreset: Accessor<CameraPresetName>;
-  readonly cameraProjection: Accessor<CameraProjection>;
-  readonly graphics: Accessor<GraphicsSettingsV1>;
-  readonly graphicsTelemetry: Accessor<GraphicsTelemetryStats>;
-  readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
-  readonly mounted: Accessor<boolean>;
-  readonly hoveredSubsystem: Accessor<SubsystemId | null>;
-  readonly selectedSubsystem: Accessor<SubsystemId | null>;
-  readonly pickingStats: Accessor<PickingStats>;
-
-  setOverlayVisibility(patch: Partial<RendererOverlayVisibility>): void;
-  setForceLayers(patch: Partial<ForceVisualizationLayers>): void;
-  setOpaqueBody(opaque: boolean): void;
-  toggleOpaqueBody(): void;
-  highlightDualForceXray(enabled?: boolean): void;
-  setCameraPreset(preset: CameraPresetName): void;
-  setCameraProjection(projection: CameraProjection): void;
-  setViewportState(patch: Partial<ViewportObserverState>): void;
-  setGraphicsPreset(tier: BuiltinGraphicsPresetTier): GraphicsSettingsV1;
-  updateGraphicsSettings(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1;
-  resetGraphicsDefaults(): GraphicsSettingsV1;
-  setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'>;
-  setUnits(units: LoadUnit): void;
-}
-
 export interface WorkstationStore {
-  readonly physicsEpisode: PhysicsEpisodeController;
-  readonly transport: TimelineTransportController;
-  readonly viewportObserver: ViewportObserverController;
+  readonly physics: PhysicsController;
+  readonly playback: PlaybackController;
+  readonly camera: CameraController;
+  readonly overlays: SceneOverlaysController;
+  readonly viewport: ViewportController;
   readonly setupTabs: SetupTabsController;
   readonly excitationTabs: ExcitationTabsController;
   readonly oscilloscopeStack: OscilloscopeStackController;
-  readonly rigViewport: RigViewportController;
-  readonly graphicsSettings: GraphicsSettingsController;
   readonly sweep: SweepController;
 
   readonly workspaceMode: Accessor<WorkstationWorkspaceMode>;
   readonly leftBenchMode: Accessor<BenchLeftMode>;
-  readonly running: Accessor<boolean>;
-  readonly playbackRate: Accessor<PlaybackRate>;
-  readonly simTime: Accessor<number>;
-  readonly replaySession: Accessor<ReplaySessionInfo | null>;
   readonly staticFeatures: Accessor<StaticFeatures | null>;
-  readonly revisions: Accessor<RevisionToken>;
-  readonly physicsConfigHash: Accessor<string>;
-  readonly experimentConfigHash: Accessor<string>;
-  readonly warnings: Accessor<readonly ConfigWarning[]>;
   readonly shellReady: Accessor<boolean>;
   readonly appReady: Accessor<boolean>;
   readonly bootError: Accessor<string | null>;
@@ -454,13 +447,6 @@ export interface WorkstationStore {
   setLeftBenchMode(mode: BenchLeftMode): void;
   markShellMounted(): void;
   bootWorker(): Promise<BackendReady>;
-  play(): Promise<void>;
-  pause(): Promise<void>;
-  toggleRunning(): Promise<void>;
-  stepFrame(direction: 'forward' | 'backward'): Promise<void>;
-  setPlaybackRate(rate: PlaybackRate): Promise<void>;
-  resetDynamics(): Promise<void>;
-
   runSelfTests(): Promise<SelfTestReport | null>;
   setSelfTestOpen(open: boolean): void;
   exportPoster(options?: { readonly download?: boolean }): Promise<PosterExportResult | null>;

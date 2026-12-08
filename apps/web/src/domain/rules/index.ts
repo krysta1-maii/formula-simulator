@@ -6,10 +6,11 @@ export {
   CRUISE_DEFAULT_SPEED_KPH,
   CRUISE_MIN_SPEED_KPH,
   TARGET_LAT_G_ACTIVE_EPS,
-  resolveRegimeSwitchPatch,
+  classifyBoundaryCondition,
+  normalizeBoundaryCondition,
+  resolveMotionPresetPatch,
   resolveSpeedInputPatch,
   resolveTargetLatGInputPatch,
-  resolveVenueSwitchPatch,
 } from './condition-trim';
 
 export {
@@ -52,7 +53,6 @@ export {
 
 export {
   PLAYBACK_RATE_MATCH_EPS,
-  cyclePlaybackRate,
   isPlaybackRateActive,
   stepPlaybackRate,
 } from './playback-rate';

@@ -2,18 +2,21 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CORE_FRAME_OFFSETS,
   FRAME_PAIR_WORD_COUNT,
+  PLAYBACK_RATES,
   SUBSYSTEM_IDS,
   SUBSYSTEM_REGISTRY,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  createTrackGeometrySnapshot,
+  compileTrackGeometrySnapshot,
+  createDefaultPhysicsInputV1,
   hasActiveExcitation,
-  type EpisodeBundleV1,
+  type EpisodeBundleV2,
   type EpisodeSolveRequest,
+  type PhysicsInputV1,
   type SubsystemId,
 } from '@fs01/protocol';
 import { createWorkstationStore } from '../src/app/composition/workstation';
-import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
+import type { StorageLike } from '../src/domain/persistence/storage';
 import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 import {
   BUILTIN_EXCITATION_PRESETS,
@@ -22,7 +25,6 @@ import {
   SKETCH_PLATE_PALETTE,
   SKETCH_PLATE_REGISTRY,
 } from '../src/domain/workstation';
-import type { StorageLike } from '../src/domain/persistence/storage';
 import {
   scheduleDeferredServiceWorkerRegistration,
   type DeferredSwRegistrationOptions,
@@ -32,9 +34,7 @@ function createSyntheticEpisodeHost(): EpisodeSolverHost {
   const buildTrack = (
     id: string,
     label: string,
-    spec: ReturnType<typeof createDefaultRigConfig>['spec'],
-    setup: ReturnType<typeof createDefaultRigConfig>['setup'],
-    condition: ReturnType<typeof createDefaultRigConfig>['condition'],
+    input: PhysicsInputV1,
     sampleCount: number,
   ) => {
     const framesF64 = new Float64Array(sampleCount * FRAME_PAIR_WORD_COUNT);
@@ -52,19 +52,16 @@ function createSyntheticEpisodeHost(): EpisodeSolverHost {
       id,
       label,
       sampleCount,
-      activeDurationS: sampleCount > 1 ? 0.6 : 0,
+      activeExcitationDurationS: sampleCount > 1 ? 0.6 : 0,
       totalDurationS: sampleCount > 1 ? (sampleCount - 1) * 0.01 : 0,
-      truncatedByStop: false,
+      terminationKind: sampleCount > 1 ? ('settled' as const) : ('steady_point' as const),
+      settlingTimeS: sampleCount > 1 ? 0.85 : null,
       truncatedDistanceM: null,
       divergedAtSample: null,
       failureReason: null,
       geometrySnapshot: {
-        ...createTrackGeometrySnapshot({
-          spec,
-          setup,
-          condition,
-        }),
-        configSnapshot: { ...createDefaultRigConfig(), spec, setup, condition },
+        ...compileTrackGeometrySnapshot(input),
+        inputSnapshot: input,
       },
       staticFeatures: null,
       summary: null,
@@ -75,11 +72,17 @@ function createSyntheticEpisodeHost(): EpisodeSolverHost {
 
   return {
     backendKind: 'custom',
+    evaluateFeasibilitySync: () => ({
+      feasible: true,
+      violations: [],
+      slices: [],
+      evalDurationMs: 0.1,
+    }),
     async solve(request: EpisodeSolveRequest) {
-      const dynamic = hasActiveExcitation(request.program);
+      const dynamic = hasActiveExcitation(request.excitation);
       const count = dynamic ? 101 : 1;
-      const bundle: EpisodeBundleV1 = {
-        version: 1,
+      const bundle: EpisodeBundleV2 = {
+        version: 2,
         episodeEpoch: request.episodeEpoch,
         sourceKind: 'live-experiment',
         mode: dynamic ? 'dynamic' : 'steady_trim',
@@ -91,7 +94,17 @@ function createSyntheticEpisodeHost(): EpisodeSolverHost {
         byteOffset: 0,
         byteLength: 0,
         tracks: request.tracks.map((tr) =>
-          buildTrack(tr.id, tr.label, tr.spec, tr.setup, request.condition, count),
+          buildTrack(
+            tr.id,
+            tr.label,
+            {
+              vehicle: tr.vehicle,
+              setup: tr.setup,
+              boundary: request.boundary,
+              excitation: request.excitation,
+            },
+            count,
+          ),
         ),
       };
       return {
@@ -105,10 +118,13 @@ function createSyntheticEpisodeHost(): EpisodeSolverHost {
       return { episodeEpoch, cancelled: true };
     },
     async decodeReplay(request) {
-      const def = createDefaultRigConfig();
-      const importedSetup = { ...def.setup, wheelRateF: 192 };
-      const bundle: EpisodeBundleV1 = {
-        version: 1,
+      const def = createDefaultPhysicsInputV1();
+      const importedInput: PhysicsInputV1 = {
+        ...def,
+        setup: { ...def.setup, torsionRateF: 2150 },
+      };
+      const bundle: EpisodeBundleV2 = {
+        version: 2,
         episodeEpoch: request.episodeEpoch,
         sourceKind: 'imported-file',
         mode: 'dynamic',
@@ -120,7 +136,7 @@ function createSyntheticEpisodeHost(): EpisodeSolverHost {
         byteOffset: 0,
         byteLength: 0,
         tracks: [
-          buildTrack('imported', request.fileName ?? 'Imported', def.spec, importedSetup, def.condition, 81),
+          buildTrack('imported', request.fileName ?? 'Imported', importedInput, 81),
         ],
       };
       return {
@@ -151,10 +167,54 @@ afterEach(async () => {
   }
 });
 
-describe('v0.9.0 WorkstationStore lightweight contract', () => {
-  it('exposes the 5 orthogonal domain controllers plus sweep & session lifecycle APIs', () => {
-    const store = createWorkstationStore({ storage: new MemoryStorage() });
+describe('v0.11.0 WorkstationStore lightweight contract', () => {
+  it('exposes the 3 orthogonal state machines + flat overlays + unified viewport without legacy duplicates', () => {
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: createSyntheticEpisodeHost(),
+      autoStart: false,
+    });
     activeStores.push(store);
+
+    expect(typeof store.physics.commitInput).toBe('function');
+    expect(typeof store.physics.patchSetup).toBe('function');
+    expect(typeof store.physics.patchBoundary).toBe('function');
+    expect(typeof store.physics.patchExcitation).toBe('function');
+    expect(typeof store.physics.cancelSolve).toBe('function');
+    expect(typeof store.physics.cloneImportedToEditable).toBe('function');
+    expect(typeof store.physics.exitImportedFile).toBe('function');
+    expect(store.physics.sourceKind()).toBe('live-experiment');
+
+    expect(typeof store.playback.play).toBe('function');
+    expect(typeof store.playback.pause).toBe('function');
+    expect(typeof store.playback.togglePlay).toBe('function');
+    expect(typeof store.playback.resetToStart).toBe('function');
+    expect(typeof store.playback.step).toBe('function');
+    expect(typeof store.playback.seekTime).toBe('function');
+    expect(typeof store.playback.seekAndPause).toBe('function');
+    expect(typeof store.playback.setLoop).toBe('function');
+    expect(typeof store.playback.setRate).toBe('function');
+    expect(typeof store.playback.setFocusTrack).toBe('function');
+    expect(store.playback.mode()).toBe('paused');
+
+    expect(typeof store.camera.driveToAnchor).toBe('function');
+    expect(typeof store.camera.setProjection).toBe('function');
+    expect(typeof store.camera.getAnchorState).toBe('function');
+    expect(typeof store.camera.reset).toBe('function');
+
+    expect(typeof store.overlays.setOverlay).toBe('function');
+    expect(typeof store.overlays.toggleOverlay).toBe('function');
+    expect(typeof store.overlays.patchOverlays).toBe('function');
+    expect(typeof store.overlays.resetOverlays).toBe('function');
+    expect(store.overlays.overlays().opaqueBody).toBe(true);
+
+    expect(typeof store.viewport.mountViewport).toBe('function');
+    expect(typeof store.viewport.hoverAt).toBe('function');
+    expect(typeof store.viewport.pickAt).toBe('function');
+    expect(typeof store.viewport.setGraphicsPreset).toBe('function');
+    expect(typeof store.viewport.updateGraphicsSettings).toBe('function');
+    expect(store.viewport.camera).toBe(store.camera);
+    expect(store.viewport.overlays).toBe(store.overlays);
 
     expect(typeof store.setupTabs.openTab).toBe('function');
     expect(typeof store.setupTabs.closeTab).toBe('function');
@@ -162,61 +222,16 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     expect(typeof store.setupTabs.savePreset).toBe('function');
     expect(typeof store.setupTabs.getSketchPlate).toBe('function');
 
-    expect(typeof store.excitationTabs.updateCondition).toBe('function');
+    expect(typeof store.excitationTabs.updateBoundary).toBe('function');
     expect(typeof store.excitationTabs.openDimension).toBe('function');
-    expect(typeof store.excitationTabs.injectProgram).toBe('function');
     expect(typeof store.excitationTabs.applyPreset).toBe('function');
+    expect(typeof store.excitationTabs.clearExcitation).toBe('function');
 
     expect(typeof store.oscilloscopeStack.addLane).toBe('function');
     expect(typeof store.oscilloscopeStack.removeLane).toBe('function');
-    expect(typeof store.oscilloscopeStack.runPresetCompare).toBe('function');
+    expect(typeof store.oscilloscopeStack.setComparePresetIds).toBe('function');
     expect(typeof store.oscilloscopeStack.jumpToFlag).toBe('function');
     expect(typeof store.oscilloscopeStack.setBottomWidgetMode).toBe('function');
-
-    expect(typeof store.rigViewport.mountViewport).toBe('function');
-    expect(typeof store.rigViewport.hoverAt).toBe('function');
-    expect(typeof store.rigViewport.pickAt).toBe('function');
-    expect(typeof store.rigViewport.toggleVehicleSummary).toBe('function');
-    expect(typeof store.rigViewport.toggleLayersPopover).toBe('function');
-    expect(typeof store.rigViewport.setForceLayers).toBe('function');
-    expect(typeof store.rigViewport.setOverlayVisibility).toBe('function');
-    expect(typeof store.rigViewport.setCameraPreset).toBe('function');
-    expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
-    store.rigViewport.setCameraPreset('front');
-    expect(store.rigViewport.cameraPreset()).toBe('front');
-
-    expect(typeof store.graphicsSettings.setPreset).toBe('function');
-    expect(typeof store.graphicsSettings.updateSettings).toBe('function');
-    expect(typeof store.graphicsSettings.togglePanel).toBe('function');
-
-    expect(typeof store.physicsEpisode.solveNow).toBe('function');
-    expect(typeof store.physicsEpisode.cancelSolve).toBe('function');
-    expect(typeof store.physicsEpisode.setAutoSolve).toBe('function');
-    expect(typeof store.physicsEpisode.cloneImportedToEditable).toBe('function');
-    expect(typeof store.physicsEpisode.exitImportedFile).toBe('function');
-    expect(store.physicsEpisode.autoSolve()).toBe(true);
-    expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
-
-    expect(typeof store.transport.play).toBe('function');
-    expect(typeof store.transport.pause).toBe('function');
-    expect(typeof store.transport.togglePlay).toBe('function');
-    expect(typeof store.transport.resetToStart).toBe('function');
-    expect(typeof store.transport.step).toBe('function');
-    expect(typeof store.transport.seekTime).toBe('function');
-    expect(typeof store.transport.setLoop).toBe('function');
-    expect(typeof store.transport.setPlaybackRate).toBe('function');
-    expect(typeof store.transport.cyclePlaybackRate).toBe('function');
-    expect(typeof store.transport.setFocusTrack).toBe('function');
-    expect(store.transport.playState()).toBe('paused');
-    expect(store.replaySession()).toBeNull();
-
-    expect(typeof store.viewportObserver.setOverlayVisibility).toBe('function');
-    expect(typeof store.viewportObserver.setForceLayers).toBe('function');
-    expect(typeof store.viewportObserver.setOpaqueBody).toBe('function');
-    expect(typeof store.viewportObserver.toggleOpaqueBody).toBe('function');
-    expect(typeof store.viewportObserver.setCameraPreset).toBe('function');
-    expect(typeof store.viewportObserver.setCameraProjection).toBe('function');
-    expect(typeof store.viewportObserver.setViewportState).toBe('function');
 
     expect(typeof store.sweep.startSweep).toBe('function');
     expect(typeof store.setWorkspaceMode).toBe('function');
@@ -226,6 +241,17 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     expect(typeof store.runSelfTests).toBe('function');
     expect(typeof store.exportPoster).toBe('function');
     expect(typeof store.dispose).toBe('function');
+
+    const raw = store as unknown as Record<string, unknown>;
+    expect('rigViewport' in raw).toBe(false);
+    expect('viewportObserver' in raw).toBe(false);
+    expect('running' in raw).toBe(false);
+    expect('simTime' in raw).toBe(false);
+    expect('playbackRate' in raw).toBe(false);
+    expect('frozenAtFlag' in raw).toBe(false);
+    expect('autoSolve' in (store.physics as unknown as Record<string, unknown>)).toBe(false);
+    expect('isDirty' in (store.physics as unknown as Record<string, unknown>)).toBe(false);
+    expect('solveNow' in (store.physics as unknown as Record<string, unknown>)).toBe(false);
   });
 
   it('registers all 11 SubsystemIds and maps every subsystem to a warm-white sketch plate', () => {
@@ -246,25 +272,29 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
       drawingCodes.add(plate.drawingCode);
     }
 
-    const store = createWorkstationStore({ storage: new MemoryStorage() });
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: createSyntheticEpisodeHost(),
+      autoStart: false,
+    });
     activeStores.push(store);
     expect(store.setupTabs.availableSubsystems.map((s) => s.id)).toEqual([...SUBSYSTEM_IDS]);
   });
 
   it('provides independent built-in Vehicle Tuning and Excitation Program preset libraries', () => {
-    expect(BUILTIN_VEHICLE_PRESETS.length).toBeGreaterThanOrEqual(4);
-    expect(BUILTIN_EXCITATION_PRESETS.length).toBeGreaterThanOrEqual(4);
+    expect(BUILTIN_VEHICLE_PRESETS.length).toBeGreaterThanOrEqual(5);
+    expect(BUILTIN_EXCITATION_PRESETS.length).toBeGreaterThanOrEqual(5);
 
     const vehicleIds = new Set(BUILTIN_VEHICLE_PRESETS.map((p) => p.id));
     const excIds = new Set(BUILTIN_EXCITATION_PRESETS.map((p) => p.id));
     expect(vehicleIds.size).toBe(BUILTIN_VEHICLE_PRESETS.length);
     expect(excIds.size).toBe(BUILTIN_EXCITATION_PRESETS.length);
 
-    for (const preset of BUILTIN_EXCITATION_PRESETS) {
-      expect(preset.condition.venue).toBe('rig');
-    }
-
-    const store = createWorkstationStore({ storage: new MemoryStorage() });
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: createSyntheticEpisodeHost(),
+      autoStart: false,
+    });
     activeStores.push(store);
     expect(store.setupTabs.presets().length).toBe(BUILTIN_VEHICLE_PRESETS.length);
     expect(store.excitationTabs.presets().length).toBe(BUILTIN_EXCITATION_PRESETS.length);
@@ -319,7 +349,7 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     handle.dispose();
   });
 
-  it('enforces v0.10.0 SteadyTrim play disable, manual autoSolve=false dirty state, multi-preset focus, imported clone/exit, and clearProgram', async () => {
+  it('enforces SteadyTrim T=0 play collapse, multi-preset focus, imported FS01RPL6 clone/exit, clearExcitation, and cross-machine isolation', async () => {
     const store = createWorkstationStore({
       storage: new MemoryStorage(),
       episodeSolver: createSyntheticEpisodeHost(),
@@ -328,69 +358,73 @@ describe('v0.9.0 WorkstationStore lightweight contract', () => {
     activeStores.push(store);
 
     await store.bootWorker();
-    expect(store.physicsEpisode.mode()).toBe('steady_trim');
-    expect(store.physicsEpisode.status()).toBe('ready');
-    expect(store.physicsEpisode.isDirty()).toBe(false);
-    expect(store.transport.durationS()).toBe(0);
+    expect(store.physics.mode()).toBe('steady_trim');
+    expect(store.physics.status()).toBe('ready');
+    expect(store.playback.durationS()).toBe(0);
 
-    store.transport.play();
-    expect(store.transport.playState()).toBe('paused');
+    expect(store.playback.play()).toBe(false);
+    expect(store.playback.mode()).toBe('paused');
 
-    store.physicsEpisode.setAutoSolve(false);
-    expect(store.physicsEpisode.autoSolve()).toBe(false);
-    await store.excitationTabs.applyPreset(BUILTIN_EXCITATION_PRESETS[0]!.id, { autoInject: false });
-    expect(store.physicsEpisode.isDirty()).toBe(true);
-    expect(store.physicsEpisode.status()).toBe('dirty');
+    store.excitationTabs.applyPreset(BUILTIN_EXCITATION_PRESETS[0]!.id);
+    await vi.waitFor(() => {
+      expect(store.physics.mode()).toBe('dynamic');
+      expect(store.physics.status()).toBe('ready');
+    });
+    expect(store.playback.durationS()).toBeCloseTo(1.0, 5);
 
-    await store.physicsEpisode.solveNow({ resetCursor: true, autoPlay: false });
-    expect(store.physicsEpisode.isDirty()).toBe(false);
-    expect(store.physicsEpisode.status()).toBe('ready');
-    expect(store.physicsEpisode.mode()).toBe('dynamic');
-    expect(store.transport.durationS()).toBeCloseTo(1.0, 5);
-
-    store.transport.step(5);
-    expect(store.transport.cursorSampleIndex()).toBe(5);
-    expect(store.transport.cursorTimeS()).toBeCloseTo(0.05, 5);
-    store.transport.setLoop(true);
-    expect(store.transport.loop()).toBe(true);
-    const nextRate = store.transport.cyclePlaybackRate();
-    expect(nextRate).not.toBe(1);
-    store.transport.resetToStart();
-    expect(store.transport.cursorSampleIndex()).toBe(0);
+    store.playback.pause();
+    store.playback.resetToStart();
+    store.playback.step(5);
+    expect(store.playback.cursorSampleIndex()).toBe(5);
+    expect(store.playback.cursorTimeS()).toBeCloseTo(0.05, 5);
+    store.playback.setLoop(true);
+    expect(store.playback.loop()).toBe(true);
+    store.playback.setRate(PLAYBACK_RATES[4]);
+    expect(store.playback.rate()).toBe(2);
+    store.playback.resetToStart();
+    expect(store.playback.cursorSampleIndex()).toBe(0);
 
     const compareIds = BUILTIN_VEHICLE_PRESETS.slice(0, 3).map((p) => p.id);
-    await store.oscilloscopeStack.runPresetCompare(compareIds);
-    expect(store.physicsEpisode.tracks().length).toBe(3);
-    expect(store.transport.focusTrackId()).toBe(compareIds[0]);
-    store.transport.setFocusTrack(compareIds[2]!);
-    expect(store.transport.focusTrackId()).toBe(compareIds[2]);
+    store.oscilloscopeStack.setComparePresetIds(compareIds);
+    await vi.waitFor(() => {
+      expect(store.physics.tracks().length).toBe(3);
+    });
+    expect(store.playback.focusTrackId()).toBe(compareIds[0]);
+    store.playback.setFocusTrack(compareIds[2]!);
+    expect(store.playback.focusTrackId()).toBe(compareIds[2]);
     store.oscilloscopeStack.clearPresetCompare();
-    await new Promise((r) => setTimeout(r, 20));
-    expect(store.physicsEpisode.tracks().length).toBe(1);
+    await vi.waitFor(() => {
+      expect(store.physics.tracks().length).toBe(1);
+    });
 
-    const fakeReplay = new TextEncoder().encode('FS01RPL5-CONTRACT-TEST');
+    const fakeReplay = new TextEncoder().encode('FS01RPL6-CONTRACT-TEST');
     await store.oscilloscopeStack.importReplayFile(fakeReplay, 'test-lap.fs01replay');
-    expect(store.physicsEpisode.sourceKind()).toBe('imported-file');
-    expect(store.physicsEpisode.importedFileName()).toBe('test-lap.fs01replay');
-    await store.physicsEpisode.exitImportedFile();
-    expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
+    expect(store.physics.sourceKind()).toBe('imported-file');
+    expect(store.physics.importedFileName()).toBe('test-lap.fs01replay');
+    store.physics.exitImportedFile();
+    expect(store.physics.sourceKind()).toBe('live-experiment');
 
     await store.oscilloscopeStack.importReplayFile(fakeReplay, 'clone-lap.fs01replay');
-    expect(store.physicsEpisode.sourceKind()).toBe('imported-file');
-    await store.physicsEpisode.cloneImportedToEditable();
-    expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
-    expect(store.setupTabs.setup().wheelRateF).toBe(192);
+    expect(store.physics.sourceKind()).toBe('imported-file');
+    store.physics.cloneImportedToEditable();
+    expect(store.physics.sourceKind()).toBe('live-experiment');
+    expect(store.setupTabs.setup().torsionRateF).toBe(2150);
 
-    store.physicsEpisode.setAutoSolve(true);
-    await store.excitationTabs.clearProgram();
-    expect(store.physicsEpisode.mode()).toBe('steady_trim');
-    expect(store.transport.durationS()).toBe(0);
-    expect(store.transport.playState()).toBe('paused');
+    store.excitationTabs.clearExcitation();
+    await vi.waitFor(() => {
+      expect(store.physics.mode()).toBe('steady_trim');
+    });
+    expect(store.playback.durationS()).toBe(0);
+    expect(store.playback.mode()).toBe('paused');
 
-    expect(store.viewportObserver.opaqueBody()).toBe(true);
-    store.viewportObserver.setOpaqueBody(false);
-    expect(store.viewportObserver.opaqueBody()).toBe(false);
-    store.viewportObserver.setCameraPreset('front');
-    expect(store.viewportObserver.cameraPreset()).toBe('front');
+    const poseBeforeOverlay = store.camera.poseSnapshot();
+    expect(store.overlays.overlays().opaqueBody).toBe(true);
+    store.overlays.setOverlay('opaqueBody', false);
+    expect(store.overlays.overlays().opaqueBody).toBe(false);
+    expect(store.camera.poseSnapshot()).toEqual(poseBeforeOverlay);
+
+    const overlaysBeforeSeek = store.overlays.overlays();
+    store.oscilloscopeStack.jumpToFlag(0);
+    expect(store.overlays.overlays()).toEqual(overlaysBeforeSeek);
   });
 });

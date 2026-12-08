@@ -1,29 +1,39 @@
 import {
   ProtocolException,
-  decodeEpisodeBundle,
+  validateFeasibilityEvalRequest,
+  validateFeasibilityReport,
+  validatePhysicsInput,
   validateSelfTestReport,
   type EpisodeCancelAck,
   type EpisodeDecodeReplayRequest,
+  type EpisodeExportReplayRequest,
   type EpisodeSolveRequest,
-  type RigConfigV3,
-  type SelfTestExpected,
+  type FeasibilityEvalRequest,
+  type FeasibilityReportV1,
+  type PhysicsInputV1,
+  type ReplayExportResult,
   type SelfTestReport,
 } from '@fs01/protocol';
 import {
   TauriNativeSweepRunner,
+  cancelEpisodeBundleTauri,
+  decodeEpisodeReplayTauri,
+  evaluateFeasibilityTauri,
+  exportEpisodeReplayTauri,
   isTauriDesktop,
   openNativeReplayFile,
   saveNativeBinaryFile,
   solveEpisodeBundleTauri,
-  tauriInvoke,
 } from '../../platform/desktop';
 import {
   createEpisodeWorkerClient,
+  decodeEpisodeReplayWasm,
+  evaluateFeasibilityWasm,
+  exportEpisodeReplayWasm,
   solveEpisodeBundleWasm,
   type EpisodeWorkerClient,
 } from '../../runtime/episode-client';
 import { getProductionBindings, type WasmBindings } from '../../runtime/wasm/adapter';
-import { decodeReplayContainerBytes } from '../../runtime/wasm/replay-codec';
 import type {
   EpisodeDecodeReplayHostResult,
   EpisodeSolveHostOptions,
@@ -53,7 +63,6 @@ export interface WorkstationEpisodeSolverHostOptions {
   readonly workerClient?: EpisodeWorkerClient;
   readonly bindings?: WasmBindings;
   readonly loadBindings?: () => Promise<WasmBindings>;
-  readonly initConfig?: RigConfigV3;
 }
 
 export function createWorkstationEpisodeSolverHost(
@@ -83,6 +92,7 @@ export function createWorkstationEpisodeSolverHost(
 
   let managedWorkerClient: EpisodeWorkerClient | null = null;
   const externalWorkerClient = options.workerClient ?? null;
+  let cachedBindings: WasmBindings | null = options.bindings ?? null;
   let bindingsPromise: Promise<WasmBindings> | null = options.bindings
     ? Promise.resolve(options.bindings)
     : null;
@@ -94,53 +104,31 @@ export function createWorkstationEpisodeSolverHost(
   const ensureWorkerClient = (): EpisodeWorkerClient => {
     if (externalWorkerClient) return externalWorkerClient;
     if (!managedWorkerClient) {
-      managedWorkerClient = createEpisodeWorkerClient({
-        ...(options.initConfig ? { initConfig: options.initConfig } : {}),
-      });
+      managedWorkerClient = createEpisodeWorkerClient();
     }
     return managedWorkerClient;
   };
 
   const ensureBindings = (): Promise<WasmBindings> => {
     if (!bindingsPromise) {
-      bindingsPromise = options.loadBindings
-        ? options.loadBindings()
-        : getProductionBindings();
+      bindingsPromise = (options.loadBindings ? options.loadBindings() : getProductionBindings())
+        .then((bindings) => {
+          cachedBindings = bindings;
+          return bindings;
+        })
+        .catch((error) => {
+          bindingsPromise = null;
+          throw error;
+        });
     }
     return bindingsPromise;
   };
 
-  const decodeReplayWasm = async (
-    request: EpisodeDecodeReplayRequest,
-  ): Promise<EpisodeDecodeReplayHostResult> => {
-    const started = performance.now();
-    const rawBytes = await decodeReplayContainerBytes(request.data);
-    const bindings = await ensureBindings();
-    const fs02 = bindings.decode_replay_to_episode_bundle(
-      rawBytes,
-      request.episodeEpoch,
-      request.fileName ?? null,
-    );
-    const bundle = decodeEpisodeBundle(fs02.slice().buffer);
-    const anyDiverged = bundle.tracks.some((t) => t.divergedAtSample !== null);
-    return {
-      episodeEpoch: bundle.episodeEpoch,
-      status: anyDiverged ? 'partial_diverged' : 'ready',
-      bundle,
-      solveDurationMs: Math.max(0, performance.now() - started),
-    };
-  };
-
-  const runSelfTestsWasm = async (
-    config: Partial<RigConfigV3>,
-    expected?: SelfTestExpected,
-  ): Promise<SelfTestReport> => {
+  const runSelfTestsWasm = async (input: PhysicsInputV1): Promise<SelfTestReport> => {
+    const validated = validatePhysicsInput(input);
     const started = performance.now();
     const bindings = await ensureBindings();
-    const rawJson = bindings.run_self_tests_for_config(
-      JSON.stringify(config),
-      expected ? JSON.stringify(expected) : null,
-    );
+    const rawJson = bindings.run_self_tests(JSON.stringify(validated), 500, 0);
     const parsed = JSON.parse(rawJson) as SelfTestReport;
     return validateSelfTestReport({
       ...parsed,
@@ -148,7 +136,7 @@ export function createWorkstationEpisodeSolverHost(
     });
   };
 
-  return {
+  const host: EpisodeSolverHost = {
     backendKind: useTauri ? 'tauri' : useWorker ? 'worker' : 'wasm',
 
     async solve(
@@ -236,7 +224,7 @@ export function createWorkstationEpisodeSolverHost(
       }
       if (useTauri) {
         try {
-          await tauriInvoke<boolean>('fs01_cancel_episode_bundle', { episodeEpoch });
+          await cancelEpisodeBundleTauri(episodeEpoch);
         } catch {
         }
         return { episodeEpoch, cancelled: true };
@@ -254,23 +242,63 @@ export function createWorkstationEpisodeSolverHost(
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
       }
-      if (useWorker || (useTauri && typeof Worker !== 'undefined')) {
+      if (useTauri) {
+        const started = performance.now();
+        const bundle = await decodeEpisodeReplayTauri(request);
+        const anyDiverged = bundle.tracks.some((t) => t.divergedAtSample !== null);
+        return {
+          episodeEpoch: bundle.episodeEpoch,
+          status: anyDiverged ? 'partial_diverged' : 'ready',
+          bundle,
+          solveDurationMs: Math.max(0, performance.now() - started),
+        };
+      }
+      if (useWorker) {
         return ensureWorkerClient().decodeReplay(request, timeoutMs);
       }
-      return decodeReplayWasm(request);
+      const bindings = await ensureBindings();
+      return decodeEpisodeReplayWasm(request, bindings);
     },
 
-    async runSelfTests(
-      config: Partial<RigConfigV3>,
-      expected?: SelfTestExpected,
-    ): Promise<SelfTestReport> {
+    async exportReplay(
+      request: EpisodeExportReplayRequest,
+      timeoutMs?: number,
+    ): Promise<ReplayExportResult> {
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
       }
-      if (useWorker || (useTauri && typeof Worker !== 'undefined')) {
-        return ensureWorkerClient().runSelfTests(config, expected);
+      if (useTauri) {
+        return exportEpisodeReplayTauri(request);
       }
-      return runSelfTestsWasm(config, expected);
+      if (useWorker) {
+        return ensureWorkerClient().exportReplay(request, timeoutMs);
+      }
+      const bindings = await ensureBindings();
+      return exportEpisodeReplayWasm(request, bindings);
+    },
+
+    async evaluateFeasibility(request: FeasibilityEvalRequest): Promise<FeasibilityReportV1> {
+      if (disposed) {
+        throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
+      }
+      if (useTauri) {
+        return evaluateFeasibilityTauri(request);
+      }
+      if (useWorker) {
+        return ensureWorkerClient().evaluateFeasibility(request);
+      }
+      const bindings = await ensureBindings();
+      return evaluateFeasibilityWasm(request, bindings);
+    },
+
+    async runSelfTests(input: PhysicsInputV1): Promise<SelfTestReport> {
+      if (disposed) {
+        throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
+      }
+      if (useWorker) {
+        return ensureWorkerClient().runSelfTests(input);
+      }
+      return runSelfTestsWasm(input);
     },
 
     async dispose(): Promise<void> {
@@ -280,9 +308,7 @@ export function createWorkstationEpisodeSolverHost(
       activeTauriEpoch = null;
       cancelledEpochs.clear();
       if (useTauri && pendingTauriEpoch !== null) {
-        await tauriInvoke<boolean>('fs01_cancel_episode_bundle', {
-          episodeEpoch: pendingTauriEpoch,
-        }).catch(() => undefined);
+        await cancelEpisodeBundleTauri(pendingTauriEpoch).catch(() => undefined);
       }
       if (managedWorkerClient) {
         const client = managedWorkerClient;
@@ -291,4 +317,22 @@ export function createWorkstationEpisodeSolverHost(
       }
     },
   };
+
+  if (cachedBindings) {
+    const syncHost = host as EpisodeSolverHost & {
+      evaluateFeasibilitySync: (request: FeasibilityEvalRequest) => FeasibilityReportV1;
+      computeInputHashSync: (input: PhysicsInputV1) => string;
+    };
+    syncHost.evaluateFeasibilitySync = (request: FeasibilityEvalRequest): FeasibilityReportV1 => {
+      const validated = validateFeasibilityEvalRequest(request);
+      const rawJson = cachedBindings!.evaluate_feasibility_and_slices(JSON.stringify(validated));
+      return validateFeasibilityReport(JSON.parse(rawJson));
+    };
+    syncHost.computeInputHashSync = (input: PhysicsInputV1): string => {
+      const validated = validatePhysicsInput(input);
+      return cachedBindings!.compute_input_hash(JSON.stringify(validated), 500, 0);
+    };
+  }
+
+  return host;
 }

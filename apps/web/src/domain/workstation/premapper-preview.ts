@@ -1,17 +1,18 @@
 import {
-  EXCITATION_PROGRAM_LIMITS,
-  type ConditionV3,
+  deriveWheelbase,
+  type BoundaryConditionV1,
   type CurveSegmentKind,
   type CurveSegmentV1,
   type DecoupledGripChannelV1,
   type ExcitationDomain,
-  type ExcitationProgramV1,
+  type ExcitationFunctionsV1,
   type PiecewiseCurveV1,
-  type SetupV3,
-  type SpecV3,
+  type SetupV1,
   type TireCompound,
+  type VehicleSpecV1,
   type WheelDispatchMode,
 } from '@fs01/protocol';
+import { EXCITATION_ENVELOPE_LIMITS } from '../machines/envelope';
 
 const GRAVITY = 9.80665;
 const DEG = Math.PI / 180;
@@ -25,7 +26,7 @@ const DRIVELINE_ROLL_RESIST = 0.012;
 const DRIVELINE_POWER_KNEE_RAD = 150.0;
 const PREMAPPER_DT = 1 / 500;
 const TABLE_STRIDE = 5;
-const PREMAPPER_MAX_DURATION_S = 60;
+const PREMAPPER_MAX_DURATION_S = EXCITATION_ENVELOPE_LIMITS.maxDurationS;
 
 interface CompoundParams {
   readonly gripScale: number;
@@ -34,7 +35,7 @@ interface CompoundParams {
 
 const COMPOUND_PARAMS: Readonly<Record<TireCompound, CompoundParams>> = Object.freeze({
   C1: Object.freeze({ gripScale: 0.88, kLoad: 0.11 }),
-  C3: Object.freeze({ gripScale: 1.00, kLoad: 0.13 }),
+  C3: Object.freeze({ gripScale: 1.0, kLoad: 0.13 }),
   C5: Object.freeze({ gripScale: 1.14, kLoad: 0.15 }),
   Inter: Object.freeze({ gripScale: 0.78, kLoad: 0.09 }),
 });
@@ -125,7 +126,7 @@ export function evaluateCurveSegment(
       const cycles = clamp(
         Number.isFinite(segment.cycles) ? segment.cycles! : 4,
         0.5,
-        EXCITATION_PROGRAM_LIMITS.maxCycles,
+        EXCITATION_ENVELOPE_LIMITS.maxCycles,
       );
       const freq = cycles / span;
       const ramp = Math.min(0.5 / Math.max(freq, 0.5 / span), span * 0.25);
@@ -153,12 +154,12 @@ export function evaluateCurveSegment(
       const f0 = clamp(
         Number.isFinite(segment.freqStart) ? segment.freqStart! : 1,
         0,
-        EXCITATION_PROGRAM_LIMITS.maxFreq,
+        EXCITATION_ENVELOPE_LIMITS.maxFreq,
       );
       const f1 = clamp(
         Number.isFinite(segment.freqEnd) ? segment.freqEnd! : 8,
         0,
-        EXCITATION_PROGRAM_LIMITS.maxFreq,
+        EXCITATION_ENVELOPE_LIMITS.maxFreq,
       );
       const ramp = Math.min(0.2, span * 0.15);
       const env = taperWindow(tau, span, ramp);
@@ -336,7 +337,7 @@ export function addCurveKeyframe(
   y: number,
   limits: CurveEditLimits,
 ): PiecewiseCurveV1 {
-  if (curve.keyframes.length >= EXCITATION_PROGRAM_LIMITS.maxKeyframes) {
+  if (curve.keyframes.length >= EXCITATION_ENVELOPE_LIMITS.maxKeyframes) {
     return clonePiecewiseCurve(curve);
   }
   const minGap = limits.minGapX ?? Math.max(1e-3, (limits.maxX - limits.minX) * 0.005);
@@ -452,11 +453,11 @@ function tirePeakForce(
   const spec = COMPOUND_PARAMS[compound] ?? COMPOUND_PARAMS.C3;
   const muBase = Number.isFinite(surfaceGrip) ? Math.max(0.05, surfaceGrip) : 1.4;
   const widthRatio = Number.isFinite(tireWidth) && tireWidth > 0.1
-    ? clamp(tireWidth / TIRE_WIDTH_REF, 0.70, 1.65)
+    ? clamp(tireWidth / TIRE_WIDTH_REF, 0.7, 1.65)
     : 1.0;
   const nRef = TIRE_N_REF * widthRatio;
   const nRatio = Math.max(normalN, TIRE_MIN_LOAD_RATIO * nRef) / nRef;
-  const muEff = clamp(muBase * spec.gripScale * Math.pow(nRatio, -spec.kLoad), 0.15, 2.80);
+  const muEff = clamp(muBase * spec.gripScale * Math.pow(nRatio, -spec.kLoad), 0.15, 2.8);
   return normalN * muEff;
 }
 
@@ -473,7 +474,7 @@ function evalGripAtX(
     if (!curve) continue;
     const coord = i < 2 ? xFront : xRear;
     if (coord < 0) continue;
-    scales[i] = evaluatePiecewiseCurve(curve, coord, EXCITATION_PROGRAM_LIMITS.gripScale).y;
+    scales[i] = evaluatePiecewiseCurve(curve, coord, EXCITATION_ENVELOPE_LIMITS.gripScale).y;
   }
   return scales;
 }
@@ -484,22 +485,18 @@ export type DistanceMapTermination =
   | 'truncated_by_time_limit';
 
 export function effectiveInitialSpeedKph(
-  condition: Pick<ConditionV3, 'regime' | 'speedKph'>,
+  boundary: Pick<BoundaryConditionV1, 'speedKph'>,
 ): number {
-  if (
-    condition.regime === 'static'
-    || !Number.isFinite(condition.speedKph)
-    || condition.speedKph <= 0.1
-  ) {
+  if (!Number.isFinite(boundary.speedKph) || boundary.speedKph <= 0.1) {
     return 0;
   }
-  return condition.speedKph;
+  return boundary.speedKph;
 }
 
 export function effectiveSpeedHold(
-  condition: Pick<ConditionV3, 'regime' | 'speedKph' | 'speedHold'>,
+  boundary: Pick<BoundaryConditionV1, 'speedKph' | 'speedHold'>,
 ): boolean {
-  return Boolean(condition.speedHold) && effectiveInitialSpeedKph(condition) > 0.1;
+  return Boolean(boundary.speedHold) && effectiveInitialSpeedKph(boundary) > 0.1;
 }
 
 export interface PremapperPreviewSample {
@@ -512,10 +509,9 @@ export interface ExcitationPreviewEstimate {
   readonly domain: ExcitationDomain;
   readonly span: number;
   readonly targetDistanceM: number;
-  readonly tailDurationS: number;
-  readonly effectiveTailDurationS: number;
   readonly activeDurationS: number;
-  readonly totalDurationS: number;
+  readonly maxDecayTailS: number;
+  readonly maxEstimatedDurationS: number;
   readonly reachedDistanceM: number;
   readonly coveredSpanM: number;
   readonly uncoveredSpanStartM: number | null;
@@ -533,30 +529,39 @@ export interface ExcitationPreviewEstimate {
 }
 
 export function estimateExcitationPreview(
-  program: ExcitationProgramV1,
-  condition: ConditionV3,
-  spec: SpecV3,
-  setup: SetupV3,
+  excitation: ExcitationFunctionsV1,
+  boundary: BoundaryConditionV1,
+  vehicle: VehicleSpecV1,
+  setup: SetupV1,
 ): ExcitationPreviewEstimate {
+  const maxSpan = excitation.domain === 'time_t'
+    ? EXCITATION_ENVELOPE_LIMITS.maxTimeSpanS
+    : EXCITATION_ENVELOPE_LIMITS.maxDistanceSpanM;
   const span = clamp(
-    Number.isFinite(program.span) ? program.span : (program.domain === 'distance_x' ? 100 : 4),
-    EXCITATION_PROGRAM_LIMITS.minSpan,
-    EXCITATION_PROGRAM_LIMITS.maxSpan,
+    Number.isFinite(excitation.span) ? excitation.span : (excitation.domain === 'distance_x' ? 100 : 4),
+    EXCITATION_ENVELOPE_LIMITS.minSpan,
+    maxSpan,
   );
-  const tailDurationS = clamp(
-    Number.isFinite(program.tailDurationS) ? program.tailDurationS : 0.6,
-    0,
-    EXCITATION_PROGRAM_LIMITS.maxTailDurationS,
-  );
-  const v0Kph = effectiveInitialSpeedKph(condition);
+  const v0Kph = effectiveInitialSpeedKph(boundary);
   const v0 = v0Kph / 3.6;
-  const speedHoldEnabled = effectiveSpeedHold(condition);
-  const wheelbase = clamp(Number.isFinite(spec.wheelbase) ? spec.wheelbase : 3.4, 2.5, 4.2);
+  const speedHoldEnabled = effectiveSpeedHold(boundary);
+  const derivedWb = deriveWheelbase(vehicle);
+  const wheelbase = clamp(
+    derivedWb !== null && Number.isFinite(derivedWb) ? derivedWb : 3.4,
+    2.5,
+    4.2,
+  );
 
-  if (program.domain === 'time_t') {
+  if (excitation.domain === 'time_t') {
     const activeDurationS = Math.min(span, PREMAPPER_MAX_DURATION_S);
-    const totalDurationS = Math.min(activeDurationS + tailDurationS, PREMAPPER_MAX_DURATION_S);
-    const effectiveTailDurationS = Math.max(0, totalDurationS - activeDurationS);
+    const maxDecayTailS = Math.min(
+      EXCITATION_ENVELOPE_LIMITS.maxDecayTailS,
+      Math.max(0, PREMAPPER_MAX_DURATION_S - activeDurationS),
+    );
+    const maxEstimatedDurationS = Math.min(
+      activeDurationS + maxDecayTailS,
+      PREMAPPER_MAX_DURATION_S,
+    );
     const truncatedByTimeLimit = span > PREMAPPER_MAX_DURATION_S;
     const reachedDistanceM = v0 * activeDurationS;
     const sampleCount = 32;
@@ -569,10 +574,9 @@ export function estimateExcitationPreview(
       domain: 'time_t',
       span,
       targetDistanceM: reachedDistanceM,
-      tailDurationS,
-      effectiveTailDurationS,
       activeDurationS,
-      totalDurationS,
+      maxDecayTailS,
+      maxEstimatedDurationS,
       reachedDistanceM,
       coveredSpanM: reachedDistanceM,
       uncoveredSpanStartM: null,
@@ -603,28 +607,46 @@ export function estimateExcitationPreview(
     };
   }
 
-  const dryMass = clamp(Number.isFinite(spec.dryMass) ? spec.dryMass : 798, 450, 1200);
+  const dryMass = clamp(Number.isFinite(vehicle.dryMass) ? vehicle.dryMass : 798, 450, 1200);
   const fuelMass = clamp(Number.isFinite(setup.fuelMass) ? setup.fuelMass : 0, 0, 110);
   const mass = dryMass + fuelMass;
-  const wheelRadius = Number.isFinite(spec.wheelRadius) && spec.wheelRadius > 0.05 ? spec.wheelRadius : 0.355;
-  const tireWidthF = Number.isFinite(spec.tireWidthF) && spec.tireWidthF > 0.1 ? spec.tireWidthF : 0.28;
-  const tireWidthR = Number.isFinite(spec.tireWidthR) && spec.tireWidthR > 0.1 ? spec.tireWidthR : 0.375;
-  const frontWeightShare = clamp(Number.isFinite(setup.frontWeightPct) ? setup.frontWeightPct : 45.5, 40, 55) / 100;
+  const wheelRadius =
+    Number.isFinite(vehicle.wheelRadius) && vehicle.wheelRadius > 0.05 ? vehicle.wheelRadius : 0.355;
+  const tireWidthF =
+    Number.isFinite(vehicle.tireWidthF) && vehicle.tireWidthF > 0.1 ? vehicle.tireWidthF : 0.28;
+  const tireWidthR =
+    Number.isFinite(vehicle.tireWidthR) && vehicle.tireWidthR > 0.1 ? vehicle.tireWidthR : 0.375;
+  const frontWeightShare =
+    clamp(Number.isFinite(setup.frontWeightPct) ? setup.frontWeightPct : 45.5, 40, 55) / 100;
   const rearWeightShare = 1 - frontWeightShare;
-  const maxDriveTorque = Math.max(0, Number.isFinite(spec.maxDriveTorque) ? spec.maxDriveTorque : 4200);
-  const maxBrakeTorque = Math.max(0, Number.isFinite(spec.maxBrakeTorque) ? spec.maxBrakeTorque : 14000);
-  const frontBrakeShare = clamp(Number.isFinite(setup.brakeBias) ? setup.brakeBias : 56, 48, 68) / 100;
+  const maxDriveTorque = Math.max(
+    0,
+    Number.isFinite(vehicle.maxDriveTorque) ? vehicle.maxDriveTorque : 4200,
+  );
+  const maxBrakeTorque = Math.max(
+    0,
+    Number.isFinite(vehicle.maxBrakeTorque) ? vehicle.maxBrakeTorque : 14000,
+  );
+  const frontBrakeShare =
+    clamp(Number.isFinite(setup.brakeBias) ? setup.brakeBias : 56, 48, 68) / 100;
   const rearBrakeShare = 1 - frontBrakeShare;
 
-  const refClA = clamp(Number.isFinite(spec.aeroRefClA) ? spec.aeroRefClA : 3.6, 1, 6);
-  const refCdA = clamp(Number.isFinite(spec.aeroRefCdA) ? spec.aeroRefCdA : 1.1, 0.4, 2);
+  const refClA = clamp(Number.isFinite(vehicle.aeroRefClA) ? vehicle.aeroRefClA : 3.6, 1, 6);
+  const refCdA = clamp(Number.isFinite(vehicle.aeroRefCdA) ? vehicle.aeroRefCdA : 1.1, 0.4, 2);
   const wing = clamp(Number.isFinite(setup.aeroLevel) ? setup.aeroLevel : 65, 0, 100) / 100;
   const clA = refClA * wing;
   const cdA = refCdA * (AERO_BASE_DRAG_SHARE + AERO_WING_DRAG_SHARE * wing);
-  const aeroBalancePct = clamp(Number.isFinite(setup.aeroBalance) ? setup.aeroBalance : 44, 38, 52);
+  const aeroBalancePct = clamp(
+    Number.isFinite(setup.aeroBalance) ? setup.aeroBalance : 44,
+    38,
+    52,
+  );
 
-  const slopeRad = (Number.isFinite(condition.slope) ? condition.slope : 0) * DEG;
-  const surfaceGrip = Math.max(0.05, Number.isFinite(condition.surfaceGrip) ? condition.surfaceGrip : 1.4);
+  const slopeRad = (Number.isFinite(boundary.slopeDeg) ? boundary.slopeDeg : 0) * DEG;
+  const surfaceGrip = Math.max(
+    0.05,
+    Number.isFinite(boundary.surfaceGrip) ? boundary.surfaceGrip : 1.4,
+  );
   const sinSlope = Math.sin(slopeRad);
   const cosSlope = Math.cos(slopeRad);
   const fGravX = -mass * GRAVITY * sinSlope;
@@ -634,7 +656,7 @@ export function estimateExcitationPreview(
   const positions: number[] = [0];
   const velocities: number[] = [v0];
 
-  const extendForRearAxle = Boolean(program.road || program.grip);
+  const extendForRearAxle = Boolean(excitation.road || excitation.grip);
   const targetDistance = extendForRearAxle ? span + wheelbase : span;
 
   let t = 0;
@@ -645,18 +667,22 @@ export function estimateExcitationPreview(
   const maxSteps = Math.round(PREMAPPER_MAX_DURATION_S / PREMAPPER_DT);
 
   for (let step = 1; step <= maxSteps; step += 1) {
-    const throttleCmd = program.driver?.throttle
-      ? evaluatePiecewiseCurve(program.driver.throttle, x, EXCITATION_PROGRAM_LIMITS.throttle).y
+    const throttleCmd = excitation.driver?.throttle
+      ? evaluatePiecewiseCurve(excitation.driver.throttle, x, EXCITATION_ENVELOPE_LIMITS.throttle).y
       : 0;
-    const brakeCmd = program.driver?.brake
-      ? evaluatePiecewiseCurve(program.driver.brake, x, EXCITATION_PROGRAM_LIMITS.brake).y
+    const brakeCmd = excitation.driver?.brake
+      ? evaluatePiecewiseCurve(excitation.driver.brake, x, EXCITATION_ENVELOPE_LIMITS.brake).y
       : 0;
-    const gripScales = evalGripAtX(program.grip, x, wheelbase);
-    const clScale = program.aero?.clScale
-      ? evaluatePiecewiseCurve(program.aero.clScale, x, EXCITATION_PROGRAM_LIMITS.clScale).y
+    const gripScales = evalGripAtX(excitation.grip, x, wheelbase);
+    const clScale = excitation.aero?.clScale
+      ? evaluatePiecewiseCurve(excitation.aero.clScale, x, EXCITATION_ENVELOPE_LIMITS.clScale).y
       : 1;
-    const copDeltaPct = program.aero?.copDeltaPct
-      ? evaluatePiecewiseCurve(program.aero.copDeltaPct, x, EXCITATION_PROGRAM_LIMITS.copDeltaPct).y
+    const copDeltaPct = excitation.aero?.copDeltaPct
+      ? evaluatePiecewiseCurve(
+          excitation.aero.copDeltaPct,
+          x,
+          EXCITATION_ENVELOPE_LIMITS.copDeltaPct,
+        ).y
       : 0;
 
     const qBar = 0.5 * AERO_RHO * v * v;
@@ -665,18 +691,45 @@ export function estimateExcitationPreview(
     const aeroFrontShare = clamp((aeroBalancePct + copDeltaPct) / 100, 0.15, 0.85);
     const aeroRearShare = 1 - aeroFrontShare;
 
-    const nFrontEach = Math.max(0, 0.5 * (staticNormalTotal * frontWeightShare + downforce * aeroFrontShare));
-    const nRearEach = Math.max(0, 0.5 * (staticNormalTotal * rearWeightShare + downforce * aeroRearShare));
+    const nFrontEach = Math.max(
+      0,
+      0.5 * (staticNormalTotal * frontWeightShare + downforce * aeroFrontShare),
+    );
+    const nRearEach = Math.max(
+      0,
+      0.5 * (staticNormalTotal * rearWeightShare + downforce * aeroRearShare),
+    );
 
-    const peakFl = tirePeakForce(nFrontEach, surfaceGrip * gripScales[0], setup.tireCompound, tireWidthF);
-    const peakFr = tirePeakForce(nFrontEach, surfaceGrip * gripScales[1], setup.tireCompound, tireWidthF);
-    const peakRl = tirePeakForce(nRearEach, surfaceGrip * gripScales[2], setup.tireCompound, tireWidthR);
-    const peakRr = tirePeakForce(nRearEach, surfaceGrip * gripScales[3], setup.tireCompound, tireWidthR);
+    const peakFl = tirePeakForce(
+      nFrontEach,
+      surfaceGrip * gripScales[0],
+      setup.tireCompound,
+      tireWidthF,
+    );
+    const peakFr = tirePeakForce(
+      nFrontEach,
+      surfaceGrip * gripScales[1],
+      setup.tireCompound,
+      tireWidthF,
+    );
+    const peakRl = tirePeakForce(
+      nRearEach,
+      surfaceGrip * gripScales[2],
+      setup.tireCompound,
+      tireWidthR,
+    );
+    const peakRr = tirePeakForce(
+      nRearEach,
+      surfaceGrip * gripScales[3],
+      setup.tireCompound,
+      tireWidthR,
+    );
     const fPeakRear = peakRl + peakRr;
 
     const fRoll = v > 0.05 ? DRIVELINE_ROLL_RESIST * (staticNormalTotal + downforce) : 0;
     const omegaEst = v / wheelRadius;
-    const powerFactor = omegaEst > DRIVELINE_POWER_KNEE_RAD ? DRIVELINE_POWER_KNEE_RAD / omegaEst : 1;
+    const powerFactor =
+      omegaEst > DRIVELINE_POWER_KNEE_RAD ? DRIVELINE_POWER_KNEE_RAD / omegaEst : 1;
     const maxDriveForce = (maxDriveTorque * powerFactor) / wheelRadius;
 
     let throttleEff = throttleCmd;
@@ -755,8 +808,14 @@ export function estimateExcitationPreview(
     ? 'reached_target'
     : (truncatedByStop ? 'truncated_by_stop' : 'truncated_by_time_limit');
   const activeDurationS = Math.min(t, PREMAPPER_MAX_DURATION_S);
-  const totalDurationS = Math.min(activeDurationS + tailDurationS, PREMAPPER_MAX_DURATION_S);
-  const effectiveTailDurationS = Math.max(0, totalDurationS - activeDurationS);
+  const maxDecayTailS = Math.min(
+    EXCITATION_ENVELOPE_LIMITS.maxDecayTailS,
+    Math.max(0, PREMAPPER_MAX_DURATION_S - activeDurationS),
+  );
+  const maxEstimatedDurationS = Math.min(
+    activeDurationS + maxDecayTailS,
+    PREMAPPER_MAX_DURATION_S,
+  );
   const coveredSpanM = Math.min(span, x);
   const uncoveredSpanStartM = termination === 'reached_target' ? null : x;
 
@@ -770,10 +829,9 @@ export function estimateExcitationPreview(
     domain: 'distance_x',
     span,
     targetDistanceM: targetDistance,
-    tailDurationS,
-    effectiveTailDurationS,
     activeDurationS,
-    totalDurationS,
+    maxDecayTailS,
+    maxEstimatedDurationS,
     reachedDistanceM: x,
     coveredSpanM,
     uncoveredSpanStartM,

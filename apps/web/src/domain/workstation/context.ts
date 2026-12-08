@@ -1,15 +1,16 @@
 import { createContext, useContext } from 'solid-js';
 import type {
+  CameraController,
   ExcitationTabsController,
-  GraphicsSettingsController,
   OscilloscopeStackController,
-  PhysicsEpisodeController,
-  RigViewportController,
+  PhysicsController,
+  PlaybackController,
+  SceneOverlaysController,
   SetupTabsController,
-  TimelineTransportController,
-  ViewportObserverController,
+  ViewportController,
   WorkstationStore,
 } from './types';
+import type { SweepController } from '../sweep/controller';
 
 export const WorkstationContext = createContext<WorkstationStore | null>(null);
 
@@ -21,16 +22,24 @@ export function useWorkstation(): WorkstationStore {
   return store;
 }
 
-export function usePhysicsEpisode(): PhysicsEpisodeController {
-  return useWorkstation().physicsEpisode;
+export function usePhysics(): PhysicsController {
+  return useWorkstation().physics;
 }
 
-export function useTimelineTransport(): TimelineTransportController {
-  return useWorkstation().transport;
+export function usePlayback(): PlaybackController {
+  return useWorkstation().playback;
 }
 
-export function useViewportObserver(): ViewportObserverController {
-  return useWorkstation().viewportObserver;
+export function useCamera(): CameraController {
+  return useWorkstation().camera;
+}
+
+export function useSceneOverlays(): SceneOverlaysController {
+  return useWorkstation().overlays;
+}
+
+export function useViewport(): ViewportController {
+  return useWorkstation().viewport;
 }
 
 export function useSetupTabs(): SetupTabsController {
@@ -45,10 +54,6 @@ export function useOscilloscopeStack(): OscilloscopeStackController {
   return useWorkstation().oscilloscopeStack;
 }
 
-export function useRigViewport(): RigViewportController {
-  return useWorkstation().rigViewport;
-}
-
-export function useGraphicsSettings(): GraphicsSettingsController {
-  return useWorkstation().graphicsSettings;
+export function useSweep(): SweepController {
+  return useWorkstation().sweep;
 }

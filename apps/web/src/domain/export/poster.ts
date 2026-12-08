@@ -1,4 +1,9 @@
-import type { LoadUnit, RigConfigV3, StaticFeatures } from '@fs01/protocol';
+import {
+  classifyBoundaryCondition,
+  type LoadUnit,
+  type PhysicsInputV1,
+  type StaticFeatures,
+} from '@fs01/protocol';
 import { APP_VERSION } from '../persistence/defaults';
 import { GRAVITY, formatLoad } from '../format';
 import type { FileSink } from '../ports/file-sink';
@@ -35,7 +40,7 @@ export interface PosterExportOptions {
   readonly source: CanvasImageSource;
   readonly sourceWidth: number;
   readonly sourceHeight: number;
-  readonly config: RigConfigV3;
+  readonly input: PhysicsInputV1;
   readonly units?: LoadUnit;
   readonly staticFeatures: StaticFeatures | null;
   readonly telemetry: PosterTelemetrySnapshot;
@@ -158,10 +163,11 @@ export async function exportEngineeringPoster(
     ctx.lineWidth = Math.max(1, 1.2 * scale);
     ctx.stroke();
 
-    const { spec, setup, condition, view } = options.config;
-    const units = options.units ?? view.units;
+    const { vehicle, setup, boundary } = options.input;
+    const units: LoadUnit = options.units ?? 'N';
     const { telemetry, staticFeatures } = options;
-    const totalMass = spec.dryMass + setup.fuelMass;
+    const totalMass = vehicle.dryMass + setup.fuelMass;
+    const motionClass = classifyBoundaryCondition(boundary).toUpperCase();
     const lx = cardX + 18 * scale;
     let ly = cardY + 28 * scale;
     const lineStep = 21 * scale;
@@ -174,7 +180,7 @@ export async function exportEngineeringPoster(
     ctx.fillStyle = palette.accent;
     ctx.font = `600 ${Math.round(11 * scale)}px ui-monospace, monospace`;
     ctx.fillText(
-      `${spec.chassisPreset.toUpperCase()} · ${condition.venue.toUpperCase()} · ${condition.regime.toUpperCase()} · t=${telemetry.simTime.toFixed(2)}s`,
+      `F1-2026 · ${motionClass} · μ=${boundary.surfaceGrip.toFixed(2)} · t=${telemetry.simTime.toFixed(2)}s`,
       lx,
       ly,
       maxTextW,
@@ -191,12 +197,10 @@ export async function exportEngineeringPoster(
     );
 
     ly += lineStep;
-    ctx.fillText(
-      `SPR F/R ${setup.wheelRateF.toFixed(0)}/${setup.wheelRateR.toFixed(0)} N/mm · ARB ${setup.arbFront.toFixed(0)}/${setup.arbRear.toFixed(0)}%`,
-      lx,
-      ly,
-      maxTextW,
-    );
+    const suspText = staticFeatures
+      ? `WR F/R ${staticFeatures.wheelRateNPerMm.front.toFixed(0)}/${staticFeatures.wheelRateNPerMm.rear.toFixed(0)} N/mm · TB ${setup.torsionRateF.toFixed(0)}/${setup.torsionRateR.toFixed(0)} N·m/rad`
+      : `TB F/R ${setup.torsionRateF.toFixed(0)}/${setup.torsionRateR.toFixed(0)} N·m/rad · ARB ${setup.arbRateF.toFixed(0)}/${setup.arbRateR.toFixed(0)}`;
+    ctx.fillText(suspText, lx, ly, maxTextW);
 
     ly += lineStep;
     ctx.fillText(

@@ -2,30 +2,31 @@ import { readFileSync } from 'node:fs';
 import { MessageChannel } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import {
-  FS01_REPLAY_MAGIC_BYTES, GZIP_MAGIC_BYTES, PhysicsWorkerClient,
-  TELEMETRY_SAMPLE_OFFSETS, TELEMETRY_SAMPLE_WORD_COUNT, detectReplayContainerFormat,
-  validateReplayExportResult, validateReplaySeriesData, validateSelfTestReport,
+  FS01_REPLAY_MAGIC_BYTES,
+  GZIP_MAGIC_BYTES,
+  PROTOCOL_VERSION,
+  PhysicsWorkerClient,
+  createEmptyExcitationFunctions,
+  decodeEpisodeBundle,
+  detectReplayContainerFormat,
+  validateFeasibilityReport,
+  validateReplayExportResult,
+  validateSelfTestReport,
   validateStaticFeatures,
-  type TransportPreference, type WorkerEndpoint, type WorkerResponse,
+  type EpisodeSolveComplete,
+  type WorkerEndpoint,
+  type WorkerResponse,
 } from '@fs01/protocol';
-import { makeConfig } from '../../../packages/protocol/test/fixtures';
+import { makePhysicsInput } from '../../../packages/protocol/test/fixtures';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
-import { registerPooledSweepResult } from '../src/runtime/worker-client';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
 import { compressDeterministicGzip, decompressGzipBounded } from '../src/runtime/wasm/replay-codec';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
-  '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,
+  '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm',
+  import.meta.url,
 )));
 const bindingsPromise = instantiateWasmBindings(wasmBytes);
-
-async function waitUntil(condition: () => boolean, timeoutMs = 5000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!condition()) {
-    if (Date.now() >= deadline) throw new Error('Timed out waiting for condition');
-    await new Promise<void>((resolve) => setTimeout(resolve, 2));
-  }
-}
 
 interface Harness {
   client: PhysicsWorkerClient;
@@ -35,7 +36,7 @@ interface Harness {
   cleanup(): Promise<void>;
 }
 
-async function createRealHarness(transport: TransportPreference = 'transferable'): Promise<Harness> {
+async function createRealHarness(): Promise<Harness> {
   const channel = new MessageChannel();
   const workerTransfers: Array<{ type: WorkerResponse['type']; transferCount: number }> = [];
   const workerHost: WorkerHost = {
@@ -67,7 +68,6 @@ async function createRealHarness(transport: TransportPreference = 'transferable'
   const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindingsPromise });
   const runtime = new PhysicsWorkerRuntime(workerHost, adapter);
   const client = new PhysicsWorkerClient(clientEndpoint, {
-    crossOriginIsolated: transport === 'shared',
     requestTimeoutMs: 15_000,
   });
 
@@ -88,586 +88,129 @@ async function createRealHarness(transport: TransportPreference = 'transferable'
   };
 }
 
-describe('Phase R4-0 v5.3 Worker runtime & real WASM integration', () => {
-  it('populates and updates staticFeatures on BackendReady and ConfigAck', async () => {
-    const h = await createRealHarness('transferable');
+describe('v0.11.0 Worker runtime & real WASM end-to-end integration', () => {
+  it('computes StaticFeatures inside EpisodeBundleV2 and updates with setup changes', async () => {
+    const h = await createRealHarness();
     try {
       const ready = await h.client.init({
-        protocolVersion: 5,
-        sessionId: 'v53-static-features',
+        protocolVersion: PROTOCOL_VERSION,
+        sessionId: 'v6-static-features',
         epoch: 1,
-        config: makeConfig(),
         stepHz: 500,
         seed: 7,
-        transport: 'transferable',
-        recordReplay: true,
       });
+      expect(ready.protocolVersion).toBe(PROTOCOL_VERSION);
 
-      const sf = validateStaticFeatures(ready.staticFeatures);
-      expect(sf.levelLoads).toHaveLength(4);
-      const totalLoadN = sf.levelLoads.reduce((acc, v) => acc + v, 0);
-      expect(sf.levelLoads.every((v) => v > 500)).toBe(true);
-      expect(totalLoadN).toBeGreaterThan(5000);
-      expect(sf.frequencies.heave).toBeGreaterThan(0.5);
-      expect(sf.frequencies.roll).toBeGreaterThan(0.5);
-      expect(sf.frequencies.pitch).toBeGreaterThan(0.5);
-      expect(sf.frontRollStiffnessPct).toBeGreaterThan(0);
-      expect(sf.frontRollStiffnessPct).toBeLessThan(100);
-      expect(sf.downforceAt300N).toBeGreaterThan(0);
-      expect(sf.dragAt300N).toBeGreaterThan(0);
-      expect(sf.suspKinematicsSweep.front).toHaveLength(13);
-      expect(sf.suspKinematicsSweep.rear).toHaveLength(13);
-      expect(sf.suspKinematicsSweep.front[0]?.bumpMm).toBeCloseTo(-30, 6);
-      expect(sf.suspKinematicsSweep.front[12]?.bumpMm).toBeCloseTo(30, 6);
-      expect(sf.suspKinematicsSweep.front.every((p) => p.ok)).toBe(true);
-      expect(sf.suspKinematicsSweep.rear.every((p) => p.ok)).toBe(true);
+      const inputA = makePhysicsInput();
+      const resA = await h.client.solveEpisode({
+        episodeEpoch: 1,
+        tracks: [{ id: 'a', label: 'A', vehicle: inputA.vehicle, setup: inputA.setup }],
+        boundary: inputA.boundary,
+        excitation: null,
+        stepHz: 500,
+        seed: 7,
+      }) as EpisodeSolveComplete;
+      const bundleA = decodeEpisodeBundle(resA.bundleBuffer);
+      const sfA = validateStaticFeatures(bundleA.tracks[0]!.staticFeatures);
+      expect(sfA.levelLoads).toHaveLength(4);
+      expect(sfA.levelLoads.every((v) => v > 500)).toBe(true);
+      expect(sfA.frequencies.heave).toBeGreaterThan(0.5);
+      expect(sfA.suspKinematicsSweep.front.every((p) => p.ok)).toBe(true);
 
-      const ack = await h.client.configure(
-        { setup: { wheelRateF: ready.config.setup.wheelRateF * 1.4, arbFront: ready.config.setup.arbFront * 1.5 } },
-        ready.revisions,
-      );
-      const sf2 = validateStaticFeatures(ack.staticFeatures);
-      expect(sf2.frequencies.heave).toBeGreaterThan(sf.frequencies.heave);
-      expect(sf2.frontRollStiffnessPct).toBeGreaterThan(sf.frontRollStiffnessPct);
+      const inputB = makePhysicsInput();
+      inputB.setup.torsionRateF *= 1.4;
+      inputB.setup.arbRateF *= 1.5;
+      const resB = await h.client.solveEpisode({
+        episodeEpoch: 2,
+        tracks: [{ id: 'b', label: 'B', vehicle: inputB.vehicle, setup: inputB.setup }],
+        boundary: inputB.boundary,
+        excitation: null,
+        stepHz: 500,
+        seed: 7,
+      }) as EpisodeSolveComplete;
+      const bundleB = decodeEpisodeBundle(resB.bundleBuffer);
+      const sfB = validateStaticFeatures(bundleB.tracks[0]!.staticFeatures);
+      expect(sfB.frequencies.heave).toBeGreaterThan(sfA.frequencies.heave);
+      expect(sfB.frontRollStiffnessPct).toBeGreaterThan(sfA.frontRollStiffnessPct);
     } finally {
       await h.cleanup();
     }
   }, 30_000);
 
-  it('runs all 30 self-tests (14 static + 16 dynamic) without polluting live state', async () => {
-    const h = await createRealHarness('transferable');
+  it('runs all 30 physics self-tests via Worker and transfers FS01RPL6 gzip deterministically', async () => {
+    const h = await createRealHarness();
     try {
-      const ready = await h.client.init({
-        protocolVersion: 5,
-        sessionId: 'v53-selftests',
+      await h.client.init({
+        protocolVersion: PROTOCOL_VERSION,
+        sessionId: 'v6-selftests-replay',
         epoch: 1,
-        config: makeConfig(),
         stepHz: 500,
         seed: 11,
-        transport: 'transferable',
-        recordReplay: true,
       });
-      await h.client.control('pause');
-      await h.client.control('stepForward');
-      const before = await h.client.captureSnapshot();
 
-      const report = await h.client.runSelfTests({
-        revisions: ready.revisions,
-        physicsConfigHash: ready.physicsConfigHash,
-      });
+      const input = makePhysicsInput();
+      input.boundary.speedKph = 140;
+      input.boundary.speedHold = true;
+      const exc = createEmptyExcitationFunctions('time_t', 0.4);
+      const bump = {
+        keyframes: [{ x: 0.05, y: 0 }, { x: 0.25, y: 0 }],
+        segments: [{ kind: 'bump' as const, amplitude: 18 }],
+        clampOutside: false,
+      };
+      exc.road = { dispatchMode: 'all', corners: [bump, bump, bump, bump] };
+      input.excitation = exc;
+
+      const report = await h.client.runSelfTests(input);
       validateSelfTestReport(report);
       expect(report.total).toBe(30);
       expect(report.staticCount).toBe(14);
       expect(report.dynamicCount).toBe(16);
       expect(report.passed).toBe(30);
       expect(report.allPass).toBe(true);
-      expect(report.durationMs).toBeGreaterThanOrEqual(0);
-      expect(report.tests.slice(0, 14).every((t) => t.group === 'static' && t.ok)).toBe(true);
-      expect(report.tests.slice(14).every((t) => t.group === 'dynamic' && t.ok)).toBe(true);
 
-      const after = await h.client.captureSnapshot();
-      expect(after.replay).toEqual(before.replay);
-
-      await expect(h.client.runSelfTests({
-        revisions: { geometryRevision: 99, setupRevision: 99 },
-      })).rejects.toMatchObject({ code: 'E_STALE_REVISION' });
-    } finally {
-      await h.cleanup();
-    }
-  }, 30_000);
-
-  for (const transport of ['transferable', 'shared'] as const) {
-    it(`streams lossless 100 Hz telemetry at 0.05x, 0.25x, 1x, 2x over ${transport}`, async () => {
-      const h = await createRealHarness(transport);
-      try {
-        const ready = await h.client.init({
-          protocolVersion: 5,
-          sessionId: `v53-telemetry-${transport}`,
-          epoch: 1,
-          config: makeConfig(),
-          stepHz: 500,
-          seed: 3,
-          transport,
-          recordReplay: true,
-        });
-        expect(ready.transport).toBe(transport);
-
-        await expect(h.client.setPlaybackRate(0.01)).rejects.toMatchObject({ code: 'E_BAD_CONFIG' });
-        await expect(h.client.setPlaybackRate(2.5)).rejects.toMatchObject({ code: 'E_BAD_CONFIG' });
-
-        await waitUntil(() => {
-          const initial = h.client.drainTelemetrySamples();
-          if (!initial) return false;
-          expect(initial.droppedCount).toBe(0);
-          expect(initial.sampleCount).toBe(1);
-          expect(initial.words[TELEMETRY_SAMPLE_OFFSETS.sample_seq]).toBe(1);
-          expect(initial.words[TELEMETRY_SAMPLE_OFFSETS.t]).toBe(0);
-          return true;
-        });
-
-        let lastSampleSeq = 1;
-        let lastStepCount = 0;
-        const collectedCounts: Record<string, number> = {};
-
-        const runPhase = async (rate: number, wallTicks: number): Promise<number> => {
-          await h.client.setPlaybackRate(rate);
-          expect(h.adapter.getPlaybackRate()).toBe(rate);
-          const tickDt = 1 / 60;
-          let expectedDrained = 0;
-          for (let tick = 0; tick < wallTicks; tick += 1) {
-            if (h.adapter.advance(tickDt) > 0) {
-              h.runtime.publishLatest();
-              expectedDrained += h.runtime.publishTelemetrySamples();
-            }
-          }
-          let received = 0;
-          if (expectedDrained > 0) {
-            await waitUntil(() => {
-              const batch = h.client.drainTelemetrySamples();
-              if (!batch) return false;
-              expect(batch.droppedCount).toBe(0);
-              expect(batch.reset).toBe(false);
-              expect(batch.experimentConfigHash).toBe(ready.experimentConfigHash);
-              for (let i = 0; i < batch.sampleCount; i += 1) {
-                const base = i * TELEMETRY_SAMPLE_WORD_COUNT;
-                const seq = batch.words[base + TELEMETRY_SAMPLE_OFFSETS.sample_seq]!;
-                const t = batch.words[base + TELEMETRY_SAMPLE_OFFSETS.t]!;
-                const step = batch.words[base + TELEMETRY_SAMPLE_OFFSETS.step_count]!;
-                expect(seq).toBe(lastSampleSeq + 1);
-                expect(step).toBe(lastStepCount + 5);
-                expect(t).toBeCloseTo(step / 500, 9);
-                lastSampleSeq = seq;
-                lastStepCount = step;
-              }
-              received += batch.sampleCount;
-              return received >= expectedDrained;
-            });
-          }
-          expect(received).toBe(expectedDrained);
-          return received;
-        };
-
-        collectedCounts['0.05x'] = await runPhase(0.05, 120);
-        collectedCounts['0.25x'] = await runPhase(0.25, 120);
-        collectedCounts['1x'] = await runPhase(1.0, 120);
-        collectedCounts['2x'] = await runPhase(2.0, 120);
-
-        expect(collectedCounts['0.05x']).toBeGreaterThanOrEqual(9);
-        expect(collectedCounts['0.05x']).toBeLessThanOrEqual(11);
-        expect(collectedCounts['0.25x']).toBeGreaterThanOrEqual(49);
-        expect(collectedCounts['0.25x']).toBeLessThanOrEqual(51);
-        expect(collectedCounts['1x']).toBeGreaterThanOrEqual(199);
-        expect(collectedCounts['1x']).toBeLessThanOrEqual(201);
-        expect(collectedCounts['2x']).toBeGreaterThanOrEqual(399);
-        expect(collectedCounts['2x']).toBeLessThanOrEqual(401);
-
-        const telemetryMessages = h.workerTransfers.filter((m) => m.type === 'telemetrySamples');
-        expect(telemetryMessages.length).toBeGreaterThan(0);
-        expect(telemetryMessages.every((m) => m.transferCount === 1)).toBe(true);
-
-        const ack = await h.client.configure({ setup: { fuelMass: 35 } }, ready.revisions);
-        await waitUntil(() => {
-          const batch = h.client.drainTelemetrySamples();
-          if (!batch) return false;
-          expect(batch.reset).toBe(true);
-          expect(batch.experimentConfigHash).toBe(ack.experimentConfigHash);
-          expect(batch.sampleCount).toBe(1);
-          expect(batch.words[TELEMETRY_SAMPLE_OFFSETS.sample_seq]).toBe(1);
-          return true;
-        });
-      } finally {
-        await h.cleanup();
-      }
-    }, 30_000);
-  }
-
-  it('round-trips raw/gzip .fs01replay & CSV with Transferable, cache bypass, and zero live pollution', async () => {
-    const h = await createRealHarness('transferable');
-    try {
-      const ready = await h.client.init({
-        protocolVersion: 5,
-        sessionId: 'v53-replay-roundtrip',
-        epoch: 1,
-        config: makeConfig(),
-        stepHz: 500,
-        seed: 19,
-        transport: 'transferable',
-        recordReplay: true,
-      });
-      await h.client.control('pause');
-      await h.client.setInput({ throttle: 0.35, steerDeg: 1.5 });
-      for (let i = 0; i < 8; i += 1) {
-        await h.client.control('stepForward');
-      }
-
-      const beforeLive = await h.client.captureSnapshot();
-      const runtimeCacheBefore = h.runtime.cachedResponseCount;
-      const clientCacheBefore = h.client.cachedResponseCount;
-
-      const rawExport = await h.client.exportReplay({ format: 'fs01replay', compression: 'none' });
-      validateReplayExportResult(rawExport);
-      expect(rawExport.format).toBe('fs01replay');
-      expect(rawExport.compression).toBe('none');
-      expect(rawExport.sampleCount).toBe(9);
-      expect(rawExport.physicsConfigHash).toBe(ready.physicsConfigHash);
-      expect(rawExport.experimentConfigHash).toBe(ready.experimentConfigHash);
-      const rawBytes = new Uint8Array(rawExport.data);
-      expect(detectReplayContainerFormat(rawBytes)).toBe('raw');
-      expect(Array.from(rawBytes.slice(0, 8))).toEqual([...FS01_REPLAY_MAGIC_BYTES]);
-
-      const gzipExport = await h.client.exportReplay({ format: 'fs01replay', compression: 'gzip' });
-      validateReplayExportResult(gzipExport);
-      expect(gzipExport.format).toBe('fs01replay');
-      expect(gzipExport.compression).toBe('gzip');
-      expect(gzipExport.sampleCount).toBe(9);
-      expect(gzipExport.byteLength).toBeLessThan(rawExport.byteLength);
-      const gzipBytes = new Uint8Array(gzipExport.data);
-      expect(detectReplayContainerFormat(gzipBytes)).toBe('gzip');
-      expect(gzipBytes[0]).toBe(GZIP_MAGIC_BYTES[0]);
-      expect(gzipBytes[1]).toBe(GZIP_MAGIC_BYTES[1]);
-      expect(gzipBytes[2]).toBe(0x08);
-      expect(gzipBytes[3]).toBe(0x00);
-      expect(gzipBytes[4]).toBe(0);
-      expect(gzipBytes[5]).toBe(0);
-      expect(gzipBytes[6]).toBe(0);
-      expect(gzipBytes[7]).toBe(0);
-      expect(gzipBytes[9]).toBe(3);
-
-      const gzipRepeat = new Uint8Array(await compressDeterministicGzip(rawBytes));
-      const gzipRepeat2 = new Uint8Array(await compressDeterministicGzip(rawBytes));
-      expect(gzipRepeat).toEqual(gzipRepeat2);
-
-      const csvExport = await h.client.exportReplay({ format: 'csv', compression: 'none' });
-      validateReplayExportResult(csvExport);
-      expect(csvExport.format).toBe('csv');
-      expect(csvExport.compression).toBe('none');
-      expect(csvExport.mimeType).toBe('text/csv;charset=utf-8');
-      expect(csvExport.sampleCount).toBe(9);
-      const csvText = new TextDecoder().decode(csvExport.data);
-      const csvLines = csvText.trim().split('\n');
-      expect(csvLines).toHaveLength(10);
-      expect(csvLines[0]?.startsWith('sample_seq,t,step_count,segment,flags,')).toBe(true);
-
-      const liveReplay = await h.client.openReplay({ source: 'live-ring', initialSampleIndex: null });
-      const liveSeries = await h.client.readReplaySeries(liveReplay.replaySessionId);
-      validateReplaySeriesData(liveSeries);
-      expect(liveSeries.sampleCount).toBe(9);
-      expect(liveSeries.stride).toBe(TELEMETRY_SAMPLE_WORD_COUNT);
-      expect(liveSeries.inputEvents).toHaveLength(1);
-      const liveWords = new Float64Array(liveSeries.words);
-      await h.client.closeReplay(liveReplay.replaySessionId);
-
-      const rawTransferCopy = rawExport.data.slice(0);
-      const rawOpened = await h.client.openReplay({
-        source: 'fs01replay',
-        data: rawTransferCopy,
-        expectedPhysicsConfigHash: ready.physicsConfigHash,
-        expectedExperimentConfigHash: ready.experimentConfigHash,
-      });
-      expect(rawTransferCopy.byteLength).toBe(0);
-      expect(rawOpened.source).toBe('fs01replay');
-      expect(rawOpened.sampleCount).toBe(9);
-      const rawSeries = await h.client.readReplaySeries(rawOpened.replaySessionId);
-      validateReplaySeriesData(rawSeries);
-      expect(Array.from(new Float64Array(rawSeries.words))).toEqual(Array.from(liveWords));
-      const soughtRaw = await h.client.seekReplay(rawOpened.replaySessionId, 0);
-      expect(soughtRaw.sampleIndex).toBe(0);
-      expect(soughtRaw.t).toBe(0);
-      await h.client.closeReplay(rawOpened.replaySessionId);
-
-      const gzipTransferCopy = gzipExport.data.slice(0);
-      const gzipOpened = await h.client.openReplay({
-        source: 'fs01replay',
-        data: gzipTransferCopy,
-        expectedPhysicsConfigHash: ready.physicsConfigHash,
-        expectedExperimentConfigHash: ready.experimentConfigHash,
-      });
-      expect(gzipTransferCopy.byteLength).toBe(0);
-      expect(gzipOpened.source).toBe('fs01replay');
-      expect(gzipOpened.sampleCount).toBe(9);
-      const gzipSeries = await h.client.readReplaySeries(gzipOpened.replaySessionId);
-      validateReplaySeriesData(gzipSeries);
-      expect(Array.from(new Float64Array(gzipSeries.words))).toEqual(Array.from(liveWords));
-      await h.client.closeReplay(gzipOpened.replaySessionId);
-
-      const expectedCachedAdds = 4;
-      expect(h.runtime.cachedResponseCount).toBe(runtimeCacheBefore + expectedCachedAdds);
-      expect(h.client.cachedResponseCount).toBe(clientCacheBefore + expectedCachedAdds);
-
-      const exportTransfers = h.workerTransfers.filter((m) => m.type === 'replayExported');
-      expect(exportTransfers).toHaveLength(3);
-      expect(exportTransfers.every((m) => m.transferCount === 1)).toBe(true);
-      const seriesTransfers = h.workerTransfers.filter((m) => m.type === 'replaySeriesResult');
-      expect(seriesTransfers).toHaveLength(3);
-      expect(seriesTransfers.every((m) => m.transferCount === 1)).toBe(true);
-
-      await expect(h.client.openReplay({
-        source: 'fs01replay',
-        data: new Uint8Array([0x01, 0x02, 0x03, 0x04]).buffer,
-        expectedPhysicsConfigHash: null,
-        expectedExperimentConfigHash: null,
-      })).rejects.toMatchObject({ code: 'E_REPLAY_INCOMPATIBLE' });
-
-      await expect(h.client.openReplay({
-        source: 'fs01replay',
-        data: new Uint8Array([0x1f, 0x8b, 0x08, 0x00, 0xff, 0xff]).buffer,
-        expectedPhysicsConfigHash: null,
-        expectedExperimentConfigHash: null,
-      })).rejects.toMatchObject({ code: 'E_REPLAY_INCOMPATIBLE' });
-
-      const nonReplayGzip = await compressDeterministicGzip(new TextEncoder().encode('NOT_A_REPLAY_PAYLOAD'));
-      await expect(h.client.openReplay({
-        source: 'fs01replay',
-        data: nonReplayGzip,
-        expectedPhysicsConfigHash: null,
-        expectedExperimentConfigHash: null,
-      })).rejects.toMatchObject({ code: 'E_REPLAY_INCOMPATIBLE' });
-
-      await expect(decompressGzipBounded(gzipBytes, 64)).rejects.toMatchObject({
-        code: 'E_REPLAY_INCOMPATIBLE',
-      });
-
-      const afterLive = await h.client.captureSnapshot();
-      expect(afterLive.replay).toEqual(beforeLive.replay);
-      expect(Array.from(new Float64Array(afterLive.frame.core).slice(1)))
-        .toEqual(Array.from(new Float64Array(beforeLive.frame.core).slice(1)));
-      expect(Array.from(new Float64Array(afterLive.frame.extension)))
-        .toEqual(Array.from(new Float64Array(beforeLive.frame.extension)));
-    } finally {
-      await h.cleanup();
-    }
-  }, 30_000);
-
-  it('preserves SharedArrayBuffer frameSeq lockstep after failed replay seeks/steps (R4-F02)', async () => {
-    const h = await createRealHarness('shared');
-    try {
-      await h.client.init({
-        protocolVersion: 5,
-        sessionId: 'r4-f02-sab-lockstep',
-        epoch: 1,
-        config: makeConfig(),
-        stepHz: 500,
-        seed: 1,
-        transport: 'shared',
-        recordReplay: true,
-      });
-      await h.client.control('pause');
-      await h.client.control('stepForward');
-      await h.client.control('stepForward');
-      await h.client.control('reset');
-      await h.client.control('stepForward');
-
-      const opened = await h.client.openReplay({ source: 'live-ring', initialSampleIndex: null });
-      expect(opened.sampleCount).toBeGreaterThanOrEqual(4);
-      await expect(h.client.seekReplay(opened.replaySessionId, 99_999))
-        .rejects.toMatchObject({ code: 'E_BAD_SEQUENCE' });
-      await expect(h.client.control('stepForward'))
-        .rejects.toMatchObject({ code: 'E_BAD_SEQUENCE' });
-
-      const sought = await h.client.seekReplay(opened.replaySessionId, 0);
-      expect(sought.sampleIndex).toBe(0);
-      await expect(h.client.control('stepBackward'))
-        .rejects.toMatchObject({ code: 'E_BAD_SEQUENCE' });
-      await h.client.closeReplay(opened.replaySessionId);
-      expect(h.client.isReady).toBe(true);
-      expect(h.client.isRunning).toBe(false);
-      const frame = h.client.readLatestFrame();
-      expect(frame).not.toBeNull();
-      frame?.release();
-    } finally {
-      await h.cleanup();
-    }
-  }, 20_000);
-
-  it('rejects malicious deep-nested CBOR with E_SNAPSHOT_INVALID instead of stack overflow (R4-F08)', async () => {
-    const h = await createRealHarness('transferable');
-    try {
-      await h.client.init({
-        protocolVersion: 5,
-        sessionId: 'r4-f08-cbor-depth',
-        epoch: 1,
-        config: makeConfig(),
-        stepHz: 500,
-        seed: 2,
-        transport: 'transferable',
-        recordReplay: true,
-      });
-      await h.client.control('pause');
-      await h.client.setInput({
-        excitation: {
-          kind: 'kerbStrike',
-          startTime: null,
-          duration: 1.2,
-          loop: false,
-          loopMode: 'reset',
-          cycleCount: 1,
-          params: {},
-        },
-      });
-      await h.client.control('stepForward');
-      const exported = await h.client.exportReplay({ format: 'fs01replay', compression: 'none' });
-      const raw = new Uint8Array(exported.data);
-      const needle = new TextEncoder().encode('defaultRegime');
-      let pos = -1;
-      for (let i = 0; i <= raw.length - needle.length; i += 1) {
-        let match = true;
-        for (let j = 0; j < needle.length; j += 1) {
-          if (raw[i + j] !== needle[j]) { match = false; break; }
-        }
-        if (match) { pos = i + needle.length; break; }
-      }
-      expect(pos).toBeGreaterThan(0);
-      const prefix = raw.slice(0, pos);
-      const suffix = raw.slice(pos + 1);
-      const malicious = new Uint8Array(prefix.length + 30_001 + suffix.length);
-      malicious.set(prefix, 0);
-      malicious.fill(0x81, prefix.length, prefix.length + 30_000);
-      malicious[prefix.length + 30_000] = 0xf6;
-      malicious.set(suffix, prefix.length + 30_001);
-
-      await expect(h.client.openReplay({
-        source: 'fs01replay',
-        data: malicious.buffer,
-        expectedPhysicsConfigHash: null,
-        expectedExperimentConfigHash: null,
-      })).rejects.toMatchObject({ code: 'E_SNAPSHOT_INVALID' });
-      expect(h.client.isReady).toBe(true);
-    } finally {
-      await h.cleanup();
-    }
-  }, 20_000);
-
-  it('zero memory.grow during sustained hot-path burst stepping without draining (R4-F09)', async () => {
-    const h = await createRealHarness('shared');
-    try {
-      await h.client.init({
-        protocolVersion: 5,
-        sessionId: 'r4-f09-zero-grow',
-        epoch: 1,
-        config: makeConfig(),
-        stepHz: 500,
-        seed: 3,
-        transport: 'shared',
-        recordReplay: true,
-      });
-      let totalSubsteps = 0;
-      for (let tick = 0; tick < 3950; tick += 1) {
-        totalSubsteps += h.adapter.advance(1 / 60);
-      }
-      expect(totalSubsteps).toBeGreaterThan(32_000);
-      expect(h.client.isReady).toBe(true);
-      const drained = h.adapter.drainTelemetrySamples();
-      expect(drained).not.toBeNull();
-      expect(drained!.sampleCount).toBe(6000);
-    } finally {
-      await h.cleanup();
-    }
-  }, 30_000);
-
-  it('supports serialized registerSweepResult, staticFeatures on sweepApply, closeReplay revision/running sync, and live-ring CSV during file replay (R4-F07/F14/F22/F30/F32)', async () => {
-    const h = await createRealHarness('transferable');
-    try {
-      const ready = await h.client.init({
-        protocolVersion: 5,
-        sessionId: 'r4-f07-f14-f22-f30-f32',
-        epoch: 1,
-        config: makeConfig(),
-        stepHz: 500,
-        seed: 5,
-        transport: 'transferable',
-        recordReplay: true,
-      });
-      expect(h.client.isRunning).toBe(true);
-      await h.client.control('pause');
-      expect(h.client.isRunning).toBe(false);
-      await h.client.control('stepForward');
-      await h.client.control('stepForward');
-
-      const fileExp = await h.client.exportReplay({ format: 'fs01replay', compression: 'none' });
-      const cfgAck = await h.client.configure(
-        { setup: { fuelMass: 65 } },
-        ready.revisions,
-      );
-      expect(cfgAck.revisions.setupRevision).toBe(1);
-      await h.client.control('play');
-      expect(h.client.isRunning).toBe(true);
-
-      const openedExt = await h.client.openReplay({
-        source: 'fs01replay',
-        data: fileExp.data.slice(0),
-        expectedPhysicsConfigHash: null,
-        expectedExperimentConfigHash: null,
-      });
-      expect(h.client.revisions.setupRevision).toBe(0);
-      expect(h.client.isRunning).toBe(false);
-
-      const liveCsv = await h.client.exportReplay({ format: 'csv', source: 'live-ring' });
-      expect(liveCsv.format).toBe('csv');
-      expect(liveCsv.physicsConfigHash).toBe(cfgAck.physicsConfigHash);
-      expect(liveCsv.sampleCount).toBeGreaterThanOrEqual(1);
-
-      await h.client.closeReplay(openedExt.replaySessionId);
-      expect(h.client.revisions).toEqual(cfgAck.revisions);
-      expect(h.client.isRunning).toBe(true);
-
-      const sweepReq = {
-        runId: 'r4-f07-f22-run',
-        base: {
-          spec: cfgAck.config.spec,
-          setup: cfgAck.config.setup,
-          condition: cfgAck.config.condition,
-          input: cfgAck.config.input,
-        },
-        baseRevisions: cfgAck.revisions,
-        baseInputEventSeq: cfgAck.inputEventSeq,
-        axes: [
-          { path: 'setup.wheelRateF' as const, start: 180, end: 240, count: 16 },
-          { path: 'setup.wheelRateR' as const, start: 140, end: 200, count: 16 },
-        ] as [
-          { path: 'setup.wheelRateF'; start: number; end: number; count: number },
-          { path: 'setup.wheelRateR'; start: number; end: number; count: number },
+      const feas = await h.client.evaluateFeasibility({
+        input,
+        parameterRanges: [
+          { path: 'setup.torsionRateF', min: 600, max: 3200 },
+          { path: 'setup.damperRateF', min: 5000, max: 50000 },
         ],
-        metrics: ['minRideHeightMm' as const],
-        durationS: 0.2,
-        stepHz: 500 as const,
-        seed: 5,
-        tailPolicy: 'preset' as const,
-      };
-      const template = h.adapter.sweepTemplate(sweepReq);
-      const gridId = await h.client.prepareSweepGrid(
-        sweepReq, cfgAck.physicsConfigHash, cfgAck.experimentConfigHash,
-      );
-      const words = await h.client.runSweepCellFast(gridId, 0, 1);
-      await h.client.disposeSweepGrid(gridId);
-      template.status = 'completed';
-      template.completedCount = 256;
-      template.cellStatus[0] = words[0]!;
-      template.cellTrim[0] = {
-        achievedLatG: words[1]!,
-        maxLatG: words[2]!,
-        limitAxle: words[3] === 1 ? 'front' : words[3] === 2 ? 'rear' : null,
-      };
-      template.metrics[0]!.values[0] = words[4]!;
-      for (let i = 1; i < 256; i += 1) {
-        template.cellStatus[i] = 4;
-        template.cellTrim[i] = { achievedLatG: Number.NaN, maxLatG: Number.NaN, limitAxle: null };
-        template.metrics[0]!.values[i] = Number.NaN;
-      }
-
-      await registerPooledSweepResult(h.client, sweepReq, template);
-      const applyAck = await h.client.applySweepCell({
-        runId: sweepReq.runId,
-        cellIndex: 0,
-        expected: {
-          revisions: cfgAck.revisions,
-          physicsConfigHash: cfgAck.physicsConfigHash,
-        },
       });
-      expect(applyAck.staticFeatures).toBeDefined();
-      validateStaticFeatures(applyAck.staticFeatures!);
-      expect(applyAck.staticFeatures!.frequencies.heave)
-        .not.toBe(cfgAck.staticFeatures.frequencies.heave);
-      expect(applyAck.metrics).toEqual([words[4]!]);
+      validateFeasibilityReport(feas);
+      expect(feas.feasible).toBe(true);
+
+      const fixedTimestamp = '2026-12-09T00:00:00.000Z';
+      const gz1 = await h.client.exportReplay({
+        input,
+        stepHz: 500,
+        seed: 11,
+        format: 'fs01replay',
+        compression: 'gzip',
+        createdAt: fixedTimestamp,
+      });
+      const gz2 = await h.client.exportReplay({
+        input,
+        stepHz: 500,
+        seed: 11,
+        format: 'fs01replay',
+        compression: 'gzip',
+        createdAt: fixedTimestamp,
+      });
+      validateReplayExportResult(gz1);
+      validateReplayExportResult(gz2);
+      const b1 = new Uint8Array(gz1.data);
+      const b2 = new Uint8Array(gz2.data);
+      expect(Array.from(b1.subarray(0, 2))).toEqual(Array.from(GZIP_MAGIC_BYTES));
+      expect(detectReplayContainerFormat(b1)).toBe('gzip');
+      expect(b1).toEqual(b2);
+
+      const raw = await decompressGzipBounded(b1);
+      expect(Array.from(raw.subarray(0, 8))).toEqual(Array.from(FS01_REPLAY_MAGIC_BYTES));
+      expect(detectReplayContainerFormat(raw)).toBe('raw');
+
+      const recompressed = new Uint8Array(await compressDeterministicGzip(raw));
+      expect(recompressed).toEqual(b1);
+
+      expect(h.workerTransfers.some((t) => t.type === 'replayExported' && t.transferCount === 1)).toBe(true);
     } finally {
       await h.cleanup();
     }

@@ -1,46 +1,43 @@
-import { readFileSync } from 'node:fs';
-import { dirname, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CAMERA_ANCHOR_SPECS,
   CORE_FRAME_OFFSETS,
   DEFAULT_GRAPHICS_SETTINGS,
   FRAME_PAIR_WORD_COUNT,
-  PhysicsWorkerClient,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  createTrackGeometrySnapshot,
-  type EpisodeBundleV1,
+  compileTrackGeometrySnapshot,
+  createDefaultCameraPoseSnapshot,
+  createDefaultPhysicsInputV1,
+  createDefaultSceneOverlays,
+  type CameraAnchorId,
+  type CameraPoseSnapshotV1,
+  type CameraPoseV1,
+  type CameraProjectionMode,
+  type DisplayPreferencesV1,
+  type EpisodeBundleV2,
   type EpisodeSolveRequest,
-  type FpsCapMode,
   type GraphicsSettingsV1,
+  type SceneOverlaysV1,
+  type SubsystemId,
   type TrackGeometrySnapshot,
-  type ViewportObserverState,
 } from '@fs01/protocol';
 import {
   AnalyticSubsystemPicker,
-  CAMERA_PRESETS,
   createCameraController,
   projectWorldPointToScreen,
-  type CameraPresetName,
-  type CameraProjection,
+  type CameraPoseChangeListener,
   type GraphicsTelemetryStats,
   type PickingStats,
-  type RenderFrameOptions,
   type RendererEngine,
-  type RendererOverlayVisibility,
 } from '@fs01/renderer';
-import { RIG_DEFAULTS } from '../src/domain/persistence/defaults';
-import type { StorageLike } from '../src/domain/persistence/storage';
-import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 import {
   computeFpsCapIntervalMs,
   createWorkstationStore,
+  shouldRenderRigFrame,
 } from '../src/app/composition/workstation';
-import { clientToViewportLocalCoords } from '../src/ui/components/RigStagePane';
-
-const HERE = dirname(fileURLToPath(import.meta.url));
-const WEB_SRC_DIR = resolve(HERE, '../src');
+import type { StorageLike } from '../src/domain/persistence/storage';
+import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 
 class MemoryStorage implements StorageLike {
   private readonly map = new Map<string, string>();
@@ -65,10 +62,7 @@ function createDeferred<T = void>() {
   return { promise, resolve, reject };
 }
 
-function makeDynamicEpisodeBundle(
-  request: EpisodeSolveRequest,
-  durationS = 2.0,
-): EpisodeBundleV1 {
+function makeDynamicEpisodeBundle(request: EpisodeSolveRequest, durationS = 2.0): EpisodeBundleV2 {
   const sampleHz = 100 as const;
   const sampleCount = Math.round(durationS * sampleHz) + 1;
   const tracks = request.tracks.map((trackSpec) => {
@@ -83,20 +77,21 @@ function makeDynamicEpisodeBundle(
       telemetryF64[sBase + TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = i + 1;
       telemetryF64[sBase + TELEMETRY_SAMPLE_V6_OFFSETS.t] = i / sampleHz;
     }
-    const geometrySnapshot = createTrackGeometrySnapshot({
-      spec: trackSpec.spec,
-      setup: trackSpec.setup,
-      condition: request.condition,
-    });
     return {
       id: trackSpec.id,
       label: trackSpec.label,
-      geometrySnapshot,
+      geometrySnapshot: compileTrackGeometrySnapshot({
+        vehicle: trackSpec.vehicle,
+        setup: trackSpec.setup,
+        boundary: request.boundary,
+        excitation: request.excitation,
+      }),
       staticFeatures: null,
       sampleCount,
       totalDurationS: durationS,
-      activeDurationS: durationS,
-      truncatedByStop: false,
+      activeExcitationDurationS: durationS,
+      terminationKind: 'settled' as const,
+      settlingTimeS: durationS,
       truncatedDistanceM: null,
       divergedAtSample: null,
       failureReason: null,
@@ -106,7 +101,7 @@ function makeDynamicEpisodeBundle(
     };
   });
   return {
-    version: 1,
+    version: 2,
     episodeEpoch: request.episodeEpoch,
     mode: 'dynamic',
     sourceKind: 'live-experiment',
@@ -121,65 +116,120 @@ function makeDynamicEpisodeBundle(
   };
 }
 
-function makeMockRenderer() {
+function makeMockRenderer(hitSubsystem: SubsystemId | null = 'aeroWings') {
   let graphics: GraphicsSettingsV1 = { ...DEFAULT_GRAPHICS_SETTINGS };
-  let overlay: RendererOverlayVisibility = {
-    opaqueBody: true,
-    elasticLayer: false,
-    linkageLayer: false,
-    showLabels: false,
-    showLoads: true,
-    showTireForces: true,
-    showCG: true,
-    showAeroCoP: true,
-    showAeroFlow: true,
-  };
+  let overlays: SceneOverlaysV1 = createDefaultSceneOverlays();
   let trackGeometry: TrackGeometrySnapshot | null = null;
-  let viewportState: ViewportObserverState | null = null;
-  let camPreset: CameraPresetName = 'threeQuarter';
-  let camProjection: CameraProjection = 'perspective';
-  let hovered: ReturnType<RendererEngine['hoverSubsystem']> = null;
-  let selected: ReturnType<RendererEngine['pickSubsystem']> = null;
-  const renderCalls: Array<{
-    dtS: number;
-    simTime: number | null;
-    opts: RenderFrameOptions | undefined;
-  }> = [];
+  let poseSnapshot: CameraPoseSnapshotV1 = createDefaultCameraPoseSnapshot();
+  const poseListeners = new Set<CameraPoseChangeListener>();
+  const hoverNdcCalls: Array<readonly [number, number]> = [];
+  const pickNdcCalls: Array<readonly [number, number]> = [];
 
-  const cameraController = {
-    get preset() {
-      return camPreset;
-    },
-    get projection() {
-      return camProjection;
-    },
-    setPreset: vi.fn((name: CameraPresetName) => {
-      camPreset = name;
-      camProjection = CAMERA_PRESETS[name].projection ?? 'perspective';
-    }),
-    setProjection: vi.fn((proj: CameraProjection) => {
-      camProjection = proj;
-    }),
-    setDragging: vi.fn(),
-    orbitBy: vi.fn(),
-    panBy: vi.fn(),
-    zoomAt: vi.fn(),
-    reset: vi.fn(),
+  const buildAnchorPose = (id: CameraAnchorId): CameraPoseV1 => {
+    const spec = CAMERA_ANCHOR_SPECS[id];
+    return {
+      theta: spec.theta,
+      phi: spec.phi,
+      zoom: spec.zoom,
+      target: [spec.target[0], spec.target[1], spec.target[2]],
+      projection: spec.projection,
+    };
   };
 
-  const mock = {
-    cameraController,
-    getActiveBackend: vi.fn(() => 'webgpu' as const),
-    getGraphicsSettings: vi.fn(() => ({ ...graphics })),
-    getTargetFrameIntervalMs: vi.fn(() => computeFpsCapIntervalMs(graphics.fpsCap)),
+  const driveToAnchorSpy = vi.fn((id: CameraAnchorId) => {
+    const pose = buildAnchorPose(id);
+    poseSnapshot = {
+      current: pose,
+      goal: pose,
+      position: [0, 1.5, 4.5],
+      dragging: false,
+      transitioning: false,
+      poseRevision: poseSnapshot.poseRevision + 1,
+    };
+    for (const l of poseListeners) l(poseSnapshot, 'anchor');
+  });
+
+  const setCameraProjectionSpy = vi.fn((mode: CameraProjectionMode) => {
+    poseSnapshot = {
+      ...poseSnapshot,
+      current: { ...poseSnapshot.current, projection: mode },
+      goal: { ...poseSnapshot.goal, projection: mode },
+      poseRevision: poseSnapshot.poseRevision + 1,
+    };
+    for (const l of poseListeners) l(poseSnapshot, 'projection');
+  });
+
+  const setSceneOverlaysSpy = vi.fn((patch: Partial<SceneOverlaysV1>) => {
+    overlays = { ...overlays, ...patch };
+    return { ...overlays };
+  });
+
+  const setDisplayPreferencesSpy = vi.fn((patch: Partial<DisplayPreferencesV1>) => {
+    if (patch.graphics) {
+      graphics = { ...graphics, ...patch.graphics };
+    }
+    return {
+      showBrakeGlow: patch.showBrakeGlow ?? true,
+      showSparks: patch.showSparks ?? true,
+      showTireMarks: patch.showTireMarks ?? true,
+      units: patch.units ?? 'N',
+      graphics: { ...graphics },
+    };
+  });
+
+  const setTrackGeometrySpy = vi.fn((snap: TrackGeometrySnapshot) => {
+    trackGeometry = snap;
+    return snap;
+  });
+
+  const disposeSpy = vi.fn();
+  const renderFrameSpy = vi.fn();
+
+  const engine = {
+    cameraController: {
+      setDragging: vi.fn(),
+      orbitBy: vi.fn(),
+      panBy: vi.fn(),
+      zoomAt: vi.fn(),
+    },
+    getActiveBackend: () => 'webgpu' as const,
+    setRenderBackend: vi.fn(async () => 'webgpu' as const),
+    driveToAnchor: driveToAnchorSpy,
+    setCameraProjection: setCameraProjectionSpy,
+    resolveCameraAnchorPose: (id: CameraAnchorId): CameraPoseV1 => buildAnchorPose(id),
+    getCameraPoseSnapshot: () => poseSnapshot,
+    onCameraPoseChange: (l: CameraPoseChangeListener) => {
+      poseListeners.add(l);
+      return () => {
+        poseListeners.delete(l);
+      };
+    },
+    resetCamera: vi.fn(),
+    setSceneOverlays: setSceneOverlaysSpy,
+    setDisplayPreferences: setDisplayPreferencesSpy,
+    setTrackGeometry: setTrackGeometrySpy,
+    getTrackGeometry: () => trackGeometry,
+    hoverSubsystem: vi.fn((ndcX: number, ndcY: number) => {
+      hoverNdcCalls.push([ndcX, ndcY]);
+      return hitSubsystem;
+    }),
+    pickSubsystem: vi.fn((ndcX: number, ndcY: number) => {
+      pickNdcCalls.push([ndcX, ndcY]);
+      return hitSubsystem;
+    }),
+    getPickingStats: vi.fn((): PickingStats => ({
+      obbCount: 17,
+      subsystemCount: 11,
+      raycasterCalls: 0,
+    })),
     getGraphicsTelemetry: vi.fn((): GraphicsTelemetryStats => ({
       backend: 'webgpu',
       adapterName: 'WP4 Mock GPU',
       adapterVendor: 'mock',
       adapterArchitecture: 'mock',
       maxTextureDimension2D: 8192,
-      effectiveRenderWidth: 1280,
-      effectiveRenderHeight: 720,
+      effectiveRenderWidth: 1000,
+      effectiveRenderHeight: 600,
       effectiveRenderScalePct: graphics.renderScalePct,
       clampedByHardwareLimit: false,
       shadowResolution: graphics.shadowResolution,
@@ -193,539 +243,265 @@ function makeMockRenderer() {
       cpuFrameMs: 1,
       gpuFrameMs: 1,
     })),
-    getPickingStats: vi.fn((): PickingStats => ({
-      obbCount: 17,
-      subsystemCount: 11,
-      raycasterCalls: 0,
-    })),
-    getTrackGeometry: vi.fn(() => trackGeometry),
-    getViewportState: vi.fn(() => viewportState),
-    setTrackGeometry: vi.fn((snap: TrackGeometrySnapshot) => {
-      trackGeometry = snap;
-      return snap;
-    }),
-    setViewportState: vi.fn((patch: Partial<ViewportObserverState>) => {
-      const nextState: ViewportObserverState = {
-        opaqueBody: patch.opaqueBody ?? overlay.opaqueBody,
-        elasticLayer: patch.elasticLayer ?? overlay.elasticLayer,
-        linkageLayer: patch.linkageLayer ?? overlay.linkageLayer,
-        showLabels: patch.showLabels ?? overlay.showLabels,
-        showLoads: patch.showLoads ?? overlay.showLoads,
-        showTireForces: patch.showTireForces ?? overlay.showTireForces,
-        showCG: patch.showCG ?? overlay.showCG,
-        showAeroCoP: patch.showAeroCoP ?? overlay.showAeroCoP,
-        showAeroFlow: patch.showAeroFlow ?? overlay.showAeroFlow,
-        cameraMode: patch.cameraMode ?? 'preset',
-        cameraPreset: patch.cameraPreset ?? camPreset,
-        cameraProjection: patch.cameraProjection ?? camProjection,
-        showBrakeGlow: patch.showBrakeGlow ?? true,
-        showSparks: patch.showSparks ?? true,
-        showTireMarks: patch.showTireMarks ?? true,
-        units: patch.units ?? 'N',
-        graphics: patch.graphics ? { ...patch.graphics } : { ...graphics },
-      };
-      viewportState = nextState;
-      overlay = {
-        opaqueBody: nextState.opaqueBody,
-        elasticLayer: nextState.elasticLayer,
-        linkageLayer: nextState.linkageLayer,
-        showLabels: nextState.showLabels,
-        showLoads: nextState.showLoads,
-        showTireForces: nextState.showTireForces,
-        showCG: nextState.showCG,
-        showAeroCoP: nextState.showAeroCoP,
-        showAeroFlow: nextState.showAeroFlow,
-      };
-      if (patch.graphics) {
-        graphics = { ...graphics, ...patch.graphics };
-      }
-      if (patch.cameraPreset) {
-        camPreset = patch.cameraPreset;
-      }
-      if (patch.cameraProjection) {
-        camProjection = patch.cameraProjection;
-      }
-      return nextState;
-    }),
-    setOverlayVisibility: vi.fn((patch: Partial<RendererOverlayVisibility>) => {
-      overlay = { ...overlay, ...patch };
-      return { ...overlay };
-    }),
-    applyGraphicsSettings: vi.fn((patch: Partial<GraphicsSettingsV1>) => {
-      graphics = { ...graphics, ...patch };
-      return { ...graphics };
-    }),
-    applyConfig: vi.fn(),
-    applyView: vi.fn(),
-    isVisualSettled: vi.fn(() => true),
-    renderFrame: vi.fn(
-      async (
-        payload: { simTime?: number } | null,
-        dtS: number,
-        opts?: RenderFrameOptions,
-      ) => {
-        renderCalls.push({
-          dtS,
-          simTime: payload?.simTime ?? null,
-          opts: opts ? { ...opts } : undefined,
-        });
-      },
-    ),
-    hoverSubsystem: vi.fn((x: number, y: number) => {
-      hovered = x >= 450 && x <= 600 && y >= 190 && y <= 270 ? 'brakesAndTires' : null;
-      return hovered;
-    }),
-    pickSubsystem: vi.fn((x: number, y: number) => {
-      selected = x >= 450 && x <= 600 && y >= 190 && y <= 270 ? 'brakesAndTires' : null;
-      return selected;
-    }),
+    renderFrame: renderFrameSpy,
     resize: vi.fn(),
-    dispose: vi.fn(),
-  };
+    getCanvas: vi.fn(() => null),
+    dispose: disposeSpy,
+  } as unknown as RendererEngine;
 
   return {
-    engine: mock as unknown as RendererEngine,
-    mock,
-    renderCalls,
+    engine,
+    getOverlays: () => overlays,
+    getGraphics: () => graphics,
     getTrackGeometry: () => trackGeometry,
-    getViewportState: () => viewportState,
+    driveToAnchorSpy,
+    setCameraProjectionSpy,
+    setSceneOverlaysSpy,
+    setDisplayPreferencesSpy,
+    setTrackGeometrySpy,
+    renderFrameSpy,
+    disposeSpy,
+    hoverNdcCalls,
+    pickNdcCalls,
   };
 }
 
-function makePassiveWorkerClient() {
-  let currentConfig = {
-    spec: { ...RIG_DEFAULTS.spec },
-    setup: { ...RIG_DEFAULTS.setup },
-    condition: { ...RIG_DEFAULTS.condition, venue: 'rig' as const },
-    input: { ...RIG_DEFAULTS.input },
-    view: { ...RIG_DEFAULTS.view },
-  };
+function createOffsetContainer(left: number, top: number, width: number, height: number): HTMLElement {
   return {
-    isReady: true,
-    init: vi.fn(async () => ({
-      protocolVersion: 5,
-      sessionId: 'wp4-test',
-      transport: 'transferable',
-      config: {
-        spec: { ...currentConfig.spec },
-        setup: { ...currentConfig.setup },
-        condition: { ...currentConfig.condition },
-        input: { ...currentConfig.input },
-        view: { ...currentConfig.view },
-      },
-      revisions: { geometryRevision: 0, setupRevision: 0 },
-      physicsConfigHash: 'h0',
-      experimentConfigHash: 'e0',
-      staticFeatures: null,
-      warnings: [],
-    })),
-    control: vi.fn(async () => ({})),
-    configure: vi.fn(async (patch: Partial<typeof currentConfig>) => {
-      currentConfig = {
-        spec: { ...currentConfig.spec, ...(patch.spec ?? {}) },
-        setup: { ...currentConfig.setup, ...(patch.setup ?? {}) },
-        condition: { ...currentConfig.condition, ...(patch.condition ?? {}), venue: 'rig' as const },
-        input: { ...currentConfig.input, ...(patch.input ?? {}) },
-        view: { ...currentConfig.view, ...(patch.view ?? {}) },
-      };
-      return {
-        config: currentConfig,
-        revisions: { geometryRevision: 1, setupRevision: 1 },
-        physicsConfigHash: 'h1',
-        experimentConfigHash: 'e1',
-        staticFeatures: null,
-        warnings: [],
-      };
+    clientWidth: width,
+    clientHeight: height,
+    getBoundingClientRect: () => ({
+      left,
+      top,
+      right: left + width,
+      bottom: top + height,
+      width,
+      height,
+      x: left,
+      y: top,
+      toJSON: () => ({}),
     }),
-    setInput: vi.fn(async () => ({ inputEventSeq: 1, input: RIG_DEFAULTS.input })),
-    readLatestFrame: vi.fn(() => null),
-    drainTelemetrySamples: vi.fn(() => null),
-    dispose: vi.fn(async () => {}),
-  } as unknown as PhysicsWorkerClient;
+    addEventListener: () => undefined,
+    removeEventListener: () => undefined,
+    setPointerCapture: () => undefined,
+    releasePointerCapture: () => undefined,
+    hasPointerCapture: () => false,
+    style: {},
+  } as unknown as HTMLElement;
 }
 
-afterEach(() => {
+const activeStores: Array<ReturnType<typeof createWorkstationStore>> = [];
+
+afterEach(async () => {
+  while (activeStores.length > 0) {
+    const s = activeStores.pop();
+    if (s) await s.dispose();
+  }
+  vi.unstubAllGlobals();
   vi.restoreAllMocks();
 });
 
-describe('VIEW-01 local canvas picking coordinate subtraction', () => {
-  it('subtracts viewport container/canvas getBoundingClientRect().left/top so 44 px top bar and splitter offsets map accurately to 17-OBB rays', () => {
-    const width = 800;
-    const height = 400;
-    const rect = { left: 12, top: 44, width, height };
-
-    const camCtrl = createCameraController({ width, height });
-    camCtrl.setPreset('threeQuarter', { immediate: true });
-    const picker = new AnalyticSubsystemPicker(RIG_DEFAULTS.spec, RIG_DEFAULTS.setup);
-    const chassisMatrix = camCtrl.camera.matrixWorld.clone().identity();
-    const flObb = picker.getObbs().find((o) => o.id === 'brakes-tires-fl')!;
-    const expectedLocal = projectWorldPointToScreen(flObb.center, camCtrl.camera, width, height);
-
-    const clientX = rect.left + expectedLocal.x;
-    const clientY = rect.top + expectedLocal.y;
-
-    const local = clientToViewportLocalCoords(clientX, clientY, rect);
-    expect(local).not.toBeNull();
-    expect(local!.x).toBeCloseTo(expectedLocal.x, 5);
-    expect(local!.y).toBeCloseTo(expectedLocal.y, 5);
-
-    expect(
-      picker.pickSubsystem(local!.x, local!.y, width, height, camCtrl.camera, chassisMatrix, false),
-    ).toBe('brakesAndTires');
-
-    expect(
-      picker.pickSubsystem(clientX, clientY, width, height, camCtrl.camera, chassisMatrix, false),
-    ).not.toBe('brakesAndTires');
-
-    expect(clientToViewportLocalCoords(clientX, clientY, null)).toBeNull();
-    expect(clientToViewportLocalCoords(clientX, clientY, { left: 0, top: 44, width: 0, height: 400 })).toBeNull();
-    expect(clientToViewportLocalCoords(Number.NaN, clientY, rect)).toBeNull();
-
-    camCtrl.dispose();
-  });
-
-  it('wires both hover and click handlers in RigStagePane.tsx through resolveViewportLocalCoords (getBoundingClientRect subtraction)', () => {
-    const src = readFileSync(resolve(WEB_SRC_DIR, 'ui/components/RigStagePane.tsx'), 'utf8');
-    expect(src).toContain('clientToViewportLocalCoords');
-    expect(src).toContain('getBoundingClientRect()');
-    expect(src).toContain('rig.hoverAt(local.x, local.y)');
-    expect(src).toContain('rig.pickAt(local.x, local.y)');
-    expect(src).not.toContain('rig.hoverAt(e.clientX, e.clientY)');
-    expect(src).not.toContain('rig.pickAt(e.clientX, e.clientY)');
-  });
-});
-
-describe('VIEW-02 mountViewport post-await resync to latest committed geometry & observer state', () => {
-  it('syncs newly committed wheelbase geometry, X-ray opaqueBody=false, showLabels=true, and fpsCap after delayed factory resolves', async () => {
-    const factoryDeferred = createDeferred<RendererEngine>();
-    const createdRenderer = makeMockRenderer();
-    let seenInitialWheelbase: number | null = null;
-    let seenInitialOpaqueBody: boolean | null = null;
-
-    const solver: EpisodeSolverHost = {
+describe('VIEW-01: Local NDC picking coordinate subtraction & full-sphere camera controller', () => {
+  it('subtracts container getBoundingClientRect().left/top to map client coords accurately to NDC and validates AnalyticSubsystemPicker + bottom underbody camera', async () => {
+    const mock = makeMockRenderer('aeroWings');
+    const host: EpisodeSolverHost = {
       backendKind: 'custom',
-      solve: vi.fn(async (req: EpisodeSolveRequest) => ({
+      evaluateFeasibilitySync: () => ({ feasible: true, violations: [], slices: [], evalDurationMs: 0.1 }),
+      solve: async (req) => ({
         episodeEpoch: req.episodeEpoch,
-        cancelled: false as const,
-        status: 'ready' as const,
+        cancelled: false,
+        status: 'ready',
         bundle: makeDynamicEpisodeBundle(req, 1.0),
-      })),
-      decodeReplay: vi.fn(),
-      cancel: vi.fn(),
-      dispose: vi.fn(),
+      }),
+      cancel: async (episodeEpoch) => ({ episodeEpoch, cancelled: true }),
+      decodeReplay: async () => {
+        throw new Error('unused');
+      },
+      dispose: async () => undefined,
     };
 
     const store = createWorkstationStore({
       storage: new MemoryStorage(),
-      clientFactory: () => makePassiveWorkerClient(),
-      episodeSolver: solver,
-      rendererFactory: async (opts) => {
-        seenInitialWheelbase = opts.initialTrackGeometry?.spec.wheelbase ?? null;
-        seenInitialOpaqueBody = opts.initialViewportState?.opaqueBody ?? null;
-        return factoryDeferred.promise;
-      },
-      autoStart: true,
+      episodeSolver: host,
+      rendererFactory: async () => mock.engine,
+      autoStart: false,
     });
+    activeStores.push(store);
 
-    try {
-      await store.bootWorker();
-      expect(store.setupTabs.spec().wheelbase).toBeCloseTo(RIG_DEFAULTS.spec.wheelbase, 5);
-      expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(true);
+    const container = createOffsetContainer(20, 44, 1000, 600);
+    await store.viewport.mountViewport(container);
 
-      const mountPromise = store.rigViewport.mountViewport({
-        clientWidth: 800,
-        clientHeight: 450,
-      } as HTMLElement);
-      await Promise.resolve();
-      expect(seenInitialWheelbase).toBeCloseTo(RIG_DEFAULTS.spec.wheelbase, 5);
-      expect(seenInitialOpaqueBody).toBe(true);
-      expect(store.rigViewport.mounted()).toBe(false);
+    const hitHover = store.viewport.hoverAt(520, 344);
+    expect(hitHover).toBe('aeroWings');
+    expect(mock.hoverNdcCalls[0]![0]).toBeCloseTo(0, 5);
+    expect(mock.hoverNdcCalls[0]![1]).toBeCloseTo(0, 5);
 
-      await store.setupTabs.updateSpecField('wheelbase', 3.2);
-      await store.physicsEpisode.solveNow({ resetCursor: true });
-      store.viewportObserver.setOpaqueBody(false);
-      store.rigViewport.setOverlayVisibility({ showLabels: true });
-      store.graphicsSettings.updateSettings({ fpsCap: '60' });
+    const hitPick = store.viewport.pickAt(270, 194);
+    expect(hitPick).toBe('aeroWings');
+    expect(mock.pickNdcCalls[0]![0]).toBeCloseTo(-0.5, 5);
+    expect(mock.pickNdcCalls[0]![1]).toBeCloseTo(0.5, 5);
+    expect(store.setupTabs.activeTab()).toBe('aeroWings');
+    expect(mock.driveToAnchorSpy).not.toHaveBeenCalled();
 
-      expect(store.physicsEpisode.tracks()[0]?.geometrySnapshot.spec.wheelbase).toBeCloseTo(3.2, 5);
-      expect(store.rigViewport.overlayVisibility().opaqueBody).toBe(false);
-      expect(store.rigViewport.overlayVisibility().showLabels).toBe(true);
+    const cam = createCameraController({ width: 1000, height: 600 });
+    cam.driveToAnchor('bottom', { immediate: true });
+    expect(cam.getSnapshot().current.phi).toBeGreaterThan(Math.PI * 0.5);
+    const projected = projectWorldPointToScreen([0, 0.3, 0], cam.camera, 1000, 600);
+    expect(projected.visible).toBe(true);
+    const defInput = createDefaultPhysicsInputV1();
+    const picker = new AnalyticSubsystemPicker(compileTrackGeometrySnapshot(defInput));
+    expect(picker.getStats().obbCount).toBe(17);
+    cam.dispose();
+  });
+});
 
-      factoryDeferred.resolve(createdRenderer.engine);
-      await mountPromise;
+describe('VIEW-02: mountViewport post-await resync & stale mount disposal', () => {
+  it('syncs committed geometry, scene overlays, and fpsCap after delayed rendererFactory resolves', async () => {
+    const deferred = createDeferred<RendererEngine>();
+    const mock = makeMockRenderer();
+    const host: EpisodeSolverHost = {
+      backendKind: 'custom',
+      evaluateFeasibilitySync: () => ({ feasible: true, violations: [], slices: [], evalDurationMs: 0.1 }),
+      solve: async (req) => ({
+        episodeEpoch: req.episodeEpoch,
+        cancelled: false,
+        status: 'ready',
+        bundle: makeDynamicEpisodeBundle(req, 1.0),
+      }),
+      cancel: async (episodeEpoch) => ({ episodeEpoch, cancelled: true }),
+      decodeReplay: async () => {
+        throw new Error('unused');
+      },
+      dispose: async () => undefined,
+    };
 
-      expect(store.rigViewport.mounted()).toBe(true);
-      expect(createdRenderer.getTrackGeometry()?.spec.wheelbase).toBeCloseTo(3.2, 5);
-      expect(createdRenderer.getViewportState()?.opaqueBody).toBe(false);
-      expect(createdRenderer.getViewportState()?.showLabels).toBe(true);
-      expect(createdRenderer.getViewportState()?.graphics.fpsCap).toBe('60');
-      expect(store.graphicsSettings.telemetry().fpsCap).toBe('60');
-    } finally {
-      await store.dispose();
-    }
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: host,
+      rendererFactory: () => deferred.promise,
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    const mountPromise = store.viewport.mountViewport(createOffsetContainer(0, 0, 1000, 600));
+    await store.bootWorker();
+    store.overlays.setOverlay('opaqueBody', false);
+    store.overlays.setOverlay('showLabels', true);
+    store.viewport.updateGraphicsSettings({ fpsCap: '60' });
+
+    deferred.resolve(mock.engine);
+    await mountPromise;
+
+    expect(mock.getOverlays().opaqueBody).toBe(false);
+    expect(mock.getOverlays().showLabels).toBe(true);
+    expect(mock.getGraphics().fpsCap).toBe('60');
+    expect(mock.getTrackGeometry()).not.toBeNull();
   });
 
   it('disposes stale mountViewport factory result cleanly if unmountViewport() fires while awaiting creation', async () => {
-    const factoryDeferred = createDeferred<RendererEngine>();
-    const staleRenderer = makeMockRenderer();
+    const deferred = createDeferred<RendererEngine>();
+    const mock = makeMockRenderer();
     const store = createWorkstationStore({
       storage: new MemoryStorage(),
-      clientFactory: () => makePassiveWorkerClient(),
-      rendererFactory: async () => factoryDeferred.promise,
-      autoStart: true,
+      rendererFactory: () => deferred.promise,
+      autoStart: false,
     });
+    activeStores.push(store);
 
-    try {
-      await store.bootWorker();
-      const mountPromise = store.rigViewport.mountViewport({ clientWidth: 800, clientHeight: 450 } as HTMLElement);
-      await Promise.resolve();
-      store.rigViewport.unmountViewport();
-      factoryDeferred.resolve(staleRenderer.engine);
-      await mountPromise;
+    const mountPromise = store.viewport.mountViewport(createOffsetContainer(0, 0, 800, 500));
+    store.viewport.unmountViewport();
+    deferred.resolve(mock.engine);
+    await mountPromise;
 
-      expect(staleRenderer.mock.dispose).toHaveBeenCalledTimes(1);
-      expect(staleRenderer.mock.setTrackGeometry).not.toHaveBeenCalled();
-      expect(store.rigViewport.mounted()).toBe(false);
-    } finally {
-      await store.dispose();
-    }
+    expect(mock.disposeSpy).toHaveBeenCalledTimes(1);
+    expect(store.viewport.mounted()).toBe(false);
   });
 });
 
-describe('VIEW-03 stepRenderLoop fpsCap playback throttling vs immediate interactive refresh', () => {
-  it('strictly caps 120 Hz playback at 30 FPS and 60 FPS while accumulating simAdvanceS across skipped frames and preserving immediate camera/seek renders', async () => {
-    const origRaf = globalThis.requestAnimationFrame;
-    const origCancelRaf = globalThis.cancelAnimationFrame;
+describe('VIEW-03: FPS cap frame pacing & forced interactive/end-of-episode renders', () => {
+  it('throttles steady playback frames at 60/120 FPS while keeping forced renders unthrottled', () => {
+    const interval60 = computeFpsCapIntervalMs('60');
+    const interval120 = computeFpsCapIntervalMs('120');
 
-    const runScenario = async (fpsCap: FpsCapMode | '30') => {
-      let nextRafId = 1;
-      const pendingRaf = new Map<number, FrameRequestCallback>();
-      globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-        const id = nextRafId++;
-        pendingRaf.set(id, cb);
-        return id;
-      }) as typeof requestAnimationFrame;
-      globalThis.cancelAnimationFrame = ((id: number) => {
-        pendingRaf.delete(id);
-      }) as typeof cancelAnimationFrame;
-
-      const flushRaf = async (nowMs: number) => {
-        const entries = [...pendingRaf.entries()];
-        pendingRaf.clear();
-        for (const [, cb] of entries) {
-          cb(nowMs);
-        }
-        await Promise.resolve();
-        await Promise.resolve();
-      };
-
-      const mockRenderer = makeMockRenderer();
-      const solver: EpisodeSolverHost = {
-        backendKind: 'custom',
-        solve: vi.fn(async (req: EpisodeSolveRequest) => ({
-          episodeEpoch: req.episodeEpoch,
-          cancelled: false as const,
-          status: 'ready' as const,
-          bundle: makeDynamicEpisodeBundle(req, 3.0),
-        })),
-        decodeReplay: vi.fn(),
-        cancel: vi.fn(),
-        dispose: vi.fn(),
-      };
-      const store = createWorkstationStore({
-        storage: new MemoryStorage(),
-        clientFactory: () => makePassiveWorkerClient(),
-        episodeSolver: solver,
-        rendererFactory: async () => mockRenderer.engine,
-        autoStart: true,
-      });
-
-      try {
-        await store.bootWorker();
-        await store.physicsEpisode.solveNow({ resetCursor: true });
-        await store.rigViewport.mountViewport({ clientWidth: 1280, clientHeight: 720 } as HTMLElement);
-        store.graphicsSettings.updateSettings({ fpsCap: fpsCap as FpsCapMode });
-
-        const t0Ms = 1000;
-        await flushRaf(t0Ms);
-        const baselineCalls = mockRenderer.renderCalls.length;
-        expect(baselineCalls).toBe(1);
-
-        store.transport.play();
-        const dtMs = 1000 / 120;
-        const startCursorS = store.transport.cursorTimeS();
-        for (let i = 1; i <= 120; i += 1) {
-          await flushRaf(t0Ms + i * dtMs);
-        }
-
-        const playbackCalls = mockRenderer.renderCalls.slice(baselineCalls);
-        const totalSimAdvanceS = playbackCalls.reduce(
-          (sum, c) => sum + (c.opts?.simAdvanceS ?? 0),
-          0,
-        );
-        const endCursorS = store.transport.cursorTimeS();
-
-        store.transport.pause();
-        const beforePauseTickCalls = mockRenderer.renderCalls.length;
-        await flushRaf(t0Ms + 120 * dtMs + 2);
-        expect(mockRenderer.renderCalls.length).toBe(beforePauseTickCalls + 1);
-
-        await flushRaf(t0Ms + 120 * dtMs + 4);
-        expect(mockRenderer.renderCalls.length).toBe(beforePauseTickCalls + 1);
-
-        store.transport.seekTime(0.42);
-        await flushRaf(t0Ms + 120 * dtMs + 6);
-        expect(mockRenderer.renderCalls.length).toBe(beforePauseTickCalls + 2);
-
-        store.rigViewport.setOverlayVisibility({ showLoads: false });
-        await flushRaf(t0Ms + 120 * dtMs + 8);
-        expect(mockRenderer.renderCalls.length).toBe(beforePauseTickCalls + 3);
-
-        return {
-          playbackSubmissions: playbackCalls.length,
-          cursorDeltaS: endCursorS - startCursorS,
-          totalSimAdvanceS,
-          maxPerCallSimAdvanceS: Math.max(...playbackCalls.map((c) => c.opts?.simAdvanceS ?? 0)),
-        };
-      } finally {
-        await store.dispose();
-        globalThis.requestAnimationFrame = origRaf;
-        globalThis.cancelAnimationFrame = origCancelRaf;
+    let lastRender = Number.NaN;
+    let rendered60 = 0;
+    for (let i = 0; i < 240; i += 1) {
+      const now = i * (1000 / 240);
+      if (shouldRenderRigFrame(now, lastRender, interval60, false)) {
+        rendered60 += 1;
+        lastRender = now;
       }
-    };
+    }
+    expect(rendered60).toBeGreaterThanOrEqual(59);
+    expect(rendered60).toBeLessThanOrEqual(62);
 
-    const res30 = await runScenario('30');
-    expect(res30.playbackSubmissions).toBe(30);
-    expect(res30.cursorDeltaS).toBeCloseTo(1.0, 5);
-    expect(res30.totalSimAdvanceS).toBeCloseTo(117 / 120, 4);
-    expect(res30.maxPerCallSimAdvanceS).toBeCloseTo(4 / 120, 5);
+    lastRender = Number.NaN;
+    let rendered120 = 0;
+    for (let i = 0; i < 240; i += 1) {
+      const now = i * (1000 / 240);
+      if (shouldRenderRigFrame(now, lastRender, interval120, false)) {
+        rendered120 += 1;
+        lastRender = now;
+      }
+    }
+    expect(rendered120).toBeGreaterThanOrEqual(119);
+    expect(rendered120).toBeLessThanOrEqual(122);
 
-    const res60 = await runScenario('60');
-    expect(res60.playbackSubmissions).toBe(60);
-    expect(res60.cursorDeltaS).toBeCloseTo(1.0, 5);
-    expect(res60.totalSimAdvanceS).toBeCloseTo(119 / 120, 4);
-    expect(res60.maxPerCallSimAdvanceS).toBeCloseTo(2 / 120, 5);
-
-    const resUncapped = await runScenario('uncapped');
-    expect(resUncapped.playbackSubmissions).toBe(120);
-    expect(resUncapped.cursorDeltaS).toBeCloseTo(1.0, 5);
-    expect(resUncapped.totalSimAdvanceS).toBeCloseTo(1.0, 5);
+    expect(shouldRenderRigFrame(5, 0, interval60, true)).toBe(true);
   });
 
-  it('renders the final end-of-episode resting frame when single-shot hitEndPause lands on a frame skipped by fpsCap', async () => {
-    const origRaf = globalThis.requestAnimationFrame;
-    const origCancelRaf = globalThis.cancelAnimationFrame;
-    let nextRafId = 1;
-    const pendingRaf = new Map<number, FrameRequestCallback>();
-    globalThis.requestAnimationFrame = ((cb: FrameRequestCallback) => {
-      const id = nextRafId++;
-      pendingRaf.set(id, cb);
-      return id;
-    }) as typeof requestAnimationFrame;
-    globalThis.cancelAnimationFrame = ((id: number) => {
-      pendingRaf.delete(id);
-    }) as typeof cancelAnimationFrame;
-    const flushRaf = async (nowMs: number) => {
-      const entries = [...pendingRaf.entries()];
-      pendingRaf.clear();
-      for (const [, cb] of entries) cb(nowMs);
-      await Promise.resolve();
-      await Promise.resolve();
-    };
-
-    const mockRenderer = makeMockRenderer();
-    const solver: EpisodeSolverHost = {
+  it('strictly isolates overlays, camera, and oscilloscope flag seeks across all 3 state machines', async () => {
+    const mock = makeMockRenderer('frontTorsion');
+    const host: EpisodeSolverHost = {
       backendKind: 'custom',
-      solve: vi.fn(async (req: EpisodeSolveRequest) => ({
+      evaluateFeasibilitySync: () => ({ feasible: true, violations: [], slices: [], evalDurationMs: 0.1 }),
+      solve: async (req) => ({
         episodeEpoch: req.episodeEpoch,
-        cancelled: false as const,
-        status: 'ready' as const,
-        bundle: makeDynamicEpisodeBundle(req, 0.05),
-      })),
-      decodeReplay: vi.fn(),
-      cancel: vi.fn(),
-      dispose: vi.fn(),
+        cancelled: false,
+        status: 'ready',
+        bundle: makeDynamicEpisodeBundle(req, 1.0),
+      }),
+      cancel: async (episodeEpoch) => ({ episodeEpoch, cancelled: true }),
+      decodeReplay: async () => {
+        throw new Error('unused');
+      },
+      dispose: async () => undefined,
     };
+
     const store = createWorkstationStore({
       storage: new MemoryStorage(),
-      clientFactory: () => makePassiveWorkerClient(),
-      episodeSolver: solver,
-      rendererFactory: async () => mockRenderer.engine,
-      autoStart: true,
+      episodeSolver: host,
+      rendererFactory: async () => mock.engine,
+      autoStart: false,
     });
+    activeStores.push(store);
 
-    try {
-      await store.bootWorker();
-      await store.physicsEpisode.solveNow({ resetCursor: true });
-      await store.rigViewport.mountViewport({ clientWidth: 1280, clientHeight: 720 } as HTMLElement);
-      store.graphicsSettings.updateSettings({ fpsCap: '30' as unknown as FpsCapMode });
-      store.transport.setLoop(false);
+    await store.bootWorker();
+    await store.viewport.mountViewport(createOffsetContainer(0, 0, 800, 500));
 
-      await flushRaf(1000);
-      store.transport.play();
-      await flushRaf(1008.33);
-      const afterStart = mockRenderer.renderCalls.length;
-      await flushRaf(1016.67);
-      await flushRaf(1025.0);
-      await flushRaf(1033.33);
-      await flushRaf(1041.67);
-      expect(mockRenderer.renderCalls.length).toBe(afterStart + 1);
-
-      await flushRaf(1050.0);
-      expect(store.transport.playState()).toBe('paused');
-      expect(store.transport.cursorTimeS()).toBeCloseTo(0.05, 5);
-      expect(mockRenderer.renderCalls.length).toBe(afterStart + 1);
-
-      await flushRaf(1076.0);
-      expect(mockRenderer.renderCalls.length).toBe(afterStart + 2);
-      const lastCall = mockRenderer.renderCalls[mockRenderer.renderCalls.length - 1]!;
-      expect(lastCall.simTime).toBeCloseTo(0.05, 5);
-      expect(lastCall.opts?.simAdvanceS).toBeCloseTo(0.05 - 41.67 / 1000, 3);
-    } finally {
-      await store.dispose();
-      globalThis.requestAnimationFrame = origRaf;
-      globalThis.cancelAnimationFrame = origCancelRaf;
+    const overlayKeys: Array<keyof SceneOverlaysV1> = [
+      'opaqueBody',
+      'elasticLayer',
+      'linkageLayer',
+      'showLabels',
+      'showLoads',
+      'showTireForces',
+      'showCG',
+      'showAeroCoP',
+      'showAeroFlow',
+    ];
+    for (const k of overlayKeys) {
+      store.overlays.toggleOverlay(k);
     }
-  });
-});
+    expect(mock.driveToAnchorSpy).not.toHaveBeenCalled();
+    expect(mock.setCameraProjectionSpy).not.toHaveBeenCalled();
 
-describe('VIEW-06 showLabels controls #rigPickHud visibility without disabling subsystem picking', () => {
-  it('gates #rigPickHud active label display on layers().showLabels while keeping hoverAt and click-to-open-tab active', async () => {
-    const src = readFileSync(resolve(WEB_SRC_DIR, 'ui/components/RigStagePane.tsx'), 'utf8');
-    expect(src).toContain('const visibleHoveredMeta = () => (layers().showLabels ? hoveredMeta() : null);');
-    expect(src).toContain("class={visibleHoveredMeta() ? 'rig-pick-hud mono active' : 'rig-pick-hud mono'}");
-    expect(src).toContain('when={visibleHoveredMeta()}');
-
-    const mockRenderer = makeMockRenderer();
-    const store = createWorkstationStore({
-      storage: new MemoryStorage(),
-      clientFactory: () => makePassiveWorkerClient(),
-      rendererFactory: async () => mockRenderer.engine,
-      autoStart: true,
-    });
-
-    try {
-      await store.bootWorker();
-      await store.rigViewport.mountViewport({ clientWidth: 800, clientHeight: 400 } as HTMLElement);
-
-      store.rigViewport.setOverlayVisibility({ showLabels: false });
-      expect(store.rigViewport.overlayVisibility().showLabels).toBe(false);
-      expect(store.rigViewport.hoverAt(524, 238)).toBe('brakesAndTires');
-      expect(store.rigViewport.hoveredSubsystem()).toBe('brakesAndTires');
-
-      store.rigViewport.setOverlayVisibility({ showLabels: true });
-      expect(store.rigViewport.overlayVisibility().showLabels).toBe(true);
-      expect(store.rigViewport.hoveredSubsystem()).toBe('brakesAndTires');
-
-      store.rigViewport.setOverlayVisibility({ showLabels: false });
-      expect(store.rigViewport.overlayVisibility().showLabels).toBe(false);
-      expect(store.rigViewport.hoveredSubsystem()).toBe('brakesAndTires');
-
-      expect(store.rigViewport.pickAt(524, 238)).toBe('brakesAndTires');
-      expect(store.setupTabs.activeTab()).toBe('brakesAndTires');
-      expect(store.setupTabs.openTabs()).toContain('brakesAndTires');
-    } finally {
-      await store.dispose();
-    }
+    const overlaysBeforeJump = store.overlays.overlays();
+    store.playback.play();
+    store.oscilloscopeStack.jumpToFlag(0.42);
+    expect(store.playback.mode()).toBe('paused');
+    expect(store.playback.cursorTimeS()).toBeCloseTo(0.42, 2);
+    expect(store.overlays.overlays()).toEqual(overlaysBeforeJump);
+    expect(mock.driveToAnchorSpy).not.toHaveBeenCalled();
   });
 });

@@ -131,8 +131,8 @@ export const SKETCH_PLATE_REGISTRY: Readonly<Record<SubsystemId, SketchPlateDesc
   chassisAndDrivetrain: definePlate({
     subsystemId: 'chassisAndDrivetrain',
     drawingCode: 'FS01-SK-01',
-    physicsSummary: '轴距、轮距与转动惯量决定俯仰/横摆力臂与驱动扭矩传递响应',
-    parameterHint: '轴距 L · 前后轮距 Tf/Tr · 转动惯量比 · 峰值驱动扭矩',
+    physicsSummary: '车体惯量、峰值驱动扭矩与单源五杆导向机构决定俯仰/横摆力臂与动力响应',
+    parameterHint: '转动惯量比 inertiaScale · 峰值驱动扭矩 maxDriveTorque · 单源机构几何',
     placeholder: {
       referenceGeometry: [
         { id: 'wheel-fl', d: 'M126 78 h64 v30 h-64 Z', strokeWidth: 1.4, hatched: true },
@@ -162,7 +162,7 @@ export const SKETCH_PLATE_REGISTRY: Readonly<Record<SubsystemId, SketchPlateDesc
     subsystemId: 'frontTorsion',
     drawingCode: 'FS01-SK-02',
     physicsSummary: '前同轴扭杆借摇臂把车轮垂向跳动转为扭转储能，主导前轴轮心率与俯仰支撑',
-    parameterHint: '前轮心刚度 wheelRateF (N/mm)',
+    parameterHint: '前同轴扭杆本体刚度 torsionRateF (N·m/rad)',
     placeholder: {
       referenceGeometry: [
         { id: 'bulkhead', d: 'M124 88 H516 V278 H124 Z', strokeWidth: 1.2, dashed: true },
@@ -191,7 +191,7 @@ export const SKETCH_PLATE_REGISTRY: Readonly<Record<SubsystemId, SketchPlateDesc
     subsystemId: 'rearTorsion',
     drawingCode: 'FS01-SK-03',
     physicsSummary: '后同轴扭杆布置于变速箱壳体两侧，平衡加速蹲坐、后轴机械抓地与高速扩散器姿态',
-    parameterHint: '后轮心刚度 wheelRateR (N/mm)',
+    parameterHint: '后同轴扭杆本体刚度 torsionRateR (N·m/rad)',
     placeholder: {
       referenceGeometry: [
         { id: 'gearbox', d: 'M246 84 H394 L426 266 H214 Z', strokeWidth: 1.4, hatched: true },
@@ -218,7 +218,7 @@ export const SKETCH_PLATE_REGISTRY: Readonly<Record<SubsystemId, SketchPlateDesc
     subsystemId: 'frontArb',
     drawingCode: 'FS01-SK-04',
     physicsSummary: '前 U 型防倾杆仅在左右轮反相跳动时受扭，决定前轴侧倾刚度占比与入弯指向性',
-    parameterHint: '前防倾杆刚度 arbFront (N/mm)',
+    parameterHint: '前防倾杆本体刚度 arbRateF (N·m/rad)',
     placeholder: {
       referenceGeometry: [
         { id: 'front-chassis', d: 'M158 100 H482 V258 H158 Z', strokeWidth: 1.2, dashed: true },
@@ -246,7 +246,7 @@ export const SKETCH_PLATE_REGISTRY: Readonly<Record<SubsystemId, SketchPlateDesc
     subsystemId: 'rearArb',
     drawingCode: 'FS01-SK-05',
     physicsSummary: '后防倾杆调节后轴横向载荷转移比例，直接控制中高速弯转向过度/不足平衡',
-    parameterHint: '后防倾杆刚度 arbRear (N/mm)',
+    parameterHint: '后防倾杆本体刚度 arbRateR (N·m/rad)',
     placeholder: {
       referenceGeometry: [
         { id: 'rear-bulkhead', d: 'M180 96 H460 V256 H180 Z', strokeWidth: 1.2, dashed: true },
@@ -271,7 +271,7 @@ export const SKETCH_PLATE_REGISTRY: Readonly<Record<SubsystemId, SketchPlateDesc
     subsystemId: 'frontDamper',
     drawingCode: 'FS01-SK-06',
     physicsSummary: '前液压减振筒按活塞速度耗散冲击能量，抑制压路肩弹跳与重刹点头超调',
-    parameterHint: '前阻尼比 dampingF (ζ)',
+    parameterHint: '前减振筒本体阻尼 damperRateF (N·s/m)',
     placeholder: {
       referenceGeometry: [
         { id: 'mount-l', d: 'M144 162 H178 V198 H144 Z', strokeWidth: 1.4, hatched: true },
@@ -297,7 +297,7 @@ export const SKETCH_PLATE_REGISTRY: Readonly<Record<SubsystemId, SketchPlateDesc
     subsystemId: 'rearDamper',
     drawingCode: 'FS01-SK-07',
     physicsSummary: '后液压减振筒控制出弯牵引载荷建立速率与高速起伏后的车身收敛速度',
-    parameterHint: '后阻尼比 dampingR (ζ)',
+    parameterHint: '后减振筒本体阻尼 damperRateR (N·s/m)',
     placeholder: {
       referenceGeometry: [
         { id: 'rmount-l', d: 'M152 162 H184 V198 H152 Z', strokeWidth: 1.4, hatched: true },
@@ -322,8 +322,8 @@ export const SKETCH_PLATE_REGISTRY: Readonly<Record<SubsystemId, SketchPlateDesc
   rideAndBumpStop: definePlate({
     subsystemId: 'rideAndBumpStop',
     drawingCode: 'FS01-SK-08',
-    physicsSummary: '静态车高与限位块间隙共同决定底板俯仰角、地效边界与触底刚度跃变点',
-    parameterHint: '前/后静态车高 rideHeightF/R · 前/后限位间隙 bumpStopGapF/R (mm)',
+    physicsSummary: '推拉杆螺套车高微调、转向拉杆前束、外倾垫片与限位块间隙共同决定静定位与触底边界',
+    parameterHint: '推拉杆螺套 rodLengthDeltaMmF/R · 前束 tieRodDeltaMmF/R · 外倾垫片 camberShimDegF/R · 限位间隙 bumpStopGapF/R',
     placeholder: {
       referenceGeometry: [
         { id: 'road-datum', d: 'M72 284 H568', strokeWidth: 2.0 },

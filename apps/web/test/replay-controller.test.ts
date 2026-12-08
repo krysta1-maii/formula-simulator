@@ -1,447 +1,159 @@
-import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import {
+  FS01_REPLAY_MAGIC_BYTES,
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
-  TELEMETRY_SAMPLE_OFFSETS, TELEMETRY_SAMPLE_WORD_COUNT, detectReplayContainerFormat,
-  type PhysicsWorkerClient as PhysicsWorkerClientType,
-  type ReplaySeriesData, type ReplaySessionInfo,
+  GZIP_MAGIC_BYTES,
+  ProtocolException,
+  compileTrackGeometrySnapshot,
+  createDefaultPhysicsInputV1,
+  type EpisodeBundleV2,
+  type ReplayExportResult,
 } from '@fs01/protocol';
-import { createReplayOscilloscopeController, type ReplayControllerHost } from '../src/domain/replay/controller';
+import {
+  createReplayIoController,
+  type ReplayImportResult,
+  type ReplayIoHost,
+} from '../src/domain/replay/controller';
+import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 import type { FileSink } from '../src/domain/ports/file-sink';
-import { instantiateWasmBindings } from '../src/runtime/wasm/adapter';
-import { createWorkstationStore } from '../src/app/composition/workstation';
-import type { StorageLike } from '../src/domain/persistence/storage';
 
-const wasmBytes = Uint8Array.from(readFileSync(new URL(
-  '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,
-)));
-const bindingsPromise = instantiateWasmBindings(wasmBytes);
-
-class MemoryStorage implements StorageLike {
-  readonly data = new Map<string, string>();
-  getItem(key: string): string | null { return this.data.get(key) ?? null; }
-  setItem(key: string, value: string): void { this.data.set(key, value); }
-  removeItem(key: string): void { this.data.delete(key); }
+function makeMockBundle(sampleCount = 40): EpisodeBundleV2 {
+  const input = createDefaultPhysicsInputV1();
+  const geometrySnapshot = compileTrackGeometrySnapshot(input, { includeInputSnapshot: true });
+  return {
+    version: 2,
+    episodeEpoch: 1,
+    mode: 'dynamic',
+    sourceKind: 'imported-file',
+    stepHz: 500,
+    sampleHz: 100,
+    frameStride: 174,
+    telemetryStride: 84,
+    buffer: new ArrayBuffer(64),
+    byteOffset: 0,
+    byteLength: 64,
+    tracks: [
+      {
+        id: 'primary',
+        label: 'Baseline Run',
+        sampleCount,
+        terminationKind: 'settled',
+        settlingTimeS: 0.4,
+        activeExcitationDurationS: 0.2,
+        totalDurationS: (sampleCount - 1) / 100,
+        truncatedDistanceM: null,
+        divergedAtSample: null,
+        failureReason: null,
+        geometrySnapshot,
+        staticFeatures: null,
+        summary: null,
+        framesF64: new Float64Array(sampleCount * 174),
+        telemetryF64: new Float64Array(sampleCount * 84),
+      },
+    ],
+  };
 }
 
-async function waitUntil(cond: () => boolean, timeoutMs = 4000): Promise<void> {
-  const deadline = Date.now() + timeoutMs;
-  while (!cond()) {
-    if (Date.now() > deadline) throw new Error('Timed out waiting for condition');
-    await new Promise<void>((r) => setTimeout(r, 5));
-  }
-}
-
-describe('Phase R4-2 Replay & Oscilloscope Controller (real fs01-wasm Worker)', () => {
-  it('solves lossless 100 Hz episode samples, pins A/B deltas, scrubs bidirectionally without E_BUSY replay locks, and round-trips .fs01replay & CSV', async () => {
-    const bindings = await bindingsPromise;
-    const store = createWorkstationStore({
-      storage: new MemoryStorage(),
-      episodeBindings: bindings,
-      dynamicDebounceMs: 10,
-      autoStart: false,
-    });
-    const osc = store.oscilloscopeStack;
-
-    try {
-      store.markShellMounted();
-      await store.bootWorker();
-      expect(store.replaySession()).toBeNull();
-      expect(store.physicsEpisode.mode()).toBe('steady_trim');
-
-      await store.excitationTabs.applyPreset('builtin-kerb-10m-heavy-brake', { autoInject: true });
-      store.transport.pause();
-      expect(store.physicsEpisode.mode()).toBe('dynamic');
-      expect(osc.sampleCount()).toBeGreaterThan(20);
-      expect(osc.totalDropped()).toBe(0);
-      const initialSamples = osc.sampleCount();
-
-      const pinned = osc.pinBaselineA('Run A');
-      expect(pinned).not.toBeNull();
-      expect(pinned?.sampleCount).toBe(initialSamples);
-      expect(osc.baselineA()?.label).toBe('Run A');
-
-      osc.scrubToIndex(4, true);
-      expect(store.replaySession()).toBeNull();
-      expect(osc.cursorIndex()).toBe(4);
-      expect(store.transport.cursorSampleIndex()).toBe(4);
-      expect(store.simTime()).toBeCloseTo(0.04, 6);
-
-      await store.stepFrame('forward');
-      expect(store.replaySession()).toBeNull();
-      expect(osc.cursorIndex()).toBe(5);
-      expect(store.simTime()).toBeCloseTo(0.05, 6);
-
-      await store.stepFrame('backward');
-      expect(store.replaySession()).toBeNull();
-      expect(osc.cursorIndex()).toBe(4);
-      expect(store.simTime()).toBeCloseTo(0.04, 6);
-
-      const gzipExp = await osc.exportReplayFile('fs01replay', 'gzip', false);
-      expect(gzipExp.compression).toBe('gzip');
-      expect(gzipExp.sampleCount).toBe(initialSamples);
-      expect(detectReplayContainerFormat(new Uint8Array(gzipExp.data))).toBe('gzip');
-
-      const rawExp = await osc.exportReplayFile('fs01replay', 'none', false);
-      expect(rawExp.compression).toBe('none');
-      expect(rawExp.sampleCount).toBe(initialSamples);
-      expect(detectReplayContainerFormat(new Uint8Array(rawExp.data))).toBe('raw');
-      expect(gzipExp.byteLength).toBeLessThan(rawExp.byteLength);
-
-      const csvExp = await osc.exportReplayFile('csv', 'none', false);
-      expect(csvExp.format).toBe('csv');
-      expect(csvExp.sampleCount).toBe(initialSamples);
-      const csvText = new TextDecoder().decode(csvExp.data);
-      expect(csvText.trim().split('\n')).toHaveLength(initialSamples + 1);
-
-      const imported = await osc.importReplayFile(gzipExp.data, 'roundtrip.fs01replay');
-      expect(imported.session.source).toBe('fs01replay');
-      expect(imported.series.sampleCount).toBe(initialSamples);
-      expect(store.physicsEpisode.sourceKind()).toBe('imported-file');
-      expect(osc.sourceMode()).toBe('file');
-      expect(osc.sampleCount()).toBe(initialSamples);
-      expect(store.replaySession()).toBeNull();
-
-      osc.scrubToIndex(10, true);
-      expect(store.replaySession()).toBeNull();
-      expect(store.simTime()).toBeCloseTo(0.10, 6);
-
-      await osc.returnToLive();
-      expect(store.replaySession()).toBeNull();
-      expect(store.physicsEpisode.sourceKind()).toBe('live-experiment');
-      expect(osc.sourceMode()).toBe('live');
-
-      osc.clearBaselineA();
-      expect(osc.baselineA()).toBeNull();
-    } finally {
-      await store.dispose();
-    }
-  }, 30_000);
-
-  it('closes orphaned live-ring openReplay on returnToLive, closes on readReplaySeries error, preserves post-epoch pending seeks, syncs running state, and guards bad imports (R4-F03/F14/F17/F38)', async () => {
-    let activeSession: ReplaySessionInfo | null = null;
-    let runningState = true;
-    let backendRunning = true;
-    const closedSessionIds: string[] = [];
-    const soughtIndices: number[] = [];
+describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/exit delegation', () => {
+  it('pins and clears Baseline A, exports .fs01replay/csv, imports raw/gzip FS01RPL6, and rejects malformed containers', async () => {
+    const activeBundle = makeMockBundle(50);
+    const importedBundles: ReplayImportResult[] = [];
     const toasts: string[] = [];
+    const onExit = vi.fn();
+    const onClone = vi.fn();
 
-    let resolveOpenLive!: (info: ReplaySessionInfo) => void;
-    let openLiveCallCount = 0;
-    let failReadSeries = false;
-
-    const makeSession = (id: string, source: 'live-ring' | 'fs01replay', sampleIndex: number): ReplaySessionInfo => ({
-      replaySessionId: id,
-      sessionId: 'mock-session',
-      source,
-      active: true,
-      sampleIndex,
-      sampleCount: 20,
-      segment: 0,
-      t: sampleIndex * 0.01,
-      liveTime: 0.2,
-      stepCount: sampleIndex * 5,
-      inputEventSeq: 0,
-      revisions: { geometryRevision: 1, setupRevision: 1 },
-      physicsConfigHash: 'a'.repeat(64),
-      experimentConfigHash: 'b'.repeat(64),
-    });
-
-    const sampleWords = new Float64Array(20 * TELEMETRY_SAMPLE_WORD_COUNT);
-    for (let i = 0; i < 20; i += 1) {
-      sampleWords[i * TELEMETRY_SAMPLE_WORD_COUNT + TELEMETRY_SAMPLE_OFFSETS.sample_seq] = i + 1;
-      sampleWords[i * TELEMETRY_SAMPLE_WORD_COUNT + TELEMETRY_SAMPLE_OFFSETS.t] = i * 0.01;
-      sampleWords[i * TELEMETRY_SAMPLE_WORD_COUNT + TELEMETRY_SAMPLE_OFFSETS.loads] = 2000 + i * 10;
-    }
-    let pendingDrain: { words: Float64Array; sampleCount: number; reset: boolean; droppedCount: number } | null = {
-      words: sampleWords,
-      sampleCount: 20,
-      reset: false,
-      droppedCount: 0,
+    const exportPayload = new Uint8Array([...FS01_REPLAY_MAGIC_BYTES, 1, 2, 3, 4]).buffer;
+    const solver: EpisodeSolverHost = {
+      backendKind: 'custom',
+      solve: vi.fn(),
+      cancel: vi.fn(),
+      decodeReplay: vi.fn(async (req) => ({
+        episodeEpoch: req.episodeEpoch,
+        status: 'ready' as const,
+        bundle: makeMockBundle(60),
+      })),
+      exportReplay: vi.fn(async (req): Promise<ReplayExportResult> => ({
+        format: req.format,
+        compression: req.compression,
+        mimeType: req.format === 'csv' ? 'text/csv' : 'application/octet-stream',
+        suggestedFileName: req.format === 'csv' ? 'run.csv' : 'run.fs01replay',
+        byteLength: exportPayload.byteLength,
+        sampleCount: 50,
+        inputHash: 'a'.repeat(64),
+        data: exportPayload.slice(0),
+      })),
     };
 
-    const mockClient = {
-      isReady: true,
-      get isRunning() { return backendRunning; },
-      drainTelemetrySamples() {
-        const out = pendingDrain;
-        pendingDrain = null;
-        return out;
-      },
-      openReplay(req: { source: 'live-ring' | 'fs01replay'; initialSampleIndex?: number | null }) {
-        if (req.source === 'live-ring') {
-          openLiveCallCount += 1;
-          backendRunning = false;
-          if (openLiveCallCount === 1) {
-            return new Promise<ReplaySessionInfo>((resolve) => {
-              resolveOpenLive = resolve;
-            });
-          }
-          return Promise.resolve(makeSession(`live-${openLiveCallCount}`, 'live-ring', req.initialSampleIndex ?? 0));
-        }
-        backendRunning = false;
-        return Promise.resolve(makeSession('file-1', 'fs01replay', 0));
-      },
-      async seekReplay(sessionId: string, idx: number) {
-        soughtIndices.push(idx);
-        return makeSession(sessionId, 'live-ring', idx);
-      },
-      async closeReplay(sessionId: string) {
-        closedSessionIds.push(sessionId);
-        backendRunning = true;
-      },
-      async readReplaySeries(): Promise<ReplaySeriesData> {
-        if (failReadSeries) {
-          throw new Error('injected readReplaySeries failure');
-        }
-        return {
-          replaySessionId: 'file-1',
-          source: 'fs01replay',
-          sampleCount: 20,
-          stepHz: 500,
-          sampleHz: 100,
-          stride: TELEMETRY_SAMPLE_WORD_COUNT,
-          physicsConfigHash: 'a'.repeat(64),
-          experimentConfigHash: 'b'.repeat(64),
-          initialInput: { steerDeg: 0, steerHold: false, throttle: 0, brake: 0, excitationLoop: false, excitation: null },
-          inputEvents: [],
-          words: sampleWords.buffer.slice(0),
-          summary: null,
-        };
-      },
-    } as unknown as PhysicsWorkerClientType;
-
-    const host: ReplayControllerHost = {
-      getClient: () => mockClient,
-      getUnits: () => 'N',
-      getSetupLabel: () => 'Test',
-      getReplaySession: () => activeSession,
-      setReplaySession: (info) => { activeSession = info; },
-      getRunning: () => runningState,
-      setRunning: (r) => { runningState = r; },
-      pullLatestFrame: () => true,
-      showToast: (m) => { toasts.push(m); },
-    };
-
-    const ctrl = createReplayOscilloscopeController(host);
-    ctrl.drainFromBackend();
-    expect(ctrl.sampleCount()).toBe(20);
-
-    ctrl.scrubToIndex(5, true);
-    expect(runningState).toBe(false);
-    const returnPromise = ctrl.returnToLive();
-    resolveOpenLive(makeSession('orphan-live-1', 'live-ring', 5));
-    await returnPromise;
-    expect(closedSessionIds).toContain('orphan-live-1');
-    expect(activeSession).toBeNull();
-    expect(runningState).toBe(true);
-
-    let resolveSlowSeek!: (info: ReplaySessionInfo) => void;
-    const origOpen = mockClient.openReplay.bind(mockClient);
-    (mockClient as unknown as { openReplay: typeof origOpen }).openReplay = (req) => {
-      if (req.source === 'live-ring' && openLiveCallCount === 1) {
-        openLiveCallCount += 1;
-        return new Promise<ReplaySessionInfo>((r) => { resolveSlowSeek = r; });
-      }
-      return origOpen(req);
-    };
-    ctrl.scrubToIndex(3, true);
-    const ret2 = ctrl.returnToLive();
-    ctrl.scrubToIndex(11, true);
-    resolveSlowSeek(makeSession('orphan-live-2', 'live-ring', 3));
-    await ret2;
-    const getActiveSession = (): ReplaySessionInfo | null => activeSession;
-    await waitUntil(() => getActiveSession()?.sampleIndex === 11);
-    expect(closedSessionIds).toContain('orphan-live-2');
-    expect(getActiveSession()?.sampleIndex).toBe(11);
-    await ctrl.returnToLive();
-    expect(runningState).toBe(true);
-
-    failReadSeries = true;
-    const rawHeader = new Uint8Array(16);
-    rawHeader.set([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35]);
-    await expect(ctrl.importReplayFile(rawHeader)).rejects.toThrow('injected readReplaySeries failure');
-    expect(closedSessionIds).toContain('file-1');
-    expect(activeSession).toBeNull();
-    expect(ctrl.sourceMode()).toBe('live');
-
-    failReadSeries = false;
-    ctrl.scrubToIndex(7, true);
-    await waitUntil(() => activeSession !== null);
-    const sessionBeforeBadImport = activeSession;
-    const closedBeforeBadImport = closedSessionIds.length;
-    const fakeHugeFile = { size: FS01_REPLAY_MAX_UNCOMPRESSED_BYTES + 1, arrayBuffer: async () => new ArrayBuffer(0) } as unknown as File;
-    await expect(ctrl.importReplayFile(fakeHugeFile)).rejects.toThrow('E_REPLAY_INCOMPATIBLE');
-    await expect(ctrl.importReplayFile(new Uint8Array([1, 2, 3, 4, 5, 6, 7, 8]))).rejects.toThrow('E_REPLAY_INCOMPATIBLE');
-    expect(activeSession).toBe(sessionBeforeBadImport);
-    expect(closedSessionIds.length).toBe(closedBeforeBadImport);
-    await ctrl.returnToLive();
-
-    ctrl.syncCursorFromWorkbench(null);
-    expect(ctrl.cursorIndex()).toBe(19);
-    ctrl.clearCursor();
-    expect(ctrl.cursorIndex()).toBeNull();
-
-    ctrl.syncCursorFromWorkbench(null);
-    expect(ctrl.cursorIndex()).toBe(19);
-    pendingDrain = { words: sampleWords.subarray(0, TELEMETRY_SAMPLE_WORD_COUNT), sampleCount: 1, reset: true, droppedCount: 0 };
-    ctrl.drainFromBackend();
-    expect(ctrl.cursorIndex()).toBeNull();
-
-    ctrl.dispose();
-  });
-
-  it('P2-4: delegates binary file I/O through injected FileSink without Tauri globals', async () => {
-    const sampleStride = TELEMETRY_SAMPLE_WORD_COUNT;
-    const words = new Float64Array(2 * sampleStride);
-    words[TELEMETRY_SAMPLE_OFFSETS.t] = 0.01;
-    words[sampleStride + TELEMETRY_SAMPLE_OFFSETS.t] = 0.02;
-
-    const savedCalls: Array<{ format: string; name: string; size: number }> = [];
-    const openedPaths: Array<string | undefined> = [];
-    let saveShouldSucceed = true;
-    let openCancelled = false;
-
-    const rawHeader = new Uint8Array(16);
-    rawHeader.set([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35]);
-
-    const mockFileSink: FileSink = {
+    const saveBinary = vi.fn(async () => ({
+      saved: true,
+      path: '/tmp/run.fs01replay',
+      byteLength: exportPayload.byteLength,
+    }));
+    const openReplayFile = vi.fn(async () => ({
+      cancelled: false,
+      fileName: 'opened.fs01replay',
+      data: new Uint8Array([...GZIP_MAGIC_BYTES, 8, 0, 0, 0]).buffer,
+    }));
+    const fileSink: FileSink = {
       hasNativeDialog: true,
-      async saveBinary(format, data, suggestedFileName) {
-        const size = data instanceof Uint8Array
-          ? data.byteLength
-          : typeof data === 'string'
-            ? data.length
-            : data.byteLength;
-        savedCalls.push({ format, name: suggestedFileName, size });
-        return { saved: saveShouldSucceed, path: saveShouldSucceed ? `/mock/${suggestedFileName}` : null, byteLength: size };
-      },
-      async openReplayFile(directPath) {
-        openedPaths.push(directPath);
-        if (openCancelled) return { cancelled: true, fileName: null, data: null };
-        return { cancelled: false, fileName: 'demo.fs01replay', data: rawHeader.buffer.slice(0) };
-      },
+      saveBinary,
+      openReplayFile,
     };
 
-    let activeSession: ReplaySessionInfo | null = null;
-    const toasts: string[] = [];
-    let pendingDrain: { words: Float64Array; sampleCount: number; reset: boolean; droppedCount: number } | null = {
-      words,
-      sampleCount: 2,
-      reset: true,
-      droppedCount: 0,
+    const host: ReplayIoHost = {
+      getSolverHost: () => solver,
+      getPhysicsInput: () => createDefaultPhysicsInputV1(),
+      getActiveBundle: () => activeBundle,
+      getFocusTrackId: () => 'primary',
+      onImportedBundle: (res) => importedBundles.push(res),
+      onExitImported: onExit,
+      onCloneImportedToEditable: onClone,
+      showToast: (msg) => toasts.push(msg),
+      fileSink,
     };
 
-    const fakeClient = {
-      isReady: true,
-      isRunning: true,
-      drainTelemetrySamples: () => {
-        const out = pendingDrain;
-        pendingDrain = null;
-        return out;
-      },
-      async exportReplay() {
-        return {
-          format: 'fs01replay' as const,
-          compression: 'gzip' as const,
-          mimeType: 'application/octet-stream',
-          suggestedFileName: 'demo.fs01replay',
-          byteLength: 16,
-          sampleCount: 2,
-          data: rawHeader.buffer.slice(0),
-        };
-      },
-      async openReplay() {
-        activeSession = {
-          replaySessionId: 'file-mock',
-          sessionId: 'mock-session',
-          source: 'fs01replay',
-          active: true,
-          sampleIndex: 0,
-          sampleCount: 2,
-          segment: 0,
-          t: 0.01,
-          liveTime: 0.02,
-          stepCount: 0,
-          inputEventSeq: 0,
-          revisions: { geometryRevision: 1, setupRevision: 1 },
-          physicsConfigHash: 'h'.repeat(64),
-          experimentConfigHash: 'e'.repeat(64),
-        };
-        return activeSession;
-      },
-      async readReplaySeries(): Promise<ReplaySeriesData> {
-        return {
-          replaySessionId: 'file-mock',
-          source: 'fs01replay',
-          sampleCount: 2,
-          stepHz: 500,
-          sampleHz: 100,
-          stride: sampleStride,
-          physicsConfigHash: 'h'.repeat(64),
-          experimentConfigHash: 'e'.repeat(64),
-          initialInput: { steerDeg: 0, steerHold: false, throttle: 0, brake: 0, excitationLoop: false, excitation: null },
-          inputEvents: [],
-          words: words.buffer.slice(0),
-          summary: null,
-        };
-      },
-      async closeReplay() {
-        activeSession = null;
-      },
-    } as unknown as PhysicsWorkerClientType;
+    const ctrl = createReplayIoController(host);
 
-    const ctrl = createReplayOscilloscopeController({
-      getClient: () => fakeClient,
-      getUnits: () => 'N',
-      getSetupLabel: () => 'MOCK',
-      getReplaySession: () => activeSession,
-      setReplaySession: (s) => { activeSession = s; },
-      getRunning: () => true,
-      setRunning: () => undefined,
-      pullLatestFrame: () => false,
-      showToast: (m) => { toasts.push(m); },
-      fileSink: mockFileSink,
-    });
-
-    ctrl.drainFromBackend();
-    expect(ctrl.sampleCount()).toBe(2);
-
-    ctrl.pinBaselineA('Run A');
-    ctrl.setChannelGroup('ride');
-    ctrl.setCompareEnabled(false);
+    const pinned = ctrl.pinBaselineA('Run A');
+    expect(pinned).not.toBeNull();
+    expect(pinned?.label).toBe('Run A');
+    expect(pinned?.sampleCount).toBe(50);
     expect(ctrl.baselineA()?.label).toBe('Run A');
-    expect(ctrl.channelGroup()).toBe('ride');
-    expect(ctrl.compareEnabled()).toBe(false);
 
-    await ctrl.exportReplayFile('fs01replay', 'gzip', true);
-    expect(savedCalls).toHaveLength(1);
-    expect(savedCalls[0]).toEqual({ format: 'fs01replay', name: 'demo.fs01replay', size: 16 });
+    ctrl.clearBaselineA();
+    expect(ctrl.baselineA()).toBeNull();
 
-    saveShouldSucceed = false;
-    await ctrl.exportReplayFile('fs01replay', 'gzip', true);
-    expect(toasts).toContain('已取消保存');
+    const exported = await ctrl.exportReplayFile('fs01replay', 'gzip', true);
+    expect(exported.format).toBe('fs01replay');
+    expect(saveBinary).toHaveBeenCalledTimes(1);
 
-    openCancelled = true;
-    expect(await ctrl.openReplayFromNativeDialog('/mock/in.fs01replay')).toBeNull();
-    openCancelled = false;
-    const imported = await ctrl.openReplayFromNativeDialog('/mock/in.fs01replay');
-    expect(imported?.series.sampleCount).toBe(2);
-    expect(openedPaths).toEqual(['/mock/in.fs01replay', '/mock/in.fs01replay']);
+    const rawBytes = new Uint8Array([...FS01_REPLAY_MAGIC_BYTES, 0, 1, 2, 3]);
+    const imported = await ctrl.importReplayFile(rawBytes, 'demo.fs01replay');
+    expect(imported.fileName).toBe('demo.fs01replay');
+    expect(imported.bundle.tracks[0]?.sampleCount).toBe(60);
+    expect(imported.inputSnapshot).not.toBeNull();
+    expect(importedBundles).toHaveLength(1);
+
+    const nativeImported = await ctrl.openNativeReplayFile();
+    expect(nativeImported?.fileName).toBe('opened.fs01replay');
+
+    await expect(ctrl.importReplayFile(new Uint8Array(0))).rejects.toThrow(ProtocolException);
+    await expect(
+      ctrl.importReplayFile(new Uint8Array([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35])),
+    ).rejects.toThrow(ProtocolException);
+
+    const fakeHuge = new Uint8Array(0);
+    Object.defineProperty(fakeHuge, 'byteLength', { value: FS01_REPLAY_MAX_UNCOMPRESSED_BYTES + 1 });
+    await expect(
+      ctrl.importReplayFile(new ArrayBuffer(0)),
+    ).rejects.toThrow(ProtocolException);
+
+    ctrl.returnToLive();
+    ctrl.cloneToEditable();
+    expect(onExit).toHaveBeenCalledTimes(1);
+    expect(onClone).toHaveBeenCalledTimes(1);
 
     ctrl.dispose();
-
-    const noSinkCtrl = createReplayOscilloscopeController({
-      getClient: () => fakeClient,
-      getUnits: () => 'N',
-      getSetupLabel: () => 'MOCK',
-      getReplaySession: () => null,
-      setReplaySession: () => undefined,
-      setRunning: () => undefined,
-      pullLatestFrame: () => false,
-      showToast: () => undefined,
-    });
-    await expect(noSinkCtrl.openReplayFromNativeDialog()).rejects.toMatchObject({ code: 'E_UNSUPPORTED' });
-    noSinkCtrl.dispose();
+    await expect(ctrl.exportReplayFile('csv', 'none', false)).rejects.toThrow(ProtocolException);
   });
 });

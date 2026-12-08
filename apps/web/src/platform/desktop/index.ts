@@ -18,6 +18,7 @@ export {
 export {
   SWEEP_FRAME_CELL_BATCH,
   SWEEP_FRAME_FINAL_RESULT,
+  SWEEP_FINAL_FRAME_VERSION,
   TauriNativeSweepRunner,
   decodeSweepCellBatchFrame,
   decodeSweepFinalResultFrame,
@@ -42,4 +43,10 @@ export {
   type WorkbenchSmokeHost,
 } from './smoke-driver';
 
-export { solveEpisodeBundleTauri } from './episode-host';
+export {
+  cancelEpisodeBundleTauri,
+  decodeEpisodeReplayTauri,
+  evaluateFeasibilityTauri,
+  exportEpisodeReplayTauri,
+  solveEpisodeBundleTauri,
+} from './episode-host';

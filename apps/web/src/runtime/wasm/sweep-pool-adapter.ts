@@ -1,79 +1,44 @@
 import {
-  createTransferableBufferPairs, ProtocolException, validateSweepRequest,
-  type SweepCellEvent, type SweepEventSink, type SweepRequestV1, type SweepResultV1, type ViewV3,
+  ProtocolException,
+  validateSweepRequest,
+  type SweepCellEvent,
+  type SweepRequest,
+  type SweepResult,
 } from '@fs01/protocol';
 import type {
-  SweepCellEmitter, SweepCellTask, SweepWorkerAdapter, SweepWorkerCellResult,
+  SweepCellEmitter,
+  SweepCellTask,
+  SweepWorkerAdapter,
+  SweepWorkerCellResult,
 } from '../sweep-worker-pool';
 import {
-  createWasmPhysicsAdapter,
-  type WasmPhysicsAdapterOptions, type WasmSweepIdentity,
+  decodeSweepResultJson,
+  getProductionBindings,
+  type WasmBindings,
+  type WasmPhysicsAdapterOptions,
 } from './adapter';
 
-const LOCAL_SINK: SweepEventSink = {
-  onProgress() {},
-  onCell() {},
-};
-
-const DEFAULT_VIEW: ViewV3 = {
-  units: 'N', xray: false, showLoads: false, showTireForces: false,
-  showAeroCoP: false, showCG: false, showLabels: false, showParts: false,
-  showTires: false, cameraMode: 'preset', playbackRate: 1,
-  renderBackend: 'auto', qualityPreset: 'balanced', showBrakeGlow: false,
-  showSparks: false, showTireMarks: false, showAeroFlow: false,
-};
-
-export interface WasmSweepResultOwner {
-  getSweepIdentity(): WasmSweepIdentity;
-  sweepTemplateDetached(request: SweepRequestV1, physicsHash: string, experimentHash: string): SweepResultV1;
-  registerSweepResult(request: SweepRequestV1, result: SweepResultV1): void;
-}
-
-export interface WasmSweepWorkerAdapterOptions extends WasmPhysicsAdapterOptions {
-  readonly view?: ViewV3;
-  readonly resultOwner?: WasmSweepResultOwner;
-}
+export interface WasmSweepWorkerAdapterOptions extends WasmPhysicsAdapterOptions {}
 
 export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
   readonly maxBatchSize = 8;
-  private readonly wasmOptions: WasmPhysicsAdapterOptions;
-  private readonly view: ViewV3;
-  private readonly resultOwner: WasmSweepResultOwner | null;
+  private readonly loadBindings: () => Promise<WasmBindings>;
   private readonly activeRunGrids = new Map<string, Map<unknown, Promise<string>>>();
-  private templateSequence = 0;
 
   constructor(options: WasmSweepWorkerAdapterOptions = {}) {
-    this.wasmOptions = options.loadBindings ? { loadBindings: options.loadBindings } : {};
-    this.view = { ...(options.view ?? DEFAULT_VIEW) };
-    this.resultOwner = options.resultOwner ?? null;
+    this.loadBindings = options.loadBindings ?? getProductionBindings;
   }
 
-  async createEmptyResult(request: SweepRequestV1): Promise<SweepResultV1> {
+  async createEmptyResult(request: SweepRequest): Promise<SweepResult> {
     validateSweepRequest(request);
-    const temporary = this.resultOwner ? null : createWasmPhysicsAdapter(this.wasmOptions);
-    const physics: WasmSweepResultOwner = this.resultOwner ?? temporary!;
-    const sessionId = `sweep-template:${++this.templateSequence}`;
-    try {
-      if (temporary) {
-        await temporary.initialize({
-          protocolVersion: 5, sessionId, epoch: 1,
-          config: {
-            spec: request.base.spec, setup: request.base.setup,
-            condition: request.base.condition, input: request.base.input,
-            view: { ...this.view },
-          },
-          stepHz: request.stepHz, seed: request.seed,
-          transport: { mode: 'transferable', ...createTransferableBufferPairs() },
-          recordReplay: false,
-        });
-      }
-      const identity = physics.getSweepIdentity();
-      return physics.sweepTemplateDetached(
-        request, identity.physicsConfigHash, identity.experimentConfigHash,
-      );
-    } finally {
-      temporary?.dispose();
-    }
+    const bindings = await this.loadBindings();
+    const inputHash = bindings.compute_input_hash(
+      JSON.stringify(request.base),
+      request.stepHz,
+      request.seed,
+    );
+    const json = bindings.sweep_template(JSON.stringify(request), inputHash);
+    return decodeSweepResultJson(json);
   }
 
   async executeBatch(tasks: readonly SweepCellTask[], emit: SweepCellEmitter): Promise<void> {
@@ -81,12 +46,11 @@ export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
     const first = tasks[0]!;
     if (first.signal.aborted) return;
     const { prepareSweepGrid, runSweepCellFast } = first.client;
-    if (tasks.length === 1 || typeof prepareSweepGrid !== 'function' || typeof runSweepCellFast !== 'function') {
-      for (const task of tasks) {
-        if (task.signal.aborted) return;
-        await this.executeCell(task, emit);
-      }
-      return;
+    if (typeof prepareSweepGrid !== 'function' || typeof runSweepCellFast !== 'function') {
+      throw new ProtocolException(
+        'E_UNSUPPORTED',
+        'Sweep pool worker client must implement prepareSweepGrid and runSweepCellFast',
+      );
     }
     const gridId = await this.ensureWorkerGrid(first, prepareSweepGrid);
     if (first.signal.aborted) return;
@@ -103,23 +67,17 @@ export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
   async executeCell(task: SweepCellTask, emit: SweepCellEmitter): Promise<void> {
     if (task.signal.aborted) return;
     const { prepareSweepGrid, runSweepCellFast } = task.client;
-    if (typeof prepareSweepGrid === 'function' && typeof runSweepCellFast === 'function') {
-      const gridId = await this.ensureWorkerGrid(task, prepareSweepGrid);
-      if (task.signal.aborted) return;
-      const words = await runSweepCellFast.call(task.client, gridId, task.cellIndex);
-      if (task.signal.aborted) return;
-      emit(decodeFastCell(words, task.cellIndex, task.request));
-      return;
+    if (typeof prepareSweepGrid !== 'function' || typeof runSweepCellFast !== 'function') {
+      throw new ProtocolException(
+        'E_UNSUPPORTED',
+        'Sweep pool worker client must implement prepareSweepGrid and runSweepCellFast',
+      );
     }
-    const request = {
-      ...task.request,
-      cellIndex: task.cellIndex,
-      detachedPhysicsConfigHash: task.gridIdentity.physicsConfigHash,
-      detachedExperimentConfigHash: task.gridIdentity.experimentConfigHash,
-    } as SweepRequestV1;
-    const result = await task.client.startSweep(request, LOCAL_SINK);
+    const gridId = await this.ensureWorkerGrid(task, prepareSweepGrid);
     if (task.signal.aborted) return;
-    emit(extractCell(result, task.cellIndex, task.request));
+    const words = await runSweepCellFast.call(task.client, gridId, task.cellIndex);
+    if (task.signal.aborted) return;
+    emit(decodeFastCell(words, task.cellIndex, task.request));
   }
 
   async finishRun(runId: string): Promise<void> {
@@ -149,22 +107,19 @@ export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
       existing = prepareSweepGrid.call(
         task.client,
         task.request,
-        task.gridIdentity.physicsConfigHash,
-        task.gridIdentity.experimentConfigHash,
+        task.gridIdentity.inputHash,
       );
       void existing.catch(() => undefined);
       runGrids.set(task.client, existing);
     }
     return existing;
   }
-
-  registerResult(request: SweepRequestV1, result: SweepResultV1): void {
-    this.resultOwner?.registerSweepResult(request, result);
-  }
 }
 
 function decodeFastCell(
-  words: Float64Array, cellIndex: number, request: SweepRequestV1,
+  words: Float64Array,
+  cellIndex: number,
+  request: SweepRequest,
 ): SweepWorkerCellResult {
   const metricCount = request.metrics.length;
   if (words.length < 4 + metricCount) {
@@ -197,34 +152,4 @@ export function createWasmSweepWorkerAdapter(
   options: WasmSweepWorkerAdapterOptions = {},
 ): WasmSweepWorkerAdapter {
   return new WasmSweepWorkerAdapter(options);
-}
-
-function extractCell(
-  result: SweepResultV1, cellIndex: number, request: SweepRequestV1,
-): SweepWorkerCellResult {
-  if (result.runId !== request.runId || result.status !== 'completed' || result.completedCount !== 1) {
-    throw new ProtocolException('E_BAD_MESSAGE', 'WASM single-cell sweep returned an invalid run envelope');
-  }
-  const rawStatus = result.cellStatus[cellIndex];
-  const trim = result.cellTrim[cellIndex];
-  if (rawStatus === undefined || rawStatus > 5 || !trim) {
-    throw new ProtocolException('E_BAD_MESSAGE', `WASM single-cell sweep omitted cell ${cellIndex}`);
-  }
-  const metrics = result.metrics.map((series, metricIndex) => {
-    if (series.metric !== request.metrics[metricIndex]) {
-      throw new ProtocolException('E_BAD_MESSAGE', 'WASM single-cell sweep metric order mismatch');
-    }
-    const value = series.values[cellIndex];
-    if (value === undefined) {
-      throw new ProtocolException('E_BAD_MESSAGE', `WASM metric ${metricIndex} omitted cell ${cellIndex}`);
-    }
-    return value;
-  });
-  return {
-    runId: result.runId,
-    cellIndex,
-    metrics,
-    status: rawStatus as SweepCellEvent['status'],
-    trim: { ...trim },
-  };
 }

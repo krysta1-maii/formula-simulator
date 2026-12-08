@@ -1,27 +1,15 @@
 import {
-  PhysicsWorkerClient, ProtocolException,
-  type PhysicsBackend, type PhysicsWorkerClientOptions,
-  type SweepRequestV1, type SweepResultV1, type WorkerEndpoint,
+  PhysicsWorkerClient,
+  type PhysicsWorkerClientOptions,
+  type WorkerEndpoint,
 } from '@fs01/protocol';
 import { compileProductionWasmModule } from './wasm/adapter';
 
-export async function registerPooledSweepResult(
-  client: PhysicsBackend & Partial<Pick<PhysicsWorkerClient, 'registerSweepResult'>>,
-  request: SweepRequestV1,
-  result: SweepResultV1,
-  options?: { crossBackend?: boolean },
-): Promise<void> {
-  if (typeof client.registerSweepResult !== 'function') {
-    throw new ProtocolException(
-      'E_UNSUPPORTED',
-      'Live backend does not support registerSweepResult',
-    );
-  }
-  await client.registerSweepResult(request, result, options);
-}
-
 export function createPhysicsWorkerClient(options: PhysicsWorkerClientOptions = {}): PhysicsWorkerClient {
-  let target: Worker | null = new Worker(new URL('./workers/physics.worker.ts', import.meta.url), { type: 'module' });
+  let target: Worker | null = new Worker(
+    new URL('./workers/physics.worker.ts', import.meta.url),
+    { type: 'module' },
+  );
   let terminated = false;
   let moduleSettled = false;
   let queued: Array<{ message: unknown; transfer?: Transferable[] }> | null = [];

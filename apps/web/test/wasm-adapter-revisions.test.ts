@@ -1,32 +1,21 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  PhysicsWorkerClient, WORKER_PROTOCOL,
-  type ConfigAck, type RevisionToken, type SweepRequestV1, type SweepResultV1,
-  type WorkerEndpoint, type WorkerRequest, type WorkerRequestType,
+  PhysicsWorkerClient,
+  PROTOCOL_VERSION,
+  createEmptyExcitationFunctions,
+  type EpisodeSolveRequest,
+  type WorkerEndpoint,
 } from '@fs01/protocol';
-import { makeInit, makeSweepRequest } from '../../../packages/protocol/test/fixtures';
+import { makePhysicsInput, makeSweepRequest } from '../../../packages/protocol/test/fixtures';
 import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
-  '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,
+  '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm',
+  import.meta.url,
 )));
 const bindings = instantiateWasmBindings(wasmBytes);
-
-let requestSequence = 0;
-function makeRequest(type: WorkerRequestType, payload: unknown): WorkerRequest {
-  const seq = ++requestSequence;
-  return {
-    protocol: WORKER_PROTOCOL,
-    sessionId: 'session-rev-1',
-    seq,
-    requestId: `rev-${seq}`,
-    epoch: 1,
-    type,
-    payload,
-  };
-}
 
 function createInProcessWorkerPair() {
   const host: WorkerHost = {
@@ -53,167 +42,74 @@ function createInProcessWorkerPair() {
   return { host, endpoint };
 }
 
-function expectStaleWithRevisions(
-  action: () => unknown,
-  expectedRevisions: RevisionToken,
-  extraDetails?: Record<string, unknown>,
-): void {
-  let caught: unknown;
-  try {
-    action();
-  } catch (error) {
-    caught = error;
-  }
-  expect(caught).toMatchObject({
-    code: 'E_STALE_REVISION',
-    fatal: false,
-    details: expect.objectContaining({
-      revisions: expectedRevisions,
-      ...(extraDetails ?? {}),
-    }),
-  });
+function makeDynamicSolveRequest(episodeEpoch: number): EpisodeSolveRequest {
+  const input = makePhysicsInput();
+  input.boundary.speedKph = 160;
+  input.boundary.speedHold = true;
+  const exc = createEmptyExcitationFunctions('time_t', 1.2);
+  const bump = {
+    keyframes: [{ x: 0.1, y: 0 }, { x: 0.4, y: 0 }],
+    segments: [{ kind: 'bump' as const, amplitude: 20 }],
+    clampOutside: false,
+  };
+  exc.road = { dispatchMode: 'left', corners: [bump, null, bump, null] };
+  return {
+    episodeEpoch,
+    tracks: [
+      { id: 'base', label: 'Base', vehicle: input.vehicle, setup: input.setup },
+    ],
+    boundary: input.boundary,
+    excitation: exc,
+    stepHz: 500,
+    seed: 0,
+    chunkSamples: 10,
+  };
 }
 
-describe('WASM adapter E_STALE_REVISION details.revisions propagation', () => {
-  it('attaches current details.revisions on stale configure, trim, selfTests, and sweepApply errors', async () => {
-    const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindings });
-    const init = makeInit({
-      mode: 'transferable',
-      core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
-      extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
-    });
-    init.sessionId = 'session-rev-1';
-    const ready = await adapter.initialize(init);
-
-    try {
-      const configured = adapter.execute(makeRequest('configure', {
-        patch: { spec: { wheelbase: 3.45 }, setup: { fuelMass: 22 } },
-        expected: ready.revisions,
-      })) as ConfigAck;
-      const liveRevisions = configured.revisions;
-      expect(liveRevisions).toEqual({ geometryRevision: 1, setupRevision: 1 });
-
-      expectStaleWithRevisions(
-        () => adapter.execute(makeRequest('configure', {
-          patch: { setup: { fuelMass: 35 } },
-          expected: { geometryRevision: 0, setupRevision: 0 },
-        })),
-        liveRevisions,
-        { operation: 'configure', wasmCode: 'E_STALE_REVISION' },
-      );
-
-      expectStaleWithRevisions(
-        () => adapter.execute(makeRequest('trim', {
-          expected: { geometryRevision: 0, setupRevision: 0 },
-        })),
-        liveRevisions,
-        {
-          expected: { geometryRevision: 0, setupRevision: 0 },
-          current: liveRevisions,
-        },
-      );
-
-      expectStaleWithRevisions(
-        () => adapter.execute(makeRequest('selfTests', {
-          expected: {
-            revisions: { geometryRevision: 0, setupRevision: 0 },
-            physicsConfigHash: configured.physicsConfigHash,
-          },
-        })),
-        liveRevisions,
-        { operation: 'selfTests', wasmCode: 'E_STALE_REVISION' },
-      );
-
-      const baseSweep: SweepRequestV1 = {
-        ...makeSweepRequest(),
-        base: {
-          spec: configured.config.spec,
-          setup: configured.config.setup,
-          condition: configured.config.condition,
-          input: ready.config.input,
-        },
-        baseRevisions: liveRevisions,
-        baseInputEventSeq: 0,
-      };
-      const sweepResult = await adapter.execute(makeRequest('sweepStart', baseSweep)) as SweepResultV1;
-      expect(sweepResult.status).toBe('completed');
-
-      const mutated = adapter.execute(makeRequest('configure', {
-        patch: { setup: { fuelMass: 30 } },
-        expected: liveRevisions,
-      })) as ConfigAck;
-      expect(mutated.revisions).toEqual({ geometryRevision: 1, setupRevision: 2 });
-
-      expectStaleWithRevisions(
-        () => adapter.execute(makeRequest('sweepApply', {
-          runId: baseSweep.runId,
-          cellIndex: 0,
-          expected: {
-            revisions: liveRevisions,
-            physicsConfigHash: configured.physicsConfigHash,
-          },
-        })),
-        mutated.revisions,
-        { operation: 'sweepApply', wasmCode: 'E_STALE_REVISION' },
-      );
-    } finally {
-      adapter.dispose();
-    }
-  }, 30_000);
-
-  it('auto-refreshes PhysicsWorkerClient.revisions across the Worker boundary on stale configure and trim', async () => {
+describe('WASM adapter epoch preemption and inputHash integrity across Worker boundary', () => {
+  it('preempts superseded episodeEpoch and rejects mismatched sweep inputHash', async () => {
     const { host, endpoint } = createInProcessWorkerPair();
     const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindings });
     const runtime = new PhysicsWorkerRuntime(host, adapter);
-    const client = new PhysicsWorkerClient(endpoint, { crossOriginIsolated: false });
+    const client = new PhysicsWorkerClient(endpoint);
 
     try {
       const ready = await client.init({
-        ...makeInit({
-          mode: 'transferable',
-          core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
-          extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
-        }),
-        transport: 'transferable',
+        protocolVersion: PROTOCOL_VERSION,
+        sessionId: 'session-epoch-1',
+        epoch: 1,
+        stepHz: 500,
+        seed: 0,
       });
-      expect(client.revisions).toEqual({ geometryRevision: 0, setupRevision: 0 });
+      expect(ready.protocolVersion).toBe(PROTOCOL_VERSION);
 
-      const ack = await client.configure(
-        { spec: { wheelbase: 3.52 }, setup: { fuelMass: 18 } },
-        ready.revisions,
-      );
-      expect(ack.revisions).toEqual({ geometryRevision: 1, setupRevision: 1 });
+      const firstPromise = client.solveEpisode(makeDynamicSolveRequest(1));
+      const secondPromise = client.solveEpisode(makeDynamicSolveRequest(2));
+      const [first, second] = await Promise.all([firstPromise, secondPromise]);
 
+      expect('cancelled' in first && first.cancelled).toBe(true);
+      expect('bundleBuffer' in second).toBe(true);
+      if ('bundleBuffer' in second) {
+        expect(second.episodeEpoch).toBe(2);
+      }
+
+      const stale = await client.solveEpisode(makeDynamicSolveRequest(1));
+      expect(stale).toEqual({ episodeEpoch: 1, cancelled: true });
+
+      const preCancel = await client.cancelEpisode(5);
+      expect(preCancel).toEqual({ episodeEpoch: 5, cancelled: false });
+      const cancelledEpoch5 = await client.solveEpisode(makeDynamicSolveRequest(5));
+      expect(cancelledEpoch5).toEqual({ episodeEpoch: 5, cancelled: true });
+
+      const sweepReq = makeSweepRequest();
       await expect(
-        client.configure({ setup: { fuelMass: 40 } }, { geometryRevision: 0, setupRevision: 0 }),
-      ).rejects.toMatchObject({
-        code: 'E_STALE_REVISION',
-        details: expect.objectContaining({
-          revisions: { geometryRevision: 1, setupRevision: 1 },
-        }),
-      });
-      expect(client.revisions).toEqual({ geometryRevision: 1, setupRevision: 1 });
+        client.prepareSweepGrid(sweepReq, '0'.repeat(64)),
+      ).rejects.toMatchObject({ code: 'E_SWEEP_INVALID' });
 
-      adapter.execute(makeRequest('configure', {
-        patch: { setup: { fuelMass: 28 } },
-        expected: { geometryRevision: 1, setupRevision: 1 },
-      }));
-      expect(adapter.getRevisions()).toEqual({ geometryRevision: 1, setupRevision: 2 });
-      expect(client.revisions).toEqual({ geometryRevision: 1, setupRevision: 1 });
-
-      await expect(
-        client.computeTrim({ geometryRevision: 1, setupRevision: 1 }),
-      ).rejects.toMatchObject({
-        code: 'E_STALE_REVISION',
-        details: expect.objectContaining({
-          revisions: { geometryRevision: 1, setupRevision: 2 },
-        }),
-      });
-      expect(client.revisions).toEqual({ geometryRevision: 1, setupRevision: 2 });
-
-      const recovered = await client.configure({ setup: { fuelMass: 33 } }, client.revisions);
-      expect(recovered.revisions).toEqual({ geometryRevision: 1, setupRevision: 3 });
-      expect(client.revisions).toEqual({ geometryRevision: 1, setupRevision: 3 });
+      const validHash = adapter.computeInputHash(sweepReq.base, sweepReq.stepHz, sweepReq.seed);
+      const gridId = await client.prepareSweepGrid(sweepReq, validHash);
+      expect(gridId).toBeTruthy();
+      await client.disposeSweepGrid(gridId);
     } finally {
       await client.dispose();
       await runtime.dispose();

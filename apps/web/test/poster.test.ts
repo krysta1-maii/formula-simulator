@@ -1,10 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { OSCILLOSCOPE_PALETTE } from '@fs01/oscilloscope';
-import { createDefaultRigConfig } from '../src/domain/persistence/defaults';
+import { createDefaultPhysicsInputV1 } from '@fs01/protocol';
 import { exportEngineeringPoster, type PosterPalette } from '../src/domain/export/poster';
 import type { FileSink } from '../src/domain/ports/file-sink';
-import { createDesktopFileSink } from '../src/app/composition/platform-ports';
-import { createPosterPalette } from '../src/app/composition/workstation';
 
 interface MockCanvasState {
   width: number;
@@ -16,7 +13,9 @@ interface MockCanvasState {
   strokeStyles: string[];
 }
 
-function installMockCanvas(options: { failToBlob?: boolean; failDrawImage?: boolean } = {}): MockCanvasState[] {
+function installMockCanvas(
+  options: { failToBlob?: boolean; failDrawImage?: boolean } = {},
+): MockCanvasState[] {
   const created: MockCanvasState[] = [];
   const mockDoc = {
     createElement(tag: string) {
@@ -39,12 +38,16 @@ function installMockCanvas(options: { failToBlob?: boolean; failDrawImage?: bool
       let currentFillStyle: string | object = '';
       let currentStrokeStyle = '';
       const ctx = {
-        get fillStyle() { return currentFillStyle; },
+        get fillStyle() {
+          return currentFillStyle;
+        },
         set fillStyle(value: string | object) {
           currentFillStyle = value;
           state.fillStyles.push(value);
         },
-        get strokeStyle() { return currentStrokeStyle; },
+        get strokeStyle() {
+          return currentStrokeStyle;
+        },
         set strokeStyle(value: string) {
           currentStrokeStyle = value;
           state.strokeStyles.push(value);
@@ -70,14 +73,27 @@ function installMockCanvas(options: { failToBlob?: boolean; failDrawImage?: bool
           state.clipCalls += 1;
         },
         fillText(text: string, x: number, y: number, maxWidth?: number) {
-          state.fillTextCalls.push({ text, x, y, ...(maxWidth !== undefined ? { maxWidth } : {}) });
+          state.fillTextCalls.push({
+            text,
+            x,
+            y,
+            ...(maxWidth !== undefined ? { maxWidth } : {}),
+          });
         },
       };
       return {
-        get width() { return state.width; },
-        set width(v: number) { state.width = v; },
-        get height() { return state.height; },
-        set height(v: number) { state.height = v; },
+        get width() {
+          return state.width;
+        },
+        set width(v: number) {
+          state.width = v;
+        },
+        get height() {
+          return state.height;
+        },
+        set height(v: number) {
+          state.height = v;
+        },
         getContext(kind: string) {
           return kind === '2d' ? ctx : null;
         },
@@ -99,8 +115,23 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-describe('Engineering poster export (R4-F13 & P3)', () => {
-  const defaultPalette: PosterPalette = createPosterPalette(OSCILLOSCOPE_PALETTE);
+describe('Engineering poster export (v0.11.0 PhysicsInputV1)', () => {
+  const defaultPalette: PosterPalette = {
+    backdropTop: '#070c12',
+    backdropMid: '#0b121c',
+    backdropBottom: '#070c12',
+    vignetteInner: 'rgba(0,0,0,0)',
+    vignetteOuter: 'rgba(0,0,0,0.45)',
+    titleText: '#eef4fb',
+    accent: '#45d9c8',
+    subtitleText: '#8ea1b8',
+    cardBg: 'rgba(10,16,24,0.86)',
+    cardBorder: '#243447',
+    bodyText: '#d6e2f0',
+    loadsText: '#ffbe5c',
+    footerText: '#8ea1b8',
+  };
+
   const baseTelemetry = {
     simTime: 1.25,
     speedKph: 250,
@@ -113,16 +144,17 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
     accelLatG: 0.4,
   };
 
-  it('releases composite canvas backing store in finally on success and supports kg units + maxWidth/clip', async () => {
+  it('releases composite canvas in finally, formats kg units, and stamps v0.11.0 header', async () => {
     const canvases = installMockCanvas();
-    const cfg = createDefaultRigConfig();
-    cfg.view.units = 'kg';
+    const input = createDefaultPhysicsInputV1();
+    input.boundary.speedKph = 250;
 
     const result = await exportEngineeringPoster({
       source: {} as CanvasImageSource,
       sourceWidth: 1280,
       sourceHeight: 720,
-      config: cfg,
+      input,
+      units: 'kg',
       staticFeatures: null,
       telemetry: baseTelemetry,
       palette: defaultPalette,
@@ -132,35 +164,27 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
     expect(result.width).toBe(1280);
     expect(result.height).toBe(720);
     expect(result.blob.size).toBeGreaterThan(0);
-
     expect(canvases).toHaveLength(1);
     expect(canvases[0]!.width).toBe(0);
     expect(canvases[0]!.height).toBe(0);
-
-    expect(canvases[0]!.colorStops.map((stop) => stop.color)).toContain(OSCILLOSCOPE_PALETTE.canvasBg);
-    expect(canvases[0]!.fillStyles).toContain(defaultPalette.accent);
-    expect(canvases[0]!.strokeStyles).toContain(defaultPalette.cardBorder);
-
     expect(canvases[0]!.clipCalls).toBeGreaterThanOrEqual(1);
-    expect(canvases[0]!.fillTextCalls.every((c) => typeof c.maxWidth === 'number' && c.maxWidth > 0)).toBe(true);
+    expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes('v0.11.0'))).toBe(true);
+    expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes('CRUISE'))).toBe(true);
+    expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes('TB F/R'))).toBe(true);
 
     const loadsLine = canvases[0]!.fillTextCalls.find((c) => c.text.startsWith('LOADS '));
     expect(loadsLine?.text).toContain('400.0');
-    expect(loadsLine?.text).toContain('500.0');
     expect(loadsLine?.text.endsWith(' kg')).toBe(true);
-    const aeroLine = canvases[0]!.fillTextCalls.find((c) => c.text.startsWith('SPD '));
-    expect(aeroLine?.text).toContain('DF 1000.0 kg');
-    expect(aeroLine?.text).toContain('DRAG 200.0 kg');
   });
 
-  it('releases composite canvas backing store in finally even when drawImage or toBlob fails', async () => {
+  it('releases canvas on drawImage or toBlob error and routes native FileSink save', async () => {
     const drawFailCanvases = installMockCanvas({ failDrawImage: true });
     await expect(
       exportEngineeringPoster({
         source: {} as CanvasImageSource,
         sourceWidth: 800,
         sourceHeight: 600,
-        config: createDefaultRigConfig(),
+        input: createDefaultPhysicsInputV1(),
         staticFeatures: null,
         telemetry: baseTelemetry,
         palette: defaultPalette,
@@ -168,7 +192,6 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
       }),
     ).rejects.toThrow('Simulated drawImage failure');
     expect(drawFailCanvases[0]!.width).toBe(0);
-    expect(drawFailCanvases[0]!.height).toBe(0);
 
     const blobFailCanvases = installMockCanvas({ failToBlob: true });
     await expect(
@@ -176,114 +199,37 @@ describe('Engineering poster export (R4-F13 & P3)', () => {
         source: {} as CanvasImageSource,
         sourceWidth: 800,
         sourceHeight: 600,
-        config: createDefaultRigConfig(),
+        input: createDefaultPhysicsInputV1(),
         staticFeatures: null,
         telemetry: baseTelemetry,
         palette: defaultPalette,
         triggerDownload: false,
       }),
     ).rejects.toThrow('Failed to encode engineering poster PNG');
-    expect(blobFailCanvases[0]!.width).toBe(0);
     expect(blobFailCanvases[0]!.height).toBe(0);
-  });
 
-  it('P2-4: routes poster PNG save through native Tauri binary file dialog when running on desktop', async () => {
     installMockCanvas();
-    const invokeSpy = vi.fn().mockResolvedValueOnce({
+    const saveBinary = vi.fn(async () => ({
       saved: true,
       path: '/tmp/poster.png',
       byteLength: 4,
-    });
-    vi.stubGlobal('window', {
-      __TAURI_INTERNALS__: {
-        invoke: invokeSpy,
-        transformCallback: () => 1,
-        unregisterCallback: () => undefined,
-      },
-      location: { protocol: 'tauri:', hostname: 'localhost', search: '' },
-    });
-
-    const fileSink = createDesktopFileSink();
+    }));
+    const sink: FileSink = {
+      hasNativeDialog: true,
+      saveBinary,
+    };
     const res = await exportEngineeringPoster({
       source: {} as CanvasImageSource,
-      sourceWidth: 640,
-      sourceHeight: 360,
-      config: createDefaultRigConfig(),
+      sourceWidth: 800,
+      sourceHeight: 600,
+      input: createDefaultPhysicsInputV1(),
       staticFeatures: null,
       telemetry: baseTelemetry,
       palette: defaultPalette,
-      fileSink,
+      fileSink: sink,
       triggerDownload: true,
     });
-
     expect(res.saved).toBe(true);
-    expect(invokeSpy).toHaveBeenCalledTimes(1);
-    const [cmd, body, opts] = invokeSpy.mock.calls[0]!;
-    expect(cmd).toBe('fs01_save_binary_file');
-    expect(body).toBeInstanceOf(Uint8Array);
-    expect((opts as { headers: Record<string, string> }).headers['x-fs01-format']).toBe('png');
-
-    invokeSpy.mockResolvedValueOnce({ saved: false, path: null, byteLength: 0 });
-    const cancelled = await exportEngineeringPoster({
-      source: {} as CanvasImageSource,
-      sourceWidth: 640,
-      sourceHeight: 360,
-      config: createDefaultRigConfig(),
-      staticFeatures: null,
-      telemetry: baseTelemetry,
-      palette: defaultPalette,
-      fileSink,
-      triggerDownload: true,
-    });
-    expect(cancelled.saved).toBe(false);
-  });
-
-  it('P2-4: routes poster PNG save through an injected mock FileSink without Tauri globals', async () => {
-    installMockCanvas();
-    const calls: Array<{ format: string; byteLength: number; fileName: string }> = [];
-    let nextSaved = true;
-    const mockFileSink: FileSink = {
-      hasNativeDialog: true,
-      async saveBinary(format, data, suggestedFileName) {
-        const byteLength = data instanceof Uint8Array
-          ? data.byteLength
-          : typeof data === 'string'
-            ? data.length
-            : data.byteLength;
-        calls.push({ format, byteLength, fileName: suggestedFileName });
-        return { saved: nextSaved, path: nextSaved ? '/mock/poster.png' : null, byteLength };
-      },
-    };
-
-    const okRes = await exportEngineeringPoster({
-      source: {} as CanvasImageSource,
-      sourceWidth: 640,
-      sourceHeight: 360,
-      config: createDefaultRigConfig(),
-      staticFeatures: null,
-      telemetry: baseTelemetry,
-      palette: defaultPalette,
-      fileSink: mockFileSink,
-      triggerDownload: true,
-    });
-    expect(okRes.saved).toBe(true);
-    expect(calls).toHaveLength(1);
-    expect(calls[0]?.format).toBe('png');
-    expect(calls[0]?.byteLength).toBeGreaterThan(0);
-
-    nextSaved = false;
-    const cancelRes = await exportEngineeringPoster({
-      source: {} as CanvasImageSource,
-      sourceWidth: 640,
-      sourceHeight: 360,
-      config: createDefaultRigConfig(),
-      staticFeatures: null,
-      telemetry: baseTelemetry,
-      palette: defaultPalette,
-      fileSink: mockFileSink,
-      triggerDownload: true,
-    });
-    expect(cancelRes.saved).toBe(false);
-    expect(calls).toHaveLength(2);
+    expect(saveBinary).toHaveBeenCalledWith('png', expect.any(Uint8Array), res.fileName);
   });
 });

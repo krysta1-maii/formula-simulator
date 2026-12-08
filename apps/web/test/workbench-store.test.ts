@@ -1,15 +1,16 @@
 import { readFileSync } from 'node:fs';
 import { MessageChannel } from 'node:worker_threads';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PhysicsWorkerClient, type WorkerEndpoint } from '@fs01/protocol';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
-import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
+import { PLAYBACK_RATES, type WorkerEndpoint } from '@fs01/protocol';
 import { createWorkstationStore } from '../src/app/composition/workstation';
-import { PLAYBACK_RATES } from '../src/domain/persistence/defaults';
 import type { StorageLike } from '../src/domain/persistence/storage';
+import { createEpisodeWorkerClient } from '../src/runtime/episode-client';
+import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
+import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
-  '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url,
+  '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm',
+  import.meta.url,
 )));
 const bindingsPromise = instantiateWasmBindings(wasmBytes);
 
@@ -25,12 +26,7 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function createConnectedClient(): {
-  client: PhysicsWorkerClient;
-  runtime: PhysicsWorkerRuntime;
-  adapter: ReturnType<typeof createWasmPhysicsAdapter>;
-  close(): Promise<void>;
-} {
+function createConnectedEpisodeWorker() {
   const channel = new MessageChannel();
   const workerHost: WorkerHost = {
     onmessage: null,
@@ -54,16 +50,13 @@ function createConnectedClient(): {
 
   const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindingsPromise });
   const runtime = new PhysicsWorkerRuntime(workerHost, adapter);
-  const client = new PhysicsWorkerClient(clientEndpoint, {
-    crossOriginIsolated: false,
-    requestTimeoutMs: 15_000,
-  });
+  const episodeWorkerClient = createEpisodeWorkerClient({ endpoint: clientEndpoint });
 
   return {
-    client,
+    episodeWorkerClient,
     runtime,
-    adapter,
     async close() {
+      await episodeWorkerClient.dispose();
       await runtime.dispose();
       channel.port1.close();
       channel.port2.close();
@@ -71,22 +64,26 @@ function createConnectedClient(): {
   };
 }
 
-describe('v0.9.0 WorkstationStore integration with real fs01-wasm Worker', () => {
-  it('boots worker, runs 30-item self-test, cycles all 6 playback rates, and switches tuning/excitation presets', async () => {
+describe('v0.11.0 WorkstationStore integration with real fs01-wasm Worker', () => {
+  it('boots worker, runs 30-item self-test, sets all 5 playback rates, switches setup/excitation presets, and round-trips FS01RPL6 replay', async () => {
     const storage = new MemoryStorage();
-    const conn = createConnectedClient();
+    const bindings = await bindingsPromise;
+    const conn = createConnectedEpisodeWorker();
     const store = createWorkstationStore({
       storage,
-      clientFactory: () => conn.client,
+      episodeWorkerClient: conn.episodeWorkerClient,
+      episodeBindings: bindings,
       autoStart: false,
     });
 
     try {
       store.markShellMounted();
       const ready = await store.bootWorker();
+      expect(ready.protocolVersion).toBe(6);
       expect(store.shellReady()).toBe(true);
+      expect(store.appReady()).toBe(true);
       expect(store.staticFeatures()?.levelLoads).toHaveLength(4);
-      expect(store.transportMode()).toBe(ready.transport);
+      expect(store.physics.status()).toBe('ready');
 
       const report = await store.runSelfTests();
       expect(report).not.toBeNull();
@@ -97,33 +94,50 @@ describe('v0.9.0 WorkstationStore integration with real fs01-wasm Worker', () =>
       expect(store.selfTestOpen()).toBe(false);
 
       for (const rate of PLAYBACK_RATES) {
-        await store.setPlaybackRate(rate);
-        expect(store.playbackRate()).toBe(rate);
-        expect(conn.adapter.getPlaybackRate()).toBe(rate);
+        store.playback.setRate(rate);
+        expect(store.playback.rate()).toBe(rate);
       }
 
       store.setupTabs.openTab('frontTorsion');
       expect(store.setupTabs.openTabs()).toContain('frontTorsion');
-      const baselineKf = store.setupTabs.baselineSetup().wheelRateF;
-      await store.setupTabs.updateSetupField('wheelRateF', baselineKf + 30);
-      expect(store.setupTabs.setup().wheelRateF).toBe(baselineKf + 30);
+      const baselineKf = store.setupTabs.baselineSetup().torsionRateF;
+      store.setupTabs.updateSetupField('torsionRateF', baselineKf + 120);
+      expect(store.setupTabs.setup().torsionRateF).toBe(baselineKf + 120);
       expect(store.setupTabs.modifiedSubsystems()).toContain('frontTorsion');
 
-      await store.setupTabs.closeTab('frontTorsion');
-      expect(store.setupTabs.setup().wheelRateF).toBe(baselineKf);
+      store.setupTabs.resetSubsystem('frontTorsion');
+      expect(store.setupTabs.setup().torsionRateF).toBe(baselineKf);
 
       const excPresets = store.excitationTabs.presets();
       expect(excPresets.length).toBeGreaterThanOrEqual(5);
-      await store.excitationTabs.applyPreset(excPresets[0]!.id, { autoInject: true });
-      expect(store.excitationTabs.activePresetId()).toBe(excPresets[0]!.id);
-      expect(store.excitationTabs.preview().totalDurationS).toBeGreaterThan(0);
+      store.excitationTabs.applyPreset(excPresets[0]!.id);
+      expect(store.excitationTabs.alignedPresetId()).toBe(excPresets[0]!.id);
+      expect(store.excitationTabs.preview()?.maxEstimatedDurationS ?? 0).toBeGreaterThan(0);
+
+      await vi.waitFor(() => {
+        expect(store.physics.status()).toBe('ready');
+        expect(store.physics.mode()).toBe('dynamic');
+      }, { timeout: 15_000 });
+      expect(store.playback.durationS()).toBeGreaterThan(0);
+
+      const exported = await store.oscilloscopeStack.exportReplayFile('fs01replay', 'gzip', false);
+      expect(exported.format).toBe('fs01replay');
+      expect(exported.data.byteLength).toBeGreaterThan(64);
+
+      const imported = await store.oscilloscopeStack.importReplayFile(exported.data, 'roundtrip.fs01replay');
+      expect(imported.bundle.version).toBe(2);
+      expect(store.physics.sourceKind()).toBe('imported-file');
+      expect(store.physics.importedFileName()).toBe('roundtrip.fs01replay');
+
+      store.physics.cloneImportedToEditable();
+      expect(store.physics.sourceKind()).toBe('live-experiment');
 
       store.setWorkspaceMode('sweep');
       expect(store.workspaceMode()).toBe('sweep');
       store.setWorkspaceMode('rig');
-      store.graphicsSettings.setPreset('high');
-      expect(store.graphicsSettings.settings().geometryTier).toBe('highPoly');
-      expect(store.graphicsSettings.settings().shadowResolution).toBe(4096);
+      store.viewport.setGraphicsPreset('high');
+      expect(store.viewport.graphics().geometryTier).toBe('highPoly');
+      expect(store.viewport.graphics().shadowResolution).toBe(4096);
     } finally {
       await store.dispose();
       await conn.close();

@@ -1,14 +1,14 @@
 import {
   ProtocolException,
   validateSweepRequest,
+  validateSweepResult,
   type NumericSetupPath,
   type ProtocolError,
-  type RevisionToken,
   type SweepCellEvent,
   type SweepEventSink,
   type SweepMetric,
-  type SweepRequestV1,
-  type SweepResultV1,
+  type SweepRequest,
+  type SweepResult,
   type SweepTrimCell,
 } from '@fs01/protocol';
 import { TauriBinaryChannel, tauriInvoke, mapDesktopError } from './tauri-ipc';
@@ -16,6 +16,7 @@ import { saveNativeSweepParquet, type FileSaveResponse } from './file-dialogs';
 
 export const SWEEP_FRAME_CELL_BATCH = 0x01;
 export const SWEEP_FRAME_FINAL_RESULT = 0x02;
+export const SWEEP_FINAL_FRAME_VERSION = 2;
 
 export interface DecodedSweepCellBatch {
   readonly completedCount: number;
@@ -35,12 +36,9 @@ interface FinalResultMetaJson {
     { readonly path: NumericSetupPath; readonly start: number; readonly end: number; readonly count: number },
   ];
   readonly metrics: readonly SweepMetric[];
-  readonly physicsConfigHash: string;
-  readonly experimentConfigHash: string;
+  readonly inputHash: string;
   readonly sweepRequestHash: string;
   readonly seed: number;
-  readonly baseRevisions: RevisionToken;
-  readonly baseInputEventSeq: number;
   readonly error: ProtocolError | null;
 }
 
@@ -94,28 +92,30 @@ export function decodeSweepCellBatchFrame(buffer: ArrayBuffer): DecodedSweepCell
   return { completedCount, totalCount, metricCount, cells };
 }
 
-export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResultV1 {
+export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
   const view = new DataView(buffer);
-  if (buffer.byteLength < 56 || view.getUint8(0) !== SWEEP_FRAME_FINAL_RESULT) {
+  if (buffer.byteLength < 32 || view.getUint8(0) !== SWEEP_FRAME_FINAL_RESULT) {
     throw new ProtocolException('E_INTERNAL', 'Invalid binary sweep final result frame header');
   }
 
   const statusByte = view.getUint8(1);
-  const status: SweepResultV1['status'] =
+  const status: SweepResult['status'] =
     statusByte === 0 ? 'completed' : statusByte === 1 ? 'cancelled' : 'failed';
+  const version = view.getUint16(2, true);
+  if (version !== SWEEP_FINAL_FRAME_VERSION) {
+    throw new ProtocolException(
+      'E_PROTOCOL_VERSION',
+      `Unsupported binary sweep final frame version ${version}; expected ${SWEEP_FINAL_FRAME_VERSION}`,
+    );
+  }
   const nx = view.getUint32(4, true);
   const ny = view.getUint32(8, true);
   const metricCount = view.getUint32(12, true);
   const completedCount = view.getUint32(16, true);
-  const totalSteps = view.getUint32(20, true);
-  const activeSteps = view.getUint32(24, true);
-  const tailSteps = view.getUint32(28, true);
-  const sampleStride = view.getUint32(32, true);
-  const stepHz = view.getUint32(36, true);
-  const durationS = view.getFloat64(40, true);
-  const metaLen = view.getUint32(48, true);
+  const stepHz = view.getUint32(20, true);
+  const metaLen = view.getUint32(24, true);
 
-  let offset = 56;
+  let offset = 32;
   if (offset + metaLen > buffer.byteLength) {
     throw new ProtocolException('E_INTERNAL', 'Truncated sweep final metadata JSON');
   }
@@ -165,7 +165,7 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResultV1 
   }
   offset = align8(offset + total);
 
-  const metrics: SweepResultV1['metrics'] = new Array(metricCount);
+  const metrics: SweepResult['metrics'] = new Array(metricCount);
   for (let m = 0; m < metricCount; m += 1) {
     const values = new Float64Array(total);
     for (let i = 0; i < total; i += 1) {
@@ -178,7 +178,7 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResultV1 
     };
   }
 
-  return {
+  return validateSweepResult({
     runId: meta.runId,
     status,
     axes: [
@@ -188,27 +188,19 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResultV1 
     metrics,
     cellStatus,
     cellTrim,
-    physicsConfigHash: meta.physicsConfigHash,
-    experimentConfigHash: meta.experimentConfigHash,
+    inputHash: meta.inputHash,
     sweepRequestHash: meta.sweepRequestHash,
-    durationS,
-    stepHz: stepHz as SweepResultV1['stepHz'],
+    stepHz: stepHz as SweepResult['stepHz'],
     seed: meta.seed,
-    totalSteps,
-    activeSteps,
-    tailSteps,
-    sampleStride,
     completedCount,
     error: meta.error ?? null,
-    baseRevisions: meta.baseRevisions,
-    baseInputEventSeq: meta.baseInputEventSeq,
-  };
+  });
 }
 
 export interface NativeSweepRunner {
   readonly activeRunId: string | null;
   readonly isDisposed: boolean;
-  startSweep(request: SweepRequestV1, sink: SweepEventSink): Promise<SweepResultV1>;
+  startSweep(request: SweepRequest, sink: SweepEventSink): Promise<SweepResult>;
   cancelSweep(runId: string): Promise<void>;
   releaseResult(runId: string): Promise<void>;
   exportParquet(runId: string, suggestedName?: string, directPath?: string): Promise<FileSaveResponse>;
@@ -224,7 +216,7 @@ const DEFAULT_CANCEL_SETTLE_TIMEOUT_MS = 5_000;
 export class TauriNativeSweepRunner implements NativeSweepRunner {
   private currentRunId: string | null = null;
   private activeChannel: TauriBinaryChannel<ArrayBuffer> | null = null;
-  private activePromise: Promise<SweepResultV1> | null = null;
+  private activePromise: Promise<SweepResult> | null = null;
   private activeSettleReject: ((err: ProtocolException) => void) | null = null;
   private activeRunToken: symbol | null = null;
   private disposed = false;
@@ -246,7 +238,7 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
     return this.disposed;
   }
 
-  async startSweep(request: SweepRequestV1, sink: SweepEventSink): Promise<SweepResultV1> {
+  async startSweep(request: SweepRequest, sink: SweepEventSink): Promise<SweepResult> {
     if (this.disposed) {
       throw new ProtocolException('E_DISPOSED', 'TauriNativeSweepRunner is disposed');
     }
@@ -260,7 +252,7 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
     this.currentRunId = runId;
     this.activeRunToken = token;
 
-    const runPromise = new Promise<SweepResultV1>((resolve, reject) => {
+    const runPromise = new Promise<SweepResult>((resolve, reject) => {
       let settled = false;
       let channel: TauriBinaryChannel<ArrayBuffer> | null = null;
       const finish = (fn: () => void) => {
@@ -289,10 +281,10 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
               ? raw
               : ArrayBuffer.isView(raw)
                 ? new Uint8Array(
-                  (raw as ArrayBufferView).buffer,
-                  (raw as ArrayBufferView).byteOffset,
-                  (raw as ArrayBufferView).byteLength,
-                ).slice().buffer
+                    (raw as ArrayBufferView).buffer,
+                    (raw as ArrayBufferView).byteOffset,
+                    (raw as ArrayBufferView).byteLength,
+                  ).slice().buffer
                 : null;
             if (!buffer || buffer.byteLength === 0) return;
 
@@ -326,7 +318,13 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
           },
           () => {
             if (!settled) {
-              finish(() => reject(new ProtocolException('E_INTERNAL', 'Native sweep binary channel ended before final result')));
+              finish(() =>
+                reject(
+                  new ProtocolException(
+                    'E_INTERNAL',
+                    'Native sweep binary channel ended before final result',
+                  ),
+                ));
             }
           },
         );

@@ -8,7 +8,6 @@ import { PhysicsWorkerRuntime, type WorkerHost } from '../worker-runtime';
 
 const nativeHost = globalThis as unknown as WorkerHost;
 let runtimeHandler: ((event: MessageEvent) => void) | null = null;
-let liveTimer: ReturnType<typeof setInterval> | null = null;
 
 const host: WorkerHost = {
   get onmessage() {
@@ -26,46 +25,7 @@ const host: WorkerHost = {
   },
 };
 
-function stopLiveTimer(): void {
-  if (liveTimer !== null) {
-    clearInterval(liveTimer);
-    liveTimer = null;
-  }
-}
-
-function ensureLiveTimer(): void {
-  if (liveTimer !== null) return;
-  let previousTime = performance.now();
-  liveTimer = setInterval(() => {
-    const now = performance.now();
-    const frameDtSeconds = (now - previousTime) / 1000;
-    previousTime = now;
-    if (runtime.isStopped || !adapter.isClockRunning()) {
-      stopLiveTimer();
-      return;
-    }
-    if (!runtime.isReady || adapter.isEpisodeSolving()) return;
-    try {
-      if (adapter.advance(frameDtSeconds) > 0) {
-        runtime.publishLatest();
-        runtime.publishTelemetrySamples();
-      }
-    } catch (error) {
-      stopLiveTimer();
-      runtime.reportBackgroundError(error);
-    }
-  }, 1000 / 60);
-}
-
-const adapter = createWasmPhysicsAdapter({
-  onRunningChange(running) {
-    if (running) {
-      ensureLiveTimer();
-    } else {
-      stopLiveTimer();
-    }
-  },
-});
+const adapter = createWasmPhysicsAdapter();
 const runtime = new PhysicsWorkerRuntime(host, adapter);
 
 nativeHost.onmessage = (event: MessageEvent) => {
@@ -74,14 +34,21 @@ nativeHost.onmessage = (event: MessageEvent) => {
     __fs01PresetCompareId?: unknown;
     requestJson?: unknown;
   } | null;
-  if (data && typeof data === 'object'
-      && '__fs01WasmModule' in data && data.__fs01WasmModule instanceof WebAssembly.Module) {
+  if (
+    data
+    && typeof data === 'object'
+    && '__fs01WasmModule' in data
+    && data.__fs01WasmModule instanceof WebAssembly.Module
+  ) {
     setPrecompiledWasmModule(data.__fs01WasmModule);
     return;
   }
-  if (data && typeof data === 'object'
-      && typeof data.__fs01PresetCompareId === 'string'
-      && typeof data.requestJson === 'string') {
+  if (
+    data
+    && typeof data === 'object'
+    && typeof data.__fs01PresetCompareId === 'string'
+    && typeof data.requestJson === 'string'
+  ) {
     const id = data.__fs01PresetCompareId;
     const requestJson = data.requestJson;
     void (async () => {
@@ -98,7 +65,9 @@ nativeHost.onmessage = (event: MessageEvent) => {
       } catch (error) {
         const errorCode = error instanceof ProtocolException
           ? error.code
-          : (typeof error === 'object' && error !== null && typeof (error as { code?: unknown }).code === 'string'
+          : (typeof error === 'object'
+              && error !== null
+              && typeof (error as { code?: unknown }).code === 'string'
             ? (error as { code: string }).code
             : undefined);
         nativeHost.postMessage({

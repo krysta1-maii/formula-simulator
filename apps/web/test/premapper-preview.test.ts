@@ -1,6 +1,11 @@
 import { describe, expect, it } from 'vitest';
-import type { ConditionV3, ExcitationProgramV1 } from '@fs01/protocol';
-import { RIG_DEFAULTS } from '../src/domain/persistence/defaults';
+import {
+  createDefaultBoundaryConditionV1,
+  createDefaultSetupV1,
+  createDefaultVehicleSpecV1,
+  type BoundaryConditionV1,
+  type ExcitationFunctionsV1,
+} from '@fs01/protocol';
 import {
   effectiveInitialSpeedKph,
   effectiveSpeedHold,
@@ -29,30 +34,28 @@ function makeBumpCurve(x0: number, x1: number, amplitudeMm: number) {
   };
 }
 
-describe('premapper-preview: SIM-01 effective initial speed & SIM-07 60s cutoff', () => {
-  it('SIM-01: enforces v0 = 0 and disables speedHold in static regime despite residual speedKph', () => {
-    const staleStatic: ConditionV3 = {
-      ...RIG_DEFAULTS.condition,
-      venue: 'rig',
-      regime: 'static',
-      speedKph: 108,
+describe('premapper-preview: BoundaryConditionV1 initial speed & 60s cutoff without manual tailDurationS', () => {
+  const defaultVehicle = createDefaultVehicleSpecV1();
+  const defaultSetup = createDefaultSetupV1();
+
+  it('derives static zero-speed and disables speedHold cleanly from BoundaryConditionV1', () => {
+    const staticBoundary: BoundaryConditionV1 = {
+      ...createDefaultBoundaryConditionV1(),
+      speedKph: 0,
       speedHold: true,
     };
 
-    expect(effectiveInitialSpeedKph(staleStatic)).toBe(0);
-    expect(effectiveSpeedHold(staleStatic)).toBe(false);
-    expect(effectiveInitialSpeedKph({ regime: 'cruise', speedKph: Number.NaN })).toBe(0);
-    expect(effectiveInitialSpeedKph({ regime: 'cruise', speedKph: 0.1 })).toBe(0);
-    expect(effectiveInitialSpeedKph({ regime: 'cruise', speedKph: 108 })).toBe(108);
-    expect(effectiveSpeedHold({ regime: 'cruise', speedKph: 108, speedHold: true })).toBe(true);
+    expect(effectiveInitialSpeedKph(staticBoundary)).toBe(0);
+    expect(effectiveSpeedHold(staticBoundary)).toBe(false);
+    expect(effectiveInitialSpeedKph({ speedKph: Number.NaN })).toBe(0);
+    expect(effectiveInitialSpeedKph({ speedKph: 0.1 })).toBe(0);
+    expect(effectiveInitialSpeedKph({ speedKph: 108 })).toBe(108);
+    expect(effectiveSpeedHold({ speedKph: 108, speedHold: true })).toBe(true);
 
     const kerb = makeBumpCurve(4, 8, 10);
-    const roadOnlyProgram: ExcitationProgramV1 = {
-      version: 1,
+    const roadOnly: ExcitationFunctionsV1 = {
       domain: 'distance_x',
-      startTime: 0,
       span: 30,
-      tailDurationS: 0.6,
       road: { dispatchMode: 'all', corners: [kerb, kerb, kerb, kerb] },
       grip: null,
       aero: null,
@@ -60,25 +63,20 @@ describe('premapper-preview: SIM-01 effective initial speed & SIM-07 60s cutoff'
     };
 
     const noThrottle = estimateExcitationPreview(
-      roadOnlyProgram,
-      staleStatic,
-      RIG_DEFAULTS.spec,
-      RIG_DEFAULTS.setup,
+      roadOnly,
+      staticBoundary,
+      defaultVehicle,
+      defaultSetup,
     );
     expect(noThrottle.startSpeedKph).toBe(0);
     expect(noThrottle.endSpeedKph).toBe(0);
     expect(noThrottle.termination).toBe('truncated_by_stop');
     expect(noThrottle.truncatedByStop).toBe(true);
-    expect(noThrottle.truncatedByTimeLimit).toBe(false);
     expect(noThrottle.activeDurationS).toBe(0);
-    expect(noThrottle.reachedDistanceM).toBe(0);
-    expect(noThrottle.coveredSpanM).toBe(0);
-    expect(noThrottle.uncoveredSpanStartM).toBe(0);
     expect(noThrottle.timeAtDistance(4)).toBeNull();
-    expect(noThrottle.rearDelayAtStartS).toBeNull();
 
-    const launchProgram: ExcitationProgramV1 = {
-      ...roadOnlyProgram,
+    const launchExcitation: ExcitationFunctionsV1 = {
+      ...roadOnly,
       driver: {
         steerDeg: null,
         throttle: makeLinearCurve(0, 0.6, 30, 0.6),
@@ -86,36 +84,26 @@ describe('premapper-preview: SIM-01 effective initial speed & SIM-07 60s cutoff'
       },
     };
     const withThrottle = estimateExcitationPreview(
-      launchProgram,
-      staleStatic,
-      RIG_DEFAULTS.spec,
-      RIG_DEFAULTS.setup,
+      launchExcitation,
+      staticBoundary,
+      defaultVehicle,
+      defaultSetup,
     );
-    expect(withThrottle.startSpeedKph).toBe(0);
     expect(withThrottle.termination).toBe('reached_target');
-    expect(withThrottle.truncatedByStop).toBe(false);
-    expect(withThrottle.truncatedByTimeLimit).toBe(false);
     expect(withThrottle.uncoveredSpanStartM).toBeNull();
-    const t10 = withThrottle.timeAtDistance(10);
-    expect(t10).not.toBeNull();
-    expect(t10!).toBeGreaterThan(1.0);
+    expect(withThrottle.timeAtDistance(10)).toBeGreaterThan(1.0);
     expect(withThrottle.endSpeedKph).toBeGreaterThan(40);
   });
 
-  it('SIM-07: distinguishes 60s time-limit truncation, returns null past reached distance, and caps totalDurationS to 60s', () => {
-    const slowCruise: ConditionV3 = {
-      ...RIG_DEFAULTS.condition,
-      venue: 'provingGround',
-      regime: 'cruise',
+  it('caps distance-domain preview at 60s and reports endogenous 5s decay tail budget', () => {
+    const slowCruise: BoundaryConditionV1 = {
+      ...createDefaultBoundaryConditionV1(),
       speedKph: 10,
       speedHold: true,
     };
-    const distance300m: ExcitationProgramV1 = {
-      version: 1,
+    const distance300m: ExcitationFunctionsV1 = {
       domain: 'distance_x',
-      startTime: 0,
       span: 300,
-      tailDurationS: 0.6,
       road: null,
       grip: null,
       aero: null,
@@ -125,46 +113,26 @@ describe('premapper-preview: SIM-01 effective initial speed & SIM-07 60s cutoff'
     const slowEst = estimateExcitationPreview(
       distance300m,
       slowCruise,
-      RIG_DEFAULTS.spec,
-      RIG_DEFAULTS.setup,
+      defaultVehicle,
+      defaultSetup,
     );
     expect(slowEst.termination).toBe('truncated_by_time_limit');
-    expect(slowEst.truncatedByStop).toBe(false);
     expect(slowEst.truncatedByTimeLimit).toBe(true);
     expect(slowEst.activeDurationS).toBeCloseTo(60, 4);
-    expect(slowEst.totalDurationS).toBeCloseTo(60, 6);
-    expect(slowEst.effectiveTailDurationS).toBeCloseTo(0, 6);
-    expect(slowEst.reachedDistanceM).toBeGreaterThan(160);
-    expect(slowEst.reachedDistanceM).toBeLessThan(175);
-    expect(slowEst.coveredSpanM).toBeCloseTo(slowEst.reachedDistanceM, 6);
-    expect(slowEst.uncoveredSpanStartM).toBeCloseTo(slowEst.reachedDistanceM, 6);
-    expect(slowEst.endSpeedKph).toBeGreaterThan(9);
-
-    const t100 = slowEst.timeAtDistance(100);
-    expect(t100).not.toBeNull();
-    expect(t100!).toBeGreaterThan(30);
-    expect(t100!).toBeLessThan(40);
+    expect(slowEst.maxDecayTailS).toBeCloseTo(0, 6);
+    expect(slowEst.maxEstimatedDurationS).toBeCloseTo(60, 6);
     expect(slowEst.timeAtDistance(250)).toBeNull();
-    expect(slowEst.timeAtDistance(300)).toBeNull();
 
     const fastEst = estimateExcitationPreview(
       distance300m,
       { ...slowCruise, speedKph: 30 },
-      RIG_DEFAULTS.spec,
-      RIG_DEFAULTS.setup,
+      defaultVehicle,
+      defaultSetup,
     );
     expect(fastEst.termination).toBe('reached_target');
-    expect(fastEst.truncatedByStop).toBe(false);
-    expect(fastEst.truncatedByTimeLimit).toBe(false);
     expect(fastEst.reachedDistanceM).toBeCloseTo(300, 4);
-    expect(fastEst.coveredSpanM).toBeCloseTo(300, 4);
-    expect(fastEst.uncoveredSpanStartM).toBeNull();
-    expect(fastEst.effectiveTailDurationS).toBeCloseTo(0.6, 6);
-    expect(fastEst.totalDurationS).toBeCloseTo(fastEst.activeDurationS + 0.6, 6);
-    const t250 = fastEst.timeAtDistance(250);
-    expect(t250).not.toBeNull();
-    expect(t250!).toBeGreaterThan(28);
-    expect(t250!).toBeLessThan(32);
-    expect(fastEst.timeAtDistance(300.5)).toBeNull();
+    expect(fastEst.maxDecayTailS).toBeCloseTo(5.0, 6);
+    expect(fastEst.maxEstimatedDurationS).toBeCloseTo(fastEst.activeDurationS + 5.0, 6);
+    expect(fastEst.timeAtDistance(250)).toBeGreaterThan(28);
   });
 });

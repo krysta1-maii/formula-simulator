@@ -5,11 +5,12 @@ import vm from 'node:vm';
 import { MessageChannel } from 'node:worker_threads';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  PhysicsWorkerClient,
   ProtocolException,
-  createEmptyExcitationProgram,
+  createDefaultPhysicsInputV1,
+  createEmptyExcitationFunctions,
   type EpisodeSolveRequest,
-  type SweepRequestV1,
+  type ExcitationFunctionsV1,
+  type SweepRequest,
   type WorkerEndpoint,
   type WorkerResponse,
 } from '@fs01/protocol';
@@ -17,7 +18,6 @@ import {
   OSCILLOSCOPE_2D_FALLBACK_ATTR,
   OSCILLOSCOPE_2D_FALLBACK_SYMBOL,
 } from '../../../packages/oscilloscope/src/waveform';
-import { makeReady, makeSweepRequest } from '../../../packages/protocol/test/fixtures';
 import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import {
   STALE_APP_VERSION_PROMPT,
@@ -28,7 +28,6 @@ import { createEpisodeWorkerClient } from '../src/runtime/episode-client';
 import {
   createWasmPhysicsAdapter,
   instantiateWasmBindings,
-  type WasmBindings,
 } from '../src/runtime/wasm/adapter';
 import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 
@@ -37,22 +36,20 @@ const wasmBytes = Uint8Array.from(readFileSync(new URL(
   import.meta.url,
 )));
 const baseBindingsPromise = instantiateWasmBindings(wasmBytes);
-const baseConfig = makeReady('transferable').config;
+const baseInput = createDefaultPhysicsInputV1();
 
-function makeDynamicProgram(spanS = 0.4, tailS = 0.1) {
-  const prog = createEmptyExcitationProgram('time_t', spanS);
-  prog.startTime = 0;
-  prog.tailDurationS = tailS;
+function makeDynamicExcitation(spanS = 0.4): ExcitationFunctionsV1 {
+  const exc = createEmptyExcitationFunctions('time_t', spanS);
   const bump = {
     keyframes: [{ x: 0.05, y: 0 }, { x: 0.25, y: 0 }],
     segments: [{ kind: 'bump' as const, amplitude: 20 }],
     clampOutside: false,
   };
-  prog.road = {
+  exc.road = {
     dispatchMode: 'left',
     corners: [bump, null, bump, null],
   };
-  return prog;
+  return exc;
 }
 
 function makeEpisodeRequest(overrides: Partial<EpisodeSolveRequest> = {}): EpisodeSolveRequest {
@@ -62,20 +59,16 @@ function makeEpisodeRequest(overrides: Partial<EpisodeSolveRequest> = {}): Episo
       {
         id: 'baseline',
         label: 'Baseline',
-        spec: { ...baseConfig.spec },
-        setup: { ...baseConfig.setup },
+        vehicle: structuredClone(baseInput.vehicle),
+        setup: { ...baseInput.setup },
       },
     ],
-    condition: {
-      ...baseConfig.condition,
-      venue: 'provingGround',
-      regime: 'cruise',
+    boundary: {
+      ...baseInput.boundary,
       speedKph: 160,
       speedHold: true,
     },
-    program: null,
-    input: null,
-    durationS: null,
+    excitation: null,
     stepHz: 500,
     seed: 0,
     chunkSamples: 32,
@@ -83,23 +76,23 @@ function makeEpisodeRequest(overrides: Partial<EpisodeSolveRequest> = {}): Episo
   };
 }
 
-describe('HOST-01: Batch Episode Worker zero-clock idle', () => {
-  it('runs 0 plan_step ticks and emits 0 unsubscribed frame/telemetry messages across 1s idle after steady & dynamic solves', async () => {
-    const rawBindings = await baseBindingsPromise;
-    let planStepCalls = 0;
-    const countingBindings: WasmBindings = new Proxy(rawBindings, {
-      get(target, prop, receiver) {
-        if (prop === 'plan_step') {
-          return (handle: number, dt: number) => {
-            planStepCalls += 1;
-            return target.plan_step(handle, dt);
-          };
-        }
-        const value = Reflect.get(target, prop, receiver);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    });
+function makeSweepRequest(): SweepRequest {
+  return {
+    runId: 'stale-sweep-1',
+    base: baseInput,
+    axes: [
+      { path: 'setup.torsionRateF', start: 1100, end: 1900, count: 4 },
+      { path: 'setup.torsionRateR', start: 1200, end: 2000, count: 4 },
+    ],
+    metrics: ['cplvN', 'settlingTimeS'],
+    stepHz: 500,
+    seed: 0,
+  };
+}
 
+describe('HOST-01: v0.11.0 Batch Episode Worker zero-clock idle', () => {
+  it('emits only explicit episode/protocol responses with zero background timer messages across steady & dynamic solves', async () => {
+    const rawBindings = await baseBindingsPromise;
     const channel = new MessageChannel();
     const emittedResponses: WorkerResponse[] = [];
     const workerHost: WorkerHost = {
@@ -127,138 +120,44 @@ describe('HOST-01: Batch Episode Worker zero-clock idle', () => {
     channel.port1.start();
     channel.port2.start();
 
-    const runningChanges: boolean[] = [];
     const adapter = createWasmPhysicsAdapter({
-      loadBindings: async () => countingBindings,
-      onRunningChange: (running) => runningChanges.push(running),
+      loadBindings: async () => rawBindings,
     });
     const runtime = new PhysicsWorkerRuntime(workerHost, adapter);
-    const client = createEpisodeWorkerClient({ endpoint: clientEndpoint, initConfig: baseConfig });
+    const client = createEpisodeWorkerClient({ endpoint: clientEndpoint });
 
     try {
-      const steady = await client.solve(makeEpisodeRequest({ episodeEpoch: 1, program: null }));
+      const steady = await client.solve(makeEpisodeRequest({ episodeEpoch: 1, excitation: null }));
       expect(steady.cancelled).toBe(false);
-      expect(adapter.isClockRunning()).toBe(false);
-      expect(runtime.isClockAutoStarted).toBe(false);
-      expect(runningChanges).toEqual([false]);
+      expect(adapter.isEpisodeSolving()).toBe(false);
 
-      for (let i = 0; i < 60; i += 1) {
-        if (runtime.isReady && !adapter.isEpisodeSolving()) {
-          if (adapter.advance(1 / 60) > 0) {
-            runtime.publishLatest();
-            runtime.publishTelemetrySamples();
-          }
-        }
-      }
-      expect(planStepCalls).toBe(0);
+      const countAfterSteady = emittedResponses.length;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(emittedResponses.length).toBe(countAfterSteady);
 
       const dyn = await client.solve(
-        makeEpisodeRequest({ episodeEpoch: 2, program: makeDynamicProgram(0.4, 0.1) }),
+        makeEpisodeRequest({ episodeEpoch: 2, excitation: makeDynamicExcitation(0.4) }),
       );
       expect(dyn.cancelled).toBe(false);
-      expect(adapter.isClockRunning()).toBe(false);
+      expect(adapter.isEpisodeSolving()).toBe(false);
 
-      for (let i = 0; i < 60; i += 1) {
-        if (runtime.isReady && !adapter.isEpisodeSolving()) {
-          if (adapter.advance(1 / 60) > 0) {
-            runtime.publishLatest();
-            runtime.publishTelemetrySamples();
-          }
-        }
+      const countAfterDynamic = emittedResponses.length;
+      await new Promise((resolve) => setTimeout(resolve, 60));
+      expect(emittedResponses.length).toBe(countAfterDynamic);
+
+      const allowedTypes = new Set([
+        'ready',
+        'episodeProgress',
+        'episodeComplete',
+        'episodeCancelled',
+        'feasibilityResult',
+        'selfTestReport',
+        'replayExported',
+        'disposed',
+      ]);
+      for (const msg of emittedResponses) {
+        expect(allowedTypes.has(msg.type)).toBe(true);
       }
-      expect(planStepCalls).toBe(0);
-
-      const unsubscribed = emittedResponses.filter(
-        (m) => m.type === 'frame' || m.type === 'telemetrySamples',
-      );
-      expect(unsubscribed).toHaveLength(0);
-    } finally {
-      await client.dispose();
-      await runtime.dispose();
-      channel.port1.close();
-      channel.port2.close();
-    }
-  });
-
-  it('preserves legacy realtime autoStartClock=true default, play/pause, and stepForward', async () => {
-    const rawBindings = await baseBindingsPromise;
-    let planStepCalls = 0;
-    const countingBindings: WasmBindings = new Proxy(rawBindings, {
-      get(target, prop, receiver) {
-        if (prop === 'plan_step') {
-          return (handle: number, dt: number) => {
-            planStepCalls += 1;
-            return target.plan_step(handle, dt);
-          };
-        }
-        const value = Reflect.get(target, prop, receiver);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    });
-
-    const channel = new MessageChannel();
-    const workerHost: WorkerHost = {
-      onmessage: null,
-      postMessage(message, transfer = []) {
-        channel.port2.postMessage(message, transfer as ArrayBuffer[]);
-      },
-    };
-    const clientEndpoint: WorkerEndpoint = {
-      onmessage: null,
-      onerror: null,
-      onmessageerror: null,
-      postMessage(message, transfer = []) {
-        channel.port1.postMessage(message, transfer as ArrayBuffer[]);
-      },
-      terminate() {},
-    };
-    channel.port1.on('message', (data) => {
-      clientEndpoint.onmessage?.({ data } as MessageEvent<unknown>);
-    });
-    channel.port2.on('message', (data) => {
-      workerHost.onmessage?.({ data } as MessageEvent<unknown>);
-    });
-    channel.port1.start();
-    channel.port2.start();
-
-    const runningChanges: boolean[] = [];
-    const adapter = createWasmPhysicsAdapter({
-      loadBindings: async () => countingBindings,
-      onRunningChange: (running) => runningChanges.push(running),
-    });
-    const runtime = new PhysicsWorkerRuntime(workerHost, adapter);
-    const client = new PhysicsWorkerClient(clientEndpoint, { crossOriginIsolated: false });
-
-    try {
-      await client.init({
-        protocolVersion: 5,
-        sessionId: 'legacy-realtime',
-        epoch: 1,
-        config: baseConfig,
-        stepHz: 500,
-        seed: 0,
-        transport: 'transferable',
-        recordReplay: false,
-      });
-      expect(adapter.isClockRunning()).toBe(true);
-      expect(runtime.isClockAutoStarted).toBe(true);
-      expect(runningChanges[0]).toBe(true);
-
-      expect(adapter.advance(1 / 60)).toBeGreaterThan(0);
-      expect(planStepCalls).toBe(1);
-
-      await client.control('pause');
-      expect(adapter.isClockRunning()).toBe(false);
-      expect(adapter.advance(1 / 60)).toBe(0);
-      expect(planStepCalls).toBe(1);
-
-      await client.control('stepForward');
-      expect(adapter.isClockRunning()).toBe(false);
-
-      await client.control('play');
-      expect(adapter.isClockRunning()).toBe(true);
-      expect(adapter.advance(1 / 60)).toBeGreaterThan(0);
-      expect(planStepCalls).toBe(2);
     } finally {
       await client.dispose();
       await runtime.dispose();
@@ -311,7 +210,11 @@ describe('HOST-02: Tauri episode cancellation IPC wiring', () => {
     const solvePromise = host.solve(makeEpisodeRequest({ episodeEpoch: 9 }));
     const cancelAck = await host.cancel(9);
     expect(cancelAck).toEqual({ episodeEpoch: 9, cancelled: true });
-    expect(invoked.some((i) => i.cmd === 'fs01_cancel_episode_bundle' && (i.payload as { episodeEpoch: number }).episodeEpoch === 9)).toBe(true);
+    expect(
+      invoked.some(
+        (i) => i.cmd === 'fs01_cancel_episode_bundle' && (i.payload as { episodeEpoch: number }).episodeEpoch === 9,
+      ),
+    ).toBe(true);
 
     rejectPendingSolve({ code: 'E_CANCELLED', message: 'episode bundle solve cancelled', fatal: false });
     const solveOutcome = await solvePromise;
@@ -335,7 +238,7 @@ describe('HOST-03: Cross-version 404 lazy Worker load recovery prompts', () => {
       },
     });
 
-    expect(() => factory({ concurrency: 1, view: baseConfig.view })).toThrowError(
+    expect(() => factory({ concurrency: 1 })).toThrowError(
       expect.objectContaining({
         code: 'E_WASM_INIT',
         message: STALE_APP_VERSION_PROMPT,
@@ -360,8 +263,8 @@ describe('HOST-03: Cross-version 404 lazy Worker load recovery prompts', () => {
       } as never),
     });
 
-    const runner = asyncFactory({ concurrency: 1, view: baseConfig.view });
-    const req: SweepRequestV1 = makeSweepRequest();
+    const runner = asyncFactory({ concurrency: 1 });
+    const req = makeSweepRequest();
     await expect(runner.startSweep(req)).rejects.toMatchObject({
       code: 'E_WASM_INIT',
       message: STALE_APP_VERSION_PROMPT,
@@ -389,7 +292,7 @@ describe('HOST-03: Cross-version 404 lazy Worker load recovery prompts', () => {
       terminate() {},
     };
 
-    const client = createEpisodeWorkerClient({ endpoint: fakeEndpoint, initConfig: baseConfig });
+    const client = createEpisodeWorkerClient({ endpoint: fakeEndpoint });
     try {
       await expect(client.solve(makeEpisodeRequest())).rejects.toMatchObject({
         code: 'E_WASM_INIT',
@@ -404,7 +307,7 @@ describe('HOST-03: Cross-version 404 lazy Worker load recovery prompts', () => {
 describe('ENG-04: CDP Canvas2D oscilloscope fallback separation & gate-report PASS/FAIL status', () => {
   it('counts tagged oscilloscope 2D fallback separately while keeping 3D texture uploads strictly zero-tolerance', async () => {
     const cdpUrl = new URL('../../../tools/lib/cdp.mjs', import.meta.url).href;
-    const cdpModule = (await import(/* @vite-ignore */ cdpUrl)) as {
+    const cdpModule = (await import(cdpUrl)) as {
       buildCanvas2dUploadProbeScript: (opts: { globalName: string; trackLongTasks: boolean }) => string;
     };
     const script = cdpModule.buildCanvas2dUploadProbeScript({
@@ -494,7 +397,7 @@ describe('ENG-04: CDP Canvas2D oscilloscope fallback separation & gate-report PA
 
   it('prints PASS when report.ok is true and FAIL when report.ok is false in finalizeGateReport', async () => {
     const gateReportUrl = new URL('../../../tools/lib/gate-report.mjs', import.meta.url).href;
-    const gateReport = (await import(/* @vite-ignore */ gateReportUrl)) as {
+    const gateReport = (await import(gateReportUrl)) as {
       finalizeGateReport: (opts: {
         reportPath: string;
         report: { ok: boolean; checks: Array<{ name: string; ok: boolean }> };

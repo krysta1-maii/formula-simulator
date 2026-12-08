@@ -1,15 +1,33 @@
 import {
-  CACHE_BYPASS_REQUEST_TYPES, ProtocolException, WORKER_PROTOCOL, asProtocolException,
-  SharedFrameProducer, TransferableFrameProducer, validateBackendReady, validateCommandAck,
-  validateEpisodeProgressChunk, validateEpisodeSolveComplete,
-  validatePhysicsInit, validatePlaybackRate, validateReplayClosedPayload, validateReplayExportResult,
-  validateReplaySeriesData, validateReplaySessionInfo, validateSelfTestReport, validateSweepCell,
-  validateSweepProgress, validateSweepResult, validateTelemetrySamplesPayload, validateTelemetrySnapshot,
-  validateTrimResponse, validateWorkerEnvelope,
-  type BackendReady, type EpisodeCancelAck, type EpisodeProgressChunk, type EpisodeSolveComplete,
-  type ReplayExportResult, type ReplaySeriesData,
-  type RevisionToken, type SweepCellEvent, type SweepProgressEvent, type TelemetrySamplesPayload,
-  type TransportInit, type WorkerInitPayload, type WorkerRequest, type WorkerRequestType, type WorkerResponse,
+  CACHE_BYPASS_REQUEST_TYPES,
+  ProtocolException,
+  WORKER_PROTOCOL,
+  asProtocolException,
+  validateBackendReady,
+  validateEpisodeCancelAck,
+  validateEpisodeProgressChunk,
+  validateEpisodeSolveComplete,
+  validateFeasibilityReport,
+  validatePhysicsInit,
+  validateReplayExportResult,
+  validateSelfTestReport,
+  validateSweepCancelAck,
+  validateSweepCell,
+  validateSweepProgress,
+  validateSweepResult,
+  validateWorkerEnvelope,
+  type BackendReady,
+  type EpisodeCancelAck,
+  type EpisodeProgressChunk,
+  type EpisodeSolveComplete,
+  type ReplayExportResult,
+  type SweepCellEvent,
+  type SweepEventSink,
+  type SweepProgressEvent,
+  type WorkerInitPayload,
+  type WorkerRequest,
+  type WorkerRequestType,
+  type WorkerResponse,
   type WorkerResponseType,
 } from '@fs01/protocol';
 
@@ -21,10 +39,8 @@ export interface WorkerHost {
 export interface PhysicsWorkerAdapter {
   initialize(init: WorkerInitPayload): BackendReady | Promise<BackendReady>;
   execute(request: WorkerRequest): unknown | Promise<unknown>;
-  exportFrame(core: Float64Array, extension: Float64Array, frameSeq: number): number | void;
-  drainTelemetrySamples?(): TelemetrySamplesPayload | null;
-  getRevisions(): RevisionToken;
   requestSweepCancellation?(runId: string): void;
+  setSweepEventSink?(sink: SweepEventSink | null): void;
   requestEpisodeCancellation?(episodeEpoch: number): void;
   requestEpisodePreemption?(nextEpisodeEpoch: number): void;
   setEpisodeProgressSink?(sink: ((requestId: string, chunk: EpisodeProgressChunk) => void) | null): void;
@@ -37,43 +53,37 @@ interface CachedResponse {
 }
 
 const REQUEST_TYPES = new Set<WorkerRequestType>([
-  'init', 'configure', 'input', 'control', 'setPlaybackRate', 'trim', 'snapshot',
-  'replayOpen', 'replaySeek', 'replayClose', 'replayExport', 'replaySeries', 'selfTests',
-  'sweepStart', 'sweepCancel', 'sweepRegisterResult', 'sweepApply', 'sweepGridPrepare', 'sweepCellFast',
-  'sweepGridDispose', 'episodeSolve', 'episodeCancel', 'episodeDecodeReplay', 'episodeExportReplay',
-  'recycle', 'dispose',
+  'init',
+  'evaluateFeasibility',
+  'episodeSolve',
+  'episodeCancel',
+  'episodeDecodeReplay',
+  'episodeExportReplay',
+  'selfTests',
+  'sweepStart',
+  'sweepCancel',
+  'sweepGridPrepare',
+  'sweepCellFast',
+  'sweepGridDispose',
+  'dispose',
 ]);
-
-function commandFor(request: WorkerRequest): string | undefined {
-  if (request.type === 'configure' || request.type === 'input' || request.type === 'sweepApply') {
-    return request.type === 'input' ? 'input' : request.type;
-  }
-  if (request.type === 'control' && typeof request.payload === 'object' && request.payload !== null) {
-    return (request.payload as { command?: string }).command;
-  }
-  return undefined;
-}
 
 export const MAX_CACHED_RESPONSES = 128;
 
 export class PhysicsWorkerRuntime {
   private readonly host: WorkerHost;
   private readonly adapter: PhysicsWorkerAdapter;
-  private shared: SharedFrameProducer | null = null;
-  private transferable: TransferableFrameProducer | null = null;
   private sessionId: string | null = null;
   private epoch = 0;
   private inputSeq = 0;
   private eventSeq = 0;
   private ready = false;
   private stopped = false;
-  private autoStartClock = true;
   private badMessages = 0;
   private readonly responses = new Map<string, CachedResponse>();
   private readonly inFlight = new Map<string, Promise<void>>();
   private readonly sweepRequests = new Map<string, string>();
   private messageQueue: Promise<void> = Promise.resolve();
-  private lastPublishedFrameSeq = 0;
   private activeSweepRunId: string | null = null;
 
   constructor(host: WorkerHost, adapter: PhysicsWorkerAdapter) {
@@ -81,6 +91,10 @@ export class PhysicsWorkerRuntime {
     this.adapter = adapter;
     this.adapter.setEpisodeProgressSink?.((requestId, chunk) => {
       this.emitEpisodeProgress(requestId, chunk);
+    });
+    this.adapter.setSweepEventSink?.({
+      onProgress: (event) => this.emitSweepProgress(event),
+      onCell: (event) => this.emitSweepCell(event),
     });
     this.host.onmessage = (event) => {
       this.setSweepCancellationToken(event.data);
@@ -103,10 +117,6 @@ export class PhysicsWorkerRuntime {
     return this.ready && !this.stopped;
   }
 
-  get isClockAutoStarted(): boolean {
-    return this.autoStartClock;
-  }
-
   get cachedResponseCount(): number {
     return this.responses.size;
   }
@@ -121,62 +131,37 @@ export class PhysicsWorkerRuntime {
     this.responses.set(requestId, response);
   }
 
-  publishLatest(): number | null {
-    if (!this.ready || this.stopped) return null;
-    let published: number | null;
-    if (this.shared) {
-      published = this.shared.publishFrame((core, extension, frameSeq) => {
-        return this.adapter.exportFrame(core, extension, frameSeq);
-      });
-    } else if (this.transferable) {
-      published = this.transferable.publishFrame((core, extension, frameSeq) => {
-        return this.adapter.exportFrame(core, extension, frameSeq);
-      }, this.adapter.getRevisions());
-    } else {
-      throw new ProtocolException('E_INTERNAL', 'Frame transport is not initialized');
-    }
-    if (published !== null) this.lastPublishedFrameSeq = published;
-    return published;
-  }
-
-  publishTelemetrySamples(): number {
-    if (!this.ready || this.stopped || !this.adapter.drainTelemetrySamples) return 0;
-    const batch = this.adapter.drainTelemetrySamples();
-    if (!batch) return 0;
-    validateTelemetrySamplesPayload(batch);
-    this.post('telemetrySamples', null, batch, [batch.words]);
-    return batch.sampleCount;
-  }
-
   reportBackgroundError(error: unknown): void {
     if (this.stopped) return;
     const original = asProtocolException(error, 'E_INTERNAL', { sessionId: this.sessionId });
-    const protocolError = original.fatal ? original : new ProtocolException(original.code, original.message, {
-      sessionId: original.sessionId ?? this.sessionId,
-      requestId: null,
-      fatal: true,
-      details: original.details,
-      cause: original,
-    });
+    const protocolError = original.fatal
+      ? original
+      : new ProtocolException(original.code, original.message, {
+          sessionId: original.sessionId ?? this.sessionId,
+          requestId: null,
+          fatal: true,
+          details: original.details,
+          cause: original,
+        });
     this.stopped = true;
     this.ready = false;
-    this.shared?.stop(true);
-    this.transferable?.dispose();
     if (this.sessionId) this.post('error', null, protocolError.toProtocolError());
     void Promise.resolve(this.adapter.dispose?.()).catch(() => undefined);
   }
 
   emitSweepProgress(event: SweepProgressEvent): void {
+    if (!this.sessionId || this.stopped) return;
     validateSweepProgress(event);
     const requestId = this.sweepRequests.get(event.runId);
-    if (!requestId || !this.sessionId) return;
+    if (!requestId) return;
     this.post('sweepProgress', requestId, event);
   }
 
   emitSweepCell(event: SweepCellEvent): void {
+    if (!this.sessionId || this.stopped) return;
     validateSweepCell(event);
     const requestId = this.sweepRequests.get(event.runId);
-    if (!requestId || !this.sessionId) return;
+    if (!requestId) return;
     this.post('sweepCell', requestId, event);
   }
 
@@ -194,10 +179,10 @@ export class PhysicsWorkerRuntime {
     this.stopped = true;
     this.ready = false;
     this.adapter.setEpisodeProgressSink?.(null);
+    this.adapter.setSweepEventSink?.(null);
     await this.adapter.dispose?.();
     this.responses.clear();
-    this.shared?.dispose();
-    this.transferable?.dispose();
+    this.sweepRequests.clear();
   }
 
   private setEpisodePreemptionToken(value: unknown): void {
@@ -210,7 +195,8 @@ export class PhysicsWorkerRuntime {
       }
       if (candidate.type !== 'episodeCancel' && candidate.type !== 'episodeSolve') return;
       const episodeEpoch = typeof candidate.payload === 'object' && candidate.payload !== null
-        ? (candidate.payload as { episodeEpoch?: unknown }).episodeEpoch : undefined;
+        ? (candidate.payload as { episodeEpoch?: unknown }).episodeEpoch
+        : undefined;
       if (typeof episodeEpoch !== 'number' || !Number.isSafeInteger(episodeEpoch) || episodeEpoch < 0) return;
       if (candidate.type === 'episodeCancel') {
         this.adapter.requestEpisodeCancellation?.(episodeEpoch);
@@ -226,11 +212,18 @@ export class PhysicsWorkerRuntime {
     try {
       const envelope = validateWorkerEnvelope(value);
       const candidate = value as WorkerRequest;
-      if (candidate.type !== 'sweepCancel' || envelope.sessionId !== this.sessionId
-          || envelope.epoch !== this.epoch || envelope.seq <= this.inputSeq
-          || (envelope.requestId !== null && this.responses.has(envelope.requestId))) return;
+      if (
+        candidate.type !== 'sweepCancel'
+        || envelope.sessionId !== this.sessionId
+        || envelope.epoch !== this.epoch
+        || envelope.seq <= this.inputSeq
+        || (envelope.requestId !== null && this.responses.has(envelope.requestId))
+      ) {
+        return;
+      }
       const runId = typeof candidate.payload === 'object' && candidate.payload !== null
-        ? (candidate.payload as { runId?: unknown }).runId : undefined;
+        ? (candidate.payload as { runId?: unknown }).runId
+        : undefined;
       if (runId === this.activeSweepRunId) this.adapter.requestSweepCancellation(runId);
     } catch {
     }
@@ -259,17 +252,11 @@ export class PhysicsWorkerRuntime {
     }
     if (request.seq !== this.inputSeq + 1) {
       throw new ProtocolException('E_BAD_SEQUENCE', 'Main-to-Worker sequence must increase by one', {
-        sessionId: this.sessionId, requestId: request.requestId,
+        sessionId: this.sessionId,
+        requestId: request.requestId,
       });
     }
     this.inputSeq = request.seq;
-    if (request.type === 'recycle') {
-      if (!this.transferable || !this.ready || this.stopped) {
-        throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected transferable recycle');
-      }
-      this.transferable.acceptRecycle(request.payload as never);
-      return;
-    }
     if (!request.requestId) throw new ProtocolException('E_BAD_MESSAGE', 'Command requestId is required');
     const bypassCache = CACHE_BYPASS_REQUEST_TYPES.has(request.type);
     if (!bypassCache) {
@@ -277,7 +264,9 @@ export class PhysicsWorkerRuntime {
       if (duplicate) {
         if (!this.sessionId && duplicate.type === 'error') {
           await this.sendError(duplicate.payload, request.sessionId, request.requestId, request.epoch);
-        } else this.post(duplicate.type, request.requestId, duplicateResponse(duplicate.payload));
+        } else {
+          this.post(duplicate.type, request.requestId, duplicate.payload);
+        }
         return;
       }
     }
@@ -286,7 +275,7 @@ export class PhysicsWorkerRuntime {
       await running;
       if (!bypassCache) {
         const cached = this.responses.get(request.requestId);
-        if (cached) this.post(cached.type, request.requestId, duplicateResponse(cached.payload));
+        if (cached) this.post(cached.type, request.requestId, cached.payload);
       }
       return;
     }
@@ -304,61 +293,62 @@ export class PhysicsWorkerRuntime {
     if (!requestId) return;
     try {
       if (request.type === 'init') {
-        if (this.sessionId || this.ready) throw new ProtocolException('E_BUSY', 'Worker is already initialized');
+        if (this.sessionId || this.ready) {
+          throw new ProtocolException('E_BUSY', 'Worker is already initialized');
+        }
         const init = validatePhysicsInit(request.payload);
         const ready = await this.adapter.initialize(init);
+        validateBackendReady(ready, {
+          sessionId: init.sessionId,
+          epoch: init.epoch,
+        });
         this.sessionId = init.sessionId;
         this.epoch = init.epoch;
-        this.autoStartClock = init.autoStartClock !== false;
-        this.createTransport(init.transport);
-        validateBackendReady(ready, {
-          sessionId: init.sessionId, epoch: init.epoch, transport: init.transport.mode,
-        });
         this.ready = true;
-        this.lastPublishedFrameSeq = 0;
-        this.respond('init', 'event', requestId, ready);
-        if (this.autoStartClock) {
-          this.publishLatest();
-          this.publishTelemetrySamples();
-        }
+        this.respond('init', 'ready', requestId, ready);
         return;
       }
-      if (this.stopped || !this.ready) throw new ProtocolException('E_DISPOSED', 'Worker is disposed');
+      if (this.stopped || !this.ready) {
+        throw new ProtocolException('E_DISPOSED', 'Worker is disposed');
+      }
       if (request.type === 'dispose') {
+        this.adapter.setEpisodeProgressSink?.(null);
+        this.adapter.setSweepEventSink?.(null);
         await this.adapter.dispose?.();
         this.ready = false;
         this.stopped = true;
-        this.shared?.dispose();
-        this.transferable?.dispose();
         this.respond('dispose', 'disposed', requestId, null);
         this.responses.clear();
+        this.sweepRequests.clear();
         return;
       }
-      const activeRunId = request.type === 'sweepStart' && typeof request.payload === 'object'
-        && request.payload !== null && typeof (request.payload as { runId?: unknown }).runId === 'string'
-        ? (request.payload as { runId: string }).runId : null;
-      if (activeRunId) this.activeSweepRunId = activeRunId;
+      const activeRunId = request.type === 'sweepStart'
+        && typeof request.payload === 'object'
+        && request.payload !== null
+        && typeof (request.payload as { runId?: unknown }).runId === 'string'
+        ? (request.payload as { runId: string }).runId
+        : null;
+      if (activeRunId) {
+        this.activeSweepRunId = activeRunId;
+        this.sweepRequests.set(activeRunId, requestId);
+      }
       let payload: unknown;
       try {
         payload = await this.adapter.execute(request);
       } finally {
-        if (activeRunId && this.activeSweepRunId === activeRunId) this.activeSweepRunId = null;
-      }
-      if (request.type === 'sweepStart' && typeof payload === 'object' && payload !== null) {
-        const runId = (payload as { runId?: unknown }).runId;
-        if (typeof runId === 'string') this.sweepRequests.set(runId, requestId);
+        if (activeRunId) {
+          if (this.activeSweepRunId === activeRunId) this.activeSweepRunId = null;
+          if (this.sweepRequests.get(activeRunId) === requestId) {
+            this.sweepRequests.delete(activeRunId);
+          }
+        }
       }
       const responseType = this.validateResponse(request, payload);
-      if (hasUnpublishedCommandFrame(request, payload, this.lastPublishedFrameSeq)) {
-        this.publishLatest();
-      }
-      if (mayProduceTelemetrySamples(request)) {
-        this.publishTelemetrySamples();
-      }
       this.respond(request.type, responseType, requestId, payload);
     } catch (error) {
       const protocolError = asProtocolException(error, 'E_INTERNAL', {
-        sessionId: this.sessionId, requestId,
+        sessionId: this.sessionId,
+        requestId,
       });
       const response: CachedResponse = { type: 'error', payload: protocolError.toProtocolError() };
       if (!CACHE_BYPASS_REQUEST_TYPES.has(request.type)) {
@@ -366,8 +356,13 @@ export class PhysicsWorkerRuntime {
       }
       if (request.type === 'init' && !this.sessionId) {
         const message: WorkerResponse = {
-          protocol: WORKER_PROTOCOL, sessionId: request.sessionId, seq: ++this.eventSeq,
-          requestId, epoch: request.epoch, type: 'error', payload: response.payload,
+          protocol: WORKER_PROTOCOL,
+          sessionId: request.sessionId,
+          seq: ++this.eventSeq,
+          requestId,
+          epoch: request.epoch,
+          type: 'error',
+          payload: response.payload,
         };
         this.host.postMessage(message);
       } else {
@@ -377,71 +372,16 @@ export class PhysicsWorkerRuntime {
         this.stopped = true;
         this.ready = false;
         this.responses.clear();
-        this.shared?.stop(true);
-        this.transferable?.dispose();
+        this.sweepRequests.clear();
       }
     }
   }
 
-  private createTransport(transport: TransportInit): void {
-    if (transport.mode === 'shared') {
-      this.shared = new SharedFrameProducer(transport.buffer, this.epoch);
-    } else {
-      this.transferable = TransferableFrameProducer.fromTransport(transport, (payload, transfer) => {
-        this.post('frame', null, payload, transfer);
-      });
-      this.transferable.setRepublishLatest(() => {
-        this.publishLatest();
-      });
-    }
-  }
-
   private validateResponse(request: WorkerRequest, payload: unknown): WorkerResponseType {
-    const requestId = request.requestId ?? '';
-    const command = commandFor(request);
     switch (request.type) {
-      case 'configure': case 'input': case 'control': case 'sweepApply':
-        validateCommandAck(payload, {
-          sessionId: this.sessionId ?? '', epoch: this.epoch, requestId,
-          ...(command ? { command } : {}),
-        });
-        return 'ack';
-      case 'setPlaybackRate':
-        if (typeof payload !== 'object' || payload === null) {
-          throw new ProtocolException('E_BAD_MESSAGE', 'setPlaybackRate must return { rate }');
-        }
-        validatePlaybackRate((payload as { rate?: unknown }).rate, 'playbackRateSet.rate');
-        return 'playbackRateSet';
-      case 'trim': validateTrimResponse(payload, requestId); return 'ack';
-      case 'snapshot': validateTelemetrySnapshot(payload); return 'snapshot';
-      case 'replayOpen': case 'replaySeek': validateReplaySessionInfo(payload, requestId); return 'replayOpened';
-      case 'replayClose': validateReplayClosedPayload(payload); return 'replayClosed';
-      case 'replayExport': validateReplayExportResult(payload); return 'replayExported';
-      case 'replaySeries': validateReplaySeriesData(payload); return 'replaySeriesResult';
-      case 'selfTests': validateSelfTestReport(payload); return 'selfTestReport';
-      case 'sweepStart': validateSweepResult(payload, requestId); return 'sweepResult';
-      case 'sweepCancel':
-        if (payload === null || payload === undefined) return 'event';
-        validateSweepResult(payload, requestId);
-        return 'sweepResult';
-      case 'sweepRegisterResult':
-        return 'sweepResultRegistered';
-      case 'sweepGridPrepare':
-        if (typeof payload !== 'object' || payload === null
-            || typeof (payload as { gridId?: unknown }).gridId !== 'string'
-            || !(payload as { gridId: string }).gridId) {
-          throw new ProtocolException('E_BAD_MESSAGE', 'sweepGridPrepare must return a non-empty gridId');
-        }
-        return 'sweepGridPrepared';
-      case 'sweepCellFast':
-        if (typeof payload !== 'object' || payload === null
-            || typeof (payload as { cellIndex?: unknown }).cellIndex !== 'number'
-            || !((payload as { words?: unknown }).words instanceof ArrayBuffer)) {
-          throw new ProtocolException('E_BAD_MESSAGE', 'sweepCellFast must return { cellIndex, words }');
-        }
-        return 'sweepCellFastResult';
-      case 'sweepGridDispose':
-        return 'sweepGridDisposed';
+      case 'evaluateFeasibility':
+        validateFeasibilityReport(payload);
+        return 'feasibilityResult';
       case 'episodeSolve':
         if (isEpisodeCancelAck(payload)) {
           validateEpisodeCancelAck(payload);
@@ -458,12 +398,47 @@ export class PhysicsWorkerRuntime {
       case 'episodeExportReplay':
         validateReplayExportResult(payload);
         return 'replayExported';
-      default: throw new ProtocolException('E_BAD_MESSAGE', `No response mapping for ${request.type}`);
+      case 'selfTests':
+        validateSelfTestReport(payload);
+        return 'selfTestReport';
+      case 'sweepStart':
+        validateSweepResult(payload);
+        return 'sweepResult';
+      case 'sweepCancel':
+        validateSweepCancelAck(payload);
+        return 'sweepCancelled';
+      case 'sweepGridPrepare':
+        if (
+          typeof payload !== 'object'
+          || payload === null
+          || typeof (payload as { gridId?: unknown }).gridId !== 'string'
+          || !(payload as { gridId: string }).gridId
+        ) {
+          throw new ProtocolException('E_BAD_MESSAGE', 'sweepGridPrepare must return a non-empty gridId');
+        }
+        return 'sweepGridPrepared';
+      case 'sweepCellFast':
+        if (
+          typeof payload !== 'object'
+          || payload === null
+          || typeof (payload as { cellIndex?: unknown }).cellIndex !== 'number'
+          || !((payload as { words?: unknown }).words instanceof ArrayBuffer)
+        ) {
+          throw new ProtocolException('E_BAD_MESSAGE', 'sweepCellFast must return { cellIndex, words }');
+        }
+        return 'sweepCellFastResult';
+      case 'sweepGridDispose':
+        return 'sweepGridDisposed';
+      default:
+        throw new ProtocolException('E_BAD_MESSAGE', `No response mapping for ${request.type}`);
     }
   }
 
   private respond(
-    requestType: WorkerRequestType, type: WorkerResponseType, requestId: string, payload: unknown,
+    requestType: WorkerRequestType,
+    type: WorkerResponseType,
+    requestId: string,
+    payload: unknown,
   ): void {
     const transfer = extractResponseTransferables(type, payload);
     if (!CACHE_BYPASS_REQUEST_TYPES.has(requestType) && transfer.length === 0) {
@@ -473,26 +448,41 @@ export class PhysicsWorkerRuntime {
   }
 
   private post(
-    type: WorkerResponseType, requestId: string | null, payload: unknown, transfer: Transferable[] = [],
+    type: WorkerResponseType,
+    requestId: string | null,
+    payload: unknown,
+    transfer: Transferable[] = [],
   ): void {
     if (!this.sessionId) throw new ProtocolException('E_NOT_READY', 'Cannot respond without a session');
     const message: WorkerResponse = {
-      protocol: WORKER_PROTOCOL, sessionId: this.sessionId, seq: ++this.eventSeq,
-      requestId, epoch: this.epoch, type, payload,
+      protocol: WORKER_PROTOCOL,
+      sessionId: this.sessionId,
+      seq: ++this.eventSeq,
+      requestId,
+      epoch: this.epoch,
+      type,
+      payload,
     };
     this.host.postMessage(message, transfer);
   }
 
   private async sendError(
-    error: unknown, sessionId: string | null, requestId: string | null, suppliedEpoch = this.epoch || 1,
+    error: unknown,
+    sessionId: string | null,
+    requestId: string | null,
+    suppliedEpoch = this.epoch || 1,
   ): Promise<void> {
     const protocolError = asProtocolException(error, 'E_BAD_MESSAGE', { sessionId, requestId });
     const responseSession = this.sessionId ?? sessionId;
     if (!responseSession) return;
     const message: WorkerResponse = {
-      protocol: WORKER_PROTOCOL, sessionId: responseSession, seq: ++this.eventSeq,
-      requestId, epoch: this.sessionId ? this.epoch : suppliedEpoch,
-      type: 'error', payload: protocolError.toProtocolError(),
+      protocol: WORKER_PROTOCOL,
+      sessionId: responseSession,
+      seq: ++this.eventSeq,
+      requestId,
+      epoch: this.sessionId ? this.epoch : suppliedEpoch,
+      type: 'error',
+      payload: protocolError.toProtocolError(),
     };
     this.host.postMessage(message);
     this.badMessages += 1;
@@ -500,8 +490,7 @@ export class PhysicsWorkerRuntime {
       this.stopped = true;
       this.ready = false;
       this.responses.clear();
-      this.shared?.stop(true);
-      this.transferable?.dispose();
+      this.sweepRequests.clear();
     }
   }
 
@@ -509,40 +498,19 @@ export class PhysicsWorkerRuntime {
     if (typeof value !== 'object' || value === null) {
       return { sessionId: null, requestId: null, epoch: 1 };
     }
-    const record = value as { sessionId?: unknown; requestId?: unknown; epoch?: unknown };
+    const rec = value as { sessionId?: unknown; requestId?: unknown; epoch?: unknown };
     return {
-      sessionId: typeof record.sessionId === 'string' ? record.sessionId : this.sessionId,
-      requestId: typeof record.requestId === 'string' ? record.requestId : null,
-      epoch: typeof record.epoch === 'number' && Number.isSafeInteger(record.epoch) && record.epoch >= 1
-        ? record.epoch : this.epoch || 1,
+      sessionId: typeof rec.sessionId === 'string' ? rec.sessionId : this.sessionId,
+      requestId: typeof rec.requestId === 'string' ? rec.requestId : null,
+      epoch: typeof rec.epoch === 'number' && Number.isSafeInteger(rec.epoch) && rec.epoch >= 1
+        ? rec.epoch
+        : this.epoch || 1,
     };
   }
 }
 
-function duplicateResponse(payload: unknown): unknown {
-  if (typeof payload === 'object' && payload !== null && 'applied' in payload
-      && typeof (payload as { applied?: unknown }).applied === 'boolean') {
-    return { ...payload, applied: false };
-  }
-  return payload;
-}
-
 function isEpisodeCancelAck(value: unknown): value is EpisodeCancelAck {
   return typeof value === 'object' && value !== null && 'cancelled' in value && !('bundleBuffer' in value);
-}
-
-function validateEpisodeCancelAck(value: unknown): EpisodeCancelAck {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new ProtocolException('E_BAD_MESSAGE', 'episodeCancelled must be an object');
-  }
-  const rec = value as { episodeEpoch?: unknown; cancelled?: unknown };
-  if (typeof rec.episodeEpoch !== 'number' || !Number.isSafeInteger(rec.episodeEpoch) || rec.episodeEpoch < 0) {
-    throw new ProtocolException('E_BAD_MESSAGE', 'episodeCancelled.episodeEpoch must be a non-negative integer');
-  }
-  if (typeof rec.cancelled !== 'boolean') {
-    throw new ProtocolException('E_BAD_MESSAGE', 'episodeCancelled.cancelled must be a boolean');
-  }
-  return rec as EpisodeCancelAck;
 }
 
 function extractResponseTransferables(type: WorkerResponseType, payload: unknown): Transferable[] {
@@ -555,10 +523,6 @@ function extractResponseTransferables(type: WorkerResponseType, payload: unknown
     case 'replayExported': {
       const data = (payload as Partial<ReplayExportResult>).data;
       return data instanceof ArrayBuffer ? [data] : [];
-    }
-    case 'replaySeriesResult': {
-      const words = (payload as Partial<ReplaySeriesData>).words;
-      return words instanceof ArrayBuffer ? [words] : [];
     }
     case 'episodeComplete': {
       const bundle = (payload as Partial<EpisodeSolveComplete>).bundleBuffer;
@@ -574,25 +538,4 @@ function extractResponseTransferables(type: WorkerResponseType, payload: unknown
     default:
       return [];
   }
-}
-
-function mayProduceTelemetrySamples(request: WorkerRequest): boolean {
-  return request.type === 'configure'
-    || request.type === 'input'
-    || request.type === 'control'
-    || request.type === 'sweepApply';
-}
-
-function hasUnpublishedCommandFrame(
-  request: WorkerRequest, payload: unknown, lastPublishedFrameSeq: number,
-): boolean {
-  if (request.type === 'replayOpen' || request.type === 'replaySeek' || request.type === 'replayClose') {
-    return true;
-  }
-  if (request.type !== 'configure' && request.type !== 'input'
-      && request.type !== 'control' && request.type !== 'sweepApply') return false;
-  if (typeof payload !== 'object' || payload === null) return false;
-  const frameSeq = (payload as { frameSeq?: unknown }).frameSeq;
-  return typeof frameSeq === 'number' && Number.isSafeInteger(frameSeq)
-    && frameSeq > lastPublishedFrameSeq;
 }
