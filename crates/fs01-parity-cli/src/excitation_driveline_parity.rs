@@ -1,13 +1,10 @@
 use crate::{
     actual, canonical,
+    legacy_v08::{evaluate_excitation, ExcitationSpec, FlatStateV08},
     physics_parity::{compare_suite, FieldError, StaticVerifyOptions, SuiteReport},
     table::Table,
 };
-use fs01_physics::{
-    config::{ExcitationSpec, FlatStateV08},
-    driveline::{self, TorqueParams, WheelStepInput},
-    excitation,
-};
+use fs01_physics::driveline::{self, TorqueParams, WheelStepInput};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -54,7 +51,7 @@ fn road_envelopes(root: &str) -> Result<Vec<Value>, String> {
         }
         for step in 0..row_count {
             let time = step as f64 * 0.002;
-            let result = excitation::evaluate(Some(&spec), time, wheelbase);
+            let result = evaluate_excitation(Some(&spec), time, wheelbase);
             rows.push(json!({
                 "roadIndex":actual::number(road_index as f64),
                 "step":step,

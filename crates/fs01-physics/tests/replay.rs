@@ -1,384 +1,249 @@
 use fs01_physics::{
-    config::{ExcitationKind, FlatStateV08, InputV3, LoopMode},
-    dynamics::{Sim, SIM_DT},
+    config::PhysicsInputV1,
+    curve::{
+        ExcitationDomain, ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1,
+        WheelDispatchMode,
+    },
     replay::{
-        ExperimentIdentity, ReplayError, ReplayRecorder, ReplaySession, ReplaySnapshot,
-        RevisionToken,
+        hash_hex, physics_input_fingerprint, physics_input_hash, unwrap_fs01_replay_v6,
+        wrap_fs01_replay_v6, ReplayError, FS01_REPLAY_MAGIC, MAX_SAFE_SEED,
     },
 };
 
-fn expected_hash(text: &str) -> [u8; 32] {
-    assert_eq!(text.len(), 64);
-    let mut out = [0; 32];
-    for (index, slot) in out.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&text[index * 2..index * 2 + 2], 16).expect("hex");
+#[cfg(feature = "wire")]
+use fs01_physics::{
+    config::{BoundaryConditionV1, SetupV1, VehicleSpecV1},
+    curve::{CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1},
+    replay::physics_input_hash_hex,
+};
+
+#[test]
+fn physics_input_hash_is_deterministic_normalized_and_sensitive() {
+    let base = PhysicsInputV1::default();
+    let h1 = physics_input_hash(&base, 500, 0).expect("hash 1");
+    let h2 = physics_input_hash(&base, 500, 0).expect("hash 2");
+    assert_eq!(h1, h2);
+    assert_ne!(h1, [0; 32]);
+    assert_eq!(hash_hex(h1).len(), 64);
+
+    let mut neg_zero = base.clone();
+    neg_zero.boundary.slope_deg = -0.0;
+    neg_zero.boundary.target_lat_g = 2.0;
+    neg_zero.boundary.speed_hold = true;
+    assert_eq!(
+        physics_input_hash(&base, 500, 0).unwrap(),
+        physics_input_hash(&neg_zero, 500, 0).unwrap()
+    );
+
+    let mut heavier = base.clone();
+    heavier.setup.fuel_mass += 17.0;
+    assert_ne!(h1, physics_input_hash(&heavier, 500, 0).unwrap());
+
+    let mut grip = base.clone();
+    grip.boundary.surface_grip = 1.1;
+    assert_ne!(h1, physics_input_hash(&grip, 500, 0).unwrap());
+
+    assert_ne!(h1, physics_input_hash(&base, 1000, 0).unwrap());
+    assert_ne!(h1, physics_input_hash(&base, 500, 1).unwrap());
+
+    let mut exc_input = base.clone();
+    exc_input.excitation = Some(ExcitationFunctionsV1 {
+        domain: ExcitationDomain::TimeT,
+        span: 1.0,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [
+                Some(PiecewiseCurveV1::linear(0.0, 0.0, 1.0, 10.0)),
+                None,
+                None,
+                None,
+            ],
+        }),
+        grip: None,
+        aero: None,
+        driver: None,
+    });
+    assert_ne!(h1, physics_input_hash(&exc_input, 500, 0).unwrap());
+    assert_ne!(
+        physics_input_fingerprint(&base).unwrap(),
+        physics_input_fingerprint(&exc_input).unwrap()
+    );
+}
+
+#[test]
+fn physics_input_hash_rejects_invalid_step_hz_seed_and_nonfinite() {
+    let base = PhysicsInputV1::default();
+    assert_eq!(
+        physics_input_hash(&base, 750, 0),
+        Err(ReplayError::InvalidStepHz)
+    );
+    assert_eq!(
+        physics_input_hash(&base, 500, MAX_SAFE_SEED + 1),
+        Err(ReplayError::InvalidSeed)
+    );
+    let mut bad = base;
+    bad.setup.cg_height = f64::NAN;
+    assert_eq!(
+        physics_input_hash(&bad, 500, 0),
+        Err(ReplayError::InvalidSnapshot)
+    );
+}
+
+#[test]
+fn fs01rpl6_container_enforces_magic_alignment_and_zero_padding() {
+    let header = br#"{"formatMajor":2,"formatMinor":0}"#;
+    let payload = b"FS02\x02\x00\x00\x00payload";
+    let container = wrap_fs01_replay_v6(header, payload).expect("wrap");
+    assert_eq!(&container[0..8], &FS01_REPLAY_MAGIC);
+    let payload_off = u32::from_le_bytes(container[12..16].try_into().unwrap()) as usize;
+    assert_eq!(payload_off % 8, 0);
+
+    let (h, p) = unwrap_fs01_replay_v6(&container).expect("unwrap");
+    assert_eq!(h.as_bytes(), header);
+    assert_eq!(p, payload);
+
+    let mut bad_pad = container.clone();
+    let header_end = 16 + header.len();
+    if payload_off > header_end {
+        bad_pad[header_end] = 0xff;
+        assert_eq!(
+            unwrap_fs01_replay_v6(&bad_pad),
+            Err(ReplayError::Incompatible)
+        );
     }
-    out
+
+    let mut bad_magic = container.clone();
+    bad_magic[7] = b'5';
+    assert_eq!(
+        unwrap_fs01_replay_v6(&bad_magic),
+        Err(ReplayError::Incompatible)
+    );
+
+    assert_eq!(
+        unwrap_fs01_replay_v6(&container[..8]),
+        Err(ReplayError::Truncated)
+    );
+    assert_eq!(
+        wrap_fs01_replay_v6(&[], payload),
+        Err(ReplayError::Incompatible)
+    );
 }
 
+#[cfg(feature = "wire")]
 #[test]
-fn identity_uses_real_hashes_and_separates_physics_input_view_and_seed() {
-    let source = FlatStateV08::default();
-    let input = InputV3::default();
-    let identity = ExperimentIdentity::new(&source, &input, 500).expect("identity");
-    assert_eq!(
-        identity.physics_config_hash,
-        expected_hash("1e44a06ddf9790d161ddfe34d6fc79a1e9af2d6f3a12b2f2298068596d33e4ce")
-    );
-    assert_eq!(
-        identity.experiment_config_hash,
-        expected_hash("b46058f9a9e89b7ae74821e1daa73a3fc8ed316c6174baf1485d75d94d4bcf9c")
-    );
-    assert_ne!(identity.physics_config_hash, [0; 32]);
-    assert_ne!(identity.experiment_config_hash, [0; 32]);
-    assert_eq!(
-        identity,
-        ExperimentIdentity::new(&source, &input, 500).expect("same identity")
-    );
+fn export_and_decode_replay_v6_roundtrip_and_reject_tampering() {
+    use fs01_physics::episode::{decode_replay_v6_to_episode_bundle, export_episode_replay_v6};
 
-    let mut view_and_source_input = source;
-    view_and_source_input.xray = !source.xray;
-    view_and_source_input.show_labels = !source.show_labels;
-    view_and_source_input.throttle = 0.75;
-    view_and_source_input.steer_deg = 4.0;
-    assert_eq!(
-        identity,
-        ExperimentIdentity::new(&view_and_source_input, &input, 500)
-            .expect("view and source input are outside physics identity")
-    );
-
-    let changed_input = InputV3 {
-        throttle: 0.25,
-        excitation: Some(fs01_physics::excitation::preset(
-            ExcitationKind::ImpulseHeave,
-            0.0,
-        )),
-        ..input.clone()
+    let bump = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.1, y: 0.0 },
+            CurveKeyframeV1 { x: 0.3, y: 0.0 },
+        ],
+        segments: vec![CurveSegmentV1 {
+            kind: CurveSegmentKind::Bump,
+            amplitude: Some(20.0),
+            cycles: None,
+            freq_start: None,
+            freq_end: None,
+        }],
+        clamp_outside: Some(false),
     };
-    let input_identity = ExperimentIdentity::new(&source, &changed_input, 500).expect("input hash");
+    let exc = ExcitationFunctionsV1 {
+        domain: ExcitationDomain::TimeT,
+        span: 0.4,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::Left),
+            corners: [Some(bump.clone()), None, Some(bump), None],
+        }),
+        grip: None,
+        aero: None,
+        driver: None,
+    };
+    let boundary = BoundaryConditionV1 {
+        speed_kph: 140.0,
+        speed_hold: true,
+        ..BoundaryConditionV1::default()
+    };
+    let input = PhysicsInputV1 {
+        vehicle: VehicleSpecV1::f1_2026_default(),
+        setup: SetupV1::f1_2026_default(),
+        boundary,
+        excitation: Some(exc),
+    };
+    let expected_hash = physics_input_hash_hex(&input, 500, 42).unwrap();
+
+    let exported = export_episode_replay_v6(&input, 500, 42, "0.11.0-test", "2026-12-09T00:00:00Z")
+        .expect("export");
+    assert_eq!(exported.input_hash, expected_hash);
+    assert!(exported.sample_count > 40);
+    let (header_json, raw_bundle) = unwrap_fs01_replay_v6(&exported.bytes).expect("unwrap");
+    assert!(header_json.contains(&expected_hash));
+
+    let decoded_bundle =
+        decode_replay_v6_to_episode_bundle(&exported.bytes, 99).expect("decode replay");
+    assert_eq!(&decoded_bundle[0..4], b"FS02");
     assert_eq!(
-        identity.physics_config_hash,
-        input_identity.physics_config_hash
+        u32::from_le_bytes(decoded_bundle[4..8].try_into().unwrap()),
+        2
     );
-    assert_ne!(
-        identity.experiment_config_hash,
-        input_identity.experiment_config_hash
-    );
+    let flags = u32::from_le_bytes(decoded_bundle[28..32].try_into().unwrap());
+    assert_ne!(flags & 2, 0);
 
-    let mut heavier = source;
-    heavier.mass += 17.0;
-    let heavier_identity = ExperimentIdentity::new(&heavier, &input, 500).expect("mass hash");
-    assert_ne!(
-        identity.physics_config_hash,
-        heavier_identity.physics_config_hash
-    );
-    assert_ne!(
-        identity.experiment_config_hash,
-        heavier_identity.experiment_config_hash
-    );
+    let bad_hash_header = header_json.replace(&expected_hash, &"0".repeat(64));
+    let bad_replay = wrap_fs01_replay_v6(bad_hash_header.as_bytes(), raw_bundle).unwrap();
+    assert!(decode_replay_v6_to_episode_bundle(&bad_replay, 100).is_err());
 
-    let mut friction_only = source;
-    friction_only.friction = 1.1;
-    let friction_identity =
-        ExperimentIdentity::new(&friction_only, &input, 500).expect("friction hash");
-    assert_ne!(
-        identity.physics_config_hash,
-        friction_identity.physics_config_hash
-    );
-    assert_ne!(
-        identity.experiment_config_hash,
-        friction_identity.experiment_config_hash
-    );
+    let bad_major_header = header_json.replace("\"formatMajor\":2", "\"formatMajor\":1");
+    let bad_major = wrap_fs01_replay_v6(bad_major_header.as_bytes(), raw_bundle).unwrap();
+    assert!(decode_replay_v6_to_episode_bundle(&bad_major, 101).is_err());
 
-    let mut equivalent_split = source;
-    equivalent_split.dry_mass = 123.0;
-    equivalent_split.fuel_mass = 45.0;
-    equivalent_split.surface_grip = 0.9;
-    assert_eq!(
-        identity,
-        ExperimentIdentity::new(&equivalent_split, &input, 500)
-            .expect("effective mass and friction overrides normalize to the same identity")
-    );
+    let mut bad_flags_bundle = raw_bundle.to_vec();
+    let orig_flags = u32::from_le_bytes(bad_flags_bundle[28..32].try_into().unwrap());
+    bad_flags_bundle[28..32].copy_from_slice(&(orig_flags | 0x80).to_le_bytes());
+    let bad_flags = wrap_fs01_replay_v6(header_json.as_bytes(), &bad_flags_bundle).unwrap();
+    assert!(decode_replay_v6_to_episode_bundle(&bad_flags, 102).is_err());
 
-    let faster_clock = ExperimentIdentity::new(&source, &input, 1000).expect("step hash");
-    assert_ne!(
-        identity.physics_config_hash,
-        faster_clock.physics_config_hash
-    );
-    assert_ne!(
-        identity.experiment_config_hash,
-        faster_clock.experiment_config_hash
-    );
+    let bad_term_header = header_json.replace("\"terminationKind\":\"settled\"", "\"terminationKind\":\"diverged\"");
+    let bad_term = wrap_fs01_replay_v6(bad_term_header.as_bytes(), raw_bundle).unwrap();
+    assert!(decode_replay_v6_to_episode_bundle(&bad_term, 103).is_err());
 
-    let seeded = ExperimentIdentity::new_with_seed(&source, &input, 500, 1).expect("seed hash");
-    assert_eq!(identity.physics_config_hash, seeded.physics_config_hash);
-    assert_ne!(
-        identity.experiment_config_hash,
-        seeded.experiment_config_hash
+    let bad_sample_hz_header = header_json.replace("\"sampleHz\":100", "\"sampleHz\":50");
+    let bad_shz = wrap_fs01_replay_v6(bad_sample_hz_header.as_bytes(), raw_bundle).unwrap();
+    assert!(decode_replay_v6_to_episode_bundle(&bad_shz, 104).is_err());
+
+    let bad_thermal_header = header_json.replace("\"brake-disc-v1\"", "\"unknown-thermal\"");
+    let bad_thermal = wrap_fs01_replay_v6(bad_thermal_header.as_bytes(), raw_bundle).unwrap();
+    assert!(decode_replay_v6_to_episode_bundle(&bad_thermal, 105).is_err());
+
+    let bad_count_header = header_json.replace(
+        &format!("\"sampleCount\":{}", exported.sample_count),
+        &format!("\"sampleCount\":{}", exported.sample_count + 1),
     );
+    let bad_count = wrap_fs01_replay_v6(bad_count_header.as_bytes(), raw_bundle).unwrap();
+    assert!(decode_replay_v6_to_episode_bundle(&bad_count, 106).is_err());
 }
 
 #[test]
-fn ring_ab_and_seek_reject_other_identities_and_source_bits_are_sensitive() {
-    let source = FlatStateV08::default();
-    let input = InputV3::default();
-    let mut live_a = Sim::new(source);
-    let mut recorder_a =
-        ReplayRecorder::for_source(&source, input.clone(), 500).expect("recorder A");
-    recorder_a.capture(&mut live_a).expect("capture A");
-    let snapshot_a = recorder_a.snapshot(&mut live_a).expect("snapshot A");
+fn track_geometry_snapshot_propagates_non_zero_rocker_base_angle_on_shifted_cartridge() {
+    use fs01_physics::episode::compile_track_geometry_snapshot;
 
-    let mut source_b = source;
-    source_b.mass += 1.0;
-    let identity_b = ExperimentIdentity::new(&source_b, &input, 500).expect("identity B");
-    let mut live_b = Sim::new(source_b);
-    let snapshot_b = ReplaySnapshot::capture(
-        &mut live_b,
-        input.clone(),
-        0,
-        identity_b,
-        RevisionToken::default(),
-    )
-    .expect("snapshot B");
-    assert_eq!(
-        snapshot_a.ensure_compatible(&snapshot_b),
-        Err(ReplayError::Incompatible)
-    );
-    assert_eq!(
-        recorder_a.ring.capture(snapshot_b, 0),
-        Err(ReplayError::Incompatible)
-    );
+    let default_input = PhysicsInputV1::default();
+    let default_snap = compile_track_geometry_snapshot(&default_input, false).expect("default snap");
+    assert_eq!(default_snap.corners[0].rocker_base_angle_rad, 0.0);
+    assert_eq!(default_snap.corners[2].rocker_base_angle_rad, 0.0);
 
-    let mut recorder_b =
-        ReplayRecorder::for_source(&source_b, input.clone(), 500).expect("recorder B");
-    recorder_b.capture(&mut live_b).expect("capture B");
-    let mut session = ReplaySession::open(&mut recorder_a, &mut live_a).expect("open A");
+    let mut shifted = default_input;
+    shifted.vehicle.front_suspension.cartridge.box_y -= 0.02;
+    let shifted_snap = compile_track_geometry_snapshot(&shifted, false).expect("shifted snap");
+    assert!(shifted_snap.corners[0].rocker_base_angle_rad.abs() > 1e-3);
     assert_eq!(
-        session.seek(&recorder_b, 0).unwrap_err(),
-        ReplayError::Incompatible
-    );
-
-    let mut friction_source = source;
-    friction_source.friction = 1.1;
-    let mut friction_live = Sim::new(friction_source);
-    let mut friction_recorder =
-        ReplayRecorder::for_source(&friction_source, input.clone(), 500).expect("friction recorder");
-    friction_recorder
-        .capture(&mut friction_live)
-        .expect("friction capture");
-    let friction_snapshot = friction_recorder
-        .snapshot(&mut friction_live)
-        .expect("friction snapshot");
-    assert_eq!(
-        snapshot_a.ensure_compatible(&friction_snapshot),
-        Err(ReplayError::Incompatible)
-    );
-    assert_eq!(
-        recorder_a.ring.capture(friction_snapshot, 0),
-        Err(ReplayError::Incompatible)
-    );
-    assert_eq!(
-        session.seek(&friction_recorder, 0).unwrap_err(),
-        ReplayError::Incompatible
+        shifted_snap.corners[0].rocker_base_angle_rad.to_bits(),
+        shifted_snap.corners[1].rocker_base_angle_rad.to_bits()
     );
     assert!(
-        session
-            .close(&mut recorder_a, &mut live_a)
-            .expect("close")
-            .bitwise_identical
+        (shifted_snap.cartridges[0].arb_planar_link_length
+            - default_snap.cartridges[0].arb_planar_link_length)
+            .abs()
+            > 1e-4
     );
-
-    let mut changed_mass = snapshot_a.clone();
-    changed_mass.source.mass += 1.0;
-    assert!(!snapshot_a.bitwise_eq(&changed_mass));
-    let mut changed_input = snapshot_a.clone();
-    changed_input.source.throttle = 0.1;
-    assert!(!snapshot_a.bitwise_eq(&changed_input));
-    changed_input = snapshot_a.clone();
-    changed_input.current_input.throttle = 0.1;
-    assert!(!snapshot_a.bitwise_eq(&changed_input));
-    let mut negative_zero = snapshot_a.clone();
-    assert_eq!(negative_zero.source.slope.to_bits(), 0.0f64.to_bits());
-    negative_zero.source.slope = -0.0;
-    assert!(!snapshot_a.bitwise_eq(&negative_zero));
-}
-
-#[test]
-fn adjacent_stepping_arbitrary_seek_and_repeated_open_close_preserve_live() {
-    let source = FlatStateV08::default();
-    let input = InputV3::default();
-    let mut live = Sim::new(source);
-    let mut recorder = ReplayRecorder::for_source(&source, input, 500).expect("recorder");
-    recorder.capture(&mut live).expect("initial");
-    for _ in 0..10 {
-        recorder.step(&mut live, SIM_DT).expect("recorded step");
-    }
-    let running = live.scheduler.running;
-    let mut session = ReplaySession::open(&mut recorder, &mut live).expect("open");
-    let mut repeated = ReplaySession::open(&mut recorder, &mut live).expect("idempotent open");
-    assert!(!live.scheduler.running);
-
-    let first = session.seek(&recorder, 0).expect("first");
-    assert_eq!(first.snapshot.step_count, 0);
-    let forward = session.step_forward(&recorder).expect("forward");
-    assert_eq!(forward.snapshot.step_count, 5);
-    assert!((forward.snapshot.t - 0.01).abs() <= 1e-12);
-    let backward = session.step_backward(&recorder).expect("backward");
-    assert!(backward.snapshot.bitwise_eq(&first.snapshot));
-    let repeated_seek = session.seek(&recorder, 0).expect("same index");
-    assert!(repeated_seek.snapshot.bitwise_eq(&first.snapshot));
-    let last = session.seek(&recorder, 2).expect("arbitrary index");
-    assert_eq!(last.snapshot.step_count, 10);
-    assert_eq!(
-        session.step_forward(&recorder).unwrap_err(),
-        ReplayError::OutOfRange
-    );
-    session.seek(&recorder, 0).expect("rewind");
-    assert_eq!(
-        session.step_backward(&recorder).unwrap_err(),
-        ReplayError::OutOfRange
-    );
-
-    let first_close = session.close(&mut recorder, &mut live).expect("close");
-    assert!(first_close.bitwise_identical);
-    assert_eq!(
-        session
-            .close(&mut recorder, &mut live)
-            .expect("repeat close"),
-        first_close
-    );
-    assert!(
-        repeated
-            .close(&mut recorder, &mut live)
-            .expect("second handle close")
-            .bitwise_identical
-    );
-    assert_eq!(live.scheduler.running, running);
-    assert_eq!(
-        session.seek(&recorder, 0).unwrap_err(),
-        ReplayError::NotOpen
-    );
-}
-
-#[test]
-fn first_kerb_reset_loop_exposes_real_new_segment_input_and_next_step() {
-    let source = FlatStateV08::default();
-    let initial = InputV3::default();
-    let mut sim = Sim::new(source);
-    let mut recorder = ReplayRecorder::for_source(&source, initial, 500).expect("recorder");
-    recorder.capture(&mut sim).expect("initial sample");
-    let mut spec = fs01_physics::excitation::preset(ExcitationKind::KerbStrike, 0.0);
-    spec.r#loop = true;
-    spec.loop_mode = LoopMode::Reset;
-    let input = InputV3 {
-        steer_deg: 4.0,
-        steer_hold: false,
-        throttle: 0.37,
-        brake: 0.05,
-        excitation_loop: true,
-        excitation: Some(spec),
-        program: None,
-    };
-    recorder.input(&mut sim, input).expect("start excitation");
-    for _ in 0..1200 {
-        recorder.step(&mut sim, SIM_DT).expect("recorded substep");
-    }
-    assert_eq!(sim.step_count, 0);
-    assert_eq!(recorder.input_events.len(), 2);
-    let event = recorder.input_events[1].clone();
-    assert_eq!(event.segment, 1);
-    assert_eq!(event.effective_step, 0);
-    let new_input = event.resulting_input;
-    assert!(new_input.excitation_loop);
-    assert_eq!(new_input.throttle.to_bits(), 0.37f64.to_bits());
-    assert_eq!(new_input.brake.to_bits(), 0.05f64.to_bits());
-    assert_eq!(new_input.steer_deg.to_bits(), 4.0f64.to_bits());
-    assert!(!new_input.steer_hold);
-    let new_spec = new_input.excitation.expect("new runtime spec");
-    assert_eq!(new_spec.cycle_count, 2);
-    assert_eq!(new_spec.start_time.to_bits(), 0.0f64.to_bits());
-    assert!(new_spec.r#loop);
-    assert_eq!(sim.excitation.expect("runtime").spec.cycle_count, 2);
-    assert_eq!(
-        recorder
-            .current_input
-            .excitation
-            .expect("current spec")
-            .cycle_count,
-        2
-    );
-    assert_eq!(
-        recorder
-            .ring
-            .latest()
-            .expect("new segment snapshot")
-            .snapshot
-            .current_input
-            .excitation
-            .expect("snapshot spec")
-            .cycle_count,
-        2
-    );
-    recorder.validate().expect("new segment timeline");
-
-    recorder.step(&mut sim, SIM_DT).expect("next substep");
-    assert_eq!(sim.step_count, 1);
-    assert_eq!(recorder.input_events.len(), 2);
-    assert_eq!(sim.excitation.expect("runtime").spec.cycle_count, 2);
-    assert_eq!(
-        recorder
-            .current_input
-            .excitation
-            .expect("current spec")
-            .cycle_count,
-        2
-    );
-    recorder.validate().expect("next substep baseline");
-}
-
-#[test]
-fn reset_spec_loop_is_independent_of_global_loop_preference() {
-    let source = FlatStateV08::default();
-    let initial = InputV3::default();
-    let mut sim = Sim::new(source);
-    let mut recorder =
-        ReplayRecorder::for_source(&source, initial.clone(), 500).expect("recorder");
-    recorder.capture(&mut sim).expect("initial sample");
-    let mut spec = fs01_physics::excitation::preset(ExcitationKind::KerbStrike, 0.0);
-    spec.r#loop = true;
-    spec.loop_mode = LoopMode::Reset;
-    let input = InputV3 {
-        excitation_loop: false,
-        excitation: Some(spec),
-        ..initial
-    };
-    recorder.input(&mut sim, input).expect("start excitation");
-    for _ in 0..5 {
-        recorder.step(&mut sim, SIM_DT).expect("pre-reset substep");
-    }
-    recorder
-        .validate()
-        .expect("independent loop settings before reset");
-    for _ in 5..1200 {
-        recorder.step(&mut sim, SIM_DT).expect("recorded substep");
-    }
-    assert_eq!(sim.step_count, 0);
-    assert_eq!(recorder.input_events.len(), 2);
-    let event = &recorder.input_events[1];
-    assert!(!event.resulting_input.excitation_loop);
-    let new_spec = event.resulting_input.excitation.expect("new segment spec");
-    assert!(new_spec.r#loop);
-    assert_eq!(new_spec.cycle_count, 2);
-    assert_eq!(new_spec.start_time, 0.0);
-    assert_eq!(sim.excitation.expect("runtime").spec.cycle_count, 2);
-    recorder
-        .validate()
-        .expect("reset timeline with independent preference");
-    recorder.step(&mut sim, SIM_DT).expect("next substep");
-    assert_eq!(sim.step_count, 1);
-    assert_eq!(recorder.input_events.len(), 2);
-    assert_eq!(sim.excitation.expect("runtime").spec.cycle_count, 2);
-    recorder
-        .validate()
-        .expect("next substep with independent preference");
 }

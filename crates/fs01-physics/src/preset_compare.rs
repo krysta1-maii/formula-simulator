@@ -1,14 +1,19 @@
 extern crate alloc;
 
-use alloc::{string::String, vec, vec::Vec};
+use alloc::{string::String, vec::Vec};
 use fs01_math::{scalar, Scalar};
 
 #[cfg(feature = "rayon")]
 use rayon::prelude::*;
 
 use crate::{
-    config::{ConditionV3, InputV3, RigConfigV3},
+    config::{BoundaryConditionV1, PhysicsInputV1},
+    curve::ExcitationFunctionsV1,
     dynamics::{Evaluation, Sim},
+    episode::{
+        has_active_excitation, EndogenousDetector, EpisodeTerminationKind,
+        EPISODE_BUNDLE_MAX_SAMPLES,
+    },
     telemetry::{
         compute_maneuver_summary, write_telemetry_sample_into, ManeuverSummary,
         TELEMETRY_SAMPLE_SCALAR_COUNT,
@@ -23,22 +28,22 @@ use crate::{
 };
 
 pub const PRESET_COMPARE_MAGIC: [u8; 4] = *b"FS01";
-pub const PRESET_COMPARE_VERSION: u32 = 1;
+pub const PRESET_COMPARE_VERSION: u32 = 2;
 pub const PRESET_COMPARE_MAX_PRESETS: usize = 4;
-pub const PRESET_COMPARE_MAX_SAMPLES: usize = 6_000;
+pub const PRESET_COMPARE_MAX_SAMPLES: usize = EPISODE_BUNDLE_MAX_SAMPLES;
 
 #[derive(Clone, Debug)]
 pub struct PresetCompareEntry {
     pub id: String,
     pub label: String,
-    pub config: RigConfigV3,
+    pub input: PhysicsInputV1,
 }
 
 #[derive(Clone, Debug)]
 pub struct PresetCompareRequest {
     pub presets: Vec<PresetCompareEntry>,
-    pub condition: Option<ConditionV3>,
-    pub input: InputV3,
+    pub boundary: Option<BoundaryConditionV1>,
+    pub excitation: Option<ExcitationFunctionsV1>,
     pub duration_s: Option<Scalar>,
     pub step_hz: u32,
     pub seed: u64,
@@ -50,6 +55,8 @@ pub struct PresetCompareItem {
     pub label: String,
     pub sample_count: usize,
     pub duration_s: Scalar,
+    pub termination_kind: EpisodeTerminationKind,
+    pub settling_time_s: Option<Scalar>,
     pub truncated_by_stop: bool,
     pub total_distance_m: Scalar,
     pub summary: Option<ManeuverSummary>,
@@ -97,10 +104,10 @@ fn validate_request(req: &PresetCompareRequest) -> Result<u32, PresetCompareErro
             ));
         }
     }
-    if let Some(program) = &req.input.program {
-        if !program.is_valid() {
+    if let Some(exc) = &req.excitation {
+        if !exc.is_valid() {
             return Err(PresetCompareError::bad_config(
-                "input.program failed validation",
+                "excitation failed L1 validation",
             ));
         }
     }
@@ -109,88 +116,132 @@ fn validate_request(req: &PresetCompareRequest) -> Result<u32, PresetCompareErro
 
 fn run_single_preset(
     entry: &PresetCompareEntry,
-    condition_override: Option<ConditionV3>,
-    input: &InputV3,
+    boundary_override: Option<BoundaryConditionV1>,
+    excitation_override: Option<&ExcitationFunctionsV1>,
     duration_override: Option<Scalar>,
     step_hz: u32,
 ) -> PresetCompareItem {
-    let mut cfg = entry.config.clone();
-    if let Some(cond) = condition_override {
-        cfg.condition = cond;
+    let mut input = entry.input.clone();
+    if let Some(b) = boundary_override {
+        input.boundary = b;
     }
-    let flat = cfg.to_flat_v08();
-    let mut sim = Sim::new(flat);
-    sim.apply_input(input.clone());
-
-    let (active_duration, default_total_duration, truncated_by_stop, map_distance) =
-        if let Some(prog) = &sim.program {
-            let truncated = prog
-                .distance_map
-                .as_ref()
-                .is_some_and(|m| m.truncated_by_stop);
-            let dist = prog
-                .distance_map
-                .as_ref()
-                .map_or(0.0, |m| m.total_distance_m);
-            (
-                Some(prog.start_time + prog.active_duration_s),
-                prog.start_time + prog.total_duration_s(),
-                truncated,
-                dist,
-            )
-        } else if let Some(exc) = &sim.excitation {
-            (
-                Some(exc.spec.start_time + exc.spec.duration),
-                exc.spec.start_time
-                    + exc.spec.duration
-                    + crate::excitation::tail_duration(exc.spec.kind),
-                false,
-                0.0,
-            )
-        } else {
-            (None, 4.0, false, 0.0)
-        };
-
-    let duration_s = scalar::clamp(
-        duration_override.unwrap_or(default_total_duration),
-        0.05,
-        60.0,
-    );
+    if let Some(exc) = excitation_override {
+        input.excitation = Some(exc.clone());
+    }
+    let active = has_active_excitation(input.excitation.as_ref());
+    let mut sim = Sim::new(input);
     let dt = 1.0 / f64::from(step_hz);
     let substeps_per_sample = (step_hz / 100) as usize;
-    let total_intervals = ((duration_s * 100.0 + 0.5) as usize).min(PRESET_COMPARE_MAX_SAMPLES - 1);
-    let sample_count = total_intervals + 1;
+    let initial_speed_kph = sim.reference.input.boundary.normalized().speed_kph;
 
-    let mut words = vec![0.0_f64; sample_count * TELEMETRY_SAMPLE_SCALAR_COUNT];
+    let (active_duration, truncated_by_stop, map_distance) = if let Some(prog) = &sim.program {
+        let truncated = prog
+            .distance_map
+            .as_ref()
+            .is_some_and(|m| m.truncated_by_stop);
+        let dist = prog
+            .distance_map
+            .as_ref()
+            .map_or(0.0, |m| m.total_distance_m);
+        (
+            scalar::js_max(0.0, prog.active_duration_s),
+            truncated,
+            dist,
+        )
+    } else {
+        (0.0, false, 0.0)
+    };
+
+    let fixed_sample_cap = duration_override.map(|d| {
+        let clamped = scalar::clamp(d, 0.05, 60.0);
+        (((clamped * 100.0 + 0.5) as usize) + 1).min(PRESET_COMPARE_MAX_SAMPLES)
+    });
+
+    let mut words = Vec::with_capacity(
+        fixed_sample_cap.unwrap_or(if active { 256 } else { 1 }) * TELEMETRY_SAMPLE_SCALAR_COUNT,
+    );
     let mut eval = Evaluation::default();
     let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
 
     sim.capture_committed_with_dt_into(dt, &mut eval);
     write_telemetry_sample_into(&sim, &eval, 1, 0, &mut rec);
-    words[..TELEMETRY_SAMPLE_SCALAR_COUNT].copy_from_slice(&rec);
+    words.extend_from_slice(&rec);
 
     let mut prev_x = sim.state.position.x;
     let mut prev_z = sim.state.position.z;
     let mut traj_dist = 0.0_f64;
+    let mut sample_count = 1_usize;
+    let mut termination_kind = if active {
+        EpisodeTerminationKind::GlobalTimeCap
+    } else {
+        EpisodeTerminationKind::SteadyPoint
+    };
+    let mut settling_time_s: Option<Scalar> = None;
 
-    for sample_idx in 1..sample_count {
-        for _ in 0..substeps_per_sample {
-            sim.step_into(dt, &mut eval);
+    if active || fixed_sample_cap.is_some() {
+        let max_samples = fixed_sample_cap.unwrap_or(PRESET_COMPARE_MAX_SAMPLES);
+        let mut detector = EndogenousDetector::default();
+        let use_endogenous = fixed_sample_cap.is_none() && active;
+        if use_endogenous {
+            if let Some((term, settle)) = detector.check_sample(
+                0,
+                &sim,
+                &eval,
+                active_duration,
+                initial_speed_kph,
+                truncated_by_stop,
+            ) {
+                termination_kind = term;
+                settling_time_s = settle;
+            }
         }
-        sim.capture_committed_with_dt_into(dt, &mut eval);
-        write_telemetry_sample_into(&sim, &eval, (sample_idx + 1) as u64, 0, &mut rec);
-        let off = sample_idx * TELEMETRY_SAMPLE_SCALAR_COUNT;
-        words[off..off + TELEMETRY_SAMPLE_SCALAR_COUNT].copy_from_slice(&rec);
+        if !use_endogenous || settling_time_s.is_none() && termination_kind != EpisodeTerminationKind::DepartedCutoff {
+            for sample_idx in 1..max_samples {
+                for _ in 0..substeps_per_sample {
+                    sim.step_into(dt, &mut eval);
+                }
+                if !sim.flags.finite || sim.solver_failed {
+                    termination_kind = EpisodeTerminationKind::Diverged;
+                    break;
+                }
+                sim.capture_committed_with_dt_into(dt, &mut eval);
+                write_telemetry_sample_into(&sim, &eval, (sample_idx + 1) as u64, 0, &mut rec);
+                words.extend_from_slice(&rec);
+                sample_count += 1;
 
-        if sim.state.position.x.is_finite() && sim.state.position.z.is_finite() {
-            traj_dist +=
-                scalar::js_hypot2(sim.state.position.x - prev_x, sim.state.position.z - prev_z);
-            prev_x = sim.state.position.x;
-            prev_z = sim.state.position.z;
+                if sim.state.position.x.is_finite() && sim.state.position.z.is_finite() {
+                    traj_dist += scalar::js_hypot2(
+                        sim.state.position.x - prev_x,
+                        sim.state.position.z - prev_z,
+                    );
+                    prev_x = sim.state.position.x;
+                    prev_z = sim.state.position.z;
+                }
+
+                if use_endogenous {
+                    if let Some((term, settle)) = detector.check_sample(
+                        sample_idx,
+                        &sim,
+                        &eval,
+                        active_duration,
+                        initial_speed_kph,
+                        truncated_by_stop,
+                    ) {
+                        termination_kind = term;
+                        settling_time_s = settle;
+                        break;
+                    }
+                }
+            }
         }
     }
 
-    let summary = compute_maneuver_summary(&words, active_duration);
+    let duration_s = if sample_count > 1 {
+        (sample_count - 1) as Scalar / 100.0
+    } else {
+        0.0
+    };
+    let summary = compute_maneuver_summary(&words, active.then_some(active_duration));
     let total_distance_m = if map_distance > 0.0 {
         map_distance
     } else {
@@ -202,6 +253,8 @@ fn run_single_preset(
         label: entry.label.clone(),
         sample_count,
         duration_s,
+        termination_kind,
+        settling_time_s,
         truncated_by_stop,
         total_distance_m,
         summary,
@@ -219,8 +272,8 @@ pub fn run_preset_comparison(
         .map(|entry| {
             run_single_preset(
                 entry,
-                request.condition,
-                &request.input,
+                request.boundary,
+                request.excitation.as_ref(),
                 request.duration_s,
                 step_hz,
             )
@@ -245,8 +298,8 @@ pub fn run_preset_comparison_parallel(
         .map(|entry| {
             run_single_preset(
                 entry,
-                request.condition,
-                &request.input,
+                request.boundary,
+                request.excitation.as_ref(),
                 request.duration_s,
                 step_hz,
             )
@@ -287,40 +340,26 @@ pub fn parse_preset_comparison_request_lite(
             .and_then(JVal::as_str)
             .map(String::from)
             .unwrap_or_else(|| id.clone());
-        let cfg_val = item.get("config").unwrap_or(item);
-        let outcome = wire::load_config_v3_lite(cfg_val)
+        let input_val = item.get("input").unwrap_or(item);
+        let input = wire::parse_physics_input_lite(input_val, "presets.input")
             .map_err(|e| PresetCompareError::bad_config(e.message))?;
-        presets.push(PresetCompareEntry {
-            id,
-            label,
-            config: outcome.config,
-        });
+        presets.push(PresetCompareEntry { id, label, input });
     }
 
-    let condition = if let Some(cond_val) = root.get("condition") {
-        if matches!(cond_val, JVal::Null) {
-            None
-        } else {
-            let wrapper = vec![(String::from("condition"), cond_val.clone())];
-            let patched = wire::apply_config_patch_lite(&RigConfigV3::default(), &JVal::Obj(wrapper))
-                .map_err(|e| PresetCompareError::bad_config(e.message))?;
-            Some(patched.config.condition)
-        }
-    } else {
-        None
+    let boundary = match root.get("boundary") {
+        None | Some(JVal::Null) => None,
+        Some(v) => Some(
+            wire::parse_boundary_lite(v, "boundary")
+                .map_err(|e| PresetCompareError::bad_config(e.message))?,
+        ),
     };
 
-    let input = if let Some(input_val) = root.get("input") {
-        let outcome = wire::apply_input_patch_lite(&InputV3::default(), input_val, 0.0)
-            .map_err(|e| PresetCompareError::bad_config(e.message))?;
-        outcome.input
-    } else if let Some(prog_val) = root.get("program") {
-        let wrapper = vec![(String::from("program"), prog_val.clone())];
-        let outcome = wire::apply_input_patch_lite(&InputV3::default(), &JVal::Obj(wrapper), 0.0)
-            .map_err(|e| PresetCompareError::bad_config(e.message))?;
-        outcome.input
-    } else {
-        presets[0].config.input.clone()
+    let excitation = match root.get("excitation") {
+        None | Some(JVal::Null) => None,
+        Some(v) => Some(
+            wire::parse_excitation_lite(v, "excitation")
+                .map_err(|e| PresetCompareError::bad_config(e.message))?,
+        ),
     };
 
     let duration_s = match root.get("durationS") {
@@ -355,8 +394,8 @@ pub fn parse_preset_comparison_request_lite(
 
     Ok(PresetCompareRequest {
         presets,
-        condition,
-        input,
+        boundary,
+        excitation,
         duration_s,
         step_hz,
         seed,
@@ -376,6 +415,8 @@ pub fn encode_preset_comparison_binary(result: &PresetCompareResult) -> Vec<u8> 
         w.field_usize("sampleCount", item.sample_count);
         w.field_usize("wordOffset", word_offset);
         w.field_f64("durationS", item.duration_s);
+        w.field_str("terminationKind", item.termination_kind.as_str());
+        w.field_opt_f64("settlingTimeS", item.settling_time_s);
         w.field_bool("truncatedByStop", item.truncated_by_stop);
         w.field_f64("totalDistanceM", item.total_distance_m);
         w.key("summary");

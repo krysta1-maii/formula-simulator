@@ -6,7 +6,7 @@ use crate::{
 use fs01_math::{scalar, Quat, Scalar, Vec3};
 use fs01_physics::{
     aero::{self, AeroConfig, AeroResult},
-    config::TireCompound,
+    config::{PhysicsInputV1, TireCompound},
     static_solver::compute_static,
     tire::{self, TireParams, TireResult, COMPOUNDS},
 };
@@ -265,16 +265,16 @@ fn aero_result_json(result: &AeroResult) -> Value {
 }
 
 fn aero_envelopes() -> Result<Vec<Value>, String> {
-    let reference = compute_static(&actual::patched_flat(&json!({}))?);
+    let base_input = PhysicsInputV1::f1_2026_default();
+    let reference = compute_static(&base_input);
     let mut rows = Vec::with_capacity(72);
     let mut result = AeroResult::default();
     for aero_level in [0.0, 65.0, 100.0] {
         for aero_balance in [38.0, 44.0, 52.0] {
-            let source = actual::patched_flat(&json!({
-                "aeroLevel":actual::number(aero_level),
-                "aeroBalance":actual::number(aero_balance),
-            }))?;
-            let config = aero::config_from_source(&source, reference.dims.l);
+            let mut input = base_input.clone();
+            input.setup.aero_level = aero_level;
+            input.setup.aero_balance = aero_balance;
+            let config = aero::config_from_input(&input, reference.dims.l);
             for speed in [0.0, 30.0, 60.0, 90.0] {
                 for yaw_deg in [0.0, 15.0] {
                     let half = yaw_deg * scalar::PI / 360.0;

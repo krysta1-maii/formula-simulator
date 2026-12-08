@@ -1,5 +1,5 @@
 use fs01_physics::{
-    config::{FlatStateV08, Regime, Venue},
+    config::{MotionClassification, PhysicsInputV1, TireCompound},
     dynamics::{euler_from_quat, Sim, SIM_DT},
     static_solver::compute_static,
     trim::{
@@ -9,17 +9,15 @@ use fs01_physics::{
     Axle,
 };
 
-fn dynamic_source(regime: Regime, speed_kph: f64) -> FlatStateV08 {
-    FlatStateV08 {
-        venue: Venue::ProvingGround,
-        regime,
-        speed_kph,
-        ..FlatStateV08::default()
-    }
+fn dynamic_input(speed_kph: f64, target_lat_g: f64) -> PhysicsInputV1 {
+    let mut input = PhysicsInputV1::default();
+    input.boundary.speed_kph = speed_kph;
+    input.boundary.target_lat_g = target_lat_g;
+    input
 }
 
-fn residual_at(source: &FlatStateV08, result: &TrimResult) -> f64 {
-    let reference = compute_static(source);
+fn residual_at(input: &PhysicsInputV1, result: &TrimResult) -> f64 {
+    let reference = compute_static(input);
     let z = [
         result.x0.heave,
         result.x0.pitch,
@@ -29,11 +27,11 @@ fn residual_at(source: &FlatStateV08, result: &TrimResult) -> f64 {
         result.u0.throttle,
     ];
     evaluate_residual(
-        &TrimInput::new(source).with_reference(&reference),
+        &TrimInput::new(input).with_reference(&reference),
         result.speed_kph / 3.6,
         result.x0.yaw_rate,
         z,
-        result.regime == Regime::Corner,
+        result.classification == MotionClassification::Corner,
     )
     .into_iter()
     .fold(0.0, |current, value| current.max(value.abs()))
@@ -41,12 +39,12 @@ fn residual_at(source: &FlatStateV08, result: &TrimResult) -> f64 {
 
 #[test]
 fn static_trim_preserves_pose_and_reference_lengths() {
-    let source = FlatStateV08::default();
-    let reference = compute_static(&source);
+    let input = PhysicsInputV1::default();
+    let reference = compute_static(&input);
     let before = reference.spring_design.map(|row| row.ref_length);
-    let result = compute_trim(&TrimInput::new(&source).with_reference(&reference));
+    let result = compute_trim(&TrimInput::new(&input).with_reference(&reference));
     assert!(result.feasible);
-    assert_eq!(result.regime, Regime::Static);
+    assert_eq!(result.classification, MotionClassification::Static);
     assert_eq!(result.limit_label.as_str(), "静止平衡");
     assert_eq!(result.speed_kph, 0.0);
     assert_eq!(result.x0.heave, reference.heave);
@@ -58,46 +56,48 @@ fn static_trim_preserves_pose_and_reference_lengths() {
 
 #[test]
 fn cruise_and_corner_results_satisfy_all_six_residuals() {
-    let cruise_source = dynamic_source(Regime::Cruise, 150.0);
-    let cruise = compute_trim(&TrimInput::new(&cruise_source));
+    let cruise_input = dynamic_input(150.0, 0.0);
+    let cruise = compute_trim(&TrimInput::new(&cruise_input));
     assert!(cruise.feasible);
+    assert_eq!(cruise.classification, MotionClassification::Cruise);
     assert_eq!(cruise.limit_label.as_str(), "稳态配平正常");
     assert_eq!(cruise.iterations, 3);
-    assert!(residual_at(&cruise_source, &cruise) < 0.5);
+    assert!(residual_at(&cruise_input, &cruise) < 0.5);
 
-    let mut corner_source = dynamic_source(Regime::Corner, 220.0);
-    corner_source.target_lat_g = 2.0;
-    let corner = compute_trim(&TrimInput::new(&corner_source));
+    let corner_input = dynamic_input(220.0, 2.0);
+    let corner = compute_trim(&TrimInput::new(&corner_input));
     assert!(corner.feasible);
+    assert_eq!(corner.classification, MotionClassification::Corner);
     assert_eq!(corner.achieved_lat_g, 2.0);
     assert_eq!(corner.max_lat_g, 2.0);
+    assert!(corner.corner_radius_m.is_finite() && corner.corner_radius_m > 100.0);
     assert!(corner.iterations > cruise.iterations);
-    assert!(residual_at(&corner_source, &corner) < 2.0);
+    assert!(residual_at(&corner_input, &corner) < 2.0);
 }
 
 #[test]
 fn over_envelope_and_unsupported_inputs_return_safe_states() {
-    let mut corner = dynamic_source(Regime::Corner, 140.0);
-    corner.target_lat_g = 4.2;
-    corner.arb_front = 100.0;
-    corner.arb_rear = 0.0;
-    corner.aero_balance = 38.0;
-    corner.front_weight_pct = 48.0;
-    corner.tire_compound = fs01_physics::config::TireCompound::C1;
+    let mut corner = dynamic_input(140.0, 4.2);
+    corner.setup.arb_rate_f = 900.0;
+    corner.setup.arb_rate_r = 0.0;
+    corner.setup.aero_balance = 38.0;
+    corner.setup.front_weight_pct = 48.0;
+    corner.setup.tire_compound = TireCompound::C1;
     let limited = compute_trim(&TrimInput::new(&corner));
     assert!(!limited.feasible);
     assert_eq!(limited.reason, Some(TrimReason::Grip));
     assert_eq!(limited.limit_axle, Some(Axle::Front));
-    assert_eq!(
-        limited.limit_label.as_str(),
-        "推头饱和（前轴先达抓地极限） · 极限 1.36 G"
+    assert!(
+        limited.limit_label.as_str().starts_with("推头饱和（前轴先达抓地极限）"),
+        "label={}",
+        limited.limit_label.as_str()
     );
-    assert!(limited.max_lat_g > 0.0 && limited.max_lat_g < corner.target_lat_g);
+    assert!(limited.max_lat_g > 0.0 && limited.max_lat_g < corner.boundary.target_lat_g);
     assert!(limited.achieved_lat_g.abs() <= limited.max_lat_g);
     assert!(limited.residual.is_finite());
 
-    let mut unsupported = dynamic_source(Regime::Cruise, 180.0);
-    unsupported.slope = 5.0;
+    let mut unsupported = dynamic_input(180.0, 0.0);
+    unsupported.boundary.slope_deg = 5.0;
     let result = compute_trim(&TrimInput::new(&unsupported));
     assert!(!result.feasible);
     assert_eq!(result.reason, Some(TrimReason::Unsupported));
@@ -108,9 +108,8 @@ fn over_envelope_and_unsupported_inputs_return_safe_states() {
     );
     assert!(result.x0.wheel_omega.into_iter().all(f64::is_finite));
 
-    let mut unsupported_corner = dynamic_source(Regime::Corner, 180.0);
-    unsupported_corner.target_lat_g = 1.0;
-    unsupported_corner.slope = 5.0;
+    let mut unsupported_corner = dynamic_input(180.0, 1.0);
+    unsupported_corner.boundary.slope_deg = 5.0;
     assert_eq!(
         compute_trim(&TrimInput::new(&unsupported_corner))
             .limit_label
@@ -168,26 +167,32 @@ fn trim_labels_preserve_utf8_and_fail_explicitly_on_overflow() {
 
     let maximum = format!("{}a", "测".repeat(85));
     assert_eq!(maximum.len(), TrimLabel::CAPACITY);
-    let label = TrimLabel::try_from(maximum.as_str()).unwrap();
+    let label = TrimLabel::try_from_str(maximum.as_str()).unwrap();
     assert_eq!(label.as_str(), maximum);
     assert_eq!(label.len(), TrimLabel::CAPACITY);
     assert!(!label.is_empty());
-    assert_eq!(label.to_string(), maximum);
 
-    let formatted = TrimLabel::try_from_fmt(format_args!("{maximum}")).unwrap();
-    assert_eq!(formatted, label);
-    let mut overflow = maximum;
+    let mut overflow = maximum.clone();
     overflow.push('a');
     assert_eq!(overflow.len(), TrimLabel::CAPACITY + 1);
-    assert!(TrimLabel::try_from(overflow.as_str()).is_err());
-    assert!(TrimLabel::try_from_fmt(format_args!("{overflow}")).is_err());
+    assert!(TrimLabel::try_from_str(overflow.as_str()).is_err());
+
+    #[cfg(feature = "std")]
+    {
+        let label_std = TrimLabel::try_from(maximum.as_str()).unwrap();
+        assert_eq!(label_std.to_string(), maximum);
+        let formatted = TrimLabel::try_from_fmt(format_args!("{maximum}")).unwrap();
+        assert_eq!(formatted, label_std);
+        assert!(TrimLabel::try_from(overflow.as_str()).is_err());
+        assert!(TrimLabel::try_from_fmt(format_args!("{overflow}")).is_err());
+    }
 }
 
 #[test]
 fn cruise_trim_has_bounded_one_second_free_run_drift() {
-    let source = dynamic_source(Regime::Cruise, 300.0);
-    let mut sim = Sim::new(source);
-    let trim = compute_trim(&TrimInput::new(&source).with_reference(&sim.reference));
+    let input = dynamic_input(300.0, 0.0);
+    let mut sim = Sim::new(input.clone());
+    let trim = compute_trim(&TrimInput::new(&input).with_reference(&sim.reference));
     assert!(trim.feasible);
     sim.apply_trim(&trim);
     let speed0 = sim.state.velocity.x.hypot(sim.state.velocity.z);

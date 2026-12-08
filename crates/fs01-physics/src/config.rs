@@ -1,16 +1,15 @@
-extern crate alloc;
-
-use alloc::sync::Arc;
 use fs01_math::Scalar;
 
-use crate::curve::ExcitationProgramV1;
+use crate::curve::ExcitationFunctionsV1;
 
 pub const GRAVITY: Scalar = 9.80665;
 pub const DEG: Scalar = core::f64::consts::PI / 180.0;
 pub const RAD: Scalar = 180.0 / core::f64::consts::PI;
 pub const DESIGN_RIDE_HEIGHT_F: Scalar = 30.0;
 pub const DESIGN_RIDE_HEIGHT_R: Scalar = 45.0;
-pub const STORAGE_SCHEMA_VERSION: u32 = 3;
+pub const INBOARD_CARTRIDGE_MASS_KG: Scalar = 6.5;
+pub const F1_2026_DEFAULT_FRONT_BOX_Y: Scalar = 0.425;
+pub const F1_2026_DEFAULT_REAR_BOX_Y: Scalar = 0.22;
 
 macro_rules! string_enum {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
@@ -37,374 +36,266 @@ macro_rules! string_enum {
     };
 }
 
-string_enum!(ChassisPreset { Modern => "modern", Lightweight => "lightweight", Custom => "custom" });
 string_enum!(TireCompound { C1 => "C1", C3 => "C3", C5 => "C5", Inter => "Inter" });
-string_enum!(Venue { Rig => "rig", ProvingGround => "provingGround" });
-string_enum!(Regime { Static => "static", Cruise => "cruise", Corner => "corner" });
-string_enum!(CameraMode { Preset => "preset", FollowOrbit => "followOrbit", Chase => "chase" });
-string_enum!(LoadUnit { N => "N", Kg => "kg" });
-string_enum!(RenderBackend { Auto => "auto", Webgpu => "webgpu", Webgl2 => "webgl2" });
-string_enum!(QualityPreset { Ultra => "ultra", Balanced => "balanced", Performance => "performance" });
-string_enum!(ExcitationSide { Left => "left", Right => "right" });
-string_enum!(LoopMode { Continuous => "continuous", Reset => "reset" });
-string_enum!(ImpulseKind { Heave => "heave", Roll => "roll", Pitch => "pitch" });
-string_enum!(ExcitationKind {
-    KerbStrike => "kerbStrike", KerbSawtooth => "kerbSawtooth",
-    HeaveSweep => "heaveSweep", RollWarp => "rollWarp",
-    ImpulseHeave => "impulseHeave", ImpulseRoll => "impulseRoll", ImpulsePitch => "impulsePitch",
-    Launch => "launch", HeavyBrake => "heavyBrake", TrailBrake => "trailBrake",
-    StepSteer => "stepSteer", ChicaneFlick => "chicaneFlick", ExitPower => "exitPower",
-    AeroHeavyBrake => "aeroHeavyBrake", AeroHighSpeedKerb => "aeroHighSpeedKerb",
-    AeroSlowSteer => "aeroSlowSteer", AeroFastSteer => "aeroFastSteer"
-});
+string_enum!(ActuationMode { Pushrod => "pushrod", Pullrod => "pullrod" });
+string_enum!(MotionClassification { Static => "static", Cruise => "cruise", Corner => "corner" });
 
 #[derive(Clone, Copy, Debug, PartialEq)]
-pub enum PlaybackRate {
-    R005,
-    R01,
-    R025,
-    R05,
-    R1,
-    R2,
-}
-impl PlaybackRate {
-    pub const ALL: [Self; 6] = [
-        Self::R005,
-        Self::R01,
-        Self::R025,
-        Self::R05,
-        Self::R1,
-        Self::R2,
-    ];
-    pub const fn value(self) -> Scalar {
-        match self {
-            Self::R005 => 0.05,
-            Self::R01 => 0.1,
-            Self::R025 => 0.25,
-            Self::R05 => 0.5,
-            Self::R1 => 1.0,
-            Self::R2 => 2.0,
-        }
-    }
-    #[must_use]
-    pub fn from_exact(value: Scalar) -> Option<Self> {
-        if !value.is_finite() {
-            return None;
-        }
-        Self::ALL
-            .into_iter()
-            .find(|candidate| candidate.value() == value)
-    }
-    pub fn nearest(value: Scalar) -> Self {
-        let mut best = Self::R1;
-        let mut best_diff = Scalar::INFINITY;
-        for candidate in Self::ALL {
-            let diff = (value - candidate.value()).abs();
-            if diff < best_diff {
-                best_diff = diff;
-                best = candidate;
-            }
-        }
-        best
-    }
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
+pub struct InboardCartridgeSpecV1 {
+    #[cfg_attr(feature = "std", serde(rename = "boxX"))]
+    pub box_x: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "boxY"))]
+    pub box_y: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "boxZ"))]
+    pub box_z: Scalar,
+    pub actuation_mode: ActuationMode,
 }
 
-#[cfg(feature = "std")]
-impl serde::Serialize for PlaybackRate {
-    fn serialize<S>(&self, serializer: S) -> Result<S::Ok, S::Error>
-    where
-        S: serde::Serializer,
-    {
-        serializer.serialize_f64(self.value())
-    }
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct InboardCartridgeTemplateV1 {
+    pub damper_inner_offset: [Scalar; 3],
+    pub push_arm: [Scalar; 3],
+    pub damper_arm: [Scalar; 3],
+    pub arb_arm: [Scalar; 3],
+    pub arb_bar_offset_xy: [Scalar; 2],
+    pub arb_arm_length: Scalar,
+    pub arb_arm_inset: Scalar,
+    pub nominal_rocker_gain_rad_per_m: Scalar,
 }
 
-#[cfg(feature = "std")]
-impl<'de> serde::Deserialize<'de> for PlaybackRate {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct PlaybackRateVisitor;
-
-        impl serde::de::Visitor<'_> for PlaybackRateVisitor {
-            type Value = PlaybackRate;
-
-            fn expecting(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-                formatter.write_str("a playback rate number (0.05, 0.1, 0.25, 0.5, 1, or 2)")
-            }
-
-            fn visit_f64<E>(self, value: f64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                PlaybackRate::from_exact(value)
-                    .ok_or_else(|| E::invalid_value(serde::de::Unexpected::Float(value), &self))
-            }
-
-            fn visit_u64<E>(self, value: u64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                match value {
-                    1 => Ok(PlaybackRate::R1),
-                    2 => Ok(PlaybackRate::R2),
-                    _ => Err(E::invalid_value(
-                        serde::de::Unexpected::Unsigned(value),
-                        &self,
-                    )),
-                }
-            }
-
-            fn visit_i64<E>(self, value: i64) -> Result<Self::Value, E>
-            where
-                E: serde::de::Error,
-            {
-                match value {
-                    1 => Ok(PlaybackRate::R1),
-                    2 => Ok(PlaybackRate::R2),
-                    _ => Err(E::invalid_value(
-                        serde::de::Unexpected::Signed(value),
-                        &self,
-                    )),
-                }
-            }
-        }
-
-        deserializer.deserialize_any(PlaybackRateVisitor)
+pub const fn inboard_cartridge_template(
+    front: bool,
+    mode: ActuationMode,
+) -> InboardCartridgeTemplateV1 {
+    match (front, mode) {
+        (true, ActuationMode::Pushrod) => InboardCartridgeTemplateV1 {
+            damper_inner_offset: [-0.385, -0.12, -0.024],
+            push_arm: [-0.016, -0.023, 0.0],
+            damper_arm: [0.0, -0.125, 0.0],
+            arb_arm: [-0.034, 0.02, 0.0],
+            arb_bar_offset_xy: [0.09, -0.016],
+            arb_arm_length: 0.105,
+            arb_arm_inset: 0.036,
+            nominal_rocker_gain_rad_per_m: 9.696_061_088_773_147,
+        },
+        (true, ActuationMode::Pullrod) => InboardCartridgeTemplateV1 {
+            damper_inner_offset: [-0.36, 0.11, -0.024],
+            push_arm: [-0.016, 0.023, 0.0],
+            damper_arm: [0.0, 0.12, 0.0],
+            arb_arm: [-0.034, -0.02, 0.0],
+            arb_bar_offset_xy: [0.09, 0.016],
+            arb_arm_length: 0.105,
+            arb_arm_inset: 0.036,
+            nominal_rocker_gain_rad_per_m: 9.696_061_088_773_147,
+        },
+        (false, ActuationMode::Pullrod) => InboardCartridgeTemplateV1 {
+            damper_inner_offset: [0.28, 0.14, -0.03],
+            push_arm: [-0.0268, -0.0085, 0.0],
+            damper_arm: [-0.09, 0.026, 0.0],
+            arb_arm: [0.036, 0.018, 0.0],
+            arb_bar_offset_xy: [0.185, 0.006],
+            arb_arm_length: 0.135,
+            arb_arm_inset: 0.022,
+            nominal_rocker_gain_rad_per_m: 9.762_066_502_439_653,
+        },
+        (false, ActuationMode::Pushrod) => InboardCartridgeTemplateV1 {
+            damper_inner_offset: [0.28, -0.12, -0.03],
+            push_arm: [-0.0268, 0.0085, 0.0],
+            damper_arm: [-0.09, -0.026, 0.0],
+            arb_arm: [0.036, -0.018, 0.0],
+            arb_bar_offset_xy: [0.185, -0.006],
+            arb_arm_length: 0.135,
+            arb_arm_inset: 0.022,
+            nominal_rocker_gain_rad_per_m: 9.762_066_502_439_653,
+        },
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct SpecV3 {
-    pub chassis_preset: ChassisPreset,
-    pub wheelbase: Scalar,
-    pub track_front: Scalar,
-    pub track_rear: Scalar,
+pub struct AxleMechanismSpecV1 {
+    pub lower_front_inner: [Scalar; 3],
+    pub lower_rear_inner: [Scalar; 3],
+    pub upper_front_inner: [Scalar; 3],
+    pub upper_rear_inner: [Scalar; 3],
+    pub tie_rod_inner: [Scalar; 3],
+    pub lower_front_len: Scalar,
+    pub lower_rear_len: Scalar,
+    pub upper_front_len: Scalar,
+    pub upper_rear_len: Scalar,
+    pub tie_rod_len: Scalar,
+    pub lower_ball_joint: [Scalar; 3],
+    pub upper_ball_joint: [Scalar; 3],
+    pub tie_rod_ball_joint: [Scalar; 3],
+    pub rod_outer_mount: [Scalar; 3],
+    pub rod_length: Scalar,
+    pub cartridge: InboardCartridgeSpecV1,
+}
+
+impl AxleMechanismSpecV1 {
+    #[allow(clippy::approx_constant)]
+    pub const fn f1_2026_front() -> Self {
+        Self {
+            lower_front_inner: [1.94, 0.266, 0.106],
+            lower_rear_inner: [1.4, 0.274, 0.132],
+            upper_front_inner: [1.8, 0.386, 0.12],
+            upper_rear_inner: [1.38, 0.362, 0.156],
+            tie_rod_inner: [1.58, 0.318, 0.092],
+            lower_front_len: 0.647_358_654_493_304_3,
+            lower_rear_len: 0.663_029_992_140_270_9,
+            upper_front_len: 0.608_994_789_091_828_7,
+            upper_rear_len: 0.651_448_065_378_478,
+            tie_rod_len: 0.603_993_220_392_094_2,
+            lower_ball_joint: [0.015, -0.215, -0.105],
+            upper_ball_joint: [-0.01, 0.215, -0.105],
+            tie_rod_ball_joint: [-0.102, -0.0105, -0.105],
+            rod_outer_mount: [0.02, -0.175, -0.097],
+            rod_length: 0.707_336_843_171_960_2,
+            cartridge: InboardCartridgeSpecV1 {
+                box_x: 1.425,
+                box_y: F1_2026_DEFAULT_FRONT_BOX_Y,
+                box_z: 0.112,
+                actuation_mode: ActuationMode::Pushrod,
+            },
+        }
+    }
+
+    pub const fn f1_2026_rear() -> Self {
+        Self {
+            lower_front_inner: [-1.44, 0.18, 0.104],
+            lower_rear_inner: [-1.715, 0.205, 0.088],
+            upper_front_inner: [-1.5, 0.348, 0.102],
+            upper_rear_inner: [-1.88, 0.362, 0.084],
+            tie_rod_inner: [-1.64, 0.262, 0.102],
+            lower_front_len: 0.602_625_077_495_005_4,
+            lower_rear_len: 0.569_696_081_192_247_5,
+            upper_front_len: 0.624_307_703_346_150_4,
+            upper_rear_len: 0.623_318_574_451_641,
+            tie_rod_len: 0.550_270_568_695_5,
+            lower_ball_joint: [0.015, -0.215, -0.105],
+            upper_ball_joint: [-0.01, 0.215, -0.105],
+            tie_rod_ball_joint: [0.065, -0.0505, -0.105],
+            rod_outer_mount: [0.0, 0.212, -0.08],
+            rod_length: 0.728_755_311_443_919_9,
+            cartridge: InboardCartridgeSpecV1 {
+                box_x: -1.46,
+                box_y: F1_2026_DEFAULT_REAR_BOX_Y,
+                box_z: 0.072,
+                actuation_mode: ActuationMode::Pullrod,
+            },
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
+pub struct VehicleSpecV1 {
+    pub dry_mass: Scalar,
+    pub inertia_scale: Scalar,
     pub wheel_radius: Scalar,
     pub tire_width_f: Scalar,
     pub tire_width_r: Scalar,
-    pub dry_mass: Scalar,
-    pub inertia_scale: Scalar,
     pub max_drive_torque: Scalar,
     pub max_brake_torque: Scalar,
     #[cfg_attr(feature = "std", serde(rename = "aeroRefClA"))]
     pub aero_ref_cl_a: Scalar,
     #[cfg_attr(feature = "std", serde(rename = "aeroRefCdA"))]
     pub aero_ref_cd_a: Scalar,
+    pub front_suspension: AxleMechanismSpecV1,
+    pub rear_suspension: AxleMechanismSpecV1,
 }
+
+impl VehicleSpecV1 {
+    pub const fn f1_2026_default() -> Self {
+        Self {
+            dry_mass: 798.0,
+            inertia_scale: 1.0,
+            wheel_radius: 0.355,
+            tire_width_f: 0.28,
+            tire_width_r: 0.375,
+            max_drive_torque: 4200.0,
+            max_brake_torque: 14000.0,
+            aero_ref_cl_a: 3.6,
+            aero_ref_cd_a: 1.1,
+            front_suspension: AxleMechanismSpecV1::f1_2026_front(),
+            rear_suspension: AxleMechanismSpecV1::f1_2026_rear(),
+        }
+    }
+}
+
+impl Default for VehicleSpecV1 {
+    fn default() -> Self {
+        Self::f1_2026_default()
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct SetupV3 {
+pub struct SetupV1 {
     pub fuel_mass: Scalar,
     pub front_weight_pct: Scalar,
     pub cg_height: Scalar,
     pub cg_lateral: Scalar,
-    pub wheel_rate_f: Scalar,
-    pub wheel_rate_r: Scalar,
-    pub damping_f: Scalar,
-    pub damping_r: Scalar,
-    pub arb_front: Scalar,
-    pub arb_rear: Scalar,
-    pub ride_height_f: Scalar,
-    pub ride_height_r: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "torsionRateF"))]
+    pub torsion_rate_f: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "torsionRateR"))]
+    pub torsion_rate_r: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "damperRateF"))]
+    pub damper_rate_f: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "damperRateR"))]
+    pub damper_rate_r: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "arbRateF"))]
+    pub arb_rate_f: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "arbRateR"))]
+    pub arb_rate_r: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "bumpStopGapF"))]
     pub bump_stop_gap_f: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "bumpStopGapR"))]
     pub bump_stop_gap_r: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "rodLengthDeltaMmF"))]
+    pub rod_length_delta_mm_f: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "rodLengthDeltaMmR"))]
+    pub rod_length_delta_mm_r: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "tieRodDeltaMmF"))]
+    pub tie_rod_delta_mm_f: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "tieRodDeltaMmR"))]
+    pub tie_rod_delta_mm_r: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "camberShimDegF"))]
+    pub camber_shim_deg_f: Scalar,
+    #[cfg_attr(feature = "std", serde(rename = "camberShimDegR"))]
+    pub camber_shim_deg_r: Scalar,
     pub tire_compound: TireCompound,
     pub brake_bias: Scalar,
     pub aero_level: Scalar,
     pub aero_balance: Scalar,
 }
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct ConditionV3 {
-    pub venue: Venue,
-    pub regime: Regime,
-    pub slope: Scalar,
-    pub bank: Scalar,
-    pub surface_grip: Scalar,
-    pub speed_kph: Scalar,
-    pub target_lat_g: Scalar,
-    pub turn_radius_m: Scalar,
-    pub speed_hold: bool,
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct ExcitationParams {
-    pub amplitude_mm: Scalar,
-    pub speed_kph: Scalar,
-    pub side: ExcitationSide,
-    pub pulse_length_m: Scalar,
-    pub freq_hz: Scalar,
-    pub cycles: Scalar,
-    pub f_start_hz: Scalar,
-    pub f_end_hz: Scalar,
-    pub sweep_duration: Scalar,
-    pub scale: Scalar,
-    pub steer_deg: Scalar,
-    pub throttle_peak: Scalar,
-    pub brake_peak: Scalar,
-    pub speed_hold: bool,
-    pub impulse_kind: Option<ImpulseKind>,
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct ExcitationSpec {
-    pub kind: ExcitationKind,
-    pub start_time: Scalar,
-    pub duration: Scalar,
-    pub r#loop: bool,
-    pub loop_mode: LoopMode,
-    pub cycle_count: u32,
-    pub params: ExcitationParams,
-}
-#[cfg(feature = "std")]
-mod serde_opt_arc_program {
-    use super::{Arc, ExcitationProgramV1};
-    use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
-    pub fn serialize<S>(
-        value: &Option<Arc<ExcitationProgramV1>>,
-        serializer: S,
-    ) -> Result<S::Ok, S::Error>
-    where
-        S: Serializer,
-    {
-        match value {
-            Some(arc) => arc.as_ref().serialize(serializer),
-            None => serializer.serialize_none(),
-        }
-    }
-
-    pub fn deserialize<'de, D>(
-        deserializer: D,
-    ) -> Result<Option<Arc<ExcitationProgramV1>>, D::Error>
-    where
-        D: Deserializer<'de>,
-    {
-        Option::<ExcitationProgramV1>::deserialize(deserializer).map(|opt| opt.map(Arc::new))
-    }
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct InputV3 {
-    pub steer_deg: Scalar,
-    pub steer_hold: bool,
-    pub throttle: Scalar,
-    pub brake: Scalar,
-    pub excitation_loop: bool,
-    pub excitation: Option<ExcitationSpec>,
-    #[cfg_attr(
-        feature = "std",
-        serde(
-            default,
-            skip_serializing_if = "Option::is_none",
-            with = "serde_opt_arc_program"
-        )
-    )]
-    pub program: Option<Arc<ExcitationProgramV1>>,
-}
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct ViewV3 {
-    pub units: LoadUnit,
-    pub xray: bool,
-    pub show_loads: bool,
-    pub show_tire_forces: bool,
-    #[cfg_attr(feature = "std", serde(rename = "showAeroCoP"))]
-    pub show_aero_co_p: bool,
-    #[cfg_attr(feature = "std", serde(rename = "showCG"))]
-    pub show_cg: bool,
-    pub show_labels: bool,
-    pub show_parts: bool,
-    pub show_tires: bool,
-    pub camera_mode: CameraMode,
-    pub playback_rate: PlaybackRate,
-    pub render_backend: RenderBackend,
-    pub quality_preset: QualityPreset,
-    pub show_brake_glow: bool,
-    pub show_sparks: bool,
-    pub show_tire_marks: bool,
-    pub show_aero_flow: bool,
-}
-#[derive(Clone, Debug, Default, PartialEq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct RigConfigV3 {
-    pub spec: SpecV3,
-    pub setup: SetupV3,
-    pub condition: ConditionV3,
-    pub input: InputV3,
-    pub view: ViewV3,
-}
-
-impl Default for SpecV3 {
-    fn default() -> Self {
-        Self::modern()
-    }
-}
-impl SpecV3 {
-    pub const fn modern() -> Self {
-        Self {
-            chassis_preset: ChassisPreset::Modern,
-            wheelbase: 3.40,
-            track_front: 1.60,
-            track_rear: 1.51,
-            wheel_radius: 0.355,
-            tire_width_f: 0.280,
-            tire_width_r: 0.375,
-            dry_mass: 798.0,
-            inertia_scale: 1.0,
-            max_drive_torque: 4200.0,
-            max_brake_torque: 14000.0,
-            aero_ref_cl_a: 3.60,
-            aero_ref_cd_a: 1.10,
-        }
-    }
-    pub const fn lightweight() -> Self {
-        Self {
-            chassis_preset: ChassisPreset::Lightweight,
-            wheelbase: 3.30,
-            track_front: 1.54,
-            track_rear: 1.50,
-            wheel_radius: 0.33,
-            tire_width_f: 0.285,
-            tire_width_r: 0.385,
-            dry_mass: 660.0,
-            inertia_scale: 0.90,
-            max_drive_torque: 3600.0,
-            max_brake_torque: 12000.0,
-            aero_ref_cl_a: 3.00,
-            aero_ref_cd_a: 0.95,
-        }
-    }
-}
-impl Default for SetupV3 {
-    fn default() -> Self {
+impl SetupV1 {
+    pub const fn f1_2026_default() -> Self {
         Self {
             fuel_mass: 0.0,
             front_weight_pct: 45.5,
-            cg_height: 0.30,
+            cg_height: 0.3,
             cg_lateral: 0.0,
-            wheel_rate_f: 140.0,
-            wheel_rate_r: 160.0,
-            damping_f: 0.35,
-            damping_r: 0.38,
-            arb_front: 60.0,
-            arb_rear: 60.0,
-            ride_height_f: 30.0,
-            ride_height_r: 45.0,
+            torsion_rate_f: 1_453.944_809_999_386_3,
+            torsion_rate_r: 1_732.251_503_009_199,
+            damper_rate_f: 2_412.170_936_116_127_5,
+            damper_rate_r: 17_963.410_389_863_555,
+            arb_rate_f: 446.743_864_191_303_1,
+            arb_rate_r: 566.643_966_080_054_7,
             bump_stop_gap_f: 50.0,
             bump_stop_gap_r: 55.0,
+            rod_length_delta_mm_f: 0.0,
+            rod_length_delta_mm_r: 0.0,
+            tie_rod_delta_mm_f: 0.0,
+            tie_rod_delta_mm_r: 0.0,
+            camber_shim_deg_f: 0.0,
+            camber_shim_deg_r: 0.0,
             tire_compound: TireCompound::C3,
             brake_bias: 56.0,
             aero_level: 65.0,
@@ -412,316 +303,112 @@ impl Default for SetupV3 {
         }
     }
 }
-impl Default for ConditionV3 {
+
+impl Default for SetupV1 {
     fn default() -> Self {
-        Self {
-            venue: Venue::Rig,
-            regime: Regime::Static,
-            slope: 0.0,
-            bank: 0.0,
-            surface_grip: 1.4,
-            speed_kph: 0.0,
-            target_lat_g: 0.0,
-            turn_radius_m: 0.0,
-            speed_hold: false,
-        }
-    }
-}
-impl Default for InputV3 {
-    fn default() -> Self {
-        Self {
-            steer_deg: 0.0,
-            steer_hold: true,
-            throttle: 0.0,
-            brake: 0.0,
-            excitation_loop: false,
-            excitation: None,
-            program: None,
-        }
-    }
-}
-impl Default for ViewV3 {
-    fn default() -> Self {
-        Self {
-            units: LoadUnit::N,
-            xray: false,
-            show_loads: true,
-            show_tire_forces: true,
-            show_aero_co_p: true,
-            show_cg: true,
-            show_labels: false,
-            show_parts: true,
-            show_tires: true,
-            camera_mode: CameraMode::Preset,
-            playback_rate: PlaybackRate::R1,
-            render_backend: RenderBackend::Auto,
-            quality_preset: QualityPreset::Balanced,
-            show_brake_glow: true,
-            show_sparks: true,
-            show_tire_marks: true,
-            show_aero_flow: true,
-        }
+        Self::f1_2026_default()
     }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct FlatStateV08 {
-    pub chassis_preset: ChassisPreset,
-    pub dry_mass: Scalar,
-    pub fuel_mass: Scalar,
-    pub mass: Scalar,
-    pub inertia_scale: Scalar,
-    pub max_drive_torque: Scalar,
-    pub max_brake_torque: Scalar,
-    #[cfg_attr(feature = "std", serde(rename = "aeroRefClA"))]
-    pub aero_ref_cl_a: Scalar,
-    #[cfg_attr(feature = "std", serde(rename = "aeroRefCdA"))]
-    pub aero_ref_cd_a: Scalar,
-    pub front_weight_pct: Scalar,
-    pub cg_height: Scalar,
-    pub cg_lateral: Scalar,
-    pub wheelbase: Scalar,
-    pub track_front: Scalar,
-    pub track_rear: Scalar,
-    pub wheel_radius: Scalar,
-    pub tire_width_f: Scalar,
-    pub tire_width_r: Scalar,
-    pub wheel_rate_f: Scalar,
-    pub wheel_rate_r: Scalar,
-    pub damping_f: Scalar,
-    pub damping_r: Scalar,
-    pub arb_front: Scalar,
-    pub arb_rear: Scalar,
-    pub ride_height_f: Scalar,
-    pub ride_height_r: Scalar,
-    pub bump_stop_gap_f: Scalar,
-    pub bump_stop_gap_r: Scalar,
-    pub tire_compound: TireCompound,
-    pub brake_bias: Scalar,
-    pub aero_level: Scalar,
-    pub aero_balance: Scalar,
-    pub venue: Venue,
-    pub regime: Regime,
-    pub slope: Scalar,
-    pub bank: Scalar,
+pub struct BoundaryConditionV1 {
     pub speed_kph: Scalar,
     pub target_lat_g: Scalar,
-    pub turn_radius_m: Scalar,
-    pub speed_hold: bool,
-    pub steer: Scalar,
-    pub steer_deg: Scalar,
-    pub steer_hold: bool,
-    pub throttle: Scalar,
-    pub brake: Scalar,
-    pub excitation_loop: bool,
-    pub friction: Scalar,
+    pub slope_deg: Scalar,
+    pub bank_deg: Scalar,
     pub surface_grip: Scalar,
-    pub show_loads: bool,
-    pub show_tire_forces: bool,
-    #[cfg_attr(feature = "std", serde(rename = "showAeroCoP"))]
-    pub show_aero_co_p: bool,
-    #[cfg_attr(feature = "std", serde(rename = "showCG"))]
-    pub show_cg: bool,
-    pub show_labels: bool,
-    pub show_parts: bool,
-    pub show_tires: bool,
-    pub xray: bool,
-    pub units: LoadUnit,
-    pub camera_mode: CameraMode,
-    pub playback_rate: PlaybackRate,
+    pub speed_hold: bool,
 }
-impl Default for FlatStateV08 {
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
+
+impl BoundaryConditionV1 {
+    pub const fn f1_2026_default() -> Self {
+        Self {
+            speed_kph: 0.0,
+            target_lat_g: 0.0,
+            slope_deg: 0.0,
+            bank_deg: 0.0,
+            surface_grip: 1.4,
+            speed_hold: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn normalized(self) -> Self {
+        if self.speed_kph == 0.0 {
+            Self {
+                speed_kph: 0.0,
+                target_lat_g: 0.0,
+                slope_deg: self.slope_deg,
+                bank_deg: self.bank_deg,
+                surface_grip: self.surface_grip,
+                speed_hold: false,
+            }
+        } else {
+            self
+        }
+    }
+
+    #[must_use]
+    pub fn classification(&self) -> MotionClassification {
+        if !self.speed_kph.is_finite() || self.speed_kph <= 1e-9 {
+            MotionClassification::Static
+        } else if !self.target_lat_g.is_finite() || self.target_lat_g.abs() <= 1e-6 {
+            MotionClassification::Cruise
+        } else {
+            MotionClassification::Corner
+        }
+    }
+}
+
+impl Default for BoundaryConditionV1 {
     fn default() -> Self {
-        RigConfigV3::default().to_flat_v08()
-    }
-}
-impl RigConfigV3 {
-    #[cfg_attr(target_arch = "wasm32", inline(never))]
-    pub fn to_flat_v08(&self) -> FlatStateV08 {
-        FlatStateV08 {
-            chassis_preset: self.spec.chassis_preset,
-            dry_mass: self.spec.dry_mass,
-            fuel_mass: self.setup.fuel_mass,
-            mass: self.spec.dry_mass + self.setup.fuel_mass,
-            inertia_scale: self.spec.inertia_scale,
-            max_drive_torque: self.spec.max_drive_torque,
-            max_brake_torque: self.spec.max_brake_torque,
-            aero_ref_cl_a: self.spec.aero_ref_cl_a,
-            aero_ref_cd_a: self.spec.aero_ref_cd_a,
-            front_weight_pct: self.setup.front_weight_pct,
-            cg_height: self.setup.cg_height,
-            cg_lateral: self.setup.cg_lateral,
-            wheelbase: self.spec.wheelbase,
-            track_front: self.spec.track_front,
-            track_rear: self.spec.track_rear,
-            wheel_radius: self.spec.wheel_radius,
-            tire_width_f: self.spec.tire_width_f,
-            tire_width_r: self.spec.tire_width_r,
-            wheel_rate_f: self.setup.wheel_rate_f,
-            wheel_rate_r: self.setup.wheel_rate_r,
-            damping_f: self.setup.damping_f,
-            damping_r: self.setup.damping_r,
-            arb_front: self.setup.arb_front,
-            arb_rear: self.setup.arb_rear,
-            ride_height_f: self.setup.ride_height_f,
-            ride_height_r: self.setup.ride_height_r,
-            bump_stop_gap_f: self.setup.bump_stop_gap_f,
-            bump_stop_gap_r: self.setup.bump_stop_gap_r,
-            tire_compound: self.setup.tire_compound,
-            brake_bias: self.setup.brake_bias,
-            aero_level: self.setup.aero_level,
-            aero_balance: self.setup.aero_balance,
-            venue: self.condition.venue,
-            regime: self.condition.regime,
-            slope: self.condition.slope,
-            bank: self.condition.bank,
-            speed_kph: self.condition.speed_kph,
-            target_lat_g: self.condition.target_lat_g,
-            turn_radius_m: self.condition.turn_radius_m,
-            speed_hold: self.condition.speed_hold,
-            steer: self.input.steer_deg,
-            steer_deg: self.input.steer_deg,
-            steer_hold: self.input.steer_hold,
-            throttle: self.input.throttle,
-            brake: self.input.brake,
-            excitation_loop: self.input.excitation_loop,
-            friction: self.condition.surface_grip,
-            surface_grip: self.condition.surface_grip,
-            show_loads: self.view.show_loads,
-            show_tire_forces: self.view.show_tire_forces,
-            show_aero_co_p: self.view.show_aero_co_p,
-            show_cg: self.view.show_cg,
-            show_labels: self.view.show_labels,
-            show_parts: self.view.show_parts,
-            show_tires: self.view.show_tires,
-            xray: self.view.xray,
-            units: self.view.units,
-            camera_mode: self.view.camera_mode,
-            playback_rate: self.view.playback_rate,
-        }
-    }
-    #[allow(clippy::field_reassign_with_default)]
-    pub fn from_flat_v08(flat: FlatStateV08) -> Self {
-        let mut out = Self::default();
-        out.spec = SpecV3 {
-            chassis_preset: flat.chassis_preset,
-            wheelbase: flat.wheelbase,
-            track_front: flat.track_front,
-            track_rear: flat.track_rear,
-            wheel_radius: flat.wheel_radius,
-            tire_width_f: flat.tire_width_f,
-            tire_width_r: flat.tire_width_r,
-            dry_mass: flat.dry_mass,
-            inertia_scale: flat.inertia_scale,
-            max_drive_torque: flat.max_drive_torque,
-            max_brake_torque: flat.max_brake_torque,
-            aero_ref_cl_a: flat.aero_ref_cl_a,
-            aero_ref_cd_a: flat.aero_ref_cd_a,
-        };
-        out.setup = SetupV3 {
-            fuel_mass: flat.fuel_mass,
-            front_weight_pct: flat.front_weight_pct,
-            cg_height: flat.cg_height,
-            cg_lateral: flat.cg_lateral,
-            wheel_rate_f: flat.wheel_rate_f,
-            wheel_rate_r: flat.wheel_rate_r,
-            damping_f: flat.damping_f,
-            damping_r: flat.damping_r,
-            arb_front: flat.arb_front,
-            arb_rear: flat.arb_rear,
-            ride_height_f: flat.ride_height_f,
-            ride_height_r: flat.ride_height_r,
-            bump_stop_gap_f: flat.bump_stop_gap_f,
-            bump_stop_gap_r: flat.bump_stop_gap_r,
-            tire_compound: flat.tire_compound,
-            brake_bias: flat.brake_bias,
-            aero_level: flat.aero_level,
-            aero_balance: flat.aero_balance,
-        };
-        out.condition = ConditionV3 {
-            venue: flat.venue,
-            regime: flat.regime,
-            slope: flat.slope,
-            bank: flat.bank,
-            surface_grip: flat.surface_grip,
-            speed_kph: flat.speed_kph,
-            target_lat_g: flat.target_lat_g,
-            turn_radius_m: flat.turn_radius_m,
-            speed_hold: flat.speed_hold,
-        };
-        out.input.steer_deg = flat.steer_deg;
-        out.input.steer_hold = flat.steer_hold;
-        out.input.throttle = flat.throttle;
-        out.input.brake = flat.brake;
-        out.input.excitation_loop = flat.excitation_loop;
-        out.view.units = flat.units;
-        out.view.xray = flat.xray;
-        out.view.show_loads = flat.show_loads;
-        out.view.show_tire_forces = flat.show_tire_forces;
-        out.view.show_aero_co_p = flat.show_aero_co_p;
-        out.view.show_cg = flat.show_cg;
-        out.view.show_labels = flat.show_labels;
-        out.view.show_parts = flat.show_parts;
-        out.view.show_tires = flat.show_tires;
-        out.view.camera_mode = flat.camera_mode;
-        out.view.playback_rate = flat.playback_rate;
-        out
+        Self::f1_2026_default()
     }
 }
 
-pub fn detect_chassis_preset(spec: &SpecV3) -> ChassisPreset {
-    fn nearly(a: Scalar, b: Scalar, epsilon: Scalar) -> bool {
-        (a - b).abs() <= epsilon
-    }
-    for preset in [SpecV3::modern(), SpecV3::lightweight()] {
-        if nearly(spec.wheelbase, preset.wheelbase, 1e-4)
-            && nearly(spec.track_front, preset.track_front, 1e-4)
-            && nearly(spec.track_rear, preset.track_rear, 1e-4)
-            && nearly(spec.wheel_radius, preset.wheel_radius, 1e-4)
-            && nearly(spec.tire_width_f, preset.tire_width_f, 1e-4)
-            && nearly(spec.tire_width_r, preset.tire_width_r, 1e-4)
-            && nearly(spec.dry_mass, preset.dry_mass, 0.5)
-            && nearly(spec.inertia_scale, preset.inertia_scale, 1e-3)
-            && nearly(spec.max_drive_torque, preset.max_drive_torque, 1.0)
-            && nearly(spec.max_brake_torque, preset.max_brake_torque, 1.0)
-            && nearly(spec.aero_ref_cl_a, preset.aero_ref_cl_a, 1e-3)
-            && nearly(spec.aero_ref_cd_a, preset.aero_ref_cd_a, 1e-3)
-        {
-            return preset.chassis_preset;
-        }
-    }
-    ChassisPreset::Custom
+#[derive(Clone, Debug, PartialEq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
+pub struct PhysicsInputV1 {
+    pub vehicle: VehicleSpecV1,
+    pub setup: SetupV1,
+    pub boundary: BoundaryConditionV1,
+    pub excitation: Option<ExcitationFunctionsV1>,
 }
 
-impl ExcitationKind {
-    pub const ALL: [Self; 17] = [
-        Self::KerbStrike,
-        Self::KerbSawtooth,
-        Self::HeaveSweep,
-        Self::RollWarp,
-        Self::ImpulseHeave,
-        Self::ImpulseRoll,
-        Self::ImpulsePitch,
-        Self::Launch,
-        Self::HeavyBrake,
-        Self::TrailBrake,
-        Self::StepSteer,
-        Self::ChicaneFlick,
-        Self::ExitPower,
-        Self::AeroHeavyBrake,
-        Self::AeroHighSpeedKerb,
-        Self::AeroSlowSteer,
-        Self::AeroFastSteer,
-    ];
-    pub const fn impulse_kind(self) -> Option<ImpulseKind> {
-        match self {
-            Self::ImpulseHeave => Some(ImpulseKind::Heave),
-            Self::ImpulseRoll => Some(ImpulseKind::Roll),
-            Self::ImpulsePitch => Some(ImpulseKind::Pitch),
-            _ => None,
+impl PhysicsInputV1 {
+    #[must_use]
+    pub fn f1_2026_default() -> Self {
+        Self {
+            vehicle: VehicleSpecV1::f1_2026_default(),
+            setup: SetupV1::f1_2026_default(),
+            boundary: BoundaryConditionV1::f1_2026_default(),
+            excitation: None,
         }
+    }
+
+    #[must_use]
+    pub fn total_mass(&self) -> Scalar {
+        self.vehicle.dry_mass + self.setup.fuel_mass
+    }
+
+    #[must_use]
+    pub fn effective_cg_height(&self) -> Scalar {
+        let total_mass = self.total_mass();
+        let d_front = self.vehicle.front_suspension.cartridge.box_y - F1_2026_DEFAULT_FRONT_BOX_Y;
+        let d_rear = self.vehicle.rear_suspension.cartridge.box_y - F1_2026_DEFAULT_REAR_BOX_Y;
+        if total_mass.is_finite() && total_mass > 1e-6 && (d_front != 0.0 || d_rear != 0.0) {
+            self.setup.cg_height + (INBOARD_CARTRIDGE_MASS_KG / total_mass) * (d_front + d_rear)
+        } else {
+            self.setup.cg_height
+        }
+    }
+}
+
+impl Default for PhysicsInputV1 {
+    fn default() -> Self {
+        Self::f1_2026_default()
     }
 }

@@ -6,6 +6,7 @@ pub mod compare;
 pub mod dynamics_parity;
 pub mod excitation_driveline_parity;
 pub mod json_compare;
+pub mod legacy_v08;
 pub mod package;
 pub mod physics_parity;
 pub mod suspension_parity;

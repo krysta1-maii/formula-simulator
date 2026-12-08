@@ -1,13 +1,16 @@
+use std::sync::Arc;
+
 use fs01_physics::{
-    config::{ExcitationKind, ImpulseKind},
+    config::PhysicsInputV1,
+    curve::{
+        CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1, ExcitationDomain,
+        ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
+    },
     driveline::{
         compute_torques, step_wheel, BrakeDiscThermal, ThermalError, TorqueParams, WheelStepInput,
         BRAKE_DISC_AMBIENT_C,
     },
-    excitation::{
-        self, active_excitation, continuous_tile_shift, evaluate, ExcitationRuntime, ImpulseState,
-        LoopAction, SIM_IMPULSE_SECONDS,
-    },
+    dynamics::ProgramRuntime,
 };
 
 fn wheel_input(omega: f64) -> WheelStepInput {
@@ -26,188 +29,68 @@ fn wheel_input(omega: f64) -> WheelStepInput {
 }
 
 #[test]
-fn every_preset_has_finite_waveforms_and_impulse_windows() {
-    for kind in ExcitationKind::ALL {
-        let spec = excitation::preset(kind, 0.0);
-        let mut time = 0.0;
-        while time <= spec.duration + 0.01 {
-            let result = evaluate(Some(&spec), time, 3.4);
-            assert!(
-                result.road_y.iter().all(|value| value.is_finite()),
-                "{kind:?}"
-            );
-            assert!(
-                result.road_vel_y.iter().all(|value| value.is_finite()),
-                "{kind:?}"
-            );
-            if let Some(controls) = result.controls {
-                assert!(controls.steer_deg.is_finite());
-                assert!(controls.throttle.is_finite());
-                assert!(controls.brake.is_finite());
-            }
-            time += 0.01;
-        }
-        assert!(!active_excitation(Some(&spec), -0.001).is_some());
-        assert!(!active_excitation(Some(&spec), spec.duration).is_some());
-        if let Some(kind) = spec.params.impulse_kind {
-            let impulse = ImpulseState::new(kind, spec.params.scale, 0.0, [-0.153, 0.3, 0.0]);
-            assert!(impulse.active(0.0));
-            assert!(impulse.active(SIM_IMPULSE_SECONDS - 1e-12));
-            assert!(!impulse.active(SIM_IMPULSE_SECONDS));
-            assert!(impulse.force_road.iter().all(|value| value.is_finite()));
-        }
-    }
-}
+fn excitation_functions_program_runtime_evaluates_active_and_tail_hold_cleanly() {
+    let mut input = PhysicsInputV1::default();
+    input.boundary.speed_kph = 144.0;
+    input.boundary.speed_hold = true;
 
-#[test]
-fn maneuver_and_impulse_directed_values_match_js() {
-    let cases = [
-        (
-            ExcitationKind::Launch,
-            0.3,
-            0.0,
-            0.5506306451322188,
-            0.0,
-            false,
-        ),
-        (
-            ExcitationKind::HeavyBrake,
-            1.0,
-            0.0,
-            0.0,
-            0.34191415164159916,
-            false,
-        ),
-        (
-            ExcitationKind::TrailBrake,
-            1.0,
-            0.9016000000000002,
-            0.0,
-            0.22984,
-            false,
-        ),
-        (
-            ExcitationKind::StepSteer,
-            0.3,
-            0.57037037037037,
-            0.0,
-            0.0,
-            true,
-        ),
-        (
-            ExcitationKind::ChicaneFlick,
-            1.3,
-            -0.6512000000000038,
-            0.0,
-            0.0,
-            true,
-        ),
-        (
-            ExcitationKind::ExitPower,
-            1.05,
-            2.96,
-            0.24000000000000016,
-            0.0,
-            false,
-        ),
-        (
-            ExcitationKind::AeroHeavyBrake,
-            3.0,
-            0.0,
-            0.0,
-            0.1924999999999996,
-            false,
-        ),
-        (ExcitationKind::AeroHighSpeedKerb, 0.23, 0.0, 0.0, 0.0, true),
-        (
-            ExcitationKind::AeroSlowSteer,
-            0.3,
-            0.9851851851851845,
-            0.0,
-            0.0,
-            true,
-        ),
-        (ExcitationKind::AeroFastSteer, 0.5, 1.2, 0.0, 0.0, true),
-    ];
-    for (kind, time, steer, throttle, brake, speed_hold) in cases {
-        let spec = excitation::preset(kind, 0.0);
-        let result = evaluate(Some(&spec), time, 3.4);
-        let controls = result.controls.expect("maneuver controls");
-        assert!((controls.steer_deg - steer).abs() <= 1e-12, "{kind:?}");
-        assert!((controls.throttle - throttle).abs() <= 1e-12, "{kind:?}");
-        assert!((controls.brake - brake).abs() <= 1e-12, "{kind:?}");
-        assert_eq!(controls.speed_hold, speed_hold);
-        assert_eq!(result.has_road, kind == ExcitationKind::AeroHighSpeedKerb);
-        if kind == ExcitationKind::AeroHighSpeedKerb {
-            assert!((result.road_y[0] - 0.007237778423417649).abs() <= 1e-12);
-            assert!((result.road_vel_y[0] - -1.7439443101404486).abs() <= 1e-12);
-        }
-    }
+    let bump = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.1, y: 0.0 },
+            CurveKeyframeV1 { x: 0.3, y: 0.0 },
+        ],
+        segments: vec![CurveSegmentV1 {
+            kind: CurveSegmentKind::Bump,
+            amplitude: Some(20.0),
+            cycles: None,
+            freq_start: None,
+            freq_end: None,
+        }],
+        clamp_outside: Some(false),
+    };
+    let steer_hold = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.0, y: 0.0 },
+            CurveKeyframeV1 { x: 0.2, y: 3.0 },
+            CurveKeyframeV1 { x: 0.5, y: 3.0 },
+        ],
+        segments: vec![
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+            CurveSegmentV1::new(CurveSegmentKind::Linear),
+        ],
+        clamp_outside: Some(true),
+    };
+    let exc = Arc::new(ExcitationFunctionsV1 {
+        domain: ExcitationDomain::TimeT,
+        span: 0.5,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::Left),
+            corners: [Some(bump.clone()), None, Some(bump), None],
+        }),
+        grip: None,
+        aero: None,
+        driver: Some(DriverInputChannelV1 {
+            steer_deg: Some(steer_hold),
+            throttle: None,
+            brake: None,
+        }),
+    });
 
-    let cg = [-0.153, 0.3, 0.0];
-    let heave = ImpulseState::new(ImpulseKind::Heave, 1.5, 0.0, cg);
-    assert_eq!(heave.force_road, [0.0, -10200.0, 0.0]);
-    assert!(heave.at_cg);
-    assert_eq!(heave.offset, cg);
-    let roll = ImpulseState::new(ImpulseKind::Roll, 1.5, 0.0, cg);
-    assert_eq!(roll.force_road, [0.0, -6300.0, 0.0]);
-    assert_eq!(roll.offset, [0.0, 0.0, 0.90]);
-    let pitch = ImpulseState::new(ImpulseKind::Pitch, 1.5, 0.0, cg);
-    assert_eq!(pitch.force_road, [0.0, -9300.0, 0.0]);
-    assert_eq!(pitch.offset, [0.95, 0.0, 0.0]);
-}
+    assert!(exc.is_valid());
+    assert!(exc.has_active_channels());
+    let runtime = ProgramRuntime::new(exc, &input);
+    assert!((runtime.active_duration_s - 0.5).abs() <= 1e-12);
 
-#[test]
-fn continuous_reset_and_impulse_loop_boundaries_match_runtime_rules() {
-    let mut road = excitation::preset(ExcitationKind::KerbStrike, 0.0);
-    road.r#loop = true;
-    let mut runtime = ExcitationRuntime::new(road, 0.0, [0.0; 3]);
-    assert_eq!(runtime.advance_loop(2.399_999, [0.0; 3]), None);
-    assert_eq!(
-        runtime.advance_loop(2.4, [0.0; 3]),
-        Some(LoopAction::Continuous)
-    );
-    assert_eq!(runtime.spec.start_time, 2.4);
-    assert_eq!(runtime.spec.cycle_count, 2);
-    runtime.on_time_advanced(4.2);
-    assert!(runtime.tail_entered);
+    let peak = runtime.evaluate(0.2, 3.4);
+    assert!(peak.active);
+    assert!((peak.road_y[0] - 0.020).abs() <= 1e-9);
+    assert_eq!(peak.road_y[1], 0.0);
+    assert_eq!(peak.steer_deg, Some(3.0));
 
-    let mut reset = excitation::preset(ExcitationKind::HeavyBrake, 0.0);
-    reset.r#loop = true;
-    let mut reset_runtime = ExcitationRuntime::new(reset, 0.0, [0.0; 3]);
-    assert_eq!(
-        reset_runtime.advance_loop(4.9, [0.0; 3]),
-        Some(LoopAction::ResetRequired)
-    );
-    assert_eq!(reset_runtime.spec.cycle_count, 1);
-    let single = ExcitationRuntime::new(
-        excitation::preset(ExcitationKind::HeavyBrake, 0.0),
-        0.0,
-        [0.0; 3],
-    );
-    assert!(!single.should_stop(4.499));
-    assert!(single.should_stop(4.5));
-
-    let mut impulse = excitation::preset(ExcitationKind::ImpulseHeave, 0.0);
-    impulse.r#loop = true;
-    let mut impulse_runtime = ExcitationRuntime::new(impulse, 0.0, [-0.153, 0.3, 0.0]);
-    assert!(impulse_runtime.active_impulse(0.0).is_some());
-    impulse_runtime.on_time_advanced(0.12);
-    assert!(impulse_runtime.impulse.is_none());
-    assert!(impulse_runtime.tail_entered);
-    assert_eq!(
-        impulse_runtime.advance_loop(1.52, [-0.153, 0.3, 0.0]),
-        Some(LoopAction::Continuous)
-    );
-    assert_eq!(impulse_runtime.spec.cycle_count, 2);
-    assert_eq!(
-        impulse_runtime.impulse.expect("restarted impulse").until,
-        1.52 + SIM_IMPULSE_SECONDS
-    );
-    assert!(!impulse_runtime.tail_entered);
-
-    assert_eq!(continuous_tile_shift(2500.0, -37.0, true), [2500.0, -20.0]);
-    assert_eq!(continuous_tile_shift(2500.0, -37.0, false), [0.0, 0.0]);
+    let post = runtime.evaluate(0.75, 3.4);
+    assert!(!post.active);
+    assert_eq!(post.road_y, [0.0; 4]);
+    assert_eq!(post.steer_deg, Some(3.0));
 }
 
 #[test]

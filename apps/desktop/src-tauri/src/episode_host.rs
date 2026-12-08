@@ -3,13 +3,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fs01_physics::episode::{
-    encode_episode_bundle_binary, parse_episode_solve_request_lite, solve_episode_bundle_parallel,
+    decode_replay_v6_to_episode_bundle, encode_episode_bundle_binary, export_episode_replay_v6,
+    parse_episode_solve_request_lite, solve_episode_bundle_parallel,
     solve_episode_bundle_parallel_cancellable,
 };
 #[cfg(test)]
 use fs01_physics::episode::solve_episode_bundle_parallel_cancellable_with_hook;
-use fs01_physics::json_lite;
-use tauri::ipc::{InvokeResponseBody, Response};
+use fs01_physics::feasibility::{evaluate_feasibility_and_slices, FeasibilityReportV1};
+use fs01_physics::json_lite::{self, obj_get, JVal};
+use fs01_physics::replay::MAX_SAFE_SEED;
+use fs01_physics::wire;
+use tauri::ipc::{InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::State;
 
 use crate::error::DesktopError;
@@ -196,6 +200,155 @@ pub async fn fs01_solve_episode_bundle(
     }
 }
 
+pub fn evaluate_feasibility_and_slices_from_json(
+    request_json: &str,
+) -> Result<FeasibilityReportV1, DesktopError> {
+    let val = json_lite::parse(request_json)
+        .map_err(|e| DesktopError::bad_message(e.message))?;
+    let req = wire::parse_feasibility_eval_request_lite(&val)?;
+    Ok(evaluate_feasibility_and_slices(&req))
+}
+
+#[tauri::command]
+pub async fn fs01_evaluate_feasibility_and_slices(
+    request_json: String,
+) -> Result<FeasibilityReportV1, DesktopError> {
+    tauri::async_runtime::spawn_blocking(move || {
+        evaluate_feasibility_and_slices_from_json(&request_json)
+    })
+    .await
+    .map_err(|e| DesktopError::internal(format!("feasibility evaluator panicked: {e}")))?
+}
+
+pub fn export_episode_replay_v6_raw_bytes(request_json: &str) -> Result<Vec<u8>, DesktopError> {
+    let val = json_lite::parse(request_json)
+        .map_err(|e| DesktopError::bad_message(e.message))?;
+    let obj = val
+        .as_object()
+        .ok_or_else(|| DesktopError::bad_message("export replay request must be a JSON object"))?;
+    for (k, _) in obj {
+        if matches!(k.as_str(), "__proto__" | "constructor" | "prototype") {
+            return Err(DesktopError::bad_config(format!(
+                "exportReplay.{k}: forbidden key"
+            )));
+        }
+        if !matches!(
+            k.as_str(),
+            "input"
+                | "stepHz"
+                | "seed"
+                | "format"
+                | "compression"
+                | "appVersion"
+                | "createdAt"
+        ) {
+            return Err(DesktopError::bad_config(format!(
+                "exportReplay.{k}: unknown field"
+            )));
+        }
+    }
+    if let Some(fmt) = obj_get(obj, "format") {
+        if fmt.as_str() != Some("fs01replay") {
+            return Err(DesktopError::unsupported(
+                "native replay exporter only emits fs01replay FS01RPL6 containers",
+            ));
+        }
+    }
+    if let Some(comp) = obj_get(obj, "compression") {
+        if comp.as_str() != Some("none") {
+            return Err(DesktopError::unsupported(
+                "native replay exporter emits uncompressed FS01RPL6 containers",
+            ));
+        }
+    }
+    let input_val = obj_get(obj, "input")
+        .ok_or_else(|| DesktopError::bad_config("exportReplay.input: missing input"))?;
+    let input = wire::parse_physics_input_lite(input_val, "exportReplay.input")?;
+    let step_hz = match obj_get(obj, "stepHz") {
+        None => 500_u32,
+        Some(v) => match v.as_u64() {
+            Some(hz) if matches!(hz, 500 | 1000 | 2000) => hz as u32,
+            _ => {
+                return Err(DesktopError::bad_config(
+                    "exportReplay.stepHz: must be 500, 1000, or 2000",
+                ));
+            }
+        },
+    };
+    let seed = match obj_get(obj, "seed") {
+        None => 0_u64,
+        Some(v) => v
+            .as_u64()
+            .filter(|&s| s <= MAX_SAFE_SEED)
+            .ok_or_else(|| {
+                DesktopError::bad_config("exportReplay.seed: must be an integer in [0, 2^53-1]")
+            })?,
+    };
+    let app_version = match obj_get(obj, "appVersion") {
+        None | Some(JVal::Null) => env!("CARGO_PKG_VERSION"),
+        Some(v) => v
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                DesktopError::bad_config("exportReplay.appVersion: non-empty string required")
+            })?,
+    };
+    let created_at = match obj_get(obj, "createdAt") {
+        None | Some(JVal::Null) => "1970-01-01T00:00:00.000Z",
+        Some(v) => v
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .ok_or_else(|| {
+                DesktopError::bad_config("exportReplay.createdAt: non-empty string required")
+            })?,
+    };
+    let exported = export_episode_replay_v6(&input, step_hz, seed, app_version, created_at)?;
+    Ok(exported.bytes)
+}
+
+#[tauri::command]
+pub async fn fs01_export_episode_replay(request_json: String) -> Result<Response, DesktopError> {
+    let bytes = tauri::async_runtime::spawn_blocking(move || {
+        export_episode_replay_v6_raw_bytes(&request_json)
+    })
+    .await
+    .map_err(|e| DesktopError::internal(format!("replay exporter panicked: {e}")))??;
+    Ok(Response::new(InvokeResponseBody::Raw(bytes)))
+}
+
+pub fn decode_episode_replay_v6_raw_bytes(
+    bytes: &[u8],
+    episode_epoch: u64,
+) -> Result<Vec<u8>, DesktopError> {
+    Ok(decode_replay_v6_to_episode_bundle(bytes, episode_epoch)?)
+}
+
+#[tauri::command]
+pub async fn fs01_decode_episode_replay(request: Request<'_>) -> Result<Response, DesktopError> {
+    let episode_epoch = match request.headers().get("x-fs01-episode-epoch") {
+        None => 0_u64,
+        Some(header_val) => header_val
+            .to_str()
+            .ok()
+            .and_then(|s| s.trim().parse::<u64>().ok())
+            .ok_or_else(|| DesktopError::bad_message("invalid x-fs01-episode-epoch header"))?,
+    };
+    let payload = match request.body() {
+        InvokeBody::Raw(bytes) => bytes.clone(),
+        InvokeBody::Json(_) => {
+            return Err(DesktopError::unsupported(
+                "fs01_decode_episode_replay requires InvokeBody::Raw binary payload",
+            ));
+        }
+    };
+    let bundle_bytes = tauri::async_runtime::spawn_blocking(move || {
+        decode_episode_replay_v6_raw_bytes(&payload, episode_epoch)
+    })
+    .await
+    .map_err(|e| DesktopError::internal(format!("replay decoder panicked: {e}")))??;
+    Ok(Response::new(InvokeResponseBody::Raw(bundle_bytes)))
+}
+
 #[tauri::command]
 pub fn fs01_cancel_episode_bundle(
     episode_epoch: u64,
@@ -211,28 +364,31 @@ mod tests {
     use std::sync::Barrier;
 
     use fs01_physics::{
-        episode::{EPISODE_BUNDLE_HEADER_BYTES, EPISODE_BUNDLE_MAGIC},
+        episode::{
+            EPISODE_BUNDLE_FLAG_DYNAMIC, EPISODE_BUNDLE_FLAG_IMPORTED_FILE,
+            EPISODE_BUNDLE_HEADER_BYTES, EPISODE_BUNDLE_MAGIC, EPISODE_BUNDLE_VERSION,
+        },
         frame_pack::FRAME_PAIR_SCALAR_COUNT,
+        replay::FS01_REPLAY_MAGIC,
         telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT,
     };
+
+    use crate::file_io::validate_replay_magic;
 
     fn long_four_track_request_json(episode_epoch: u64, span_s: f64) -> String {
         format!(
             r#"{{
               "episodeEpoch": {episode_epoch},
               "tracks": [
-                {{ "id": "t0", "label": "T0", "spec": {{}}, "setup": {{ "wheelRateF": 100, "wheelRateR": 115 }} }},
-                {{ "id": "t1", "label": "T1", "spec": {{}}, "setup": {{ "wheelRateF": 140, "wheelRateR": 155 }} }},
-                {{ "id": "t2", "label": "T2", "spec": {{}}, "setup": {{ "wheelRateF": 180, "wheelRateR": 195 }} }},
-                {{ "id": "t3", "label": "T3", "spec": {{}}, "setup": {{ "wheelRateF": 220, "wheelRateR": 235 }} }}
+                {{ "id": "t0", "label": "T0", "vehicle": {{}}, "setup": {{ "torsionRateF": 1050, "torsionRateR": 1250 }} }},
+                {{ "id": "t1", "label": "T1", "vehicle": {{}}, "setup": {{ "torsionRateF": 1400, "torsionRateR": 1650 }} }},
+                {{ "id": "t2", "label": "T2", "vehicle": {{}}, "setup": {{ "torsionRateF": 1750, "torsionRateR": 2000 }} }},
+                {{ "id": "t3", "label": "T3", "vehicle": {{}}, "setup": {{ "torsionRateF": 2150, "torsionRateR": 2400 }} }}
               ],
-              "condition": {{ "venue": "provingGround", "regime": "cruise", "speedKph": 160, "speedHold": true }},
-              "program": {{
-                "version": 1,
+              "boundary": {{ "speedKph": 160, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true }},
+              "excitation": {{
                 "domain": "time_t",
-                "startTime": 0.0,
                 "span": {span_s},
-                "tailDurationS": 0.5,
                 "road": {{
                   "dispatchMode": "all",
                   "corners": [
@@ -254,21 +410,24 @@ mod tests {
     }
 
     #[test]
-    fn desktop_rayon_steady_trim_returns_valid_fs02_single_frame() {
+    fn desktop_rayon_steady_trim_returns_valid_fs02_v2_single_frame() {
         let req = r#"{
           "episodeEpoch": 3,
           "tracks": [
-            { "id": "main", "label": "Main", "spec": {}, "setup": { "wheelRateF": 165 } }
+            { "id": "main", "label": "Main", "vehicle": {}, "setup": { "torsionRateF": 1650 } }
           ],
-          "condition": { "venue": "provingGround", "regime": "cruise", "speedKph": 200, "speedHold": true },
-          "program": null,
+          "boundary": { "speedKph": 200, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+          "excitation": null,
           "stepHz": 500,
           "seed": 0
         }"#;
 
-        let raw = solve_episode_bundle_raw_bytes(req).expect("steady trim FS02");
+        let raw = solve_episode_bundle_raw_bytes(req).expect("steady trim FS02 v2");
         assert_eq!(&raw[0..4], &EPISODE_BUNDLE_MAGIC);
-        assert_eq!(u32::from_le_bytes(raw[4..8].try_into().unwrap()), 1);
+        assert_eq!(
+            u32::from_le_bytes(raw[4..8].try_into().unwrap()),
+            EPISODE_BUNDLE_VERSION
+        );
         assert_eq!(u32::from_le_bytes(raw[8..12].try_into().unwrap()), 1);
         assert_eq!(
             u32::from_le_bytes(raw[12..16].try_into().unwrap()) as usize,
@@ -288,23 +447,31 @@ mod tests {
         assert_eq!(total_f, FRAME_PAIR_SCALAR_COUNT);
         assert_eq!(total_t, TELEMETRY_SAMPLE_SCALAR_COUNT);
         assert_eq!(raw.len(), payload_off + (total_f + total_t) * 8);
+
+        let meta: serde_json::Value = serde_json::from_slice(
+            &raw[EPISODE_BUNDLE_HEADER_BYTES..EPISODE_BUNDLE_HEADER_BYTES + meta_len],
+        )
+        .expect("FS02 v2 meta JSON");
+        let track = &meta["tracks"][0];
+        assert_eq!(track["terminationKind"], "steady_point");
+        assert!(track["settlingTimeS"].is_null());
+        assert_eq!(track["totalDurationS"], 0.0);
+        assert_eq!(track["geometrySnapshot"]["corners"].as_array().unwrap().len(), 4);
+        assert_eq!(track["geometrySnapshot"]["cartridges"].as_array().unwrap().len(), 2);
     }
 
     #[test]
-    fn desktop_rayon_dynamic_multi_track_returns_valid_fs02_binary() {
+    fn desktop_rayon_dynamic_multi_track_returns_valid_fs02_v2_binary() {
         let req = r#"{
           "episodeEpoch": 11,
           "tracks": [
-            { "id": "soft", "label": "Soft", "spec": {}, "setup": { "wheelRateF": 95, "wheelRateR": 110 } },
-            { "id": "stiff", "label": "Stiff", "spec": {}, "setup": { "wheelRateF": 240, "wheelRateR": 260 } }
+            { "id": "soft", "label": "Soft", "vehicle": {}, "setup": { "torsionRateF": 1100, "torsionRateR": 1300 } },
+            { "id": "stiff", "label": "Stiff", "vehicle": {}, "setup": { "torsionRateF": 2200, "torsionRateR": 2400 } }
           ],
-          "condition": { "venue": "provingGround", "regime": "cruise", "speedKph": 160, "speedHold": true },
-          "program": {
-            "version": 1,
+          "boundary": { "speedKph": 160, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+          "excitation": {
             "domain": "distance_x",
-            "startTime": 0.0,
             "span": 30.0,
-            "tailDurationS": 0.2,
             "road": {
               "dispatchMode": "left",
               "corners": [
@@ -322,10 +489,17 @@ mod tests {
           "seed": 1
         }"#;
 
-        let raw = solve_episode_bundle_raw_bytes(req).expect("dynamic multi-track FS02");
+        let raw = solve_episode_bundle_raw_bytes(req).expect("dynamic multi-track FS02 v2");
         assert_eq!(&raw[0..4], &EPISODE_BUNDLE_MAGIC);
+        assert_eq!(
+            u32::from_le_bytes(raw[4..8].try_into().unwrap()),
+            EPISODE_BUNDLE_VERSION
+        );
         assert_eq!(u32::from_le_bytes(raw[8..12].try_into().unwrap()), 2);
-        assert_eq!(u32::from_le_bytes(raw[28..32].try_into().unwrap()), 1);
+        assert_eq!(
+            u32::from_le_bytes(raw[28..32].try_into().unwrap()),
+            EPISODE_BUNDLE_FLAG_DYNAMIC
+        );
         let meta_len = u32::from_le_bytes(raw[32..36].try_into().unwrap()) as usize;
         let payload_off = u32::from_le_bytes(raw[36..40].try_into().unwrap()) as usize;
         let total_f = u32::from_le_bytes(raw[40..44].try_into().unwrap()) as usize;
@@ -337,6 +511,140 @@ mod tests {
         assert_eq!(raw.len(), payload_off + (total_f + total_t) * 8);
         assert!(total_f >= 150 * FRAME_PAIR_SCALAR_COUNT);
         assert!(total_t >= 150 * TELEMETRY_SAMPLE_SCALAR_COUNT);
+
+        let meta: serde_json::Value = serde_json::from_slice(
+            &raw[EPISODE_BUNDLE_HEADER_BYTES..EPISODE_BUNDLE_HEADER_BYTES + meta_len],
+        )
+        .expect("dynamic meta JSON");
+        let tracks = meta["tracks"].as_array().unwrap();
+        assert_eq!(tracks.len(), 2);
+        assert_eq!(tracks[0]["sampleCount"], tracks[1]["sampleCount"]);
+        assert!(tracks[0]["terminationKind"].as_str().is_some());
+    }
+
+    #[test]
+    fn desktop_evaluate_feasibility_and_slices_covers_feasible_infeasible_and_l1_reject() {
+        let feasible_req = r#"{
+          "input": {
+            "vehicle": {},
+            "setup": {},
+            "boundary": { "speedKph": 200, "targetLatG": 1.5, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+            "excitation": null
+          },
+          "parameterRanges": [
+            { "path": "setup.torsionRateF", "min": 900, "max": 2600 },
+            { "path": "boundary.targetLatG", "min": -5.0, "max": 5.0 }
+          ]
+        }"#;
+        let report = evaluate_feasibility_and_slices_from_json(feasible_req)
+            .expect("feasible request succeeds");
+        assert!(report.feasible);
+        assert!(report.violations.is_empty());
+        assert_eq!(report.slices.len(), 2);
+        assert!(!report.slices[0].intervals.is_empty());
+        assert!(!report.slices[1].intervals.is_empty());
+
+        let infeasible_req = r#"{
+          "input": {
+            "vehicle": {},
+            "setup": {},
+            "boundary": { "speedKph": 200, "targetLatG": 9.5, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+            "excitation": null
+          },
+          "parameterRanges": [
+            { "path": "boundary.targetLatG", "min": 0.0, "max": 10.0 }
+          ]
+        }"#;
+        let bad_report = evaluate_feasibility_and_slices_from_json(infeasible_req)
+            .expect("infeasible request returns report");
+        assert!(!bad_report.feasible);
+        assert!(!bad_report.violations.is_empty());
+        assert_eq!(bad_report.slices.len(), 1);
+        assert!(bad_report.slices[0].best_approach_value.is_finite());
+
+        let bad_l1 = r#"{
+          "input": { "vehicle": { "dryMass": -10 } },
+          "parameterRanges": []
+        }"#;
+        assert_eq!(
+            evaluate_feasibility_and_slices_from_json(bad_l1)
+                .unwrap_err()
+                .code,
+            "E_BAD_CONFIG"
+        );
+
+        let bad_range = r#"{
+          "input": {},
+          "parameterRanges": [{ "path": "setup.fuelMass", "min": 50, "max": 10 }]
+        }"#;
+        assert_eq!(
+            evaluate_feasibility_and_slices_from_json(bad_range)
+                .unwrap_err()
+                .code,
+            "E_BAD_CONFIG"
+        );
+    }
+
+    #[test]
+    fn desktop_fs01rpl6_export_decode_roundtrip_and_rejects_legacy_rpl5() {
+        let export_req = r#"{
+          "input": {
+            "vehicle": {},
+            "setup": { "torsionRateF": 1500, "torsionRateR": 1750 },
+            "boundary": { "speedKph": 140, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+            "excitation": {
+              "domain": "time_t",
+              "span": 0.6,
+              "road": {
+                "dispatchMode": "all",
+                "corners": [
+                  { "keyframes": [{ "x": 0.1, "y": 0 }, { "x": 0.35, "y": 0 }], "segments": [{ "kind": "bump", "amplitude": 15 }], "clampOutside": false },
+                  { "keyframes": [{ "x": 0.1, "y": 0 }, { "x": 0.35, "y": 0 }], "segments": [{ "kind": "bump", "amplitude": 15 }], "clampOutside": false },
+                  { "keyframes": [{ "x": 0.1, "y": 0 }, { "x": 0.35, "y": 0 }], "segments": [{ "kind": "bump", "amplitude": 15 }], "clampOutside": false },
+                  { "keyframes": [{ "x": 0.1, "y": 0 }, { "x": 0.35, "y": 0 }], "segments": [{ "kind": "bump", "amplitude": 15 }], "clampOutside": false }
+                ]
+              },
+              "grip": null,
+              "aero": null,
+              "driver": null
+            }
+          },
+          "stepHz": 500,
+          "seed": 7,
+          "format": "fs01replay",
+          "compression": "none"
+        }"#;
+
+        let container = export_episode_replay_v6_raw_bytes(export_req)
+            .expect("export FS01RPL6 container");
+        assert_eq!(&container[0..8], &FS01_REPLAY_MAGIC);
+        assert!(validate_replay_magic(&container).is_ok());
+
+        let decoded_bundle = decode_episode_replay_v6_raw_bytes(&container, 77)
+            .expect("decode FS01RPL6 container to FS02 v2");
+        assert_eq!(&decoded_bundle[0..4], &EPISODE_BUNDLE_MAGIC);
+        assert_eq!(
+            u32::from_le_bytes(decoded_bundle[4..8].try_into().unwrap()),
+            EPISODE_BUNDLE_VERSION
+        );
+        let flags = u32::from_le_bytes(decoded_bundle[28..32].try_into().unwrap());
+        assert_ne!(flags & EPISODE_BUNDLE_FLAG_IMPORTED_FILE, 0);
+        let meta_len = u32::from_le_bytes(decoded_bundle[32..36].try_into().unwrap()) as usize;
+        let meta: serde_json::Value = serde_json::from_slice(
+            &decoded_bundle[EPISODE_BUNDLE_HEADER_BYTES..EPISODE_BUNDLE_HEADER_BYTES + meta_len],
+        )
+        .expect("decoded bundle meta");
+        assert_eq!(meta["episodeEpoch"].as_f64(), Some(77.0));
+        assert_eq!(meta["sourceKind"], "imported-file");
+
+        let mut legacy = container.clone();
+        legacy[7] = b'5';
+        assert_eq!(
+            decode_episode_replay_v6_raw_bytes(&legacy, 1)
+                .unwrap_err()
+                .code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
     }
 
     #[test]

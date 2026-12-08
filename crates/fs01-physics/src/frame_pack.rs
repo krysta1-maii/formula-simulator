@@ -399,10 +399,21 @@ pub fn write_frame_words_into(
         .into_iter()
         .enumerate()
     {
+        let right_design = &reference.suspension.corners[right].design;
         let (rate, lever_m, default_r_arm, default_s_th) = if axle == 0 {
-            (reference.arb_rate.front, 0.105, 0.039_446, 9.696_1)
+            (
+                reference.arb_rate.front,
+                right_design.arb_arm_length,
+                0.039_446,
+                right_design.nominal_rocker_gain,
+            )
         } else {
-            (reference.arb_rate.rear, 0.135, 0.040_249, 9.762_1)
+            (
+                reference.arb_rate.rear,
+                right_design.arb_arm_length,
+                0.040_249,
+                right_design.nominal_rocker_gain,
+            )
         };
         core[114 + axle] = (core[70 + right] - core[70 + left]) * RAD;
         core[116 + axle] = arb_virtual_work_torque(
@@ -420,12 +431,12 @@ pub fn write_frame_words_into(
     let raw_level = if evaluation.aero.enabled && evaluation.aero.aero_level.is_finite() {
         evaluation.aero.aero_level
     } else {
-        reference.source.aero_level
+        reference.input.setup.aero_level
     };
     let raw_balance = if evaluation.aero.enabled && evaluation.aero.aero_balance_pct.is_finite() {
         evaluation.aero.aero_balance_pct
     } else {
-        reference.source.aero_balance
+        reference.input.setup.aero_balance
     };
     let level = (scalar::clamp(raw_level, 0.0, 160.0) - 65.0) / 100.0;
     let balance = (scalar::clamp(raw_balance, 20.0, 75.0) - 44.0) / 100.0;
@@ -568,7 +579,6 @@ mod tests {
         FRAME_PAIR_BYTES, FRAME_PAIR_SCALAR_COUNT,
     };
     use crate::{
-        config::{Regime, RigConfigV3, Venue},
         dynamics::{Sim, SIM_DT},
         replay::RevisionToken,
     };
@@ -749,7 +759,7 @@ mod tests {
 
     #[test]
     fn real_sim_evaluation_drives_header_body_and_every_corner() {
-        let mut sim = Sim::new(RigConfigV3::default().to_flat_v08());
+        let mut sim = Sim::new(crate::config::PhysicsInputV1::default());
         let evaluation = sim.capture_committed();
         let revisions = RevisionToken {
             geometry_revision: 7,
@@ -855,15 +865,11 @@ mod tests {
 
     #[test]
     fn stepped_frame_uses_committed_state_and_overwrites_reused_storage() {
-        let mut config = RigConfigV3::default();
-        config.condition.venue = Venue::ProvingGround;
-        config.condition.regime = Regime::Cruise;
-        config.condition.speed_kph = 180.0;
-        config.condition.speed_hold = true;
-        config.input.steer_deg = 3.0;
-        config.input.throttle = 0.4;
-        let mut sim = Sim::new(config.to_flat_v08());
-        sim.apply_input(config.input);
+        let mut input = crate::config::PhysicsInputV1::default();
+        input.boundary.speed_kph = 180.0;
+        input.boundary.speed_hold = true;
+        let mut sim = Sim::new(input);
+        sim.set_manual_controls(Some(3.0), Some(0.4), None);
         let evaluation = sim.step(SIM_DT);
         let initial = write_frame(&sim, &evaluation, 1, RevisionToken::default(), true);
         let mut reused = FramePair::default();
@@ -894,16 +900,16 @@ mod tests {
 
     #[test]
     fn flap_feedback_is_derived_from_the_active_setup() {
-        let mut config = RigConfigV3::default();
+        let mut input = crate::config::PhysicsInputV1::default();
         let baseline = {
-            let mut sim = Sim::new(config.to_flat_v08());
+            let mut sim = Sim::new(input.clone());
             let evaluation = sim.capture_committed();
             write_frame(&sim, &evaluation, 0, RevisionToken::default(), false)
         };
-        config.setup.aero_level = 90.0;
-        config.setup.aero_balance = 50.0;
+        input.setup.aero_level = 90.0;
+        input.setup.aero_balance = 50.0;
         let changed = {
-            let mut sim = Sim::new(config.to_flat_v08());
+            let mut sim = Sim::new(input);
             let evaluation = sim.capture_committed();
             write_frame(&sim, &evaluation, 0, RevisionToken::default(), false)
         };
@@ -925,10 +931,8 @@ mod tests {
 
     #[test]
     fn write_frame_words_into_matches_to_words_and_pair_words_bitwise() {
-        let mut config = RigConfigV3::default();
-        config.input.steer_deg = 2.0;
-        let mut sim = Sim::new(config.to_flat_v08());
-        sim.apply_input(config.input);
+        let mut sim = Sim::new(crate::config::PhysicsInputV1::default());
+        sim.set_manual_controls(Some(2.0), None, None);
         let eval = sim.step(SIM_DT);
         let revs = RevisionToken {
             geometry_revision: 3,

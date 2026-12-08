@@ -1,4 +1,4 @@
-use crate::config::{FlatStateV08, DEG, GRAVITY, RAD};
+use crate::config::{BoundaryConditionV1, DEG, GRAVITY, RAD};
 use fs01_math::{scalar, Quat, Scalar, Vec3};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -16,9 +16,9 @@ pub struct RoadFrame {
     pub friction_demand: Scalar,
 }
 
-pub fn compute_road_frame(source: &FlatStateV08) -> RoadFrame {
-    let slope = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), source.slope * DEG);
-    let bank = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), source.bank * DEG);
+pub fn compute_road_frame_angles(slope_deg: Scalar, bank_deg: Scalar) -> RoadFrame {
+    let slope = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), slope_deg * DEG);
+    let bank = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), bank_deg * DEG);
     let q = slope.multiply(bank);
     let forward = Vec3::new(1.0, 0.0, 0.0).apply_quat(q);
     let normal = Vec3::new(0.0, 1.0, 0.0).apply_quat(q);
@@ -39,4 +39,8 @@ pub fn compute_road_frame(source: &FlatStateV08) -> RoadFrame {
         sin_beta: scalar::sin(beta),
         friction_demand: scalar::tan(beta),
     }
+}
+
+pub fn compute_road_frame(boundary: &BoundaryConditionV1) -> RoadFrame {
+    compute_road_frame_angles(boundary.slope_deg, boundary.bank_deg)
 }

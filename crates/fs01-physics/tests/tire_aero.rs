@@ -1,7 +1,7 @@
 use fs01_math::{scalar, Quat, Vec3};
 use fs01_physics::{
-    aero::{config_from_source, evaluate as evaluate_aero},
-    config::{FlatStateV08, TireCompound},
+    aero::{config_from_input, evaluate as evaluate_aero},
+    config::{PhysicsInputV1, TireCompound},
     tire::{
         evaluate_corner, peak_force, TireParams, TireStatus, COMPOUNDS, TIRE_V_EPS, TIRE_WIDTH_REF,
     },
@@ -201,13 +201,11 @@ fn all_compounds_keep_load_sensitivity_and_tire_width_reference() {
 
 #[test]
 fn aero_zero_wing_level_retains_base_drag_and_heave_has_no_airspeed() {
-    let source = FlatStateV08 {
-        aero_level: 0.0,
-        ..FlatStateV08::default()
-    };
-    let config = config_from_source(&source, source.wheelbase);
+    let mut input = PhysicsInputV1::default();
+    input.setup.aero_level = 0.0;
+    let config = config_from_input(&input, 3.4);
     assert_eq!(config.cl_a, 0.0);
-    assert_eq!(config.cd_a, source.aero_ref_cd_a * 0.55);
+    assert_eq!(config.cd_a, input.vehicle.aero_ref_cd_a * 0.55);
     let result = evaluate_aero(
         Some(&config),
         Vec3::zero(),
@@ -234,12 +232,12 @@ fn aero_zero_wing_level_retains_base_drag_and_heave_has_no_airspeed() {
 
 #[test]
 fn aero_balance_cop_and_moment_bucket_inputs_keep_their_distinct_roles() {
-    let source = FlatStateV08::default();
-    let config = config_from_source(&source, source.wheelbase);
+    let input = PhysicsInputV1::default();
+    let config = config_from_input(&input, 3.4);
     assert!((config.cl_a - 2.34).abs() <= 1e-15);
-    assert_eq!(config.cd_a, source.aero_ref_cd_a * (0.55 + 0.45 * 0.65));
+    assert_eq!(config.cd_a, input.vehicle.aero_ref_cd_a * (0.55 + 0.45 * 0.65));
     assert_eq!(config.front_share, 0.44);
-    assert_eq!(config.x_cop, (0.44 - 0.5) * source.wheelbase);
+    assert_eq!(config.x_cop, (0.44 - 0.5) * 3.4);
 
     let cg = Vec3::new(0.2, 0.35, -0.1);
     let yaw = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 0.3);

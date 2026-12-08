@@ -13,7 +13,7 @@ use crate::{
 
 #[cfg(feature = "wire")]
 use crate::{
-    json_lite::JsonWriter, replay::RevisionToken, selftest::SelfTestReport,
+    json_lite::JsonWriter, selftest::SelfTestReport,
     suspension::kinematics_sweep,
 };
 
@@ -368,10 +368,21 @@ pub fn write_telemetry_sample_into(
         .into_iter()
         .enumerate()
     {
+        let right_design = &reference.suspension.corners[right].design;
         let (rate, lever_m, default_r_arm, default_s_th) = if axle == 0 {
-            (reference.arb_rate.front, 0.105, 0.039_446, 9.696_1)
+            (
+                reference.arb_rate.front,
+                right_design.arb_arm_length,
+                0.039_446,
+                right_design.nominal_rocker_gain,
+            )
         } else {
-            (reference.arb_rate.rear, 0.135, 0.040_249, 9.762_1)
+            (
+                reference.arb_rate.rear,
+                right_design.arb_arm_length,
+                0.040_249,
+                right_design.nominal_rocker_gain,
+            )
         };
         out[76 + axle] = arb_virtual_work_torque(
             rate,
@@ -398,7 +409,7 @@ pub fn write_telemetry_sample_into(
         rear_usage,
     });
 
-    let exc_active = sim.excitation.is_some() || sim.program_is_active();
+    let exc_active = sim.program_is_active();
     let flags = u32::from(bottomed)
         | (u32::from(lifted) << 1)
         | (u32::from(exc_active) << 2)
@@ -654,9 +665,9 @@ pub fn active_brake_state(sim: &Sim, evaluation: &Evaluation) -> (bool, bool) {
             if ps.active { ps.brake } else { None }
         })
         .unwrap_or_else(|| {
-            evaluation
-                .maneuver_controls
-                .map_or(sim.driver_input.brake, |controls| controls.brake)
+            sim.step_override
+                .and_then(|ov| ov.brake)
+                .unwrap_or(sim.driver_input.brake)
         });
     let brake_cmd = if brake_cmd_raw.is_finite() {
         brake_cmd_raw
@@ -1023,6 +1034,17 @@ pub fn write_static_features_json(w: &mut JsonWriter, sim: &Sim) {
     w.begin_obj();
     w.fields_f64("front,rear", &[sf.damping_ratio.front, sf.damping_ratio.rear]);
     w.end_obj();
+    w.key("wheelRateNPerMm");
+    w.begin_obj();
+    w.fields_f64(
+        "front,rear",
+        &[sf.wheel_rate_n_per_mm.front, sf.wheel_rate_n_per_mm.rear],
+    );
+    w.end_obj();
+    w.key("motionRatio");
+    w.begin_obj();
+    w.fields_f64("front,rear", &[sf.motion_ratio.front, sf.motion_ratio.rear]);
+    w.end_obj();
     w.key("rideHeightStaticMm");
     w.begin_obj();
     w.fields_f64(
@@ -1035,6 +1057,20 @@ pub fn write_static_features_json(w: &mut JsonWriter, sim: &Sim) {
     w.fields_f64(
         "front,rear",
         &[sf.bump_stop_gap_mm.front, sf.bump_stop_gap_mm.rear],
+    );
+    w.end_obj();
+    w.key("staticCamberDeg");
+    w.begin_obj();
+    w.fields_f64(
+        "front,rear",
+        &[sf.static_camber_deg.front, sf.static_camber_deg.rear],
+    );
+    w.end_obj();
+    w.key("staticToeDeg");
+    w.begin_obj();
+    w.fields_f64(
+        "front,rear",
+        &[sf.static_toe_deg.front, sf.static_toe_deg.rear],
     );
     w.end_obj();
     w.key("levelLoads");
@@ -1098,21 +1134,13 @@ fn write_test_group(
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn write_self_test_report_json(
     w: &mut JsonWriter,
-    revisions: RevisionToken,
-    physics_hash_hex: &str,
+    input_hash_hex: &str,
     report: &SelfTestReport,
 ) {
     let passed = report.passed();
     let total = report.total();
     w.begin_obj();
-    w.key("revisions");
-    w.begin_obj();
-    w.fields_u64(
-        "geometryRevision,setupRevision",
-        &[revisions.geometry_revision, revisions.setup_revision],
-    );
-    w.end_obj();
-    w.field_str("physicsConfigHash", physics_hash_hex);
+    w.field_str("inputHash", input_hash_hex);
     w.fields_u64(
         "total,passed,staticCount,dynamicCount",
         &[total as u64, passed as u64, 14, 16],

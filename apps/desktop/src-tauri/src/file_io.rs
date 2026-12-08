@@ -2,6 +2,7 @@ use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
+use fs01_physics::replay::{FS01_REPLAY_MAGIC, FS01_REPLAY_MAX_UNCOMPRESSED_BYTES};
 use serde::Serialize;
 use tauri::ipc::{InvokeBody, Request, Response};
 use tauri::AppHandle;
@@ -9,10 +10,9 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::error::DesktopError;
 
-const MAX_REPLAY_BYTES: usize = 64 * 1024 * 1024;
+const MAX_REPLAY_BYTES: usize = FS01_REPLAY_MAX_UNCOMPRESSED_BYTES;
 const MAX_SETUP_JSON_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
-const FS01_REPLAY_MAGIC: &[u8; 8] = b"FS01RPL5";
 const GZIP_MAGIC: &[u8; 2] = &[0x1f, 0x8b];
 const PNG_MAGIC: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 
@@ -132,11 +132,11 @@ pub fn validate_replay_magic(bytes: &[u8]) -> Result<(), DesktopError> {
             "replay file exceeds 64 MiB uncompressed limit",
         ));
     }
-    let is_raw = bytes.len() >= FS01_REPLAY_MAGIC.len() && &bytes[..8] == FS01_REPLAY_MAGIC;
+    let is_raw = bytes.len() >= FS01_REPLAY_MAGIC.len() && bytes[..8] == FS01_REPLAY_MAGIC;
     let is_gzip = bytes.len() >= GZIP_MAGIC.len() && &bytes[..2] == GZIP_MAGIC;
     if !is_raw && !is_gzip {
         return Err(DesktopError::replay_incompatible(
-            "invalid .fs01replay header (expected FS01RPL5 or gzip container)",
+            "invalid .fs01replay header (expected FS01RPL6 or gzip container)",
         ));
     }
     Ok(())
@@ -609,8 +609,12 @@ mod tests {
 
     #[test]
     fn validates_replay_magic_raw_and_gzip() {
-        assert!(validate_replay_magic(b"FS01RPL5payload").is_ok());
+        assert!(validate_replay_magic(b"FS01RPL6payload").is_ok());
         assert!(validate_replay_magic(&[0x1f, 0x8b, 0x08, 0x00]).is_ok());
+        assert_eq!(
+            validate_replay_magic(b"FS01RPL5payload").unwrap_err().code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
         assert_eq!(
             validate_replay_magic(b"PAR1parquet").unwrap_err().code,
             "E_REPLAY_INCOMPATIBLE"
@@ -771,13 +775,13 @@ mod tests {
     fn io05_write_file_atomic_preserves_original_sha256_on_mid_write_failure_and_cleans_temp() {
         let dir = tempfile::tempdir().expect("tempdir");
         let target = dir.path().join("archive.fs01replay");
-        let original = b"FS01RPL5-original-validated-replay-payload-0123456789";
+        let original = b"FS01RPL6-original-validated-replay-payload-0123456789";
         let initial_len = write_file_atomic(&target, original).expect("initial atomic write");
         assert_eq!(initial_len, original.len());
         let original_sha = sha256_bytes(&std::fs::read(&target).expect("read original"));
 
         let err = write_file_atomic_with(&target, |file| {
-            file.write_all(b"FS01RPL5-partial-corrupt-")
+            file.write_all(b"FS01RPL6-partial-corrupt-")
                 .map_err(|e| DesktopError::io(e.to_string()))?;
             file.flush().map_err(|e| DesktopError::io(e.to_string()))?;
             Err(DesktopError::io("simulated ENOSPC mid-write failure"))
@@ -796,7 +800,7 @@ mod tests {
             .collect();
         assert_eq!(entries, vec![String::from("archive.fs01replay")]);
 
-        let replacement = b"FS01RPL5-new-replacement-payload-abcdef";
+        let replacement = b"FS01RPL6-new-replacement-payload-abcdef";
         let new_len = write_file_atomic(&target, replacement).expect("atomic overwrite");
         assert_eq!(new_len, replacement.len());
         let after_ok = std::fs::read(&target).expect("read overwritten");

@@ -1,6 +1,6 @@
 use fs01_math::{scalar, Quat, Scalar, Vec3};
 
-use crate::config::FlatStateV08;
+use crate::config::PhysicsInputV1;
 
 pub const AERO_RHO: Scalar = 1.225;
 pub const AERO_BASE_DRAG_SHARE: Scalar = 0.55;
@@ -94,28 +94,20 @@ impl AeroResult {
 
 #[must_use]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub fn config_from_source(source: &FlatStateV08, wheelbase: Scalar) -> AeroConfig {
-    let ref_cl_a = scalar::clamp(
-        if source.aero_ref_cl_a.is_finite() {
-            source.aero_ref_cl_a
-        } else {
-            3.60
-        },
-        1.0,
-        6.0,
-    );
-    let ref_cd_a = scalar::clamp(
-        if source.aero_ref_cd_a.is_finite() {
-            source.aero_ref_cd_a
-        } else {
-            1.10
-        },
-        0.4,
-        2.0,
-    );
+pub fn config_from_input(input: &PhysicsInputV1, wheelbase: Scalar) -> AeroConfig {
+    let ref_cl_a = if input.vehicle.aero_ref_cl_a.is_finite() {
+        scalar::js_max(0.0, input.vehicle.aero_ref_cl_a)
+    } else {
+        3.60
+    };
+    let ref_cd_a = if input.vehicle.aero_ref_cd_a.is_finite() {
+        scalar::js_max(0.0, input.vehicle.aero_ref_cd_a)
+    } else {
+        1.10
+    };
     let aero_level = scalar::clamp(
-        if source.aero_level.is_finite() {
-            source.aero_level
+        if input.setup.aero_level.is_finite() {
+            input.setup.aero_level
         } else {
             65.0
         },
@@ -123,16 +115,16 @@ pub fn config_from_source(source: &FlatStateV08, wheelbase: Scalar) -> AeroConfi
         100.0,
     );
     let aero_balance_pct = scalar::clamp(
-        if source.aero_balance.is_finite() {
-            source.aero_balance
+        if input.setup.aero_balance.is_finite() {
+            input.setup.aero_balance
         } else {
             44.0
         },
         38.0,
         52.0,
     );
-    let h_cg = if source.cg_height.is_finite() {
-        source.cg_height
+    let h_cg = if input.effective_cg_height().is_finite() {
+        input.effective_cg_height()
     } else {
         0.30
     };

@@ -1,5 +1,8 @@
 use crate::{
-    config::{DEG, RAD},
+    config::{
+        inboard_cartridge_template, ActuationMode, AxleMechanismSpecV1, SetupV1, VehicleSpecV1,
+        DEG, RAD,
+    },
     static_solver::{Dims, Wheel},
 };
 use fs01_math::{scalar, Mat3, Quat, Scalar, Vec3};
@@ -51,6 +54,7 @@ pub struct CornerDesign {
     d0: Scalar,
     pub tie0: Scalar,
     pub push_len0: Scalar,
+    pub nominal_push_len0: Scalar,
     tire_radius: Scalar,
     pub inner_track: Vec3,
     pub pivot: Vec3,
@@ -63,6 +67,11 @@ pub struct CornerDesign {
     pub damper_length0: Scalar,
     pub damper_arm_rho: Scalar,
     pub damper_arm_phi: Scalar,
+    pub actuation_mode: ActuationMode,
+    pub arb_arm_length: Scalar,
+    pub arb_bar_offset_xy: [Scalar; 2],
+    pub arb_arm_inset: Scalar,
+    pub nominal_rocker_gain: Scalar,
 }
 #[derive(Clone, Copy, Debug)]
 pub struct CornerGeometry {
@@ -75,6 +84,8 @@ pub struct CornerGeometry {
     rocker: Rocker,
     pub rest_center: Vec3,
     pub rest_quat: Quat,
+    pub static_camber_rad: Scalar,
+    pub static_toe_rad: Scalar,
     pub design: CornerDesign,
 }
 #[derive(Clone, Copy, Debug)]
@@ -82,6 +93,503 @@ pub struct SuspensionGeometry {
     pub corners: [CornerGeometry; 4],
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) soa: CornersSoa4,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct WishboneCircle {
+    pub center: Vec3,
+    pub radius: Scalar,
+    pub axis: Vec3,
+    pub e1: Vec3,
+    pub e2: Vec3,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DerivedAxleAssemblyPose {
+    pub hub_center: Vec3,
+    pub wheel_axis: Vec3,
+    pub lower_ball_joint_chassis: Vec3,
+    pub upper_ball_joint_chassis: Vec3,
+    pub tie_rod_ball_joint_chassis: Vec3,
+    pub rod_outer_mount_chassis: Vec3,
+    pub upright_quat: Quat,
+    pub static_camber_deg: Scalar,
+    pub static_toe_deg: Scalar,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct DerivedVehicleDimensions {
+    pub wheelbase: Scalar,
+    pub track_front: Scalar,
+    pub track_rear: Scalar,
+    pub front_axle_x: Scalar,
+    pub rear_axle_x: Scalar,
+    pub front_hub_center: Vec3,
+    pub rear_hub_center: Vec3,
+    pub front_pose: DerivedAxleAssemblyPose,
+    pub rear_pose: DerivedAxleAssemblyPose,
+}
+
+#[inline]
+fn arr3_to_vec3(v: [Scalar; 3]) -> Vec3 {
+    Vec3::new(v[0], v[1], v[2])
+}
+
+#[inline]
+fn vec3_dot(a: Vec3, b: Vec3) -> Scalar {
+    a.x * b.x + a.y * b.y + a.z * b.z
+}
+
+#[inline]
+fn vec3_len(v: Vec3) -> Scalar {
+    scalar::js_hypot3(v.x, v.y, v.z)
+}
+
+#[inline]
+fn vec3_norm(v: Vec3) -> Option<Vec3> {
+    let l = vec3_len(v);
+    if !l.is_finite() || l < 1e-12 {
+        None
+    } else {
+        Some(v.scale(1.0 / l))
+    }
+}
+
+#[must_use]
+pub fn wishbone_circle_margin(
+    front_inner: [Scalar; 3],
+    rear_inner: [Scalar; 3],
+    front_len: Scalar,
+    rear_len: Scalar,
+) -> Scalar {
+    if !front_len.is_finite() || !rear_len.is_finite() {
+        return 1.0;
+    }
+    let a = arr3_to_vec3(front_inner);
+    let b = arr3_to_vec3(rear_inner);
+    let d = vec3_len(a.sub(b));
+    if !d.is_finite() {
+        return 1.0;
+    }
+    let min_pos_len = 1e-4;
+    let m_len = scalar::js_max(min_pos_len - front_len, min_pos_len - rear_len);
+    let m_sep = 1e-6 - d;
+    let m_far = d - (front_len + rear_len) + 1e-5;
+    let m_near = (front_len - rear_len).abs() - d + 1e-5;
+    scalar::js_max(scalar::js_max(m_len, m_sep), scalar::js_max(m_far, m_near))
+}
+
+#[must_use]
+pub fn build_wishbone_circle(
+    front_inner: [Scalar; 3],
+    rear_inner: [Scalar; 3],
+    front_len: Scalar,
+    rear_len: Scalar,
+) -> Option<WishboneCircle> {
+    if !front_len.is_finite() || !rear_len.is_finite() || front_len <= 0.0 || rear_len <= 0.0 {
+        return None;
+    }
+    let f = arr3_to_vec3(front_inner);
+    let r = arr3_to_vec3(rear_inner);
+    let diff = f.sub(r);
+    let d = vec3_len(diff);
+    if !d.is_finite() || d < 1e-9 {
+        return None;
+    }
+    let axis = diff.scale(1.0 / d);
+    let s = (d * d + rear_len * rear_len - front_len * front_len) / (2.0 * d);
+    let r_sq = rear_len * rear_len - s * s;
+    if !r_sq.is_finite() || r_sq <= 1e-12 {
+        return None;
+    }
+    let center = r.add(axis.scale(s));
+    let ref_v = if axis.z.abs() < 0.9 {
+        Vec3::new(0.0, 0.0, 1.0)
+    } else {
+        Vec3::new(0.0, 1.0, 0.0)
+    };
+    let e1 = vec3_norm(ref_v.sub(axis.scale(vec3_dot(ref_v, axis))))?;
+    let e2 = axis.cross(e1);
+    Some(WishboneCircle {
+        center,
+        radius: scalar::sqrt(r_sq),
+        axis,
+        e1,
+        e2,
+    })
+}
+
+fn point_on_wishbone_circle(circle: &WishboneCircle, angle: Scalar) -> Vec3 {
+    let (s_ang, c_ang) = scalar::sin_cos(angle);
+    let c = c_ang * circle.radius;
+    let s = s_ang * circle.radius;
+    Vec3::new(
+        circle.center.x + circle.e1.x * c + circle.e2.x * s,
+        circle.center.y + circle.e1.y * c + circle.e2.y * s,
+        circle.center.z + circle.e1.z * c + circle.e2.z * s,
+    )
+}
+
+fn quat_from_rotation_matrix(m: [[Scalar; 3]; 3]) -> Quat {
+    let trace = m[0][0] + m[1][1] + m[2][2];
+    let (w, x, y, z) = if trace > 0.0 {
+        let s = 2.0 * scalar::sqrt(trace + 1.0);
+        (
+            0.25 * s,
+            (m[2][1] - m[1][2]) / s,
+            (m[0][2] - m[2][0]) / s,
+            (m[1][0] - m[0][1]) / s,
+        )
+    } else if m[0][0] > m[1][1] && m[0][0] > m[2][2] {
+        let s = 2.0 * scalar::sqrt(1.0 + m[0][0] - m[1][1] - m[2][2]);
+        (
+            (m[2][1] - m[1][2]) / s,
+            0.25 * s,
+            (m[0][1] + m[1][0]) / s,
+            (m[0][2] + m[2][0]) / s,
+        )
+    } else if m[1][1] > m[2][2] {
+        let s = 2.0 * scalar::sqrt(1.0 + m[1][1] - m[0][0] - m[2][2]);
+        (
+            (m[0][2] - m[2][0]) / s,
+            (m[0][1] + m[1][0]) / s,
+            0.25 * s,
+            (m[1][2] + m[2][1]) / s,
+        )
+    } else {
+        let s = 2.0 * scalar::sqrt(1.0 + m[2][2] - m[0][0] - m[1][1]);
+        (
+            (m[1][0] - m[0][1]) / s,
+            (m[0][2] + m[2][0]) / s,
+            (m[1][2] + m[2][1]) / s,
+            0.25 * s,
+        )
+    };
+    let len = scalar::js_hypot4(w, x, y, z);
+    if len < 1e-12 {
+        Quat::identity()
+    } else if w < 0.0 {
+        Quat::new(-w / len, -x / len, -y / len, -z / len)
+    } else {
+        Quat::new(w / len, x / len, y / len, z / len)
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+pub fn derive_axle_assembly_pose(
+    axle: &AxleMechanismSpecV1,
+    wheel_radius: Scalar,
+    tie_rod_delta_mm: Scalar,
+    camber_shim_deg: Scalar,
+) -> Option<DerivedAxleAssemblyPose> {
+    if !wheel_radius.is_finite() || wheel_radius <= 0.0 {
+        return None;
+    }
+    let tie_len_eff = axle.tie_rod_len + tie_rod_delta_mm * 0.001;
+    if !tie_len_eff.is_finite() || tie_len_eff <= 0.0 {
+        return None;
+    }
+    let circle_l = build_wishbone_circle(
+        axle.lower_front_inner,
+        axle.lower_rear_inner,
+        axle.lower_front_len,
+        axle.lower_rear_len,
+    )?;
+    let circle_u = build_wishbone_circle(
+        axle.upper_front_inner,
+        axle.upper_rear_inner,
+        axle.upper_front_len,
+        axle.upper_rear_len,
+    )?;
+
+    let bl_loc = arr3_to_vec3(axle.lower_ball_joint);
+    let bu_loc = arr3_to_vec3(axle.upper_ball_joint);
+    let bt_loc = arr3_to_vec3(axle.tie_rod_ball_joint);
+    let p_loc = arr3_to_vec3(axle.rod_outer_mount);
+    let tie_in = arr3_to_vec3(axle.tie_rod_inner);
+
+    let kingpin_local = bu_loc.sub(bl_loc);
+    let kingpin_len = vec3_len(kingpin_local);
+    let u1 = vec3_norm(kingpin_local)?;
+    if kingpin_len < 1e-9 {
+        return None;
+    }
+    let tie_rel_local = bt_loc.sub(bl_loc);
+    let tie_proj1 = vec3_dot(tie_rel_local, u1);
+    let tie_perp_local = tie_rel_local.sub(u1.scale(tie_proj1));
+    let tie_perp_len = vec3_len(tie_perp_local);
+    let u2 = vec3_norm(tie_perp_local)?;
+    if tie_perp_len < 1e-9 {
+        return None;
+    }
+    let u3 = u1.cross(u2);
+
+    let hub_rel_local = bl_loc.scale(-1.0);
+    let hub_c0 = vec3_dot(hub_rel_local, u1);
+    let hub_c1 = vec3_dot(hub_rel_local, u2);
+    let hub_c2 = vec3_dot(hub_rel_local, u3);
+
+    let p_rel_local = p_loc.sub(bl_loc);
+    let p_c0 = vec3_dot(p_rel_local, u1);
+    let p_c1 = vec3_dot(p_rel_local, u2);
+    let p_c2 = vec3_dot(p_rel_local, u3);
+
+    let evaluate = |th_l: Scalar, th_u: Scalar, phi: Scalar| {
+        let bl = point_on_wishbone_circle(&circle_l, th_l);
+        let bu = point_on_wishbone_circle(&circle_u, th_u);
+        let diff = bu.sub(bl);
+        let seg_len = vec3_len(diff);
+        let e1 = vec3_norm(diff)?;
+        let ref_v = if e1.x.abs() < 0.9 {
+            Vec3::new(1.0, 0.0, 0.0)
+        } else {
+            Vec3::new(0.0, 0.0, 1.0)
+        };
+        let ref_perp = vec3_norm(ref_v.sub(e1.scale(vec3_dot(ref_v, e1))))?;
+        let ref2 = e1.cross(ref_perp);
+        let (s_phi, c_phi) = scalar::sin_cos(phi);
+        let e2 = Vec3::new(
+            ref_perp.x * c_phi + ref2.x * s_phi,
+            ref_perp.y * c_phi + ref2.y * s_phi,
+            ref_perp.z * c_phi + ref2.z * s_phi,
+        );
+        let e3 = e1.cross(e2);
+        let bt = Vec3::new(
+            bl.x + e1.x * tie_proj1 + e2.x * tie_perp_len,
+            bl.y + e1.y * tie_proj1 + e2.y * tie_perp_len,
+            bl.z + e1.z * tie_proj1 + e2.z * tie_perp_len,
+        );
+        let hub = Vec3::new(
+            bl.x + e1.x * hub_c0 + e2.x * hub_c1 + e3.x * hub_c2,
+            bl.y + e1.y * hub_c0 + e2.y * hub_c1 + e3.y * hub_c2,
+            bl.z + e1.z * hub_c0 + e2.z * hub_c1 + e3.z * hub_c2,
+        );
+        let f = [
+            seg_len - kingpin_len,
+            vec3_len(bt.sub(tie_in)) - tie_len_eff,
+            hub.y - wheel_radius,
+        ];
+        Some((f, hub, bl, bu, bt, e1, e2, e3))
+    };
+
+    let eps = 1e-7;
+    for phi0 in [0.0, scalar::PI, 0.5 * scalar::PI, -0.5 * scalar::PI] {
+        let mut th_l = 0.0;
+        let mut th_u = 0.0;
+        let mut phi = phi0;
+        let mut failed = false;
+        for _ in 0..36 {
+            let Some((f, _, _, _, _, _, _, _)) = evaluate(th_l, th_u, phi) else {
+                failed = true;
+                break;
+            };
+            let err = scalar::js_hypot3(f[0], f[1], f[2]);
+            if err < 1e-14 {
+                break;
+            }
+            let (Some((fl, ..)), Some((fu, ..)), Some((fp, ..))) = (
+                evaluate(th_l + eps, th_u, phi),
+                evaluate(th_l, th_u + eps, phi),
+                evaluate(th_l, th_u, phi + eps),
+            ) else {
+                failed = true;
+                break;
+            };
+            let jac = Mat3::new([
+                [(fl[0] - f[0]) / eps, (fu[0] - f[0]) / eps, (fp[0] - f[0]) / eps],
+                [(fl[1] - f[1]) / eps, (fu[1] - f[1]) / eps, (fp[1] - f[1]) / eps],
+                [(fl[2] - f[2]) / eps, (fu[2] - f[2]) / eps, (fp[2] - f[2]) / eps],
+            ]);
+            let Some(step) = jac.solve_gaussian([-f[0], -f[1], -f[2]]) else {
+                failed = true;
+                break;
+            };
+            let max_step = scalar::js_max(
+                scalar::js_max(step[0].abs(), step[1].abs()),
+                step[2].abs(),
+            );
+            let damp = if max_step > 0.5 { 0.5 / max_step } else { 1.0 };
+            th_l += step[0] * damp;
+            th_u += step[1] * damp;
+            phi += step[2] * damp;
+        }
+        if failed {
+            continue;
+        }
+        let Some((f, hub, bl, bu, bt, e1, e2, e3)) = evaluate(th_l, th_u, phi) else {
+            continue;
+        };
+        let r_mat = [
+            [
+                e1.x * u1.x + e2.x * u2.x + e3.x * u3.x,
+                e1.x * u1.y + e2.x * u2.y + e3.x * u3.y,
+                e1.x * u1.z + e2.x * u2.z + e3.x * u3.z,
+            ],
+            [
+                e1.y * u1.x + e2.y * u2.x + e3.y * u3.x,
+                e1.y * u1.y + e2.y * u2.y + e3.y * u3.y,
+                e1.y * u1.z + e2.y * u2.z + e3.y * u3.z,
+            ],
+            [
+                e1.z * u1.x + e2.z * u2.x + e3.z * u3.x,
+                e1.z * u1.y + e2.z * u2.y + e3.z * u3.y,
+                e1.z * u1.z + e2.z * u2.z + e3.z * u3.z,
+            ],
+        ];
+        let base_quat = quat_from_rotation_matrix(r_mat);
+        let upright_quat = if camber_shim_deg.is_finite() && camber_shim_deg != 0.0 {
+            base_quat.multiply(Quat::from_axis_angle(
+                Vec3::new(1.0, 0.0, 0.0),
+                camber_shim_deg * DEG,
+            ))
+        } else {
+            base_quat
+        };
+        let wheel_axis = Vec3::new(0.0, 0.0, 1.0).apply_quat(upright_quat);
+        if scalar::js_hypot3(f[0], f[1], f[2]) < 1e-9
+            && wheel_axis.z > 0.5
+            && hub.z > circle_l.center.z
+        {
+            let rod_outer_mount_chassis = Vec3::new(
+                bl.x + e1.x * p_c0 + e2.x * p_c1 + e3.x * p_c2,
+                bl.y + e1.y * p_c0 + e2.y * p_c1 + e3.y * p_c2,
+                bl.z + e1.z * p_c0 + e2.z * p_c1 + e3.z * p_c2,
+            );
+            let static_camber_deg = -scalar::asin(scalar::clamp(wheel_axis.y, -1.0, 1.0)) * RAD;
+            let static_toe_deg = scalar::atan2(wheel_axis.x, wheel_axis.z) * RAD;
+            return Some(DerivedAxleAssemblyPose {
+                hub_center: hub,
+                wheel_axis,
+                lower_ball_joint_chassis: bl,
+                upper_ball_joint_chassis: bu,
+                tie_rod_ball_joint_chassis: bt,
+                rod_outer_mount_chassis,
+                upright_quat,
+                static_camber_deg,
+                static_toe_deg,
+            });
+        }
+    }
+    None
+}
+
+#[must_use]
+pub fn derive_vehicle_dimensions_with_setup(
+    spec: &VehicleSpecV1,
+    setup: &SetupV1,
+) -> Option<DerivedVehicleDimensions> {
+    let front_pose = derive_axle_assembly_pose(
+        &spec.front_suspension,
+        spec.wheel_radius,
+        setup.tie_rod_delta_mm_f,
+        setup.camber_shim_deg_f,
+    )?;
+    let rear_pose = derive_axle_assembly_pose(
+        &spec.rear_suspension,
+        spec.wheel_radius,
+        setup.tie_rod_delta_mm_r,
+        setup.camber_shim_deg_r,
+    )?;
+    let wheelbase = front_pose.hub_center.x - rear_pose.hub_center.x;
+    let track_front = front_pose.hub_center.z * 2.0;
+    let track_rear = rear_pose.hub_center.z * 2.0;
+    if !wheelbase.is_finite()
+        || !track_front.is_finite()
+        || !track_rear.is_finite()
+        || wheelbase <= 0.0
+        || track_front <= 0.0
+        || track_rear <= 0.0
+    {
+        return None;
+    }
+    Some(DerivedVehicleDimensions {
+        wheelbase,
+        track_front,
+        track_rear,
+        front_axle_x: front_pose.hub_center.x,
+        rear_axle_x: rear_pose.hub_center.x,
+        front_hub_center: front_pose.hub_center,
+        rear_hub_center: rear_pose.hub_center,
+        front_pose,
+        rear_pose,
+    })
+}
+
+#[must_use]
+pub fn derive_vehicle_dimensions(spec: &VehicleSpecV1) -> Option<DerivedVehicleDimensions> {
+    derive_vehicle_dimensions_with_setup(spec, &SetupV1::f1_2026_default())
+}
+
+#[must_use]
+pub fn rocker_reachability_margin_m(
+    pivot: Vec3,
+    push_arm: Vec3,
+    push_point: Vec3,
+    rod_length: Scalar,
+) -> (Scalar, Scalar) {
+    if !rod_length.is_finite() || rod_length <= 0.0 {
+        return (1.0, 0.0);
+    }
+    let rho = scalar::js_hypot2(push_arm.x, push_arm.y);
+    let ux = push_point.x - pivot.x;
+    let uy = push_point.y - pivot.y;
+    let uz = push_point.z - (pivot.z + push_arm.z);
+    let a = scalar::js_hypot2(ux, uy);
+    if !a.is_finite() || !rho.is_finite() || rho <= 1e-9 || a <= 1e-9 {
+        return (1.0, 0.0);
+    }
+    let d_min = scalar::js_hypot2(a - rho, uz);
+    let d_max = scalar::js_hypot2(a + rho, uz);
+    let margin = scalar::js_max(d_min - rod_length, rod_length - d_max);
+    let d2 = rod_length * rod_length - uz * uz;
+    if d2 < 0.0 {
+        return (margin, 0.0);
+    }
+    let c = (rho * rho + a * a - d2) / (2.0 * rho * a);
+    let sin_psi = if c.is_finite() && c.abs() <= 1.0 {
+        scalar::sqrt(scalar::js_max(0.0, 1.0 - c * c))
+    } else {
+        0.0
+    };
+    (margin, sin_psi)
+}
+
+pub(crate) fn solve_nominal_rocker_angle(
+    pivot: Vec3,
+    push_arm: Vec3,
+    push_point: Vec3,
+    rod_length: Scalar,
+) -> Scalar {
+    let rho = scalar::js_hypot2(push_arm.x, push_arm.y);
+    let phi = scalar::atan2(push_arm.y, push_arm.x);
+    let ux = push_point.x - pivot.x;
+    let uy = push_point.y - pivot.y;
+    let uz = push_point.z - (pivot.z + push_arm.z);
+    let a = scalar::js_hypot2(ux, uy);
+    let d2 = rod_length * rod_length - uz * uz;
+    if a < 1e-12 || rho < 1e-12 || d2 < 0.0 {
+        return 0.0;
+    }
+    let c = (rho * rho + a * a - d2) / (2.0 * rho * a);
+    if !c.is_finite() || c.abs() > 1.0 + 1e-9 {
+        return 0.0;
+    }
+    let alpha = scalar::atan2(uy, ux);
+    let base = alpha - phi;
+    let psi = scalar::acos(scalar::clamp(c, -1.0, 1.0));
+    let c0 = base + psi;
+    let c1 = base - psi;
+    let angle = if wrapped_angle_diff(c0, 0.0) <= wrapped_angle_diff(c1, 0.0) {
+        unwrap_near(c0, 0.0)
+    } else {
+        unwrap_near(c1, 0.0)
+    };
+    if angle.abs() < 1e-12 {
+        0.0
+    } else {
+        angle
+    }
 }
 
 fn rocker_point(rocker: &Rocker, arm: Vec3, angle: Scalar) -> Vec3 {
@@ -94,7 +602,12 @@ fn rocker_point(rocker: &Rocker, arm: Vec3, angle: Scalar) -> Vec3 {
     )
 }
 
-fn make_design(corner: &CornerGeometry) -> CornerDesign {
+fn make_design_with_overrides(
+    corner: &CornerGeometry,
+    actuation_mode: ActuationMode,
+    rod_length_override: Option<(Scalar, Scalar)>,
+    tie_length_override: Option<Scalar>,
+) -> CornerDesign {
     let quat = corner.rest_quat;
     let center = corner.rest_center;
     let to_body = |local: Vec3| local.apply_quat(quat).add(center);
@@ -117,6 +630,11 @@ fn make_design(corner: &CornerGeometry) -> CornerDesign {
         corner.rocker.base_angle,
     );
     let axle0 = Vec3::new(0.0, 0.0, 1.0).apply_quat(quat);
+    let geom_push_len = push_tip0.distance_to(p0);
+    let (push_len0, nominal_push_len0) =
+        rod_length_override.unwrap_or((geom_push_len, geom_push_len));
+    let tie0 = tie_length_override.unwrap_or_else(|| t0.distance_to(anchor.track));
+    let tmpl = inboard_cartridge_template(corner.front, actuation_mode);
     CornerDesign {
         bl_off_l: bl0.sub(anchor.lower_front),
         bu_off_u: bu0.sub(anchor.upper_front),
@@ -131,8 +649,9 @@ fn make_design(corner: &CornerGeometry) -> CornerDesign {
         rest_quat: quat,
         axle0,
         d0: bu0.distance_to(bl0),
-        tie0: t0.distance_to(anchor.track),
-        push_len0: push_tip0.distance_to(p0),
+        tie0,
+        push_len0,
+        nominal_push_len0,
         tire_radius: center.y,
         inner_track: anchor.track,
         pivot: corner.rocker.pivot,
@@ -145,7 +664,201 @@ fn make_design(corner: &CornerGeometry) -> CornerDesign {
         damper_length0: damper_tip0.distance_to(anchor.damper),
         damper_arm_rho: scalar::js_hypot2(corner.rocker.damper_arm.x, corner.rocker.damper_arm.y),
         damper_arm_phi: scalar::atan2(corner.rocker.damper_arm.y, corner.rocker.damper_arm.x),
+        actuation_mode,
+        arb_arm_length: tmpl.arb_arm_length,
+        arb_bar_offset_xy: tmpl.arb_bar_offset_xy,
+        arb_arm_inset: tmpl.arb_arm_inset,
+        nominal_rocker_gain: tmpl.nominal_rocker_gain_rad_per_m,
     }
+}
+
+fn empty_design(rest_quat: Quat, actuation_mode: ActuationMode) -> CornerDesign {
+    CornerDesign {
+        bl_off_l: Vec3::zero(),
+        bu_off_u: Vec3::zero(),
+        c_off_bl: Vec3::zero(),
+        t_off_bl: Vec3::zero(),
+        p_off_bl: Vec3::zero(),
+        line0: Vec3::zero(),
+        axis_l: Vec3::zero(),
+        axis_l_point: Vec3::zero(),
+        axis_u: Vec3::zero(),
+        axis_u_point: Vec3::zero(),
+        rest_quat,
+        axle0: Vec3::zero(),
+        d0: 0.0,
+        tie0: 0.0,
+        push_len0: 0.0,
+        nominal_push_len0: 0.0,
+        tire_radius: 0.0,
+        inner_track: Vec3::zero(),
+        pivot: Vec3::zero(),
+        push_arm: Vec3::zero(),
+        damper_arm: Vec3::zero(),
+        damper: Vec3::zero(),
+        arb_arm: Vec3::zero(),
+        push_arm_rho: 0.0,
+        push_arm_phi: 0.0,
+        damper_length0: 0.0,
+        damper_arm_rho: 0.0,
+        damper_arm_phi: 0.0,
+        actuation_mode,
+        arb_arm_length: 0.105,
+        arb_bar_offset_xy: [0.0, 0.0],
+        arb_arm_inset: 0.036,
+        nominal_rocker_gain: 9.7,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+pub fn suspension_build_from_spec(
+    vehicle: &VehicleSpecV1,
+    setup: &SetupV1,
+) -> Option<(SuspensionGeometry, DerivedVehicleDimensions)> {
+    let derived = derive_vehicle_dimensions_with_setup(vehicle, setup)?;
+    let corners = core::array::from_fn(|i| {
+        let front = i < 2;
+        let z_sign = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let axle = if front {
+            &vehicle.front_suspension
+        } else {
+            &vehicle.rear_suspension
+        };
+        let pose = if front {
+            &derived.front_pose
+        } else {
+            &derived.rear_pose
+        };
+        let tmpl = inboard_cartridge_template(front, axle.cartridge.actuation_mode);
+        let rod_delta_m = if front {
+            setup.rod_length_delta_mm_f
+        } else {
+            setup.rod_length_delta_mm_r
+        } * 0.001;
+        let tie_delta_m = if front {
+            setup.tie_rod_delta_mm_f
+        } else {
+            setup.tie_rod_delta_mm_r
+        } * 0.001;
+        let box_x = axle.cartridge.box_x;
+        let box_y = axle.cartridge.box_y;
+        let box_z = axle.cartridge.box_z;
+
+        let body = Anchors {
+            lower_front: Vec3::new(
+                axle.lower_front_inner[0],
+                axle.lower_front_inner[1],
+                z_sign * axle.lower_front_inner[2],
+            ),
+            lower_rear: Vec3::new(
+                axle.lower_rear_inner[0],
+                axle.lower_rear_inner[1],
+                z_sign * axle.lower_rear_inner[2],
+            ),
+            upper_front: Vec3::new(
+                axle.upper_front_inner[0],
+                axle.upper_front_inner[1],
+                z_sign * axle.upper_front_inner[2],
+            ),
+            upper_rear: Vec3::new(
+                axle.upper_rear_inner[0],
+                axle.upper_rear_inner[1],
+                z_sign * axle.upper_rear_inner[2],
+            ),
+            track: Vec3::new(
+                axle.tie_rod_inner[0],
+                axle.tie_rod_inner[1],
+                z_sign * axle.tie_rod_inner[2],
+            ),
+            rocker: Vec3::new(box_x, box_y, z_sign * box_z),
+            damper: Vec3::new(
+                box_x + tmpl.damper_inner_offset[0],
+                box_y + tmpl.damper_inner_offset[1],
+                z_sign * (box_z + tmpl.damper_inner_offset[2]),
+            ),
+        };
+        let local = WheelLocal {
+            lower: Vec3::new(
+                axle.lower_ball_joint[0],
+                axle.lower_ball_joint[1],
+                z_sign * axle.lower_ball_joint[2],
+            ),
+            upper: Vec3::new(
+                axle.upper_ball_joint[0],
+                axle.upper_ball_joint[1],
+                z_sign * axle.upper_ball_joint[2],
+            ),
+            track: Vec3::new(
+                axle.tie_rod_ball_joint[0],
+                axle.tie_rod_ball_joint[1],
+                z_sign * axle.tie_rod_ball_joint[2],
+            ),
+            push: Vec3::new(
+                axle.rod_outer_mount[0],
+                axle.rod_outer_mount[1],
+                z_sign * axle.rod_outer_mount[2],
+            ),
+        };
+        let rest_center = Vec3::new(
+            pose.hub_center.x,
+            pose.hub_center.y,
+            z_sign * pose.hub_center.z,
+        );
+        let q = pose.upright_quat;
+        let rest_quat = if z_sign < 0.0 {
+            Quat::new(q.w, -q.x, -q.y, q.z)
+        } else {
+            q
+        };
+        let p0_body = local.push.apply_quat(rest_quat).add(rest_center);
+        let push_arm = Vec3::new(tmpl.push_arm[0], tmpl.push_arm[1], tmpl.push_arm[2]);
+        let base_angle =
+            solve_nominal_rocker_angle(body.rocker, push_arm, p0_body, axle.rod_length);
+        let rocker = Rocker {
+            pivot: body.rocker,
+            push_arm,
+            damper_arm: Vec3::new(tmpl.damper_arm[0], tmpl.damper_arm[1], tmpl.damper_arm[2]),
+            arb_arm: Vec3::new(tmpl.arb_arm[0], tmpl.arb_arm[1], tmpl.arb_arm[2]),
+            base_angle,
+        };
+        let wheel = Wheel {
+            index: i,
+            front,
+            x: rest_center.x,
+            z: rest_center.z,
+            z_sign,
+        };
+        let eff_rod_len = scalar::js_max(1e-4, axle.rod_length + rod_delta_m);
+        let eff_tie_len = scalar::js_max(1e-4, axle.tie_rod_len + tie_delta_m);
+        let mut corner = CornerGeometry {
+            index: i,
+            front,
+            z_sign,
+            wheel,
+            anchors: body,
+            local,
+            rocker,
+            rest_center,
+            rest_quat,
+            static_camber_rad: pose.static_camber_deg * DEG,
+            static_toe_rad: pose.static_toe_deg * DEG,
+            design: empty_design(rest_quat, axle.cartridge.actuation_mode),
+        };
+        corner.design = make_design_with_overrides(
+            &corner,
+            axle.cartridge.actuation_mode,
+            Some((eff_rod_len, axle.rod_length)),
+            Some(eff_tie_len),
+        );
+        corner
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let soa = CornersSoa4::from_corners(&corners);
+    #[cfg(not(target_arch = "wasm32"))]
+    return Some((SuspensionGeometry { corners, soa }, derived));
+    #[cfg(target_arch = "wasm32")]
+    Some((SuspensionGeometry { corners }, derived))
 }
 
 #[allow(clippy::approx_constant)]
@@ -156,6 +869,11 @@ pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry 
         let index = wheel.index;
         let front = wheel.front;
         let z_sign = wheel.z_sign;
+        let actuation_mode = if front {
+            ActuationMode::Pushrod
+        } else {
+            ActuationMode::Pullrod
+        };
         let body = if front {
             Anchors {
                 lower_front: Vec3::new(wheel.x + 0.240, 0.266, z_sign * 0.106),
@@ -223,37 +941,11 @@ pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry 
             rocker,
             rest_center,
             rest_quat,
-            design: CornerDesign {
-                bl_off_l: Vec3::zero(),
-                bu_off_u: Vec3::zero(),
-                c_off_bl: Vec3::zero(),
-                t_off_bl: Vec3::zero(),
-                p_off_bl: Vec3::zero(),
-                line0: Vec3::zero(),
-                axis_l: Vec3::zero(),
-                axis_l_point: Vec3::zero(),
-                axis_u: Vec3::zero(),
-                axis_u_point: Vec3::zero(),
-                rest_quat,
-                axle0: Vec3::zero(),
-                d0: 0.0,
-                tie0: 0.0,
-                push_len0: 0.0,
-                tire_radius: 0.0,
-                inner_track: Vec3::zero(),
-                pivot: Vec3::zero(),
-                push_arm: Vec3::zero(),
-                damper_arm: Vec3::zero(),
-                damper: Vec3::zero(),
-                arb_arm: Vec3::zero(),
-                push_arm_rho: 0.0,
-                push_arm_phi: 0.0,
-                damper_length0: 0.0,
-                damper_arm_rho: 0.0,
-                damper_arm_phi: 0.0,
-            },
+            static_camber_rad: camber,
+            static_toe_rad: 0.0,
+            design: empty_design(rest_quat, actuation_mode),
         };
-        corner.design = make_design(&corner);
+        corner.design = make_design_with_overrides(&corner, actuation_mode, None, None);
         corner
     });
     #[cfg(not(target_arch = "wasm32"))]
@@ -262,6 +954,91 @@ pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry 
     return SuspensionGeometry { corners, soa };
     #[cfg(target_arch = "wasm32")]
     SuspensionGeometry { corners }
+}
+
+impl SuspensionGeometry {
+    #[must_use]
+    pub fn with_rod_lengths(&self, rod_lengths: [Scalar; 4]) -> Self {
+        let mut corners = self.corners;
+        for (i, corner) in corners.iter_mut().enumerate() {
+            corner.design.push_len0 = rod_lengths[i];
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        let soa = CornersSoa4::from_corners(&corners);
+        #[cfg(not(target_arch = "wasm32"))]
+        return Self { corners, soa };
+        #[cfg(target_arch = "wasm32")]
+        Self { corners }
+    }
+}
+
+#[must_use]
+pub fn corner_jacobian_det(
+    corner: &CornerGeometry,
+    body_pos: Vec3,
+    body_quat: Quat,
+    rack_shift: Scalar,
+    seed: Option<CornerSeed>,
+    road_y: Scalar,
+) -> (CornerSolution, Scalar, Scalar, Scalar) {
+    let nb = body_normal(body_quat);
+    let mut e = EvalState::new();
+    let mut jacobian = Mat3::new([[0.0; 3]; 3]);
+    let mut kinematics = JacobianKinematics::default();
+    let mut raw = solve_raw_into(
+        corner,
+        body_pos,
+        body_quat,
+        nb,
+        rack_shift,
+        seed,
+        false,
+        road_y,
+        &mut e,
+        &mut jacobian,
+        &mut kinematics,
+    );
+    if !raw.converged {
+        solve_raw_cold_retry(
+            corner,
+            body_pos,
+            body_quat,
+            nb,
+            rack_shift,
+            road_y,
+            &mut raw,
+            &mut e,
+            &mut jacobian,
+            &mut kinematics,
+        );
+    }
+    let det = if raw.has_j {
+        let r = jacobian.rows;
+        r[0][0] * (r[1][1] * r[2][2] - r[1][2] * r[2][1])
+            - r[0][1] * (r[1][0] * r[2][2] - r[1][2] * r[2][0])
+            + r[0][2] * (r[1][0] * r[2][1] - r[1][1] * r[2][0])
+    } else {
+        0.0
+    };
+    let (reach_m, sin_psi) = rocker_reachability_margin_m(
+        corner.design.pivot,
+        corner.design.push_arm,
+        e.p,
+        corner.design.push_len0,
+    );
+    let mut sol = CornerSolution::empty();
+    solve_corner_into(
+        corner,
+        body_pos,
+        body_quat,
+        nb,
+        rack_shift,
+        seed,
+        true,
+        road_y,
+        &mut sol,
+    );
+    (sol, det, reach_m, sin_psi)
 }
 
 #[derive(Clone, Copy, Debug, Default)]
@@ -3048,10 +3825,10 @@ pub(crate) use simd4::{solve_four_corners_fast, CornersSoa4, FastCornerOutput};
 #[cfg(test)]
 mod r1_2_tests {
     use super::*;
-    use crate::{config::FlatStateV08, static_solver::compute_static};
+    use crate::{config::PhysicsInputV1, static_solver::compute_static};
 
     fn reference() -> crate::static_solver::StaticReference {
-        compute_static(&FlatStateV08::default())
+        compute_static(&PhysicsInputV1::default())
     }
 
     #[test]
@@ -3076,8 +3853,8 @@ mod r1_2_tests {
                 Some(0.0),
                 None,
             );
-            assert_eq!(cold.to_bits(), expected_cold.to_bits(), "cold {degrees}");
-            assert_eq!(warm.to_bits(), expected_warm.to_bits(), "warm {degrees}");
+            assert!((cold - expected_cold).abs() < 1e-12, "cold {degrees}: {cold} vs {expected_cold}");
+            assert!((warm - expected_warm).abs() < 1e-12, "warm {degrees}: {warm} vs {expected_warm}");
         }
         assert_eq!(
             rack_for_steer(

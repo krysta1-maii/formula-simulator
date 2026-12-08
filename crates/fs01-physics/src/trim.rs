@@ -1,6 +1,9 @@
 use crate::{
     aero,
-    config::{FlatStateV08, Regime, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, GRAVITY, RAD},
+    config::{
+        MotionClassification, PhysicsInputV1, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, GRAVITY,
+        RAD,
+    },
     driveline::{
         compute_torques, TorqueParams, DRIVELINE_LSD_DEADBAND_RAD, DRIVELINE_LSD_MAX_SHARE,
         DRIVELINE_LSD_VISCOUS, DRIVELINE_POWER_KNEE_RAD, DRIVELINE_ROLL_RESIST,
@@ -31,16 +34,16 @@ const SIM_BUMP_DAMPING: Scalar = 4500.0;
 
 #[derive(Clone, Copy, Debug)]
 pub struct TrimInput<'a> {
-    pub source: &'a FlatStateV08,
+    pub input: &'a PhysicsInputV1,
     pub reference: Option<&'a StaticReference>,
     pub max_iter: usize,
 }
 
 impl<'a> TrimInput<'a> {
     #[must_use]
-    pub const fn new(source: &'a FlatStateV08) -> Self {
+    pub const fn new(input: &'a PhysicsInputV1) -> Self {
         Self {
-            source,
+            input,
             reference: None,
             max_iter: 16,
         }
@@ -360,7 +363,7 @@ fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> bool {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrimResult {
-    pub regime: Regime,
+    pub classification: MotionClassification,
     pub feasible: bool,
     pub reason: Option<TrimReason>,
     pub limit_axle: Option<Axle>,
@@ -369,7 +372,7 @@ pub struct TrimResult {
     pub target_lat_g: Scalar,
     pub achieved_lat_g: Scalar,
     pub max_lat_g: Scalar,
-    pub turn_radius_m: Scalar,
+    pub corner_radius_m: Scalar,
     pub u0: TrimControl,
     pub x0: TrimState,
     pub aero: TrimAero,
@@ -377,6 +380,15 @@ pub struct TrimResult {
     pub bottomed: bool,
     pub residual: Scalar,
     pub iterations: u32,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TrimWarmStart {
+    pub z: [Scalar; 6],
+    pub wheel_omega: [Scalar; 4],
+    pub kappa: [Scalar; 4],
+    pub sigma_y: [Scalar; 4],
+    pub corner_seed: [Option<CornerSeed>; 4],
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -771,7 +783,6 @@ struct Scratch<'a> {
 
 impl<'a> Scratch<'a> {
     fn new(reference: &'a StaticReference) -> Self {
-        let source = &reference.source;
         let aero = aero::AeroConfig {
             enabled: reference.aero.enabled,
             rho: reference.aero.rho,
@@ -787,7 +798,6 @@ impl<'a> Scratch<'a> {
             z_cop: reference.aero.z_cop,
             cop_body: reference.aero.cop_body,
         };
-        let _ = source;
         Self {
             reference,
             wheel_omega: [0.0; 4],
@@ -826,7 +836,10 @@ fn evaluate_dynamic_into(
     throttle: Scalar,
 ) {
     let reference = scratch.reference;
-    let source = &reference.source;
+    let input = &reference.input;
+    let vehicle = &input.vehicle;
+    let setup = &input.setup;
+    let boundary = &input.boundary;
     let mass = reference.mass;
     let omega_road = rotate(q, omega_body);
     let gravity = reference.frame.gravity_local;
@@ -1029,13 +1042,13 @@ fn evaluate_dynamic_into(
     let planar_speed = scalar::js_hypot2(velocity.x, velocity.z);
     let driver_throttle = scalar::clamp(throttle, 0.0, 1.0);
     let torques = compute_torques(&TorqueParams {
-        max_drive_torque: source.max_drive_torque,
-        max_brake_torque: source.max_brake_torque,
-        brake_bias: source.brake_bias,
+        max_drive_torque: vehicle.max_drive_torque,
+        max_brake_torque: vehicle.max_brake_torque,
+        brake_bias: setup.brake_bias,
         throttle: driver_throttle,
         brake: 0.0,
-        speed_hold: source.speed_hold,
-        target_speed_ms: source.speed_kph / 3.6,
+        speed_hold: boundary.speed_hold,
+        target_speed_ms: boundary.speed_kph / 3.6,
         planar_speed,
         body_forward_speed,
         trim_throttle: 0.0,
@@ -1048,8 +1061,8 @@ fn evaluate_dynamic_into(
         crate::tire::evaluate_corner_into(
             &TireParams {
                 normal_n: corner.force,
-                surface_grip: source.friction,
-                compound: source.tire_compound,
+                surface_grip: boundary.surface_grip,
+                compound: setup.tire_compound,
                 tire_width: if index < 2 { width_front } else { width_rear },
                 v_patch_x: corner.slip_velocity[0],
                 v_patch_z: corner.slip_velocity[1],
@@ -1112,7 +1125,10 @@ fn evaluate_candidate_into(
     out: &mut EvalPack,
 ) {
     let reference = scratch.reference;
-    let source = &reference.source;
+    let input = &reference.input;
+    let vehicle = &input.vehicle;
+    let setup = &input.setup;
+    let boundary = &input.boundary;
     let mass = reference.mass;
     let inertia = reference.inertia;
     let wheel_radius = if reference.dims.r > 0.05 {
@@ -1130,14 +1146,14 @@ fn evaluate_candidate_into(
     } else {
         0.375
     };
-    let mu_surface = if source.friction.is_finite() {
-        source.friction
+    let mu_surface = if boundary.surface_grip.is_finite() {
+        boundary.surface_grip
     } else {
         1.4
     };
-    let compound = compound_spec(source.tire_compound);
-    let max_drive_torque = if source.max_drive_torque.is_finite() {
-        source.max_drive_torque
+    let compound = compound_spec(setup.tire_compound);
+    let max_drive_torque = if vehicle.max_drive_torque.is_finite() {
+        vehicle.max_drive_torque
     } else {
         4200.0
     };
@@ -1182,7 +1198,7 @@ fn evaluate_candidate_into(
         f_maxs[index] = peak_force(
             corner.force,
             mu_surface,
-            source.tire_compound,
+            setup.tire_compound,
             if index < 2 { width_front } else { width_rear },
         );
         let heading = wheel_heading(q, Some(corner.solved.wheel_quat));
@@ -1488,8 +1504,8 @@ fn solve_cruise(
     } else {
         1.0
     };
-    let max_drive = if reference.source.max_drive_torque.is_finite() {
-        reference.source.max_drive_torque
+    let max_drive = if reference.input.vehicle.max_drive_torque.is_finite() {
+        reference.input.vehicle.max_drive_torque
     } else {
         4200.0
     };
@@ -1724,7 +1740,7 @@ fn classify_corner_limit(solution: &CornerSolution) -> Failure {
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn pack_result(
-    regime: Regime,
+    classification: MotionClassification,
     aero: aero::AeroResult,
     speed_kph: Scalar,
     target_lat_g: Scalar,
@@ -1748,7 +1764,7 @@ fn pack_result(
     } else {
         0.0
     };
-    let turn_radius_m = if achieved_lat_g.abs() > 1e-4 && v0 > 0.1 {
+    let corner_radius_m = if achieved_lat_g.abs() > 1e-4 && v0 > 0.1 {
         (v0 * v0) / (achieved_lat_g * GRAVITY).abs()
     } else {
         0.0
@@ -1771,7 +1787,7 @@ fn pack_result(
         });
     }
     TrimResult {
-        regime,
+        classification,
         feasible,
         reason: if feasible {
             None
@@ -1788,7 +1804,7 @@ fn pack_result(
         target_lat_g,
         achieved_lat_g,
         max_lat_g,
-        turn_radius_m,
+        corner_radius_m,
         u0: TrimControl {
             steer_deg: solution.steer_deg,
             throttle: scalar::clamp(z[5], 0.0, 1.0),
@@ -1823,7 +1839,7 @@ fn pack_result(
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn static_result(reference: &StaticReference) -> TrimResult {
     TrimResult {
-        regime: Regime::Static,
+        classification: MotionClassification::Static,
         feasible: true,
         reason: None,
         limit_axle: None,
@@ -1832,7 +1848,7 @@ fn static_result(reference: &StaticReference) -> TrimResult {
         target_lat_g: 0.0,
         achieved_lat_g: 0.0,
         max_lat_g: 0.0,
-        turn_radius_m: 0.0,
+        corner_radius_m: 0.0,
         u0: TrimControl::default(),
         x0: TrimState {
             heave: reference.heave,
@@ -1866,11 +1882,122 @@ pub fn evaluate_residual(
     let reference = if let Some(reference) = input.reference {
         reference
     } else {
-        owned = compute_static(input.source);
+        owned = compute_static(input.input);
         &owned
     };
     let mut scratch = Scratch::new(reference);
     evaluate_candidate(&mut scratch, v0, r0, z, is_corner).res6
+}
+
+#[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn evaluate_trim_envelope_warm(
+    reference: &StaticReference,
+    warm: Option<&TrimWarmStart>,
+) -> (TrimResult, Option<TrimWarmStart>) {
+    let boundary = reference.input.boundary.normalized();
+    let speed_kph = if boundary.speed_kph.is_finite() {
+        scalar::js_max(0.0, boundary.speed_kph)
+    } else {
+        0.0
+    };
+    let v0 = speed_kph / 3.6;
+    if speed_kph <= 0.1 {
+        return (static_result(reference), None);
+    }
+    let target_lat_g = if boundary.target_lat_g.is_finite() && boundary.target_lat_g.abs() > 1e-4 {
+        boundary.target_lat_g
+    } else {
+        0.0
+    };
+    let is_straight = target_lat_g.abs() <= 1e-4;
+    let unsupported = (boundary.slope_deg.is_finite() && boundary.slope_deg.abs() > 1e-9)
+        || (boundary.bank_deg.is_finite() && boundary.bank_deg.abs() > 1e-9)
+        || (is_straight
+            && reference.input.setup.cg_lateral.is_finite()
+            && reference.input.setup.cg_lateral.abs() > 1e-9);
+    if unsupported {
+        let res = compute_trim(&TrimInput::new(&reference.input).with_reference(reference));
+        return (res, None);
+    }
+    if let Some(ws) = warm {
+        let mut scratch = Scratch::new(reference);
+        scratch.wheel_omega = ws.wheel_omega;
+        scratch.kappa = ws.kappa;
+        scratch.sigma_y = ws.sigma_y;
+        scratch.seeds = ws.corner_seed;
+        if is_straight {
+            let cruise = solve_cruise(&mut scratch, v0, Some(ws.z), 12);
+            if cruise.converged {
+                let next_ws = TrimWarmStart {
+                    z: cruise.z,
+                    wheel_omega: cruise.eval_pack.omegas,
+                    kappa: cruise.eval_pack.kappas,
+                    sigma_y: cruise.eval_pack.sigma_ys,
+                    corner_seed: scratch.seeds,
+                };
+                return (
+                    pack_result(
+                        MotionClassification::Cruise,
+                        scratch.latest_aero,
+                        speed_kph,
+                        0.0,
+                        0.0,
+                        0.0,
+                        true,
+                        None,
+                        &CornerSolution::from_cruise(&cruise),
+                    ),
+                    Some(next_ws),
+                );
+            }
+        } else {
+            let sol = solve_corner_point(&mut scratch, v0, target_lat_g, ws.z, 12);
+            if sol.feasible {
+                let next_ws = TrimWarmStart {
+                    z: sol.z,
+                    wheel_omega: sol.eval_pack.omegas,
+                    kappa: sol.eval_pack.kappas,
+                    sigma_y: sol.eval_pack.sigma_ys,
+                    corner_seed: scratch.seeds,
+                };
+                return (
+                    pack_result(
+                        MotionClassification::Corner,
+                        scratch.latest_aero,
+                        speed_kph,
+                        target_lat_g,
+                        target_lat_g,
+                        target_lat_g.abs(),
+                        true,
+                        None,
+                        &sol,
+                    ),
+                    Some(next_ws),
+                );
+            }
+        }
+    }
+    let res = compute_trim(&TrimInput::new(&reference.input).with_reference(reference).with_max_iter(14));
+    let next_ws = if res.feasible {
+        Some(TrimWarmStart {
+            z: [
+                res.x0.heave,
+                res.x0.pitch,
+                res.x0.roll,
+                res.x0.beta_rad,
+                res.u0.rack_shift,
+                res.u0.throttle,
+            ],
+            wheel_omega: res.x0.wheel_omega,
+            kappa: res.x0.kappa,
+            sigma_y: res.x0.sigma_y,
+            corner_seed: [None; 4],
+        })
+    } else {
+        None
+    };
+    (res, next_ws)
 }
 
 #[must_use]
@@ -1880,18 +2007,18 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
     let reference = if let Some(reference) = input.reference {
         reference
     } else {
-        owned = compute_static(input.source);
+        owned = compute_static(input.input);
         &owned
     };
-    let source = &reference.source;
-    let regime = source.regime;
-    let speed_kph = if source.speed_kph.is_finite() {
-        scalar::clamp(source.speed_kph, 0.0, 330.0)
+    let boundary = reference.input.boundary.normalized();
+    let setup = &reference.input.setup;
+    let speed_kph = if boundary.speed_kph.is_finite() {
+        scalar::js_max(0.0, boundary.speed_kph)
     } else {
         0.0
     };
     let v0 = speed_kph / 3.6;
-    if regime == Regime::Static || speed_kph <= 0.1 {
+    if speed_kph <= 0.1 {
         return static_result(reference);
     }
     let max_iter = if input.max_iter == 0 {
@@ -1901,25 +2028,22 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
     };
     let mut scratch = Scratch::new(reference);
     let cruise = solve_cruise(&mut scratch, v0, None, max_iter);
-    let mut target_lat_g = 0.0;
-    if regime == Regime::Corner {
-        if source.target_lat_g.is_finite() && source.target_lat_g.abs() > 1e-4 {
-            target_lat_g = scalar::clamp(source.target_lat_g, -4.5, 4.5);
-        } else if source.turn_radius_m.is_finite() && source.turn_radius_m > 1.0 {
-            target_lat_g = scalar::clamp((v0 * v0) / (source.turn_radius_m * GRAVITY), -4.5, 4.5);
-        }
-    }
-    let is_straight = regime == Regime::Cruise || target_lat_g.abs() <= 1e-4;
-    let unsupported = (source.slope.is_finite() && source.slope.abs() > 1e-9)
-        || (source.bank.is_finite() && source.bank.abs() > 1e-9)
-        || (is_straight && source.cg_lateral.is_finite() && source.cg_lateral.abs() > 1e-9);
+    let target_lat_g = if boundary.target_lat_g.is_finite() && boundary.target_lat_g.abs() > 1e-4 {
+        boundary.target_lat_g
+    } else {
+        0.0
+    };
+    let is_straight = target_lat_g.abs() <= 1e-4;
+    let unsupported = (boundary.slope_deg.is_finite() && boundary.slope_deg.abs() > 1e-9)
+        || (boundary.bank_deg.is_finite() && boundary.bank_deg.abs() > 1e-9)
+        || (is_straight && setup.cg_lateral.is_finite() && setup.cg_lateral.abs() > 1e-9);
     if unsupported {
         let solution = CornerSolution::from_cruise(&cruise);
         return pack_result(
             if is_straight {
-                Regime::Cruise
+                MotionClassification::Cruise
             } else {
-                Regime::Corner
+                MotionClassification::Corner
             },
             scratch.latest_aero,
             speed_kph,
@@ -1939,20 +2063,20 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
                         return false;
                     }
                     let mut separator = "";
-                    if source.slope.is_finite() && source.slope.abs() > 1e-9 {
+                    if boundary.slope_deg.is_finite() && boundary.slope_deg.abs() > 1e-9 {
                         if !output.push_str(separator)
                             || !output.push_str("坡度=")
-                            || !write_js_fixed(output, source.slope, 3)
+                            || !write_js_fixed(output, boundary.slope_deg, 3)
                             || !output.push_str("°")
                         {
                             return false;
                         }
                         separator = "，";
                     }
-                    if source.bank.is_finite() && source.bank.abs() > 1e-9 {
+                    if boundary.bank_deg.is_finite() && boundary.bank_deg.abs() > 1e-9 {
                         if !output.push_str(separator)
                             || !output.push_str("横坡=")
-                            || !write_js_fixed(output, source.bank, 3)
+                            || !write_js_fixed(output, boundary.bank_deg, 3)
                             || !output.push_str("°")
                         {
                             return false;
@@ -1960,11 +2084,11 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
                         separator = "，";
                     }
                     if is_straight
-                        && source.cg_lateral.is_finite()
-                        && source.cg_lateral.abs() > 1e-9
+                        && setup.cg_lateral.is_finite()
+                        && setup.cg_lateral.abs() > 1e-9
                         && (!output.push_str(separator)
                             || !output.push_str("横向质心偏移=")
-                            || !write_js_fixed(output, source.cg_lateral, 3)
+                            || !write_js_fixed(output, setup.cg_lateral, 3)
                             || !output.push_str(" m"))
                     {
                         return false;
@@ -1992,9 +2116,9 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
         };
         return pack_result(
             if is_straight {
-                Regime::Cruise
+                MotionClassification::Cruise
             } else {
-                Regime::Corner
+                MotionClassification::Corner
             },
             scratch.latest_aero,
             speed_kph,
@@ -2008,7 +2132,7 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
     }
     if is_straight {
         return pack_result(
-            Regime::Cruise,
+            MotionClassification::Cruise,
             scratch.latest_aero,
             speed_kph,
             0.0,
@@ -2066,7 +2190,7 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
     let Some(failed_g) = failed_g else {
         last_ok.iterations = total_iterations;
         return pack_result(
-            Regime::Corner,
+            MotionClassification::Corner,
             scratch.latest_aero,
             speed_kph,
             target_lat_g,
@@ -2113,7 +2237,7 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
         direction * low
     };
     pack_result(
-        Regime::Corner,
+        MotionClassification::Corner,
         scratch.latest_aero,
         speed_kph,
         target_lat_g,

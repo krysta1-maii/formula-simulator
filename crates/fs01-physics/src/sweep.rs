@@ -9,14 +9,28 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use fs01_math::scalar;
 
 use crate::{
-    config::{ConditionV3, InputV3, RigConfigV3, SetupV3, SpecV3},
+    config::{PhysicsInputV1, SetupV1, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R},
     dynamics::{Evaluation, Sim, SweepStepScratch},
-    replay::{cbor_len, cbor_text, domain_hash, encode_input as replay_encode_input, hash_hex},
+    episode::{
+        has_active_excitation, EndogenousDetector, EpisodeTerminationKind,
+        EPISODE_BUNDLE_MAX_SAMPLES, MAX_DECAY_TAIL_S,
+    },
+    feasibility::evaluate_feasibility_only,
+    replay::{cbor_len, cbor_text, domain_hash, hash_hex, physics_input_hash_hex},
     static_solver::build_base_suspension,
     suspension::SuspensionGeometry,
     trim::{compute_trim, TrimInput, TrimResult},
     Axle, Scalar,
 };
+
+#[cfg(feature = "wire")]
+use crate::{
+    json_lite::{obj_get, JVal, JsonWriter},
+    wire,
+};
+
+pub const SWEEP_MIN_AXIS_COUNT: usize = 2;
+pub const SWEEP_MAX_AXIS_COUNT: usize = 64;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
@@ -29,26 +43,34 @@ pub enum NumericSetupPath {
     CgHeight,
     #[cfg_attr(feature = "std", serde(rename = "setup.cgLateral"))]
     CgLateral,
-    #[cfg_attr(feature = "std", serde(rename = "setup.wheelRateF"))]
-    WheelRateF,
-    #[cfg_attr(feature = "std", serde(rename = "setup.wheelRateR"))]
-    WheelRateR,
-    #[cfg_attr(feature = "std", serde(rename = "setup.dampingF"))]
-    DampingF,
-    #[cfg_attr(feature = "std", serde(rename = "setup.dampingR"))]
-    DampingR,
-    #[cfg_attr(feature = "std", serde(rename = "setup.arbFront"))]
-    ArbFront,
-    #[cfg_attr(feature = "std", serde(rename = "setup.arbRear"))]
-    ArbRear,
-    #[cfg_attr(feature = "std", serde(rename = "setup.rideHeightF"))]
-    RideHeightF,
-    #[cfg_attr(feature = "std", serde(rename = "setup.rideHeightR"))]
-    RideHeightR,
+    #[cfg_attr(feature = "std", serde(rename = "setup.torsionRateF"))]
+    TorsionRateF,
+    #[cfg_attr(feature = "std", serde(rename = "setup.torsionRateR"))]
+    TorsionRateR,
+    #[cfg_attr(feature = "std", serde(rename = "setup.damperRateF"))]
+    DamperRateF,
+    #[cfg_attr(feature = "std", serde(rename = "setup.damperRateR"))]
+    DamperRateR,
+    #[cfg_attr(feature = "std", serde(rename = "setup.arbRateF"))]
+    ArbRateF,
+    #[cfg_attr(feature = "std", serde(rename = "setup.arbRateR"))]
+    ArbRateR,
     #[cfg_attr(feature = "std", serde(rename = "setup.bumpStopGapF"))]
     BumpStopGapF,
     #[cfg_attr(feature = "std", serde(rename = "setup.bumpStopGapR"))]
     BumpStopGapR,
+    #[cfg_attr(feature = "std", serde(rename = "setup.rodLengthDeltaMmF"))]
+    RodLengthDeltaMmF,
+    #[cfg_attr(feature = "std", serde(rename = "setup.rodLengthDeltaMmR"))]
+    RodLengthDeltaMmR,
+    #[cfg_attr(feature = "std", serde(rename = "setup.tieRodDeltaMmF"))]
+    TieRodDeltaMmF,
+    #[cfg_attr(feature = "std", serde(rename = "setup.tieRodDeltaMmR"))]
+    TieRodDeltaMmR,
+    #[cfg_attr(feature = "std", serde(rename = "setup.camberShimDegF"))]
+    CamberShimDegF,
+    #[cfg_attr(feature = "std", serde(rename = "setup.camberShimDegR"))]
+    CamberShimDegR,
     #[cfg_attr(feature = "std", serde(rename = "setup.brakeBias"))]
     BrakeBias,
     #[cfg_attr(feature = "std", serde(rename = "setup.aeroLevel"))]
@@ -58,21 +80,25 @@ pub enum NumericSetupPath {
 }
 
 impl NumericSetupPath {
-    pub const ALL: [Self; 17] = [
+    pub const ALL: [Self; 21] = [
         Self::FuelMass,
         Self::FrontWeightPct,
         Self::CgHeight,
         Self::CgLateral,
-        Self::WheelRateF,
-        Self::WheelRateR,
-        Self::DampingF,
-        Self::DampingR,
-        Self::ArbFront,
-        Self::ArbRear,
-        Self::RideHeightF,
-        Self::RideHeightR,
+        Self::TorsionRateF,
+        Self::TorsionRateR,
+        Self::DamperRateF,
+        Self::DamperRateR,
+        Self::ArbRateF,
+        Self::ArbRateR,
         Self::BumpStopGapF,
         Self::BumpStopGapR,
+        Self::RodLengthDeltaMmF,
+        Self::RodLengthDeltaMmR,
+        Self::TieRodDeltaMmF,
+        Self::TieRodDeltaMmR,
+        Self::CamberShimDegF,
+        Self::CamberShimDegR,
         Self::BrakeBias,
         Self::AeroLevel,
         Self::AeroBalance,
@@ -85,79 +111,115 @@ impl NumericSetupPath {
             Self::FrontWeightPct => "setup.frontWeightPct",
             Self::CgHeight => "setup.cgHeight",
             Self::CgLateral => "setup.cgLateral",
-            Self::WheelRateF => "setup.wheelRateF",
-            Self::WheelRateR => "setup.wheelRateR",
-            Self::DampingF => "setup.dampingF",
-            Self::DampingR => "setup.dampingR",
-            Self::ArbFront => "setup.arbFront",
-            Self::ArbRear => "setup.arbRear",
-            Self::RideHeightF => "setup.rideHeightF",
-            Self::RideHeightR => "setup.rideHeightR",
+            Self::TorsionRateF => "setup.torsionRateF",
+            Self::TorsionRateR => "setup.torsionRateR",
+            Self::DamperRateF => "setup.damperRateF",
+            Self::DamperRateR => "setup.damperRateR",
+            Self::ArbRateF => "setup.arbRateF",
+            Self::ArbRateR => "setup.arbRateR",
             Self::BumpStopGapF => "setup.bumpStopGapF",
             Self::BumpStopGapR => "setup.bumpStopGapR",
+            Self::RodLengthDeltaMmF => "setup.rodLengthDeltaMmF",
+            Self::RodLengthDeltaMmR => "setup.rodLengthDeltaMmR",
+            Self::TieRodDeltaMmF => "setup.tieRodDeltaMmF",
+            Self::TieRodDeltaMmR => "setup.tieRodDeltaMmR",
+            Self::CamberShimDegF => "setup.camberShimDegF",
+            Self::CamberShimDegR => "setup.camberShimDegR",
             Self::BrakeBias => "setup.brakeBias",
             Self::AeroLevel => "setup.aeroLevel",
             Self::AeroBalance => "setup.aeroBalance",
         }
     }
 
+    #[allow(clippy::should_implement_trait)]
     #[must_use]
-    pub const fn range(self) -> (Scalar, Scalar) {
-        match self {
-            Self::FuelMass => (0.0, 110.0),
-            Self::FrontWeightPct => (40.0, 55.0),
-            Self::CgHeight => (0.15, 0.60),
-            Self::CgLateral => (-0.12, 0.12),
-            Self::WheelRateF | Self::WheelRateR => (50.0, 320.0),
-            Self::DampingF | Self::DampingR => (0.05, 1.20),
-            Self::ArbFront | Self::ArbRear | Self::AeroLevel => (0.0, 100.0),
-            Self::RideHeightF => (15.0, 60.0),
-            Self::RideHeightR => (20.0, 80.0),
-            Self::BumpStopGapF | Self::BumpStopGapR => (15.0, 55.0),
-            Self::BrakeBias => (48.0, 68.0),
-            Self::AeroBalance => (38.0, 52.0),
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "setup.fuelMass" => Some(Self::FuelMass),
+            "setup.frontWeightPct" => Some(Self::FrontWeightPct),
+            "setup.cgHeight" => Some(Self::CgHeight),
+            "setup.cgLateral" => Some(Self::CgLateral),
+            "setup.torsionRateF" => Some(Self::TorsionRateF),
+            "setup.torsionRateR" => Some(Self::TorsionRateR),
+            "setup.damperRateF" => Some(Self::DamperRateF),
+            "setup.damperRateR" => Some(Self::DamperRateR),
+            "setup.arbRateF" => Some(Self::ArbRateF),
+            "setup.arbRateR" => Some(Self::ArbRateR),
+            "setup.bumpStopGapF" => Some(Self::BumpStopGapF),
+            "setup.bumpStopGapR" => Some(Self::BumpStopGapR),
+            "setup.rodLengthDeltaMmF" => Some(Self::RodLengthDeltaMmF),
+            "setup.rodLengthDeltaMmR" => Some(Self::RodLengthDeltaMmR),
+            "setup.tieRodDeltaMmF" => Some(Self::TieRodDeltaMmF),
+            "setup.tieRodDeltaMmR" => Some(Self::TieRodDeltaMmR),
+            "setup.camberShimDegF" => Some(Self::CamberShimDegF),
+            "setup.camberShimDegR" => Some(Self::CamberShimDegR),
+            "setup.brakeBias" => Some(Self::BrakeBias),
+            "setup.aeroLevel" => Some(Self::AeroLevel),
+            "setup.aeroBalance" => Some(Self::AeroBalance),
+            _ => None,
         }
     }
 
     #[must_use]
-    pub const fn get(self, setup: &SetupV3) -> Scalar {
+    pub const fn affects_suspension_geometry(self) -> bool {
+        matches!(
+            self,
+            Self::RodLengthDeltaMmF
+                | Self::RodLengthDeltaMmR
+                | Self::TieRodDeltaMmF
+                | Self::TieRodDeltaMmR
+                | Self::CamberShimDegF
+                | Self::CamberShimDegR
+        )
+    }
+
+    #[must_use]
+    pub const fn get(self, setup: &SetupV1) -> Scalar {
         match self {
             Self::FuelMass => setup.fuel_mass,
             Self::FrontWeightPct => setup.front_weight_pct,
             Self::CgHeight => setup.cg_height,
             Self::CgLateral => setup.cg_lateral,
-            Self::WheelRateF => setup.wheel_rate_f,
-            Self::WheelRateR => setup.wheel_rate_r,
-            Self::DampingF => setup.damping_f,
-            Self::DampingR => setup.damping_r,
-            Self::ArbFront => setup.arb_front,
-            Self::ArbRear => setup.arb_rear,
-            Self::RideHeightF => setup.ride_height_f,
-            Self::RideHeightR => setup.ride_height_r,
+            Self::TorsionRateF => setup.torsion_rate_f,
+            Self::TorsionRateR => setup.torsion_rate_r,
+            Self::DamperRateF => setup.damper_rate_f,
+            Self::DamperRateR => setup.damper_rate_r,
+            Self::ArbRateF => setup.arb_rate_f,
+            Self::ArbRateR => setup.arb_rate_r,
             Self::BumpStopGapF => setup.bump_stop_gap_f,
             Self::BumpStopGapR => setup.bump_stop_gap_r,
+            Self::RodLengthDeltaMmF => setup.rod_length_delta_mm_f,
+            Self::RodLengthDeltaMmR => setup.rod_length_delta_mm_r,
+            Self::TieRodDeltaMmF => setup.tie_rod_delta_mm_f,
+            Self::TieRodDeltaMmR => setup.tie_rod_delta_mm_r,
+            Self::CamberShimDegF => setup.camber_shim_deg_f,
+            Self::CamberShimDegR => setup.camber_shim_deg_r,
             Self::BrakeBias => setup.brake_bias,
             Self::AeroLevel => setup.aero_level,
             Self::AeroBalance => setup.aero_balance,
         }
     }
 
-    pub fn set(self, setup: &mut SetupV3, value: Scalar) {
+    pub fn set(self, setup: &mut SetupV1, value: Scalar) {
         match self {
             Self::FuelMass => setup.fuel_mass = value,
             Self::FrontWeightPct => setup.front_weight_pct = value,
             Self::CgHeight => setup.cg_height = value,
             Self::CgLateral => setup.cg_lateral = value,
-            Self::WheelRateF => setup.wheel_rate_f = value,
-            Self::WheelRateR => setup.wheel_rate_r = value,
-            Self::DampingF => setup.damping_f = value,
-            Self::DampingR => setup.damping_r = value,
-            Self::ArbFront => setup.arb_front = value,
-            Self::ArbRear => setup.arb_rear = value,
-            Self::RideHeightF => setup.ride_height_f = value,
-            Self::RideHeightR => setup.ride_height_r = value,
+            Self::TorsionRateF => setup.torsion_rate_f = value,
+            Self::TorsionRateR => setup.torsion_rate_r = value,
+            Self::DamperRateF => setup.damper_rate_f = value,
+            Self::DamperRateR => setup.damper_rate_r = value,
+            Self::ArbRateF => setup.arb_rate_f = value,
+            Self::ArbRateR => setup.arb_rate_r = value,
             Self::BumpStopGapF => setup.bump_stop_gap_f = value,
             Self::BumpStopGapR => setup.bump_stop_gap_r = value,
+            Self::RodLengthDeltaMmF => setup.rod_length_delta_mm_f = value,
+            Self::RodLengthDeltaMmR => setup.rod_length_delta_mm_r = value,
+            Self::TieRodDeltaMmF => setup.tie_rod_delta_mm_f = value,
+            Self::TieRodDeltaMmR => setup.tie_rod_delta_mm_r = value,
+            Self::CamberShimDegF => setup.camber_shim_deg_f = value,
+            Self::CamberShimDegR => setup.camber_shim_deg_r = value,
             Self::BrakeBias => setup.brake_bias = value,
             Self::AeroLevel => setup.aero_level = value,
             Self::AeroBalance => setup.aero_balance = value,
@@ -211,10 +273,12 @@ pub enum SweepMetric {
     YawDelayMs,
     #[cfg_attr(feature = "std", serde(rename = "steadyUndersteerDeg"))]
     SteadyUndersteerDeg,
+    #[cfg_attr(feature = "std", serde(rename = "settlingTimeS"))]
+    SettlingTimeS,
 }
 
 impl SweepMetric {
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 12] = [
         Self::CplvN,
         Self::MinGapMm,
         Self::MinRideHeightMm,
@@ -226,6 +290,7 @@ impl SweepMetric {
         Self::MaxLatG,
         Self::YawDelayMs,
         Self::SteadyUndersteerDeg,
+        Self::SettlingTimeS,
     ];
 
     #[must_use]
@@ -242,63 +307,29 @@ impl SweepMetric {
             Self::MaxLatG => "maxLatG",
             Self::YawDelayMs => "yawDelayMs",
             Self::SteadyUndersteerDeg => "steadyUndersteerDeg",
+            Self::SettlingTimeS => "settlingTimeS",
         }
     }
-}
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct RevisionToken {
-    pub geometry_revision: u64,
-    pub setup_revision: u64,
-}
-
-#[derive(Clone, Debug, PartialEq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-pub struct SweepBase {
-    pub spec: SpecV3,
-    pub setup: SetupV3,
-    pub condition: ConditionV3,
-    pub input: InputV3,
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct SweepIdentity {
-    pub physics_config_hash: [u8; 32],
-    pub experiment_config_hash: [u8; 32],
-    pub step_hz: u32,
-    pub seed: u64,
-}
-
-impl SweepIdentity {
-    pub fn new(
-        source: &crate::config::FlatStateV08,
-        initial_input: &InputV3,
-        step_hz: u32,
-        seed: u64,
-    ) -> Result<Self, SweepError> {
-        let identity = crate::replay::ExperimentIdentity::new_with_seed(
-            source,
-            initial_input,
-            step_hz,
-            seed,
-        )
-        .map_err(|error| invalid_join("invalid experiment identity: ", error.message()))?;
-        Ok(Self {
-            physics_config_hash: identity.physics_config_hash,
-            experiment_config_hash: identity.experiment_config_hash,
-            step_hz: identity.step_hz,
-            seed: identity.seed,
-        })
+    #[allow(clippy::should_implement_trait)]
+    #[must_use]
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "cplvN" => Some(Self::CplvN),
+            "minGapMm" => Some(Self::MinGapMm),
+            "minRideHeightMm" => Some(Self::MinRideHeightMm),
+            "bottomMs" => Some(Self::BottomMs),
+            "liftMs" => Some(Self::LiftMs),
+            "brakeDistM" => Some(Self::BrakeDistM),
+            "peakDecelG" => Some(Self::PeakDecelG),
+            "peakLatG" => Some(Self::PeakLatG),
+            "maxLatG" => Some(Self::MaxLatG),
+            "yawDelayMs" => Some(Self::YawDelayMs),
+            "steadyUndersteerDeg" => Some(Self::SteadyUndersteerDeg),
+            "settlingTimeS" => Some(Self::SettlingTimeS),
+            _ => None,
+        }
     }
-}
-
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
-#[cfg_attr(feature = "std", serde(rename_all = "lowercase"))]
-pub enum TailPolicy {
-    Preset,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -306,15 +337,11 @@ pub enum TailPolicy {
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
 pub struct SweepRequest {
     pub run_id: String,
-    pub base: SweepBase,
-    pub base_revisions: RevisionToken,
-    pub base_input_event_seq: u64,
+    pub base: PhysicsInputV1,
     pub axes: [SweepAxis; 2],
     pub metrics: Vec<SweepMetric>,
-    pub duration_s: Scalar,
     pub step_hz: u32,
     pub seed: u64,
-    pub tail_policy: TailPolicy,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -330,6 +357,16 @@ impl From<Axle> for LimitAxle {
         match value {
             Axle::Front => Self::Front,
             Axle::Rear => Self::Rear,
+        }
+    }
+}
+
+impl LimitAxle {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Front => "front",
+            Self::Rear => "rear",
         }
     }
 }
@@ -393,6 +430,17 @@ pub enum SweepRunStatus {
     Failed,
 }
 
+impl SweepRunStatus {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
+            Self::Failed => "failed",
+        }
+    }
+}
+
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
@@ -420,6 +468,7 @@ impl ProtocolError {
             details: None,
         }
     }
+
     #[must_use]
     pub fn io(message: impl Into<String>) -> Self {
         Self {
@@ -445,48 +494,34 @@ pub struct SweepResult {
     pub metrics: Vec<SweepMetricSeries>,
     pub cell_status: Vec<u16>,
     pub cell_trim: Vec<SweepTrimCell>,
-    pub physics_config_hash: String,
-    pub experiment_config_hash: String,
+    pub input_hash: String,
     pub sweep_request_hash: String,
-    pub duration_s: Scalar,
     pub step_hz: u32,
     pub seed: u64,
-    pub total_steps: usize,
-    pub active_steps: usize,
-    pub tail_steps: usize,
-    pub sample_stride: usize,
     pub completed_count: usize,
     pub error: Option<ProtocolError>,
-    pub base_revisions: RevisionToken,
-    pub base_input_event_seq: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct SweepGrid {
     pub axes: [ResolvedSweepAxis; 2],
-    pub total_steps: usize,
-    pub active_steps: usize,
-    pub tail_steps: usize,
     pub sample_stride: usize,
-    pub sample_count: usize,
     pub dt: Scalar,
+    pub has_active_excitation: bool,
+    pub rebuilds_geometry: bool,
     pub base_suspension: SuspensionGeometry,
-    pub physics_config_hash: String,
-    pub experiment_config_hash: String,
+    pub input_hash: String,
     pub sweep_request_hash: String,
 }
 
 impl PartialEq for SweepGrid {
     fn eq(&self, other: &Self) -> bool {
         self.axes == other.axes
-            && self.total_steps == other.total_steps
-            && self.active_steps == other.active_steps
-            && self.tail_steps == other.tail_steps
             && self.sample_stride == other.sample_stride
-            && self.sample_count == other.sample_count
             && self.dt == other.dt
-            && self.physics_config_hash == other.physics_config_hash
-            && self.experiment_config_hash == other.experiment_config_hash
+            && self.has_active_excitation == other.has_active_excitation
+            && self.rebuilds_geometry == other.rebuilds_geometry
+            && self.input_hash == other.input_hash
             && self.sweep_request_hash == other.sweep_request_hash
     }
 }
@@ -496,36 +531,42 @@ impl SweepGrid {
     pub const fn len(&self) -> usize {
         self.axes[0].count * self.axes[1].count
     }
+
     #[must_use]
     pub const fn is_empty(&self) -> bool {
         false
     }
+
     #[must_use]
     pub const fn coordinates(&self, index: usize) -> (usize, usize) {
         (index / self.axes[1].count, index % self.axes[1].count)
     }
+
     pub fn new(request: &SweepRequest) -> Result<Self, SweepError> {
         validate_request(request, None)
     }
 
-    pub fn new_with_identity(
+    pub fn new_with_input_hash(
         request: &SweepRequest,
-        identity: &SweepIdentity,
+        expected_input_hash: Option<&str>,
     ) -> Result<Self, SweepError> {
-        validate_request(request, Some(identity))
+        validate_request(request, expected_input_hash)
     }
 }
 
 #[derive(Clone, Debug, Default)]
 pub struct CancellationToken(Arc<AtomicBool>);
+
 impl CancellationToken {
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
+
     pub fn cancel(&self) {
         self.0.store(true, Ordering::Release);
     }
+
     #[must_use]
     pub fn is_cancelled(&self) -> bool {
         self.0.load(Ordering::Acquire)
@@ -541,6 +582,7 @@ pub struct SweepProgressEvent {
     pub total: usize,
     pub last_cell_index: Option<usize>,
 }
+
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
@@ -555,8 +597,10 @@ pub trait SweepEventSink: Sync {
     fn on_progress(&self, event: SweepProgressEvent);
     fn on_cell(&self, event: SweepCellEvent);
 }
+
 #[derive(Clone, Copy, Debug, Default)]
 pub struct NoopSweepSink;
+
 impl SweepEventSink for NoopSweepSink {
     fn on_progress(&self, _event: SweepProgressEvent) {}
     fn on_cell(&self, _event: SweepCellEvent) {}
@@ -583,53 +627,17 @@ fn invalid_join(a: &str, b: &str) -> SweepError {
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn integer_steps(duration: Scalar, step_hz: u32, label: &str) -> Result<usize, SweepError> {
-    if !duration.is_finite() || duration < 0.0 {
-        return Err(invalid_join(label, " must be finite and non-negative"));
-    }
-    let scaled = duration * step_hz as Scalar;
-    if !scaled.is_finite() || scaled < 0.0 || scaled >= usize::MAX as Scalar {
-        return Err(invalid_join(
-            label,
-            " does not contain an integer number of fixed steps",
-        ));
-    }
-    let floor = scaled as usize;
-    let nearest = if scaled - floor as Scalar >= 0.5 {
-        floor
-            .checked_add(1)
-            .ok_or_else(|| invalid("step count overflow"))?
-    } else {
-        floor
-    };
-    if (scaled - nearest as Scalar).abs() > 1e-9 {
-        return Err(invalid_join(
-            label,
-            " does not contain an integer number of fixed steps",
-        ));
-    }
-    Ok(nearest)
-}
-
-#[cfg_attr(target_arch = "wasm32", inline(never))]
 fn resolve_axis(axis: SweepAxis) -> Result<ResolvedSweepAxis, SweepError> {
-    if !(16..=48).contains(&axis.count) {
+    if !(SWEEP_MIN_AXIS_COUNT..=SWEEP_MAX_AXIS_COUNT).contains(&axis.count) {
         return Err(invalid_join(
             axis.path.as_str(),
-            " count must be an integer in [16, 48]",
+            " count must be an integer in [2, 64]",
         ));
     }
-    let (minimum, maximum) = axis.path.range();
-    if !axis.start.is_finite()
-        || !axis.end.is_finite()
-        || axis.start < minimum
-        || axis.start > maximum
-        || axis.end < minimum
-        || axis.end > maximum
-    {
+    if !axis.start.is_finite() || !axis.end.is_finite() {
         return Err(invalid_join(
             axis.path.as_str(),
-            " endpoints must already be finite and within axis range",
+            " endpoints must be finite numbers",
         ));
     }
     let mut values = Vec::with_capacity(axis.count);
@@ -648,38 +656,18 @@ fn resolve_axis(axis: SweepAxis) -> Result<ResolvedSweepAxis, SweepError> {
     })
 }
 
-fn base_flat(base: &SweepBase) -> crate::config::FlatStateV08 {
-    RigConfigV3 {
-        spec: base.spec,
-        setup: base.setup,
-        condition: base.condition,
-        input: base.input.clone(),
-        view: crate::config::ViewV3::default(),
-    }
-    .to_flat_v08()
-}
-
 fn validate_request(
     request: &SweepRequest,
-    captured_identity: Option<&SweepIdentity>,
+    expected_input_hash: Option<&str>,
 ) -> Result<SweepGrid, SweepError> {
     if request.run_id.is_empty() {
         return Err(invalid("runId must not be empty"));
     }
-    if request.seed > MAX_SAFE_INTEGER
-        || request.base_input_event_seq > MAX_SAFE_INTEGER
-        || request.base_revisions.geometry_revision > MAX_SAFE_INTEGER
-        || request.base_revisions.setup_revision > MAX_SAFE_INTEGER
-    {
-        return Err(invalid(
-            "seed, revisions, and input event sequence must be safe integers",
-        ));
+    if request.seed > MAX_SAFE_INTEGER {
+        return Err(invalid("seed must be an integer in [0, 2^53-1]"));
     }
     if !matches!(request.step_hz, 500 | 1000 | 2000) {
         return Err(invalid("stepHz must be 500, 1000, or 2000"));
-    }
-    if !request.duration_s.is_finite() || request.duration_s <= 0.0 || request.duration_s > 60.0 {
-        return Err(invalid("durationS must be finite and in (0, 60]"));
     }
     if request.axes[0].path == request.axes[1].path {
         return Err(invalid("the two setup axes must be different"));
@@ -692,42 +680,9 @@ fn validate_request(
             return Err(invalid("metrics must not contain duplicates"));
         }
     }
-
-    let sample_stride = (request.step_hz / 100) as usize;
-    let total_steps = integer_steps(request.duration_s, request.step_hz, "durationS")?;
-    if total_steps % sample_stride != 0 {
-        return Err(invalid("durationS must end on a 100 Hz sample boundary"));
-    }
-    let sample_count = total_steps / sample_stride;
-    if sample_count < 2 {
-        return Err(invalid("sweep requires at least two 100 Hz samples"));
-    }
-
-    let mut active_steps = 0;
-    let mut tail_steps = 0;
-    if let Some(spec) = request.base.input.excitation {
-        if spec.start_time != 0.0 {
-            return Err(invalid("excitation.startTime must be exactly zero"));
-        }
-        if spec.r#loop || request.base.input.excitation_loop {
-            return Err(invalid("looping excitation is not supported by sweep v1"));
-        }
-        active_steps = integer_steps(spec.duration, request.step_hz, "excitation.duration")?;
-        if active_steps == 0 || active_steps % sample_stride != 0 {
-            return Err(invalid("excitation.duration must end on a sample boundary"));
-        }
-        tail_steps = integer_steps(
-            crate::excitation::tail_duration(spec.kind),
-            request.step_hz,
-            "preset tail",
-        )?;
-        if tail_steps % sample_stride != 0 {
-            return Err(invalid("preset tail must end on a sample boundary"));
-        }
-        if total_steps < active_steps + tail_steps {
-            return Err(invalid(
-                "durationS does not contain excitation plus its preset tail",
-            ));
+    if let Some(exc) = &request.base.excitation {
+        if !exc.is_valid() {
+            return Err(invalid("base.excitation failed L1 validation"));
         }
     }
 
@@ -735,72 +690,35 @@ fn validate_request(
         resolve_axis(request.axes[0])?,
         resolve_axis(request.axes[1])?,
     ];
-    let source = base_flat(&request.base);
-    let computed_physics_hash = crate::replay::physics_config_hash(&source, request.step_hz)
-        .map_err(|error| invalid_join("invalid base physics configuration: ", error.message()))?;
-    let (physics_hash, experiment_hash) = if let Some(identity) = captured_identity {
-        if identity.step_hz != request.step_hz || identity.seed != request.seed {
-            return Err(invalid(
-                "captured identity stepHz or seed differs from sweep request",
-            ));
+    let input_hash = physics_input_hash_hex(&request.base, request.step_hz, request.seed)
+        .map_err(|error| invalid_join("invalid base physics input: ", error.message()))?;
+    if let Some(expected) = expected_input_hash {
+        if expected != input_hash {
+            return Err(invalid("expected inputHash does not match sweep base"));
         }
-        if identity.physics_config_hash != computed_physics_hash {
-            return Err(invalid(
-                "captured physicsConfigHash does not match sweep base",
-            ));
-        }
-        if request.base_input_event_seq == 0 {
-            let computed_experiment = crate::replay::experiment_config_hash(
-                computed_physics_hash,
-                &request.base.input,
-                request.seed,
-            )
-            .map_err(|error| invalid_join("invalid sweep experiment identity: ", error.message()))?;
-            if identity.experiment_config_hash != computed_experiment {
-                return Err(invalid(
-                    "captured experimentConfigHash does not match initial input",
-                ));
-            }
-        }
-        (
-            identity.physics_config_hash,
-            identity.experiment_config_hash,
-        )
-    } else {
-        let experiment = crate::replay::experiment_config_hash(
-            computed_physics_hash,
-            &request.base.input,
-            request.seed,
-        )
-        .map_err(|error| invalid_join("invalid sweep experiment identity: ", error.message()))?;
-        (computed_physics_hash, experiment)
-    };
+    }
+    let sample_stride = (request.step_hz / 100) as usize;
+    let active = has_active_excitation(request.base.excitation.as_ref());
+    let rebuilds_geometry =
+        axes[0].path.affects_suspension_geometry() || axes[1].path.affects_suspension_geometry();
     let mut grid = SweepGrid {
         axes,
-        total_steps,
-        active_steps,
-        tail_steps,
         sample_stride,
-        sample_count,
         dt: 1.0 / request.step_hz as Scalar,
-        base_suspension: build_base_suspension(&source),
-        physics_config_hash: hash_hex(physics_hash),
-        experiment_config_hash: hash_hex(experiment_hash),
+        has_active_excitation: active,
+        rebuilds_geometry,
+        base_suspension: build_base_suspension(&request.base),
+        input_hash,
         sweep_request_hash: String::new(),
     };
-    let request_hash = request_hash(request, &grid, experiment_hash)?;
-    grid.sweep_request_hash = hash_hex(request_hash);
+    let hash_bytes = request_hash(request, &grid)?;
+    grid.sweep_request_hash = hash_hex(hash_bytes);
     Ok(grid)
 }
 
 fn cbor_number(out: &mut Vec<u8>, value: Scalar) -> Result<(), SweepError> {
     crate::replay::cbor_number(out, value)
         .map_err(|_| invalid("non-finite numbers cannot enter deterministic CBOR"))
-}
-
-fn encode_input(out: &mut Vec<u8>, input: &InputV3) -> Result<(), SweepError> {
-    replay_encode_input(out, input)
-        .map_err(|error| invalid_join("invalid input in sweep request: ", error.message()))
 }
 
 fn encode_axis(out: &mut Vec<u8>, axis: &ResolvedSweepAxis) -> Result<(), SweepError> {
@@ -822,60 +740,44 @@ fn encode_axis(out: &mut Vec<u8>, axis: &ResolvedSweepAxis) -> Result<(), SweepE
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn request_hash(
-    request: &SweepRequest,
-    grid: &SweepGrid,
-    experiment_hash: [u8; 32],
-) -> Result<[u8; 32], SweepError> {
+fn request_hash(request: &SweepRequest, grid: &SweepGrid) -> Result<[u8; 32], SweepError> {
     let mut encoded = Vec::new();
-    cbor_len(&mut encoded, 5, 10);
-    cbor_text(&mut encoded, "activeSteps");
-    cbor_number(&mut encoded, grid.active_steps as Scalar)?;
+    cbor_len(&mut encoded, 5, 5);
     cbor_text(&mut encoded, "axes");
     cbor_len(&mut encoded, 4, 2);
     encode_axis(&mut encoded, &grid.axes[0])?;
     encode_axis(&mut encoded, &grid.axes[1])?;
-    cbor_text(&mut encoded, "baseInput");
-    encode_input(&mut encoded, &request.base.input)?;
-    cbor_text(&mut encoded, "durationS");
-    cbor_number(&mut encoded, request.duration_s)?;
-    cbor_text(&mut encoded, "experimentConfigHash");
-    cbor_text(&mut encoded, &hash_hex(experiment_hash));
+    cbor_text(&mut encoded, "inputHash");
+    cbor_text(&mut encoded, &grid.input_hash);
     cbor_text(&mut encoded, "metrics");
     cbor_len(&mut encoded, 4, request.metrics.len());
     for metric in &request.metrics {
         cbor_text(&mut encoded, metric.as_str());
     }
-    cbor_text(&mut encoded, "sampleStride");
-    cbor_number(&mut encoded, grid.sample_stride as Scalar)?;
-    cbor_text(&mut encoded, "tailPolicy");
-    cbor_text(&mut encoded, "preset");
-    cbor_text(&mut encoded, "tailSteps");
-    cbor_number(&mut encoded, grid.tail_steps as Scalar)?;
-    cbor_text(&mut encoded, "totalSteps");
-    cbor_number(&mut encoded, grid.total_steps as Scalar)?;
-    Ok(domain_hash(b"FS01-SWEEP-REQUEST-V1", &encoded))
+    cbor_text(&mut encoded, "seed");
+    cbor_number(&mut encoded, request.seed as Scalar)?;
+    cbor_text(&mut encoded, "stepHz");
+    cbor_number(&mut encoded, Scalar::from(request.step_hz))?;
+    Ok(domain_hash(b"FS01-SWEEP-REQUEST-V2", &encoded))
 }
 
-pub fn config_for_cell(
+pub fn input_for_cell(
     request: &SweepRequest,
     grid: &SweepGrid,
     index: usize,
-) -> Result<RigConfigV3, SweepError> {
+) -> Result<PhysicsInputV1, SweepError> {
     if index >= grid.len() {
         return Err(invalid("cellIndex is outside the sweep grid"));
     }
     let (ix, iy) = grid.coordinates(index);
-    let mut setup = request.base.setup;
-    grid.axes[0].path.set(&mut setup, grid.axes[0].values[ix]);
-    grid.axes[1].path.set(&mut setup, grid.axes[1].values[iy]);
-    Ok(RigConfigV3 {
-        spec: request.base.spec,
-        setup,
-        condition: request.base.condition,
-        input: request.base.input.clone(),
-        view: crate::config::ViewV3::default(),
-    })
+    let mut input = request.base.clone();
+    grid.axes[0]
+        .path
+        .set(&mut input.setup, grid.axes[0].values[ix]);
+    grid.axes[1]
+        .path
+        .set(&mut input.setup, grid.axes[1].values[iy]);
+    Ok(input)
 }
 
 fn pending_cell(request: &SweepRequest, grid: &SweepGrid, index: usize) -> SweepCell {
@@ -919,6 +821,41 @@ fn sim_is_finite(sim: &Sim) -> bool {
         && !sim.solver_failed
 }
 
+fn setup_parameters_positive(setup: &SetupV1) -> bool {
+    setup.fuel_mass.is_finite()
+        && setup.fuel_mass >= 0.0
+        && setup.front_weight_pct.is_finite()
+        && setup.front_weight_pct > 5.0
+        && setup.front_weight_pct < 95.0
+        && setup.cg_height.is_finite()
+        && setup.cg_height > 0.02
+        && setup.cg_lateral.is_finite()
+        && setup.torsion_rate_f.is_finite()
+        && setup.torsion_rate_f > 0.0
+        && setup.torsion_rate_r.is_finite()
+        && setup.torsion_rate_r > 0.0
+        && setup.damper_rate_f.is_finite()
+        && setup.damper_rate_f > 0.0
+        && setup.damper_rate_r.is_finite()
+        && setup.damper_rate_r > 0.0
+        && setup.arb_rate_f.is_finite()
+        && setup.arb_rate_f >= 0.0
+        && setup.arb_rate_r.is_finite()
+        && setup.arb_rate_r >= 0.0
+        && setup.bump_stop_gap_f.is_finite()
+        && setup.bump_stop_gap_f >= 0.0
+        && setup.bump_stop_gap_r.is_finite()
+        && setup.bump_stop_gap_r >= 0.0
+        && setup.brake_bias.is_finite()
+        && setup.brake_bias > 0.0
+        && setup.brake_bias < 100.0
+        && setup.aero_level.is_finite()
+        && setup.aero_level >= 0.0
+        && setup.aero_balance.is_finite()
+        && setup.aero_balance > 0.0
+        && setup.aero_balance < 100.0
+}
+
 #[must_use]
 pub fn execute_cell(request: &SweepRequest, grid: &SweepGrid, index: usize) -> SweepCell {
     let mut scratch = Box::new(SweepStepScratch::new());
@@ -934,47 +871,148 @@ pub fn execute_cell_into_slice(
     scratch: &mut SweepStepScratch,
     metrics_out: &mut [Scalar],
 ) -> (CellStatus, SweepTrimCell) {
-    let config = match config_for_cell(request, grid, index) {
-        Ok(config) => config,
+    let cell_input = match input_for_cell(request, grid, index) {
+        Ok(input) => input,
         Err(_) => {
             metrics_out.fill(Scalar::NAN);
             return (CellStatus::Invalid, SweepTrimCell::pending());
         }
     };
-    let source = config.to_flat_v08();
-    let mut sim = Sim::new_with_suspension(source, grid.base_suspension);
-    let trim = compute_trim(&TrimInput::new(&source).with_reference(&sim.reference));
+    if !setup_parameters_positive(&cell_input.setup) {
+        metrics_out.fill(Scalar::NAN);
+        return (CellStatus::Trim, SweepTrimCell::pending());
+    }
+    if grid.rebuilds_geometry {
+        let (feasible, _) = evaluate_feasibility_only(&cell_input);
+        if !feasible {
+            metrics_out.fill(Scalar::NAN);
+            return (CellStatus::Trim, SweepTrimCell::pending());
+        }
+    }
+
+    let mut sim = if grid.rebuilds_geometry {
+        Sim::new(cell_input)
+    } else {
+        Sim::new_with_suspension(cell_input, grid.base_suspension)
+    };
+    let trim = sim.trim_result.unwrap_or_else(|| {
+        compute_trim(&TrimInput::new(&sim.reference.input).with_reference(&sim.reference))
+    });
     let trim_cell = SweepTrimCell {
         achieved_lat_g: trim.achieved_lat_g,
         max_lat_g: trim.max_lat_g,
         limit_axle: trim.limit_axle.map(LimitAxle::from),
     };
-    if !trim.feasible {
+    if !trim.feasible || !sim_is_finite(&sim) {
         metrics_out.fill(Scalar::NAN);
         return (CellStatus::Trim, trim_cell);
     }
-    sim.apply_trim(&trim);
-    sim.apply_input(request.base.input.clone());
 
-    let mut statistics = CellStatistics::new(grid.sample_count);
+    let mut statistics = CellStatistics::new(if grid.has_active_excitation { 256 } else { 1 });
     scratch.has_cached = false;
-    for step in 1..=grid.total_steps {
-        sim.step_fast(grid.dt, scratch);
-        if !sim_is_finite(&sim) {
-            metrics_out.fill(Scalar::NAN);
-            return (CellStatus::Numerics, trim_cell);
+    sim.capture_fast_boundary_into(grid.dt, scratch);
+    let init_rh_f = DESIGN_RIDE_HEIGHT_F
+        + 0.5
+            * (scratch.boundary_eval.corners[0].corner_rel_y
+                + scratch.boundary_eval.corners[1].corner_rel_y)
+            * 1000.0;
+    let init_rh_r = DESIGN_RIDE_HEIGHT_R
+        + 0.5
+            * (scratch.boundary_eval.corners[2].corner_rel_y
+                + scratch.boundary_eval.corners[3].corner_rel_y)
+            * 1000.0;
+    let static_bad = init_rh_f <= 0.0
+        || init_rh_r <= 0.0
+        || scratch
+            .boundary_eval
+            .corners
+            .iter()
+            .any(|c| c.force <= 1.0 || c.remaining_gap_mm <= 0.0);
+    if static_bad {
+        metrics_out.fill(Scalar::NAN);
+        return (CellStatus::Trim, trim_cell);
+    }
+
+    if !statistics.push(&sim, &scratch.boundary_eval) {
+        metrics_out.fill(Scalar::NAN);
+        return (CellStatus::Numerics, trim_cell);
+    }
+
+    let mut settling_metric = 0.0;
+    if grid.has_active_excitation {
+        let t_exc_s = sim
+            .program
+            .as_ref()
+            .map_or(0.0, |p| scalar::js_max(0.0, p.active_duration_s));
+        let truncated_by_stop = sim
+            .program
+            .as_ref()
+            .and_then(|p| p.distance_map.as_ref())
+            .is_some_and(|m| m.truncated_by_stop);
+        let initial_speed_kph = sim.reference.input.boundary.normalized().speed_kph;
+        let mut detector = EndogenousDetector::default();
+        let mut termination = EpisodeTerminationKind::GlobalTimeCap;
+        let mut settling_opt: Option<Scalar> = None;
+
+        if let Some((term, settle)) = detector.check_sample(
+            0,
+            &sim,
+            &scratch.boundary_eval,
+            t_exc_s,
+            initial_speed_kph,
+            truncated_by_stop,
+        ) {
+            termination = term;
+            settling_opt = settle;
+        } else {
+            for sample_idx in 1..EPISODE_BUNDLE_MAX_SAMPLES {
+                for _ in 0..grid.sample_stride {
+                    sim.step_fast(grid.dt, scratch);
+                    if !sim_is_finite(&sim) {
+                        metrics_out.fill(Scalar::NAN);
+                        return (CellStatus::Numerics, trim_cell);
+                    }
+                }
+                sim.capture_fast_boundary_into(grid.dt, scratch);
+                if !statistics.push(&sim, &scratch.boundary_eval) {
+                    metrics_out.fill(Scalar::NAN);
+                    return (CellStatus::Numerics, trim_cell);
+                }
+                scratch.has_cached = true;
+                if let Some((term, settle)) = detector.check_sample(
+                    sample_idx,
+                    &sim,
+                    &scratch.boundary_eval,
+                    t_exc_s,
+                    initial_speed_kph,
+                    truncated_by_stop,
+                ) {
+                    termination = term;
+                    settling_opt = settle;
+                    break;
+                }
+            }
         }
-        if step % grid.sample_stride == 0 {
-            sim.capture_fast_boundary_into(grid.dt, scratch);
-            if !statistics.push(&sim, &scratch.boundary_eval) {
+
+        settling_metric = match termination {
+            EpisodeTerminationKind::Settled | EpisodeTerminationKind::StoppedAndSettled => {
+                settling_opt.unwrap_or(0.0)
+            }
+            EpisodeTerminationKind::SteadyPoint => 0.0,
+            EpisodeTerminationKind::UnsettledTailCap
+            | EpisodeTerminationKind::GlobalTimeCap
+            | EpisodeTerminationKind::DepartedCutoff => {
+                scalar::js_max(MAX_DECAY_TAIL_S, sim.time - t_exc_s)
+            }
+            EpisodeTerminationKind::Diverged => {
                 metrics_out.fill(Scalar::NAN);
                 return (CellStatus::Numerics, trim_cell);
             }
-            scratch.has_cached = step < grid.total_steps;
-        }
+        };
     }
+
     for (slot, metric) in metrics_out.iter_mut().zip(&request.metrics) {
-        *slot = statistics.metric(*metric, &trim);
+        *slot = statistics.metric(*metric, &trim, settling_metric);
     }
     if metrics_out.iter().all(|value| value.is_finite()) {
         (CellStatus::Ok, trim_cell)
@@ -1057,8 +1095,10 @@ impl CellStatistics {
             corners[2].remaining_gap_mm,
             corners[3].remaining_gap_mm,
         ];
-        let ride_front = 30.0 + 0.5 * (corners[0].corner_rel_y + corners[1].corner_rel_y) * 1000.0;
-        let ride_rear = 45.0 + 0.5 * (corners[2].corner_rel_y + corners[3].corner_rel_y) * 1000.0;
+        let ride_front = DESIGN_RIDE_HEIGHT_F
+            + 0.5 * (corners[0].corner_rel_y + corners[1].corner_rel_y) * 1000.0;
+        let ride_rear = DESIGN_RIDE_HEIGHT_R
+            + 0.5 * (corners[2].corner_rel_y + corners[3].corner_rel_y) * 1000.0;
         let speed_kph = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z) * 3.6;
         let yaw_rate_deg = evaluation.omega_road.y * 180.0 / scalar::PI;
         let position = [sim.state.position.x, sim.state.position.z];
@@ -1157,10 +1197,13 @@ impl CellStatistics {
         true
     }
 
-    fn metric(&self, metric: SweepMetric, trim: &TrimResult) -> Scalar {
+    fn metric(&self, metric: SweepMetric, trim: &TrimResult, settling_time_s: Scalar) -> Scalar {
         match metric {
             SweepMetric::CplvN => {
                 let count = self.samples.len() as Scalar;
+                if count <= 0.0 {
+                    return 0.0;
+                }
                 let mut means = [0.0; 4];
                 for sample in &self.samples {
                     for (mean, load) in means.iter_mut().zip(sample.loads) {
@@ -1209,6 +1252,7 @@ impl CellStatistics {
                     self.understeer_sum / self.understeer_count as Scalar
                 }
             }
+            SweepMetric::SettlingTimeS => settling_time_s,
         }
     }
 }
@@ -1229,20 +1273,12 @@ fn empty_result(request: &SweepRequest, grid: &SweepGrid) -> SweepResult {
             .collect(),
         cell_status: vec![CellStatus::Cancelled as u16; cells],
         cell_trim: vec![SweepTrimCell::pending(); cells],
-        physics_config_hash: grid.physics_config_hash.clone(),
-        experiment_config_hash: grid.experiment_config_hash.clone(),
+        input_hash: grid.input_hash.clone(),
         sweep_request_hash: grid.sweep_request_hash.clone(),
-        duration_s: request.duration_s,
         step_hz: request.step_hz,
         seed: request.seed,
-        total_steps: grid.total_steps,
-        active_steps: grid.active_steps,
-        tail_steps: grid.tail_steps,
-        sample_stride: grid.sample_stride,
         completed_count: 0,
         error: None,
-        base_revisions: request.base_revisions,
-        base_input_event_seq: request.base_input_event_seq,
     }
 }
 
@@ -1294,39 +1330,28 @@ pub fn run_sequential_with_sink(
     run_sequential_impl(request, cancellation, Some(sink), None)
 }
 
-pub fn run_sequential_with_identity(
+pub fn run_sequential_with_input_hash(
     request: &SweepRequest,
     cancellation: &CancellationToken,
-    identity: &SweepIdentity,
+    expected_input_hash: Option<&str>,
 ) -> Result<SweepResult, SweepError> {
-    run_sequential_impl(request, cancellation, None, Some(identity))
-}
-
-pub fn run_sequential_with_identity_and_sink(
-    request: &SweepRequest,
-    cancellation: &CancellationToken,
-    identity: &SweepIdentity,
-    sink: &dyn SweepEventSink,
-) -> Result<SweepResult, SweepError> {
-    run_sequential_impl(request, cancellation, Some(sink), Some(identity))
+    run_sequential_impl(request, cancellation, None, expected_input_hash)
 }
 
 fn run_sequential_impl(
     request: &SweepRequest,
     cancellation: &CancellationToken,
     sink: Option<&dyn SweepEventSink>,
-    identity: Option<&SweepIdentity>,
+    expected_input_hash: Option<&str>,
 ) -> Result<SweepResult, SweepError> {
-    let grid = match identity {
-        Some(identity) => SweepGrid::new_with_identity(request, identity)?,
-        None => SweepGrid::new(request)?,
-    };
+    let grid = SweepGrid::new_with_input_hash(request, expected_input_hash)?;
     let mut result = empty_result(request, &grid);
+    let mut scratch = Box::new(SweepStepScratch::new());
     for index in 0..grid.len() {
         if cancellation.is_cancelled() {
             break;
         }
-        let cell = execute_cell(request, &grid, index);
+        let cell = execute_cell_with_scratch(request, &grid, index, &mut scratch);
         commit_cell(&mut result, &cell);
         if let Some(sink) = sink {
             publish_cell(sink, request, &grid, &cell, result.completed_count);
@@ -1352,21 +1377,6 @@ pub fn run(
     }
 }
 
-pub fn run_with_identity(
-    request: &SweepRequest,
-    cancellation: &CancellationToken,
-    identity: &SweepIdentity,
-) -> Result<SweepResult, SweepError> {
-    #[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
-    {
-        run_native_with_identity(request, cancellation, identity)
-    }
-    #[cfg(not(all(feature = "rayon", not(target_arch = "wasm32"))))]
-    {
-        run_sequential_with_identity(request, cancellation, identity)
-    }
-}
-
 #[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
 pub fn run_native(
     request: &SweepRequest,
@@ -1385,28 +1395,16 @@ pub fn run_native_with_sink(
 }
 
 #[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
-pub fn run_native_with_identity(
-    request: &SweepRequest,
-    cancellation: &CancellationToken,
-    identity: &SweepIdentity,
-) -> Result<SweepResult, SweepError> {
-    run_native_impl(request, cancellation, None, Some(identity))
-}
-
-#[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
 fn run_native_impl(
     request: &SweepRequest,
     cancellation: &CancellationToken,
     sink: Option<&dyn SweepEventSink>,
-    identity: Option<&SweepIdentity>,
+    expected_input_hash: Option<&str>,
 ) -> Result<SweepResult, SweepError> {
     use core::sync::atomic::AtomicUsize;
     use rayon::prelude::*;
 
-    let grid = match identity {
-        Some(identity) => SweepGrid::new_with_identity(request, identity)?,
-        None => SweepGrid::new(request)?,
-    };
+    let grid = SweepGrid::new_with_input_hash(request, expected_input_hash)?;
     let completed = AtomicUsize::new(0);
     let mut cells: Vec<SweepCell> = (0..grid.len())
         .map(|index| pending_cell(request, &grid, index))
@@ -1437,6 +1435,185 @@ fn run_native_impl(
         result.status = SweepRunStatus::Cancelled;
     }
     Ok(result)
+}
+
+#[cfg(feature = "wire")]
+fn parse_sweep_axis_lite(val: &JVal) -> Result<SweepAxis, SweepError> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| invalid("sweep axis must be an object"))?;
+    let path_str = obj_get(obj, "path")
+        .and_then(JVal::as_str)
+        .ok_or_else(|| invalid("sweep axis path must be a string"))?;
+    let path = NumericSetupPath::from_str(path_str)
+        .ok_or_else(|| invalid_join("unknown sweep axis path: ", path_str))?;
+    let start = obj_get(obj, "start")
+        .and_then(JVal::as_f64)
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| invalid("sweep axis start must be a finite number"))?;
+    let end = obj_get(obj, "end")
+        .and_then(JVal::as_f64)
+        .filter(|v| v.is_finite())
+        .ok_or_else(|| invalid("sweep axis end must be a finite number"))?;
+    let count_f = obj_get(obj, "count")
+        .and_then(JVal::as_f64)
+        .filter(|v| v.is_finite() && *v >= 0.0 && (*v - (*v as usize) as f64).abs() < 1e-9)
+        .ok_or_else(|| invalid("sweep axis count must be a safe non-negative integer"))?;
+    Ok(SweepAxis {
+        path,
+        start,
+        end,
+        count: count_f as usize,
+    })
+}
+
+#[cfg(feature = "wire")]
+pub fn parse_sweep_request_lite(val: &JVal) -> Result<SweepRequest, SweepError> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| invalid("sweep request must be a JSON object"))?;
+    let run_id = obj_get(obj, "runId")
+        .and_then(JVal::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| invalid("runId must be a non-empty string"))?
+        .into();
+    let base_val = obj_get(obj, "base").ok_or_else(|| invalid("base PhysicsInputV1 is required"))?;
+    let base = wire::parse_physics_input_lite(base_val, "base")
+        .map_err(|e| invalid_join("invalid sweep base: ", &e.message))?;
+    let axes_arr = obj_get(obj, "axes")
+        .and_then(JVal::as_array)
+        .ok_or_else(|| invalid("axes must be a 2-element array"))?;
+    if axes_arr.len() != 2 {
+        return Err(invalid("axes must contain exactly 2 axes"));
+    }
+    let axes = [
+        parse_sweep_axis_lite(&axes_arr[0])?,
+        parse_sweep_axis_lite(&axes_arr[1])?,
+    ];
+    let metrics_arr = obj_get(obj, "metrics")
+        .and_then(JVal::as_array)
+        .ok_or_else(|| invalid("metrics must be an array"))?;
+    let mut metrics = Vec::with_capacity(metrics_arr.len());
+    for m_val in metrics_arr {
+        let s = m_val
+            .as_str()
+            .ok_or_else(|| invalid("metric id must be a string"))?;
+        let metric = SweepMetric::from_str(s)
+            .ok_or_else(|| invalid_join("unknown sweep metric: ", s))?;
+        metrics.push(metric);
+    }
+    let step_hz = match obj_get(obj, "stepHz").and_then(JVal::as_f64) {
+        Some(v) if v == 500.0 || v == 1000.0 || v == 2000.0 => v as u32,
+        None => 500,
+        _ => return Err(invalid("stepHz must be 500, 1000, or 2000")),
+    };
+    let seed = match obj_get(obj, "seed").and_then(JVal::as_f64) {
+        Some(v) if v.is_finite() && v >= 0.0 && v <= MAX_SAFE_INTEGER as f64 && v.fract() == 0.0 => {
+            v as u64
+        }
+        None => 0,
+        _ => return Err(invalid("seed must be an integer in [0, 2^53-1]")),
+    };
+    Ok(SweepRequest {
+        run_id,
+        base,
+        axes,
+        metrics,
+        step_hz,
+        seed,
+    })
+}
+
+#[cfg(feature = "wire")]
+pub fn write_sweep_result_json(w: &mut JsonWriter, result: &SweepResult) {
+    w.begin_obj();
+    w.field_str("runId", &result.run_id);
+    w.field_str("status", result.status.as_str());
+    w.key("axes");
+    w.begin_arr();
+    for axis in &result.axes {
+        w.begin_obj();
+        w.field_str("path", axis.path.as_str());
+        w.fields_f64("start,end", &[axis.start, axis.end]);
+        w.field_usize("count", axis.count);
+        w.key("values");
+        w.begin_arr();
+        for &v in &axis.values {
+            w.f64(v);
+        }
+        w.end_arr();
+        w.end_obj();
+    }
+    w.end_arr();
+    w.key("metrics");
+    w.begin_arr();
+    for series in &result.metrics {
+        w.begin_obj();
+        w.field_str("metric", series.metric.as_str());
+        w.key("values");
+        w.begin_arr();
+        for &v in &series.values {
+            if v.is_finite() {
+                w.f64(v);
+            } else {
+                w.null();
+            }
+        }
+        w.end_arr();
+        w.end_obj();
+    }
+    w.end_arr();
+    w.key("cellStatus");
+    w.begin_arr();
+    for &s in &result.cell_status {
+        w.u64(u64::from(s));
+    }
+    w.end_arr();
+    w.key("cellTrim");
+    w.begin_arr();
+    for t in &result.cell_trim {
+        w.begin_obj();
+        w.key("achievedLatG");
+        if t.achieved_lat_g.is_finite() {
+            w.f64(t.achieved_lat_g);
+        } else {
+            w.null();
+        }
+        w.key("maxLatG");
+        if t.max_lat_g.is_finite() {
+            w.f64(t.max_lat_g);
+        } else {
+            w.null();
+        }
+        w.key("limitAxle");
+        match t.limit_axle {
+            Some(a) => w.str(a.as_str()),
+            None => w.null(),
+        }
+        w.end_obj();
+    }
+    w.end_arr();
+    w.field_str("inputHash", &result.input_hash);
+    w.field_str("sweepRequestHash", &result.sweep_request_hash);
+    w.field_u32("stepHz", result.step_hz);
+    w.field_u64("seed", result.seed);
+    w.field_usize("completedCount", result.completed_count);
+    w.key("error");
+    match &result.error {
+        Some(err) => {
+            w.begin_obj();
+            w.field_str("code", &err.code);
+            w.field_opt_str("sessionId", err.session_id.as_deref());
+            w.field_opt_str("requestId", err.request_id.as_deref());
+            w.field_bool("fatal", err.fatal);
+            w.field_str("message", &err.message);
+            w.key("details");
+            w.null();
+            w.end_obj();
+        }
+        None => w.null(),
+    }
+    w.end_obj();
 }
 
 #[cfg(feature = "parquet")]
@@ -1499,11 +1676,7 @@ pub fn parquet_batch(result: &SweepResult) -> Result<arrow_array::RecordBatch, S
     let limits: Vec<Option<&str>> = result
         .cell_trim
         .iter()
-        .map(|cell| match cell.limit_axle {
-            Some(LimitAxle::Front) => Some("front"),
-            Some(LimitAxle::Rear) => Some("rear"),
-            None => None,
-        })
+        .map(|cell| cell.limit_axle.map(LimitAxle::as_str))
         .collect();
     let mut columns: Vec<ArrayRef> = vec![
         Arc::new(StringArray::from(vec![result.run_id.as_str(); rows])),

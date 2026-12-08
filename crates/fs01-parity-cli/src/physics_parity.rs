@@ -1,11 +1,10 @@
 use crate::{
     actual, canonical,
+    legacy_v08::{boundary_from_flat, compute_static_v08},
     table::{ColumnKind, Table},
 };
 use fs01_math::{Quat, Vec3};
-use fs01_physics::{
-    road::compute_road_frame, static_solver::compute_static, suspension::solve_corner,
-};
+use fs01_physics::{road::compute_road_frame, suspension::solve_corner};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -224,7 +223,7 @@ fn static_envelopes(root: &str, random: bool) -> Result<Vec<Value>, String> {
             .get("source")
             .ok_or_else(|| format!("{case_path} case {index} has no source"))?;
         let flat = actual::parse_flat(source)?;
-        let model = compute_static(&flat);
+        let model = compute_static_v08(&flat);
         let static_value = actual::static_json(&model);
         output.push(if random {
             let case_index = case
@@ -247,11 +246,12 @@ fn road_envelopes(root: &str) -> Result<Vec<Value>, String> {
             case.get("source")
                 .ok_or_else(|| format!("road case {index} missing source"))?,
         )?;
+        let boundary = boundary_from_flat(&flat);
         output.push(json!({
             "caseIndex":case.get("caseIndex").and_then(Value::as_u64).unwrap_or(index as u64),
             "slopeDeg":case.get("slopeDeg").cloned().unwrap_or(Value::Null),
             "bankDeg":case.get("bankDeg").cloned().unwrap_or(Value::Null),
-            "frame":actual::road_frame_json(&compute_road_frame(&flat)),
+            "frame":actual::road_frame_json(&compute_road_frame(&boundary)),
         }));
     }
     Ok(output)
@@ -267,7 +267,7 @@ fn directed_envelopes(root: &str) -> Result<(Vec<Value>, Vec<Value>), String> {
             case.get("patch")
                 .ok_or_else(|| format!("directed case {index} missing patch"))?,
         )?;
-        let model = compute_static(&flat);
+        let model = compute_static_v08(&flat);
         let static_value = actual::static_json(&model);
         if kind == "curvature" {
             let case_index = case
@@ -482,6 +482,36 @@ mod tests {
         assert_eq!(report.compared, 3892);
         assert_eq!(report.divergences, 0);
         assert!(report.complete);
+    }
+
+    #[test]
+    fn canonical_v11_default_matches_v08_level_baseline() {
+        let canonical = fs01_physics::static_solver::compute_static(
+            &fs01_physics::config::PhysicsInputV1::f1_2026_default(),
+        );
+        let legacy = compute_static_v08(&crate::legacy_v08::FlatStateV08::default());
+        for i in 0..4 {
+            assert!((canonical.loads[i] - legacy.loads[i]).abs() <= 1e-9);
+            assert!((canonical.spring_rates[i] - legacy.spring_rates[i]).abs() <= 1e-6);
+            assert!(
+                (canonical.torsion_bar_rate[i] - legacy.torsion_bar_rate[i]).abs() <= 1e-8
+            );
+            assert!(
+                (canonical.damper_rate_shaft[i] - legacy.damper_rate_shaft[i]).abs() <= 1e-7
+            );
+        }
+        assert!(
+            (canonical.arb_rate.front - legacy.arb_rate.front).abs() <= 1e-2,
+            "front arb diff: {} vs {}",
+            canonical.arb_rate.front,
+            legacy.arb_rate.front
+        );
+        assert!(
+            (canonical.arb_rate.rear - legacy.arb_rate.rear).abs() <= 1e-2,
+            "rear arb diff: {} vs {}",
+            canonical.arb_rate.rear,
+            legacy.arb_rate.rear
+        );
     }
 
     #[test]

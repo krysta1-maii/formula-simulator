@@ -7,7 +7,7 @@ pub use fs01_physics::frame_pack::{
 
 #[cfg(test)]
 mod tests {
-    use fs01_physics::{config::RigConfigV3, dynamics::Sim, replay::RevisionToken};
+    use fs01_physics::{config::PhysicsInputV1, dynamics::Sim, replay::RevisionToken};
 
     use super::{
         write_frame, write_frame_words_into, CORE_FRAME_BYTES, CORE_FRAME_SCALAR_COUNT,
@@ -22,7 +22,7 @@ mod tests {
         assert_eq!(EXTENSION_FRAME_BYTES, 240);
         assert_eq!(FRAME_PAIR_BYTES, 1392);
 
-        let mut sim = Sim::new(RigConfigV3::default().to_flat_v08());
+        let mut sim = Sim::new(PhysicsInputV1::default());
         let eval = sim.capture_committed();
         let pair = write_frame(&sim, &eval, 1, RevisionToken::default(), false);
         let mut cw = [0.0; CORE_FRAME_SCALAR_COUNT];

@@ -2,7 +2,7 @@ use fs01_parity_cli::sweep_parity;
 
 use fs01_physics::{
     dynamics::Sim,
-    sweep::{self, config_for_cell, execute_cell},
+    sweep::{self, execute_cell, input_for_cell},
     trim::{compute_trim, TrimInput},
 };
 use serde_json::json;
@@ -25,17 +25,14 @@ fn profile_native_sweep() {
     let cells = grid.len();
 
     let started = Instant::now();
-    let configs: Vec<_> = (0..cells)
-        .map(|index| config_for_cell(&request, &grid, index).unwrap())
+    let inputs: Vec<_> = (0..cells)
+        .map(|index| input_for_cell(&request, &grid, index).unwrap())
         .collect();
     let config_ms = milliseconds(started);
-    std::hint::black_box(&configs);
+    std::hint::black_box(&inputs);
 
     let started = Instant::now();
-    let mut sims: Vec<Sim> = configs
-        .iter()
-        .map(|config| Sim::new(config.to_flat_v08()))
-        .collect();
+    let mut sims: Vec<Sim> = inputs.into_iter().map(Sim::new).collect();
     let init_ms = milliseconds(started);
     std::hint::black_box(&sims);
 
@@ -43,8 +40,7 @@ fn profile_native_sweep() {
     let trims: Vec<_> = sims
         .iter()
         .map(|sim| {
-            let source = sim.reference.source;
-            compute_trim(&TrimInput::new(&source).with_reference(&sim.reference))
+            compute_trim(&TrimInput::new(&sim.reference.input).with_reference(&sim.reference))
         })
         .collect();
     let trim_ms = milliseconds(started);
@@ -53,14 +49,13 @@ fn profile_native_sweep() {
     let started = Instant::now();
     for (sim, trim) in sims.iter_mut().zip(&trims) {
         sim.apply_trim(trim);
-        sim.apply_input(request.base.input.clone());
     }
     let apply_ms = milliseconds(started);
     std::hint::black_box(&sims);
 
     let started = Instant::now();
     for sim in &mut sims {
-        for _ in 0..grid.total_steps {
+        for _ in 0..500 {
             sim.step(grid.dt);
         }
     }
@@ -84,16 +79,13 @@ fn profile_native_sweep() {
         "BREAKDOWN {}",
         json!({
             "cells": cells,
-            "stepsPerCell": grid.total_steps,
-            "configForCellMs": config_ms,
+            "inputForCellMs": config_ms,
             "simNewMs": init_ms,
             "computeTrimMs": trim_ms,
-            "applyTrimAndInputMs": apply_ms,
+            "applyTrimMs": apply_ms,
             "pureStepMs": step_ms,
             "fullSequentialCellMs": full_sequential_ms,
-            "singleSpeedupFromSteps": single.elapsed_ms / step_ms,
             "eightThreadEfficiency": single.elapsed_ms / (8.0 * eight.elapsed_ms),
-            "requestOrConfigDeepClonePerCell": 0,
             "note": "components are separate passes; cache effects prevent strict additive accounting"
         })
     );

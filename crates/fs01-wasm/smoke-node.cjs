@@ -3,9 +3,11 @@ const path = require('node:path');
 const packageDir = path.resolve(process.argv[2] || 'crates/fs01-wasm/pkg-node');
 process.chdir(packageDir);
 const wasm = require(path.join(packageDir, 'fs01_wasm.js'));
+
 const assert = (condition, message) => {
   if (!condition) throw new Error(message);
 };
+
 const expectCode = (code, operation, expectedFatal) => {
   try {
     operation();
@@ -22,250 +24,236 @@ const expectCode = (code, operation, expectedFatal) => {
   throw new Error('expected WASM error ' + code);
 };
 
-assert(wasm.init() === 5, 'protocol version');
+const parseFs02 = (bytes) => {
+  assert(bytes.length >= 48, 'FS02 header length');
+  assert(Buffer.from(bytes.slice(0, 4)).toString('ascii') === 'FS02', 'FS02 magic');
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, 48);
+  const version = dv.getUint32(4, true);
+  const trackCount = dv.getUint32(8, true);
+  const frameStride = dv.getUint32(12, true);
+  const telemetryStride = dv.getUint32(16, true);
+  const sampleHz = dv.getUint32(20, true);
+  const stepHz = dv.getUint32(24, true);
+  const flags = dv.getUint32(28, true);
+  const metaLen = dv.getUint32(32, true);
+  const payloadOff = dv.getUint32(36, true);
+  const totalFrameWords = dv.getUint32(40, true);
+  const totalTelemetryWords = dv.getUint32(44, true);
+  assert(version === 2, 'FS02 version must be 2');
+  assert(frameStride === 174 && telemetryStride === 84, 'FS02 174+84 strides');
+  assert(sampleHz === 100, 'FS02 sampleHz 100');
+  assert(payloadOff % 8 === 0, 'FS02 8-byte aligned payloadOff');
+  const meta = JSON.parse(Buffer.from(bytes.slice(48, 48 + metaLen)).toString('utf8'));
+  return {
+    version,
+    trackCount,
+    frameStride,
+    telemetryStride,
+    sampleHz,
+    stepHz,
+    flags,
+    payloadOff,
+    totalFrameWords,
+    totalTelemetryWords,
+    meta,
+  };
+};
+
+assert(wasm.init() === 6, 'v0.11.0 protocol version 6');
+
 for (const seed of [-1, Number.NaN, Number.POSITIVE_INFINITY, 2 ** 53]) {
-  expectCode('E_BAD_CONFIG', () => wasm.create_instance('{}', 500, seed));
+  expectCode('E_BAD_CONFIG', () => wasm.compute_input_hash('{}', 500, seed), false);
 }
 const maxSeed = 2 ** 53 - 1;
-const seedHandle = wasm.create_instance('{}', 500, maxSeed);
-const seedInfo = JSON.parse(wasm.instance_info(seedHandle));
-const seedSnapshot = JSON.parse(wasm.capture_snapshot(seedHandle));
-assert(seedInfo.seed === maxSeed && seedSnapshot.replay.seed === maxSeed, '2^53-1 seed');
-const largeSeedHandle = wasm.create_instance('{}', 500, 2 ** 32);
-assert(JSON.parse(wasm.instance_info(largeSeedHandle)).seed === 2 ** 32, '2^32 seed');
-assert(wasm.dispose(seedHandle), 'dispose max-seed instance');
-assert(wasm.dispose(largeSeedHandle), 'dispose large-seed instance');
+const hashMaxSeed = wasm.compute_input_hash('{}', 500, maxSeed);
+assert(/^[0-9a-f]{64}$/.test(hashMaxSeed), '64-hex inputHash at 2^53-1 seed');
 
-const excitationHandle = wasm.create_instance('{}', 500, 0);
-wasm.set_input(excitationHandle, JSON.stringify({
-  excitationLoop: true,
-  excitation: {
-    kind: 'kerbStrike', startTime: 0, duration: 1.2,
-    loop: true, loopMode: 'reset', cycleCount: 3,
-    params: { amplitudeMm: 31, speedKph: 125 },
-  },
-}));
-const excitation = JSON.parse(wasm.capture_snapshot(excitationHandle)).replay.excitation;
-assert(excitation.initParams.duration === 1.2, 'excitation duration');
-assert(excitation.initParams.loop === true, 'excitation loop');
-assert(excitation.initParams.loopMode === 'reset', 'excitation loopMode');
-assert(excitation.initParams.cycleCount === 3, 'excitation cycleCount');
-assert(!('impulseKind' in excitation.initParams.params), 'derived impulseKind excluded');
-assert(wasm.dispose(excitationHandle), 'dispose excitation instance');
-
-const handle = wasm.create_instance('{}', 500, 0);
-const core = new Float64Array(144);
-const extension = new Float64Array(30);
-assert(wasm.export_frame(handle, core, extension) === 1, 'initial frame');
-expectCode('E_BAD_MESSAGE', () => wasm.export_frame(handle, new Float64Array(10), extension), false);
-expectCode('E_BAD_MESSAGE', () => wasm.export_frame(handle, core, new Float64Array(10)), false);
-assert(core[0] === 1 && core[1] === 0, 'initial telemetry');
-assert(wasm.step(handle, 5) === 5, 'step count');
-assert(wasm.export_frame(handle, core, extension) === 2, 'stepped frame');
-assert(core[1] === 0.01, 'simulation time');
-const input = JSON.parse(wasm.set_input(
-  handle,
-  JSON.stringify({ throttle: 0.4, steerDeg: 2 }),
-));
-assert(input.ack.inputEventSeq === 1, 'input event');
-const trim = JSON.parse(wasm.trim(handle));
-assert(trim.result && Array.isArray(trim.result.x0.wheelOmega), 'trim');
-const snapshot = JSON.parse(wasm.capture_snapshot(handle));
-assert(snapshot.frame.core.length === 144, 'snapshot core');
-assert(snapshot.frame.extension.length === 30, 'snapshot extension');
-assert(snapshot.frame.coreBytes.length === 1152, 'snapshot core bytes');
-assert(snapshot.frame.extensionBytes.length === 240, 'snapshot extension bytes');
-
-const opened = JSON.parse(wasm.open_replay(handle, JSON.stringify({
-  source: 'live-ring', sessionId: 'node-session', replaySessionId: 'node-replay',
-  initialSampleIndex: null,
+const feasibleReport = JSON.parse(wasm.evaluate_feasibility_and_slices(JSON.stringify({
+  input: {},
+  parameterRanges: [
+    { path: 'setup.torsionRateF', min: 600, max: 3200 },
+    { path: 'boundary.speedKph', min: 0, max: 320 },
+  ],
 })));
-assert(opened.sampleCount === 2 && opened.sampleIndex === 1, 'open replay');
-assert(JSON.parse(wasm.step_backward(handle, 'node-replay')).sampleIndex === 0, 'replay backward');
-assert(JSON.parse(wasm.step_forward(handle, 'node-replay')).sampleIndex === 1, 'replay forward');
-assert(JSON.parse(wasm.seek_replay(handle, 'node-replay', 0)).sampleIndex === 0, 'replay seek');
-const closed = JSON.parse(wasm.close_replay(handle, 'node-replay'));
-assert(closed.bitwiseIdentical === true, 'replay isolation');
-const restoredSnapshot = JSON.parse(wasm.capture_snapshot(handle));
-assert(JSON.stringify(restoredSnapshot.replay) === JSON.stringify(snapshot.replay), 'live replay restore');
-assert(restoredSnapshot.frame.frameSeq > snapshot.frame.frameSeq, 'close frame sequence');
-assert(
-  JSON.stringify(restoredSnapshot.frame.coreBytes.slice(8)) === JSON.stringify(snapshot.frame.coreBytes.slice(8)),
-  'close core byte isolation',
-);
-assert(
-  JSON.stringify(restoredSnapshot.frame.extensionBytes) === JSON.stringify(snapshot.frame.extensionBytes),
-  'close extension byte isolation',
-);
+assert(feasibleReport.feasible === true, 'default input feasible');
+assert(feasibleReport.violations.length === 0, 'default violations empty');
+assert(feasibleReport.slices.length === 2, '2 feasibility slices');
+assert(feasibleReport.slices[0].intervals.length >= 1, 'non-empty torsionRateF slice');
 
-const info = JSON.parse(wasm.instance_info(handle));
-const request = (runId) => JSON.stringify({
-  runId,
-  base: {
-    spec: info.config.spec,
-    setup: info.config.setup,
-    condition: info.config.condition,
-    input: info.config.input,
-  },
-  baseRevisions: info.ack.revisions,
-  baseInputEventSeq: info.ack.inputEventSeq,
-  axes: [
-    { path: 'setup.wheelRateF', start: 100, end: 101, count: 16 },
-    { path: 'setup.dampingR', start: 0.3, end: 0.31, count: 16 },
-  ],
-  metrics: ['cplvN', 'minGapMm'],
-  durationS: 0.02,
-  stepHz: 500,
-  seed: info.seed,
-  tailPolicy: 'preset',
-});
-const swept = JSON.parse(wasm.run_sweep(handle, request('node-real')));
-assert(swept.status === 'completed' && swept.completedCount === 256, 'sweep');
-assert(swept.physicsConfigHash === info.ack.physicsConfigHash, 'sweep physics identity');
-assert(swept.metricBytes[0].length === 256 * 8, 'metric binary64 bytes');
-assert(swept.cellTrimBytes[0].length === 16, 'trim binary64 bytes');
-
-assert(Array.isArray(info.staticFeatures.levelLoads) && info.staticFeatures.levelLoads.length === 4, 'staticFeatures levelLoads');
-assert(info.staticFeatures.suspKinematicsSweep.front.length === 13, 'staticFeatures kinematics front');
-const selfTests = JSON.parse(wasm.run_self_tests(handle, null));
-assert(selfTests.total === 30 && selfTests.passed === 30 && selfTests.allPass === true, '30 self-tests');
-const pendingSamples = wasm.pending_telemetry_sample_count(handle);
-assert(pendingSamples >= 2, 'pending 100Hz telemetry samples');
-const sampleBuf = new Float64Array(pendingSamples * 84);
-assert(wasm.drain_telemetry_samples(handle, sampleBuf) === pendingSamples, 'drain 100Hz telemetry samples');
-const replayBytes = wasm.export_replay(handle, JSON.stringify({ appVersion: '0.8.0', createdAt: '2026-12-01T00:00:00.000Z' }));
-assert(replayBytes.length > 8 && Buffer.from(replayBytes.slice(0, 8)).toString('ascii') === 'FS01RPL5', 'export FS01RPL5');
-const fileOpened = JSON.parse(wasm.open_replay_bytes(handle, JSON.stringify({
-  source: 'fs01replay', sessionId: 'node-session', replaySessionId: 'node-file-replay', initialSampleIndex: null,
-}), replayBytes));
-assert(fileOpened.source === 'fs01replay' && fileOpened.sampleCount === wasm.replay_sample_count(handle, 'node-file-replay'), 'open FS01RPL5');
-const seriesBuf = new Float64Array(fileOpened.sampleCount * 84);
-const seriesMeta = JSON.parse(wasm.read_replay_series(handle, 'node-file-replay', seriesBuf));
-assert(seriesMeta.stride === 84 && seriesMeta.sampleCount === fileOpened.sampleCount && seriesMeta.summary !== null, 'read replay series');
-const cmpBytes = wasm.run_preset_comparison(JSON.stringify({
-  presets: [
-    { id: 'soft', label: 'Soft', config: { setup: { wheelRateF: 100 } } },
-    { id: 'stiff', label: 'Stiff', config: { setup: { wheelRateF: 220 } } },
-  ],
-  condition: { venue: 'rig', regime: 'cruise', speedKph: 140, speedHold: true },
+const infeasibleReport = JSON.parse(wasm.evaluate_feasibility_and_slices(JSON.stringify({
   input: {
-    program: {
-      version: 1, domain: 'time_t', startTime: 0, span: 0.3, tailDurationS: 0.1,
-      road: null, grip: null, aero: null, driver: null,
-    },
+    vehicle: { frontSuspension: { lowerFrontLen: 0.05 } },
   },
-  stepHz: 500,
-}));
-assert(cmpBytes.length > 32 && Buffer.from(cmpBytes.slice(0, 4)).toString('ascii') === 'FS01', 'run_preset_comparison binary magic');
-const cmpView = new DataView(cmpBytes.buffer, cmpBytes.byteOffset, 32);
-assert(cmpView.getUint32(8, true) === 2 && cmpView.getUint32(12, true) === 84, 'run_preset_comparison 2 presets x 84 stride');
-const trimJobId = wasm.create_episode_job(JSON.stringify({
+  parameterRanges: [
+    { path: 'vehicle.frontSuspension.lowerFrontLen', min: 0.05, max: 0.9 },
+  ],
+})));
+assert(infeasibleReport.feasible === false, 'malformed lowerFrontLen infeasible');
+assert(infeasibleReport.violations.length >= 1, 'malformed lowerFrontLen violations');
+
+const steadyJobId = wasm.create_episode_job(JSON.stringify({
   episodeEpoch: 1,
-  tracks: [{ id: 'base', label: 'Base', spec: {}, setup: {} }],
-  condition: { venue: 'provingGround', regime: 'cruise', speedKph: 160, speedHold: true },
-  program: null,
+  tracks: [{ id: 'base', label: 'Base', vehicle: {}, setup: {} }],
+  boundary: { speedKph: 160, targetLatG: 0, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true },
+  excitation: null,
   stepHz: 500,
   seed: 0,
 }));
-const trimStep = JSON.parse(wasm.step_episode_job(trimJobId, 1, null, null));
-assert(trimStep.done === true && trimStep.solvedSampleCount === 1 && trimStep.progress === 1, 'steady trim episode step');
-const trimFs02 = wasm.finish_episode_job(trimJobId);
-assert(Buffer.from(trimFs02.slice(0, 4)).toString('ascii') === 'FS02', 'steady trim FS02 magic');
+const steadyFrames = new Float64Array(174);
+const steadyTel = new Float64Array(84);
+const steadyStep = JSON.parse(wasm.step_episode_job(steadyJobId, 1, steadyFrames, steadyTel));
+assert(steadyStep.done === true && steadyStep.solvedSampleCount === 1 && steadyStep.progress === 1, 'steady episode step');
+assert(steadyFrames[0] === 1 && steadyFrames[1] === 0, 'steady frame seq=1 t=0');
+const steadyFs02 = parseFs02(wasm.finish_episode_job(steadyJobId));
+assert(steadyFs02.trackCount === 1 && steadyFs02.flags === 0, 'steady FS02 v2 flags');
+assert(steadyFs02.meta.tracks[0].terminationKind === 'steady_point', 'steady terminationKind');
+assert(steadyFs02.meta.tracks[0].settlingTimeS === null, 'steady settlingTimeS null');
+assert(steadyFs02.meta.tracks[0].geometrySnapshot.corners.length === 4, 'compiled 4 corners');
+assert(steadyFs02.meta.tracks[0].geometrySnapshot.cartridges.length === 2, 'compiled 2 cartridges');
+
 const cancelJobId = wasm.create_episode_job(JSON.stringify({
   episodeEpoch: 2,
-  tracks: [{ id: 'base', label: 'Base', spec: {}, setup: {} }],
-  condition: { venue: 'rig', regime: 'static' },
-  program: null,
+  tracks: [{ id: 'base', label: 'Base', vehicle: {}, setup: {} }],
+  boundary: { speedKph: 0, targetLatG: 0, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: false },
+  excitation: null,
   stepHz: 500,
   seed: 0,
 }));
+expectCode('E_BAD_MESSAGE', () => wasm.step_episode_job(cancelJobId, 1, new Float64Array(10), null), false);
+expectCode('E_BAD_MESSAGE', () => wasm.step_episode_job(cancelJobId, 1, null, new Float64Array(10)), false);
 assert(wasm.cancel_episode_job(cancelJobId) === true && wasm.cancel_episode_job(cancelJobId) === false, 'cancel episode job');
-const replayFs02 = wasm.decode_replay_to_episode_bundle(replayBytes, 7, 'smoke.fs01replay');
-assert(Buffer.from(replayFs02.slice(0, 4)).toString('ascii') === 'FS02', 'decode_replay_to_episode_bundle FS02 magic');
-const lockFreeSelfTests = JSON.parse(wasm.run_self_tests_for_config(JSON.stringify({ spec: { wheelbase: 3.5 }, setup: {} }), null));
-assert(lockFreeSelfTests.total === 30 && lockFreeSelfTests.passed === 30 && lockFreeSelfTests.allPass === true, 'lock-free self tests');
-assert(JSON.parse(wasm.close_replay(handle, 'node-file-replay')).bitwiseIdentical === true, 'close FS01RPL5 isolation');
-assert(wasm.step(handle, 5) === 5, 'advance live after sweep');
-const applied = JSON.parse(wasm.sweep_apply(handle, JSON.stringify({
-  runId: 'node-real',
-  cellIndex: 0,
-  expected: { revisions: info.ack.revisions, physicsConfigHash: info.ack.physicsConfigHash },
-})));
-assert(applied.command === 'sweepApply' && applied.cellIndex === 0, 'decoupled sweepApply');
-assert(
-  wasm.live_sample_count(handle) === wasm.pending_telemetry_sample_count(handle),
-  'sweepApply aligns live_sample_count with pending_telemetry_sample_count',
-);
-const infoAfterApply = JSON.parse(wasm.instance_info(handle));
-const requestAfterApply = (runId) => JSON.stringify({
-  runId,
-  base: {
-    spec: infoAfterApply.config.spec,
-    setup: infoAfterApply.config.setup,
-    condition: infoAfterApply.config.condition,
-    input: infoAfterApply.config.input,
+expectCode('E_NOT_READY', () => wasm.finish_episode_job(cancelJobId), false);
+
+const kerbExcitation = {
+  domain: 'time_t',
+  span: 0.3,
+  road: {
+    dispatchMode: 'all',
+    corners: [
+      { keyframes: [{ x: 0.05, y: 0 }, { x: 0.25, y: 0 }], segments: [{ kind: 'bump', amplitude: 18 }], clampOutside: false },
+      { keyframes: [{ x: 0.05, y: 0 }, { x: 0.25, y: 0 }], segments: [{ kind: 'bump', amplitude: 18 }], clampOutside: false },
+      { keyframes: [{ x: 0.05, y: 0 }, { x: 0.25, y: 0 }], segments: [{ kind: 'bump', amplitude: 18 }], clampOutside: false },
+      { keyframes: [{ x: 0.05, y: 0 }, { x: 0.25, y: 0 }], segments: [{ kind: 'bump', amplitude: 18 }], clampOutside: false },
+    ],
   },
-  baseRevisions: infoAfterApply.ack.revisions,
-  baseInputEventSeq: infoAfterApply.ack.inputEventSeq,
-  axes: [
-    { path: 'setup.wheelRateF', start: 100, end: 101, count: 16 },
-    { path: 'setup.dampingR', start: 0.3, end: 0.31, count: 16 },
+  grip: null,
+  aero: null,
+  driver: null,
+};
+const dynJobId = wasm.create_episode_job(JSON.stringify({
+  episodeEpoch: 3,
+  tracks: [
+    { id: 'soft', label: 'Soft', vehicle: {}, setup: { torsionRateF: 1100 } },
+    { id: 'stiff', label: 'Stiff', vehicle: {}, setup: { torsionRateF: 2000 } },
   ],
-  metrics: ['cplvN', 'minGapMm'],
-  durationS: 0.02,
+  boundary: { speedKph: 150, targetLatG: 0, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true },
+  excitation: kerbExcitation,
   stepHz: 500,
-  seed: infoAfterApply.seed,
-  tailPolicy: 'preset',
+  seed: 7,
+  chunkSamples: 32,
+}));
+let dynDone = false;
+while (!dynDone) {
+  const s = JSON.parse(wasm.step_episode_job(dynJobId, 32, null, null));
+  dynDone = s.done === true;
+}
+const dynFs02 = parseFs02(wasm.finish_episode_job(dynJobId));
+assert(dynFs02.trackCount === 2 && dynFs02.flags === 1, 'dynamic multi-track FS02 v2');
+assert(dynFs02.meta.tracks[0].sampleCount === dynFs02.meta.tracks[1].sampleCount, 'multi-track aligned T=max Tk');
+assert(dynFs02.meta.tracks[0].sampleCount > 1, 'dynamic sampleCount > 1');
+assert(dynFs02.meta.tracks[0].activeExcitationDurationS > 0, 'activeExcitationDurationS > 0');
+
+const replayBytes = wasm.export_episode_replay(JSON.stringify({
+  input: {
+    vehicle: {},
+    setup: { torsionRateF: 1650 },
+    boundary: { speedKph: 150, targetLatG: 0, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true },
+    excitation: kerbExcitation,
+  },
+  stepHz: 500,
+  seed: 7,
+  format: 'fs01replay',
+  compression: 'none',
+  appVersion: '0.11.0',
+  createdAt: '2026-12-09T00:00:00.000Z',
+}));
+assert(replayBytes.length > 16 && Buffer.from(replayBytes.slice(0, 8)).toString('ascii') === 'FS01RPL6', 'FS01RPL6 magic');
+const importedRaw = wasm.decode_replay_to_episode_bundle(replayBytes, 77, 'smoke-v11.fs01replay');
+const importedFs02 = parseFs02(importedRaw);
+assert(importedFs02.flags === 3, 'imported dynamic flags === 3');
+assert(importedFs02.meta.episodeEpoch === 77, 'imported episodeEpoch');
+assert(importedFs02.meta.sourceKind === 'imported-file', 'imported sourceKind');
+assert(importedFs02.meta.tracks[0].label === 'smoke-v11.fs01replay', 'imported fileName label');
+assert(importedFs02.meta.tracks[0].geometrySnapshot.inputSnapshot.setup.torsionRateF === 1650, 'imported inputSnapshot');
+expectCode('E_REPLAY_INCOMPATIBLE', () => wasm.decode_replay_to_episode_bundle(new Uint8Array(16), 1, null), false);
+
+const selfTests = JSON.parse(wasm.run_self_tests('{}', 500, 0));
+assert(selfTests.total === 30 && selfTests.passed === 30 && selfTests.allPass === true, '30/30 self-tests');
+assert(/^[0-9a-f]{64}$/.test(selfTests.inputHash), 'self-tests inputHash');
+
+const sweepBase = {
+  vehicle: {},
+  setup: {},
+  boundary: { speedKph: 160, targetLatG: 0, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true },
+  excitation: null,
+};
+const sweepBaseHash = wasm.compute_input_hash(JSON.stringify(sweepBase), 500, 0);
+const makeSweepReq = (runId) => JSON.stringify({
+  runId,
+  base: sweepBase,
+  axes: [
+    { path: 'setup.torsionRateF', start: 1200, end: 1600, count: 4 },
+    { path: 'setup.damperRateR', start: 15000, end: 20000, count: 4 },
+  ],
+  metrics: ['cplvN', 'minGapMm', 'settlingTimeS'],
+  stepHz: 500,
+  seed: 0,
 });
-const template = JSON.parse(wasm.sweep_template(handle, requestAfterApply('pool-template')));
-assert(template.completedCount === 0 && template.cellStatus.length === 256, 'sweep template');
-const beforeCell = wasm.capture_snapshot(handle);
-const reqJson = requestAfterApply('pool-cell');
-const poolCell = JSON.parse(wasm.run_sweep_cell(handle, reqJson, 17));
-assert(poolCell.completedCount === 1 && poolCell.cellStatus[17] !== 3, 'single sweep cell');
-assert(poolCell.cellStatus[16] === 3 && poolCell.cellStatus[18] === 3, 'other cells pending');
-const gridHandle = wasm.prepare_sweep_grid_detached(
-  reqJson,
-  infoAfterApply.ack.physicsConfigHash,
-  infoAfterApply.ack.experimentConfigHash,
-);
+const tpl = JSON.parse(wasm.sweep_template(makeSweepReq('smoke-tpl'), sweepBaseHash));
+assert(tpl.status === 'cancelled' && tpl.completedCount === 0 && tpl.cellStatus.length === 16, 'sweep template');
+assert(tpl.inputHash === sweepBaseHash, 'sweep template inputHash');
+
+const swept = JSON.parse(wasm.run_sweep(makeSweepReq('smoke-run')));
+assert(swept.status === 'completed' && swept.completedCount === 16, 'sweep completed');
+assert(swept.inputHash === sweepBaseHash, 'sweep inputHash');
+assert(swept.metrics.length === 3, 'sweep 3 metrics incl settlingTimeS');
+
+const gridHandle = wasm.prepare_sweep_grid(makeSweepReq('smoke-grid'), sweepBaseHash);
 const fastOut = new Float64Array(16);
-const written = wasm.run_sweep_cell_into(gridHandle, 17, fastOut);
-assert(written === 6, 'binary sweep cell length');
-assert(fastOut[0] === poolCell.cellStatus[17], 'binary sweep cell status');
-assert(Object.is(fastOut[1], poolCell.cellTrim[17].achievedLatG), 'binary trim achievedLatG');
-assert(Object.is(fastOut[2], poolCell.cellTrim[17].maxLatG), 'binary trim maxLatG');
-assert(
-  Object.is(fastOut[4], poolCell.metrics[0].values[17])
-    && Object.is(fastOut[5], poolCell.metrics[1].values[17]),
-  'binary sweep metrics bitwise match',
-);
+const written = wasm.run_sweep_cell_into(gridHandle, 5, fastOut);
+assert(written === 7, 'binary sweep cell length 4 + 3');
+assert(fastOut[0] === swept.cellStatus[5], 'binary sweep cell status');
+assert(Object.is(fastOut[4], swept.metrics[0].values[5]), 'binary sweep metric 0 match');
+assert(Object.is(fastOut[5], swept.metrics[1].values[5]), 'binary sweep metric 1 match');
 assert(wasm.dispose_sweep_grid(gridHandle) && !wasm.dispose_sweep_grid(gridHandle), 'dispose sweep grid');
-expectCode(
-  'E_SWEEP_INVALID',
-  () => wasm.register_sweep_result(handle, '{}', 'oversized', 0, 0, new Float64Array(48 * 48 * 15 + 1)),
-);
-assert(wasm.capture_snapshot(handle) === beforeCell, 'single cell live isolation');
-assert(wasm.cancel('node-precancel'), 'precancel token');
-const cancelled = JSON.parse(wasm.run_sweep(handle, requestAfterApply('node-precancel')));
-assert(cancelled.status === 'cancelled' && cancelled.completedCount === 0, 'cancelled sweep');
-assert(wasm.dispose(handle) && !wasm.dispose(handle), 'dispose');
-expectCode('E_DISPOSED', () => wasm.step(handle, 1), false);
-assert(!wasm.cancel('unknown-after-dispose'), 'no tombstone after dispose');
+expectCode('E_NOT_READY', () => wasm.run_sweep_cell_into(gridHandle, 0, fastOut), false);
+expectCode('E_SWEEP_INVALID', () => wasm.prepare_sweep_grid(makeSweepReq('bad-hash'), '0'.repeat(64)), false);
+
+assert(wasm.cancel_sweep('smoke-precancel') === true, 'precancel sweep');
+const cancelled = JSON.parse(wasm.run_sweep(makeSweepReq('smoke-precancel')));
+assert(cancelled.status === 'cancelled' && cancelled.completedCount === 0, 'precancelled sweep');
+
+const cmpBytes = wasm.run_preset_comparison(JSON.stringify({
+  presets: [
+    { id: 'soft', label: 'Soft', input: { setup: { torsionRateF: 1100 } } },
+    { id: 'stiff', label: 'Stiff', input: { setup: { torsionRateF: 2000 } } },
+  ],
+  boundary: { speedKph: 140, targetLatG: 0, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true },
+  excitation: kerbExcitation,
+  stepHz: 500,
+  seed: 0,
+}));
+assert(cmpBytes.length > 32 && Buffer.from(cmpBytes.slice(0, 4)).toString('ascii') === 'FS01', 'FS01 preset comparison');
+const cmpDv = new DataView(cmpBytes.buffer, cmpBytes.byteOffset, 32);
+assert(cmpDv.getUint32(4, true) === 2 && cmpDv.getUint32(8, true) === 2 && cmpDv.getUint32(12, true) === 84, 'FS01 v2 2 presets x 84');
 
 console.log(JSON.stringify({
-  handle,
-  frameSeq: core[0],
-  simTime: core[1],
-  core: core.length,
-  extension: extension.length,
-  snapshotCoreBytes: snapshot.frame.coreBytes.length,
-  maxSeed,
-  excitationCycle: excitation.initParams.cycleCount,
-  replayBitwise: closed.bitwiseIdentical,
+  protocolVersion: wasm.init(),
+  feasibleSlices: feasibleReport.slices.length,
+  steadyTermination: steadyFs02.meta.tracks[0].terminationKind,
+  dynamicSamples: dynFs02.meta.tracks[0].sampleCount,
+  importedLabel: importedFs02.meta.tracks[0].label,
+  selfTestsPassed: selfTests.passed,
   sweepCells: swept.completedCount,
-  poolCompleted: poolCell.completedCount,
-  sweepSteps: swept.totalSteps,
-  cancelled: cancelled.status,
-  disposed: true,
+  cancelledSweep: cancelled.status,
 }));

@@ -1,11 +1,12 @@
 use crate::{
     actual, canonical,
+    legacy_v08::compute_static_v08,
     physics_parity::{FieldError, StaticVerifyOptions, SuiteReport},
     table::Table,
 };
 use fs01_math::{scalar, Quat, Scalar, Vec3};
 use fs01_physics::{
-    static_solver::{compute_static, SpringDesign},
+    static_solver::SpringDesign,
     suspension::{
         rocker_angle_for_coil, rocker_residual_for_test, solve_corner, CornerSeed, CornerSolution,
         InstantRatioFilter, RockerSolution,
@@ -60,7 +61,7 @@ fn grid_envelopes(root: &str) -> Result<Vec<Value>, String> {
             .and_then(Value::as_f64)
             .ok_or_else(|| format!("suspension group {group_index}: invalid rackShift"))?;
         let source = actual::patched_flat(&json!({"wheelbase":wheelbase}))?;
-        let reference = compute_static(&source);
+        let reference = compute_static_v08(&source);
         let corners = &reference.suspension.corners;
         let body_quat = Quat::identity();
         for seed_mode in ["cold", "warm"] {
@@ -181,7 +182,7 @@ fn degraded_envelopes(root: &str) -> Result<Vec<Value>, String> {
         let source = case
             .get("source")
             .ok_or_else(|| "degraded case: missing source".to_owned())?;
-        let reference = compute_static(&actual::parse_flat(source)?);
+        let reference = compute_static_v08(&actual::parse_flat(source)?);
         let state = case
             .get("evaluationState")
             .ok_or_else(|| "degraded case: missing evaluationState".to_owned())?;
@@ -489,8 +490,9 @@ mod tests {
 
     #[test]
     fn first_valid_ratio_enters_mechanism_force_chain() {
-        let source = actual::patched_flat(&json!({})).expect("default source");
-        let model = compute_static(&source);
+        let model = fs01_physics::static_solver::compute_static(
+            &fs01_physics::config::PhysicsInputV1::f1_2026_default(),
+        );
         let row = model.spring_design[0];
         let solved = solve_corner(
             &model.suspension.corners[0],

@@ -1,13 +1,14 @@
 use crate::{
     actual, canonical,
+    legacy_v08::{
+        advance_legacy_runtime, preset, sim_from_flat, sync_step_override, ExcitationKind,
+        ExcitationRuntime,
+    },
     physics_parity::{compare_suite, FieldError, StaticVerifyOptions, SuiteReport},
     table::Table,
 };
 use fs01_math::Vec3;
-use fs01_physics::{
-    config::ExcitationKind,
-    dynamics::{Evaluation, Sim, SIM_DT},
-};
+use fs01_physics::dynamics::{Evaluation, Sim, SIM_DT};
 use serde::Serialize;
 use serde_json::{json, Value};
 use std::{fs, path::Path};
@@ -266,16 +267,24 @@ fn dynamic_envelopes(case: &Value, steps: usize) -> Result<DynamicRun, String> {
         .get("source")
         .ok_or_else(|| "dynamic case missing source".to_owned())?;
     let source = actual::parse_flat(source)?;
-    let mut sim = Sim::new(source);
-    if let Some(kind) = case
+    let mut sim = sim_from_flat(&source);
+    let mut runtime = if let Some(kind) = case
         .get("kind")
         .and_then(Value::as_str)
         .filter(|kind| !kind.is_empty())
     {
         let kind = ExcitationKind::from_str(kind)
             .ok_or_else(|| "unknown dynamic excitation".to_owned())?;
-        sim.start_excitation(kind);
-    }
+        let cg = sim.reference.cg_body;
+        Some(ExcitationRuntime::new(
+            preset(kind, sim.time),
+            sim.time,
+            [cg.x, cg.y, cg.z],
+        ))
+    } else {
+        None
+    };
+    sync_step_override(&mut sim, runtime.as_ref());
     let mut states = Vec::with_capacity(steps + 1);
     let mut details = Vec::with_capacity(steps / 5 + 1);
     let mut trace = Vec::new();
@@ -294,6 +303,7 @@ fn dynamic_envelopes(case: &Value, steps: usize) -> Result<DynamicRun, String> {
     for index in 0..steps {
         let before = sim.contact;
         sim.step(SIM_DT);
+        advance_legacy_runtime(&mut sim, &mut runtime);
         evaluation = sim.capture_committed();
         states.push(state_row(&sim, &evaluation));
         if (index + 1) % 5 == 0 {
@@ -520,23 +530,29 @@ fn random_envelopes(root: &str, steps: usize) -> Result<RandomRun, String> {
             case.get("source")
                 .ok_or_else(|| format!("{case_id} missing source"))?,
         )?;
-        let mut sim = Sim::new(source);
-        if let Some(excitation) = case.get("excitation").filter(|value| !value.is_null()) {
+        let mut sim = sim_from_flat(&source);
+        let mut runtime = if let Some(excitation) =
+            case.get("excitation").filter(|value| !value.is_null())
+        {
             let kind = excitation
                 .get("kind")
                 .and_then(Value::as_str)
                 .ok_or_else(|| format!("{case_id} missing excitation kind"))?;
             let kind = ExcitationKind::from_str(kind)
                 .ok_or_else(|| format!("{case_id} unknown kind {kind}"))?;
-            let mut spec = fs01_physics::excitation::preset(kind, sim.time);
+            let mut spec = preset(kind, sim.time);
             if let Some(speed) = excitation
                 .pointer("/params/speedKph")
                 .and_then(Value::as_f64)
             {
                 spec.params.speed_kph = speed;
             }
-            sim.start_excitation_spec(spec);
-        }
+            let cg = sim.reference.cg_body;
+            Some(ExcitationRuntime::new(spec, sim.time, [cg.x, cg.y, cg.z]))
+        } else {
+            None
+        };
+        sync_step_override(&mut sim, runtime.as_ref());
         let mut sample = sim.capture_committed();
         checkpoints.push(json!({"caseIndex":index,"sample":state_row(&sim,&sample)}));
         let mut previous_finite = sim.flags.finite;
@@ -552,6 +568,7 @@ fn random_envelopes(root: &str, steps: usize) -> Result<RandomRun, String> {
         for _ in 0..steps {
             let before = sim.contact;
             let step_evaluation = sim.step(SIM_DT);
+            advance_legacy_runtime(&mut sim, &mut runtime);
             for corner in &step_evaluation.corners {
                 min_normal = min_normal.min(corner.force);
                 min_gap = min_gap.min(corner.remaining_gap_mm);

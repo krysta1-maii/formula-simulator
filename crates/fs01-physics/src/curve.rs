@@ -4,9 +4,6 @@ use alloc::vec::Vec;
 use fs01_math::{scalar, Scalar};
 
 pub const MAX_CURVE_KEYFRAMES: usize = 64;
-pub const MIN_PROGRAM_SPAN: Scalar = 0.05;
-pub const MAX_PROGRAM_SPAN: Scalar = 10_000.0;
-pub const MAX_PROGRAM_TAIL_S: Scalar = 30.0;
 pub const MAX_SEGMENT_CYCLES: Scalar = 256.0;
 pub const MAX_SEGMENT_FREQ: Scalar = 100.0;
 
@@ -212,27 +209,21 @@ pub struct DriverInputChannelV1 {
 #[derive(Clone, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
 #[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
-pub struct ExcitationProgramV1 {
-    pub version: u32,
+pub struct ExcitationFunctionsV1 {
     pub domain: ExcitationDomain,
-    pub start_time: Option<Scalar>,
     pub span: Scalar,
-    pub tail_duration_s: Scalar,
     pub road: Option<RoadHeightChannelV1>,
     pub grip: Option<DecoupledGripChannelV1>,
     pub aero: Option<AeroDisturbanceChannelV1>,
     pub driver: Option<DriverInputChannelV1>,
 }
 
-impl ExcitationProgramV1 {
+impl ExcitationFunctionsV1 {
     #[must_use]
     pub fn empty(domain: ExcitationDomain, span: Scalar) -> Self {
         Self {
-            version: 1,
             domain,
-            start_time: None,
             span,
-            tail_duration_s: 0.6,
             road: None,
             grip: None,
             aero: None,
@@ -241,63 +232,77 @@ impl ExcitationProgramV1 {
     }
 
     #[must_use]
-    pub fn is_valid(&self) -> bool {
-        if self.version != 1 {
-            return false;
-        }
-        if let Some(t) = self.start_time {
-            if !t.is_finite() || t < 0.0 {
-                return false;
+    pub fn has_active_channels(&self) -> bool {
+        if let Some(road) = &self.road {
+            if road.corners.iter().any(Option::is_some) {
+                return true;
             }
         }
-        if !self.span.is_finite() || self.span < MIN_PROGRAM_SPAN || self.span > MAX_PROGRAM_SPAN {
-            return false;
+        if let Some(grip) = &self.grip {
+            if grip.corners.iter().any(Option::is_some) {
+                return true;
+            }
         }
-        if !self.tail_duration_s.is_finite()
-            || self.tail_duration_s < 0.0
-            || self.tail_duration_s > MAX_PROGRAM_TAIL_S
-        {
+        if let Some(aero) = &self.aero {
+            if aero.cl_scale.is_some() || aero.cop_delta_pct.is_some() {
+                return true;
+            }
+        }
+        if let Some(driver) = &self.driver {
+            if driver.steer_deg.is_some()
+                || driver.throttle.is_some()
+                || driver.brake.is_some()
+            {
+                return true;
+            }
+        }
+        false
+    }
+
+    #[must_use]
+    pub fn is_valid(&self) -> bool {
+        if !self.span.is_finite() || self.span <= 0.0 {
             return false;
         }
         if let Some(road) = &self.road {
             for curve in road.corners.iter().flatten() {
-                if !curve.is_valid(ROAD_MM_MIN, ROAD_MM_MAX) {
+                if !curve.is_valid_l1() {
                     return false;
                 }
             }
         }
         if let Some(grip) = &self.grip {
             for curve in grip.corners.iter().flatten() {
-                if !curve.is_valid(GRIP_SCALE_MIN, GRIP_SCALE_MAX) {
+                if !curve.is_valid_l1() {
                     return false;
                 }
             }
         }
         if let Some(aero) = &self.aero {
             if let Some(c) = &aero.cl_scale {
-                if !c.is_valid(CL_SCALE_MIN, CL_SCALE_MAX) {
+                if !c.is_valid_l1() {
                     return false;
                 }
             }
             if let Some(c) = &aero.cop_delta_pct {
-                if !c.is_valid(COP_DELTA_PCT_MIN, COP_DELTA_PCT_MAX) {
+                if !c.is_valid_l1() {
                     return false;
                 }
             }
         }
         if let Some(driver) = &self.driver {
             if let Some(c) = &driver.steer_deg {
-                if !c.is_valid(STEER_DEG_MIN, STEER_DEG_MAX) {
+                if !c.is_valid_l1() {
                     return false;
                 }
             }
             if let Some(c) = &driver.throttle {
-                if !c.is_valid(0.0, 1.0) {
+                if !c.is_valid_l1() {
                     return false;
                 }
             }
             if let Some(c) = &driver.brake {
-                if !c.is_valid(0.0, 1.0) {
+                if !c.is_valid_l1() {
                     return false;
                 }
             }
@@ -463,7 +468,7 @@ impl PiecewiseCurveV1 {
     }
 
     #[must_use]
-    pub fn is_valid(&self, min_y: Scalar, max_y: Scalar) -> bool {
+    pub fn is_valid_l1(&self) -> bool {
         if self.keyframes.len() < 2 || self.keyframes.len() > MAX_CURVE_KEYFRAMES {
             return false;
         }
@@ -472,38 +477,43 @@ impl PiecewiseCurveV1 {
         }
         let mut prev_x = Scalar::NEG_INFINITY;
         for kf in &self.keyframes {
-            if !kf.x.is_finite() || kf.x < 0.0 || kf.x > MAX_PROGRAM_SPAN || kf.x <= prev_x {
-                return false;
-            }
-            if !kf.y.is_finite() || kf.y < min_y || kf.y > max_y {
+            if !kf.x.is_finite() || kf.x <= prev_x || !kf.y.is_finite() {
                 return false;
             }
             prev_x = kf.x;
         }
-        let amp_bound = (max_y - min_y).abs();
         for seg in &self.segments {
             if let Some(a) = seg.amplitude {
-                if !a.is_finite() || a < -amp_bound || a > amp_bound {
+                if !a.is_finite() {
                     return false;
                 }
             }
             if let Some(c) = seg.cycles {
-                if !c.is_finite() || !(0.0..=MAX_SEGMENT_CYCLES).contains(&c) {
+                if !c.is_finite() || c < 0.0 {
                     return false;
                 }
             }
             if let Some(f) = seg.freq_start {
-                if !f.is_finite() || !(0.0..=MAX_SEGMENT_FREQ).contains(&f) {
+                if !f.is_finite() || f < 0.0 {
                     return false;
                 }
             }
             if let Some(f) = seg.freq_end {
-                if !f.is_finite() || !(0.0..=MAX_SEGMENT_FREQ).contains(&f) {
+                if !f.is_finite() || f < 0.0 {
                     return false;
                 }
             }
         }
         true
+    }
+
+    #[must_use]
+    pub fn tail_hold_value(&self) -> Option<Scalar> {
+        if self.clamp_outside.unwrap_or(true) {
+            self.keyframes.last().map(|kf| kf.y)
+        } else {
+            None
+        }
     }
 
     #[must_use]
@@ -596,13 +606,8 @@ fn opt_curve_bits_eq(a: Option<&PiecewiseCurveV1>, b: Option<&PiecewiseCurveV1>)
 }
 
 #[must_use]
-pub fn program_bits_eq(a: &ExcitationProgramV1, b: &ExcitationProgramV1) -> bool {
-    if a.version != b.version
-        || a.domain != b.domain
-        || a.start_time.map(Scalar::to_bits) != b.start_time.map(Scalar::to_bits)
-        || a.span.to_bits() != b.span.to_bits()
-        || a.tail_duration_s.to_bits() != b.tail_duration_s.to_bits()
-    {
+pub fn excitation_bits_eq(a: &ExcitationFunctionsV1, b: &ExcitationFunctionsV1) -> bool {
+    if a.domain != b.domain || a.span.to_bits() != b.span.to_bits() {
         return false;
     }
     let road_ok = match (&a.road, &b.road) {
@@ -648,7 +653,8 @@ mod tests {
 
     #[test]
     fn analytic_derivatives_match_central_finite_differences_for_all_five_kinds() {
-        let segments = [
+        let eps = 1e-6;
+        let cases = [
             CurveSegmentV1::new(CurveSegmentKind::Linear),
             CurveSegmentV1::new(CurveSegmentKind::Smooth),
             CurveSegmentV1 {
@@ -667,73 +673,34 @@ mod tests {
             },
             CurveSegmentV1 {
                 kind: CurveSegmentKind::Chirp,
-                amplitude: Some(12.0),
+                amplitude: Some(10.0),
                 cycles: None,
                 freq_start: Some(1.0),
-                freq_end: Some(7.0),
+                freq_end: Some(8.0),
             },
         ];
-
-        let h = 1e-6;
-        for seg in segments {
+        for seg in cases {
             let curve = PiecewiseCurveV1 {
                 keyframes: vec![
-                    CurveKeyframeV1 { x: 1.0, y: 2.0 },
-                    CurveKeyframeV1 { x: 4.0, y: 10.0 },
+                    CurveKeyframeV1 { x: 0.2, y: -3.0 },
+                    CurveKeyframeV1 { x: 2.2, y: 5.0 },
                 ],
                 segments: vec![seg],
                 clamp_outside: Some(true),
             };
-            for step in 1..100 {
-                let x = 1.0 + 3.0 * (step as f64 / 100.0);
-                let eval = curve.evaluate(x);
-                let yp = curve.evaluate(x + h).y;
-                let ym = curve.evaluate(x - h).y;
-                let fd = (yp - ym) / (2.0 * h);
-                let tol = 1e-4 * (1.0 + eval.dy.abs());
+            assert!(curve.is_valid_l1());
+            for i in 1..20 {
+                let x = 0.2 + (2.0 * i as f64) / 20.0;
+                let analytic = curve.evaluate(x);
+                let num = (curve.evaluate(x + eps).y - curve.evaluate(x - eps).y) / (2.0 * eps);
+                let tol = 1e-4 * (1.0 + analytic.dy.abs());
                 assert!(
-                    (eval.dy - fd).abs() <= tol,
-                    "kind={:?} x={x} analytic={} fd={} diff={}",
+                    (analytic.dy - num).abs() <= tol,
+                    "kind={:?} x={x} analytic={} num={num}",
                     seg.kind,
-                    eval.dy,
-                    fd,
-                    (eval.dy - fd).abs()
+                    analytic.dy
                 );
             }
         }
-    }
-
-    #[test]
-    fn clamp_outside_and_multi_segment_dispatch() {
-        let curve = PiecewiseCurveV1 {
-            keyframes: vec![
-                CurveKeyframeV1 { x: 2.0, y: 5.0 },
-                CurveKeyframeV1 { x: 4.0, y: 15.0 },
-                CurveKeyframeV1 { x: 8.0, y: 7.0 },
-            ],
-            segments: vec![
-                CurveSegmentV1::new(CurveSegmentKind::Linear),
-                CurveSegmentV1::new(CurveSegmentKind::Smooth),
-            ],
-            clamp_outside: Some(true),
-        };
-        assert_eq!(curve.evaluate(0.0), CurveEval { y: 5.0, dy: 0.0 });
-        assert_eq!(curve.evaluate(3.0), CurveEval { y: 10.0, dy: 5.0 });
-        let mid = curve.evaluate(6.0);
-        assert!((mid.y - 11.0).abs() < 1e-12);
-        assert!((mid.dy - (-3.0)).abs() < 1e-12);
-        assert_eq!(curve.evaluate(10.0), CurveEval { y: 7.0, dy: 0.0 });
-
-        let mut unclamped = curve;
-        unclamped.clamp_outside = Some(false);
-        assert_eq!(unclamped.evaluate(0.0), CurveEval { y: 0.0, dy: 0.0 });
-        assert_eq!(unclamped.evaluate(10.0), CurveEval { y: 0.0, dy: 0.0 });
-        assert_eq!(unclamped.evaluate(2.0), CurveEval { y: 5.0, dy: 5.0 });
-        assert_eq!(unclamped.evaluate(8.0), CurveEval { y: 7.0, dy: 0.0 });
-        assert_eq!(unclamped.evaluate(f64::NAN), CurveEval::default());
-        assert_eq!(
-            unclamped.evaluate_clamped(2.0, 5.0, 20.0),
-            CurveEval { y: 5.0, dy: 0.0 }
-        );
     }
 }

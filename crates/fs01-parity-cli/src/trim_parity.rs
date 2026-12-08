@@ -1,10 +1,12 @@
 use crate::{
     actual,
+    legacy_v08::{compute_static_v08, sim_from_flat},
     physics_parity::{compare_suite, StaticVerifyOptions, SuiteReport},
     table::Table,
 };
 use fs01_math::{scalar, Scalar, Vec3};
 use fs01_physics::{
+    config::MotionClassification,
     dynamics::{
         cg_from_body_point, euler_from_quat, quat_from_euler, rotate_inverse, ContactBranch,
         ContactMode, ContactReason, Evaluation, Sim, TrimRuntime, SIM_DT,
@@ -194,7 +196,7 @@ fn vec3_object(value: Vec3) -> Value {
 
 pub(crate) fn trim_json(result: &TrimResult) -> Value {
     json!({
-        "regime": result.regime.as_str(),
+        "regime": result.classification.as_str(),
         "feasible": result.feasible,
         "reason": result.reason.map_or(Value::Null, |reason| Value::String(reason.as_str().to_owned())),
         "limitAxle": result.limit_axle.map_or(Value::Null, |axle| Value::String(match axle {
@@ -204,7 +206,7 @@ pub(crate) fn trim_json(result: &TrimResult) -> Value {
         "targetLatG": actual::number(result.target_lat_g),
         "achievedLatG": actual::number(result.achieved_lat_g),
         "maxLatG": actual::number(result.max_lat_g),
-        "turnRadiusM": actual::number(result.turn_radius_m),
+        "turnRadiusM": actual::number(result.corner_radius_m),
         "u0": {
             "steerDeg": actual::number(result.u0.steer_deg),
             "throttle": actual::number(result.u0.throttle),
@@ -249,7 +251,10 @@ fn directed_rows(root: &str) -> Result<Vec<Value>, String> {
             case.get("source")
                 .ok_or_else(|| format!("trim case {index} missing source"))?,
         )?;
-        output.push(trim_json(&compute_trim(&TrimInput::new(&source))));
+        let reference = compute_static_v08(&source);
+        output.push(trim_json(&compute_trim(
+            &TrimInput::new(&reference.input).with_reference(&reference),
+        )));
     }
     Ok(output)
 }
@@ -263,8 +268,10 @@ fn random_rows(root: &str) -> Result<Vec<Value>, String> {
             case.get("source")
                 .ok_or_else(|| format!("random case {index} missing source"))?,
         )?;
-        let sim = Sim::new(source);
-        let result = compute_trim(&TrimInput::new(&source).with_reference(&sim.reference));
+        let sim = sim_from_flat(&source);
+        let result = compute_trim(
+            &TrimInput::new(&sim.reference.input).with_reference(&sim.reference),
+        );
         output.push(json!({
             "caseIndex": index,
             "limitLabel": result.limit_label.as_str(),
@@ -306,8 +313,8 @@ fn apply_trim(sim: &mut Sim, trim: &TrimResult) {
     sim.rack_slope = None;
     sim.contact.mode = ContactMode::Slip;
     sim.contact.branch = ContactBranch::Tire;
-    sim.contact.reason = Some(match trim.regime {
-        fs01_physics::config::Regime::Corner => ContactReason::Corner,
+    sim.contact.reason = Some(match trim.classification {
+        MotionClassification::Corner => ContactReason::Corner,
         _ => ContactReason::Cruise,
     });
     sim.flags.holding = false;
@@ -469,8 +476,10 @@ fn free_run(root: &str) -> Result<(Vec<Value>, Vec<DriftCaseReport>), String> {
                 .get("source")
                 .expect("checked directed source"),
         )?;
-        let mut sim = Sim::new(source);
-        let trim = compute_trim(&TrimInput::new(&source).with_reference(&sim.reference));
+        let mut sim = sim_from_flat(&source);
+        let trim = compute_trim(
+            &TrimInput::new(&sim.reference.input).with_reference(&sim.reference),
+        );
         if !trim.feasible {
             return Err(format!(
                 "free-run case {id} has infeasible trim {:?}",

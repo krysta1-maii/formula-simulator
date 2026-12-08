@@ -2,11 +2,15 @@ use core::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Instant;
 
 use fs01_physics::{
-    config::{Regime, RigConfigV3, Venue},
+    config::{PhysicsInputV1, SetupV1},
+    curve::{
+        CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, ExcitationDomain, ExcitationFunctionsV1,
+        PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
+    },
     sweep::{
-        self, CancellationToken, CellStatus, NumericSetupPath, SweepAxis, SweepBase,
-        SweepCellEvent, SweepEventSink, SweepGrid, SweepMetric, SweepProgressEvent, SweepRequest,
-        SweepResult, SweepRunStatus, TailPolicy,
+        self, CancellationToken, CellStatus, NumericSetupPath, SweepAxis, SweepCellEvent,
+        SweepEventSink, SweepGrid, SweepMetric, SweepProgressEvent, SweepRequest, SweepResult,
+        SweepRunStatus,
     },
 };
 use serde::Serialize;
@@ -17,8 +21,8 @@ pub struct SweepVerifyReport {
     pub status: &'static str,
     pub numeric_setup_paths: usize,
     pub cells: usize,
-    pub total_steps: usize,
-    pub sample_count: usize,
+    pub sample_stride: usize,
+    pub has_active_excitation: bool,
     pub sequential_repeat_bit_identical: bool,
     pub native_sequential_bit_identical: bool,
     pub cancellation_completed_count: usize,
@@ -36,14 +40,8 @@ pub struct SweepBenchmarkReport {
     pub x_count: usize,
     pub y_count: usize,
     pub cells: usize,
-    pub duration_s: f64,
     pub step_hz: u32,
-    pub total_steps: usize,
-    pub active_steps: usize,
-    pub tail_steps: usize,
     pub sample_stride: usize,
-    pub sample_count: usize,
-    pub integration_steps: usize,
     pub threads: usize,
     pub available_parallelism: usize,
     pub elapsed_ms: f64,
@@ -55,43 +53,67 @@ pub struct SweepBenchmarkReport {
     pub sweep_request_hash: String,
 }
 
-fn request(run_id: &str, duration_s: f64) -> SweepRequest {
-    let config = RigConfigV3::default();
+fn short_road_excitation(span_s: f64) -> ExcitationFunctionsV1 {
+    let mut seg = CurveSegmentV1::new(CurveSegmentKind::Bump);
+    seg.amplitude = Some(10.0);
+    let curve = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.0, y: 0.0 },
+            CurveKeyframeV1 { x: span_s, y: 0.0 },
+        ],
+        segments: vec![seg],
+        clamp_outside: Some(false),
+    };
+    ExcitationFunctionsV1 {
+        domain: ExcitationDomain::TimeT,
+        span: span_s,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [
+                Some(curve.clone()),
+                Some(curve.clone()),
+                Some(curve.clone()),
+                Some(curve),
+            ],
+        }),
+        grip: None,
+        aero: None,
+        driver: None,
+    }
+}
+
+fn request(run_id: &str, excitation: Option<ExcitationFunctionsV1>) -> SweepRequest {
+    let mut base = PhysicsInputV1::f1_2026_default();
+    base.excitation = excitation;
     SweepRequest {
         run_id: run_id.to_owned(),
-        base: SweepBase {
-            spec: config.spec,
-            setup: config.setup,
-            condition: config.condition,
-            input: config.input,
-        },
-        base_revisions: Default::default(),
-        base_input_event_seq: 0,
+        base,
         axes: [
             SweepAxis {
-                path: NumericSetupPath::WheelRateF,
-                start: 100.0,
-                end: 180.0,
+                path: NumericSetupPath::TorsionRateF,
+                start: 1000.0,
+                end: 2000.0,
                 count: 16,
             },
             SweepAxis {
-                path: NumericSetupPath::WheelRateR,
-                start: 120.0,
-                end: 200.0,
+                path: NumericSetupPath::TorsionRateR,
+                start: 1200.0,
+                end: 2400.0,
                 count: 16,
             },
         ],
         metrics: SweepMetric::ALL.to_vec(),
-        duration_s,
         step_hz: 500,
         seed: 0x5eed,
-        tail_policy: TailPolicy::Preset,
     }
 }
 
 #[must_use]
 pub fn benchmark_request() -> SweepRequest {
-    let mut request = request("sweep-benchmark-1024x3000", 6.0);
+    let mut request = request(
+        "sweep-benchmark-1024",
+        Some(short_road_excitation(0.25)),
+    );
     request.axes[0].count = 32;
     request.axes[1].count = 32;
     request
@@ -161,32 +183,32 @@ impl SweepEventSink for CancelAfterFirst {
 }
 
 pub fn verify() -> Result<SweepVerifyReport, String> {
+    let default_setup = SetupV1::f1_2026_default();
     for path in NumericSetupPath::ALL {
-        let (minimum, maximum) = path.range();
-        let midpoint = (minimum + maximum) * 0.5;
-        let mut axis_request = request("axis-validation", 0.1);
+        let value = path.get(&default_setup);
+        let mut axis_request = request("axis-validation", None);
         axis_request.axes[0] = SweepAxis {
             path,
-            start: midpoint,
-            end: midpoint,
+            start: value,
+            end: value,
             count: 16,
         };
-        axis_request.axes[1].path = if path == NumericSetupPath::WheelRateF {
-            NumericSetupPath::WheelRateR
+        axis_request.axes[1].path = if path == NumericSetupPath::TorsionRateF {
+            NumericSetupPath::TorsionRateR
         } else {
-            NumericSetupPath::WheelRateF
+            NumericSetupPath::TorsionRateF
         };
         let grid = SweepGrid::new(&axis_request)
             .map_err(|error| format!("{}: {}", path.as_str(), error.message))?;
-        let config =
-            sweep::config_for_cell(&axis_request, &grid, 0).map_err(|error| error.message)?;
+        let input =
+            sweep::input_for_cell(&axis_request, &grid, 0).map_err(|error| error.message)?;
         require(
-            path.get(&config.setup).to_bits() == midpoint.to_bits(),
+            path.get(&input.setup).to_bits() == value.to_bits(),
             "axis value was not applied exactly",
         )?;
     }
 
-    let small = request("sweep-parity-16x16", 0.1);
+    let small = request("sweep-parity-16x16", Some(short_road_excitation(0.1)));
     let grid = SweepGrid::new(&small).map_err(|error| error.message)?;
     let token = CancellationToken::new();
     let sequential = sweep::run_sequential(&small, &token).map_err(|error| error.message)?;
@@ -196,10 +218,7 @@ pub fn verify() -> Result<SweepVerifyReport, String> {
         sequential.status == SweepRunStatus::Completed,
         "small sweep did not complete",
     )?;
-    require(
-        sequential.completed_count == 256,
-        "small sweep missed cells",
-    )?;
+    require(sequential.completed_count == 256, "small sweep missed cells")?;
     require(
         sequential
             .metrics
@@ -232,11 +251,9 @@ pub fn verify() -> Result<SweepVerifyReport, String> {
         "cancelled cells were not left pending",
     )?;
 
-    let mut infeasible = request("trim-failure", 0.1);
-    infeasible.base.condition.regime = Regime::Corner;
-    infeasible.base.condition.venue = Venue::ProvingGround;
-    infeasible.base.condition.speed_kph = 220.0;
-    infeasible.base.condition.target_lat_g = 4.5;
+    let mut infeasible = request("trim-failure", None);
+    infeasible.base.boundary.speed_kph = 220.0;
+    infeasible.base.boundary.target_lat_g = 4.5;
     let failed_grid = SweepGrid::new(&infeasible).map_err(|error| error.message)?;
     let failed_cell = sweep::execute_cell(&infeasible, &failed_grid, 0);
     require(
@@ -261,8 +278,8 @@ pub fn verify() -> Result<SweepVerifyReport, String> {
         status: "pass",
         numeric_setup_paths: NumericSetupPath::ALL.len(),
         cells: sequential.completed_count,
-        total_steps: sequential.total_steps,
-        sample_count: grid.sample_count,
+        sample_stride: grid.sample_stride,
+        has_active_excitation: grid.has_active_excitation,
         sequential_repeat_bit_identical: true,
         native_sequential_bit_identical: true,
         cancellation_completed_count: cancelled.completed_count,
@@ -324,14 +341,8 @@ pub fn benchmark_with_threads(threads: usize) -> Result<SweepBenchmarkReport, St
         x_count: result.axes[0].count,
         y_count: result.axes[1].count,
         cells: grid.len(),
-        duration_s: result.duration_s,
         step_hz: result.step_hz,
-        total_steps: result.total_steps,
-        active_steps: result.active_steps,
-        tail_steps: result.tail_steps,
-        sample_stride: result.sample_stride,
-        sample_count: grid.sample_count,
-        integration_steps: grid.len() * result.total_steps,
+        sample_stride: grid.sample_stride,
         threads,
         available_parallelism,
         elapsed_ms,
@@ -352,7 +363,7 @@ mod tests {
     fn verify_uses_real_sequential_native_and_parquet_work() {
         let report = verify().expect("sweep verification");
         assert_eq!(report.status, "pass");
-        assert_eq!(report.numeric_setup_paths, 17);
+        assert_eq!(report.numeric_setup_paths, 21);
         assert_eq!(report.cells, 256);
     }
 
@@ -361,16 +372,14 @@ mod tests {
         let request = benchmark_request();
         let grid = SweepGrid::new(&request).unwrap();
         assert_eq!(grid.len(), 1024);
-        assert_eq!(grid.total_steps, 3000);
         assert_eq!(grid.sample_stride, 5);
-        assert_eq!(grid.sample_count, 600);
+        assert!(grid.has_active_excitation);
     }
 
     #[test]
-    #[ignore = "runs 3,072,000 real integration steps"]
+    #[ignore = "runs full 1024-cell sweep benchmark"]
     fn benchmark_runs_full_workload() {
         let report = benchmark().expect("full sweep benchmark");
-        assert_eq!(report.integration_steps, 3_072_000);
         assert_eq!(report.completed_count, 1024);
         println!("{}", serde_json::to_string(&report).unwrap());
     }

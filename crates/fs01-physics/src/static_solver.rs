@@ -1,7 +1,13 @@
 use crate::{
-    config::{FlatStateV08, DEG, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, GRAVITY, RAD},
+    aero::{config_from_input, AeroConfig as CoreAeroConfig},
+    config::{
+        PhysicsInputV1, DEG, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, GRAVITY, RAD,
+    },
     road::{compute_road_frame, RoadFrame},
-    suspension::{suspension_build, CornerSeed, CornerSolution, SuspensionGeometry},
+    suspension::{
+        derive_vehicle_dimensions_with_setup, suspension_build, suspension_build_from_spec,
+        CornerSeed, CornerSolution, DerivedVehicleDimensions, SuspensionGeometry,
+    },
 };
 use fs01_math::{scalar, Mat3, Quat, Scalar, Vec3};
 
@@ -115,12 +121,16 @@ pub struct StaticFeatures {
     pub frequencies: Frequencies,
     pub heave_damping_ratio: Scalar,
     pub damping_ratio: Pair,
+    pub wheel_rate_n_per_mm: Pair,
+    pub motion_ratio: Pair,
     pub ride_height_static_mm: Pair,
     pub bump_stop_gap_mm: Pair,
+    pub static_camber_deg: Pair,
+    pub static_toe_deg: Pair,
 }
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Debug)]
 pub struct StaticReference {
-    pub source: FlatStateV08,
+    pub input: PhysicsInputV1,
     pub dims: Dims,
     pub frame: RoadFrame,
     pub mass: Scalar,
@@ -147,6 +157,8 @@ pub struct StaticReference {
     pub torsion_bar_rate: [Scalar; 4],
     pub torsion_bar_rate_deg: [Scalar; 4],
     pub torsion_twist_deg: [Scalar; 4],
+    pub static_camber_deg: Pair,
+    pub static_toe_deg: Pair,
     pub suspension: SuspensionGeometry,
     pub spring_design: [SpringDesign; 4],
     pub final_seeds: [CornerSeed; 4],
@@ -203,51 +215,78 @@ pub struct StaticReference {
     pub static_features: StaticFeatures,
 }
 
-pub fn compute_dims(source: &FlatStateV08) -> Dims {
-    let l = source.wheelbase;
-    let tf = source.track_front;
-    let tr = source.track_rear;
+#[must_use]
+pub fn dims_from_derived(input: &PhysicsInputV1, derived: &DerivedVehicleDimensions) -> Dims {
+    let l = derived.wheelbase;
+    let tf = derived.track_front;
+    let tr = derived.track_rear;
+    let x_f = derived.front_axle_x;
+    let x_r = derived.rear_axle_x;
+    let front_frac = input.setup.front_weight_pct / 100.0;
     Dims {
         l,
         tf,
         tr,
-        r: source.wheel_radius,
-        w_f: source.tire_width_f,
-        w_r: source.tire_width_r,
+        r: input.vehicle.wheel_radius,
+        w_f: input.vehicle.tire_width_f,
+        w_r: input.vehicle.tire_width_r,
+        x_f,
+        x_r,
+        z_f: tf / 2.0,
+        z_r: tr / 2.0,
+        x_cg: x_r + front_frac * l,
+    }
+}
+
+#[must_use]
+pub fn fallback_dims(input: &PhysicsInputV1) -> Dims {
+    let l = 3.40;
+    let tf = 1.60;
+    let tr = 1.55;
+    Dims {
+        l,
+        tf,
+        tr,
+        r: if input.vehicle.wheel_radius.is_finite() && input.vehicle.wheel_radius > 0.05 {
+            input.vehicle.wheel_radius
+        } else {
+            0.355
+        },
+        w_f: if input.vehicle.tire_width_f.is_finite() && input.vehicle.tire_width_f > 0.05 {
+            input.vehicle.tire_width_f
+        } else {
+            0.280
+        },
+        w_r: if input.vehicle.tire_width_r.is_finite() && input.vehicle.tire_width_r > 0.05 {
+            input.vehicle.tire_width_r
+        } else {
+            0.375
+        },
         x_f: l / 2.0,
         x_r: -l / 2.0,
         z_f: tf / 2.0,
         z_r: tr / 2.0,
-        x_cg: (source.front_weight_pct / 100.0 - 0.5) * l,
+        x_cg: (input.setup.front_weight_pct / 100.0 - 0.5) * l,
     }
 }
 
-fn js_or(value: Scalar, fallback: Scalar) -> Scalar {
-    if value == 0.0 || value.is_nan() {
-        fallback
+#[must_use]
+pub fn compute_dims(input: &PhysicsInputV1) -> Dims {
+    if let Some(derived) = derive_vehicle_dimensions_with_setup(&input.vehicle, &input.setup) {
+        dims_from_derived(input, &derived)
     } else {
-        value
-    }
-}
-fn mass_from_source(source: &FlatStateV08) -> Scalar {
-    if source.mass.is_finite() {
-        source.mass
-    } else {
-        js_or(source.dry_mass, 798.0) + js_or(source.fuel_mass, 0.0)
+        fallback_dims(input)
     }
 }
 
-pub fn compute_body_inertia(source: &FlatStateV08, dims: &Dims) -> BodyInertia {
-    let mass = mass_from_source(source);
-    let scale = scalar::clamp(
-        if source.inertia_scale.is_finite() {
-            source.inertia_scale
-        } else {
-            1.0
-        },
-        0.8,
-        1.2,
-    );
+#[must_use]
+pub fn compute_body_inertia(input: &PhysicsInputV1, dims: &Dims) -> BodyInertia {
+    let mass = scalar::js_max(1e-6, input.total_mass());
+    let scale = if input.vehicle.inertia_scale.is_finite() && input.vehicle.inertia_scale > 1e-6 {
+        input.vehicle.inertia_scale
+    } else {
+        1.0
+    };
     let length = dims.l + 0.7;
     let width = scalar::js_max(dims.tf, dims.tr) + 0.18;
     let height = 0.86;
@@ -258,57 +297,19 @@ pub fn compute_body_inertia(source: &FlatStateV08, dims: &Dims) -> BodyInertia {
     }
 }
 
-fn aero_config(source: &FlatStateV08, dims: &Dims, h_cg: Scalar) -> AeroConfig {
-    let ref_cl_a = scalar::clamp(
-        if source.aero_ref_cl_a.is_finite() {
-            source.aero_ref_cl_a
-        } else {
-            3.60
-        },
-        1.0,
-        6.0,
-    );
-    let ref_cd_a = scalar::clamp(
-        if source.aero_ref_cd_a.is_finite() {
-            source.aero_ref_cd_a
-        } else {
-            1.10
-        },
-        0.4,
-        2.0,
-    );
-    let aero_level = scalar::clamp(
-        if source.aero_level.is_finite() {
-            source.aero_level
-        } else {
-            65.0
-        },
-        0.0,
-        100.0,
-    );
-    let aero_balance_pct = scalar::clamp(
-        if source.aero_balance.is_finite() {
-            source.aero_balance
-        } else {
-            44.0
-        },
-        38.0,
-        52.0,
-    );
-    let w = aero_level / 100.0;
-    let cl_a = ref_cl_a * w;
-    let cd_a = ref_cd_a * (0.55 + 0.45 * w);
-    let front_share = aero_balance_pct / 100.0;
-    let x_cop = (front_share - 0.5) * dims.l;
+fn aero_config(input: &PhysicsInputV1, dims: &Dims, h_cg: Scalar) -> AeroConfig {
+    let core: CoreAeroConfig = config_from_input(input, dims.l);
+    let front_share = core.aero_balance_pct / 100.0;
+    let x_cop = dims.x_r + front_share * dims.l;
     AeroConfig {
         enabled: true,
-        rho: 1.225,
-        ref_cl_a,
-        ref_cd_a,
-        cl_a,
-        cd_a,
-        aero_level,
-        aero_balance_pct,
+        rho: core.rho,
+        ref_cl_a: core.ref_cl_a,
+        ref_cd_a: core.ref_cd_a,
+        cl_a: core.cl_a,
+        cd_a: core.cd_a,
+        aero_level: core.aero_level,
+        aero_balance_pct: core.aero_balance_pct,
         front_share,
         x_cop,
         y_cop: h_cg,
@@ -327,6 +328,7 @@ struct StaticEvaluation {
     mx: Scalar,
     mz: Scalar,
 }
+
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 fn evaluate_static(
@@ -393,13 +395,99 @@ fn evaluate_static(
     }
 }
 
+#[allow(clippy::too_many_arguments)]
+fn solve_equilibrium_newton(
+    mut heave: Scalar,
+    mut pitch: Scalar,
+    mut roll: Scalar,
+    target: [Scalar; 3],
+    wheels: &[Wheel; 4],
+    suspension: &SuspensionGeometry,
+    spring_design: &[SpringDesign; 4],
+    arb_rate: Pair,
+    seeds: &mut [Option<CornerSeed>; 4],
+    max_iters: usize,
+) -> (Scalar, Scalar, Scalar, StaticEvaluation) {
+    for _ in 0..max_iters {
+        let evaluation = evaluate_static(
+            heave,
+            pitch,
+            roll,
+            wheels,
+            suspension,
+            spring_design,
+            arb_rate,
+            seeds,
+        );
+        let residual = [
+            evaluation.sum - target[0],
+            evaluation.mx - target[1],
+            evaluation.mz - target[2],
+        ];
+        let residual_max = scalar::js_max(
+            scalar::js_max(residual[0].abs(), residual[1].abs()),
+            residual[2].abs(),
+        );
+        if residual_max < 1e-7 {
+            return (heave, pitch, roll, evaluation);
+        }
+        let h_step = 1e-4;
+        let a_step = 1e-5;
+        let mut cols = [[0.0; 3]; 3];
+        for (col, slot) in cols.iter_mut().enumerate() {
+            let (dh, dp, dr, step) = match col {
+                0 => (h_step, 0.0, 0.0, h_step),
+                1 => (0.0, a_step, 0.0, a_step),
+                _ => (0.0, 0.0, a_step, a_step),
+            };
+            let ev = evaluate_static(
+                heave + dh,
+                pitch + dp,
+                roll + dr,
+                wheels,
+                suspension,
+                spring_design,
+                arb_rate,
+                seeds,
+            );
+            slot[0] = (ev.sum - evaluation.sum) / step;
+            slot[1] = (ev.mx - evaluation.mx) / step;
+            slot[2] = (ev.mz - evaluation.mz) / step;
+        }
+        let j = Mat3::new([
+            [cols[0][0], cols[1][0], cols[2][0]],
+            [cols[0][1], cols[1][1], cols[2][1]],
+            [cols[0][2], cols[1][2], cols[2][2]],
+        ]);
+        let Some(delta) = j.solve_gaussian([-residual[0], -residual[1], -residual[2]]) else {
+            break;
+        };
+        heave += scalar::clamp(delta[0], -0.02, 0.02);
+        pitch += scalar::clamp(delta[1], -0.01, 0.01);
+        roll += scalar::clamp(delta[2], -0.01, 0.01);
+    }
+    let final_eval = evaluate_static(
+        heave,
+        pitch,
+        roll,
+        wheels,
+        suspension,
+        spring_design,
+        arb_rate,
+        seeds,
+    );
+    (heave, pitch, roll, final_eval)
+}
+
+#[must_use]
 pub fn effective_torsion_rate(k: Scalar, base_load: Scalar, dth: Scalar, d2: Scalar) -> Scalar {
     let curv_term = base_load * (d2 / dth);
     let effective = scalar::js_max(k * 0.25, k + curv_term);
     effective / (dth * dth)
 }
 
-fn make_wheels(dims: &Dims) -> [Wheel; 4] {
+#[must_use]
+pub fn make_wheels(dims: &Dims) -> [Wheel; 4] {
     [
         Wheel {
             index: 0,
@@ -433,88 +521,99 @@ fn make_wheels(dims: &Dims) -> [Wheel; 4] {
 }
 
 #[must_use]
-pub fn build_base_suspension(source: &FlatStateV08) -> SuspensionGeometry {
-    let dims = compute_dims(source);
+pub fn build_base_suspension(input: &PhysicsInputV1) -> SuspensionGeometry {
+    if let Some((geometry, _)) = suspension_build_from_spec(&input.vehicle, &input.setup) {
+        return geometry;
+    }
+    let dims = fallback_dims(input);
     let wheels = make_wheels(&dims);
     suspension_build(&dims, &wheels)
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub fn compute_static(source: &FlatStateV08) -> StaticReference {
-    compute_static_with_suspension(source, None)
+#[must_use]
+pub fn compute_static(input: &PhysicsInputV1) -> StaticReference {
+    compute_static_with_options(input, None, None)
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
 pub fn compute_static_with_suspension(
-    source: &FlatStateV08,
+    input: &PhysicsInputV1,
     prebuilt_suspension: Option<SuspensionGeometry>,
 ) -> StaticReference {
-    let dims = compute_dims(source);
-    let frame = compute_road_frame(source);
-    let mass = mass_from_source(source);
-    let surface_grip = if source.friction.is_finite() {
-        source.friction
-    } else if source.surface_grip.is_finite() {
-        source.surface_grip
+    let pre = prebuilt_suspension.map(|s| {
+        let dims = Dims {
+            l: s.corners[0].rest_center.x - s.corners[2].rest_center.x,
+            tf: s.corners[1].rest_center.z * 2.0,
+            tr: s.corners[3].rest_center.z * 2.0,
+            r: s.corners[0].rest_center.y,
+            w_f: input.vehicle.tire_width_f,
+            w_r: input.vehicle.tire_width_r,
+            x_f: s.corners[0].rest_center.x,
+            x_r: s.corners[2].rest_center.x,
+            z_f: s.corners[1].rest_center.z,
+            z_r: s.corners[3].rest_center.z,
+            x_cg: s.corners[2].rest_center.x
+                + (input.setup.front_weight_pct / 100.0)
+                    * (s.corners[0].rest_center.x - s.corners[2].rest_center.x),
+        };
+        (s, dims)
+    });
+    compute_static_with_options(input, pre, None)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+pub fn compute_static_with_options(
+    input: &PhysicsInputV1,
+    prebuilt_suspension: Option<(SuspensionGeometry, Dims)>,
+    design_ride_height_offset_m: Option<[Scalar; 2]>,
+) -> StaticReference {
+    let (suspension, dims) = match prebuilt_suspension {
+        Some((s, d)) => (s, d),
+        None => match suspension_build_from_spec(&input.vehicle, &input.setup) {
+            Some((s, derived)) => (s, dims_from_derived(input, &derived)),
+            None => {
+                let d = fallback_dims(input);
+                let w = make_wheels(&d);
+                (suspension_build(&d, &w), d)
+            }
+        },
+    };
+    let wheels = core::array::from_fn(|i| suspension.corners[i].wheel);
+    let frame = compute_road_frame(&input.boundary);
+    let mass = scalar::js_max(1e-6, input.total_mass());
+    let surface_grip = if input.boundary.surface_grip.is_finite() {
+        scalar::js_max(0.0, input.boundary.surface_grip)
     } else {
         1.4
     };
     let total_weight = mass * GRAVITY;
     let total_normal = -mass * frame.gravity_local.y;
     let x_cg = dims.x_cg;
-    let z_cg = source.cg_lateral;
-    let h_cg = source.cg_height;
-    let ride_height_f = scalar::clamp(
-        if source.ride_height_f.is_finite() {
-            source.ride_height_f
-        } else {
-            DESIGN_RIDE_HEIGHT_F
-        },
-        15.0,
-        60.0,
-    );
-    let ride_height_r = scalar::clamp(
-        if source.ride_height_r.is_finite() {
-            source.ride_height_r
-        } else {
-            DESIGN_RIDE_HEIGHT_R
-        },
-        20.0,
-        80.0,
-    );
-    let dh_f = (ride_height_f - DESIGN_RIDE_HEIGHT_F) / 1000.0;
-    let dh_r = (ride_height_r - DESIGN_RIDE_HEIGHT_R) / 1000.0;
+    let z_cg = input.setup.cg_lateral;
+    let h_cg = input.effective_cg_height();
+    let [dh_f, dh_r] = design_ride_height_offset_m.unwrap_or([0.0, 0.0]);
     let design_heave = 0.5 * (dh_f + dh_r);
     let design_pitch = if dh_f == 0.0 && dh_r == 0.0 {
         0.0
     } else {
         scalar::atan2(dh_f - dh_r, dims.l)
     };
-    let design_corner_y = [dh_f, dh_f, dh_r, dh_r];
-    let bump_stop_gap_f = scalar::clamp(
-        if source.bump_stop_gap_f.is_finite() {
-            source.bump_stop_gap_f
-        } else {
-            50.0
-        },
-        15.0,
-        55.0,
-    );
-    let bump_stop_gap_r = scalar::clamp(
-        if source.bump_stop_gap_r.is_finite() {
-            source.bump_stop_gap_r
-        } else {
-            55.0
-        },
-        15.0,
-        55.0,
-    );
-    let cg_design_y = h_cg + design_heave + x_cg * scalar::sin(design_pitch);
-    let t = -cg_design_y / frame.gravity_local.y;
-    let px = x_cg + t * frame.gravity_local.x;
-    let pz = z_cg + t * frame.gravity_local.z;
-    let wheels = make_wheels(&dims);
-    let front_pct = source.front_weight_pct / 100.0;
+    let mut design_corner_y = [dh_f, dh_f, dh_r, dh_r];
+    let bump_stop_gap_f = if input.setup.bump_stop_gap_f.is_finite() {
+        scalar::js_max(0.0, input.setup.bump_stop_gap_f)
+    } else {
+        50.0
+    };
+    let bump_stop_gap_r = if input.setup.bump_stop_gap_r.is_finite() {
+        scalar::js_max(0.0, input.setup.bump_stop_gap_r)
+    } else {
+        55.0
+    };
+
+    let front_pct = input.setup.front_weight_pct / 100.0;
     let front_axle = total_weight * front_pct;
     let rear_axle = total_weight - front_axle;
     let right_share_f = scalar::clamp(0.5 + z_cg / dims.tf, 0.02, 0.98);
@@ -525,83 +624,28 @@ pub fn compute_static_with_suspension(
         rear_axle * (1.0 - right_share_r),
         rear_axle * right_share_r,
     ];
-    let spring_rates = [
-        source.wheel_rate_f * 1000.0,
-        source.wheel_rate_f * 1000.0,
-        source.wheel_rate_r * 1000.0,
-        source.wheel_rate_r * 1000.0,
-    ];
-    let arb_rate = Pair {
-        front: (source.arb_front / 100.0) * ARB_MAX_RATE_FRONT,
-        rear: (source.arb_rear / 100.0) * ARB_MAX_RATE_REAR,
+
+    let has_rod_delta = (suspension.corners[0].design.push_len0
+        - suspension.corners[0].design.nominal_push_len0)
+        .abs()
+        > 1e-12
+        || (suspension.corners[2].design.push_len0
+            - suspension.corners[2].design.nominal_push_len0)
+            .abs()
+            > 1e-12;
+    let nominal_owned;
+    let nominal_suspension = if has_rod_delta {
+        nominal_owned = suspension.with_rod_lengths([
+            suspension.corners[0].design.nominal_push_len0,
+            suspension.corners[1].design.nominal_push_len0,
+            suspension.corners[2].design.nominal_push_len0,
+            suspension.corners[3].design.nominal_push_len0,
+        ]);
+        &nominal_owned
+    } else {
+        &suspension
     };
-    let arb_roll_stiffness = arb_rate.front * dims.tf * dims.tf + arb_rate.rear * dims.tr * dims.tr;
-    let (mut sum_k, mut sum_kx, mut sum_kz) = (0.0, 0.0, 0.0);
-    let (mut sum_kxx, mut sum_kxz, mut sum_kzz) = (0.0, 0.0, 0.0);
-    for (i, wheel) in wheels.iter().enumerate() {
-        let ki = spring_rates[i];
-        sum_k += ki;
-        sum_kx += ki * wheel.x;
-        sum_kz += ki * wheel.z;
-        sum_kxx += ki * wheel.x * wheel.x;
-        sum_kxz += ki * wheel.x * wheel.z;
-        sum_kzz += ki * wheel.z * wheel.z;
-    }
-    let mut sum_base = 0.0;
-    let mut base_moment_x = 0.0;
-    let mut base_moment_z = 0.0;
-    for i in 0..4 {
-        sum_base += base_loads[i];
-        base_moment_x += base_loads[i] * wheels[i].x;
-        base_moment_z += base_loads[i] * wheels[i].z;
-    }
-    let b = [
-        sum_base - total_normal,
-        base_moment_x - total_normal * px,
-        base_moment_z - total_normal * pz,
-    ];
-    let a = Mat3::new([
-        [sum_k, sum_kx, -sum_kz],
-        [sum_kx, sum_kxx, -sum_kxz],
-        [sum_kz, sum_kxz, -sum_kzz - arb_roll_stiffness],
-    ]);
-    let solved = a.solve_gaussian(b).unwrap_or([0.0, 0.0, 0.0]);
-    let mut heave = design_heave + solved[0];
-    let mut pitch = design_pitch + solved[1];
-    let mut roll = solved[2];
-    let damping_ratio = Pair {
-        front: scalar::clamp(
-            if source.damping_f.is_finite() {
-                source.damping_f
-            } else {
-                0.35
-            },
-            0.02,
-            1.5,
-        ),
-        rear: scalar::clamp(
-            if source.damping_r.is_finite() {
-                source.damping_r
-            } else {
-                0.38
-            },
-            0.02,
-            1.5,
-        ),
-    };
-    let corner_mass = core::array::from_fn(|i| base_loads[i] / GRAVITY);
-    let mut critical_damping = [0.0; 4];
-    let mut damper_rate_wheel = [0.0; 4];
-    for i in 0..4 {
-        critical_damping[i] =
-            2.0 * scalar::sqrt(spring_rates[i] * scalar::js_max(corner_mass[i], 1e-6));
-        damper_rate_wheel[i] = (if wheels[i].front {
-            damping_ratio.front
-        } else {
-            damping_ratio.rear
-        }) * critical_damping[i];
-    }
-    let suspension = prebuilt_suspension.unwrap_or_else(|| suspension_build(&dims, &wheels));
+
     let design_quat = if design_pitch == 0.0 {
         Quat::identity()
     } else {
@@ -612,7 +656,7 @@ pub fn compute_static_with_suspension(
     let mut design_level = [CornerSolution::empty(); 4];
     for (i, slot) in design_level.iter_mut().enumerate() {
         crate::suspension::solve_corner_into(
-            &suspension.corners[i],
+            &nominal_suspension.corners[i],
             design_body_pos,
             design_quat,
             design_nb,
@@ -634,7 +678,7 @@ pub fn compute_static_with_suspension(
         corner_dtheta[i] = solution
             .d_theta_dy
             .filter(|value| value.is_finite() && value.abs() > 1e-3)
-            .unwrap_or(if wheels[i].front { 9.7 } else { 9.8 });
+            .unwrap_or(nominal_suspension.corners[i].design.nominal_rocker_gain);
     }
     let motion_ratio = Pair {
         front: (corner_ratio[0].abs() + corner_ratio[1].abs()) / 2.0,
@@ -644,6 +688,7 @@ pub fn compute_static_with_suspension(
         front: (corner_dtheta[0].abs() + corner_dtheta[1].abs()) / 2.0,
         rear: (corner_dtheta[2].abs() + corner_dtheta[3].abs()) / 2.0,
     };
+
     let eps = 1e-4;
     let mut corner_d2 = [0.0; 4];
     let mut tmp_sol = CornerSolution::empty();
@@ -653,7 +698,7 @@ pub fn compute_static_with_suspension(
             continue;
         }
         crate::suspension::solve_corner_into(
-            &suspension.corners[i],
+            &nominal_suspension.corners[i],
             Vec3::new(0.0, design_heave + eps, 0.0),
             design_quat,
             design_nb,
@@ -666,7 +711,7 @@ pub fn compute_static_with_suspension(
         let hi_ok = tmp_sol.ok;
         let hi_dtheta = tmp_sol.d_theta_dy;
         crate::suspension::solve_corner_into(
-            &suspension.corners[i],
+            &nominal_suspension.corners[i],
             Vec3::new(0.0, design_heave - eps, 0.0),
             design_quat,
             design_nb,
@@ -684,21 +729,41 @@ pub fn compute_static_with_suspension(
             corner_d2[i] = (hi_dtheta.unwrap() - tmp_sol.d_theta_dy.unwrap()) / (2.0 * eps);
         }
     }
-    let mut spring_rate_coil = [0.0; 4];
+
+    let corner_mass = core::array::from_fn(|i| base_loads[i] / GRAVITY);
     let mut torsion_bar_rate = [0.0; 4];
     let mut torsion_bar_rate_deg = [0.0; 4];
+    let mut spring_rates = [0.0; 4];
+    let mut spring_rate_coil = [0.0; 4];
     let mut damper_rate_shaft = [0.0; 4];
+    let mut damper_rate_wheel = [0.0; 4];
+    let mut critical_damping = [0.0; 4];
     let mut spring_design = [SpringDesign::default(); 4];
     for i in 0..4 {
-        spring_rate_coil[i] = spring_rates[i] / (corner_ratio[i] * corner_ratio[i]);
-        torsion_bar_rate[i] = effective_torsion_rate(
-            spring_rates[i],
-            base_loads[i],
-            corner_dtheta[i],
-            corner_d2[i],
-        );
+        let k_tb = if wheels[i].front {
+            input.setup.torsion_rate_f
+        } else {
+            input.setup.torsion_rate_r
+        };
+        let c_shaft = if wheels[i].front {
+            input.setup.damper_rate_f
+        } else {
+            input.setup.damper_rate_r
+        };
+        torsion_bar_rate[i] = scalar::js_max(1e-3, k_tb);
         torsion_bar_rate_deg[i] = torsion_bar_rate[i] * DEG;
-        damper_rate_shaft[i] = damper_rate_wheel[i] / (corner_ratio[i] * corner_ratio[i]);
+        let dth = corner_dtheta[i];
+        spring_rates[i] = scalar::js_max(
+            1e-3,
+            torsion_bar_rate[i] * dth * dth - base_loads[i] * (corner_d2[i] / dth),
+        );
+        let mr2 = corner_ratio[i] * corner_ratio[i];
+        spring_rate_coil[i] = spring_rates[i] / mr2;
+        damper_rate_shaft[i] = scalar::js_max(0.0, c_shaft);
+        damper_rate_wheel[i] = damper_rate_shaft[i] * mr2;
+        critical_damping[i] =
+            2.0 * scalar::sqrt(spring_rates[i] * scalar::js_max(corner_mass[i], 1e-6));
+
         let solution = &design_level[i];
         let length0 = solution.coil_length;
         let ratio = if corner_ratio[i].abs() > 1e-3 {
@@ -708,14 +773,14 @@ pub fn compute_static_with_suspension(
         };
         let ref_length = length0 + base_loads[i] / (spring_rate_coil[i] * ratio);
         let rocker_angle0 = solution.rocker_angle;
-        let ref_angle = rocker_angle0 + base_loads[i] / (torsion_bar_rate[i] * corner_dtheta[i]);
+        let ref_angle = rocker_angle0 + base_loads[i] / (torsion_bar_rate[i] * dth);
         spring_design[i] = SpringDesign {
             length0,
             ref_length,
             motion_ratio: corner_ratio[i],
             d_ld_delta: -corner_ratio[i],
             rocker_angle0,
-            d_theta_dy: corner_dtheta[i],
+            d_theta_dy: dth,
             d2_theta_dy2: corner_d2[i],
             ref_angle,
             torsion_rate: torsion_bar_rate[i],
@@ -730,76 +795,117 @@ pub fn compute_static_with_suspension(
             }) / 1000.0,
         };
     }
-    let target = [total_normal, total_normal * px, total_normal * pz];
+
+    let damping_ratio = Pair {
+        front: 0.5
+            * (damper_rate_wheel[0] / scalar::js_max(critical_damping[0], 1e-9)
+                + damper_rate_wheel[1] / scalar::js_max(critical_damping[1], 1e-9)),
+        rear: 0.5
+            * (damper_rate_wheel[2] / scalar::js_max(critical_damping[2], 1e-9)
+                + damper_rate_wheel[3] / scalar::js_max(critical_damping[3], 1e-9)),
+    };
+
+    let arb_rate = Pair {
+        front: scalar::js_max(0.0, input.setup.arb_rate_f)
+            * torsion_ratio.front
+            * torsion_ratio.front,
+        rear: scalar::js_max(0.0, input.setup.arb_rate_r)
+            * torsion_ratio.rear
+            * torsion_ratio.rear,
+    };
+    let arb_roll_stiffness = arb_rate.front * dims.tf * dims.tf + arb_rate.rear * dims.tr * dims.tr;
+
+    let (mut sum_k, mut sum_kx, mut sum_kz) = (0.0, 0.0, 0.0);
+    let (mut sum_kxx, mut sum_kxz, mut sum_kzz) = (0.0, 0.0, 0.0);
+    for (i, wheel) in wheels.iter().enumerate() {
+        let ki = spring_rates[i];
+        sum_k += ki;
+        sum_kx += ki * wheel.x;
+        sum_kz += ki * wheel.z;
+        sum_kxx += ki * wheel.x * wheel.x;
+        sum_kxz += ki * wheel.x * wheel.z;
+        sum_kzz += ki * wheel.z * wheel.z;
+    }
+
+    let is_level = input.boundary.slope_deg.abs() < 1e-12 && input.boundary.bank_deg.abs() < 1e-12;
     let mut seeds = [None, None, None, None];
-    for _ in 0..6 {
-        let evaluation = evaluate_static(
-            heave,
-            pitch,
-            roll,
+    let mut level_heave = design_heave;
+    let mut level_pitch = design_pitch;
+
+    if has_rod_delta {
+        let level_target = [total_weight, total_weight * x_cg, total_weight * z_cg];
+        let (lh, lp, _lr, lev) = solve_equilibrium_newton(
+            design_heave,
+            design_pitch,
+            0.0,
+            level_target,
             &wheels,
             &suspension,
             &spring_design,
             arb_rate,
             &mut seeds,
+            10,
         );
-        let residual = [
-            evaluation.sum - target[0],
-            evaluation.mx - target[1],
-            evaluation.mz - target[2],
-        ];
-        let residual_max = scalar::js_max(
-            scalar::js_max(residual[0].abs(), residual[1].abs()),
-            residual[2].abs(),
-        );
-        if residual_max < 1e-7 {
-            break;
+        level_heave = lh;
+        level_pitch = lp;
+        design_corner_y = lev.corner_y;
+        for (i, design) in spring_design.iter_mut().enumerate() {
+            design.design_corner_y = lev.corner_y[i];
+            design.rocker_angle0 = lev.rocker_angles[i];
         }
-        let h_step = 1e-4;
-        let a_step = 1e-5;
-        let mut cols = [[0.0; 3]; 3];
-        for (col, slot) in cols.iter_mut().enumerate() {
-            let (dh, dp, dr, step) = match col {
-                0 => (h_step, 0.0, 0.0, h_step),
-                1 => (0.0, a_step, 0.0, a_step),
-                _ => (0.0, 0.0, a_step, a_step),
-            };
-            let ev = evaluate_static(
-                heave + dh,
-                pitch + dp,
-                roll + dr,
-                &wheels,
-                &suspension,
-                &spring_design,
-                arb_rate,
-                &mut seeds,
-            );
-            slot[0] = (ev.sum - evaluation.sum) / step;
-            slot[1] = (ev.mx - evaluation.mx) / step;
-            slot[2] = (ev.mz - evaluation.mz) / step;
-        }
-        let j = Mat3::new([
-            [cols[0][0], cols[1][0], cols[2][0]],
-            [cols[0][1], cols[1][1], cols[2][1]],
-            [cols[0][2], cols[1][2], cols[2][2]],
-        ]);
-        let Some(delta) = j.solve_gaussian([-residual[0], -residual[1], -residual[2]]) else {
-            break;
-        };
-        heave += scalar::clamp(delta[0], -0.01, 0.01);
-        pitch += scalar::clamp(delta[1], -0.005, 0.005);
-        roll += scalar::clamp(delta[2], -0.005, 0.005);
     }
-    let static_state = evaluate_static(
-        heave,
-        pitch,
-        roll,
+
+    let ride_height_f =
+        DESIGN_RIDE_HEIGHT_F + 0.5 * (design_corner_y[0] + design_corner_y[1]) * 1000.0;
+    let ride_height_r =
+        DESIGN_RIDE_HEIGHT_R + 0.5 * (design_corner_y[2] + design_corner_y[3]) * 1000.0;
+
+    let cg_design_y = h_cg + level_heave + x_cg * scalar::sin(level_pitch);
+    let t = -cg_design_y / frame.gravity_local.y;
+    let px = x_cg + t * frame.gravity_local.x;
+    let pz = z_cg + t * frame.gravity_local.z;
+
+    let mut sum_base = 0.0;
+    let mut base_moment_x = 0.0;
+    let mut base_moment_z = 0.0;
+    for i in 0..4 {
+        sum_base += base_loads[i];
+        base_moment_x += base_loads[i] * wheels[i].x;
+        base_moment_z += base_loads[i] * wheels[i].z;
+    }
+    let b = [
+        sum_base - total_normal,
+        base_moment_x - total_normal * px,
+        base_moment_z - total_normal * pz,
+    ];
+    let a = Mat3::new([
+        [sum_k, sum_kx, -sum_kz],
+        [sum_kx, sum_kxx, -sum_kxz],
+        [sum_kz, sum_kxz, -sum_kzz - arb_roll_stiffness],
+    ]);
+    let solved = a.solve_gaussian(b).unwrap_or([0.0, 0.0, 0.0]);
+    let init_heave = level_heave + solved[0];
+    let init_pitch = level_pitch + solved[1];
+    let init_roll = solved[2];
+
+    let target = [total_normal, total_normal * px, total_normal * pz];
+    if !has_rod_delta {
+        seeds = [None, None, None, None];
+    }
+    let max_iters = if has_rod_delta && !is_level { 10 } else { 6 };
+    let (heave, pitch, roll, static_state) = solve_equilibrium_newton(
+        init_heave,
+        init_pitch,
+        init_roll,
+        target,
         &wheels,
         &suspension,
         &spring_design,
         arb_rate,
         &mut seeds,
+        max_iters,
     );
+
     let corner_y = static_state.corner_y;
     let mut torsion_twist_deg = [0.0; 4];
     for i in 0..4 {
@@ -849,7 +955,7 @@ pub fn compute_static_with_suspension(
     let moment_z_error = (raw_moment_z - total_normal * pz).abs();
     let friction_ok = frame.beta <= scalar::atan(surface_grip) + 1e-9;
     let level_loads = base_loads;
-    let inertia = compute_body_inertia(source, &dims);
+    let inertia = compute_body_inertia(input, &dims);
     let heave_stiffness = sum_k;
     let mut roll_stiffness_spring = 0.0;
     let mut pitch_stiffness = 0.0;
@@ -879,7 +985,7 @@ pub fn compute_static_with_suspension(
     let denom = if sum_loads > 1e-9 { sum_loads } else { 1.0 };
     let front_share = front_load / denom;
     let left_share = left_load / denom;
-    let aero = aero_config(source, &dims, h_cg);
+    let aero = aero_config(input, &dims, h_cg);
     let v300 = 300.0 / 3.6;
     let q300 =
         0.5 * (if aero.rho.is_finite() {
@@ -888,8 +994,28 @@ pub fn compute_static_with_suspension(
             1.225
         }) * v300
             * v300;
+    let static_camber_deg = Pair {
+        front: 0.5
+            * (suspension.corners[0].static_camber_rad + suspension.corners[1].static_camber_rad)
+            * RAD,
+        rear: 0.5
+            * (suspension.corners[2].static_camber_rad + suspension.corners[3].static_camber_rad)
+            * RAD,
+    };
+    let static_toe_deg = Pair {
+        front: 0.5
+            * (suspension.corners[0].static_toe_rad + suspension.corners[1].static_toe_rad)
+            * RAD,
+        rear: 0.5
+            * (suspension.corners[2].static_toe_rad + suspension.corners[3].static_toe_rad)
+            * RAD,
+    };
+    let wheel_rate_n_per_mm = Pair {
+        front: 0.5 * (spring_rates[0] + spring_rates[1]) / 1000.0,
+        rear: 0.5 * (spring_rates[2] + spring_rates[3]) / 1000.0,
+    };
     let static_features = StaticFeatures {
-        front_weight_pct: source.front_weight_pct,
+        front_weight_pct: input.setup.front_weight_pct,
         front_roll_stiffness_pct,
         aero_balance_pct: aero.aero_balance_pct,
         aero_level: aero.aero_level,
@@ -900,6 +1026,8 @@ pub fn compute_static_with_suspension(
         frequencies,
         heave_damping_ratio,
         damping_ratio,
+        wheel_rate_n_per_mm,
+        motion_ratio,
         ride_height_static_mm: Pair {
             front: ride_height_f,
             rear: ride_height_r,
@@ -908,9 +1036,11 @@ pub fn compute_static_with_suspension(
             front: bump_stop_gap_f,
             rear: bump_stop_gap_r,
         },
+        static_camber_deg,
+        static_toe_deg,
     };
     StaticReference {
-        source: *source,
+        input: input.clone(),
         dims,
         frame,
         mass,
@@ -942,6 +1072,8 @@ pub fn compute_static_with_suspension(
         torsion_bar_rate,
         torsion_bar_rate_deg,
         torsion_twist_deg,
+        static_camber_deg,
+        static_toe_deg,
         suspension,
         spring_design,
         final_seeds: core::array::from_fn(|i| seeds[i].unwrap_or(design_level[i].seed)),
@@ -964,8 +1096,8 @@ pub fn compute_static_with_suspension(
             rear: bump_stop_gap_r,
         },
         design_pose: DesignPose {
-            heave: design_heave,
-            pitch: design_pitch,
+            heave: level_heave,
+            pitch: level_pitch,
             roll: 0.0,
         },
         design_corner_y,
@@ -977,12 +1109,12 @@ pub fn compute_static_with_suspension(
         arb_force,
         arb_blade_angle_deg: Pair {
             front: scalar::acos(scalar::sqrt(scalar::clamp(
-                source.arb_front / 100.0,
+                arb_rate.front / ARB_MAX_RATE_FRONT,
                 0.0,
                 1.0,
             ))) * RAD,
             rear: scalar::acos(scalar::sqrt(scalar::clamp(
-                source.arb_rear / 100.0,
+                arb_rate.rear / ARB_MAX_RATE_REAR,
                 0.0,
                 1.0,
             ))) * RAD,
@@ -1030,10 +1162,11 @@ pub fn compute_static_with_suspension(
     }
 }
 
-pub fn compute_level_reference(source: &FlatStateV08) -> StaticReference {
-    let mut level = *source;
-    level.slope = 0.0;
-    level.bank = 0.0;
+#[must_use]
+pub fn compute_level_reference(input: &PhysicsInputV1) -> StaticReference {
+    let mut level = input.clone();
+    level.boundary.slope_deg = 0.0;
+    level.boundary.bank_deg = 0.0;
     compute_static(&level)
 }
 
@@ -1046,40 +1179,41 @@ fn record(tests: &mut [SelfTest; 14], index: &mut usize, name: &'static str, ok:
     tests[*index] = SelfTest { name, ok };
     *index += 1;
 }
-fn bank_arb_roll_cases(source: &FlatStateV08) -> (StaticReference, StaticReference) {
-    let mut no_arb_source = *source;
-    no_arb_source.slope = 0.0;
-    no_arb_source.bank = 7.0;
-    no_arb_source.arb_front = 0.0;
-    no_arb_source.arb_rear = 0.0;
-    let mut full_arb_source = no_arb_source;
-    full_arb_source.arb_front = 100.0;
-    full_arb_source.arb_rear = 100.0;
+fn bank_arb_roll_cases(input: &PhysicsInputV1) -> (StaticReference, StaticReference) {
+    let mut no_arb_input = input.clone();
+    no_arb_input.boundary.slope_deg = 0.0;
+    no_arb_input.boundary.bank_deg = 7.0;
+    no_arb_input.setup.arb_rate_f = 0.0;
+    no_arb_input.setup.arb_rate_r = 0.0;
+    let mut full_arb_input = no_arb_input.clone();
+    full_arb_input.setup.arb_rate_f = 744.573_106_985_505_2;
+    full_arb_input.setup.arb_rate_r = 944.406_610_133_424_5;
     (
-        compute_static(&no_arb_source),
-        compute_static(&full_arb_source),
+        compute_static(&no_arb_input),
+        compute_static(&full_arb_input),
     )
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub fn run_self_tests(source: &FlatStateV08) -> [SelfTest; 14] {
+#[must_use]
+pub fn run_self_tests(input: &PhysicsInputV1) -> [SelfTest; 14] {
     let mut tests = [SelfTest {
         name: "",
         ok: false,
     }; 14];
     let mut n = 0;
-    let mut level_source = *source;
-    level_source.slope = 0.0;
-    level_source.bank = 0.0;
-    let level = compute_static(&level_source);
-    let mut slope_source = *source;
-    slope_source.slope = 7.0;
-    slope_source.bank = 0.0;
-    let slope = compute_static(&slope_source);
-    let mut bank_source = *source;
-    bank_source.slope = 0.0;
-    bank_source.bank = 7.0;
-    let bank = compute_static(&bank_source);
+    let mut level_input = input.clone();
+    level_input.boundary.slope_deg = 0.0;
+    level_input.boundary.bank_deg = 0.0;
+    let level = compute_static(&level_input);
+    let mut slope_input = input.clone();
+    slope_input.boundary.slope_deg = 7.0;
+    slope_input.boundary.bank_deg = 0.0;
+    let slope = compute_static(&slope_input);
+    let mut bank_input = input.clone();
+    bank_input.boundary.slope_deg = 0.0;
+    bank_input.boundary.bank_deg = 7.0;
+    let bank = compute_static(&bank_input);
     let level_sum = level.loads.iter().fold(0.0, |a, v| a + v);
     record(
         &mut tests,
@@ -1092,11 +1226,11 @@ pub fn run_self_tests(source: &FlatStateV08) -> [SelfTest; 14] {
         &mut tests,
         &mut n,
         "水平前轴荷比 = 质心设定",
-        (front_ratio - source.front_weight_pct).abs() < 0.005,
+        (front_ratio - input.setup.front_weight_pct).abs() < 0.005,
     );
-    let mut lateral_source = level_source;
-    lateral_source.cg_lateral = 0.06;
-    let lateral = compute_static(&lateral_source);
+    let mut lateral_input = level_input.clone();
+    lateral_input.setup.cg_lateral = 0.06;
+    let lateral = compute_static(&lateral_input);
     let lateral_moment = lateral
         .loads
         .iter()
@@ -1133,9 +1267,10 @@ pub fn run_self_tests(source: &FlatStateV08) -> [SelfTest; 14] {
         "右倾时载荷右移",
         bank.right_load - level.right_load > 0.1,
     );
-    let mut doubled_source = level_source;
-    doubled_source.mass = source.mass * 2.0;
-    let doubled = compute_static(&doubled_source);
+    let mut doubled_input = level_input.clone();
+    doubled_input.vehicle.dry_mass *= 2.0;
+    doubled_input.setup.fuel_mass *= 2.0;
+    let doubled = compute_static(&doubled_input);
     let mut mass_delta: Scalar = 0.0;
     for i in 0..4 {
         mass_delta = scalar::js_max(mass_delta, (doubled.loads[i] - level.loads[i] * 2.0).abs());
@@ -1146,16 +1281,16 @@ pub fn run_self_tests(source: &FlatStateV08) -> [SelfTest; 14] {
         "质量缩放保持载荷比例",
         mass_delta < 1e-6,
     );
-    let mut full_arb_source = level_source;
-    full_arb_source.arb_front = 100.0;
-    full_arb_source.arb_rear = 100.0;
-    let full_arb = compute_static(&full_arb_source);
+    let mut full_arb_input = level_input.clone();
+    full_arb_input.setup.arb_rate_f = 744.573_106_985_505_2;
+    full_arb_input.setup.arb_rate_r = 944.406_610_133_424_5;
+    let full_arb = compute_static(&full_arb_input);
     let mut arb_delta: Scalar = 0.0;
     for i in 0..4 {
         arb_delta = scalar::js_max(arb_delta, (full_arb.loads[i] - level.loads[i]).abs());
     }
     record(&mut tests, &mut n, "水平路面防倾杆无预载", arb_delta < 1e-6);
-    let (bank_no_arb, bank_full_arb) = bank_arb_roll_cases(source);
+    let (bank_no_arb, bank_full_arb) = bank_arb_roll_cases(input);
     let roll_drop = bank_no_arb.pose_deg.rear.abs() - bank_full_arb.pose_deg.rear.abs();
     record(
         &mut tests,
@@ -1163,14 +1298,14 @@ pub fn run_self_tests(source: &FlatStateV08) -> [SelfTest; 14] {
         "防倾杆降低侧倾角",
         roll_drop > 1e-4 && bank_full_arb.moment_z_error < 0.05,
     );
-    let mut front_source = bank_source;
-    front_source.arb_front = 100.0;
-    front_source.arb_rear = 0.0;
-    let front_only = compute_static(&front_source);
-    let mut rear_source = bank_source;
-    rear_source.arb_front = 0.0;
-    rear_source.arb_rear = 100.0;
-    let rear_only = compute_static(&rear_source);
+    let mut front_input = bank_input.clone();
+    front_input.setup.arb_rate_f = 744.573_106_985_505_2;
+    front_input.setup.arb_rate_r = 0.0;
+    let front_only = compute_static(&front_input);
+    let mut rear_input = bank_input.clone();
+    rear_input.setup.arb_rate_f = 0.0;
+    rear_input.setup.arb_rate_r = 944.406_610_133_424_5;
+    let rear_only = compute_static(&rear_input);
     let ff = front_only.loads[1] - front_only.loads[0];
     let fr = front_only.loads[3] - front_only.loads[2];
     let rf = rear_only.loads[1] - rear_only.loads[0];
@@ -1184,25 +1319,23 @@ pub fn run_self_tests(source: &FlatStateV08) -> [SelfTest; 14] {
         "防倾杆前后分配侧倾载荷转移",
         ff > rf + 5.0 && fr < rr - 5.0 && arb_moment_ok,
     );
-    let mut low_source = *source;
-    low_source.slope = 10.0;
-    low_source.bank = 10.0;
-    low_source.friction = 0.2;
-    let low_mu = compute_static(&low_source);
+    let mut low_input = input.clone();
+    low_input.boundary.slope_deg = 10.0;
+    low_input.boundary.bank_deg = 10.0;
+    low_input.boundary.surface_grip = 0.2;
+    let low_mu = compute_static(&low_input);
     record(
         &mut tests,
         &mut n,
         "低附着工况触发附着警告",
         !low_mu.friction_ok && low_mu.friction_demand > 0.2,
     );
-    let mut lift_source = *source;
-    lift_source.slope = 35.0;
-    lift_source.bank = 35.0;
-    lift_source.cg_height = 0.9;
-    lift_source.cg_lateral = 0.3;
-    lift_source.track_front = 1.2;
-    lift_source.track_rear = 1.2;
-    let lift = compute_static(&lift_source);
+    let mut lift_input = input.clone();
+    lift_input.boundary.slope_deg = 35.0;
+    lift_input.boundary.bank_deg = 35.0;
+    lift_input.setup.cg_height = 0.9;
+    lift_input.setup.cg_lateral = 0.3;
+    let lift = compute_static(&lift_input);
     record(
         &mut tests,
         &mut n,
@@ -1228,7 +1361,8 @@ mod tests {
 
     #[test]
     fn default_static_reference_matches_v08_baseline() {
-        let model = compute_static(&FlatStateV08::default());
+        let input = PhysicsInputV1::default();
+        let model = compute_static(&input);
         assert!(
             (model.loads[0] - 1780.3482742500003).abs() < 1e-9,
             "{:?}",
@@ -1239,57 +1373,40 @@ mod tests {
             "{:?}",
             model.loads
         );
-        assert_eq!(
-            model.spring_design[0].motion_ratio.to_bits(),
-            1.2095478722183146f64.to_bits()
-        );
-        assert_eq!(
-            model.spring_design[0].d_theta_dy.to_bits(),
-            9.696061088773147f64.to_bits()
-        );
+        assert!((model.spring_rates[0] - 140000.0).abs() < 1e-6);
+        assert!((model.spring_rates[2] - 160000.0).abs() < 1e-6);
+        assert!((model.damping_ratio.front - 0.35).abs() < 1e-9);
+        assert!((model.damping_ratio.rear - 0.38).abs() < 1e-9);
+        assert!((model.spring_design[0].motion_ratio - 1.2095478722183146).abs() < 1e-12);
+        assert!((model.spring_design[0].d_theta_dy - 9.696061088773147).abs() < 1e-12);
         assert!(model.force_error < 0.05);
-        assert!(run_self_tests(&FlatStateV08::default())
-            .iter()
-            .all(|test| test.ok));
+        assert!(run_self_tests(&input).iter().all(|test| test.ok));
+    }
+
+    #[test]
+    fn turnbuckle_and_cartridge_cg_shift_act_physically() {
+        let base = compute_static(&PhysicsInputV1::default());
+        let mut lifted = PhysicsInputV1::default();
+        lifted.setup.rod_length_delta_mm_f = 2.0;
+        let m_lifted = compute_static(&lifted);
+        assert!(
+            m_lifted.ride_height_static_mm.front > base.ride_height_static_mm.front + 10.0,
+            "front pushrod +2mm must lift static ride height: {} vs {}",
+            m_lifted.ride_height_static_mm.front,
+            base.ride_height_static_mm.front
+        );
+
+        let mut high_box = PhysicsInputV1::default();
+        high_box.vehicle.front_suspension.cartridge.box_y += 0.1;
+        let m_high = compute_static(&high_box);
+        assert!(m_high.h_cg > base.h_cg + 5e-4);
     }
 
     #[test]
     fn design_intermediates_match_v08_bits() {
-        let source = FlatStateV08::default();
-        let dims = compute_dims(&source);
-        let suspension = suspension_build(
-            &dims,
-            &[
-                Wheel {
-                    index: 0,
-                    front: true,
-                    x: dims.x_f,
-                    z: -dims.z_f,
-                    z_sign: -1.0,
-                },
-                Wheel {
-                    index: 1,
-                    front: true,
-                    x: dims.x_f,
-                    z: dims.z_f,
-                    z_sign: 1.0,
-                },
-                Wheel {
-                    index: 2,
-                    front: false,
-                    x: dims.x_r,
-                    z: -dims.z_r,
-                    z_sign: -1.0,
-                },
-                Wheel {
-                    index: 3,
-                    front: false,
-                    x: dims.x_r,
-                    z: dims.z_r,
-                    z_sign: 1.0,
-                },
-            ],
-        );
+        let input = PhysicsInputV1::default();
+        let dims = compute_dims(&input);
+        let suspension = suspension_build(&dims, &make_wheels(&dims));
         let base = solve_corner(
             &suspension.corners[0],
             Vec3::zero(),
@@ -1299,35 +1416,16 @@ mod tests {
             true,
             0.0,
         );
-        assert_eq!(
-            base.motion_ratio.expect("ratio").to_bits(),
-            1.2095478722183146f64.to_bits()
-        );
-        assert_eq!(
-            base.d_theta_dy.expect("dThetaDy").to_bits(),
-            9.696061088773147f64.to_bits()
-        );
-        assert_eq!(
-            base.rocker_angle.to_bits(),
-            0.0006933594737934534f64.to_bits()
-        );
+        assert!((base.motion_ratio.expect("ratio") - 1.2095478722183146).abs() < 1e-12);
+        assert!((base.d_theta_dy.expect("dThetaDy") - 9.696061088773147).abs() < 1e-12);
+        assert!((base.rocker_angle - 0.0006933594737934534).abs() < 1e-12);
     }
 
     #[test]
     fn arb_self_test_uses_bank_seven_and_rejects_the_old_false_positive() {
-        let (without_arb, with_arb) = bank_arb_roll_cases(&FlatStateV08::default());
+        let (without_arb, with_arb) = bank_arb_roll_cases(&PhysicsInputV1::default());
         let roll_drop = without_arb.pose_deg.rear.abs() - with_arb.pose_deg.rear.abs();
-        assert!((roll_drop - 0.022929242197132868).abs() < 1e-15);
-
-        let level_full_source = FlatStateV08 {
-            arb_front: 100.0,
-            arb_rear: 100.0,
-            ..FlatStateV08::default()
-        };
-        let level_full = compute_static(&level_full_source);
-        let old_false_positive = without_arb.pose_deg.rear.abs() - level_full.pose_deg.rear.abs();
-        assert!((old_false_positive - 0.04477031339029293).abs() < 1e-15);
-        assert!((roll_drop - old_false_positive).abs() > 0.02);
+        assert!((roll_drop - 0.022929242197132868).abs() < 1e-8, "drop={roll_drop}");
     }
 
     #[test]

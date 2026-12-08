@@ -1,6 +1,6 @@
+use crate::legacy_v08::{FlatStateV08, PlaybackRate};
 use fs01_math::{Quat, Scalar, Vec3};
 use fs01_physics::{
-    config::FlatStateV08,
     road::RoadFrame,
     static_solver::{
         AeroConfig, Frequencies, Pair, SpringDesign, StaticFeatures, StaticReference,
@@ -149,7 +149,7 @@ pub fn parse_flat(value: &Value) -> Result<FlatStateV08, String> {
             .unwrap_or(1.0);
         object.insert(
             "playbackRate".to_owned(),
-            json!(fs01_physics::config::PlaybackRate::nearest(rate).value()),
+            json!(PlaybackRate::nearest(rate).value()),
         );
     }
     serde_json::from_value(adjusted)

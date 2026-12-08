@@ -5,8 +5,8 @@ use std::sync::{Arc, Mutex};
 
 use fs01_physics::sweep::{
     run_native_with_sink, write_parquet, CancellationToken, LimitAxle, NumericSetupPath,
-    RevisionToken, SweepCellEvent, SweepEventSink, SweepGrid, SweepMetric, SweepProgressEvent,
-    SweepRequest, SweepResult, SweepRunStatus,
+    SweepCellEvent, SweepEventSink, SweepGrid, SweepMetric, SweepProgressEvent, SweepRequest,
+    SweepResult, SweepRunStatus,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -19,6 +19,7 @@ use crate::file_io::{
 
 pub const SWEEP_FRAME_CELL_BATCH: u8 = 0x01;
 pub const SWEEP_FRAME_FINAL_RESULT: u8 = 0x02;
+pub const SWEEP_FINAL_FRAME_VERSION: u16 = 2;
 
 const MAX_ACTIVE_SWEEPS: usize = 1;
 const MAX_RETAINED_RESULTS: usize = 4;
@@ -139,8 +140,7 @@ impl SweepHostState {
 pub struct SweepStartAck {
     pub run_id: String,
     pub total_cells: usize,
-    pub physics_config_hash: String,
-    pub experiment_config_hash: String,
+    pub input_hash: String,
     pub sweep_request_hash: String,
     pub backend: &'static str,
 }
@@ -160,12 +160,9 @@ struct FinalResultMeta<'a> {
     run_id: &'a str,
     axes: [FinalResultAxisMeta; 2],
     metrics: Vec<SweepMetric>,
-    physics_config_hash: &'a str,
-    experiment_config_hash: &'a str,
+    input_hash: &'a str,
     sweep_request_hash: &'a str,
     seed: u64,
-    base_revisions: RevisionToken,
-    base_input_event_seq: u64,
     error: &'a Option<fs01_physics::sweep::ProtocolError>,
 }
 
@@ -226,12 +223,9 @@ pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, Deskto
             },
         ],
         metrics: result.metrics.iter().map(|m| m.metric).collect(),
-        physics_config_hash: &result.physics_config_hash,
-        experiment_config_hash: &result.experiment_config_hash,
+        input_hash: &result.input_hash,
         sweep_request_hash: &result.sweep_request_hash,
         seed: result.seed,
-        base_revisions: result.base_revisions,
-        base_input_event_seq: result.base_input_event_seq,
         error: &result.error,
     };
     let meta_json = serde_json::to_vec(&meta)
@@ -243,7 +237,7 @@ pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, Deskto
         SweepRunStatus::Failed => 2,
     };
 
-    let estimated = 56
+    let estimated = 32
         + meta_json.len()
         + 8
         + (nx + ny) * 8
@@ -257,17 +251,12 @@ pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, Deskto
 
     out.push(SWEEP_FRAME_FINAL_RESULT);
     out.push(status_byte);
-    out.extend_from_slice(&0_u16.to_le_bytes());
+    out.extend_from_slice(&SWEEP_FINAL_FRAME_VERSION.to_le_bytes());
     out.extend_from_slice(&(nx as u32).to_le_bytes());
     out.extend_from_slice(&(ny as u32).to_le_bytes());
     out.extend_from_slice(&(metric_count as u32).to_le_bytes());
     out.extend_from_slice(&(result.completed_count as u32).to_le_bytes());
-    out.extend_from_slice(&(result.total_steps as u32).to_le_bytes());
-    out.extend_from_slice(&(result.active_steps as u32).to_le_bytes());
-    out.extend_from_slice(&(result.tail_steps as u32).to_le_bytes());
-    out.extend_from_slice(&(result.sample_stride as u32).to_le_bytes());
     out.extend_from_slice(&result.step_hz.to_le_bytes());
-    out.extend_from_slice(&result.duration_s.to_bits().to_le_bytes());
     out.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
     out.extend_from_slice(&0_u32.to_le_bytes());
 
@@ -395,8 +384,7 @@ pub fn fs01_sweep_start(
     let ack = SweepStartAck {
         run_id: run_id.clone(),
         total_cells,
-        physics_config_hash: grid.physics_config_hash.clone(),
-        experiment_config_hash: grid.experiment_config_hash.clone(),
+        input_hash: grid.input_hash.clone(),
         sweep_request_hash: grid.sweep_request_hash.clone(),
         backend: "tauri-hybrid-rayon",
     };
@@ -434,20 +422,12 @@ pub fn fs01_sweep_start(
                         .collect(),
                     cell_status: vec![4; total_cells],
                     cell_trim: vec![fs01_physics::sweep::SweepTrimCell::pending(); total_cells],
-                    physics_config_hash: grid.physics_config_hash,
-                    experiment_config_hash: grid.experiment_config_hash,
+                    input_hash: grid.input_hash,
                     sweep_request_hash: grid.sweep_request_hash,
-                    duration_s: request.duration_s,
                     step_hz: request.step_hz,
                     seed: request.seed,
-                    total_steps: grid.total_steps,
-                    active_steps: grid.active_steps,
-                    tail_steps: grid.tail_steps,
-                    sample_stride: grid.sample_stride,
                     completed_count: 0,
                     error: Some(err),
-                    base_revisions: request.base_revisions,
-                    base_input_event_seq: request.base_input_event_seq,
                 };
                 if let Ok(bytes) = encode_final_result_frame(&empty) {
                     let _ = on_event.send(InvokeResponseBody::Raw(bytes));
@@ -524,40 +504,28 @@ mod tests {
     use super::*;
     use std::fs::File;
     use std::io::Write;
-    use fs01_physics::config::{ConditionV3, InputV3, RigConfigV3};
-    use fs01_physics::sweep::{run_native, SweepAxis, SweepBase, TailPolicy};
+    use fs01_physics::config::PhysicsInputV1;
+    use fs01_physics::sweep::{run_native, SweepAxis};
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
     fn sample_request() -> SweepRequest {
-        let cfg = RigConfigV3::default();
-        let condition = ConditionV3 {
-            speed_kph: 0.0,
-            ..Default::default()
-        };
+        let mut base = PhysicsInputV1::f1_2026_default();
+        base.boundary.speed_kph = 0.0;
+        base.excitation = None;
         SweepRequest {
             run_id: String::from("test-native-sweep-1"),
-            base: SweepBase {
-                spec: cfg.spec,
-                setup: cfg.setup,
-                condition,
-                input: InputV3::default(),
-            },
-            base_revisions: RevisionToken {
-                geometry_revision: 1,
-                setup_revision: 1,
-            },
-            base_input_event_seq: 0,
+            base,
             axes: [
                 SweepAxis {
-                    path: NumericSetupPath::WheelRateF,
-                    start: 140.0,
-                    end: 180.0,
+                    path: NumericSetupPath::TorsionRateF,
+                    start: 1200.0,
+                    end: 1800.0,
                     count: 16,
                 },
                 SweepAxis {
-                    path: NumericSetupPath::WheelRateR,
-                    start: 120.0,
-                    end: 160.0,
+                    path: NumericSetupPath::TorsionRateR,
+                    start: 1400.0,
+                    end: 2000.0,
                     count: 16,
                 },
             ],
@@ -565,11 +533,10 @@ mod tests {
                 SweepMetric::CplvN,
                 SweepMetric::MinRideHeightMm,
                 SweepMetric::BottomMs,
+                SweepMetric::SettlingTimeS,
             ],
-            duration_s: 0.05,
             step_hz: 500,
             seed: 0,
-            tail_policy: TailPolicy::Preset,
         }
     }
 
@@ -584,24 +551,36 @@ mod tests {
         let frame = encode_final_result_frame(&res).expect("binary encode should succeed");
         assert_eq!(frame[0], SWEEP_FRAME_FINAL_RESULT);
         assert_eq!(frame[1], 0);
+        assert_eq!(
+            u16::from_le_bytes(frame[2..4].try_into().unwrap()),
+            SWEEP_FINAL_FRAME_VERSION
+        );
         let nx = u32::from_le_bytes(frame[4..8].try_into().unwrap());
         let ny = u32::from_le_bytes(frame[8..12].try_into().unwrap());
         let metric_count = u32::from_le_bytes(frame[12..16].try_into().unwrap());
-        assert_eq!((nx, ny, metric_count), (16, 16, 3));
+        let completed_count = u32::from_le_bytes(frame[16..20].try_into().unwrap());
+        let step_hz = u32::from_le_bytes(frame[20..24].try_into().unwrap());
+        let meta_len = u32::from_le_bytes(frame[24..28].try_into().unwrap()) as usize;
+        assert_eq!((nx, ny, metric_count, completed_count, step_hz), (16, 16, 4, 256, 500));
+        let meta: serde_json::Value =
+            serde_json::from_slice(&frame[32..32 + meta_len]).expect("final meta json");
+        assert_eq!(meta["runId"], req.run_id);
+        assert_eq!(meta["inputHash"], res.input_hash);
+        assert_eq!(meta["sweepRequestHash"], res.sweep_request_hash);
 
         let cell_batch = encode_cell_batch_frame(
             &[SweepCellEvent {
                 run_id: req.run_id.clone(),
                 cell_index: 2,
-                metrics: vec![12.5, 25.0, f64::NAN],
+                metrics: vec![12.5, 25.0, f64::NAN, 0.0],
                 status: 0,
             }],
             1,
             4,
-            3,
+            4,
         );
         assert_eq!(cell_batch[0], SWEEP_FRAME_CELL_BATCH);
-        assert_eq!(cell_batch.len(), 16 + 8 + 3 * 8);
+        assert_eq!(cell_batch.len(), 16 + 8 + 4 * 8);
         let decoded_nan = f64::from_bits(u64::from_le_bytes(
             cell_batch[16 + 8 + 16..16 + 8 + 24].try_into().unwrap(),
         ));
@@ -633,6 +612,7 @@ mod tests {
                 "cplvN",
                 "minRideHeightMm",
                 "bottomMs",
+                "settlingTimeS",
             ]
         );
         let mut reader = builder.build().expect("reader");
