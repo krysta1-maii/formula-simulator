@@ -36,10 +36,20 @@ import {
   uv,
   vec3,
 } from 'three/tsl';
-import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
-import type { GeometryTier, SpecV3, TrackSetupRenderSnapshot } from '@fs01/protocol';
-import type { ForceVisualizationLayers, LifecycleTrackerLike } from './types';
-import { REF_DIMS, type BodyDeformUniforms } from './shaders/bodyDeform';
+import {
+  CORE_FRAME_OFFSETS,
+  FRAME_EXTENSION_OFFSETS,
+  compileTrackGeometrySnapshot,
+  createDefaultPhysicsInputV1,
+  type CompiledChassisDimsV1,
+  type CompiledCornerHardpointsV1,
+  type CompiledInboardCartridgeV1,
+  type GeometryTier,
+  type TrackGeometrySnapshot,
+  type TrackSetupRenderSnapshot,
+} from '@fs01/protocol';
+import type { ChassisDimsLike, ForceVisualizationLayers, LifecycleTrackerLike } from './types';
+import type { BodyDeformUniforms } from './shaders/bodyDeform';
 import { cloneNodeMaterialWithPbr } from './materials';
 import {
   LinkageForceSolver,
@@ -73,8 +83,150 @@ import {
 const DEG = Math.PI / 180;
 const AXIS_X = new Vector3(1, 0, 0);
 const AXIS_Y = new Vector3(0, 1, 0);
+const ARB_REST_ANGLE = Math.PI + 0.15;
 
 const at = (arr: ArrayLike<number>, i: number): number => arr[i] ?? 0;
+const V = (x: number, y: number, z: number): Vector3 => new Vector3(x, y, z);
+
+export function createDefaultTrackGeometrySnapshot(): TrackGeometrySnapshot {
+  return compileTrackGeometrySnapshot(createDefaultPhysicsInputV1());
+}
+
+function cloneVec3(v: readonly [number, number, number]): [number, number, number] {
+  return [v[0], v[1], v[2]];
+}
+
+function cloneCorner(c: CompiledCornerHardpointsV1): CompiledCornerHardpointsV1 {
+  return {
+    key: c.key,
+    front: c.front,
+    zSign: c.zSign,
+    lowerFrontInner: cloneVec3(c.lowerFrontInner),
+    lowerRearInner: cloneVec3(c.lowerRearInner),
+    upperFrontInner: cloneVec3(c.upperFrontInner),
+    upperRearInner: cloneVec3(c.upperRearInner),
+    tieRodInner: cloneVec3(c.tieRodInner),
+    rockerPivot: cloneVec3(c.rockerPivot),
+    damperInner: cloneVec3(c.damperInner),
+    diffInner: cloneVec3(c.diffInner),
+    lowerBallJoint: cloneVec3(c.lowerBallJoint),
+    upperBallJoint: cloneVec3(c.upperBallJoint),
+    tieRodBallJoint: cloneVec3(c.tieRodBallJoint),
+    rodOuterMount: cloneVec3(c.rodOuterMount),
+    driveOuterMount: cloneVec3(c.driveOuterMount),
+    rockerPushArm: cloneVec3(c.rockerPushArm),
+    rockerDamperArm: cloneVec3(c.rockerDamperArm),
+    rockerArbArm: cloneVec3(c.rockerArbArm),
+    rockerBaseAngleRad: c.rockerBaseAngleRad,
+    rockerGainRadPerM: c.rockerGainRadPerM,
+    restHubCenter: cloneVec3(c.restHubCenter),
+    staticCamberRad: c.staticCamberRad,
+    staticToeRad: c.staticToeRad,
+    rodLength: c.rodLength,
+    tieRodLength: c.tieRodLength,
+  };
+}
+
+function cloneCartridge(cart: CompiledInboardCartridgeV1): CompiledInboardCartridgeV1 {
+  return {
+    axle: cart.axle,
+    actuationMode: cart.actuationMode,
+    boxCenter: cloneVec3(cart.boxCenter),
+    boxHalfWidthZ: cart.boxHalfWidthZ,
+    arbBarCenter: cloneVec3(cart.arbBarCenter),
+    arbArmZ: cart.arbArmZ,
+    arbArmLength: cart.arbArmLength,
+    arbPlanarLinkLength: cart.arbPlanarLinkLength,
+    arbLinkZSpan: cart.arbLinkZSpan,
+    damperMidpointLeft: cloneVec3(cart.damperMidpointLeft),
+    damperMidpointRight: cloneVec3(cart.damperMidpointRight),
+  };
+}
+
+export function cloneTrackGeometrySnapshot(snapshot: TrackGeometrySnapshot): TrackGeometrySnapshot {
+  return {
+    dims: { ...snapshot.dims },
+    corners: [
+      cloneCorner(snapshot.corners[0]),
+      cloneCorner(snapshot.corners[1]),
+      cloneCorner(snapshot.corners[2]),
+      cloneCorner(snapshot.corners[3]),
+    ],
+    cartridges: [cloneCartridge(snapshot.cartridges[0]), cloneCartridge(snapshot.cartridges[1])],
+    setup: { ...snapshot.setup },
+    slopeDeg: snapshot.slopeDeg,
+    bankDeg: snapshot.bankDeg,
+    ...(snapshot.inputSnapshot !== undefined
+      ? { inputSnapshot: snapshot.inputSnapshot ? structuredClone(snapshot.inputSnapshot) : null }
+      : {}),
+  };
+}
+
+export function translateTrackGeometrySnapshotForDims(
+  base: TrackGeometrySnapshot,
+  dims: CompiledChassisDimsV1 | ChassisDimsLike,
+): TrackGeometrySnapshot {
+  const next = cloneTrackGeometrySnapshot(base);
+  const wb = dims.wheelbase;
+  const frontX = typeof dims.frontAxleX === 'number' && Number.isFinite(dims.frontAxleX) ? dims.frontAxleX : wb * 0.5;
+  const rearX = typeof dims.rearAxleX === 'number' && Number.isFinite(dims.rearAxleX) ? dims.rearAxleX : -wb * 0.5;
+  const dxF = frontX - base.dims.frontAxleX;
+  const dxR = rearX - base.dims.rearAxleX;
+
+  next.dims = {
+    wheelbase: wb,
+    trackFront: dims.trackFront,
+    trackRear: dims.trackRear,
+    frontAxleX: frontX,
+    rearAxleX: rearX,
+    wheelRadius: dims.wheelRadius,
+    tireWidthF: dims.tireWidthF ?? base.dims.tireWidthF,
+    tireWidthR: dims.tireWidthR,
+  };
+
+  const shiftX = (p: [number, number, number], dx: number): [number, number, number] => [p[0] + dx, p[1], p[2]];
+  const tmpQ = new Quaternion();
+  const tmpT = new Vector3();
+
+  for (let i = 0; i < 4; i += 1) {
+    const c = next.corners[i]!;
+    const dx = c.front ? dxF : dxR;
+    c.lowerFrontInner = shiftX(c.lowerFrontInner, dx);
+    c.lowerRearInner = shiftX(c.lowerRearInner, dx);
+    c.upperFrontInner = shiftX(c.upperFrontInner, dx);
+    c.upperRearInner = shiftX(c.upperRearInner, dx);
+    c.tieRodInner = shiftX(c.tieRodInner, dx);
+    c.rockerPivot = shiftX(c.rockerPivot, dx);
+    c.damperInner = shiftX(c.damperInner, dx);
+    c.diffInner = shiftX(c.diffInner, dx);
+    c.restHubCenter = [
+      c.front ? frontX : rearX,
+      next.dims.wheelRadius,
+      c.zSign * 0.5 * (c.front ? next.dims.trackFront : next.dims.trackRear),
+    ];
+    tmpQ.setFromAxisAngle(AXIS_X, c.staticCamberRad);
+    tmpT.set(c.tieRodBallJoint[0], c.tieRodBallJoint[1], c.tieRodBallJoint[2]).applyQuaternion(tmpQ);
+    tmpT.x += c.restHubCenter[0];
+    tmpT.y += c.restHubCenter[1];
+    tmpT.z += c.restHubCenter[2];
+    c.tieRodLength = Math.hypot(
+      tmpT.x - c.tieRodInner[0],
+      tmpT.y - c.tieRodInner[1],
+      tmpT.z - c.tieRodInner[2],
+    );
+  }
+
+  for (let a = 0; a < 2; a += 1) {
+    const cart = next.cartridges[a]!;
+    const dx = cart.axle === 'front' ? dxF : dxR;
+    cart.boxCenter = shiftX(cart.boxCenter, dx);
+    cart.arbBarCenter = shiftX(cart.arbBarCenter, dx);
+    cart.damperMidpointLeft = shiftX(cart.damperMidpointLeft, dx);
+    cart.damperMidpointRight = shiftX(cart.damperMidpointRight, dx);
+  }
+
+  return next;
+}
 
 export interface CornerHardpoints {
   readonly key: 'FL' | 'FR' | 'RL' | 'RR';
@@ -106,64 +258,12 @@ export interface CornerHardpoints {
     readonly baseAngle: number;
     readonly gain: number;
   };
+  readonly restHubCenter: Vector3;
   readonly camber: number;
+  readonly toe: number;
+  readonly rodLength: number;
+  readonly tieRodLength: number;
 }
-
-const V = (x: number, y: number, z: number): Vector3 => new Vector3(x, y, z);
-
-export function buildRefCorners(): CornerHardpoints[] {
-  const wheels = [
-    { key: 'FL', x: REF_DIMS.xF, front: true, zSign: -1 },
-    { key: 'FR', x: REF_DIMS.xF, front: true, zSign: 1 },
-    { key: 'RL', x: REF_DIMS.xR, front: false, zSign: -1 },
-    { key: 'RR', x: REF_DIMS.xR, front: false, zSign: 1 },
-  ] as const;
-  return wheels.map((wheel, index) => {
-    const { front, zSign } = wheel;
-    const x = wheel.x;
-    const body = {
-      lowerFront: front ? V(x + 0.24, 0.266, zSign * 0.106) : V(x + 0.26, 0.18, zSign * 0.104),
-      lowerRear: front ? V(x - 0.3, 0.274, zSign * 0.132) : V(x - 0.015, 0.205, zSign * 0.088),
-      upperFront: front ? V(x + 0.1, 0.386, zSign * 0.12) : V(x + 0.2, 0.348, zSign * 0.102),
-      upperRear: front ? V(x - 0.32, 0.362, zSign * 0.156) : V(x - 0.18, 0.362, zSign * 0.084),
-      track: front ? V(x - 0.12, 0.318, zSign * 0.092) : V(x + 0.06, 0.262, zSign * 0.102),
-      rocker: front ? V(x - 0.275, 0.425, zSign * 0.112) : V(x + 0.24, 0.22, zSign * 0.072),
-      damper: front ? V(x - 0.66, 0.305, zSign * 0.088) : V(x + 0.52, 0.36, zSign * 0.042),
-      diff: V(x + 0.06, 0.275, zSign * 0.098),
-    };
-    const wheelLocal = {
-      lower: V(0.015, -0.215, -zSign * 0.105),
-      upper: V(-0.01, 0.215, -zSign * 0.105),
-      track: front ? V(-0.102, -0.0105, -zSign * 0.105) : V(0.065, -0.0505, -zSign * 0.105),
-      push: front ? V(0.02, -0.175, -zSign * 0.097) : V(0.0, 0.212, -zSign * 0.08),
-      drive: V(0.0, 0.0, -zSign * 0.06),
-    };
-    const rocker = {
-      pivot: body.rocker.clone(),
-      pushArm: front ? V(-0.016, -0.023, 0) : V(-0.0268, -0.0085, 0),
-      damperArm: front ? V(0.0, -0.125, 0) : V(-0.09, 0.026, 0),
-      arbArm: front ? V(-0.034, 0.02, 0) : V(0.036, 0.018, 0),
-      baseAngle: 0,
-      gain: front ? 9.7 : 9.8,
-    };
-    return {
-      key: wheel.key,
-      index,
-      front,
-      zSign,
-      body,
-      wheelLocal,
-      rocker,
-      camber: -zSign * (front ? 1.15 : 0.8) * DEG,
-    } as CornerHardpoints;
-  });
-}
-
-const ARB_LAYOUT = {
-  front: { xOffset: 0.09, yOffset: -0.016, armLength: 0.105, armInset: 0.036 },
-  rear: { xOffset: 0.185, yOffset: 0.006, armLength: 0.135, armInset: 0.022 },
-} as const;
-const ARB_REST_ANGLE = Math.PI + 0.15;
 
 export interface ArbRef {
   readonly axle: 'front' | 'rear';
@@ -177,6 +277,59 @@ export interface ArbRef {
   readonly rightIndex: number;
 }
 
+export function cornersFromTrackGeometry(snapshot: TrackGeometrySnapshot): CornerHardpoints[] {
+  return snapshot.corners.map((c, index) => ({
+    key: c.key,
+    index,
+    front: c.front,
+    zSign: c.zSign,
+    body: {
+      lowerFront: V(c.lowerFrontInner[0], c.lowerFrontInner[1], c.lowerFrontInner[2]),
+      lowerRear: V(c.lowerRearInner[0], c.lowerRearInner[1], c.lowerRearInner[2]),
+      upperFront: V(c.upperFrontInner[0], c.upperFrontInner[1], c.upperFrontInner[2]),
+      upperRear: V(c.upperRearInner[0], c.upperRearInner[1], c.upperRearInner[2]),
+      track: V(c.tieRodInner[0], c.tieRodInner[1], c.tieRodInner[2]),
+      rocker: V(c.rockerPivot[0], c.rockerPivot[1], c.rockerPivot[2]),
+      damper: V(c.damperInner[0], c.damperInner[1], c.damperInner[2]),
+      diff: V(c.diffInner[0], c.diffInner[1], c.diffInner[2]),
+    },
+    wheelLocal: {
+      lower: V(c.lowerBallJoint[0], c.lowerBallJoint[1], c.lowerBallJoint[2]),
+      upper: V(c.upperBallJoint[0], c.upperBallJoint[1], c.upperBallJoint[2]),
+      track: V(c.tieRodBallJoint[0], c.tieRodBallJoint[1], c.tieRodBallJoint[2]),
+      push: V(c.rodOuterMount[0], c.rodOuterMount[1], c.rodOuterMount[2]),
+      drive: V(c.driveOuterMount[0], c.driveOuterMount[1], c.driveOuterMount[2]),
+    },
+    rocker: {
+      pivot: V(c.rockerPivot[0], c.rockerPivot[1], c.rockerPivot[2]),
+      pushArm: V(c.rockerPushArm[0], c.rockerPushArm[1], c.rockerPushArm[2]),
+      damperArm: V(c.rockerDamperArm[0], c.rockerDamperArm[1], c.rockerDamperArm[2]),
+      arbArm: V(c.rockerArbArm[0], c.rockerArbArm[1], c.rockerArbArm[2]),
+      baseAngle: c.rockerBaseAngleRad,
+      gain: c.rockerGainRadPerM,
+    },
+    restHubCenter: V(c.restHubCenter[0], c.restHubCenter[1], c.restHubCenter[2]),
+    camber: c.staticCamberRad,
+    toe: c.staticToeRad,
+    rodLength: c.rodLength,
+    tieRodLength: c.tieRodLength,
+  }));
+}
+
+export function arbsFromTrackGeometry(snapshot: TrackGeometrySnapshot): ArbRef[] {
+  return snapshot.cartridges.map((cart) => ({
+    axle: cart.axle,
+    barX: cart.arbBarCenter[0],
+    barY: cart.arbBarCenter[1],
+    armZ: cart.arbArmZ,
+    armLength: cart.arbArmLength,
+    planarLinkLength: cart.arbPlanarLinkLength,
+    linkZSpan: cart.arbLinkZSpan,
+    leftIndex: cart.axle === 'front' ? 0 : 2,
+    rightIndex: cart.axle === 'front' ? 1 : 3,
+  }));
+}
+
 function rockerPoint(corner: CornerHardpoints, arm: Vector3, angle: number, out: Vector3): Vector3 {
   const c = Math.cos(angle);
   const s = Math.sin(angle);
@@ -185,39 +338,6 @@ function rockerPoint(corner: CornerHardpoints, arm: Vector3, angle: number, out:
     corner.rocker.pivot.y + arm.x * s + arm.y * c,
     corner.rocker.pivot.z + arm.z,
   );
-}
-
-export function buildArbRefs(corners: readonly CornerHardpoints[]): ArbRef[] {
-  const out: ArbRef[] = [];
-  const tmp = new Vector3();
-  for (const axle of ['front', 'rear'] as const) {
-    const left = corners.find((c) => (axle === 'front' ? c.front : !c.front) && c.zSign < 0);
-    const right = corners.find((c) => (axle === 'front' ? c.front : !c.front) && c.zSign > 0);
-    if (!left || !right) continue;
-    const layout = ARB_LAYOUT[axle];
-    const zEnd = Math.abs(left.rocker.pivot.z);
-    const armZ = Math.max(0.035, zEnd - layout.armInset);
-    const linkZSpan = zEnd - armZ;
-    const barX = left.rocker.pivot.x + layout.xOffset;
-    const barY = left.rocker.pivot.y + layout.yOffset;
-    const anchorRest = rockerPoint(left, left.rocker.arbArm, left.rocker.baseAngle, tmp);
-    const tipRestX = barX + layout.armLength * Math.cos(ARB_REST_ANGLE);
-    const tipRestY = barY + layout.armLength * Math.sin(ARB_REST_ANGLE);
-    const linkLength = Math.hypot(tipRestX - anchorRest.x, tipRestY - anchorRest.y, linkZSpan);
-    const planar = Math.sqrt(Math.max(1e-8, linkLength * linkLength - linkZSpan * linkZSpan));
-    out.push({
-      axle,
-      barX,
-      barY,
-      armZ,
-      armLength: layout.armLength,
-      planarLinkLength: planar,
-      linkZSpan,
-      leftIndex: left.index,
-      rightIndex: right.index,
-    });
-  }
-  return out;
 }
 
 const shortestDelta = (a: number, b: number): number => Math.atan2(Math.sin(a - b), Math.cos(a - b));
@@ -406,7 +526,7 @@ export function buildInternalKitGeometry(
     const rackHalf = Math.abs(front.body.track.z);
     addPart(boxOrChamfer(0.058, 0.046, 0.058, 0.0045), M(rackX, rackY + 0.03, 0), dark, 0);
     const col = new CylinderGeometry(0.012, 0.012, 1, hi ? 48 : 10);
-    const a = V(REF_DIMS.xF - 1.24, 0.46, 0);
+    const a = V(front.restHubCenter.x - 1.24, 0.46, 0);
     const b = V(rackX, rackY + 0.044, 0);
     const dir = b.clone().sub(a);
     const len = dir.length();
@@ -435,6 +555,95 @@ export function buildInternalKitGeometry(
     }
   }
   return mergeParts(parts, KIT_SCHEMA, true);
+}
+
+function vec3Close(a: readonly [number, number, number], b: readonly [number, number, number], eps = 1e-6): boolean {
+  return Math.abs(a[0] - b[0]) <= eps && Math.abs(a[1] - b[1]) <= eps && Math.abs(a[2] - b[2]) <= eps;
+}
+
+function shiftedClose(
+  a: readonly [number, number, number],
+  b: readonly [number, number, number],
+  dx: number,
+  dy: number,
+  eps = 1e-5,
+): boolean {
+  return Math.abs(b[0] - a[0] - dx) <= eps && Math.abs(b[1] - a[1] - dy) <= eps && Math.abs(b[2] - a[2]) <= eps;
+}
+
+interface RigidKitDeltaCheck {
+  readonly canUseRigidDelta: boolean;
+  readonly uprightChanged: boolean;
+  readonly frontDelta: readonly [number, number, number];
+  readonly rearDelta: readonly [number, number, number];
+}
+
+function inspectRigidKitDelta(
+  built: TrackGeometrySnapshot,
+  next: TrackGeometrySnapshot,
+): RigidKitDeltaCheck {
+  let uprightChanged = false;
+  for (let i = 0; i < 4; i += 1) {
+    const bc = built.corners[i]!;
+    const nc = next.corners[i]!;
+    if (
+      !vec3Close(bc.lowerBallJoint, nc.lowerBallJoint) ||
+      !vec3Close(bc.upperBallJoint, nc.upperBallJoint) ||
+      !vec3Close(bc.tieRodBallJoint, nc.tieRodBallJoint) ||
+      !vec3Close(bc.rodOuterMount, nc.rodOuterMount)
+    ) {
+      uprightChanged = true;
+      break;
+    }
+  }
+
+  const bf = built.cartridges[0];
+  const nf = next.cartridges[0];
+  const br = built.cartridges[1];
+  const nr = next.cartridges[1];
+
+  const dxF = nf.boxCenter[0] - bf.boxCenter[0];
+  const dyF = nf.boxCenter[1] - bf.boxCenter[1];
+  const dxR = nr.boxCenter[0] - br.boxCenter[0];
+  const dyR = nr.boxCenter[1] - br.boxCenter[1];
+
+  const axleMatches = (
+    bCart: CompiledInboardCartridgeV1,
+    nCart: CompiledInboardCartridgeV1,
+    dx: number,
+    dy: number,
+    cornerIndices: readonly [number, number],
+  ): boolean => {
+    if (bCart.actuationMode !== nCart.actuationMode) return false;
+    if (Math.abs(bCart.boxHalfWidthZ - nCart.boxHalfWidthZ) > 1e-6) return false;
+    if (Math.abs(bCart.arbArmZ - nCart.arbArmZ) > 1e-6) return false;
+    if (Math.abs(bCart.arbArmLength - nCart.arbArmLength) > 1e-6) return false;
+    if (!shiftedClose(bCart.arbBarCenter, nCart.arbBarCenter, dx, dy)) return false;
+    for (const idx of cornerIndices) {
+      const bc = built.corners[idx]!;
+      const nc = next.corners[idx]!;
+      if (!vec3Close(bc.rockerPushArm, nc.rockerPushArm)) return false;
+      if (!vec3Close(bc.rockerDamperArm, nc.rockerDamperArm)) return false;
+      if (!vec3Close(bc.rockerArbArm, nc.rockerArbArm)) return false;
+      if (!shiftedClose(bc.rockerPivot, nc.rockerPivot, dx, dy)) return false;
+      if (!shiftedClose(bc.damperInner, nc.damperInner, dx, dy)) return false;
+      if (!shiftedClose(bc.tieRodInner, nc.tieRodInner, dx, dy)) return false;
+      if (!shiftedClose(bc.diffInner, nc.diffInner, dx, dy)) return false;
+    }
+    return true;
+  };
+
+  const frontOk =
+    axleMatches(bf, nf, dxF, dyF, [0, 1]) &&
+    Math.abs(next.corners[0].restHubCenter[0] - built.corners[0].restHubCenter[0] - dxF) <= 1e-5;
+  const rearOk = axleMatches(br, nr, dxR, dyR, [2, 3]);
+
+  return {
+    canUseRigidDelta: frontOk && rearOk,
+    uprightChanged,
+    frontDelta: [dxF, dyF, 0],
+    rearDelta: [dxR, dyR, 0],
+  };
 }
 
 function makeInstanced(
@@ -514,16 +723,21 @@ export interface SuspensionOptions {
   readonly lifecycle?: LifecycleTrackerLike | null;
   readonly uniforms: BodyDeformUniforms;
   readonly envNode?: any;
-  readonly spec: SpecV3;
+  readonly trackGeometry?: TrackGeometrySnapshot;
   readonly geometryTier?: GeometryTier;
 }
 
 export interface SuspensionView {
-  readonly xray: boolean;
+  readonly opaqueBody?: boolean;
   readonly showTires: boolean;
   readonly elasticLayer?: boolean;
   readonly linkageLayer?: boolean;
-  readonly opaqueBody?: boolean;
+}
+
+export type SuspensionQueryTarget = TrackGeometrySnapshot | CompiledChassisDimsV1 | ChassisDimsLike;
+
+function isSnapshotQuery(q: SuspensionQueryTarget | undefined): q is TrackGeometrySnapshot {
+  return Boolean(q && typeof q === 'object' && 'dims' in q && 'corners' in q && 'cartridges' in q);
 }
 
 export interface SuspensionAssembly {
@@ -556,7 +770,9 @@ export interface SuspensionAssembly {
   getBodyOpaque(): boolean;
   getLinkageForces(): readonly CornerLinkageForces[];
   setCompoundColor(hex: number): void;
-  updateDims(spec: SpecV3): void;
+  setTrackGeometry(snapshot: TrackGeometrySnapshot): void;
+  getTrackGeometry(): TrackGeometrySnapshot;
+  updateDims(dims: CompiledChassisDimsV1 | ChassisDimsLike): void;
   applyView(view: SuspensionView): void;
   applyFrame(
     core: Float64Array,
@@ -564,18 +780,28 @@ export interface SuspensionAssembly {
     bodyMatrix: Matrix4,
     setup?: Partial<TrackSetupRenderSnapshot> | null,
   ): void;
-  getInternalSamplePoints(spec: SpecV3, rockerAngles?: readonly number[]): Float32Array;
+  getInternalSamplePoints(target?: SuspensionQueryTarget, rockerAngles?: readonly number[]): Float32Array;
   getAllInternalGeometrySamplePoints(
-    spec: SpecV3,
+    target?: SuspensionQueryTarget,
     opts?: { rockerAngles?: readonly number[]; steerDeg?: number; stride?: number },
   ): InternalSamplePoint[];
-  evaluateArbKinematics(spec: SpecV3, rockerAngles?: readonly number[]): ArbLinkKinematics[];
-  getHardpointsBody(spec: SpecV3): { rocker: Vector3; damper: Vector3; pushTip: Vector3; damperTip: Vector3; corner: string }[];
-  getMechanicsPoints(spec: SpecV3): {
+  evaluateArbKinematics(target?: SuspensionQueryTarget, rockerAngles?: readonly number[]): ArbLinkKinematics[];
+  getHardpointsBody(target?: SuspensionQueryTarget): {
+    rocker: Vector3;
+    damper: Vector3;
+    pushTip: Vector3;
+    damperTip: Vector3;
+    corner: string;
+  }[];
+  getMechanicsPoints(target?: SuspensionQueryTarget): {
     steeringPoint: [number, number, number];
     diffPoint: [number, number, number];
     arbFront: [number, number, number];
     arbRear: [number, number, number];
+    frontAxleX: number;
+    rearAxleX: number;
+    frontCartridge: [number, number, number];
+    rearCartridge: [number, number, number];
   };
   getRotorGeometryRadius(): number;
   dispose(): void;
@@ -587,7 +813,7 @@ export function compoundColorHex(compound: string): number {
 }
 
 export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAssembly {
-  const { textures, materials, lifecycle, uniforms } = opts;
+  const { textures, materials, lifecycle } = opts;
   const track = <T extends { dispose?: () => void }>(r: T, label: string): T => {
     if (!lifecycle) return r;
     if ('isBufferGeometry' in (r as object)) return lifecycle.trackGeometry(r, label);
@@ -614,8 +840,13 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const linkageSolver = new LinkageForceSolver();
   const linkageMixUniform = uniform(0.0);
 
-  const corners = buildRefCorners();
-  const arbs = buildArbRefs(corners);
+  let activeSnapshot: TrackGeometrySnapshot = opts.trackGeometry
+    ? cloneTrackGeometrySnapshot(opts.trackGeometry)
+    : createDefaultTrackGeometrySnapshot();
+  let builtSnapshot: TrackGeometrySnapshot = cloneTrackGeometrySnapshot(activeSnapshot);
+  let corners: CornerHardpoints[] = cornersFromTrackGeometry(activeSnapshot);
+  let arbs: ArbRef[] = arbsFromTrackGeometry(activeSnapshot);
+
   const roadGroup = new Group();
   roadGroup.name = 'suspension-road-frame';
   const bodyGroup = new Group();
@@ -657,7 +888,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const wishboneMaterial = makeLinkageMaterial(matCarbon, 0x171c24, 'wishbone-linkage');
   const rodMaterial = makeLinkageMaterial(matTitanium, 0x9ca7b3, 'rod-linkage');
 
-  const compound = uniform(new Color(COMPOUND_COLORS.C3));
+  const compound = uniform(new Color(compoundColorHex(activeSnapshot.setup.tireCompound)));
   const tyreMaterial = (() => {
     const m = new MeshStandardNodeMaterial({
       envMapIntensity: 0.28,
@@ -715,8 +946,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     return own(m, 'mat:kit');
   })();
 
-  const buildUprightMergedGeo = (tier: GeometryTier): BufferGeometry => {
-    const cornerKitGeos = corners.map((c) => buildUprightKitGeometry(c.zSign, c.wheelLocal, tier));
+  const buildUprightMergedGeo = (targetCorners: readonly CornerHardpoints[], tier: GeometryTier): BufferGeometry => {
+    const cornerKitGeos = targetCorners.map((c) => buildUprightKitGeometry(c.zSign, c.wheelLocal, tier));
     const merged = mergeParts(
       cornerKitGeos.map((g, idx) => ({
         geometry: g,
@@ -748,7 +979,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const tyreGeo = own(buildUnitTyreGeometry(), 'geo:tyre');
   let rimGeo = own(buildRimKitGeometry(geometryTier), 'geo:rim');
   let rotorGeo = own(buildRotorGeometry(geometryTier), 'geo:rotor');
-  let kitGeo = own(buildUprightMergedGeo(geometryTier), 'geo:upright-kit');
+  let kitGeo = own(buildUprightMergedGeo(corners, geometryTier), 'geo:upright-kit');
   let cylGeo = own(buildUnitCylinder(rodSegsForTier(geometryTier)), 'geo:unit-cylinder');
   let wishboneCylGeo = own(buildUnitCylinder(rodSegsForTier(geometryTier)), 'geo:wishbone-cylinder');
   wishboneCylGeo.setAttribute('aForceRgba', wishboneForceAttr);
@@ -762,6 +993,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
 
   const rockerAngles = uniformArray([0, 0, 0, 0], 'float');
   const twistRad = uniformArray([0, 0, 0, 0], 'float');
+  const frontKitDelta = uniform(new Vector3(0, 0, 0));
+  const rearKitDelta = uniform(new Vector3(0, 0, 0));
   const internalKitMaterial = (() => {
     const m = new MeshStandardNodeMaterial({ metalness: 0.5, roughness: 0.4 });
     const zone = attribute('aZone', 'float');
@@ -772,13 +1005,13 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     const theta = select(rot.equal(1), rockerAngles.element(cornerId), select(rot.equal(2), twistRad.element(cornerId), float(0)));
     const c = theta.cos();
     const s = theta.sin();
-    const shift = select(zone.equal(0), uniforms.tslFull.dFront, uniforms.tslFull.dRear);
+    const shift = select(zone.equal(0), frontKitDelta, rearKitDelta);
     m.positionNode = Fn(() => {
       const rel = positionGeometry.sub(pivot);
       const rotated = vec3(c.mul(rel.x).sub(s.mul(rel.y)), s.mul(rel.x).add(c.mul(rel.y)), rel.z);
       const n = normalGeometry;
       normalLocal.assign(vec3(c.mul(n.x).sub(s.mul(n.y)), s.mul(n.x).add(c.mul(n.y)), n.z));
-      return pivot.add(rotated).add(vec3(shift, 0, 0));
+      return pivot.add(rotated).add(shift);
     })();
     m.colorNode = color;
     if (envNode) m.envNode = envNode;
@@ -788,7 +1021,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const bars = createTorsionBarShader({
     stripeTexture: textures.torsionStripe,
     senseSigns: [-1, 1, -1, 1, 1, 1],
-    spec: opts.spec,
+    snapshot: activeSnapshot,
     geometryTier,
     lifecycle: lifecycle ?? null,
   });
@@ -850,27 +1083,30 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   internalGroup.visible = false;
   internalRoad.visible = false;
 
-  let spec: SpecV3 = opts.spec;
-  let lastSetup: Partial<TrackSetupRenderSnapshot> | null = null;
+  let lastSetup: Partial<TrackSetupRenderSnapshot> | null = { ...activeSnapshot.setup };
   let lastDryMass = Number.NaN;
   let lastTf = Number.NaN;
   let lastTr = Number.NaN;
   let lastFuelMass = Number.NaN;
   let lastFrontWeightPct = Number.NaN;
   let lastCgLateral = Number.NaN;
-  let lastArbFront = Number.NaN;
-  let lastArbRear = Number.NaN;
+  let lastArbRateF = Number.NaN;
+  let lastArbRateR = Number.NaN;
   let hasLiveFrame = false;
 
-  const syncBarReferenceParams = (s: SpecV3, setup?: Partial<TrackSetupRenderSnapshot> | null): void => {
-    const dm = s.dryMass;
-    const tf = s.trackFront;
-    const tr = s.trackRear;
-    const fm = setup?.fuelMass ?? 0;
-    const fw = setup?.frontWeightPct ?? 45.5;
-    const cgl = setup?.cgLateral ?? 0;
-    const af = setup?.arbFront ?? 60;
-    const ar = setup?.arbRear ?? 60;
+  const syncBarReferenceParams = (
+    snap: TrackGeometrySnapshot,
+    setupOverride?: Partial<TrackSetupRenderSnapshot> | null,
+  ): void => {
+    const setup = setupOverride ?? snap.setup;
+    const dm = snap.inputSnapshot?.vehicle.dryMass ?? 798;
+    const tf = snap.dims.trackFront;
+    const tr = snap.dims.trackRear;
+    const fm = setup?.fuelMass ?? snap.setup.fuelMass;
+    const fw = setup?.frontWeightPct ?? snap.setup.frontWeightPct;
+    const cgl = setup?.cgLateral ?? snap.setup.cgLateral;
+    const af = setup?.arbRateF ?? snap.setup.arbRateF;
+    const ar = setup?.arbRateR ?? snap.setup.arbRateR;
     if (
       dm !== lastDryMass ||
       tf !== lastTf ||
@@ -878,8 +1114,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       fm !== lastFuelMass ||
       fw !== lastFrontWeightPct ||
       cgl !== lastCgLateral ||
-      af !== lastArbFront ||
-      ar !== lastArbRear
+      af !== lastArbRateF ||
+      ar !== lastArbRateR
     ) {
       lastDryMass = dm;
       lastTf = tf;
@@ -887,11 +1123,12 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       lastFuelMass = fm;
       lastFrontWeightPct = fw;
       lastCgLateral = cgl;
-      lastArbFront = af;
-      lastArbRear = ar;
-      bars.updateReferenceParams(s, setup);
+      lastArbRateF = af;
+      lastArbRateR = ar;
+      bars.updateReferenceParams(snap, setup);
     }
   };
+
   const tieLen0 = [0, 0, 0, 0];
   const rackShift = { v: 0 };
   const prevArmAngles = arbs.map(() => [ARB_REST_ANGLE, ARB_REST_ANGLE]);
@@ -902,33 +1139,20 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const staticMat = new Matrix4();
   const staticPos = new Vector3();
   const staticScale = new Vector3();
-  const designQ = new Quaternion();
-  const designT0 = new Vector3();
-  const designBT = new Vector3();
 
-  const bodyPoint = (corner: CornerHardpoints, p: Vector3, out: Vector3): Vector3 => {
-    const shift = corner.front ? uniforms.values.dFront : uniforms.values.dRear;
-    return out.set(p.x + shift, p.y, p.z);
-  };
-
-  const bodyStaticDirty = { v: true };
   const writeBodyStatic = (): void => {
-    const dFront = uniforms.values.dFront;
-    const dRear = uniforms.values.dRear;
     for (const c of corners) {
-      const sh = c.front ? dFront : dRear;
       const z0 = c.zSign * 0.014;
       const z1 = c.rocker.pivot.z;
       const L = Math.abs(z1 - z0);
       const p = c.rocker.pivot;
-      staticPos.set(p.x + sh, p.y, z0);
+      staticPos.set(p.x, p.y, z0);
       staticScale.set(0.0075, 0.0075, L);
       staticMat.compose(staticPos, c.zSign > 0 ? _unitQ : flipQ, staticScale);
       barsMesh.setMatrixAt(c.index, staticMat);
     }
     arbs.forEach((arb, k) => {
-      const sh = arb.axle === 'front' ? dFront : dRear;
-      staticPos.set(arb.barX + sh, arb.barY, -arb.armZ);
+      staticPos.set(arb.barX, arb.barY, -arb.armZ);
       staticScale.set(0.01, 0.01, arb.armZ * 2);
       staticMat.compose(staticPos, _unitQ, staticScale);
       barsMesh.setMatrixAt(TORSION_BAR_COUNT + k, staticMat);
@@ -936,10 +1160,9 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     barsMesh.instanceMatrix.needsUpdate = true;
     let di = 0;
     for (const c of corners) {
-      const sh = c.front ? dFront : dRear;
       const p = c.rocker.pivot;
       const dz = p.z + c.zSign * 0.019;
-      staticPos.set(p.x + sh, p.y, dz);
+      staticPos.set(p.x, p.y, dz);
       staticScale.set(0.0135, 0.0135, 0.0135);
       staticMat.compose(staticPos, c.zSign < 0 ? flipQ : _unitQ, staticScale);
       dials.setMatrixAt(di, staticMat);
@@ -948,9 +1171,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     for (const axle of ['front', 'rear'] as const) {
       const c = corners.find((k) => (axle === 'front' ? k.front : !k.front));
       if (!c) continue;
-      const sh = c.front ? dFront : dRear;
       for (const zs of [-1, 1]) {
-        staticPos.set(c.rocker.pivot.x + sh, c.rocker.pivot.y, zs * 0.0162);
+        staticPos.set(c.rocker.pivot.x, c.rocker.pivot.y, zs * 0.0162);
         staticScale.set(0.0132, 0.0132, 0.0132);
         staticMat.compose(staticPos, zs < 0 ? flipQ : _unitQ, staticScale);
         dials.setMatrixAt(di, staticMat);
@@ -958,25 +1180,28 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       }
     }
     dials.instanceMatrix.needsUpdate = true;
-    bodyStaticDirty.v = false;
   };
 
   const recomputeDesign = (): void => {
-    const tf = spec.trackFront;
-    const tr = spec.trackRear;
-    const R = spec.wheelRadius;
     for (const c of corners) {
-      const sh = c.front ? uniforms.values.dFront : uniforms.values.dRear;
-      const wx = (c.front ? 1 : -1) * (spec.wheelbase / 2);
-      const wz = c.zSign * 0.5 * (c.front ? tf : tr);
-      designQ.setFromAxisAngle(AXIS_X, c.camber);
-      designT0.copy(c.wheelLocal.track).applyQuaternion(designQ);
-      designT0.x += wx;
-      designT0.y += R;
-      designT0.z += wz;
-      designBT.set(c.body.track.x + sh, c.body.track.y, c.body.track.z);
-      tieLen0[c.index] = designT0.distanceTo(designBT);
+      tieLen0[c.index] = c.tieRodLength;
     }
+  };
+
+  const swapGeo = (
+    mesh: { geometry: BufferGeometry },
+    oldGeo: BufferGeometry,
+    newGeo: BufferGeometry,
+    label: string,
+    detachSharedAttr?: string,
+  ): BufferGeometry => {
+    const tracked = own(newGeo, `${label}:${geometryTier}`);
+    mesh.geometry = tracked;
+    if (detachSharedAttr) {
+      oldGeo.deleteAttribute(detachSharedAttr);
+    }
+    releaseOwned(oldGeo);
+    return tracked;
   };
 
   const wheelM = new Matrix4();
@@ -1034,8 +1259,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const staticExt = new Float64Array(30);
   const identityM = new Matrix4();
 
-  const bodyPointRoad = (corner: CornerHardpoints, p: Vector3, bodyM: Matrix4, out: Vector3): Vector3 =>
-    bodyPoint(corner, p, out).applyMatrix4(bodyM);
+  const bodyPointRoad = (p: Vector3, bodyM: Matrix4, out: Vector3): Vector3 =>
+    out.copy(p).applyMatrix4(bodyM);
   const wheelPointRoad = (p: Vector3, out: Vector3): Vector3 => out.copy(p).applyMatrix4(wheelM);
 
   const setRodBody = (mesh: InstancedMesh, i: number, a: Vector3, b: Vector3, r: number, bodyM: Matrix4): void => {
@@ -1097,11 +1322,10 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     if (setup !== undefined) {
       lastSetup = setup ?? null;
     }
-    syncBarReferenceParams(spec, lastSetup);
-    const R = spec.wheelRadius;
+    syncBarReferenceParams(activeSnapshot, lastSetup);
+    const dims = activeSnapshot.dims;
+    const R = dims.wheelRadius;
     const sR = R / REF_WHEEL.R;
-    const bodyShiftF = uniforms.values.dFront;
-    const bodyShiftR = uniforms.values.dRear;
     bodyM.decompose(posV, bodyQuat, scaleV);
     invBody.copy(bodyM).invert();
     let wishIdx = 0;
@@ -1124,7 +1348,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       if (wheelQ.lengthSq() < 1e-12) wheelQ.identity();
       wheelQ.normalize();
       wheelM.compose(wheelP, wheelQ, unitScale);
-      const width = c.front ? spec.tireWidthF : spec.tireWidthR;
+      const width = c.front ? dims.tireWidthF : dims.tireWidthR;
       const halfW = width * 0.5;
       const spin = -at(core, frameOffsets.wheelAngle + i);
       spinQ.setFromAxisAngle(zAxis, spin);
@@ -1144,16 +1368,15 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       kit.setMatrixAt(i, mat);
 
       const rAngle = at(core, frameOffsets.rocker + i);
-      const sh = c.front ? bodyShiftF : bodyShiftR;
       const wishR = c.front ? 0.016 : 0.018;
       wheelPointRoad(c.wheelLocal.lower, lowerW);
       wheelPointRoad(c.wheelLocal.upper, upperW);
       wheelPointRoad(c.wheelLocal.track, trackW);
       wheelPointRoad(c.wheelLocal.push, pushW);
-      bodyPointRoad(c, c.body.lowerFront, bodyM, lowerF);
-      bodyPointRoad(c, c.body.lowerRear, bodyM, lowerRr);
-      bodyPointRoad(c, c.body.upperFront, bodyM, upperF);
-      bodyPointRoad(c, c.body.upperRear, bodyM, upperRr);
+      bodyPointRoad(c.body.lowerFront, bodyM, lowerF);
+      bodyPointRoad(c.body.lowerRear, bodyM, lowerRr);
+      bodyPointRoad(c.body.upperFront, bodyM, upperF);
+      bodyPointRoad(c.body.upperRear, bodyM, upperRr);
       setRod(wishbones, wishIdx++, lowerF, lowerW, wishR);
       setRod(wishbones, wishIdx++, lowerRr, lowerW, wishR);
       setRod(wishbones, wishIdx++, upperF, upperW, wishR * 0.84);
@@ -1169,14 +1392,11 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
 
       const pushTipBody = rockerPoint(c, c.rocker.pushArm, rAngle, tipPush[i]!);
       const damperTipBody = rockerPoint(c, c.rocker.damperArm, rAngle, tipDamp[i]!);
-      const arbTipBody = rockerPoint(c, c.rocker.arbArm, rAngle, tipArb[i]!);
-      pushTipBody.x += sh;
-      damperTipBody.x += sh;
-      arbTipBody.x += sh;
+      rockerPoint(c, c.rocker.arbArm, rAngle, tipArb[i]!);
       pushTipRoad.copy(pushTipBody).applyMatrix4(bodyM);
       damperTipRoad.copy(damperTipBody).applyMatrix4(bodyM);
 
-      bodyPoint(c, c.body.track, trackInnerBase);
+      trackInnerBase.copy(c.body.track);
       wBody.copy(trackW).applyMatrix4(invBody);
       if (c.front) {
         const dx = trackInnerBase.x - wBody.x;
@@ -1238,7 +1458,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       }
 
       if (!c.front) {
-        bodyPointRoad(c, c.body.diff, bodyM, diffRoad);
+        bodyPointRoad(c.body.diff, bodyM, diffRoad);
         wheelPointRoad(c.wheelLocal.drive, driveW);
         const k = i - 2;
         _dir.subVectors(driveW, diffRoad);
@@ -1266,7 +1486,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         setSphere(joints, 49 + k * 2, driveW, 0.026);
       }
 
-      bodyPoint(c, c.body.damper, dA).applyMatrix4(bodyM);
+      dA.copy(c.body.damper).applyMatrix4(bodyM);
       _dir.subVectors(damperTipRoad, dA);
       const dLen = _dir.length();
       const base = i * 7;
@@ -1333,7 +1553,6 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     let cyl = 29;
     for (let k = 0; k < arbs.length; k += 1) {
       const arb = arbs[k]!;
-      const sh = arb.axle === 'front' ? bodyShiftF : bodyShiftR;
       const prevPair = prevArmAngles[k]!;
       let angleL = ARB_REST_ANGLE;
       let angleR = ARB_REST_ANGLE;
@@ -1341,12 +1560,12 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         const sign = si === 0 ? -1 : 1;
         const cIdx = sign < 0 ? arb.leftIndex : arb.rightIndex;
         const anchor = tipArb[cIdx]!;
-        const angle = solveArbAngle(arb, anchor.x - sh, anchor.y, prevPair[si]!);
+        const angle = solveArbAngle(arb, anchor.x, anchor.y, prevPair[si]!);
         prevPair[si] = angle;
         if (sign < 0) angleL = angle;
         else angleR = angle;
-        arbCentre.set(arb.barX + sh, arb.barY, sign * arb.armZ);
-        arbTip.set(arb.barX + sh + arb.armLength * Math.cos(angle), arb.barY + arb.armLength * Math.sin(angle), sign * arb.armZ);
+        arbCentre.set(arb.barX, arb.barY, sign * arb.armZ);
+        arbTip.set(arb.barX + arb.armLength * Math.cos(angle), arb.barY + arb.armLength * Math.sin(angle), sign * arb.armZ);
         setRodBody(cylinders, cyl++, arbCentre, arbTip, 0.009, bodyM);
         setRodBody(cylinders, cyl++, arbTip, anchor, 0.0065, bodyM);
       }
@@ -1375,16 +1594,11 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const applyStaticPose = (): void => {
     staticCore.fill(0);
     staticExt.fill(0);
-    const xF = spec.wheelbase * 0.5;
-    const xR = -xF;
-    const zF = spec.trackFront * 0.5;
-    const zR = spec.trackRear * 0.5;
-    const R = spec.wheelRadius;
     for (const c of corners) {
       const i = c.index;
-      staticCore[frameOffsets.wheelPos + i * 3] = c.front ? xF : xR;
-      staticCore[frameOffsets.wheelPos + i * 3 + 1] = R;
-      staticCore[frameOffsets.wheelPos + i * 3 + 2] = c.zSign * (c.front ? zF : zR);
+      staticCore[frameOffsets.wheelPos + i * 3] = c.restHubCenter.x;
+      staticCore[frameOffsets.wheelPos + i * 3 + 1] = c.restHubCenter.y;
+      staticCore[frameOffsets.wheelPos + i * 3 + 2] = c.restHubCenter.z;
       staticCore[frameOffsets.wheelQuat + i * 4] = Math.cos(c.camber * 0.5);
       staticCore[frameOffsets.wheelQuat + i * 4 + 1] = Math.sin(c.camber * 0.5);
       staticCore[frameOffsets.wheelQuat + i * 4 + 2] = 0;
@@ -1404,20 +1618,91 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     applyFrameInternal(core, ext, bodyM, setup);
   };
 
+  const setTrackGeometryInternal = (nextSnapshot: TrackGeometrySnapshot): void => {
+    const cloned = cloneTrackGeometrySnapshot(nextSnapshot);
+    const deltaCheck = inspectRigidKitDelta(builtSnapshot, cloned);
+    activeSnapshot = cloned;
+    lastSetup = { ...cloned.setup };
+    corners = cornersFromTrackGeometry(cloned);
+    arbs = arbsFromTrackGeometry(cloned);
+
+    if (deltaCheck.canUseRigidDelta) {
+      frontKitDelta.value.set(
+        deltaCheck.frontDelta[0],
+        deltaCheck.frontDelta[1],
+        deltaCheck.frontDelta[2],
+      );
+      rearKitDelta.value.set(
+        deltaCheck.rearDelta[0],
+        deltaCheck.rearDelta[1],
+        deltaCheck.rearDelta[2],
+      );
+    } else {
+      internalKitGeo = swapGeo(
+        internalKit,
+        internalKitGeo,
+        buildInternalKitGeometry(corners, arbs, geometryTier),
+        'geo:internal-kit',
+      );
+      frontKitDelta.value.set(0, 0, 0);
+      rearKitDelta.value.set(0, 0, 0);
+      builtSnapshot = cloneTrackGeometrySnapshot(cloned);
+    }
+    if (deltaCheck.uprightChanged) {
+      kitGeo = swapGeo(kit, kitGeo, buildUprightMergedGeo(corners, geometryTier), 'geo:upright-kit');
+      builtSnapshot = cloneTrackGeometrySnapshot(cloned);
+    }
+
+    recomputeDesign();
+    writeBodyStatic();
+    syncBarReferenceParams(activeSnapshot, lastSetup);
+    compound.value.setHex(compoundColorHex(activeSnapshot.setup.tireCompound));
+    if (!hasLiveFrame) applyStaticPose();
+  };
+
+  const resolveQuerySnapshot = (target?: SuspensionQueryTarget): TrackGeometrySnapshot => {
+    if (!target) return activeSnapshot;
+    if (isSnapshotQuery(target)) return target;
+    return translateTrackGeometrySnapshotForDims(activeSnapshot, target);
+  };
+
   recomputeDesign();
   writeBodyStatic();
   applyStaticPose();
   syncLayerMaterialState();
 
-  const getInternalSamplePoints = (s: SpecV3, angles: readonly number[] = [0, 0, 0, 0]): Float32Array => {
-    const pos = internalKitGeo.getAttribute('position');
-    const zoneA = internalKitGeo.getAttribute('aZone');
-    const cornerA = internalKitGeo.getAttribute('aCorner');
-    const rotA = internalKitGeo.getAttribute('aRot');
-    const pivA = internalKitGeo.getAttribute('aPivot');
+  const getInternalSamplePoints = (
+    target?: SuspensionQueryTarget,
+    angles: readonly number[] = [0, 0, 0, 0],
+  ): Float32Array => {
+    const targetSnap = resolveQuerySnapshot(target);
+    const deltaCheck = inspectRigidKitDelta(builtSnapshot, targetSnap);
+    let sourceGeo = internalKitGeo;
+    let ownsTempGeo = false;
+    let dxF = 0;
+    let dyF = 0;
+    let dxR = 0;
+    let dyR = 0;
+    if (deltaCheck.canUseRigidDelta) {
+      dxF = deltaCheck.frontDelta[0];
+      dyF = deltaCheck.frontDelta[1];
+      dxR = deltaCheck.rearDelta[0];
+      dyR = deltaCheck.rearDelta[1];
+    } else {
+      sourceGeo = buildInternalKitGeometry(
+        cornersFromTrackGeometry(targetSnap),
+        arbsFromTrackGeometry(targetSnap),
+        geometryTier,
+      );
+      ownsTempGeo = true;
+    }
+
+    const pos = sourceGeo.getAttribute('position');
+    const zoneA = sourceGeo.getAttribute('aZone');
+    const cornerA = sourceGeo.getAttribute('aCorner');
+    const rotA = sourceGeo.getAttribute('aRot');
+    const pivA = sourceGeo.getAttribute('aPivot');
     const out = new Float32Array(pos.count * 3);
-    const dF = s.wheelbase / 2 - REF_DIMS.xF;
-    const dR = -s.wheelbase / 2 - REF_DIMS.xR;
     for (let i = 0; i < pos.count; i += 1) {
       const rMode = rotA.getX(i);
       const th = rMode === 1 || rMode === 2 ? (angles[cornerA.getX(i)] ?? 0) : 0;
@@ -1425,29 +1710,33 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       const sn = Math.sin(th);
       const rx = pos.getX(i) - pivA.getX(i);
       const ry = pos.getY(i) - pivA.getY(i);
-      out[i * 3] = pivA.getX(i) + cs * rx - sn * ry + (zoneA.getX(i) === 0 ? dF : dR);
-      out[i * 3 + 1] = pivA.getY(i) + sn * rx + cs * ry;
+      const isFront = zoneA.getX(i) === 0;
+      out[i * 3] = pivA.getX(i) + cs * rx - sn * ry + (isFront ? dxF : dxR);
+      out[i * 3 + 1] = pivA.getY(i) + sn * rx + cs * ry + (isFront ? dyF : dyR);
       out[i * 3 + 2] = pos.getZ(i);
     }
+    if (ownsTempGeo) sourceGeo.dispose();
     return out;
   };
 
-  const evaluateArbKinematics = (s: SpecV3, angles: readonly number[] = [0, 0, 0, 0]): ArbLinkKinematics[] => {
-    const dF = s.wheelbase / 2 - REF_DIMS.xF;
-    const dR = -s.wheelbase / 2 - REF_DIMS.xR;
+  const evaluateArbKinematics = (
+    target?: SuspensionQueryTarget,
+    angles: readonly number[] = [0, 0, 0, 0],
+  ): ArbLinkKinematics[] => {
+    const targetSnap = resolveQuerySnapshot(target);
+    const qCorners = cornersFromTrackGeometry(targetSnap);
+    const qArbs = arbsFromTrackGeometry(targetSnap);
     const out: ArbLinkKinematics[] = [];
     const anchorTmp = new Vector3();
-    for (const arb of arbs) {
-      const sh = arb.axle === 'front' ? dF : dR;
+    for (const arb of qArbs) {
       const designLen = Math.hypot(arb.planarLinkLength, arb.linkZSpan);
       for (const sign of [-1, 1] as const) {
         const cIdx = sign < 0 ? arb.leftIndex : arb.rightIndex;
-        const c = corners[cIdx]!;
+        const c = qCorners[cIdx]!;
         const rAngle = angles[cIdx] ?? c.rocker.baseAngle;
         rockerPoint(c, c.rocker.arbArm, rAngle, anchorTmp);
-        anchorTmp.x += sh;
-        const armAngleRad = solveArbAngle(arb, anchorTmp.x - sh, anchorTmp.y, ARB_REST_ANGLE);
-        const tipX = arb.barX + sh + arb.armLength * Math.cos(armAngleRad);
+        const armAngleRad = solveArbAngle(arb, anchorTmp.x, anchorTmp.y, ARB_REST_ANGLE);
+        const tipX = arb.barX + arb.armLength * Math.cos(armAngleRad);
         const tipY = arb.barY + arb.armLength * Math.sin(armAngleRad);
         const tipZ = sign * arb.armZ;
         const actual = Math.hypot(tipX - anchorTmp.x, tipY - anchorTmp.y, tipZ - anchorTmp.z);
@@ -1466,17 +1755,18 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   };
 
   const getAllInternalGeometrySamplePoints = (
-    s: SpecV3,
+    target?: SuspensionQueryTarget,
     probeOpts: { rockerAngles?: readonly number[]; steerDeg?: number; stride?: number } = {},
   ): InternalSamplePoint[] => {
+    const targetSnap = resolveQuerySnapshot(target);
+    const qCorners = cornersFromTrackGeometry(targetSnap);
+    const qArbs = arbsFromTrackGeometry(targetSnap);
     const angles = probeOpts.rockerAngles ?? [0, 0, 0, 0];
     const steerDeg = probeOpts.steerDeg ?? 0;
     const stride = Math.max(1, probeOpts.stride ?? 2);
-    const dF = s.wheelbase / 2 - REF_DIMS.xF;
-    const dR = -s.wheelbase / 2 - REF_DIMS.xR;
     const out: InternalSamplePoint[] = [];
 
-    const kitPts = getInternalSamplePoints(s, angles);
+    const kitPts = getInternalSamplePoints(targetSnap, angles);
     for (let i = 0; i < kitPts.length / 3; i += stride) {
       out.push({ part: 'internal-kit', corner: -1, p: [kitPts[i * 3]!, kitPts[i * 3 + 1]!, kitPts[i * 3 + 2]!] });
     }
@@ -1509,40 +1799,36 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       sampleGeoMatrix(cylGeo, mTmp, part, corner);
     };
 
-    for (const c of corners) {
-      const sh = c.front ? dF : dR;
+    for (const c of qCorners) {
       const p = c.rocker.pivot;
-      vPos.set(p.x + sh, p.y, p.z + c.zSign * 0.019);
+      vPos.set(p.x, p.y, p.z + c.zSign * 0.019);
       vScl.set(0.0135, 0.0135, 0.0135);
       mTmp.compose(vPos, c.zSign < 0 ? flipQ : _unitQ, vScl);
       sampleGeoMatrix(dialGeo, mTmp, 'internal-dials', c.index);
     }
     for (const axle of ['front', 'rear'] as const) {
-      const c = corners.find((k) => (axle === 'front' ? k.front : !k.front));
+      const c = qCorners.find((k) => (axle === 'front' ? k.front : !k.front));
       if (!c) continue;
-      const sh = c.front ? dF : dR;
       for (const zs of [-1, 1]) {
-        vPos.set(c.rocker.pivot.x + sh, c.rocker.pivot.y, zs * 0.0162);
+        vPos.set(c.rocker.pivot.x, c.rocker.pivot.y, zs * 0.0162);
         vScl.set(0.0132, 0.0132, 0.0132);
         mTmp.compose(vPos, zs < 0 ? flipQ : _unitQ, vScl);
         sampleGeoMatrix(dialGeo, mTmp, 'internal-dials', c.index);
       }
     }
 
-    for (const c of corners) {
-      const sh = c.front ? dF : dR;
+    for (const c of qCorners) {
       const z0 = c.zSign * 0.014;
       const z1 = c.rocker.pivot.z;
       const L = Math.abs(z1 - z0);
       const p = c.rocker.pivot;
-      vPos.set(p.x + sh, p.y, z0);
+      vPos.set(p.x, p.y, z0);
       vScl.set(0.0075, 0.0075, L);
       mTmp.compose(vPos, c.zSign > 0 ? _unitQ : flipQ, vScl);
       sampleGeoMatrix(bars.geometry, mTmp, 'internal-torsion-bar', c.index);
     }
-    for (const arb of arbs) {
-      const sh = arb.axle === 'front' ? dF : dR;
-      vPos.set(arb.barX + sh, arb.barY, -arb.armZ);
+    for (const arb of qArbs) {
+      vPos.set(arb.barX, arb.barY, -arb.armZ);
       vScl.set(0.01, 0.01, arb.armZ * 2);
       mTmp.compose(vPos, _unitQ, vScl);
       sampleGeoMatrix(bars.geometry, mTmp, `internal-arb-bar:${arb.axle}`, -1);
@@ -1551,14 +1837,11 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     const pDampA = new Vector3();
     const pDampB = new Vector3();
     const pArbAnchors: Vector3[] = [];
-    for (const c of corners) {
-      const sh = c.front ? dF : dR;
+    for (const c of qCorners) {
       const rAngle = angles[c.index] ?? c.rocker.baseAngle;
-      pDampA.set(c.body.damper.x + sh, c.body.damper.y, c.body.damper.z);
+      pDampA.copy(c.body.damper);
       rockerPoint(c, c.rocker.damperArm, rAngle, pDampB);
-      pDampB.x += sh;
       const anchor = rockerPoint(c, c.rocker.arbArm, rAngle, new Vector3());
-      anchor.x += sh;
       pArbAnchors.push(anchor);
 
       vDir.subVectors(pDampB, pDampA);
@@ -1592,7 +1875,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       }
     }
 
-    const frontCorners = corners.filter((c) => c.front);
+    const frontCorners = qCorners.filter((c) => c.front);
     if (frontCorners.length === 2) {
       const rackZs: number[] = [];
       let rX = 0;
@@ -1611,20 +1894,16 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
           .add(c.wheelLocal.lower);
         const ry = rot.y * Math.cos(c.camber) - rot.z * Math.sin(c.camber);
         const rz = rot.y * Math.sin(c.camber) + rot.z * Math.cos(c.camber);
-        const wx = s.wheelbase / 2 + rot.x;
-        const wy = s.wheelRadius + ry;
-        const wz = c.zSign * 0.5 * s.trackFront + rz;
+        const wx = c.restHubCenter.x + rot.x;
+        const wy = c.restHubCenter.y + ry;
+        const wz = c.restHubCenter.z + rz;
         const bt = c.body.track;
-        const q = c.wheelLocal.track;
-        const q0x = s.wheelbase / 2 + q.x;
-        const q0y = s.wheelRadius + (q.y * Math.cos(c.camber) - q.z * Math.sin(c.camber));
-        const q0z = c.zSign * 0.5 * s.trackFront + (q.y * Math.sin(c.camber) + q.z * Math.cos(c.camber));
-        const tieLen = Math.hypot(q0x - (bt.x + dF), q0y - bt.y, q0z - bt.z);
-        const dx = bt.x + dF - wx;
+        const tieLen = c.tieRodLength;
+        const dx = bt.x - wx;
         const dy = bt.y - wy;
         const inside = Math.max(0, tieLen * tieLen - dx * dx - dy * dy);
         rackZs.push(wz - c.zSign * Math.sqrt(inside));
-        rX = bt.x + dF;
+        rX = bt.x;
         rY = bt.y;
       }
       sampleRodBody(
@@ -1638,14 +1917,13 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
 
     const pC = new Vector3();
     const pT = new Vector3();
-    for (const arb of arbs) {
-      const sh = arb.axle === 'front' ? dF : dR;
+    for (const arb of qArbs) {
       for (const sign of [-1, 1] as const) {
         const cIdx = sign < 0 ? arb.leftIndex : arb.rightIndex;
         const anchor = pArbAnchors[cIdx]!;
-        const angle = solveArbAngle(arb, anchor.x - sh, anchor.y, ARB_REST_ANGLE);
-        pC.set(arb.barX + sh, arb.barY, sign * arb.armZ);
-        pT.set(arb.barX + sh + arb.armLength * Math.cos(angle), arb.barY + arb.armLength * Math.sin(angle), sign * arb.armZ);
+        const angle = solveArbAngle(arb, anchor.x, anchor.y, ARB_REST_ANGLE);
+        pC.set(arb.barX, arb.barY, sign * arb.armZ);
+        pT.set(arb.barX + arb.armLength * Math.cos(angle), arb.barY + arb.armLength * Math.sin(angle), sign * arb.armZ);
         sampleRodBody(pC, pT, 0.009, `internal-arb-arm:${arb.axle}`, cIdx);
         sampleRodBody(pT, anchor, 0.0065, `internal-arb-link:${arb.axle}`, cIdx);
       }
@@ -1673,33 +1951,21 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       cylinders,
     },
     internalMeshes: [internalKit, dials, barsMesh, cylinders],
-    corners,
-    arbs,
+    get corners() {
+      return corners;
+    },
+    get arbs() {
+      return arbs;
+    },
     bars,
     setGeometryTier(nextTier: GeometryTier): void {
       if (nextTier === geometryTier) return;
       geometryTier = nextTier;
       const segs = rodSegsForTier(nextTier);
 
-      const swapGeo = (
-        mesh: { geometry: BufferGeometry },
-        oldGeo: BufferGeometry,
-        newGeo: BufferGeometry,
-        label: string,
-        detachSharedAttr?: string,
-      ): BufferGeometry => {
-        const tracked = own(newGeo, `${label}:${nextTier}`);
-        mesh.geometry = tracked;
-        if (detachSharedAttr) {
-          oldGeo.deleteAttribute(detachSharedAttr);
-        }
-        releaseOwned(oldGeo);
-        return tracked;
-      };
-
       rimGeo = swapGeo(rims, rimGeo, buildRimKitGeometry(nextTier), 'geo:rim');
       rotorGeo = swapGeo(rotors, rotorGeo, buildRotorGeometry(nextTier), 'geo:rotor');
-      kitGeo = swapGeo(kit, kitGeo, buildUprightMergedGeo(nextTier), 'geo:upright-kit');
+      kitGeo = swapGeo(kit, kitGeo, buildUprightMergedGeo(corners, nextTier), 'geo:upright-kit');
       cylGeo = swapGeo(cylinders, cylGeo, buildUnitCylinder(segs), 'geo:unit-cylinder');
 
       const nextWishCyl = buildUnitCylinder(segs);
@@ -1731,6 +1997,9 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         buildInternalKitGeometry(corners, arbs, nextTier),
         'geo:internal-kit',
       );
+      frontKitDelta.value.set(0, 0, 0);
+      rearKitDelta.value.set(0, 0, 0);
+      builtSnapshot = cloneTrackGeometrySnapshot(activeSnapshot);
       dialGeo = swapGeo(dials, dialGeo, buildDialGeo(nextTier), 'geo:dial');
       barsMesh.geometry = bars.setGeometryTier(nextTier);
     },
@@ -1758,18 +2027,18 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     setCompoundColor(hex: number): void {
       compound.value.setHex(hex);
     },
-    updateDims(next: SpecV3): void {
-      spec = next;
-      recomputeDesign();
-      writeBodyStatic();
-      syncBarReferenceParams(spec, lastSetup);
-      if (!hasLiveFrame) applyStaticPose();
+    setTrackGeometry(snapshot: TrackGeometrySnapshot): void {
+      setTrackGeometryInternal(snapshot);
+    },
+    getTrackGeometry(): TrackGeometrySnapshot {
+      return cloneTrackGeometrySnapshot(activeSnapshot);
+    },
+    updateDims(nextDims: CompiledChassisDimsV1 | ChassisDimsLike): void {
+      setTrackGeometryInternal(translateTrackGeometrySnapshotForDims(activeSnapshot, nextDims));
     },
     applyView(view: SuspensionView): void {
       if (typeof view.opaqueBody === 'boolean') {
         opaqueBody = view.opaqueBody;
-      } else {
-        opaqueBody = !Boolean(view.xray);
       }
       if (typeof view.elasticLayer === 'boolean') {
         elasticLayer = view.elasticLayer;
@@ -1785,35 +2054,36 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     getInternalSamplePoints,
     getAllInternalGeometrySamplePoints,
     evaluateArbKinematics,
-    getHardpointsBody(s: SpecV3) {
-      const dF = s.wheelbase / 2 - REF_DIMS.xF;
-      const dR = -s.wheelbase / 2 - REF_DIMS.xR;
-      return corners.map((c) => {
-        const sh = c.front ? dF : dR;
-        const pt = (p: Vector3): Vector3 => V(p.x + sh, p.y, p.z);
+    getHardpointsBody(target?: SuspensionQueryTarget) {
+      const snap = resolveQuerySnapshot(target);
+      const qCorners = cornersFromTrackGeometry(snap);
+      return qCorners.map((c) => {
         const pushTip = rockerPoint(c, c.rocker.pushArm, c.rocker.baseAngle, new Vector3());
         const damperTip = rockerPoint(c, c.rocker.damperArm, c.rocker.baseAngle, new Vector3());
         return {
           corner: c.key,
-          rocker: pt(c.rocker.pivot),
-          damper: pt(c.body.damper),
-          pushTip: pt(pushTip),
-          damperTip: pt(damperTip),
+          rocker: c.rocker.pivot.clone(),
+          damper: c.body.damper.clone(),
+          pushTip,
+          damperTip,
         };
       });
     },
-    getMechanicsPoints(s: SpecV3) {
-      const dF = s.wheelbase / 2 - REF_DIMS.xF;
-      const dR = -s.wheelbase / 2 - REF_DIMS.xR;
-      const front = corners.find((c) => c.front)!;
-      const rear = corners.find((c) => !c.front)!;
-      const arbF = arbs.find((a) => a.axle === 'front');
-      const arbR = arbs.find((a) => a.axle === 'rear');
+    getMechanicsPoints(target?: SuspensionQueryTarget) {
+      const snap = resolveQuerySnapshot(target);
+      const front = snap.corners[0];
+      const rear = snap.corners[2];
+      const frontCart = snap.cartridges[0];
+      const rearCart = snap.cartridges[1];
       return {
-        steeringPoint: [front.body.track.x + dF, front.body.track.y + 0.06, 0],
-        diffPoint: [rear.body.diff.x + dR, rear.body.diff.y + 0.09, 0],
-        arbFront: [(arbF?.barX ?? 0) + dF, (arbF?.barY ?? 0) + 0.055, 0],
-        arbRear: [(arbR?.barX ?? 0) + dR, (arbR?.barY ?? 0) + 0.055, 0],
+        steeringPoint: [front.tieRodInner[0], front.tieRodInner[1] + 0.06, 0],
+        diffPoint: [rear.diffInner[0], rear.diffInner[1] + 0.09, 0],
+        arbFront: [frontCart.arbBarCenter[0], frontCart.arbBarCenter[1] + 0.055, 0],
+        arbRear: [rearCart.arbBarCenter[0], rearCart.arbBarCenter[1] + 0.055, 0],
+        frontAxleX: snap.dims.frontAxleX,
+        rearAxleX: snap.dims.rearAxleX,
+        frontCartridge: [frontCart.boxCenter[0], frontCart.boxCenter[1], frontCart.boxCenter[2]],
+        rearCartridge: [rearCart.boxCenter[0], rearCart.boxCenter[1], rearCart.boxCenter[2]],
       };
     },
     getRotorGeometryRadius: () => rotorR,
@@ -1833,8 +2103,5 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   void wheelMeshes;
   void TYRE_BAND;
   void rackShift;
-  void CylinderGeometry;
-  void SphereGeometry;
-  void BoxGeometry;
   return assembly;
 }

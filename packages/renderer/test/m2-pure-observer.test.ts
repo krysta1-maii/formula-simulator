@@ -9,25 +9,29 @@ import {
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
   DEFAULT_GRAPHICS_SETTINGS,
+  DEFAULT_SETUP_V1,
   FRAME_EXTENSION_OFFSETS,
   FRAME_EXTENSION_WORD_COUNT,
-  createDefaultViewportObserverState,
-  createTrackGeometrySnapshot,
-  type RigConfigV3,
+  SCENE_OVERLAY_FIELDS,
+  compileTrackGeometrySnapshot,
+  createDefaultDisplayPreferences,
+  createDefaultPhysicsInputV1,
+  createDefaultSceneOverlays,
   type TrackGeometrySnapshot,
 } from '@fs01/protocol';
 import {
   AERO_STREAMLINE_PHASE_FREQ_HZ,
   AeroStreamlinesFx,
   CAMERA_SETTLE_ANGLE_EPS,
-  DEFAULT_RIG_CONFIG,
   STEERING_WHEEL_RATIO,
   TIRE_STATUS_GRIP,
   TIRE_STATUS_LOCK,
   canonicalizeFramePair,
+  cloneTrackGeometrySnapshot,
   computeAnalyticStreamlinePhase,
   computeBrakeGlowIntensity,
   createCameraController,
+  createDefaultTrackGeometrySnapshot,
   createFxController,
   createLifecycleTracker,
   createRendererEngine,
@@ -36,6 +40,7 @@ import {
   extractFrontSteerRadFromFrame,
   extractWheelSteerRadFromFrame,
   parseStudioEnvBinary,
+  translateTrackGeometrySnapshotForDims,
   type CarAssembly,
   type FrameTelemetryInput,
   type LoadedR2Assets,
@@ -228,10 +233,11 @@ function buildFrame(opts: BuildFrameOpts = {}): FrameTelemetryInput {
   core[CORE_FRAME_OFFSETS.ride_height_mm] = rh[0];
   core[CORE_FRAME_OFFSETS.ride_height_mm + 1] = rh[1];
 
-  const wb = DEFAULT_RIG_CONFIG.spec.wheelbase;
-  const tf = DEFAULT_RIG_CONFIG.spec.trackFront;
-  const tr = DEFAULT_RIG_CONFIG.spec.trackRear;
-  const r = DEFAULT_RIG_CONFIG.spec.wheelRadius;
+  const defaultDims = createDefaultTrackGeometrySnapshot().dims;
+  const wb = defaultDims.wheelbase;
+  const tf = defaultDims.trackFront;
+  const tr = defaultDims.trackRear;
+  const r = defaultDims.wheelRadius;
   const xs = [wb * 0.5, wb * 0.5, -wb * 0.5, -wb * 0.5];
   const zs = [-tf * 0.5, tf * 0.5, -tr * 0.5, tr * 0.5];
   const steers = [opts.flSteerRad ?? 0, opts.frSteerRad ?? 0, 0, 0];
@@ -283,34 +289,42 @@ function buildFrame(opts: BuildFrameOpts = {}): FrameTelemetryInput {
   return { frameSeq, simTime, core, extension };
 }
 
-describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserverState', () => {
-  it('locks TrackGeometrySnapshot and ignores subsequent uncommitted draft RigConfigV3 mutations (zero geometry desync)', async () => {
+describe('M2 State Machine B: locked TrackGeometrySnapshot, decoupled overlays & pure observer', () => {
+  it('defensively clones TrackGeometrySnapshot and updates geometry cleanly via setTrackGeometry()', async () => {
     const assets = await loadRealAssetsForTests();
     const mockRenderer = createMockWebGpuRenderer();
-    const lockedSnapshot: TrackGeometrySnapshot = createTrackGeometrySnapshot({
-      spec: {
-        ...DEFAULT_RIG_CONFIG.spec,
+    const baseInput = createDefaultPhysicsInputV1();
+    const lockedBase = translateTrackGeometrySnapshotForDims(
+      compileTrackGeometrySnapshot({
+        ...baseInput,
+        setup: {
+          ...baseInput.setup,
+          fuelMass: 25,
+          frontWeightPct: 46.0,
+          cgHeight: 0.31,
+          cgLateral: -0.04,
+          arbRateF: DEFAULT_SETUP_V1.arbRateF * 1.25,
+          arbRateR: DEFAULT_SETUP_V1.arbRateR * 1.1,
+          tireCompound: 'C5',
+        },
+        boundary: {
+          ...baseInput.boundary,
+          slopeDeg: 4.5,
+          bankDeg: -3.0,
+        },
+      }),
+      {
         wheelbase: 3.42,
         trackFront: 1.58,
         trackRear: 1.50,
+        frontAxleX: 1.71,
+        rearAxleX: -1.71,
+        wheelRadius: 0.355,
+        tireWidthF: 0.28,
+        tireWidthR: 0.375,
       },
-      setup: {
-        ...DEFAULT_RIG_CONFIG.setup,
-        fuelMass: 25,
-        frontWeightPct: 46.0,
-        cgHeight: 0.31,
-        cgLateral: -0.04,
-        arbFront: 75,
-        arbRear: 65,
-        tireCompound: 'C5',
-      },
-      condition: {
-        ...DEFAULT_RIG_CONFIG.condition,
-        slope: 4.5,
-        bank: -3.0,
-        venue: 'rig',
-      },
-    });
+    );
+    const lockedSnapshot: TrackGeometrySnapshot = cloneTrackGeometrySnapshot(lockedBase);
 
     const engine = await createRendererEngine({
       container: makeContainer(),
@@ -329,12 +343,12 @@ describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserv
 
     expect(engine.isTrackGeometryLocked()).toBe(true);
 
-    lockedSnapshot.spec.wheelbase = 3.89;
+    lockedSnapshot.dims.wheelbase = 3.89;
     lockedSnapshot.setup.frontWeightPct = 62.0;
-    lockedSnapshot.slope = 15.0;
-    expect(engine.getTrackGeometry().spec.wheelbase).toBeCloseTo(3.42, 9);
+    lockedSnapshot.slopeDeg = 15.0;
+    expect(engine.getTrackGeometry().dims.wheelbase).toBeCloseTo(3.42, 9);
     expect(engine.getTrackGeometry().setup.frontWeightPct).toBeCloseTo(46.0, 9);
-    expect(engine.getTrackGeometry().slope).toBeCloseTo(4.5, 9);
+    expect(engine.getTrackGeometry().slopeDeg).toBeCloseTo(4.5, 9);
 
     const frame = buildFrame({ frameSeq: 1, simTime: 0.01 });
     await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
@@ -346,75 +360,58 @@ describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserv
     const lockedBarRef0 = car.suspension.bars.uniforms.refTorqueNm.array[0]!;
     const lockedBarArbRefF = car.suspension.bars.uniforms.refTorqueNm.array[4]!;
 
-    const uncommittedDraft: RigConfigV3 = {
-      spec: {
-        ...DEFAULT_RIG_CONFIG.spec,
-        wheelbase: 3.88,
-        trackFront: 1.74,
-        trackRear: 1.70,
-        dryMass: 960,
-      },
-      setup: {
-        ...DEFAULT_RIG_CONFIG.setup,
-        fuelMass: 110,
-        frontWeightPct: 58.0,
-        cgHeight: 0.48,
-        cgLateral: 0.16,
-        arbFront: 140,
-        arbRear: 120,
-        tireCompound: 'C1',
-      },
-      condition: {
-        ...DEFAULT_RIG_CONFIG.condition,
-        slope: 14.0,
-        bank: 11.0,
-        venue: 'rig',
-      },
-      input: {
-        ...DEFAULT_RIG_CONFIG.input,
-        steerDeg: 18,
-      },
-      view: DEFAULT_RIG_CONFIG.view,
-    };
+    await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
 
-    engine.applyConfig(uncommittedDraft);
-    await engine.renderFrame(frame, 1 / 60, uncommittedDraft);
-
-    expect(car.spec.wheelbase).toBeCloseTo(3.42, 9);
+    expect(car.getTrackGeometry().dims.wheelbase).toBeCloseTo(3.42, 9);
     expect(car.deformHooks.uniforms.values.wheelbase).toBeCloseTo(3.42, 9);
     expect(engine.roadGroup.quaternion.x).toBeCloseTo(lockedRoadQuat.x, 9);
     expect(engine.roadGroup.quaternion.y).toBeCloseTo(lockedRoadQuat.y, 9);
     expect(engine.roadGroup.quaternion.z).toBeCloseTo(lockedRoadQuat.z, 9);
     expect(engine.roadGroup.quaternion.w).toBeCloseTo(lockedRoadQuat.w, 9);
 
-    const cgAfterDraft = engine.getSubsystemObbs().find((o) => o.id === 'mass-cg-fuel-cell')!;
-    expect(cgAfterDraft.center[0]).toBeCloseTo(lockedCgCenter[0], 9);
-    expect(cgAfterDraft.center[1]).toBeCloseTo(lockedCgCenter[1], 9);
-    expect(cgAfterDraft.center[2]).toBeCloseTo(lockedCgCenter[2], 9);
-
+    const cgAfterStable = engine.getSubsystemObbs().find((o) => o.id === 'mass-cg-fuel-cell')!;
+    expect(cgAfterStable.center[0]).toBeCloseTo(lockedCgCenter[0], 9);
+    expect(cgAfterStable.center[1]).toBeCloseTo(lockedCgCenter[1], 9);
+    expect(cgAfterStable.center[2]).toBeCloseTo(lockedCgCenter[2], 9);
     expect(car.suspension.bars.uniforms.refTorqueNm.array[0]).toBeCloseTo(lockedBarRef0, 9);
     expect(car.suspension.bars.uniforms.refTorqueNm.array[4]).toBeCloseTo(lockedBarArbRefF, 9);
 
-    const nextSolvedTrack: TrackGeometrySnapshot = createTrackGeometrySnapshot({
-      spec: { ...DEFAULT_RIG_CONFIG.spec, wheelbase: 3.76, trackFront: 1.70 },
-      setup: {
-        ...DEFAULT_RIG_CONFIG.setup,
-        fuelMass: 90,
-        frontWeightPct: 52.0,
-        cgHeight: 0.39,
-        cgLateral: 0.08,
-        arbFront: 120,
-        arbRear: 100,
-        tireCompound: 'C1',
+    const nextSolvedTrack: TrackGeometrySnapshot = translateTrackGeometrySnapshotForDims(
+      compileTrackGeometrySnapshot({
+        ...baseInput,
+        setup: {
+          ...baseInput.setup,
+          fuelMass: 90,
+          frontWeightPct: 52.0,
+          cgHeight: 0.39,
+          cgLateral: 0.08,
+          arbRateF: DEFAULT_SETUP_V1.arbRateF * 2.0,
+          arbRateR: DEFAULT_SETUP_V1.arbRateR * 1.6,
+          tireCompound: 'C1',
+        },
+        boundary: {
+          ...baseInput.boundary,
+          slopeDeg: -6.0,
+          bankDeg: 5.0,
+        },
+      }),
+      {
+        wheelbase: 3.76,
+        trackFront: 1.70,
+        trackRear: 1.51,
+        frontAxleX: 1.88,
+        rearAxleX: -1.88,
+        wheelRadius: 0.355,
+        tireWidthF: 0.28,
+        tireWidthR: 0.375,
       },
-      condition: { ...DEFAULT_RIG_CONFIG.condition, slope: -6.0, bank: 5.0, venue: 'rig' },
-    });
+    );
     engine.setTrackGeometry(nextSolvedTrack);
     await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
 
-    expect(car.spec.wheelbase).toBeCloseTo(3.76, 9);
-    expect(engine.getTrackGeometry().spec.wheelbase).toBeCloseTo(3.76, 9);
-    expect(engine.getTrackGeometry().slope).toBeCloseTo(-6.0, 9);
+    expect(car.getTrackGeometry().dims.wheelbase).toBeCloseTo(3.76, 9);
+    expect(engine.getTrackGeometry().dims.wheelbase).toBeCloseTo(3.76, 9);
+    expect(engine.getTrackGeometry().slopeDeg).toBeCloseTo(-6.0, 9);
     expect(engine.roadGroup.quaternion.z).not.toBeCloseTo(lockedRoadQuat.z, 3);
     const cgAfterSwitch = engine.getSubsystemObbs().find((o) => o.id === 'mass-cg-fuel-cell')!;
     expect(cgAfterSwitch.center[0]).toBeCloseTo(-3.76 * 0.5 + 3.76 * 0.52, 6);
@@ -427,20 +424,9 @@ describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserv
     expect(engine.lifecycle.getStats().leakCount).toBe(0);
   });
 
-  it('applies pure ViewportObserverState via setViewportState()/getViewportState() without mutating solved geometry', async () => {
+  it('physically decouples SceneOverlaysV1 & DisplayPreferencesV1 from CameraController (free orbit + toggle all 9 overlays => zero camera pose/goal/revision jump)', async () => {
     const assets = await loadRealAssetsForTests();
     const mockRenderer = createMockWebGpuRenderer();
-    const initialViewport = {
-      ...createDefaultViewportObserverState(),
-      opaqueBody: false,
-      elasticLayer: true,
-      linkageLayer: true,
-      showLoads: false,
-      showAeroFlow: false,
-      cameraPreset: 'side' as const,
-      cameraProjection: 'orthographic' as const,
-      units: 'kg' as const,
-    };
 
     const engine = await createRendererEngine({
       container: makeContainer(),
@@ -450,47 +436,74 @@ describe('M2 State Machine B: locked TrackGeometrySnapshot & pure ViewportObserv
       assets,
       renderBackend: 'webgpu',
       rendererFactory: { create: () => mockRenderer },
-      initialViewportState: initialViewport,
+      initialCameraAnchor: 'side',
+      initialSceneOverlays: {
+        opaqueBody: false,
+        elasticLayer: true,
+        linkageLayer: true,
+        showLoads: false,
+        showAeroFlow: false,
+      },
+      initialDisplayPreferences: {
+        ...createDefaultDisplayPreferences(),
+        units: 'kg',
+      },
     });
 
     const pp = engine.getPostProcessing();
     vi.spyOn(pp!, 'render').mockResolvedValue(undefined);
 
-    const state1 = engine.getViewportState();
-    expect(state1.opaqueBody).toBe(false);
-    expect(state1.elasticLayer).toBe(true);
-    expect(state1.linkageLayer).toBe(true);
-    expect(state1.showLoads).toBe(false);
-    expect(state1.showAeroFlow).toBe(false);
-    expect(state1.cameraPreset).toBe('side');
-    expect(state1.cameraProjection).toBe('orthographic');
-    expect(state1.units).toBe('kg');
-    expect(engine.cameraController.preset).toBe('side');
+    expect(engine.getSceneOverlays()).toMatchObject({
+      opaqueBody: false,
+      elasticLayer: true,
+      linkageLayer: true,
+      showLoads: false,
+      showAeroFlow: false,
+    });
+    expect(engine.getDisplayPreferences().units).toBe('kg');
+    expect(engine.getCameraAnchorAlignment('side')).toBe('aligned');
     expect(engine.cameraController.projection).toBe('orthographic');
 
-    await engine.renderFrame(buildFrame(), 1 / 60, {
-      ...DEFAULT_RIG_CONFIG,
-      view: { ...DEFAULT_RIG_CONFIG.view, xray: false, showLoads: true, showAeroFlow: true },
-    });
-    expect(engine.getViewportState().opaqueBody).toBe(false);
-    expect(engine.getViewportState().showLoads).toBe(false);
-    expect(engine.getViewportState().showAeroFlow).toBe(false);
+    engine.cameraController.orbitBy(0.47, 0.38);
+    engine.cameraController.panBy(24, -18);
+    engine.cameraController.zoomBy(0.72);
+    for (let i = 0; i < 120 && !engine.cameraController.isSettled(); i += 1) {
+      engine.cameraController.update(1 / 60);
+    }
+    expect(engine.cameraController.isSettled()).toBe(true);
+    expect(engine.getCameraAnchorAlignment('side')).toBe('idle');
 
-    const state2 = engine.setViewportState(
-      {
-        opaqueBody: true,
-        showAeroFlow: true,
-        cameraPreset: 'front',
-        graphics: { ...DEFAULT_GRAPHICS_SETTINGS, renderScalePct: 125 },
-      },
-      { immediateCamera: true },
-    );
-    expect(state2.opaqueBody).toBe(true);
-    expect(state2.elasticLayer).toBe(true);
-    expect(state2.showLoads).toBe(false);
-    expect(state2.showAeroFlow).toBe(true);
-    expect(state2.cameraPreset).toBe('front');
-    expect(state2.graphics.renderScalePct).toBe(125);
+    const poseBefore = engine.getCameraPoseSnapshot();
+    const poseEvents: string[] = [];
+    const unsub = engine.onCameraPoseChange((_snap, reason) => {
+      poseEvents.push(reason);
+    });
+
+    const overlays = createDefaultSceneOverlays();
+    for (const key of SCENE_OVERLAY_FIELDS) {
+      engine.setSceneOverlays({ [key]: !overlays[key] });
+      engine.setSceneOverlays({ [key]: overlays[key] });
+    }
+    engine.setDisplayPreferences({
+      showBrakeGlow: false,
+      showSparks: false,
+      showTireMarks: false,
+      units: 'N',
+      graphics: { ...DEFAULT_GRAPHICS_SETTINGS, renderScalePct: 125 },
+    });
+    engine.setForceLayers({ elasticLayer: true, linkageLayer: false });
+    engine.setBodyOpaque(false);
+    engine.pickSubsystem(640, 360);
+    engine.hoverSubsystem(640, 360);
+
+    const poseAfter = engine.getCameraPoseSnapshot();
+    expect(poseEvents).toEqual([]);
+    expect(poseAfter).toEqual(poseBefore);
+    expect(engine.getDisplayPreferences().graphics.renderScalePct).toBe(125);
+
+    unsub();
+    engine.driveToAnchor('front', { immediate: true });
+    expect(engine.getCameraAnchorAlignment('front')).toBe('aligned');
 
     engine.dispose();
     assets.dispose();
@@ -545,14 +558,11 @@ describe('M2 Steering Angle & Contact Shadow Source (Zero config.input.steerDeg 
     const car = engine.getCar() as CarAssembly;
 
     const straightFrame = buildFrame({ frameSeq: 0, simTime: 0, flSteerRad: 0, frSteerRad: 0 });
-    await engine.renderFrame(straightFrame, 1 / 60, {
-      ...DEFAULT_RIG_CONFIG,
-      input: { ...DEFAULT_RIG_CONFIG.input, steerDeg: 18 },
-    });
+    await engine.renderFrame(straightFrame, 1 / 60);
 
     expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(0, 6);
     expect(shadowSpy).toHaveBeenCalled();
-    expect(shadowSpy.mock.calls.at(-1)?.[3]?.steerRad).toBeCloseTo(0, 6);
+    expect(shadowSpy.mock.calls.at(-1)?.[2]?.steerRad).toBeCloseTo(0, 6);
 
     const shadowMesh = engine.scene.getObjectByName('fs01-tire-contact-shadows') as any;
     expect(shadowMesh).toBeTruthy();
@@ -572,17 +582,14 @@ describe('M2 Steering Angle & Contact Shadow Source (Zero config.input.steerDeg 
       flSteerRad: 14 * DEG,
       frSteerRad: 12 * DEG,
     });
-    await engine.renderFrame(steeredFrame, 1 / 60, {
-      ...DEFAULT_RIG_CONFIG,
-      input: { ...DEFAULT_RIG_CONFIG.input, steerDeg: -18 },
-    });
+    await engine.renderFrame(steeredFrame, 1 / 60);
 
     const expectedAvgRad = 13 * DEG;
     expect(car.bodyMeshes.steeringWheel.rotation.x).toBeCloseTo(
       -expectedAvgRad * STEERING_WHEEL_RATIO,
       6,
     );
-    expect(shadowSpy.mock.calls.at(-1)?.[3]?.steerRad).toBeCloseTo(expectedAvgRad, 6);
+    expect(shadowSpy.mock.calls.at(-1)?.[2]?.steerRad).toBeCloseTo(expectedAvgRad, 6);
 
     shadowMesh.getMatrixAt(0, m0);
     m0.decompose(p0, q0, s0);
@@ -604,7 +611,7 @@ describe('M2 Steering Angle & Contact Shadow Source (Zero config.input.steerDeg 
 describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek Stress Test', () => {
   it('survives 1,000 forward/backward/random seeks with zero GPU resource growth, deterministic streamline phases, instantaneous brakeGlow, and clean spark resets', () => {
     const tracker = createLifecycleTracker();
-    const snapshot = createTrackGeometrySnapshot(DEFAULT_RIG_CONFIG);
+    const snapshot = createDefaultTrackGeometrySnapshot();
     const fx = createFxController(
       {
         showBrakeGlow: true,
@@ -821,7 +828,7 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
     expect(playingStats.activeStreamlines).toBe(12);
     expect(playingStats.brakeGlowIntensities[0]).toBeGreaterThan(0.5);
 
-    const thetaBefore = engine.cameraController.getSnapshot().theta;
+    const thetaBefore = engine.cameraController.getSnapshot().current.theta;
     engine.cameraController.orbitBy(0.35, 0);
     const pausedFrame = buildFrame({
       frameSeq: 6,
@@ -833,7 +840,7 @@ describe('M2 Seek-Safe FX, Clock Split (wallDtS vs simAdvanceS), and 1,000-Seek 
       aeroDownforceN: 7500,
     });
     await engine.renderFrame(pausedFrame, 0.05, { simAdvanceS: 0 });
-    expect(engine.cameraController.getSnapshot().theta).toBeGreaterThan(thetaBefore + 0.05);
+    expect(engine.cameraController.getSnapshot().current.theta).toBeGreaterThan(thetaBefore + 0.05);
     expect(engine.getStats().fxStats.activeSparks).toBe(playingStats.activeSparks);
 
     const rewoundFrame = buildFrame({
@@ -896,13 +903,13 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
     cam.update(1 / 60);
     expect(cam.isSettled()).toBe(true);
 
-    cam.setPreset('side');
+    cam.driveToAnchor('side');
     expect(cam.isSettled()).toBe(false);
     cam.update(0.4);
     expect(cam.isSettled()).toBe(false);
     cam.update(0.5);
     expect(cam.isSettled()).toBe(true);
-    expect(Math.abs(cam.getSnapshot().theta - Math.PI / 2)).toBeLessThan(CAMERA_SETTLE_ANGLE_EPS);
+    expect(Math.abs(cam.getSnapshot().current.theta - Math.PI / 2)).toBeLessThan(CAMERA_SETTLE_ANGLE_EPS);
 
     cam.setAutoRotate(true);
     expect(cam.isSettled()).toBe(false);
@@ -963,24 +970,22 @@ describe('M2 Demand-Driven Idle Rendering (CameraController.isSettled & Engine.i
     await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
     expect(engine.isVisualSettled()).toBe(true);
 
-    engine.setViewportState({ showLoads: false });
+    engine.setSceneOverlays({ showLoads: false });
     expect(engine.isVisualSettled()).toBe(false);
     await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
     expect(engine.isVisualSettled()).toBe(true);
 
-    engine.setTrackGeometry(
-      createTrackGeometrySnapshot({
-        ...DEFAULT_RIG_CONFIG,
-        condition: { ...DEFAULT_RIG_CONFIG.condition, slope: 3 },
-      }),
-    );
+    engine.setTrackGeometry({
+      ...createDefaultTrackGeometrySnapshot(),
+      slopeDeg: 3,
+    });
     expect(engine.isVisualSettled()).toBe(false);
     await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
     expect(engine.isVisualSettled()).toBe(true);
 
     engine.markVisualDirty();
     inFlightHook = () => {
-      engine.setViewportState({ opaqueBody: false });
+      engine.setSceneOverlays({ opaqueBody: false });
     };
     await engine.renderFrame(frame, 1 / 60, { simAdvanceS: 0 });
     expect(engine.isVisualSettled()).toBe(false);

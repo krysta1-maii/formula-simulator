@@ -10,8 +10,15 @@ import {
   vec3,
   uv as tslUv,
 } from 'three/tsl';
-import { CORE_FRAME_OFFSETS } from '@fs01/protocol';
-import type { GeometryTier, SpecV3, TrackSetupRenderSnapshot } from '@fs01/protocol';
+import {
+  CORE_FRAME_OFFSETS,
+  DEFAULT_SETUP_V1,
+  DEFAULT_VEHICLE_SPEC_V1,
+  type CompiledChassisDimsV1,
+  type GeometryTier,
+  type TrackGeometrySnapshot,
+  type TrackSetupRenderSnapshot,
+} from '@fs01/protocol';
 import type { LifecycleTrackerLike } from '../types';
 import { Num, REF_DIMS, jsConst, tslConst, type Const, type N, type V3 } from './bodyDeform';
 
@@ -28,8 +35,15 @@ export const TORSION_REF_RATIO_FRONT = 12.0337;
 export const TORSION_REF_RATIO_REAR = 9.1791;
 
 const GRAVITY = 9.80665;
-const DEFAULT_DRY_MASS_KG = 798;
-const DEFAULT_ARB_STIFFNESS = 60;
+const DEFAULT_DRY_MASS_KG = DEFAULT_VEHICLE_SPEC_V1.dryMass;
+const DEFAULT_ARB_RATE_F = DEFAULT_SETUP_V1.arbRateF;
+const DEFAULT_ARB_RATE_R = DEFAULT_SETUP_V1.arbRateR;
+
+export type BarReferenceDimsInput =
+  | TrackGeometrySnapshot
+  | (Partial<CompiledChassisDimsV1> & { readonly dryMass?: number })
+  | null
+  | undefined;
 
 export interface BarReferenceParams {
   readonly cornerRefTorqueNm: [number, number, number, number];
@@ -39,17 +53,30 @@ export interface BarReferenceParams {
 
 const clampScalar = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
+function isTrackGeometrySnapshot(input: BarReferenceDimsInput): input is TrackGeometrySnapshot {
+  return Boolean(input && typeof input === 'object' && 'dims' in input && input.dims);
+}
+
 export function computeBarReferenceParams(
-  spec?: Partial<SpecV3> | null,
-  setup?: Partial<TrackSetupRenderSnapshot> | null,
+  dimsOrSnapshot?: BarReferenceDimsInput,
+  setupOverride?: Partial<TrackSetupRenderSnapshot> | null,
 ): BarReferenceParams {
-  const dryMass = Number.isFinite(spec?.dryMass) ? (spec!.dryMass as number) : DEFAULT_DRY_MASS_KG;
+  const snapshot = isTrackGeometrySnapshot(dimsOrSnapshot) ? dimsOrSnapshot : null;
+  const dims = snapshot ? snapshot.dims : (dimsOrSnapshot as (Partial<CompiledChassisDimsV1> & { readonly dryMass?: number }) | null | undefined);
+  const setup = setupOverride ?? snapshot?.setup ?? null;
+
+  const rawDryMass = snapshot
+    ? snapshot.inputSnapshot?.vehicle.dryMass
+    : dims && 'dryMass' in dims
+      ? dims.dryMass
+      : undefined;
+  const dryMass = Number.isFinite(rawDryMass) ? (rawDryMass as number) : DEFAULT_DRY_MASS_KG;
   const fuelMass = Number.isFinite(setup?.fuelMass) ? (setup!.fuelMass as number) : 0;
   const totalMass = Math.max(100, dryMass + Math.max(0, fuelMass));
   const frontFrac = clampScalar((Number.isFinite(setup?.frontWeightPct) ? (setup!.frontWeightPct as number) : 45.5) / 100, 0.25, 0.75);
   const cgLat = Number.isFinite(setup?.cgLateral) ? (setup!.cgLateral as number) : 0;
-  const tf = Math.max(0.5, Number.isFinite(spec?.trackFront) ? (spec!.trackFront as number) : REF_DIMS.tf);
-  const tr = Math.max(0.5, Number.isFinite(spec?.trackRear) ? (spec!.trackRear as number) : REF_DIMS.tr);
+  const tf = Math.max(0.5, Number.isFinite(dims?.trackFront) ? (dims!.trackFront as number) : REF_DIMS.tf);
+  const tr = Math.max(0.5, Number.isFinite(dims?.trackRear) ? (dims!.trackRear as number) : REF_DIMS.tr);
 
   const frontAxleLoad = totalMass * GRAVITY * frontFrac;
   const rearAxleLoad = totalMass * GRAVITY * (1 - frontFrac);
@@ -64,10 +91,10 @@ export function computeBarReferenceParams(
   const dThetaDyR = TORSION_REF_RATIO_REAR * (REF_DIMS.tr / tr);
 
   const massScale = totalMass / DEFAULT_DRY_MASS_KG;
-  const arbF = Number.isFinite(setup?.arbFront) ? (setup!.arbFront as number) : DEFAULT_ARB_STIFFNESS;
-  const arbR = Number.isFinite(setup?.arbRear) ? (setup!.arbRear as number) : DEFAULT_ARB_STIFFNESS;
-  const arbScaleF = Math.sqrt(clampScalar(arbF / DEFAULT_ARB_STIFFNESS, 0.25, 2.5));
-  const arbScaleR = Math.sqrt(clampScalar(arbR / DEFAULT_ARB_STIFFNESS, 0.25, 2.5));
+  const arbF = Number.isFinite(setup?.arbRateF) ? (setup!.arbRateF as number) : DEFAULT_ARB_RATE_F;
+  const arbR = Number.isFinite(setup?.arbRateR) ? (setup!.arbRateR as number) : DEFAULT_ARB_RATE_R;
+  const arbScaleF = Math.sqrt(clampScalar(arbF / DEFAULT_ARB_RATE_F, 0.25, 2.5));
+  const arbScaleR = Math.sqrt(clampScalar(arbR / DEFAULT_ARB_RATE_R, 0.25, 2.5));
 
   return {
     cornerRefTorqueNm: [
@@ -251,7 +278,8 @@ export interface TorsionBarShaderOptions {
   readonly stripeTexture?: unknown;
   readonly senseSigns?: readonly number[];
   readonly refTorqueNm?: readonly number[];
-  readonly spec?: Partial<SpecV3> | null;
+  readonly snapshot?: TrackGeometrySnapshot | null;
+  readonly dims?: Partial<CompiledChassisDimsV1> & { readonly dryMass?: number } | null;
   readonly setup?: Partial<TrackSetupRenderSnapshot> | null;
   readonly geometryTier?: GeometryTier;
   readonly lifecycle?: LifecycleTrackerLike | null;
@@ -274,7 +302,7 @@ export interface TorsionBarShader {
   setThermalEnabled(enabled: boolean): void;
   setReferenceTorque(corner: number, nm: number): void;
   updateReferenceParams(
-    spec?: Partial<SpecV3> | null,
+    dimsOrSnapshot?: BarReferenceDimsInput,
     setup?: Partial<TrackSetupRenderSnapshot> | null,
   ): void;
   setArbCommonModeRad(axle: number, rad: number): void;
@@ -291,7 +319,7 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
     );
   let activeGeometry = buildBarGeo(currentTier);
   const senseInit = Array.from({ length: BAR_INSTANCE_COUNT }, (_, i) => opts.senseSigns?.[i] ?? 1);
-  const dynParams = computeBarReferenceParams(opts.spec, opts.setup);
+  const dynParams = computeBarReferenceParams(opts.snapshot ?? opts.dims, opts.setup);
   const refInit = dynParams.cornerRefTorqueNm.map((v, i) => opts.refTorqueNm?.[i] ?? v);
   const twist = uniformArray(new Array(BAR_INSTANCE_COUNT).fill(0), 'float');
   const torque = uniformArray(new Array(BAR_INSTANCE_COUNT).fill(0), 'float');
@@ -389,10 +417,10 @@ export function createTorsionBarShader(opts: TorsionBarShaderOptions = {}): Tors
       if (corner >= 0 && corner < TORSION_BAR_COUNT && Number.isFinite(nm) && nm > 0) arrays.refTorqueNm.array[corner] = nm;
     },
     updateReferenceParams(
-      spec?: Partial<SpecV3> | null,
+      dimsOrSnapshot?: BarReferenceDimsInput,
       setup?: Partial<TrackSetupRenderSnapshot> | null,
     ): void {
-      const p = computeBarReferenceParams(spec, setup);
+      const p = computeBarReferenceParams(dimsOrSnapshot, setup);
       const rt = arrays.refTorqueNm.array;
       const rf = arrays.refForceN.array;
       for (let i = 0; i < TORSION_BAR_COUNT; i += 1) rt[i] = p.cornerRefTorqueNm[i]!;

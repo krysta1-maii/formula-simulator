@@ -3,9 +3,7 @@ import {
   CORE_FRAME_OFFSETS,
   FRAME_EXTENSION_OFFSETS,
   type FrameView,
-  type RigConfigV3,
   type TrackGeometrySnapshot,
-  type Venue,
 } from '@fs01/protocol';
 import type {
   BrakeGlowHook,
@@ -171,19 +169,6 @@ function copyTelemetryFromBuffers(
   out.aeroFlapRad[1] = extension[flap + 1] ?? 0;
 }
 
-function isRigConfigSource(
-  source: TrackGeometrySnapshot | RigConfigV3 | null | undefined,
-): source is RigConfigV3 {
-  return Boolean(
-    source
-      && typeof source === 'object'
-      && 'view' in source
-      && 'condition' in source
-      && source.view !== undefined
-      && source.condition !== undefined,
-  );
-}
-
 export class FxController implements FxControllerHandle {
   readonly root: Group;
 
@@ -227,7 +212,6 @@ export class FxController implements FxControllerHandle {
       frameSeq: 0,
       dtS: 0,
       seekDiscontinuity: false,
-      venue: 'rig',
       tireWidthF: 0.28,
       tireWidthR: 0.375,
       bodyQuatWxyz: t.bodyQuatWxyz,
@@ -270,11 +254,13 @@ export class FxController implements FxControllerHandle {
   setTrackGeometry(snapshot: TrackGeometrySnapshot): void {
     if (this.disposed) return;
     this.lockedGeometry = {
-      spec: { ...snapshot.spec },
+      dims: { ...snapshot.dims },
+      corners: snapshot.corners,
+      cartridges: snapshot.cartridges,
       setup: { ...snapshot.setup },
-      slope: snapshot.slope,
-      bank: snapshot.bank,
-      venue: snapshot.venue,
+      slopeDeg: snapshot.slopeDeg,
+      bankDeg: snapshot.bankDeg,
+      ...(snapshot.inputSnapshot !== undefined ? { inputSnapshot: snapshot.inputSnapshot } : {}),
     };
   }
 
@@ -301,17 +287,14 @@ export class FxController implements FxControllerHandle {
   update(
     frame: FrameView | FrameTelemetryInput,
     dtS: number,
-    geometryOrConfig?: TrackGeometrySnapshot | RigConfigV3 | null,
+    geometry?: TrackGeometrySnapshot | null,
     anchors?: CarFxAnchors,
     options?: FxUpdateOptions,
   ): void {
     if (this.disposed) return;
 
-    const isLegacyConfig = isRigConfigSource(geometryOrConfig);
     if (options?.view) {
       this.applyView(options.view);
-    } else if (isLegacyConfig) {
-      this.applyView(geometryOrConfig.view);
     }
 
     if (this.getActivePassCount() === 0) {
@@ -366,19 +349,12 @@ export class FxController implements FxControllerHandle {
     this.lastSimTime = simTime;
     this.lastFrameSeq = frameSeq;
 
-    const activeSpec =
-      geometryOrConfig && !isLegacyConfig
-        ? geometryOrConfig.spec
-        : (this.lockedGeometry?.spec ?? (isLegacyConfig ? geometryOrConfig.spec : null));
-    const activeVenue: Venue =
-      geometryOrConfig && !isLegacyConfig
-        ? geometryOrConfig.venue
-        : (this.lockedGeometry?.venue ?? (isLegacyConfig ? geometryOrConfig.condition.venue : 'rig'));
-    const wheelbase = activeSpec?.wheelbase ?? 3.4;
-    const trackFront = activeSpec?.trackFront ?? 1.6;
-    const trackRear = activeSpec?.trackRear ?? 1.51;
-    const tireWidthF = activeSpec?.tireWidthF ?? 0.28;
-    const tireWidthR = activeSpec?.tireWidthR ?? 0.375;
+    const activeDims = geometry?.dims ?? this.lockedGeometry?.dims ?? null;
+    const wheelbase = activeDims?.wheelbase ?? 3.4;
+    const trackFront = activeDims?.trackFront ?? 1.6;
+    const trackRear = activeDims?.trackRear ?? 1.51;
+    const tireWidthF = activeDims?.tireWidthF ?? 0.28;
+    const tireWidthR = activeDims?.tireWidthR ?? 0.375;
 
     if (this.brakeGlow.isEnabled) {
       this.brakeGlow.updateFromTemps(t.brakeDiscTempC);
@@ -399,7 +375,6 @@ export class FxController implements FxControllerHandle {
       inp.frameSeq = frameSeq;
       inp.dtS = simDt;
       inp.seekDiscontinuity = isDiscontinuity;
-      inp.venue = activeVenue;
       inp.tireWidthF = tireWidthF;
       inp.tireWidthR = tireWidthR;
       this.tireMarks.update(inp);

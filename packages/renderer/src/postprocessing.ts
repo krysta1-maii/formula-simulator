@@ -14,6 +14,7 @@ import {
 } from 'three/webgpu';
 import {
   attribute,
+  cameraPosition,
   clamp,
   convertToTexture,
   dot,
@@ -42,7 +43,7 @@ import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
-import type { GraphicsSettingsV1, QualityPreset, SpecV3, Venue, ViewV3 } from '@fs01/protocol';
+import type { CompiledChassisDimsV1, GraphicsSettingsV1, QualityPreset } from '@fs01/protocol';
 import type {
   ContactShadowUpdateOptions,
   LifecycleTrackerLike,
@@ -234,8 +235,6 @@ export function isolateTransparentMrtNormal<
 
 export interface SceneBackdropHandle {
   readonly backgroundNode: any;
-  readonly venueMixUniform: any;
-  setVenue(venue: Venue): void;
   dispose(): void;
 }
 
@@ -345,8 +344,7 @@ export function installOrthoBackgroundHook(renderer: any): () => void {
   };
 }
 
-export function createSceneBackgroundNode(_initialVenue: Venue = 'rig'): SceneBackdropHandle {
-  const venueMixUniform = uniform(0.0);
+export function createSceneBackgroundNode(): SceneBackdropHandle {
   const uvScreen = screenUV;
 
   const gradT = smoothstep(0.0, 1.0, uvScreen.y);
@@ -373,10 +371,6 @@ export function createSceneBackgroundNode(_initialVenue: Venue = 'rig'): SceneBa
 
   return {
     backgroundNode,
-    venueMixUniform,
-    setVenue(_venue: Venue): void {
-      venueMixUniform.value = 0.0;
-    },
     dispose(): void {
       if (typeof backgroundNode?.dispose === 'function') {
         backgroundNode.dispose();
@@ -415,7 +409,6 @@ export interface CreatePostProcessingOptions {
   readonly wheelbaseM?: number;
   readonly trackFrontM?: number;
   readonly trackRearM?: number;
-  readonly initialVenue?: Venue;
 }
 
 export function capDevicePixelRatio(dpr: number, preset: QualityPreset): number {
@@ -507,6 +500,7 @@ function createContactShadowRig(lifecycle: LifecycleTrackerLike | null) {
   const r2 = dot(centered, centered);
   const falloff = exp(r2.mul(-3.1)).mul(float(1.0).sub(smoothstep(0.22, 1.0, r2)));
   const instAlpha = attribute('aShadowAlpha', 'float');
+  const upperHemiGate = smoothstep(float(0.0), float(0.025), cameraPosition.y);
 
   const material = new MeshBasicNodeMaterial({
     transparent: true,
@@ -516,7 +510,7 @@ function createContactShadowRig(lifecycle: LifecycleTrackerLike | null) {
     polygonOffsetUnits: -1,
     toneMapped: false,
   });
-  material.colorNode = vec4(vec3(0.0, 0.0, 0.0), falloff.mul(instAlpha));
+  material.colorNode = vec4(vec3(0.0, 0.0, 0.0), falloff.mul(instAlpha).mul(upperHemiGate));
   isolateTransparentMrtNormal(material);
 
   const mesh = new InstancedMesh(geometry, material, instanceCount);
@@ -554,7 +548,7 @@ interface SavedMaterialPatch {
 }
 
 const PAD_MIN_ROAD_U_MM = 0.01;
-const RIG_PAD_TOP_Y = 0.004;
+const RIG_DATUM_Y = 0.0;
 
 interface EffectivePassConfig {
   readonly gtaoEnabled: boolean;
@@ -746,7 +740,7 @@ export function createPostProcessingPipeline(
     if (!scene || typeof scene !== 'object') return;
     if (scene.backgroundNode) return;
     if (!ownedBackdrop) {
-      ownedBackdrop = createSceneBackgroundNode('rig');
+      ownedBackdrop = createSceneBackgroundNode();
     }
     scene.backgroundNode = ownedBackdrop.backgroundNode;
     backdropScene = scene;
@@ -1341,22 +1335,22 @@ export function createPostProcessingPipeline(
     }
   }
 
-  function applySpecDims(spec: SpecV3 | null | undefined): void {
-    if (!spec) return;
-    if (Number.isFinite(spec.wheelRadius) && spec.wheelRadius > 0.05) {
-      currentWheelRadiusM = spec.wheelRadius;
+  function applyChassisDims(dims: Partial<CompiledChassisDimsV1> | null | undefined): void {
+    if (!dims) return;
+    if (typeof dims.wheelRadius === 'number' && Number.isFinite(dims.wheelRadius) && dims.wheelRadius > 0.05) {
+      currentWheelRadiusM = dims.wheelRadius;
     }
-    if (Number.isFinite(spec.tireWidthF) && spec.tireWidthF > 0.05) {
-      currentTireWidthF = spec.tireWidthF;
+    if (typeof dims.tireWidthF === 'number' && Number.isFinite(dims.tireWidthF) && dims.tireWidthF > 0.05) {
+      currentTireWidthF = dims.tireWidthF;
     }
-    if (Number.isFinite(spec.tireWidthR) && spec.tireWidthR > 0.05) {
-      currentTireWidthR = spec.tireWidthR;
+    if (typeof dims.tireWidthR === 'number' && Number.isFinite(dims.tireWidthR) && dims.tireWidthR > 0.05) {
+      currentTireWidthR = dims.tireWidthR;
     }
-    if (Number.isFinite(spec.wheelbase) && spec.wheelbase > 0.5) {
-      currentWheelbaseM = spec.wheelbase;
+    if (typeof dims.wheelbase === 'number' && Number.isFinite(dims.wheelbase) && dims.wheelbase > 0.5) {
+      currentWheelbaseM = dims.wheelbase;
     }
-    const tf = Number.isFinite(spec.trackFront) ? spec.trackFront : currentTrackMaxM;
-    const tr = Number.isFinite(spec.trackRear) ? spec.trackRear : currentTrackMaxM;
+    const tf = typeof dims.trackFront === 'number' && Number.isFinite(dims.trackFront) ? dims.trackFront : currentTrackMaxM;
+    const tr = typeof dims.trackRear === 'number' && Number.isFinite(dims.trackRear) ? dims.trackRear : currentTrackMaxM;
     currentTrackMaxM = Math.max(0.8, tf, tr);
   }
 
@@ -1451,26 +1445,19 @@ export function createPostProcessingPipeline(
       materialsDirty = true;
     },
 
-    setVenue(_venue: Venue): void {
+    updateDims(dims: Partial<CompiledChassisDimsV1>): void {
       if (disposed) return;
-      ownedBackdrop?.setVenue('rig');
-    },
-
-    updateDims(spec: SpecV3): void {
-      if (disposed) return;
-      applySpecDims(spec);
+      applyChassisDims(dims);
     },
 
     updateContactShadows(
       core: Float64Array,
-      view: Pick<ViewV3, 'showTires'> | { readonly showTires?: boolean },
-      _venue: Venue,
+      view: { readonly showTires?: boolean },
       updateOpts?: ContactShadowUpdateOptions,
     ): void {
       if (disposed) return;
-      ownedBackdrop?.setVenue('rig');
-      if (updateOpts?.spec) {
-        applySpecDims(updateOpts.spec);
+      if (updateOpts?.dims) {
+        applyChassisDims(updateOpts.dims);
       }
 
       const showShadows = currentPassConfig.contactShadowsEnabled && view.showTires !== false;
@@ -1503,7 +1490,7 @@ export function createPostProcessingPipeline(
         typeof updateOpts?.steerRad === 'number' && Number.isFinite(updateOpts.steerRad)
           ? updateOpts.steerRad
           : 0;
-      const baseFloorY = RIG_PAD_TOP_Y;
+      const baseFloorY = RIG_DATUM_Y;
 
       for (let i = 0; i < 4; i += 1) {
         const cx = core[cOff + i * 3] ?? 0;
@@ -1523,9 +1510,9 @@ export function createPostProcessingPipeline(
         const shakerActive = Math.abs(roadUMm) > PAD_MIN_ROAD_U_MM;
         const clampedContactY = Math.max(-0.045, Math.min(0.08, effectiveContactY));
         const surfaceY = shakerActive
-          ? 0.008 + clampedContactY
+          ? 0.002 + clampedContactY
           : Math.max(effectiveContactY, baseFloorY);
-        const shadowY = shakerActive ? surfaceY + 0.003 : surfaceY + 0.006;
+        const shadowY = surfaceY + 0.0025;
 
         const state = computeWheelContactShadow(
           loadN,
@@ -1579,7 +1566,7 @@ export function createPostProcessingPipeline(
       const closeness = Number.isFinite(avgRh)
         ? Math.min(1, Math.max(0, 1 - (avgRh - 18) / 70))
         : 0.5;
-      const underbodyY = RIG_PAD_TOP_Y + 0.005;
+      const underbodyY = RIG_DATUM_Y + 0.002;
 
       contactShadowRig.alphaArray[4] = 0.42 + 0.24 * closeness;
       dummyPos.set(core[bOff] ?? 0, underbodyY, core[bOff + 2] ?? 0);

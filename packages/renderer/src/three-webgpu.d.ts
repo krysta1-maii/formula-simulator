@@ -1645,6 +1645,9 @@ declare module 'three/tsl' {
   export function renderOutput(node: TSLInput, toneMapping?: number, outputColorSpace?: string): TSLNode;
 
   export function abs(x: TSLInput): TSLNode;
+  export function fwidth(x: TSLInput): TSLNode;
+  export function dFdx(x: TSLInput): TSLNode;
+  export function dFdy(x: TSLInput): TSLNode;
   export function sign(x: TSLInput): TSLNode;
   export function floor(x: TSLInput): TSLNode;
   export function ceil(x: TSLInput): TSLNode;
@@ -1692,6 +1695,7 @@ declare module 'three/tsl' {
   export const cameraNear: TSLNode;
   export const cameraFar: TSLNode;
   export const instanceIndex: TSLNode;
+  export const frontFacing: TSLNode;
   export const materialEnvRotation: TSLNode;
   export const output: TSLNode;
 }

@@ -7,20 +7,31 @@ import { GLTFLoader } from 'three/addons/loaders/GLTFLoader.js';
 import { MeshoptDecoder } from 'three/addons/libs/meshopt_decoder.module.js';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  validateCondition,
-  validateInput,
-  validateRigConfig,
-  validateSetup,
-  validateSpec,
-  validateView,
+  CAMERA_ANCHOR_IDS,
+  CAMERA_ANCHOR_SPECS,
+  CAMERA_BOUNDS,
+  createDefaultDisplayPreferences,
+  createDefaultPhysicsInputV1,
+  createDefaultSceneOverlays,
+  validateCameraPoseSnapshot,
+  validateDisplayPreferences,
+  validatePhysicsInput,
+  validateSceneOverlays,
+  validateTrackGeometrySnapshot,
 } from '@fs01/protocol';
 import {
-  DEFAULT_RIG_CONFIG,
+  CAMERA_FAR,
+  CAMERA_MAX_ZOOM,
+  CAMERA_MIN_ZOOM,
+  CAMERA_NEAR,
+  CAMERA_PHI_MAX,
+  CAMERA_PHI_MIN,
   EXPECTED_TEXTURE_NAMES,
   SOLVER_FLAG_FINITE,
   applyManifestTextureMetadata,
   computeBackgroundSphereScale,
   createCameraController,
+  createDefaultTrackGeometrySnapshot,
   createLifecycleTracker,
   createPostProcessingPipeline,
   createSceneLights,
@@ -37,6 +48,7 @@ import {
   resolveBackendSelection,
   resolveLocalAssetUrl,
   sampleStudioEnvCpu,
+  translateTrackGeometrySnapshotForDims,
   validateManifestV1,
   verifyStudioEnvLuminance,
   RendererEngine,
@@ -157,70 +169,106 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     });
   });
 
-  it('supports presets 1-5 (ortho/persp), 4 internal cutaway follow cameras, followOrbit & chase', () => {
-    const changes: string[] = [];
+  it('supports all 14 named anchors (6 standard incl. bottom + 8 macro), full-sphere polar range, 3-state alignment, 3-layer pruning, and 0x0 viewport freeze', () => {
+    const reasons: string[] = [];
     const cam = createCameraController({
       width: 1280,
       height: 720,
-      reducedMotion: true,
-      onChange: (r) => changes.push(r),
+      reducedMotion: false,
+      onPoseChange: (_snap, reason) => reasons.push(reason),
     });
 
-    expect(cam.preset).toBe('threeQuarter');
+    expect(CAMERA_ANCHOR_IDS.length).toBe(14);
+    expect(cam.getAnchorAlignment('threeQuarter')).toBe('aligned');
     expect(cam.projection).toBe('perspective');
-    expect(cam.mode).toBe('preset');
+    expect(cam.camera.near).toBeCloseTo(CAMERA_NEAR, 6);
+    expect(cam.camera.far).toBeCloseTo(CAMERA_FAR, 6);
 
-    cam.setPreset('side', { immediate: true });
-    expect(cam.projection).toBe('orthographic');
-    expect(cam.camera.isOrthographicCamera).toBe(true);
+    for (const anchorId of CAMERA_ANCHOR_IDS) {
+      cam.driveToAnchor(anchorId, { immediate: true });
+      const spec = CAMERA_ANCHOR_SPECS[anchorId];
+      expect(cam.projection).toBe(spec.projection);
+      expect(cam.camera.isOrthographicCamera).toBe(spec.projection === 'orthographic');
+      expect(cam.getAnchorAlignment(anchorId)).toBe('aligned');
+    }
 
-    cam.setPreset('front', { immediate: true });
-    expect(cam.projection).toBe('orthographic');
-    cam.setPreset('rear', { immediate: true });
-    expect(cam.projection).toBe('orthographic');
-    cam.setPreset('top', { immediate: true });
-    expect(cam.projection).toBe('orthographic');
-    expect(cam.getSnapshot().phi).toBeCloseTo(0.002, 5);
+    cam.driveToAnchor('bottom', { immediate: true });
+    const bottomSnap = cam.getSnapshot();
+    expect(bottomSnap.current.projection).toBe('orthographic');
+    expect(bottomSnap.current.phi).toBeCloseTo(CAMERA_PHI_MAX, 5);
+    expect(bottomSnap.position[1]).toBeLessThan(0);
+
+    cam.driveToAnchor('macroUnderfloorDiffuser', { immediate: true });
+    expect(cam.getSnapshot().current.phi).toBeGreaterThan(Math.PI / 2);
+    expect(cam.getSnapshot().position[1]).toBeLessThan(0);
+
+    cam.driveToAnchor('threeQuarter', { immediate: true });
+    cam.driveToAnchor('side', { immediate: false });
+    expect(cam.getAnchorAlignment('side')).toBe('transitioning');
+    expect(cam.getAnchorAlignment('threeQuarter')).toBe('idle');
+    cam.update(0.3);
+    expect(cam.getAnchorAlignment('side')).toBe('transitioning');
+    cam.setDragging(true);
+    expect(cam.getAnchorAlignment('side')).toBe('idle');
+    cam.setDragging(false);
+
+    cam.driveToAnchor('rear', { immediate: false });
+    expect(cam.getAnchorAlignment('rear')).toBe('transitioning');
+    cam.update(0.9);
+    expect(cam.getAnchorAlignment('rear')).toBe('aligned');
+    expect(reasons).toContain('settled');
+
+    cam.setProjection('perspective');
+    expect(cam.getAnchorAlignment('rear')).toBe('idle');
+
+    cam.orbitBy(4 * Math.PI + 0.5, 10);
+    cam.update(2.0);
+    const orbitSnap = cam.getSnapshot();
+    expect(orbitSnap.current.theta).toBeGreaterThan(-Math.PI);
+    expect(orbitSnap.current.theta).toBeLessThanOrEqual(Math.PI);
+    expect(orbitSnap.current.phi).toBeCloseTo(CAMERA_PHI_MAX, 5);
+
+    cam.orbitBy(0, -10);
+    cam.update(2.0);
+    expect(cam.getSnapshot().current.phi).toBeCloseTo(CAMERA_PHI_MIN, 5);
+
+    cam.zoomBy(100);
+    cam.update(2.0);
+    expect(cam.getSnapshot().current.zoom).toBeCloseTo(CAMERA_MAX_ZOOM, 5);
+    cam.zoomBy(0.001);
+    cam.update(2.0);
+    expect(cam.getSnapshot().current.zoom).toBeCloseTo(CAMERA_MIN_ZOOM, 5);
+
+    cam.panBy(-1e6, 1e6);
+    cam.update(2.0);
+    const clampedTarget = cam.getSnapshot().current.target;
+    expect(clampedTarget[0]).toBeGreaterThanOrEqual(CAMERA_BOUNDS.targetMin[0] - 1e-6);
+    expect(clampedTarget[0]).toBeLessThanOrEqual(CAMERA_BOUNDS.targetMax[0] + 1e-6);
+    expect(clampedTarget[1]).toBeGreaterThanOrEqual(CAMERA_BOUNDS.targetMin[1] - 1e-6);
+    expect(clampedTarget[1]).toBeLessThanOrEqual(CAMERA_BOUNDS.targetMax[1] + 1e-6);
+    expect(clampedTarget[2]).toBeGreaterThanOrEqual(CAMERA_BOUNDS.targetMin[2] - 1e-6);
+    expect(clampedTarget[2]).toBeLessThanOrEqual(CAMERA_BOUNDS.targetMax[2] + 1e-6);
+
+    cam.driveToAnchor('threeQuarter', { immediate: true });
+    const beforeZeroResize = cam.getSnapshot();
+    cam.setViewportSize(0, 0);
+    cam.setViewportSize(1280, 0);
+    cam.setViewportSize(0, 720);
+    cam.setSafeArea({ left: 0, top: 0, width: 0, height: 0 });
+    expect(cam.getSnapshot()).toEqual(beforeZeroResize);
+    expect(cam.getSafeArea()).toEqual({ left: 0, top: 0, width: 1280, height: 720 });
 
     cam.setMechanicsAnchors({
-      steeringPoint: [1.72, 0.34, 0],
-      diffPoint: [-1.8, 0.28, 0],
-      arbFront: [1.65, 0.4, 0],
-      arbRear: [-1.45, 0.27, 0],
+      frontAxleX: 1.85,
+      rearAxleX: -1.85,
     });
-    cam.setPreset('inspectSteering', { immediate: true });
-    expect(cam.projection).toBe('perspective');
-    expect(cam.getSnapshot().target[0]).toBeCloseTo(1.72, 5);
+    const shiftedFront = cam.resolveAnchorPose('macroFrontOutboard');
+    const shiftedRear = cam.resolveAnchorPose('macroRearOutboard');
+    expect(shiftedFront.target[0]).toBeCloseTo(CAMERA_ANCHOR_SPECS.macroFrontOutboard.target[0] + 0.15, 5);
+    expect(shiftedRear.target[0]).toBeCloseTo(CAMERA_ANCHOR_SPECS.macroRearOutboard.target[0] - 0.15, 5);
 
-    cam.setPreset('inspectDrivetrain', { immediate: true });
-    expect(cam.getSnapshot().target[0]).toBeCloseTo(-1.72, 5);
-
-    cam.setPreset('inspectArb', { immediate: true });
-    expect(cam.getSnapshot().target[0]).toBeCloseTo(1.575, 5);
-
-    cam.setPreset('inspectArbRear', { immediate: true });
-    expect(cam.getSnapshot().target[0]).toBeCloseTo(-1.515, 5);
-
-    cam.setCarPose([10, 0.55, -4], Math.PI / 4);
-    cam.setMode('followOrbit', { immediate: true });
-    expect(cam.mode).toBe('preset');
-    expect(cam.getSnapshot().headingLocked).toBe(false);
-
-    cam.setMode('chase', { immediate: true });
-    expect(cam.mode).toBe('preset');
-    expect(cam.getSnapshot().headingLocked).toBe(false);
-
-    cam.setVenue('provingGround');
-    cam.setPreset('side', { immediate: true });
-    expect(cam.getSnapshot().headingLocked).toBe(false);
-    cam.setCarPose([20, 0.55, 5], 0.5);
-    cam.update(0.016);
-    expect(Math.abs(cam.getSnapshot().target[0])).toBeLessThanOrEqual(4.2);
-
-    cam.orbitBy(0.2, -0.1);
-    expect(cam.preset).toBeNull();
     cam.setSafeArea({ left: 100, top: 40, width: 1000, height: 600 });
-    expect(changes.length).toBeGreaterThan(3);
+    expect(reasons.length).toBeGreaterThan(5);
 
     cam.dispose();
   });
@@ -430,19 +478,14 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const statsNormal = await engine.renderFrame(
       { frameSeq: 1, simTime: 0.01, core, extension: ext },
       0.016,
-      DEFAULT_RIG_CONFIG,
     );
     expect(statsNormal.backend).toBe('webgl2');
     expect(engine.getVisibleDrawCallCount()).toBeLessThanOrEqual(28);
 
-    const xrayConfig = {
-      ...DEFAULT_RIG_CONFIG,
-      view: { ...DEFAULT_RIG_CONFIG.view, xray: true },
-    };
+    engine.setSceneOverlays({ opaqueBody: false });
     await engine.renderFrame(
       { frameSeq: 2, simTime: 0.02, core, extension: ext },
       0.016,
-      xrayConfig,
     );
     expect(engine.getVisibleDrawCallCount()).toBeLessThanOrEqual(28);
 
@@ -566,89 +609,23 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     }
   });
 
-  it('aligns DEFAULT_RIG_CONFIG with frozen contract §2.1-§2.5 and passes all protocol validators', () => {
-    expect(validateSpec(DEFAULT_RIG_CONFIG.spec)).toBe(DEFAULT_RIG_CONFIG.spec);
-    expect(validateSetup(DEFAULT_RIG_CONFIG.setup)).toBe(DEFAULT_RIG_CONFIG.setup);
-    expect(validateCondition(DEFAULT_RIG_CONFIG.condition)).toBe(DEFAULT_RIG_CONFIG.condition);
-    expect(validateInput(DEFAULT_RIG_CONFIG.input)).toBe(DEFAULT_RIG_CONFIG.input);
-    expect(validateView(DEFAULT_RIG_CONFIG.view)).toBe(DEFAULT_RIG_CONFIG.view);
-    expect(validateRigConfig(DEFAULT_RIG_CONFIG)).toBe(DEFAULT_RIG_CONFIG);
-
-    expect(DEFAULT_RIG_CONFIG).toEqual({
-      spec: {
-        chassisPreset: 'modern',
-        wheelbase: 3.40,
-        trackFront: 1.60,
-        trackRear: 1.51,
-        wheelRadius: 0.355,
-        tireWidthF: 0.280,
-        tireWidthR: 0.375,
-        dryMass: 798,
-        inertiaScale: 1.00,
-        maxDriveTorque: 4200,
-        maxBrakeTorque: 14000,
-        aeroRefClA: 3.60,
-        aeroRefCdA: 1.10,
-      },
-      setup: {
-        fuelMass: 0,
-        frontWeightPct: 45.5,
-        cgHeight: 0.30,
-        cgLateral: 0.00,
-        wheelRateF: 140,
-        wheelRateR: 160,
-        dampingF: 0.35,
-        dampingR: 0.38,
-        arbFront: 60,
-        arbRear: 60,
-        rideHeightF: 30,
-        rideHeightR: 45,
-        bumpStopGapF: 50,
-        bumpStopGapR: 55,
-        tireCompound: 'C3',
-        brakeBias: 56,
-        aeroLevel: 65,
-        aeroBalance: 44.0,
-      },
-      condition: {
-        venue: 'rig',
-        regime: 'static',
-        slope: 0,
-        bank: 0,
-        surfaceGrip: 1.40,
-        speedKph: 0,
-        targetLatG: 0,
-        turnRadiusM: 0,
-        speedHold: false,
-      },
-      input: {
-        steerDeg: 0,
-        steerHold: true,
-        throttle: 0,
-        brake: 0,
-        excitationLoop: false,
-        excitation: null,
-      },
-      view: {
-        units: 'N',
-        xray: false,
-        showLoads: true,
-        showTireForces: true,
-        showAeroCoP: true,
-        showCG: true,
-        showLabels: false,
-        showParts: true,
-        showTires: true,
-        cameraMode: 'preset',
-        playbackRate: 1,
-        renderBackend: 'auto',
-        qualityPreset: 'balanced',
-        showBrakeGlow: true,
-        showSparks: true,
-        showTireMarks: true,
-        showAeroFlow: true,
-      },
-    });
+  it('compiles default TrackGeometrySnapshot from validated PhysicsInputV1 and passes protocol snapshot/overlay validators', () => {
+    const input = createDefaultPhysicsInputV1();
+    expect(validatePhysicsInput(input)).toBe(input);
+    const snap = createDefaultTrackGeometrySnapshot();
+    expect(validateTrackGeometrySnapshot(snap)).toBe(snap);
+    expect(snap.dims.wheelbase).toBeCloseTo(3.4, 6);
+    expect(snap.dims.trackFront).toBeCloseTo(1.6, 6);
+    expect(snap.dims.trackRear).toBeCloseTo(1.51, 6);
+    expect(snap.corners.length).toBe(4);
+    expect(snap.cartridges.length).toBe(2);
+    const overlays = createDefaultSceneOverlays();
+    expect(validateSceneOverlays(overlays)).toBe(overlays);
+    const prefs = createDefaultDisplayPreferences();
+    expect(validateDisplayPreferences(prefs)).toBe(prefs);
+    const cam = createCameraController({ width: 1280, height: 720 });
+    expect(validateCameraPoseSnapshot(cam.getSnapshot())).toBeTruthy();
+    cam.dispose();
   });
 
   it('tracks single-frame info.render.drawCalls (not cumulative calls) and splits main/shadow/postprocessing counts', async () => {
@@ -720,8 +697,8 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       engine.roadGroup.add(m);
     }
 
-    const s1 = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
-    const s2 = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+    const s1 = await engine.renderFrame(null, 1 / 60);
+    const s2 = await engine.renderFrame(null, 1 / 60);
 
     expect(resetCount).toBe(2);
     expect(s1.drawCalls).toBe(25);
@@ -1029,7 +1006,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     envTex.dispose();
   });
 
-  it('extracts body yaw with correct sign, rotates roadGroup for slope/bank, follows provingGround shadow, auto-syncs config & guards non-finite frames', async () => {
+  it('extracts body yaw with correct sign, rotates roadGroup for slope/bank, follows rig shadow, updates track geometry & guards non-finite frames', async () => {
     const euler = new THREE.Euler(0.18, 0.65, -0.14, 'YXZ');
     const q = new THREE.Quaternion().setFromEuler(euler);
     const fwd = new THREE.Vector3(1, 0, 0).applyQuaternion(q);
@@ -1097,6 +1074,11 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       autoAssemble: false,
     });
 
+    const defaultSnap = createDefaultTrackGeometrySnapshot();
+    let mockSnap = defaultSnap;
+    const setTrackGeometrySpy = vi.fn((next: any) => {
+      mockSnap = next;
+    });
     const updateDimsSpy = vi.fn();
     const applyViewSpy = vi.fn();
     const applyFrameSpy = vi.fn();
@@ -1107,6 +1089,8 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
         deformHooks: {} as any,
         fxAnchors: {} as any,
         updateDims: updateDimsSpy,
+        setTrackGeometry: setTrackGeometrySpy,
+        getTrackGeometry: () => mockSnap,
         applyFrame: applyFrameSpy,
         applyView: applyViewSpy,
         getDrawCallEstimate: () => ({ normal: 1, xray: 1, breakdown: {} }),
@@ -1121,16 +1105,15 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     });
     const camUpdateSpy = vi.spyOn(engine.cameraController, 'update');
 
-    const slopedConfig = {
-      ...DEFAULT_RIG_CONFIG,
-      spec: { ...DEFAULT_RIG_CONFIG.spec, wheelbase: 3.65 },
-      condition: {
-        ...DEFAULT_RIG_CONFIG.condition,
-        venue: 'provingGround' as const,
-        slope: 8,
-        bank: -5,
-      },
-      view: { ...DEFAULT_RIG_CONFIG.view, xray: true, cameraMode: 'chase' as const },
+    const slopedGeom = {
+      ...translateTrackGeometrySnapshotForDims(defaultSnap, {
+        ...defaultSnap.dims,
+        wheelbase: 3.65,
+        frontAxleX: 1.825,
+        rearAxleX: -1.825,
+      }),
+      slopeDeg: 8,
+      bankDeg: -5,
     };
 
     const frame1Core = new Float64Array(144);
@@ -1140,10 +1123,11 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     frame1Core[7] = -45;
     frame1Core[8] = 1;
 
+    engine.setSceneOverlays({ opaqueBody: false });
     await engine.renderFrame(
       { frameSeq: 1, simTime: 1.0, core: frame1Core, extension: new Float64Array(30) },
       0.016,
-      slopedConfig,
+      { trackGeometry: slopedGeom },
     );
 
     const expectedRoadQ = new THREE.Quaternion()
@@ -1151,7 +1135,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       .multiply(new THREE.Quaternion().setFromAxisAngle(new THREE.Vector3(1, 0, 0), (-5 * Math.PI) / 180));
     expect(engine.roadGroup.quaternion.angleTo(expectedRoadQ)).toBeLessThan(1e-6);
 
-    expect(updateDimsSpy).toHaveBeenCalledTimes(1);
+    expect(setTrackGeometrySpy).toHaveBeenCalledTimes(1);
     expect(applyViewSpy).toHaveBeenCalledTimes(1);
 
     const keyLight = engine.getSceneLights()!.key;
@@ -1167,22 +1151,24 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     await engine.renderFrame(
       { frameSeq: 2, simTime: 1.05, core: frame1Core, extension: new Float64Array(30) },
       0.016,
-      slopedConfig,
     );
-    expect(camUpdateSpy).toHaveBeenLastCalledWith(0.016, expect.closeTo(0.05, 6));
+    expect(camUpdateSpy).toHaveBeenLastCalledWith(0.016);
     expect(applyFrameSpy).toHaveBeenCalledTimes(2);
 
     await engine.renderFrame(
       { frameSeq: 3, simTime: 1.1, core: badFlagCore, extension: new Float64Array(30) },
       0.016,
-      slopedConfig,
     );
     expect(applyFrameSpy).toHaveBeenCalledTimes(2);
     const snap = engine.cameraController.getSnapshot();
     expect(snap.position.every(Number.isFinite)).toBe(true);
-    expect(snap.target.every(Number.isFinite)).toBe(true);
+    expect(snap.current.target.every(Number.isFinite)).toBe(true);
 
-    await engine.renderFrame(null, 0.016, DEFAULT_RIG_CONFIG);
+    engine.resize(0, 0);
+    expect(engine.getViewportSize()).toEqual({ width: 1280, height: 720 });
+    expect(engine.cameraController.getSnapshot().current.zoom).toBeCloseTo(snap.current.zoom, 9);
+
+    await engine.renderFrame(null, 0.016, { trackGeometry: defaultSnap });
     expect(keyLight.target.position.x).toBeCloseTo(0, 6);
     expect(keyLight.target.position.y).toBeCloseTo(0.3, 6);
     expect(keyLight.target.position.z).toBeCloseTo(0, 6);
@@ -1194,16 +1180,16 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     envTex.dispose();
   });
 
-  it('camera preserves safeArea across setViewportSize, keeps stable camera ref across persp/ortho, filters elevation chatter, and supports zoomAt + drag chase-pause', () => {
+  it('camera preserves safeArea across setViewportSize, keeps stable camera ref across persp/ortho, maintains WebGPU NDC, and handles zoomAt & NaN safely', () => {
     const cam = createCameraController({ width: 1280, height: 720, reducedMotion: false });
     const initialCameraRef = cam.camera;
 
-    cam.setPreset('side', { immediate: true });
+    cam.driveToAnchor('side', { immediate: true });
     expect(cam.camera).toBe(initialCameraRef);
     expect(cam.camera.isOrthographicCamera).toBe(true);
     expect(cam.camera.isPerspectiveCamera).toBe(false);
 
-    cam.setPreset('threeQuarter', { immediate: true });
+    cam.driveToAnchor('threeQuarter', { immediate: true });
     expect(cam.camera).toBe(initialCameraRef);
     expect(cam.camera.isPerspectiveCamera).toBe(true);
     expect(cam.camera.isOrthographicCamera).toBe(false);
@@ -1233,55 +1219,39 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     cam.update(1 / 60);
     assertWebGpuPerspNdc();
 
-    cam.setPreset('side', { immediate: true });
+    cam.driveToAnchor('side', { immediate: true });
     expect(cam.camera).toBe(initialCameraRef);
     assertWebGpuOrthoNdc();
     cam.camera.updateProjectionMatrix();
     assertWebGpuOrthoNdc();
     cam.setViewportSize(1280, 720);
     assertWebGpuOrthoNdc();
-    cam.setVenue('provingGround');
-    assertWebGpuOrthoNdc();
     cam.update(1 / 60);
     assertWebGpuOrthoNdc();
-    cam.setVenue('rig');
-    cam.setPreset('threeQuarter', { immediate: true });
+    cam.driveToAnchor('threeQuarter', { immediate: true });
     assertWebGpuPerspNdc();
 
     cam.setSafeArea({ left: 100, top: 40, width: 1000, height: 600 });
     cam.setViewportSize(1480, 820);
     expect(cam.getSafeArea()).toEqual({ left: 100, top: 40, width: 1200, height: 700 });
 
-    cam.setCarPose([5, 0.55, 0], 0);
-    cam.setMode('followOrbit', { immediate: true });
-    let maxDevY = 0;
-    for (let i = 0; i < 30; i += 1) {
-      const bounceY = 0.55 + (i % 2 === 0 ? 0.08 : -0.08);
-      cam.setCarPose([5 + i * 0.2, bounceY, 0], 0);
-      cam.update(1 / 60);
-      maxDevY = Math.max(maxDevY, Math.abs(cam.getSnapshot().target[1] - 0.55));
-    }
-    expect(maxDevY).toBeLessThan(0.01);
-
-    cam.setCarPose([0, 0.55, 0], 0);
-    cam.setMode('chase', { immediate: true });
-    const thetaBefore = cam.getSnapshot().theta;
+    const thetaBefore = cam.getSnapshot().current.theta;
     cam.setDragging(true);
     expect(cam.dragging).toBe(true);
     cam.setCarPose([1, 0.55, 0], 1.0);
-    cam.update(0.1, 0.1);
-    expect(cam.getSnapshot().theta).toBeCloseTo(thetaBefore, 5);
+    cam.update(0.1);
+    expect(cam.getSnapshot().current.theta).toBeCloseTo(thetaBefore, 5);
 
     cam.setDragging(false);
     expect(cam.dragging).toBe(false);
-    cam.update(0.2, 0.2);
-    expect(cam.getSnapshot().theta).toBeCloseTo(thetaBefore, 5);
+    cam.update(0.2);
+    expect(cam.getSnapshot().current.theta).toBeCloseTo(thetaBefore, 5);
 
-    cam.setPreset('threeQuarter', { immediate: true });
-    const [bx, by, bz] = cam.getSnapshot().target;
+    cam.driveToAnchor('threeQuarter', { immediate: true });
+    const [bx, by, bz] = cam.getSnapshot().current.target;
     cam.zoomAt(1100, 360, 0.65);
     cam.update(0.5);
-    const [ax, ay, az] = cam.getSnapshot().target;
+    const [ax, ay, az] = cam.getSnapshot().current.target;
     expect(Math.hypot(ax - bx, ay - by, az - bz)).toBeGreaterThan(0.05);
 
     cam.setCarPose([Number.NaN, Number.POSITIVE_INFINITY, 0], Number.NaN);
@@ -1289,13 +1259,13 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     cam.zoomBy(Number.NaN);
     cam.zoomAt(Number.NaN, 100, 0.8);
     cam.panBy(Number.POSITIVE_INFINITY, Number.NaN);
-    cam.update(Number.NaN, Number.NaN);
+    cam.update(Number.NaN);
     const safeSnap = cam.getSnapshot();
     expect(safeSnap.position.every(Number.isFinite)).toBe(true);
-    expect(safeSnap.target.every(Number.isFinite)).toBe(true);
-    expect(Number.isFinite(safeSnap.theta)).toBe(true);
-    expect(Number.isFinite(safeSnap.phi)).toBe(true);
-    expect(Number.isFinite(safeSnap.zoom)).toBe(true);
+    expect(safeSnap.current.target.every(Number.isFinite)).toBe(true);
+    expect(Number.isFinite(safeSnap.current.theta)).toBe(true);
+    expect(Number.isFinite(safeSnap.current.phi)).toBe(true);
+    expect(Number.isFinite(safeSnap.current.zoom)).toBe(true);
 
     cam.dispose();
   });
@@ -1458,10 +1428,8 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const ultraPasses = engine.getPostProcessing()!.getPassCount!();
     expect(ultraPasses).toBe(balPasses);
 
-    const stats = await engine.renderFrame(null, 1 / 60, {
-      ...DEFAULT_RIG_CONFIG,
-      view: { ...DEFAULT_RIG_CONFIG.view, qualityPreset: 'balanced' },
-    });
+    engine.setQualityPreset('balanced');
+    const stats = await engine.renderFrame(null, 1 / 60);
     expect(stats.shadowDrawCalls).toBeGreaterThan(0);
     expect(stats.postProcessingPasses).toBeGreaterThan(10);
     expect(stats.mainSceneDrawCalls).toBeLessThanOrEqual(28);
@@ -1471,14 +1439,14 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(disposeSpy).toHaveBeenCalledTimes(1);
     expect(engine.lifecycle.getStats().leakCount).toBe(0);
 
-    await expect(engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG)).rejects.toThrow(
+    await expect(engine.renderFrame(null, 1 / 60)).rejects.toThrow(
       'RendererEngine is disposed',
     );
     await expect(engine.setRenderBackend('webgl2')).rejects.toThrow('RendererEngine is disposed');
     expect(() => engine.setQualityPreset('performance')).not.toThrow();
     expect(() => engine.resize(640, 360, 1)).not.toThrow();
-    expect(() => engine.applyConfig(DEFAULT_RIG_CONFIG)).not.toThrow();
-    expect(() => engine.applyView(DEFAULT_RIG_CONFIG.view)).not.toThrow();
+    expect(() => engine.setSceneOverlays({ opaqueBody: false })).not.toThrow();
+    expect(() => engine.setTrackGeometry(createDefaultTrackGeometrySnapshot())).not.toThrow();
 
     realAssets.dispose();
   });
@@ -1665,12 +1633,12 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(engine.isContextLost()).toBe(true);
       expect(engine.getContextRecoveryState().lastLossReason).toBe('Simulated GPU reset');
 
-      const lostStats = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      const lostStats = await engine.renderFrame(null, 1 / 60);
       expect(first.renderSpy).not.toHaveBeenCalled();
       expect(lostStats.drawCalls).toBe(0);
 
       first.domElement.dispatch('webglcontextrestored');
-      const restoredStats = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      const restoredStats = await engine.renderFrame(null, 1 / 60);
       expect(created.length).toBe(2);
       const second = created[1]!;
 
@@ -1811,7 +1779,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(engine.isContextLost()).toBe(false);
       expect(engine.getContextRecoveryState().recoveryCount).toBe(0);
       expect(engine.getRenderer()).toBe(first.renderer);
-      await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      await engine.renderFrame(null, 1 / 60);
       expect(first.renderSpy).toHaveBeenCalledTimes(1);
 
       failWebGpuInit = true;
@@ -1823,7 +1791,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
         }),
       ).not.toThrow();
 
-      const recoveredStats = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      const recoveredStats = await engine.renderFrame(null, 1 / 60);
       expect(engine.backend).toBe('webgl2');
       expect(engine.isContextLost()).toBe(false);
       expect(engine.getContextRecoveryState().recoveryCount).toBe(1);
@@ -1843,14 +1811,14 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       const webgpuAfterSwitch = engine.getRenderer();
 
       webgpuAfterSwitch.onDeviceLost({ api: 'WebGPU', reason: 'unknown', message: 'Transient reset 1' });
-      await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      await engine.renderFrame(null, 1 / 60);
       expect(engine.backend).toBe('webgpu');
       expect(engine.getRenderer()).not.toBe(webgpuAfterSwitch);
       expect(engine.getContextRecoveryState().recoveryCount).toBe(2);
 
       const secondWebgpu = engine.getRenderer();
       secondWebgpu.onDeviceLost({ api: 'WebGPU', reason: 'unknown', message: 'Transient reset 2' });
-      await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      await engine.renderFrame(null, 1 / 60);
       expect(engine.backend).toBe('webgl2');
       expect(engine.isContextLost()).toBe(false);
       expect(engine.getContextRecoveryState().recoveryCount).toBe(3);
@@ -1858,7 +1826,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
       expect(await engine.setRenderBackend('webgpu')).toBe('webgpu');
       failAllInits = true;
       engine.getRenderer().onDeviceLost({ api: 'WebGPU', reason: 'unknown', message: 'Total GPU failure' });
-      const safeStats = await engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      const safeStats = await engine.renderFrame(null, 1 / 60);
       expect(engine.isContextLost()).toBe(true);
       expect(safeStats.drawCalls).toBe(0);
 
@@ -1884,62 +1852,43 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     }
   });
 
-  it('keeps camera anchored cleanly within rig envelope even when provingGround shim or far car poses are supplied', () => {
+  it('keeps camera target strictly inside compact vehicle envelope and settles macro anchor flights cleanly', () => {
     const cam = createCameraController({ width: 1280, height: 720, reducedMotion: false });
 
-    cam.setVenue('provingGround');
-    cam.setPreset('front', { immediate: true });
+    cam.driveToAnchor('front', { immediate: true });
     cam.setCarPose([320, 0.55, 18], 0.35);
     cam.update(0.1);
-    cam.panBy(120, -40);
-    cam.update(0.2);
-    expect(Math.abs(cam.getSnapshot().target[0])).toBeLessThanOrEqual(4.2);
-    expect(Math.abs(cam.getSnapshot().target[2])).toBeLessThanOrEqual(4.2);
-
-    cam.setVenue('rig');
-    const afterRig = cam.getSnapshot();
-    expect(afterRig.headingLocked).toBe(false);
-    expect(Math.abs(afterRig.target[0])).toBeLessThanOrEqual(4.2);
-    expect(Math.abs(afterRig.target[2])).toBeLessThanOrEqual(4.2);
-    expect(afterRig.position[0]).toBeLessThan(20);
-    expect(afterRig.theta).toBeCloseTo(0, 4);
-
+    cam.panBy(1200, -400);
     cam.update(0.5);
-    expect(Math.abs(cam.getSnapshot().target[0])).toBeLessThanOrEqual(4.2);
-    expect(Math.abs(cam.getSnapshot().target[2])).toBeLessThanOrEqual(4.2);
+    const panned = cam.getSnapshot();
+    expect(panned.current.target[0]).toBeGreaterThanOrEqual(CAMERA_BOUNDS.targetMin[0] - 1e-6);
+    expect(panned.current.target[0]).toBeLessThanOrEqual(CAMERA_BOUNDS.targetMax[0] + 1e-6);
+    expect(panned.current.target[1]).toBeGreaterThanOrEqual(CAMERA_BOUNDS.targetMin[1] - 1e-6);
+    expect(panned.current.target[1]).toBeLessThanOrEqual(CAMERA_BOUNDS.targetMax[1] + 1e-6);
+    expect(panned.current.target[2]).toBeGreaterThanOrEqual(CAMERA_BOUNDS.targetMin[2] - 1e-6);
+    expect(panned.current.target[2]).toBeLessThanOrEqual(CAMERA_BOUNDS.targetMax[2] + 1e-6);
 
-    cam.setVenue('provingGround');
-    cam.setCarPose([450, 0.55, -25], -0.4);
-    cam.update(0.016);
-    cam.setPreset('inspectSteering', { immediate: false });
+    cam.driveToAnchor('macroSteeringRack', { immediate: false });
+    expect(cam.getAnchorAlignment('macroSteeringRack')).toBe('transitioning');
     cam.update(0.15);
-    cam.setVenue('rig');
+    expect(cam.getAnchorAlignment('macroSteeringRack')).toBe('transitioning');
     cam.update(1.0);
-    expect(cam.getSnapshot().target[0]).toBeCloseTo(1.58, 1);
-    expect(Math.abs(cam.getSnapshot().target[2])).toBeLessThan(0.2);
-
-    cam.setVenue('provingGround');
-    cam.setCarPose([280, 0.55, 12], 0.2);
-    cam.setMode('followOrbit', { immediate: true });
-    cam.panBy(80, -30);
-    cam.update(0.2);
-    cam.setVenue('rig');
-    const followRig = cam.getSnapshot();
-    expect(Math.abs(followRig.target[0])).toBeLessThanOrEqual(4.2);
-    expect(Math.abs(followRig.target[2])).toBeLessThanOrEqual(4.2);
+    expect(cam.getAnchorAlignment('macroSteeringRack')).toBe('aligned');
+    expect(cam.getSnapshot().current.target[0]).toBeCloseTo(1.58, 3);
+    expect(Math.abs(cam.getSnapshot().current.target[2])).toBeLessThan(0.05);
 
     cam.dispose();
   });
 
-  it('scales Three.js internal Background.mesh sphere to cover orthographic frustum corners and restores cleanly on release', () => {
+  it('scales Three.js internal Background.mesh sphere to cover orthographic frustum corners (incl. bottom view) and restores cleanly on release', () => {
     const cam = createCameraController({ width: 1280, height: 720, reducedMotion: true });
     cam.setSafeArea({ left: 320, top: 48, width: 960, height: 620 });
 
-    cam.setPreset('threeQuarter', { immediate: true });
+    cam.driveToAnchor('threeQuarter', { immediate: true });
     expect(computeBackgroundSphereScale(cam.camera)).toBe(1);
 
-    for (const preset of ['front', 'side', 'top'] as const) {
-      cam.setPreset(preset, { immediate: true });
+    for (const anchor of ['front', 'rear', 'side', 'top', 'bottom'] as const) {
+      cam.driveToAnchor(anchor, { immediate: true });
       const scale = computeBackgroundSphereScale(cam.camera);
       expect(scale).toBeGreaterThan(2.0);
       const e = cam.camera.projectionMatrix.elements;
@@ -1974,7 +1923,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(origUpdate).toHaveBeenCalledTimes(1);
     expect(bgMesh.onBeforeRender).not.toBe(origMeshHook);
 
-    cam.setPreset('front', { immediate: true });
+    cam.driveToAnchor('front', { immediate: true });
     bgMesh.onBeforeRender.call(bgMesh, fakeRenderer, fakeScene, cam.camera);
     const orthoScale = computeBackgroundSphereScale(cam.camera);
     expect(bgMesh.matrixWorld.elements[0]).toBeCloseTo(orthoScale, 6);
@@ -1984,7 +1933,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(bgMesh.matrixWorld.elements[13]).toBeCloseTo(cam.camera.position.y, 5);
     expect(bgMesh.matrixWorld.elements[14]).toBeCloseTo(cam.camera.position.z, 5);
 
-    cam.setPreset('threeQuarter', { immediate: true });
+    cam.driveToAnchor('threeQuarter', { immediate: true });
     bgMesh.onBeforeRender.call(bgMesh, fakeRenderer, fakeScene, cam.camera);
     expect(bgMesh.matrixWorld.elements[0]).toBeCloseTo(1, 6);
     expect(bgMesh.matrixWorld.elements[12]).toBeCloseTo(cam.camera.position.x, 5);

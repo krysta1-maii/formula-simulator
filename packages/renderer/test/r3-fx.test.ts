@@ -6,9 +6,9 @@ import {
   FRAME_EXTENSION_OFFSETS,
   FRAME_EXTENSION_WORD_COUNT,
   LeaseGate,
-  type RigConfigV3,
-  type ViewV3,
+  type TrackGeometrySnapshot,
 } from '@fs01/protocol';
+import { createDefaultTrackGeometrySnapshot } from '../src/suspension';
 import { LifecycleTracker } from '../src/lifecycle';
 import { QUALITY_PRESETS, TRANSPARENT_MRT_NORMAL_NODE } from '../src/postprocessing';
 import {
@@ -32,81 +32,15 @@ import {
   computeBrakeGlowSample,
   createFxController,
 } from '../src/fx';
-import type { CarFxAnchors, FrameTelemetryInput } from '../src/types';
+import type { CarFxAnchors, FrameTelemetryInput, FxToggleView } from '../src/types';
 
 function makeDefaultConfig(overrides: Partial<{
-  venue: 'rig' | 'provingGround';
-  view: Partial<ViewV3>;
-}> = {}): RigConfigV3 {
+  view: Partial<FxToggleView>;
+}> = {}): TrackGeometrySnapshot & { readonly view: FxToggleView } {
+  const base = createDefaultTrackGeometrySnapshot();
   return {
-    spec: {
-      chassisPreset: 'modern',
-      wheelbase: 3.40,
-      trackFront: 1.60,
-      trackRear: 1.51,
-      wheelRadius: 0.355,
-      tireWidthF: 0.280,
-      tireWidthR: 0.375,
-      dryMass: 798,
-      inertiaScale: 1.0,
-      maxDriveTorque: 4200,
-      maxBrakeTorque: 14000,
-      aeroRefClA: 3.60,
-      aeroRefCdA: 1.10,
-    },
-    setup: {
-      fuelMass: 0,
-      frontWeightPct: 45.5,
-      cgHeight: 0.30,
-      cgLateral: 0,
-      wheelRateF: 140,
-      wheelRateR: 160,
-      dampingF: 0.35,
-      dampingR: 0.38,
-      arbFront: 60,
-      arbRear: 60,
-      rideHeightF: 30,
-      rideHeightR: 45,
-      bumpStopGapF: 50,
-      bumpStopGapR: 55,
-      tireCompound: 'C3',
-      brakeBias: 56,
-      aeroLevel: 65,
-      aeroBalance: 44.0,
-    },
-    condition: {
-      venue: overrides.venue ?? 'provingGround',
-      regime: 'cruise',
-      slope: 0,
-      bank: 0,
-      surfaceGrip: 1.40,
-      speedKph: 0,
-      targetLatG: 0,
-      turnRadiusM: 0,
-      speedHold: false,
-    },
-    input: {
-      steerDeg: 0,
-      steerHold: true,
-      throttle: 0,
-      brake: 0,
-      excitationLoop: false,
-      excitation: null,
-    },
+    ...base,
     view: {
-      units: 'N',
-      xray: false,
-      showLoads: true,
-      showTireForces: true,
-      showAeroCoP: true,
-      showCG: true,
-      showLabels: false,
-      showParts: true,
-      showTires: true,
-      cameraMode: 'preset',
-      playbackRate: 1,
-      renderBackend: 'auto',
-      qualityPreset: 'balanced',
       showBrakeGlow: true,
       showSparks: true,
       showTireMarks: true,
@@ -251,7 +185,7 @@ describe('R3-4 FX modules', () => {
 
   it('remains strictly silent at rest and below physical trigger thresholds', () => {
     const tracker = new LifecycleTracker();
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const config = makeDefaultConfig();
     const fx = createFxController(config.view, { tracker });
     const anchors = makeDefaultAnchors();
 
@@ -317,7 +251,7 @@ describe('R3-4 FX modules', () => {
 
   it('activates brake glow, lockup marks/smoke, and aero streamlines on 300->80 heavy braking', () => {
     const tracker = new LifecycleTracker();
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const config = makeDefaultConfig();
     const fx = createFxController(config.view, { tracker });
     const anchors = makeDefaultAnchors();
 
@@ -374,7 +308,7 @@ describe('R3-4 FX modules', () => {
     expect(fx.getStats().activeSmokePuffs).toBeGreaterThan(0);
     expect(fx.getStats().brakeGlowIntensities[2]).toBeCloseTo((420 - 350) / 850, 5);
 
-    const rigConfig = makeDefaultConfig({ venue: 'rig' });
+    const rigConfig = makeDefaultConfig();
     fx.update(
       makeFrameBuffers({
         frameSeq: 27,
@@ -437,7 +371,7 @@ describe('R3-4 FX modules', () => {
   });
 
   it('activates deterministic ballistic titanium sparks on 290 km/h kerb bottoming (bump_f > 0)', () => {
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const config = makeDefaultConfig();
     const fxA = createFxController(config.view);
     const fxB = createFxController(config.view);
     const anchors = makeDefaultAnchors();
@@ -492,7 +426,7 @@ describe('R3-4 FX modules', () => {
   });
 
   it('is strictly read-only on FrameViewLease (zero physics or replay buffer mutation)', () => {
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const config = makeDefaultConfig();
     const fx = createFxController(config.view);
     const gate = new LeaseGate();
 
@@ -570,8 +504,8 @@ describe('R3-4 FX modules', () => {
     expect(fx.getActivePassCount()).toBe(0);
     fx.dispose();
 
-    const enabledView: ViewV3 = makeDefaultConfig().view;
-    const disabledView: ViewV3 = disabledConfig.view;
+    const enabledView: FxToggleView = makeDefaultConfig().view;
+    const disabledView: FxToggleView = disabledConfig.view;
 
     let hookChanges = 0;
     const cycleFx = createFxController(disabledView, {
@@ -622,7 +556,7 @@ describe('R3-4 FX modules', () => {
   });
 
   it('caps tire mark ring buffer at MAX_TIRE_MARK_SEGMENTS and dynamically reshapes aero streamlines', () => {
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const config = makeDefaultConfig();
     const fx = createFxController(config.view);
     const anchors = makeDefaultAnchors();
 
@@ -692,7 +626,7 @@ describe('R3-4 FX modules', () => {
   });
 
   it('auto-clears residual FX on simTime backward seek, reset to zero, and >0.25s forward jump even with monotonic frameSeq (R3-F13)', () => {
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const config = makeDefaultConfig();
     const fx = createFxController(config.view);
     const anchors = makeDefaultAnchors();
 
@@ -803,7 +737,7 @@ describe('R3-4 FX modules', () => {
   });
 
   it('freezes emission, aging, and fading 100% when paused or re-rendering same frame (simDt === 0) (R3-F13)', () => {
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const config = makeDefaultConfig();
     const fx = createFxController(config.view);
     const anchors = makeDefaultAnchors();
 
@@ -865,7 +799,7 @@ describe('R3-4 FX modules', () => {
   });
 
   it('scales evolution rate strictly by simTime under 0.05x slow-motion and 2x fast-forward (R3-F13)', () => {
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const config = makeDefaultConfig();
     const anchors = makeDefaultAnchors();
 
     const runAtRate = (rate: number, frameCount: number) => {
@@ -994,7 +928,7 @@ describe('R3-4 FX modules', () => {
   });
 
   it('aligns smoke & spark trajectories along vehicle-local reverse motion at 90° and 180° yaw (R3-F27)', () => {
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const config = makeDefaultConfig();
     const anchors = makeDefaultAnchors();
     const yAxis = new Vector3(0, 1, 0);
     const q = new Quaternion();
@@ -1097,7 +1031,7 @@ describe('R3-4 FX modules', () => {
   });
 
   it('maps 4-corner bumpStopForce asymmetrically to FL/FR floor & RL/RR diffuser skid blocks, stretches streaks 8:1~18:1, and tightens instancedMesh.count (R3-F18, R3-F27)', () => {
-    const config = makeDefaultConfig({ venue: 'provingGround' });
+    const config = makeDefaultConfig();
     const anchors = makeDefaultAnchors();
     const mat = new Matrix4();
     const pos = new Vector3();
@@ -1192,7 +1126,7 @@ describe('R3-4 FX modules', () => {
     expect(luma559).toBeGreaterThan(QUALITY_PRESETS.balanced.bloomThreshold);
     expect(luma559).toBeGreaterThan(QUALITY_PRESETS.performance.bloomThreshold);
 
-    const config = makeDefaultConfig({ venue: 'rig' });
+    const config = makeDefaultConfig();
     const fx = createFxController(config.view);
     expect(fx.root.getObjectByName('fx-tire-marks')).toBeUndefined();
     for (const meshName of ['fx-tire-smoke', 'fx-skid-sparks', 'fx-aero-streamlines']) {

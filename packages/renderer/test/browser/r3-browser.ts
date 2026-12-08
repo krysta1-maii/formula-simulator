@@ -1,31 +1,41 @@
 import * as THREE from 'three/webgpu';
 import {
+  CAMERA_ANCHOR_IDS,
+  CAMERA_ANCHOR_SPECS,
   CORE_FRAME_OFFSETS,
+  CORE_FRAME_WORD_COUNT,
   FRAME_EXTENSION_OFFSETS,
-  type FrameView,
-  type PhysicsWorkerClient,
+  FRAME_EXTENSION_WORD_COUNT,
+  FRAME_PAIR_WORD_COUNT,
+  SCENE_OVERLAY_FIELDS,
+  createDefaultDisplayPreferences,
+  createDefaultSceneOverlays,
+  createDefaultSetupV1,
+  createDefaultVehicleSpecV1,
+  decodeEpisodeBundle,
+  type CompiledChassisDimsV1,
+  type DisplayPreferencesV1,
+  type EpisodeBundleV2,
+  type EpisodeSolveRequest,
+  type ExcitationFunctionsV1,
   type QualityPreset,
-  type RigConfigV3,
-  type SpecV3,
-  type ViewV3,
+  type SceneOverlaysV1,
+  type TrackGeometrySnapshot,
 } from '@fs01/protocol';
+import * as wasmBg from '@fs01/wasm-bg';
 import {
-  createRendererEngine,
+  CAMERA_FAR,
+  CAMERA_NEAR,
+  CAMERA_PHI_MAX,
   QUALITY_PRESETS,
   RendererEngine,
-  type CameraPresetName,
+  createDefaultTrackGeometrySnapshot,
+  createRendererEngine,
+  translateTrackGeometrySnapshotForDims,
   type FrameTelemetryInput,
   type LifecycleStats,
   type RenderFrameStats,
 } from '../../src/index';
-import { makeConfig } from '../../../protocol/test/fixtures';
-// @ts-expect-error
-import { createPhysicsWorkerClient as rawCreatePhysicsWorkerClient } from '@fs01/web-runtime';
-
-const createPhysicsWorkerClient = rawCreatePhysicsWorkerClient as (options?: {
-  requestTimeoutMs?: number;
-  disposeTimeoutMs?: number;
-}) => PhysicsWorkerClient;
 
 type CheckEntry = { name: string; ok: boolean; ms: number; detail?: unknown };
 
@@ -87,6 +97,7 @@ instrumentThree();
 
 const ASSET_BASE_URL = '/assets';
 const BASIS_PATH = '/basis/';
+const WASM_URL = '/wasm/fs01_wasm_bg.wasm';
 
 function assert(cond: unknown, message: string): asserts cond {
   if (!cond) throw new Error(message);
@@ -106,6 +117,90 @@ function waitAnimationFrames(count = 1): Promise<void> {
     };
     requestAnimationFrame(step);
   });
+}
+
+let wasmInitPromise: Promise<typeof wasmBg> | null = null;
+
+async function ensureWasmReady(): Promise<typeof wasmBg> {
+  if (!wasmInitPromise) {
+    wasmInitPromise = (async () => {
+      const response = await fetch(WASM_URL);
+      assert(response.ok, `WASM fetch failed: HTTP ${response.status}`);
+      const bytes = await response.arrayBuffer();
+      const mod = await WebAssembly.compile(bytes);
+      const importModName = WebAssembly.Module.imports(mod)[0]?.module ?? './fs01_wasm_bg.js';
+      const imports = {
+        [importModName]: wasmBg,
+      } as unknown as WebAssembly.Imports;
+      const instance = await WebAssembly.instantiate(mod, imports);
+      const exports = instance.exports as WebAssembly.Exports & { __wbindgen_start?: () => void };
+      wasmBg.__wbg_set_wasm(exports);
+      if (typeof exports.__wbindgen_start === 'function') {
+        exports.__wbindgen_start();
+      }
+      return wasmBg;
+    })().catch((err) => {
+      wasmInitPromise = null;
+      throw err;
+    });
+  }
+  return wasmInitPromise;
+}
+
+interface EpisodeStepPayload {
+  done: boolean;
+  solvedSampleCount: number;
+  totalSampleCount: number;
+  progress: number;
+  diverged?: boolean;
+}
+
+async function solveEpisodeWithWasm(
+  request: EpisodeSolveRequest,
+): Promise<{ bundle: EpisodeBundleV2; rawBytes: Uint8Array }> {
+  const wasm = await ensureWasmReady();
+  const jobId = wasm.create_episode_job(JSON.stringify(request));
+  const chunk = request.chunkSamples ?? 64;
+  let guard = 0;
+  try {
+    while (guard < 2048) {
+      guard += 1;
+      const stepJson = wasm.step_episode_job(jobId, chunk, null, null);
+      const step = JSON.parse(stepJson) as EpisodeStepPayload;
+      if (step.done) break;
+    }
+    assert(guard < 2048, 'WASM episode job did not complete within 2048 chunks');
+    const raw = wasm.finish_episode_job(jobId);
+    const aligned = new Uint8Array(raw.byteLength);
+    aligned.set(raw);
+    const bundle = decodeEpisodeBundle(aligned);
+    return { bundle, rawBytes: aligned };
+  } catch (err) {
+    try {
+      wasm.cancel_episode_job(jobId);
+    } catch {}
+    throw err;
+  }
+}
+
+function extractTrackFrames(framesF64: Float64Array, sampleCount: number): FrameTelemetryInput[] {
+  const out: FrameTelemetryInput[] = [];
+  for (let i = 0; i < sampleCount; i += 1) {
+    const base = i * FRAME_PAIR_WORD_COUNT;
+    const core = new Float64Array(CORE_FRAME_WORD_COUNT);
+    core.set(framesF64.subarray(base, base + CORE_FRAME_WORD_COUNT));
+    const extension = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
+    extension.set(
+      framesF64.subarray(base + CORE_FRAME_WORD_COUNT, base + FRAME_PAIR_WORD_COUNT),
+    );
+    out.push({
+      frameSeq: core[CORE_FRAME_OFFSETS.frame_seq] ?? i + 1,
+      simTime: core[CORE_FRAME_OFFSETS.sim_time] ?? i * 0.01,
+      core,
+      extension,
+    });
+  }
+  return out;
 }
 
 interface GpuWebGpuPassRecord {
@@ -246,65 +341,38 @@ async function collectGpuInfo() {
   return out;
 }
 
-function makeTestConfig(overrides?: {
-  spec?: Partial<SpecV3>;
-  setup?: Partial<RigConfigV3['setup']>;
-  condition?: Partial<RigConfigV3['condition']>;
-  input?: Partial<RigConfigV3['input']>;
-  view?: Partial<ViewV3>;
-}): RigConfigV3 {
-  const base = makeConfig();
+function makeDims(partial?: Partial<CompiledChassisDimsV1>): CompiledChassisDimsV1 {
+  const base = createDefaultTrackGeometrySnapshot().dims;
+  const wheelbase = partial?.wheelbase ?? base.wheelbase;
   return {
-    spec: { ...base.spec, ...overrides?.spec },
-    setup: { ...base.setup, ...overrides?.setup },
-    condition: { ...base.condition, ...overrides?.condition },
-    input: { ...base.input, ...overrides?.input },
-    view: { ...base.view, ...overrides?.view },
+    wheelbase,
+    trackFront: partial?.trackFront ?? base.trackFront,
+    trackRear: partial?.trackRear ?? base.trackRear,
+    frontAxleX: partial?.frontAxleX ?? wheelbase * 0.5,
+    rearAxleX: partial?.rearAxleX ?? -wheelbase * 0.5,
+    wheelRadius: partial?.wheelRadius ?? base.wheelRadius,
+    tireWidthF: partial?.tireWidthF ?? base.tireWidthF,
+    tireWidthR: partial?.tireWidthR ?? base.tireWidthR,
   };
 }
 
-function readSnapshotArrays(view: FrameView): FrameTelemetryInput {
-  return view.read((core, extension) => ({
-    frameSeq: view.frameSeq,
-    simTime: view.simTime,
-    core: new Float64Array(core),
-    extension: new Float64Array(extension),
-  }));
+function makeSceneOverlays(patch?: Partial<SceneOverlaysV1>): SceneOverlaysV1 {
+  return {
+    ...createDefaultSceneOverlays(),
+    ...patch,
+  };
 }
 
-async function waitNextFrame(client: PhysicsWorkerClient, prevSeq: number): Promise<FrameTelemetryInput> {
-  const deadline = performance.now() + 5000;
-  while (performance.now() < deadline) {
-    const view = client.readLatestFrame();
-    if (view) {
-      if (view.frameSeq > prevSeq) {
-        try {
-          return readSnapshotArrays(view);
-        } finally {
-          view.release();
-        }
-      }
-      view.release();
-    }
-    await delay(1);
-  }
-  throw new Error(`Timed out waiting for WASM frame > ${prevSeq}`);
-}
-
-async function stepWasm(
-  client: PhysicsWorkerClient,
-  steps: number,
-  onStep?: (frame: FrameTelemetryInput) => Promise<void> | void,
-): Promise<FrameTelemetryInput> {
-  let last: FrameTelemetryInput | null = null;
-  for (let i = 0; i < steps; i += 1) {
-    const ack = await client.control('stepForward');
-    assert(ack.applied === true, 'stepForward failed');
-    last = await waitNextFrame(client, last?.frameSeq ?? (ack.frameSeq ? ack.frameSeq - 1 : 0));
-    if (onStep) await onStep(last);
-  }
-  assert(last !== null, 'no frames stepped');
-  return last;
+function makeDisplayPreferences(patch?: Partial<DisplayPreferencesV1>): DisplayPreferencesV1 {
+  const base = createDefaultDisplayPreferences();
+  return {
+    ...base,
+    ...patch,
+    graphics: {
+      ...base.graphics,
+      ...(patch?.graphics ?? {}),
+    },
+  };
 }
 
 function cloneFrame(f: FrameTelemetryInput): FrameTelemetryInput {
@@ -336,6 +404,14 @@ function compareFramesBitExact(a: readonly FrameTelemetryInput[], b: readonly Fr
     }
   }
   return { ok: true, comparedFrames: a.length };
+}
+
+function compareBytesExact(a: Uint8Array, b: Uint8Array): boolean {
+  if (a.byteLength !== b.byteLength) return false;
+  for (let i = 0; i < a.byteLength; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
 }
 
 function scanDomOverlays(): {
@@ -426,10 +502,11 @@ function checkDomOverlays(): {
 
 let liveEngine: RendererEngine | null = null;
 let savedRestFrame: FrameTelemetryInput | null = null;
+let savedRestGeometry: TrackGeometrySnapshot | null = null;
 let savedBrakeFrames: FrameTelemetryInput[] = [];
-let savedBrakeConfig: RigConfigV3 | null = null;
+let savedBrakeGeometry: TrackGeometrySnapshot | null = null;
 let savedKerbFrames: FrameTelemetryInput[] = [];
-let savedKerbConfig: RigConfigV3 | null = null;
+let savedKerbGeometry: TrackGeometrySnapshot | null = null;
 
 async function runAll() {
   const checks: CheckEntry[] = [];
@@ -462,20 +539,19 @@ async function runAll() {
     liveEngine = null;
   }
 
-  const initialConfig = makeTestConfig({
-    view: {
-      renderBackend: 'auto',
-      qualityPreset: 'balanced',
-      xray: false,
-      showLoads: true,
-      showTireForces: true,
-      showAeroCoP: true,
-      showCG: true,
-      showBrakeGlow: true,
-      showSparks: true,
-      showTireMarks: true,
-      showAeroFlow: true,
-    },
+  const defaultSnapshot = createDefaultTrackGeometrySnapshot();
+  const initialOverlays = makeSceneOverlays({
+    opaqueBody: true,
+    showLoads: true,
+    showTireForces: true,
+    showAeroCoP: true,
+    showCG: true,
+    showAeroFlow: true,
+  });
+  const initialPrefs = makeDisplayPreferences({
+    showBrakeGlow: true,
+    showSparks: true,
+    showTireMarks: true,
   });
 
   console.log('[R3] creating primary RendererEngine...');
@@ -484,7 +560,9 @@ async function runAll() {
     container: viewport,
     assetBaseUrl: ASSET_BASE_URL,
     basisTranscoderPath: BASIS_PATH,
-    initialConfig,
+    initialTrackGeometry: defaultSnapshot,
+    initialSceneOverlays: initialOverlays,
+    initialDisplayPreferences: initialPrefs,
     renderBackend: 'auto',
     qualityPreset: 'balanced',
     width: 1280,
@@ -512,10 +590,27 @@ async function runAll() {
     assert(envTex.generateMipmaps === false, 'studioEnv.texture.generateMipmaps must be false');
     const lum = engine.studioEnv.verifyLuminanceUpGreaterThanDown();
     assert(lum.passed && lum.plusY > lum.minusY, `studio-env +Y (${lum.plusY}) must exceed -Y (${lum.minusY})`);
+
+    const venue = engine.getVenue();
+    assert(venue !== null, 'venue handle missing');
+    const gridDatum = venue.root.getObjectByName('venue-grid-datum') as THREE.Mesh | undefined;
+    const shakerDiscs = venue.root.getObjectByName('venue-shaker-discs') as THREE.InstancedMesh | undefined;
+    assert(gridDatum && gridDatum.isMesh, 'venue-grid-datum mesh missing');
+    assert(shakerDiscs && shakerDiscs.isInstancedMesh && shakerDiscs.count === 4, 'venue-shaker-discs 4-instance mesh missing');
+    const gridMat = gridDatum.material as THREE.Material;
+    const discMat = shakerDiscs.material as THREE.Material;
+    assert(gridMat.side === THREE.FrontSide && gridMat.transparent === true && gridMat.depthWrite === false,
+      'venue-grid-datum must be FrontSide transparent with depthWrite=false for zero lower-hemisphere occlusion');
+    assert(discMat.side === THREE.DoubleSide && discMat.transparent === true,
+      'venue-shaker-discs must be DoubleSide transparent');
+    for (const forbidden of ['venue-slab', 'venue-plinth', 'venue-top', 'venue-pillar']) {
+      assert(!venue.root.getObjectByName(forbidden), `Legacy concrete mesh still present: ${forbidden}`);
+    }
+
     const gpuProbe = getGpuProbe();
     await waitAnimationFrames(1);
     gpuProbe?.reset();
-    const firstStats = await engine.renderFrame(null, 1 / 60, initialConfig);
+    const firstStats = await engine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     const firstGpu = gpuProbe?.snapshot() ?? null;
     console.log(
@@ -543,6 +638,13 @@ async function runAll() {
       studioEnvLum: lum,
       pmremCalls: runtimeInst.pmremCalls,
       raycasterBuildCalls: runtimeInst.raycasterBuildOrUpdateCalls,
+      venueGridRig: {
+        gridFrontSide: gridMat.side === THREE.FrontSide,
+        gridTransparent: gridMat.transparent,
+        gridDepthWrite: gridMat.depthWrite,
+        shakerDiscCount: shakerDiscs.count,
+        shakerDiscDoubleSide: discMat.side === THREE.DoubleSide,
+      },
       firstFrame: {
         drawCalls: firstStats.drawCalls,
         drawCallBreakdown: firstStats.drawCallBreakdown,
@@ -556,32 +658,138 @@ async function runAll() {
     };
   });
 
-  await section('r3-1/camera-presets-and-modes', async () => {
-    const presets: CameraPresetName[] = [
-      'threeQuarter', 'side', 'front', 'rear', 'top', 'portrait',
-      'inspectSteering', 'inspectDrivetrain', 'inspectArb', 'inspectArbRear',
-    ];
-    const snapshots: Record<string, unknown> = {};
-    for (const preset of presets) {
-      engine.cameraController.setMode('preset', { immediate: true });
-      engine.cameraController.setPreset(preset, { immediate: true });
+  await section('r3-1/camera-14-anchors-full-sphere-and-overlay-decoupling', async () => {
+    const poseReasons: string[] = [];
+    const unsubscribe = engine.onCameraPoseChange((_snap, reason) => {
+      poseReasons.push(reason);
+    });
+    try {
+      assert(CAMERA_ANCHOR_IDS.length === 14, `expected 14 named anchors, got ${CAMERA_ANCHOR_IDS.length}`);
+      const snapshots: Record<string, unknown> = {};
+      for (const anchorId of CAMERA_ANCHOR_IDS) {
+        engine.driveToAnchor(anchorId, { immediate: true });
+        engine.cameraController.update(1 / 60);
+        const snap = engine.getCameraPoseSnapshot();
+        const spec = CAMERA_ANCHOR_SPECS[anchorId];
+        assert(
+          snap.position.every(Number.isFinite) && snap.current.target.every(Number.isFinite),
+          `non-finite camera on ${anchorId}`,
+        );
+        assert(
+          snap.current.projection === spec.projection,
+          `projection mismatch on ${anchorId}: got ${snap.current.projection}, expected ${spec.projection}`,
+        );
+        assert(
+          engine.getCameraAnchorAlignment(anchorId) === 'aligned',
+          `anchor ${anchorId} did not align immediately`,
+        );
+        const cam = engine.getCamera();
+        assert(
+          Math.abs(cam.near - CAMERA_NEAR) < 1e-6 && Math.abs(cam.far - CAMERA_FAR) < 1e-6,
+          `near/far mismatch on ${anchorId}: near=${cam.near} far=${cam.far}`,
+        );
+        snapshots[anchorId] = {
+          proj: snap.current.projection,
+          phi: Number(snap.current.phi.toFixed(4)),
+          pos: snap.position.map((v) => Number(v.toFixed(2))),
+        };
+      }
+
+      engine.driveToAnchor('bottom', { immediate: true });
+      const bottomSnap = engine.getCameraPoseSnapshot();
+      assert(bottomSnap.current.projection === 'orthographic', 'bottom anchor must be orthographic');
+      assert(Math.abs(bottomSnap.current.phi - CAMERA_PHI_MAX) < 1e-4, `bottom phi mismatch: ${bottomSnap.current.phi}`);
+      assert(bottomSnap.position[1] < 0, `bottom anchor y must be < 0, got ${bottomSnap.position[1]}`);
+
+      engine.driveToAnchor('macroUnderfloorDiffuser', { immediate: true });
+      const diffuserSnap = engine.getCameraPoseSnapshot();
+      assert(diffuserSnap.current.phi > Math.PI / 2 && diffuserSnap.position[1] < 0,
+        `macroUnderfloorDiffuser must sit in lower hemisphere, got y=${diffuserSnap.position[1]}`);
+
+      engine.driveToAnchor('threeQuarter', { immediate: true });
+      engine.cameraController.orbitBy(0.37, 0.42);
+      engine.cameraController.zoomBy(0.85);
+      engine.cameraController.update(5.0);
+      const beforeOverlays = engine.getCameraPoseSnapshot();
+      assert(beforeOverlays.transitioning === false, 'free orbit pose must be settled before overlay test');
+      assert(engine.getCameraAnchorAlignment('threeQuarter') === 'idle',
+        'manual orbit must move threeQuarter alignment back to idle');
+
+      const allFalse = makeSceneOverlays({
+        opaqueBody: false,
+        elasticLayer: false,
+        linkageLayer: false,
+        showLabels: false,
+        showLoads: false,
+        showTireForces: false,
+        showCG: false,
+        showAeroCoP: false,
+        showAeroFlow: false,
+      });
+      const allTrue = makeSceneOverlays({
+        opaqueBody: true,
+        elasticLayer: true,
+        linkageLayer: true,
+        showLabels: true,
+        showLoads: true,
+        showTireForces: true,
+        showCG: true,
+        showAeroCoP: true,
+        showAeroFlow: true,
+      });
+      engine.setSceneOverlays(allFalse);
+      for (const field of SCENE_OVERLAY_FIELDS) {
+        engine.setSceneOverlays({ [field]: true } as Partial<SceneOverlaysV1>);
+      }
+      engine.setSceneOverlays(allTrue);
+      engine.setDisplayPreferences({ units: 'kg', showBrakeGlow: false, showSparks: false, showTireMarks: false });
+      await engine.renderFrame(null, 1 / 60);
+      const afterOverlays = engine.getCameraPoseSnapshot();
+      assert(
+        afterOverlays.poseRevision === beforeOverlays.poseRevision,
+        `scene overlay/pref mutation changed poseRevision: ${beforeOverlays.poseRevision} -> ${afterOverlays.poseRevision}`,
+      );
+      assert(
+        Object.is(afterOverlays.current.theta, beforeOverlays.current.theta) &&
+          Object.is(afterOverlays.current.phi, beforeOverlays.current.phi) &&
+          Object.is(afterOverlays.current.zoom, beforeOverlays.current.zoom) &&
+          afterOverlays.current.projection === beforeOverlays.current.projection &&
+          afterOverlays.position.every((v, idx) => Object.is(v, beforeOverlays.position[idx])),
+        'scene overlay toggle mutated camera pose',
+      );
+
+      const vpBefore = engine.getViewportSize();
+      const zoomBefore = afterOverlays.current.zoom;
+      engine.resize(0, 0, 1);
+      const vpFrozen = engine.getViewportSize();
+      const snapFrozen = engine.getCameraPoseSnapshot();
+      assert(
+        vpFrozen.width === vpBefore.width && vpFrozen.height === vpBefore.height,
+        `0x0 resize corrupted viewport: ${JSON.stringify(vpBefore)} -> ${JSON.stringify(vpFrozen)}`,
+      );
+      assert(
+        Object.is(snapFrozen.current.zoom, zoomBefore),
+        `0x0 resize corrupted zoom: ${zoomBefore} -> ${snapFrozen.current.zoom}`,
+      );
+      engine.resize(1280, 720, 1);
+
+      engine.setSceneOverlays(initialOverlays);
+      engine.setDisplayPreferences(initialPrefs);
+      engine.driveToAnchor('threeQuarter', { immediate: true });
       engine.cameraController.update(1 / 60);
-      const snap = engine.cameraController.getSnapshot();
-      assert(snap.position.every(Number.isFinite) && snap.target.every(Number.isFinite), `non-finite camera on ${preset}`);
-      snapshots[preset] = { proj: snap.projection, pos: snap.position.map((v) => Number(v.toFixed(2))) };
+
+      return {
+        anchorCount: CAMERA_ANCHOR_IDS.length,
+        bottomPosition: bottomSnap.position.map((v) => Number(v.toFixed(3))),
+        diffuserPosition: diffuserSnap.position.map((v) => Number(v.toFixed(3))),
+        overlayPoseRevisionPreserved: beforeOverlays.poseRevision === afterOverlays.poseRevision,
+        zeroResizeFrozen: true,
+        poseChangeEvents: poseReasons.length,
+        snapshots,
+      };
+    } finally {
+      unsubscribe();
     }
-    engine.cameraController.setMode('followOrbit', { immediate: true });
-    engine.cameraController.orbitBy(0.15, -0.05);
-    engine.cameraController.update(1 / 60);
-    const orbitSnap = engine.cameraController.getSnapshot();
-    engine.cameraController.setMode('chase', { immediate: true });
-    engine.cameraController.setCarPose([10, 0.55, 0], 0.1);
-    engine.cameraController.update(1 / 60);
-    const chaseSnap = engine.cameraController.getSnapshot();
-    engine.cameraController.setMode('preset', { immediate: true });
-    engine.cameraController.setPreset('threeQuarter', { immediate: true });
-    engine.cameraController.update(1 / 60);
-    return { presetCount: presets.length, orbitPos: orbitSnap.position, chasePos: chaseSnap.position, snapshots };
   });
 
   await section('r3-2/dynamic-dimension-sweep-zero-cpu-rebuild', async () => {
@@ -593,35 +801,36 @@ async function runAll() {
     const uniformCount = car.deformHooks.getUniformCount();
     assert(uniformCount < 16, `expected < 16 deform float uniforms, got ${uniformCount}`);
 
-    const sweeps: Partial<SpecV3>[] = [
-      { wheelbase: 3.20, trackFront: 1.45, trackRear: 1.40, wheelRadius: 0.33, tireWidthF: 0.24, tireWidthR: 0.34 },
-      { wheelbase: 3.40, trackFront: 1.60, trackRear: 1.51, wheelRadius: 0.355, tireWidthF: 0.28, tireWidthR: 0.375 },
-      { wheelbase: 3.65, trackFront: 1.68, trackRear: 1.60, wheelRadius: 0.37, tireWidthF: 0.31, tireWidthR: 0.41 },
-      { wheelbase: 3.90, trackFront: 1.75, trackRear: 1.70, wheelRadius: 0.38, tireWidthF: 0.34, tireWidthR: 0.44 },
-      { wheelbase: 3.40, trackFront: 1.60, trackRear: 1.51, wheelRadius: 0.355, tireWidthF: 0.28, tireWidthR: 0.375 },
+    const sweeps: CompiledChassisDimsV1[] = [
+      makeDims({ wheelbase: 3.20, trackFront: 1.45, trackRear: 1.40, wheelRadius: 0.33, tireWidthF: 0.24, tireWidthR: 0.34 }),
+      makeDims({ wheelbase: 3.40, trackFront: 1.60, trackRear: 1.51, wheelRadius: 0.355, tireWidthF: 0.28, tireWidthR: 0.375 }),
+      makeDims({ wheelbase: 3.65, trackFront: 1.68, trackRear: 1.60, wheelRadius: 0.37, tireWidthF: 0.31, tireWidthR: 0.41 }),
+      makeDims({ wheelbase: 3.90, trackFront: 1.75, trackRear: 1.70, wheelRadius: 0.38, tireWidthF: 0.34, tireWidthR: 0.44 }),
+      makeDims({ wheelbase: 3.40, trackFront: 1.60, trackRear: 1.51, wheelRadius: 0.355, tireWidthF: 0.28, tireWidthR: 0.375 }),
     ];
     const updateTimesMs: number[] = [];
     const sweepGpuDraws: number[] = [];
     const gpuProbe = getGpuProbe();
     runtimeInst.inBuildOrUpdate = true;
-    for (const s of sweeps) {
-      const cfg = makeTestConfig({ spec: s });
+    for (const d of sweeps) {
+      const snap = translateTrackGeometrySnapshotForDims(defaultSnapshot, d);
       const t0 = performance.now();
-      engine.applyConfig(cfg);
+      engine.setTrackGeometry(snap);
       updateTimesMs.push(performance.now() - t0);
       await waitAnimationFrames(1);
       gpuProbe?.reset();
-      const st = await engine.renderFrame(null, 1 / 60, cfg);
+      const st = await engine.renderFrame(null, 1 / 60);
       await waitAnimationFrames(1);
       const gpuSnap = gpuProbe?.snapshot() ?? null;
-      assert(st.triangles > 0, `sweep frame rendered 0 triangles for spec ${JSON.stringify(s)}`);
+      assert(st.triangles > 0, `sweep frame rendered 0 triangles for dims ${JSON.stringify(d)}`);
       assert(
         gpuSnap !== null && gpuSnap.webgpu.totalDraws > 0,
-        `sweep frame submitted 0 WebGPU draws for spec ${JSON.stringify(s)}`,
+        `sweep frame submitted 0 WebGPU draws for dims ${JSON.stringify(d)}`,
       );
       sweepGpuDraws.push(gpuSnap.webgpu.totalDraws);
     }
     runtimeInst.inBuildOrUpdate = false;
+    engine.setTrackGeometry(defaultSnapshot);
     const afterStats = car.getBuildStats?.();
     assert(beforeStats && afterStats, 'car.getBuildStats missing');
     assert(afterStats.geometryBuilds === beforeStats.geometryBuilds,
@@ -640,17 +849,17 @@ async function runAll() {
   });
 
   await section('r3-2/live-scene-and-suspension-probes-extreme-dims', async () => {
-    const extremes: Array<{ label: string; spec: SpecV3 }> = [
-      { label: 'min', spec: makeTestConfig({ spec: { wheelbase: 3.20, trackFront: 1.45, trackRear: 1.40, wheelRadius: 0.33, tireWidthF: 0.24, tireWidthR: 0.34 } }).spec },
-      { label: 'default', spec: makeTestConfig().spec },
-      { label: 'max', spec: makeTestConfig({ spec: { wheelbase: 3.90, trackFront: 1.75, trackRear: 1.70, wheelRadius: 0.38, tireWidthF: 0.34, tireWidthR: 0.44 } }).spec },
+    const extremes: Array<{ label: string; dims: CompiledChassisDimsV1 }> = [
+      { label: 'min', dims: makeDims({ wheelbase: 3.20, trackFront: 1.45, trackRear: 1.40, wheelRadius: 0.33, tireWidthF: 0.24, tireWidthR: 0.34 }) },
+      { label: 'default', dims: makeDims() },
+      { label: 'max', dims: makeDims({ wheelbase: 3.90, trackFront: 1.75, trackRear: 1.70, wheelRadius: 0.38, tireWidthF: 0.34, tireWidthR: 0.44 }) },
     ];
     runtimeInst.inProbe = true;
     const results: Record<string, unknown> = {};
     try {
       for (const ex of extremes) {
-        const sc = engine.runSceneProbe({ spec: ex.spec, steerDeg: [0, 18, -18] });
-        const pk = engine.runSuspensionPackagingProbe({ spec: ex.spec, steerDeg: [0, 18, -18] });
+        const sc = engine.runSceneProbe({ dims: ex.dims, steerDeg: [0, 18, -18] });
+        const pk = engine.runSuspensionPackagingProbe({ dims: ex.dims, steerDeg: [0, 18, -18] });
         assert(sc.passed, `sceneProbe failed on ${ex.label}: ${JSON.stringify(sc)}`);
         assert(pk.passed && pk.outside === 0, `suspensionPackagingProbe failed on ${ex.label}: ${JSON.stringify(pk)}`);
         results[ex.label] = {
@@ -672,11 +881,19 @@ async function runAll() {
 
   await section('r3-2/draw-calls-normal-and-xray-le-28', async () => {
     const gpuProbe = getGpuProbe();
-    const normalCfg = makeTestConfig({ view: { xray: false, qualityPreset: 'balanced' } });
-    engine.applyConfig(normalCfg);
+    engine.setQualityPreset('balanced');
+    const baselineOverlays = makeSceneOverlays({
+      opaqueBody: true,
+      showLoads: false,
+      showTireForces: false,
+      showCG: false,
+      showAeroCoP: false,
+      showAeroFlow: false,
+    });
+    engine.setSceneOverlays(baselineOverlays);
     await waitAnimationFrames(1);
     gpuProbe?.reset();
-    const normalStats = await engine.renderFrame(null, 1 / 60, normalCfg);
+    const normalStats = await engine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     const normalGpu = gpuProbe?.snapshot() ?? null;
     console.log('[R3] normalGpu passes:', JSON.stringify(normalGpu?.webgpu));
@@ -691,18 +908,17 @@ async function runAll() {
     assert(normalGpu.webgpu.shadowDraws > 0, `normal shadow pass draws must be > 0, got ${normalGpu.webgpu.shadowDraws}`);
 
     await waitAnimationFrames(1);
-    const repeatNormalStats = await engine.renderFrame(null, 1 / 60, normalCfg);
+    const repeatNormalStats = await engine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     assert(
       repeatNormalStats.drawCalls === normalStats.drawCalls,
       `single-frame drawCalls drifted across identical frames: ${normalStats.drawCalls} -> ${repeatNormalStats.drawCalls}`,
     );
 
-    const xrayCfg = makeTestConfig({ view: { xray: true, qualityPreset: 'balanced' } });
-    engine.applyConfig(xrayCfg);
+    engine.setSceneOverlays({ ...baselineOverlays, opaqueBody: false });
     await waitAnimationFrames(1);
     gpuProbe?.reset();
-    const xrayStats = await engine.renderFrame(null, 1 / 60, xrayCfg);
+    const xrayStats = await engine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     const xrayGpu = gpuProbe?.snapshot() ?? null;
     const xrayVisible = engine.getVisibleDrawCallCount();
@@ -714,9 +930,9 @@ async function runAll() {
       `xray GPU main-scene draws ${xrayGpu.webgpu.mainSceneDraws} outside (0, 28]`,
     );
 
-    engine.applyConfig(normalCfg);
+    engine.setSceneOverlays(initialOverlays);
     await waitAnimationFrames(1);
-    await engine.renderFrame(null, 1 / 60, normalCfg);
+    await engine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     return {
       normalVisible,
@@ -770,15 +986,14 @@ async function runAll() {
 
     for (const preset of ['balanced', 'performance', 'ultra'] as QualityPreset[]) {
       const presetT0 = performance.now();
-      const cfg = makeTestConfig({ view: { qualityPreset: preset } });
-      engine.applyConfig(cfg);
+      engine.setQualityPreset(preset);
       engine.resize(1280, 720, 2);
       const canvas = engine.getRenderer()?.domElement as HTMLCanvasElement | undefined;
       const backingSizeAtDpr2: [number, number] = [canvas?.width ?? 0, canvas?.height ?? 0];
       engine.resize(1280, 720, 1);
 
       for (let w = 0; w < 30; w += 1) {
-        await engine.renderFrame(null, 1 / 60, cfg);
+        await engine.renderFrame(null, 1 / 60);
         await waitAnimationFrames(1);
       }
       const cpuTimes: number[] = [];
@@ -787,7 +1002,7 @@ async function runAll() {
       let lastGpuSnap: GpuProbeSnapshot | null = null;
       for (let i = 0; i < 30; i += 1) {
         if (i === 29) gpuProbe?.reset();
-        const st = await engine.renderFrame(null, 1 / 60, cfg);
+        const st = await engine.renderFrame(null, 1 / 60);
         await waitAnimationFrames(1);
         if (i === 29) lastGpuSnap = gpuProbe?.snapshot() ?? null;
         lastTriangles = st.triangles;
@@ -857,8 +1072,7 @@ async function runAll() {
       })}`,
     );
 
-    const balCfg = makeTestConfig({ view: { qualityPreset: 'balanced' } });
-    engine.applyConfig(balCfg);
+    engine.setQualityPreset('balanced');
     engine.resize(1920, 1080, 1);
     const canvas1080 = engine.getRenderer()?.domElement as HTMLCanvasElement | undefined;
     assert(
@@ -866,7 +1080,7 @@ async function runAll() {
       `1080p canvas dimensions mismatch: ${canvas1080?.width}x${canvas1080?.height}`,
     );
     for (let w = 0; w < 30; w += 1) {
-      await engine.renderFrame(null, 1 / 60, balCfg);
+      await engine.renderFrame(null, 1 / 60);
       await waitAnimationFrames(1);
     }
     const cpu1080: number[] = [];
@@ -875,7 +1089,7 @@ async function runAll() {
     let gpuSnap1080: GpuProbeSnapshot | null = null;
     for (let i = 0; i < 30; i += 1) {
       if (i === 29) gpuProbe?.reset();
-      const st = await engine.renderFrame(null, 1 / 60, balCfg);
+      const st = await engine.renderFrame(null, 1 / 60);
       await waitAnimationFrames(1);
       if (i === 29) gpuSnap1080 = gpuProbe?.snapshot() ?? null;
       tris1080 = st.triangles;
@@ -884,7 +1098,7 @@ async function runAll() {
         gpu1080.push(st.gpuFrameMs);
       }
     }
-    assert(tris1080 > 0, `1080p balanced rendered 0 triangles`);
+    assert(tris1080 > 0, '1080p balanced rendered 0 triangles');
     assert(gpuSnap1080 !== null && gpuSnap1080.webgpu.totalDraws > 0, '1080p balanced recorded 0 GPU draws');
 
     const gpuSummary1080 = gpu1080.length > 0 ? summarizeTiming(gpu1080) : null;
@@ -900,9 +1114,11 @@ async function runAll() {
     }
 
     engine.resize(1280, 720, 1);
-    engine.applyConfig(initialConfig);
+    engine.setQualityPreset('balanced');
+    engine.setSceneOverlays(initialOverlays);
+    engine.setDisplayPreferences(initialPrefs);
     await waitAnimationFrames(1);
-    await engine.renderFrame(null, 1 / 60, initialConfig);
+    await engine.renderFrame(null, 1 / 60);
 
     const domCheck = checkDomOverlays();
     assert(
@@ -928,275 +1144,385 @@ async function runAll() {
   });
 
   await section('r3-4/wasm-physics-fx-rest-brake-kerb-and-isolation', async () => {
-    const client = createPhysicsWorkerClient({ requestTimeoutMs: 20000, disposeTimeoutMs: 8000 });
-    try {
-      const restConfig = makeTestConfig({
-        condition: { venue: 'rig', regime: 'static', speedKph: 0 },
-        view: {
-          qualityPreset: 'balanced',
-          showBrakeGlow: true,
-          showSparks: true,
-          showTireMarks: true,
-          showAeroFlow: true,
+    const wasm = await ensureWasmReady();
+    const protocolVer = wasm.init();
+    assert(protocolVer === 6, `expected v0.11.0 WASM protocol version 6, got ${protocolVer}`);
+
+    const fxAllOnOverlays = makeSceneOverlays({
+      opaqueBody: true,
+      showLoads: true,
+      showTireForces: true,
+      showAeroCoP: true,
+      showCG: true,
+      showAeroFlow: true,
+    });
+    const fxAllOnPrefs = makeDisplayPreferences({
+      showBrakeGlow: true,
+      showSparks: true,
+      showTireMarks: true,
+    });
+
+    console.log('[R3] r3-4 step 1: rest (steady_point)');
+    const restReq: EpisodeSolveRequest = {
+      episodeEpoch: 1,
+      tracks: [
+        {
+          id: 'rest',
+          label: 'Rest',
+          vehicle: createDefaultVehicleSpecV1(),
+          setup: createDefaultSetupV1(),
         },
-      });
-      const ready = await client.init({
-        protocolVersion: 5,
-        sessionId: 'r3-fx-rest',
-        epoch: 1,
-        config: restConfig,
-        stepHz: 500,
-        seed: 17,
-        transport: 'auto',
-        recordReplay: true,
-      });
-      assert(ready.backend === 'wasm-worker', `expected wasm-worker, got ${ready.backend}`);
-      await client.control('pause');
+      ],
+      boundary: {
+        speedKph: 0,
+        targetLatG: 0,
+        slopeDeg: 0,
+        bankDeg: 0,
+        surfaceGrip: 1.4,
+        speedHold: false,
+      },
+      excitation: null,
+      stepHz: 500,
+      seed: 17,
+      chunkSamples: 64,
+    };
+    const restSolved = await solveEpisodeWithWasm(restReq);
+    const restTrack = restSolved.bundle.tracks[0]!;
+    assert(restTrack.sampleCount === 1, `expected steady_point sampleCount=1, got ${restTrack.sampleCount}`);
+    assert(restTrack.terminationKind === 'steady_point', `expected steady_point, got ${restTrack.terminationKind}`);
+    const restFrames = extractTrackFrames(restTrack.framesF64, restTrack.sampleCount);
+    const restFrame = restFrames[0]!;
+    savedRestFrame = cloneFrame(restFrame);
+    savedRestGeometry = restTrack.geometrySnapshot;
 
-      console.log('[R3] r3-4 step 1: rest');
-      const restFrame = await stepWasm(client, 5);
-      savedRestFrame = cloneFrame(restFrame);
-      engine.applyConfig(restConfig);
-      engine.getFx()?.reset();
-      const restRenderStats = await engine.renderFrame(restFrame, 0.01, restConfig);
-      console.log('[R3] r3-4 step 1 done, triangles =', restRenderStats.triangles);
-      const restFx = restRenderStats.fxStats;
-      assert(restFx.brakeGlowIntensities.every((v) => v === 0), `brakeGlow active at rest: ${JSON.stringify(restFx.brakeGlowIntensities)}`);
-      assert(restFx.activeSparks === 0, `sparks active at rest: ${restFx.activeSparks}`);
-      assert(restFx.activeTireMarks === 0, `tireMarks active at rest: ${restFx.activeTireMarks}`);
-      assert(restFx.activeSmokePuffs === 0, `smoke active at rest: ${restFx.activeSmokePuffs}`);
-      assert(restFx.activeStreamlines === 0, `streamlines active at rest: ${restFx.activeStreamlines}`);
+    engine.setTrackGeometry(restTrack.geometrySnapshot);
+    engine.setSceneOverlays(fxAllOnOverlays);
+    engine.setDisplayPreferences(fxAllOnPrefs);
+    engine.getFx()?.reset();
+    const restRenderStats = await engine.renderFrame(restFrame, 0.01);
+    console.log('[R3] r3-4 step 1 done, triangles =', restRenderStats.triangles);
+    const restFx = restRenderStats.fxStats;
+    assert(restFx.brakeGlowIntensities.every((v) => v === 0), `brakeGlow active at rest: ${JSON.stringify(restFx.brakeGlowIntensities)}`);
+    assert(restFx.activeSparks === 0, `sparks active at rest: ${restFx.activeSparks}`);
+    assert(restFx.activeTireMarks === 0, `tireMarks active at rest: ${restFx.activeTireMarks}`);
+    assert(restFx.activeSmokePuffs === 0, `smoke active at rest: ${restFx.activeSmokePuffs}`);
+    assert(restFx.activeStreamlines === 0, `streamlines active at rest: ${restFx.activeStreamlines}`);
 
-      const brakeConfig = makeTestConfig({
-        condition: { venue: 'provingGround', regime: 'cruise', speedKph: 300, speedHold: false },
-        view: {
-          qualityPreset: 'balanced',
-          showBrakeGlow: true,
-          showSparks: true,
-          showTireMarks: true,
-          showAeroFlow: true,
+    console.log('[R3] r3-4 step 2: heavyBrake 300kph');
+    const brakeExcitation: ExcitationFunctionsV1 = {
+      domain: 'time_t',
+      span: 2.8,
+      road: null,
+      grip: null,
+      aero: null,
+      driver: {
+        steerDeg: null,
+        throttle: {
+          keyframes: [
+            { x: 0, y: 0 },
+            { x: 2.8, y: 0 },
+          ],
+          segments: [{ kind: 'linear' }],
+          clampOutside: true,
         },
-      });
-      await client.configure({
-        condition: brakeConfig.condition,
-        setup: brakeConfig.setup,
-        spec: brakeConfig.spec,
-      }, client.revisions);
-      await client.setInput({
-        excitation: {
-          kind: 'aeroHeavyBrake',
-          startTime: null,
-          duration: null,
-          loop: false,
-          loopMode: null,
-          cycleCount: null,
-          params: {},
+        brake: {
+          keyframes: [
+            { x: 0, y: 0 },
+            { x: 0.12, y: 0.38 },
+            { x: 1.6, y: 0.38 },
+            { x: 1.8, y: 0.48 },
+            { x: 2.8, y: 0.48 },
+          ],
+          segments: [{ kind: 'linear' }, { kind: 'linear' }, { kind: 'linear' }, { kind: 'linear' }],
+          clampOutside: true,
         },
-      });
-      engine.applyConfig(brakeConfig);
-      engine.getFx()?.reset();
+      },
+    };
+    const brakeReq: EpisodeSolveRequest = {
+      episodeEpoch: 2,
+      tracks: [
+        {
+          id: 'heavy-brake',
+          label: 'Heavy Brake 300kph',
+          vehicle: createDefaultVehicleSpecV1(),
+          setup: createDefaultSetupV1(),
+        },
+      ],
+      boundary: {
+        speedKph: 300,
+        targetLatG: 0,
+        slopeDeg: 0,
+        bankDeg: 0,
+        surfaceGrip: 1.4,
+        speedHold: false,
+      },
+      excitation: brakeExcitation,
+      stepHz: 500,
+      seed: 17,
+      chunkSamples: 64,
+    };
+    const brakeSolved = await solveEpisodeWithWasm(brakeReq);
+    const brakeTrack = brakeSolved.bundle.tracks[0]!;
+    assert(brakeTrack.sampleCount >= 50, `heavyBrake sampleCount too small: ${brakeTrack.sampleCount}`);
+    const brakeFrames = extractTrackFrames(brakeTrack.framesF64, brakeTrack.sampleCount);
 
-      let maxFrontTempC = 0;
-      let maxBrakeGlow = 0;
-      let peakSmoke = 0;
-      let peakMarks = 0;
-      let peakStreamlines = 0;
-      let peakLockOrSlide = false;
-      const brakeWindow: FrameTelemetryInput[] = [];
-      let bestBrakeWindow: FrameTelemetryInput[] = [];
-      let bestBrakeScore = -1;
-      let bestBrakeStats: RenderFrameStats | null = null;
+    engine.setTrackGeometry(brakeTrack.geometrySnapshot);
+    engine.setSceneOverlays(fxAllOnOverlays);
+    engine.setDisplayPreferences(fxAllOnPrefs);
+    engine.getFx()?.reset();
 
-      console.log('[R3] r3-4 step 2: aeroHeavyBrake');
-      await stepWasm(client, 320, async (f) => {
-        const st = await engine.renderFrame(f, 0.002, brakeConfig);
-        brakeWindow.push(cloneFrame(f));
-        if (brakeWindow.length > 60) brakeWindow.shift();
-        const flTemp = f.core[CORE_FRAME_OFFSETS.brake_disc_temp_c] ?? 0;
-        const frTemp = f.core[CORE_FRAME_OFFSETS.brake_disc_temp_c + 1] ?? 0;
-        const frontTemp = Math.max(flTemp, frTemp);
-        const s0 = f.core[CORE_FRAME_OFFSETS.tire_status_code] ?? 0;
-        const s1 = f.core[CORE_FRAME_OFFSETS.tire_status_code + 1] ?? 0;
-        if (s0 === 2 || s0 === 4 || s1 === 2 || s1 === 4) peakLockOrSlide = true;
-        maxFrontTempC = Math.max(maxFrontTempC, frontTemp);
-        const g = Math.max(...st.fxStats.brakeGlowIntensities);
-        maxBrakeGlow = Math.max(maxBrakeGlow, g);
-        peakSmoke = Math.max(peakSmoke, st.fxStats.activeSmokePuffs);
-        peakMarks = Math.max(peakMarks, st.fxStats.activeTireMarks);
-        peakStreamlines = Math.max(peakStreamlines, st.fxStats.activeStreamlines);
-        if (frontTemp > 350 && g > 0 && (st.fxStats.activeSmokePuffs > 0 || st.fxStats.activeTireMarks > 0)) {
-          const score = g * 100 + st.fxStats.activeSmokePuffs * 2 + Math.min(20, st.fxStats.activeTireMarks);
-          if (score >= bestBrakeScore) {
-            bestBrakeScore = score;
-            bestBrakeWindow = brakeWindow.map(cloneFrame);
-            bestBrakeStats = st;
-          }
+    let maxFrontTempC = 0;
+    let maxBrakeGlow = 0;
+    let peakSmoke = 0;
+    let peakMarks = 0;
+    let peakStreamlines = 0;
+    let peakLockOrSlide = false;
+    const brakeWindow: FrameTelemetryInput[] = [];
+    let bestBrakeWindow: FrameTelemetryInput[] = [];
+    let bestBrakeScore = -1;
+    let bestBrakeStats: RenderFrameStats | null = null;
+
+    const brakeStepLimit = Math.min(brakeFrames.length, 320);
+    for (let i = 0; i < brakeStepLimit; i += 1) {
+      const f = brakeFrames[i]!;
+      const st = await engine.renderFrame(f, 0.01);
+      brakeWindow.push(cloneFrame(f));
+      if (brakeWindow.length > 60) brakeWindow.shift();
+      const flTemp = f.core[CORE_FRAME_OFFSETS.brake_disc_temp_c] ?? 0;
+      const frTemp = f.core[CORE_FRAME_OFFSETS.brake_disc_temp_c + 1] ?? 0;
+      const frontTemp = Math.max(flTemp, frTemp);
+      const s0 = f.core[CORE_FRAME_OFFSETS.tire_status_code] ?? 0;
+      const s1 = f.core[CORE_FRAME_OFFSETS.tire_status_code + 1] ?? 0;
+      if (s0 === 2 || s0 === 4 || s1 === 2 || s1 === 4) peakLockOrSlide = true;
+      maxFrontTempC = Math.max(maxFrontTempC, frontTemp);
+      const g = Math.max(...st.fxStats.brakeGlowIntensities);
+      maxBrakeGlow = Math.max(maxBrakeGlow, g);
+      peakSmoke = Math.max(peakSmoke, st.fxStats.activeSmokePuffs);
+      peakMarks = Math.max(peakMarks, st.fxStats.activeTireMarks);
+      peakStreamlines = Math.max(peakStreamlines, st.fxStats.activeStreamlines);
+      if (frontTemp > 350 && g > 0 && (st.fxStats.activeSmokePuffs > 0 || st.fxStats.activeTireMarks > 0)) {
+        const score = g * 100 + st.fxStats.activeSmokePuffs * 2 + Math.min(20, st.fxStats.activeTireMarks);
+        if (score >= bestBrakeScore) {
+          bestBrakeScore = score;
+          bestBrakeWindow = brakeWindow.map(cloneFrame);
+          bestBrakeStats = st;
         }
-      });
-      console.log('[R3] r3-4 step 2 done, maxFrontTempC =', maxFrontTempC.toFixed(1), 'bestScore =', bestBrakeScore.toFixed(1));
-      assert(maxFrontTempC > 350, `heavyBrake front brake disc temp ${maxFrontTempC.toFixed(1)}C <= 350C`);
-      assert(maxBrakeGlow > 0, `heavyBrake brakeGlow intensity ${maxBrakeGlow} <= 0`);
-      assert(peakLockOrSlide && (peakMarks > 0 || peakSmoke > 0),
-        `heavyBrake lockup smoke/marks did not fire: lockOrSlide=${peakLockOrSlide} marks=${peakMarks} smoke=${peakSmoke}`);
-      assert(peakStreamlines > 0, `heavyBrake aero streamlines did not fire: ${peakStreamlines}`);
-      savedBrakeFrames = bestBrakeWindow;
-      savedBrakeConfig = brakeConfig;
-
-      const kerbConfig = makeTestConfig({
-        setup: { rideHeightF: 24, rideHeightR: 34, bumpStopGapF: 10, bumpStopGapR: 14, aeroLevel: 95 },
-        condition: { venue: 'provingGround', regime: 'cruise', speedKph: 290, speedHold: true },
-        view: {
-          qualityPreset: 'balanced',
-          showBrakeGlow: true,
-          showSparks: true,
-          showTireMarks: true,
-          showAeroFlow: true,
-        },
-      });
-      await client.configure({
-        condition: kerbConfig.condition,
-        setup: kerbConfig.setup,
-        spec: kerbConfig.spec,
-      }, client.revisions);
-      await client.setInput({
-        excitation: {
-          kind: 'aeroHighSpeedKerb',
-          startTime: null,
-          duration: null,
-          loop: false,
-          loopMode: null,
-          cycleCount: null,
-          params: { speedKph: 290, amplitudeMm: 30 },
-        },
-      });
-      engine.applyConfig(kerbConfig);
-      engine.getFx()?.reset();
-
-      let maxBumpForce = 0;
-      let peakSparks = 0;
-      const kerbWindow: FrameTelemetryInput[] = [];
-      let bestKerbWindow: FrameTelemetryInput[] = [];
-      let bestKerbSparks = 0;
-      console.log('[R3] r3-4 step 3: aeroHighSpeedKerb');
-      await stepWasm(client, 150, async (f) => {
-        const st = await engine.renderFrame(f, 0.002, kerbConfig);
-        kerbWindow.push(cloneFrame(f));
-        if (kerbWindow.length > 60) kerbWindow.shift();
-        const bf = Math.max(
-          f.core[CORE_FRAME_OFFSETS.bump_f] ?? 0,
-          f.core[CORE_FRAME_OFFSETS.bump_f + 1] ?? 0,
-          f.core[CORE_FRAME_OFFSETS.bump_f + 2] ?? 0,
-          f.core[CORE_FRAME_OFFSETS.bump_f + 3] ?? 0,
-        );
-        maxBumpForce = Math.max(maxBumpForce, bf);
-        peakSparks = Math.max(peakSparks, st.fxStats.activeSparks);
-        if (bf > 0 && st.fxStats.activeSparks >= bestKerbSparks) {
-          bestKerbSparks = st.fxStats.activeSparks;
-          bestKerbWindow = kerbWindow.map(cloneFrame);
-        }
-      });
-      console.log('[R3] r3-4 step 3 done, maxBumpForce =', maxBumpForce.toFixed(1), 'peakSparks =', peakSparks);
-      assert(maxBumpForce > 0, `aeroHighSpeedKerb bumpStopForce ${maxBumpForce} <= 0`);
-      assert(peakSparks > 0, `aeroHighSpeedKerb bottoming sparks did not trigger (${peakSparks})`);
-      savedKerbFrames = bestKerbWindow;
-      savedKerbConfig = kerbConfig;
-
-      const runDeterministicSequence = async (fxEnabled: boolean) => {
-        const c2 = createPhysicsWorkerClient({ requestTimeoutMs: 20000, disposeTimeoutMs: 8000 });
-        try {
-          const seqCfg = makeTestConfig({
-            condition: { venue: 'provingGround', regime: 'cruise', speedKph: 300, speedHold: false },
-            view: {
-              qualityPreset: 'balanced',
-              showBrakeGlow: fxEnabled,
-              showSparks: fxEnabled,
-              showTireMarks: fxEnabled,
-              showAeroFlow: fxEnabled,
-            },
-          });
-          await c2.init({
-            protocolVersion: 5,
-            sessionId: `r3-iso-${fxEnabled ? 'on' : 'off'}`,
-            epoch: 1,
-            config: seqCfg,
-            stepHz: 500,
-            seed: 42,
-            transport: 'auto',
-            recordReplay: true,
-          });
-          await c2.control('pause');
-          await c2.setInput({
-            excitation: {
-              kind: 'aeroHeavyBrake',
-              startTime: null,
-              duration: null,
-              loop: false,
-              loopMode: null,
-              cycleCount: null,
-              params: {},
-            },
-          });
-          engine.applyConfig(seqCfg);
-          engine.getFx()?.reset();
-          const passCount = engine.getFx()?.getActivePassCount() ?? -1;
-          const recorded: FrameTelemetryInput[] = [];
-          await stepWasm(c2, 50, async (f) => {
-            await engine.renderFrame(f, 0.01, seqCfg);
-            recorded.push(cloneFrame(f));
-          });
-          const snap = await c2.captureSnapshot();
-          return {
-            passCount,
-            recorded,
-            snapshotCore: Array.from(new Float64Array(snap.frame.core)),
-            snapshotExt: Array.from(new Float64Array(snap.frame.extension)),
-          };
-        } finally {
-          await c2.dispose();
-        }
-      };
-
-      const fxOn = await runDeterministicSequence(true);
-      const fxOff = await runDeterministicSequence(false);
-      assert(fxOn.passCount >= 4, `expected >= 4 active FX passes when ON, got ${fxOn.passCount}`);
-      assert(fxOff.passCount === 0, `expected 0 active FX passes when OFF, got ${fxOff.passCount}`);
-      const bitCmp = compareFramesBitExact(fxOn.recorded, fxOff.recorded);
-      assert(bitCmp.ok, `FX toggle changed physics frames: ${JSON.stringify(bitCmp)}`);
-      assert(
-        fxOn.snapshotCore.every((v, idx) => Object.is(v, fxOff.snapshotCore[idx])) &&
-          fxOn.snapshotExt.every((v, idx) => Object.is(v, fxOff.snapshotExt[idx])),
-        'FX toggle changed replay snapshot buffers',
-      );
-
-      engine.applyConfig(initialConfig);
-      engine.getFx()?.reset();
-      await engine.renderFrame(savedRestFrame, 0.01, initialConfig);
-
-      return {
-        restFx,
-        heavyBrake: {
-          maxFrontTempC: Number(maxFrontTempC.toFixed(2)),
-          maxBrakeGlow: Number(maxBrakeGlow.toFixed(3)),
-          peakSmoke,
-          peakMarks,
-          peakStreamlines,
-          peakLockOrSlide,
-          sampleFx: bestBrakeStats ? (bestBrakeStats as RenderFrameStats).fxStats : null,
-        },
-        kerbBottoming: {
-          maxBumpForceN: Number(maxBumpForce.toFixed(1)),
-          peakSparks,
-        },
-        isolation: {
-          fxOnPassCount: fxOn.passCount,
-          fxOffPassCount: fxOff.passCount,
-          bitExactFrames: bitCmp.comparedFrames,
-          replaySnapshotBitExact: true,
-        },
-      };
-    } finally {
-      await client.dispose();
+      }
     }
+    console.log(
+      '[R3] r3-4 step 2 done, maxFrontTempC =',
+      maxFrontTempC.toFixed(1),
+      'termination =',
+      brakeTrack.terminationKind,
+      'bestScore =',
+      bestBrakeScore.toFixed(1),
+    );
+    assert(maxFrontTempC > 350, `heavyBrake front brake disc temp ${maxFrontTempC.toFixed(1)}C <= 350C`);
+    assert(maxBrakeGlow > 0, `heavyBrake brakeGlow intensity ${maxBrakeGlow} <= 0`);
+    assert(
+      peakLockOrSlide && (peakMarks > 0 || peakSmoke > 0),
+      `heavyBrake lockup smoke/marks did not fire: lockOrSlide=${peakLockOrSlide} marks=${peakMarks} smoke=${peakSmoke}`,
+    );
+    assert(peakStreamlines > 0, `heavyBrake aero streamlines did not fire: ${peakStreamlines}`);
+    savedBrakeFrames = bestBrakeWindow.length > 0 ? bestBrakeWindow : brakeFrames.slice(0, 60).map(cloneFrame);
+    savedBrakeGeometry = brakeTrack.geometrySnapshot;
+
+    console.log('[R3] r3-4 step 3: highSpeedKerb 290kph');
+    const kerbBumpCurve = {
+      keyframes: [
+        { x: 0.08, y: 0 },
+        { x: 0.36, y: 0 },
+      ],
+      segments: [{ kind: 'bump' as const, amplitude: 38 }],
+      clampOutside: false,
+    };
+    const kerbExcitation: ExcitationFunctionsV1 = {
+      domain: 'time_t',
+      span: 0.6,
+      road: {
+        dispatchMode: 'all',
+        corners: [kerbBumpCurve, kerbBumpCurve, kerbBumpCurve, kerbBumpCurve],
+      },
+      grip: null,
+      aero: null,
+      driver: null,
+    };
+    const kerbSetup = {
+      ...createDefaultSetupV1(),
+      bumpStopGapF: 10,
+      bumpStopGapR: 14,
+      aeroLevel: 95,
+    };
+    const kerbReq: EpisodeSolveRequest = {
+      episodeEpoch: 3,
+      tracks: [
+        {
+          id: 'high-speed-kerb',
+          label: 'High Speed Kerb 290kph',
+          vehicle: createDefaultVehicleSpecV1(),
+          setup: kerbSetup,
+        },
+      ],
+      boundary: {
+        speedKph: 290,
+        targetLatG: 0,
+        slopeDeg: 0,
+        bankDeg: 0,
+        surfaceGrip: 1.4,
+        speedHold: true,
+      },
+      excitation: kerbExcitation,
+      stepHz: 500,
+      seed: 17,
+      chunkSamples: 64,
+    };
+    const kerbSolved = await solveEpisodeWithWasm(kerbReq);
+    const kerbTrack = kerbSolved.bundle.tracks[0]!;
+    assert(kerbTrack.sampleCount >= 30, `highSpeedKerb sampleCount too small: ${kerbTrack.sampleCount}`);
+    const kerbFrames = extractTrackFrames(kerbTrack.framesF64, kerbTrack.sampleCount);
+
+    engine.setTrackGeometry(kerbTrack.geometrySnapshot);
+    engine.setSceneOverlays(fxAllOnOverlays);
+    engine.setDisplayPreferences(fxAllOnPrefs);
+    engine.getFx()?.reset();
+
+    let maxBumpForce = 0;
+    let peakSparks = 0;
+    const kerbWindow: FrameTelemetryInput[] = [];
+    let bestKerbWindow: FrameTelemetryInput[] = [];
+    let bestKerbSparks = 0;
+    const kerbStepLimit = Math.min(kerbFrames.length, 150);
+    for (let i = 0; i < kerbStepLimit; i += 1) {
+      const f = kerbFrames[i]!;
+      const st = await engine.renderFrame(f, 0.01);
+      kerbWindow.push(cloneFrame(f));
+      if (kerbWindow.length > 60) kerbWindow.shift();
+      const bf = Math.max(
+        f.core[CORE_FRAME_OFFSETS.bump_f] ?? 0,
+        f.core[CORE_FRAME_OFFSETS.bump_f + 1] ?? 0,
+        f.core[CORE_FRAME_OFFSETS.bump_f + 2] ?? 0,
+        f.core[CORE_FRAME_OFFSETS.bump_f + 3] ?? 0,
+      );
+      maxBumpForce = Math.max(maxBumpForce, bf);
+      peakSparks = Math.max(peakSparks, st.fxStats.activeSparks);
+      if (bf > 0 && st.fxStats.activeSparks >= bestKerbSparks) {
+        bestKerbSparks = st.fxStats.activeSparks;
+        bestKerbWindow = kerbWindow.map(cloneFrame);
+      }
+    }
+    console.log('[R3] r3-4 step 3 done, maxBumpForce =', maxBumpForce.toFixed(1), 'peakSparks =', peakSparks);
+    assert(maxBumpForce > 0, `highSpeedKerb bumpStopForce ${maxBumpForce} <= 0`);
+    assert(peakSparks > 0, `highSpeedKerb bottoming sparks did not trigger (${peakSparks})`);
+    savedKerbFrames = bestKerbWindow.length > 0 ? bestKerbWindow : kerbFrames.slice(0, 60).map(cloneFrame);
+    savedKerbGeometry = kerbTrack.geometrySnapshot;
+
+    const runDeterministicSequence = async (fxEnabled: boolean) => {
+      const isoReq: EpisodeSolveRequest = {
+        episodeEpoch: 42,
+        tracks: [
+          {
+            id: 'iso-brake',
+            label: 'Isolation Brake',
+            vehicle: createDefaultVehicleSpecV1(),
+            setup: createDefaultSetupV1(),
+          },
+        ],
+        boundary: {
+          speedKph: 300,
+          targetLatG: 0,
+          slopeDeg: 0,
+          bankDeg: 0,
+          surfaceGrip: 1.4,
+          speedHold: false,
+        },
+        excitation: {
+          ...brakeExcitation,
+          span: 0.6,
+          driver: {
+            steerDeg: null,
+            throttle: {
+              keyframes: [{ x: 0, y: 0 }, { x: 0.6, y: 0 }],
+              segments: [{ kind: 'linear' }],
+              clampOutside: true,
+            },
+            brake: {
+              keyframes: [{ x: 0, y: 0 }, { x: 0.08, y: 1.0 }, { x: 0.6, y: 1.0 }],
+              segments: [{ kind: 'linear' }, { kind: 'linear' }],
+              clampOutside: true,
+            },
+          },
+        },
+        stepHz: 500,
+        seed: 42,
+        chunkSamples: 64,
+      };
+      const solved = await solveEpisodeWithWasm(isoReq);
+      const tr = solved.bundle.tracks[0]!;
+      const frames = extractTrackFrames(tr.framesF64, tr.sampleCount).slice(0, 50);
+      engine.setTrackGeometry(tr.geometrySnapshot);
+      engine.setSceneOverlays(makeSceneOverlays({ showAeroFlow: fxEnabled }));
+      engine.setDisplayPreferences(
+        makeDisplayPreferences({
+          showBrakeGlow: fxEnabled,
+          showSparks: fxEnabled,
+          showTireMarks: fxEnabled,
+        }),
+      );
+      engine.getFx()?.reset();
+      const passCount = engine.getFx()?.getActivePassCount() ?? -1;
+      for (const f of frames) {
+        await engine.renderFrame(f, 0.01);
+      }
+      return {
+        passCount,
+        recorded: frames,
+        rawBytes: solved.rawBytes,
+      };
+    };
+
+    const fxOn = await runDeterministicSequence(true);
+    const fxOff = await runDeterministicSequence(false);
+    assert(fxOn.passCount >= 4, `expected >= 4 active FX passes when ON, got ${fxOn.passCount}`);
+    assert(fxOff.passCount === 0, `expected 0 active FX passes when OFF, got ${fxOff.passCount}`);
+    const bitCmp = compareFramesBitExact(fxOn.recorded, fxOff.recorded);
+    assert(bitCmp.ok, `FX toggle changed physics frames: ${JSON.stringify(bitCmp)}`);
+    assert(compareBytesExact(fxOn.rawBytes, fxOff.rawBytes), 'FX toggle changed FS02 bundle bytes');
+
+    engine.setTrackGeometry(savedRestGeometry ?? defaultSnapshot);
+    engine.setSceneOverlays(initialOverlays);
+    engine.setDisplayPreferences(initialPrefs);
+    engine.getFx()?.reset();
+    await engine.renderFrame(savedRestFrame, 0.01);
+
+    return {
+      wasmProtocolVersion: protocolVer,
+      restTermination: restTrack.terminationKind,
+      restFx,
+      heavyBrake: {
+        termination: brakeTrack.terminationKind,
+        settlingTimeS: brakeTrack.settlingTimeS,
+        sampleCount: brakeTrack.sampleCount,
+        maxFrontTempC: Number(maxFrontTempC.toFixed(2)),
+        maxBrakeGlow: Number(maxBrakeGlow.toFixed(3)),
+        peakSmoke,
+        peakMarks,
+        peakStreamlines,
+        peakLockOrSlide,
+        sampleFx: bestBrakeStats ? (bestBrakeStats as RenderFrameStats).fxStats : null,
+      },
+      kerbBottoming: {
+        termination: kerbTrack.terminationKind,
+        sampleCount: kerbTrack.sampleCount,
+        maxBumpForceN: Number(maxBumpForce.toFixed(1)),
+        peakSparks,
+      },
+      isolation: {
+        fxOnPassCount: fxOn.passCount,
+        fxOffPassCount: fxOff.passCount,
+        bitExactFrames: bitCmp.comparedFrames,
+        fs02BytesBitExact: true,
+      },
+    };
   });
 
   void FRAME_EXTENSION_OFFSETS.aero_cop_road;
@@ -1211,86 +1537,169 @@ async function runAll() {
 
 async function showDefaultOverview() {
   assert(liveEngine, 'liveEngine missing');
-  const cfg = makeTestConfig({
-    view: {
-      xray: false,
-      qualityPreset: 'balanced',
+  liveEngine.setQualityPreset('balanced');
+  if (savedRestGeometry) {
+    liveEngine.setTrackGeometry(savedRestGeometry);
+  }
+  liveEngine.setSceneOverlays(
+    makeSceneOverlays({
+      opaqueBody: true,
       showLoads: false,
       showTireForces: false,
       showAeroCoP: false,
       showCG: false,
+      showAeroFlow: true,
+    }),
+  );
+  liveEngine.setDisplayPreferences(
+    makeDisplayPreferences({
       showBrakeGlow: true,
       showSparks: true,
       showTireMarks: true,
-      showAeroFlow: true,
-    },
-  });
-  liveEngine.applyConfig(cfg);
+    }),
+  );
   liveEngine.getFx()?.reset();
-  liveEngine.cameraController.setMode('preset', { immediate: true });
-  liveEngine.cameraController.setPreset('threeQuarter', { immediate: true });
+  liveEngine.driveToAnchor('threeQuarter', { immediate: true });
   liveEngine.cameraController.update(1 / 60);
   await waitAnimationFrames(2);
-  const st = await liveEngine.renderFrame(savedRestFrame, 0.002, cfg);
+  const st = await liveEngine.renderFrame(savedRestFrame, 0.002);
   await waitAnimationFrames(2);
   return { drawCalls: st.drawCalls, drawCallBreakdown: st.drawCallBreakdown, triangles: st.triangles };
 }
 
 async function showXrayCutaway() {
   assert(liveEngine, 'liveEngine missing');
-  const cfg = makeTestConfig({
-    view: {
-      xray: true,
-      qualityPreset: 'balanced',
+  liveEngine.setQualityPreset('balanced');
+  if (savedRestGeometry) {
+    liveEngine.setTrackGeometry(savedRestGeometry);
+  }
+  liveEngine.setSceneOverlays(
+    makeSceneOverlays({
+      opaqueBody: false,
       showLoads: true,
       showTireForces: false,
       showAeroCoP: false,
       showCG: true,
+      showAeroFlow: false,
+    }),
+  );
+  liveEngine.setDisplayPreferences(
+    makeDisplayPreferences({
       showBrakeGlow: false,
       showSparks: false,
       showTireMarks: false,
-      showAeroFlow: false,
-    },
-  });
-  liveEngine.applyConfig(cfg);
+    }),
+  );
   liveEngine.getFx()?.reset();
-  liveEngine.cameraController.setMode('preset', { immediate: true });
-  liveEngine.cameraController.setPreset('threeQuarter', { immediate: true });
+  liveEngine.driveToAnchor('threeQuarter', { immediate: true });
   liveEngine.cameraController.update(1 / 60);
   await waitAnimationFrames(2);
-  const st = await liveEngine.renderFrame(savedRestFrame, 0.002, cfg);
+  const st = await liveEngine.renderFrame(savedRestFrame, 0.002);
   await waitAnimationFrames(2);
   return { drawCalls: st.drawCalls, drawCallBreakdown: st.drawCallBreakdown, triangles: st.triangles };
 }
 
+async function showBottomView() {
+  assert(liveEngine, 'liveEngine missing');
+  liveEngine.setQualityPreset('balanced');
+  if (savedRestGeometry) {
+    liveEngine.setTrackGeometry(savedRestGeometry);
+  }
+  liveEngine.setSceneOverlays(
+    makeSceneOverlays({
+      opaqueBody: true,
+      elasticLayer: true,
+      linkageLayer: true,
+      showLoads: true,
+      showTireForces: true,
+      showAeroCoP: true,
+      showCG: true,
+      showAeroFlow: false,
+    }),
+  );
+  liveEngine.setDisplayPreferences(
+    makeDisplayPreferences({
+      showBrakeGlow: false,
+      showSparks: false,
+      showTireMarks: false,
+    }),
+  );
+  liveEngine.getFx()?.reset();
+  liveEngine.driveToAnchor('bottom', { immediate: true });
+  liveEngine.cameraController.update(1 / 60);
+  await waitAnimationFrames(2);
+  const frameToRender = savedBrakeFrames[Math.floor(savedBrakeFrames.length / 2)] ?? savedRestFrame;
+  const st = await liveEngine.renderFrame(frameToRender, 0.002);
+  await waitAnimationFrames(2);
+
+  const camSnap = liveEngine.getCameraPoseSnapshot();
+  const venue = liveEngine.getVenue();
+  const gridDatum = venue?.root.getObjectByName('venue-grid-datum') as THREE.Mesh | undefined;
+  const shakerDiscs = venue?.root.getObjectByName('venue-shaker-discs') as THREE.InstancedMesh | undefined;
+  const loadsMesh = venue?.root.getObjectByName('venue-loads') as THREE.InstancedMesh | undefined;
+  const tireForcesMesh = venue?.root.getObjectByName('venue-tireForces') as THREE.InstancedMesh | undefined;
+  const gridMat = gridDatum?.material as THREE.Material | undefined;
+  const discMat = shakerDiscs?.material as THREE.Material | undefined;
+
+  const gridDatumFrontSide = Boolean(
+    gridMat && gridMat.side === THREE.FrontSide && gridMat.transparent === true && gridMat.depthWrite === false,
+  );
+  const shakerDiscsVisible = Boolean(
+    shakerDiscs && shakerDiscs.visible && discMat && discMat.side === THREE.DoubleSide,
+  );
+  const contactVectorsVisible = Boolean(
+    loadsMesh && loadsMesh.visible && tireForcesMesh && tireForcesMesh.visible,
+  );
+
+  assert(camSnap.current.projection === 'orthographic', `bottom view projection must be orthographic, got ${camSnap.current.projection}`);
+  assert(camSnap.position[1] < 0, `bottom view camera.y must be < 0, got ${camSnap.position[1]}`);
+  assert(gridDatumFrontSide, 'bottom view datum grid must be FrontSide transparent with depthWrite=false');
+  assert(shakerDiscsVisible, 'bottom view shaker target discs must be DoubleSide and visible');
+  assert(contactVectorsVisible, 'bottom view load & contact-patch force vectors must be visible');
+
+  return {
+    drawCalls: st.drawCalls,
+    drawCallBreakdown: st.drawCallBreakdown,
+    triangles: st.triangles,
+    projection: camSnap.current.projection,
+    phi: Number(camSnap.current.phi.toFixed(5)),
+    cameraPosition: camSnap.position.map((v) => Number(v.toFixed(3))),
+    gridDatumFrontSide,
+    shakerDiscsVisible,
+    contactVectorsVisible,
+  };
+}
+
 async function showHeavyBrakeFx() {
-  assert(liveEngine && savedBrakeFrames.length > 0 && savedBrakeConfig, 'brake pose missing');
-  const cfg: RigConfigV3 = {
-    ...savedBrakeConfig,
-    view: {
-      ...savedBrakeConfig.view,
-      xray: false,
+  assert(liveEngine && savedBrakeFrames.length > 0 && savedBrakeGeometry, 'brake pose missing');
+  liveEngine.setQualityPreset('balanced');
+  liveEngine.setTrackGeometry(savedBrakeGeometry);
+  liveEngine.setSceneOverlays(
+    makeSceneOverlays({
+      opaqueBody: true,
       showLoads: false,
       showTireForces: false,
       showAeroCoP: false,
       showCG: false,
+      showAeroFlow: true,
+    }),
+  );
+  liveEngine.setDisplayPreferences(
+    makeDisplayPreferences({
       showBrakeGlow: true,
       showSparks: true,
       showTireMarks: true,
-      showAeroFlow: true,
-    },
-  };
-  liveEngine.applyConfig(cfg);
+    }),
+  );
   liveEngine.getFx()?.reset();
-  liveEngine.cameraController.setPreset('threeQuarter', { immediate: true });
-  liveEngine.cameraController.setMode('followOrbit', { immediate: true });
+  liveEngine.driveToAnchor('threeQuarter', { immediate: true });
   liveEngine.cameraController.orbitBy(0.55, 0.08);
   liveEngine.cameraController.zoomBy(0.66);
   liveEngine.cameraController.update(5.0);
   let st!: RenderFrameStats;
   for (let i = 0; i < savedBrakeFrames.length; i += 1) {
     if (i === savedBrakeFrames.length - 1) await waitAnimationFrames(2);
-    st = await liveEngine.renderFrame(savedBrakeFrames[i]!, 0.002, cfg);
+    st = await liveEngine.renderFrame(savedBrakeFrames[i]!, 0.01);
   }
   await waitAnimationFrames(2);
   return {
@@ -1302,33 +1711,35 @@ async function showHeavyBrakeFx() {
 }
 
 async function showKerbSparksFx() {
-  assert(liveEngine && savedKerbFrames.length > 0 && savedKerbConfig, 'kerb pose missing');
-  const cfg: RigConfigV3 = {
-    ...savedKerbConfig,
-    view: {
-      ...savedKerbConfig.view,
-      xray: false,
+  assert(liveEngine && savedKerbFrames.length > 0 && savedKerbGeometry, 'kerb pose missing');
+  liveEngine.setQualityPreset('balanced');
+  liveEngine.setTrackGeometry(savedKerbGeometry);
+  liveEngine.setSceneOverlays(
+    makeSceneOverlays({
+      opaqueBody: true,
       showLoads: false,
       showTireForces: false,
       showAeroCoP: false,
       showCG: false,
+      showAeroFlow: true,
+    }),
+  );
+  liveEngine.setDisplayPreferences(
+    makeDisplayPreferences({
       showBrakeGlow: true,
       showSparks: true,
       showTireMarks: true,
-      showAeroFlow: true,
-    },
-  };
-  liveEngine.applyConfig(cfg);
+    }),
+  );
   liveEngine.getFx()?.reset();
-  liveEngine.cameraController.setPreset('threeQuarter', { immediate: true });
-  liveEngine.cameraController.setMode('followOrbit', { immediate: true });
+  liveEngine.driveToAnchor('threeQuarter', { immediate: true });
   liveEngine.cameraController.orbitBy(1.98, 0.14);
   liveEngine.cameraController.zoomBy(0.72);
   liveEngine.cameraController.update(5.0);
   let st!: RenderFrameStats;
   for (let i = 0; i < savedKerbFrames.length; i += 1) {
     if (i === savedKerbFrames.length - 1) await waitAnimationFrames(2);
-    st = await liveEngine.renderFrame(savedKerbFrames[i]!, 0.002, cfg);
+    st = await liveEngine.renderFrame(savedKerbFrames[i]!, 0.01);
   }
   await waitAnimationFrames(2);
   return {
@@ -1343,8 +1754,7 @@ async function runFallbackSmoke() {
   const checks: CheckEntry[] = [];
   const gpuInfo = await collectGpuInfo();
   const viewport = document.getElementById('viewport')!;
-  const balCfg = makeTestConfig({ view: { renderBackend: 'auto', qualityPreset: 'balanced' } });
-  const perfCfg = makeTestConfig({ view: { renderBackend: 'auto', qualityPreset: 'performance' } });
+  const defaultSnapshot = createDefaultTrackGeometrySnapshot();
 
   async function section(name: string, fn: () => Promise<unknown>) {
     const t0 = performance.now();
@@ -1368,7 +1778,9 @@ async function runFallbackSmoke() {
       container: viewport,
       assetBaseUrl: ASSET_BASE_URL,
       basisTranscoderPath: BASIS_PATH,
-      initialConfig: balCfg,
+      initialTrackGeometry: defaultSnapshot,
+      initialSceneOverlays: createDefaultSceneOverlays(),
+      initialDisplayPreferences: createDefaultDisplayPreferences(),
       renderBackend: 'auto',
       qualityPreset: 'balanced',
       width: 1280,
@@ -1380,31 +1792,31 @@ async function runFallbackSmoke() {
     const gpuProbe = getGpuProbe();
     await waitAnimationFrames(1);
     gpuProbe?.reset();
-    const st = await engine.renderFrame(null, 1 / 60, balCfg);
+    const st = await engine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     const glBal = gpuProbe?.snapshot() ?? null;
     const vis = engine.getVisibleDrawCallCount();
     const balPassCount = engine.getPostProcessing()?.getPassCount?.() ?? 0;
     assert(vis <= 28, `fallback visible draw calls ${vis} > 28`);
-    assert(st.triangles > 0, `fallback rendered 0 triangles`);
+    assert(st.triangles > 0, 'fallback rendered 0 triangles');
     assert(glBal !== null && glBal.webgl2.totalDraws > 0, `fallback WebGL2 recorded 0 draws: ${JSON.stringify(glBal)}`);
     assert(runtimeInst.pmremCalls === 0, `fallback runtime PMREM calls ${runtimeInst.pmremCalls} !== 0`);
 
-    engine.applyConfig(perfCfg);
+    engine.setQualityPreset('performance');
     await waitAnimationFrames(1);
     gpuProbe?.reset();
-    const stPerf = await engine.renderFrame(null, 1 / 60, perfCfg);
+    const stPerf = await engine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     const glPerf = gpuProbe?.snapshot() ?? null;
     const perfPassCount = engine.getPostProcessing()?.getPassCount?.() ?? 0;
-    assert(stPerf.triangles > 0, `WebGL2 performance preset rendered 0 triangles`);
+    assert(stPerf.triangles > 0, 'WebGL2 performance preset rendered 0 triangles');
     assert(perfPassCount < balPassCount, `WebGL2 performance passCount (${perfPassCount}) must be < balanced (${balPassCount})`);
     assert(glPerf !== null && glPerf.webgl2.totalDraws > 0, 'WebGL2 performance recorded 0 draws');
 
-    engine.applyConfig(balCfg);
+    engine.setQualityPreset('balanced');
     await waitAnimationFrames(1);
     gpuProbe?.reset();
-    const stBal2 = await engine.renderFrame(null, 1 / 60, balCfg);
+    const stBal2 = await engine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     const glBal2 = gpuProbe?.snapshot() ?? null;
     const bal2PassCount = engine.getPostProcessing()?.getPassCount?.() ?? 0;
@@ -1449,9 +1861,7 @@ async function runBackendSwitchCheck() {
   const hasWebGpuAdapter = Boolean(gpuInfo.adapter && !('error' in gpuInfo.adapter));
   assert(hasWebGpuAdapter, 'Backend switch check requires an active WebGPU adapter');
 
-  const initialConfig = makeTestConfig({
-    view: { renderBackend: 'auto', qualityPreset: 'balanced' },
-  });
+  const defaultSnapshot = createDefaultTrackGeometrySnapshot();
   const scratch = document.createElement('div');
   scratch.style.width = '320px';
   scratch.style.height = '180px';
@@ -1462,7 +1872,9 @@ async function runBackendSwitchCheck() {
     container: scratch,
     assetBaseUrl: ASSET_BASE_URL,
     basisTranscoderPath: BASIS_PATH,
-    initialConfig,
+    initialTrackGeometry: defaultSnapshot,
+    initialSceneOverlays: createDefaultSceneOverlays(),
+    initialDisplayPreferences: createDefaultDisplayPreferences(),
     renderBackend: 'auto',
     qualityPreset: 'balanced',
     width: 320,
@@ -1475,10 +1887,10 @@ async function runBackendSwitchCheck() {
 
     await waitAnimationFrames(1);
     gpuProbe?.reset();
-    const s0 = await swEngine.renderFrame(null, 1 / 60, initialConfig);
+    const s0 = await swEngine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     const gpuPre = gpuProbe?.snapshot() ?? null;
-    assert(s0.triangles > 0, `pre-switch webgpu rendered 0 triangles`);
+    assert(s0.triangles > 0, 'pre-switch webgpu rendered 0 triangles');
     assert(s0.shadowDrawCalls > 0, `pre-switch shadowDrawCalls must be > 0, got ${s0.shadowDrawCalls}`);
     assert(
       gpuPre !== null && gpuPre.webgpu.shadowPassCount > 0 && gpuPre.webgpu.shadowDraws > 0,
@@ -1489,7 +1901,7 @@ async function runBackendSwitchCheck() {
     assert(b1 === 'webgl2', `expected webgl2, got ${b1}`);
     await waitAnimationFrames(1);
     gpuProbe?.reset();
-    const s1 = await swEngine.renderFrame(null, 1 / 60, initialConfig);
+    const s1 = await swEngine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     const gpuMid = gpuProbe?.snapshot() ?? null;
     assert(s1.backend === 'webgl2', 'renderFrame backend mismatch on webgl2');
@@ -1510,7 +1922,7 @@ async function runBackendSwitchCheck() {
     assert(b2 === 'webgpu', `expected webgpu after switch back, got ${b2}`);
     await waitAnimationFrames(1);
     gpuProbe?.reset();
-    const s2 = await swEngine.renderFrame(null, 1 / 60, initialConfig);
+    const s2 = await swEngine.renderFrame(null, 1 / 60);
     await waitAnimationFrames(1);
     const gpuPost = gpuProbe?.snapshot() ?? null;
     assert(s2.backend === 'webgpu', 'renderFrame backend mismatch after switch back to webgpu');
@@ -1829,9 +2241,7 @@ async function prepareLifecycleAudit() {
 
 async function runLifecycleCycles(count: number) {
   assert(lifecycleAudit, 'prepareLifecycleAudit() must be called before runLifecycleCycles()');
-  const balancedConfig = makeTestConfig({
-    view: { renderBackend: 'auto', qualityPreset: 'balanced' },
-  });
+  const defaultSnapshot = createDefaultTrackGeometrySnapshot();
   for (let i = 0; i < count; i += 1) {
     const cycleIdx = lifecycleAudit.totalCycles;
     const tmp = await createRendererEngine({
@@ -1839,7 +2249,9 @@ async function runLifecycleCycles(count: number) {
       assetBaseUrl: ASSET_BASE_URL,
       basisTranscoderPath: BASIS_PATH,
       assetFetcher: lifecycleAudit.assetFetcher,
-      initialConfig: balancedConfig,
+      initialTrackGeometry: defaultSnapshot,
+      initialSceneOverlays: createDefaultSceneOverlays(),
+      initialDisplayPreferences: createDefaultDisplayPreferences(),
       renderBackend: 'auto',
       qualityPreset: 'balanced',
       width: 320,
@@ -1847,7 +2259,7 @@ async function runLifecycleCycles(count: number) {
       devicePixelRatio: 1,
     });
     await waitAnimationFrames(1);
-    await tmp.renderFrame(null, 1 / 60, balancedConfig);
+    await tmp.renderFrame(null, 1 / 60);
     lifecycleAudit.lastStatsBeforeDispose = tmp.lifecycle.getStats();
     tmp.dispose();
     flushCycleShadowMaterials(lifecycleAudit);
@@ -1953,6 +2365,7 @@ const api = {
   runFallbackSmoke,
   showDefaultOverview,
   showXrayCutaway,
+  showBottomView,
   showHeavyBrakeFx,
   showKerbSparksFx,
 };

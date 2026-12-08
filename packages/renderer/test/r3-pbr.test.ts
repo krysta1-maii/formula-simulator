@@ -33,7 +33,7 @@ import {
   FRAME_EXTENSION_OFFSETS,
   FRAME_EXTENSION_WORD_COUNT,
 } from '@fs01/protocol';
-import type { QualityPreset, SpecV3, ViewV3 } from '@fs01/protocol';
+import type { CompiledChassisDimsV1, QualityPreset } from '@fs01/protocol';
 import {
   STUDIO_ENV_CUBEUV_BYTES,
   STUDIO_ENV_MAGIC,
@@ -152,7 +152,7 @@ function createMockDeformHooks(): DeformShaderHooks {
       aeroFlapFrontRad: float(0),
       aeroFlapRearRad: float(0),
     },
-    update(_spec: SpecV3) {},
+    update(_dims: CompiledChassisDimsV1) {},
     getUniformCount: () => 9,
   };
 
@@ -191,24 +191,8 @@ const SAMPLE_MANIFEST_NODE: ManifestNode = {
   uvQuantization: { scale: [16, 16], offset: [-8, -8] },
 };
 
-const BASE_TEST_VIEW: ViewV3 = {
-  units: 'N',
-  xray: false,
-  showLoads: true,
-  showTireForces: true,
-  showAeroCoP: true,
-  showCG: true,
-  showLabels: false,
-  showParts: true,
+const BASE_TEST_VIEW = {
   showTires: true,
-  cameraMode: 'preset',
-  playbackRate: 1,
-  renderBackend: 'auto',
-  qualityPreset: 'balanced',
-  showBrakeGlow: true,
-  showSparks: true,
-  showTireMarks: true,
-  showAeroFlow: true,
 };
 
 function createMockRenderer(opts: { trackTimestamp?: boolean; timerQuerySupported?: boolean } = {}) {
@@ -595,12 +579,8 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(BOTTOM_WARM_LINEAR[2]).toBeCloseTo(srgbToLinearChannel(0.02 * 0.055), 7);
     expect(BOTTOM_WARM_LINEAR[0]).toBeLessThan(0.002);
 
-    const backdrop = createSceneBackgroundNode('rig');
-    expect(backdrop.venueMixUniform.value).toBe(0);
-    backdrop.setVenue('provingGround');
-    expect(backdrop.venueMixUniform.value).toBe(0);
-    backdrop.setVenue('rig');
-    expect(backdrop.venueMixUniform.value).toBe(0);
+    const backdrop = createSceneBackgroundNode();
+    expect(backdrop.backgroundNode).toBeTruthy();
     backdrop.dispose();
 
     const scene = new Scene();
@@ -723,7 +703,7 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     ext[FRAME_EXTENSION_OFFSETS.road_u_mm] = 35;
     core[CORE_FRAME_OFFSETS.contact_road + 1] = 0.035;
     core[CORE_FRAME_OFFSETS.wheel_pos + 1] = 0.36 + 0.035;
-    pp.updateContactShadows(core, BASE_TEST_VIEW, 'rig', {
+    pp.updateContactShadows(core, BASE_TEST_VIEW, {
       extension: ext,
       steerRad: 0.25,
     });
@@ -758,9 +738,9 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     m2.decompose(p2, q2, s2);
     m4.decompose(p4, q4, s4);
 
-    expect(p4.y).toBeGreaterThan(0.006);
+    expect(p4.y).toBeCloseTo(0.002, 5);
     expect(p2.y).toBeGreaterThan(p4.y);
-    expect(p0.y).toBeCloseTo(0.008 + 0.035 + 0.003, 5);
+    expect(p0.y).toBeCloseTo(0.002 + 0.035 + 0.0025, 5);
     const flForward = new Vector3(1, 0, 0).applyQuaternion(q0);
     const flYaw = Math.atan2(-flForward.z, flForward.x);
     expect(flYaw).toBeCloseTo(0.25, 3);
@@ -768,16 +748,18 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     const rlYaw = Math.atan2(-rlForward.z, rlForward.x);
     expect(rlYaw).toBeCloseTo(0, 3);
 
-    const largerSpec = {
+    const largerDims: CompiledChassisDimsV1 = {
       wheelbase: 3.9,
       trackFront: 1.72,
       trackRear: 1.7,
+      frontAxleX: 1.95,
+      rearAxleX: -1.95,
       wheelRadius: 0.4,
       tireWidthF: 0.36,
       tireWidthR: 0.45,
-    } as SpecV3;
-    pp.updateDims?.(largerSpec);
-    pp.updateContactShadows(core, BASE_TEST_VIEW, 'rig', { extension: ext, steerRad: 0.25 });
+    };
+    pp.updateDims?.(largerDims);
+    pp.updateContactShadows(core, BASE_TEST_VIEW, { extension: ext, steerRad: 0.25 });
 
     const s0After = new Vector3();
     const s4After = new Vector3();
@@ -790,7 +772,7 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
     expect(s4After.x).toBeGreaterThan(s4.x);
     expect(s4After.z).toBeGreaterThan(s4.z);
 
-    pp.updateContactShadows(core, { ...BASE_TEST_VIEW, showTires: false }, 'rig');
+    pp.updateContactShadows(core, { showTires: false });
     expect(shadowMesh.visible).toBe(false);
 
     pp.dispose();
@@ -844,7 +826,7 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
       core[CORE_FRAME_OFFSETS.wheel_pos + i * 3 + 1] = contactY + wheelR;
     }
 
-    pp.updateContactShadows(core, BASE_TEST_VIEW, 'rig', { extension: ext });
+    pp.updateContactShadows(core, BASE_TEST_VIEW, { extension: ext });
     const shadowMesh = scene.getObjectByName('fs01-tire-contact-shadows') as any;
     const alphas = shadowMesh.geometry.getAttribute('aShadowAlpha').array as Float32Array;
     const m = new Matrix4();
@@ -854,17 +836,17 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
 
     shadowMesh.getMatrixAt(0, m);
     m.decompose(p, q, s);
-    expect(p.y).toBeCloseTo(0.008 + 0.025 + 0.003, 5);
+    expect(p.y).toBeCloseTo(0.002 + 0.025 + 0.0025, 5);
     expect(alphas[0]).toBeCloseTo(0.68, 4);
 
     shadowMesh.getMatrixAt(1, m);
     m.decompose(p, q, s);
-    expect(p.y).toBeCloseTo(0.008 - 0.025 + 0.003, 5);
+    expect(p.y).toBeCloseTo(0.002 - 0.025 + 0.0025, 5);
     expect(alphas[1]).toBeCloseTo(0.68, 4);
 
     shadowMesh.getMatrixAt(2, m);
     m.decompose(p, q, s);
-    expect(p.y).toBeCloseTo(0.008 + 0.025 + 0.003, 5);
+    expect(p.y).toBeCloseTo(0.002 + 0.025 + 0.0025, 5);
     expect(alphas[2]).toBeCloseTo(0.68 * Math.exp(-0.03 * 22), 4);
     expect(alphas[2]).toBeLessThan(alphas[0]!);
 

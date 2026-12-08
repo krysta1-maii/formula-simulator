@@ -31,6 +31,7 @@ const TMP_ROOT = resolve(ROOT, 'target/.tmp-review/r3-renderer');
 const SITE_ROOT = resolve(TMP_ROOT, 'site');
 const REPORT_PATH = resolve(ROOT, 'target/.tmp-review/r3-renderer-report.json');
 const WASM_PATH = resolve(ROOT, 'crates/fs01-wasm/pkg/fs01_wasm_bg.wasm');
+const WASM_BG_JS_PATH = resolve(ROOT, 'crates/fs01-wasm/pkg/fs01_wasm_bg.js');
 const ASSETS_DIR = resolve(ROOT, 'packages/asset-pipeline/assets');
 const FIXTURE_DIR = resolve(ROOT, 'packages/renderer/test/browser');
 const FIXTURE_HTML = resolve(FIXTURE_DIR, 'index.html');
@@ -767,6 +768,7 @@ async function readJsHeapAfterDualGc(session) {
 async function prepareSite(chromePath) {
   assert(existsSync(chromePath), `Chrome missing at ${chromePath}`);
   assert(existsSync(WASM_PATH), `WASM missing at ${WASM_PATH}`);
+  assert(existsSync(WASM_BG_JS_PATH), `WASM JS glue missing at ${WASM_BG_JS_PATH}`);
   assert(existsSync(ASSETS_DIR), `R2 assets missing at ${ASSETS_DIR}`);
   assert(existsSync(FIXTURE_HTML), `Browser test fixture missing at ${FIXTURE_HTML}`);
   assert(existsSync(BASIS_DIR), `Three.js Basis directory missing at ${BASIS_DIR}`);
@@ -782,7 +784,7 @@ async function prepareSite(chromePath) {
       alias: {
         '@fs01/renderer': resolve(ROOT, 'packages/renderer/src/index.ts'),
         '@fs01/protocol': resolve(ROOT, 'packages/protocol/src/index.ts'),
-        '@fs01/web-runtime': resolve(ROOT, 'apps/web/src/runtime/worker-client.ts'),
+        '@fs01/wasm-bg': WASM_BG_JS_PATH,
       },
     },
     build: {
@@ -906,6 +908,7 @@ async function main() {
       const shotSpecs = [
         { key: 'defaultOverview', file: 'r3-default-overview.png', fn: 'showDefaultOverview' },
         { key: 'xrayCutaway', file: 'r3-xray-cutaway.png', fn: 'showXrayCutaway' },
+        { key: 'bottomView', file: 'r3-bottom-view.png', fn: 'showBottomView' },
         { key: 'heavyBrakeFx', file: 'r3-heavy-brake-fx.png', fn: 'showHeavyBrakeFx' },
         { key: 'kerbSparksFx', file: 'r3-kerb-sparks-fx.png', fn: 'showKerbSparksFx' },
       ];
@@ -918,6 +921,15 @@ async function main() {
         const pixels = analyzePngPixels(outPath);
         shotDigests.add(pixels.pixelSha256);
         report.screenshots[spec.key] = { path: outPath, state, pixels };
+        const bottomExtraOk =
+          spec.key !== 'bottomView' ||
+          (state?.projection === 'orthographic' &&
+            Array.isArray(state?.cameraPosition) &&
+            state.cameraPosition[1] < 0 &&
+            state?.gridDatumFrontSide === true &&
+            state?.shakerDiscsVisible === true &&
+            state?.contactVectorsVisible === true &&
+            pixels.nonDarkPixelRatio >= 0.03);
         const pixelOk =
           pixels.width === 1280 &&
           pixels.height === 720 &&
@@ -926,10 +938,12 @@ async function main() {
           pixels.maxGridContrast >= 12 &&
           pixels.lumaMean >= 6 &&
           pixels.lumaMean <= 245 &&
-          (state?.triangles ?? 0) > 0;
+          (state?.triangles ?? 0) > 0 &&
+          bottomExtraOk;
         check(`screenshot/${spec.key}`, pixelOk, { path: outPath, pixels, state });
       }
-      check('screenshot/all-four-distinct', shotDigests.size === shotSpecs.length, {
+      check('screenshot/all-distinct', shotDigests.size === shotSpecs.length, {
+        expectedCount: shotSpecs.length,
         uniqueDigests: Array.from(shotDigests),
       });
 

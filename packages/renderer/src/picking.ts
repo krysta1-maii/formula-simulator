@@ -1,11 +1,8 @@
 import { Matrix4, Vector3 } from 'three/webgpu';
 import type {
-  SpecV3,
   SubsystemId,
   TrackGeometrySnapshot,
-  TrackSetupRenderSnapshot,
 } from '@fs01/protocol';
-import { REF_DIMS } from './shaders/bodyDeform';
 
 export const SUBSYSTEM_OBB_COUNT = 17;
 
@@ -31,43 +28,35 @@ export interface PickingStats {
 }
 
 export function buildSubsystemObbs(
-  spec: SpecV3,
-  setup?: Partial<TrackSetupRenderSnapshot> | null,
+  snapshot: TrackGeometrySnapshot,
   target?: SubsystemObb[],
 ): SubsystemObb[] {
-  const wb = Number.isFinite(spec.wheelbase) ? spec.wheelbase : REF_DIMS.L;
-  const tf = Number.isFinite(spec.trackFront) ? spec.trackFront : REF_DIMS.tf;
-  const tr = Number.isFinite(spec.trackRear) ? spec.trackRear : REF_DIMS.tr;
-  const R = Number.isFinite(spec.wheelRadius) ? spec.wheelRadius : 0.355;
-  const twF = Number.isFinite(spec.tireWidthF) ? spec.tireWidthF : 0.28;
-  const twR = Number.isFinite(spec.tireWidthR) ? spec.tireWidthR : 0.375;
+  const dims = snapshot.dims;
+  const setup = snapshot.setup;
+  const corners = snapshot.corners;
+  const frontCart = snapshot.cartridges[0];
+  const rearCart = snapshot.cartridges[1];
 
-  const xF = wb * 0.5;
-  const xR = -wb * 0.5;
-  const dF = xF - REF_DIMS.xF;
-  const dR = xR - REF_DIMS.xR;
+  const wb = dims.wheelbase;
+  const tf = dims.trackFront;
+  const tr = dims.trackRear;
+  const xF = dims.frontAxleX;
+  const xR = dims.rearAxleX;
+  const xMid = 0.5 * (xF + xR);
+  const R = dims.wheelRadius;
+  const twF = dims.tireWidthF;
+  const twR = dims.tireWidthR;
   const zF = tf * 0.5;
-  const zR = tr * 0.5;
 
-  const frontWeightFrac = Math.max(0.3, Math.min(0.7, (setup?.frontWeightPct ?? 45.5) / 100));
+  const frontWeightFrac = Math.max(0.3, Math.min(0.7, setup.frontWeightPct / 100));
   const cgX = xR + wb * frontWeightFrac;
-  const cgY = Math.max(0.18, Math.min(0.65, setup?.cgHeight ?? 0.30));
-  const cgZ = Math.max(-0.25, Math.min(0.25, setup?.cgLateral ?? 0));
+  const cgY = Math.max(0.18, Math.min(0.65, setup.cgHeight));
+  const cgZ = Math.max(-0.25, Math.min(0.25, setup.cgLateral));
 
-  const fRockerX = REF_DIMS.xF - 0.275 + dF;
-  const fRockerY = 0.425;
-  const rRockerX = REF_DIMS.xR + 0.24 + dR;
-  const rRockerY = 0.22;
-
-  const fDamperMidX = 0.5 * (REF_DIMS.xF - 0.66 + (REF_DIMS.xF - 0.275)) + dF;
-  const fDamperMidY = 0.5 * (0.305 + (0.425 - 0.125));
-  const rDamperMidX = 0.5 * (REF_DIMS.xR + 0.52 + (REF_DIMS.xR + 0.24 - 0.09)) + dR;
-  const rDamperMidY = 0.5 * (0.36 + (0.22 + 0.026));
-
-  const fArbX = fRockerX + 0.09;
-  const fArbY = fRockerY - 0.016;
-  const rArbX = rRockerX + 0.185;
-  const rArbY = rRockerY + 0.006;
+  const flHub = corners[0].restHubCenter;
+  const frHub = corners[1].restHubCenter;
+  const rlHub = corners[2].restHubCenter;
+  const rrHub = corners[3].restHubCenter;
 
   const defs: readonly [
     string,
@@ -77,33 +66,89 @@ export function buildSubsystemObbs(
     number,
     boolean,
   ][] = [
-    ['chassis-monocoque-drivetrain', 'chassisAndDrivetrain', [0.0, 0.46, 0.0], [wb * 0.46, 0.34, 0.38], 1, false],
+    ['chassis-monocoque-drivetrain', 'chassisAndDrivetrain', [xMid, 0.46, 0.0], [wb * 0.46, 0.34, 0.38], 1, false],
 
-    ['front-torsion-assembly', 'frontTorsion', [fRockerX, fRockerY, 0.0], [0.044, 0.085, 0.17], 4, true],
+    [
+      'front-torsion-assembly',
+      'frontTorsion',
+      [frontCart.boxCenter[0], frontCart.boxCenter[1], frontCart.boxCenter[2]],
+      [0.044, 0.085, Math.max(0.12, frontCart.boxHalfWidthZ + 0.058)],
+      4,
+      true,
+    ],
 
-    ['rear-torsion-assembly', 'rearTorsion', [rRockerX, rRockerY, 0.0], [0.075, 0.085, 0.13], 4, true],
+    [
+      'rear-torsion-assembly',
+      'rearTorsion',
+      [rearCart.boxCenter[0], rearCart.boxCenter[1], rearCart.boxCenter[2]],
+      [0.075, 0.085, Math.max(0.10, rearCart.boxHalfWidthZ + 0.058)],
+      4,
+      true,
+    ],
 
-    ['front-arb-assembly', 'frontArb', [fArbX, fArbY, 0.0], [0.042, 0.075, 0.14], 4, true],
+    [
+      'front-arb-assembly',
+      'frontArb',
+      [frontCart.arbBarCenter[0], frontCart.arbBarCenter[1], frontCart.arbBarCenter[2]],
+      [0.042, 0.075, Math.max(0.10, frontCart.arbArmZ + 0.064)],
+      4,
+      true,
+    ],
 
-    ['rear-arb-assembly', 'rearArb', [rArbX, rArbY, 0.0], [0.075, 0.075, 0.11], 4, true],
+    [
+      'rear-arb-assembly',
+      'rearArb',
+      [rearCart.arbBarCenter[0], rearCart.arbBarCenter[1], rearCart.arbBarCenter[2]],
+      [0.075, 0.075, Math.max(0.09, rearCart.arbArmZ + 0.06)],
+      4,
+      true,
+    ],
 
-    ['front-damper-fl', 'frontDamper', [fDamperMidX, fDamperMidY, -0.10], [0.20, 0.06, 0.05], 4, true],
-    ['front-damper-fr', 'frontDamper', [fDamperMidX, fDamperMidY, 0.10], [0.20, 0.06, 0.05], 4, true],
+    [
+      'front-damper-fl',
+      'frontDamper',
+      [frontCart.damperMidpointLeft[0], frontCart.damperMidpointLeft[1], frontCart.damperMidpointLeft[2]],
+      [0.20, 0.06, 0.05],
+      4,
+      true,
+    ],
+    [
+      'front-damper-fr',
+      'frontDamper',
+      [frontCart.damperMidpointRight[0], frontCart.damperMidpointRight[1], frontCart.damperMidpointRight[2]],
+      [0.20, 0.06, 0.05],
+      4,
+      true,
+    ],
 
-    ['rear-damper-rl', 'rearDamper', [rDamperMidX, rDamperMidY, -0.065], [0.16, 0.06, 0.045], 4, true],
-    ['rear-damper-rr', 'rearDamper', [rDamperMidX, rDamperMidY, 0.065], [0.16, 0.06, 0.045], 4, true],
+    [
+      'rear-damper-rl',
+      'rearDamper',
+      [rearCart.damperMidpointLeft[0], rearCart.damperMidpointLeft[1], rearCart.damperMidpointLeft[2]],
+      [0.16, 0.06, 0.045],
+      4,
+      true,
+    ],
+    [
+      'rear-damper-rr',
+      'rearDamper',
+      [rearCart.damperMidpointRight[0], rearCart.damperMidpointRight[1], rearCart.damperMidpointRight[2]],
+      [0.16, 0.06, 0.045],
+      4,
+      true,
+    ],
 
-    ['ride-floor-plank', 'rideAndBumpStop', [-0.05, 0.08, 0.0], [wb * 0.44, 0.075, Math.max(tf, tr) * 0.44], 2, false],
+    ['ride-floor-plank', 'rideAndBumpStop', [xMid - 0.05, 0.08, 0.0], [wb * 0.44, 0.075, Math.max(tf, tr) * 0.44], 2, false],
 
     ['aero-front-wing', 'aeroWings', [xF + 0.68, 0.19, 0.0], [0.34, 0.16, Math.max(0.86, zF + 0.12)], 3, false],
     ['aero-rear-wing', 'aeroWings', [xR - 0.56, 0.78, 0.0], [0.30, 0.24, 0.56], 3, false],
 
     ['mass-cg-fuel-cell', 'massAndCg', [cgX, cgY + 0.08, cgZ], [0.26, 0.16, 0.22], 3, true],
 
-    ['brakes-tires-fl', 'brakesAndTires', [xF, R, -zF], [R * 1.04, R * 1.04, twF * 0.55], 3, false],
-    ['brakes-tires-fr', 'brakesAndTires', [xF, R, zF], [R * 1.04, R * 1.04, twF * 0.55], 3, false],
-    ['brakes-tires-rl', 'brakesAndTires', [xR, R, -zR], [R * 1.04, R * 1.04, twR * 0.55], 3, false],
-    ['brakes-tires-rr', 'brakesAndTires', [xR, R, zR], [R * 1.04, R * 1.04, twR * 0.55], 3, false],
+    ['brakes-tires-fl', 'brakesAndTires', [flHub[0], flHub[1], flHub[2]], [R * 1.04, R * 1.04, twF * 0.55], 3, false],
+    ['brakes-tires-fr', 'brakesAndTires', [frHub[0], frHub[1], frHub[2]], [R * 1.04, R * 1.04, twF * 0.55], 3, false],
+    ['brakes-tires-rl', 'brakesAndTires', [rlHub[0], rlHub[1], rlHub[2]], [R * 1.04, R * 1.04, twR * 0.55], 3, false],
+    ['brakes-tires-rr', 'brakesAndTires', [rrHub[0], rrHub[1], rrHub[2]], [R * 1.04, R * 1.04, twR * 0.55], 3, false],
   ];
 
   if (target && target.length === SUBSYSTEM_OBB_COUNT) {
@@ -218,16 +263,12 @@ export class AnalyticSubsystemPicker {
   private selectedSubsystem: SubsystemId | null = null;
   private readonly raycasterCalls = 0;
 
-  constructor(spec: SpecV3, setup?: Partial<TrackSetupRenderSnapshot> | null) {
-    this.obbs = buildSubsystemObbs(spec, setup);
-  }
-
-  updateDims(spec: SpecV3, setup?: Partial<TrackSetupRenderSnapshot> | null): void {
-    buildSubsystemObbs(spec, setup, this.obbs);
+  constructor(snapshot: TrackGeometrySnapshot) {
+    this.obbs = buildSubsystemObbs(snapshot);
   }
 
   updateFromSnapshot(snapshot: TrackGeometrySnapshot): void {
-    buildSubsystemObbs(snapshot.spec, snapshot.setup, this.obbs);
+    buildSubsystemObbs(snapshot, this.obbs);
   }
 
   getObbs(): readonly SubsystemObb[] {
@@ -407,7 +448,7 @@ export class AnalyticSubsystemPicker {
     return {
       obbId: bestObb.id,
       subsystemId: bestObb.subsystemId,
-      distance: bestDist / localDirLen,
+      distance: bestDist,
     };
   }
 
@@ -429,7 +470,7 @@ export class AnalyticSubsystemPicker {
       chassisMatrixWorld,
       xrayActive,
     );
-    this.hoveredSubsystem = hit ? hit.subsystemId : null;
+    this.hoveredSubsystem = hit?.subsystemId ?? null;
     return this.hoveredSubsystem;
   }
 
@@ -451,7 +492,7 @@ export class AnalyticSubsystemPicker {
       chassisMatrixWorld,
       xrayActive,
     );
-    this.selectedSubsystem = hit ? hit.subsystemId : null;
+    this.selectedSubsystem = hit?.subsystemId ?? null;
     return this.selectedSubsystem;
   }
 }

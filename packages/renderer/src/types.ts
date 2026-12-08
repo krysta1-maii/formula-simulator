@@ -1,6 +1,12 @@
 import type {
   AntiAliasingMode,
-  CameraMode,
+  CameraAnchorAlignmentState,
+  CameraAnchorId,
+  CameraPoseSnapshotV1,
+  CameraPoseV1,
+  CameraProjectionMode,
+  CompiledChassisDimsV1,
+  DisplayPreferencesV1,
   FpsCapMode,
   FrameView,
   GeometryTier,
@@ -8,25 +14,24 @@ import type {
   GtaoTier,
   QualityPreset,
   RenderBackend,
-  RigConfigV3,
+  SceneOverlaysV1,
   ShadowResolution,
-  SpecV3,
   SubsystemId,
   TrackGeometrySnapshot,
   TrackSetupRenderSnapshot,
-  Venue,
-  ViewportCameraPreset,
-  ViewportCameraProjection,
-  ViewportObserverState,
-  ViewV3,
 } from '@fs01/protocol';
 
 export type {
+  CameraAnchorAlignmentState,
+  CameraAnchorId,
+  CameraPoseSnapshotV1,
+  CameraPoseV1,
+  CameraProjectionMode,
+  CompiledChassisDimsV1,
+  DisplayPreferencesV1,
+  SceneOverlaysV1,
   TrackGeometrySnapshot,
   TrackSetupRenderSnapshot,
-  ViewportCameraPreset,
-  ViewportCameraProjection,
-  ViewportObserverState,
 };
 
 export type TextureName =
@@ -331,6 +336,17 @@ export interface LifecycleTrackerLike {
   dispose(): void;
 }
 
+export interface ChassisDimsLike {
+  readonly wheelbase: number;
+  readonly trackFront: number;
+  readonly trackRear: number;
+  readonly frontAxleX?: number;
+  readonly rearAxleX?: number;
+  readonly wheelRadius: number;
+  readonly tireWidthF?: number;
+  readonly tireWidthR: number;
+}
+
 export interface DeformUniformValues {
   wheelbase: number;
   trackFront: number;
@@ -359,7 +375,7 @@ export interface DeformUniforms {
     readonly aeroFlapFrontRad: any;
     readonly aeroFlapRearRad: any;
   };
-  update(spec: SpecV3, aeroFlapRad?: readonly [number, number]): void;
+  update(dims: CompiledChassisDimsV1 | ChassisDimsLike, aeroFlapRad?: readonly [number, number]): void;
   getUniformCount(): number;
 }
 
@@ -402,6 +418,10 @@ export interface CarMechanicsPoints {
   readonly diffPoint: readonly [number, number, number];
   readonly arbFront: readonly [number, number, number];
   readonly arbRear: readonly [number, number, number];
+  readonly frontAxleX?: number;
+  readonly rearAxleX?: number;
+  readonly frontCartridge?: readonly [number, number, number];
+  readonly rearCartridge?: readonly [number, number, number];
 }
 
 export type CarFrameSetupSource =
@@ -410,19 +430,24 @@ export type CarFrameSetupSource =
   | null
   | undefined;
 
+export interface CarOverlayView extends Partial<SceneOverlaysV1> {
+  readonly showTires?: boolean;
+}
+
 export interface CarAssemblyHandle {
   readonly root: any;
   readonly bodyPivot: any;
   readonly deformHooks: DeformShaderHooks;
   readonly fxAnchors: CarFxAnchors;
-  updateDims(spec: SpecV3): void;
-  setTrackGeometry?(snapshot: TrackGeometrySnapshot): void;
+  updateDims(dims: CompiledChassisDimsV1 | ChassisDimsLike): void;
+  setTrackGeometry(snapshot: TrackGeometrySnapshot): void;
+  getTrackGeometry(): TrackGeometrySnapshot;
   applyFrame(
     core: Float64Array,
     extension: Float64Array,
-    source?: CarFrameSetupSource | RigConfigV3,
+    source?: CarFrameSetupSource,
   ): void;
-  applyView(view: ViewV3 | ViewportObserverState): void;
+  applyView(view: CarOverlayView): void;
   setGeometryTier?(tier: GeometryTier): void;
   getGeometryTier?(): GeometryTier;
   setForceLayers?(layers: Partial<ForceVisualizationLayers>): void;
@@ -474,7 +499,7 @@ export interface PostProcessingTimingStats {
 
 export interface ContactShadowUpdateOptions {
   readonly extension?: Float64Array | null;
-  readonly spec?: SpecV3 | null;
+  readonly dims?: Partial<CompiledChassisDimsV1> | null;
   readonly steerRad?: number;
 }
 
@@ -489,13 +514,11 @@ export interface PostProcessingHandle {
   applyGraphicsSettings?(settings: GraphicsSettingsV1, maxTextureDimension2D?: number): void;
   getMsaaSamples?(): number;
   setSize(width: number, height: number, dpr: number, options?: PostProcessingSizeOptions): void;
-  setVenue?(venue: Venue): void;
-  updateDims?(spec: SpecV3): void;
+  updateDims?(dims: Partial<CompiledChassisDimsV1>): void;
   markMaterialsDirty?(): void;
   updateContactShadows(
     core: Float64Array,
-    view: Pick<ViewV3, 'showTires'> | { readonly showTires?: boolean },
-    venue: Venue,
+    view: { readonly showTires?: boolean },
     options?: ContactShadowUpdateOptions,
   ): void;
   render(scene: any, camera: any): Promise<void> | void;
@@ -524,9 +547,10 @@ export interface FrameTelemetryInput {
 }
 
 export type FxToggleView = Pick<
-  ViewV3,
-  'showBrakeGlow' | 'showSparks' | 'showTireMarks' | 'showAeroFlow'
->;
+  DisplayPreferencesV1,
+  'showBrakeGlow' | 'showSparks' | 'showTireMarks'
+> &
+  Pick<SceneOverlaysV1, 'showAeroFlow'>;
 
 export interface FxUpdateOptions {
   readonly simAdvanceS?: number | undefined;
@@ -551,7 +575,7 @@ export interface FxControllerHandle {
   update(
     frame: FrameView | FrameTelemetryInput,
     dtS: number,
-    geometryOrConfig?: TrackGeometrySnapshot | RigConfigV3 | null,
+    geometry?: TrackGeometrySnapshot | null,
     anchors?: CarFxAnchors,
     options?: FxUpdateOptions,
   ): void;
@@ -562,19 +586,19 @@ export interface FxControllerHandle {
   dispose(): void;
 }
 
-export type CameraPresetName =
-  | 'threeQuarter'
-  | 'side'
-  | 'front'
-  | 'rear'
-  | 'top'
-  | 'portrait'
-  | 'inspectSteering'
-  | 'inspectDrivetrain'
-  | 'inspectArb'
-  | 'inspectArbRear';
+export type CameraPoseChangeReason =
+  | 'anchor'
+  | 'projection'
+  | 'manual'
+  | 'drag'
+  | 'settled'
+  | 'pose'
+  | 'viewport';
 
-export type CameraProjection = 'perspective' | 'orthographic';
+export type CameraPoseChangeListener = (
+  snapshot: CameraPoseSnapshotV1,
+  reason: CameraPoseChangeReason,
+) => void;
 
 export interface CameraSafeAreaRect {
   readonly left: number;
@@ -583,37 +607,23 @@ export interface CameraSafeAreaRect {
   readonly height: number;
 }
 
-export interface CameraStateSnapshot {
-  readonly mode: CameraMode;
-  readonly preset: CameraPresetName | null;
-  readonly projection: CameraProjection;
-  readonly theta: number;
-  readonly phi: number;
-  readonly zoom: number;
-  readonly target: readonly [number, number, number];
-  readonly position: readonly [number, number, number];
-  readonly userMoved: boolean;
-  readonly headingLocked: boolean;
-  readonly dragging: boolean;
-}
-
 export interface CameraControllerHandle {
   readonly camera: any;
-  readonly mode: CameraMode;
-  readonly preset: CameraPresetName | null;
-  readonly projection: CameraProjection;
+  readonly projection: CameraProjectionMode;
   readonly dragging: boolean;
-  setMode(mode: CameraMode, opts?: { immediate?: boolean }): void;
-  setPreset(name: CameraPresetName, opts?: { immediate?: boolean }): void;
-  setProjection(projection: CameraProjection, opts?: { silent?: boolean }): void;
+  driveToAnchor(id: CameraAnchorId, opts?: { immediate?: boolean }): void;
+  setProjection(projection: CameraProjectionMode, opts?: { silent?: boolean }): void;
+  setPose(pose: Partial<CameraPoseV1>, opts?: { immediate?: boolean }): void;
   reset(immediate?: boolean): void;
+  resolveAnchorPose(id: CameraAnchorId): CameraPoseV1;
+  getAnchorAlignment(id: CameraAnchorId): CameraAnchorAlignmentState;
+  onPoseChange(listener: CameraPoseChangeListener): () => void;
   setCarPose(
     carWorld: readonly [number, number, number],
     carYawRad: number,
     roadQuat?: readonly [number, number, number, number],
   ): void;
   setMechanicsAnchors(anchors: Partial<CarMechanicsPoints>): void;
-  setVenue(venue: Venue): void;
   setSafeArea(rect: CameraSafeAreaRect): void;
   getSafeArea(): CameraSafeAreaRect;
   setViewportSize(width: number, height: number): void;
@@ -624,10 +634,10 @@ export interface CameraControllerHandle {
   zoomBy(scale: number): void;
   zoomAt(viewportX: number, viewportY: number, scale: number): void;
   panBy(dx: number, dy: number): void;
-  update(dtS: number, simAdvanceS?: number): void;
+  update(dtS: number): void;
   isSettled(): boolean;
-  getPoseRevision?(): number;
-  getSnapshot(): CameraStateSnapshot;
+  getPoseRevision(): number;
+  getSnapshot(): CameraPoseSnapshotV1;
   dispose(): void;
 }
 
@@ -708,9 +718,11 @@ export interface RendererInitOptions {
   readonly container: HTMLElement;
   readonly assetBaseUrl?: string;
   readonly basisTranscoderPath?: string;
-  readonly initialConfig?: Partial<RigConfigV3>;
   readonly initialTrackGeometry?: TrackGeometrySnapshot;
-  readonly initialViewportState?: Partial<ViewportObserverState>;
+  readonly initialSceneOverlays?: Partial<SceneOverlaysV1>;
+  readonly initialDisplayPreferences?: Partial<DisplayPreferencesV1>;
+  readonly initialCameraAnchor?: CameraAnchorId;
+  readonly initialCameraPose?: Partial<CameraPoseV1>;
   readonly renderBackend?: RenderBackend;
   readonly qualityPreset?: QualityPreset;
   readonly graphicsSettings?: Partial<GraphicsSettingsV1>;
@@ -722,5 +734,6 @@ export interface RendererInitOptions {
   readonly assetFetcher?: (url: string, signal?: AbortSignal) => Promise<ArrayBuffer>;
   readonly assetSignal?: AbortSignal;
   readonly ktx2Concurrency?: number;
+  readonly onCameraPoseChange?: CameraPoseChangeListener;
   readonly onCameraChange?: (reason: string) => void;
 }

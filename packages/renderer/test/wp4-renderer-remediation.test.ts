@@ -3,9 +3,9 @@ import * as THREE from 'three/webgpu';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   AnalyticSubsystemPicker,
-  CAMERA_PRESETS,
-  DEFAULT_RIG_CONFIG,
+  CAMERA_ANCHOR_SPECS,
   createCameraController,
+  createDefaultTrackGeometrySnapshot,
   createPostProcessingPipeline,
   createRendererEngine,
   fpsCapToIntervalMs,
@@ -159,11 +159,11 @@ describe('VIEW-01 local canvas picking coordinate alignment & bounds', () => {
     const topBarOffsetPx = 44;
 
     const camCtrl = createCameraController({ width, height });
-    camCtrl.setPreset('threeQuarter', { immediate: true });
-    expect(camCtrl.preset).toBe('threeQuarter');
-    expect(CAMERA_PRESETS.threeQuarter.projection).toBe('perspective');
+    camCtrl.driveToAnchor('threeQuarter', { immediate: true });
+    expect(camCtrl.getAnchorAlignment('threeQuarter')).toBe('aligned');
+    expect(CAMERA_ANCHOR_SPECS.threeQuarter.projection).toBe('perspective');
 
-    const picker = new AnalyticSubsystemPicker(DEFAULT_RIG_CONFIG.spec, DEFAULT_RIG_CONFIG.setup);
+    const picker = new AnalyticSubsystemPicker(createDefaultTrackGeometrySnapshot());
     const chassisMatrix = new THREE.Matrix4().identity();
     const flObb = picker.getObbs().find((o) => o.id === 'brakes-tires-fl')!;
     const projected = projectWorldPointToScreen(

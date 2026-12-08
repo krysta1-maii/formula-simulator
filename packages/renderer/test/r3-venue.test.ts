@@ -7,27 +7,48 @@ import {
   FRAME_EXTENSION_OFFSETS,
   FRAME_EXTENSION_WORD_COUNT,
 } from '@fs01/protocol';
-import type { SpecV3, ViewV3 } from '@fs01/protocol';
+import type { CompiledChassisDimsV1 } from '@fs01/protocol';
 import * as THREE from 'three/webgpu';
 import { describe, expect, it } from 'vitest';
 import { TRANSPARENT_MRT_NORMAL_NODE } from '../src/postprocessing';
-import { DEFAULT_RIG_CONFIG, createRendererEngine } from '../src/engine';
-import { VENUE_RIG_ENV_MAP_INTENSITY, createVenue } from '../src/venue';
+import { createRendererEngine } from '../src/engine';
+import { createDefaultTrackGeometrySnapshot } from '../src/suspension';
+import {
+  RIG_GRID_EXTENT_M,
+  RIG_GRID_MAJOR_STEP_M,
+  RIG_GRID_MINOR_STEP_M,
+  RIG_SHAKER_DISC_RADIUS_M,
+  RIG_SHAKER_MAX_ROAD_Y,
+  RIG_SHAKER_MIN_ROAD_Y,
+  RIG_SHAKER_PAD_NOMINAL_Y,
+  VENUE_RIG_ENV_MAP_INTENSITY,
+  createVenue,
+  type VenueOverlayView,
+} from '../src/venue';
 import type { LifecycleTrackerLike, LoadedR2Assets } from '../src/types';
 
-const OFF = CORE_FRAME_OFFSETS as unknown as Record<string, number> as Record<string, number> & Record<string, any>;
-const EXT = FRAME_EXTENSION_OFFSETS as unknown as Record<string, number> as Record<string, number> & Record<string, any>;
+const OFF = CORE_FRAME_OFFSETS as unknown as Record<string, number> & Record<string, any>;
+const EXT = FRAME_EXTENSION_OFFSETS as unknown as Record<string, number> & Record<string, any>;
 
-const SPEC = { trackFront: 1.6, trackRear: 1.55, wheelbase: 2.7, wheelRadius: 0.33, dryMass: 700 } as unknown as SpecV3;
+const DIMS: CompiledChassisDimsV1 = {
+  wheelbase: 2.7,
+  trackFront: 1.6,
+  trackRear: 1.55,
+  frontAxleX: 1.35,
+  rearAxleX: -1.35,
+  wheelRadius: 0.33,
+  tireWidthF: 0.28,
+  tireWidthR: 0.375,
+};
 
-function view(over: Partial<ViewV3> = {}): ViewV3 {
+function view(over: Partial<VenueOverlayView> = {}): VenueOverlayView {
   return {
     showLoads: true,
     showTireForces: true,
     showAeroCoP: true,
     showCG: true,
     ...over,
-  } as ViewV3;
+  };
 }
 
 function makeFrames(
@@ -88,7 +109,7 @@ function makeFrames(
 }
 
 function makeLifecycleSpy() {
-  const counts = { geometries: 0, materials: 0, geometryDispose: 0, materialDispose: 0 };
+  const counts = { geometries: 0, materials: 0 };
   const tracked = new Set<unknown>();
   const lifecycle = {
     trackGeometry(g: any) {
@@ -124,84 +145,100 @@ function makeLifecycleSpy() {
   return { lifecycle, counts, tracked };
 }
 
-describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & instanced overlays)', () => {
-  it('builds with empty textures and respects the <=6 draw-call budget on the single rig', () => {
+describe('v0.11.0 M2 venue (coordinate-grid translucent datum, shaker target discs & overlays)', () => {
+  it('builds with empty textures and respects the <=6 draw-call budget on the coordinate-grid test rig', () => {
     const venue = createVenue({ textures: {} });
     venue.applyView(view());
     const { core, ext } = makeFrames({ roadU: 0.5 });
-    venue.applyFrame(core, ext, SPEC);
-    expect(venue.getVisibleDrawCalls()).toBeGreaterThan(0);
-    expect(venue.getVisibleDrawCalls()).toBeLessThanOrEqual(6);
+    venue.applyFrame(core, ext, DIMS);
+    expect(venue.getVisibleDrawCalls()).toBe(6);
     const est = venue.getDrawCallEstimate();
-    expect(est.rig).toBeLessThanOrEqual(6);
-    expect(est.provingGround).toBeLessThanOrEqual(6);
+    expect(est.rig).toBe(6);
     expect(est.overlaysMax).toBe(4);
-    expect(Object.keys(est.breakdown).length).toBeGreaterThanOrEqual(6);
-    venue.dispose();
-  });
-
-  it('enables receiveShadow, calibrates low envMapIntensity (0.025..0.04), removes provingGround meshes, and isolates transparent MRT normals (R3-F15, R3-F16)', () => {
-    const tex = new THREE.Texture();
-    const venue = createVenue({
-      textures: { asphalt: tex, floor: tex, floorGlow: tex, baseGauge: tex },
-      initialVenue: 'provingGround',
-    });
-
-    const litMesh = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
-    expect(litMesh.receiveShadow).toBe(true);
-    expect(litMesh.castShadow).toBe(false);
-    expect(venue.root.getObjectByName('venue-pg-tile')).toBeUndefined();
-    expect(venue.root.getObjectByName('venue-decals-pg')).toBeUndefined();
-
-    const litMat = litMesh.material as any;
-    expect(litMat.envMapIntensity).toBeCloseTo(VENUE_RIG_ENV_MAP_INTENSITY, 5);
-    expect(litMat.envMapIntensity).toBeGreaterThanOrEqual(0.025);
-    expect(litMat.envMapIntensity).toBeLessThanOrEqual(0.04);
-
-    const transparentNames = [
-      'venue-decals-rig',
+    expect(Object.keys(est.breakdown)).toEqual([
+      'venue-grid-datum',
+      'venue-shaker-discs',
       'venue-loads',
       'venue-tireForces',
       'venue-cg',
       'venue-aeroCoP',
-    ];
-    for (const name of transparentNames) {
+    ]);
+    venue.dispose();
+  });
+
+  it('builds a FrontSide translucent metric grid datum with upper-hemisphere gating and removes all opaque concrete slabs/plinths/wells', () => {
+    const venue = createVenue({ textures: {} });
+
+    expect(venue.root.getObjectByName('venue-lit')).toBeUndefined();
+    expect(venue.root.getObjectByName('venue-decals-rig')).toBeUndefined();
+    expect(venue.root.getObjectByName('venue-pg')).toBeUndefined();
+    expect(venue.root.getObjectByName('venue-pg-tile')).toBeUndefined();
+    expect(venue.root.getObjectByName('venue-decals-pg')).toBeUndefined();
+
+    const gridMesh = venue.root.getObjectByName('venue-grid-datum') as THREE.Mesh;
+    expect(gridMesh).toBeTruthy();
+    expect(gridMesh.receiveShadow).toBe(true);
+    expect(gridMesh.castShadow).toBe(false);
+    expect(gridMesh.position.y).toBe(0);
+    expect(gridMesh.userData.gridConfig).toMatchObject({
+      extentM: RIG_GRID_EXTENT_M,
+      minorStepM: RIG_GRID_MINOR_STEP_M,
+      majorStepM: RIG_GRID_MAJOR_STEP_M,
+    });
+
+    const gridMat = gridMesh.material as any;
+    expect(gridMat.side).toBe(THREE.FrontSide);
+    expect(gridMat.transparent).toBe(true);
+    expect(gridMat.depthWrite).toBe(false);
+    expect(gridMat.envMapIntensity).toBeCloseTo(VENUE_RIG_ENV_MAP_INTENSITY, 5);
+    expect(gridMat.envMapIntensity).toBeGreaterThanOrEqual(0.025);
+    expect(gridMat.envMapIntensity).toBeLessThanOrEqual(0.04);
+    expect(gridMat.colorNode).toBeTruthy();
+    expect(gridMat.opacityNode).toBeTruthy();
+    expect(gridMat.mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
+    expect(gridMat.userData?.fs01IsolateMrtNormal).toBe(true);
+
+    const shakerDiscs = venue.root.getObjectByName('venue-shaker-discs') as THREE.InstancedMesh;
+    expect(shakerDiscs).toBeTruthy();
+    expect(shakerDiscs.isInstancedMesh).toBe(true);
+    expect(shakerDiscs.count).toBe(4);
+    expect(shakerDiscs.castShadow).toBe(false);
+    const shakerMat = shakerDiscs.material as any;
+    expect(shakerMat.side).toBe(THREE.DoubleSide);
+    expect(shakerMat.transparent).toBe(true);
+    expect(shakerMat.depthWrite).toBe(false);
+    expect(shakerMat.mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
+    expect(shakerMat.userData?.fs01IsolateMrtNormal).toBe(true);
+
+    for (const name of ['venue-loads', 'venue-tireForces', 'venue-cg', 'venue-aeroCoP']) {
       const obj = venue.root.getObjectByName(name) as THREE.Mesh;
       expect(obj).toBeTruthy();
+      expect((obj.material as any).side).toBe(THREE.DoubleSide);
       expect((obj.material as any).mrtNode).toBe(TRANSPARENT_MRT_NORMAL_NODE);
       expect((obj.material as any).userData?.fs01IsolateMrtNormal).toBe(true);
     }
 
-    expect(venue.getVisibleDrawCalls()).toBeLessThanOrEqual(6);
-    venue.dispose();
-    tex.dispose();
-  });
-
-  it('removes duplicate contact shadow blob and provingGround group (R3-F15, v0.9.0 M2)', () => {
     const here = dirname(fileURLToPath(import.meta.url));
     const venueSrc = readFileSync(resolve(here, '../src/venue.ts'), 'utf8');
     expect(venueSrc).not.toContain('TEX_SHADOW');
     expect(venueSrc).not.toContain('uBlobOpacity');
+    expect(venueSrc).toContain('cameraPosition.y');
 
-    const venue = createVenue({ textures: {}, initialVenue: 'provingGround' });
-    expect(venue.root.getObjectByName('venue-pg')).toBeUndefined();
-    expect(venue.root.getObjectByName('venue-pg-tile')).toBeUndefined();
-    expect(venue.root.getObjectByName('venue-decals-pg')).toBeUndefined();
-    expect(venue.root.getObjectByName('venue-rig')?.visible).toBe(true);
+    expect(venue.getVisibleDrawCalls()).toBeLessThanOrEqual(6);
     venue.dispose();
   });
 
-  it('toggles overlays via mesh visibility on the single rig without applyVenue shim', () => {
-    const venue = createVenue({ textures: {}, initialVenue: 'rig' });
+  it('toggles overlays via mesh visibility while keeping coordinate grid datum and shaker target discs active', () => {
+    const venue = createVenue({ textures: {} });
     venue.applyView(view());
-    const all = venue.getVisibleDrawCalls();
-    expect(all).toBe(6);
+    expect(venue.getVisibleDrawCalls()).toBe(6);
     venue.applyView(view({ showLoads: false }));
-    expect(venue.getVisibleDrawCalls()).toBe(all - 1);
+    expect(venue.getVisibleDrawCalls()).toBe(5);
     venue.applyView(view({ showLoads: false, showTireForces: false, showAeroCoP: false, showCG: false }));
     expect(venue.getVisibleDrawCalls()).toBe(2);
     expect(venue.root.getObjectByName('venue-rig').visible).toBe(true);
-    expect(venue.root.getObjectByName('venue-lit').visible).toBe(true);
+    expect(venue.root.getObjectByName('venue-grid-datum').visible).toBe(true);
+    expect(venue.root.getObjectByName('venue-shaker-discs').visible).toBe(true);
     venue.dispose();
   });
 
@@ -212,22 +249,21 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     const geoBefore = spy.counts.geometries;
     const matBefore = spy.counts.materials;
     const zero = { core: new Float64Array(CORE_FRAME_WORD_COUNT), ext: new Float64Array(FRAME_EXTENSION_WORD_COUNT) };
-    expect(() => venue.applyFrame(zero.core, zero.ext, SPEC)).not.toThrow();
+    expect(() => venue.applyFrame(zero.core, zero.ext, DIMS)).not.toThrow();
     const real = makeFrames({ roadU: 1.2, bodyX: 43, bodyZ: -17 });
     for (let k = 0; k < 100; k += 1) {
-      venue.applyFrame(k % 5 === 0 ? zero.core : real.core, k % 5 === 0 ? zero.ext : real.ext, SPEC);
+      venue.applyFrame(k % 5 === 0 ? zero.core : real.core, k % 5 === 0 ? zero.ext : real.ext, DIMS);
     }
     expect(spy.counts.geometries).toBe(geoBefore);
     expect(spy.counts.materials).toBe(matBefore);
     venue.dispose();
   });
 
-  it('drives load and tire force overlay instances from the frame on the single rig', () => {
-    const venue = createVenue({ textures: {}, initialVenue: 'provingGround' });
+  it('drives load and tire force overlay instances from the frame', () => {
+    const venue = createVenue({ textures: {} });
     venue.applyView(view());
     const { core, ext } = makeFrames({ bodyX: 0, bodyZ: 0 });
-    venue.applyFrame(core, ext, SPEC);
-    expect(venue.root.getObjectByName('venue-pg-tile')).toBeUndefined();
+    venue.applyFrame(core, ext, DIMS);
     const loads = venue.root.getObjectByName('venue-loads') as THREE.InstancedMesh;
     const m = loads.instanceMatrix.array as Float32Array;
     expect(m[5]).toBeGreaterThan(0.02);
@@ -238,108 +274,84 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     venue.dispose();
   });
 
-  it('drives shaker pad uniform positions/visibility on the single rig when |road_u| > 0.01 mm (R3-F29)', () => {
-    const venue = createVenue({ textures: {}, initialVenue: 'rig' });
-    const lit = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
-    const pads = lit.userData.shakerPadUniforms as Array<{ value: THREE.Vector4 }>;
-    expect(Array.isArray(pads)).toBe(true);
-    expect(pads.length).toBe(4);
-
-    const quiet = makeFrames({ roadU: 0 });
-    venue.applyFrame(quiet.core, quiet.ext, SPEC);
-    for (let i = 0; i < 4; i += 1) {
-      expect(pads[i]!.value.w).toBe(0);
-    }
-
-    const active = makeFrames({ roadU: [25, -18, 0, 12] });
-    venue.applyFrame(active.core, active.ext, SPEC);
-    expect(pads[0]!.value.w).toBe(1);
-    expect(pads[0]!.value.x).toBeCloseTo(1.3, 4);
-    expect(pads[0]!.value.y).toBeCloseTo(0.008 + 0.025, 5);
-    expect(pads[0]!.value.z).toBeCloseTo(-0.8, 4);
-
-    expect(pads[1]!.value.w).toBe(1);
-    expect(pads[1]!.value.y).toBeCloseTo(0.008 - 0.018, 5);
-
-    expect(pads[2]!.value.w).toBe(0);
-
-    expect(pads[3]!.value.w).toBe(1);
-    expect(pads[3]!.value.y).toBeCloseTo(0.008 + 0.012, 5);
-
-    venue.dispose();
-  });
-
-  it('uses 1x road_u (never 2x contact_road.y + road_u) for shaker pads, loads & tire force bases across +25mm, -25mm, and 30mm lift (V-P1-1)', () => {
-    const venue = createVenue({ textures: {}, initialVenue: 'rig' });
+  it('tracks seven-post road_u elevation with 4 calibrated shaker target discs using 1x road_u (zero 2x double-counting)', () => {
+    const venue = createVenue({ textures: {} });
     venue.applyView(view());
-    const lit = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
-    const pads = lit.userData.shakerPadUniforms as Array<{ value: THREE.Vector4 }>;
-    const loads = venue.root.getObjectByName('venue-loads') as THREE.InstancedMesh;
-    const tires = venue.root.getObjectByName('venue-tireForces') as THREE.InstancedMesh;
-
-    const { core, ext } = makeFrames({
-      roadU: [25, -25, 25, 0],
-      liftM: [0, 0, 0.03, 0],
-    });
-    venue.applyFrame(core, ext, SPEC);
-
-    expect(pads[0]!.value.y).toBeCloseTo(0.008 + 0.025, 5);
-    expect(pads[1]!.value.y).toBeCloseTo(0.008 - 0.025, 5);
-    expect(pads[2]!.value.y).toBeCloseTo(0.008 + 0.025, 5);
-    expect(pads[3]!.value.w).toBe(0);
-
-    const lm = loads.instanceMatrix.array as Float32Array;
-    expect(lm[0 * 16 + 13]).toBeCloseTo(0.035 + 0.025, 5);
-    expect(lm[(8 + 0) * 16 + 13]).toBeCloseTo(0.018 + 0.025, 5);
-    expect(lm[1 * 16 + 13]).toBeCloseTo(0.035 - 0.025, 5);
-    expect(lm[(8 + 1) * 16 + 13]).toBeCloseTo(0.018 - 0.025, 5);
-    expect(lm[2 * 16 + 13]).toBeCloseTo(0.035 + 0.025, 5);
-    expect(lm[(8 + 2) * 16 + 13]).toBeCloseTo(0.018 + 0.025, 5);
-
-    const tm = tires.instanceMatrix.array as Float32Array;
-    expect(tm[0 * 16 + 13]).toBeCloseTo(0.032 + 0.025, 5);
-    expect(tm[1 * 16 + 13]).toBeCloseTo(0.032 - 0.025, 5);
-    expect(tm[2 * 16 + 13]).toBeCloseTo(0.032 + 0.025, 5);
-    expect(tm[3 * 16 + 13]).toBeCloseTo(0.032, 5);
-
-    venue.dispose();
-  });
-
-  it('maps signed shaker travel monotonically across [-35 mm, +50 mm] inside recessed actuator wells with strictly distinct -25/-15/-5 mm pad, ring, and load heights (VIEW-04)', () => {
-    const venue = createVenue({ textures: {}, initialVenue: 'rig' });
-    venue.applyView(view());
-    const lit = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
-    const pads = lit.userData.shakerPadUniforms as Array<{ value: THREE.Vector4 }>;
-    const wellCfg = lit.userData.shakerWellConfig as {
-      floorY: number;
-      halfX: number;
-      halfZ: number;
+    const shakerDiscs = venue.root.getObjectByName('venue-shaker-discs') as THREE.InstancedMesh;
+    const pads = shakerDiscs.userData.shakerPadUniforms as Array<{ value: THREE.Vector4 }>;
+    const discCfg = shakerDiscs.userData.shakerDiscConfig as {
+      nominalY: number;
+      radiusM: number;
       minRoadY: number;
       maxRoadY: number;
     };
+    expect(Array.isArray(pads)).toBe(true);
+    expect(pads.length).toBe(4);
+    expect(discCfg).toMatchObject({
+      nominalY: RIG_SHAKER_PAD_NOMINAL_Y,
+      radiusM: RIG_SHAKER_DISC_RADIUS_M,
+      minRoadY: RIG_SHAKER_MIN_ROAD_Y,
+      maxRoadY: RIG_SHAKER_MAX_ROAD_Y,
+      translucentWireframe: true,
+    });
+
+    const quiet = makeFrames({ roadU: 0 });
+    venue.applyFrame(quiet.core, quiet.ext, DIMS);
+    for (let i = 0; i < 4; i += 1) {
+      expect(pads[i]!.value.w).toBe(0);
+      expect(pads[i]!.value.y).toBeCloseTo(RIG_SHAKER_PAD_NOMINAL_Y, 5);
+    }
+
+    const active = makeFrames({
+      roadU: [25, -25, 25, 0],
+      liftM: [0, 0, 0.03, 0],
+    });
+    venue.applyFrame(active.core, active.ext, DIMS);
+
+    expect(pads[0]!.value.w).toBe(1);
+    expect(pads[0]!.value.x).toBeCloseTo(1.3, 4);
+    expect(pads[0]!.value.y).toBeCloseTo(RIG_SHAKER_PAD_NOMINAL_Y + 0.025, 5);
+    expect(pads[0]!.value.z).toBeCloseTo(-0.8, 4);
+
+    expect(pads[1]!.value.w).toBe(1);
+    expect(pads[1]!.value.y).toBeCloseTo(RIG_SHAKER_PAD_NOMINAL_Y - 0.025, 5);
+
+    expect(pads[2]!.value.w).toBe(1);
+    expect(pads[2]!.value.y).toBeCloseTo(RIG_SHAKER_PAD_NOMINAL_Y + 0.025, 5);
+    expect(pads[3]!.value.w).toBe(0);
+
+    const dm = shakerDiscs.instanceMatrix.array as Float32Array;
+    expect(dm[0 * 16 + 13]).toBeCloseTo(RIG_SHAKER_PAD_NOMINAL_Y + 0.025, 5);
+    expect(dm[1 * 16 + 13]).toBeCloseTo(RIG_SHAKER_PAD_NOMINAL_Y - 0.025, 5);
+    expect(dm[2 * 16 + 13]).toBeCloseTo(RIG_SHAKER_PAD_NOMINAL_Y + 0.025, 5);
+    expect(dm[3 * 16 + 13]).toBeCloseTo(RIG_SHAKER_PAD_NOMINAL_Y, 5);
+
+    const loads = venue.root.getObjectByName('venue-loads') as THREE.InstancedMesh;
+    const lm = loads.instanceMatrix.array as Float32Array;
+    expect(lm[0 * 16 + 13]).toBeCloseTo(0.014 + 0.025, 5);
+    expect(lm[(8 + 0) * 16 + 13]).toBeCloseTo(0.005 + 0.025, 5);
+    expect(lm[1 * 16 + 13]).toBeCloseTo(0.014 - 0.025, 5);
+    expect(lm[(8 + 1) * 16 + 13]).toBeCloseTo(0.005 - 0.025, 5);
+    expect(lm[2 * 16 + 13]).toBeCloseTo(0.014 + 0.025, 5);
+    expect(lm[(8 + 2) * 16 + 13]).toBeCloseTo(0.005 + 0.025, 5);
+
+    const tires = venue.root.getObjectByName('venue-tireForces') as THREE.InstancedMesh;
+    const tm = tires.instanceMatrix.array as Float32Array;
+    expect(tm[0 * 16 + 13]).toBeCloseTo(0.016 + 0.025, 5);
+    expect(tm[1 * 16 + 13]).toBeCloseTo(0.016 - 0.025, 5);
+    expect(tm[2 * 16 + 13]).toBeCloseTo(0.016 + 0.025, 5);
+    expect(tm[3 * 16 + 13]).toBeCloseTo(0.016, 5);
+
+    venue.dispose();
+  });
+
+  it('maps signed shaker disc travel monotonically across [-35 mm, +50 mm] with clean separation from overlays', () => {
+    const venue = createVenue({ textures: {} });
+    venue.applyView(view());
+    const shakerDiscs = venue.root.getObjectByName('venue-shaker-discs') as THREE.InstancedMesh;
+    const pads = shakerDiscs.userData.shakerPadUniforms as Array<{ value: THREE.Vector4 }>;
     const loads = venue.root.getObjectByName('venue-loads') as THREE.InstancedMesh;
     const tires = venue.root.getObjectByName('venue-tireForces') as THREE.InstancedMesh;
-
-    expect(wellCfg).toBeTruthy();
-    expect(wellCfg.floorY).toBeLessThanOrEqual(-0.055);
-    expect(wellCfg.halfX).toBeGreaterThan(0.28);
-    expect(wellCfg.halfZ).toBeGreaterThan(0.26);
-    expect((lit.material as any).alphaTest).toBeCloseTo(0.5, 5);
-    expect((lit.material as any).opacityNode).toBeTruthy();
-    expect(venue.getVisibleDrawCalls()).toBeLessThanOrEqual(6);
-
-    const miscAttr = lit.geometry.getAttribute('aMisc');
-    const posAttr = lit.geometry.getAttribute('position');
-    let wellVertexCount = 0;
-    let wellMinY = Infinity;
-    for (let v = 0; v < miscAttr.count; v += 1) {
-      if (miscAttr.getY(v) > 4.5) {
-        wellVertexCount += 1;
-        wellMinY = Math.min(wellMinY, posAttr.getY(v));
-      }
-    }
-    expect(wellVertexCount).toBeGreaterThan(0);
-    expect(wellMinY).toBeLessThanOrEqual(wellCfg.floorY);
 
     const sweepMm = [-35, -25, -15, -5, 5, 15, 25, 50];
     let prevPadY = -Infinity;
@@ -349,7 +361,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     for (const mm of sweepMm) {
       const roadY = mm * 0.001;
       const { core, ext } = makeFrames({ roadU: [mm, mm, mm, mm] });
-      venue.applyFrame(core, ext, SPEC);
+      venue.applyFrame(core, ext, DIMS);
 
       const padY = pads[0]!.value.y;
       const lm = loads.instanceMatrix.array as Float32Array;
@@ -359,11 +371,10 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
       const tireY = tm[0 * 16 + 13]!;
 
       expect(pads[0]!.value.w).toBe(1);
-      expect(padY).toBeCloseTo(0.008 + roadY, 5);
-      expect(ringY).toBeCloseTo(0.018 + roadY, 5);
-      expect(loadY).toBeCloseTo(0.035 + roadY, 5);
-      expect(tireY).toBeCloseTo(0.032 + roadY, 5);
-      expect(padY - 0.018).toBeGreaterThan(wellCfg.floorY);
+      expect(padY).toBeCloseTo(RIG_SHAKER_PAD_NOMINAL_Y + roadY, 5);
+      expect(ringY).toBeCloseTo(0.005 + roadY, 5);
+      expect(loadY).toBeCloseTo(0.014 + roadY, 5);
+      expect(tireY).toBeCloseTo(0.016 + roadY, 5);
       expect(ringY).toBeGreaterThan(padY);
       expect(loadY).toBeGreaterThan(ringY);
 
@@ -378,12 +389,8 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     }
 
     const { core, ext } = makeFrames({ roadU: [-25, -15, -5, 15] });
-    venue.applyFrame(core, ext, SPEC);
+    venue.applyFrame(core, ext, DIMS);
     const lm = loads.instanceMatrix.array as Float32Array;
-    expect(pads[0]!.value.y).toBeCloseTo(0.008 - 0.025, 5);
-    expect(pads[1]!.value.y).toBeCloseTo(0.008 - 0.015, 5);
-    expect(pads[2]!.value.y).toBeCloseTo(0.008 - 0.005, 5);
-    expect(pads[3]!.value.y).toBeCloseTo(0.008 + 0.015, 5);
     expect(pads[0]!.value.y).toBeLessThan(pads[1]!.value.y);
     expect(pads[1]!.value.y).toBeLessThan(pads[2]!.value.y);
     expect(pads[2]!.value.y).toBeLessThan(pads[3]!.value.y);
@@ -395,8 +402,8 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     venue.dispose();
   });
 
-  it('rotates FL/FR tire force arrows by per-wheel wheel_quat steer (+-15 deg) while rear wheels keep chassis heading (V-P1-3)', () => {
-    const venue = createVenue({ textures: {}, initialVenue: 'provingGround' });
+  it('rotates FL/FR tire force arrows by per-wheel wheel_quat steer (+-15 deg) while rear wheels keep chassis heading', () => {
+    const venue = createVenue({ textures: {} });
     venue.applyView(view());
     const tires = venue.root.getObjectByName('venue-tireForces') as THREE.InstancedMesh;
     const up = new THREE.Vector3(0, 1, 0);
@@ -427,7 +434,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
         tireFx: 1000,
         tireFy: 0,
       });
-      venue.applyFrame(fxOnly.core, fxOnly.ext, SPEC);
+      venue.applyFrame(fxOnly.core, fxOnly.ext, DIMS);
       const tm = tires.instanceMatrix.array as Float32Array;
       const expectedYaws = [bodyYaw + steerRad, bodyYaw + steerRad, bodyYaw, bodyYaw];
       for (let i = 0; i < 4; i += 1) {
@@ -445,7 +452,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
         tireFx: 800,
         tireFy: -600,
       });
-      venue.applyFrame(combined.core, combined.ext, SPEC);
+      venue.applyFrame(combined.core, combined.ext, DIMS);
       const localAngle = Math.atan2(600, 800);
       for (let i = 0; i < 4; i += 1) {
         const dirX = tm[i * 16 + 4]!;
@@ -467,7 +474,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
       tireFx: 1000,
       tireFy: 0,
     });
-    venue.applyFrame(fallback.core, fallback.ext, SPEC);
+    venue.applyFrame(fallback.core, fallback.ext, DIMS);
     const tmFallback = tires.instanceMatrix.array as Float32Array;
     for (let i = 0; i < 4; i += 1) {
       const dirX = tmFallback[i * 16 + 4]!;
@@ -479,17 +486,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     venue.dispose();
   });
 
-  it('bakes the §12.1 UV flip v\' = 1 - v (with repeat) into rig deck geometry', () => {
-    const venue = createVenue({ textures: {} });
-    const lit = venue.root.getObjectByName('venue-lit') as THREE.Mesh;
-    const luv = lit.geometry.getAttribute('uv');
-    let maxU = 0;
-    for (let i = 0; i < luv.count; i += 1) maxU = Math.max(maxU, luv.getX(i));
-    expect(maxU).toBeCloseTo(1.35, 5);
-    venue.dispose();
-  });
-
-  it('dispose is idempotent and disposes every geometry and material it created', () => {
+  it('dispose is idempotent and disposes every geometry, material, and InstancedMesh it created', () => {
     const spy = makeLifecycleSpy();
     const venue = createVenue({ textures: {}, lifecycle: spy.lifecycle });
     const geos: THREE.BufferGeometry[] = [];
@@ -528,12 +525,12 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
       venue.applyFrame(
         new Float64Array(CORE_FRAME_WORD_COUNT),
         new Float64Array(FRAME_EXTENSION_WORD_COUNT),
-        SPEC,
+        DIMS,
       ),
     ).not.toThrow();
   });
 
-  it('wires scene.backgroundNode, keeps FogExp2 permanently removed, and keeps scene.environment === null (R3-F14, v0.9.0 M2)', async () => {
+  it('wires scene.backgroundNode, keeps FogExp2 permanently removed, and keeps scene.environment === null', async () => {
     const fakeEnvTex = new THREE.DataTexture(
       new Uint16Array(4),
       1,
@@ -593,16 +590,14 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
       dispose() {},
     };
 
+    const geom = createDefaultTrackGeometrySnapshot();
     const engine = await createRendererEngine({
       container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
       assets: mockAssets,
       autoAssemble: false,
       renderBackend: 'webgl2',
       rendererFactory: { create: () => fakeRenderer },
-      initialConfig: {
-        ...DEFAULT_RIG_CONFIG,
-        condition: { ...DEFAULT_RIG_CONFIG.condition, venue: 'rig' },
-      },
+      initialTrackGeometry: geom,
     });
 
     expect(engine.scene.environment).toBeNull();
@@ -610,16 +605,7 @@ describe('R3 / R3.1-4 venue (merged scenery, shadows, IBL exposure, kerbs & inst
     expect(engine.scene.backgroundNode).toBeTruthy();
     expect(engine.scene.fog).toBeNull();
 
-    engine.applyConfig({
-      ...DEFAULT_RIG_CONFIG,
-      condition: { ...DEFAULT_RIG_CONFIG.condition, venue: 'provingGround' },
-    });
-    expect(engine.scene.fog).toBeNull();
-
-    engine.applyConfig({
-      ...DEFAULT_RIG_CONFIG,
-      condition: { ...DEFAULT_RIG_CONFIG.condition, venue: 'rig' },
-    });
+    engine.setTrackGeometry({ ...geom, slopeDeg: 4, bankDeg: -3 });
     expect(engine.scene.fog).toBeNull();
 
     engine.dispose();

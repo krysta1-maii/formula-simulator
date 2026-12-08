@@ -1,51 +1,83 @@
 import * as THREE from 'three/webgpu';
-import type { CameraMode, Venue } from '@fs01/protocol';
+import {
+  CAMERA_ALIGNMENT_TOLERANCE,
+  CAMERA_ANCHOR_IDS,
+  CAMERA_ANCHOR_SPECS,
+  CAMERA_BOUNDS,
+  CAMERA_POLAR_EPS_RAD,
+  evaluateCameraAnchorAlignment,
+  isCameraAnchorId,
+  normalizeAzimuthRad,
+  shortestAngleDeltaRad,
+  type CameraAnchorAlignmentState,
+  type CameraAnchorId,
+  type CameraAnchorSpecV1,
+  type CameraPoseSnapshotV1,
+  type CameraPoseV1,
+  type CameraProjectionMode,
+} from '@fs01/protocol';
 import type {
   CameraControllerHandle,
-  CameraPresetName,
-  CameraProjection,
+  CameraPoseChangeListener,
+  CameraPoseChangeReason,
   CameraSafeAreaRect,
-  CameraStateSnapshot,
   CarMechanicsPoints,
 } from './types';
 
-export const CAMERA_FOV = 36;
-export const CAMERA_MIN_ZOOM = 0.9;
-export const CAMERA_MAX_ZOOM = 14;
-export const CAMERA_PHI_MIN = 0.002;
-export const CAMERA_PHI_MAX = Math.PI / 2;
-export const CAMERA_ORTHO_DISTANCE = 12;
-export const CAMERA_CAR_REF_Y = 0.55;
-
-export const CAMERA_SETTLE_ANGLE_EPS = 1e-4;
-export const CAMERA_SETTLE_ZOOM_REL_EPS = 1e-4;
-export const CAMERA_SETTLE_TARGET_SQ_EPS = 1e-8;
-
-interface CameraPresetDef {
-  readonly theta: number;
-  readonly phi: number;
-  readonly zoom: number;
-  readonly fitWidth?: number;
-  readonly target: readonly [number, number, number];
-  readonly projection?: CameraProjection;
-  readonly arc?: number;
-}
-
-export const CAMERA_PRESETS: Readonly<Record<CameraPresetName, CameraPresetDef>> = {
-  threeQuarter: { theta: 0.62, phi: 1.22, zoom: 5.79, fitWidth: 6.2, target: [0, 0.55, 0], projection: 'perspective' },
-  side: { theta: Math.PI / 2, phi: Math.PI / 2, zoom: 6.0, fitWidth: 6.3, target: [0, 0.55, 0], projection: 'orthographic' },
-  front: { theta: 0, phi: Math.PI / 2, zoom: 2.45, fitWidth: 3.1, target: [0, 0.55, 0], projection: 'orthographic' },
-  rear: { theta: Math.PI, phi: Math.PI / 2, zoom: 2.45, fitWidth: 3.1, target: [0, 0.55, 0], projection: 'orthographic' },
-  top: { theta: Math.PI / 2, phi: 0.002, zoom: 6.0, fitWidth: 6.3, target: [0, 0.55, 0], projection: 'orthographic' },
-  portrait: { theta: 0.26, phi: 1.18, zoom: 8.05, fitWidth: 5.0, target: [0, 0.55, 0], projection: 'perspective' },
-  inspectSteering: { theta: 0.55, phi: 0.72, zoom: 1.65, target: [1.58, 0.34, 0], arc: 0.22 },
-  inspectDrivetrain: { theta: 2.40, phi: 0.70, zoom: 1.65, target: [-1.56, 0.28, 0], arc: 0.22 },
-  inspectArb: { theta: 0.32, phi: 0.68, zoom: 1.55, target: [1.44, 0.40, 0], arc: 0.22 },
-  inspectArbRear: { theta: 2.55, phi: 0.52, zoom: 1.55, target: [-1.34, 0.27, 0], arc: 0.22 },
+export {
+  CAMERA_ALIGNMENT_TOLERANCE,
+  CAMERA_ANCHOR_IDS,
+  CAMERA_ANCHOR_SPECS,
+  CAMERA_BOUNDS,
+  CAMERA_POLAR_EPS_RAD,
+  evaluateCameraAnchorAlignment,
+  isCameraAnchorId,
+  normalizeAzimuthRad,
+  shortestAngleDeltaRad,
 };
 
-const TARGET_MIN = new THREE.Vector3(-4.2, -0.6, -3.6);
-const TARGET_MAX = new THREE.Vector3(4.2, 2.6, 3.6);
+export const CAMERA_FOV = CAMERA_BOUNDS.fovDeg;
+export const CAMERA_NEAR = CAMERA_BOUNDS.nearM;
+export const CAMERA_FAR = CAMERA_BOUNDS.farM;
+export const CAMERA_MIN_ZOOM = CAMERA_BOUNDS.minZoom;
+export const CAMERA_MAX_ZOOM = CAMERA_BOUNDS.maxZoom;
+export const CAMERA_PHI_MIN = CAMERA_BOUNDS.phiMinRad;
+export const CAMERA_PHI_MAX = CAMERA_BOUNDS.phiMaxRad;
+export const CAMERA_ORTHO_DISTANCE = CAMERA_BOUNDS.orthoDistanceM;
+export const CAMERA_CAR_REF_Y = CAMERA_BOUNDS.carRefY;
+export const CAMERA_MIN_DISTANCE_M = 0.25;
+
+export const CAMERA_SETTLE_ANGLE_EPS = CAMERA_ALIGNMENT_TOLERANCE.angleRad;
+export const CAMERA_SETTLE_ZOOM_REL_EPS = CAMERA_ALIGNMENT_TOLERANCE.zoomRel;
+export const CAMERA_SETTLE_TARGET_SQ_EPS = CAMERA_ALIGNMENT_TOLERANCE.targetSqM2;
+
+const TARGET_MIN = new THREE.Vector3(
+  CAMERA_BOUNDS.targetMin[0],
+  CAMERA_BOUNDS.targetMin[1],
+  CAMERA_BOUNDS.targetMin[2],
+);
+const TARGET_MAX = new THREE.Vector3(
+  CAMERA_BOUNDS.targetMax[0],
+  CAMERA_BOUNDS.targetMax[1],
+  CAMERA_BOUNDS.targetMax[2],
+);
+
+const DEFAULT_FRONT_AXLE_X = 1.7;
+const DEFAULT_REAR_AXLE_X = -1.7;
+const DEFAULT_STEERING_X = 1.58;
+const DEFAULT_DIFF_X = -1.64;
+
+const FRONT_MACRO_ANCHORS: ReadonlySet<CameraAnchorId> = new Set([
+  'macroFrontOutboard',
+  'macroFrontInboard',
+  'macroSteeringRack',
+  'macroFrontUnderfloor',
+]);
+
+const REAR_MACRO_ANCHORS: ReadonlySet<CameraAnchorId> = new Set([
+  'macroRearOutboard',
+  'macroRearInboard',
+]);
 
 function clamp(v: number, lo: number, hi: number): number {
   return Math.max(lo, Math.min(hi, v));
@@ -55,28 +87,45 @@ function lerp(a: number, b: number, t: number): number {
   return a + (b - a) * t;
 }
 
-function shortestAngle(from: number, to: number): number {
-  const twoPi = Math.PI * 2;
-  return (((to - from + Math.PI) % twoPi) + twoPi) % twoPi - Math.PI;
+function isPoseWithinTolerance(
+  thetaA: number,
+  phiA: number,
+  zoomA: number,
+  targetA: THREE.Vector3,
+  projA: CameraProjectionMode,
+  poseB: Readonly<CameraPoseV1>,
+): boolean {
+  if (projA !== poseB.projection) return false;
+  if (Math.abs(shortestAngleDeltaRad(thetaA, poseB.theta)) >= CAMERA_SETTLE_ANGLE_EPS) {
+    return false;
+  }
+  if (Math.abs(phiA - poseB.phi) >= CAMERA_SETTLE_ANGLE_EPS) {
+    return false;
+  }
+  const safeZoomA = Math.max(1e-6, zoomA);
+  const safeZoomB = Math.max(1e-6, poseB.zoom);
+  if (Math.abs(Math.log(safeZoomA / safeZoomB)) >= CAMERA_SETTLE_ZOOM_REL_EPS) {
+    return false;
+  }
+  const dx = targetA.x - poseB.target[0];
+  const dy = targetA.y - poseB.target[1];
+  const dz = targetA.z - poseB.target[2];
+  return dx * dx + dy * dy + dz * dz < CAMERA_SETTLE_TARGET_SQ_EPS;
 }
 
 interface CameraTransition {
-  readonly carRelative: boolean;
   readonly from: {
     theta: number;
     phi: number;
     zoom: number;
-    target: any;
-    localTheta: number;
-    localOffset: any;
+    target: THREE.Vector3;
   };
   readonly to: {
     theta: number;
     phi: number;
     zoom: number;
-    target: any;
-    localTheta: number;
-    localOffset: any;
+    target: THREE.Vector3;
+    projection: CameraProjectionMode;
   };
   t: number;
   readonly duration: number;
@@ -87,6 +136,9 @@ export interface CameraControllerOptions {
   readonly width?: number;
   readonly height?: number;
   readonly reducedMotion?: boolean;
+  readonly initialAnchor?: CameraAnchorId;
+  readonly initialPose?: Partial<CameraPoseV1>;
+  readonly onPoseChange?: CameraPoseChangeListener;
   readonly onChange?: (reason: string) => void;
 }
 
@@ -95,31 +147,30 @@ export class CameraController implements CameraControllerHandle {
   private readonly cameraOrtho: any;
   private activeCamera: any;
 
-  private _mode: CameraMode = 'preset';
-  private _preset: CameraPresetName | null = 'threeQuarter';
-  private _projection: CameraProjection = 'perspective';
+  private _projection: CameraProjectionMode = CAMERA_ANCHOR_SPECS.threeQuarter.projection;
+  private _goalProjection: CameraProjectionMode = CAMERA_ANCHOR_SPECS.threeQuarter.projection;
 
-  private theta = CAMERA_PRESETS.threeQuarter.theta;
-  private phi = CAMERA_PRESETS.threeQuarter.phi;
-  private zoom = CAMERA_PRESETS.threeQuarter.zoom;
-  private readonly target = new THREE.Vector3(0, CAMERA_CAR_REF_Y, 0);
+  private theta = normalizeAzimuthRad(CAMERA_ANCHOR_SPECS.threeQuarter.theta);
+  private phi = clamp(CAMERA_ANCHOR_SPECS.threeQuarter.phi, CAMERA_PHI_MIN, CAMERA_PHI_MAX);
+  private zoom = clamp(CAMERA_ANCHOR_SPECS.threeQuarter.zoom, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
+  private readonly target = new THREE.Vector3(
+    CAMERA_ANCHOR_SPECS.threeQuarter.target[0],
+    CAMERA_ANCHOR_SPECS.threeQuarter.target[1],
+    CAMERA_ANCHOR_SPECS.threeQuarter.target[2],
+  );
 
-  private goalTheta = CAMERA_PRESETS.threeQuarter.theta;
-  private goalPhi = CAMERA_PRESETS.threeQuarter.phi;
-  private goalZoom = CAMERA_PRESETS.threeQuarter.zoom;
-  private readonly goalTarget = new THREE.Vector3(0, CAMERA_CAR_REF_Y, 0);
+  private goalTheta = normalizeAzimuthRad(CAMERA_ANCHOR_SPECS.threeQuarter.theta);
+  private goalPhi = clamp(CAMERA_ANCHOR_SPECS.threeQuarter.phi, CAMERA_PHI_MIN, CAMERA_PHI_MAX);
+  private goalZoom = clamp(CAMERA_ANCHOR_SPECS.threeQuarter.zoom, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
+  private readonly goalTarget = new THREE.Vector3(
+    CAMERA_ANCHOR_SPECS.threeQuarter.target[0],
+    CAMERA_ANCHOR_SPECS.threeQuarter.target[1],
+    CAMERA_ANCHOR_SPECS.threeQuarter.target[2],
+  );
 
   private readonly carWorld = new THREE.Vector3(0, CAMERA_CAR_REF_Y, 0);
   private readonly roadQuat = new THREE.Quaternion();
 
-  private readonly followOffset = new THREE.Vector3();
-  private readonly followGoalOffset = new THREE.Vector3();
-  private localTheta = CAMERA_PRESETS.threeQuarter.theta;
-  private readonly localOffset = new THREE.Vector3();
-  private readonly goalLocalOffset = new THREE.Vector3();
-
-  private headingLocked = false;
-  private userMoved = false;
   private autoRotate = false;
   private _dragging = false;
   private reducedMotion: boolean;
@@ -132,14 +183,29 @@ export class CameraController implements CameraControllerHandle {
   private hasCustomSafeArea = false;
   private safeAreaInsets = { left: 0, top: 0, right: 0, bottom: 0 };
 
-  private mechanicsAnchors: CarMechanicsPoints = {
-    steeringPoint: [1.58, 0.34, 0],
-    diffPoint: [-1.64, 0.28, 0],
-    arbFront: [1.515, 0.40, 0],
+  private mechanicsAnchors: {
+    steeringPoint: [number, number, number];
+    diffPoint: [number, number, number];
+    arbFront: [number, number, number];
+    arbRear: [number, number, number];
+    frontAxleX: number;
+    rearAxleX: number;
+    frontCartridge: [number, number, number];
+    rearCartridge: [number, number, number];
+  } = {
+    steeringPoint: [DEFAULT_STEERING_X, 0.34, 0],
+    diffPoint: [DEFAULT_DIFF_X, 0.28, 0],
+    arbFront: [1.515, 0.4, 0],
     arbRear: [-1.275, 0.27, 0],
+    frontAxleX: DEFAULT_FRONT_AXLE_X,
+    rearAxleX: DEFAULT_REAR_AXLE_X,
+    frontCartridge: [1.35, 0.4, 0],
+    rearCartridge: [-1.34, 0.28, 0],
   };
 
   private readonly onChange: ((reason: string) => void) | undefined;
+  private readonly poseListeners = new Set<CameraPoseChangeListener>();
+
   private readonly tmpRight = new THREE.Vector3();
   private readonly tmpUp = new THREE.Vector3();
   private readonly tmpWorldDelta = new THREE.Vector3();
@@ -162,11 +228,14 @@ export class CameraController implements CameraControllerHandle {
     };
     this.reducedMotion = Boolean(options.reducedMotion);
     this.onChange = options.onChange;
+    if (options.onPoseChange) {
+      this.poseListeners.add(options.onPoseChange);
+    }
 
     const aspect = this.viewportWidth / this.viewportHeight;
-    this.cameraPersp = new THREE.PerspectiveCamera(CAMERA_FOV, aspect, 0.1, 120);
-    this.cameraOrtho = new THREE.OrthographicCamera(-1, 1, 1, -1, 0.1, 120);
-    this.activeCamera = new THREE.PerspectiveCamera(CAMERA_FOV, aspect, 0.1, 120);
+    this.cameraPersp = new THREE.PerspectiveCamera(CAMERA_FOV, aspect, CAMERA_NEAR, CAMERA_FAR);
+    this.cameraOrtho = new THREE.OrthographicCamera(-1, 1, 1, -1, CAMERA_NEAR, CAMERA_FAR);
+    this.activeCamera = new THREE.PerspectiveCamera(CAMERA_FOV, aspect, CAMERA_NEAR, CAMERA_FAR);
     this.activeCamera.updateProjectionMatrix = () => {
       if (this._projection === 'orthographic') {
         this.updateOrthoFrustum();
@@ -176,22 +245,29 @@ export class CameraController implements CameraControllerHandle {
     };
     this.syncActiveCameraProjection();
 
-    this.setPreset('threeQuarter', { immediate: true });
+    const startAnchor =
+      options.initialAnchor && isCameraAnchorId(options.initialAnchor)
+        ? options.initialAnchor
+        : 'threeQuarter';
+    const basePose = this.resolveAnchorPose(startAnchor);
+    this.applyPoseImmediateInternal(
+      options.initialPose
+        ? {
+            theta: options.initialPose.theta ?? basePose.theta,
+            phi: options.initialPose.phi ?? basePose.phi,
+            zoom: options.initialPose.zoom ?? basePose.zoom,
+            target: options.initialPose.target ?? basePose.target,
+            projection: options.initialPose.projection ?? basePose.projection,
+          }
+        : basePose,
+    );
   }
 
   get camera(): any {
     return this.activeCamera;
   }
 
-  get mode(): CameraMode {
-    return this._mode;
-  }
-
-  get preset(): CameraPresetName | null {
-    return this._preset;
-  }
-
-  get projection(): CameraProjection {
+  get projection(): CameraProjectionMode {
     return this._projection;
   }
 
@@ -199,21 +275,36 @@ export class CameraController implements CameraControllerHandle {
     return this._dragging;
   }
 
-  private notify(reason: string): void {
+  onPoseChange(listener: CameraPoseChangeListener): () => void {
+    this.poseListeners.add(listener);
+    return () => {
+      this.poseListeners.delete(listener);
+    };
+  }
+
+  private emitPoseChange(reason: CameraPoseChangeReason): void {
     this.onChange?.(reason);
+    if (this.poseListeners.size > 0) {
+      const snapshot = this.getSnapshot();
+      for (const listener of this.poseListeners) {
+        listener(snapshot, reason);
+      }
+    }
   }
 
   private cameraAspect(): number {
     return Math.max(0.2, this.safeArea.width / Math.max(1, this.safeArea.height));
   }
 
-  private presetZoom(preset: CameraPresetDef): number {
+  private anchorZoom(spec: Readonly<CameraAnchorSpecV1>): number {
     const aspect = this.cameraAspect();
-    return preset.fitWidth ? Math.max(preset.zoom, preset.fitWidth / aspect) : preset.zoom;
+    const raw = spec.fitWidth !== null ? Math.max(spec.zoom, spec.fitWidth / aspect) : spec.zoom;
+    return clamp(raw, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
   }
 
   private perspectiveDistance(zoom = this.zoom): number {
-    return zoom / (2 * Math.tan((CAMERA_FOV * Math.PI) / 180 / 2));
+    const raw = zoom / (2 * Math.tan((CAMERA_FOV * Math.PI) / 180 / 2));
+    return Math.max(CAMERA_MIN_DISTANCE_M, raw);
   }
 
   private cameraDistance(zoom = this.zoom): number {
@@ -223,10 +314,63 @@ export class CameraController implements CameraControllerHandle {
       : persp;
   }
 
-  private clampTarget(target: any): void {
+  private clampTarget(target: THREE.Vector3): void {
     target.x = clamp(target.x, TARGET_MIN.x, TARGET_MAX.x);
     target.y = clamp(target.y, TARGET_MIN.y, TARGET_MAX.y);
     target.z = clamp(target.z, TARGET_MIN.z, TARGET_MAX.z);
+  }
+
+  private sanitizePose(pose: Readonly<CameraPoseV1>): CameraPoseV1 {
+    const theta = Number.isFinite(pose.theta)
+      ? normalizeAzimuthRad(pose.theta)
+      : normalizeAzimuthRad(CAMERA_ANCHOR_SPECS.threeQuarter.theta);
+    const phi = Number.isFinite(pose.phi)
+      ? clamp(pose.phi, CAMERA_PHI_MIN, CAMERA_PHI_MAX)
+      : CAMERA_ANCHOR_SPECS.threeQuarter.phi;
+    const zoom =
+      Number.isFinite(pose.zoom) && pose.zoom > 0
+        ? clamp(pose.zoom, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM)
+        : CAMERA_ANCHOR_SPECS.threeQuarter.zoom;
+    const tx = Number.isFinite(pose.target[0])
+      ? clamp(pose.target[0], TARGET_MIN.x, TARGET_MAX.x)
+      : 0;
+    const ty = Number.isFinite(pose.target[1])
+      ? clamp(pose.target[1], TARGET_MIN.y, TARGET_MAX.y)
+      : CAMERA_CAR_REF_Y;
+    const tz = Number.isFinite(pose.target[2])
+      ? clamp(pose.target[2], TARGET_MIN.z, TARGET_MAX.z)
+      : 0;
+    const projection: CameraProjectionMode =
+      pose.projection === 'orthographic' ? 'orthographic' : 'perspective';
+    return {
+      theta,
+      phi,
+      zoom,
+      target: [tx, ty, tz],
+      projection,
+    };
+  }
+
+  private applyPoseImmediateInternal(rawPose: Readonly<CameraPoseV1>): void {
+    const pose = this.sanitizePose(rawPose);
+    this.transition = null;
+    this.autoRotate = false;
+    this._projection = pose.projection;
+    this._goalProjection = pose.projection;
+    this.theta = pose.theta;
+    this.goalTheta = pose.theta;
+    this.phi = pose.phi;
+    this.goalPhi = pose.phi;
+    this.zoom = pose.zoom;
+    this.goalZoom = pose.zoom;
+    this.target.set(pose.target[0], pose.target[1], pose.target[2]);
+    this.goalTarget.set(pose.target[0], pose.target[1], pose.target[2]);
+    if (this._projection === 'orthographic') {
+      this.updateOrthoFrustum();
+    } else {
+      this.updatePerspectiveFrustum();
+    }
+    this.applyCameraPose();
   }
 
   private syncCoordinateSystemToBackingCameras(): void {
@@ -270,8 +414,8 @@ export class CameraController implements CameraControllerHandle {
     this.cameraOrtho.right = halfWidth;
     this.cameraOrtho.top = halfHeight;
     this.cameraOrtho.bottom = -halfHeight;
-    this.cameraOrtho.near = 0.1;
-    this.cameraOrtho.far = 120;
+    this.cameraOrtho.near = CAMERA_NEAR;
+    this.cameraOrtho.far = CAMERA_FAR;
     this.cameraOrtho.updateProjectionMatrix();
     if (this._projection === 'orthographic') {
       this.syncActiveCameraProjection();
@@ -280,9 +424,10 @@ export class CameraController implements CameraControllerHandle {
 
   private updatePerspectiveFrustum(): void {
     this.syncCoordinateSystemToBackingCameras();
+    this.cameraPersp.fov = CAMERA_FOV;
     this.cameraPersp.aspect = this.cameraAspect();
-    this.cameraPersp.near = 0.1;
-    this.cameraPersp.far = 120;
+    this.cameraPersp.near = CAMERA_NEAR;
+    this.cameraPersp.far = CAMERA_FAR;
     this.cameraPersp.updateProjectionMatrix();
     if (this._projection === 'perspective') {
       this.syncActiveCameraProjection();
@@ -306,15 +451,24 @@ export class CameraController implements CameraControllerHandle {
   }
 
   private applyCameraPose(): void {
-    if (!Number.isFinite(this.theta)) this.theta = CAMERA_PRESETS.threeQuarter.theta;
-    if (!Number.isFinite(this.phi)) this.phi = CAMERA_PRESETS.threeQuarter.phi;
-    if (!Number.isFinite(this.zoom) || this.zoom <= 0) this.zoom = CAMERA_PRESETS.threeQuarter.zoom;
+    this.theta = Number.isFinite(this.theta)
+      ? normalizeAzimuthRad(this.theta)
+      : normalizeAzimuthRad(CAMERA_ANCHOR_SPECS.threeQuarter.theta);
+    this.phi = Number.isFinite(this.phi)
+      ? clamp(this.phi, CAMERA_PHI_MIN, CAMERA_PHI_MAX)
+      : CAMERA_ANCHOR_SPECS.threeQuarter.phi;
+    this.zoom =
+      Number.isFinite(this.zoom) && this.zoom > 0
+        ? clamp(this.zoom, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM)
+        : CAMERA_ANCHOR_SPECS.threeQuarter.zoom;
     if (
       !Number.isFinite(this.target.x) ||
       !Number.isFinite(this.target.y) ||
       !Number.isFinite(this.target.z)
     ) {
       this.target.set(0, CAMERA_CAR_REF_Y, 0);
+    } else {
+      this.clampTarget(this.target);
     }
     const sinPhi = Math.sin(this.phi);
     const distance = this.cameraDistance();
@@ -328,19 +482,27 @@ export class CameraController implements CameraControllerHandle {
     this.activeCamera.updateMatrixWorld();
   }
 
-  private resolvePresetTarget(name: CameraPresetName, preset: CameraPresetDef): [number, number, number] {
-    const base = preset.target;
-    let tx = base[0];
-    if (name === 'inspectSteering') {
-      tx = this.mechanicsAnchors.steeringPoint[0];
-    } else if (name === 'inspectDrivetrain') {
-      tx = this.mechanicsAnchors.diffPoint[0] + 0.08;
-    } else if (name === 'inspectArb') {
-      tx = this.mechanicsAnchors.arbFront[0] - 0.075;
-    } else if (name === 'inspectArbRear') {
-      tx = this.mechanicsAnchors.arbRear[0] - 0.065;
+  resolveAnchorPose(id: CameraAnchorId): CameraPoseV1 {
+    const spec = CAMERA_ANCHOR_SPECS[id] ?? CAMERA_ANCHOR_SPECS.threeQuarter;
+    let tx = spec.target[0];
+    const ty = spec.target[1];
+    const tz = spec.target[2];
+    if (FRONT_MACRO_ANCHORS.has(spec.id)) {
+      tx += this.mechanicsAnchors.frontAxleX - DEFAULT_FRONT_AXLE_X;
+    } else if (REAR_MACRO_ANCHORS.has(spec.id)) {
+      tx += this.mechanicsAnchors.rearAxleX - DEFAULT_REAR_AXLE_X;
     }
-    return [tx, base[1], base[2]];
+    return this.sanitizePose({
+      theta: spec.theta,
+      phi: spec.phi,
+      zoom: this.anchorZoom(spec),
+      target: [tx, ty, tz],
+      projection: spec.projection,
+    });
+  }
+
+  getAnchorAlignment(id: CameraAnchorId): CameraAnchorAlignmentState {
+    return evaluateCameraAnchorAlignment(this.getSnapshot(), this.resolveAnchorPose(id));
   }
 
   private bumpPoseRevision(): void {
@@ -355,7 +517,8 @@ export class CameraController implements CameraControllerHandle {
     if (this._dragging) return false;
     if (this.transition !== null) return false;
     if (this.autoRotate && !this.reducedMotion) return false;
-    if (Math.abs(shortestAngle(this.theta, this.goalTheta)) >= CAMERA_SETTLE_ANGLE_EPS) {
+    if (this._projection !== this._goalProjection) return false;
+    if (Math.abs(shortestAngleDeltaRad(this.theta, this.goalTheta)) >= CAMERA_SETTLE_ANGLE_EPS) {
       return false;
     }
     if (Math.abs(this.phi - this.goalPhi) >= CAMERA_SETTLE_ANGLE_EPS) {
@@ -372,10 +535,22 @@ export class CameraController implements CameraControllerHandle {
     return true;
   }
 
-  setProjection(projection: CameraProjection, opts: { silent?: boolean } = {}): void {
-    const changed = this._projection !== projection;
-    this._projection = projection;
-    if (projection === 'orthographic') {
+  setProjection(projection: CameraProjectionMode, opts: { silent?: boolean } = {}): void {
+    const next: CameraProjectionMode =
+      projection === 'orthographic' ? 'orthographic' : 'perspective';
+    const changed = this._projection !== next || this._goalProjection !== next;
+    this._projection = next;
+    this._goalProjection = next;
+    if (this.transition) {
+      this.transition = {
+        ...this.transition,
+        to: {
+          ...this.transition.to,
+          projection: next,
+        },
+      };
+    }
+    if (next === 'orthographic') {
       this.updateOrthoFrustum();
     } else {
       this.updatePerspectiveFrustum();
@@ -384,95 +559,97 @@ export class CameraController implements CameraControllerHandle {
     if (changed) {
       this.bumpPoseRevision();
       if (!opts.silent) {
-        this.notify('projection');
+        this.emitPoseChange('projection');
       }
     }
   }
 
-  setMode(_mode: CameraMode, _opts: { immediate?: boolean } = {}): void {
-    this._mode = 'preset';
-    this.headingLocked = false;
-    this.followOffset.set(0, 0, 0);
-    this.followGoalOffset.set(0, 0, 0);
-    this.clampTarget(this.target);
-    this.clampTarget(this.goalTarget);
-    this.applyCameraPose();
-    this.bumpPoseRevision();
-    this.notify('mode');
-  }
-
-  setPreset(name: CameraPresetName, opts: { immediate?: boolean } = {}): void {
-    const preset = CAMERA_PRESETS[name];
-    if (!preset) return;
+  driveToAnchor(id: CameraAnchorId, opts: { immediate?: boolean } = {}): void {
+    if (!isCameraAnchorId(id)) return;
+    const spec = CAMERA_ANCHOR_SPECS[id];
+    const targetPose = this.resolveAnchorPose(id);
     const immediate = Boolean(opts.immediate);
 
-    this._mode = 'preset';
-    if (preset.projection && preset.projection !== this._projection) {
-      this.setProjection(preset.projection, { silent: true });
-    } else if (!preset.projection && this._projection !== 'perspective') {
-      this.setProjection('perspective', { silent: true });
+    this.autoRotate = false;
+    this._dragging = false;
+
+    if (targetPose.projection !== this._projection) {
+      this.setProjection(targetPose.projection, { silent: true });
+    } else {
+      this._goalProjection = targetPose.projection;
     }
 
-    const resolvedTarget = this.resolvePresetTarget(name, preset);
-    const toZoom = this.presetZoom(preset);
-    this._preset = name;
-    this.userMoved = false;
-    this.headingLocked = false;
-
-    const toLocalOffset = new THREE.Vector3(
-      resolvedTarget[0],
-      resolvedTarget[1] - CAMERA_CAR_REF_Y,
-      resolvedTarget[2],
+    const alreadyMatched = isPoseWithinTolerance(
+      this.theta,
+      this.phi,
+      this.zoom,
+      this.target,
+      this._projection,
+      targetPose,
     );
-    const toTarget = new THREE.Vector3(resolvedTarget[0], resolvedTarget[1], resolvedTarget[2]);
-    this.localTheta = preset.theta;
-    this.localOffset.copy(toLocalOffset);
-    this.goalLocalOffset.copy(toLocalOffset);
 
-    if (immediate || this.reducedMotion) {
-      this.transition = null;
-      this.theta = preset.theta;
-      this.goalTheta = preset.theta;
-      this.phi = preset.phi;
-      this.goalPhi = preset.phi;
-      this.zoom = toZoom;
-      this.goalZoom = toZoom;
-      this.target.copy(toTarget);
-      this.goalTarget.copy(toTarget);
-      if (this._projection === 'orthographic') this.updateOrthoFrustum();
-      this.applyCameraPose();
+    if (immediate || this.reducedMotion || alreadyMatched) {
+      this.applyPoseImmediateInternal(targetPose);
     } else {
+      this.goalTheta = targetPose.theta;
+      this.goalPhi = targetPose.phi;
+      this.goalZoom = targetPose.zoom;
+      this.goalTarget.set(targetPose.target[0], targetPose.target[1], targetPose.target[2]);
+      this._goalProjection = targetPose.projection;
       this.transition = {
-        carRelative: false,
         from: {
           theta: this.theta,
           phi: this.phi,
           zoom: this.zoom,
           target: this.target.clone(),
-          localTheta: this.localTheta,
-          localOffset: this.localOffset.clone(),
         },
         to: {
-          theta: preset.theta,
-          phi: preset.phi,
-          zoom: toZoom,
-          target: toTarget,
-          localTheta: preset.theta,
-          localOffset: toLocalOffset,
+          theta: targetPose.theta,
+          phi: targetPose.phi,
+          zoom: targetPose.zoom,
+          target: this.goalTarget.clone(),
+          projection: targetPose.projection,
         },
         t: 0,
         duration: 0.78,
-        arc: preset.arc ?? 0.1,
+        arc: spec.arc,
       };
     }
 
     this.bumpPoseRevision();
-    this.notify('preset');
+    this.emitPoseChange('anchor');
+  }
+
+  setPose(pose: Partial<CameraPoseV1>, opts: { immediate?: boolean } = {}): void {
+    this.transition = null;
+    this.autoRotate = false;
+    const sanitized = this.sanitizePose({
+      theta: pose.theta ?? this.goalTheta,
+      phi: pose.phi ?? this.goalPhi,
+      zoom: pose.zoom ?? this.goalZoom,
+      target: pose.target ?? [this.goalTarget.x, this.goalTarget.y, this.goalTarget.z],
+      projection: pose.projection ?? this._goalProjection,
+    });
+
+    if (opts.immediate || this.reducedMotion) {
+      this.applyPoseImmediateInternal(sanitized);
+    } else {
+      if (sanitized.projection !== this._projection) {
+        this.setProjection(sanitized.projection, { silent: true });
+      }
+      this._goalProjection = sanitized.projection;
+      this.goalTheta = sanitized.theta;
+      this.goalPhi = sanitized.phi;
+      this.goalZoom = sanitized.zoom;
+      this.goalTarget.set(sanitized.target[0], sanitized.target[1], sanitized.target[2]);
+    }
+
+    this.bumpPoseRevision();
+    this.emitPoseChange('pose');
   }
 
   reset(immediate = false): void {
-    const isPortrait = this.viewportWidth <= 980 && this.viewportHeight > this.viewportWidth;
-    this.setPreset(isPortrait ? 'portrait' : 'threeQuarter', { immediate });
+    this.driveToAnchor('threeQuarter', { immediate });
   }
 
   setCarPose(
@@ -506,27 +683,54 @@ export class CameraController implements CameraControllerHandle {
   }
 
   setMechanicsAnchors(anchors: Partial<CarMechanicsPoints>): void {
-    const isFiniteVec3 = (v: readonly [number, number, number] | undefined): v is readonly [number, number, number] =>
+    const isFiniteVec3 = (
+      v: readonly [number, number, number] | undefined,
+    ): v is readonly [number, number, number] =>
       Boolean(v && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]));
-    this.mechanicsAnchors = {
-      steeringPoint: isFiniteVec3(anchors.steeringPoint)
-        ? anchors.steeringPoint
-        : this.mechanicsAnchors.steeringPoint,
-      diffPoint: isFiniteVec3(anchors.diffPoint)
-        ? anchors.diffPoint
-        : this.mechanicsAnchors.diffPoint,
-      arbFront: isFiniteVec3(anchors.arbFront)
-        ? anchors.arbFront
-        : this.mechanicsAnchors.arbFront,
-      arbRear: isFiniteVec3(anchors.arbRear)
-        ? anchors.arbRear
-        : this.mechanicsAnchors.arbRear,
-    };
-  }
 
-  setVenue(_venue: Venue): void {
-    this.headingLocked = false;
-    this.carWorld.set(0, CAMERA_CAR_REF_Y, 0);
+    const steeringPoint: [number, number, number] = isFiniteVec3(anchors.steeringPoint)
+      ? [anchors.steeringPoint[0], anchors.steeringPoint[1], anchors.steeringPoint[2]]
+      : this.mechanicsAnchors.steeringPoint;
+    const diffPoint: [number, number, number] = isFiniteVec3(anchors.diffPoint)
+      ? [anchors.diffPoint[0], anchors.diffPoint[1], anchors.diffPoint[2]]
+      : this.mechanicsAnchors.diffPoint;
+    const arbFront: [number, number, number] = isFiniteVec3(anchors.arbFront)
+      ? [anchors.arbFront[0], anchors.arbFront[1], anchors.arbFront[2]]
+      : this.mechanicsAnchors.arbFront;
+    const arbRear: [number, number, number] = isFiniteVec3(anchors.arbRear)
+      ? [anchors.arbRear[0], anchors.arbRear[1], anchors.arbRear[2]]
+      : this.mechanicsAnchors.arbRear;
+    const frontCartridge: [number, number, number] = isFiniteVec3(anchors.frontCartridge)
+      ? [anchors.frontCartridge[0], anchors.frontCartridge[1], anchors.frontCartridge[2]]
+      : this.mechanicsAnchors.frontCartridge;
+    const rearCartridge: [number, number, number] = isFiniteVec3(anchors.rearCartridge)
+      ? [anchors.rearCartridge[0], anchors.rearCartridge[1], anchors.rearCartridge[2]]
+      : this.mechanicsAnchors.rearCartridge;
+
+    let frontAxleX = this.mechanicsAnchors.frontAxleX;
+    if (typeof anchors.frontAxleX === 'number' && Number.isFinite(anchors.frontAxleX)) {
+      frontAxleX = anchors.frontAxleX;
+    } else if (isFiniteVec3(anchors.steeringPoint)) {
+      frontAxleX = DEFAULT_FRONT_AXLE_X + (anchors.steeringPoint[0] - DEFAULT_STEERING_X);
+    }
+
+    let rearAxleX = this.mechanicsAnchors.rearAxleX;
+    if (typeof anchors.rearAxleX === 'number' && Number.isFinite(anchors.rearAxleX)) {
+      rearAxleX = anchors.rearAxleX;
+    } else if (isFiniteVec3(anchors.diffPoint)) {
+      rearAxleX = DEFAULT_REAR_AXLE_X + (anchors.diffPoint[0] - DEFAULT_DIFF_X);
+    }
+
+    this.mechanicsAnchors = {
+      steeringPoint,
+      diffPoint,
+      arbFront,
+      arbRear,
+      frontAxleX,
+      rearAxleX,
+      frontCartridge,
+      rearCartridge,
+    };
   }
 
   setSafeArea(rect: CameraSafeAreaRect): void {
@@ -534,7 +738,9 @@ export class CameraController implements CameraControllerHandle {
       !Number.isFinite(rect.left) ||
       !Number.isFinite(rect.top) ||
       !Number.isFinite(rect.width) ||
-      !Number.isFinite(rect.height)
+      !Number.isFinite(rect.height) ||
+      rect.width <= 0 ||
+      rect.height <= 0
     ) {
       return;
     }
@@ -551,14 +757,9 @@ export class CameraController implements CameraControllerHandle {
       bottom: Math.max(0, this.viewportHeight - (top + height)),
     };
     this.applyViewOffsets();
-    if (this._preset && !this.userMoved && !this.transition) {
-      const def = CAMERA_PRESETS[this._preset];
-      this.zoom = this.presetZoom(def);
-      this.goalZoom = this.zoom;
-      if (this._projection === 'orthographic') this.updateOrthoFrustum();
-    }
     this.applyCameraPose();
     this.bumpPoseRevision();
+    this.emitPoseChange('viewport');
   }
 
   getSafeArea(): CameraSafeAreaRect {
@@ -569,8 +770,8 @@ export class CameraController implements CameraControllerHandle {
     if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
       return;
     }
-    this.viewportWidth = Math.max(1, width);
-    this.viewportHeight = Math.max(1, height);
+    this.viewportWidth = width;
+    this.viewportHeight = height;
     if (this.hasCustomSafeArea) {
       const left = clamp(this.safeAreaInsets.left, 0, Math.max(0, this.viewportWidth - 1));
       const top = clamp(this.safeAreaInsets.top, 0, Math.max(0, this.viewportHeight - 1));
@@ -594,25 +795,20 @@ export class CameraController implements CameraControllerHandle {
       };
     }
     this.applyViewOffsets();
-    if (this._preset && !this.userMoved && !this.transition) {
-      const def = CAMERA_PRESETS[this._preset];
-      this.zoom = this.presetZoom(def);
-      this.goalZoom = this.zoom;
-      if (this._projection === 'orthographic') this.updateOrthoFrustum();
-    }
     this.applyCameraPose();
     this.bumpPoseRevision();
+    this.emitPoseChange('viewport');
   }
 
   setAutoRotate(enabled: boolean): void {
     const next = Boolean(enabled) && !this.reducedMotion;
     if (next !== this.autoRotate) {
+      this.autoRotate = next;
+      if (this.autoRotate) {
+        this.cancelTransition();
+      }
       this.bumpPoseRevision();
-    }
-    this.autoRotate = next;
-    if (this.autoRotate && this._preset) {
-      this._preset = null;
-      this.notify('orbit');
+      this.emitPoseChange('manual');
     }
   }
 
@@ -629,49 +825,49 @@ export class CameraController implements CameraControllerHandle {
 
   setDragging(dragging: boolean): void {
     const next = Boolean(dragging);
-    if (next !== this._dragging) {
-      this._dragging = next;
-      this.bumpPoseRevision();
+    if (next === this._dragging) return;
+    if (next) {
+      this.cancelTransition();
+      this.autoRotate = false;
     }
+    this._dragging = next;
+    this.bumpPoseRevision();
+    this.emitPoseChange('drag');
   }
 
   private cancelTransition(): void {
     if (!this.transition) return;
     this.transition = null;
-    this.goalTheta = this.theta;
-    this.goalPhi = this.phi;
-    this.goalZoom = this.zoom;
+    this.goalTheta = normalizeAzimuthRad(this.theta);
+    this.goalPhi = clamp(this.phi, CAMERA_PHI_MIN, CAMERA_PHI_MAX);
+    this.goalZoom = clamp(this.zoom, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
     this.goalTarget.copy(this.target);
+    this.clampTarget(this.goalTarget);
+    this._goalProjection = this._projection;
   }
 
-  private markManual(): void {
+  private beginManualControl(): void {
     this.cancelTransition();
-    let changed = false;
-    if (this._preset) {
-      this._preset = null;
-      changed = true;
-    }
     if (this.autoRotate) {
       this.autoRotate = false;
-      changed = true;
     }
-    this.userMoved = true;
-    if (changed) this.notify('manual');
   }
 
   orbitBy(dTheta: number, dPhi: number): void {
     if (!Number.isFinite(dTheta) || !Number.isFinite(dPhi)) return;
-    this.markManual();
-    this.goalTheta += dTheta;
+    this.beginManualControl();
+    this.goalTheta = normalizeAzimuthRad(this.goalTheta + dTheta);
     this.goalPhi = clamp(this.goalPhi + dPhi, CAMERA_PHI_MIN, CAMERA_PHI_MAX);
     this.bumpPoseRevision();
+    this.emitPoseChange('manual');
   }
 
   zoomBy(scale: number): void {
     if (!Number.isFinite(scale) || scale <= 0) return;
-    this.markManual();
+    this.beginManualControl();
     this.goalZoom = clamp(this.goalZoom * scale, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
     this.bumpPoseRevision();
+    this.emitPoseChange('manual');
   }
 
   zoomAt(viewportX: number, viewportY: number, scale: number): void {
@@ -683,7 +879,7 @@ export class CameraController implements CameraControllerHandle {
     ) {
       return;
     }
-    this.markManual();
+    this.beginManualControl();
     const before = this.goalZoom;
     const after = clamp(before * scale, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
     if (!Number.isFinite(after) || Math.abs(after - before) < 1e-6) return;
@@ -702,6 +898,7 @@ export class CameraController implements CameraControllerHandle {
     if (this.tmpDir.lengthSq() < 1e-12) {
       this.goalZoom = after;
       this.bumpPoseRevision();
+      this.emitPoseChange('manual');
       return;
     }
     this.tmpDir.normalize();
@@ -710,6 +907,7 @@ export class CameraController implements CameraControllerHandle {
     if (!Number.isFinite(denom) || Math.abs(denom) < 1e-8) {
       this.goalZoom = after;
       this.bumpPoseRevision();
+      this.emitPoseChange('manual');
       return;
     }
     const distance =
@@ -717,6 +915,7 @@ export class CameraController implements CameraControllerHandle {
     if (!Number.isFinite(distance)) {
       this.goalZoom = after;
       this.bumpPoseRevision();
+      this.emitPoseChange('manual');
       return;
     }
     this.tmpPivot.copy(this.tmpOrigin).addScaledVector(this.tmpDir, distance);
@@ -726,11 +925,12 @@ export class CameraController implements CameraControllerHandle {
     this.goalTarget.addScaledVector(this.tmpWorldDelta, 1 - ratio);
     this.clampTarget(this.goalTarget);
     this.bumpPoseRevision();
+    this.emitPoseChange('manual');
   }
 
   panBy(dx: number, dy: number): void {
     if (!Number.isFinite(dx) || !Number.isFinite(dy)) return;
-    this.markManual();
+    this.beginManualControl();
     this.tmpRight.setFromMatrixColumn(this.activeCamera.matrixWorld, 0);
     this.tmpUp.setFromMatrixColumn(this.activeCamera.matrixWorld, 1);
     const scale = this.goalZoom / Math.max(1, this.safeArea.height);
@@ -739,11 +939,13 @@ export class CameraController implements CameraControllerHandle {
       .addScaledVector(this.tmpUp, dy * scale);
     this.clampTarget(this.goalTarget);
     this.bumpPoseRevision();
+    this.emitPoseChange('manual');
   }
 
-  update(dtS: number, _simAdvanceS = 0): void {
+  update(dtS: number): void {
     const dt = Number.isFinite(dtS) ? Math.max(0, dtS) : 0;
     const wasSettled = this.isSettled();
+    const wasTransitioning = this.transition !== null;
 
     if (this.transition) {
       const tr = this.transition;
@@ -751,10 +953,17 @@ export class CameraController implements CameraControllerHandle {
       const u = tr.t < 0.5 ? 4 * tr.t * tr.t * tr.t : 1 - Math.pow(-2 * tr.t + 2, 3) / 2;
       const dollyArc = 1 + tr.arc * Math.sin(Math.PI * tr.t);
 
-      this.phi = lerp(tr.from.phi, tr.to.phi, u);
-      this.zoom = Math.exp(lerp(Math.log(tr.from.zoom), Math.log(tr.to.zoom), u)) * dollyArc;
-      this.theta = tr.from.theta + shortestAngle(tr.from.theta, tr.to.theta) * u;
+      this.phi = clamp(lerp(tr.from.phi, tr.to.phi, u), CAMERA_PHI_MIN, CAMERA_PHI_MAX);
+      this.zoom = clamp(
+        Math.exp(lerp(Math.log(tr.from.zoom), Math.log(tr.to.zoom), u)) * dollyArc,
+        CAMERA_MIN_ZOOM,
+        CAMERA_MAX_ZOOM,
+      );
+      this.theta = normalizeAzimuthRad(
+        tr.from.theta + shortestAngleDeltaRad(tr.from.theta, tr.to.theta) * u,
+      );
       this.target.copy(tr.from.target).lerp(tr.to.target, u);
+      this.clampTarget(this.target);
       if (tr.t >= 1) {
         this.transition = null;
         this.theta = tr.to.theta;
@@ -765,22 +974,30 @@ export class CameraController implements CameraControllerHandle {
         this.goalPhi = tr.to.phi;
         this.goalZoom = tr.to.zoom;
         this.goalTarget.copy(tr.to.target);
+        this._projection = tr.to.projection;
+        this._goalProjection = tr.to.projection;
       }
       this.bumpPoseRevision();
     } else if (!wasSettled) {
-      this.headingLocked = false;
       if (this.autoRotate && !this.reducedMotion && !this._dragging) {
-        this.goalTheta += dt * 0.115;
+        this.goalTheta = normalizeAzimuthRad(this.goalTheta + dt * 0.115);
       }
-      const speed = this.userMoved || this._dragging ? 16 : 7;
+      const speed = 16;
       const k = 1 - Math.exp(-dt * speed);
-      this.theta = this.theta + shortestAngle(this.theta, this.goalTheta) * k;
-      this.phi = lerp(this.phi, this.goalPhi, k);
-      this.zoom = Math.exp(lerp(Math.log(this.zoom), Math.log(this.goalZoom), k));
+      this.theta = normalizeAzimuthRad(
+        this.theta + shortestAngleDeltaRad(this.theta, this.goalTheta) * k,
+      );
+      this.phi = clamp(lerp(this.phi, this.goalPhi, k), CAMERA_PHI_MIN, CAMERA_PHI_MAX);
+      this.zoom = clamp(
+        Math.exp(lerp(Math.log(this.zoom), Math.log(this.goalZoom), k)),
+        CAMERA_MIN_ZOOM,
+        CAMERA_MAX_ZOOM,
+      );
       this.target.lerp(this.goalTarget, k);
+      this.clampTarget(this.target);
 
       if (!this._dragging && !(this.autoRotate && !this.reducedMotion)) {
-        if (Math.abs(shortestAngle(this.theta, this.goalTheta)) < CAMERA_SETTLE_ANGLE_EPS) {
+        if (Math.abs(shortestAngleDeltaRad(this.theta, this.goalTheta)) < CAMERA_SETTLE_ANGLE_EPS) {
           this.theta = this.goalTheta;
         }
         if (Math.abs(this.phi - this.goalPhi) < CAMERA_SETTLE_ANGLE_EPS) {
@@ -796,33 +1013,45 @@ export class CameraController implements CameraControllerHandle {
         }
       }
       this.bumpPoseRevision();
-    } else {
-      this.headingLocked = false;
     }
 
     if (this._projection === 'orthographic') {
       this.updateOrthoFrustum();
     }
     this.applyCameraPose();
+
+    const nowSettled = this.isSettled();
+    if ((!wasSettled && nowSettled) || (wasTransitioning && this.transition === null)) {
+      this.emitPoseChange('settled');
+    }
   }
 
-  getSnapshot(): CameraStateSnapshot {
+  getSnapshot(): CameraPoseSnapshotV1 {
+    const transitioning =
+      this.transition !== null || (!this._dragging && !this.isSettled());
     return {
-      mode: this._mode,
-      preset: this._preset,
-      projection: this._projection,
-      theta: this.theta,
-      phi: this.phi,
-      zoom: this.zoom,
-      target: [this.target.x, this.target.y, this.target.z],
+      current: {
+        theta: this.theta,
+        phi: this.phi,
+        zoom: this.zoom,
+        target: [this.target.x, this.target.y, this.target.z],
+        projection: this._projection,
+      },
+      goal: {
+        theta: this.goalTheta,
+        phi: this.goalPhi,
+        zoom: this.goalZoom,
+        target: [this.goalTarget.x, this.goalTarget.y, this.goalTarget.z],
+        projection: this._goalProjection,
+      },
       position: [
         this.activeCamera.position.x,
         this.activeCamera.position.y,
         this.activeCamera.position.z,
       ],
-      userMoved: this.userMoved,
-      headingLocked: this.headingLocked,
+      transitioning,
       dragging: this._dragging,
+      poseRevision: this.poseRevision,
     };
   }
 
@@ -830,10 +1059,12 @@ export class CameraController implements CameraControllerHandle {
     this.transition = null;
     this._dragging = false;
     this.autoRotate = false;
-    this.goalTheta = this.theta;
-    this.goalPhi = this.phi;
-    this.goalZoom = this.zoom;
+    this.goalTheta = normalizeAzimuthRad(this.theta);
+    this.goalPhi = clamp(this.phi, CAMERA_PHI_MIN, CAMERA_PHI_MAX);
+    this.goalZoom = clamp(this.zoom, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
     this.goalTarget.copy(this.target);
+    this._goalProjection = this._projection;
+    this.poseListeners.clear();
   }
 }
 

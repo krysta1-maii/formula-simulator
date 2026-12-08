@@ -11,24 +11,27 @@ import {
   FRAME_EXTENSION_OFFSETS,
   FRAME_EXTENSION_WORD_COUNT,
   SUBSYSTEM_IDS,
+  compileTrackGeometrySnapshot,
+  createDefaultPhysicsInputV1,
+  createDefaultSceneOverlays,
   type GraphicsSettingsV1,
-  type SpecV3,
   type SubsystemId,
 } from '@fs01/protocol';
 import {
   AnalyticSubsystemPicker,
-  DEFAULT_RIG_CONFIG,
   FrameCanonicalizer,
   LinkageForceSolver,
   RIG_SHADOW_FRUSTUM_HALF_EXTENT,
   SOLVER_FLAG_FINITE,
   SUBSYSTEM_OBB_COUNT,
   TRANSPARENT_MRT_NORMAL_NODE,
-  buildRefCorners,
   buildSubsystemObbs,
   canonicalizeFramePair,
+  cloneTrackGeometrySnapshot,
   computeClampedRenderResolution,
+  cornersFromTrackGeometry,
   createCar,
+  createDefaultTrackGeometrySnapshot,
   createLifecycleTracker,
   createPbrMaterialLibrary,
   createPostProcessingPipeline,
@@ -40,6 +43,7 @@ import {
   extractHeadingYawRad,
   fpsCapToIntervalMs,
   parseStudioEnvBinary,
+  translateTrackGeometrySnapshotForDims,
   type CornerLinkageForces,
 } from '../src/index';
 import type { LoadedR2Assets, ManifestV1 } from '../src/types';
@@ -357,8 +361,9 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(meta.yawRad).toBeCloseTo((135 * Math.PI) / 180, 5);
   });
 
-  it('6x6 Plücker linkage equilibrium solves accurately for braking vs rear driving & stays finite under singular geometry', () => {
-    const corners = buildRefCorners();
+  it('6x6 Plücker linkage equilibrium solves accurately from TrackGeometrySnapshot for braking vs rear driving & stays finite under singular geometry', () => {
+    const defaultSnap = createDefaultTrackGeometrySnapshot();
+    const corners = cornersFromTrackGeometry(defaultSnap);
     const solver = new LinkageForceSolver();
 
     const solveForCorner = (
@@ -521,9 +526,9 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(Math.abs(colorBuf[8]! - colorBuf[10]!)).toBeLessThan(0.15);
   });
 
-  it('zero-Raycaster 17-OBB analytic picking covers all 11 SubsystemIds in perspective & orthographic cameras', () => {
-    const spec: SpecV3 = DEFAULT_RIG_CONFIG.spec;
-    const obbs = buildSubsystemObbs(spec, DEFAULT_RIG_CONFIG.setup);
+  it('zero-Raycaster 17-OBB analytic picking covers all 11 SubsystemIds in perspective & orthographic cameras and tracks TrackGeometrySnapshot cartridge moves', () => {
+    const defaultSnap = createDefaultTrackGeometrySnapshot();
+    const obbs = buildSubsystemObbs(defaultSnap);
     expect(obbs.length).toBe(SUBSYSTEM_OBB_COUNT);
     expect(obbs.length).toBe(17);
 
@@ -533,7 +538,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     }
     expect(coveredIds.size).toBe(11);
 
-    const picker = new AnalyticSubsystemPicker(spec, DEFAULT_RIG_CONFIG.setup);
+    const picker = new AnalyticSubsystemPicker(defaultSnap);
     expect(picker.getStats()).toEqual({
       obbCount: 17,
       subsystemCount: 11,
@@ -620,10 +625,10 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
 
     const car = createCar({
       assets,
-      spec: DEFAULT_RIG_CONFIG.spec,
+      trackGeometry: createDefaultTrackGeometrySnapshot(),
       materials,
       lifecycle,
-      initialView: DEFAULT_RIG_CONFIG.view,
+      initialView: { ...createDefaultSceneOverlays(), showTires: true },
     });
 
     const countMeshVerts = (name: string): number => {
@@ -661,13 +666,14 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(countMeshVerts('steering-wheel')).toBeGreaterThan(stdSteeringVerts * 1.3);
 
     const { core, extension } = makeHighSpeedYawedFrame({ bx: 0, bz: 0, yawRad: 0 });
+    const defaultSnapForTier = createDefaultTrackGeometrySnapshot();
     car.setForceLayers?.({ elasticLayer: true, linkageLayer: false });
-    car.applyFrame(core, extension, DEFAULT_RIG_CONFIG);
+    car.applyFrame(core, extension, defaultSnapForTier);
     expect(car.getForceLayers?.()).toEqual({ elasticLayer: true, linkageLayer: false });
     expect(countAllMeshes()).toBe(stdMeshCount);
 
     car.setForceLayers?.({ elasticLayer: false, linkageLayer: true });
-    car.applyFrame(core, extension, DEFAULT_RIG_CONFIG);
+    car.applyFrame(core, extension, defaultSnapForTier);
     expect(car.getForceLayers?.()).toEqual({ elasticLayer: false, linkageLayer: true });
     expect(countAllMeshes()).toBe(stdMeshCount);
 
@@ -678,7 +684,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(car.getLinkageForces?.().length).toBe(4);
 
     car.setForceLayers?.({ elasticLayer: true, linkageLayer: true });
-    car.applyFrame(core, extension, DEFAULT_RIG_CONFIG);
+    car.applyFrame(core, extension, defaultSnapForTier);
     expect(car.getForceLayers?.()).toEqual({ elasticLayer: true, linkageLayer: true });
     expect(countAllMeshes()).toBe(stdMeshCount);
 
@@ -769,7 +775,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       assets,
       renderBackend: 'webgpu',
       rendererFactory: { create: () => mockRenderer },
-      initialConfig: DEFAULT_RIG_CONFIG,
+      initialTrackGeometry: createDefaultTrackGeometrySnapshot(),
     });
 
     const applied = engine.applyGraphicsSettings(extremeSettings);
@@ -801,7 +807,6 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     await engine.renderFrame(
       { frameSeq: 1, simTime: 1.0, core: rawFrame.core, extension: rawFrame.extension },
       0.016,
-      DEFAULT_RIG_CONFIG,
     );
     const canonicalSlot = engine.getLastCanonicalFrame();
     expect(canonicalSlot).not.toBeNull();
@@ -849,7 +854,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(engine.lifecycle.getStats().leakCount).toBe(0);
   });
 
-  it('P1-5 regression: active GraphicsSettingsV1 overrides survive setOverlayVisibility(), applyConfig(), and renderFrame()', async () => {
+  it('P1-5 regression: active GraphicsSettingsV1 overrides survive setSceneOverlays(), setTrackGeometry(), and renderFrame()', async () => {
     const assets = await loadRealAssetsForTests();
     const mockRenderer = createMockWebGpuRenderer({
       isWebGPURenderer: true,
@@ -857,6 +862,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       adapterName: 'NVIDIA GeForce RTX 5070 Ti',
     });
 
+    const defaultSnap = createDefaultTrackGeometrySnapshot();
     const engine = await createRendererEngine({
       container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
       width: 1280,
@@ -865,7 +871,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       assets,
       renderBackend: 'webgpu',
       rendererFactory: { create: () => mockRenderer },
-      initialConfig: DEFAULT_RIG_CONFIG,
+      initialTrackGeometry: defaultSnap,
     });
 
     const flagshipSettings: GraphicsSettingsV1 = {
@@ -895,11 +901,14 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     engine.setOverlayVisibility({ showLabels: true, showTireForces: false });
     assertFlagshipIntact();
 
-    engine.applyConfig({
-      ...DEFAULT_RIG_CONFIG,
-      spec: { ...DEFAULT_RIG_CONFIG.spec, wheelbase: 3.55 },
-      view: { ...DEFAULT_RIG_CONFIG.view, qualityPreset: 'balanced' },
-    });
+    engine.setTrackGeometry(
+      translateTrackGeometrySnapshotForDims(defaultSnap, {
+        ...defaultSnap.dims,
+        wheelbase: 3.55,
+        frontAxleX: 1.775,
+        rearAxleX: -1.775,
+      }),
+    );
     assertFlagshipIntact();
 
     const pp = engine.getPostProcessing();
@@ -909,10 +918,6 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     await engine.renderFrame(
       { frameSeq: 1, simTime: 0.016, core: rawFrame.core, extension: rawFrame.extension },
       0.016,
-      {
-        ...DEFAULT_RIG_CONFIG,
-        view: { ...DEFAULT_RIG_CONFIG.view, qualityPreset: 'performance' },
-      },
     );
     assertFlagshipIntact();
 
@@ -921,13 +926,14 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(engine.lifecycle.getStats().leakCount).toBe(0);
   });
 
-  it('P1-6 regression: setForceLayers({ elasticLayer: true }) stays synchronized across setOverlayVisibility(), applyConfig(), and car/suspension', async () => {
+  it('P1-6 regression: setForceLayers({ elasticLayer: true }) stays synchronized across setSceneOverlays(), setTrackGeometry(), and car/suspension', async () => {
     const assets = await loadRealAssetsForTests();
     const mockRenderer = createMockWebGpuRenderer({
       isWebGPURenderer: true,
       maxTextureDimension2D: 8192,
     });
 
+    const defaultSnap = createDefaultTrackGeometrySnapshot();
     const engine = await createRendererEngine({
       container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
       width: 1280,
@@ -936,7 +942,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       assets,
       renderBackend: 'webgpu',
       rendererFactory: { create: () => mockRenderer },
-      initialConfig: DEFAULT_RIG_CONFIG,
+      initialTrackGeometry: defaultSnap,
     });
 
     const car = engine.getCar() as any;
@@ -965,21 +971,24 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     engine.setOverlayVisibility({ showLabels: true });
     assertForceLayersSynced({ elasticLayer: true, linkageLayer: false }, true);
 
-    engine.applyConfig({
-      ...DEFAULT_RIG_CONFIG,
-      spec: { ...DEFAULT_RIG_CONFIG.spec, wheelbase: 3.52 },
-      view: { ...DEFAULT_RIG_CONFIG.view, xray: false },
-    });
+    engine.setTrackGeometry(
+      translateTrackGeometrySnapshotForDims(defaultSnap, {
+        ...defaultSnap.dims,
+        wheelbase: 3.52,
+        frontAxleX: 1.76,
+        rearAxleX: -1.76,
+      }),
+    );
     assertForceLayersSynced({ elasticLayer: true, linkageLayer: false }, true);
 
     engine.setForceLayers({ elasticLayer: false, linkageLayer: true });
     assertForceLayersSynced({ elasticLayer: false, linkageLayer: true }, true);
-    engine.applyView({ ...DEFAULT_RIG_CONFIG.view, xray: true });
+    engine.setSceneOverlays({ opaqueBody: false });
     assertForceLayersSynced({ elasticLayer: false, linkageLayer: true }, false);
 
     engine.dispose();
 
-    const legacyEngine = await createRendererEngine({
+    const cutawayEngine = await createRendererEngine({
       container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
       width: 1280,
       height: 720,
@@ -987,32 +996,33 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       assets,
       renderBackend: 'webgpu',
       rendererFactory: { create: () => createMockWebGpuRenderer({ isWebGPURenderer: true }) },
-      initialConfig: DEFAULT_RIG_CONFIG,
+      initialTrackGeometry: defaultSnap,
     });
-    const legacyCar = legacyEngine.getCar() as any;
-    legacyEngine.applyView({ ...DEFAULT_RIG_CONFIG.view, xray: true });
-    expect(legacyEngine.getOverlayVisibility().opaqueBody).toBe(false);
-    expect(legacyCar.getBodyOpaque()).toBe(false);
-    expect(legacyCar.suspension.getBodyOpaque()).toBe(false);
-    expect(legacyCar.suspension.meshes.internalKit.parent.visible).toBe(true);
-    expect(legacyCar.suspension.meshes.cylinders.parent.visible).toBe(true);
-    expect(legacyEngine.getForceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
-    expect(legacyCar.getForceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
-    expect(legacyCar.suspension.getForceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
+    const cutawayCar = cutawayEngine.getCar() as any;
+    cutawayEngine.setSceneOverlays({ opaqueBody: false });
+    expect(cutawayEngine.getOverlayVisibility().opaqueBody).toBe(false);
+    expect(cutawayCar.getBodyOpaque()).toBe(false);
+    expect(cutawayCar.suspension.getBodyOpaque()).toBe(false);
+    expect(cutawayCar.suspension.meshes.internalKit.parent.visible).toBe(true);
+    expect(cutawayCar.suspension.meshes.cylinders.parent.visible).toBe(true);
+    expect(cutawayEngine.getForceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
+    expect(cutawayCar.getForceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
+    expect(cutawayCar.suspension.getForceLayers()).toEqual({ elasticLayer: false, linkageLayer: false });
 
-    legacyEngine.dispose();
+    cutawayEngine.dispose();
     assets.dispose();
     expect(engine.lifecycle.getStats().leakCount).toBe(0);
-    expect(legacyEngine.lifecycle.getStats().leakCount).toBe(0);
+    expect(cutawayEngine.lifecycle.getStats().leakCount).toBe(0);
   });
 
-  it('ISSUE-02: opaqueBody cutaway is orthogonal to elasticLayer & linkageLayer across materials, internal visibility, OBB picking, and applyView()', async () => {
+  it('ISSUE-02: opaqueBody cutaway is orthogonal to elasticLayer & linkageLayer across materials, internal visibility, OBB picking, and setSceneOverlays()', async () => {
     const assets = await loadRealAssetsForTests();
     const mockRenderer = createMockWebGpuRenderer({
       isWebGPURenderer: true,
       maxTextureDimension2D: 8192,
     });
 
+    const defaultSnap = createDefaultTrackGeometrySnapshot();
     const engine = await createRendererEngine({
       container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
       width: 1280,
@@ -1021,7 +1031,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       assets,
       renderBackend: 'webgpu',
       rendererFactory: { create: () => mockRenderer },
-      initialConfig: DEFAULT_RIG_CONFIG,
+      initialTrackGeometry: defaultSnap,
     });
 
     const car = engine.getCar() as any;
@@ -1036,7 +1046,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
 
     const frontDamper = engine.getSubsystemObbs().find((o) => o.id === 'front-damper-fl')!;
     const { core, extension } = makeHighSpeedYawedFrame({ bx: 0, by: 0.34, bz: 0, yawRad: 0, pitchRad: 0, rollRad: 0 });
-    car.applyFrame(core, extension, DEFAULT_RIG_CONFIG);
+    car.applyFrame(core, extension, defaultSnap);
     engine.scene.updateMatrixWorld(true);
     const chassisMatrix = car.bodyPivot.matrixWorld as THREE.Matrix4;
     const damperWorld = new THREE.Vector3(
@@ -1083,7 +1093,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(opaqueLinkage.opaqueBody).toBe(true);
     expect(opaqueLinkage.elasticLayer).toBe(false);
     expect(opaqueLinkage.linkageLayer).toBe(true);
-    car.applyFrame(core, extension, DEFAULT_RIG_CONFIG);
+    car.applyFrame(core, extension, defaultSnap);
     expect(shellPaint.material).not.toBe(shellPaint.userData.xrayMaterial);
     expect(shellPaintDeep.material).not.toBe(shellPaintDeep.userData.xrayMaterial);
     expect(shellCarbon.material).not.toBe(shellCarbon.userData.xrayMaterial);
@@ -1105,7 +1115,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     const bumpOff = CORE_FRAME_OFFSETS['bump_f'] ?? 98;
     core[dampOff] = 1200;
     core[bumpOff] = 500;
-    car.applyFrame(core, extension, DEFAULT_RIG_CONFIG);
+    car.applyFrame(core, extension, defaultSnap);
     const cylColorAttr = car.suspension.meshes.cylinders.instanceColor as THREE.InstancedBufferAttribute;
     const neutralDamper = new THREE.Color(0x343b44);
     const bumpDamper = new THREE.Color(0xffa428);
@@ -1139,7 +1149,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       elasticLayer: true,
       linkageLayer: false,
     });
-    engine.applyView({ ...DEFAULT_RIG_CONFIG.view, xray: false, showLabels: true });
+    engine.setSceneOverlays({ showLabels: true });
     expect(engine.getOverlayVisibility()).toMatchObject({
       opaqueBody: false,
       elasticLayer: true,
@@ -1163,8 +1173,8 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
   });
 
   it('P1-7 regression: X-ray OBB picking is symmetric and order-independent so near exterior OBBs beat distant internal OBBs', () => {
-    const spec: SpecV3 = DEFAULT_RIG_CONFIG.spec;
-    const picker = new AnalyticSubsystemPicker(spec, DEFAULT_RIG_CONFIG.setup);
+    const defaultSnap = createDefaultTrackGeometrySnapshot();
+    const picker = new AnalyticSubsystemPicker(defaultSnap);
     const obbs = picker.getObbs();
 
     const rearTorsionIdx = obbs.findIndex((o) => o.id === 'rear-torsion-assembly');
@@ -1238,7 +1248,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(nearbyExteriorNormal?.obbId).toBe('ride-floor-plank');
     expect(nearbyExteriorNormal?.subsystemId).toBe('rideAndBumpStop');
 
-    const reversedPicker = new AnalyticSubsystemPicker(spec, DEFAULT_RIG_CONFIG.setup);
+    const reversedPicker = new AnalyticSubsystemPicker(defaultSnap);
     (reversedPicker.getObbs() as unknown as any[]).reverse();
 
     cam.position.set(frontWing.center[0] + 2.5, rearTorsion.center[1] + 0.34, 0);
@@ -1275,7 +1285,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       assets,
       renderBackend: 'webgpu',
       rendererFactory: { create: () => mockRenderer },
-      initialConfig: DEFAULT_RIG_CONFIG,
+      initialTrackGeometry: createDefaultTrackGeometrySnapshot(),
     });
 
     setSizeSpy.mockClear();
@@ -1322,7 +1332,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       assets,
       renderBackend: 'webgpu',
       rendererFactory: { create: () => lowLimitRenderer },
-      initialConfig: DEFAULT_RIG_CONFIG,
+      initialTrackGeometry: createDefaultTrackGeometrySnapshot(),
     });
 
     lowLimitEngine.setQualityPreset('ultra');
@@ -1370,12 +1380,13 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(lowLimitEngine.lifecycle.getStats().leakCount).toBe(0);
   });
 
-  it('P2-9 regression: renderFrame() refreshes mass-cg-fuel-cell OBB when setup CG scalars change without a spec change', async () => {
+  it('P2-9 regression: renderFrame() refreshes mass-cg-fuel-cell OBB when TrackGeometrySnapshot setup CG scalars change without a dims change', async () => {
     const assets = await loadRealAssetsForTests();
     const mockRenderer = createMockWebGpuRenderer({
       isWebGPURenderer: true,
       maxTextureDimension2D: 8192,
     });
+    const baseSnap = createDefaultTrackGeometrySnapshot();
     const engine = await createRendererEngine({
       container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
       width: 1280,
@@ -1384,7 +1395,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
       assets,
       renderBackend: 'webgpu',
       rendererFactory: { create: () => mockRenderer },
-      initialConfig: DEFAULT_RIG_CONFIG,
+      initialTrackGeometry: baseSnap,
     });
 
     const pp = engine.getPostProcessing();
@@ -1395,30 +1406,23 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     await engine.renderFrame(
       { frameSeq: 1, simTime: 0.016, core: frame1.core, extension: frame1.extension },
       0.016,
-      DEFAULT_RIG_CONFIG,
     );
 
     const beforeCg = engine.getSubsystemObbs().find((o) => o.id === 'mass-cg-fuel-cell')!;
     const beforeCenter: [number, number, number] = [...beforeCg.center];
 
-    const updatedSetupConfig = {
-      ...DEFAULT_RIG_CONFIG,
-      spec: DEFAULT_RIG_CONFIG.spec,
-      setup: {
-        ...DEFAULT_RIG_CONFIG.setup,
-        frontWeightPct: 54.0,
-        cgHeight: 0.42,
-        cgLateral: 0.12,
-      },
-    };
+    const updatedSnap = cloneTrackGeometrySnapshot(baseSnap);
+    updatedSnap.setup.frontWeightPct = 54.0;
+    updatedSnap.setup.cgHeight = 0.42;
+    updatedSnap.setup.cgLateral = 0.12;
     await engine.renderFrame(
       { frameSeq: 2, simTime: 0.032, core: frame1.core, extension: frame1.extension },
       0.016,
-      updatedSetupConfig,
+      { trackGeometry: updatedSnap },
     );
 
     const afterCg = engine.getSubsystemObbs().find((o) => o.id === 'mass-cg-fuel-cell')!;
-    const wb = DEFAULT_RIG_CONFIG.spec.wheelbase;
+    const wb = baseSnap.dims.wheelbase;
     const expectedCgX = -wb * 0.5 + wb * 0.54;
     expect(afterCg.center[0]).toBeCloseTo(expectedCgX, 6);
     expect(afterCg.center[1]).toBeCloseTo(0.42 + 0.08, 6);
@@ -1493,10 +1497,10 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     });
     const car = createCar({
       assets,
-      spec: DEFAULT_RIG_CONFIG.spec,
+      trackGeometry: createDefaultTrackGeometrySnapshot(),
       materials,
       lifecycle,
-      initialView: DEFAULT_RIG_CONFIG.view,
+      initialView: { ...createDefaultSceneOverlays(), showTires: true },
     });
     const oldWishGeo = car.suspension.meshes.wishbones.geometry;
     const oldRodGeo = car.suspension.meshes.rods.geometry;
@@ -1510,6 +1514,50 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(oldRodGeo.getAttribute('aForceRgba')).toBeUndefined();
     expect(car.suspension.meshes.wishbones.geometry.getAttribute('aForceRgba')).toBe(wishAttr);
     expect(car.suspension.meshes.rods.geometry.getAttribute('aForceRgba')).toBe(rodAttr);
+
+    const baseInput = createDefaultPhysicsInputV1();
+    const flippedInput = structuredClone(baseInput);
+    flippedInput.vehicle.frontSuspension.cartridge.actuationMode = 'pullrod';
+    flippedInput.vehicle.frontSuspension.cartridge.boxY = 0.24;
+    flippedInput.vehicle.frontSuspension.rodOuterMount = [
+      baseInput.vehicle.frontSuspension.upperBallJoint[0],
+      baseInput.vehicle.frontSuspension.upperBallJoint[1],
+      baseInput.vehicle.frontSuspension.upperBallJoint[2],
+    ];
+    const flippedSnap = compileTrackGeometrySnapshot(flippedInput);
+    const defaultSnap = createDefaultTrackGeometrySnapshot();
+
+    const solver = new LinkageForceSolver();
+    const outDefault: CornerLinkageForces = {
+      cornerIndex: 0,
+      axialForcesN: new Float64Array(6),
+      residualNorm: 0,
+      regularized: false,
+    };
+    const outFlipped: CornerLinkageForces = {
+      cornerIndex: 0,
+      axialForcesN: new Float64Array(6),
+      residualNorm: 0,
+      regularized: false,
+    };
+    solver.solveStaticCornerFromSnapshot(defaultSnap, 0, new THREE.Vector3(-1800, 3200, 900), outDefault);
+    solver.solveStaticCornerFromSnapshot(flippedSnap, 0, new THREE.Vector3(-1800, 3200, 900), outFlipped);
+    expect(outDefault.residualNorm).toBeLessThan(1e-3);
+    expect(outFlipped.residualNorm).toBeLessThan(1e-3);
+    expect(outDefault.axialForcesN[4]! * outFlipped.axialForcesN[4]!).toBeLessThan(0);
+
+    const picker = new AnalyticSubsystemPicker(defaultSnap);
+    const defaultFrontTorsionY = picker.getObbs().find((o) => o.id === 'front-torsion-assembly')!.center[1];
+    picker.updateFromSnapshot(flippedSnap);
+    const flippedFrontTorsionY = picker.getObbs().find((o) => o.id === 'front-torsion-assembly')!.center[1];
+    const flippedFrontDamperY = picker.getObbs().find((o) => o.id === 'front-damper-fl')!.center[1];
+    expect(flippedFrontTorsionY).toBeCloseTo(flippedSnap.cartridges[0].boxCenter[1], 6);
+    expect(flippedFrontTorsionY).toBeLessThan(defaultFrontTorsionY - 0.1);
+    expect(flippedFrontDamperY).toBeCloseTo(flippedSnap.cartridges[0].damperMidpointLeft[1], 6);
+
+    car.setTrackGeometry(flippedSnap);
+    expect(car.getTrackGeometry().cartridges[0].actuationMode).toBe('pullrod');
+    expect(car.getMechanicsPoints().frontCartridge?.[1]).toBeCloseTo(0.24, 6);
 
     car.dispose();
     materials.dispose();

@@ -15,8 +15,9 @@ import {
   normalLocal,
   tangentLocal,
 } from 'three/tsl';
-import type { SpecV3 } from '@fs01/protocol';
+import type { CompiledChassisDimsV1 } from '@fs01/protocol';
 import type {
+  ChassisDimsLike,
   DeformShaderHooks,
   DeformUniforms,
   DeformUniformValues,
@@ -201,14 +202,7 @@ export interface DeformDimsN {
   aeroRear: N;
 }
 
-export interface DeformDimsLike {
-  readonly wheelbase: number;
-  readonly trackFront: number;
-  readonly trackRear: number;
-  readonly wheelRadius: number;
-  readonly tireWidthF?: number;
-  readonly tireWidthR: number;
-}
+export type DeformDimsLike = ChassisDimsLike;
 
 const clampNum = (v: number, lo: number, hi: number): number => (v < lo ? lo : v > hi ? hi : v);
 
@@ -219,14 +213,16 @@ export function computeDeformUniformValuesInto(
   out: DeformUniformValues,
 ): DeformUniformValues {
   const L = dims.wheelbase;
+  const frontX = typeof dims.frontAxleX === 'number' && Number.isFinite(dims.frontAxleX) ? dims.frontAxleX : L / 2;
+  const rearX = typeof dims.rearAxleX === 'number' && Number.isFinite(dims.rearAxleX) ? dims.rearAxleX : -L / 2;
   out.wheelbase = L;
   out.trackFront = dims.trackFront;
   out.trackRear = dims.trackRear;
   out.wheelRadius = dims.wheelRadius;
   out.tireWidthF = dims.tireWidthF ?? REF_DIMS.wF;
   out.tireWidthR = dims.tireWidthR;
-  out.dFront = L / 2 - REF_DIMS.xF;
-  out.dRear = -L / 2 - REF_DIMS.xR;
+  out.dFront = frontX - REF_DIMS.xF;
+  out.dRear = rearX - REF_DIMS.xR;
   out.frontSpanScale = (dims.trackFront + 0.2) / 1.8;
   out.rearSpanScale = clampNum(dims.trackRear / 2 - 0.22, 0.44, 0.58) / 0.535;
   out.aeroFlapFrontRad = aeroFront;
@@ -741,7 +737,7 @@ const UNIFORM_KEYS: readonly (keyof DeformUniformValues)[] = [
   'aeroFlapRearRad',
 ];
 
-export function createDeformUniforms(initial?: SpecV3 | DeformDimsLike): BodyDeformUniforms {
+export function createDeformUniforms(initial?: CompiledChassisDimsV1 | DeformDimsLike): BodyDeformUniforms {
   const spec0: DeformDimsLike = initial ?? {
     wheelbase: REF_DIMS.L,
     trackFront: REF_DIMS.tf,
@@ -784,10 +780,10 @@ export function createDeformUniforms(initial?: SpecV3 | DeformDimsLike): BodyDef
     get writeCount() {
       return writes;
     },
-    update(spec: SpecV3 | DeformDimsLike, aeroFlapRad?: readonly [number, number]): void {
+    update(dims: CompiledChassisDimsV1 | DeformDimsLike, aeroFlapRad?: readonly [number, number]): void {
       const af = aeroFlapRad ? aeroFlapRad[0] : values.aeroFlapFrontRad;
       const ar = aeroFlapRad ? aeroFlapRad[1] : values.aeroFlapRearRad;
-      computeDeformUniformValuesInto(spec, af, ar, scratchNext);
+      computeDeformUniformValuesInto(dims, af, ar, scratchNext);
       for (let i = 0; i < UNIFORM_KEYS.length; i += 1) {
         const key = UNIFORM_KEYS[i]!;
         const nv = scratchNext[key];

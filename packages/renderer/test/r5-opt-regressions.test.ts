@@ -5,13 +5,13 @@ import * as THREE from 'three/webgpu';
 import { CORE_FRAME_OFFSETS } from '@fs01/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_RIG_CONFIG,
   DYNAMIC_ZONE_ID,
   RendererEngine,
   TORSION_REF_RATIO_FRONT,
   ZONE,
   computeBarReferenceParams,
   computeWheelContactShadow,
+  createDefaultTrackGeometrySnapshot,
   createDeformHooks,
   createDeformUniforms,
   createLifecycleTracker,
@@ -171,7 +171,7 @@ describe('R5-opt-1 renderer regressions', () => {
         instancedDisposeSpies.push(vi.spyOn(obj, 'dispose'));
       }
     });
-    expect(instancedDisposeSpies.length).toBe(4);
+    expect(instancedDisposeSpies.length).toBe(5);
     venue.dispose();
     for (const spy of instancedDisposeSpies) {
       expect(spy).toHaveBeenCalledTimes(1);
@@ -196,7 +196,8 @@ describe('R5-opt-1 renderer regressions', () => {
   });
 
   it('P2-7: supports DYNAMIC_ZONE_ID and nodeMatrices fallback in normalNodeForNode/tangentNodeForNode and guards degenerate tangents across all zones', () => {
-    const uniforms = createDeformUniforms(DEFAULT_RIG_CONFIG.spec);
+    const defaultDims = createDefaultTrackGeometrySnapshot().dims;
+    const uniforms = createDeformUniforms(defaultDims);
     const hooks = createDeformHooks(uniforms);
 
     const dynamicNode: ManifestNode = {
@@ -237,7 +238,7 @@ describe('R5-opt-1 renderer regressions', () => {
         [0, 1, 0] as const,
         [0, 0, 0] as const,
       ]) {
-        const res = deformVertexCPU(zone, [0.2, 0.25, 0.45], DEFAULT_RIG_CONFIG.spec, {
+        const res = deformVertexCPU(zone, [0.2, 0.25, 0.45], defaultDims, {
           normal: [0, 1, 0],
           tangent: degenerateT,
           weight: 0.5,
@@ -278,14 +279,11 @@ describe('R5-opt-1 renderer regressions', () => {
         dpr: 2,
         lifecycle: engine.lifecycle,
       });
-      const venue = createVenue({ textures: {}, lifecycle: engine.lifecycle, initialVenue: 'rig' });
+      const venue = createVenue({ textures: {}, lifecycle: engine.lifecycle });
       const applyViewSpy = vi.spyOn(venue, 'applyView');
 
       engine.attachModules({ postProcessing: pp, venue });
-      engine.applyConfig({
-        ...DEFAULT_RIG_CONFIG,
-        view: { ...DEFAULT_RIG_CONFIG.view, qualityPreset: 'performance' },
-      });
+      engine.setQualityPreset('performance');
 
       mock.setSize.mockClear();
       mock.setPixelRatio.mockClear();
@@ -300,26 +298,24 @@ describe('R5-opt-1 renderer regressions', () => {
       const core = new Float64Array(144);
       const ext = new Float64Array(30);
       core[CORE_FRAME_OFFSETS.body_quat] = 1;
-      const cfg = {
-        ...DEFAULT_RIG_CONFIG,
-        view: { ...DEFAULT_RIG_CONFIG.view, qualityPreset: 'ultra' as const },
-      };
-      await engine.renderFrame({ frameSeq: 1, simTime: 0.01, core, extension: ext }, 1 / 60, cfg);
+      await engine.renderFrame({ frameSeq: 1, simTime: 0.01, core, extension: ext }, 1 / 60);
 
       const traverseSpy = vi.spyOn(engine.scene, 'traverse');
       applyViewSpy.mockClear();
-      const s1 = await engine.renderFrame({ frameSeq: 2, simTime: 0.02, core, extension: ext }, 1 / 60, cfg);
-      const s2 = await engine.renderFrame({ frameSeq: 3, simTime: 0.03, core, extension: ext }, 1 / 60, cfg);
+      const s1 = await engine.renderFrame({ frameSeq: 2, simTime: 0.02, core, extension: ext }, 1 / 60);
+      const s2 = await engine.renderFrame({ frameSeq: 3, simTime: 0.03, core, extension: ext }, 1 / 60);
       expect(traverseSpy).not.toHaveBeenCalled();
       expect(applyViewSpy).not.toHaveBeenCalled();
       expect(s1.mainSceneDrawCalls).toBe(engine.getVisibleDrawCallCount());
       expect(s2.mainSceneDrawCalls).toBe(engine.getVisibleDrawCallCount());
 
-      const nextCfg = {
-        ...cfg,
-        view: { ...cfg.view, showLoads: false, showTireForces: false, showAeroCoP: false, showCG: false },
-      };
-      const s3 = await engine.renderFrame({ frameSeq: 4, simTime: 0.04, core, extension: ext }, 1 / 60, nextCfg);
+      engine.setSceneOverlays({
+        showLoads: false,
+        showTireForces: false,
+        showAeroCoP: false,
+        showCG: false,
+      });
+      const s3 = await engine.renderFrame({ frameSeq: 4, simTime: 0.04, core, extension: ext }, 1 / 60);
       expect(s3.mainSceneDrawCalls).toBe(engine.getVisibleDrawCallCount());
       expect(s3.mainSceneDrawCalls).toBeLessThan(s2.mainSceneDrawCalls);
 
@@ -383,7 +379,7 @@ describe('R5-opt-1 renderer regressions', () => {
     try {
       const switchPromise = engine.setRenderBackend('webgl2');
       const capturePromise = engine.captureFrameCanvas({ width: 320, height: 180 });
-      const framePromise = engine.renderFrame(null, 1 / 60, DEFAULT_RIG_CONFIG);
+      const framePromise = engine.renderFrame(null, 1 / 60);
 
       const [nextBackend, captured, stats] = await Promise.all([
         switchPromise,
@@ -418,9 +414,9 @@ describe('R5-opt-1 renderer regressions', () => {
     const expectedFlLoad = 0.5 * (798 * 9.80665 * 0.455);
     expect(params.cornerRefTorqueNm[0]).toBeCloseTo(expectedFlLoad / TORSION_REF_RATIO_FRONT, 6);
 
-    const venue = createVenue({ textures: {}, initialVenue: 'rig' });
+    const defaultDims = createDefaultTrackGeometrySnapshot().dims;
+    const venue = createVenue({ textures: {} });
     venue.applyView({
-      ...DEFAULT_RIG_CONFIG.view,
       showTireForces: true,
       showLoads: false,
       showAeroCoP: false,
@@ -437,7 +433,7 @@ describe('R5-opt-1 renderer regressions', () => {
     core[CORE_FRAME_OFFSETS.tire_usage + 1] = 0.5;
     core[CORE_FRAME_OFFSETS.tire_status_code + 0] = 0;
     core[CORE_FRAME_OFFSETS.tire_status_code + 1] = 4;
-    venue.applyFrame(core, ext, DEFAULT_RIG_CONFIG.spec);
+    venue.applyFrame(core, ext, defaultDims);
 
     let tiresMesh: any = null;
     venue.root.traverse((o: any) => {

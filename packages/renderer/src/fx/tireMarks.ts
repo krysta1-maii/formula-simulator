@@ -29,7 +29,6 @@ import {
   vec4,
   viewportDepthTexture,
 } from 'three/tsl';
-import type { Venue } from '@fs01/protocol';
 import { isolateTransparentMrtNormal } from '../postprocessing';
 import type { LifecycleTrackerLike } from '../types';
 
@@ -53,7 +52,6 @@ export interface TireMarksUpdateInput {
   frameSeq: number;
   dtS: number;
   seekDiscontinuity?: boolean | undefined;
-  venue: Venue;
   tireWidthF: number;
   tireWidthR: number;
   bodyQuatWxyz?: readonly [number, number, number, number] | undefined;

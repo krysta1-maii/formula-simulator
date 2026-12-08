@@ -12,13 +12,10 @@ import {
 import { attribute, float, select, texture, uv, vec3 } from 'three/tsl';
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
 import type {
+  CompiledChassisDimsV1,
   GeometryTier,
-  RigConfigV3,
-  SpecV3,
   TrackGeometrySnapshot,
   TrackSetupRenderSnapshot,
-  ViewportObserverState,
-  ViewV3,
 } from '@fs01/protocol';
 import { extractFrontSteerRadFromFrame } from './canonicalize';
 import { isolateTransparentMrtNormal } from './postprocessing';
@@ -27,6 +24,8 @@ import type {
   CarFrameSetupSource,
   CarFxAnchors,
   CarMechanicsPoints,
+  CarOverlayView,
+  ChassisDimsLike,
   ForceVisualizationLayers,
   LifecycleTrackerLike,
   LoadedR2Assets,
@@ -59,7 +58,14 @@ import {
   mergeParts,
   type PartSpec,
 } from './carGeometry';
-import { compoundColorHex, createSuspensionAssembly, type SuspensionAssembly } from './suspension';
+import {
+  cloneTrackGeometrySnapshot,
+  compoundColorHex,
+  createDefaultTrackGeometrySnapshot,
+  createSuspensionAssembly,
+  translateTrackGeometrySnapshotForDims,
+  type SuspensionAssembly,
+} from './suspension';
 
 const DEG = Math.PI / 180;
 const MAX_STEERING_RAD = 18 * DEG;
@@ -221,7 +227,7 @@ export function extractSourceParts(assets: CarAssetInput): SourcePart[] {
 
 export function deformSourcePartCPU(
   part: SourcePart,
-  spec: SpecV3,
+  dims: CompiledChassisDimsV1 | ChassisDimsLike,
   aeroFlapRad: readonly [number, number] = [0, 0],
   opts: { stride?: number } = {},
 ): Float32Array {
@@ -231,7 +237,7 @@ export function deformSourcePartCPU(
   const out = new Float32Array(count * 3);
   const stay = part.node.dualZone;
   for (let k = 0, i = 0; i < n; i += stride, k += 1) {
-    const r = deformVertexCPU(part.zoneId, [part.position[i * 3]!, part.position[i * 3 + 1]!, part.position[i * 3 + 2]!], spec, {
+    const r = deformVertexCPU(part.zoneId, [part.position[i * 3]!, part.position[i * 3 + 1]!, part.position[i * 3 + 2]!], dims, {
       aeroFlapRad: [aeroFlapRad[0], aeroFlapRad[1]],
       ...(part.weight ? { weight: part.weight[i]! } : {}),
       ...(stay ? { stay: stayConstsFromManifest(stay) } : {}),
@@ -264,11 +270,12 @@ export function countVisibleDrawCalls(root: any): number {
 
 export interface CreateCarOptions {
   readonly assets: CarAssetInput;
-  readonly spec: SpecV3;
+  readonly trackGeometry?: TrackGeometrySnapshot;
+  readonly dims?: CompiledChassisDimsV1 | ChassisDimsLike;
   readonly initialSetup?: Partial<TrackSetupRenderSnapshot> | null;
   readonly materials?: PbrMaterialLibrary | null;
   readonly lifecycle?: LifecycleTrackerLike | null;
-  readonly initialView?: Partial<ViewV3> & Partial<ViewportObserverState>;
+  readonly initialView?: CarOverlayView;
 }
 
 export interface CarBuildStats {
@@ -293,9 +300,10 @@ export interface CarAssembly extends CarAssemblyHandle {
     readonly steeringWheel: Mesh;
     readonly radiators: Mesh;
   };
-  readonly spec: SpecV3;
-  readonly view: ViewV3 | ViewportObserverState | null;
+  readonly dims: CompiledChassisDimsV1;
+  readonly view: CarOverlayView | null;
   setTrackGeometry(snapshot: TrackGeometrySnapshot): void;
+  getTrackGeometry(): TrackGeometrySnapshot;
   setBodyOpaque(opaque: boolean): void;
   getBodyOpaque(): boolean;
   getBuildStats(): CarBuildStats;
@@ -368,7 +376,18 @@ function mergeSourceParts(
 export function createCar(options: CreateCarOptions): CarAssembly {
   const { assets, lifecycle } = options;
   const lib: any = options.materials ?? null;
-  let spec: SpecV3 = options.spec;
+  let activeSnapshot: TrackGeometrySnapshot = options.trackGeometry
+    ? cloneTrackGeometrySnapshot(options.trackGeometry)
+    : createDefaultTrackGeometrySnapshot();
+  if (options.dims) {
+    activeSnapshot = translateTrackGeometrySnapshotForDims(activeSnapshot, options.dims);
+  }
+  if (options.initialSetup) {
+    activeSnapshot = {
+      ...activeSnapshot,
+      setup: { ...activeSnapshot.setup, ...options.initialSetup },
+    };
+  }
   let geometryBuilds = 0;
   let updateDimsCalls = 0;
   const owned = new Set<{ dispose?: () => void }>();
@@ -391,7 +410,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   };
   let geometryTier: GeometryTier = 'standard';
 
-  const uniforms = createDeformUniforms(spec);
+  const uniforms = createDeformUniforms(activeSnapshot.dims);
   const hooks = createDeformHooks(uniforms);
   const sourceParts = extractSourceParts(assets);
 
@@ -601,7 +620,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     lifecycle: lifecycle ?? null,
     uniforms,
     envNode,
-    spec,
+    trackGeometry: activeSnapshot,
     geometryTier,
   });
   geometryBuilds += 15;
@@ -630,25 +649,26 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     const dR = uniforms.values.dRear;
     const blocks = fxAnchors.skidBlocks as unknown as [number, number, number][];
     for (let i = 0; i < skidRef.length; i += 1) {
-      const p = deformVertexCPU(ZONE.bridge, [skidRef[i]!, 0.031, 0], spec).position;
+      const p = deformVertexCPU(ZONE.bridge, [skidRef[i]!, 0.031, 0], activeSnapshot.dims).position;
       blocks[i] = [p[0], p[1], p[2]];
     }
     (fxAnchors as unknown as { diffuserPos: [number, number, number] }).diffuserPos = [REF_DIMS.xR + 0.32 + dR, 0.095, 0];
   };
   refreshAnchors();
 
-  let lastView: ViewV3 | ViewportObserverState | null = null;
-  let lockedSetup: Partial<TrackSetupRenderSnapshot> | null = options.initialSetup
-    ? { ...options.initialSetup }
-    : null;
-  const defaultView = { xray: false, showTires: true, showParts: true, ...(options.initialView ?? {}) } as ViewV3;
-  let opaqueBody =
-    typeof options.initialView?.opaqueBody === 'boolean'
-      ? options.initialView.opaqueBody
-      : !Boolean(defaultView.xray);
+  let lastView: CarOverlayView | null = null;
+  let lockedSetup: Partial<TrackSetupRenderSnapshot> = { ...activeSnapshot.setup };
+  const defaultView: CarOverlayView = {
+    opaqueBody: true,
+    elasticLayer: false,
+    linkageLayer: false,
+    showTires: true,
+    ...(options.initialView ?? {}),
+  };
+  let opaqueBody = defaultView.opaqueBody !== false;
   let forceLayers: ForceVisualizationLayers = {
-    elasticLayer: Boolean(options.initialView?.elasticLayer),
-    linkageLayer: Boolean(options.initialView?.linkageLayer),
+    elasticLayer: Boolean(defaultView.elasticLayer),
+    linkageLayer: Boolean(defaultView.linkageLayer),
   };
 
   const setXray = (fadeBody: boolean): void => {
@@ -674,12 +694,10 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     suspension.setForceLayers(forceLayers);
   };
 
-  const applyViewInternal = (
-    view: Partial<Pick<ViewV3, 'xray' | 'showTires'>> &
-      Partial<ForceVisualizationLayers> & { readonly opaqueBody?: boolean },
-  ): void => {
-    opaqueBody =
-      typeof view.opaqueBody === 'boolean' ? view.opaqueBody : !Boolean(view.xray);
+  const applyViewInternal = (view: CarOverlayView): void => {
+    if (typeof view.opaqueBody === 'boolean') {
+      opaqueBody = view.opaqueBody;
+    }
     if (typeof view.elasticLayer === 'boolean' || typeof view.linkageLayer === 'boolean') {
       forceLayers = {
         elasticLayer:
@@ -690,7 +708,6 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     }
     setXray(!opaqueBody);
     suspension.applyView({
-      xray: !opaqueBody,
       opaqueBody,
       elasticLayer: forceLayers.elasticLayer,
       linkageLayer: forceLayers.linkageLayer,
@@ -705,6 +722,20 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     bodyPos: CORE_FRAME_OFFSETS['body_pos'] ?? 5,
     bodyQuat: CORE_FRAME_OFFSETS['body_quat'] ?? 8,
     wheelPos: CORE_FRAME_OFFSETS['wheel_pos'] ?? 22,
+  };
+
+  const applyTrackGeometrySnapshot = (snapshot: TrackGeometrySnapshot): void => {
+    activeSnapshot = cloneTrackGeometrySnapshot(snapshot);
+    lockedSetup = { ...activeSnapshot.setup };
+    uniforms.update(activeSnapshot.dims);
+    steeringWheelMesh.position.set(
+      STEERING_WHEEL_PIVOT[0] + uniforms.values.dFront,
+      STEERING_WHEEL_PIVOT[1],
+      STEERING_WHEEL_PIVOT[2],
+    );
+    suspension.setTrackGeometry(activeSnapshot);
+    suspension.setCompoundColor(compoundColorHex(activeSnapshot.setup.tireCompound));
+    refreshAnchors();
   };
 
   const handle: CarAssembly = {
@@ -726,41 +757,27 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       steeringWheel: steeringWheelMesh,
       radiators: radiatorMesh,
     },
-    get spec() {
-      return spec;
+    get dims() {
+      return activeSnapshot.dims;
     },
     get view() {
       return lastView;
     },
-    updateDims(next: SpecV3): void {
+    updateDims(next: CompiledChassisDimsV1 | ChassisDimsLike): void {
       updateDimsCalls += 1;
-      spec = next;
-      uniforms.update(next);
-      steeringWheelMesh.position.set(
-        STEERING_WHEEL_PIVOT[0] + uniforms.values.dFront,
-        STEERING_WHEEL_PIVOT[1],
-        STEERING_WHEEL_PIVOT[2],
-      );
-      suspension.updateDims(next);
-      refreshAnchors();
+      applyTrackGeometrySnapshot(translateTrackGeometrySnapshotForDims(activeSnapshot, next));
     },
     setTrackGeometry(snapshot: TrackGeometrySnapshot): void {
-      lockedSetup = {
-        fuelMass: snapshot.setup.fuelMass,
-        frontWeightPct: snapshot.setup.frontWeightPct,
-        cgHeight: snapshot.setup.cgHeight,
-        cgLateral: snapshot.setup.cgLateral,
-        arbFront: snapshot.setup.arbFront,
-        arbRear: snapshot.setup.arbRear,
-        tireCompound: snapshot.setup.tireCompound,
-      };
-      this.updateDims({ ...snapshot.spec });
-      suspension.setCompoundColor(compoundColorHex(lockedSetup.tireCompound ?? 'C3'));
+      updateDimsCalls += 1;
+      applyTrackGeometrySnapshot(snapshot);
+    },
+    getTrackGeometry(): TrackGeometrySnapshot {
+      return cloneTrackGeometrySnapshot(activeSnapshot);
     },
     applyFrame(
       core: Float64Array,
       extension: Float64Array,
-      source?: CarFrameSetupSource | RigConfigV3,
+      source?: CarFrameSetupSource,
     ): void {
       bodyPivot.position.set(core[off.bodyPos] ?? 0, core[off.bodyPos + 1] ?? 0, core[off.bodyPos + 2] ?? 0);
       bodyQ.set(core[off.bodyQuat + 1] ?? 0, core[off.bodyQuat + 2] ?? 0, core[off.bodyQuat + 3] ?? 0, core[off.bodyQuat] ?? 1);
@@ -768,7 +785,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       bodyPivot.quaternion.copy(bodyQ.normalize());
       bodyPivot.updateMatrix();
       decodeAeroFlapDeltaRad(core, extension, aeroDeltaScratch);
-      uniforms.update(spec, aeroDeltaScratch);
+      uniforms.update(activeSnapshot.dims, aeroDeltaScratch);
 
       const rawSteerRad = extractFrontSteerRadFromFrame(core);
       const clampedSteerRad = Math.max(-MAX_STEERING_RAD, Math.min(MAX_STEERING_RAD, rawSteerRad));
@@ -787,7 +804,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
         pos[2] = core[off.wheelPos + i * 3 + 2] ?? 0;
       }
     },
-    applyView(view: ViewV3 | ViewportObserverState): void {
+    applyView(view: CarOverlayView): void {
       lastView = view;
       applyViewInternal(view);
     },
@@ -829,16 +846,16 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       const prevLayers = { ...forceLayers };
       const wasTires = suspension.meshes.tyres.visible;
       forceLayers = { elasticLayer: false, linkageLayer: false };
-      applyViewInternal({ xray: false, opaqueBody: true, showTires: true });
+      applyViewInternal({ opaqueBody: true, showTires: true });
       const normal = countVisibleDrawCalls(root);
-      applyViewInternal({ xray: true, opaqueBody: false, showTires: true });
+      applyViewInternal({ opaqueBody: false, showTires: true });
       const xray = countVisibleDrawCalls(root);
       const breakdown: Record<string, number> = {};
-      applyViewInternal({ xray: true, opaqueBody: false, showTires: true });
+      applyViewInternal({ opaqueBody: false, showTires: true });
       root.traverseVisible((o: any) => {
         if (o.isMesh) breakdown[`xray:${o.name}`] = 1;
       });
-      applyViewInternal({ xray: false, opaqueBody: true, showTires: true });
+      applyViewInternal({ opaqueBody: true, showTires: true });
       root.traverseVisible((o: any) => {
         if (o.isMesh) breakdown[o.name] = 1;
       });
@@ -852,7 +869,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
       return { normal, xray, breakdown };
     },
     getMechanicsPoints(): CarMechanicsPoints {
-      return suspension.getMechanicsPoints(spec);
+      return suspension.getMechanicsPoints(activeSnapshot);
     },
     getBuildStats(): CarBuildStats {
       return { geometryBuilds, updateDimsCalls, raycasterCalls: 0, uniformWrites: uniforms.writeCount };

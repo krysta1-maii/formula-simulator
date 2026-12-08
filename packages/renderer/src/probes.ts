@@ -1,8 +1,14 @@
-import type { SpecV3 } from '@fs01/protocol';
-import type { SceneProbeResult, SuspensionPackagingProbeResult, SuspensionPackagingViolation } from './types';
+import type { CompiledChassisDimsV1, TrackGeometrySnapshot } from '@fs01/protocol';
+import type {
+  ChassisDimsLike,
+  SceneProbeResult,
+  SuspensionPackagingProbeResult,
+  SuspensionPackagingViolation,
+} from './types';
 import { ENVELOPE_PREFIX, deformSourcePartCPU, type CarAssembly, type SourcePart } from './car';
 import { buildRearWingFlap2Geometry } from './carGeometry';
-import { REF_DIMS, ZONE, deformVertexCPU, stayConstsFromManifest } from './shaders/bodyDeform';
+import { ZONE, deformVertexCPU, stayConstsFromManifest } from './shaders/bodyDeform';
+import { cornersFromTrackGeometry, translateTrackGeometrySnapshotForDims } from './suspension';
 
 const DEG = Math.PI / 180;
 
@@ -531,12 +537,12 @@ function makeShell(name: string, positions: Float32Array, indices: Uint32Array):
   return { name, positions, indices, min: b.min, max: b.max, bvh: buildShellBvh(positions, indices) };
 }
 
-function deformedShell(part: SourcePart, spec: SpecV3, aero: readonly [number, number] = [0, 0]): Shell {
-  return makeShell(part.name, deformSourcePartCPU(part, spec, aero), part.index);
+function deformedShell(part: SourcePart, dims: CompiledChassisDimsV1 | ChassisDimsLike, aero: readonly [number, number] = [0, 0]): Shell {
+  return makeShell(part.name, deformSourcePartCPU(part, dims, aero), part.index);
 }
 
 function buildDeformedRearWingFlap2Shell(
-  spec: SpecV3,
+  dims: CompiledChassisDimsV1 | ChassisDimsLike,
   aero: readonly [number, number],
   flapGeoOverride?: { getAttribute(name: string): any; index: any } | null,
 ): Shell {
@@ -548,7 +554,7 @@ function buildDeformedRearWingFlap2Shell(
     const d = deformVertexCPU(
       ZONE.rearWingFlap2Local,
       [posAttr.getX(i), posAttr.getY(i), posAttr.getZ(i)],
-      spec,
+      dims,
       { aeroFlapRad: aero },
     );
     positions[i * 3] = d.position[0];
@@ -567,7 +573,8 @@ function buildDeformedRearWingFlap2Shell(
 }
 
 export interface SceneProbeOptions {
-  readonly spec?: SpecV3;
+  readonly dims?: CompiledChassisDimsV1 | ChassisDimsLike;
+  readonly trackGeometry?: TrackGeometrySnapshot;
   readonly decalStride?: number;
   readonly steerDeg?: readonly number[];
   readonly frontWingAeroRad?: number;
@@ -576,29 +583,29 @@ export interface SceneProbeOptions {
 }
 
 export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): SceneProbeResult {
-  const spec = options.spec ?? car.spec;
+  const dims = options.trackGeometry?.dims ?? options.dims ?? car.dims;
   const parts = car.sourceParts;
   const aero: readonly [number, number] = [options.frontWingAeroRad ?? 0, options.rearWingAeroRad ?? 0];
   const notes: string[] = [];
 
-  const cover = deformedShell(byName(parts, 'envelope-engine-cover'), spec);
-  const carrier = deformedShell(byName(parts, 'envelope-rear-carrier'), spec);
+  const cover = deformedShell(byName(parts, 'envelope-engine-cover'), dims);
+  const carrier = deformedShell(byName(parts, 'envelope-rear-carrier'), dims);
   const rearBodyGapMm = Math.max(0, (cover.min[0] - carrier.max[0]) * 1000);
 
   const rw = byName(parts, 'rear-wing-static');
-  const rwPos = deformSourcePartCPU(rw, spec);
+  const rwPos = deformSourcePartCPU(rw, dims);
   let rwPylonMaxX = -Infinity;
   for (let i = 0; i < rwPos.length; i += 3) if (Math.abs(rwPos[i + 2]!) < 0.15) rwPylonMaxX = Math.max(rwPylonMaxX, rwPos[i]!);
   const rearWingPylonOverlapMm = Number.isFinite(rwPylonMaxX) ? Math.max(0, (rwPylonMaxX - cover.min[0]) * 1000) : 0;
 
-  const floor = deformedShell(byName(parts, 'floor-venturi'), spec);
-  const xF = spec.wheelbase / 2;
-  const xR = -spec.wheelbase / 2;
-  const zF = spec.trackFront / 2;
-  const zR = spec.trackRear / 2;
-  const R = spec.wheelRadius;
-  const halfWF = spec.tireWidthF * 0.5;
-  const halfWR = spec.tireWidthR * 0.5;
+  const floor = deformedShell(byName(parts, 'floor-venturi'), dims);
+  const xF = typeof dims.frontAxleX === 'number' && Number.isFinite(dims.frontAxleX) ? dims.frontAxleX : dims.wheelbase / 2;
+  const xR = typeof dims.rearAxleX === 'number' && Number.isFinite(dims.rearAxleX) ? dims.rearAxleX : -dims.wheelbase / 2;
+  const zF = dims.trackFront / 2;
+  const zR = dims.trackRear / 2;
+  const R = dims.wheelRadius;
+  const halfWF = (dims.tireWidthF ?? 0.28) * 0.5;
+  const halfWR = dims.tireWidthR * 0.5;
   const steer = (options.steerDeg ?? [0, 18, -18]).map((d) => d * DEG);
   let floorWheelPenetrations = 0;
   let bargeboardMaxAbsZ = 0;
@@ -639,11 +646,11 @@ export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): S
       }
     }
   }
-  const fw = deformedShell(byName(parts, 'front-wing-static'), spec);
+  const fw = deformedShell(byName(parts, 'front-wing-static'), dims);
   const frontWingMaxAbsZ = Math.max(Math.abs(fw.min[2]), Math.abs(fw.max[2]));
 
   const stays = byName(parts, 'rear-floor-stays');
-  const stayPos = deformSourcePartCPU(stays, spec);
+  const stayPos = deformSourcePartCPU(stays, dims);
   const stayC = stayConstsFromManifest(stays.node.dualZone ?? null);
   let floorStayMisses = 0;
   let rearFloorStaysMaxErrMm = 0;
@@ -688,9 +695,9 @@ export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): S
       rearFloorStaysMaxErrMm = Math.max(rearFloorStaysMaxErrMm, 999);
       continue;
     }
-    const targetA = deformVertexCPU(ZONE.bridge, [stayC.stayA.refX, stayC.stayA.refY, side * stayC.stayA.floorRefAbsZ], spec).position;
+    const targetA = deformVertexCPU(ZONE.bridge, [stayC.stayA.refX, stayC.stayA.refY, side * stayC.stayA.floorRefAbsZ], dims).position;
     targetA[2] += side * stayC.stayA.zInsetM;
-    const targetB = deformVertexCPU(ZONE.bodyRearBridge, [stayC.stayB.refX, stayC.stayB.refY, side * stayC.stayB.refAbsZ], spec).position;
+    const targetB = deformVertexCPU(ZONE.bodyRearBridge, [stayC.stayB.refX, stayC.stayB.refY, side * stayC.stayB.refAbsZ], dims).position;
 
     const startCenterX = 0.5 * (sMin[0]! + sMax[0]!);
     const startCenterY = 0.5 * (sMin[1]! + sMax[1]!);
@@ -705,8 +712,8 @@ export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): S
   }
 
   const rwDecal = byName(parts, 'rear-wing-decal');
-  const flap2Shell = buildDeformedRearWingFlap2Shell(spec, aero, options.rearWingFlap2Geometry);
-  const rwDecalPos = deformSourcePartCPU(rwDecal, spec, aero, { stride: 1 });
+  const flap2Shell = buildDeformedRearWingFlap2Shell(dims, aero, options.rearWingFlap2Geometry);
+  const rwDecalPos = deformSourcePartCPU(rwDecal, dims, aero, { stride: 1 });
   const nominalRwOffset = rwDecal.node.offsetM ?? 0.0028;
   let rearWingDecalErr = 0;
   let quantizedDecalBuriedVertices = 0;
@@ -727,7 +734,7 @@ export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): S
   const hostOf = (name: string): Shell => {
     let s = shellCache.get(name);
     if (!s) {
-      s = deformedShell(byName(parts, name), spec, aero);
+      s = deformedShell(byName(parts, name), dims, aero);
       shellCache.set(name, s);
     }
     return s;
@@ -736,7 +743,7 @@ export function sceneProbe(car: CarAssembly, options: SceneProbeOptions = {}): S
     if (p.role !== 'decalPatch' || p.name === 'rear-wing-decal') continue;
     const hosts = (p.node.hostShells ?? []).map(hostOf);
     if (!hosts.length) continue;
-    const dp = deformSourcePartCPU(p, spec, aero, { stride });
+    const dp = deformSourcePartCPU(p, dims, aero, { stride });
     for (let i = 0; i < dp.length; i += 3) {
       const vx = dp[i]!;
       const vy = dp[i + 1]!;
@@ -789,7 +796,8 @@ export const DEFAULT_PACKAGING_ROCKER_POSES: readonly (readonly [number, number,
 ]);
 
 export interface PackagingProbeOptions {
-  readonly spec?: SpecV3;
+  readonly dims?: CompiledChassisDimsV1 | ChassisDimsLike;
+  readonly trackGeometry?: TrackGeometrySnapshot;
   readonly steerDeg?: readonly number[];
   readonly stride?: number;
   readonly rockerAngles?: readonly number[];
@@ -797,11 +805,17 @@ export interface PackagingProbeOptions {
 }
 
 export function suspensionPackagingProbe(car: CarAssembly, options: PackagingProbeOptions = {}): SuspensionPackagingProbeResult {
-  const spec = options.spec ?? car.spec;
+  const targetSnap = options.trackGeometry
+    ? options.trackGeometry
+    : options.dims
+      ? translateTrackGeometrySnapshotForDims(car.getTrackGeometry(), options.dims)
+      : car.getTrackGeometry();
+  const dims = targetSnap.dims;
   const parts = car.sourceParts.filter((p) => p.name.startsWith(ENVELOPE_PREFIX));
-  const shells = parts.map((p) => deformedShell(p, spec));
+  const shells = parts.map((p) => deformedShell(p, dims));
   const stride = Math.max(1, options.stride ?? 2);
   const susp = car.suspension;
+  const qCorners = cornersFromTrackGeometry(targetSnap);
   const steerList = options.steerDeg ?? [0, 18, -18];
   const poseSets: readonly (readonly number[])[] = options.rockerAngleSets
     ? options.rockerAngleSets
@@ -810,7 +824,7 @@ export function suspensionPackagingProbe(car: CarAssembly, options: PackagingPro
       : DEFAULT_PACKAGING_ROCKER_POSES;
 
   const points: { part: string; corner: number; p: [number, number, number] }[] = [];
-  susp.getHardpointsBody(spec).forEach((h, i) => {
+  susp.getHardpointsBody(targetSnap).forEach((h, i) => {
     points.push({ part: 'rocker-pivot', corner: i, p: [h.rocker.x, h.rocker.y, h.rocker.z] });
     points.push({ part: 'damper-mount', corner: i, p: [h.damper.x, h.damper.y, h.damper.z] });
     points.push({ part: 'push-tip', corner: i, p: [h.pushTip.x, h.pushTip.y, h.pushTip.z] });
@@ -820,7 +834,7 @@ export function suspensionPackagingProbe(car: CarAssembly, options: PackagingPro
   for (let pIdx = 0; pIdx < poseSets.length; pIdx += 1) {
     const rockerAngles = poseSets[pIdx]!;
     const firstSteer = steerList[0] ?? 0;
-    const posePoints = susp.getAllInternalGeometrySamplePoints(spec, {
+    const posePoints = susp.getAllInternalGeometrySamplePoints(targetSnap, {
       rockerAngles,
       steerDeg: firstSteer,
       stride,
@@ -839,7 +853,7 @@ export function suspensionPackagingProbe(car: CarAssembly, options: PackagingPro
 
   for (const sd of steerList) {
     if (sd !== (steerList[0] ?? 0)) {
-      const steerPoints = susp.getAllInternalGeometrySamplePoints(spec, {
+      const steerPoints = susp.getAllInternalGeometrySamplePoints(targetSnap, {
         rockerAngles: poseSets[0]!,
         steerDeg: sd,
         stride,
@@ -850,7 +864,7 @@ export function suspensionPackagingProbe(car: CarAssembly, options: PackagingPro
         }
       }
     }
-    for (const c of susp.corners.filter((k) => k.front)) {
+    for (const c of qCorners.filter((k) => k.front)) {
       const axis = c.wheelLocal.upper.clone().sub(c.wheelLocal.lower).normalize();
       const base = c.wheelLocal.track.clone().sub(c.wheelLocal.lower);
       const a = sd * DEG;
@@ -864,21 +878,16 @@ export function suspensionPackagingProbe(car: CarAssembly, options: PackagingPro
         .add(c.wheelLocal.lower);
       const ry = rot.y * Math.cos(c.camber) - rot.z * Math.sin(c.camber);
       const rz = rot.y * Math.sin(c.camber) + rot.z * Math.cos(c.camber);
-      const wx = spec.wheelbase / 2 + rot.x;
-      const wy = spec.wheelRadius + ry;
-      const wz = c.zSign * 0.5 * spec.trackFront + rz;
+      const wx = c.restHubCenter.x + rot.x;
+      const wy = c.restHubCenter.y + ry;
+      const wz = c.restHubCenter.z + rz;
       const bt = c.body.track;
-      const dF = spec.wheelbase / 2 - REF_DIMS.xF;
-      const q = c.wheelLocal.track;
-      const q0x = spec.wheelbase / 2 + q.x;
-      const q0y = spec.wheelRadius + (q.y * Math.cos(c.camber) - q.z * Math.sin(c.camber));
-      const q0z = c.zSign * 0.5 * spec.trackFront + (q.y * Math.sin(c.camber) + q.z * Math.cos(c.camber));
-      const tieLen = Math.hypot(q0x - (bt.x + dF), q0y - bt.y, q0z - bt.z);
-      const dx = bt.x + dF - wx;
+      const tieLen = c.tieRodLength;
+      const dx = bt.x - wx;
       const dy = bt.y - wy;
       const inside = Math.max(0, tieLen * tieLen - dx * dx - dy * dy);
       const innerZ = wz - c.zSign * Math.sqrt(inside);
-      points.push({ part: `tie-rod-inner@${sd}deg`, corner: c.index, p: [bt.x + dF, bt.y, innerZ] });
+      points.push({ part: `tie-rod-inner@${sd}deg`, corner: c.index, p: [bt.x, bt.y, innerZ] });
     }
   }
 
@@ -911,12 +920,30 @@ export function suspensionPackagingProbe(car: CarAssembly, options: PackagingPro
       violations.push({ part: pt.part, corner: pt.corner, clearanceMm: -mm });
     }
   }
+  const worstByPart = new Map<string, SuspensionPackagingViolation>();
+  for (const v of violations) {
+    const prev = worstByPart.get(v.part);
+    if (!prev || v.clearanceMm < prev.clearanceMm) {
+      worstByPart.set(v.part, v);
+    }
+  }
+  const reportedViolations: SuspensionPackagingViolation[] = Array.from(worstByPart.values());
+  if (reportedViolations.length < 64) {
+    const seen = new Set<SuspensionPackagingViolation>(reportedViolations);
+    for (const v of violations) {
+      if (reportedViolations.length >= 64) break;
+      if (!seen.has(v)) {
+        reportedViolations.push(v);
+        seen.add(v);
+      }
+    }
+  }
   return {
     passed: outside === 0,
     outside,
     checkedPoints: points.length,
     minClearanceMm: Number.isFinite(minClearanceMm) ? minClearanceMm : 0,
     maxViolationMm,
-    violations: violations.slice(0, 64),
+    violations: reportedViolations.slice(0, 64),
   };
 }

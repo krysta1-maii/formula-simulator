@@ -1,21 +1,23 @@
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
-import type { SpecV3, ViewV3 } from '@fs01/protocol';
+import type { CompiledChassisDimsV1, SceneOverlaysV1 } from '@fs01/protocol';
 import * as THREE from 'three/webgpu';
 import {
-  Fn,
-  If,
   abs,
+  atan,
   attribute,
+  cameraPosition,
+  clamp as tslClamp,
   float,
   fract,
+  fwidth,
   length,
+  max,
+  min,
   mix,
   positionLocal,
   select,
+  sin,
   smoothstep,
-  step,
-  texture,
-  uniform,
   uv,
   vec2,
   vec3,
@@ -30,17 +32,29 @@ export interface VenueFrameInput {
 }
 
 export type VenueOverlayView = Pick<
-  ViewV3,
+  SceneOverlaysV1,
   'showLoads' | 'showTireForces' | 'showAeroCoP' | 'showCG'
 >;
+
+export type VenueChassisDims = Pick<
+  CompiledChassisDimsV1,
+  'trackFront' | 'trackRear'
+> & {
+  readonly wheelbase?: number;
+  readonly frontAxleX?: number;
+  readonly rearAxleX?: number;
+};
 
 export interface VenueHandle {
   readonly root: any;
   applyView(view: VenueOverlayView): void;
-  applyFrame(core: Float64Array, extension: Float64Array, spec: SpecV3): void;
+  applyFrame(
+    core: Float64Array,
+    extension: Float64Array,
+    dims?: VenueChassisDims | null,
+  ): void;
   getDrawCallEstimate(): {
     rig: number;
-    provingGround: number;
     overlaysMax: number;
     breakdown: Record<string, number>;
   };
@@ -49,29 +63,26 @@ export interface VenueHandle {
 }
 
 export interface CreateVenueOptions {
-  textures: Partial<Record<TextureName, any>>;
+  textures?: Partial<Record<TextureName, any>>;
   lifecycle?: LifecycleTrackerLike;
-  initialVenue?: 'rig' | 'provingGround';
 }
 
 const PAD_MIN_ROAD_U_MM = 0.01;
-export const RIG_SHAKER_PAD_NOMINAL_Y = 0.008;
+export const RIG_SHAKER_PAD_NOMINAL_Y = 0.002;
 export const RIG_SHAKER_MIN_ROAD_Y = -0.045;
 export const RIG_SHAKER_MAX_ROAD_Y = 0.080;
-export const RIG_SHAKER_WELL_FLOOR_Y = -0.060;
-export const RIG_SHAKER_WELL_HALF_X = 0.31;
-export const RIG_SHAKER_WELL_HALF_Z = 0.29;
+export const RIG_SHAKER_DISC_RADIUS_M = 0.34;
+export const RIG_GRID_EXTENT_M = 24.0;
+export const RIG_GRID_MINOR_STEP_M = 0.25;
+export const RIG_GRID_MAJOR_STEP_M = 1.0;
+export const RIG_GRID_FADE_INNER_M = 5.2;
+export const RIG_GRID_FADE_OUTER_M = 11.2;
+export const VENUE_RIG_ENV_MAP_INTENSITY = 0.035;
+
 const LOAD_ARROW_REF_HEIGHT = 0.3;
 const LOAD_ARROW_MAX_HEIGHT = 1.35;
 const HALF_PI = Math.PI / 2;
 const SQRT_HALF = Math.SQRT1_2;
-
-const TEX_NONE = 0;
-const TEX_FLOOR = 1;
-const TEX_GLOW = 2;
-const TEX_GAUGE = 3;
-
-export const VENUE_RIG_ENV_MAP_INTENSITY = 0.035;
 
 function need(table: Readonly<Record<string, number>>, key: string): number {
   const v = table[key];
@@ -80,7 +91,6 @@ function need(table: Readonly<Record<string, number>>, key: string): number {
 }
 const OFF = (k: string) => need(CORE_FRAME_OFFSETS as Readonly<Record<string, number>>, k);
 const EXT = (k: string) => need(FRAME_EXTENSION_OFFSETS as Readonly<Record<string, number>>, k);
-const O_BODY_POS = OFF('body_pos');
 const O_BODY_QUAT = OFF('body_quat');
 const O_WHEEL_QUAT = OFF('wheel_quat');
 const O_CONTACT = OFF('contact_road');
@@ -95,7 +105,7 @@ const E_PROJ = EXT('proj_world');
 const E_ROAD_U = EXT('road_u_mm');
 const E_COP = EXT('aero_cop_road');
 
-function clamp(v: number, lo: number, hi: number): number {
+function clampNum(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
 }
 
@@ -159,7 +169,6 @@ interface MergePart {
   geo: THREE.BufferGeometry;
   matrix?: THREE.Matrix4 | undefined;
   values: Record<string, number[]>;
-  uvScale?: [number, number] | undefined;
 }
 
 const _m4 = new THREE.Matrix4();
@@ -188,8 +197,6 @@ function mergeParts(parts: MergePart[], specs: AttrSpec[], withNormal: boolean):
     const uvA = g.getAttribute('uv');
     const m = p.matrix ?? _m4.identity();
     _nm.getNormalMatrix(m);
-    const su = p.uvScale ? p.uvScale[0] : 1;
-    const sv = p.uvScale ? p.uvScale[1] : 1;
     const e = m.elements;
     for (let i = 0; i < pos.count; i += 1) {
       const x = pos.getX(i);
@@ -221,8 +228,8 @@ function mergeParts(parts: MergePart[], specs: AttrSpec[], withNormal: boolean):
         normal[o + 2] = 0;
       }
       if (uvA) {
-        uvs[(v0 + i) * 2] = uvA.getX(i) * su;
-        uvs[(v0 + i) * 2 + 1] = (1 - uvA.getY(i)) * sv;
+        uvs[(v0 + i) * 2] = uvA.getX(i);
+        uvs[(v0 + i) * 2 + 1] = 1 - uvA.getY(i);
       }
       for (let s = 0; s < specs.length; s += 1) {
         const sp = specs[s]!;
@@ -265,42 +272,7 @@ function rgb(hex: number): [number, number, number] {
   return [c.r, c.g, c.b];
 }
 
-function mat(px = 0, py = 0, pz = 0, rotX = 0, rotY = 0): THREE.Matrix4 {
-  const m = new THREE.Matrix4();
-  const q = new THREE.Quaternion().setFromEuler(new THREE.Euler(rotX, rotY, 0, 'XYZ'));
-  return m.compose(new THREE.Vector3(px, py, pz), q, new THREE.Vector3(1, 1, 1));
-}
-
-interface LitMetal {
-  color: number;
-  metal: number;
-  rough: number;
-}
-
-const M_RIG_METAL: LitMetal = { color: 0x191e25, metal: 0.55, rough: 0.48 };
-const M_RIG_TOP: LitMetal = { color: 0x2f3742, metal: 0.7, rough: 0.36 };
-const M_DARK_METAL: LitMetal = { color: 0x262c36, metal: 0.86, rough: 0.28 };
-const M_STEEL: LitMetal = { color: 0x606b7a, metal: 0.8, rough: 0.3 };
-const M_PAD_EDGE: LitMetal = { color: 0x22272e, metal: 0.84, rough: 0.35 };
-const M_PAD_SIDE: LitMetal = { color: 0x171c23, metal: 0.7, rough: 0.44 };
-const M_WELL_INTERIOR: LitMetal = { color: 0x0f141b, metal: 0.65, rough: 0.52 };
-const M_ASPHALT: LitMetal = { color: 0x5c626a, metal: 0.02, rough: 0.98 };
-
-function litValues(m: LitMetal, tex = 0, pad = 0): Record<string, number[]> {
-  return { color: rgb(m.color), aPbr: [m.metal, m.rough], aMisc: [tex, pad] };
-}
-
-function decalValues(hex: number, opacity: number, additive: boolean, tex: number, dyn = 0): Record<string, number[]> {
-  return { color: rgb(hex), aDecal: [opacity, additive ? 1 : 0, tex, dyn] };
-}
-
-function flat(geo: THREE.BufferGeometry, x: number, y: number, z: number): MergePart['matrix'] {
-  geo.rotateX(-HALF_PI);
-  return mat(x, y, z);
-}
-
-export function createVenue(opts: CreateVenueOptions): VenueHandle {
-  const textures = opts.textures ?? {};
+export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
   const lifecycle = opts.lifecycle;
 
   const ownedGeometries: THREE.BufferGeometry[] = [];
@@ -322,270 +294,109 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
   rigGroup.name = 'venue-rig';
   root.add(rigGroup);
 
-  const uPad = [0, 1, 2, 3].map(() => uniform(new THREE.Vector4(0, 0, 0, 0)));
+  const gridGeometry = trackG(
+    (() => {
+      const g = new THREE.PlaneGeometry(RIG_GRID_EXTENT_M, RIG_GRID_EXTENT_M, 1, 1);
+      g.rotateX(-HALF_PI);
+      return g;
+    })(),
+    'grid-datum',
+  );
 
-  const litSpecs: AttrSpec[] = [
-    { name: 'color', size: 3 },
-    { name: 'aPbr', size: 2 },
-    { name: 'aMisc', size: 2 },
-  ];
-  const litParts: MergePart[] = [];
-  const temp: THREE.BufferGeometry[] = [];
-  const mk = <T extends THREE.BufferGeometry>(g: T): T => {
-    temp.push(g);
-    return g;
-  };
-  const addLit = (g: THREE.BufferGeometry, m: THREE.Matrix4 | undefined, v: Record<string, number[]>, uvScale?: [number, number]) =>
-    litParts.push({ geo: mk(g), matrix: m, values: v, uvScale });
-
-  const baseY = -1.42;
-  addLit(new THREE.CylinderGeometry(2.22, 2.34, 0.2, 72), mat(0, baseY - 0.1, 0), litValues(M_RIG_METAL));
-  addLit(new THREE.CylinderGeometry(2.19, 2.19, 0.025, 72), mat(0, baseY + 0.006, 0), litValues(M_RIG_TOP));
-  const profile = [
-    [0.5, 0.0],
-    [0.44, 0.06],
-    [0.4, 0.12],
-    [0.36, 0.62],
-    [0.31, 0.72],
-    [0.26, 0.94],
-    [0.21, 1.0],
-  ].map(([r, y]) => new THREE.Vector2(r, y));
-  addLit(new THREE.LatheGeometry(profile, 48), mat(0, -1.42, 0), litValues(M_RIG_METAL));
-  addLit(new THREE.TorusGeometry(0.36, 0.016, 8, 48), mat(0, -1.42 + 0.4, 0, HALF_PI), litValues(M_DARK_METAL));
-  addLit(new THREE.TorusGeometry(0.245, 0.016, 8, 48), mat(0, -1.42 + 0.88, 0, HALF_PI), litValues(M_DARK_METAL));
-  addLit(new THREE.TorusGeometry(0.31, 0.045, 10, 48), mat(0, -0.44, 0, HALF_PI), litValues(M_DARK_METAL));
-  addLit(new THREE.SphereGeometry(0.255, 36, 24), mat(0, -0.34, 0), litValues(M_STEEL));
-  addLit(new THREE.CylinderGeometry(0.13, 0.16, 0.1, 24), mat(0, -0.14, 0), litValues(M_DARK_METAL));
-  for (let i = 0; i < 4; i += 1) {
-    const a = (i * Math.PI) / 2 + Math.PI / 4;
-    addLit(
-      new THREE.CylinderGeometry(0.24, 0.3, 0.08, 24),
-      mat(Math.cos(a) * 1.9, -1.58, Math.sin(a) * 1.9),
-      litValues(M_RIG_METAL),
-    );
-  }
-  addLit(new THREE.BoxGeometry(11.4, 0.18, 7.6), mat(0, -0.09, 0), litValues(M_PAD_SIDE));
-  addLit(new THREE.BoxGeometry(11.52, 0.03, 7.72), mat(0, -0.018, 0), litValues(M_PAD_EDGE));
-  const padTop = new THREE.PlaneGeometry(11.4, 7.6);
-  padTop.rotateX(-HALF_PI);
-  addLit(padTop, mat(0, 0.004, 0), litValues(M_ASPHALT, 1), [1.35, 1]);
-  for (const z of [-2.1, 2.1]) {
-    addLit(new THREE.BoxGeometry(9.4, 0.13, 0.16), mat(0, -0.22, z), litValues(M_DARK_METAL));
-  }
-  for (const x of [-3.9, 0, 3.9]) {
-    addLit(new THREE.BoxGeometry(0.16, 0.12, 5.8), mat(x, -0.23, 0), litValues(M_DARK_METAL));
-  }
-  addLit(new THREE.CylinderGeometry(0.52, 0.58, 0.16, 32), mat(0, -0.25, 0), litValues(M_STEEL));
-  for (let i = 0; i < 4; i += 1) {
-    addLit(new THREE.BoxGeometry(0.54, 0.016, 0.5), mat(0, -0.008, 0), litValues(M_RIG_TOP, 0, i + 1));
-    addLit(new THREE.BoxGeometry(0.56, 0.006, 0.52), mat(0, -0.015, 0), litValues(M_PAD_EDGE, 0, i + 1));
-    addLit(new THREE.CylinderGeometry(0.065, 0.075, 0.16, 18), mat(0, -0.095, 0), litValues(M_STEEL, 0, i + 1));
-  }
+  const gridMaterial = trackM(new THREE.MeshStandardNodeMaterial(), 'grid-datum');
+  gridMaterial.transparent = true;
+  gridMaterial.depthWrite = false;
+  gridMaterial.side = THREE.FrontSide;
+  gridMaterial.metalness = 0.08;
+  gridMaterial.roughness = 0.86;
+  gridMaterial.envMapIntensity = VENUE_RIG_ENV_MAP_INTENSITY;
+  isolateTransparentMrtNormal(gridMaterial);
   {
-    const wellW = RIG_SHAKER_WELL_HALF_X * 2;
-    const wellD = RIG_SHAKER_WELL_HALF_Z * 2;
-    const deckRimY = 0.0045;
-    const wallH = deckRimY - RIG_SHAKER_WELL_FLOOR_Y;
-    const wallY = RIG_SHAKER_WELL_FLOOR_Y + wallH * 0.5;
-    const wallT = 0.016;
-    const bezelW = 0.024;
-    const bezelH = 0.0024;
-    const bezelY = deckRimY + bezelH * 0.5 - 0.0005;
-    for (let i = 0; i < 4; i += 1) {
-      const wellId = 5 + i;
-      addLit(
-        new THREE.BoxGeometry(wellW, 0.01, wellD),
-        mat(0, RIG_SHAKER_WELL_FLOOR_Y - 0.005, 0),
-        litValues(M_WELL_INTERIOR, 0, wellId),
-      );
-      for (const sx of [-1, 1]) {
-        addLit(
-          new THREE.BoxGeometry(wallT, wallH, wellD + wallT * 2),
-          mat(sx * (RIG_SHAKER_WELL_HALF_X + wallT * 0.5), wallY, 0),
-          litValues(M_WELL_INTERIOR, 0, wellId),
-        );
-        addLit(
-          new THREE.BoxGeometry(bezelW, bezelH, wellD + bezelW * 2),
-          mat(sx * (RIG_SHAKER_WELL_HALF_X + bezelW * 0.5), bezelY, 0),
-          litValues(M_PAD_EDGE, 0, wellId),
-        );
-      }
-      for (const sz of [-1, 1]) {
-        addLit(
-          new THREE.BoxGeometry(wellW, wallH, wallT),
-          mat(0, wallY, sz * (RIG_SHAKER_WELL_HALF_Z + wallT * 0.5)),
-          litValues(M_WELL_INTERIOR, 0, wellId),
-        );
-        addLit(
-          new THREE.BoxGeometry(wellW, bezelH, bezelW),
-          mat(0, bezelY, sz * (RIG_SHAKER_WELL_HALF_Z + bezelW * 0.5)),
-          litValues(M_PAD_EDGE, 0, wellId),
-        );
-      }
-    }
-  }
-  const litGeometry = trackG(mergeParts(litParts, litSpecs, true), 'lit');
-
-  const asphaltTex = textures.asphalt;
-  const litMaterial = trackM(new THREE.MeshStandardNodeMaterial(), 'lit');
-  litMaterial.envMapIntensity = VENUE_RIG_ENV_MAP_INTENSITY;
-  {
-    const vcol = attribute('color', 'vec3');
-    const pbr = attribute('aPbr', 'vec2');
-    const misc = attribute('aMisc', 'vec2');
     const uvN = uv();
-    const asph = asphaltTex ? texture(asphaltTex, uvN).rgb : vec3(1, 1, 1);
+    const coordXZ = vec2(uvN.x.sub(0.5), float(0.5).sub(uvN.y)).mul(float(RIG_GRID_EXTENT_M));
+    const minorCoord = coordXZ.div(float(RIG_GRID_MINOR_STEP_M));
+    const majorCoord = coordXZ.div(float(RIG_GRID_MAJOR_STEP_M));
+    const minorDeriv = max(fwidth(minorCoord), vec2(1e-4, 1e-4));
+    const majorDeriv = max(fwidth(majorCoord), vec2(1e-4, 1e-4));
+    const axisDeriv = max(fwidth(coordXZ), vec2(1e-4, 1e-4));
 
-    const padGrid = fract(uvN.mul(vec2(14.0, 12.0)));
-    const grooveX = step(0.12, padGrid.x).mul(step(padGrid.x, 0.88));
-    const grooveY = step(0.12, padGrid.y).mul(step(padGrid.y, 0.88));
-    const plateBorder = step(0.06, uvN.x).mul(step(uvN.x, 0.94)).mul(step(0.06, uvN.y)).mul(step(uvN.y, 0.94));
-    const plateShade = mix(float(1.18), mix(float(0.76), float(1.04), grooveX.mul(grooveY)), plateBorder);
-    const idx = misc.y;
-    const isPadPlate = idx.greaterThan(0.5).and(idx.lessThan(4.5));
-    const isWellLiner = idx.greaterThan(4.5);
+    const minorCell = abs(fract(minorCoord.sub(0.5)).sub(0.5)).div(minorDeriv);
+    const minorLine = float(1.0).sub(min(min(minorCell.x, minorCell.y), float(1.0)));
 
-    const baseRgb = select(
-      misc.x.greaterThan(0.5),
-      vcol.mul(asph),
-      select(isPadPlate, vcol.mul(plateShade), vcol),
-    );
-    litMaterial.colorNode = vec4(baseRgb, 1.0);
-    litMaterial.metalnessNode = pbr.x;
-    litMaterial.roughnessNode = select(
-      isPadPlate,
-      mix(pbr.y.add(0.16), pbr.y, grooveX.mul(grooveY)),
-      pbr.y,
-    );
-    const padSlot = select(isWellLiner, idx.sub(4.0), idx);
-    const off = select(
-      padSlot.lessThan(1.5),
-      uPad[0],
-      select(padSlot.lessThan(2.5), uPad[1], select(padSlot.lessThan(3.5), uPad[2], uPad[3])),
-    );
-    const movedPad = positionLocal.mul(off.w).add(off.xyz);
-    const movedWell = positionLocal.mul(off.w).add(vec3(off.x, float(0.0), off.z));
-    litMaterial.positionNode = select(
-      isWellLiner,
-      movedWell,
-      select(isPadPlate, movedPad, positionLocal),
-    );
+    const majorCell = abs(fract(majorCoord.sub(0.5)).sub(0.5)).div(majorDeriv.mul(1.35));
+    const majorLine = float(1.0).sub(min(min(majorCell.x, majorCell.y), float(1.0)));
 
-    const isStaticDeckAboveWell = idx
-      .lessThan(0.5)
-      .and(positionLocal.y.greaterThan(float(RIG_SHAKER_WELL_FLOOR_Y + 0.002)));
-    const pad0 = uPad[0]!;
-    const pad1 = uPad[1]!;
-    const pad2 = uPad[2]!;
-    const pad3 = uPad[3]!;
-    const inWell0 = pad0.w
-      .greaterThan(0.5)
-      .and(abs(positionLocal.x.sub(pad0.x)).lessThan(float(RIG_SHAKER_WELL_HALF_X)))
-      .and(abs(positionLocal.z.sub(pad0.z)).lessThan(float(RIG_SHAKER_WELL_HALF_Z)));
-    const inWell1 = pad1.w
-      .greaterThan(0.5)
-      .and(abs(positionLocal.x.sub(pad1.x)).lessThan(float(RIG_SHAKER_WELL_HALF_X)))
-      .and(abs(positionLocal.z.sub(pad1.z)).lessThan(float(RIG_SHAKER_WELL_HALF_Z)));
-    const inWell2 = pad2.w
-      .greaterThan(0.5)
-      .and(abs(positionLocal.x.sub(pad2.x)).lessThan(float(RIG_SHAKER_WELL_HALF_X)))
-      .and(abs(positionLocal.z.sub(pad2.z)).lessThan(float(RIG_SHAKER_WELL_HALF_Z)));
-    const inWell3 = pad3.w
-      .greaterThan(0.5)
-      .and(abs(positionLocal.x.sub(pad3.x)).lessThan(float(RIG_SHAKER_WELL_HALF_X)))
-      .and(abs(positionLocal.z.sub(pad3.z)).lessThan(float(RIG_SHAKER_WELL_HALF_Z)));
-    const inAnyActiveWell = inWell0.or(inWell1).or(inWell2).or(inWell3);
-    litMaterial.opacityNode = select(isStaticDeckAboveWell.and(inAnyActiveWell), float(0.0), float(1.0));
-    litMaterial.alphaTest = 0.5;
+    const xAxisLine = float(1.0).sub(min(abs(coordXZ.y).div(axisDeriv.y.mul(1.75)), float(1.0)));
+    const zAxisLine = float(1.0).sub(min(abs(coordXZ.x).div(axisDeriv.x.mul(1.75)), float(1.0)));
+
+    const radialDist = length(coordXZ);
+    const radialFade = float(1.0).sub(
+      smoothstep(float(RIG_GRID_FADE_INNER_M), float(RIG_GRID_FADE_OUTER_M), radialDist),
+    );
+    const shadowFillFade = float(1.0).sub(smoothstep(float(2.4), float(7.2), radialDist));
+    const upperHemi = smoothstep(float(0.0), float(0.025), cameraPosition.y);
+
+    const baseTint = vec3(0.048, 0.068, 0.096);
+    const minorCol = vec3(0.24, 0.36, 0.49);
+    const majorCol = vec3(0.46, 0.62, 0.78);
+    const xAxisCol = vec3(0.88, 0.44, 0.22);
+    const zAxisCol = vec3(0.62, 0.74, 0.86);
+
+    const minorA = minorLine.mul(0.24).mul(radialFade);
+    const majorA = majorLine.mul(0.56).mul(radialFade);
+    const xAxisA = xAxisLine.mul(0.72).mul(radialFade);
+    const zAxisA = zAxisLine.mul(0.58).mul(radialFade);
+    const fillA = shadowFillFade.mul(0.28);
+
+    const lineCol = mix(
+      mix(mix(baseTint, minorCol, minorLine.mul(0.7)), majorCol, majorLine),
+      zAxisCol,
+      zAxisLine,
+    );
+    const finalCol = mix(lineCol, xAxisCol, xAxisLine);
+    const gridAlpha = max(max(minorA, majorA), max(xAxisA, zAxisA));
+    const totalAlpha = tslClamp(max(fillA, gridAlpha), float(0.0), float(0.88)).mul(upperHemi);
+    const emissiveGlow = finalCol.mul(gridAlpha.mul(0.45)).mul(upperHemi);
+
+    gridMaterial.colorNode = finalCol;
+    gridMaterial.emissiveNode = emissiveGlow;
+    gridMaterial.opacityNode = totalAlpha;
   }
-  const litMesh = new THREE.Mesh(litGeometry, litMaterial);
-  litMesh.name = 'venue-lit';
-  litMesh.frustumCulled = false;
-  litMesh.castShadow = false;
-  litMesh.receiveShadow = true;
-  litMesh.userData.shakerPadUniforms = uPad;
-  litMesh.userData.shakerWellConfig = {
-    nominalY: RIG_SHAKER_PAD_NOMINAL_Y,
-    minRoadY: RIG_SHAKER_MIN_ROAD_Y,
-    maxRoadY: RIG_SHAKER_MAX_ROAD_Y,
-    floorY: RIG_SHAKER_WELL_FLOOR_Y,
-    halfX: RIG_SHAKER_WELL_HALF_X,
-    halfZ: RIG_SHAKER_WELL_HALF_Z,
+
+  const gridDatumMesh = new THREE.Mesh(gridGeometry, gridMaterial);
+  gridDatumMesh.name = 'venue-grid-datum';
+  gridDatumMesh.frustumCulled = false;
+  gridDatumMesh.castShadow = false;
+  gridDatumMesh.receiveShadow = true;
+  gridDatumMesh.renderOrder = -1;
+  gridDatumMesh.userData.gridConfig = {
+    extentM: RIG_GRID_EXTENT_M,
+    minorStepM: RIG_GRID_MINOR_STEP_M,
+    majorStepM: RIG_GRID_MAJOR_STEP_M,
+    fadeInnerM: RIG_GRID_FADE_INNER_M,
+    fadeOuterM: RIG_GRID_FADE_OUTER_M,
+    upperHemisphereOnly: true,
   };
-  rigGroup.add(litMesh);
+  rigGroup.add(gridDatumMesh);
 
-  const decalSpecs: AttrSpec[] = [
-    { name: 'color', size: 3 },
-    { name: 'aDecal', size: 4 },
-  ];
-  const addDecal = (
-    list: MergePart[],
-    g: THREE.BufferGeometry,
-    m: THREE.Matrix4 | undefined,
-    v: Record<string, number[]>,
-  ) => list.push({ geo: mk(g), matrix: m, values: v });
-  const flatQuad = (w: number, d: number) => new THREE.PlaneGeometry(w, d);
-
-  const rigDecals: MergePart[] = [];
-  {
-    const g1 = new THREE.CircleGeometry(27, 96);
-    addDecal(rigDecals, g1, flat(g1, 0, -2.22, 0), decalValues(0x34414f, 0.55, false, TEX_FLOOR));
-    const g2 = new THREE.PlaneGeometry(25, 25);
-    addDecal(rigDecals, g2, flat(g2, 0, -2.215, 0), decalValues(0xffffff, 0.2, true, TEX_GLOW));
-    const g3 = new THREE.RingGeometry(17.8, 17.87, 160);
-    addDecal(rigDecals, g3, flat(g3, 0, -2.21, 0), decalValues(0x7894ad, 0.055, false, TEX_NONE));
-    const g4 = new THREE.CircleGeometry(4.6, 64);
-    addDecal(rigDecals, g4, flat(g4, 0, -2.205, 0), decalValues(0xffffff, 0.55, true, TEX_GLOW));
-    const g5 = new THREE.CircleGeometry(2.1, 96);
-    addDecal(rigDecals, g5, flat(g5, 0, baseY + 0.021, 0), decalValues(0xffffff, 0.55, false, TEX_GAUGE));
-    const g6 = new THREE.RingGeometry(2.17, 2.19, 96);
-    addDecal(rigDecals, g6, flat(g6, 0, baseY + 0.022, 0), decalValues(0xff6738, 0.36, false, TEX_NONE));
-    for (let i = 0; i < 4; i += 1) {
-      const a = (i * Math.PI) / 2 + Math.PI / 4;
-      addDecal(
-        rigDecals,
-        new THREE.SphereGeometry(0.026, 8, 6),
-        mat(Math.cos(a) * 2.12, baseY + 0.012, Math.sin(a) * 2.12),
-        decalValues(0xff8a5c, 1, false, TEX_NONE),
-      );
-    }
-    const longL = 10.92;
-    const shortL = 7.12;
-    const lines: Array<[number, number, number, number]> = [
-      [longL, 0.03, 0, -3.56],
-      [longL, 0.03, 0, 3.56],
-      [0.03, shortL, -5.46, 0],
-      [0.03, shortL, 5.46, 0],
-    ];
-    for (const [w, d, x, z] of lines) {
-      const g = flatQuad(w, d);
-      addDecal(rigDecals, g, flat(g, x, 0.012, z), decalValues(0xa8a297, 1, false, TEX_NONE));
-    }
-    for (let i = -5; i <= 5; i += 1) {
-      const g = flatQuad(0.38, 0.028);
-      addDecal(rigDecals, g, flat(g, i * 0.95, 0.014, 0), decalValues(0xd8d0c1, 0.24, false, TEX_NONE));
-    }
-    for (const sx of [-1, 1]) {
-      for (const sz of [-1, 1]) {
-        const bx = sx * 5.28;
-        const bz = sz * 3.45;
-        const a = flatQuad(0.5, 0.035);
-        addDecal(rigDecals, a, flat(a, bx - sx * 0.2325, 0.015, bz), decalValues(0xd9d3c8, 0.38, false, TEX_NONE));
-        const b = flatQuad(0.035, 0.465);
-        addDecal(rigDecals, b, flat(b, bx, 0.015, bz - sz * 0.25), decalValues(0xd9d3c8, 0.38, false, TEX_NONE));
-      }
-    }
-    const plateOuter = flatQuad(0.34, 1.85);
-    addDecal(rigDecals, plateOuter, flat(plateOuter, -4.8, 0.014, 0), decalValues(0x28323e, 0.72, false, TEX_NONE));
-    const plateAccent = flatQuad(0.032, 1.72);
-    addDecal(rigDecals, plateAccent, flat(plateAccent, -4.66, 0.0145, 0), decalValues(0xff6738, 0.82, false, TEX_NONE));
-    const plateRule = flatQuad(0.016, 1.72);
-    addDecal(rigDecals, plateRule, flat(plateRule, -4.94, 0.0145, 0), decalValues(0x9fb0c4, 0.55, false, TEX_NONE));
-  }
+  const shakerDiscGeo = trackG(
+    (() => {
+      const d = RIG_SHAKER_DISC_RADIUS_M * 2;
+      const g = new THREE.PlaneGeometry(d, d, 1, 1);
+      g.rotateX(-HALF_PI);
+      return g;
+    })(),
+    'shaker-discs',
+  );
+  const shakerDataArr = new Float32Array(4 * 4);
+  const shakerDataAttr = new THREE.InstancedBufferAttribute(shakerDataArr, 4);
+  shakerDataAttr.setUsage(THREE.DynamicDrawUsage);
+  shakerDiscGeo.setAttribute('iShaker', shakerDataAttr);
 
   const premultBlend = {
     transparent: true,
     depthWrite: false,
+    side: THREE.DoubleSide,
     blending: THREE.CustomBlending,
     blendEquation: THREE.AddEquation,
     blendSrc: THREE.OneFactor,
@@ -597,58 +408,81 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     fog: false,
   } as const;
 
-  const makeRigDecalMaterial = (label: string) => {
-    const m = trackM(new THREE.MeshBasicNodeMaterial(), label);
-    Object.assign(m, premultBlend);
-    m.polygonOffset = true;
-    m.polygonOffsetFactor = -2;
-    m.polygonOffsetUnits = -2;
-    isolateTransparentMrtNormal(m);
-
+  const shakerDiscMat = trackM(new THREE.MeshBasicNodeMaterial(), 'shaker-discs');
+  Object.assign(shakerDiscMat, premultBlend);
+  isolateTransparentMrtNormal(shakerDiscMat);
+  {
     const uvN = uv();
-    const vcol = attribute('color', 'vec3');
-    const dec = attribute('aDecal', 'vec4');
+    const p = uvN.sub(vec2(0.5, 0.5)).mul(2.0);
+    const r = length(p);
+    const rDeriv = max(fwidth(r), float(0.004));
+    const pDeriv = max(fwidth(p), vec2(0.004, 0.004));
+    const sData = attribute('iShaker', 'vec4');
+    const roadYM = sData.x;
+    const isActive = sData.y;
 
-    const sampleRigDecal = Fn(() => {
-      const idx = dec.z;
-      const outSample = vec4(1, 1, 1, 1).toVar();
-      If(idx.greaterThan(0.5), () => {
-        If(idx.lessThan(1.5), () => {
-          if (textures.floor) {
-            outSample.assign(texture(textures.floor, uvN, 0));
-          }
-        }).ElseIf(idx.lessThan(2.5), () => {
-          if (textures.floorGlow) {
-            outSample.assign(texture(textures.floorGlow, uvN, 0));
-          } else {
-            const radial = float(1).sub(smoothstep(0.1, 0.5, length(uvN.sub(vec2(0.5, 0.5)))));
-            outSample.assign(vec4(1, 1, 1, radial));
-          }
-        }).Else(() => {
-          if (textures.baseGauge) {
-            outSample.assign(texture(textures.baseGauge, uvN, 0));
-          } else {
-            outSample.assign(vec4(1, 1, 1, 0));
-          }
-        });
-      });
-      return outSample;
-    });
+    const ringAt = (radius: number, halfWidth: number) =>
+      float(1.0).sub(smoothstep(float(halfWidth), float(halfWidth).add(rDeriv.mul(1.5)), abs(r.sub(float(radius)))));
 
-    const sampled = sampleRigDecal();
-    const alpha = dec.x.mul(sampled.a);
-    m.colorNode = vec4(vcol.mul(sampled.rgb).mul(alpha), alpha.mul(float(1).sub(dec.y)));
-    return m;
+    const outerRing = ringAt(0.94, 0.022);
+    const midRing = ringAt(0.60, 0.012);
+    const innerRing = ringAt(0.24, 0.016);
+
+    const inCrossRange = smoothstep(float(0.26), float(0.30), r).mul(float(1.0).sub(smoothstep(float(0.88), float(0.92), r)));
+    const crossX = float(1.0).sub(smoothstep(float(0.010), float(0.010).add(pDeriv.y.mul(1.4)), abs(p.y)));
+    const crossZ = float(1.0).sub(smoothstep(float(0.010), float(0.010).add(pDeriv.x.mul(1.4)), abs(p.x)));
+    const crossLine = max(crossX, crossZ).mul(inCrossRange).mul(0.75);
+
+    const ang = atan(p.y, p.x);
+    const tickWave = float(1.0).sub(smoothstep(float(0.05), float(0.11), abs(sin(ang.mul(6.0)))));
+    const inTickBand = smoothstep(float(0.78), float(0.81), r).mul(float(1.0).sub(smoothstep(float(0.90), float(0.92), r)));
+    const ticks = tickWave.mul(inTickBand).mul(0.65);
+
+    const discMask = float(1.0).sub(smoothstep(float(0.95), float(0.99), r));
+    const fillAlpha = discMask.mul(mix(float(0.045), float(0.11), isActive));
+    const wireLine = max(max(outerRing, max(midRing.mul(0.68), innerRing)), max(crossLine, ticks));
+    const wireAlpha = wireLine.mul(mix(float(0.56), float(0.92), isActive));
+
+    const neutralCol = vec3(0.30, 0.85, 0.80);
+    const heaveUpCol = vec3(0.25, 0.94, 0.86);
+    const dipDownCol = vec3(0.98, 0.58, 0.22);
+    const activeCol = select(roadYM.lessThan(float(-0.0005)), dipDownCol, heaveUpCol);
+    const discCol = mix(neutralCol, activeCol, isActive);
+
+    const alpha = tslClamp(max(fillAlpha, wireAlpha), float(0.0), float(0.94)).mul(discMask);
+    shakerDiscMat.colorNode = vec4(discCol.mul(alpha), alpha);
+  }
+
+  const shakerDiscMesh = new THREE.InstancedMesh(shakerDiscGeo, shakerDiscMat, 4);
+  shakerDiscMesh.name = 'venue-shaker-discs';
+  shakerDiscMesh.frustumCulled = false;
+  shakerDiscMesh.castShadow = false;
+  shakerDiscMesh.receiveShadow = false;
+  shakerDiscMesh.renderOrder = 2;
+  shakerDiscMesh.instanceMatrix.setUsage(THREE.DynamicDrawUsage);
+  const shakerMatrices = shakerDiscMesh.instanceMatrix.array as Float32Array;
+  const shakerPadUniforms = [0, 1, 2, 3].map(() => ({ value: new THREE.Vector4(0, RIG_SHAKER_PAD_NOMINAL_Y, 0, 0) }));
+  const defaultDiscCoords: readonly [number, number][] = [
+    [1.7, -0.8],
+    [1.7, 0.8],
+    [-1.7, -0.755],
+    [-1.7, 0.755],
+  ];
+  for (let i = 0; i < 4; i += 1) {
+    const pt = defaultDiscCoords[i]!;
+    writeTRS(shakerMatrices, i, pt[0], RIG_SHAKER_PAD_NOMINAL_Y, pt[1], 0, 0, 0, 1, 1, 1, 1);
+    shakerPadUniforms[i]!.value.set(pt[0], RIG_SHAKER_PAD_NOMINAL_Y, pt[1], 0);
+  }
+  shakerDiscMesh.instanceMatrix.needsUpdate = true;
+  shakerDiscMesh.userData.shakerPadUniforms = shakerPadUniforms;
+  shakerDiscMesh.userData.shakerDiscConfig = {
+    nominalY: RIG_SHAKER_PAD_NOMINAL_Y,
+    minRoadY: RIG_SHAKER_MIN_ROAD_Y,
+    maxRoadY: RIG_SHAKER_MAX_ROAD_Y,
+    radiusM: RIG_SHAKER_DISC_RADIUS_M,
+    translucentWireframe: true,
   };
-
-  const rigDecalMesh = new THREE.Mesh(
-    trackG(mergeParts(rigDecals, decalSpecs, true), 'decals-rig'),
-    makeRigDecalMaterial('decals-rig'),
-  );
-  rigDecalMesh.name = 'venue-decals-rig';
-  rigDecalMesh.renderOrder = -1;
-  rigDecalMesh.frustumCulled = false;
-  rigGroup.add(rigDecalMesh);
+  rigGroup.add(shakerDiscMesh);
 
   interface Overlay {
     mesh: THREE.InstancedMesh;
@@ -659,6 +493,11 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
     colorAttr: THREE.InstancedBufferAttribute;
   }
 
+  const temp: THREE.BufferGeometry[] = [];
+  const mk = <T extends THREE.BufferGeometry>(g: T): T => {
+    temp.push(g);
+    return g;
+  };
   const overlaySpecs: AttrSpec[] = [{ name: 'aKind', size: 1 }];
   const kindPart = (g: THREE.BufferGeometry, kind: number, m?: THREE.Matrix4): MergePart => ({
     geo: mk(g),
@@ -747,10 +586,10 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
 
   const LOAD_HEAD = 0.115;
   const loadInstances: Array<{ kind: number; color: number; opacity: number; additive?: boolean }> = [];
-  for (let i = 0; i < 4; i += 1) loadInstances.push({ kind: 0, color: 0x4be5d5, opacity: 0.82 });
-  for (let i = 0; i < 4; i += 1) loadInstances.push({ kind: 1, color: 0x4be5d5, opacity: 0.82 });
-  for (let i = 0; i < 4; i += 1) loadInstances.push({ kind: 2, color: 0x45d9c8, opacity: 0.22, additive: true });
-  for (let i = 0; i < 4; i += 1) loadInstances.push({ kind: 3, color: 0x45d9c8, opacity: 0.3 });
+  for (let i = 0; i < 4; i += 1) loadInstances.push({ kind: 0, color: 0x4be5d5, opacity: 0.84 });
+  for (let i = 0; i < 4; i += 1) loadInstances.push({ kind: 1, color: 0x4be5d5, opacity: 0.84 });
+  for (let i = 0; i < 4; i += 1) loadInstances.push({ kind: 2, color: 0x45d9c8, opacity: 0.24, additive: true });
+  for (let i = 0; i < 4; i += 1) loadInstances.push({ kind: 3, color: 0x45d9c8, opacity: 0.34 });
   const leaderGeo = new THREE.PlaneGeometry(1, 0.012);
   leaderGeo.rotateX(-HALF_PI);
   leaderGeo.translate(0.5, 0, 0);
@@ -769,7 +608,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
 
   const TIRE_HEAD = 0.105;
   const tireInstances: Array<{ kind: number; color: number; opacity: number }> = [];
-  for (let i = 0; i < 8; i += 1) tireInstances.push({ kind: i < 4 ? 0 : 1, color: 0xffc873, opacity: 0.88 });
+  for (let i = 0; i < 8; i += 1) tireInstances.push({ kind: i < 4 ? 0 : 1, color: 0xffc873, opacity: 0.9 });
   const tires = makeOverlay(
     'venue-tireForces',
     [kindPart(arrowShaft(0.014, 0.014 * 0.82), 0), kindPart(arrowHead(0.014, TIRE_HEAD), 1)],
@@ -859,11 +698,8 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       applyVisibility();
     },
 
-    applyFrame(core, extension, spec) {
+    applyFrame(core, extension, dims) {
       if (disposed) return;
-      const bx = core[O_BODY_POS]!;
-      const by = core[O_BODY_POS + 1]!;
-      const bz = core[O_BODY_POS + 2]!;
       const qw = core[O_BODY_QUAT]!;
       const qx = core[O_BODY_QUAT + 1]!;
       const qy = core[O_BODY_QUAT + 2]!;
@@ -871,9 +707,12 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       const yaw = Math.atan2(2 * (qw * qy - qx * qz), 1 - 2 * (qy * qy + qz * qz)) || 0;
       const sy = Math.sin(yaw);
       const cy = Math.cos(yaw);
-      void bx;
-      void by;
-      void bz;
+
+      const tf = dims && Number.isFinite(dims.trackFront) ? dims.trackFront : 1.6;
+      const tr = dims && Number.isFinite(dims.trackRear) ? dims.trackRear : 1.51;
+      const wb = dims && typeof dims.wheelbase === 'number' && Number.isFinite(dims.wheelbase) ? dims.wheelbase : 3.4;
+      const xF = dims && typeof dims.frontAxleX === 'number' && Number.isFinite(dims.frontAxleX) ? dims.frontAxleX : wb * 0.5;
+      const xR = dims && typeof dims.rearAxleX === 'number' && Number.isFinite(dims.rearAxleX) ? dims.rearAxleX : -wb * 0.5;
 
       let sumLoad = 0;
       for (let i = 0; i < 4; i += 1) {
@@ -890,27 +729,38 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       );
 
       for (let i = 0; i < 4; i += 1) {
+        const rawCx = core[O_CONTACT + 3 * i]!;
+        const rawCy = core[O_CONTACT + 3 * i + 1]!;
+        const rawCz = core[O_CONTACT + 3 * i + 2]!;
+        const hasContactXZ =
+          Number.isFinite(rawCx) &&
+          Number.isFinite(rawCz) &&
+          (Math.abs(rawCx) + Math.abs(rawCz) > 1e-6);
+        const front = i < 2;
+        const zSign = i % 2 === 0 ? -1 : 1;
+        const cx = hasContactXZ ? rawCx : (front ? xF : xR);
+        const cz = hasContactXZ ? rawCz : zSign * 0.5 * (front ? tf : tr);
         const rawRoadUMm = extension[E_ROAD_U + i];
         const hasRoadU = typeof rawRoadUMm === 'number' && Number.isFinite(rawRoadUMm);
         const roadU = hasRoadU ? rawRoadUMm : 0;
-        const pad = uPad[i]!.value as THREE.Vector4;
-        if (Math.abs(roadU) > PAD_MIN_ROAD_U_MM) {
-          const cx = core[O_CONTACT + 3 * i]!;
-          const cyy = core[O_CONTACT + 3 * i + 1]!;
-          const cz = core[O_CONTACT + 3 * i + 2]!;
-          const roadY = hasRoadU ? roadU * 0.001 : Number.isFinite(cyy) ? cyy : 0;
-          const clampedRoadY = clamp(roadY, RIG_SHAKER_MIN_ROAD_Y, RIG_SHAKER_MAX_ROAD_Y);
-          pad.set(cx, RIG_SHAKER_PAD_NOMINAL_Y + clampedRoadY, cz, 1);
-        } else {
-          pad.set(0, 0, 0, 0);
-        }
+        const roadY = hasRoadU ? roadU * 0.001 : Number.isFinite(rawCy) ? rawCy : 0;
+        const clampedRoadY = clampNum(roadY, RIG_SHAKER_MIN_ROAD_Y, RIG_SHAKER_MAX_ROAD_Y);
+        const activeFlag = Math.abs(roadU) > PAD_MIN_ROAD_U_MM ? 1 : 0;
+        const discY = RIG_SHAKER_PAD_NOMINAL_Y + clampedRoadY;
+
+        writeTRS(shakerMatrices, i, cx, discY, cz, 0, 0, 0, 1, 1, 1, 1);
+        shakerPadUniforms[i]!.value.set(cx, discY, cz, activeFlag);
+        shakerDataArr[i * 4] = clampedRoadY;
+        shakerDataArr[i * 4 + 1] = activeFlag;
+        shakerDataArr[i * 4 + 2] = clampNum((core[O_LOAD + i] ?? 0) / maxLoad, 0, 1);
+        shakerDataArr[i * 4 + 3] = 0;
       }
+      shakerDiscMesh.instanceMatrix.needsUpdate = true;
+      shakerDataAttr.needsUpdate = true;
 
       if (showLoads) {
         const m = loads.matrices;
         const d = loads.data;
-        const tf = spec ? spec.trackFront : 1.5;
-        const tr = spec ? spec.trackRear : 1.5;
         for (let i = 0; i < 4; i += 1) {
           const cx = core[O_CONTACT + 3 * i]!;
           const rawRoadUMm = extension[E_ROAD_U + i];
@@ -929,28 +779,28 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
           const fore = front ? 0.24 : -0.24;
           const ax = cx + cy * fore + sy * outward;
           const az = cz - sy * fore + cy * outward;
-          const hueScale = clamp(load / maxLoad, 0, 1);
+          const hueScale = clampNum(load / maxLoad, 0, 1);
           if (load > 0.5) {
-            const h = clamp((load / avgCorner) * LOAD_ARROW_REF_HEIGHT, 0, LOAD_ARROW_MAX_HEIGHT);
+            const h = clampNum((load / avgCorner) * LOAD_ARROW_REF_HEIGHT, 0, LOAD_ARROW_MAX_HEIGHT);
             const shaftLen = Math.max(0.02, h - LOAD_HEAD);
-            writeTRS(m, i, ax, 0.035 + roadY, az, 0, 0, 0, 1, 1, shaftLen, 1);
-            writeTRS(m, 4 + i, ax, 0.035 + roadY + shaftLen, az, 0, 0, 0, 1, 1, 1, 1);
+            writeTRS(m, i, ax, 0.014 + roadY, az, 0, 0, 0, 1, 1, shaftLen, 1);
+            writeTRS(m, 4 + i, ax, 0.014 + roadY + shaftLen, az, 0, 0, 0, 1, 1, 1, 1);
           } else {
             writeHidden(m, i);
             writeHidden(m, 4 + i);
           }
-          writeTRS(m, 8 + i, cx, 0.018 + roadY, cz, 0, 0, 0, 1, 1, 1, 1);
-          d[(8 + i) * 4 + 1] = 0.12 + 0.24 * hueScale;
+          writeTRS(m, 8 + i, cx, 0.005 + roadY, cz, 0, 0, 0, 1, 1, 1, 1);
+          d[(8 + i) * 4 + 1] = 0.14 + 0.24 * hueScale;
           const dx = ax - cx;
           const dz = az - cz;
           const len = Math.hypot(dx, dz);
           if (len > 1e-5) {
             const th = Math.atan2(-dz, dx) * 0.5;
-            writeTRS(m, 12 + i, cx, 0.017 + roadY, cz, 0, Math.sin(th), 0, Math.cos(th), len, 1, 1);
+            writeTRS(m, 12 + i, cx, 0.005 + roadY, cz, 0, Math.sin(th), 0, Math.cos(th), len, 1, 1);
           } else {
             writeHidden(m, 12 + i);
           }
-          d[(12 + i) * 4 + 1] = 0.18 + 0.18 * hueScale;
+          d[(12 + i) * 4 + 1] = 0.2 + 0.18 * hueScale;
         }
         loads.mesh.instanceMatrix.needsUpdate = true;
         loads.dataAttr.needsUpdate = true;
@@ -1001,7 +851,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
           const mag = Math.hypot(fx, fy);
           const load = core[O_LOAD + i]!;
           if (mag > 25 && load > 0.5) {
-            const len = clamp((mag / avgCorner) * 0.52, 0.14, 1.45);
+            const len = clampNum((mag / avgCorner) * 0.52, 0.14, 1.45);
             const shaftLen = Math.max(0.03, len - TIRE_HEAD);
             const dx = vx / mag;
             const dz = vz / mag;
@@ -1017,8 +867,8 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
             const cz = core[O_CONTACT + 3 * i + 2]!;
             const qxx = dz * SQRT_HALF;
             const qzz = -dx * SQRT_HALF;
-            writeTRS(m, i, cx, 0.032 + roadY, cz, qxx, 0, qzz, SQRT_HALF, 1, shaftLen, 1);
-            writeTRS(m, 4 + i, cx + dx * shaftLen, 0.032 + roadY, cz + dz * shaftLen, qxx, 0, qzz, SQRT_HALF, 1, 1, 1);
+            writeTRS(m, i, cx, 0.016 + roadY, cz, qxx, 0, qzz, SQRT_HALF, 1, shaftLen, 1);
+            writeTRS(m, 4 + i, cx + dx * shaftLen, 0.016 + roadY, cz + dz * shaftLen, qxx, 0, qzz, SQRT_HALF, 1, 1, 1);
             const status = core[O_STATUS + i]!;
             const sat = core[O_USAGE + i]! >= 0.85 || status === 2 || status === 3 || status === 4;
             for (let k = 0; k < 2; k += 1) {
@@ -1080,8 +930,8 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         } else {
           writeHidden(m, 2);
         }
-        writeTRS(m, 3, px, py + 0.006, pz, 0, 0, 0, 1, 1, 1, 1);
-        writeTRS(m, 4, px, py + 0.006, pz, 0, 0, 0, 1, 1, 1, 1);
+        writeTRS(m, 3, px, py + 0.004, pz, 0, 0, 0, 1, 1, 1, 1);
+        writeTRS(m, 4, px, py + 0.004, pz, 0, 0, 0, 1, 1, 1, 1);
         cg.mesh.instanceMatrix.needsUpdate = true;
       }
 
@@ -1094,7 +944,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         writeTRS(m, 1, ax, ay, az, 0, 0, 0, 1, 1, 1, 1);
         const downforce = core[O_DOWNFORCE]!;
         if (downforce > 15) {
-          const len = clamp((downforce / Math.max(sumLoad, 1)) * 0.72, 0.22, 1.55);
+          const len = clampNum((downforce / Math.max(sumLoad, 1)) * 0.72, 0.22, 1.55);
           const shaftLen = Math.max(0.04, len - AERO_HEAD);
           const topY = ay + len + 0.62;
           writeTRS(m, 2, ax, topY, az, 1, 0, 0, 0, 1, shaftLen, 1);
@@ -1118,8 +968,8 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       const overlays = [loads.mesh, tires.mesh, cg.mesh, aero.mesh];
       const overlaysMax = overlays.reduce((n, m) => n + meshDraws(m), 0);
       const breakdown: Record<string, number> = {
-        'venue-lit': meshDraws(litMesh),
-        'venue-decals-rig': meshDraws(rigDecalMesh),
+        'venue-grid-datum': meshDraws(gridDatumMesh),
+        'venue-shaker-discs': meshDraws(shakerDiscMesh),
         'venue-loads': meshDraws(loads.mesh),
         'venue-tireForces': meshDraws(tires.mesh),
         'venue-cg': meshDraws(cg.mesh),
@@ -1128,7 +978,6 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
       const rigTotal = countGroup(rigGroup) + overlaysMax;
       return {
         rig: rigTotal,
-        provingGround: rigTotal,
         overlaysMax,
         breakdown,
       };
@@ -1147,6 +996,7 @@ export function createVenue(opts: CreateVenueOptions): VenueHandle {
         if (lifecycle && lifecycle.disposeResource(r)) return;
         r.dispose();
       };
+      shakerDiscMesh.dispose();
       loads.mesh.dispose();
       tires.mesh.dispose();
       cg.mesh.dispose();

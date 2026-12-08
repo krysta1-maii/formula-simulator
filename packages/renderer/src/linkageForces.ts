@@ -1,5 +1,9 @@
 import { Matrix4, Quaternion, Vector3 } from 'three/webgpu';
-import { CORE_FRAME_OFFSETS } from '@fs01/protocol';
+import {
+  CORE_FRAME_OFFSETS,
+  type CompiledCornerHardpointsV1,
+  type TrackGeometrySnapshot,
+} from '@fs01/protocol';
 
 export const LINKAGE_ROD_NAMES = Object.freeze([
   'lowerFront',
@@ -39,6 +43,7 @@ export const LINKAGE_COLOR_FULL_SCALE_N = 6500;
 
 const COMPRESSION_RED_RGB: readonly [number, number, number] = [0.95, 0.045, 0.03];
 const NEUTRAL_SLATE_RGB: readonly [number, number, number] = [0.16, 0.19, 0.24];
+const AXIS_X = new Vector3(1, 0, 0);
 const TENSION_BLUE_RGB: readonly [number, number, number] = [0.03, 0.26, 0.96];
 
 const O_BODY_QUAT = CORE_FRAME_OFFSETS.body_quat;
@@ -459,5 +464,80 @@ export class LinkageForceSolver {
     ep.longForceChassis.copy(this.longForceRoad).applyQuaternion(this.invBodyQuat);
 
     return this.solveCorner(ep, this.results[cornerIndex]);
+  }
+
+  solveStaticCornerFromSnapshot(
+    snapshot: TrackGeometrySnapshot,
+    cornerIndex: 0 | 1 | 2 | 3,
+    forceChassis: Vector3,
+    out?: CornerLinkageForces,
+    contactChassis?: Vector3,
+    longForceChassis?: Vector3,
+    rawTireFxN = 0,
+  ): CornerLinkageForces {
+    const corner: CompiledCornerHardpointsV1 = snapshot.corners[cornerIndex];
+    const ep = this.scratchEndpoints as {
+      front: boolean;
+      bodyPoints: [Vector3, Vector3, Vector3, Vector3, Vector3, Vector3];
+      uprightPoints: [Vector3, Vector3, Vector3, Vector3, Vector3, Vector3];
+      hubChassis: Vector3;
+      contactChassis: Vector3;
+      spinAxisChassis: Vector3;
+      forceChassis: Vector3;
+      longForceChassis: Vector3;
+      rawTireFxN: number;
+    };
+    ep.front = corner.front;
+
+    ep.bodyPoints[0].set(corner.lowerFrontInner[0], corner.lowerFrontInner[1], corner.lowerFrontInner[2]);
+    ep.bodyPoints[1].set(corner.lowerRearInner[0], corner.lowerRearInner[1], corner.lowerRearInner[2]);
+    ep.bodyPoints[2].set(corner.upperFrontInner[0], corner.upperFrontInner[1], corner.upperFrontInner[2]);
+    ep.bodyPoints[3].set(corner.upperRearInner[0], corner.upperRearInner[1], corner.upperRearInner[2]);
+    const cAng = Math.cos(corner.rockerBaseAngleRad);
+    const sAng = Math.sin(corner.rockerBaseAngleRad);
+    ep.bodyPoints[4].set(
+      corner.rockerPivot[0] + corner.rockerPushArm[0] * cAng - corner.rockerPushArm[1] * sAng,
+      corner.rockerPivot[1] + corner.rockerPushArm[0] * sAng + corner.rockerPushArm[1] * cAng,
+      corner.rockerPivot[2] + corner.rockerPushArm[2],
+    );
+    ep.bodyPoints[5].set(corner.tieRodInner[0], corner.tieRodInner[1], corner.tieRodInner[2]);
+
+    this.wheelQuat.setFromAxisAngle(AXIS_X, corner.staticCamberRad);
+    ep.hubChassis.set(corner.restHubCenter[0], corner.restHubCenter[1], corner.restHubCenter[2]);
+
+    ep.uprightPoints[0]
+      .set(corner.lowerBallJoint[0], corner.lowerBallJoint[1], corner.lowerBallJoint[2])
+      .applyQuaternion(this.wheelQuat)
+      .add(ep.hubChassis);
+    ep.uprightPoints[1].copy(ep.uprightPoints[0]);
+    ep.uprightPoints[2]
+      .set(corner.upperBallJoint[0], corner.upperBallJoint[1], corner.upperBallJoint[2])
+      .applyQuaternion(this.wheelQuat)
+      .add(ep.hubChassis);
+    ep.uprightPoints[3].copy(ep.uprightPoints[2]);
+    ep.uprightPoints[4]
+      .set(corner.rodOuterMount[0], corner.rodOuterMount[1], corner.rodOuterMount[2])
+      .applyQuaternion(this.wheelQuat)
+      .add(ep.hubChassis);
+    ep.uprightPoints[5]
+      .set(corner.tieRodBallJoint[0], corner.tieRodBallJoint[1], corner.tieRodBallJoint[2])
+      .applyQuaternion(this.wheelQuat)
+      .add(ep.hubChassis);
+
+    if (contactChassis) {
+      ep.contactChassis.copy(contactChassis);
+    } else {
+      ep.contactChassis.set(corner.restHubCenter[0], 0, corner.restHubCenter[2]);
+    }
+    ep.spinAxisChassis.set(0, 0, 1).applyQuaternion(this.wheelQuat).normalize();
+    ep.forceChassis.copy(forceChassis);
+    if (longForceChassis) {
+      ep.longForceChassis.copy(longForceChassis);
+    } else {
+      ep.longForceChassis.set(rawTireFxN, 0, 0);
+    }
+    ep.rawTireFxN = rawTireFxN;
+
+    return this.solveCorner(ep, out ?? this.results[cornerIndex]);
   }
 }

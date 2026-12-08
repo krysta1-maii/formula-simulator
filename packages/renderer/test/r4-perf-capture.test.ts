@@ -5,10 +5,10 @@ import * as THREE from 'three/webgpu';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  DEFAULT_RIG_CONFIG,
   EXPECTED_TEXTURE_NAMES,
   FS01Renderer,
   RendererEngine,
+  createDefaultTrackGeometrySnapshot,
   createLifecycleTracker,
   createStudioEnvDataTexture,
   decompressGzipBytes,
@@ -285,18 +285,18 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
     expect(engine.getViewportSize()).toEqual({ width: 1280, height: 720 });
     expect(engine.getLastFrameStats().backend).toBe('webgl2');
 
-    engine.cameraController.setPreset('threeQuarter', { immediate: true });
+    engine.cameraController.driveToAnchor('threeQuarter', { immediate: true });
     engine.cameraController.update(0);
     const snap = engine.cameraController.getSnapshot();
     const out: ProjectedScreenPoint = { x: -1, y: -1, z: -1, visible: false };
-    const projected = engine.projectWorldToScreen(snap.target, out);
+    const projected = engine.projectWorldToScreen(snap.current.target, out);
     expect(projected).toBe(out);
     expect(projected.visible).toBe(true);
     expect(projected.x).toBeCloseTo(640, 0);
     expect(projected.y).toBeCloseTo(360, 0);
 
     const camPos = snap.position;
-    const camTarget = snap.target;
+    const camTarget = snap.current.target;
     const behindPoint: readonly [number, number, number] = [
       camPos[0] + (camPos[0] - camTarget[0]) * 2,
       camPos[1] + (camPos[1] - camTarget[1]) * 2,
@@ -314,17 +314,20 @@ describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', 
     const cam = engine.getCamera();
     cam.coordinateSystem = THREE.WebGPUCoordinateSystem;
     cam.updateProjectionMatrix();
-    const gpuProjected = projectWorldPointToScreen(snap.target, cam, 1280, 720, out);
+    const gpuProjected = projectWorldPointToScreen(snap.current.target, cam, 1280, 720, out);
     expect(gpuProjected.visible).toBe(true);
     expect(gpuProjected.z).toBeGreaterThanOrEqual(0);
     expect(gpuProjected.z).toBeLessThanOrEqual(1);
     expect(projectWorldPointToScreen(behindPoint, cam, 1280, 720, out).visible).toBe(false);
 
-    await engine.renderFrame(null, 0, DEFAULT_RIG_CONFIG);
+    const baseGeom = createDefaultTrackGeometrySnapshot();
+    await engine.renderFrame(null, 0, { trackGeometry: baseGeom });
     const flatFront = engine.projectRoadToScreen([1.7, 0.355, 0]);
     await engine.renderFrame(null, 0, {
-      ...DEFAULT_RIG_CONFIG,
-      condition: { ...DEFAULT_RIG_CONFIG.condition, slope: 12 },
+      trackGeometry: {
+        ...baseGeom,
+        slopeDeg: 12,
+      },
     });
     const slopedFront = engine.projectRoadToScreen([1.7, 0.355, 0]);
     expect(slopedFront.visible).toBe(true);
