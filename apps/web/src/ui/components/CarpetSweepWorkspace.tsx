@@ -1,18 +1,48 @@
-import { For, Show, onCleanup, onMount } from 'solid-js';
+import { For, Show, createMemo, onCleanup, onMount } from 'solid-js';
 import type { NumericSetupPath } from '@fs01/protocol';
+import type { CarpetColormapId, CarpetMetricId } from '../../domain/ports/viewport';
 import {
-  buildColormapCssGradient,
-  type CarpetColormapId,
-  type CarpetMetricId,
-} from '@fs01/oscilloscope';
-import {
-  SWEEP_AXIS_BY_PATH,
   SWEEP_MANEUVER_BY_ID,
   type SweepGridPreset,
   type SweepManeuverPresetId,
 } from '../../domain/sweep/catalog';
 import { needsSweepForwardSpeedWarning } from '../../domain/rules';
-import { useExcitationTabs, useWorkstation } from '../../domain/workstation';
+import { usePhysics, useSweep, useWorkstation } from '../../domain/workstation';
+
+const VIRIDIS_STOPS: readonly (readonly [number, number, number])[] = Object.freeze([
+  [68, 1, 84],
+  [72, 36, 117],
+  [65, 68, 135],
+  [53, 95, 141],
+  [42, 120, 142],
+  [33, 145, 140],
+  [34, 168, 132],
+  [68, 191, 112],
+  [122, 209, 81],
+  [189, 223, 38],
+  [253, 231, 37],
+]);
+
+const TURBO_STOPS: readonly (readonly [number, number, number])[] = Object.freeze([
+  [48, 18, 59],
+  [70, 62, 159],
+  [62, 123, 235],
+  [30, 181, 227],
+  [46, 219, 163],
+  [125, 242, 87],
+  [206, 234, 50],
+  [251, 186, 55],
+  [247, 112, 29],
+  [209, 47, 6],
+  [122, 4, 3],
+]);
+
+function buildColormapCssGradient(colormap: CarpetColormapId, direction = 'to right'): string {
+  const stops = colormap === 'turbo' ? TURBO_STOPS : VIRIDIS_STOPS;
+  const last = stops.length - 1;
+  const entries = stops.map(([r, g, b], idx) => `rgb(${r}, ${g}, ${b}) ${Math.round((idx / last) * 100)}%`);
+  return `linear-gradient(${direction}, ${entries.join(', ')})`;
+}
 
 function fmtNum(val: number | null | undefined, digits = 2): string {
   if (val === null || val === undefined || !Number.isFinite(val)) return '—';
@@ -23,8 +53,8 @@ function fmtNum(val: number | null | undefined, digits = 2): string {
 
 export function CarpetSweepWorkspace() {
   const store = useWorkstation();
-  const exc = useExcitationTabs();
-  const sw = store.sweep;
+  const physics = usePhysics();
+  const sw = useSweep();
   let canvasRef: HTMLCanvasElement | undefined;
 
   onMount(() => {
@@ -33,23 +63,29 @@ export function CarpetSweepWorkspace() {
     onCleanup(dispose);
   });
 
-  const draftXAxisMeta = () => sw.axes.find((a) => a.path === sw.xAxisPath()) ?? sw.axes[0]!;
-  const draftYAxisMeta = () => sw.axes.find((a) => a.path === sw.yAxisPath()) ?? sw.axes[1]!;
+  const xAxisMeta = createMemo(
+    () => sw.axesCatalog.find((a) => a.path === sw.xAxisPath()) ?? sw.axesCatalog[0]!,
+  );
+  const yAxisMeta = createMemo(
+    () => sw.axesCatalog.find((a) => a.path === sw.yAxisPath()) ?? sw.axesCatalog[1]!,
+  );
 
-  const plotXAxisMeta = () => {
-    const path = sw.viewport()?.xAxis.path as NumericSetupPath | undefined;
-    return (path && SWEEP_AXIS_BY_PATH[path]) || draftXAxisMeta();
-  };
-  const plotYAxisMeta = () => {
-    const path = sw.viewport()?.yAxis.path as NumericSetupPath | undefined;
-    return (path && SWEEP_AXIS_BY_PATH[path]) || draftYAxisMeta();
-  };
-
-  const activeMetricMeta = () => sw.metrics.find((m) => m.id === sw.metricId()) ?? sw.metrics[0]!;
-  const activeManeuverMeta = () => SWEEP_MANEUVER_BY_ID[sw.maneuverId()];
-  const showSpeedWarning = () => needsSweepForwardSpeedWarning(activeManeuverMeta(), exc.condition());
+  const activeMetricMeta = createMemo(
+    () => sw.metricCatalog[sw.metricId()] ?? sw.metricCatalog.cplvN,
+  );
+  const activeManeuverMeta = createMemo(() => SWEEP_MANEUVER_BY_ID[sw.maneuverId()]);
+  const showSpeedWarning = createMemo(() =>
+    needsSweepForwardSpeedWarning(activeManeuverMeta(), physics.boundary()),
+  );
   const isRunning = () => sw.status() === 'running';
-  const activeCell = () => sw.hoveredCell() ?? sw.selectedCell();
+
+  const selectedCellInfo = createMemo(() => {
+    const sel = sw.selectedCell();
+    if (!sel) return null;
+    return sw.getCellInfo(sel.ix, sel.iy);
+  });
+
+  const activeCell = createMemo(() => sw.hoverCell() ?? selectedCellInfo());
 
   const progressPct = () => {
     const tot = sw.totalCells();
@@ -62,11 +98,11 @@ export function CarpetSweepWorkspace() {
       case 'running':
         return `计算中 ${sw.completedCells()} / ${sw.totalCells()} (${progressPct().toFixed(0)}%)`;
       case 'completed':
-        return `完成 ${sw.completedCells()} / ${sw.totalCells()} · ${sw.elapsedMs().toFixed(0)} ms`;
+        return `完成 ${sw.completedCells()} / ${sw.totalCells()} · ${sw.elapsedMs().toFixed(0)} ms${sw.stale() ? ' · 已过期' : ''}`;
       case 'cancelled':
         return `已取消 (${sw.completedCells()} / ${sw.totalCells()})`;
       case 'error':
-        return '执行异常';
+        return sw.errorMessage() ? `异常：${sw.errorMessage()}` : '执行异常';
       default:
         return '就绪 · 点击「开始扫掠」';
     }
@@ -77,7 +113,7 @@ export function CarpetSweepWorkspace() {
       <div class="hm-sidebar">
         <div class="hm-title">
           <span>双参扫掠热力图室 · Carpet Sweep</span>
-          <Show when={sw.isNativeBackend()}>
+          <Show when={sw.hasNativeSweep}>
             <span class="mono" style={{ 'font-size': '9.5px', color: 'var(--emerald)' }}>
               rayon
             </span>
@@ -87,7 +123,7 @@ export function CarpetSweepWorkspace() {
         <div class="hm-field">
           <div class="hm-label">
             <span>X 调校轴</span>
-            <span class="mono">{draftXAxisMeta().unit || '数值'}</span>
+            <span class="mono">{xAxisMeta().unit || '数值'}</span>
           </div>
           <select
             id="sweepAxisX"
@@ -96,7 +132,7 @@ export function CarpetSweepWorkspace() {
             disabled={isRunning()}
             onChange={(e) => sw.setXAxis(e.currentTarget.value as NumericSetupPath)}
           >
-            <For each={sw.axes}>
+            <For each={sw.axesCatalog}>
               {(axis) => (
                 <option value={axis.path}>
                   {axis.label} {axis.unit ? `(${axis.unit})` : ''}
@@ -110,9 +146,9 @@ export function CarpetSweepWorkspace() {
               type="number"
               class="hm-num-input"
               aria-label="X 轴最小值"
-              min={draftXAxisMeta().min}
-              max={draftXAxisMeta().max}
-              step={draftXAxisMeta().step}
+              min={xAxisMeta().min}
+              max={xAxisMeta().max}
+              step={xAxisMeta().step}
               value={sw.xMin()}
               disabled={isRunning()}
               onChange={(e) => {
@@ -125,9 +161,9 @@ export function CarpetSweepWorkspace() {
               type="number"
               class="hm-num-input"
               aria-label="X 轴最大值"
-              min={draftXAxisMeta().min}
-              max={draftXAxisMeta().max}
-              step={draftXAxisMeta().step}
+              min={xAxisMeta().min}
+              max={xAxisMeta().max}
+              step={xAxisMeta().step}
               value={sw.xMax()}
               disabled={isRunning()}
               onChange={(e) => {
@@ -141,7 +177,7 @@ export function CarpetSweepWorkspace() {
         <div class="hm-field">
           <div class="hm-label">
             <span>Y 调校轴</span>
-            <span class="mono">{draftYAxisMeta().unit || '数值'}</span>
+            <span class="mono">{yAxisMeta().unit || '数值'}</span>
           </div>
           <select
             id="sweepAxisY"
@@ -150,7 +186,7 @@ export function CarpetSweepWorkspace() {
             disabled={isRunning()}
             onChange={(e) => sw.setYAxis(e.currentTarget.value as NumericSetupPath)}
           >
-            <For each={sw.axes}>
+            <For each={sw.axesCatalog}>
               {(axis) => (
                 <option value={axis.path}>
                   {axis.label} {axis.unit ? `(${axis.unit})` : ''}
@@ -164,9 +200,9 @@ export function CarpetSweepWorkspace() {
               type="number"
               class="hm-num-input"
               aria-label="Y 轴最小值"
-              min={draftYAxisMeta().min}
-              max={draftYAxisMeta().max}
-              step={draftYAxisMeta().step}
+              min={yAxisMeta().min}
+              max={yAxisMeta().max}
+              step={yAxisMeta().step}
               value={sw.yMin()}
               disabled={isRunning()}
               onChange={(e) => {
@@ -179,9 +215,9 @@ export function CarpetSweepWorkspace() {
               type="number"
               class="hm-num-input"
               aria-label="Y 轴最大值"
-              min={draftYAxisMeta().min}
-              max={draftYAxisMeta().max}
-              step={draftYAxisMeta().step}
+              min={yAxisMeta().min}
+              max={yAxisMeta().max}
+              step={yAxisMeta().step}
               value={sw.yMax()}
               disabled={isRunning()}
               onChange={(e) => {
@@ -211,14 +247,14 @@ export function CarpetSweepWorkspace() {
 
         <Show when={showSpeedWarning()}>
           <div class="hm-warn">
-            提示：当前初始车速为 0 km/h，建议先在激励编排栏设定初速后再执行机动扫掠。
+            提示：当前初始车速为 0 km/h，机动扫掠将使用预设初速覆盖，或先在激励编排栏设定初速。
           </div>
         </Show>
 
         <div class="hm-field">
           <div class="hm-label">
             <span>网格密度</span>
-            <span class="mono">{sw.gridSize()}</span>
+            <span class="mono">{sw.gridPresetId()}</span>
           </div>
           <div class="seg-selector">
             <For each={sw.gridPresets}>
@@ -226,7 +262,7 @@ export function CarpetSweepWorkspace() {
                 <button
                   type="button"
                   style={{ flex: 1 }}
-                  class={sw.gridSize() === preset.id ? 'seg-btn active' : 'seg-btn'}
+                  class={sw.gridPresetId() === preset.id ? 'seg-btn active' : 'seg-btn'}
                   disabled={isRunning()}
                   onClick={() => sw.setGridSize(preset.id)}
                 >
@@ -248,8 +284,11 @@ export function CarpetSweepWorkspace() {
             value={sw.metricId()}
             onChange={(e) => sw.setMetric(e.currentTarget.value as CarpetMetricId)}
           >
-            <For each={sw.metrics}>
-              {(m) => <option value={m.id}>{m.label}</option>}
+            <For each={sw.metricIds}>
+              {(id) => {
+                const m = sw.metricCatalog[id];
+                return <option value={id}>{m.label}</option>;
+              }}
             </For>
           </select>
         </div>
@@ -275,7 +314,7 @@ export function CarpetSweepWorkspace() {
         </div>
 
         <div class="kv-cell" style={{ border: '1px solid var(--border)' }}>
-          <div class="kv-k">状态 · 修订 {store.revisions().geometryRevision}/{store.revisions().setupRevision}</div>
+          <div class="kv-k">状态 · Epoch #{physics.episodeEpoch()}</div>
           <div class="kv-v" id="sweepStatusText">{statusText()}</div>
           <div class="hm-progress" style={{ 'margin-top': '5px' }}>
             <div class="hm-progress-fill" style={{ width: `${progressPct().toFixed(1)}%` }} />
@@ -311,10 +350,10 @@ export function CarpetSweepWorkspace() {
             id="btnSweepExportParquet"
             type="button"
             class="act-btn mono"
-            disabled={sw.status() !== 'completed' || !sw.getCompletedResult()}
+            disabled={!sw.hasNativeSweep || !sw.hasResult() || sw.exportingParquet() || sw.status() !== 'completed'}
             onClick={() => void sw.exportParquet()}
           >
-            Parquet
+            {sw.exportingParquet() ? '导出中…' : 'Parquet'}
           </button>
         </div>
 
@@ -332,20 +371,20 @@ export function CarpetSweepWorkspace() {
       <div class="hm-stage">
         <div class="hm-stage-head">
           <span style={{ 'font-weight': 600 }}>
-            {plotXAxisMeta().label} × {plotYAxisMeta().label} · {activeMetricMeta().label}
+            {xAxisMeta().label} × {yAxisMeta().label} · {activeMetricMeta().label}
           </span>
-          <Show when={sw.selectedCell()}>
+          <Show when={selectedCellInfo()}>
             {(cell) => (
               <button
                 id="btnSweepApplyCell"
                 type="button"
                 class="btn-primary-sq"
-                disabled={sw.applying()}
+                disabled={sw.applyingCell()}
                 onClick={() => void sw.applyCell(cell().ix, cell().iy)}
               >
-                {sw.applying()
+                {sw.applyingCell()
                   ? '应用中…'
-                  : `应用该格 (${fmtNum(cell().xValue, 1)}, ${fmtNum(cell().yValue, 1)})`}
+                  : `应用该格 (${fmtNum(cell().xValue, xAxisMeta().precision)}, ${fmtNum(cell().yValue, yAxisMeta().precision)})`}
               </button>
             )}
           </Show>
@@ -363,22 +402,22 @@ export function CarpetSweepWorkspace() {
             >
               {(cell) => (
                 <span>
-                  X={fmtNum(cell().xValue, 2)} {plotXAxisMeta().unit} · Y={fmtNum(cell().yValue, 2)}{' '}
-                  {plotYAxisMeta().unit} →{' '}
+                  X={fmtNum(cell().xValue, xAxisMeta().precision)} {xAxisMeta().unit} · Y=
+                  {fmtNum(cell().yValue, yAxisMeta().precision)} {yAxisMeta().unit} →{' '}
                   <b style={{ color: 'var(--amber)' }}>
-                    {fmtNum(cell().metricValue, 2)} {activeMetricMeta().unit}
+                    {fmtNum(cell().value, activeMetricMeta().precision)} {activeMetricMeta().unit}
                   </b>
                 </span>
               )}
             </Show>
           </div>
           <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
-            <span>{fmtNum(sw.viewport()?.valueMin)}</span>
+            <span>{fmtNum(sw.viewport()?.minVal, activeMetricMeta().precision)}</span>
             <div
               class="hm-colorbar"
-              style={{ background: buildColormapCssGradient(sw.colormap()) }}
+              style={{ background: buildColormapCssGradient(sw.colormap(), 'to right') }}
             />
-            <span>{fmtNum(sw.viewport()?.valueMax)}</span>
+            <span>{fmtNum(sw.viewport()?.maxVal, activeMetricMeta().precision)}</span>
           </div>
         </div>
       </div>

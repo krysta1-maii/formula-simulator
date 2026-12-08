@@ -83,22 +83,23 @@ export const STATIC_READOUT_PARAM_IDS: readonly ParamSliderId[] = Object.freeze(
   'frontWeightPct',
   'aeroBalance',
   'aeroLevel',
-  'arbFront',
-  'arbRear',
+  'arbRateF',
+  'arbRateR',
   'cgLateral',
-  'wheelRateF',
-  'wheelRateR',
-  'dampingF',
-  'dampingR',
-  'rideHeightF',
-  'rideHeightR',
+  'torsionRateF',
+  'torsionRateR',
+  'damperRateF',
+  'damperRateR',
+  'rodLengthDeltaMmF',
+  'rodLengthDeltaMmR',
+  'tieRodDeltaMmF',
+  'tieRodDeltaMmR',
+  'camberShimDegF',
+  'camberShimDegR',
   'bumpStopGapF',
   'bumpStopGapR',
   'dryMass',
   'fuelMass',
-  'wheelbase',
-  'trackFront',
-  'trackRear',
   'inertiaScale',
   'aeroRefClA',
   'aeroRefCdA',
@@ -150,8 +151,8 @@ export function resolveStaticParamReadout(
         value: `${(sf.downforceAt300N / 1000).toFixed(2)} / ${(sf.dragAt300N / 1000).toFixed(2)} kN`,
       };
 
-    case 'arbFront':
-    case 'arbRear':
+    case 'arbRateF':
+    case 'arbRateR':
       return {
         label: '前侧倾刚度 · 侧倾频',
         value: `${sf.frontRollStiffnessPct.toFixed(1)}% · ${sf.frequencies.roll.toFixed(2)} Hz`,
@@ -167,33 +168,69 @@ export function resolveStaticParamReadout(
       };
     }
 
-    case 'wheelRateF':
-    case 'wheelRateR':
+    case 'torsionRateF':
       return {
-        label: '前侧倾刚度 · 升沉频',
-        value: `${sf.frontRollStiffnessPct.toFixed(1)}% · ${sf.frequencies.heave.toFixed(2)} Hz`,
+        label: '等效前轮心率 · 升沉频',
+        value: `${sf.wheelRateNPerMm.front.toFixed(0)} N/mm · ${sf.frontRollStiffnessPct.toFixed(1)}% · ${sf.frequencies.heave.toFixed(2)} Hz`,
       };
 
-    case 'dampingF':
+    case 'torsionRateR':
+      return {
+        label: '等效后轮心率 · 升沉频',
+        value: `${sf.wheelRateNPerMm.rear.toFixed(0)} N/mm · ${sf.frontRollStiffnessPct.toFixed(1)}% · ${sf.frequencies.heave.toFixed(2)} Hz`,
+      };
+
+    case 'damperRateF':
       return {
         label: '整车升沉阻尼 ζh',
         value: `${sf.heaveDampingRatio.toFixed(2)} (前 ${sf.dampingRatio.front.toFixed(2)})`,
       };
 
-    case 'dampingR':
+    case 'damperRateR':
       return {
         label: '整车升沉阻尼 ζh',
         value: `${sf.heaveDampingRatio.toFixed(2)} (后 ${sf.dampingRatio.rear.toFixed(2)})`,
       };
 
-    case 'rideHeightF':
-    case 'rideHeightR': {
+    case 'rodLengthDeltaMmF': {
       const rakeMm = sf.rideHeightStaticMm.rear - sf.rideHeightStaticMm.front;
       return {
-        label: '静态前倾差 (后−前)',
-        value: `${formatSigned(rakeMm, 0)} mm`,
+        label: '前静车高 · 前倾差',
+        value: `${sf.rideHeightStaticMm.front.toFixed(1)} mm (${formatSigned(rakeMm, 0)} mm)`,
       };
     }
+
+    case 'rodLengthDeltaMmR': {
+      const rakeMm = sf.rideHeightStaticMm.rear - sf.rideHeightStaticMm.front;
+      return {
+        label: '后静车高 · 前倾差',
+        value: `${sf.rideHeightStaticMm.rear.toFixed(1)} mm (${formatSigned(rakeMm, 0)} mm)`,
+      };
+    }
+
+    case 'tieRodDeltaMmF':
+      return {
+        label: '前静态前束 Toe',
+        value: `${formatSigned(sf.staticToeDeg.front, 2)}°`,
+      };
+
+    case 'tieRodDeltaMmR':
+      return {
+        label: '后静态前束 Toe',
+        value: `${formatSigned(sf.staticToeDeg.rear, 2)}°`,
+      };
+
+    case 'camberShimDegF':
+      return {
+        label: '前静态外倾 Camber',
+        value: `${formatSigned(sf.staticCamberDeg.front, 2)}°`,
+      };
+
+    case 'camberShimDegR':
+      return {
+        label: '后静态外倾 Camber',
+        value: `${formatSigned(sf.staticCamberDeg.rear, 2)}°`,
+      };
 
     case 'bumpStopGapF':
       return {
@@ -215,19 +252,6 @@ export function resolveStaticParamReadout(
         value: `${formatLoad(total, units)} ${units} · ${sf.frequencies.heave.toFixed(2)} Hz`,
       };
     }
-
-    case 'wheelbase':
-      return {
-        label: '俯仰固有频率 θ',
-        value: `${sf.frequencies.pitch.toFixed(2)} Hz`,
-      };
-
-    case 'trackFront':
-    case 'trackRear':
-      return {
-        label: '前侧倾刚度 · 侧倾频',
-        value: `${sf.frontRollStiffnessPct.toFixed(1)}% · ${sf.frequencies.roll.toFixed(2)} Hz`,
-      };
 
     case 'inertiaScale':
       return {

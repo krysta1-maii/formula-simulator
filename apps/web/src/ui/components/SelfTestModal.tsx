@@ -1,4 +1,5 @@
 import { For, Show } from 'solid-js';
+import { APP_VERSION } from '../../domain/persistence/defaults';
 import { useWorkstation } from '../../domain/workstation';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
@@ -32,7 +33,9 @@ export function SelfTestModal() {
         <div ref={cardRef} class="selftest-modal-card">
           <div class="modal-head">
             <div id="selfTestModalTitle" class="modal-title">
-              <span>FS-01 动力学模型 30 项物理自检</span>
+              <span>
+                FS-01 动力学模型{store.selfTestReport() ? ` ${store.selfTestReport()!.total} 项` : ''}物理自检
+              </span>
             </div>
             <div style={{ display: 'flex', gap: '6px', 'align-items': 'center' }}>
               <button
@@ -60,7 +63,7 @@ export function SelfTestModal() {
           <div class="selftest-summary-bar" id="selfTestSummary">
             <Show
               when={!store.selfTestLoading()}
-              fallback={<span>正在 PhysicsWorker 后台执行 30 项静态与动态物理校验…</span>}
+              fallback={<span>正在 PhysicsWorker 后台执行静态与动态物理校验…</span>}
             >
               <Show
                 when={store.selfTestReport()}
@@ -86,8 +89,7 @@ export function SelfTestModal() {
                       {report().durationMs.toFixed(1)} ms
                     </span>
                     <span style={{ color: 'var(--text-muted)' }}>
-                      修订 {report().revisions.geometryRevision}/{report().revisions.setupRevision} ·{' '}
-                      {report().physicsConfigHash.slice(0, 8)}
+                      哈希 {report().inputHash.slice(0, 8)}
                     </span>
                   </>
                 )}
@@ -104,7 +106,7 @@ export function SelfTestModal() {
 
             <Show when={store.selfTestReport()}>
               <div class="selftest-columns">
-                <section aria-label="14 项静力自检">
+                <section aria-label="静力与机构自检">
                   <h3 class="selftest-group-title">
                     <span>静力与机构自检</span>
                     <span class="mono">
@@ -126,7 +128,7 @@ export function SelfTestModal() {
                   </ul>
                 </section>
 
-                <section aria-label="16 项动态自检">
+                <section aria-label="动态积分与轮胎/气动自检">
                   <h3 class="selftest-group-title">
                     <span>动态积分与轮胎/气动自检</span>
                     <span class="mono">
@@ -152,7 +154,7 @@ export function SelfTestModal() {
           </div>
 
           <div class="modal-foot">
-            <span class="modal-hint">FS-01 v0.10.2 · Rust/WASM 500 Hz 物理内核后台验证</span>
+            <span class="modal-hint">FS-01 v{APP_VERSION} · Rust/WASM 500 Hz 物理内核后台验证</span>
             <span class="modal-hint">按 Esc 或点击遮罩关闭</span>
           </div>
         </div>

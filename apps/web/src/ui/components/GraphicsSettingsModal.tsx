@@ -13,7 +13,7 @@ import {
   type GtaoTier,
   type ShadowResolution,
 } from '@fs01/protocol';
-import { useGraphicsSettings } from '../../domain/workstation';
+import { useViewport } from '../../domain/workstation';
 import { useFocusTrap } from '../hooks/useFocusTrap';
 
 const PRESET_TABS: readonly { id: BuiltinGraphicsPresetTier | 'custom'; label: string }[] = [
@@ -59,34 +59,34 @@ const FPS_LABELS: Readonly<Record<FpsCapMode, string>> = {
 };
 
 export function GraphicsSettingsModal() {
-  const gfx = useGraphicsSettings();
+  const viewport = useViewport();
   let cardRef: HTMLDivElement | undefined;
   let closeBtnRef: HTMLButtonElement | undefined;
 
   const { handleKeyDown } = useFocusTrap({
-    isOpen: () => gfx.panelOpen(),
+    isOpen: () => viewport.graphicsPanelOpen(),
     getContainer: () => cardRef,
     getInitialFocus: () => closeBtnRef,
   });
 
   createEffect(() => {
-    if (gfx.panelOpen()) {
-      gfx.refreshTelemetry();
+    if (viewport.graphicsPanelOpen()) {
+      viewport.refreshTelemetry();
     }
   });
 
-  const s = () => gfx.settings();
-  const tel = () => gfx.telemetry();
+  const s = () => viewport.graphics();
+  const tel = () => viewport.graphicsTelemetry();
 
   const backendBadgeText = () => {
-    const b = gfx.activeBackend();
+    const b = viewport.activeBackend();
     if (b === 'webgpu') return 'WebGPU';
     if (b === 'webgl2') return 'WebGL2';
     return 'INIT';
   };
 
   return (
-    <Show when={gfx.panelOpen()}>
+    <Show when={viewport.graphicsPanelOpen()}>
       <div
         id="graphicsSettingsModal"
         class="modal-backdrop"
@@ -94,7 +94,7 @@ export function GraphicsSettingsModal() {
         aria-modal="true"
         aria-labelledby="gfxModalTitle"
         onClick={(e) => {
-          if (e.target === e.currentTarget) gfx.setPanelOpen(false);
+          if (e.target === e.currentTarget) viewport.setGraphicsPanelOpen(false);
         }}
         onKeyDown={handleKeyDown}
       >
@@ -110,7 +110,7 @@ export function GraphicsSettingsModal() {
               type="button"
               class="pop-close"
               aria-label="关闭图形画质设置"
-              onClick={() => gfx.setPanelOpen(false)}
+              onClick={() => viewport.setGraphicsPanelOpen(false)}
             >
               ✕
             </button>
@@ -151,7 +151,7 @@ export function GraphicsSettingsModal() {
                       disabled={tab.id === 'custom' && s().preset !== 'custom'}
                       onClick={() => {
                         if (tab.id !== 'custom') {
-                          gfx.setPreset(tab.id);
+                          viewport.setGraphicsPreset(tab.id);
                         }
                       }}
                     >
@@ -177,7 +177,7 @@ export function GraphicsSettingsModal() {
                     step={5}
                     value={s().renderScalePct}
                     onInput={(e) =>
-                      gfx.updateSettings({ renderScalePct: Number(e.currentTarget.value) })}
+                      viewport.updateGraphicsSettings({ renderScalePct: Number(e.currentTarget.value) })}
                   />
                   <span id="gfxScaleVal" class="range-val">
                     {s().renderScalePct}%
@@ -201,7 +201,7 @@ export function GraphicsSettingsModal() {
                         type="button"
                         data-gfx-aa={mode}
                         class={s().antiAliasing === mode ? 'gfx-opt active' : 'gfx-opt'}
-                        onClick={() => gfx.updateSettings({ antiAliasing: mode })}
+                        onClick={() => viewport.updateGraphicsSettings({ antiAliasing: mode })}
                       >
                         {AA_LABELS[mode]}
                       </button>
@@ -222,7 +222,7 @@ export function GraphicsSettingsModal() {
                         type="button"
                         data-gfx-geo={tier}
                         class={s().geometryTier === tier ? 'gfx-opt active' : 'gfx-opt'}
-                        onClick={() => gfx.updateSettings({ geometryTier: tier })}
+                        onClick={() => viewport.updateGraphicsSettings({ geometryTier: tier })}
                       >
                         {GEO_LABELS[tier]}
                       </button>
@@ -243,7 +243,7 @@ export function GraphicsSettingsModal() {
                         type="button"
                         data-gfx-shadow={res}
                         class={s().shadowResolution === res ? 'gfx-opt active' : 'gfx-opt'}
-                        onClick={() => gfx.updateSettings({ shadowResolution: res })}
+                        onClick={() => viewport.updateGraphicsSettings({ shadowResolution: res })}
                       >
                         {SHADOW_LABELS[res]}
                       </button>
@@ -264,7 +264,7 @@ export function GraphicsSettingsModal() {
                         type="button"
                         data-gfx-gtao={tier}
                         class={s().gtaoTier === tier ? 'gfx-opt active' : 'gfx-opt'}
-                        onClick={() => gfx.updateSettings({ gtaoTier: tier })}
+                        onClick={() => viewport.updateGraphicsSettings({ gtaoTier: tier })}
                       >
                         {GTAO_LABELS[tier]}
                       </button>
@@ -287,7 +287,7 @@ export function GraphicsSettingsModal() {
                     step={0.05}
                     value={s().bloomIntensity}
                     onInput={(e) =>
-                      gfx.updateSettings({ bloomIntensity: Number(e.currentTarget.value) })}
+                      viewport.updateGraphicsSettings({ bloomIntensity: Number(e.currentTarget.value) })}
                   />
                   <span id="gfxBloomVal" class="range-val">
                     {Math.round(s().bloomIntensity * 100)}%
@@ -307,7 +307,7 @@ export function GraphicsSettingsModal() {
                         type="button"
                         data-gfx-fps={mode}
                         class={s().fpsCap === mode ? 'gfx-opt active' : 'gfx-opt'}
-                        onClick={() => gfx.updateSettings({ fpsCap: mode })}
+                        onClick={() => viewport.updateGraphicsSettings({ fpsCap: mode })}
                       >
                         {FPS_LABELS[mode]}
                       </button>
@@ -327,7 +327,7 @@ export function GraphicsSettingsModal() {
                 id="btnResetGfx"
                 type="button"
                 class="act-btn"
-                onClick={() => gfx.resetDefaults()}
+                onClick={() => viewport.resetGraphicsDefaults()}
               >
                 恢复默认
               </button>
@@ -335,7 +335,7 @@ export function GraphicsSettingsModal() {
                 id="btnApplyGfx"
                 type="button"
                 class="btn-primary-sq"
-                onClick={() => gfx.setPanelOpen(false)}
+                onClick={() => viewport.setGraphicsPanelOpen(false)}
               >
                 应用并关闭
               </button>

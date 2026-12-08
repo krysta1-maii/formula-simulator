@@ -115,6 +115,8 @@ describe('W1-1 unified number formatting (format.ts)', () => {
     expect(deltaClass('peakDecelG', -0.3)).toBe('osc-kpi-delta is-worse');
 
     expect(deltaClass('durationSec', 5)).toBe('osc-kpi-delta');
+    expect(deltaClass('settlingTimeS', -0.25)).toBe('osc-kpi-delta is-better');
+    expect(deltaClass('settlingTimeS', 0.25)).toBe('osc-kpi-delta is-worse');
   });
 });
 
@@ -134,15 +136,17 @@ describe('W1-1 responsive breakpoints & CSS architecture invariants', () => {
     expect(isExclusivePanelWidth(1361)).toBe(false);
   });
 
-  it('loads the v0.9.0 Option A matte charcoal workstation stylesheet and enforces desktop min-size + drafting plate tokens', () => {
+  it('loads the workstation and dual-channel controls stylesheets and enforces desktop min-size + drafting plate tokens', () => {
     expect(existsSync(join(STYLES_DIR, 'workbench.css'))).toBe(false);
     expect(existsSync(join(STYLES_DIR, 'workstation.css'))).toBe(true);
+    expect(existsSync(join(STYLES_DIR, 'controls.css'))).toBe(true);
 
     const indexCss = stripCssComments(readFileSync(join(STYLES_DIR, 'index.css'), 'utf8'));
     const imports = Array.from(indexCss.matchAll(/@import\s+['"]([^'"]+)['"]\s*;/g), (m) => m[1]);
-    expect(imports).toEqual(['./workstation.css']);
+    expect(imports).toEqual(['./workstation.css', './controls.css']);
 
     const wsCss = stripCssComments(readFileSync(join(STYLES_DIR, 'workstation.css'), 'utf8'));
+    const ctrlCss = stripCssComments(readFileSync(join(STYLES_DIR, 'controls.css'), 'utf8'));
     expect(wsCss).toContain('--bg-base: #111214');
     expect(wsCss).toContain('--bg-panel: #17191C');
     expect(wsCss).toContain('--plate-bg: #FAF8F2');
@@ -150,6 +154,9 @@ describe('W1-1 responsive breakpoints & CSS architecture invariants', () => {
     expect(wsCss).toContain('min-height: 800px');
     expect(wsCss).not.toContain('mobile-scrim');
     expect(wsCss).not.toContain('mobile-drawer');
+    expect(ctrlCss).toContain('repeating-linear-gradient');
+    expect(ctrlCss).toContain('.scrubber-relief-marker');
+    expect(ctrlCss).not.toMatch(/backdrop-filter/i);
   });
 });
 

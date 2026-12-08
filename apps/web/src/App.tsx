@@ -1,17 +1,10 @@
 import { Show, onCleanup, onMount } from 'solid-js';
-import type { CameraPresetName } from '@fs01/renderer';
-import type { OscilloscopePalette } from '@fs01/oscilloscope';
+import { STANDARD_CAMERA_ANCHOR_IDS } from '@fs01/protocol';
 import {
   WorkstationContext,
   type WorkstationStore,
 } from './domain/workstation';
-import { getWorkstationStore } from './app/composition/workstation';
-import {
-  PANE_SPLIT_LEFT_COLUMN_DEFAULT,
-  PANE_SPLIT_LEFT_COLUMN_RANGE,
-  PANE_SPLIT_STAGE_ROW_DEFAULT,
-  PANE_SPLIT_STAGE_ROW_RANGE,
-} from './domain/persistence/storage';
+import { createWorkstationStore } from './app/composition/workstation';
 import { TopInstrumentBar } from './ui/components/TopInstrumentBar';
 import { RigStagePane } from './ui/components/RigStagePane';
 import { BottomLeftBench } from './ui/components/BottomLeftBench';
@@ -20,16 +13,13 @@ import { PaneSplitter } from './ui/components/PaneSplitter';
 import { CarpetSweepWorkspace } from './ui/components/CarpetSweepWorkspace';
 import { GraphicsSettingsModal } from './ui/components/GraphicsSettingsModal';
 import { SelfTestModal } from './ui/components/SelfTestModal';
-import { createPaneSplitController } from './ui/hooks/pane-split';
-
-const NUMBER_CAMERA_PRESETS: readonly CameraPresetName[] = [
-  'threeQuarter',
-  'front',
-  'side',
-  'top',
-  'inspectSteering',
-  'inspectArbRear',
-];
+import {
+  PANE_SPLIT_LEFT_COLUMN_DEFAULT,
+  PANE_SPLIT_LEFT_COLUMN_RANGE,
+  PANE_SPLIT_STAGE_ROW_DEFAULT,
+  PANE_SPLIT_STAGE_ROW_RANGE,
+  createPaneSplitController,
+} from './ui/hooks/pane-split';
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || !(target instanceof HTMLElement)) return false;
@@ -41,11 +31,21 @@ function isEditableTarget(target: EventTarget | null): boolean {
 
 export interface AppProps {
   store?: WorkstationStore;
-  palette?: OscilloscopePalette;
+}
+
+let defaultAppStore: WorkstationStore | null = null;
+
+function resolveDefaultStore(): WorkstationStore {
+  if (!defaultAppStore) {
+    defaultAppStore = createWorkstationStore({
+      storage: typeof globalThis !== 'undefined' && 'localStorage' in globalThis ? globalThis.localStorage : null,
+    });
+  }
+  return defaultAppStore;
 }
 
 export default function App(props: AppProps = {}) {
-  const store = props.store ?? getWorkstationStore();
+  const store = props.store ?? resolveDefaultStore();
   const split = createPaneSplitController();
 
   let mainWorkspaceEl: HTMLElement | undefined;
@@ -56,8 +56,8 @@ export default function App(props: AppProps = {}) {
       if (event.defaultPrevented) return;
 
       if (event.key === 'Escape') {
-        if (store.graphicsSettings.panelOpen()) {
-          store.graphicsSettings.setPanelOpen(false);
+        if (store.viewport.graphicsPanelOpen()) {
+          store.viewport.setGraphicsPanelOpen(false);
           event.preventDefault();
           return;
         }
@@ -66,13 +66,13 @@ export default function App(props: AppProps = {}) {
           event.preventDefault();
           return;
         }
-        if (store.rigViewport.vehicleSummaryOpen()) {
-          store.rigViewport.setVehicleSummaryOpen(false);
+        if (store.viewport.vehicleSummaryOpen()) {
+          store.viewport.setVehicleSummaryOpen(false);
           event.preventDefault();
           return;
         }
-        if (store.rigViewport.layersPopoverOpen()) {
-          store.rigViewport.setLayersPopoverOpen(false);
+        if (store.viewport.layersPopoverOpen()) {
+          store.viewport.setLayersPopoverOpen(false);
           event.preventDefault();
           return;
         }
@@ -84,7 +84,7 @@ export default function App(props: AppProps = {}) {
         return;
       }
 
-      if (store.selfTestOpen() || store.graphicsSettings.panelOpen()) return;
+      if (store.selfTestOpen() || store.viewport.graphicsPanelOpen()) return;
       if (isEditableTarget(event.target)) return;
       if (event.ctrlKey || event.metaKey) return;
 
@@ -93,7 +93,7 @@ export default function App(props: AppProps = {}) {
           if (event.target instanceof HTMLElement && event.target.closest('[role="separator"], [role="slider"]')) {
             return;
           }
-          store.transport.step(event.key === 'ArrowLeft' ? -1 : 1);
+          store.playback.step(event.key === 'ArrowLeft' ? -1 : 1);
           event.preventDefault();
         }
         return;
@@ -106,7 +106,7 @@ export default function App(props: AppProps = {}) {
         return;
       }
       if (lower === 'g') {
-        store.graphicsSettings.togglePanel();
+        store.viewport.toggleGraphicsPanel();
         event.preventDefault();
         return;
       }
@@ -119,12 +119,12 @@ export default function App(props: AppProps = {}) {
         ) {
           return;
         }
-        store.transport.togglePlay();
+        store.playback.togglePlay();
         event.preventDefault();
       } else if (
         event.key === '['
         || event.key === ','
-        || (event.key === 'ArrowLeft' && (event.shiftKey || store.transport.playState() === 'paused'))
+        || (event.key === 'ArrowLeft' && (event.shiftKey || store.playback.mode() === 'paused'))
       ) {
         if (
           event.key === 'ArrowLeft'
@@ -133,12 +133,12 @@ export default function App(props: AppProps = {}) {
         ) {
           return;
         }
-        store.transport.step(-1);
+        store.playback.step(-1);
         event.preventDefault();
       } else if (
         event.key === ']'
         || event.key === '.'
-        || (event.key === 'ArrowRight' && (event.shiftKey || store.transport.playState() === 'paused'))
+        || (event.key === 'ArrowRight' && (event.shiftKey || store.playback.mode() === 'paused'))
       ) {
         if (
           event.key === 'ArrowRight'
@@ -147,30 +147,29 @@ export default function App(props: AppProps = {}) {
         ) {
           return;
         }
-        store.transport.step(1);
+        store.playback.step(1);
         event.preventDefault();
       } else if (lower === 'l') {
-        const nextLoop = !store.transport.loop();
-        store.transport.setLoop(nextLoop);
+        const nextLoop = !store.playback.loop();
+        store.playback.setLoop(nextLoop);
         store.showToast(nextLoop ? '已开启循环播放' : '已切换为单次播放');
         event.preventDefault();
       } else if (lower === 'x') {
-        const nextOpaque = !store.viewportObserver.opaqueBody();
-        store.viewportObserver.setOpaqueBody(nextOpaque);
-        store.showToast(nextOpaque ? '已恢复不透明车身轮廓' : '已开启 X 光车身透视');
+        const next = store.overlays.toggleOverlay('opaqueBody');
+        store.showToast(next.opaqueBody ? '已恢复不透明车身轮廓' : '已开启 X 光车身透视');
         event.preventDefault();
       } else if (lower === 'r') {
         if (event.shiftKey) {
-          store.transport.resetToStart();
+          store.playback.resetToStart();
         } else {
-          store.viewportObserver.setCameraPreset('threeQuarter');
+          store.camera.driveToAnchor('threeQuarter');
           store.showToast('相机视角已重置');
         }
         event.preventDefault();
       } else if (event.key >= '1' && event.key <= '6') {
-        const preset = NUMBER_CAMERA_PRESETS[Number(event.key) - 1];
-        if (preset) {
-          store.viewportObserver.setCameraPreset(preset);
+        const anchorId = STANDARD_CAMERA_ANCHOR_IDS[Number(event.key) - 1];
+        if (anchorId) {
+          store.camera.driveToAnchor(anchorId);
           event.preventDefault();
         }
       }

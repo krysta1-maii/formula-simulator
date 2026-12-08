@@ -1,40 +1,47 @@
 import { render } from 'solid-js/web';
 import {
+  CAMERA_ANCHOR_SPECS,
   CORE_FRAME_OFFSETS,
-  CORE_FRAME_WORD_COUNT,
-  FRAME_EXTENSION_WORD_COUNT,
+  DEFAULT_GRAPHICS_SETTINGS,
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_FLAGS,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  createTrackGeometrySnapshot,
+  compileTrackGeometrySnapshot,
+  createDefaultCameraPoseSnapshot,
+  createDefaultPhysicsInputV1,
+  createFeasibleReport,
   hasActiveExcitation,
-  type BackendReady,
-  type EpisodeBundleV1,
+  type CameraAnchorId,
+  type CameraPoseSnapshotV1,
+  type CameraPoseV1,
+  type CameraProjectionMode,
+  type EpisodeBundleV2,
   type EpisodeSolveRequest,
-  type EpisodeTrackDataV1,
-  type PhysicsWorkerClient,
+  type EpisodeTrackDataV2,
+  type FeasibilityEvalRequest,
+  type FeasibilityReportV1,
+  type GraphicsSettingsV1,
+  type SceneOverlaysV1,
   type SelfTestItem,
   type SelfTestReport,
   type StaticFeatures,
   type SubsystemId,
   type TrackGeometrySnapshot,
-  type ViewportObserverState,
 } from '@fs01/protocol';
-import { OSCILLOSCOPE_PALETTE } from '@fs01/oscilloscope';
 import type {
-  CameraPresetName,
-  CameraProjection,
+  CameraPoseChangeListener,
+  GraphicsTelemetryStats,
+  PickingStats,
   RendererEngine,
   RendererInitOptions,
 } from '@fs01/renderer';
 import '../../src/ui/styles/index.css';
 import App from '../../src/App';
 import {
-  CAMERA_PRESET_DEFAULT_PROJECTION,
+  computeFpsCapIntervalMs,
   createWorkstationStore,
 } from '../../src/app/composition/workstation';
-import { createDefaultRigConfig } from '../../src/domain/persistence/defaults';
 import type { EpisodeSolverHost } from '../../src/domain/ports/episode-solver';
 
 const MOCK_HASH = '0'.repeat(64);
@@ -65,8 +72,12 @@ function createSyntheticStaticFeatures(): StaticFeatures {
     frequencies: { heave: 4.18, roll: 5.42, pitch: 4.65 },
     heaveDampingRatio: 0.68,
     dampingRatio: { front: 0.64, rear: 0.71 },
+    wheelRateNPerMm: { front: 175.0, rear: 210.0 },
+    motionRatio: { front: 0.84, rear: 0.88 },
     rideHeightStaticMm: { front: 28.0, rear: 42.0 },
     bumpStopGapMm: { front: 20.0, rear: 24.0 },
+    staticCamberDeg: { front: -3.2, rear: -1.8 },
+    staticToeDeg: { front: -0.1, rear: 0.15 },
     levelLoads: [3920, 3920, 4580, 4580],
     suspKinematicsSweep: {
       front: buildSweep(0.84, 0.0012, -0.022, 0.004),
@@ -84,8 +95,7 @@ function createSyntheticSelfTestReport(): SelfTestReport {
     tests.push({ id: `dynamic-${i}`, group: 'dynamic', name: `动态校验 #${i}`, ok: true });
   }
   return {
-    revisions: { geometryRevision: 1, setupRevision: 1 },
-    physicsConfigHash: MOCK_HASH,
+    inputHash: MOCK_HASH,
     total: 30,
     passed: 30,
     allPass: true,
@@ -167,7 +177,8 @@ function createSyntheticFrames(count: number, offsetScale = 1.0): Float64Array {
     frames[base + CORE_FRAME_OFFSETS.frame_seq] = i + 1;
     frames[base + CORE_FRAME_OFFSETS.sim_time] = t;
     frames[base + CORE_FRAME_OFFSETS.body_quat] = 1;
-    frames[base + CORE_FRAME_OFFSETS.body_pos + 1] = count <= 1 ? 0.028 : 0.028 - 0.006 * Math.sin(t * 4.5) * offsetScale;
+    frames[base + CORE_FRAME_OFFSETS.body_pos + 1] =
+      count <= 1 ? 0.028 : 0.028 - 0.006 * Math.sin(t * 4.5) * offsetScale;
     frames[base + CORE_FRAME_OFFSETS.vel_road + 0] = count <= 1 ? 0 : (220 / 3.6) * offsetScale;
     for (let w = 0; w < 4; w += 1) {
       frames[base + CORE_FRAME_OFFSETS.wheel_quat + w * 4] = 1;
@@ -176,44 +187,67 @@ function createSyntheticFrames(count: number, offsetScale = 1.0): Float64Array {
   return frames;
 }
 
+function evaluateHarnessFeasibility(request: FeasibilityEvalRequest): FeasibilityReportV1 {
+  const slices = request.parameterRanges.map((spec) => ({
+    path: spec.path,
+    intervals: [[spec.min, spec.max]] as [number, number][],
+    bestApproachValue: (spec.min + spec.max) * 0.5,
+    minViolationMargin: 0,
+  }));
+  const latG = Math.abs(request.input.boundary.targetLatG);
+  if (request.input.boundary.speedKph > 0 && latG > 4.2) {
+    return {
+      feasible: false,
+      violations: [
+        {
+          id: 'trim-lat-grip',
+          margin: 4.2 - latG,
+          unit: 'G',
+          message: '稳态侧向加速度需求超出当前气动与轮胎附着极限',
+          involvedPaths: ['boundary.targetLatG', 'setup.aeroLevel', 'setup.torsionRateF'],
+        },
+      ],
+      slices,
+    };
+  }
+  return createFeasibleReport(slices);
+}
+
 function createHarnessEpisodeSolver(): EpisodeSolverHost {
   return {
     backendKind: 'custom',
+    evaluateFeasibilitySync: evaluateHarnessFeasibility,
+    async evaluateFeasibility(request) {
+      return evaluateHarnessFeasibility(request);
+    },
     async solve(request: EpisodeSolveRequest, options) {
-      const dynamic = hasActiveExcitation(request.program);
+      const dynamic = hasActiveExcitation(request.excitation);
       const sampleCount = dynamic ? 240 : 1;
-      const sampleHz = 100;
+      const sampleHz = 100 as const;
       const totalDurationS = dynamic ? (sampleCount - 1) / sampleHz : 0;
-      const activeDurationS = dynamic ? 1.8 : 0;
+      const activeExcitationDurationS = dynamic ? 1.8 : 0;
 
-      const tracks: EpisodeTrackDataV1[] = request.tracks.map((tr, idx) => {
+      const tracks: EpisodeTrackDataV2[] = request.tracks.map((tr, idx) => {
         const scale = 1.0 + idx * 0.08;
         const telemetryF64 = createSyntheticTelemetrySamples(sampleCount, scale);
         const framesF64 = createSyntheticFrames(sampleCount, scale);
-        const geometrySnapshot: TrackGeometrySnapshot = {
-          ...createTrackGeometrySnapshot({
-            spec: tr.spec,
+        const geometrySnapshot: TrackGeometrySnapshot = compileTrackGeometrySnapshot(
+          {
+            vehicle: tr.vehicle,
             setup: tr.setup,
-            condition: request.condition,
-          }),
-          configSnapshot: {
-            ...createDefaultRigConfig(),
-            spec: { ...tr.spec },
-            setup: { ...tr.setup },
-            condition: { ...request.condition, venue: 'rig' },
-            input: {
-              ...createDefaultRigConfig().input,
-              program: request.program,
-            },
+            boundary: request.boundary,
+            excitation: request.excitation,
           },
-        };
+          { includeInputSnapshot: true },
+        );
         return {
           id: tr.id,
           label: tr.label,
           sampleCount,
-          activeDurationS,
+          terminationKind: dynamic ? 'settled' : 'steady_point',
+          settlingTimeS: dynamic ? Math.max(0, totalDurationS - activeExcitationDurationS) : null,
+          activeExcitationDurationS,
           totalDurationS,
-          truncatedByStop: false,
           truncatedDistanceM: null,
           divergedAtSample: null,
           failureReason: null,
@@ -242,8 +276,8 @@ function createHarnessEpisodeSolver(): EpisodeSolverHost {
         });
       }
 
-      const bundle: EpisodeBundleV1 = {
-        version: 1,
+      const bundle: EpisodeBundleV2 = {
+        version: 2,
         episodeEpoch: request.episodeEpoch,
         sourceKind: 'live-experiment',
         mode: dynamic ? 'dynamic' : 'steady_trim',
@@ -271,39 +305,32 @@ function createHarnessEpisodeSolver(): EpisodeSolverHost {
 
     async decodeReplay(request) {
       const sampleCount = 180;
-      const sampleHz = 100;
-      const def = createDefaultRigConfig();
-      const importedSetup = { ...def.setup, wheelRateF: 196 };
-      const importedCondition = { ...def.condition, venue: 'rig' as const, regime: 'cruise' as const, speedKph: 205 };
-      const track: EpisodeTrackDataV1 = {
+      const sampleHz = 100 as const;
+      const def = createDefaultPhysicsInputV1();
+      const importedInput = {
+        ...def,
+        setup: { ...def.setup, torsionRateF: def.setup.torsionRateF + 240 },
+        boundary: { ...def.boundary, speedKph: 205 },
+      };
+      const track: EpisodeTrackDataV2 = {
         id: 'imported-file',
         label: request.fileName ?? 'Imported Replay',
         sampleCount,
-        activeDurationS: 1.4,
+        terminationKind: 'settled',
+        settlingTimeS: Math.max(0, (sampleCount - 1) / sampleHz - 1.4),
+        activeExcitationDurationS: 1.4,
         totalDurationS: (sampleCount - 1) / sampleHz,
-        truncatedByStop: false,
         truncatedDistanceM: null,
         divergedAtSample: null,
         failureReason: null,
-        geometrySnapshot: {
-          ...createTrackGeometrySnapshot({
-            spec: def.spec,
-            setup: importedSetup,
-            condition: importedCondition,
-          }),
-          configSnapshot: {
-            ...def,
-            setup: importedSetup,
-            condition: importedCondition,
-          },
-        },
+        geometrySnapshot: compileTrackGeometrySnapshot(importedInput, { includeInputSnapshot: true }),
         staticFeatures: createSyntheticStaticFeatures(),
         summary: null,
         framesF64: createSyntheticFrames(sampleCount, 1.0),
         telemetryF64: createSyntheticTelemetrySamples(sampleCount, 1.0),
       };
-      const bundle: EpisodeBundleV1 = {
-        version: 1,
+      const bundle: EpisodeBundleV2 = {
+        version: 2,
         episodeEpoch: request.episodeEpoch,
         sourceKind: 'imported-file',
         mode: 'dynamic',
@@ -332,89 +359,6 @@ function createHarnessEpisodeSolver(): EpisodeSolverHost {
   };
 }
 
-function createHarnessWorkerClient(): PhysicsWorkerClient {
-  let config = createDefaultRigConfig();
-  let revisions = { geometryRevision: 1, setupRevision: 1 };
-  const core = new Float64Array(CORE_FRAME_WORD_COUNT);
-  core[CORE_FRAME_OFFSETS.body_quat] = 1;
-  const extension = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
-
-  const client = {
-    isReady: true,
-    isRunning: false,
-    async init(): Promise<BackendReady> {
-      return {
-        protocolVersion: 5,
-        sessionId: 'ui-harness',
-        epoch: 1,
-        backend: 'wasm-worker',
-        transport: 'transferable',
-        capabilities: {
-          sharedArrayBuffer: false,
-          replay: true,
-          sweep: false,
-          selfTests: true,
-        },
-        config,
-        revisions,
-        physicsConfigHash: MOCK_HASH,
-        experimentConfigHash: MOCK_HASH,
-        effectiveStep: 0,
-        inputEventSeq: 0,
-        staticFeatures: createSyntheticStaticFeatures(),
-        warnings: [],
-      } as unknown as BackendReady;
-    },
-    async configure(patch: Partial<typeof config>) {
-      config = {
-        spec: patch.spec ? { ...config.spec, ...patch.spec } : config.spec,
-        setup: patch.setup ? { ...config.setup, ...patch.setup } : config.setup,
-        condition: patch.condition ? { ...config.condition, ...patch.condition } : config.condition,
-        input: patch.input ? { ...config.input, ...patch.input } : config.input,
-        view: patch.view ? { ...config.view, ...patch.view } : config.view,
-      };
-      revisions = { geometryRevision: revisions.geometryRevision, setupRevision: revisions.setupRevision + 1 };
-      return {
-        config,
-        revisions,
-        physicsConfigHash: MOCK_HASH,
-        experimentConfigHash: MOCK_HASH,
-        staticFeatures: createSyntheticStaticFeatures(),
-        warnings: [],
-      };
-    },
-    async setInput(patch: Record<string, unknown>) {
-      config = { ...config, input: { ...config.input, ...patch } as typeof config.input };
-      return { revisions, inputEventSeq: 1, input: config.input };
-    },
-    async setPlaybackRate() {
-      return { revisions };
-    },
-    async control() {
-      return { revisions, inputEventSeq: 1 };
-    },
-    readLatestFrame() {
-      return {
-        frameSeq: 1,
-        simTime: 0,
-        read(cb: (c: Float64Array, e: Float64Array) => void) {
-          cb(core, extension);
-        },
-        release() {},
-      };
-    },
-    drainTelemetrySamples() {
-      return null;
-    },
-    async runSelfTests() {
-      return createSyntheticSelfTestReport();
-    },
-    async dispose() {},
-  };
-
-  return client as unknown as PhysicsWorkerClient;
-}
-
 async function createMockRenderer(opts: RendererInitOptions): Promise<RendererEngine> {
   const canvas = document.createElement('canvas');
   canvas.width = 640;
@@ -423,134 +367,199 @@ async function createMockRenderer(opts: RendererInitOptions): Promise<RendererEn
   canvas.style.height = '100%';
   opts.container.appendChild(canvas);
 
-  let forceLayers = { elasticLayer: false, linkageLayer: false };
-  let opaqueBody = true;
-  let hovered: SubsystemId | null = null;
-  let camPreset: CameraPresetName = 'threeQuarter';
-  let camProjection: CameraProjection = 'perspective';
+  let poseSnapshot: CameraPoseSnapshotV1 = createDefaultCameraPoseSnapshot();
+  const poseListeners = new Set<CameraPoseChangeListener>();
+  let overlays: SceneOverlaysV1 = {
+    opaqueBody: true,
+    elasticLayer: false,
+    linkageLayer: false,
+    showLabels: false,
+    showLoads: true,
+    showTireForces: true,
+    showCG: true,
+    showAeroCoP: true,
+    showAeroFlow: true,
+    ...(opts.initialSceneOverlays ?? {}),
+  };
   let trackGeometry: TrackGeometrySnapshot | null = null;
+  let gfxSettings: GraphicsSettingsV1 = {
+    ...DEFAULT_GRAPHICS_SETTINGS,
+    ...(opts.graphicsSettings ?? {}),
+  };
+
+  const emitPose = (reason: 'anchor' | 'projection' | 'manual' | 'drag') => {
+    for (const listener of poseListeners) {
+      listener(poseSnapshot, reason);
+    }
+  };
+
+  const resolveAnchorPose = (id: CameraAnchorId): CameraPoseV1 => {
+    const spec = CAMERA_ANCHOR_SPECS[id];
+    return {
+      theta: spec.theta,
+      phi: spec.phi,
+      zoom: spec.zoom,
+      target: [spec.target[0], spec.target[1], spec.target[2]],
+      projection: spec.projection,
+    };
+  };
 
   const cameraController = {
-    get preset() {
-      return camPreset;
+    setDragging(dragging: boolean) {
+      poseSnapshot = {
+        ...poseSnapshot,
+        dragging,
+        transitioning: false,
+        poseRevision: poseSnapshot.poseRevision + 1,
+      };
+      emitPose('drag');
     },
-    get projection() {
-      return camProjection;
+    orbitBy(dTheta: number, dPhi: number) {
+      const nextPose: CameraPoseV1 = {
+        ...poseSnapshot.current,
+        theta: poseSnapshot.current.theta + dTheta,
+        phi: Math.max(0.002, Math.min(Math.PI - 0.002, poseSnapshot.current.phi + dPhi)),
+      };
+      poseSnapshot = {
+        ...poseSnapshot,
+        current: nextPose,
+        goal: nextPose,
+        transitioning: false,
+        poseRevision: poseSnapshot.poseRevision + 1,
+      };
+      emitPose('manual');
     },
-    setPreset(preset: CameraPresetName) {
-      camPreset = preset;
-      camProjection = CAMERA_PRESET_DEFAULT_PROJECTION[preset] ?? 'perspective';
+    panBy(dx: number, dy: number) {
+      const nextTarget: [number, number, number] = [
+        poseSnapshot.current.target[0] + dx * 0.002,
+        poseSnapshot.current.target[1] - dy * 0.002,
+        poseSnapshot.current.target[2],
+      ];
+      const nextPose: CameraPoseV1 = { ...poseSnapshot.current, target: nextTarget };
+      poseSnapshot = {
+        ...poseSnapshot,
+        current: nextPose,
+        goal: nextPose,
+        transitioning: false,
+        poseRevision: poseSnapshot.poseRevision + 1,
+      };
+      emitPose('manual');
     },
-    setProjection(projection: CameraProjection) {
-      camProjection = projection;
-    },
-    isSettled() {
-      return true;
+    zoomAt(_x: number, _y: number, scale: number) {
+      const nextZoom = Math.max(0.35, Math.min(9.0, poseSnapshot.current.zoom * scale));
+      const nextPose: CameraPoseV1 = { ...poseSnapshot.current, zoom: nextZoom };
+      poseSnapshot = {
+        ...poseSnapshot,
+        current: nextPose,
+        goal: nextPose,
+        transitioning: false,
+        poseRevision: poseSnapshot.poseRevision + 1,
+      };
+      emitPose('manual');
     },
   };
-  let gfxTelemetry = {
-    backend: 'webgpu' as const,
+
+  const getGraphicsTelemetry = (): GraphicsTelemetryStats => ({
+    backend: 'webgpu',
     adapterName: 'Harness Virtual RTX WebGPU',
     adapterVendor: 'FS01',
     adapterArchitecture: 'virtual',
     maxTextureDimension2D: 8192,
     effectiveRenderWidth: 1920,
     effectiveRenderHeight: 1080,
-    effectiveRenderScalePct: 100,
+    effectiveRenderScalePct: gfxSettings.renderScalePct,
     clampedByHardwareLimit: false,
-    shadowResolution: 2048 as const,
-    geometryTier: 'standard' as const,
-    antiAliasing: 'smaa' as const,
-    gtaoTier: 'half_16' as const,
-    bloomIntensity: 0.6,
-    fpsCap: 'vsync' as const,
-    targetFrameIntervalMs: 0,
+    shadowResolution: gfxSettings.shadowResolution,
+    geometryTier: gfxSettings.geometryTier,
+    antiAliasing: gfxSettings.antiAliasing,
+    gtaoTier: gfxSettings.gtaoTier,
+    bloomIntensity: gfxSettings.bloomIntensity,
+    fpsCap: gfxSettings.fpsCap,
+    targetFrameIntervalMs: computeFpsCapIntervalMs(gfxSettings.fpsCap),
     fps: 120,
     cpuFrameMs: 2.4,
     gpuFrameMs: 1.9,
-  };
+  });
 
   const mock = {
     activeBackend: 'webgpu' as const,
     getActiveBackend: () => 'webgpu' as const,
+    setRenderBackend: async () => 'webgpu' as const,
     cameraController,
-    getCamera: () => cameraController,
-    applyConfig() {},
-    applyView() {},
-    setTrackGeometrySnapshot(snapshot: TrackGeometrySnapshot) {
+    driveToAnchor(id: CameraAnchorId) {
+      const pose = resolveAnchorPose(id);
+      poseSnapshot = {
+        current: pose,
+        goal: pose,
+        position: [0, 1.5, 4.5],
+        dragging: false,
+        transitioning: false,
+        poseRevision: poseSnapshot.poseRevision + 1,
+      };
+      emitPose('anchor');
+    },
+    setCameraProjection(projection: CameraProjectionMode) {
+      poseSnapshot = {
+        ...poseSnapshot,
+        current: { ...poseSnapshot.current, projection },
+        goal: { ...poseSnapshot.goal, projection },
+        transitioning: false,
+        poseRevision: poseSnapshot.poseRevision + 1,
+      };
+      emitPose('projection');
+    },
+    resolveCameraAnchorPose: resolveAnchorPose,
+    getCameraPoseSnapshot: () => poseSnapshot,
+    onCameraPoseChange(listener: CameraPoseChangeListener) {
+      poseListeners.add(listener);
+      return () => {
+        poseListeners.delete(listener);
+      };
+    },
+    resetCamera() {
+      const pose = resolveAnchorPose('threeQuarter');
+      poseSnapshot = {
+        current: pose,
+        goal: pose,
+        position: [0, 1.5, 4.5],
+        dragging: false,
+        transitioning: false,
+        poseRevision: poseSnapshot.poseRevision + 1,
+      };
+      emitPose('anchor');
+    },
+    setSceneOverlays(patch: Partial<SceneOverlaysV1>) {
+      overlays = { ...overlays, ...patch };
+    },
+    getSceneOverlays: () => overlays,
+    setDisplayPreferences(prefs: { graphics?: GraphicsSettingsV1 }) {
+      if (prefs.graphics) {
+        gfxSettings = { ...gfxSettings, ...prefs.graphics };
+      }
+    },
+    setTrackGeometry(snapshot: TrackGeometrySnapshot) {
       trackGeometry = snapshot;
+      return snapshot;
     },
     getTrackGeometry: () => trackGeometry,
-    setViewportState(patch: Partial<ViewportObserverState>) {
-      if (typeof patch.opaqueBody === 'boolean') opaqueBody = patch.opaqueBody;
-      if (typeof patch.elasticLayer === 'boolean' || typeof patch.linkageLayer === 'boolean') {
-        forceLayers = {
-          elasticLayer: typeof patch.elasticLayer === 'boolean' ? patch.elasticLayer : forceLayers.elasticLayer,
-          linkageLayer: typeof patch.linkageLayer === 'boolean' ? patch.linkageLayer : forceLayers.linkageLayer,
-        };
-      }
-      if (patch.cameraPreset) cameraController.setPreset(patch.cameraPreset);
-      if (patch.cameraProjection) cameraController.setProjection(patch.cameraProjection);
+    hoverSubsystem(): SubsystemId | null {
+      return 'frontTorsion';
     },
-    setCameraPreset(preset: CameraPresetName) {
-      cameraController.setPreset(preset);
+    pickSubsystem(): SubsystemId | null {
+      return 'frontTorsion';
     },
-    setCameraProjection(projection: CameraProjection) {
-      cameraController.setProjection(projection);
-    },
-    setOverlayVisibility(patch: Record<string, unknown>) {
-      if (typeof patch.opaqueBody === 'boolean') {
-        opaqueBody = patch.opaqueBody;
-      }
-      if (typeof patch.elasticLayer === 'boolean' || typeof patch.linkageLayer === 'boolean') {
-        forceLayers = {
-          elasticLayer: typeof patch.elasticLayer === 'boolean' ? patch.elasticLayer : forceLayers.elasticLayer,
-          linkageLayer: typeof patch.linkageLayer === 'boolean' ? patch.linkageLayer : forceLayers.linkageLayer,
-        };
-      }
-    },
-    getOverlayVisibility: () => ({ ...forceLayers, opaqueBody }),
-    setForceLayers(patch: Partial<typeof forceLayers>) {
-      forceLayers = { ...forceLayers, ...patch };
-    },
-    getForceLayers: () => forceLayers,
-    applyGraphicsSettings(next: Record<string, unknown>) {
-      gfxTelemetry = { ...gfxTelemetry, ...(next as Partial<typeof gfxTelemetry>) };
-    },
-    getGraphicsTelemetry: () => gfxTelemetry,
-    hoverSubsystem() {
-      hovered = 'frontTorsion';
-      return hovered;
-    },
-    pickSubsystem() {
-      return 'frontTorsion' as SubsystemId;
-    },
-    clearSubsystemHover() {
-      hovered = null;
-    },
-    getPickingStats() {
+    clearSubsystemHover() {},
+    getPickingStats(): PickingStats {
       return {
         obbCount: 17,
         subsystemCount: 11,
         raycasterCalls: 0,
       };
     },
-    async renderFrame() {
-      return {
-        backend: 'webgpu' as const,
-        qualityPreset: 'balanced' as const,
-        drawCalls: 18,
-        mainSceneDrawCalls: 16,
-        shadowDrawCalls: 2,
-        postProcessingPasses: 1,
-        drawCallBreakdown: { mainScene: 16, shadow: 2, postProcessing: 1, total: 18 },
-        triangles: 42000,
-        gpuFrameMs: 1.9,
-        cpuFrameMs: 2.4,
-        lifecycle: { liveGeometries: 10, liveMaterials: 8, liveTextures: 4, liveRenderTargets: 1 },
-      };
-    },
+    getGraphicsTelemetry,
+    renderFrame() {},
     resize() {},
+    getCanvas: () => canvas,
     async captureFrameCanvas() {
       return canvas;
     },
@@ -567,8 +576,8 @@ const root = document.getElementById('app');
 if (root) {
   const store = createWorkstationStore({
     storage: null,
-    clientFactory: createHarnessWorkerClient,
     episodeSolver: createHarnessEpisodeSolver(),
+    evaluateFeasibility: evaluateHarnessFeasibility,
     rendererFactory: createMockRenderer,
     autoStart: false,
     capabilities: { nativeFileDialog: false, nativeSweep: false },
@@ -577,7 +586,7 @@ if (root) {
   store.setupTabs.openTab('frontTorsion');
   store.setupTabs.openTab('aeroWings');
 
-  render(() => <App store={store} palette={OSCILLOSCOPE_PALETTE} />, root);
+  render(() => <App store={store} />, root);
   store.markShellMounted();
 
   void store.bootWorker().then(() => {
@@ -587,7 +596,7 @@ if (root) {
       mode: 'workstation',
       store,
       async importSampleReplay(fileName = 'sample-lap.fs01replay') {
-        const bytes = new TextEncoder().encode('FS01RPL5-HARNESS-MOCK');
+        const bytes = new TextEncoder().encode('FS01RPL6-HARNESS-MOCK');
         return store.oscilloscopeStack.importReplayFile(bytes, fileName);
       },
     };

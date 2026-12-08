@@ -1,17 +1,19 @@
 import { For, Show, createMemo, createSignal } from 'solid-js';
-import { PRESET_OVERLAY_PALETTE } from '@fs01/oscilloscope';
+import { PLAYBACK_RATES, type EpisodeTerminationKind, type PlaybackRate } from '@fs01/protocol';
 import {
+  formatTerminationLabel,
   useOscilloscopeStack,
-  usePhysicsEpisode,
-  useTimelineTransport,
+  usePhysics,
+  usePlayback,
 } from '../../domain/workstation';
 
 type StatusBadgeKind =
   | 'solving'
+  | 'infeasible'
   | 'imported'
   | 'error'
   | 'diverged'
-  | 'dirty'
+  | 'unsettled'
   | 'compare'
   | 'steady'
   | 'dynamic';
@@ -28,64 +30,103 @@ interface CompareTrackOption {
   readonly color: string;
 }
 
+const TRACK_SWATCH_COLORS = Object.freeze([
+  '#45d9c8',
+  '#ffb042',
+  '#e86bff',
+  '#7aa7ff',
+] as const);
+
 function clamp(v: number, lo: number, hi: number): number {
   if (!Number.isFinite(v)) return lo;
   return v < lo ? lo : v > hi ? hi : v;
 }
 
+function formatRateLabel(rate: PlaybackRate): string {
+  return `${rate}x`;
+}
+
 export function TimelineTransportBar() {
-  const episode = usePhysicsEpisode();
-  const transport = useTimelineTransport();
+  const physics = usePhysics();
+  const playback = usePlayback();
   const osc = useOscilloscopeStack();
 
   const [scrubbing, setScrubbing] = createSignal(false);
   let scrubberTrackRef: HTMLDivElement | undefined;
   let activePointerId: number | null = null;
 
-  const isImported = () => episode.sourceKind() === 'imported-file';
+  const isImported = () => physics.sourceKind() === 'imported-file';
+  const isSuspended = () => physics.suspended() || playback.suspended();
+
+  const focusedTrack = createMemo(() => {
+    const tracks = physics.tracks();
+    if (tracks.length === 0) return null;
+    const focusId = playback.focusTrackId();
+    return tracks.find((t) => t.id === focusId) ?? tracks[0] ?? null;
+  });
 
   const compareTrackOptions = createMemo<readonly CompareTrackOption[]>(() => {
     if (isImported()) return [];
-    const bundleTracks = episode.tracks();
+    const bundleTracks = physics.tracks();
     if (bundleTracks.length >= 2) {
       return bundleTracks.map((t, idx) => ({
         id: t.id,
         label: t.label,
-        color: PRESET_OVERLAY_PALETTE[idx % PRESET_OVERLAY_PALETTE.length]!.color,
+        color: TRACK_SWATCH_COLORS[idx % TRACK_SWATCH_COLORS.length]!,
       }));
     }
     const compareResults = osc.compareResults();
-    if (osc.sourceMode() === 'compare' && compareResults.length >= 2) {
+    if (compareResults.length >= 2) {
       return compareResults.map((t, idx) => ({
         id: t.presetId,
         label: t.label,
-        color: t.color || PRESET_OVERLAY_PALETTE[idx % PRESET_OVERLAY_PALETTE.length]!.color,
+        color: t.color || TRACK_SWATCH_COLORS[idx % TRACK_SWATCH_COLORS.length]!,
       }));
     }
     return [];
   });
 
   const isCompareMode = () => compareTrackOptions().length >= 2;
-  const durationS = () => Math.max(0, transport.durationS());
-  const activeDurationS = () => clamp(transport.activeDurationS(), 0, durationS());
-  const isSteadyTrim = () => episode.mode() === 'steady_trim' || durationS() <= 0;
-  const isPlaying = () => transport.playState() === 'playing';
+  const durationS = () => Math.max(0, playback.durationS());
+  const activeDurationS = () => clamp(playback.activeExcitationDurationS(), 0, durationS());
+  const isSteadyTrim = () => physics.mode() === 'steady_trim' || durationS() <= 0;
+  const isTransportDisabled = () => durationS() <= 0 || isSuspended();
+  const isPausedMode = () => playback.mode() === 'paused';
+  const isPlayingMode = () => playback.mode() === 'playing';
+  const isStartAligned = () => playback.isStartAligned();
 
-  const isSolveAmber = () =>
-    !isImported() && (episode.isDirty() || episode.status() === 'dirty' || episode.status() === 'solving');
+  const terminationKind = (): EpisodeTerminationKind | null =>
+    focusedTrack()?.terminationKind ?? null;
+  const settlingTimeS = (): number | null => focusedTrack()?.settlingTimeS ?? null;
+  const truncatedDistanceM = (): number | null => focusedTrack()?.truncatedDistanceM ?? null;
+  const showStoppedBadge = () => {
+    const tk = terminationKind();
+    return !isSuspended() && (tk === 'stopped_and_settled' || truncatedDistanceM() !== null);
+  };
 
   const statusBadge = createMemo<StatusBadgeMeta>(() => {
-    const st = episode.status();
+    if (isSuspended() || physics.status() === 'infeasible') {
+      const violations = physics.feasibilityReport().violations;
+      const detail = violations.length > 0
+        ? violations.map((v) => v.message).join('；')
+        : '当前参数落入物理不可行域，轨迹与播放已挂起';
+      return {
+        kind: 'infeasible',
+        label: '物理未闭合挂起',
+        title: `物理不可行暂态：${detail}`,
+      };
+    }
+    const st = physics.status();
     if (st === 'solving') {
-      const pct = Math.round(clamp(episode.progress(), 0, 1) * 100);
+      const pct = Math.round(clamp(physics.progress(), 0, 1) * 100);
       return {
         kind: 'solving',
         label: `求解中 ${pct}%`,
-        title: `正在分片求解物理周期轨迹（已解 ${episode.solvedSampleCount()} / ${episode.totalSampleCount()} 帧）`,
+        title: `正在分片求解物理周期轨迹（已解 ${physics.solvedSampleCount()} / ${physics.totalSampleCount()} 帧）`,
       };
     }
     if (isImported()) {
-      const fileName = episode.importedFileName() ?? '.fs01replay';
+      const fileName = physics.importedFileName() ?? '.fs01replay';
       return {
         kind: 'imported',
         label: '文件回放 (只读)',
@@ -96,36 +137,63 @@ export function TimelineTransportBar() {
       return {
         kind: 'error',
         label: '求解异常',
-        title: episode.failureReason() ?? '物理周期求解发生错误',
+        title: physics.failureReason() ?? '物理周期求解发生错误',
       };
     }
-    if (st === 'partial_diverged') {
+    const tk = terminationKind();
+    const settle = settlingTimeS();
+    if (st === 'partial_diverged' || tk === 'diverged') {
       return {
         kind: 'diverged',
         label: '发散截断',
-        title: episode.failureReason() ?? '物理求解在部分时刻数值发散，已保留发散前有效轨迹',
+        title: physics.failureReason() ?? '物理求解在部分时刻数值发散，已保留发散前有效轨迹',
       };
     }
-    if (episode.isDirty() || st === 'dirty') {
+    if (tk === 'departed_cutoff') {
       return {
-        kind: 'dirty',
-        label: '待重算',
-        title: '调校参数、工况或激励曲线已改动，点击「重算」更新轨迹',
+        kind: 'diverged',
+        label: '失控终止',
+        title: `车辆触发不可逆失控并在观察窗后自动截断（总长 ${durationS().toFixed(2)} s）`,
+      };
+    }
+    if (tk === 'unsettled_tail_cap') {
+      return {
+        kind: 'unsettled',
+        label: '余振未收敛',
+        title: `达到 5.0 s 最大衰减尾窗仍存在余振（欠阻尼 · 总长 ${durationS().toFixed(2)} s）`,
+      };
+    }
+    if (tk === 'global_time_cap') {
+      return {
+        kind: 'unsettled',
+        label: '60s 截断',
+        title: `达到 60.0 s 全局积分时长上限截断`,
       };
     }
     if (isCompareMode()) {
       const n = compareTrackOptions().length;
+      const settleText = tk ? ` · ${formatTerminationLabel(tk, settle)}` : '';
       return {
         kind: 'compare',
         label: `预设对比 (${n})`,
-        title: `同工况多预设对比模式（共 ${n} 套方案，下方可切换 3D 台架聚焦方案）`,
+        title: `同工况多预设对比模式（共 ${n} 套方案${settleText}）`,
       };
     }
-    if (episode.mode() === 'steady_trim') {
+    if (physics.mode() === 'steady_trim' || durationS() <= 0) {
       return {
         kind: 'steady',
         label: '稳态配平',
         title: '无动态激励输入：当前为 t = 0 单帧即时稳态配平解',
+      };
+    }
+    if (tk === 'settled' || tk === 'stopped_and_settled') {
+      const label = settle !== null && Number.isFinite(settle)
+        ? `t_settle ${settle.toFixed(2)}s`
+        : formatTerminationLabel(tk, settle);
+      return {
+        kind: 'dynamic',
+        label,
+        title: `${formatTerminationLabel(tk, settle)}（激励段 ${activeDurationS().toFixed(2)} s · 总长 ${durationS().toFixed(2)} s）`,
       };
     }
     return {
@@ -138,7 +206,7 @@ export function TimelineTransportBar() {
   const cursorPct = () => {
     const dur = durationS();
     if (dur <= 0) return 0;
-    return clamp((transport.cursorTimeS() / dur) * 100, 0, 100);
+    return clamp((playback.cursorTimeS() / dur) * 100, 0, 100);
   };
 
   const activeZonePct = () => {
@@ -149,16 +217,28 @@ export function TimelineTransportBar() {
     return clamp((act / dur) * 100, 0, 100);
   };
 
+  const settlingMarkerInfo = () => {
+    const dur = durationS();
+    const settle = settlingTimeS();
+    if (dur <= 0 || settle === null || !Number.isFinite(settle) || settle < 0) return null;
+    const markerTimeS = Math.min(activeDurationS() + settle, dur);
+    return {
+      markerTimeS,
+      settle,
+      pct: clamp((markerTimeS / dur) * 100, 0, 100),
+    };
+  };
+
   const bufferFillPct = () => {
-    if (episode.status() === 'solving') {
-      return clamp(episode.progress() * 100, 0, 100);
+    if (physics.status() === 'solving') {
+      return clamp(physics.progress() * 100, 0, 100);
     }
-    const total = episode.totalSampleCount();
-    const solved = episode.solvedSampleCount();
+    const total = physics.totalSampleCount();
+    const solved = physics.solvedSampleCount();
     if (total > 0) {
       return clamp((solved / total) * 100, 0, 100);
     }
-    return durationS() > 0 || episode.mode() === 'steady_trim' ? 100 : 0;
+    return durationS() > 0 || physics.mode() === 'steady_trim' ? 100 : 0;
   };
 
   const keypointTicks = createMemo(() => {
@@ -166,35 +246,38 @@ export function TimelineTransportBar() {
     if (dur <= 0) return [];
     const kps = osc.keypoints();
     return kps
-      .filter((kp) => Number.isFinite(kp.simTimeSec) && kp.simTimeSec >= 0 && kp.simTimeSec <= dur + 1e-6)
+      .filter((kp) => Number.isFinite(kp.timeSec) && kp.timeSec >= 0 && kp.timeSec <= dur + 1e-6)
       .map((kp) => ({
         id: kp.id,
         kind: kp.kind,
-        label: `${kp.symbol} ${kp.label} @ ${kp.simTimeSec.toFixed(2)}s`,
+        label: `${kp.symbol} ${kp.label} @ ${kp.timeSec.toFixed(2)}s`,
         color: kp.color,
-        pct: clamp((kp.simTimeSec / dur) * 100, 0, 100),
+        pct: clamp((kp.timeSec / dur) * 100, 0, 100),
       }));
   });
 
   const timeReadoutText = () => {
+    if (isSuspended()) {
+      return '物理未闭合 (已挂起)';
+    }
     if (isSteadyTrim()) {
       return 't = 0.000 s (稳态)';
     }
-    return `t = ${transport.cursorTimeS().toFixed(3)} / ${durationS().toFixed(3)} s (#${transport.cursorSampleIndex()})`;
+    return `t = ${playback.cursorTimeS().toFixed(3)} / ${durationS().toFixed(3)} s (#${playback.cursorSampleIndex()})`;
   };
 
   const seekFromClientX = (clientX: number, snap = true) => {
-    if (!scrubberTrackRef || isSteadyTrim()) return;
+    if (!scrubberTrackRef || isTransportDisabled()) return;
     const rect = scrubberTrackRef.getBoundingClientRect();
     if (rect.width <= 0) return;
     const ratio = clamp((clientX - rect.left) / rect.width, 0, 1);
-    transport.seekTime(ratio * durationS(), snap);
+    playback.seekTime(ratio * durationS(), { snap });
   };
 
   const handleScrubPointerDown = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
-    if (isSteadyTrim() || e.button !== 0) return;
-    if (isPlaying()) {
-      transport.pause();
+    if (isTransportDisabled() || e.button !== 0) return;
+    if (isPlayingMode()) {
+      playback.pause();
     }
     activePointerId = e.pointerId;
     setScrubbing(true);
@@ -219,34 +302,20 @@ export function TimelineTransportBar() {
   };
 
   const handleScrubKeyDown = (e: KeyboardEvent) => {
-    if (isSteadyTrim()) return;
+    if (isTransportDisabled()) return;
     if (e.key === 'ArrowLeft') {
       e.preventDefault();
-      transport.step(e.shiftKey ? -10 : -1);
+      playback.step(e.shiftKey ? -10 : -1);
     } else if (e.key === 'ArrowRight') {
       e.preventDefault();
-      transport.step(e.shiftKey ? 10 : 1);
+      playback.step(e.shiftKey ? 10 : 1);
     } else if (e.key === 'Home') {
       e.preventDefault();
-      transport.resetToStart();
+      playback.resetToStart();
     } else if (e.key === 'End') {
       e.preventDefault();
-      transport.seekTime(durationS(), true);
+      playback.seekTime(durationS(), { snap: true });
     }
-  };
-
-  const solveBtnTitle = () => {
-    if (isImported()) return '外部回放为只读快照，请先点击「克隆为当前调校」或「退出回放」';
-    if (episode.status() === 'solving') return '正在求解物理周期轨迹…';
-    if (episode.isDirty() || episode.status() === 'dirty') return '输入已改动，点击重算当前物理周期';
-    return '重算当前物理周期轨迹';
-  };
-
-  const playPauseTitle = () => {
-    if (isSteadyTrim()) {
-      return '当前为稳态配平 (T=0)，请在左下「激励编排」添加激励维度或选择激励预设以启用动态播放';
-    }
-    return isPlaying() ? '暂停播放（Space）' : '播放物理周期轨迹（Space）';
   };
 
   const hasContextRow = () => isCompareMode() || isImported();
@@ -257,10 +326,11 @@ export function TimelineTransportBar() {
       class="timeline-transport-bar"
       role="region"
       aria-label="统一过程播控栏"
-      data-episode-mode={episode.mode()}
-      data-episode-status={episode.status()}
-      data-source-kind={episode.sourceKind()}
-      data-play-state={transport.playState()}
+      data-episode-mode={physics.mode()}
+      data-episode-status={physics.status()}
+      data-source-kind={physics.sourceKind()}
+      data-play-state={playback.mode()}
+      data-suspended={isSuspended() ? 'true' : 'false'}
     >
       <div class="ttb-row ttb-row-controls">
         <div class="ttb-group ttb-status-group">
@@ -273,14 +343,14 @@ export function TimelineTransportBar() {
             <span class="ttb-badge-dot" aria-hidden="true" />
             <span>{statusBadge().label}</span>
           </span>
-          <Show when={episode.truncatedByStop()}>
+          <Show when={showStoppedBadge()}>
             <span
               id="transportTruncatedBadge"
               class="ttb-badge ttb-badge-stop mono"
               title={
-                episode.truncatedDistanceM() !== null
-                  ? `车辆在 ${episode.truncatedDistanceM()!.toFixed(1)} m 处提前刹停，时间轴已截断至刹停时刻`
-                  : '车辆提前刹停，时间轴已截断至刹停时刻'
+                truncatedDistanceM() !== null
+                  ? `车辆在 ${truncatedDistanceM()!.toFixed(1)} m 处提前刹停并平息收敛`
+                  : '车辆提前刹停并平息收敛'
               }
             >
               刹停截断
@@ -288,47 +358,16 @@ export function TimelineTransportBar() {
           </Show>
         </div>
 
-        <span class="ttb-sep" aria-hidden="true" />
-
-        <div class="ttb-group ttb-solve-group" role="group" aria-label="物理求解控制">
-          <button
-            id="btnSolveEpisode"
-            type="button"
-            class={isSolveAmber() ? 'ttb-btn ttb-solve-btn is-amber' : 'ttb-btn ttb-solve-btn'}
-            data-dirty={episode.isDirty() ? 'true' : 'false'}
-            data-amber={isSolveAmber() ? 'true' : 'false'}
-            disabled={isImported()}
-            title={solveBtnTitle()}
-            onClick={() => void episode.solveNow({ resetCursor: false, autoPlay: false })}
-          >
-            ↻ 重算
-          </button>
-          <button
-            id="btnAutoSolve"
-            type="button"
-            class={episode.autoSolve() ? 'ttb-btn ttb-auto-btn active' : 'ttb-btn ttb-auto-btn'}
-            aria-pressed={episode.autoSolve()}
-            title={
-              episode.autoSolve()
-                ? '自动重算已开启：改动参数后自动求解（点击切至手动待重算模式）'
-                : '手动重算模式：改动参数仅标记待重算，点击「↻ 重算」后统一提交'
-            }
-            onClick={() => episode.setAutoSolve(!episode.autoSolve())}
-          >
-            ⚡ 自动
-          </button>
-        </div>
-
-        <span class="ttb-sep" aria-hidden="true" />
-
         <div class="ttb-group ttb-transport-group" role="group" aria-label="过程播放控制">
           <button
             id="btnResetStart"
             type="button"
-            class="ttb-btn mono"
-            disabled={isSteadyTrim()}
+            class={isStartAligned() ? 'ttb-btn mono active' : 'ttb-btn mono'}
+            disabled={isTransportDisabled()}
+            aria-pressed={isStartAligned()}
+            data-aligned={isStartAligned() ? 'true' : 'false'}
             title="回到起点 t = 0（Shift+R）"
-            onClick={() => transport.resetToStart()}
+            onClick={() => playback.resetToStart()}
           >
             ⏮ t=0
           </button>
@@ -336,52 +375,100 @@ export function TimelineTransportBar() {
             id="btnStepBack"
             type="button"
             class="ttb-btn mono"
-            disabled={isSteadyTrim()}
+            disabled={isTransportDisabled()}
             title="后退 1 采样帧 -10ms（[ 或 Alt+←）"
-            onClick={() => transport.step(-1)}
+            onClick={() => playback.step(-1)}
           >
             -10ms
           </button>
-          <button
-            id="btnPlayPause"
-            type="button"
-            class={isPlaying() ? 'ttb-btn ttb-play-btn playing' : 'ttb-btn ttb-play-btn'}
-            disabled={isSteadyTrim()}
-            aria-pressed={isPlaying()}
-            title={playPauseTitle()}
-            onClick={() => transport.togglePlay()}
-          >
-            {isPlaying() ? '⏸ 暂停' : '▶ 播放'}
-          </button>
+
+          <div id="playPauseCapsule" class="ttb-capsule ttb-play-capsule" role="group" aria-label="暂停与播放切换">
+            <button
+              id="btnPause"
+              type="button"
+              class={isPausedMode() ? 'ttb-cap-btn is-paused active' : 'ttb-cap-btn is-paused'}
+              disabled={isTransportDisabled()}
+              aria-pressed={isPausedMode()}
+              data-active={isPausedMode() ? 'true' : 'false'}
+              title={
+                isSuspended()
+                  ? '物理未闭合暂态：播控已挂起'
+                  : isSteadyTrim()
+                    ? '当前为稳态配平 (T=0)'
+                    : '暂停定格于当前时刻（Space）'
+              }
+              onClick={() => playback.pause()}
+            >
+              ⏸ 暂停
+            </button>
+            <button
+              id="btnPlay"
+              type="button"
+              class={isPlayingMode() ? 'ttb-cap-btn is-playing active' : 'ttb-cap-btn is-playing'}
+              disabled={isTransportDisabled()}
+              aria-pressed={isPlayingMode()}
+              data-active={isPlayingMode() ? 'true' : 'false'}
+              title={
+                isSuspended()
+                  ? '物理未闭合暂态：播控已挂起'
+                  : isSteadyTrim()
+                    ? '当前为稳态配平 (T=0)，请在左下「激励编排」添加激励以启用动态播放'
+                    : '播放物理周期轨迹（Space；位于末尾时自动从 t=0 起播）'
+              }
+              onClick={() => playback.play()}
+            >
+              ▶ 播放
+            </button>
+          </div>
+
           <button
             id="btnStepFwd"
             type="button"
             class="ttb-btn mono"
-            disabled={isSteadyTrim()}
+            disabled={isTransportDisabled()}
             title="前进 1 采样帧 +10ms（] 或 Alt+→）"
-            onClick={() => transport.step(1)}
+            onClick={() => playback.step(1)}
           >
             +10ms
           </button>
+
           <button
             id="btnToggleLoop"
             type="button"
-            class={transport.loop() ? 'ttb-btn active' : 'ttb-btn'}
-            aria-pressed={transport.loop()}
-            title={transport.loop() ? '循环播放已开启（L 切换单次）' : '单次播放（L 切换循环）'}
-            onClick={() => transport.setLoop(!transport.loop())}
+            class={playback.loop() ? 'ttb-btn active' : 'ttb-btn'}
+            aria-pressed={playback.loop()}
+            data-active={playback.loop() ? 'true' : 'false'}
+            title={playback.loop() ? '循环播放已开启（L 切换单次）' : '单次播放（L 切换循环）'}
+            onClick={() => playback.setLoop(!playback.loop())}
           >
             🔁 循环
           </button>
-          <button
-            id="btnPlaybackRate"
-            type="button"
-            class="ttb-btn mono"
-            title="点击循环切换播放倍速（0.1x / 0.25x / 0.5x / 1x / 2x）"
-            onClick={() => transport.cyclePlaybackRate()}
+
+          <div
+            id="playbackRateGroup"
+            class="ttb-capsule ttb-rate-capsule"
+            role="group"
+            aria-label="固定目标播放倍速"
           >
-            {transport.playbackRate()}x
-          </button>
+            <For each={PLAYBACK_RATES}>
+              {(rate) => {
+                const active = () => playback.rate() === rate;
+                return (
+                  <button
+                    type="button"
+                    data-rate={rate}
+                    aria-pressed={active()}
+                    data-active={active() ? 'true' : 'false'}
+                    class={active() ? 'ttb-cap-btn mono active' : 'ttb-cap-btn mono'}
+                    title={`设定播放倍速为 ${formatRateLabel(rate)}`}
+                    onClick={() => playback.setRate(rate)}
+                  >
+                    {formatRateLabel(rate)}
+                  </button>
+                );
+              }}
+            </For>
+          </div>
         </div>
       </div>
 
@@ -390,24 +477,26 @@ export function TimelineTransportBar() {
           id="timelineScrubber"
           ref={scrubberTrackRef}
           class={
-            isSteadyTrim()
+            isTransportDisabled()
               ? 'ttb-scrubber is-disabled'
               : scrubbing()
                 ? 'ttb-scrubber is-dragging'
                 : 'ttb-scrubber'
           }
           role="slider"
-          tabIndex={isSteadyTrim() ? -1 : 0}
+          tabIndex={isTransportDisabled() ? -1 : 0}
           aria-label="过程时间进度条"
-          aria-disabled={isSteadyTrim()}
+          aria-disabled={isTransportDisabled()}
           aria-valuemin={0}
           aria-valuemax={Number(durationS().toFixed(3))}
-          aria-valuenow={Number(transport.cursorTimeS().toFixed(3))}
+          aria-valuenow={Number(playback.cursorTimeS().toFixed(3))}
           aria-valuetext={timeReadoutText()}
           title={
-            isSteadyTrim()
-              ? '稳态配平仅含 t = 0 单帧；添加激励维度后可拖拽时间轴'
-              : `拖拽或点击定位时间游标（激励作用段 0–${activeDurationS().toFixed(2)}s / 总长 ${durationS().toFixed(2)}s）`
+            isSuspended()
+              ? '物理未闭合暂态：时间轴已挂起'
+              : isSteadyTrim()
+                ? '稳态配平仅含 t = 0 单帧；添加激励维度后可拖拽时间轴'
+                : `拖拽或点击定位时间游标（激励作用段 0–${activeDurationS().toFixed(2)}s / 总长 ${durationS().toFixed(2)}s）`
           }
           onPointerDown={handleScrubPointerDown}
           onPointerMove={handleScrubPointerMove}
@@ -432,8 +521,17 @@ export function TimelineTransportBar() {
               <div
                 class="ttb-active-divider"
                 style={{ left: `${activeZonePct().toFixed(2)}%` }}
-                title={`激励作用段终点 t = ${activeDurationS().toFixed(2)} s（右侧为尾段自由衰减区）`}
+                title={`激励作用段终点 t = ${activeDurationS().toFixed(2)} s（右侧为内生平息衰减区）`}
               />
+            </Show>
+            <Show when={settlingMarkerInfo()}>
+              {(info) => (
+                <div
+                  class="ttb-settle-marker"
+                  style={{ left: `${info().pct.toFixed(2)}%` }}
+                  title={`准稳态收敛时刻 t = ${info().markerTimeS.toFixed(2)} s（衰减耗时 t_settle = ${info().settle.toFixed(2)} s）`}
+                />
+              )}
             </Show>
             <div
               id="transportBufferFill"
@@ -473,15 +571,16 @@ export function TimelineTransportBar() {
             <div class="ttb-ctx-pills" role="group" aria-label="多预设 3D 台架聚焦切换">
               <For each={compareTrackOptions()}>
                 {(tr) => {
-                  const focused = () => transport.focusTrackId() === tr.id;
+                  const focused = () => playback.focusTrackId() === tr.id;
                   return (
                     <button
                       type="button"
                       data-focus-track={tr.id}
                       aria-pressed={focused()}
+                      data-active={focused() ? 'true' : 'false'}
                       class={focused() ? 'ttb-ctx-pill active' : 'ttb-ctx-pill'}
                       title={`切换左上 3D 台架与示波主轨聚焦至：${tr.label}`}
-                      onClick={() => transport.setFocusTrack(tr.id)}
+                      onClick={() => playback.setFocusTrack(tr.id)}
                     >
                       <span class="ttb-ctx-swatch" style={{ background: tr.color }} />
                       <span>{tr.label}</span>
@@ -502,7 +601,7 @@ export function TimelineTransportBar() {
 
           <Show when={isImported()}>
             <span class="ttb-ctx-label mono">
-              只读回放: {episode.importedFileName() ?? '.fs01replay'}
+              只读回放: {physics.importedFileName() ?? '.fs01replay'}
             </span>
             <div class="ttb-ctx-actions">
               <button
@@ -510,7 +609,7 @@ export function TimelineTransportBar() {
                 type="button"
                 class="ttb-ctx-action primary"
                 title="将此回放文件的车辆调校、工况与激励配置复制为当前可编辑实验"
-                onClick={() => void episode.cloneImportedToEditable()}
+                onClick={() => physics.cloneImportedToEditable()}
               >
                 克隆为当前调校
               </button>
@@ -519,7 +618,7 @@ export function TimelineTransportBar() {
                 type="button"
                 class="ttb-ctx-action"
                 title="退出外部只读文件回放，恢复当前可编辑实验"
-                onClick={() => void episode.exitImportedFile()}
+                onClick={() => physics.exitImportedFile()}
               >
                 退出回放
               </button>

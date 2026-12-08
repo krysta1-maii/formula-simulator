@@ -1,19 +1,20 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import {
   CURVE_SEGMENT_KINDS,
-  EXCITATION_PROGRAM_LIMITS,
   WHEEL_DISPATCH_MODES,
   type CurveSegmentKind,
   type CurveSegmentV1,
   type PiecewiseCurveV1,
   type WheelDispatchMode,
 } from '@fs01/protocol';
+import { EXCITATION_ENVELOPE_LIMITS } from '../../domain/machines';
 import {
   evaluatePiecewiseCurve,
   isCornerEditableForDispatch,
+  moveCurveKeyframe,
   resolveEditableCornerForDispatch,
   useExcitationTabs,
-  usePhysicsEpisode,
+  usePhysics,
   type CurveTargetRef,
   type ExcitationDimensionId,
 } from '../../domain/workstation';
@@ -62,7 +63,7 @@ function getTargetMeta(target: CurveTargetRef): {
       return {
         label: `路面垂向 z (${CORNER_LABELS[target.corner]})`,
         unit: 'mm',
-        range: EXCITATION_PROGRAM_LIMITS.roadMm,
+        range: EXCITATION_ENVELOPE_LIMITS.roadMm,
         step: 1,
         decimals: 0,
         color: '#D99B16',
@@ -72,7 +73,7 @@ function getTargetMeta(target: CurveTargetRef): {
       return {
         label: `附着系数倍率 (${CORNER_LABELS[target.corner]})`,
         unit: '×',
-        range: EXCITATION_PROGRAM_LIMITS.gripScale,
+        range: EXCITATION_ENVELOPE_LIMITS.gripScale,
         step: 0.02,
         decimals: 2,
         color: '#2B9E62',
@@ -83,7 +84,7 @@ function getTargetMeta(target: CurveTargetRef): {
         ? {
             label: '气动下压力倍率 Cl',
             unit: '×',
-            range: EXCITATION_PROGRAM_LIMITS.clScale,
+            range: EXCITATION_ENVELOPE_LIMITS.clScale,
             step: 0.02,
             decimals: 2,
             color: '#1F6FD6',
@@ -92,7 +93,7 @@ function getTargetMeta(target: CurveTargetRef): {
         : {
             label: '压力中心 CoP 漂移',
             unit: '%',
-            range: EXCITATION_PROGRAM_LIMITS.copDeltaPct,
+            range: EXCITATION_ENVELOPE_LIMITS.copDeltaPct,
             step: 0.5,
             decimals: 1,
             color: '#9B74D6',
@@ -103,7 +104,7 @@ function getTargetMeta(target: CurveTargetRef): {
         return {
           label: '方向盘转角',
           unit: '°',
-          range: EXCITATION_PROGRAM_LIMITS.steerDeg,
+          range: EXCITATION_ENVELOPE_LIMITS.steerDeg,
           step: 0.5,
           decimals: 1,
           color: '#E6E7EA',
@@ -114,7 +115,7 @@ function getTargetMeta(target: CurveTargetRef): {
         return {
           label: '油门踏板开度',
           unit: '',
-          range: EXCITATION_PROGRAM_LIMITS.throttle,
+          range: EXCITATION_ENVELOPE_LIMITS.throttle,
           step: 0.02,
           decimals: 2,
           color: '#2B9E62',
@@ -124,7 +125,7 @@ function getTargetMeta(target: CurveTargetRef): {
       return {
         label: '制动踏板压力',
         unit: '',
-        range: EXCITATION_PROGRAM_LIMITS.brake,
+        range: EXCITATION_ENVELOPE_LIMITS.brake,
         step: 0.02,
         decimals: 2,
         color: '#D93829',
@@ -137,19 +138,46 @@ export interface FanCurveEditorProps {
   readonly dimension: ExcitationDimensionId;
 }
 
+interface KeyframeDragPreview {
+  readonly index: number;
+  readonly x: number;
+  readonly y: number;
+}
+
 export function FanCurveEditor(props: FanCurveEditorProps) {
   const exc = useExcitationTabs();
-  const episode = usePhysicsEpisode();
+  const physics = usePhysics();
 
   const [selectedCorner, setSelectedCorner] = createSignal<0 | 1 | 2 | 3>(0);
   const [aeroChannel, setAeroChannel] = createSignal<'clScale' | 'copDeltaPct'>('clScale');
-  const [driverChannel, setDriverChannel] = createSignal<'steerDeg' | 'throttle' | 'brake'>('brake');
+  const [driverChannel, setDriverChannel] = createSignal<'steerDeg' | 'throttle' | 'brake'>('steerDeg');
+
+  createEffect(() => {
+    const dim = props.dimension;
+    const prog = exc.excitation();
+    if (dim === 'driver' && prog?.driver) {
+      const cur = driverChannel();
+      if (!prog.driver[cur]) {
+        if (prog.driver.brake) setDriverChannel('brake');
+        else if (prog.driver.steerDeg) setDriverChannel('steerDeg');
+        else if (prog.driver.throttle) setDriverChannel('throttle');
+      }
+    } else if (dim === 'aero' && prog?.aero) {
+      const cur = aeroChannel();
+      if (!prog.aero[cur]) {
+        if (prog.aero.clScale) setAeroChannel('clScale');
+        else if (prog.aero.copDeltaPct) setAeroChannel('copDeltaPct');
+      }
+    }
+  });
   const [selectedKf, setSelectedKf] = createSignal(1);
   const [selectedSeg, setSelectedSeg] = createSignal(0);
   const [draggingIdx, setDraggingIdx] = createSignal<number | null>(null);
+  const [dragPreview, setDragPreview] = createSignal<KeyframeDragPreview | null>(null);
   const [svgSize, setSvgSize] = createSignal<{ w: number; h: number }>({ w: DEFAULT_VB_W, h: DEFAULT_VB_H });
   let wrapRef: HTMLDivElement | undefined;
   let svgRef: SVGSVGElement | undefined;
+  let activePointerId: number | null = null;
   let didDrag = false;
 
   onMount(() => {
@@ -174,15 +202,20 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   const plotW = () => Math.max(60, vbW() - PAD_L - PAD_R);
   const plotH = () => Math.max(40, vbH() - PAD_T - PAD_B);
 
-  const isReadonly = () => episode.sourceKind() === 'imported-file';
-  const program = () => exc.program();
-  const domainUnit = () => (program().domain === 'distance_x' ? 'm' : 's');
-  const span = () => Math.max(EXCITATION_PROGRAM_LIMITS.minSpan, program().span);
+  const isReadonly = () => physics.sourceKind() === 'imported-file';
+  const excitation = () => exc.excitation();
+  const domain = () => excitation()?.domain ?? 'time_t';
+  const domainUnit = () => (domain() === 'distance_x' ? 'm' : 's');
+  const span = () => {
+    const raw = excitation()?.span ?? (domain() === 'distance_x' ? 100 : 2.5);
+    return Math.max(EXCITATION_ENVELOPE_LIMITS.minSpan, raw);
+  };
   const preview = () => exc.preview();
 
   const currentDispatch = (): WheelDispatchMode => {
-    if (props.dimension === 'road') return program().road?.dispatchMode ?? 'all';
-    if (props.dimension === 'grip') return program().grip?.dispatchMode ?? 'right';
+    const prog = excitation();
+    if (props.dimension === 'road') return prog?.road?.dispatchMode ?? 'all';
+    if (props.dimension === 'grip') return prog?.grip?.dispatchMode ?? 'right';
     return 'all';
   };
 
@@ -215,11 +248,23 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   });
 
   const meta = createMemo(() => getTargetMeta(target()));
+  const committedCurve = createMemo<PiecewiseCurveV1 | null>(() => exc.getCurve(target()));
 
-  const curve = createMemo<PiecewiseCurveV1 | null>(() => exc.getCurve(target()));
+  const displayCurve = createMemo<PiecewiseCurveV1 | null>(() => {
+    const base = committedCurve();
+    const dp = dragPreview();
+    if (!base || !dp) return base;
+    const [minY, maxY] = meta().range;
+    return moveCurveKeyframe(base, dp.index, dp.x, dp.y, {
+      minX: 0,
+      maxX: span(),
+      minY,
+      maxY,
+    });
+  });
 
   createEffect(() => {
-    const c = curve();
+    const c = displayCurve();
     if (!c || c.keyframes.length === 0) return;
     if (selectedKf() >= c.keyframes.length) {
       setSelectedKf(Math.max(0, c.keyframes.length - 1));
@@ -244,7 +289,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   };
 
   const sampledPolyline = createMemo(() => {
-    const c = curve();
+    const c = displayCurve();
     if (!c || c.keyframes.length === 0) return { line: '', fill: '' };
     const samples = 180;
     const pts: string[] = [];
@@ -262,21 +307,21 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   });
 
   const activeSegment = createMemo<CurveSegmentV1 | null>(() => {
-    const c = curve();
+    const c = displayCurve();
     if (!c || c.segments.length === 0) return null;
     const idx = clamp(selectedSeg(), 0, c.segments.length - 1);
     return c.segments[idx] ?? null;
   });
 
   const activeKeyframe = createMemo(() => {
-    const c = curve();
+    const c = displayCurve();
     if (!c || c.keyframes.length === 0) return null;
     const idx = clamp(selectedKf(), 0, c.keyframes.length - 1);
     return { index: idx, kf: c.keyframes[idx]! };
   });
 
   const selectedSegmentBounds = createMemo(() => {
-    const c = curve();
+    const c = displayCurve();
     const segIdx = selectedSeg();
     if (!c || segIdx < 0 || c.keyframes.length <= segIdx + 1) return null;
     const k0 = c.keyframes[segIdx]!;
@@ -320,41 +365,54 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     e.stopPropagation();
     didDrag = false;
     setSelectedKf(idx);
-    const c = curve();
+    const c = committedCurve();
     if (c && c.segments.length > 0) {
       setSelectedSeg(Math.min(idx, c.segments.length - 1));
     }
-    if (isReadonly()) return;
+    if (isReadonly() || e.button !== 0) return;
+    activePointerId = e.pointerId;
     setDraggingIdx(idx);
+    setDragPreview(null);
     (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
   };
 
   const handleSvgPointerMove = (e: PointerEvent) => {
     if (isReadonly()) return;
     const idx = draggingIdx();
-    if (idx === null) return;
+    if (idx === null || activePointerId !== e.pointerId) return;
     didDrag = true;
     const pt = clientToSvg(e.clientX, e.clientY);
     if (!pt) return;
     const x = Math.round(pxToX(pt[0]) * 50) / 50;
     const step = meta().step;
     const y = Math.round(pxToY(pt[1]) / step) * step;
-    exc.moveKeyframe(target(), idx, x, y);
+    setDragPreview({ index: idx, x, y });
   };
 
-  const handleSvgPointerUp = () => {
-    if (draggingIdx() !== null) {
-      const hadDrag = didDrag;
-      setDraggingIdx(null);
-      if (hadDrag) {
-        if (episode.autoSolve() && episode.sourceKind() === 'live-experiment') {
-          void episode.solveNow({ resetCursor: false, autoPlay: false });
-        }
-        setTimeout(() => {
-          didDrag = false;
-        }, 0);
-      }
+  const handleSvgPointerUp = (e: PointerEvent) => {
+    const idx = draggingIdx();
+    if (idx === null || activePointerId !== e.pointerId) return;
+    const pending = dragPreview();
+    const hadDrag = didDrag;
+    activePointerId = null;
+    setDraggingIdx(null);
+    setDragPreview(null);
+    if (hadDrag && pending && e.button === 0) {
+      exc.moveKeyframe(target(), pending.index, pending.x, pending.y);
+      setTimeout(() => {
+        didDrag = false;
+      }, 0);
+    } else {
+      didDrag = false;
     }
+  };
+
+  const handleSvgPointerCancel = (e: PointerEvent) => {
+    if (activePointerId !== e.pointerId) return;
+    activePointerId = null;
+    setDraggingIdx(null);
+    setDragPreview(null);
+    didDrag = false;
   };
 
   const handleDispatchChange = (mode: WheelDispatchMode) => {
@@ -375,7 +433,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     return [0, s * 0.25, s * 0.5, s * 0.75, s];
   });
 
-  const isZeroSpeed = () => exc.condition().regime === 'static' || exc.condition().speedKph <= 0.5;
+  const isZeroSpeed = () => exc.boundary().speedKph <= 0.5;
 
   return (
     <div class="bench-body" id="excitationBenchBody">
@@ -483,7 +541,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                     class={activeSegment()?.kind === kind ? 'seg-btn active' : 'seg-btn'}
                     onClick={() => {
                       if (isReadonly()) return;
-                      const c = curve();
+                      const c = committedCurve();
                       if (!c || c.segments.length === 0) return;
                       const segIdx = clamp(selectedSeg(), 0, c.segments.length - 1);
                       const [rangeMin, rangeMax] = meta().range;
@@ -513,27 +571,22 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
           </div>
 
           <div class="curve-toolbar-group">
-            <Show
-              when={
-                episode.sourceKind() === 'live-experiment'
-                && !episode.autoSolve()
-                && (episode.isDirty() || episode.status() === 'dirty')
-              }
-            >
-              <span id="excCurveDirtyBadge" class="exc-dirty-pill" title="曲线已修改，点击上方「↻ 重算」更新轨迹">
-                待重算
-              </span>
+            <Show when={preview()}>
+              {(est) => (
+                <div
+                  id="xtPreviewBadge"
+                  class={est().truncatedByStop ? 'xt-preview-badge truncated' : 'xt-preview-badge'}
+                >
+                  {domain() === 'distance_x' ? 'x→t 有效激励: ' : '有效激励: '}
+                  <b>T_exc = {est().activeDurationS.toFixed(2)} s</b>
+                  {' · 自动收敛尾窗 ≤ '}
+                  <b>{est().maxDecayTailS.toFixed(1)} s</b>
+                  {' · 末速 '}
+                  <b>{est().endSpeedKph.toFixed(0)} km/h</b>
+                  <Show when={est().truncatedByStop}> · 刹停转收敛</Show>
+                </div>
+              )}
             </Show>
-            <div
-              id="xtPreviewBadge"
-              class={preview().truncatedByStop ? 'xt-preview-badge truncated' : 'xt-preview-badge'}
-            >
-              {program().domain === 'distance_x' ? 'x→t 预反解: ' : '时域总长: '}
-              <b>T = {preview().totalDurationS.toFixed(2)} s</b>
-              {' · 末速 '}
-              <b>{preview().endSpeedKph.toFixed(0)} km/h</b>
-              <Show when={preview().truncatedByStop}> · 刹停截断</Show>
-            </div>
           </div>
         </div>
 
@@ -546,8 +599,8 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             onClick={handlePlotClick}
             onPointerMove={handleSvgPointerMove}
             onPointerUp={handleSvgPointerUp}
-            onPointerCancel={handleSvgPointerUp}
-            onLostPointerCapture={handleSvgPointerUp}
+            onPointerCancel={handleSvgPointerCancel}
+            onLostPointerCapture={handleSvgPointerCancel}
           >
             <rect x={PAD_L} y={PAD_T} width={plotW()} height={plotH()} fill="#0D0E10" stroke="#24272E" stroke-width="1" />
             <For each={yTicks()}>
@@ -635,7 +688,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               />
             </Show>
 
-            <Show when={curve()}>
+            <Show when={displayCurve()}>
               {(c) => (
                 <For each={c().keyframes}>
                   {(kf, idx) => {
@@ -697,19 +750,19 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
         <div class="scrubber-pane-head">
           <span id="kpInspectorTitle">关键点与区间参数</span>
           <span class="mono scrubber-pane-sub" style={{ 'font-size': '9.5px', color: 'var(--text-muted)' }}>
-            单击加点 / 双击删点
+            松手提交 · 单击加点 / 双击删点
           </span>
         </div>
 
         <div id="excScrubberList" class="scrubber-list">
           <NumericScrubber
             id="scrubberProgramSpan"
-            label={program().domain === 'distance_x' ? '激励行程跨度' : '激励时间跨度'}
+            label={domain() === 'distance_x' ? '激励行程跨度' : '激励时间跨度'}
             value={span()}
-            min={EXCITATION_PROGRAM_LIMITS.minSpan}
-            max={program().domain === 'distance_x' ? 300 : 20}
-            step={program().domain === 'distance_x' ? 5 : 0.2}
-            decimals={program().domain === 'distance_x' ? 0 : 1}
+            min={EXCITATION_ENVELOPE_LIMITS.minSpan}
+            max={domain() === 'distance_x' ? 300 : 20}
+            step={domain() === 'distance_x' ? 5 : 0.2}
+            decimals={domain() === 'distance_x' ? 0 : 1}
             unit={domainUnit()}
             disabled={isReadonly()}
             onChange={(v) => exc.setSpan(v)}
@@ -724,7 +777,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   value={item().kf.x}
                   min={0}
                   max={span()}
-                  step={program().domain === 'distance_x' ? 0.5 : 0.05}
+                  step={domain() === 'distance_x' ? 0.5 : 0.05}
                   decimals={2}
                   unit={domainUnit()}
                   disabled={isReadonly()}
@@ -768,7 +821,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               label="锯齿周期数"
               value={activeSegment()!.cycles ?? 4}
               min={1}
-              max={EXCITATION_PROGRAM_LIMITS.maxCycles}
+              max={EXCITATION_ENVELOPE_LIMITS.maxCycles}
               step={0.5}
               decimals={1}
               unit="cyc"
@@ -783,7 +836,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               label="扫频起始频率"
               value={activeSegment()!.freqStart ?? 1}
               min={0.5}
-              max={EXCITATION_PROGRAM_LIMITS.maxFreq}
+              max={EXCITATION_ENVELOPE_LIMITS.maxFreq}
               step={0.5}
               decimals={1}
               unit="Hz"
@@ -795,7 +848,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
               label="扫频截止频率"
               value={activeSegment()!.freqEnd ?? 12}
               min={0.5}
-              max={EXCITATION_PROGRAM_LIMITS.maxFreq}
+              max={EXCITATION_ENVELOPE_LIMITS.maxFreq}
               step={0.5}
               decimals={1}
               unit="Hz"
@@ -816,7 +869,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   class="seg-btn"
                   style={{ flex: 1 }}
                   disabled={isReadonly()}
-                  onClick={() => void exc.applyModalHammerPulse('heave', 20)}
+                  onClick={() => exc.applyModalHammerPulse('heave', 20)}
                 >
                   升沉
                 </button>
@@ -825,7 +878,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   class="seg-btn"
                   style={{ flex: 1 }}
                   disabled={isReadonly()}
-                  onClick={() => void exc.applyModalHammerPulse('roll', 20)}
+                  onClick={() => exc.applyModalHammerPulse('roll', 20)}
                 >
                   侧倾
                 </button>
@@ -834,7 +887,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                   class="seg-btn"
                   style={{ flex: 1 }}
                   disabled={isReadonly()}
-                  onClick={() => void exc.applyModalHammerPulse('pitch', 20)}
+                  onClick={() => exc.applyModalHammerPulse('pitch', 20)}
                 >
                   俯仰
                 </button>

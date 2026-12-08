@@ -22,8 +22,12 @@ function makeStaticFeatures(overrides: Partial<StaticFeatures> = {}): StaticFeat
     frequencies: { heave: 4.42, roll: 6.18, pitch: 5.15 },
     heaveDampingRatio: 0.37,
     dampingRatio: { front: 0.35, rear: 0.38 },
+    wheelRateNPerMm: { front: 138, rear: 162 },
+    motionRatio: { front: 0.96, rear: 0.97 },
     rideHeightStaticMm: { front: 30, rear: 45 },
     bumpStopGapMm: { front: 50, rear: 55 },
+    staticCamberDeg: { front: -3.2, rear: -1.8 },
+    staticToeDeg: { front: -0.1, rear: 0.25 },
     levelLoads: [1780, 1780, 2133, 2133],
     suspKinematicsSweep: { front: [], rear: [] },
     ...overrides,
@@ -34,24 +38,23 @@ const EXPECTED_NON_STATIC_IDS: readonly ParamSliderId[] = [
   'brakeBias',
   'cgHeight',
   'wheelRadius',
+  'tireWidthF',
+  'tireWidthR',
   'maxDriveTorque',
   'maxBrakeTorque',
-  'steerDeg',
-  'throttle',
-  'brake',
   'speedKph',
   'targetLatG',
-  'slope',
-  'bank',
+  'slopeDeg',
+  'bankDeg',
   'surfaceGrip',
 ];
 
-describe('panel-readouts (P4-B static response pairing)', () => {
-  it('audits all 35 ParamSliderIds into 22 static-paired + 13 dynamic-only without overlap', () => {
+describe('panel-readouts (canonical v0.11.0 static response pairing)', () => {
+  it('audits all 35 canonical ParamSliderIds into 23 static-paired + 12 dynamic-only without overlap', () => {
     const allIds = PARAM_SLIDER_METADATA.map((m) => m.id);
     expect(allIds).toHaveLength(35);
-    expect(STATIC_READOUT_PARAM_IDS).toHaveLength(22);
-    expect(EXPECTED_NON_STATIC_IDS).toHaveLength(13);
+    expect(STATIC_READOUT_PARAM_IDS).toHaveLength(23);
+    expect(EXPECTED_NON_STATIC_IDS).toHaveLength(12);
 
     const sf = makeStaticFeatures();
     for (const id of STATIC_READOUT_PARAM_IDS) {
@@ -80,33 +83,42 @@ describe('panel-readouts (P4-B static response pairing)', () => {
     }
   });
 
-  it('pairs wheelRateF with frontRollStiffnessPct and heave frequency, NOT frontWeightPct', () => {
+  it('pairs torsionRateF with emergent wheelRateNPerMm, frontRollStiffnessPct, and heave frequency', () => {
     const base = makeStaticFeatures({ frontWeightPct: 45.5, frontRollStiffnessPct: 48.4 });
     const changedWeightOnly = makeStaticFeatures({ frontWeightPct: 50.0, frontRollStiffnessPct: 48.4 });
     const changedStiffness = makeStaticFeatures({
       frontWeightPct: 45.5,
       frontRollStiffnessPct: 53.2,
+      wheelRateNPerMm: { front: 175, rear: 162 },
       frequencies: { heave: 4.85, roll: 6.45, pitch: 5.4 },
     });
 
-    const rBase = resolveStaticParamReadout('wheelRateF', base, 'N');
-    const rWeight = resolveStaticParamReadout('wheelRateF', changedWeightOnly, 'N');
-    const rStiff = resolveStaticParamReadout('wheelRateF', changedStiffness, 'N');
+    const rBase = resolveStaticParamReadout('torsionRateF', base, 'N');
+    const rWeight = resolveStaticParamReadout('torsionRateF', changedWeightOnly, 'N');
+    const rStiff = resolveStaticParamReadout('torsionRateF', changedStiffness, 'N');
 
     expect(rBase).toEqual(rWeight);
+    expect(rStiff!.value).toContain('175 N/mm');
     expect(rStiff!.value).toContain('53.2%');
     expect(rStiff!.value).toContain('4.85 Hz');
   });
 
-  it('respects N vs kg units on static load readouts and computes rake / aero bias accurately', () => {
+  it('pairs turnbuckle/shim deltas with emergent static ride height, toe, and camber readouts', () => {
     const sf = makeStaticFeatures();
     const frontN = resolveStaticParamReadout('frontWeightPct', sf, 'N');
     const frontKg = resolveStaticParamReadout('frontWeightPct', sf, 'kg');
     expect(frontN!.value).toBe('3560 / 4266 N');
     expect(frontKg!.value).toContain('kg');
 
-    const rake = resolveStaticParamReadout('rideHeightF', sf, 'N');
-    expect(rake!.value).toBe('+15 mm');
+    const rodF = resolveStaticParamReadout('rodLengthDeltaMmF', sf, 'N');
+    expect(rodF!.value).toContain('30.0 mm');
+    expect(rodF!.value).toContain('+15 mm');
+
+    const toeF = resolveStaticParamReadout('tieRodDeltaMmF', sf, 'N');
+    expect(toeF!.value).toContain('−0.10°');
+
+    const camberF = resolveStaticParamReadout('camberShimDegF', sf, 'N');
+    expect(camberF!.value).toContain('−3.20°');
 
     const aeroBal = resolveStaticParamReadout('aeroBalance', sf, 'N');
     expect(aeroBal!.value).toContain('气动中性');
@@ -117,7 +129,7 @@ describe('panel-readouts (P4-B static response pairing)', () => {
   });
 });
 
-describe('buildRightPanelVerdict (P4-C one-line conclusion)', () => {
+describe('buildRightPanelVerdict (one-line conclusion)', () => {
   it('handles null staticFeatures gracefully', () => {
     const v = buildRightPanelVerdict(null);
     expect(v.headline).toContain('等待');
@@ -147,12 +159,12 @@ describe('buildRightPanelVerdict (P4-C one-line conclusion)', () => {
   });
 });
 
-describe('P4-G guidance layer (35 slider descriptions & expandable verdict explanation)', () => {
-  it('provides a non-empty Chinese physical desc for every single one of the 35 sliders', () => {
+describe('guidance layer (35 canonical slider descriptions & expandable verdict explanation)', () => {
+  it('provides a non-empty Chinese physical desc for every single one of the 35 canonical sliders', () => {
     expect(PARAM_SLIDER_METADATA).toHaveLength(35);
     const missing: string[] = [];
     for (const meta of PARAM_SLIDER_METADATA) {
-      const desc = meta.desc?.trim() ?? '';
+      const desc = meta.desc.trim();
       if (desc.length < 10 || !/[\u4e00-\u9fff]/.test(desc)) {
         missing.push(meta.id);
       }

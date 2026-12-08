@@ -2,18 +2,26 @@ import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
 import type { ReplayExportFormat } from '@fs01/protocol';
 import {
   useExcitationTabs,
-  useGraphicsSettings,
   useOscilloscopeStack,
+  usePhysics,
+  usePlayback,
   useSetupTabs,
+  useSweep,
+  useViewport,
   useWorkstation,
 } from '../../domain/workstation';
+import { jumpToParameterPath } from './param-metadata';
+import { collectAllViolationJumpTargets } from './viewport-labels';
 
 export function TopInstrumentBar() {
   const store = useWorkstation();
+  const physics = usePhysics();
+  const playback = usePlayback();
+  const viewport = useViewport();
   const setupTabs = useSetupTabs();
   const excTabs = useExcitationTabs();
   const osc = useOscilloscopeStack();
-  const gfx = useGraphicsSettings();
+  const sweep = useSweep();
 
   const [exportOpen, setExportOpen] = createSignal(false);
   let exportWrapRef: HTMLDivElement | undefined;
@@ -48,7 +56,7 @@ export function TopInstrumentBar() {
   };
 
   const parquetSupported = () =>
-    store.capabilities().nativeSweep && store.sweep.isNativeBackend();
+    store.capabilities().nativeSweep && sweep.hasNativeSweep;
 
   const handleExportParquet = async () => {
     setExportOpen(false);
@@ -56,12 +64,12 @@ export function TopInstrumentBar() {
       store.showToast('Parquet 导出仅在原生桌面端（Tauri）宿主可用');
       return;
     }
-    if (!store.sweep.getCompletedResult()) {
+    if (!sweep.hasResult()) {
       store.showToast('请先在双参热力图室运行一次扫掠后再导出 Parquet');
       return;
     }
     try {
-      await store.sweep.exportParquet();
+      await sweep.exportParquet();
     } catch (error) {
       const msg = error instanceof Error ? error.message : String(error);
       store.showToast(`Parquet 导出失败：${msg}`);
@@ -94,13 +102,29 @@ export function TopInstrumentBar() {
     }
   };
 
+  const isSuspended = () => physics.suspended();
   const departure = () => osc.departureDiagnosis();
-  const isDeparted = () => departure().kind !== 'none';
+  const isDeparted = () => !isSuspended() && departure().kind !== 'none';
 
   const handleDepartureLampClick = () => {
+    if (isSuspended()) {
+      const targets = collectAllViolationJumpTargets(physics.feasibilityReport().violations);
+      const first = targets[0];
+      if (!first || !jumpToParameterPath(store, first.path)) {
+        if (first?.kind === 'setup' && first.subsystemId) {
+          setupTabs.openTab(first.subsystemId);
+          store.setLeftBenchMode('setup');
+        } else {
+          store.setLeftBenchMode('excitation');
+        }
+      }
+      return;
+    }
     const flag = osc.keypoints().find((k) => k.kind === 'departure') ?? osc.keypoints()[0];
     if (flag) {
-      void osc.jumpToFlag(flag);
+      playback.seekAndPause(flag.timeSec);
+    } else if (departure().triggerTimeS !== null) {
+      osc.jumpToFlag(departure().triggerTimeS!);
     } else {
       store.showToast(isDeparted() ? `失控诊断：${departure().reason}` : '当前抓地正常，未检出失控事件');
     }
@@ -112,27 +136,32 @@ export function TopInstrumentBar() {
     return r.allPass ? 'act-btn ghost pass mono' : 'act-btn ghost fail mono';
   };
 
+  const lampClass = () => {
+    if (isSuspended() || isDeparted()) return 'status-lamp';
+    return 'status-lamp nominal';
+  };
+
   return (
     <header id="topInstrumentBar" class="top-bar">
       <div class="brand-block">
         <div class="brand-mark">F1</div>
         <span class="brand-title">FS-01</span>
-        <span class="brand-ver">v0.10.2</span>
+        <span class="brand-ver">v0.11.0</span>
       </div>
 
-      <div class="preset-field" title="车辆调校命名预设（SpecV3 + SetupV3）">
+      <div class="preset-field" title="车辆调校命名预设（VehicleSpecV1 + SetupV1 · 全字段对齐）">
         <span class="preset-label">调校</span>
         <select
           id="tuningPresetSelect"
           class="preset-select"
           aria-label="车辆调校预设"
-          value={setupTabs.activePresetId() ?? ''}
+          value={setupTabs.alignedPresetId() ?? ''}
           onChange={(e) => {
             const id = e.currentTarget.value;
-            if (id) void setupTabs.applyPreset(id);
+            if (id) setupTabs.applyPreset(id);
           }}
         >
-          <Show when={!setupTabs.activePresetId()}>
+          <Show when={!setupTabs.alignedPresetId()}>
             <option value="">自定义调校</option>
           </Show>
           <For each={setupTabs.presets()}>
@@ -141,19 +170,19 @@ export function TopInstrumentBar() {
         </select>
       </div>
 
-      <div class="preset-field" title="激励编排预设（含初始稳态工况 ConditionV3）">
+      <div class="preset-field" title="激励编排预设（BoundaryConditionV1 + ExcitationFunctionsV1 · 全字段对齐）">
         <span class="preset-label">激励</span>
         <select
           id="excitationPresetSelect"
           class="preset-select"
           aria-label="激励编排预设"
-          value={excTabs.activePresetId() ?? ''}
+          value={excTabs.alignedPresetId() ?? ''}
           onChange={(e) => {
             const id = e.currentTarget.value;
-            if (id) void excTabs.applyPreset(id, { autoInject: false });
+            if (id) excTabs.applyPreset(id);
           }}
         >
-          <Show when={!excTabs.activePresetId()}>
+          <Show when={!excTabs.alignedPresetId()}>
             <option value="">自定义激励</option>
           </Show>
           <For each={excTabs.presets()}>
@@ -167,22 +196,34 @@ export function TopInstrumentBar() {
       <button
         id="departureLamp"
         type="button"
-        class={isDeparted() ? 'status-lamp' : 'status-lamp nominal'}
+        class={lampClass()}
         title={
-          isDeparted()
-            ? '点击瞬间跳帧定格至失控发生时刻并开启双层透视'
-            : '当前车辆处于抓地包络内'
+          isSuspended()
+            ? '当前参数处于物理不可行暂态：点击定位冲突参数标签'
+            : isDeparted()
+              ? '点击时间定位并暂停至失控发生时刻（不修改 3D 图层）'
+              : '当前车辆处于抓地包络内'
         }
         onClick={handleDepartureLampClick}
       >
         <span class="lamp-dot" />
         <span class="mono">
-          <Show when={isDeparted()} fallback="抓地正常">
-            ⚠ 已失控
-            <span class="lamp-detail">: {departure().reason}</span>
-            <Show when={departure().triggerTimeS !== null}>
-              {' '}t={departure().triggerTimeS!.toFixed(2)}s
-            </Show>
+          <Show
+            when={isSuspended()}
+            fallback={
+              <Show when={isDeparted()} fallback="抓地正常">
+                ⚠ 已失控
+                <span class="lamp-detail">: {departure().reason}</span>
+                <Show when={departure().triggerTimeS !== null}>
+                  {' '}t={departure().triggerTimeS!.toFixed(2)}s
+                </Show>
+              </Show>
+            }
+          >
+            ⚠ 物理未闭合
+            <span class="lamp-detail">
+              : {physics.feasibilityReport().violations.length} 项约束冲突
+            </span>
           </Show>
         </span>
       </button>
@@ -331,8 +372,8 @@ export function TopInstrumentBar() {
         type="button"
         class="gfx-btn"
         aria-haspopup="dialog"
-        aria-expanded={gfx.panelOpen()}
-        onClick={() => gfx.togglePanel()}
+        aria-expanded={viewport.graphicsPanelOpen()}
+        onClick={() => viewport.toggleGraphicsPanel()}
       >
         ⚙ 图形画质
       </button>

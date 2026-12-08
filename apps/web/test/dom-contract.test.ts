@@ -31,8 +31,8 @@ function expectAnchorsInFile(relPath: string, anchors: readonly string[]): void 
   }
 }
 
-describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contract', () => {
-  it('App shell renders the desktop workstation root, 3-zone workspace, modals, and aligned v0.10.0 shortcuts', () => {
+describe('v0.11.0 structural DOM, fixed-target capsules, & component anchor contract', () => {
+  it('App shell renders the desktop workstation root, 3-zone workspace, modals, and M4/M5 orthogonal shortcuts', () => {
     expectAnchorsInFile('App.tsx', [
       'id="workstationShell"',
       'id="mainWorkspace"',
@@ -45,24 +45,26 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
       '<CarpetSweepWorkspace',
       '<GraphicsSettingsModal',
       '<SelfTestModal',
-      'store.transport.togglePlay()',
-      'store.transport.resetToStart()',
-      'store.transport.step(',
-      'store.transport.setLoop(',
-      'store.viewportObserver.setOpaqueBody(',
-      'store.viewportObserver.setCameraPreset(',
-      "'front'",
+      'store.playback.togglePlay()',
+      'store.playback.resetToStart()',
+      'store.playback.step(',
+      'store.playback.setLoop(',
+      "store.overlays.toggleOverlay('opaqueBody')",
+      'store.camera.driveToAnchor(',
+      'STANDARD_CAMERA_ANCHOR_IDS',
       "event.key <= '6'",
       "lower === 'l'",
       "lower === 'x'",
     ]);
   });
 
-  it('TopInstrumentBar is decluttered (no legacy #btnInjectPlay or crowded transport buttons) and keeps global controls', () => {
+  it('TopInstrumentBar exposes aligned presets, departure/infeasible lamp, replay I/O, workspace switch, and zero legacy transport buttons', () => {
     expectAnchorsInFile('ui/components/TopInstrumentBar.tsx', [
       'id="topInstrumentBar"',
+      'v0.11.0',
       'id="tuningPresetSelect"',
       'id="excitationPresetSelect"',
+      'alignedPresetId()',
       'id="departureLamp"',
       'id="btnReplayIo"',
       'id="exportPop"',
@@ -71,7 +73,7 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
       'id="wsMainBtn"',
       'id="wsHeatmapBtn"',
       'id="btnGfxModal"',
-      'jumpToFlag',
+      'seekAndPause(',
     ]);
     const topBarSrc = readUiSource('ui/components/TopInstrumentBar.tsx');
     expect(topBarSrc).not.toContain('id="btnInjectPlay"');
@@ -81,34 +83,37 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
     expect(topBarSrc).not.toContain('id="btnPlaybackRate"');
   });
 
-  it('TimelineTransportBar exposes all 5 control groups, status badges, amber-only-when-dirty/solving rule, scrubber & context pills', () => {
+  it('TimelineTransportBar uses fixed-target capsules ([⏸ 暂停 / ▶ 播放], [⏮ t=0], 0.1x..2x, [🔁 循环]), endogenous status, and removes [↻ 重算]/[⚡ 自动]', () => {
     expectAnchorsInFile('ui/components/TimelineTransportBar.tsx', [
       'id="timelineTransportBar"',
       'id="transportStatusBadge"',
       'id="transportTruncatedBadge"',
-      '稳态配平',
+      '物理未闭合挂起',
       '求解中 ',
+      '失控终止',
+      '余振未收敛',
+      '稳态配平',
       '动态就绪',
       '预设对比 (',
       '文件回放 (只读)',
-      '待重算',
-      '发散截断',
-      '刹停截断',
-      'id="btnSolveEpisode"',
-      'id="btnAutoSolve"',
-      '↻ 重算',
-      '⚡ 自动',
-      'is-amber',
+      't_settle',
       'id="btnResetStart"',
+      'playback.isStartAligned()',
       'id="btnStepBack"',
-      'id="btnPlayPause"',
+      'id="playPauseCapsule"',
+      'id="btnPause"',
+      '⏸ 暂停',
+      'id="btnPlay"',
+      '▶ 播放',
       'id="btnStepFwd"',
       'id="btnToggleLoop"',
-      'id="btnPlaybackRate"',
-      'disabled={isSteadyTrim()}',
+      'id="playbackRateGroup"',
+      'PLAYBACK_RATES',
+      'data-rate=',
       'id="timelineScrubber"',
       'ttb-active-zone',
       'ttb-tail-zone',
+      'ttb-settle-marker',
       'id="transportBufferFill"',
       'id="transportTimeReadout"',
       't = 0.000 s (稳态)',
@@ -121,18 +126,27 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
       'cloneImportedToEditable()',
       'exitImportedFile()',
     ]);
+    const barSrc = readUiSource('ui/components/TimelineTransportBar.tsx');
+    expect(barSrc).not.toContain('id="btnSolveEpisode"');
+    expect(barSrc).not.toContain('id="btnAutoSolve"');
+    expect(barSrc).not.toContain('id="btnPlayPause"');
+    expect(barSrc).not.toContain('id="btnPlaybackRate"');
+    expect(barSrc).not.toContain('autoSolve');
+    expect(barSrc).not.toContain('isDirty');
   });
 
   it('workstation.css NEVER hides .ttb-time-readout or #transportTimeReadout at narrow viewports', () => {
     const css = readUiSource('ui/styles/workstation.css');
     expect(css).toContain('.timeline-transport-bar');
     expect(css).toContain('.ttb-time-readout');
+    expect(css).toContain('.cam-state-transitioning');
+    expect(css).toContain('.suspended-overlay');
     expect(css).not.toMatch(/\.(?:ttb-time-readout)\s*\{[^}]*display\s*:\s*none/i);
     expect(css).not.toMatch(/#transportTimeReadout\s*\{[^}]*display\s*:\s*none/i);
     expect(css).not.toMatch(/\.lamp-detail\s*\{[^}]*display\s*:\s*none/i);
   });
 
-  it('RigStagePane docks TimelineTransportBar cleanly below the 3D canvas area and exposes dual popovers & front camera', () => {
+  it('RigStagePane exposes 6 standard + 8 macro 3-state camera controls, [透视 / 正交] capsule, 9 independent overlays, suspended dimmed overlay, and zero frozenAtFlag', () => {
     expectAnchorsInFile('ui/components/RigStagePane.tsx', [
       'id="rigStagePane"',
       'class="rig-stage-canvas-area"',
@@ -142,17 +156,26 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
       'id="summaryPopover"',
       'id="layersPopover"',
       'id="layerCheckList"',
-      'data-layer="opaqueBody"',
-      'data-layer="elasticLayer"',
-      'data-layer="linkageLayer"',
-      "id: 'front', label: '前视'",
-      'id="btnCamProjection"',
-      '切换相机投影方式：透视投影 / 正交投影',
+      'useSceneOverlays()',
+      'STANDARD_CAMERA_ANCHOR_IDS',
+      'MACRO_CAMERA_ANCHOR_IDS',
+      'data-cam-state=',
+      'id="btnMacroCamMenu"',
+      'id="macroCamPopover"',
+      'id="camProjectionCapsule"',
+      'id="btnCamPerspective"',
+      'id="btnCamOrthographic"',
+      'id="rigSuspendedOverlay"',
+      'data-violation-jump=',
       'id="viewport"',
     ]);
+    const rigSrc = readUiSource('ui/components/RigStagePane.tsx');
+    expect(rigSrc).not.toContain('frozenAtFlag');
+    expect(rigSrc).not.toContain('rig-frozen-pill');
+    expect(rigSrc).not.toContain('id="btnCamProjection"');
   });
 
-  it('BottomLeftBench and FanCurveEditor expose clear-excitation action, manual dirty banner, imported readonly banner, and pointerup solve flush', () => {
+  it('BottomLeftBench, NumericScrubber, and FanCurveEditor expose dual-channel discrete commit controls and zero tailDurationS/isDirty/autoSolve', () => {
     expectAnchorsInFile('ui/components/BottomLeftBench.tsx', [
       'id="bottomLeftBench"',
       'id="modeTuningBtn"',
@@ -162,37 +185,54 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
       'id="btnSavePreset"',
       'id="btnOnlyChanged"',
       'id="btnClearExcitation"',
-      'id="benchDirtyBanner"',
+      'id="benchInfeasibleBanner"',
       'id="importedReadonlyBanner"',
-      'clearProgram()',
+      'id="benchPresetSelect"',
+      'id="lockedSuspensionGeometryCard"',
+      'id="condZeroSpeedNormBadge"',
+      'clearExcitation()',
       '<SketchPlateViewer',
       '<FanCurveEditor',
     ]);
-    expectAnchorsInFile('ui/components/FanCurveEditor.tsx', [
-      'id="excCurveDirtyBadge"',
-      'episode.solveNow(',
+    expectAnchorsInFile('ui/components/NumericScrubber.tsx', [
+      'role="slider"',
+      'scrubber-feas-ok',
+      'scrubber-feas-forbid',
+      'data-relief-marker',
+      'data-jump-path',
     ]);
     expectAnchorsInFile('ui/components/SketchPlateViewer.tsx', [
       'data-sketch-placeholder',
       'SKETCH_PLATE_PALETTE',
       '<video',
     ]);
+    const benchSrc = readUiSource('ui/components/BottomLeftBench.tsx');
+    const fanSrc = readUiSource('ui/components/FanCurveEditor.tsx');
+    expect(benchSrc).not.toContain('tailDurationS');
+    expect(benchSrc).not.toContain('benchDirtyBanner');
+    expect(fanSrc).not.toContain('tailDurationS');
+    expect(fanSrc).not.toContain('excCurveDirtyBadge');
   });
 
-  it('RightOscilloscopeColumn exposes cross-preset comparison bar, 3D focus sync buttons, multi-lane stack, SVG flags, and state-space switcher', () => {
+  it('RightOscilloscopeColumn exposes time-anchor event flags, endogenous settling status, suspended dimmed overlay, and removes sourceMode/frozenAtFlag', () => {
     expectAnchorsInFile('ui/components/RightOscilloscopeColumn.tsx', [
       'id="rightOscilloscopeColumn"',
       'id="oscCompBar"',
       'id="presetCheckGroup"',
       'data-focused-3d=',
       'data-osc-focus-track=',
-      'transport.setFocusTrack(',
+      'playback.setFocusTrack(',
       'id="btnDeltaMode"',
       'id="btnCaliper"',
       'id="btnAddOscLane"',
+      'id="oscEventFlagsBar"',
+      'id="oscTerminationStatus"',
+      'osc-flag-pill',
+      'playback.isFlagAligned(',
+      'playback.seekAndPause(',
       'id="oscLanesWrap"',
       'data-lane-canvas',
-      'osc-flag-group',
+      'id="oscSuspendedOverlay"',
       'id="oscStateSpacePanel"',
       'id="btnToggleStateSpace"',
       'id="btnViewFriction"',
@@ -200,6 +240,9 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
       'id="oscFrictionCanvas"',
       'id="oscGgCanvas"',
     ]);
+    const oscSrc = readUiSource('ui/components/RightOscilloscopeColumn.tsx');
+    expect(oscSrc).not.toContain('sourceMode');
+    expect(oscSrc).not.toContain('frozenAtFlag');
   });
 
   it('GraphicsSettingsModal, CarpetSweepWorkspace, and SelfTestModal expose core anchors', () => {
@@ -241,7 +284,7 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
     ]);
   });
 
-  it('contains zero legacy decorative overlays or mobile scrim anchors in ui sources', () => {
+  it('contains zero legacy decorative overlays, mobile scrim anchors, or forbidden renderer/oscilloscope imports in ui sources', () => {
     const uiFiles = walkUiFiles(resolve(WEB_SRC_DIR, 'ui'));
     expect(uiFiles.length).toBeGreaterThan(5);
     const bannedPatterns = [
@@ -250,12 +293,14 @@ describe('v0.10.0 structural DOM, TimelineTransportBar, & component anchor contr
       /\bfeTurbulence\b/,
       /\bmobileScrim\b/,
       /\bmobileDrawer\b/,
+      /from\s+['"]@fs01\/renderer['"]/,
+      /from\s+['"]@fs01\/oscilloscope['"]/,
     ];
     for (const file of uiFiles) {
       if (file.endsWith('breakpoints.ts')) continue;
       const content = readFileSync(file, 'utf8');
       for (const pattern of bannedPatterns) {
-        expect(pattern.test(content), `${file} must not reintroduce legacy rule ${pattern}`).toBe(false);
+        expect(pattern.test(content), `${file} must not contain banned pattern ${pattern}`).toBe(false);
       }
     }
     expect(readdirSync(UI_COMPONENTS_DIR).some((name) => /MobileScrim|Legacy/i.test(name))).toBe(false);

@@ -1,3 +1,11 @@
+import {
+  FIELD_PATH_TO_SUBSYSTEM,
+  SUBSYSTEM_REGISTRY,
+  type ConstraintViolationV1,
+  type SubsystemFieldPath,
+  type SubsystemId,
+} from '@fs01/protocol';
+
 export const DEFAULT_LABEL_HOVER_RADIUS_PX = 84;
 
 export interface LabelAnchorPoint<Id extends string = string> {
@@ -12,6 +20,87 @@ export interface LabelAnchorSignal<Id extends string = string> {
   readonly x: () => number;
   readonly y: () => number;
   readonly visible: () => boolean;
+}
+
+export interface ViolationJumpTarget {
+  readonly key: string;
+  readonly kind: 'setup' | 'boundary' | 'excitation';
+  readonly subsystemId: SubsystemId | null;
+  readonly label: string;
+  readonly path: string;
+}
+
+const BOUNDARY_PATH_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  'boundary.speedKph': '初始车速',
+  'boundary.targetLatG': '目标侧向 G',
+  'boundary.slopeDeg': '路面坡度',
+  'boundary.bankDeg': '路面倾角',
+  'boundary.surfaceGrip': '路面附着',
+  'boundary.speedHold': '定速巡航',
+});
+
+export function resolvePathToJumpTarget(path: string): ViolationJumpTarget | null {
+  if (!path || typeof path !== 'string') return null;
+  const subsystemId = (FIELD_PATH_TO_SUBSYSTEM as Record<string, SubsystemId | undefined>)[
+    path as SubsystemFieldPath
+  ];
+  if (subsystemId) {
+    return {
+      key: `setup:${subsystemId}`,
+      kind: 'setup',
+      subsystemId,
+      label: SUBSYSTEM_REGISTRY[subsystemId].shortLabelZh,
+      path,
+    };
+  }
+  if (path.startsWith('boundary.')) {
+    return {
+      key: `boundary:${path}`,
+      kind: 'boundary',
+      subsystemId: null,
+      label: BOUNDARY_PATH_LABELS[path] ?? '初始工况',
+      path,
+    };
+  }
+  if (path.startsWith('excitation.')) {
+    return {
+      key: 'excitation:program',
+      kind: 'excitation',
+      subsystemId: null,
+      label: '激励编排',
+      path,
+    };
+  }
+  return null;
+}
+
+export function resolveViolationJumpTargets(
+  violation: Readonly<ConstraintViolationV1>,
+): readonly ViolationJumpTarget[] {
+  const seen = new Set<string>();
+  const out: ViolationJumpTarget[] = [];
+  for (const path of violation.involvedPaths) {
+    const target = resolvePathToJumpTarget(path);
+    if (!target || seen.has(target.key)) continue;
+    seen.add(target.key);
+    out.push(target);
+  }
+  return out;
+}
+
+export function collectAllViolationJumpTargets(
+  violations: readonly ConstraintViolationV1[],
+): readonly ViolationJumpTarget[] {
+  const seen = new Set<string>();
+  const out: ViolationJumpTarget[] = [];
+  for (const violation of violations) {
+    for (const target of resolveViolationJumpTargets(violation)) {
+      if (seen.has(target.key)) continue;
+      seen.add(target.key);
+      out.push(target);
+    }
+  }
+  return out;
 }
 
 export function pickNearestLabelAnchor<Id extends string>(

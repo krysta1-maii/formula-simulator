@@ -1,74 +1,49 @@
 import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
 import {
   SUBSYSTEM_REGISTRY,
-  type ChassisPreset,
-  type Regime,
-  type SetupV3,
-  type SpecV3,
+  TIRE_COMPOUNDS,
+  classifyBoundaryCondition,
+  deriveVehicleDimensions,
+  type MotionClassification,
+  type SetupV1,
   type SubsystemId,
   type TireCompound,
 } from '@fs01/protocol';
 import {
-  CONDITION_NUMERIC_RANGES,
+  BOUNDARY_NUMERIC_RANGES,
   SETUP_NUMERIC_RANGES,
-  SPEC_NUMERIC_RANGES,
-  VALID_TIRE_COMPOUNDS,
-} from '../../domain/persistence/defaults';
-import { resolveRegimeSwitchPatch } from '../../domain/rules/condition-trim';
+  VEHICLE_NUMERIC_RANGES,
+  type SetupNumericKey,
+  type VehicleNumericKey,
+} from '../../domain/machines';
+import {
+  resolveSpeedInputPatch,
+  resolveTargetLatGInputPatch,
+} from '../../domain/rules';
 import {
   EXCITATION_DIMENSION_IDS,
   useExcitationTabs,
-  usePhysicsEpisode,
+  usePhysics,
   useSetupTabs,
   useWorkstation,
   type ExcitationDimensionId,
 } from '../../domain/workstation';
 import { FanCurveEditor } from './FanCurveEditor';
-import { NumericScrubber } from './NumericScrubber';
+import {
+  NumericScrubber,
+  snapScrubberValue,
+} from './NumericScrubber';
 import { SketchPlateViewer } from './SketchPlateViewer';
+import { resolveStaticParamReadout } from './panel-readouts';
+import {
+  PARAM_SLIDER_BY_ID,
+  getParameterDisplayLabel,
+  highlightedParamPath,
+  jumpToParameterPath,
+} from './param-metadata';
 
-interface NumericFieldMeta {
-  readonly label: string;
-  readonly unit: string;
-  readonly range: readonly [number, number];
-  readonly step: number;
-  readonly decimals: number;
-}
-
-const SPEC_FIELD_META: Readonly<Partial<Record<keyof SpecV3, NumericFieldMeta>>> = {
-  wheelbase: { label: '轴距 L', unit: 'm', range: SPEC_NUMERIC_RANGES.wheelbase, step: 0.01, decimals: 2 },
-  trackFront: { label: '前轮距 Tf', unit: 'm', range: SPEC_NUMERIC_RANGES.trackFront, step: 0.01, decimals: 2 },
-  trackRear: { label: '后轮距 Tr', unit: 'm', range: SPEC_NUMERIC_RANGES.trackRear, step: 0.01, decimals: 2 },
-  wheelRadius: { label: '车轮半径 R', unit: 'm', range: SPEC_NUMERIC_RANGES.wheelRadius, step: 0.005, decimals: 3 },
-  tireWidthF: { label: '前胎宽 Wf', unit: 'm', range: SPEC_NUMERIC_RANGES.tireWidthF, step: 0.005, decimals: 3 },
-  tireWidthR: { label: '后胎宽 Wr', unit: 'm', range: SPEC_NUMERIC_RANGES.tireWidthR, step: 0.005, decimals: 3 },
-  dryMass: { label: '整备干重', unit: 'kg', range: SPEC_NUMERIC_RANGES.dryMass, step: 2, decimals: 0 },
-  inertiaScale: { label: '转动惯量倍率', unit: '×', range: SPEC_NUMERIC_RANGES.inertiaScale, step: 0.02, decimals: 2 },
-  maxDriveTorque: { label: '峰值驱动扭矩', unit: 'N·m', range: SPEC_NUMERIC_RANGES.maxDriveTorque, step: 50, decimals: 0 },
-  maxBrakeTorque: { label: '峰值制动扭矩', unit: 'N·m', range: SPEC_NUMERIC_RANGES.maxBrakeTorque, step: 200, decimals: 0 },
-  aeroRefClA: { label: '基准下压力 ClA', unit: 'm²', range: SPEC_NUMERIC_RANGES.aeroRefClA, step: 0.05, decimals: 2 },
-  aeroRefCdA: { label: '基准风阻 CdA', unit: 'm²', range: SPEC_NUMERIC_RANGES.aeroRefCdA, step: 0.02, decimals: 2 },
-};
-
-const SETUP_FIELD_META: Readonly<Partial<Record<keyof SetupV3, NumericFieldMeta>>> = {
-  fuelMass: { label: '载油量', unit: 'kg', range: SETUP_NUMERIC_RANGES.fuelMass, step: 1, decimals: 0 },
-  frontWeightPct: { label: '前轴静态配重', unit: '%', range: SETUP_NUMERIC_RANGES.frontWeightPct, step: 0.1, decimals: 1 },
-  cgHeight: { label: '质心高度 h_cg', unit: 'm', range: SETUP_NUMERIC_RANGES.cgHeight, step: 0.005, decimals: 3 },
-  cgLateral: { label: '质心横向偏置', unit: 'm', range: SETUP_NUMERIC_RANGES.cgLateral, step: 0.005, decimals: 3 },
-  wheelRateF: { label: '前轮心率 K_wf', unit: 'N/mm', range: SETUP_NUMERIC_RANGES.wheelRateF, step: 2, decimals: 0 },
-  wheelRateR: { label: '后轮心率 K_wr', unit: 'N/mm', range: SETUP_NUMERIC_RANGES.wheelRateR, step: 2, decimals: 0 },
-  dampingF: { label: '前阻尼比 ζ_f', unit: 'ζ', range: SETUP_NUMERIC_RANGES.dampingF, step: 0.01, decimals: 2 },
-  dampingR: { label: '后阻尼比 ζ_r', unit: 'ζ', range: SETUP_NUMERIC_RANGES.dampingR, step: 0.01, decimals: 2 },
-  arbFront: { label: '前防倾杆刚度', unit: '%', range: SETUP_NUMERIC_RANGES.arbFront, step: 1, decimals: 0 },
-  arbRear: { label: '后防倾杆刚度', unit: '%', range: SETUP_NUMERIC_RANGES.arbRear, step: 1, decimals: 0 },
-  rideHeightF: { label: '前静态车高', unit: 'mm', range: SETUP_NUMERIC_RANGES.rideHeightF, step: 1, decimals: 0 },
-  rideHeightR: { label: '后静态车高', unit: 'mm', range: SETUP_NUMERIC_RANGES.rideHeightR, step: 1, decimals: 0 },
-  bumpStopGapF: { label: '前限位间隙', unit: 'mm', range: SETUP_NUMERIC_RANGES.bumpStopGapF, step: 1, decimals: 0 },
-  bumpStopGapR: { label: '后限位间隙', unit: 'mm', range: SETUP_NUMERIC_RANGES.bumpStopGapR, step: 1, decimals: 0 },
-  brakeBias: { label: '前轴制动分配', unit: '%', range: SETUP_NUMERIC_RANGES.brakeBias, step: 0.5, decimals: 1 },
-  aeroLevel: { label: '翼片下压力挡位', unit: '%', range: SETUP_NUMERIC_RANGES.aeroLevel, step: 1, decimals: 0 },
-  aeroBalance: { label: '前气动平衡 CoP', unit: '%', range: SETUP_NUMERIC_RANGES.aeroBalance, step: 0.5, decimals: 1 },
-};
+const VEHICLE_NUMERIC_KEY_SET: ReadonlySet<string> = new Set(Object.keys(VEHICLE_NUMERIC_RANGES));
+const SETUP_NUMERIC_KEY_SET: ReadonlySet<string> = new Set(Object.keys(SETUP_NUMERIC_RANGES));
 
 const EXC_DIM_META: Readonly<Record<ExcitationDimensionId, { label: string; code: string; desc: string }>> = {
   road: { label: '路面高程 z(x)', code: 'E01', desc: '路肩凸包、锯齿与四轮垂向扫频' },
@@ -77,21 +52,120 @@ const EXC_DIM_META: Readonly<Record<ExcitationDimensionId, { label: string; code
   driver: { label: '车手操作', code: 'E04', desc: '制动、油门与方向盘阶跃曲线' },
 };
 
-const REGIME_LABELS: Readonly<Record<Regime, string>> = {
-  static: '原地配平',
-  cruise: '稳态巡航',
-  corner: '稳态过弯',
+const MOTION_CLASS_LABELS: Readonly<Record<MotionClassification, string>> = {
+  static: '原地静态',
+  cruise: '直道巡航',
+  corner: '稳态定弯',
 };
 
-const CHASSIS_LABELS: Readonly<Record<ChassisPreset, string>> = {
-  modern: '2026 新规 F1',
-  lightweight: '轻量化短轴 F1',
-  custom: '自定义几何',
-};
+interface BoundaryNumericInputProps {
+  readonly id: string;
+  readonly ariaLabel: string;
+  readonly value: number;
+  readonly min: number;
+  readonly max: number;
+  readonly step: number;
+  readonly decimals: number;
+  readonly widthPx?: number;
+  readonly disabled?: boolean;
+  readonly title?: string;
+  readonly onCommit: (next: number) => void;
+}
+
+function BoundaryNumericInput(props: BoundaryNumericInputProps) {
+  const [focused, setFocused] = createSignal(false);
+  const [dirty, setDirty] = createSignal(false);
+  const [draft, setDraft] = createSignal(props.value.toFixed(props.decimals));
+
+  createEffect(() => {
+    const formatted = props.value.toFixed(props.decimals);
+    if (!focused() || !dirty()) {
+      setDraft(formatted);
+    }
+  });
+
+  const commit = () => {
+    if (!dirty()) {
+      setDraft(props.value.toFixed(props.decimals));
+      return;
+    }
+    const parsed = Number(draft().trim());
+    setDirty(false);
+    if (!Number.isFinite(parsed)) {
+      setDraft(props.value.toFixed(props.decimals));
+      return;
+    }
+    const next = snapScrubberValue(parsed, props.min, props.max, props.step, props.decimals);
+    setDraft(next.toFixed(props.decimals));
+    if (Math.abs(next - props.value) > 1e-9) {
+      props.onCommit(next);
+    }
+  };
+
+  return (
+    <input
+      id={props.id}
+      type="text"
+      inputMode="decimal"
+      class="cond-num"
+      aria-label={props.ariaLabel}
+      style={props.widthPx ? { width: `${props.widthPx}px` } : undefined}
+      disabled={props.disabled}
+      aria-disabled={props.disabled ? 'true' : undefined}
+      title={props.title}
+      value={draft()}
+      onFocus={(e) => {
+        setFocused(true);
+        setDirty(false);
+        setDraft(props.value.toFixed(props.decimals));
+        e.currentTarget.select();
+      }}
+      onInput={(e) => {
+        setDirty(true);
+        setDraft(e.currentTarget.value);
+      }}
+      onBlur={() => {
+        setFocused(false);
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (props.disabled) return;
+        if (e.key === 'Enter') {
+          e.preventDefault();
+          commit();
+          e.currentTarget.blur();
+        } else if (e.key === 'Escape') {
+          e.preventDefault();
+          setDirty(false);
+          setDraft(props.value.toFixed(props.decimals));
+          e.currentTarget.blur();
+        } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+          e.preventDefault();
+          const mult = e.shiftKey ? 10 : 1;
+          const dir = e.key === 'ArrowUp' ? 1 : -1;
+          const base = dirty() ? Number(draft().trim()) : props.value;
+          const safeBase = Number.isFinite(base) ? base : props.value;
+          const next = snapScrubberValue(
+            safeBase + dir * props.step * mult,
+            props.min,
+            props.max,
+            props.step,
+            props.decimals,
+          );
+          setDirty(false);
+          setDraft(next.toFixed(props.decimals));
+          if (Math.abs(next - props.value) > 1e-9) {
+            props.onCommit(next);
+          }
+        }
+      }}
+    />
+  );
+}
 
 export function BottomLeftBench() {
   const store = useWorkstation();
-  const episode = usePhysicsEpisode();
+  const physics = usePhysics();
   const setupTabs = useSetupTabs();
   const excTabs = useExcitationTabs();
 
@@ -114,6 +188,8 @@ export function BottomLeftBench() {
   });
 
   const isSetup = () => store.leftBenchMode() === 'setup';
+  const isImportedReadonly = () => physics.sourceKind() === 'imported-file';
+
   const activeSubMeta = createMemo(() => {
     const id = setupTabs.activeTab();
     return id ? SUBSYSTEM_REGISTRY[id] : null;
@@ -121,80 +197,130 @@ export function BottomLeftBench() {
 
   const modifiedSet = createMemo(() => new Set(setupTabs.modifiedSubsystems()));
 
-  const specFieldList = createMemo<readonly (keyof SpecV3)[]>(() => {
+  const editableVehicleFields = createMemo<readonly VehicleNumericKey[]>(() => {
     const meta = activeSubMeta();
     if (!meta) return [];
-    return meta.specFields.filter((field) => field === 'chassisPreset' || Boolean(SPEC_FIELD_META[field]));
+    return meta.vehicleFields.filter((field): field is VehicleNumericKey =>
+      VEHICLE_NUMERIC_KEY_SET.has(field),
+    );
   });
-  const setupFieldList = createMemo<readonly (keyof SetupV3)[]>(() => {
+
+  const hasLockedSuspensionGeometry = createMemo(() => {
+    const meta = activeSubMeta();
+    if (!meta) return false;
+    return meta.vehicleFields.includes('frontSuspension') || meta.vehicleFields.includes('rearSuspension');
+  });
+
+  const derivedDimensions = createMemo(() => deriveVehicleDimensions(setupTabs.vehicle()));
+
+  const setupFieldList = createMemo<readonly (keyof SetupV1)[]>(() => {
     const meta = activeSubMeta();
     if (!meta) return [];
-    return meta.setupFields.filter((field) => field === 'tireCompound' || Boolean(SETUP_FIELD_META[field]));
+    return meta.setupFields.filter(
+      (field) => field === 'tireCompound' || SETUP_NUMERIC_KEY_SET.has(field),
+    );
   });
 
-  const isSpecFieldChanged = (field: keyof SpecV3): boolean =>
-    setupTabs.spec()[field] !== setupTabs.baselineSpec()[field];
-  const isSetupFieldChanged = (field: keyof SetupV3): boolean =>
-    setupTabs.setup()[field] !== setupTabs.baselineSetup()[field];
+  const isVehicleFieldChanged = (field: VehicleNumericKey): boolean =>
+    Math.abs(setupTabs.vehicle()[field] - setupTabs.baselineVehicle()[field]) > 1e-6;
 
-  const visibleSpecFields = createMemo(() =>
-    onlyChanged() ? specFieldList().filter(isSpecFieldChanged) : specFieldList(),
+  const isSetupFieldChanged = (field: keyof SetupV1): boolean => {
+    const cur = setupTabs.setup()[field];
+    const base = setupTabs.baselineSetup()[field];
+    if (typeof cur === 'number' && typeof base === 'number') {
+      return Math.abs(cur - base) > 1e-6;
+    }
+    return cur !== base;
+  };
+
+  const visibleVehicleFields = createMemo(() =>
+    onlyChanged() ? editableVehicleFields().filter(isVehicleFieldChanged) : editableVehicleFields(),
   );
   const visibleSetupFields = createMemo(() =>
     onlyChanged() ? setupFieldList().filter(isSetupFieldChanged) : setupFieldList(),
   );
-  const changedSpecCount = createMemo(() => specFieldList().filter(isSpecFieldChanged).length);
+  const changedVehicleCount = createMemo(
+    () => editableVehicleFields().filter(isVehicleFieldChanged).length,
+  );
   const changedSetupCount = createMemo(() => setupFieldList().filter(isSetupFieldChanged).length);
-  const changedTotal = createMemo(() => changedSpecCount() + changedSetupCount());
+  const changedTotal = createMemo(() => changedVehicleCount() + changedSetupCount());
 
-  const renderSpecField = (field: keyof SpecV3) => {
-    if (field === 'chassisPreset') {
-      return (
-        <div class="scrubber-row">
-          <div class="scrubber-meta">
-            <span class="scrubber-name">底盘规格模板</span>
-            <span class="scrubber-delta">
-              {setupTabs.spec().chassisPreset !== setupTabs.baselineSpec().chassisPreset ? '已改' : '—'}
-            </span>
-          </div>
-          <select
-            id="scrubber-chassisPreset"
-            class="scrubber-select"
-            disabled={isImportedReadonly()}
-            value={setupTabs.spec().chassisPreset}
-            onChange={(e) =>
-              void setupTabs.updateSpecField('chassisPreset', e.currentTarget.value as ChassisPreset)}
-          >
-            <For each={['modern', 'lightweight', 'custom'] as ChassisPreset[]}>
-              {(preset) => <option value={preset}>{CHASSIS_LABELS[preset]}</option>}
-            </For>
-          </select>
-        </div>
-      );
+  const handleJumpToPath = (path: string) => {
+    jumpToParameterPath(store, path);
+  };
+
+  const alignedSetupPresetId = () => physics.alignedSetupPresetId();
+  const alignedExcitationPresetId = () => physics.alignedExcitationPresetId();
+
+  const allViolations = () => physics.feasibilityReport().violations;
+  const violatedPathSet = createMemo(() => {
+    const set = new Set<string>();
+    for (const v of allViolations()) {
+      for (const p of v.involvedPaths) {
+        set.add(p);
+      }
     }
-    const fm = SPEC_FIELD_META[field];
-    if (!fm) return null;
+    return set;
+  });
+
+  const boundaryViolations = createMemo(() =>
+    allViolations().filter((v) => v.involvedPaths.some((p) => p.startsWith('boundary.'))),
+  );
+
+  const boundaryConflictPaths = createMemo(() => {
+    const set = new Set<string>();
+    for (const v of boundaryViolations()) {
+      for (const p of v.involvedPaths) {
+        set.add(p);
+      }
+    }
+    return Array.from(set);
+  });
+
+  const renderReadoutHint = (id: VehicleNumericKey | SetupNumericKey): string | null => {
+    const readout = resolveStaticParamReadout(
+      id,
+      physics.staticFeatures(),
+      store.viewport.displayPreferences().units,
+    );
+    return readout ? `${readout.label}: ${readout.value}` : null;
+  };
+
+  const renderVehicleField = (field: VehicleNumericKey) => {
+    const fm = PARAM_SLIDER_BY_ID[field];
+    const path = `vehicle.${field}`;
     return (
       <NumericScrubber
         id={`scrubber-${field}`}
+        path={path}
         label={fm.label}
-        value={setupTabs.spec()[field] as number}
-        baseline={setupTabs.baselineSpec()[field] as number}
-        min={fm.range[0]}
-        max={fm.range[1]}
+        value={setupTabs.vehicle()[field]}
+        baseline={setupTabs.baselineVehicle()[field]}
+        min={fm.min}
+        max={fm.max}
         step={fm.step}
         decimals={fm.decimals}
         unit={fm.unit}
+        readoutHint={renderReadoutHint(field)}
         disabled={isImportedReadonly()}
-        onChange={(v) => void setupTabs.updateSpecField(field, v as never)}
+        highlighted={highlightedParamPath() === path}
+        feasibilitySlice={physics.getSliceForPath(path)}
+        violations={allViolations()}
+        onJumpToPath={handleJumpToPath}
+        onChange={(v) => setupTabs.updateVehicleField(field, v)}
       />
     );
   };
 
-  const renderSetupField = (field: keyof SetupV3) => {
+  const renderSetupField = (field: keyof SetupV1) => {
     if (field === 'tireCompound') {
+      const path = 'setup.tireCompound';
       return (
-        <div class="scrubber-row">
+        <div
+          id="scrubber-tireCompound"
+          data-param-path={path}
+          class={highlightedParamPath() === path ? 'scrubber-row is-highlighted' : 'scrubber-row'}
+        >
           <div class="scrubber-meta">
             <span class="scrubber-name">轮胎配方 Compound</span>
             <span
@@ -210,35 +336,42 @@ export function BottomLeftBench() {
             </span>
           </div>
           <select
-            id="scrubber-tireCompound"
+            id="scrubber-tireCompound-input"
             class="scrubber-select"
             disabled={isImportedReadonly()}
             value={setupTabs.setup().tireCompound}
             onChange={(e) =>
-              void setupTabs.updateSetupField('tireCompound', e.currentTarget.value as TireCompound)}
+              setupTabs.updateSetupField('tireCompound', e.currentTarget.value as TireCompound)}
           >
-            <For each={Array.from(VALID_TIRE_COMPOUNDS)}>
+            <For each={TIRE_COMPOUNDS}>
               {(compound) => <option value={compound}>{compound}</option>}
             </For>
           </select>
         </div>
       );
     }
-    const fm = SETUP_FIELD_META[field];
-    if (!fm) return null;
+    const numericField = field as SetupNumericKey;
+    const fm = PARAM_SLIDER_BY_ID[numericField];
+    const path = `setup.${numericField}`;
     return (
       <NumericScrubber
-        id={`scrubber-${field}`}
+        id={`scrubber-${numericField}`}
+        path={path}
         label={fm.label}
-        value={setupTabs.setup()[field] as number}
-        baseline={setupTabs.baselineSetup()[field] as number}
-        min={fm.range[0]}
-        max={fm.range[1]}
+        value={setupTabs.setup()[numericField]}
+        baseline={setupTabs.baselineSetup()[numericField]}
+        min={fm.min}
+        max={fm.max}
         step={fm.step}
         decimals={fm.decimals}
         unit={fm.unit}
+        readoutHint={renderReadoutHint(numericField)}
         disabled={isImportedReadonly()}
-        onChange={(v) => void setupTabs.updateSetupField(field, v as never)}
+        highlighted={highlightedParamPath() === path}
+        feasibilitySlice={physics.getSliceForPath(path)}
+        violations={allViolations()}
+        onJumpToPath={handleJumpToPath}
+        onChange={(v) => setupTabs.updateSetupField(numericField, v)}
       />
     );
   };
@@ -257,14 +390,14 @@ export function BottomLeftBench() {
     }
   };
 
-  const cond = () => excTabs.condition();
-  const isStaticRegime = () => cond().regime === 'static';
-  const isImportedReadonly = () => episode.sourceKind() === 'imported-file';
-  const showManualDirtyHint = () =>
-    !isImportedReadonly() && !episode.autoSolve() && (episode.isDirty() || episode.status() === 'dirty');
-  const activeParametric = () => excTabs.activeParametricExcitation();
-  const hasAnyExcitation = () =>
-    excTabs.openTabs().length > 0 || excTabs.isProgramActive() || activeParametric() !== null;
+  const boundary = () => excTabs.boundary();
+  const isZeroSpeed = () => boundary().speedKph <= 1e-6;
+  const motionClass = () => classifyBoundaryCondition(boundary());
+  const activeDomain = () => excTabs.excitation()?.domain ?? 'time_t';
+  const hasAnyExcitation = () => excTabs.openTabs().length > 0 || excTabs.isExcitationActive();
+
+  const currentAlignedPresetId = () =>
+    isSetup() ? alignedSetupPresetId() : alignedExcitationPresetId();
 
   return (
     <section id="bottomLeftBench" class="bottom-bench" aria-label="左下按需标签调校与激励编排工作台">
@@ -376,7 +509,7 @@ export function BottomLeftBench() {
                       aria-label={`关闭 ${meta.labelZh}`}
                       onClick={(e) => {
                         e.stopPropagation();
-                        void setupTabs.closeTab(subId);
+                        setupTabs.closeTab(subId);
                       }}
                     >
                       ×
@@ -460,6 +593,34 @@ export function BottomLeftBench() {
           </Show>
         </div>
 
+        <select
+          id="benchPresetSelect"
+          class={currentAlignedPresetId() === null ? 'bench-preset-select is-custom' : 'bench-preset-select'}
+          aria-label={isSetup() ? '当前对齐调校预设' : '当前对齐激励预设'}
+          disabled={isImportedReadonly()}
+          value={currentAlignedPresetId() ?? ''}
+          onChange={(e) => {
+            const id = e.currentTarget.value;
+            if (!id) return;
+            if (isSetup()) setupTabs.applyPreset(id);
+            else excTabs.applyPreset(id);
+          }}
+        >
+          <option value="">自定义</option>
+          <Show
+            when={isSetup()}
+            fallback={
+              <For each={excTabs.presets()}>
+                {(preset) => <option value={preset.id}>{preset.name}</option>}
+              </For>
+            }
+          >
+            <For each={setupTabs.presets()}>
+              {(preset) => <option value={preset.id}>{preset.name}</option>}
+            </For>
+          </Show>
+        </select>
+
         <Show when={!isSetup()}>
           <button
             id="btnClearExcitation"
@@ -471,7 +632,7 @@ export function BottomLeftBench() {
                 ? '文件回放只读模式已锁定，请先克隆或退出回放'
                 : '清空全部激励维度并退回稳态配平 (T=0)'
             }
-            onClick={() => void excTabs.clearProgram()}
+            onClick={() => excTabs.clearExcitation()}
           >
             清空激励
           </button>
@@ -533,20 +694,20 @@ export function BottomLeftBench() {
       <Show when={isImportedReadonly()}>
         <div id="importedReadonlyBanner" class="bench-status-banner readonly" role="status">
           <span class="mono">
-            文件回放 (只读)：{episode.importedFileName() ?? '.fs01replay'} · 参数与激励编辑已锁定，请先克隆或退出回放
+            文件回放 (只读)：{physics.importedFileName() ?? '.fs01replay'} · 参数与激励编辑已锁定，请先克隆或退出回放
           </span>
           <div class="bench-status-actions">
             <button
               type="button"
               class="ttb-ctx-action primary"
-              onClick={() => void episode.cloneImportedToEditable()}
+              onClick={() => physics.cloneImportedToEditable()}
             >
               克隆为当前调校
             </button>
             <button
               type="button"
               class="ttb-ctx-action"
-              onClick={() => void episode.exitImportedFile()}
+              onClick={() => physics.exitImportedFile()}
             >
               退出回放
             </button>
@@ -554,18 +715,24 @@ export function BottomLeftBench() {
         </div>
       </Show>
 
-      <Show when={showManualDirtyHint()}>
-        <div id="benchDirtyBanner" class="bench-status-banner dirty" role="status">
-          <span class="mono">待重算：手动模式下参数/激励改动尚未提交至轨迹</span>
-          <div class="bench-status-actions">
-            <button
-              id="btnBenchSolveNow"
-              type="button"
-              class="ttb-ctx-action primary"
-              onClick={() => void episode.solveNow({ resetCursor: false, autoPlay: false })}
-            >
-              ↻ 立即重算
-            </button>
+      <Show when={physics.suspended() && allViolations().length > 0}>
+        <div id="benchInfeasibleBanner" class="bench-status-banner infeasible" role="alert">
+          <span class="mono">
+            物理未闭合挂起 ({allViolations().length})：{allViolations()[0]!.message}
+          </span>
+          <div class="bench-infeasible-jumps">
+            <For each={Array.from(violatedPathSet()).slice(0, 5)}>
+              {(path) => (
+                <button
+                  type="button"
+                  class="scrubber-jump-btn"
+                  data-jump-path={path}
+                  onClick={() => handleJumpToPath(path)}
+                >
+                  ↗ {getParameterDisplayLabel(path)}
+                </button>
+              )}
+            </For>
           </div>
         </div>
       </Show>
@@ -610,7 +777,7 @@ export function BottomLeftBench() {
                   <div class="scrubber-pane-head">
                     <span id="scrubberGroupTitle">
                       {meta().shortLabelZh}
-                      <span class="scrubber-pane-sub"> · 拖拽微调</span>
+                      <span class="scrubber-pane-sub"> · 松手提交 / 直输</span>
                     </span>
                     <div class="scrubber-pane-actions">
                       <button
@@ -628,7 +795,7 @@ export function BottomLeftBench() {
                         type="button"
                         class="reset-sub-btn"
                         disabled={isImportedReadonly()}
-                        onClick={() => void setupTabs.resetSubsystem(meta().id)}
+                        onClick={() => setupTabs.resetSubsystem(meta().id)}
                       >
                         恢复默认
                       </button>
@@ -636,23 +803,51 @@ export function BottomLeftBench() {
                   </div>
 
                   <div id="scrubberList" class="scrubber-list">
-                    <Show when={visibleSpecFields().length > 0}>
+                    <Show when={visibleVehicleFields().length > 0}>
                       <section class="scrubber-section">
                         <header class="scrubber-section-head">
                           <span class="scrubber-section-title">整车规格</span>
                           <span class="scrubber-section-count mono">
-                            {changedSpecCount() > 0 ? `已改 ${changedSpecCount()} / ` : ''}
-                            {specFieldList().length} 项
+                            {changedVehicleCount() > 0 ? `已改 ${changedVehicleCount()} / ` : ''}
+                            {editableVehicleFields().length} 项
                           </span>
                         </header>
-                        <For each={visibleSpecFields()}>{(field) => renderSpecField(field)}</For>
+                        <For each={visibleVehicleFields()}>{(field) => renderVehicleField(field)}</For>
+                      </section>
+                    </Show>
+
+                    <Show when={hasLockedSuspensionGeometry() && !onlyChanged()}>
+                      <section
+                        id="lockedSuspensionGeometryCard"
+                        class="locked-geom-card"
+                        aria-label="Phase 1 锁定悬挂硬点几何"
+                      >
+                        <div class="locked-geom-head">
+                          <span>五杆导向与车内弹减黑盒</span>
+                          <span class="locked-geom-badge">Phase 1 锁定 · 2026 F1</span>
+                        </div>
+                        <div class="locked-geom-grid">
+                          <span>
+                            轴距 <b>{derivedDimensions()?.wheelbase.toFixed(3) ?? '3.400'} m</b>
+                          </span>
+                          <span>
+                            前轮距 <b>{derivedDimensions()?.trackFront.toFixed(3) ?? '1.600'} m</b>
+                          </span>
+                          <span>
+                            后轮距 <b>{derivedDimensions()?.trackRear.toFixed(3) ?? '1.600'} m</b>
+                          </span>
+                        </div>
+                        <div class="scrubber-readout-hint">
+                          前 {setupTabs.vehicle().frontSuspension.cartridge.actuationMode === 'pushrod' ? 'Pushrod 推杆' : 'Pullrod 拉杆'} · 后{' '}
+                          {setupTabs.vehicle().rearSuspension.cartridge.actuationMode === 'pullrod' ? 'Pullrod 拉杆' : 'Pushrod 推杆'} · 硬点只读
+                        </div>
                       </section>
                     </Show>
 
                     <Show when={visibleSetupFields().length > 0}>
                       <section class="scrubber-section">
                         <header class="scrubber-section-head">
-                          <span class="scrubber-section-title">调校参数</span>
+                          <span class="scrubber-section-title">车内弹减与调校</span>
                           <span class="scrubber-section-count mono">
                             {changedSetupCount() > 0 ? `已改 ${changedSetupCount()} / ` : ''}
                             {setupFieldList().length} 项
@@ -665,7 +860,7 @@ export function BottomLeftBench() {
                     <Show
                       when={
                         onlyChanged()
-                        && visibleSpecFields().length === 0
+                        && visibleVehicleFields().length === 0
                         && visibleSetupFields().length === 0
                       }
                     >
@@ -684,115 +879,147 @@ export function BottomLeftBench() {
       <Show when={!isSetup()}>
         <div id="excitationWrap" class="excitation-wrap">
           <div id="condBaselineBar" class="cond-baseline-bar">
-            <span class="cond-tag">初始稳态工况</span>
+            <span id="condMotionBadge" class="cond-tag" data-motion-class={motionClass()}>
+              {MOTION_CLASS_LABELS[motionClass()]}
+            </span>
 
-            <label class="cond-item">
+            <label
+              class={
+                [
+                  'cond-item',
+                  highlightedParamPath() === 'boundary.speedKph' ? 'is-highlighted' : '',
+                  violatedPathSet().has('boundary.speedKph') ? 'is-infeasible' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+              }
+            >
               <span>v0</span>
-              <input
+              <BoundaryNumericInput
                 id="condSpeedInput"
-                type="number"
-                class="cond-num"
-                min={CONDITION_NUMERIC_RANGES.speedKph[0]}
-                max={CONDITION_NUMERIC_RANGES.speedKph[1]}
-                step={10}
-                disabled={isStaticRegime() || isImportedReadonly()}
-                aria-disabled={isStaticRegime() || isImportedReadonly()}
-                title={
-                  isStaticRegime()
-                    ? '原地配平模式下有效初速恒为 0 km/h（切换至稳态巡航或稳态过弯以设置初速）'
-                    : undefined
-                }
-                value={isStaticRegime() ? 0 : Math.round(cond().speedKph)}
-                onChange={(e) => {
-                  const v = Number(e.currentTarget.value);
-                  if (Number.isFinite(v)) {
-                    void excTabs.updateCondition({
-                      speedKph: v,
-                      regime: v <= 0.5 ? 'static' : cond().regime === 'static' ? 'cruise' : cond().regime,
-                      ...(v <= 0.5 ? { speedHold: false } : {}),
-                    });
-                  }
-                }}
+                ariaLabel="初始车速 v0 (km/h)"
+                value={boundary().speedKph}
+                min={BOUNDARY_NUMERIC_RANGES.speedKph[0]}
+                max={BOUNDARY_NUMERIC_RANGES.speedKph[1]}
+                step={5}
+                decimals={0}
+                widthPx={48}
+                disabled={isImportedReadonly()}
+                onCommit={(v) => excTabs.updateBoundary(resolveSpeedInputPatch(v, boundary()))}
               />
               <span>km/h</span>
             </label>
 
-            <label class="cond-item">
-              <span>配平</span>
-              <select
-                id="condTrimSelect"
-                class="cond-select"
-                disabled={isImportedReadonly()}
-                value={cond().regime}
-                onChange={(e) => {
-                  const nextRegime = e.currentTarget.value as Regime;
-                  const patch = resolveRegimeSwitchPatch(nextRegime, cond());
-                  void excTabs.updateCondition({ ...patch, venue: 'rig' });
-                }}
-              >
-                <For each={['static', 'cruise', 'corner'] as Regime[]}>
-                  {(r) => <option value={r}>{REGIME_LABELS[r]}</option>}
-                </For>
-              </select>
+            <label
+              class={
+                [
+                  'cond-item',
+                  highlightedParamPath() === 'boundary.targetLatG' ? 'is-highlighted' : '',
+                  violatedPathSet().has('boundary.targetLatG') ? 'is-infeasible' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+              }
+            >
+              <span>ay0</span>
+              <BoundaryNumericInput
+                id="condLatGInput"
+                ariaLabel="目标稳态侧向加速度 ay0 (G)"
+                value={isZeroSpeed() ? 0 : boundary().targetLatG}
+                min={BOUNDARY_NUMERIC_RANGES.targetLatG[0]}
+                max={BOUNDARY_NUMERIC_RANGES.targetLatG[1]}
+                step={0.1}
+                decimals={1}
+                widthPx={48}
+                disabled={isZeroSpeed() || isImportedReadonly()}
+                title={
+                  isZeroSpeed()
+                    ? 'v0 = 0 时侧向加速度自动规范归零 (ay0 = 0)'
+                    : '目标稳态侧向加速度 (G，正右负左)'
+                }
+                onCommit={(v) => excTabs.updateBoundary(resolveTargetLatGInputPatch(v, boundary()))}
+              />
+              <span>G</span>
             </label>
 
-            <label class="cond-item">
+            <label
+              class={
+                [
+                  'cond-item',
+                  highlightedParamPath() === 'boundary.surfaceGrip' ? 'is-highlighted' : '',
+                  violatedPathSet().has('boundary.surfaceGrip') ? 'is-infeasible' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+              }
+            >
               <span>μ0</span>
-              <input
+              <BoundaryNumericInput
                 id="condGripInput"
-                type="number"
-                class="cond-num"
-                style={{ width: '54px' }}
-                disabled={isImportedReadonly()}
-                min={CONDITION_NUMERIC_RANGES.surfaceGrip[0]}
-                max={CONDITION_NUMERIC_RANGES.surfaceGrip[1]}
+                ariaLabel="基础路面附着系数 μ0"
+                value={boundary().surfaceGrip}
+                min={BOUNDARY_NUMERIC_RANGES.surfaceGrip[0]}
+                max={BOUNDARY_NUMERIC_RANGES.surfaceGrip[1]}
                 step={0.05}
-                value={cond().surfaceGrip.toFixed(2)}
-                onChange={(e) => {
-                  const v = Number(e.currentTarget.value);
-                  if (Number.isFinite(v)) void excTabs.updateCondition({ surfaceGrip: v });
-                }}
+                decimals={2}
+                widthPx={48}
+                disabled={isImportedReadonly()}
+                onCommit={(v) => excTabs.updateBoundary({ surfaceGrip: v })}
               />
             </label>
 
             <span class="cond-sep" aria-hidden="true" />
 
-            <label class="cond-item">
+            <label
+              class={
+                [
+                  'cond-item',
+                  highlightedParamPath() === 'boundary.slopeDeg' ? 'is-highlighted' : '',
+                  violatedPathSet().has('boundary.slopeDeg') ? 'is-infeasible' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+              }
+            >
               <span>坡度</span>
-              <input
+              <BoundaryNumericInput
                 id="condSlopeInput"
-                type="number"
-                class="cond-num"
-                style={{ width: '52px' }}
-                disabled={isImportedReadonly()}
-                min={CONDITION_NUMERIC_RANGES.slope[0]}
-                max={CONDITION_NUMERIC_RANGES.slope[1]}
+                ariaLabel="纵坡角 (°)"
+                value={boundary().slopeDeg}
+                min={BOUNDARY_NUMERIC_RANGES.slopeDeg[0]}
+                max={BOUNDARY_NUMERIC_RANGES.slopeDeg[1]}
                 step={0.5}
-                value={cond().slope.toFixed(1)}
-                onChange={(e) => {
-                  const v = Number(e.currentTarget.value);
-                  if (Number.isFinite(v)) void excTabs.updateCondition({ slope: v });
-                }}
+                decimals={1}
+                widthPx={46}
+                disabled={isImportedReadonly()}
+                onCommit={(v) => excTabs.updateBoundary({ slopeDeg: v })}
               />
               <span>°</span>
             </label>
 
-            <label class="cond-item">
+            <label
+              class={
+                [
+                  'cond-item',
+                  highlightedParamPath() === 'boundary.bankDeg' ? 'is-highlighted' : '',
+                  violatedPathSet().has('boundary.bankDeg') ? 'is-infeasible' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+              }
+            >
               <span>倾角</span>
-              <input
+              <BoundaryNumericInput
                 id="condBankInput"
-                type="number"
-                class="cond-num"
-                style={{ width: '52px' }}
-                disabled={isImportedReadonly()}
-                min={CONDITION_NUMERIC_RANGES.bank[0]}
-                max={CONDITION_NUMERIC_RANGES.bank[1]}
+                ariaLabel="横坡角 (°)"
+                value={boundary().bankDeg}
+                min={BOUNDARY_NUMERIC_RANGES.bankDeg[0]}
+                max={BOUNDARY_NUMERIC_RANGES.bankDeg[1]}
                 step={0.5}
-                value={cond().bank.toFixed(1)}
-                onChange={(e) => {
-                  const v = Number(e.currentTarget.value);
-                  if (Number.isFinite(v)) void excTabs.updateCondition({ bank: v });
-                }}
+                decimals={1}
+                widthPx={46}
+                disabled={isImportedReadonly()}
+                onCommit={(v) => excTabs.updateBoundary({ bankDeg: v })}
               />
               <span>°</span>
             </label>
@@ -800,20 +1027,43 @@ export function BottomLeftBench() {
             <button
               id="condSpeedHoldBtn"
               type="button"
-              disabled={isStaticRegime() || isImportedReadonly()}
-              aria-disabled={isStaticRegime() || isImportedReadonly()}
-              title={isStaticRegime() ? '原地配平模式下巡航定速控制器已禁用' : undefined}
-              class={!isStaticRegime() && cond().speedHold ? 'cond-chip on' : 'cond-chip'}
-              onClick={() => void excTabs.updateCondition({ speedHold: !cond().speedHold })}
+              disabled={isZeroSpeed() || isImportedReadonly()}
+              aria-disabled={isZeroSpeed() || isImportedReadonly() ? 'true' : undefined}
+              aria-pressed={!isZeroSpeed() && boundary().speedHold}
+              title={
+                isZeroSpeed()
+                  ? 'v0 = 0 时自动规范关闭定速巡航 (speedHold = false)'
+                  : '巡航定速闭环目标开关'
+              }
+              class={
+                [
+                  'cond-chip',
+                  !isZeroSpeed() && boundary().speedHold ? 'on' : '',
+                  highlightedParamPath() === 'boundary.speedHold' ? 'is-highlighted' : '',
+                ]
+                  .filter(Boolean)
+                  .join(' ')
+              }
+              onClick={() => excTabs.updateBoundary({ speedHold: !boundary().speedHold })}
             >
-              定速 {!isStaticRegime() && cond().speedHold ? '开' : '关'}
+              定速
             </button>
+
+            <Show when={isZeroSpeed()}>
+              <span
+                id="condZeroSpeedNormBadge"
+                class="cond-norm-badge"
+                title="v0 = 0 km/h 时规范约束 ay0 = 0 且定速关闭"
+              >
+                v0=0 规范归零
+              </span>
+            </Show>
 
             <div class="seg-selector" style={{ 'margin-left': 'auto' }}>
               <button
                 type="button"
                 disabled={isImportedReadonly()}
-                class={excTabs.program().domain === 'distance_x' ? 'seg-btn active' : 'seg-btn'}
+                class={activeDomain() === 'distance_x' ? 'seg-btn active' : 'seg-btn'}
                 onClick={() => excTabs.setDomain('distance_x')}
               >
                 位置域(m)
@@ -821,7 +1071,7 @@ export function BottomLeftBench() {
               <button
                 type="button"
                 disabled={isImportedReadonly()}
-                class={excTabs.program().domain === 'time_t' ? 'seg-btn active' : 'seg-btn'}
+                class={activeDomain() === 'time_t' ? 'seg-btn active' : 'seg-btn'}
                 onClick={() => excTabs.setDomain('time_t')}
               >
                 时间域(s)
@@ -829,14 +1079,24 @@ export function BottomLeftBench() {
             </div>
           </div>
 
-          <Show when={activeParametric()}>
-            {(summary) => (
-              <div id="parametricExcitationBanner" class="bench-status-banner parametric" role="status">
-                <span class="mono">
-                  当前激活参数化激励：{summary().label}（{summary().detail}）· 添加任意曲线维度或点「清空激励」切回曲线编排
-                </span>
+          <Show when={boundaryViolations().length > 0}>
+            <div id="boundaryConflictStrip" class="boundary-conflict-strip" role="note">
+              <span class="mono">{boundaryViolations()[0]!.message}</span>
+              <div class="scrubber-conflict-siblings">
+                <For each={boundaryConflictPaths()}>
+                  {(path) => (
+                    <button
+                      type="button"
+                      class="scrubber-jump-btn"
+                      data-jump-path={path}
+                      onClick={() => handleJumpToPath(path)}
+                    >
+                      ↗ {getParameterDisplayLabel(path)}
+                    </button>
+                  )}
+                </For>
               </div>
-            )}
+            </div>
           </Show>
 
           <Show
@@ -844,9 +1104,10 @@ export function BottomLeftBench() {
             fallback={
               <div class="bench-empty">
                 <div class="bench-empty-title">
-                  {activeParametric()
-                    ? `参数化激励「${activeParametric()!.label}」运行中 · 点击下方维度即可切回自定义曲线编排`
-                    : '尚未启用激励维度 · 点击「＋」添加路面 / 附着 / 气动 / 车手曲线'}
+                  尚未启用激励维度 · 点击「＋」添加路面 / 附着 / 气动 / 车手曲线
+                </div>
+                <div class="bench-empty-sub">
+                  轨迹总时长 T(u) 由准稳态驻留收敛自动判定，无需手动填写尾段时长。
                 </div>
                 <div class="bench-empty-chips">
                   <For each={EXCITATION_DIMENSION_IDS}>
