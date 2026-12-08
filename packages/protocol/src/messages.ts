@@ -1,4 +1,18 @@
 import type {
+  BackendReady,
+  PhysicsInit,
+  ProtocolError,
+  ReplayExportResult,
+  RevisionToken,
+  SelfTestReport,
+  Sha256Hex,
+  SweepCancelAck,
+  SweepCellEvent,
+  SweepProgressEvent,
+  SweepRequest,
+  SweepResult,
+} from './backend';
+import type {
   EpisodeCancelAck,
   EpisodeCancelRequest,
   EpisodeDecodeReplayRequest,
@@ -7,33 +21,15 @@ import type {
   EpisodeSolveComplete,
   EpisodeSolveRequest,
 } from './episode-bundle';
-import type { InputPatch } from './schema';
-import type {
-  BackendReady,
-  CommandAck,
-  ExportReplayOptions,
-  PhysicsInit,
-  ProtocolError,
-  ReplayExportResult,
-  ReplaySeriesData,
-  ReplaySessionInfo,
-  RevisionToken,
-  SelfTestExpected,
-  SelfTestReport,
-  Sha256Hex,
-  SweepCellEvent,
-  SweepProgressEvent,
-  SweepRequestV1,
-  SweepResultV1,
-  TelemetrySnapshotV1,
-  TrimResponse,
-} from './backend';
+import type { FeasibilityEvalRequest, FeasibilityReportV1 } from './feasibility';
+import type { PhysicsInputV1 } from './schema';
 
-export const WORKER_PROTOCOL = 'fs01.worker.v5' as const;
+export const PROTOCOL_VERSION = 6 as const;
+export const WORKER_PROTOCOL = 'fs01.worker.v6' as const;
 
-export const FS01_REPLAY_MAGIC = 'FS01RPL5' as const;
+export const FS01_REPLAY_MAGIC = 'FS01RPL6' as const;
 export const FS01_REPLAY_MAGIC_BYTES = Object.freeze([
-  0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x35,
+  0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x36,
 ] as const);
 export const GZIP_MAGIC_BYTES = Object.freeze([0x1f, 0x8b] as const);
 export const FS01_REPLAY_MAX_UNCOMPRESSED_BYTES = 64 * 1024 * 1024;
@@ -42,9 +38,11 @@ export const EPISODE_REPLAY_MAX_SAMPLES = 6001 as const;
 export type ReplayContainerFormat = 'raw' | 'gzip' | 'unknown';
 
 export function detectReplayContainerFormat(bytes: Uint8Array): ReplayContainerFormat {
-  if (bytes.byteLength >= 2
-      && bytes[0] === GZIP_MAGIC_BYTES[0]
-      && bytes[1] === GZIP_MAGIC_BYTES[1]) {
+  if (
+    bytes.byteLength >= 2
+    && bytes[0] === GZIP_MAGIC_BYTES[0]
+    && bytes[1] === GZIP_MAGIC_BYTES[1]
+  ) {
     return 'gzip';
   }
   if (bytes.byteLength >= FS01_REPLAY_MAGIC_BYTES.length) {
@@ -69,30 +67,44 @@ export interface WorkerEnvelope {
 }
 
 export type WorkerRequestType =
-  | 'init' | 'configure' | 'input' | 'control' | 'setPlaybackRate' | 'trim' | 'snapshot'
-  | 'replayOpen' | 'replaySeek' | 'replayClose' | 'replayExport' | 'replaySeries'
-  | 'selfTests' | 'sweepStart' | 'sweepCancel' | 'sweepRegisterResult'
-  | 'sweepApply' | 'sweepGridPrepare' | 'sweepCellFast' | 'sweepGridDispose'
-  | 'episodeSolve' | 'episodeCancel' | 'episodeDecodeReplay' | 'episodeExportReplay'
-  | 'recycle' | 'dispose';
+  | 'init'
+  | 'evaluateFeasibility'
+  | 'episodeSolve'
+  | 'episodeCancel'
+  | 'episodeDecodeReplay'
+  | 'episodeExportReplay'
+  | 'selfTests'
+  | 'sweepStart'
+  | 'sweepCancel'
+  | 'sweepGridPrepare'
+  | 'sweepCellFast'
+  | 'sweepGridDispose'
+  | 'dispose';
 
 export type WorkerResponseType =
-  | 'ack' | 'event' | 'disposed' | 'playbackRateSet' | 'frame' | 'telemetrySamples'
-  | 'snapshot' | 'replayOpened' | 'replayClosed' | 'replayExported' | 'replaySeriesResult'
-  | 'selfTestReport' | 'sweepProgress' | 'sweepCell'
-  | 'sweepResult' | 'sweepResultRegistered' | 'sweepGridPrepared' | 'sweepCellFastResult' | 'sweepGridDisposed'
-  | 'episodeProgress' | 'episodeComplete' | 'episodeCancelled'
+  | 'ready'
+  | 'feasibilityResult'
+  | 'episodeProgress'
+  | 'episodeComplete'
+  | 'episodeCancelled'
+  | 'replayExported'
+  | 'selfTestReport'
+  | 'sweepProgress'
+  | 'sweepCell'
+  | 'sweepResult'
+  | 'sweepCancelled'
+  | 'sweepGridPrepared'
+  | 'sweepCellFastResult'
+  | 'sweepGridDisposed'
+  | 'disposed'
   | 'error';
 
 export const CACHE_BYPASS_REQUEST_TYPES: ReadonlySet<WorkerRequestType> = new Set<WorkerRequestType>([
-  'replayOpen',
-  'replayExport',
-  'replaySeries',
-  'sweepRegisterResult',
-  'sweepCellFast',
+  'evaluateFeasibility',
   'episodeSolve',
   'episodeDecodeReplay',
   'episodeExportReplay',
+  'sweepCellFast',
 ]);
 
 export interface WorkerRequest<Payload = unknown> extends WorkerEnvelope {
@@ -105,9 +117,7 @@ export interface WorkerResponse<Payload = unknown> extends WorkerEnvelope {
   payload: Payload;
 }
 
-export interface WorkerInitPayload extends PhysicsInit {
-  autoStartClock?: boolean;
-}
+export interface WorkerInitPayload extends PhysicsInit {}
 
 export interface FrameMessagePayload {
   frameSeq: number;
@@ -118,14 +128,6 @@ export interface FrameMessagePayload {
 
 export interface RecycleMessagePayload extends FrameMessagePayload {}
 
-export interface SetPlaybackRatePayload {
-  rate: number;
-}
-
-export interface PlaybackRateSetPayload {
-  rate: number;
-}
-
 export interface TelemetrySamplesPayload {
   experimentConfigHash: Sha256Hex;
   segment: number;
@@ -134,18 +136,13 @@ export interface TelemetrySamplesPayload {
   words: ArrayBuffer;
 }
 
-export interface ReplaySeriesRequestPayload {
-  replaySessionId: string;
-}
-
 export interface SelfTestsRequestPayload {
-  expected: SelfTestExpected | null;
+  input: PhysicsInputV1;
 }
 
 export interface SweepGridPreparePayload {
-  request: SweepRequestV1;
-  physicsConfigHash: string;
-  experimentConfigHash: string;
+  request: SweepRequest;
+  inputHash: Sha256Hex;
 }
 
 export interface SweepGridPreparedResult {
@@ -167,42 +164,38 @@ export interface SweepGridDisposePayload {
   gridId: string;
 }
 
-export interface SweepRegisterResultPayload {
-  request: SweepRequestV1;
-  result: SweepResultV1;
-  crossBackend?: boolean;
-}
-
-export interface ReplayClosedPayload {
-  revisions: RevisionToken;
-  running: boolean;
+export interface SweepCancelPayload {
+  runId: string;
 }
 
 export type WorkerRequestPayload =
   | WorkerInitPayload
-  | InputPatch
-  | ExportReplayOptions
-  | SetPlaybackRatePayload
-  | ReplaySeriesRequestPayload
-  | SelfTestsRequestPayload
-  | SweepRegisterResultPayload
-  | SweepGridPreparePayload
-  | SweepCellFastPayload
-  | SweepGridDisposePayload
+  | FeasibilityEvalRequest
   | EpisodeSolveRequest
   | EpisodeCancelRequest
   | EpisodeDecodeReplayRequest
   | EpisodeExportReplayRequest
-  | RecycleMessagePayload
-  | unknown;
+  | SelfTestsRequestPayload
+  | SweepRequest
+  | SweepCancelPayload
+  | SweepGridPreparePayload
+  | SweepCellFastPayload
+  | SweepGridDisposePayload
+  | null;
 
 export type WorkerResponsePayload =
-  | BackendReady | CommandAck | TrimResponse | TelemetrySnapshotV1
-  | PlaybackRateSetPayload | TelemetrySamplesPayload
-  | ReplaySessionInfo | ReplayClosedPayload | ReplayExportResult | ReplaySeriesData | SelfTestReport
-  | SweepProgressEvent | SweepCellEvent | SweepResultV1
-  | SweepGridPreparedResult | SweepCellFastResult
-  | EpisodeProgressChunk | EpisodeSolveComplete | EpisodeCancelAck
-  | FrameMessagePayload | ProtocolError | null;
-
-export type WorkerMessage = WorkerRequest | WorkerResponse;
+  | BackendReady
+  | FeasibilityReportV1
+  | EpisodeProgressChunk
+  | EpisodeSolveComplete
+  | EpisodeCancelAck
+  | ReplayExportResult
+  | SelfTestReport
+  | SweepProgressEvent
+  | SweepCellEvent
+  | SweepResult
+  | SweepCancelAck
+  | SweepGridPreparedResult
+  | SweepCellFastResult
+  | ProtocolError
+  | null;

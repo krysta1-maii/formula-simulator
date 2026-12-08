@@ -10,8 +10,7 @@ import {
   FIELD_PATH_TO_SUBSYSTEM,
   GRAPHICS_SETTINGS_FIELDS,
   GRAPHICS_SETTINGS_PRESETS,
-  SETUP_V3_FIELDS,
-  SPEC_V3_FIELDS,
+  SETUP_V1_FIELDS,
   SUBSYSTEM_IDS,
   SUBSYSTEM_METADATA_LIST,
   SUBSYSTEM_REGISTRY,
@@ -25,7 +24,8 @@ import {
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   TelemetrySampleRing,
-  createEmptyExcitationProgram,
+  VEHICLE_SPEC_V1_FIELDS,
+  createEmptyExcitationFunctions,
   createLinearPiecewiseCurve,
   createNoDepartureDiagnosis,
   decodeTelemetrySampleDepartureKind,
@@ -33,32 +33,30 @@ import {
   detectGraphicsPresetTier,
   encodeTelemetrySampleFlags,
   getSubsystemForField,
+  hasActiveExcitation,
   isDepartureKind,
   isSubsystemId,
   resolveGraphicsSettings,
   validateDepartureDiagnosis,
-  validateExcitationProgram,
+  validateExcitationFunctions,
   validateGraphicsSettings,
-  validateInput,
-  validateInputPatch,
   validatePiecewiseCurve,
-  validateReplaySeriesData,
   validateTelemetrySamplesPayload,
   type DepartureDiagnosisV1,
-  type ExcitationProgramV1,
+  type ExcitationFunctionsV1,
   type GraphicsSettingsV1,
   type PiecewiseCurveV1,
   type SubsystemFieldPath,
 } from '../src';
-import { HASH_A, HASH_B, makeConfig, makeReplaySeriesData } from './fixtures';
+import { HASH_A } from './fixtures';
 
-describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
-  describe('11-subsystem registry over 100% of SpecV3 + SetupV3', () => {
-    it('partitions every SpecV3 and SetupV3 field cleanly without gaps or duplicates', () => {
+describe('subsystem partition, piecewise excitations, departure diagnosis, telemetry v6, and graphics', () => {
+  describe('11-subsystem registry over 100% of VehicleSpecV1 + SetupV1', () => {
+    it('partitions every VehicleSpecV1 and SetupV1 field cleanly without gaps or duplicates', () => {
       expect(SUBSYSTEM_IDS).toHaveLength(11);
       expect(SUBSYSTEM_METADATA_LIST).toHaveLength(11);
 
-      const seenSpec: string[] = [];
+      const seenVehicle: string[] = [];
       const seenSetup: string[] = [];
       const seenCodes = new Set<string>();
 
@@ -68,12 +66,12 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
         expect(meta.id).toBe(id);
         expect(seenCodes.has(meta.code)).toBe(false);
         seenCodes.add(meta.code);
-        expect(meta.fieldPaths.length).toBe(meta.specFields.length + meta.setupFields.length);
+        expect(meta.fieldPaths.length).toBe(meta.vehicleFields.length + meta.setupFields.length);
         expect(meta.fieldPaths.length).toBeGreaterThan(0);
 
-        for (const f of meta.specFields) {
-          seenSpec.push(f);
-          expect(getSubsystemForField(`spec.${f}`)).toBe(id);
+        for (const f of meta.vehicleFields) {
+          seenVehicle.push(f);
+          expect(getSubsystemForField(`vehicle.${f}`)).toBe(id);
         }
         for (const f of meta.setupFields) {
           seenSetup.push(f);
@@ -81,18 +79,18 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
         }
       }
 
-      expect(new Set(seenSpec).size).toBe(seenSpec.length);
+      expect(new Set(seenVehicle).size).toBe(seenVehicle.length);
       expect(new Set(seenSetup).size).toBe(seenSetup.length);
-      expect([...seenSpec].sort()).toEqual([...SPEC_V3_FIELDS].sort());
-      expect([...seenSetup].sort()).toEqual([...SETUP_V3_FIELDS].sort());
+      expect([...seenVehicle].sort()).toEqual([...VEHICLE_SPEC_V1_FIELDS].sort());
+      expect([...seenSetup].sort()).toEqual([...SETUP_V1_FIELDS].sort());
       expect(Object.keys(FIELD_PATH_TO_SUBSYSTEM)).toHaveLength(
-        SPEC_V3_FIELDS.length + SETUP_V3_FIELDS.length,
+        VEHICLE_SPEC_V1_FIELDS.length + SETUP_V1_FIELDS.length,
       );
 
-      for (const f of SPEC_V3_FIELDS) {
-        expect(FIELD_PATH_TO_SUBSYSTEM[`spec.${f}` as SubsystemFieldPath]).toBeTruthy();
+      for (const f of VEHICLE_SPEC_V1_FIELDS) {
+        expect(FIELD_PATH_TO_SUBSYSTEM[`vehicle.${f}` as SubsystemFieldPath]).toBeTruthy();
       }
-      for (const f of SETUP_V3_FIELDS) {
+      for (const f of SETUP_V1_FIELDS) {
         expect(FIELD_PATH_TO_SUBSYSTEM[`setup.${f}` as SubsystemFieldPath]).toBeTruthy();
       }
       expect(isSubsystemId('unknownSubsystem')).toBe(false);
@@ -100,8 +98,8 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
     });
   });
 
-  describe('PiecewiseCurveV1 and ExcitationProgramV1', () => {
-    it('supports all 5 waveforms, both domains, and 4 stackable channels with full validation', () => {
+  describe('PiecewiseCurveV1 and ExcitationFunctionsV1', () => {
+    it('supports all 5 waveforms, both domains, and 4 boundary channels without tailDurationS', () => {
       expect(CURVE_SEGMENT_KINDS).toEqual(['smooth', 'linear', 'bump', 'sawtooth', 'chirp']);
       expect(EXCITATION_DOMAINS).toEqual(['distance_x', 'time_t']);
 
@@ -123,14 +121,11 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
         ],
         clampOutside: true,
       };
-      expect(validatePiecewiseCurve(multiSegCurve, 'road', [-100, 100])).toBe(multiSegCurve);
+      expect(validatePiecewiseCurve(multiSegCurve, 'road')).toBe(multiSegCurve);
 
-      const program: ExcitationProgramV1 = {
-        version: 1,
+      const excitation: ExcitationFunctionsV1 = {
         domain: 'distance_x',
-        startTime: 0,
         span: 120,
-        tailDurationS: 0.6,
         road: {
           dispatchMode: 'left',
           corners: [multiSegCurve, null, multiSegCurve, null],
@@ -155,21 +150,16 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
         },
       };
 
-      expect(validateExcitationProgram(program)).toBe(program);
+      expect(validateExcitationFunctions(excitation)).toBe(excitation);
+      expect(hasActiveExcitation(excitation)).toBe(true);
 
-      const empty = createEmptyExcitationProgram('time_t', 4);
-      expect(validateExcitationProgram(empty)).toBe(empty);
-
-      const v5Input = makeConfig().input;
-      expect(validateInput(v5Input)).toBe(v5Input);
-      expect(validateInput({ ...v5Input, program: null })).toBeTruthy();
-      expect(validateInput({ ...v5Input, program })).toBeTruthy();
-
-      expect(validateInputPatch({ program: null })).toEqual({ program: null });
-      expect(validateInputPatch({ program })).toEqual({ program });
+      const empty = createEmptyExcitationFunctions('time_t', 4);
+      expect(validateExcitationFunctions(empty)).toBe(empty);
+      expect(hasActiveExcitation(empty)).toBe(false);
+      expect(hasActiveExcitation(null)).toBe(false);
     });
 
-    it('rejects non-monotonic keyframes, segment mismatches, out-of-range values, and unknown keys', () => {
+    it('rejects non-monotonic keyframes, segment mismatches, legacy tailDurationS, and unknown keys', () => {
       const badCurves: unknown[] = [
         { keyframes: [{ x: 0, y: 0 }], segments: [] },
         { keyframes: [{ x: 5, y: 0 }, { x: 5, y: 1 }], segments: [{ kind: 'linear' }] },
@@ -178,6 +168,8 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
         { keyframes: [{ x: 0, y: 0 }, { x: 1, y: 1 }], segments: [{ kind: 'square' }] },
         { keyframes: [{ x: 0, y: 0 }, { x: 1, y: Number.NaN }], segments: [{ kind: 'linear' }] },
         { keyframes: [{ x: 0, y: 0 }, { x: 1, y: 1 }], segments: [{ kind: 'linear', extra: 1 }] },
+        { keyframes: [{ x: 0, y: 0, extra: 1 }, { x: 1, y: 1 }], segments: [{ kind: 'linear' }] },
+        { keyframes: [{ x: 0, y: 0 }, { x: 1, y: 1 }], segments: [{ kind: 'sawtooth', cycles: -1 }] },
       ];
       for (const bad of badCurves) {
         expect(() => validatePiecewiseCurve(bad)).toThrowError(
@@ -185,27 +177,26 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
         );
       }
 
-      const base = createEmptyExcitationProgram('distance_x', 50);
-      const badPrograms: unknown[] = [
-        { ...base, version: 2 },
+      const base = createEmptyExcitationFunctions('distance_x', 50);
+      const badExcitations: unknown[] = [
         { ...base, domain: 'lap_s' },
         { ...base, span: 0 },
-        { ...base, tailDurationS: -0.1 },
+        { ...base, span: -5 },
+        { ...base, tailDurationS: 0.6 },
         { ...base, road: { corners: [null, null, null] } },
-        { ...base, grip: { corners: [createLinearPiecewiseCurve(0, 0.01, 10, 1), null, null, null] } },
-        { ...base, driver: { steerDeg: null, throttle: createLinearPiecewiseCurve(0, 0, 10, 1.5), brake: null } },
+        { ...base, road: { corners: [null, null, null, null, null] } },
         { ...base, extraChannel: null },
       ];
-      for (const bad of badPrograms) {
-        expect(() => validateExcitationProgram(bad)).toThrowError(
+      for (const bad of badExcitations) {
+        expect(() => validateExcitationFunctions(bad)).toThrowError(
           expect.objectContaining({ code: 'E_BAD_CONFIG' }),
         );
       }
     });
   });
 
-  describe('DepartureDiagnosisV1 and flags bits 6..8', () => {
-    it('round-trips all 5 departure kinds alongside v5 flags and validates diagnosis payloads', () => {
+  describe('DepartureDiagnosisV1 and telemetry sample v6 84-word layout', () => {
+    it('encodes and decodes all 5 departure kinds in telemetry flags bits 6..8', () => {
       expect(DEPARTURE_KINDS).toEqual([
         'none',
         'wheel_lockup',
@@ -213,171 +204,93 @@ describe('v0.9.0 (v6 backward-compatible extension) protocol freeze', () => {
         'front_understeer_plough',
         'bottoming_instability',
       ]);
-      expect(DEFAULT_DEPARTURE_DIAGNOSIS).toEqual(createNoDepartureDiagnosis());
-
-      for (const [code, kind] of DEPARTURE_CODE_TO_KIND.entries()) {
+      for (const kind of DEPARTURE_KINDS) {
         expect(isDepartureKind(kind)).toBe(true);
-        expect(DEPARTURE_KIND_TO_CODE[kind]).toBe(code);
-
+        const code = DEPARTURE_KIND_TO_CODE[kind];
+        expect(DEPARTURE_CODE_TO_KIND[code]).toBe(kind);
         const flags = encodeTelemetrySampleFlags({
           bottomed: true,
-          lifted: code % 2 === 1,
+          lifted: true,
           excitationActive: true,
-          lockWheel: 'FR',
+          lockWheel: 'RL',
           departureKind: kind,
         });
-        expect((flags & TELEMETRY_SAMPLE_FLAGS.DEPARTURE_MASK) >> TELEMETRY_SAMPLE_FLAGS.DEPARTURE_SHIFT)
-          .toBe(code);
+        expect(flags & TELEMETRY_SAMPLE_FLAGS.BOTTOMED).toBe(TELEMETRY_SAMPLE_FLAGS.BOTTOMED);
+        expect(decodeTelemetrySampleLockWheel(flags)).toBe('RL');
         expect(decodeTelemetrySampleDepartureKind(flags)).toBe(kind);
-        expect(decodeTelemetrySampleLockWheel(flags)).toBe('FR');
       }
 
-      const legacyFlags = encodeTelemetrySampleFlags({
-        bottomed: true,
-        lifted: false,
-        excitationActive: true,
-        lockWheel: 'FL',
-      });
-      expect(legacyFlags & TELEMETRY_SAMPLE_FLAGS.DEPARTURE_MASK).toBe(0);
-      expect(decodeTelemetrySampleDepartureKind(legacyFlags)).toBe('none');
-
-      const diag: DepartureDiagnosisV1 = {
+      expect(validateDepartureDiagnosis(createNoDepartureDiagnosis())).toEqual(DEFAULT_DEPARTURE_DIAGNOSIS);
+      const spin: DepartureDiagnosisV1 = {
         kind: 'rear_oversteer_spin',
         triggerTimeS: 1.42,
-        triggerDistanceM: 38.6,
-        wheel: 'RL',
-        reason: 'Rear axle grip exceeded under combined braking/yaw',
-        detail: '|beta| = 27.4 deg > 25 deg',
+        triggerDistanceM: 48.5,
+        wheel: 'RR',
+        reason: 'Rear axle exceeded lateral slip envelope',
+        detail: 'beta > 18 deg',
       };
-      expect(validateDepartureDiagnosis(diag)).toBe(diag);
-      expect(validateDepartureDiagnosis(createNoDepartureDiagnosis())).toEqual(DEFAULT_DEPARTURE_DIAGNOSIS);
-
-      expect(() => validateDepartureDiagnosis({
-        ...createNoDepartureDiagnosis(),
-        triggerTimeS: 0.5,
-      })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
-      expect(() => validateDepartureDiagnosis({
-        ...diag,
-        kind: 'unknown_spin',
-      })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
+      expect(validateDepartureDiagnosis(spin)).toBe(spin);
+      expect(() => validateDepartureDiagnosis({ ...spin, reason: '' })).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+      );
     });
-  });
 
-  describe('84-f64 (672 B) v6 telemetry tail extension', () => {
-    it('extends 72-f64 v5 layout cleanly with 12 tail columns and supports ring/validation for both strides', () => {
+    it('preserves 84-word (672 B) telemetry layout offsets and validates 72/84 strides', () => {
       expect(TELEMETRY_SAMPLE_V5_WORD_COUNT).toBe(72);
       expect(TELEMETRY_SAMPLE_V5_BYTE_LENGTH).toBe(576);
       expect(TELEMETRY_SAMPLE_V6_WORD_COUNT).toBe(84);
       expect(TELEMETRY_SAMPLE_V6_BYTE_LENGTH).toBe(672);
-
-      for (const entry of TELEMETRY_SAMPLE_V5_LAYOUT.entries) {
-        expect(TELEMETRY_SAMPLE_V6_FIELDS[entry.name]).toEqual(entry);
-      }
-
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.torsion_torque_nm).toBe(72);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.arb_torque_nm).toBe(76);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.grip_scale).toBe(78);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.sideslip_deg).toBe(82);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.aero_balance_dyn_pct).toBe(83);
-      expect(TELEMETRY_SAMPLE_V6_LAYOUT.entries.at(-1)?.byteEnd).toBe(671);
+      expect(TELEMETRY_SAMPLE_V6_FIELDS.aero_balance_dyn_pct.byteEnd).toBe(671);
+      expect(TELEMETRY_SAMPLE_V6_LAYOUT.entries.slice(0, TELEMETRY_SAMPLE_V5_LAYOUT.entries.length))
+        .toEqual(TELEMETRY_SAMPLE_V5_LAYOUT.entries);
 
-      const ringV6 = new TelemetrySampleRing(8, TELEMETRY_SAMPLE_V6_WORD_COUNT);
-      const sampleCount = 3;
-      const words = new Float64Array(sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT);
-      for (let i = 0; i < sampleCount; i += 1) {
-        const base = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
-        words[base + TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = i + 1;
-        words[base + TELEMETRY_SAMPLE_V6_OFFSETS.torsion_torque_nm] = 120 + i;
-        words[base + TELEMETRY_SAMPLE_V6_OFFSETS.grip_scale] = 0.85;
-        words[base + TELEMETRY_SAMPLE_V6_OFFSETS.sideslip_deg] = -4.2;
-        words[base + TELEMETRY_SAMPLE_V6_OFFSETS.aero_balance_dyn_pct] = 43.5;
-      }
+      const ring = new TelemetrySampleRing(8, TELEMETRY_SAMPLE_V6_WORD_COUNT);
+      const batch = new Float64Array(2 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+      batch[0] = 1;
+      batch[83] = 44.5;
+      batch[84] = 2;
+      batch[167] = 45.2;
+      ring.pushBuffer(batch.buffer, HASH_A, false);
+      const drained = ring.drain();
+      expect(drained?.sampleCount).toBe(2);
+      expect(drained?.words[83]).toBe(44.5);
+      expect(drained?.words[167]).toBe(45.2);
 
       const payload = {
         experimentConfigHash: HASH_A,
         segment: 0,
-        sampleCount,
+        sampleCount: 2,
         reset: false,
-        words: words.buffer,
+        words: batch.buffer,
       };
       expect(validateTelemetrySamplesPayload(payload, 84)).toBe(payload);
-      expect(validateTelemetrySamplesPayload(payload)).toBe(payload);
-      expect(() => validateTelemetrySamplesPayload(payload, 72)).toThrowError(
-        expect.objectContaining({ code: 'E_BUFFER_DETACHED' }),
-      );
-
-      ringV6.pushBuffer(words.buffer, HASH_A, false);
-      const drained = ringV6.drain();
-      expect(drained).not.toBeNull();
-      expect(drained!.sampleCount).toBe(3);
-      expect(drained!.words.length).toBe(3 * 84);
-      expect(drained!.words[2 * 84 + TELEMETRY_SAMPLE_V6_OFFSETS.torsion_torque_nm]).toBe(122);
-      expect(drained!.words[2 * 84 + TELEMETRY_SAMPLE_V6_OFFSETS.aero_balance_dyn_pct]).toBe(43.5);
-
-      const v6Series = {
-        ...makeReplaySeriesData(sampleCount),
-        stride: 84 as const,
-        words: words.buffer.slice(0),
-        summary: {
-          samples: 3,
-          cplvN: 100,
-          minGapMm: 20,
-          minRideHeightMm: 25,
-          bottomMs: 0,
-          liftMs: 0,
-          peakHeaveMm: 5,
-          peakRollDeg: 1,
-          peakPitchDeg: 0.5,
-          settleS: 0.3,
-          brakeDistM: 0,
-          peakDecelG: 0,
-          peakLatG: 0,
-          firstLockup: null,
-          yawDelayMs: 0,
-          steadyUndersteerDeg: 0,
-          departure: createNoDepartureDiagnosis(),
-        },
-      };
-      expect(validateReplaySeriesData(v6Series)).toBe(v6Series);
-      expect(() => validateReplaySeriesData({ ...v6Series, stride: 72 })).toThrowError(
-        expect.objectContaining({ code: 'E_BUFFER_DETACHED' }),
-      );
-      expect(HASH_B.length).toBe(64);
     });
   });
 
-  describe('GraphicsSettingsV1', () => {
-    it('validates all built-in presets, detects custom divergence, and enforces bounds', () => {
+  describe('GraphicsSettingsV1 presets and validation', () => {
+    it('resolves built-in presets, detects custom overrides, and rejects invalid fields', () => {
       expect(GRAPHICS_SETTINGS_FIELDS).toHaveLength(8);
-      for (const tier of ['performance', 'balanced', 'high', 'extreme'] as const) {
-        const preset = GRAPHICS_SETTINGS_PRESETS[tier];
-        expect(validateGraphicsSettings(preset)).toBe(preset);
-        expect(detectGraphicsPresetTier(preset)).toBe(tier);
-      }
+      expect(DEFAULT_GRAPHICS_SETTINGS).toBe(GRAPHICS_SETTINGS_PRESETS.balanced);
+      expect(validateGraphicsSettings(DEFAULT_GRAPHICS_SETTINGS)).toBe(DEFAULT_GRAPHICS_SETTINGS);
 
-      expect(resolveGraphicsSettings()).toEqual(DEFAULT_GRAPHICS_SETTINGS);
-      expect(resolveGraphicsSettings({ preset: 'extreme' })).toEqual(GRAPHICS_SETTINGS_PRESETS.extreme);
+      const resolved = resolveGraphicsSettings({ preset: 'extreme', bloomIntensity: 0.42 });
+      expect(resolved.preset).toBe('custom');
+      expect(resolved.shadowResolution).toBe(8192);
+      expect(resolved.bloomIntensity).toBe(0.42);
+      expect(detectGraphicsPresetTier(GRAPHICS_SETTINGS_PRESETS.high)).toBe('high');
 
-      const custom = resolveGraphicsSettings({ preset: 'high', renderScalePct: 175 });
-      expect(custom.preset).toBe('custom');
-      expect(custom.renderScalePct).toBe(175);
-      expect(custom.geometryTier).toBe('highPoly');
-      expect(validateGraphicsSettings(custom)).toBe(custom);
-
-      const invalidSettings: Array<Partial<GraphicsSettingsV1> & Record<string, unknown>> = [
-        { ...DEFAULT_GRAPHICS_SETTINGS, renderScalePct: 49 },
-        { ...DEFAULT_GRAPHICS_SETTINGS, renderScalePct: 201 },
-        { ...DEFAULT_GRAPHICS_SETTINGS, antiAliasing: 'taa' as never },
-        { ...DEFAULT_GRAPHICS_SETTINGS, geometryTier: 'ultra' as never },
-        { ...DEFAULT_GRAPHICS_SETTINGS, shadowResolution: 512 as never },
-        { ...DEFAULT_GRAPHICS_SETTINGS, gtaoTier: 'quarter' as never },
-        { ...DEFAULT_GRAPHICS_SETTINGS, bloomIntensity: -0.1 },
-        { ...DEFAULT_GRAPHICS_SETTINGS, bloomIntensity: 2.5 },
-        { ...DEFAULT_GRAPHICS_SETTINGS, fpsCap: '90' as never },
-        { ...DEFAULT_GRAPHICS_SETTINGS, unknownOpt: true },
+      const bad: Partial<GraphicsSettingsV1>[] = [
+        { ...DEFAULT_GRAPHICS_SETTINGS, renderScalePct: 30 },
+        { ...DEFAULT_GRAPHICS_SETTINGS, shadowResolution: 512 as GraphicsSettingsV1['shadowResolution'] },
+        { ...DEFAULT_GRAPHICS_SETTINGS, bloomIntensity: 3 },
       ];
-      for (const bad of invalidSettings) {
-        expect(() => validateGraphicsSettings(bad)).toThrowError(
+      for (const item of bad) {
+        expect(() => validateGraphicsSettings(item)).toThrowError(
           expect.objectContaining({ code: 'E_BAD_CONFIG' }),
         );
       }

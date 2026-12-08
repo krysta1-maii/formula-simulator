@@ -1,35 +1,126 @@
-import { describe, expectTypeOf, it } from 'vitest';
+import { describe, expect, expectTypeOf, it } from 'vitest';
 import type { PhysicsBackend } from '../src/backend';
 import { PHYSICS_BACKEND_METHODS } from '../src/backend';
-import type {
-  ConditionV3,
-  InputV3,
-  RigConfigV3,
-  SetupV3,
-  SpecV3,
-  ViewV3,
-} from '../src/schema';
+import { EXCITATION_FUNCTIONS_V1_FIELDS, type ExcitationFunctionsV1 } from '../src/excitation';
 import {
-  CONDITION_V3_FIELDS,
-  INPUT_V3_FIELDS,
-  RIG_CONFIG_V3_FIELDS,
-  SETUP_V3_FIELDS,
-  SPEC_V3_FIELDS,
-  VIEW_V3_FIELDS,
+  AXLE_MECHANISM_SPEC_V1_FIELDS,
+  BOUNDARY_CONDITION_V1_FIELDS,
+  DEFAULT_VEHICLE_SPEC_V1,
+  F1_2026_DEFAULT_MECHANISM,
+  INBOARD_CARTRIDGE_SPEC_V1_FIELDS,
+  PHYSICS_INPUT_V1_FIELDS,
+  SETUP_V1_FIELDS,
+  VEHICLE_SPEC_V1_FIELDS,
+  classifyBoundaryCondition,
+  createDefaultBoundaryConditionV1,
+  createDefaultPhysicsInputV1,
+  createDefaultVehicleSpecV1,
+  deriveAxleAssemblyPose,
+  deriveTrackFront,
+  deriveTrackRear,
+  deriveVehicleDimensions,
+  deriveWheelbase,
+  normalizeBoundaryCondition,
+  type AxleMechanismSpecV1,
+  type BoundaryConditionV1,
+  type InboardCartridgeSpecV1,
+  type PhysicsInputV1,
+  type SetupV1,
+  type VehicleSpecV1,
 } from '../src/schema';
 
-describe('public protocol type coverage', () => {
-  it('keeps every five-layer key represented by its runtime field list', () => {
-    expectTypeOf<keyof SpecV3>().toEqualTypeOf<(typeof SPEC_V3_FIELDS)[number]>();
-    expectTypeOf<keyof SetupV3>().toEqualTypeOf<(typeof SETUP_V3_FIELDS)[number]>();
-    expectTypeOf<keyof ConditionV3>().toEqualTypeOf<(typeof CONDITION_V3_FIELDS)[number]>();
-    expectTypeOf<keyof InputV3>().toEqualTypeOf<(typeof INPUT_V3_FIELDS)[number]>();
-    expectTypeOf<keyof ViewV3>().toEqualTypeOf<(typeof VIEW_V3_FIELDS)[number]>();
-    expectTypeOf<keyof RigConfigV3>().toEqualTypeOf<(typeof RIG_CONFIG_V3_FIELDS)[number]>();
+describe('public protocol type coverage and first-principles derivation', () => {
+  it('keeps every canonical PhysicsInputV1 key represented by its runtime field manifest', () => {
+    expectTypeOf<keyof InboardCartridgeSpecV1>().toEqualTypeOf<(typeof INBOARD_CARTRIDGE_SPEC_V1_FIELDS)[number]>();
+    expectTypeOf<keyof AxleMechanismSpecV1>().toEqualTypeOf<(typeof AXLE_MECHANISM_SPEC_V1_FIELDS)[number]>();
+    expectTypeOf<keyof VehicleSpecV1>().toEqualTypeOf<(typeof VEHICLE_SPEC_V1_FIELDS)[number]>();
+    expectTypeOf<keyof SetupV1>().toEqualTypeOf<(typeof SETUP_V1_FIELDS)[number]>();
+    expectTypeOf<keyof BoundaryConditionV1>().toEqualTypeOf<(typeof BOUNDARY_CONDITION_V1_FIELDS)[number]>();
+    expectTypeOf<keyof ExcitationFunctionsV1>().toEqualTypeOf<(typeof EXCITATION_FUNCTIONS_V1_FIELDS)[number]>();
+    expectTypeOf<keyof PhysicsInputV1>().toEqualTypeOf<(typeof PHYSICS_INPUT_V1_FIELDS)[number]>();
   });
 
   it('keeps PhysicsBackend method keys aligned with the public method manifest', () => {
     expectTypeOf<keyof PhysicsBackend>()
       .toEqualTypeOf<(typeof PHYSICS_BACKEND_METHODS)[number]>();
+  });
+
+  it('derives exact 2026 F1 wheelbase, front/rear track, and camber purely from F1_2026_DEFAULT_MECHANISM', () => {
+    const spec = createDefaultVehicleSpecV1();
+    const frontPose = deriveAxleAssemblyPose(F1_2026_DEFAULT_MECHANISM.front, spec.wheelRadius);
+    const rearPose = deriveAxleAssemblyPose(F1_2026_DEFAULT_MECHANISM.rear, spec.wheelRadius);
+
+    expect(frontPose).not.toBeNull();
+    expect(rearPose).not.toBeNull();
+    expect(frontPose!.hubCenter[0]).toBeCloseTo(1.7, 10);
+    expect(frontPose!.hubCenter[1]).toBeCloseTo(0.355, 10);
+    expect(frontPose!.hubCenter[2]).toBeCloseTo(0.8, 10);
+    expect(frontPose!.staticCamberDeg).toBeCloseTo(-1.15, 8);
+    expect(frontPose!.staticToeDeg).toBeCloseTo(0, 8);
+
+    expect(rearPose!.hubCenter[0]).toBeCloseTo(-1.7, 10);
+    expect(rearPose!.hubCenter[1]).toBeCloseTo(0.355, 10);
+    expect(rearPose!.hubCenter[2]).toBeCloseTo(0.755, 10);
+    expect(rearPose!.staticCamberDeg).toBeCloseTo(-0.8, 8);
+    expect(rearPose!.staticToeDeg).toBeCloseTo(0, 8);
+
+    const dims = deriveVehicleDimensions(DEFAULT_VEHICLE_SPEC_V1);
+    expect(dims).not.toBeNull();
+    expect(dims!.wheelbase).toBeCloseTo(3.4, 10);
+    expect(dims!.trackFront).toBeCloseTo(1.6, 10);
+    expect(dims!.trackRear).toBeCloseTo(1.51, 10);
+    expect(deriveWheelbase(spec)).toBeCloseTo(3.4, 10);
+    expect(deriveTrackFront(spec)).toBeCloseTo(1.6, 10);
+    expect(deriveTrackRear(spec)).toBeCloseTo(1.51, 10);
+    expect(spec.frontSuspension.cartridge.actuationMode).toBe('pushrod');
+    expect(spec.rearSuspension.cartridge.actuationMode).toBe('pullrod');
+  });
+
+  it('returns null when wishbone spheres fail to intersect', () => {
+    const broken = createDefaultVehicleSpecV1();
+    broken.frontSuspension.lowerFrontLen = 0.05;
+    expect(deriveAxleAssemblyPose(broken.frontSuspension, broken.wheelRadius)).toBeNull();
+    expect(deriveVehicleDimensions(broken)).toBeNull();
+    expect(deriveWheelbase(broken)).toBeNull();
+  });
+
+  it('derives motion classification purely and enforces canonical zero-speed normalization', () => {
+    const base = createDefaultBoundaryConditionV1();
+    expect(classifyBoundaryCondition(base)).toBe('static');
+
+    const zeroSpeedDirty: BoundaryConditionV1 = {
+      speedKph: 0,
+      targetLatG: 2.5,
+      slopeDeg: 3,
+      bankDeg: -2,
+      surfaceGrip: 1.2,
+      speedHold: true,
+    };
+    const normalized = normalizeBoundaryCondition(zeroSpeedDirty);
+    expect(normalized).toEqual({
+      speedKph: 0,
+      targetLatG: 0,
+      slopeDeg: 3,
+      bankDeg: -2,
+      surfaceGrip: 1.2,
+      speedHold: false,
+    });
+    expect(classifyBoundaryCondition(normalized)).toBe('static');
+
+    const cruise: BoundaryConditionV1 = { ...base, speedKph: 240, targetLatG: 0, speedHold: true };
+    expect(classifyBoundaryCondition(cruise)).toBe('cruise');
+    expect(normalizeBoundaryCondition(cruise)).toEqual(cruise);
+
+    const corner: BoundaryConditionV1 = { ...base, speedKph: 180, targetLatG: 2.1, speedHold: true };
+    expect(classifyBoundaryCondition(corner)).toBe('corner');
+
+    const input = createDefaultPhysicsInputV1();
+    expect(input.excitation).toBeNull();
+    expect(input.setup.torsionRateF).toBe(1453.9448099993863);
+    expect(input.setup.torsionRateR).toBe(1732.251503009199);
+    expect(input.setup.damperRateF).toBe(2412.1709361161275);
+    expect(input.setup.damperRateR).toBe(17963.410389863555);
+    expect(input.setup.arbRateF).toBe(446.7438641913031);
+    expect(input.setup.arbRateR).toBe(566.6439660800547);
   });
 });

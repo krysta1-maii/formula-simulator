@@ -1,29 +1,38 @@
-import type { ManeuverSummaryV1, ReplayCompression, StaticFeatures, StepHz } from './backend';
+import type {
+  ManeuverSummaryV1,
+  ReplayCompression,
+  ReplayExportFormat,
+  Sha256Hex,
+  StaticFeatures,
+  StepHz,
+  TrimResult,
+} from './backend';
 import { ProtocolException } from './errors';
-import type { ExcitationProgramV1 } from './excitation-program';
+import type { ExcitationFunctionsV1 } from './excitation';
 import {
   F64_BYTES,
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
 } from './frame-layout';
-import { DEFAULT_GRAPHICS_SETTINGS, type GraphicsSettingsV1 } from './graphics';
-import type {
-  CameraMode,
-  ConditionV3,
-  InputV3,
-  LoadUnit,
-  PlaybackRate,
-  RigConfigV3,
-  SetupV3,
-  SpecV3,
-  TireCompound,
-  Venue,
+import { FS01_REPLAY_MAGIC_BYTES } from './messages';
+import {
+  ACTUATION_MODES,
+  INBOARD_CARTRIDGE_TEMPLATES,
+  TIRE_COMPOUNDS,
+  deriveAxleAssemblyPose,
+  type ActuationMode,
+  type BoundaryConditionV1,
+  type PhysicsInputV1,
+  type SetupV1,
+  type TireCompound,
+  type Vec3Tuple,
+  type VehicleSpecV1,
 } from './schema';
 
 export const EPISODE_BUNDLE_MAGIC = 'FS02' as const;
 export const EPISODE_BUNDLE_MAGIC_BYTES = Object.freeze([0x46, 0x53, 0x30, 0x32] as const);
 export const EPISODE_BUNDLE_MAGIC_U32 = 0x32305346 as const;
-export const EPISODE_BUNDLE_VERSION = 1 as const;
+export const EPISODE_BUNDLE_VERSION = 2 as const;
 export const EPISODE_BUNDLE_HEADER_BYTES = 48 as const;
 export const EPISODE_BUNDLE_ALIGNMENT_BYTES = F64_BYTES;
 export const EPISODE_BUNDLE_MAX_TRACKS = 4 as const;
@@ -34,24 +43,25 @@ export const EPISODE_BUNDLE_FLAG_DYNAMIC = 1 as const;
 export const EPISODE_BUNDLE_FLAG_IMPORTED_FILE = 2 as const;
 export const EPISODE_BUNDLE_FLAGS_MASK = 0x3 as const;
 
+export const FS01_REPLAY_FORMAT_MAJOR = 2 as const;
+export const FS01_REPLAY_FORMAT_MINOR = 0 as const;
+export const FS01_REPLAY_CONTRACT_ID = 'fs01.contracts.v0.11' as const;
+export const FS01_REPLAY_HEADER_PREFIX_BYTES = 16 as const;
+
 export type EpisodeMode = 'steady_trim' | 'dynamic';
 export type EpisodeSourceKind = 'live-experiment' | 'imported-file';
-export type EpisodeStatus = 'ready' | 'solving' | 'dirty' | 'partial_diverged' | 'error';
-export type EpisodePlayState = 'paused' | 'playing';
+export type EpisodeStatus = 'ready' | 'solving' | 'infeasible' | 'partial_diverged' | 'error';
 
-export type ViewportCameraPreset =
-  | 'threeQuarter'
-  | 'side'
-  | 'front'
-  | 'rear'
-  | 'top'
-  | 'portrait'
-  | 'inspectSteering'
-  | 'inspectDrivetrain'
-  | 'inspectArb'
-  | 'inspectArbRear';
+export type EpisodeTerminationKind =
+  | 'steady_point'
+  | 'settled'
+  | 'stopped_and_settled'
+  | 'departed_cutoff'
+  | 'unsettled_tail_cap'
+  | 'global_time_cap'
+  | 'diverged';
 
-export type ViewportCameraProjection = 'perspective' | 'orthographic';
+export type CornerKey = 'FL' | 'FR' | 'RL' | 'RR';
 
 export const EPISODE_MODES = Object.freeze([
   'steady_trim',
@@ -66,110 +76,126 @@ export const EPISODE_SOURCE_KINDS = Object.freeze([
 export const EPISODE_STATUSES = Object.freeze([
   'ready',
   'solving',
-  'dirty',
+  'infeasible',
   'partial_diverged',
   'error',
 ] as const satisfies readonly EpisodeStatus[]);
 
-export const EPISODE_PLAY_STATES = Object.freeze([
-  'paused',
-  'playing',
-] as const satisfies readonly EpisodePlayState[]);
+export const EPISODE_TERMINATION_KINDS = Object.freeze([
+  'steady_point',
+  'settled',
+  'stopped_and_settled',
+  'departed_cutoff',
+  'unsettled_tail_cap',
+  'global_time_cap',
+  'diverged',
+] as const satisfies readonly EpisodeTerminationKind[]);
 
-export const VIEWPORT_CAMERA_PRESETS = Object.freeze([
-  'threeQuarter',
-  'side',
-  'front',
-  'rear',
-  'top',
-  'portrait',
-  'inspectSteering',
-  'inspectDrivetrain',
-  'inspectArb',
-  'inspectArbRear',
-] as const satisfies readonly ViewportCameraPreset[]);
+export const CORNER_KEYS = Object.freeze([
+  'FL',
+  'FR',
+  'RL',
+  'RR',
+] as const satisfies readonly CornerKey[]);
 
-export const VIEWPORT_CAMERA_PROJECTIONS = Object.freeze([
-  'perspective',
-  'orthographic',
-] as const satisfies readonly ViewportCameraProjection[]);
+export interface CompiledChassisDimsV1 {
+  wheelbase: number;
+  trackFront: number;
+  trackRear: number;
+  frontAxleX: number;
+  rearAxleX: number;
+  wheelRadius: number;
+  tireWidthF: number;
+  tireWidthR: number;
+}
+
+export interface CompiledCornerHardpointsV1 {
+  key: CornerKey;
+  front: boolean;
+  zSign: -1 | 1;
+  lowerFrontInner: Vec3Tuple;
+  lowerRearInner: Vec3Tuple;
+  upperFrontInner: Vec3Tuple;
+  upperRearInner: Vec3Tuple;
+  tieRodInner: Vec3Tuple;
+  rockerPivot: Vec3Tuple;
+  damperInner: Vec3Tuple;
+  diffInner: Vec3Tuple;
+  lowerBallJoint: Vec3Tuple;
+  upperBallJoint: Vec3Tuple;
+  tieRodBallJoint: Vec3Tuple;
+  rodOuterMount: Vec3Tuple;
+  driveOuterMount: Vec3Tuple;
+  rockerPushArm: Vec3Tuple;
+  rockerDamperArm: Vec3Tuple;
+  rockerArbArm: Vec3Tuple;
+  rockerBaseAngleRad: number;
+  rockerGainRadPerM: number;
+  restHubCenter: Vec3Tuple;
+  staticCamberRad: number;
+  staticToeRad: number;
+  rodLength: number;
+  tieRodLength: number;
+}
+
+export interface CompiledInboardCartridgeV1 {
+  axle: 'front' | 'rear';
+  actuationMode: ActuationMode;
+  boxCenter: Vec3Tuple;
+  boxHalfWidthZ: number;
+  arbBarCenter: Vec3Tuple;
+  arbArmZ: number;
+  arbArmLength: number;
+  arbPlanarLinkLength: number;
+  arbLinkZSpan: number;
+  damperMidpointLeft: Vec3Tuple;
+  damperMidpointRight: Vec3Tuple;
+}
 
 export interface TrackSetupRenderSnapshot {
   fuelMass: number;
   frontWeightPct: number;
   cgHeight: number;
   cgLateral: number;
-  arbFront: number;
-  arbRear: number;
+  arbRateF: number;
+  arbRateR: number;
   tireCompound: TireCompound;
-}
-
-export interface EpisodeTrackConfigSnapshot {
-  spec: SpecV3;
-  setup: SetupV3;
-  condition: ConditionV3;
-  input?: InputV3 | null;
+  aeroLevel: number;
+  aeroBalance: number;
 }
 
 export interface TrackGeometrySnapshot {
-  spec: SpecV3;
+  dims: CompiledChassisDimsV1;
+  corners: [
+    CompiledCornerHardpointsV1,
+    CompiledCornerHardpointsV1,
+    CompiledCornerHardpointsV1,
+    CompiledCornerHardpointsV1,
+  ];
+  cartridges: [CompiledInboardCartridgeV1, CompiledInboardCartridgeV1];
   setup: TrackSetupRenderSnapshot;
-  slope: number;
-  bank: number;
-  venue: Venue;
-  configSnapshot?: EpisodeTrackConfigSnapshot | null;
+  slopeDeg: number;
+  bankDeg: number;
+  inputSnapshot?: PhysicsInputV1 | null;
 }
 
 export interface EpisodeTrackSpec {
   id: string;
   label: string;
-  spec: SpecV3;
-  setup: SetupV3;
+  vehicle: VehicleSpecV1;
+  setup: SetupV1;
 }
 
-export interface ViewportOverlayVisibility {
-  opaqueBody: boolean;
-  elasticLayer: boolean;
-  linkageLayer: boolean;
-  showLabels: boolean;
-  showLoads: boolean;
-  showTireForces: boolean;
-  showCG: boolean;
-  showAeroCoP: boolean;
-  showAeroFlow: boolean;
-}
-
-export interface ViewportObserverState extends ViewportOverlayVisibility {
-  cameraMode: CameraMode;
-  cameraPreset: ViewportCameraPreset | null;
-  cameraProjection: ViewportCameraProjection;
-  showBrakeGlow: boolean;
-  showSparks: boolean;
-  showTireMarks: boolean;
-  units: LoadUnit;
-  graphics: GraphicsSettingsV1;
-}
-
-export interface TimelineTransportState {
-  playState: EpisodePlayState;
-  cursorTimeS: number;
-  cursorSampleIndex: number;
-  durationS: number;
-  activeDurationS: number;
-  loop: boolean;
-  playbackRate: PlaybackRate;
-  focusTrackId: string | null;
-}
-
-export interface EpisodeTrackMetaV1 {
+export interface EpisodeTrackMetaV2 {
   id: string;
   label: string;
   sampleCount: number;
   frameWordOffset: number;
   telemetryWordOffset: number;
-  activeDurationS: number;
+  terminationKind: EpisodeTerminationKind;
+  settlingTimeS: number | null;
+  activeExcitationDurationS: number;
   totalDurationS: number;
-  truncatedByStop: boolean;
   truncatedDistanceM: number | null;
   divergedAtSample: number | null;
   failureReason: string | null;
@@ -178,22 +204,23 @@ export interface EpisodeTrackMetaV1 {
   summary: ManeuverSummaryV1 | null;
 }
 
-export interface EpisodeBundleMetaV1 {
+export interface EpisodeBundleMetaV2 {
   episodeEpoch: number;
   mode: EpisodeMode;
   sourceKind: EpisodeSourceKind;
   stepHz: StepHz;
   sampleHz: 100;
-  tracks: EpisodeTrackMetaV1[];
+  tracks: EpisodeTrackMetaV2[];
 }
 
-export interface EpisodeTrackDataV1 {
+export interface EpisodeTrackDataV2 {
   id: string;
   label: string;
   sampleCount: number;
-  activeDurationS: number;
+  terminationKind: EpisodeTerminationKind;
+  settlingTimeS: number | null;
+  activeExcitationDurationS: number;
   totalDurationS: number;
-  truncatedByStop: boolean;
   truncatedDistanceM: number | null;
   divergedAtSample: number | null;
   failureReason: string | null;
@@ -204,8 +231,8 @@ export interface EpisodeTrackDataV1 {
   telemetryF64: Float64Array;
 }
 
-export interface EpisodeBundleV1 {
-  version: 1;
+export interface EpisodeBundleV2 {
+  version: 2;
   episodeEpoch: number;
   mode: EpisodeMode;
   sourceKind: EpisodeSourceKind;
@@ -216,16 +243,17 @@ export interface EpisodeBundleV1 {
   buffer: ArrayBufferLike;
   byteOffset: number;
   byteLength: number;
-  tracks: EpisodeTrackDataV1[];
+  tracks: EpisodeTrackDataV2[];
 }
 
 export interface EpisodeTrackEncodeInput {
   id: string;
   label: string;
   sampleCount: number;
-  activeDurationS: number;
+  terminationKind: EpisodeTerminationKind;
+  settlingTimeS: number | null;
+  activeExcitationDurationS: number;
   totalDurationS: number;
-  truncatedByStop: boolean;
   truncatedDistanceM?: number | null;
   divergedAtSample: number | null;
   failureReason: string | null;
@@ -248,10 +276,8 @@ export interface EpisodeBundleEncodeInput {
 export interface EpisodeSolveRequest {
   episodeEpoch: number;
   tracks: EpisodeTrackSpec[];
-  condition: ConditionV3;
-  program: ExcitationProgramV1 | null;
-  input?: InputV3 | null;
-  durationS?: number | null;
+  boundary: BoundaryConditionV1;
+  excitation: ExcitationFunctionsV1 | null;
   stepHz: StepHz;
   seed: number;
   chunkSamples?: number;
@@ -293,106 +319,218 @@ export interface EpisodeDecodeReplayRequest {
 }
 
 export interface EpisodeExportReplayRequest {
-  config: RigConfigV3;
+  input: PhysicsInputV1;
   stepHz: StepHz;
   seed: number;
-  sampleCount: number;
+  format: ReplayExportFormat;
   compression: ReplayCompression;
   appVersion?: string;
   createdAt?: string;
 }
 
-export function createTrackGeometrySnapshot(
-  config: {
-    spec: SpecV3;
-    setup: SetupV3;
-    condition: ConditionV3;
-    input?: InputV3 | null;
-  },
-  options?: { includeConfigSnapshot?: boolean },
+export interface ReplayHeaderV2 {
+  formatMajor: 2;
+  formatMinor: 0;
+  contract: typeof FS01_REPLAY_CONTRACT_ID;
+  appVersion: string;
+  createdAt: string;
+  stepHz: StepHz;
+  sampleHz: 100;
+  seed: number;
+  input: PhysicsInputV1;
+  inputHash: Sha256Hex;
+  terminationKind: EpisodeTerminationKind;
+  activeExcitationDurationS: number;
+  totalDurationS: number;
+  settlingTimeS: number | null;
+  sampleCount: number;
+  thermalModel: 'brake-disc-v1';
+  initialTrim: TrimResult | null;
+  staticFeatures: StaticFeatures | null;
+  summary: ManeuverSummaryV1 | null;
+}
+
+export interface DecodedReplayContainerV2 {
+  header: ReplayHeaderV2;
+  bundle: EpisodeBundleV2;
+}
+
+const ARB_REST_ANGLE_RAD = Math.PI + 0.15;
+const DEG_TO_RAD = Math.PI / 180;
+
+export function compileTrackGeometrySnapshot(
+  input: Readonly<PhysicsInputV1>,
+  options?: { includeInputSnapshot?: boolean },
 ): TrackGeometrySnapshot {
-  const snapshot: TrackGeometrySnapshot = {
-    spec: { ...config.spec },
-    setup: {
-      fuelMass: config.setup.fuelMass,
-      frontWeightPct: config.setup.frontWeightPct,
-      cgHeight: config.setup.cgHeight,
-      cgLateral: config.setup.cgLateral,
-      arbFront: config.setup.arbFront,
-      arbRear: config.setup.arbRear,
-      tireCompound: config.setup.tireCompound,
-    },
-    slope: config.condition.slope,
-    bank: config.condition.bank,
-    venue: config.condition.venue,
-  };
-  if (options?.includeConfigSnapshot) {
-    snapshot.configSnapshot = {
-      spec: { ...config.spec },
-      setup: { ...config.setup },
-      condition: { ...config.condition },
-      ...(config.input !== undefined ? { input: config.input } : {}),
-    };
+  const frontPose = deriveAxleAssemblyPose(input.vehicle.frontSuspension, input.vehicle.wheelRadius);
+  const rearPose = deriveAxleAssemblyPose(input.vehicle.rearSuspension, input.vehicle.wheelRadius);
+  if (!frontPose || !rearPose) {
+    throw new ProtocolException(
+      'E_INFEASIBLE',
+      'Suspension mechanism cannot assemble at specified wheelRadius',
+    );
   }
+
+  const wheelbase = frontPose.hubCenter[0] - rearPose.hubCenter[0];
+  const trackFront = frontPose.hubCenter[2] * 2;
+  const trackRear = rearPose.hubCenter[2] * 2;
+  if (wheelbase <= 0 || trackFront <= 0 || trackRear <= 0) {
+    throw new ProtocolException(
+      'E_INFEASIBLE',
+      'Assembled suspension produces non-positive wheelbase or track',
+    );
+  }
+
+  const dims: CompiledChassisDimsV1 = {
+    wheelbase,
+    trackFront,
+    trackRear,
+    frontAxleX: frontPose.hubCenter[0],
+    rearAxleX: rearPose.hubCenter[0],
+    wheelRadius: input.vehicle.wheelRadius,
+    tireWidthF: input.vehicle.tireWidthF,
+    tireWidthR: input.vehicle.tireWidthR,
+  };
+
+  const buildCorner = (key: CornerKey, front: boolean, zSign: -1 | 1): CompiledCornerHardpointsV1 => {
+    const axleSpec = front ? input.vehicle.frontSuspension : input.vehicle.rearSuspension;
+    const pose = front ? frontPose : rearPose;
+    const tmpl = INBOARD_CARTRIDGE_TEMPLATES[front ? 'front' : 'rear'][axleSpec.cartridge.actuationMode];
+    const boxX = axleSpec.cartridge.boxX;
+    const boxY = axleSpec.cartridge.boxY;
+    const boxZ = axleSpec.cartridge.boxZ;
+    const rodDeltaM = (front ? input.setup.rodLengthDeltaMmF : input.setup.rodLengthDeltaMmR) * 0.001;
+    const tieDeltaM = (front ? input.setup.tieRodDeltaMmF : input.setup.tieRodDeltaMmR) * 0.001;
+    const camberShimDeg = front ? input.setup.camberShimDegF : input.setup.camberShimDegR;
+
+    const rodLength = axleSpec.rodLength + rodDeltaM;
+    const tieRodLength = axleSpec.tieRodLen + tieDeltaM;
+    if (!Number.isFinite(rodLength) || rodLength <= 0 || !Number.isFinite(tieRodLength) || tieRodLength <= 0) {
+      throw new ProtocolException(
+        'E_INFEASIBLE',
+        'Turnbuckle adjustment produces non-positive rodLength or tieRodLength',
+      );
+    }
+
+    return {
+      key,
+      front,
+      zSign,
+      lowerFrontInner: [axleSpec.lowerFrontInner[0], axleSpec.lowerFrontInner[1], zSign * axleSpec.lowerFrontInner[2]],
+      lowerRearInner: [axleSpec.lowerRearInner[0], axleSpec.lowerRearInner[1], zSign * axleSpec.lowerRearInner[2]],
+      upperFrontInner: [axleSpec.upperFrontInner[0], axleSpec.upperFrontInner[1], zSign * axleSpec.upperFrontInner[2]],
+      upperRearInner: [axleSpec.upperRearInner[0], axleSpec.upperRearInner[1], zSign * axleSpec.upperRearInner[2]],
+      tieRodInner: [axleSpec.tieRodInner[0], axleSpec.tieRodInner[1], zSign * axleSpec.tieRodInner[2]],
+      rockerPivot: [boxX, boxY, zSign * boxZ],
+      damperInner: [
+        boxX + tmpl.damperInnerOffset[0],
+        boxY + tmpl.damperInnerOffset[1],
+        zSign * (boxZ + tmpl.damperInnerOffset[2]),
+      ],
+      diffInner: [pose.hubCenter[0] + 0.06, 0.275, zSign * 0.098],
+      lowerBallJoint: [axleSpec.lowerBallJoint[0], axleSpec.lowerBallJoint[1], zSign * axleSpec.lowerBallJoint[2]],
+      upperBallJoint: [axleSpec.upperBallJoint[0], axleSpec.upperBallJoint[1], zSign * axleSpec.upperBallJoint[2]],
+      tieRodBallJoint: [axleSpec.tieRodBallJoint[0], axleSpec.tieRodBallJoint[1], zSign * axleSpec.tieRodBallJoint[2]],
+      rodOuterMount: [axleSpec.rodOuterMount[0], axleSpec.rodOuterMount[1], zSign * axleSpec.rodOuterMount[2]],
+      driveOuterMount: [0, 0, -zSign * 0.06],
+      rockerPushArm: [tmpl.pushArm[0], tmpl.pushArm[1], tmpl.pushArm[2]],
+      rockerDamperArm: [tmpl.damperArm[0], tmpl.damperArm[1], tmpl.damperArm[2]],
+      rockerArbArm: [tmpl.arbArm[0], tmpl.arbArm[1], tmpl.arbArm[2]],
+      rockerBaseAngleRad: 0,
+      rockerGainRadPerM: tmpl.nominalRockerGainRadPerM,
+      restHubCenter: [pose.hubCenter[0], pose.hubCenter[1], zSign * pose.hubCenter[2]],
+      staticCamberRad: zSign * (pose.staticCamberDeg + camberShimDeg) * DEG_TO_RAD,
+      staticToeRad: zSign * pose.staticToeDeg * DEG_TO_RAD,
+      rodLength,
+      tieRodLength,
+    };
+  };
+
+  const corners: [
+    CompiledCornerHardpointsV1,
+    CompiledCornerHardpointsV1,
+    CompiledCornerHardpointsV1,
+    CompiledCornerHardpointsV1,
+  ] = [
+    buildCorner('FL', true, -1),
+    buildCorner('FR', true, 1),
+    buildCorner('RL', false, -1),
+    buildCorner('RR', false, 1),
+  ];
+
+  const buildCartridge = (axle: 'front' | 'rear'): CompiledInboardCartridgeV1 => {
+    const isFront = axle === 'front';
+    const axleSpec = isFront ? input.vehicle.frontSuspension : input.vehicle.rearSuspension;
+    const tmpl = INBOARD_CARTRIDGE_TEMPLATES[axle][axleSpec.cartridge.actuationMode];
+    const leftCorner = isFront ? corners[0] : corners[2];
+    const rightCorner = isFront ? corners[1] : corners[3];
+    const boxX = axleSpec.cartridge.boxX;
+    const boxY = axleSpec.cartridge.boxY;
+    const boxZ = axleSpec.cartridge.boxZ;
+    const arbBarX = boxX + tmpl.arbBarOffsetXY[0];
+    const arbBarY = boxY + tmpl.arbBarOffsetXY[1];
+    const arbArmZ = Math.min(boxZ, Math.max(0.035, boxZ - tmpl.arbArmInset));
+    const arbLinkZSpan = boxZ - arbArmZ;
+    const rockerArbTipX = boxX + tmpl.arbArm[0];
+    const rockerArbTipY = boxY + tmpl.arbArm[1];
+    const bladeTipX = arbBarX + Math.cos(ARB_REST_ANGLE_RAD) * tmpl.arbArmLength;
+    const bladeTipY = arbBarY + Math.sin(ARB_REST_ANGLE_RAD) * tmpl.arbArmLength;
+    const arbPlanarLinkLength = Math.hypot(rockerArbTipX - bladeTipX, rockerArbTipY - bladeTipY);
+
+    const mid = (c: CompiledCornerHardpointsV1): Vec3Tuple => [
+      0.5 * (c.damperInner[0] + c.rockerPivot[0] + c.rockerDamperArm[0]),
+      0.5 * (c.damperInner[1] + c.rockerPivot[1] + c.rockerDamperArm[1]),
+      0.5 * (c.damperInner[2] + c.rockerPivot[2] + c.rockerDamperArm[2]),
+    ];
+
+    return {
+      axle,
+      actuationMode: axleSpec.cartridge.actuationMode,
+      boxCenter: [boxX, boxY, 0],
+      boxHalfWidthZ: boxZ,
+      arbBarCenter: [arbBarX, arbBarY, 0],
+      arbArmZ,
+      arbArmLength: tmpl.arbArmLength,
+      arbPlanarLinkLength,
+      arbLinkZSpan,
+      damperMidpointLeft: mid(leftCorner),
+      damperMidpointRight: mid(rightCorner),
+    };
+  };
+
+  const snapshot: TrackGeometrySnapshot = {
+    dims,
+    corners,
+    cartridges: [buildCartridge('front'), buildCartridge('rear')],
+    setup: {
+      fuelMass: input.setup.fuelMass,
+      frontWeightPct: input.setup.frontWeightPct,
+      cgHeight: input.setup.cgHeight,
+      cgLateral: input.setup.cgLateral,
+      arbRateF: input.setup.arbRateF,
+      arbRateR: input.setup.arbRateR,
+      tireCompound: input.setup.tireCompound,
+      aeroLevel: input.setup.aeroLevel,
+      aeroBalance: input.setup.aeroBalance,
+    },
+    slopeDeg: input.boundary.slopeDeg,
+    bankDeg: input.boundary.bankDeg,
+  };
+
+  if (options?.includeInputSnapshot) {
+    snapshot.inputSnapshot = structuredClone(input) as PhysicsInputV1;
+  }
+
   return snapshot;
 }
-
-export function createDefaultViewportObserverState(): ViewportObserverState {
-  return {
-    opaqueBody: true,
-    elasticLayer: false,
-    linkageLayer: false,
-    showLabels: false,
-    showLoads: true,
-    showTireForces: true,
-    showCG: true,
-    showAeroCoP: true,
-    showAeroFlow: true,
-    cameraMode: 'preset',
-    cameraPreset: 'threeQuarter',
-    cameraProjection: 'perspective',
-    showBrakeGlow: true,
-    showSparks: true,
-    showTireMarks: true,
-    units: 'N',
-    graphics: { ...DEFAULT_GRAPHICS_SETTINGS },
-  };
-}
-
-export const DEFAULT_VIEWPORT_OBSERVER_STATE: Readonly<ViewportObserverState> = Object.freeze({
-  ...createDefaultViewportObserverState(),
-  graphics: DEFAULT_GRAPHICS_SETTINGS,
-});
 
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
-const VALID_CHASSIS_PRESETS = new Set(['modern', 'lightweight', 'custom']);
-const VALID_TIRE_COMPOUNDS = new Set(['C1', 'C3', 'C5', 'Inter']);
-const VALID_VENUES = new Set(['rig', 'provingGround']);
-const SPEC_RANGES: Readonly<Record<string, readonly [number, number]>> = {
-  wheelbase: [3.20, 3.90],
-  trackFront: [1.45, 1.75],
-  trackRear: [1.40, 1.72],
-  wheelRadius: [0.31, 0.39],
-  tireWidthF: [0.24, 0.50],
-  tireWidthR: [0.24, 0.50],
-  dryMass: [580, 1000],
-  inertiaScale: [0.80, 1.20],
-  maxDriveTorque: [2000, 6000],
-  maxBrakeTorque: [8000, 22000],
-  aeroRefClA: [1, 6],
-  aeroRefCdA: [0.4, 2],
-};
-const RENDER_SETUP_RANGES: Readonly<Record<string, readonly [number, number]>> = {
-  fuelMass: [0, 110],
-  frontWeightPct: [40, 55],
-  cgHeight: [0.15, 0.60],
-  cgLateral: [-0.12, 0.12],
-  arbFront: [0, 100],
-  arbRear: [0, 100],
-};
+const VALID_TIRE_COMPOUNDS = new Set<string>(TIRE_COMPOUNDS);
+const VALID_ACTUATION_MODES = new Set<string>(ACTUATION_MODES);
+const VALID_TERMINATION_KINDS = new Set<string>(EPISODE_TERMINATION_KINDS);
 
 function alignUp8(byteLength: number): number {
   return Math.ceil(byteLength / EPISODE_BUNDLE_ALIGNMENT_BYTES) * EPISODE_BUNDLE_ALIGNMENT_BYTES;
@@ -402,34 +540,59 @@ function isDetachedBuffer(buffer: ArrayBufferLike): boolean {
   return 'detached' in buffer && Boolean((buffer as ArrayBuffer & { detached?: boolean }).detached);
 }
 
-function assertRecord(value: unknown, path: string): Record<string, unknown> {
+function assertRecord(
+  value: unknown,
+  path: string,
+  code: 'E_BAD_MESSAGE' | 'E_REPLAY_INCOMPATIBLE' = 'E_BAD_MESSAGE',
+): Record<string, unknown> {
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: object required`, {
+    throw new ProtocolException(code, `Invalid ${path}: object required`, {
       details: { path },
     });
+  }
+  for (const key of ['__proto__', 'constructor', 'prototype']) {
+    if (Object.prototype.hasOwnProperty.call(value, key)) {
+      throw new ProtocolException(code, `Invalid ${path}: forbidden key ${key}`, {
+        details: { path },
+      });
+    }
   }
   return value as Record<string, unknown>;
 }
 
-function assertFiniteInRange(
-  value: unknown,
-  path: string,
-  min?: number,
-  max?: number,
-): number {
+function assertFinite(value: unknown, path: string, min?: number): number {
   if (typeof value !== 'number' || !Number.isFinite(value)) {
     throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: finite number required`, {
       details: { path },
     });
   }
-  if ((min !== undefined && value < min) || (max !== undefined && value > max)) {
-    throw new ProtocolException(
-      'E_BAD_MESSAGE',
-      `Invalid ${path}: value ${value} out of range [${min ?? '-inf'}, ${max ?? '+inf'}]`,
-      { details: { path } },
-    );
+  if (min !== undefined && value < min) {
+    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: value must be >= ${min}`, {
+      details: { path },
+    });
   }
   return value;
+}
+
+function assertPositiveFinite(value: unknown, path: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: positive finite number required`, {
+      details: { path },
+    });
+  }
+  return value;
+}
+
+function assertVec3(value: unknown, path: string): Vec3Tuple {
+  if (!Array.isArray(value) || value.length !== 3) {
+    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: 3-element numeric tuple required`, {
+      details: { path },
+    });
+  }
+  assertFinite(value[0], `${path}[0]`);
+  assertFinite(value[1], `${path}[1]`);
+  assertFinite(value[2], `${path}[2]`);
+  return value as Vec3Tuple;
 }
 
 function assertSafeNonNegInt(value: unknown, path: string, max?: number): number {
@@ -459,40 +622,134 @@ function assertStepHz(value: unknown, path: string): StepHz {
   return value;
 }
 
-function assertGeometrySnapshotInternal(value: unknown, path: string): TrackGeometrySnapshot {
-  const rec = assertRecord(value, path);
-  const specRec = assertRecord(rec.spec, `${path}.spec`);
-  if (typeof specRec.chassisPreset !== 'string' || !VALID_CHASSIS_PRESETS.has(specRec.chassisPreset)) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}.spec.chassisPreset`, {
-      details: { path: `${path}.spec.chassisPreset` },
+function assertTerminationKind(value: unknown, path: string): EpisodeTerminationKind {
+  if (typeof value !== 'string' || !VALID_TERMINATION_KINDS.has(value)) {
+    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: unknown EpisodeTerminationKind`, {
+      details: { path },
     });
   }
-  for (const [key, range] of Object.entries(SPEC_RANGES)) {
-    assertFiniteInRange(specRec[key], `${path}.spec.${key}`, range[0], range[1]);
+  return value as EpisodeTerminationKind;
+}
+
+export function assertTrackGeometrySnapshotStruct(value: unknown, path: string): TrackGeometrySnapshot {
+  const rec = assertRecord(value, path);
+  const dims = assertRecord(rec.dims, `${path}.dims`);
+  assertPositiveFinite(dims.wheelbase, `${path}.dims.wheelbase`);
+  assertPositiveFinite(dims.trackFront, `${path}.dims.trackFront`);
+  assertPositiveFinite(dims.trackRear, `${path}.dims.trackRear`);
+  assertFinite(dims.frontAxleX, `${path}.dims.frontAxleX`);
+  assertFinite(dims.rearAxleX, `${path}.dims.rearAxleX`);
+  assertPositiveFinite(dims.wheelRadius, `${path}.dims.wheelRadius`);
+  assertPositiveFinite(dims.tireWidthF, `${path}.dims.tireWidthF`);
+  assertPositiveFinite(dims.tireWidthR, `${path}.dims.tireWidthR`);
+
+  if (!Array.isArray(rec.corners) || rec.corners.length !== 4) {
+    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}.corners: exact 4-corner tuple required`, {
+      details: { path: `${path}.corners` },
+    });
   }
-  const setupRec = assertRecord(rec.setup, `${path}.setup`);
-  for (const [key, range] of Object.entries(RENDER_SETUP_RANGES)) {
-    assertFiniteInRange(setupRec[key], `${path}.setup.${key}`, range[0], range[1]);
+  for (let i = 0; i < 4; i += 1) {
+    const cPath = `${path}.corners[${i}]`;
+    const c = assertRecord(rec.corners[i], cPath);
+    if (c.key !== CORNER_KEYS[i]) {
+      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${cPath}.key: expected ${CORNER_KEYS[i]}`, {
+        details: { path: `${cPath}.key` },
+      });
+    }
+    if (typeof c.front !== 'boolean') {
+      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${cPath}.front: boolean required`, {
+        details: { path: `${cPath}.front` },
+      });
+    }
+    if (c.zSign !== -1 && c.zSign !== 1) {
+      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${cPath}.zSign: -1 or 1 required`, {
+        details: { path: `${cPath}.zSign` },
+      });
+    }
+    for (const vecField of [
+      'lowerFrontInner',
+      'lowerRearInner',
+      'upperFrontInner',
+      'upperRearInner',
+      'tieRodInner',
+      'rockerPivot',
+      'damperInner',
+      'diffInner',
+      'lowerBallJoint',
+      'upperBallJoint',
+      'tieRodBallJoint',
+      'rodOuterMount',
+      'driveOuterMount',
+      'rockerPushArm',
+      'rockerDamperArm',
+      'rockerArbArm',
+      'restHubCenter',
+    ] as const) {
+      assertVec3(c[vecField], `${cPath}.${vecField}`);
+    }
+    assertFinite(c.rockerBaseAngleRad, `${cPath}.rockerBaseAngleRad`);
+    assertFinite(c.rockerGainRadPerM, `${cPath}.rockerGainRadPerM`);
+    assertFinite(c.staticCamberRad, `${cPath}.staticCamberRad`);
+    assertFinite(c.staticToeRad, `${cPath}.staticToeRad`);
+    assertPositiveFinite(c.rodLength, `${cPath}.rodLength`);
+    assertPositiveFinite(c.tieRodLength, `${cPath}.tieRodLength`);
   }
-  if (typeof setupRec.tireCompound !== 'string' || !VALID_TIRE_COMPOUNDS.has(setupRec.tireCompound)) {
+
+  if (!Array.isArray(rec.cartridges) || rec.cartridges.length !== 2) {
+    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}.cartridges: exact [front, rear] tuple required`, {
+      details: { path: `${path}.cartridges` },
+    });
+  }
+  const expectedAxles = ['front', 'rear'] as const;
+  for (let i = 0; i < 2; i += 1) {
+    const kPath = `${path}.cartridges[${i}]`;
+    const k = assertRecord(rec.cartridges[i], kPath);
+    if (k.axle !== expectedAxles[i]) {
+      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${kPath}.axle: expected ${expectedAxles[i]}`, {
+        details: { path: `${kPath}.axle` },
+      });
+    }
+    if (typeof k.actuationMode !== 'string' || !VALID_ACTUATION_MODES.has(k.actuationMode)) {
+      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${kPath}.actuationMode`, {
+        details: { path: `${kPath}.actuationMode` },
+      });
+    }
+    assertVec3(k.boxCenter, `${kPath}.boxCenter`);
+    assertFinite(k.boxHalfWidthZ, `${kPath}.boxHalfWidthZ`, 0);
+    assertVec3(k.arbBarCenter, `${kPath}.arbBarCenter`);
+    assertFinite(k.arbArmZ, `${kPath}.arbArmZ`, 0);
+    assertPositiveFinite(k.arbArmLength, `${kPath}.arbArmLength`);
+    assertPositiveFinite(k.arbPlanarLinkLength, `${kPath}.arbPlanarLinkLength`);
+    assertFinite(k.arbLinkZSpan, `${kPath}.arbLinkZSpan`, 0);
+    assertVec3(k.damperMidpointLeft, `${kPath}.damperMidpointLeft`);
+    assertVec3(k.damperMidpointRight, `${kPath}.damperMidpointRight`);
+  }
+
+  const setup = assertRecord(rec.setup, `${path}.setup`);
+  assertFinite(setup.fuelMass, `${path}.setup.fuelMass`, 0);
+  assertFinite(setup.frontWeightPct, `${path}.setup.frontWeightPct`);
+  assertFinite(setup.cgHeight, `${path}.setup.cgHeight`);
+  assertFinite(setup.cgLateral, `${path}.setup.cgLateral`);
+  assertFinite(setup.arbRateF, `${path}.setup.arbRateF`, 0);
+  assertFinite(setup.arbRateR, `${path}.setup.arbRateR`, 0);
+  if (typeof setup.tireCompound !== 'string' || !VALID_TIRE_COMPOUNDS.has(setup.tireCompound)) {
     throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}.setup.tireCompound`, {
       details: { path: `${path}.setup.tireCompound` },
     });
   }
-  assertFiniteInRange(rec.slope, `${path}.slope`, -10, 10);
-  assertFiniteInRange(rec.bank, `${path}.bank`, -10, 10);
-  if (typeof rec.venue !== 'string' || !VALID_VENUES.has(rec.venue)) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}.venue`, {
-      details: { path: `${path}.venue` },
-    });
-  }
-  if (rec.configSnapshot !== undefined && rec.configSnapshot !== null) {
-    const cfg = assertRecord(rec.configSnapshot, `${path}.configSnapshot`);
-    assertRecord(cfg.spec, `${path}.configSnapshot.spec`);
-    assertRecord(cfg.setup, `${path}.configSnapshot.setup`);
-    assertRecord(cfg.condition, `${path}.configSnapshot.condition`);
-    if (cfg.input !== undefined && cfg.input !== null) {
-      assertRecord(cfg.input, `${path}.configSnapshot.input`);
+  assertFinite(setup.aeroLevel, `${path}.setup.aeroLevel`);
+  assertFinite(setup.aeroBalance, `${path}.setup.aeroBalance`);
+
+  assertFinite(rec.slopeDeg, `${path}.slopeDeg`);
+  assertFinite(rec.bankDeg, `${path}.bankDeg`);
+
+  if (rec.inputSnapshot !== undefined && rec.inputSnapshot !== null) {
+    const snap = assertRecord(rec.inputSnapshot, `${path}.inputSnapshot`);
+    assertRecord(snap.vehicle, `${path}.inputSnapshot.vehicle`);
+    assertRecord(snap.setup, `${path}.inputSnapshot.setup`);
+    assertRecord(snap.boundary, `${path}.inputSnapshot.boundary`);
+    if (snap.excitation !== null && snap.excitation !== undefined) {
+      assertRecord(snap.excitation, `${path}.inputSnapshot.excitation`);
     }
   }
   return value as TrackGeometrySnapshot;
@@ -547,7 +804,7 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
   let totalFrameWords = 0;
   let totalTelemetryWords = 0;
   const seenTrackIds = new Set<string>();
-  const trackMetas: EpisodeTrackMetaV1[] = [];
+  const trackMetas: EpisodeTrackMetaV2[] = [];
 
   for (let i = 0; i < input.tracks.length; i += 1) {
     const track = input.tracks[i];
@@ -570,6 +827,10 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
       `${trackPath}.sampleCount`,
       EPISODE_BUNDLE_MAX_SAMPLES,
     );
+    const terminationKind = assertTerminationKind(track.terminationKind, `${trackPath}.terminationKind`);
+    const settlingTimeS = track.settlingTimeS === null
+      ? null
+      : assertFinite(track.settlingTimeS, `${trackPath}.settlingTimeS`, 0);
     if (track.failureReason !== null && typeof track.failureReason !== 'string') {
       throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${trackPath}.failureReason: string or null required`);
     }
@@ -585,19 +846,26 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
         `Invalid ${trackPath}.sampleCount: steady_trim requires sampleCount === 1, got ${sampleCount}`,
       );
     }
-    const activeDurationS = assertFiniteInRange(track.activeDurationS, `${trackPath}.activeDurationS`, 0);
-    const totalDurationS = assertFiniteInRange(track.totalDurationS, `${trackPath}.totalDurationS`, 0);
-    if (typeof track.truncatedByStop !== 'boolean') {
-      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${trackPath}.truncatedByStop: boolean required`);
+    if (input.mode === 'steady_trim' && track.failureReason === null && terminationKind !== 'steady_point') {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        `Invalid ${trackPath}.terminationKind: steady_trim requires steady_point, got ${terminationKind}`,
+      );
     }
+    const activeExcitationDurationS = assertFinite(
+      track.activeExcitationDurationS,
+      `${trackPath}.activeExcitationDurationS`,
+      0,
+    );
+    const totalDurationS = assertFinite(track.totalDurationS, `${trackPath}.totalDurationS`, 0);
     const truncatedDistanceM = track.truncatedDistanceM ?? null;
     if (truncatedDistanceM !== null) {
-      assertFiniteInRange(truncatedDistanceM, `${trackPath}.truncatedDistanceM`, 0);
+      assertFinite(truncatedDistanceM, `${trackPath}.truncatedDistanceM`, 0);
     }
     if (track.divergedAtSample !== null) {
       assertSafeNonNegInt(track.divergedAtSample, `${trackPath}.divergedAtSample`, sampleCount);
     }
-    assertGeometrySnapshotInternal(track.geometrySnapshot, `${trackPath}.geometrySnapshot`);
+    assertTrackGeometrySnapshotStruct(track.geometrySnapshot, `${trackPath}.geometrySnapshot`);
     if (track.staticFeatures !== null) {
       assertRecord(track.staticFeatures, `${trackPath}.staticFeatures`);
     }
@@ -644,9 +912,10 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
       sampleCount,
       frameWordOffset,
       telemetryWordOffset,
-      activeDurationS,
+      terminationKind,
+      settlingTimeS,
+      activeExcitationDurationS,
       totalDurationS,
-      truncatedByStop: track.truncatedByStop,
       truncatedDistanceM,
       divergedAtSample: track.divergedAtSample,
       failureReason: track.failureReason,
@@ -656,7 +925,7 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
     });
   }
 
-  const meta: EpisodeBundleMetaV1 = {
+  const meta: EpisodeBundleMetaV2 = {
     episodeEpoch,
     mode: input.mode,
     sourceKind: input.sourceKind,
@@ -719,7 +988,7 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
   return buffer;
 }
 
-export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBundleV1 {
+export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBundleV2 {
   let buffer: ArrayBufferLike;
   let baseOffset: number;
   let byteLength: number;
@@ -905,7 +1174,7 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
   let sumFrameWords = 0;
   let sumTelemetryWords = 0;
   const seenTrackIds = new Set<string>();
-  const tracks: EpisodeTrackDataV1[] = [];
+  const tracks: EpisodeTrackDataV2[] = [];
 
   for (let i = 0; i < trackCount; i += 1) {
     const trackPath = `episodeBundle.meta.tracks[${i}]`;
@@ -925,6 +1194,10 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
       `${trackPath}.sampleCount`,
       EPISODE_BUNDLE_MAX_SAMPLES,
     );
+    const terminationKind = assertTerminationKind(tr.terminationKind, `${trackPath}.terminationKind`);
+    const settlingTimeS = tr.settlingTimeS === null
+      ? null
+      : assertFinite(tr.settlingTimeS, `${trackPath}.settlingTimeS`, 0);
     const failureReason = tr.failureReason === null
       ? null
       : (typeof tr.failureReason === 'string'
@@ -942,6 +1215,12 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
       throw new ProtocolException(
         'E_BAD_MESSAGE',
         `Invalid ${trackPath}.sampleCount: steady_trim requires sampleCount === 1`,
+      );
+    }
+    if (headerMode === 'steady_trim' && failureReason === null && terminationKind !== 'steady_point') {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        `Invalid ${trackPath}.terminationKind: steady_trim requires steady_point`,
       );
     }
 
@@ -966,18 +1245,19 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
       );
     }
 
-    const activeDurationS = assertFiniteInRange(tr.activeDurationS, `${trackPath}.activeDurationS`, 0);
-    const totalDurationS = assertFiniteInRange(tr.totalDurationS, `${trackPath}.totalDurationS`, 0);
-    if (typeof tr.truncatedByStop !== 'boolean') {
-      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${trackPath}.truncatedByStop: boolean required`);
-    }
+    const activeExcitationDurationS = assertFinite(
+      tr.activeExcitationDurationS,
+      `${trackPath}.activeExcitationDurationS`,
+      0,
+    );
+    const totalDurationS = assertFinite(tr.totalDurationS, `${trackPath}.totalDurationS`, 0);
     const truncatedDistanceM = tr.truncatedDistanceM === undefined || tr.truncatedDistanceM === null
       ? null
-      : assertFiniteInRange(tr.truncatedDistanceM, `${trackPath}.truncatedDistanceM`, 0);
+      : assertFinite(tr.truncatedDistanceM, `${trackPath}.truncatedDistanceM`, 0);
     const divergedAtSample = tr.divergedAtSample === null
       ? null
       : assertSafeNonNegInt(tr.divergedAtSample, `${trackPath}.divergedAtSample`, sampleCount);
-    const geometrySnapshot = assertGeometrySnapshotInternal(
+    const geometrySnapshot = assertTrackGeometrySnapshotStruct(
       tr.geometrySnapshot,
       `${trackPath}.geometrySnapshot`,
     );
@@ -1013,9 +1293,10 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
       id: tr.id,
       label: tr.label,
       sampleCount,
-      activeDurationS,
+      terminationKind,
+      settlingTimeS,
+      activeExcitationDurationS,
       totalDurationS,
-      truncatedByStop: tr.truncatedByStop,
       truncatedDistanceM,
       divergedAtSample,
       failureReason,
@@ -1047,5 +1328,206 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
     byteOffset: baseOffset,
     byteLength,
     tracks,
+  };
+}
+
+export function encodeReplayContainer(
+  header: ReplayHeaderV2,
+  bundleBuffer: ArrayBuffer,
+): ArrayBuffer {
+  if (isDetachedBuffer(bundleBuffer)) {
+    throw new ProtocolException('E_BUFFER_DETACHED', 'Replay bundleBuffer is detached');
+  }
+  const bundle = decodeEpisodeBundle(bundleBuffer);
+  if (bundle.tracks.length !== 1) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container requires exactly 1 track');
+  }
+  const track = bundle.tracks[0]!;
+  if (
+    header.formatMajor !== FS01_REPLAY_FORMAT_MAJOR
+    || header.formatMinor !== FS01_REPLAY_FORMAT_MINOR
+    || header.contract !== FS01_REPLAY_CONTRACT_ID
+  ) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Invalid ReplayHeaderV2 format metadata');
+  }
+  if (
+    header.stepHz !== bundle.stepHz
+    || header.sampleHz !== bundle.sampleHz
+    || header.sampleCount !== track.sampleCount
+    || header.terminationKind !== track.terminationKind
+    || header.activeExcitationDurationS !== track.activeExcitationDurationS
+    || header.totalDurationS !== track.totalDurationS
+    || header.settlingTimeS !== track.settlingTimeS
+  ) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      'ReplayHeaderV2 metadata does not match embedded FS02 bundle',
+    );
+  }
+
+  const headerBytes = UTF8_ENCODER.encode(JSON.stringify(header));
+  const prefixAndHeader = FS01_REPLAY_HEADER_PREFIX_BYTES + headerBytes.byteLength;
+  const payloadByteOffset = alignUp8(prefixAndHeader);
+  const totalBytes = payloadByteOffset + bundleBuffer.byteLength;
+  const out = new ArrayBuffer(totalBytes);
+  const outBytes = new Uint8Array(out);
+  outBytes.set(FS01_REPLAY_MAGIC_BYTES, 0);
+  const dv = new DataView(out, 0, FS01_REPLAY_HEADER_PREFIX_BYTES);
+  dv.setUint32(8, headerBytes.byteLength, true);
+  dv.setUint32(12, payloadByteOffset, true);
+  outBytes.set(headerBytes, FS01_REPLAY_HEADER_PREFIX_BYTES);
+  outBytes.set(new Uint8Array(bundleBuffer), payloadByteOffset);
+  return out;
+}
+
+export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedReplayContainerV2 {
+  let buffer: ArrayBufferLike;
+  let baseOffset: number;
+  let byteLength: number;
+
+  if (input instanceof ArrayBuffer) {
+    if (isDetachedBuffer(input)) {
+      throw new ProtocolException('E_BUFFER_DETACHED', 'Replay container ArrayBuffer is detached');
+    }
+    buffer = input;
+    baseOffset = 0;
+    byteLength = input.byteLength;
+  } else if (input instanceof Uint8Array) {
+    if (isDetachedBuffer(input.buffer)) {
+      throw new ProtocolException('E_BUFFER_DETACHED', 'Replay container Uint8Array backing buffer is detached');
+    }
+    if (input.byteOffset % EPISODE_BUNDLE_ALIGNMENT_BYTES !== 0) {
+      throw new ProtocolException(
+        'E_REPLAY_INCOMPATIBLE',
+        'Replay container Uint8Array byteOffset must be 8-byte aligned',
+      );
+    }
+    buffer = input.buffer;
+    baseOffset = input.byteOffset;
+    byteLength = input.byteLength;
+  } else {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container must be ArrayBuffer or Uint8Array');
+  }
+
+  if (byteLength < FS01_REPLAY_HEADER_PREFIX_BYTES) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container truncated');
+  }
+
+  const allBytes = new Uint8Array(buffer, baseOffset, byteLength);
+  for (let i = 0; i < FS01_REPLAY_MAGIC_BYTES.length; i += 1) {
+    if (allBytes[i] !== FS01_REPLAY_MAGIC_BYTES[i]) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Invalid replay magic; expected FS01RPL6');
+    }
+  }
+
+  const dv = new DataView(buffer, baseOffset, FS01_REPLAY_HEADER_PREFIX_BYTES);
+  const headerJsonByteLength = dv.getUint32(8, true);
+  const payloadByteOffset = dv.getUint32(12, true);
+  if (headerJsonByteLength === 0) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay headerJsonByteLength must be > 0');
+  }
+  const prefixAndHeader = FS01_REPLAY_HEADER_PREFIX_BYTES + headerJsonByteLength;
+  const expectedPayloadOffset = alignUp8(prefixAndHeader);
+  if (
+    prefixAndHeader > byteLength
+    || payloadByteOffset !== expectedPayloadOffset
+    || payloadByteOffset >= byteLength
+  ) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Invalid replay payloadByteOffset');
+  }
+
+  for (let p = prefixAndHeader; p < payloadByteOffset; p += 1) {
+    if (allBytes[p] !== 0) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header padding bytes must be 0x00');
+    }
+  }
+
+  let headerRaw: unknown;
+  try {
+    const headerJson = UTF8_DECODER.decode(
+      allBytes.subarray(FS01_REPLAY_HEADER_PREFIX_BYTES, prefixAndHeader),
+    );
+    headerRaw = JSON.parse(headerJson);
+  } catch (error) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header UTF-8/JSON decode failed', {
+      cause: error,
+    });
+  }
+
+  const rec = assertRecord(headerRaw, 'replayHeader', 'E_REPLAY_INCOMPATIBLE');
+  if (rec.formatMajor !== FS01_REPLAY_FORMAT_MAJOR || rec.formatMinor !== FS01_REPLAY_FORMAT_MINOR) {
+    throw new ProtocolException('E_PROTOCOL_VERSION', 'Unsupported replay format version');
+  }
+  if (rec.contract !== FS01_REPLAY_CONTRACT_ID) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Incompatible replay contract identifier');
+  }
+  if (typeof rec.appVersion !== 'string' || rec.appVersion.length === 0) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header appVersion required');
+  }
+  if (typeof rec.createdAt !== 'string' || rec.createdAt.length === 0) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header createdAt required');
+  }
+  const stepHz = assertStepHz(rec.stepHz, 'replayHeader.stepHz');
+  if (rec.sampleHz !== EPISODE_BUNDLE_SAMPLE_HZ) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header sampleHz must be 100');
+  }
+  assertSafeNonNegInt(rec.seed, 'replayHeader.seed');
+  const inputRec = assertRecord(rec.input, 'replayHeader.input', 'E_REPLAY_INCOMPATIBLE');
+  assertRecord(inputRec.vehicle, 'replayHeader.input.vehicle', 'E_REPLAY_INCOMPATIBLE');
+  assertRecord(inputRec.setup, 'replayHeader.input.setup', 'E_REPLAY_INCOMPATIBLE');
+  assertRecord(inputRec.boundary, 'replayHeader.input.boundary', 'E_REPLAY_INCOMPATIBLE');
+  if (!Object.prototype.hasOwnProperty.call(inputRec, 'excitation')) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header input.excitation required');
+  }
+  if (inputRec.excitation !== null) {
+    assertRecord(inputRec.excitation, 'replayHeader.input.excitation', 'E_REPLAY_INCOMPATIBLE');
+  }
+  if (typeof rec.inputHash !== 'string' || !/^[0-9a-f]{64}$/.test(rec.inputHash)) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header inputHash must be SHA-256 hex');
+  }
+  const terminationKind = assertTerminationKind(rec.terminationKind, 'replayHeader.terminationKind');
+  const activeExcitationDurationS = assertFinite(
+    rec.activeExcitationDurationS,
+    'replayHeader.activeExcitationDurationS',
+    0,
+  );
+  const totalDurationS = assertFinite(rec.totalDurationS, 'replayHeader.totalDurationS', 0);
+  const settlingTimeS = rec.settlingTimeS === null
+    ? null
+    : assertFinite(rec.settlingTimeS, 'replayHeader.settlingTimeS', 0);
+  const sampleCount = assertSafeNonNegInt(rec.sampleCount, 'replayHeader.sampleCount', EPISODE_BUNDLE_MAX_SAMPLES);
+  if (rec.thermalModel !== 'brake-disc-v1') {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Unsupported replay thermalModel');
+  }
+  for (const nullableRecField of ['initialTrim', 'staticFeatures', 'summary'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(rec, nullableRecField)) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', `Replay header missing ${nullableRecField}`);
+    }
+    const fieldVal = rec[nullableRecField];
+    if (fieldVal !== null) {
+      assertRecord(fieldVal, `replayHeader.${nullableRecField}`, 'E_REPLAY_INCOMPATIBLE');
+    }
+  }
+
+  const bundleSlice = new Uint8Array(buffer, baseOffset + payloadByteOffset, byteLength - payloadByteOffset);
+  const bundle = decodeEpisodeBundle(bundleSlice);
+  if (bundle.tracks.length !== 1) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container must embed a single-track FS02 bundle');
+  }
+  const track = bundle.tracks[0]!;
+  if (
+    bundle.stepHz !== stepHz
+    || track.sampleCount !== sampleCount
+    || track.terminationKind !== terminationKind
+    || track.activeExcitationDurationS !== activeExcitationDurationS
+    || track.totalDurationS !== totalDurationS
+    || track.settlingTimeS !== settlingTimeS
+  ) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header and embedded FS02 track disagree');
+  }
+
+  return {
+    header: rec as unknown as ReplayHeaderV2,
+    bundle,
   };
 }

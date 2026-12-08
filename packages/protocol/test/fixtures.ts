@@ -1,51 +1,38 @@
 import type {
-  BackendReady, CommandAck, PhysicsInit, ReplayExportResult, ReplaySeriesData,
-  ReplaySessionInfo, RevisionToken, SelfTestReport, StaticFeatures, SweepRequestV1,
-  SweepResultV1,
+  BackendReady,
+  ManeuverSummaryV1,
+  PhysicsInit,
+  ReplayExportResult,
+  SelfTestReport,
+  StaticFeatures,
+  SweepRequest,
+  SweepResult,
+  TrimResult,
 } from '../src/backend';
+import { createNoDepartureDiagnosis } from '../src/departure';
+import type { ReplayHeaderV2 } from '../src/episode-bundle';
+import { FS01_REPLAY_CONTRACT_ID } from '../src/episode-bundle';
+import type { FeasibilityReportV1 } from '../src/feasibility';
 import { TELEMETRY_SAMPLE_WORD_COUNT } from '../src/frame-layout';
-import type { RigConfigV3 } from '../src/schema';
+import { PROTOCOL_VERSION } from '../src/messages';
+import { createDefaultPhysicsInputV1, type PhysicsInputV1 } from '../src/schema';
 
 export const HASH_A = 'a'.repeat(64);
 export const HASH_B = 'b'.repeat(64);
+export const HASH_C = 'c'.repeat(64);
 
-export function makeConfig(): RigConfigV3 {
-  return {
-    spec: {
-      chassisPreset: 'modern', wheelbase: 3.4, trackFront: 1.6, trackRear: 1.51,
-      wheelRadius: 0.355, tireWidthF: 0.28, tireWidthR: 0.375, dryMass: 798,
-      inertiaScale: 1, maxDriveTorque: 4200, maxBrakeTorque: 14000,
-      aeroRefClA: 3.6, aeroRefCdA: 1.1,
-    },
-    setup: {
-      fuelMass: 0, frontWeightPct: 45.5, cgHeight: 0.3, cgLateral: 0,
-      wheelRateF: 140, wheelRateR: 160, dampingF: 0.35, dampingR: 0.38,
-      arbFront: 60, arbRear: 60, rideHeightF: 30, rideHeightR: 45,
-      bumpStopGapF: 50, bumpStopGapR: 55, tireCompound: 'C3', brakeBias: 56,
-      aeroLevel: 65, aeroBalance: 44,
-    },
-    condition: {
-      venue: 'rig', regime: 'static', slope: 0, bank: 0, surfaceGrip: 1.4,
-      speedKph: 0, targetLatG: 0, turnRadiusM: 0, speedHold: false,
-    },
-    input: {
-      steerDeg: 0, steerHold: true, throttle: 0, brake: 0,
-      excitationLoop: false, excitation: null,
-    },
-    view: {
-      units: 'N', xray: false, showLoads: true, showTireForces: true,
-      showAeroCoP: true, showCG: true, showLabels: false, showParts: true,
-      showTires: true, cameraMode: 'preset', playbackRate: 1,
-      renderBackend: 'auto', qualityPreset: 'balanced', showBrakeGlow: true,
-      showSparks: true, showTireMarks: true, showAeroFlow: true,
-    },
-  };
+export function makePhysicsInput(): PhysicsInputV1 {
+  return createDefaultPhysicsInputV1();
 }
 
-export function makeInit(transport: PhysicsInit['transport']): PhysicsInit {
+export function makeInit(transport?: PhysicsInit['transport']): PhysicsInit {
   return {
-    protocolVersion: 5, sessionId: 'session-1', epoch: 1, config: makeConfig(),
-    stepHz: 500, seed: 0, transport, recordReplay: true,
+    protocolVersion: PROTOCOL_VERSION,
+    sessionId: 'session-1',
+    epoch: 1,
+    stepHz: 500,
+    seed: 0,
+    ...(transport ? { transport } : {}),
   };
 }
 
@@ -53,8 +40,8 @@ export function makeStaticFeatures(): StaticFeatures {
   const points = Array.from({ length: 13 }, (_, index) => ({
     bumpMm: -30 + index * 5,
     motionRatio: 1.05 + index * 0.005,
-    camberDeltaDeg: -0.02 * (-30 + index * 5),
-    bumpSteerDeg: 0.001 * (-30 + index * 5),
+    camberDeltaDeg: (-0.02 * (-30 + index * 5)) || 0,
+    bumpSteerDeg: (0.001 * (-30 + index * 5)) || 0,
     ok: true,
   }));
   return {
@@ -69,24 +56,133 @@ export function makeStaticFeatures(): StaticFeatures {
     frequencies: { heave: 3.12, roll: 4.05, pitch: 3.44 },
     heaveDampingRatio: 0.365,
     dampingRatio: { front: 0.35, rear: 0.38 },
+    wheelRateNPerMm: { front: 140, rear: 160 },
+    motionRatio: { front: 1.2095, rear: 0.4996 },
     rideHeightStaticMm: { front: 30, rear: 45 },
     bumpStopGapMm: { front: 50, rear: 55 },
-    levelLoads: [1780.5, 1780.5, 2132.4, 2132.4],
+    staticCamberDeg: { front: -1.15, rear: -0.8 },
+    staticToeDeg: { front: 0, rear: 0 },
+    levelLoads: [1780.35, 1780.35, 2132.51, 2132.51],
     suspKinematicsSweep: { front: points, rear: points.map((pt) => ({ ...pt })) },
   };
 }
 
-export function makeReady(transport: 'shared' | 'transferable'): BackendReady {
+export function makeTrimResult(): TrimResult {
   return {
-    protocolVersion: 5, sessionId: 'session-1', epoch: 1, backend: 'wasm-worker',
-    transport,
-    capabilities: {
-      sharedTransport: true, transferableTransport: true, nativeSweep: false,
-      workerPoolSweep: true, maxSweepWorkers: 4,
+    classification: 'static',
+    feasible: true,
+    reason: null,
+    limitAxle: null,
+    limitLabel: '',
+    speedKph: 0,
+    targetLatG: 0,
+    achievedLatG: 0,
+    maxLatG: 0,
+    cornerRadiusM: 0,
+    u0: { steerDeg: 0, throttle: 0, brake: 0, rackShift: 0 },
+    x0: {
+      heave: 0,
+      pitch: 0,
+      roll: 0,
+      betaRad: 0,
+      betaDeg: 0,
+      yawRate: 0,
+      wheelOmega: [0, 0, 0, 0],
+      kappa: [0, 0, 0, 0],
+      sigmaY: [0, 0, 0, 0],
     },
-    config: makeConfig(), revisions: { geometryRevision: 0, setupRevision: 0 },
-    physicsConfigHash: HASH_A, experimentConfigHash: HASH_B,
-    effectiveStep: 0, inputEventSeq: 0, staticFeatures: makeStaticFeatures(), warnings: [],
+    aero: {
+      downforceN: 0,
+      dragN: 0,
+      downforceFrontEqN: 0,
+      downforceRearEqN: 0,
+      xCoP: -0.204,
+    },
+    rideHeightMm: { front: 30, rear: 45 },
+    bottomed: false,
+    residual: 1e-10,
+    iterations: 2,
+  };
+}
+
+export function makeSummary(samples: number): ManeuverSummaryV1 {
+  return {
+    samples,
+    cplvN: 412.5,
+    minGapMm: 14.2,
+    minRideHeightMm: 22.8,
+    bottomMs: 0,
+    liftMs: 0,
+    peakHeaveMm: 11.4,
+    peakRollDeg: 1.35,
+    peakPitchDeg: 0.92,
+    settleS: 0.48,
+    brakeDistM: 0,
+    peakDecelG: 0.15,
+    peakLatG: 1.85,
+    firstLockup: null,
+    yawDelayMs: 32,
+    steadyUndersteerDeg: 0.7,
+    departure: createNoDepartureDiagnosis(),
+  };
+}
+
+export function makeReady(): BackendReady {
+  return {
+    protocolVersion: PROTOCOL_VERSION,
+    sessionId: 'session-1',
+    epoch: 1,
+    backend: 'wasm-worker',
+    capabilities: {
+      sharedTransport: true,
+      transferableTransport: true,
+      nativeSweep: false,
+      workerPoolSweep: true,
+      maxSweepWorkers: 4,
+    },
+  };
+}
+
+export function makeFeasibilityReport(feasible = true): FeasibilityReportV1 {
+  if (feasible) {
+    return {
+      feasible: true,
+      violations: [],
+      slices: [
+        {
+          path: 'setup.torsionRateF',
+          intervals: [[600, 3200]],
+          bestApproachValue: 1453.94481,
+          minViolationMargin: -0.5,
+        },
+        {
+          path: 'boundary.targetLatG',
+          intervals: [[-2.4, 2.4]],
+          bestApproachValue: 0,
+          minViolationMargin: -2.4,
+        },
+      ],
+    };
+  }
+  return {
+    feasible: false,
+    violations: [
+      {
+        id: 'trim_lateral_grip_limit',
+        margin: 0.85,
+        unit: 'G',
+        message: 'Requested lateral acceleration exceeds combined tire and aero grip envelope',
+        involvedPaths: ['boundary.targetLatG', 'boundary.speedKph', 'boundary.surfaceGrip'],
+      },
+    ],
+    slices: [
+      {
+        path: 'boundary.targetLatG',
+        intervals: [],
+        bestApproachValue: 2.15,
+        minViolationMargin: 0.12,
+      },
+    ],
   };
 }
 
@@ -117,26 +213,33 @@ export function makeReplayExportResult(
     suggestedFileName: format === 'csv' ? 'fs01-replay.csv' : 'fs01-replay.fs01replay',
     byteLength: payload.byteLength,
     sampleCount: 1,
-    physicsConfigHash: HASH_A,
-    experimentConfigHash: HASH_B,
+    inputHash: HASH_A,
     data: payload,
   };
 }
 
-export function makeReplaySeriesData(sampleCount = 4): ReplaySeriesData {
+export function makeReplayHeader(sampleCount = 15): ReplayHeaderV2 {
+  const isSteady = sampleCount === 1;
   return {
-    replaySessionId: 'replay-1',
-    source: 'live-ring',
+    formatMajor: 2,
+    formatMinor: 0,
+    contract: FS01_REPLAY_CONTRACT_ID,
+    appVersion: '0.11.0',
+    createdAt: '2026-12-09T00:00:00Z',
     stepHz: 500,
     sampleHz: 100,
+    seed: 0,
+    input: makePhysicsInput(),
+    inputHash: HASH_A,
+    terminationKind: isSteady ? 'steady_point' : 'settled',
+    activeExcitationDurationS: isSteady ? 0 : 0.1,
+    totalDurationS: isSteady ? 0 : (sampleCount - 1) / 100,
+    settlingTimeS: isSteady ? null : 0.04,
     sampleCount,
-    stride: TELEMETRY_SAMPLE_WORD_COUNT,
-    physicsConfigHash: HASH_A,
-    experimentConfigHash: HASH_B,
-    initialInput: makeConfig().input,
-    inputEvents: [],
-    summary: null,
-    words: makeTelemetrySampleWords(sampleCount),
+    thermalModel: 'brake-disc-v1',
+    initialTrim: makeTrimResult(),
+    staticFeatures: makeStaticFeatures(),
+    summary: isSteady ? null : makeSummary(sampleCount),
   };
 }
 
@@ -153,8 +256,7 @@ export function makeSelfTestReport(passed = 30): SelfTestReport {
     };
   });
   return {
-    revisions: { geometryRevision: 0, setupRevision: 0 },
-    physicsConfigHash: HASH_A,
+    inputHash: HASH_A,
     total: 30,
     passed,
     allPass: passed === 30,
@@ -165,66 +267,55 @@ export function makeSelfTestReport(passed = 30): SelfTestReport {
   };
 }
 
-export function makeAck(
-  requestId: string, command: CommandAck['command'] = 'play', revisions: RevisionToken = {
-    geometryRevision: 0, setupRevision: 0,
-  },
-): CommandAck {
-  return {
-    sessionId: 'session-1', epoch: 1, requestId, command, applied: true,
-    effectiveStep: 0, inputEventSeq: 0, frameSeq: null, revisions, warnings: [],
-  };
-}
-
-export function makeReplayInfo(): ReplaySessionInfo {
-  return {
-    replaySessionId: 'replay-1', sessionId: 'session-1', source: 'live-ring', active: true,
-    sampleIndex: 0, sampleCount: 1, segment: 0, t: 0, liveTime: 0, stepCount: 0,
-    inputEventSeq: 0, revisions: { geometryRevision: 0, setupRevision: 0 },
-    physicsConfigHash: HASH_A, experimentConfigHash: HASH_B,
-  };
-}
-
-export function makeSweepRequest(): SweepRequestV1 {
-  const config = makeConfig();
+export function makeSweepRequest(): SweepRequest {
   return {
     runId: 'sweep-1',
-    base: {
-      spec: config.spec, setup: config.setup, condition: config.condition, input: config.input,
-    },
-    baseRevisions: { geometryRevision: 0, setupRevision: 0 }, baseInputEventSeq: 0,
+    base: makePhysicsInput(),
     axes: [
-      { path: 'setup.wheelRateF', start: 100, end: 115, count: 16 },
-      { path: 'setup.wheelRateR', start: 120, end: 135, count: 16 },
+      { path: 'setup.torsionRateF', start: 1000, end: 2000, count: 16 },
+      { path: 'setup.torsionRateR', start: 1200, end: 2400, count: 16 },
     ],
-    metrics: ['cplvN'], durationS: 0.02, stepHz: 500, seed: 0, tailPolicy: 'preset',
+    metrics: ['cplvN', 'settlingTimeS'],
+    stepHz: 500,
+    seed: 0,
   };
 }
 
-export function makeSweepResult(status: SweepResultV1['status'] = 'completed'): SweepResultV1 {
+export function makeSweepResult(status: SweepResult['status'] = 'completed'): SweepResult {
   const request = makeSweepRequest();
-  const cells = 256;
+  const cells = request.axes[0].count * request.axes[1].count;
   return {
-    runId: request.runId, status,
+    runId: request.runId,
+    status,
     axes: request.axes.map((axis) => ({
       ...axis,
       values: Array.from({ length: axis.count }, (_, index) =>
         axis.start + (axis.end - axis.start) * index / (axis.count - 1)),
-    })) as SweepResultV1['axes'],
-    metrics: [{ metric: 'cplvN', values: new Float64Array(cells).fill(42) }],
+    })) as SweepResult['axes'],
+    metrics: [
+      { metric: 'cplvN', values: new Float64Array(cells).fill(42) },
+      { metric: 'settlingTimeS', values: new Float64Array(cells).fill(0.45) },
+    ],
     cellStatus: new Uint16Array(cells),
     cellTrim: Array.from({ length: cells }, () => ({
-      achievedLatG: 0, maxLatG: 0, limitAxle: null,
+      achievedLatG: 0,
+      maxLatG: 0,
+      limitAxle: null,
     })),
-    physicsConfigHash: HASH_A, experimentConfigHash: HASH_B, sweepRequestHash: 'c'.repeat(64),
-    durationS: request.durationS, stepHz: request.stepHz, seed: 0, totalSteps: 10,
-    activeSteps: 0, tailSteps: 0, sampleStride: 5, completedCount: status === 'completed' ? cells : 0,
+    inputHash: HASH_A,
+    sweepRequestHash: HASH_C,
+    stepHz: request.stepHz,
+    seed: 0,
+    completedCount: status === 'completed' ? cells : 0,
     error: status === 'failed'
       ? {
-        code: 'E_NUMERICS', sessionId: 'session-1', requestId: 'request-1',
-        fatal: false, message: 'sweep failed', details: null,
-      }
+          code: 'E_NUMERICS',
+          sessionId: 'session-1',
+          requestId: 'request-1',
+          fatal: false,
+          message: 'sweep failed',
+          details: null,
+        }
       : null,
-    baseRevisions: request.baseRevisions, baseInputEventSeq: 0,
   };
 }

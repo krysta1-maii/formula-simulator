@@ -1,4 +1,4 @@
-import type { SetupV3, SpecV3 } from './schema';
+import type { SetupV1, VehicleSpecV1 } from './schema';
 
 export type SubsystemId =
   | 'chassisAndDrivetrain'
@@ -14,9 +14,9 @@ export type SubsystemId =
   | 'brakesAndTires';
 
 export type SubsystemCategory = 'chassis' | 'suspension' | 'aero' | 'mass' | 'brakesAndTires';
-export type SpecFieldPath = `spec.${keyof SpecV3}`;
-export type SetupFieldPath = `setup.${keyof SetupV3}`;
-export type SubsystemFieldPath = SpecFieldPath | SetupFieldPath;
+export type VehicleFieldPath = `vehicle.${keyof VehicleSpecV1}`;
+export type SetupFieldPath = `setup.${keyof SetupV1}`;
+export type SubsystemFieldPath = VehicleFieldPath | SetupFieldPath;
 
 export interface SubsystemMetadata {
   readonly id: SubsystemId;
@@ -25,8 +25,8 @@ export interface SubsystemMetadata {
   readonly labelZh: string;
   readonly labelEn: string;
   readonly shortLabelZh: string;
-  readonly specFields: readonly (keyof SpecV3)[];
-  readonly setupFields: readonly (keyof SetupV3)[];
+  readonly vehicleFields: readonly (keyof VehicleSpecV1)[];
+  readonly setupFields: readonly (keyof SetupV1)[];
   readonly fieldPaths: readonly SubsystemFieldPath[];
 }
 
@@ -48,12 +48,12 @@ function defineSubsystem(
   meta: Omit<SubsystemMetadata, 'fieldPaths'>,
 ): SubsystemMetadata {
   const fieldPaths: SubsystemFieldPath[] = [
-    ...meta.specFields.map((field): SpecFieldPath => `spec.${field}`),
+    ...meta.vehicleFields.map((field): VehicleFieldPath => `vehicle.${field}`),
     ...meta.setupFields.map((field): SetupFieldPath => `setup.${field}`),
   ];
   return Object.freeze({
     ...meta,
-    specFields: Object.freeze([...meta.specFields]),
+    vehicleFields: Object.freeze([...meta.vehicleFields]),
     setupFields: Object.freeze([...meta.setupFields]),
     fieldPaths: Object.freeze(fieldPaths),
   });
@@ -64,10 +64,10 @@ export const SUBSYSTEM_REGISTRY: Readonly<Record<SubsystemId, SubsystemMetadata>
     id: 'chassisAndDrivetrain',
     code: 'S01',
     category: 'chassis',
-    labelZh: '底盘与传动',
-    labelEn: 'Chassis & Drivetrain',
+    labelZh: '底盘、机构几何与传动',
+    labelEn: 'Chassis, Suspension Geometry & Drivetrain',
     shortLabelZh: '底盘传动',
-    specFields: ['chassisPreset', 'wheelbase', 'trackFront', 'trackRear', 'inertiaScale', 'maxDriveTorque'],
+    vehicleFields: ['inertiaScale', 'maxDriveTorque', 'frontSuspension', 'rearSuspension'],
     setupFields: [],
   }),
   frontTorsion: defineSubsystem({
@@ -77,8 +77,8 @@ export const SUBSYSTEM_REGISTRY: Readonly<Record<SubsystemId, SubsystemMetadata>
     labelZh: '前同轴扭杆',
     labelEn: 'Front Torsion Bar',
     shortLabelZh: '前扭杆',
-    specFields: [],
-    setupFields: ['wheelRateF'],
+    vehicleFields: [],
+    setupFields: ['torsionRateF'],
   }),
   rearTorsion: defineSubsystem({
     id: 'rearTorsion',
@@ -87,8 +87,8 @@ export const SUBSYSTEM_REGISTRY: Readonly<Record<SubsystemId, SubsystemMetadata>
     labelZh: '后同轴扭杆',
     labelEn: 'Rear Torsion Bar',
     shortLabelZh: '后扭杆',
-    specFields: [],
-    setupFields: ['wheelRateR'],
+    vehicleFields: [],
+    setupFields: ['torsionRateR'],
   }),
   frontArb: defineSubsystem({
     id: 'frontArb',
@@ -97,8 +97,8 @@ export const SUBSYSTEM_REGISTRY: Readonly<Record<SubsystemId, SubsystemMetadata>
     labelZh: '前防倾杆',
     labelEn: 'Front Anti-Roll Bar',
     shortLabelZh: '前防倾',
-    specFields: [],
-    setupFields: ['arbFront'],
+    vehicleFields: [],
+    setupFields: ['arbRateF'],
   }),
   rearArb: defineSubsystem({
     id: 'rearArb',
@@ -107,8 +107,8 @@ export const SUBSYSTEM_REGISTRY: Readonly<Record<SubsystemId, SubsystemMetadata>
     labelZh: '后防倾杆',
     labelEn: 'Rear Anti-Roll Bar',
     shortLabelZh: '后防倾',
-    specFields: [],
-    setupFields: ['arbRear'],
+    vehicleFields: [],
+    setupFields: ['arbRateR'],
   }),
   frontDamper: defineSubsystem({
     id: 'frontDamper',
@@ -117,8 +117,8 @@ export const SUBSYSTEM_REGISTRY: Readonly<Record<SubsystemId, SubsystemMetadata>
     labelZh: '前液压减振',
     labelEn: 'Front Damper',
     shortLabelZh: '前减振',
-    specFields: [],
-    setupFields: ['dampingF'],
+    vehicleFields: [],
+    setupFields: ['damperRateF'],
   }),
   rearDamper: defineSubsystem({
     id: 'rearDamper',
@@ -127,18 +127,27 @@ export const SUBSYSTEM_REGISTRY: Readonly<Record<SubsystemId, SubsystemMetadata>
     labelZh: '后液压减振',
     labelEn: 'Rear Damper',
     shortLabelZh: '后减振',
-    specFields: [],
-    setupFields: ['dampingR'],
+    vehicleFields: [],
+    setupFields: ['damperRateR'],
   }),
   rideAndBumpStop: defineSubsystem({
     id: 'rideAndBumpStop',
     code: 'S08',
     category: 'suspension',
-    labelZh: '静态车高与限位块',
-    labelEn: 'Ride Height & Bump Stop',
+    labelZh: '连杆螺套定位与限位块',
+    labelEn: 'Turnbuckle Alignment & Bump Stop',
     shortLabelZh: '车高限位',
-    specFields: [],
-    setupFields: ['rideHeightF', 'rideHeightR', 'bumpStopGapF', 'bumpStopGapR'],
+    vehicleFields: [],
+    setupFields: [
+      'rodLengthDeltaMmF',
+      'rodLengthDeltaMmR',
+      'tieRodDeltaMmF',
+      'tieRodDeltaMmR',
+      'camberShimDegF',
+      'camberShimDegR',
+      'bumpStopGapF',
+      'bumpStopGapR',
+    ],
   }),
   aeroWings: defineSubsystem({
     id: 'aeroWings',
@@ -147,7 +156,7 @@ export const SUBSYSTEM_REGISTRY: Readonly<Record<SubsystemId, SubsystemMetadata>
     labelZh: '气动翼片与压力中心',
     labelEn: 'Aero Wings & CoP',
     shortLabelZh: '气动翼片',
-    specFields: ['aeroRefClA', 'aeroRefCdA'],
+    vehicleFields: ['aeroRefClA', 'aeroRefCdA'],
     setupFields: ['aeroLevel', 'aeroBalance'],
   }),
   massAndCg: defineSubsystem({
@@ -157,7 +166,7 @@ export const SUBSYSTEM_REGISTRY: Readonly<Record<SubsystemId, SubsystemMetadata>
     labelZh: '质量与质心布局',
     labelEn: 'Mass & CG Layout',
     shortLabelZh: '质量质心',
-    specFields: ['dryMass'],
+    vehicleFields: ['dryMass'],
     setupFields: ['fuelMass', 'frontWeightPct', 'cgHeight', 'cgLateral'],
   }),
   brakesAndTires: defineSubsystem({
@@ -167,7 +176,7 @@ export const SUBSYSTEM_REGISTRY: Readonly<Record<SubsystemId, SubsystemMetadata>
     labelZh: '制动与轮胎',
     labelEn: 'Brakes & Tires',
     shortLabelZh: '制动轮胎',
-    specFields: ['wheelRadius', 'tireWidthF', 'tireWidthR', 'maxBrakeTorque'],
+    vehicleFields: ['wheelRadius', 'tireWidthF', 'tireWidthR', 'maxBrakeTorque'],
     setupFields: ['tireCompound', 'brakeBias'],
   }),
 });

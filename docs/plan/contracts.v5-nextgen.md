@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 契约 ID | `fs01.contracts.v5-nextgen` |
-| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`）；`v5.6 / v0.10.0-M0` 2026-12-07（`M0` 双状态机解耦与统一过程播控契约冻结：`FS02` 8 字节对齐纯二进制 `EpisodeBundleV1` 容器规范、零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime`、`hasActiveExcitation` 判定及 Worker 分片求解与双状态机共享类型，保持既有 `144+30` 渲染帧与 `84` 列遥测偏移 100% 不变） |
+| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`）；`v5.6 / v0.10.0-M0` 2026-12-07（`M0` 双状态机解耦与统一过程播控契约冻结：`FS02` 8 字节对齐纯二进制 `EpisodeBundleV1` 容器规范、零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime`、`hasActiveExcitation` 判定及 Worker 分片求解与双状态机共享类型，保持既有 `144+30` 渲染帧与 `84` 列遥测偏移 100% 不变）；`v5.7 / v0.11.0-M0` 2026-12-09（`M0` Clean Cut 规范协议重塑与三状态机契约冻结：彻底清退 `RigConfigV3`/`FlatStateV08`/`Venue`/`Regime` 输入/`turnRadiusM`/`ExcitationSpec`/`tailDurationS`/`CameraMode`/`portrait`/旧排他 `ReplayState`；确立规范四块物理输入 `PhysicsInputV1` 与第一性原理悬挂机构 `AxleMechanismSpecV1`、`SetupV1` 本体物理参数、严格 L1 数学良定性校验、L3 可行域与一维截面 `FeasibilityReportV1`、`FS02` v2 容器（单源 `TrackGeometrySnapshot` + 内生 `terminationKind`/`settlingTimeS`/`activeExcitationDurationS`）、`FS01RPL6` 去重回放容器、14 命名相机锚点与三态对齐契约、`PlaybackStateV1` + 9 布尔图层 `SceneOverlaysV1` 及 `fs01.worker.v6` 干净 RPC，100% 保持 `144+30` 渲染帧与 `84 × f64` 遥测偏移不变） |
 | 物理与迁移基线 | `v0.8.0`，提交 `3ef35ad` |
 | 目标 | `v0.8.0` 架构重构收口（不升 `v1.0.0`）：Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
 | 上位文件 | `rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
@@ -1950,3 +1950,868 @@ export interface EpisodeDecodeReplayRequest {
 }
 ```
 
+
+---
+
+## 17. `v0.11.0` 三状态机正交化、第一性原理物理输入与规范契约冻结（M0 · Clean Cut）
+
+本章为 `v0.11.0` 起的唯一权威跨语言契约（**Clean Cut，零历史向后兼容**）。第 4 节 `FrameTransportBuffer`（`144 × f64 / 1152 B`）、第 5 节 `FrameExtensionBuffer`（`30 × f64 / 240 B`）、第 9.2.2 节 `100 Hz` 遥测采样记录（`84 × f64 / 672 B`）以及第 16.2 节零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime` **100% 冻结不变**；第 1–2 节旧五层配置、第 8 节旧实时命令/排他回放协议与第 16.3 节旧状态机结构正式退役。
+
+### 17.1 历史清退边界与跨语言通用不变量
+
+1. **彻底移除的历史类型与字段**：`RigConfigV3`（含 `view: ViewV3`）、`SpecV3`、`ChassisPreset`、`SetupV3`、`ConditionV3`（含 `venue`、`regime` 输入字段、`turnRadiusM`）、`InputV3`、`InputPatch`、旧 17 枚举 `ExcitationSpec` / `ExcitationKind`、`ExcitationProgramV1.tailDurationS`、`FlatStateV08`、`CameraMode`（`'preset' | 'followOrbit' | 'chase'`）、`'portrait'` 预设、旧排他 `ReplayState` Worker 协议（`replayOpen / replaySeek / replayClose / replayExport / replaySeries`、`ReplaySnapshotV1`、`ReplayFileV1`）以及 `E_MIGRATION` 迁移代码。
+2. **坐标与数组顺序不变量**：路面系与车体系均为右手系 `+X` 向前、`+Y` 向上、`+Z` 向右；四轮数组严格 `[FL, FR, RL, RR]`；前后轴数组严格 `[front, rear]`；三维向量统一为 `Vec3Tuple = [x, y, z]`（单位 `m`）。
+3. **Rust / TypeScript Serde 精确映射规则**：
+   - 所有跨语言结构体在 Rust 侧使用 `#[serde(rename_all = "camelCase")]`；
+   - 含连续大写或特殊大小写缩写的字段 MUST 编写显式 `#[serde(rename = "...")]` 与跨语言回归单测：
+     - `aero_ref_cl_a` ↔ `aeroRefClA`
+     - `aero_ref_cd_a` ↔ `aeroRefCdA`
+     - `aero_cl_a` ↔ `aeroClA`
+     - `aero_cd_a` ↔ `aeroCdA`
+     - `x_cop` ↔ `xCoP`
+     - `show_cg` ↔ `showCG`
+     - `show_aero_cop` ↔ `showAeroCoP`
+     - `box_x` / `box_y` / `box_z` ↔ `boxX` / `boxY` / `boxZ`
+     - `torsion_rate_f` / `torsion_rate_r` ↔ `torsionRateF` / `torsionRateR`
+     - `damper_rate_f` / `damper_rate_r` ↔ `damperRateF` / `damperRateR`
+     - `arb_rate_f` / `arb_rate_r` ↔ `arbRateF` / `arbRateR`
+     - `bump_stop_gap_f` / `bump_stop_gap_r` ↔ `bumpStopGapF` / `bumpStopGapR`
+     - `rod_length_delta_mm_f` / `rod_length_delta_mm_r` ↔ `rodLengthDeltaMmF` / `rodLengthDeltaMmR`
+     - `tie_rod_delta_mm_f` / `tie_rod_delta_mm_r` ↔ `tieRodDeltaMmF` / `tieRodDeltaMmR`
+     - `camber_shim_deg_f` / `camber_shim_deg_r` ↔ `camberShimDegF` / `camberShimDegR`
+     - `wheel_rate_n_per_mm` ↔ `wheelRateNPerMm`
+     - `settling_time_s` ↔ `settlingTimeS`
+     - `active_excitation_duration_s` ↔ `activeExcitationDurationS`
+   - 所有枚举使用显式 `#[serde(rename = "...")]` 与 TypeScript 字符串字面量联合一一对应。
+4. **L1 协议良定性校验原则**：`packages/protocol/src/validation.ts` 与 Rust `wire` 层**仅执行 L1 数学与数据结构良定性校验**（有限 IEEE-754 binary64、正定长度/质量、非负物理率、合法枚举、分段曲线节点横坐标严格递增 `x[i] > x[i-1]`、正跨度 `span > 0`、精确 4 角点元组、拒绝未知字段与 `__proto__ / constructor / prototype` 原型污染键），**严禁内嵌 2026 F1 产品盒区间钳制**（L2 产品包络盒归属 `apps/web/src/domain`；L3 几何装配与力学耦合约束归属 `fs01-physics` 超图求解器）。
+
+### 17.2 规范四块物理输入 `PhysicsInputV1` 与第一性原理悬挂几何
+
+#### 核心枚举与通用标量
+
+```ts
+export type Vec3Tuple = [number, number, number];
+export type TireCompound = 'C1' | 'C3' | 'C5' | 'Inter';
+export type ActuationMode = 'pushrod' | 'pullrod';
+export type LoadUnit = 'N' | 'kg';
+export type RenderBackend = 'auto' | 'webgpu' | 'webgl2';
+export type QualityPreset = 'ultra' | 'balanced' | 'performance';
+export type ContactBranch = 'HOLD' | 'SLIP' | 'TIRE_DYNAMIC';
+export type TireStatus = 'GRIP' | 'LIFT' | 'LOCK' | 'SPIN' | 'SLIDE';
+export type MotionClassification = 'static' | 'cruise' | 'corner';
+```
+
+#### `vehicle`：`VehicleSpecV1`、`AxleMechanismSpecV1` 与 `InboardCartridgeSpecV1`
+
+单轴机构几何统一定义在右侧（`+Z`）半轴，左侧（`-Z`）关于车体纵对称面 `Z = 0` 精确镜像。轴距 `wheelbase`、前轮距 `trackFront`、后轮距 `trackRear` 由 `frontSuspension` 与 `rearSuspension` 在设计轮心高 `y = wheelRadius` 处的五杆空间求交纯函数 `deriveVehicleDimensions(spec)` 唯一派生，**不再双源存储**。
+
+| TS 字段 / Rust snake_case | 类型 | 单位 | 2026 F1 基准默认值 | L1 良定性约束 |
+| --- | --- | --- | --- | --- |
+| `dryMass` / `dry_mass` | `number / f64` | `kg` | `798` | 有限且 `> 0` |
+| `inertiaScale` / `inertia_scale` | `number / f64` | 无量纲 | `1` | 有限且 `> 0` |
+| `wheelRadius` / `wheel_radius` | `number / f64` | `m` | `0.355` | 有限且 `> 0` |
+| `tireWidthF` / `tire_width_f` | `number / f64` | `m` | `0.28` | 有限且 `> 0` |
+| `tireWidthR` / `tire_width_r` | `number / f64` | `m` | `0.375` | 有限且 `> 0` |
+| `maxDriveTorque` / `max_drive_torque` | `number / f64` | `N·m` | `4200` | 有限且 `>= 0` |
+| `maxBrakeTorque` / `max_brake_torque` | `number / f64` | `N·m` | `14000` | 有限且 `>= 0` |
+| `aeroRefClA` / `aero_ref_cl_a` | `number / f64` | `m²` | `3.6` | 有限且 `>= 0` |
+| `aeroRefCdA` / `aero_ref_cd_a` | `number / f64` | `m²` | `1.1` | 有限且 `>= 0` |
+| `frontSuspension` / `front_suspension` | `AxleMechanismSpecV1` | `m` / 枚举 | `F1_2026_DEFAULT_MECHANISM.front`（`pushrod`） | L1 良定机构 |
+| `rearSuspension` / `rear_suspension` | `AxleMechanismSpecV1` | `m` / 枚举 | `F1_2026_DEFAULT_MECHANISM.rear`（`pullrod`） | L1 良定机构 |
+
+`F1_2026_DEFAULT_MECHANISM` 在 `wheelRadius = 0.355 m` 下经 `deriveVehicleDimensions` 精确还原：`wheelbase = 3.40 m`、`trackFront = 1.60 m`、`trackRear = 1.51 m`、前静外倾 `-1.15°`、后静外倾 `-0.80°`、前后静前束 `0°`，与 `crates/fs01-physics` 既有基准一致。
+
+#### `setup`：`SetupV1`（元件本体物理量与螺套/垫片微调）
+
+| TS 字段 / Rust snake_case | 类型 | 单位 | 2026 F1 基准默认值 | L1 良定性约束 |
+| --- | --- | --- | --- | --- |
+| `fuelMass` / `fuel_mass` | `number / f64` | `kg` | `0` | 有限且 `>= 0` |
+| `frontWeightPct` / `front_weight_pct` | `number / f64` | `%` | `45.5` | 有限 |
+| `cgHeight` / `cg_height` | `number / f64` | `m` | `0.3` | 有限 |
+| `cgLateral` / `cg_lateral` | `number / f64` | `m` | `0` | 有限 |
+| `torsionRateF` / `torsion_rate_f` | `number / f64` | `N·m/rad` | `1453.9448099993863`（折算 `140 N/mm`） | 有限且 `>= 0` |
+| `torsionRateR` / `torsion_rate_r` | `number / f64` | `N·m/rad` | `1732.251503009199`（折算 `160 N/mm`） | 有限且 `>= 0` |
+| `damperRateF` / `damper_rate_f` | `number / f64` | `N·s/m`（减振筒轴向） | `2412.1709361161275`（折算 `ζ = 0.35`） | 有限且 `>= 0` |
+| `damperRateR` / `damper_rate_r` | `number / f64` | `N·s/m`（减振筒轴向） | `17963.410389863555`（折算 `ζ = 0.38`） | 有限且 `>= 0` |
+| `arbRateF` / `arb_rate_f` | `number / f64` | `N·m/rad`（摇臂差动） | `446.7438641913031`（折算 `42 kN/m`） | 有限且 `>= 0` |
+| `arbRateR` / `arb_rate_r` | `number / f64` | `N·m/rad`（摇臂差动） | `566.6439660800547`（折算 `54 kN/m`） | 有限且 `>= 0` |
+| `bumpStopGapF` / `bump_stop_gap_f` | `number / f64` | `mm` | `50` | 有限且 `>= 0` |
+| `bumpStopGapR` / `bump_stop_gap_r` | `number / f64` | `mm` | `55` | 有限且 `>= 0` |
+| `rodLengthDeltaMmF` / `rod_length_delta_mm_f` | `number / f64` | `mm` | `0` | 有限 |
+| `rodLengthDeltaMmR` / `rod_length_delta_mm_r` | `number / f64` | `mm` | `0` | 有限 |
+| `tieRodDeltaMmF` / `tie_rod_delta_mm_f` | `number / f64` | `mm` | `0` | 有限 |
+| `tieRodDeltaMmR` / `tie_rod_delta_mm_r` | `number / f64` | `mm` | `0` | 有限 |
+| `camberShimDegF` / `camber_shim_deg_f` | `number / f64` | `°` | `0` | 有限 |
+| `camberShimDegR` / `camber_shim_deg_r` | `number / f64` | `°` | `0` | 有限 |
+| `tireCompound` / `tire_compound` | `TireCompound` | 枚举 | `'C3'` | `C1 / C3 / C5 / Inter` |
+| `brakeBias` / `brake_bias` | `number / f64` | `%` | `56` | 有限 |
+| `aeroLevel` / `aero_level` | `number / f64` | `%` | `65` | 有限 |
+| `aeroBalance` / `aero_balance` | `number / f64` | `%` | `44` | 有限 |
+
+#### `boundary`：`BoundaryConditionV1`
+
+不变量：`normalizeBoundaryCondition` 在 `speedKph === 0` 时规范化为 `targetLatG = 0, speedHold = false`；`classifyBoundaryCondition` 纯函数派生 `'static' | 'cruise' | 'corner'`（绝不作为输入字段存储）。
+
+| TS 字段 / Rust snake_case | 类型 | 单位 | 默认值 | L1 良定性约束 |
+| --- | --- | --- | --- | --- |
+| `speedKph` / `speed_kph` | `number / f64` | `km/h` | `0` | 有限且 `>= 0` |
+| `targetLatG` / `target_lat_g` | `number / f64` | `G` | `0` | 有限 |
+| `slopeDeg` / `slope_deg` | `number / f64` | `°` | `0` | 有限 |
+| `bankDeg` / `bank_deg` | `number / f64` | `°` | `0` | 有限 |
+| `surfaceGrip` / `surface_grip` | `number / f64` | 无量纲 | `1.4` | 有限且 `>= 0` |
+| `speedHold` / `speed_hold` | `boolean / bool` | — | `false` | 严格布尔 |
+
+#### `excitation`：`ExcitationFunctionsV1 | null`
+
+彻底移除手填 `tailDurationS`、`startTime` 与 `version`；轨迹总时长 $T(u)$ 完全由动力学内生确定。
+
+| TS 字段 / Rust snake_case | 类型 | 单位 | L1 良定性约束 |
+| --- | --- | --- | --- |
+| `domain` / `domain` | `ExcitationDomain` | 枚举 | `'time_t' \| 'distance_x'` |
+| `span` / `span` | `number / f64` | `s` 或 `m` | 有限且 `> 0` |
+| `road` / `road` | `RoadHeightChannelV1 \| null` | `mm` | `null` 或精确 4 角点元组 |
+| `grip` / `grip` | `DecoupledGripChannelV1 \| null` | 无量纲倍率 | `null` 或精确 4 角点元组 |
+| `aero` / `aero` | `AeroDisturbanceChannelV1 \| null` | 倍率 / `%` | `null` 或合法双曲线通道 |
+| `driver` / `driver` | `DriverInputChannelV1 \| null` | `°` / `[0,1]` | `null` 或合法三曲线通道 |
+
+```ts
+export interface InboardCartridgeSpecV1 {
+  boxX: number;
+  boxY: number;
+  boxZ: number;
+  actuationMode: ActuationMode;
+}
+
+export interface AxleMechanismSpecV1 {
+  lowerFrontInner: Vec3Tuple;
+  lowerRearInner: Vec3Tuple;
+  upperFrontInner: Vec3Tuple;
+  upperRearInner: Vec3Tuple;
+  tieRodInner: Vec3Tuple;
+  lowerFrontLen: number;
+  lowerRearLen: number;
+  upperFrontLen: number;
+  upperRearLen: number;
+  tieRodLen: number;
+  lowerBallJoint: Vec3Tuple;
+  upperBallJoint: Vec3Tuple;
+  tieRodBallJoint: Vec3Tuple;
+  rodOuterMount: Vec3Tuple;
+  rodLength: number;
+  cartridge: InboardCartridgeSpecV1;
+}
+
+export interface SuspensionMechanismSpecV1 {
+  front: AxleMechanismSpecV1;
+  rear: AxleMechanismSpecV1;
+}
+
+export interface VehicleSpecV1 {
+  dryMass: number;
+  inertiaScale: number;
+  wheelRadius: number;
+  tireWidthF: number;
+  tireWidthR: number;
+  maxDriveTorque: number;
+  maxBrakeTorque: number;
+  aeroRefClA: number;
+  aeroRefCdA: number;
+  frontSuspension: AxleMechanismSpecV1;
+  rearSuspension: AxleMechanismSpecV1;
+}
+
+export interface SetupV1 {
+  fuelMass: number;
+  frontWeightPct: number;
+  cgHeight: number;
+  cgLateral: number;
+  torsionRateF: number;
+  torsionRateR: number;
+  damperRateF: number;
+  damperRateR: number;
+  arbRateF: number;
+  arbRateR: number;
+  bumpStopGapF: number;
+  bumpStopGapR: number;
+  rodLengthDeltaMmF: number;
+  rodLengthDeltaMmR: number;
+  tieRodDeltaMmF: number;
+  tieRodDeltaMmR: number;
+  camberShimDegF: number;
+  camberShimDegR: number;
+  tireCompound: TireCompound;
+  brakeBias: number;
+  aeroLevel: number;
+  aeroBalance: number;
+}
+
+export interface BoundaryConditionV1 {
+  speedKph: number;
+  targetLatG: number;
+  slopeDeg: number;
+  bankDeg: number;
+  surfaceGrip: number;
+  speedHold: boolean;
+}
+
+export interface ExcitationFunctionsV1 {
+  domain: ExcitationDomain;
+  span: number;
+  road: RoadHeightChannelV1 | null;
+  grip: DecoupledGripChannelV1 | null;
+  aero: AeroDisturbanceChannelV1 | null;
+  driver: DriverInputChannelV1 | null;
+}
+
+export interface PhysicsInputV1 {
+  vehicle: VehicleSpecV1;
+  setup: SetupV1;
+  boundary: BoundaryConditionV1;
+  excitation: ExcitationFunctionsV1 | null;
+}
+```
+
+### 17.3 11 逻辑子系统无漏分区（覆盖 100% `VehicleSpecV1 + SetupV1`）
+
+| `SubsystemId` | 图号 | `vehicle` 字段 | `setup` 字段 |
+| --- | --- | --- | --- |
+| `chassisAndDrivetrain` | `S01` | `inertiaScale, maxDriveTorque, frontSuspension, rearSuspension` | — |
+| `frontTorsion` | `S02` | — | `torsionRateF` |
+| `rearTorsion` | `S03` | — | `torsionRateR` |
+| `frontArb` | `S04` | — | `arbRateF` |
+| `rearArb` | `S05` | — | `arbRateR` |
+| `frontDamper` | `S06` | — | `damperRateF` |
+| `rearDamper` | `S07` | — | `damperRateR` |
+| `rideAndBumpStop` | `S08` | — | `rodLengthDeltaMmF, rodLengthDeltaMmR, tieRodDeltaMmF, tieRodDeltaMmR, camberShimDegF, camberShimDegR, bumpStopGapF, bumpStopGapR` |
+| `aeroWings` | `S09` | `aeroRefClA, aeroRefCdA` | `aeroLevel, aeroBalance` |
+| `massAndCg` | `S10` | `dryMass` | `fuelMass, frontWeightPct, cgHeight, cgLateral` |
+| `brakesAndTires` | `S11` | `wheelRadius, tireWidthF, tireWidthR, maxBrakeTorque` | `tireCompound, brakeBias` |
+
+```ts
+export type VehicleFieldPath = `vehicle.${keyof VehicleSpecV1}`;
+export type SetupFieldPath = `setup.${keyof SetupV1}`;
+export type SubsystemFieldPath = VehicleFieldPath | SetupFieldPath;
+
+export interface SubsystemMetadata {
+  readonly id: SubsystemId;
+  readonly code: string;
+  readonly category: SubsystemCategory;
+  readonly labelZh: string;
+  readonly labelEn: string;
+  readonly shortLabelZh: string;
+  readonly vehicleFields: readonly (keyof VehicleSpecV1)[];
+  readonly setupFields: readonly (keyof SetupV1)[];
+  readonly fieldPaths: readonly SubsystemFieldPath[];
+}
+```
+
+### 17.4 L3 物理可行域报告与一维局部截面契约（`FeasibilityReportV1`）
+
+原子约束超图输出有向违背余量 $g_j(u) \in \mathbb{R}$（$g_j \le 0$ 满足，$g_j > 0$ 违背）。`feasible === true` 当且仅当 `violations.length === 0`；`slices` 中各参数 `intervals` 严格升序且两两不重叠（`lo <= hi`），空数组 `[]` 表示高阶耦合深水区并由 `bestApproachValue`（$x_k^*$）与 `minViolationMargin` 指示最佳减压方向。
+
+```ts
+export interface ConstraintViolationV1 {
+  id: string;
+  margin: number;
+  unit: string;
+  message: string;
+  involvedPaths: string[];
+}
+
+export interface ParameterFeasibilitySliceV1 {
+  path: string;
+  intervals: [number, number][];
+  bestApproachValue: number;
+  minViolationMargin: number;
+}
+
+export interface FeasibilityReportV1 {
+  feasible: boolean;
+  violations: ConstraintViolationV1[];
+  slices: ParameterFeasibilitySliceV1[];
+}
+
+export interface ParameterRangeSpecV1 {
+  path: string;
+  min: number;
+  max: number;
+}
+
+export interface FeasibilityEvalRequest {
+  input: PhysicsInputV1;
+  parameterRanges: ParameterRangeSpecV1[];
+}
+```
+
+### 17.5 升级版 `FS02` v2 容器、单源 `TrackGeometrySnapshot`、内生终止语义与 `FS01RPL6` 去重回放
+
+#### `FS02` v2 固定二进制文件头（`48 B`，`12 × u32` 小端序，8 字节对齐）
+
+| 字段 | byte offset | 大小 | 类型 | 规范值与不变量 |
+| --- | --- | ---: | --- | --- |
+| `magic` | 0..3 | 4 | `[u8; 4]` / `u32 LE` | ASCII `"FS02"`（LE `0x32305346`） |
+| `version` | 4..7 | 4 | `u32 LE` | `2`（非 `2` 返回 `E_PROTOCOL_VERSION`） |
+| `trackCount` | 8..11 | 4 | `u32 LE` | `1..=4` |
+| `frameStride` | 12..15 | 4 | `u32 LE` | `174`（`CORE 144 + EXTENSION 30`） |
+| `telemetryStride` | 16..19 | 4 | `u32 LE` | `84`（`TELEMETRY_SAMPLE_V6_WORD_COUNT`） |
+| `sampleHz` | 20..23 | 4 | `u32 LE` | `100` |
+| `stepHz` | 24..27 | 4 | `u32 LE` | `500 \| 1000 \| 2000` |
+| `flags` | 28..31 | 4 | `u32 LE` | `bit 0`: `mode`（`0 = steady_trim`, `1 = dynamic`）；`bit 1`: `sourceKind`（`0 = live-experiment`, `1 = imported-file`）；`bits 2..31` MUST 写 `0` |
+| `metaJsonByteLength` | 32..35 | 4 | `u32 LE` | UTF-8 `EpisodeBundleMetaV2` JSON 精确字节数（`> 0`） |
+| `payloadByteOffset` | 36..39 | 4 | `u32 LE` | `((48 + metaJsonByteLength + 7) & !7)`，严格 8 字节对齐，填充区 MUST 全 `0x00` |
+| `totalFrameWords` | 40..43 | 4 | `u32 LE` | `∑ track[i].sampleCount × 174` |
+| `totalTelemetryWords` | 44..47 | 4 | `u32 LE` | `∑ track[i].sampleCount × 84` |
+
+#### `FS01RPL6` 纯净去重回放容器（`.fs01replay`，零历史兼容）
+
+- **外层可选确定性 RFC 1952 `gzip`**（魔数 `0x1f 0x8b`，解压硬上限 `64 MiB`）；
+- **未压缩规范布局**：
+  - `0..7`：ASCII `"FS01RPL6"`（`[0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x36]`）；
+  - `8..11`：`u32 LE` `headerJsonByteLength`（`> 0`）；
+  - `12..15`：`u32 LE` `payloadByteOffset = ((16 + headerJsonByteLength + 7) & !7)`；
+  - `16..16 + headerJsonByteLength`：UTF-8 `ReplayHeaderV2` JSON（单份完整 `PhysicsInputV1`，彻底杜绝逐帧曲线冗余）；
+  - 对齐填充区（`0x00`）；
+  - `payloadByteOffset..end`：单轨 8 字节对齐 `FS02` v2 二进制载荷（零拷贝 `Float64Array` 视图）。
+
+```ts
+export type EpisodeMode = 'steady_trim' | 'dynamic';
+export type EpisodeSourceKind = 'live-experiment' | 'imported-file';
+export type EpisodeStatus = 'ready' | 'solving' | 'infeasible' | 'partial_diverged' | 'error';
+
+export type EpisodeTerminationKind =
+  | 'steady_point'
+  | 'settled'
+  | 'stopped_and_settled'
+  | 'departed_cutoff'
+  | 'unsettled_tail_cap'
+  | 'global_time_cap'
+  | 'diverged';
+
+export type CornerKey = 'FL' | 'FR' | 'RL' | 'RR';
+
+export interface CompiledChassisDimsV1 {
+  wheelbase: number;
+  trackFront: number;
+  trackRear: number;
+  frontAxleX: number;
+  rearAxleX: number;
+  wheelRadius: number;
+  tireWidthF: number;
+  tireWidthR: number;
+}
+
+export interface CompiledCornerHardpointsV1 {
+  key: CornerKey;
+  front: boolean;
+  zSign: -1 | 1;
+  lowerFrontInner: Vec3Tuple;
+  lowerRearInner: Vec3Tuple;
+  upperFrontInner: Vec3Tuple;
+  upperRearInner: Vec3Tuple;
+  tieRodInner: Vec3Tuple;
+  rockerPivot: Vec3Tuple;
+  damperInner: Vec3Tuple;
+  diffInner: Vec3Tuple;
+  lowerBallJoint: Vec3Tuple;
+  upperBallJoint: Vec3Tuple;
+  tieRodBallJoint: Vec3Tuple;
+  rodOuterMount: Vec3Tuple;
+  driveOuterMount: Vec3Tuple;
+  rockerPushArm: Vec3Tuple;
+  rockerDamperArm: Vec3Tuple;
+  rockerArbArm: Vec3Tuple;
+  rockerBaseAngleRad: number;
+  rockerGainRadPerM: number;
+  restHubCenter: Vec3Tuple;
+  staticCamberRad: number;
+  staticToeRad: number;
+  rodLength: number;
+  tieRodLength: number;
+}
+
+export interface CompiledInboardCartridgeV1 {
+  axle: 'front' | 'rear';
+  actuationMode: ActuationMode;
+  boxCenter: Vec3Tuple;
+  boxHalfWidthZ: number;
+  arbBarCenter: Vec3Tuple;
+  arbArmZ: number;
+  arbArmLength: number;
+  arbPlanarLinkLength: number;
+  arbLinkZSpan: number;
+  damperMidpointLeft: Vec3Tuple;
+  damperMidpointRight: Vec3Tuple;
+}
+
+export interface TrackSetupRenderSnapshot {
+  fuelMass: number;
+  frontWeightPct: number;
+  cgHeight: number;
+  cgLateral: number;
+  arbRateF: number;
+  arbRateR: number;
+  tireCompound: TireCompound;
+  aeroLevel: number;
+  aeroBalance: number;
+}
+
+export interface TrackGeometrySnapshot {
+  dims: CompiledChassisDimsV1;
+  corners: [
+    CompiledCornerHardpointsV1,
+    CompiledCornerHardpointsV1,
+    CompiledCornerHardpointsV1,
+    CompiledCornerHardpointsV1,
+  ];
+  cartridges: [CompiledInboardCartridgeV1, CompiledInboardCartridgeV1];
+  setup: TrackSetupRenderSnapshot;
+  slopeDeg: number;
+  bankDeg: number;
+  inputSnapshot?: PhysicsInputV1 | null;
+}
+
+export interface EpisodeTrackSpec {
+  id: string;
+  label: string;
+  vehicle: VehicleSpecV1;
+  setup: SetupV1;
+}
+
+export interface EpisodeTrackMetaV2 {
+  id: string;
+  label: string;
+  sampleCount: number;
+  frameWordOffset: number;
+  telemetryWordOffset: number;
+  terminationKind: EpisodeTerminationKind;
+  settlingTimeS: number | null;
+  activeExcitationDurationS: number;
+  totalDurationS: number;
+  truncatedDistanceM: number | null;
+  divergedAtSample: number | null;
+  failureReason: string | null;
+  geometrySnapshot: TrackGeometrySnapshot;
+  staticFeatures: StaticFeatures | null;
+  summary: ManeuverSummaryV1 | null;
+}
+
+export interface EpisodeBundleMetaV2 {
+  episodeEpoch: number;
+  mode: EpisodeMode;
+  sourceKind: EpisodeSourceKind;
+  stepHz: StepHz;
+  sampleHz: 100;
+  tracks: EpisodeTrackMetaV2[];
+}
+
+export interface EpisodeTrackDataV2 {
+  id: string;
+  label: string;
+  sampleCount: number;
+  terminationKind: EpisodeTerminationKind;
+  settlingTimeS: number | null;
+  activeExcitationDurationS: number;
+  totalDurationS: number;
+  truncatedDistanceM: number | null;
+  divergedAtSample: number | null;
+  failureReason: string | null;
+  geometrySnapshot: TrackGeometrySnapshot;
+  staticFeatures: StaticFeatures | null;
+  summary: ManeuverSummaryV1 | null;
+  framesF64: Float64Array;
+  telemetryF64: Float64Array;
+}
+
+export interface EpisodeBundleV2 {
+  version: 2;
+  episodeEpoch: number;
+  mode: EpisodeMode;
+  sourceKind: EpisodeSourceKind;
+  stepHz: StepHz;
+  sampleHz: 100;
+  frameStride: 174;
+  telemetryStride: 84;
+  buffer: ArrayBufferLike;
+  byteOffset: number;
+  byteLength: number;
+  tracks: EpisodeTrackDataV2[];
+}
+
+export interface EpisodeSolveRequest {
+  episodeEpoch: number;
+  tracks: EpisodeTrackSpec[];
+  boundary: BoundaryConditionV1;
+  excitation: ExcitationFunctionsV1 | null;
+  stepHz: StepHz;
+  seed: number;
+  chunkSamples?: number;
+}
+
+export interface EpisodeProgressChunk {
+  episodeEpoch: number;
+  trackIndex: number;
+  trackId: string;
+  startSampleIndex: number;
+  chunkSampleCount: number;
+  solvedSampleCount: number;
+  totalSampleCount: number;
+  progress: number;
+  framesBuffer?: ArrayBuffer | null;
+  telemetryBuffer?: ArrayBuffer | null;
+}
+
+export interface EpisodeSolveComplete {
+  episodeEpoch: number;
+  status: 'ready' | 'partial_diverged';
+  bundleBuffer: ArrayBuffer;
+  solveDurationMs?: number;
+}
+
+export interface EpisodeCancelRequest {
+  episodeEpoch: number;
+}
+
+export interface EpisodeCancelAck {
+  episodeEpoch: number;
+  cancelled: boolean;
+}
+
+export interface EpisodeDecodeReplayRequest {
+  episodeEpoch: number;
+  data: ArrayBuffer;
+  fileName?: string | null;
+}
+
+export interface EpisodeExportReplayRequest {
+  input: PhysicsInputV1;
+  stepHz: StepHz;
+  seed: number;
+  format: ReplayExportFormat;
+  compression: ReplayCompression;
+  appVersion?: string;
+  createdAt?: string;
+}
+
+export interface ReplayHeaderV2 {
+  formatMajor: 2;
+  formatMinor: 0;
+  contract: typeof FS01_REPLAY_CONTRACT_ID;
+  appVersion: string;
+  createdAt: string;
+  stepHz: StepHz;
+  sampleHz: 100;
+  seed: number;
+  input: PhysicsInputV1;
+  inputHash: Sha256Hex;
+  terminationKind: EpisodeTerminationKind;
+  activeExcitationDurationS: number;
+  totalDurationS: number;
+  settlingTimeS: number | null;
+  sampleCount: number;
+  thermalModel: 'brake-disc-v1';
+  initialTrim: TrimResult | null;
+  staticFeatures: StaticFeatures | null;
+  summary: ManeuverSummaryV1 | null;
+}
+
+export interface DecodedReplayContainerV2 {
+  header: ReplayHeaderV2;
+  bundle: EpisodeBundleV2;
+}
+```
+
+### 17.6 镜头状态机（14 命名锚点与三态对齐）、播控状态机与 9 布尔图层契约
+
+- 全天球极角范围 $\phi \in [0.002, \pi - 0.002]$，方位角 $\theta \in (-\pi, \pi]$ 模归一化；
+- 6 整车标准锚点：`threeQuarter / front / rear / side / top / bottom`；
+- 8 机械/气动微距锚点：`macroFrontOutboard / macroFrontInboard / macroSteeringRack / macroFrontUnderfloor / macroRearOutboard / macroRearInboard / macroUnderfloorDiffuser / macroAeroWings`；
+- 三态严格由 `evaluateCameraAnchorAlignment(snapshot, anchorPose)` 判定：拖拽中或 `goal` 不匹配锚点为 `'idle'`；`goal` 与 `current`（含 `projection`）均在容差内且 `!transitioning` 为 `'aligned'`；否则为 `'transitioning'`。
+
+```ts
+export type CameraProjectionMode = 'perspective' | 'orthographic';
+
+export type StandardCameraAnchorId =
+  | 'threeQuarter'
+  | 'front'
+  | 'rear'
+  | 'side'
+  | 'top'
+  | 'bottom';
+
+export type MacroCameraAnchorId =
+  | 'macroFrontOutboard'
+  | 'macroFrontInboard'
+  | 'macroSteeringRack'
+  | 'macroFrontUnderfloor'
+  | 'macroRearOutboard'
+  | 'macroRearInboard'
+  | 'macroUnderfloorDiffuser'
+  | 'macroAeroWings';
+
+export type CameraAnchorId = StandardCameraAnchorId | MacroCameraAnchorId;
+
+export type CameraAnchorAlignmentState = 'idle' | 'transitioning' | 'aligned';
+
+export interface CameraPoseV1 {
+  theta: number;
+  phi: number;
+  zoom: number;
+  target: Vec3Tuple;
+  projection: CameraProjectionMode;
+}
+
+export interface CameraPoseSnapshotV1 {
+  current: CameraPoseV1;
+  goal: CameraPoseV1;
+  position: Vec3Tuple;
+  transitioning: boolean;
+  dragging: boolean;
+  poseRevision: number;
+}
+
+export interface CameraAnchorSpecV1 {
+  readonly id: CameraAnchorId;
+  readonly group: 'standard' | 'macro';
+  readonly labelZh: string;
+  readonly labelEn: string;
+  readonly theta: number;
+  readonly phi: number;
+  readonly zoom: number;
+  readonly fitWidth: number | null;
+  readonly target: readonly [number, number, number];
+  readonly projection: CameraProjectionMode;
+  readonly arc: number;
+}
+
+export type PlaybackRate = 0.1 | 0.25 | 0.5 | 1 | 2;
+export type PlaybackMode = 'paused' | 'playing';
+
+export interface PlaybackStateV1 {
+  mode: PlaybackMode;
+  cursorTimeS: number;
+  cursorSampleIndex: number;
+  durationS: number;
+  activeExcitationDurationS: number;
+  loop: boolean;
+  rate: PlaybackRate;
+  focusTrackId: string | null;
+  suspended: boolean;
+}
+
+export interface SceneOverlaysV1 {
+  opaqueBody: boolean;
+  elasticLayer: boolean;
+  linkageLayer: boolean;
+  showLabels: boolean;
+  showLoads: boolean;
+  showTireForces: boolean;
+  showCG: boolean;
+  showAeroCoP: boolean;
+  showAeroFlow: boolean;
+}
+
+export interface DisplayPreferencesV1 {
+  showBrakeGlow: boolean;
+  showSparks: boolean;
+  showTireMarks: boolean;
+  units: LoadUnit;
+  graphics: GraphicsSettingsV1;
+}
+```
+
+### 17.7 干净 Worker RPC（`fs01.worker.v6`）、`PhysicsBackend` 与 `SweepRequest` 契约
+
+Worker 协议版本升级至 `fs01.worker.v6`（`PROTOCOL_VERSION = 6`）。彻底移除主线程/Worker 双本账的实时播放命令与排他回放状态机；Worker 仅承担纯确定性物理计算：L3 可行域与一维截面预检（`evaluateFeasibility`）、分片周期求解（`episodeSolve / episodeCancel`）、回放编解码（`episodeDecodeReplay / episodeExportReplay`）、内置自检（`selfTests`）以及基于 `PhysicsInputV1` 的二维参数扫掠（`sweepStart / sweepCancel / sweepGridPrepare / sweepCellFast / sweepGridDispose`）。
+
+```ts
+export interface PhysicsInit {
+  protocolVersion: 6;
+  sessionId: string;
+  epoch: number;
+  stepHz: StepHz;
+  seed: number;
+  transport?: TransportInit;
+}
+
+export interface BackendReady {
+  protocolVersion: 6;
+  sessionId: string;
+  epoch: number;
+  backend: BackendKind;
+  capabilities: BackendCapabilities;
+}
+
+export interface StaticFeatures {
+  frontWeightPct: number;
+  frontRollStiffnessPct: number;
+  aeroBalancePct: number;
+  aeroLevel: number;
+  aeroClA: number;
+  aeroCdA: number;
+  downforceAt300N: number;
+  dragAt300N: number;
+  frequencies: { heave: number; roll: number; pitch: number };
+  heaveDampingRatio: number;
+  dampingRatio: { front: number; rear: number };
+  wheelRateNPerMm: { front: number; rear: number };
+  motionRatio: { front: number; rear: number };
+  rideHeightStaticMm: { front: number; rear: number };
+  bumpStopGapMm: { front: number; rear: number };
+  staticCamberDeg: { front: number; rear: number };
+  staticToeDeg: { front: number; rear: number };
+  levelLoads: [number, number, number, number];
+  suspKinematicsSweep: SuspKinematicsSweep;
+}
+
+export interface TrimResult {
+  classification: MotionClassification;
+  feasible: boolean;
+  reason: null | 'power' | 'traction' | 'grip' | 'steer' | 'lift' | 'speed' | 'unsupported' | 'residual';
+  limitAxle: null | 'front' | 'rear';
+  limitLabel: string;
+  speedKph: number;
+  targetLatG: number;
+  achievedLatG: number;
+  maxLatG: number;
+  cornerRadiusM: number;
+  u0: { steerDeg: number; throttle: number; brake: number; rackShift: number };
+  x0: {
+    heave: number;
+    pitch: number;
+    roll: number;
+    betaRad: number;
+    betaDeg: number;
+    yawRate: number;
+    wheelOmega: [number, number, number, number];
+    kappa: [number, number, number, number];
+    sigmaY: [number, number, number, number];
+  };
+  aero: {
+    downforceN: number;
+    dragN: number;
+    downforceFrontEqN: number;
+    downforceRearEqN: number;
+    xCoP: number;
+  };
+  rideHeightMm: { front: number; rear: number };
+  bottomed: boolean;
+  residual: number;
+  iterations: number;
+}
+
+export type NumericSetupPath = `setup.${Exclude<keyof SetupV1, 'tireCompound'>}`;
+
+export interface SweepAxis {
+  path: NumericSetupPath;
+  start: number;
+  end: number;
+  count: number;
+}
+
+export interface ResolvedSweepAxis extends SweepAxis {
+  values: number[];
+}
+
+export type SweepMetric =
+  | 'cplvN'
+  | 'minGapMm'
+  | 'minRideHeightMm'
+  | 'bottomMs'
+  | 'liftMs'
+  | 'brakeDistM'
+  | 'peakDecelG'
+  | 'peakLatG'
+  | 'maxLatG'
+  | 'yawDelayMs'
+  | 'steadyUndersteerDeg'
+  | 'settlingTimeS';
+
+export interface SweepRequest {
+  runId: string;
+  base: PhysicsInputV1;
+  axes: [SweepAxis, SweepAxis];
+  metrics: SweepMetric[];
+  stepHz: StepHz;
+  seed: number;
+}
+
+export interface SweepCancelAck {
+  runId: string;
+  cancelled: boolean;
+}
+
+export interface SweepResult {
+  runId: string;
+  status: 'completed' | 'cancelled' | 'failed';
+  axes: [ResolvedSweepAxis, ResolvedSweepAxis];
+  metrics: SweepMetricSeries[];
+  cellStatus: Uint16Array;
+  cellTrim: SweepTrimCell[];
+  inputHash: Sha256Hex;
+  sweepRequestHash: Sha256Hex;
+  stepHz: StepHz;
+  seed: number;
+  completedCount: number;
+  error: ProtocolError | null;
+}
+
+export type ProtocolErrorCode =
+  | 'E_PROTOCOL_VERSION' | 'E_BAD_MESSAGE' | 'E_BAD_CONFIG' | 'E_INFEASIBLE'
+  | 'E_STALE_REVISION' | 'E_BAD_SEQUENCE' | 'E_NOT_READY' | 'E_DISPOSED'
+  | 'E_BUSY' | 'E_UNSUPPORTED' | 'E_WASM_INIT' | 'E_SAB_UNAVAILABLE'
+  | 'E_BUFFER_DETACHED' | 'E_NUMERICS' | 'E_SNAPSHOT_INVALID'
+  | 'E_REPLAY_INCOMPATIBLE' | 'E_SWEEP_INVALID' | 'E_CANCELLED'
+  | 'E_IO' | 'E_INTERNAL';
+
+export type WorkerRequestType =
+  | 'init'
+  | 'evaluateFeasibility'
+  | 'episodeSolve'
+  | 'episodeCancel'
+  | 'episodeDecodeReplay'
+  | 'episodeExportReplay'
+  | 'selfTests'
+  | 'sweepStart'
+  | 'sweepCancel'
+  | 'sweepGridPrepare'
+  | 'sweepCellFast'
+  | 'sweepGridDispose'
+  | 'dispose';
+
+export type WorkerResponseType =
+  | 'ready'
+  | 'feasibilityResult'
+  | 'episodeProgress'
+  | 'episodeComplete'
+  | 'episodeCancelled'
+  | 'replayExported'
+  | 'selfTestReport'
+  | 'sweepProgress'
+  | 'sweepCell'
+  | 'sweepResult'
+  | 'sweepCancelled'
+  | 'sweepGridPrepared'
+  | 'sweepCellFastResult'
+  | 'sweepGridDisposed'
+  | 'disposed'
+  | 'error';
+
+export interface PhysicsBackend {
+  init(options: PhysicsInit): Promise<BackendReady>;
+  evaluateFeasibility(request: FeasibilityEvalRequest): Promise<FeasibilityReportV1>;
+  solveEpisode(
+    request: EpisodeSolveRequest,
+    sink?: EpisodeEventSink,
+  ): Promise<EpisodeSolveComplete | EpisodeCancelAck>;
+  cancelEpisode(episodeEpoch: number): Promise<EpisodeCancelAck>;
+  decodeReplay(request: EpisodeDecodeReplayRequest): Promise<EpisodeSolveComplete>;
+  exportReplay(request: EpisodeExportReplayRequest): Promise<ReplayExportResult>;
+  runSelfTests(input: PhysicsInputV1): Promise<SelfTestReport>;
+  startSweep(request: SweepRequest, sink: SweepEventSink): Promise<SweepResult>;
+  cancelSweep(runId: string): Promise<SweepCancelAck>;
+  prepareSweepGrid(request: SweepRequest, inputHash: Sha256Hex): Promise<string>;
+  runSweepCellFast(gridId: string, cellIndex: number, cellCount?: number): Promise<Float64Array>;
+  disposeSweepGrid(gridId: string): Promise<void>;
+  dispose(): Promise<void>;
+}
+```

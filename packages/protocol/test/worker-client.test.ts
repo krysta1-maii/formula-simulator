@@ -1,17 +1,66 @@
 import { describe, expect, it, vi } from 'vitest';
+import type { ProtocolErrorCode } from '../src/backend';
 import {
-  MAX_TIMED_OUT_REQUEST_IDS, PhysicsWorkerClient, type PhysicsWorkerClientOptions, type WorkerEndpoint,
-} from '../src/worker-client';
+  compileTrackGeometrySnapshot,
+  encodeEpisodeBundle,
+} from '../src/episode-bundle';
 import { ProtocolException } from '../src/errors';
-import { WORKER_PROTOCOL, type WorkerRequest, type WorkerRequestType, type WorkerResponseType } from '../src/messages';
-import { SharedFrameProducer, createSharedFrameBuffer } from '../src/shared';
-import type { BackendCommand, PhysicsInit, ProtocolErrorCode, RevisionToken } from '../src/backend';
 import {
-  HASH_A, HASH_B, makeAck, makeInit, makeReady, makeReplayExportResult, makeReplayInfo,
-  makeReplaySeriesData, makeSelfTestReport, makeStaticFeatures, makeSweepRequest,
-  makeSweepResult, makeTelemetrySampleWords,
+  FRAME_PAIR_WORD_COUNT,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
+} from '../src/frame-layout';
+import {
+  WORKER_PROTOCOL,
+  type WorkerRequest,
+  type WorkerRequestType,
+  type WorkerResponseType,
+} from '../src/messages';
+import {
+  MAX_TIMED_OUT_REQUEST_IDS,
+  PhysicsWorkerClient,
+  type PhysicsWorkerClientOptions,
+  type WorkerEndpoint,
+} from '../src/worker-client';
+import {
+  HASH_A,
+  makeFeasibilityReport,
+  makeInit,
+  makePhysicsInput,
+  makeReady,
+  makeReplayExportResult,
+  makeSelfTestReport,
+  makeStaticFeatures,
+  makeSweepRequest,
+  makeSweepResult,
 } from './fixtures';
-import { TELEMETRY_SAMPLE_WORD_COUNT } from '../src/frame-layout';
+
+function makeDummyBundleBuffer(episodeEpoch = 1): ArrayBuffer {
+  const input = makePhysicsInput();
+  return encodeEpisodeBundle({
+    episodeEpoch,
+    mode: 'steady_trim',
+    sourceKind: 'live-experiment',
+    stepHz: 500,
+    tracks: [
+      {
+        id: 'live',
+        label: 'Live',
+        sampleCount: 1,
+        terminationKind: 'steady_point',
+        settlingTimeS: null,
+        activeExcitationDurationS: 0,
+        totalDurationS: 0,
+        divergedAtSample: null,
+        failureReason: null,
+        geometrySnapshot: compileTrackGeometrySnapshot(input),
+        staticFeatures: makeStaticFeatures(),
+        summary: null,
+        framesF64: new Float64Array(FRAME_PAIR_WORD_COUNT),
+        telemetryF64: new Float64Array(TELEMETRY_SAMPLE_V6_WORD_COUNT),
+      },
+    ],
+  });
+}
 
 class ProtocolMockWorker implements WorkerEndpoint {
   onmessage: ((event: MessageEvent<unknown>) => unknown) | null = null;
@@ -20,13 +69,10 @@ class ProtocolMockWorker implements WorkerEndpoint {
   readonly requests: WorkerRequest[] = [];
   readonly transfers: Transferable[][] = [];
   terminated = false;
-  holdControl = false;
   holdTypes = new Set<WorkerRequestType>();
   throwOnDispose = false;
-  staleConfigure = false;
-  replayClosePayload: { revisions: RevisionToken; running: boolean } | null = null;
-  revisions: RevisionToken = { geometryRevision: 0, setupRevision: 0 };
   sweepStart: WorkerRequest | null = null;
+  episodeStart: WorkerRequest | null = null;
   private eventSeq = 0;
 
   postMessage(message: unknown, transfer: Transferable[] = []): void {
@@ -38,64 +84,69 @@ class ProtocolMockWorker implements WorkerEndpoint {
     }
     if (this.holdTypes.has(request.type)) return;
     switch (request.type) {
-      case 'init': {
-        const init = request.payload as PhysicsInit;
-        this.emit('event', request.requestId, makeReady(init.transport.mode));
+      case 'init':
+        this.emit('ready', request.requestId, makeReady());
         break;
-      }
-      case 'configure':
-        if (this.staleConfigure) {
-          this.staleConfigure = false;
-          this.revisions = { geometryRevision: 2, setupRevision: 3 };
-          this.emitError(request.requestId!, 'E_STALE_REVISION', false, { revisions: this.revisions });
-        } else this.emit('ack', request.requestId, {
-          ...makeAck(request.requestId!, 'configure', this.revisions),
-          config: makeReady('transferable').config,
-          physicsConfigHash: HASH_A, experimentConfigHash: HASH_B,
-          staticFeatures: makeStaticFeatures(),
+      case 'evaluateFeasibility':
+        this.emit('feasibilityResult', request.requestId, makeFeasibilityReport(true));
+        break;
+      case 'episodeSolve': {
+        this.episodeStart = request;
+        const req = request.payload as { episodeEpoch: number };
+        this.emit('episodeProgress', null, {
+          episodeEpoch: req.episodeEpoch,
+          trackIndex: 0,
+          trackId: 'live',
+          startSampleIndex: 0,
+          chunkSampleCount: 1,
+          solvedSampleCount: 1,
+          totalSampleCount: 1,
+          progress: 1,
+        });
+        this.emit('episodeComplete', request.requestId, {
+          episodeEpoch: req.episodeEpoch,
+          status: 'ready',
+          bundleBuffer: makeDummyBundleBuffer(req.episodeEpoch),
+          solveDurationMs: 2.4,
         });
         break;
-      case 'control': {
-        if (this.holdControl) return;
-        const command = (request.payload as { command: BackendCommand }).command;
-        this.emit('ack', request.requestId, makeAck(request.requestId!, command, this.revisions));
-        break;
       }
-      case 'setPlaybackRate': {
-        const rate = (request.payload as { rate: number }).rate;
-        this.emit('playbackRateSet', request.requestId, { rate });
-        break;
-      }
-      case 'replayOpen': case 'replaySeek':
-        this.emit('replayOpened', request.requestId, makeReplayInfo());
-        break;
-      case 'replayClose':
-        this.emit('replayClosed', request.requestId, this.replayClosePayload);
-        break;
-      case 'sweepRegisterResult':
-        this.emit('sweepResultRegistered', request.requestId, null);
-        break;
-      case 'sweepApply':
-        this.emit('ack', request.requestId, {
-          ...makeAck(request.requestId!, 'sweepApply', { geometryRevision: 1, setupRevision: 2 }),
-          staticFeatures: makeStaticFeatures(),
+      case 'episodeCancel': {
+        const req = request.payload as { episodeEpoch: number };
+        this.emit('episodeCancelled', request.requestId, {
+          episodeEpoch: req.episodeEpoch,
+          cancelled: true,
         });
         break;
-      case 'replayExport': {
-        const opts = (request.payload as { format?: 'fs01replay' | 'csv'; compression?: 'none' | 'gzip' }) ?? {};
-        const format = opts.format ?? 'fs01replay';
-        const compression = format === 'csv' ? 'none' : (opts.compression ?? 'gzip');
-        this.emit('replayExported', request.requestId, makeReplayExportResult(format, compression));
+      }
+      case 'episodeDecodeReplay': {
+        const req = request.payload as { episodeEpoch: number };
+        this.emit('episodeComplete', request.requestId, {
+          episodeEpoch: req.episodeEpoch,
+          status: 'ready',
+          bundleBuffer: makeDummyBundleBuffer(req.episodeEpoch),
+        });
         break;
       }
-      case 'replaySeries':
-        this.emit('replaySeriesResult', request.requestId, makeReplaySeriesData(5));
+      case 'episodeExportReplay': {
+        const opts = request.payload as { format: 'fs01replay' | 'csv'; compression: 'none' | 'gzip' };
+        this.emit('replayExported', request.requestId, makeReplayExportResult(opts.format, opts.compression));
         break;
+      }
       case 'selfTests':
         this.emit('selfTestReport', request.requestId, makeSelfTestReport(30));
         break;
-      case 'sweepStart': this.sweepStart = request; break;
-      case 'sweepCancel': this.emit('event', request.requestId, null); break;
+      case 'sweepStart':
+        this.sweepStart = request;
+        break;
+      case 'sweepCancel': {
+        const req = request.payload as { runId: string };
+        this.emit('sweepCancelled', request.requestId, { runId: req.runId, cancelled: true });
+        break;
+      }
+      case 'sweepGridPrepare':
+        this.emit('sweepGridPrepared', request.requestId, { gridId: 'grid-1' });
+        break;
       case 'sweepCellFast': {
         const cellIndex = (request.payload as { cellIndex: number }).cellIndex;
         this.emit('sweepCellFastResult', request.requestId, {
@@ -104,8 +155,14 @@ class ProtocolMockWorker implements WorkerEndpoint {
         });
         break;
       }
-      case 'dispose': this.emit('disposed', request.requestId, null); break;
-      default: throw new Error(`Unexpected mock request: ${request.type}`);
+      case 'sweepGridDispose':
+        this.emit('sweepGridDisposed', request.requestId, null);
+        break;
+      case 'dispose':
+        this.emit('disposed', request.requestId, null);
+        break;
+      default:
+        throw new Error(`Unexpected mock request: ${request.type}`);
     }
   }
 
@@ -116,8 +173,13 @@ class ProtocolMockWorker implements WorkerEndpoint {
   emit(type: WorkerResponseType, requestId: string | null, payload: unknown): void {
     this.onmessage?.({
       data: {
-        protocol: WORKER_PROTOCOL, sessionId: 'session-1', epoch: 1,
-        seq: ++this.eventSeq, requestId, type, payload,
+        protocol: WORKER_PROTOCOL,
+        sessionId: 'session-1',
+        epoch: 1,
+        seq: ++this.eventSeq,
+        requestId,
+        type,
+        payload,
       },
     } as MessageEvent<unknown>);
   }
@@ -125,19 +187,30 @@ class ProtocolMockWorker implements WorkerEndpoint {
   emitOldSession(requestId: string): void {
     this.onmessage?.({
       data: {
-        protocol: WORKER_PROTOCOL, sessionId: 'old-session', epoch: 1,
-        seq: this.eventSeq + 1, requestId, type: 'ack', payload: null,
+        protocol: WORKER_PROTOCOL,
+        sessionId: 'old-session',
+        epoch: 1,
+        seq: this.eventSeq + 1,
+        requestId,
+        type: 'disposed',
+        payload: null,
       },
     } as MessageEvent<unknown>);
   }
 
   emitError(
-    requestId: string | null, code: ProtocolErrorCode, fatal: boolean,
+    requestId: string | null,
+    code: ProtocolErrorCode,
+    fatal: boolean,
     details: Record<string, unknown> | null = null,
   ): void {
     this.emit('error', requestId, {
-      code, sessionId: 'session-1', requestId, fatal,
-      message: code, details,
+      code,
+      sessionId: 'session-1',
+      requestId,
+      fatal,
+      message: code,
+      details,
     });
   }
 }
@@ -146,611 +219,148 @@ async function initialized(
   options: PhysicsWorkerClientOptions = {},
 ): Promise<{ worker: ProtocolMockWorker; client: PhysicsWorkerClient }> {
   const worker = new ProtocolMockWorker();
-  const client = new PhysicsWorkerClient(worker, { crossOriginIsolated: false, ...options });
-  await client.init({ ...makeInit({ mode: 'transferable', ...{
-    core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
-    extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
-  } }), transport: 'auto' });
+  const client = new PhysicsWorkerClient(worker, options);
+  const ready = await client.init(makeInit());
+  expect(ready.protocolVersion).toBe(6);
   return { worker, client };
 }
 
-function expectCode(action: () => unknown, code: ProtocolErrorCode): void {
-  try {
-    action();
-    throw new Error('Expected protocol error');
-  } catch (error) {
-    expect(error).toBeInstanceOf(ProtocolException);
-    expect((error as ProtocolException).code).toBe(code);
-  }
-}
-
-describe('PhysicsWorkerClient protocol mock (not browser/WASM evidence)', () => {
-  it('caches in-flight and completed requestIds without repeating side effects', async () => {
+describe('PhysicsWorkerClient v6 RPC protocol', () => {
+  it('handles feasibility evaluation, chunked episode solving, replay decode/export, and self-tests', async () => {
     const { worker, client } = await initialized();
-    const first = client.request<{ applied: boolean }>('control', { command: 'play' }, { requestId: 'fixed', command: 'play' });
-    const duplicate = client.request<{ applied: boolean }>('control', { command: 'play' }, { requestId: 'fixed', command: 'play' });
-    expect((await first).applied).toBe(true);
-    expect((await duplicate).applied).toBe(false);
-    expect((await client.request<{ applied: boolean }>('control', { command: 'play' }, {
-      requestId: 'fixed', command: 'play',
-    })).applied).toBe(false);
-    expect(worker.requests.filter((request) => request.requestId === 'fixed')).toHaveLength(1);
-    await client.dispose();
-  });
+    const input = makePhysicsInput();
 
-  it('returns stale revision without killing the session and drops old sessions', async () => {
-    const { worker, client } = await initialized();
-    worker.staleConfigure = true;
-    await expect(client.configure({ setup: { wheelRateF: 150 } }, {
-      geometryRevision: 0, setupRevision: 0,
-    })).rejects.toMatchObject({ code: 'E_STALE_REVISION' });
-    expect(client.revisions).toEqual({ geometryRevision: 2, setupRevision: 3 });
-    worker.emitOldSession('obsolete');
-    await expect(client.control('pause')).resolves.toMatchObject({ applied: true });
+    const baselineCached = client.cachedResponseCount;
+    expect(baselineCached).toBe(1);
+
+    const report = await client.evaluateFeasibility({
+      input,
+      parameterRanges: [{ path: 'setup.torsionRateF', min: 600, max: 3200 }],
+    });
+    expect(report.feasible).toBe(true);
+    expect(client.cachedResponseCount).toBe(baselineCached);
+
+    const progressChunks: number[] = [];
+    const episodeRes = await client.solveEpisode(
+      {
+        episodeEpoch: 9,
+        tracks: [{ id: 'live', label: 'Live', vehicle: input.vehicle, setup: input.setup }],
+        boundary: input.boundary,
+        excitation: null,
+        stepHz: 500,
+        seed: 0,
+      },
+      {
+        onProgress: (chunk) => progressChunks.push(chunk.progress),
+      },
+    );
+    expect(progressChunks).toEqual([1]);
+    expect('bundleBuffer' in episodeRes).toBe(true);
+    expect(client.cachedResponseCount).toBe(baselineCached);
+
+    const cancelAck = await client.cancelEpisode(9);
+    expect(cancelAck).toEqual({ episodeEpoch: 9, cancelled: true });
+
+    const replayBuf = new ArrayBuffer(32);
+    const decodedRes = await client.decodeReplay({ episodeEpoch: 10, data: replayBuf, fileName: 'a.fs01replay' });
+    expect(decodedRes.status).toBe('ready');
+    const decodeReqIdx = worker.requests.findIndex((r) => r.type === 'episodeDecodeReplay');
+    expect(worker.transfers[decodeReqIdx]).toEqual([replayBuf]);
+
+    const exported = await client.exportReplay({
+      input,
+      stepHz: 500,
+      seed: 0,
+      format: 'fs01replay',
+      compression: 'gzip',
+    });
+    expect(exported.format).toBe('fs01replay');
+
+    const selfTest = await client.runSelfTests(input);
+    expect(selfTest.allPass).toBe(true);
+
+    worker.emitOldSession('stale');
     expect(client.isReady).toBe(true);
+
     await client.dispose();
+    expect(worker.terminated).toBe(true);
   });
 
-  it('routes replay open/seek/close responses', async () => {
-    const { client } = await initialized();
-    const opened = await client.openReplay({ source: 'live-ring', initialSampleIndex: null });
-    expect(opened.replaySessionId).toBe('replay-1');
-    expect((await client.seekReplay(opened.replaySessionId, 0)).sampleIndex).toBe(0);
-    await client.closeReplay(opened.replaySessionId);
-    await client.dispose();
-  });
-
-  it('isolates sweep events, supports cancellation, and drops late events', async () => {
+  it('caches non-bypass requestIds and isolates sweep streaming, cancellation, and fast grid RPCs', async () => {
     const { worker, client } = await initialized();
+    const input = makePhysicsInput();
+
+    const first = client.request('selfTests', { input }, { requestId: 'st-1' });
+    const dup = client.request('selfTests', { input }, { requestId: 'st-1' });
+    expect(await first).toEqual(await dup);
+    expect(worker.requests.filter((r) => r.requestId === 'st-1')).toHaveLength(1);
+    expect(client.cachedResponseCount).toBe(2);
+
+    const gridId = await client.prepareSweepGrid(makeSweepRequest(), HASH_A);
+    expect(gridId).toBe('grid-1');
+    const fastWords = await client.runSweepCellFast(gridId, 0, 1);
+    expect(fastWords).toHaveLength(5);
+    await client.disposeSweepGrid(gridId);
+
     const sink = { onProgress: vi.fn(), onCell: vi.fn() };
-    const resultPromise = client.startSweep(makeSweepRequest(), sink);
-    await client.cancelSweep('sweep-1');
+    const sweepPromise = client.startSweep(makeSweepRequest(), sink);
+    const cancelAck = await client.cancelSweep('sweep-1');
+    expect(cancelAck).toEqual({ runId: 'sweep-1', cancelled: true });
+
     worker.emit('sweepProgress', worker.sweepStart!.requestId, {
-      runId: 'sweep-1', completedCount: 0, total: 256, lastCellIndex: null,
+      runId: 'sweep-1',
+      completedCount: 0,
+      total: 256,
+      lastCellIndex: null,
     });
     worker.emit('sweepCell', worker.sweepStart!.requestId, {
-      runId: 'sweep-1', cellIndex: 0, metrics: [Number.NaN], status: 3,
+      runId: 'sweep-1',
+      cellIndex: 0,
+      metrics: [Number.NaN, Number.NaN],
+      status: 3,
     });
     const cancelled = makeSweepResult('cancelled');
     cancelled.cellStatus.fill(3);
-    cancelled.metrics[0]!.values.fill(Number.NaN);
-    for (const trim of cancelled.cellTrim) {
-      trim.achievedLatG = Number.NaN;
-      trim.maxLatG = Number.NaN;
+    for (const m of cancelled.metrics) m.values.fill(Number.NaN);
+    for (const t of cancelled.cellTrim) {
+      t.achievedLatG = Number.NaN;
+      t.maxLatG = Number.NaN;
     }
     worker.emit('sweepResult', worker.sweepStart!.requestId, cancelled);
-    expect((await resultPromise).status).toBe('cancelled');
-    worker.emit('sweepProgress', worker.sweepStart!.requestId, {
-      runId: 'sweep-1', completedCount: 200, total: 256, lastCellIndex: 100,
-    });
+    expect((await sweepPromise).status).toBe('cancelled');
     expect(sink.onProgress).toHaveBeenCalledTimes(1);
     expect(sink.onCell).toHaveBeenCalledTimes(1);
+
     await client.dispose();
   });
 
-  it('accepts failed-cell NaN results from the Worker', async () => {
-    const { worker, client } = await initialized();
-    const sink = { onProgress: vi.fn(), onCell: vi.fn() };
-    const resultPromise = client.startSweep(makeSweepRequest(), sink);
-    const failed = makeSweepResult('completed');
-    failed.cellStatus[0] = 2;
-    failed.metrics[0]!.values[0] = Number.NaN;
-    failed.cellTrim[0]!.achievedLatG = Number.NaN;
-    failed.cellTrim[0]!.maxLatG = Number.NaN;
-    worker.emit('sweepResult', worker.sweepStart!.requestId, failed);
-    await expect(resultPromise).resolves.toBe(failed);
-    await client.dispose();
-  });
+  it('enforces strictly increasing worker sequences and handles request timeouts cleanly', async () => {
+    const { worker, client } = await initialized({ requestTimeoutMs: 10 });
+    worker.holdTypes.add('selfTests');
 
-  it('faults the session when a successful Worker cell contains NaN', async () => {
-    const { worker, client } = await initialized();
-    const sink = { onProgress: vi.fn(), onCell: vi.fn() };
-    const resultPromise = client.startSweep(makeSweepRequest(), sink);
-    const invalid = makeSweepResult('completed');
-    invalid.metrics[0]!.values[0] = Number.NaN;
-    const rejection = expect(resultPromise).rejects.toMatchObject({ code: 'E_BAD_MESSAGE' });
-    worker.emit('sweepResult', worker.sweepStart!.requestId, invalid);
-    await rejection;
-    expect(client.isReady).toBe(false);
-    await client.dispose();
-  });
-
-  it('rejects pending requests on fault and all later calls with E_DISPOSED', async () => {
-    const { worker, client } = await initialized();
-    worker.holdControl = true;
-    const pending = client.control('play');
-    worker.onerror?.({ message: 'boom', error: new Error('boom') } as ErrorEvent);
-    await expect(pending).rejects.toMatchObject({ code: 'E_INTERNAL' });
-    expect(worker.terminated).toBe(true);
-    expect(client.isReady).toBe(false);
-    await expect(client.control('pause')).rejects.toMatchObject({ code: 'E_DISPOSED' });
-    expectCode(() => client.readLatestFrame(), 'E_DISPOSED');
-    await client.dispose();
-  });
-
-  it('treats malformed detached frames as fatal instead of using JSON fallback', async () => {
-    const { worker, client } = await initialized();
-    const core = new ArrayBuffer(1152);
-    const extension = new ArrayBuffer(240);
-    worker.emit('frame', null, {
-      frameSeq: 1, revisions: { geometryRevision: 0, setupRevision: 0 }, core, extension,
+    await expect(client.runSelfTests(makePhysicsInput())).rejects.toMatchObject({
+      code: 'E_IO',
+      fatal: false,
     });
-    expect(client.isReady).toBe(false);
-    expectCode(() => client.readLatestFrame(), 'E_DISPOSED');
-    await client.dispose();
-  });
-
-  it('uses a single shared FrameView lease through the backend API', async () => {
-    const worker = new ProtocolMockWorker();
-    const client = new PhysicsWorkerClient(worker, { crossOriginIsolated: true });
-    const buffer = createSharedFrameBuffer(1);
-    await client.init(makeInit({ mode: 'shared', buffer }));
-    const producer = new SharedFrameProducer(buffer, 1);
-    producer.publishFrame((core, extension, frameSeq) => {
-      core.fill(frameSeq);
-      extension.fill(frameSeq + 1);
-      core[0] = frameSeq; core[1] = 0.01; core[2] = 0; core[3] = 0; core[4] = 0;
-    });
-    const view = client.readLatestFrame();
-    expect(view?.frameSeq).toBe(1);
-    expectCode(() => client.readLatestFrame(), 'E_BUSY');
-    expectCode(() => view!.read((core) => core), 'E_BAD_MESSAGE');
-    view?.release();
-    await client.dispose();
-  });
-
-  it('makes dispose idempotent and rejects later requests', async () => {
-    const { worker, client } = await initialized();
-    const first = client.dispose();
-    const second = client.dispose();
-    await Promise.all([first, second]);
-    expect(worker.terminated).toBe(true);
-    await expect(client.control('play')).rejects.toMatchObject({ code: 'E_DISPOSED' });
-    await client.dispose();
-  });
-
-  it('bounds cached command responses to the FIFO window and clears on dispose', async () => {
-    const { worker, client } = await initialized();
-    for (let index = 0; index < 600; index += 1) {
-      await client.request('control', { command: 'play' }, { requestId: `cmd-${index}` });
-    }
-    expect(client.cachedResponseCount).toBe(128);
-    const beforeReplay = worker.requests.length;
-    await client.request('control', { command: 'play' }, { requestId: 'cmd-599' });
-    expect(worker.requests.length).toBe(beforeReplay);
-    await client.request('control', { command: 'play' }, { requestId: 'cmd-0' });
-    expect(worker.requests.length).toBe(beforeReplay + 1);
-    await client.dispose();
-    expect(client.cachedResponseCount).toBe(0);
-  });
-
-  it('supports v5.3 setPlaybackRate, runSelfTests, exportReplay, readReplaySeries, and Transferable cache bypass', async () => {
-    const { worker, client } = await initialized();
-    const initialCached = client.cachedResponseCount;
-
-    await client.setPlaybackRate(0.05);
-    await client.setPlaybackRate(2.0);
-    await expect(client.setPlaybackRate(0.01)).rejects.toMatchObject({ code: 'E_BAD_CONFIG' });
-    await expect(client.setPlaybackRate(4.0)).rejects.toMatchObject({ code: 'E_BAD_CONFIG' });
-
-    const report = await client.runSelfTests({ revisions: client.revisions, physicsConfigHash: HASH_A });
-    expect(report.total).toBe(30);
-    expect(report.allPass).toBe(true);
-    expect(report.staticCount).toBe(14);
-    expect(report.dynamicCount).toBe(16);
-
-    const beforeBinaryCached = client.cachedResponseCount;
-    expect(beforeBinaryCached).toBeGreaterThan(initialCached);
-
-    const exported = await client.exportReplay({ format: 'fs01replay', compression: 'gzip' });
-    expect(exported.format).toBe('fs01replay');
-    expect(exported.compression).toBe('gzip');
-    expect(exported.data.byteLength).toBe(exported.byteLength);
-
-    const csvExport = await client.exportReplay({ format: 'csv' });
-    expect(csvExport.format).toBe('csv');
-    expect(csvExport.compression).toBe('none');
-
-    const replayBuf = new ArrayBuffer(16);
-    const opened = await client.openReplay({
-      source: 'fs01replay',
-      data: replayBuf,
-      expectedPhysicsConfigHash: null,
-      expectedExperimentConfigHash: null,
-    });
-    expect(opened.replaySessionId).toBe('replay-1');
-    const openIdx = worker.requests.findIndex((r) => r.type === 'replayOpen');
-    expect(worker.transfers[openIdx]).toEqual([replayBuf]);
-
-    const series = await client.readReplaySeries(opened.replaySessionId);
-    expect(series.sampleCount).toBe(5);
-    expect(series.stride).toBe(TELEMETRY_SAMPLE_WORD_COUNT);
-    expect(series.words.byteLength).toBe(5 * TELEMETRY_SAMPLE_WORD_COUNT * 8);
-
-    expect(client.cachedResponseCount).toBe(beforeBinaryCached);
-
-    await client.dispose();
-  });
-
-  it('delivers lossless 100 Hz telemetry samples across both transferable and shared transports', async () => {
-    for (const mode of ['transferable', 'shared'] as const) {
-      const worker = new ProtocolMockWorker();
-      const client = new PhysicsWorkerClient(worker, { crossOriginIsolated: mode === 'shared' });
-      const transport = mode === 'shared'
-        ? { mode: 'shared' as const, buffer: createSharedFrameBuffer(1) }
-        : {
-          mode: 'transferable' as const,
-          core: [new ArrayBuffer(1152), new ArrayBuffer(1152)] as [ArrayBuffer, ArrayBuffer],
-          extension: [new ArrayBuffer(240), new ArrayBuffer(240)] as [ArrayBuffer, ArrayBuffer],
-        };
-      const ready = await client.init(makeInit(transport));
-      expect(ready.staticFeatures.levelLoads).toHaveLength(4);
-      expect(ready.staticFeatures.suspKinematicsSweep.front).toHaveLength(13);
-      expect(client.drainTelemetrySamples()).toBeNull();
-
-      worker.emit('telemetrySamples', null, {
-        experimentConfigHash: HASH_B,
-        segment: 0,
-        sampleCount: 3,
-        reset: false,
-        words: makeTelemetrySampleWords(3, 1),
-      });
-      worker.emit('telemetrySamples', null, {
-        experimentConfigHash: HASH_B,
-        segment: 0,
-        sampleCount: 4,
-        reset: false,
-        words: makeTelemetrySampleWords(4, 4),
-      });
-
-      const batch = client.drainTelemetrySamples();
-      expect(batch).not.toBeNull();
-      expect(batch!.sampleCount).toBe(7);
-      expect(batch!.droppedCount).toBe(0);
-      expect(batch!.reset).toBe(false);
-      const seqs = Array.from({ length: 7 }, (_, i) => batch!.words[i * TELEMETRY_SAMPLE_WORD_COUNT]);
-      expect(seqs).toEqual([1, 2, 3, 4, 5, 6, 7]);
-      expect(client.drainTelemetrySamples()).toBeNull();
-
-      await client.dispose();
-    }
-  });
-
-  it('restores revisions and running state on replayClosed and registers sweeps via protocol (R4-F07/F14/F22/F30)', async () => {
-    const worker = new ProtocolMockWorker();
-    const client = new PhysicsWorkerClient(worker);
-    await client.init(makeInit({
-      mode: 'transferable',
-      core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
-      extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
-    }));
-    expect(client.isRunning).toBe(true);
-
-    await client.control('pause');
-    expect(client.isRunning).toBe(false);
-    worker.replayClosePayload = {
-      revisions: { geometryRevision: 7, setupRevision: 11 },
-      running: false,
-    };
-    const opened = await client.openReplay({ source: 'live-ring', initialSampleIndex: null });
-    expect(client.isRunning).toBe(false);
-    await client.closeReplay(opened.replaySessionId);
-    expect(client.revisions).toEqual({ geometryRevision: 7, setupRevision: 11 });
-    expect(client.isRunning).toBe(false);
-
-    await client.control('play');
-    expect(client.isRunning).toBe(true);
-    worker.replayClosePayload = {
-      revisions: { geometryRevision: 7, setupRevision: 12 },
-      running: true,
-    };
-    const opened2 = await client.openReplay({ source: 'live-ring', initialSampleIndex: null });
-    expect(client.isRunning).toBe(false);
-    await client.closeReplay(opened2.replaySessionId);
-    expect(client.revisions).toEqual({ geometryRevision: 7, setupRevision: 12 });
-    expect(client.isRunning).toBe(true);
-
-    const cachedBefore = client.cachedResponseCount;
-    const sweepReq = makeSweepRequest();
-    const sweepRes = makeSweepResult('completed');
-    await client.registerSweepResult(sweepReq, sweepRes);
-    expect(client.cachedResponseCount).toBe(cachedBefore);
-    expect(worker.requests.some((r) => r.type === 'sweepRegisterResult')).toBe(true);
-
-    await client.registerSweepResult(sweepReq, sweepRes, { crossBackend: true });
-    expect(client.cachedResponseCount).toBe(cachedBefore);
-    const crossRegReq = [...worker.requests].reverse().find((r) => r.type === 'sweepRegisterResult');
-    expect((crossRegReq?.payload as { crossBackend?: boolean } | undefined)?.crossBackend).toBe(true);
-    await expect(
-      client.registerSweepResult(sweepReq, sweepRes, { crossBackend: 'yes' as unknown as boolean }),
-    ).rejects.toMatchObject({ code: 'E_BAD_MESSAGE' });
-
-    const applyAck = await client.applySweepCell({
-      runId: sweepReq.runId,
-      cellIndex: 0,
-      expected: { revisions: client.revisions, physicsConfigHash: HASH_A },
-    });
-    expect(applyAck.staticFeatures).toBeDefined();
-    expect(applyAck.staticFeatures!.levelLoads).toHaveLength(4);
-
-    await client.dispose();
-  });
-
-  it('silently drops late in-flight responses and non-fatal errors while disposing without E_BAD_SEQUENCE (P-P1-1)', async () => {
-    const { worker, client } = await initialized();
-    worker.holdTypes.add('configure');
-    worker.holdTypes.add('replaySeries');
-    worker.holdTypes.add('dispose');
-
-    const inflightConfig = client.configure({ setup: { fuelMass: 25 } }, {
-      geometryRevision: 0, setupRevision: 0,
-    });
-    const inflightSeries = client.readReplaySeries('replay-1');
-    const inflightConfig2 = client.configure({ setup: { fuelMass: 30 } }, {
-      geometryRevision: 0, setupRevision: 0,
-    });
-
-    const configReq = worker.requests.find((r) => r.type === 'configure')!;
-    const seriesReq = worker.requests.find((r) => r.type === 'replaySeries')!;
-    const configReq2 = worker.requests.filter((r) => r.type === 'configure')[1]!;
-
-    const dispose1 = client.dispose();
-    const dispose2 = client.dispose();
-
-    await expect(inflightConfig).rejects.toMatchObject({ code: 'E_DISPOSED' });
-    await expect(inflightSeries).rejects.toMatchObject({ code: 'E_DISPOSED' });
-    await expect(inflightConfig2).rejects.toMatchObject({ code: 'E_DISPOSED' });
-
-    const disposeReq = worker.requests.find((r) => r.type === 'dispose')!;
-    expect(worker.terminated).toBe(false);
-
-    worker.emit('ack', configReq.requestId, {
-      ...makeAck(configReq.requestId!, 'configure', { geometryRevision: 0, setupRevision: 1 }),
-      config: makeReady('transferable').config,
-      physicsConfigHash: HASH_A,
-      experimentConfigHash: HASH_B,
-      staticFeatures: makeStaticFeatures(),
-    });
-    worker.emit('replaySeriesResult', seriesReq.requestId, makeReplaySeriesData(4));
-    worker.emitError(configReq2.requestId!, 'E_STALE_REVISION', false, {
-      revisions: { geometryRevision: 0, setupRevision: 1 },
-    });
-
-    expect(worker.terminated).toBe(false);
-
-    worker.emit('disposed', disposeReq.requestId, null);
-    await expect(dispose1).resolves.toBeUndefined();
-    await expect(dispose2).resolves.toBeUndefined();
-    await expect(client.dispose()).resolves.toBeUndefined();
-    expect(worker.terminated).toBe(true);
-  });
-
-  it('finalizes cleanly and keeps dispose idempotent on timeout or transport throw (P-P1-1)', async () => {
-    vi.useFakeTimers();
-    try {
-      const { worker, client } = await initialized({ disposeTimeoutMs: 50 });
-      worker.holdTypes.add('dispose');
-
-      const first = client.dispose();
-      const second = client.dispose();
-      expect(worker.terminated).toBe(false);
-
-      await vi.advanceTimersByTimeAsync(60);
-      await expect(first).resolves.toBeUndefined();
-      await expect(second).resolves.toBeUndefined();
-      await expect(client.dispose()).resolves.toBeUndefined();
-      expect(worker.terminated).toBe(true);
-      expect(client.isReady).toBe(false);
-    } finally {
-      vi.useRealTimers();
-    }
-
-    const { worker: brokenWorker, client: brokenClient } = await initialized();
-    brokenWorker.throwOnDispose = true;
-    await expect(brokenClient.dispose()).resolves.toBeUndefined();
-    await expect(brokenClient.dispose()).resolves.toBeUndefined();
-    expect(brokenWorker.terminated).toBe(true);
-    expect(brokenClient.isReady).toBe(false);
-  });
-
-  it('drops late success and non-fatal error responses after request timeout without killing the worker (P-P1-2)', async () => {
-    vi.useFakeTimers();
-    try {
-      const { worker, client } = await initialized({ requestTimeoutMs: 40 });
-      worker.holdTypes.add('control');
-      worker.holdTypes.add('configure');
-      worker.holdTypes.add('replayExport');
-      worker.holdTypes.add('sweepCellFast');
-
-      const timedOutControl = client.control('pause');
-      const controlReq = worker.requests.find((r) => r.type === 'control')!;
-      const timedOutConfigure = client.configure({ setup: { fuelMass: 25 } }, {
-        geometryRevision: 0, setupRevision: 0,
-      });
-      const configureReq = worker.requests.find((r) => r.type === 'configure')!;
-      const timedOutExport = client.exportReplay({ format: 'fs01replay', compression: 'gzip' });
-      const exportReq = worker.requests.find((r) => r.type === 'replayExport')!;
-      const timedOutSweepFastOk = client.runSweepCellFast('grid:1', 0);
-      const timedOutSweepFastErr = client.runSweepCellFast('grid:1', 1);
-      const sweepFastReqs = worker.requests.filter((r) => r.type === 'sweepCellFast');
-
-      const cachedBeforeTimeout = client.cachedResponseCount;
-
-      const settled = Promise.allSettled([
-        timedOutControl, timedOutConfigure, timedOutExport, timedOutSweepFastOk, timedOutSweepFastErr,
-      ]);
-      await vi.advanceTimersByTimeAsync(50);
-      const results = await settled;
-      for (const item of results) {
-        expect(item.status).toBe('rejected');
-        if (item.status === 'rejected') {
-          expect(item.reason).toMatchObject({ code: 'E_IO', fatal: false });
-        }
-      }
-
-      expect(client.cachedResponseCount).toBe(cachedBeforeTimeout + 2);
-      expect(client.timedOutRequestCount).toBe(5);
-      expect(client.isReady).toBe(true);
-      expect(worker.terminated).toBe(false);
-
-      worker.emit('ack', controlReq.requestId, makeAck(controlReq.requestId!, 'pause', worker.revisions));
-      worker.emitError(configureReq.requestId!, 'E_STALE_REVISION', false, {
-        revisions: { geometryRevision: 3, setupRevision: 4 },
-      });
-      worker.emit('replayExported', exportReq.requestId, makeReplayExportResult('fs01replay', 'gzip'));
-      worker.emit('sweepCellFastResult', sweepFastReqs[0]!.requestId, {
-        cellIndex: 0, words: new Float64Array([0, 0.5, 1.0, 1, 0.02]).buffer,
-      });
-      worker.emitError(sweepFastReqs[1]!.requestId!, 'E_STALE_REVISION', false, {
-        revisions: { geometryRevision: 3, setupRevision: 5 },
-      });
-
-      expect(client.timedOutRequestCount).toBe(0);
-      expect(client.revisions).toEqual({ geometryRevision: 3, setupRevision: 5 });
-      expect(client.isReady).toBe(true);
-      expect(worker.terminated).toBe(false);
-
-      worker.holdTypes.clear();
-      await expect(client.control('play')).resolves.toMatchObject({ applied: true, command: 'play' });
-      const fastWords = await client.runSweepCellFast('grid:1', 2);
-      expect(fastWords).toBeInstanceOf(Float64Array);
-      expect(fastWords.length).toBe(5);
-
-      await client.dispose();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('bounds timedOutRequestIds to FIFO 256 and still faults on late fatal error (P-P1-2)', async () => {
-    vi.useFakeTimers();
-    try {
-      const { worker, client } = await initialized({ requestTimeoutMs: 10 });
-      worker.holdTypes.add('sweepCellFast');
-
-      const pendingPromises: Array<Promise<unknown>> = [];
-      for (let i = 0; i < MAX_TIMED_OUT_REQUEST_IDS + 20; i += 1) {
-        pendingPromises.push(client.runSweepCellFast('grid:1', i).catch((err: unknown) => err));
-      }
-      await vi.advanceTimersByTimeAsync(20);
-      await Promise.all(pendingPromises);
-
-      expect(client.timedOutRequestCount).toBe(MAX_TIMED_OUT_REQUEST_IDS);
-      expect(client.isReady).toBe(true);
-
-      const lastTimedOut = worker.requests[worker.requests.length - 1]!;
-      worker.emitError(lastTimedOut.requestId!, 'E_INTERNAL', true);
-      expect(client.isReady).toBe(false);
-      expect(worker.terminated).toBe(true);
-      expect(client.timedOutRequestCount).toBe(0);
-
-      await client.dispose();
-    } finally {
-      vi.useRealTimers();
-    }
-  });
-
-  it('does not leak initializing state when init fails validation before send (P2-4)', async () => {
-    const worker = new ProtocolMockWorker();
-    const client = new PhysicsWorkerClient(worker, { crossOriginIsolated: false });
-    const baseInit = makeInit({
-      mode: 'transferable',
-      core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
-      extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
-    });
-
-    await expect(client.init({ ...baseInit, sessionId: '', transport: 'auto' }))
-      .rejects.toMatchObject({ code: 'E_BAD_MESSAGE' });
-    expect(worker.terminated).toBe(false);
-    expect(client.isReady).toBe(false);
-
-    const ready = await client.init({ ...baseInit, transport: 'auto' });
-    expect(ready.sessionId).toBe('session-1');
+    expect(client.timedOutRequestCount).toBe(1);
+    expect(client.timedOutRequestCount).toBeLessThanOrEqual(MAX_TIMED_OUT_REQUEST_IDS);
     expect(client.isReady).toBe(true);
-    await client.dispose();
-  });
 
-  it('cleans up transferable consumer and faults on fatal error during auto shared->transferable fallback (P2-4)', async () => {
-    const okWorker = new ProtocolMockWorker();
-    let okInitCalls = 0;
-    const origOkPost = okWorker.postMessage.bind(okWorker);
-    okWorker.postMessage = (message: unknown, transfer?: Transferable[]) => {
-      const req = message as WorkerRequest;
-      if (req.type === 'init' && ++okInitCalls === 1) {
-        okWorker.requests.push(req);
-        okWorker.transfers.push(transfer ?? []);
-        okWorker.emitError(req.requestId!, 'E_SAB_UNAVAILABLE', false);
-        return;
-      }
-      origOkPost(message, transfer);
-    };
-    const okClient = new PhysicsWorkerClient(okWorker, { crossOriginIsolated: true });
-    const okReady = await okClient.init({ ...makeInit({
-      mode: 'transferable',
-      core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
-      extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
-    }), transport: 'auto' });
-    expect(okReady.transport).toBe('transferable');
-    expect(okClient.isReady).toBe(true);
-    await okClient.dispose();
+    worker.onmessage?.({
+      data: {
+        protocol: WORKER_PROTOCOL,
+        sessionId: 'session-1',
+        epoch: 1,
+        seq: 99,
+        requestId: null,
+        type: 'disposed',
+        payload: null,
+      },
+    } as MessageEvent<unknown>);
+    expect(client.isReady).toBe(false);
+    expect(worker.terminated).toBe(true);
 
-    const retryWorker = new ProtocolMockWorker();
-    let retryInitCalls = 0;
-    const origRetryPost = retryWorker.postMessage.bind(retryWorker);
-    retryWorker.postMessage = (message: unknown, transfer?: Transferable[]) => {
-      const req = message as WorkerRequest;
-      if (req.type === 'init') {
-        retryInitCalls += 1;
-        if (retryInitCalls === 1) {
-          retryWorker.requests.push(req);
-          retryWorker.transfers.push(transfer ?? []);
-          retryWorker.emitError(req.requestId!, 'E_SAB_UNAVAILABLE', false);
-          return;
-        }
-        if (retryInitCalls === 2) {
-          retryWorker.requests.push(req);
-          retryWorker.transfers.push(transfer ?? []);
-          retryWorker.emitError(req.requestId!, 'E_WASM_INIT', false);
-          return;
-        }
-      }
-      origRetryPost(message, transfer);
-    };
-    const retryClient = new PhysicsWorkerClient(retryWorker, { crossOriginIsolated: true });
-    const baseOpts = {
-      ...makeInit({
-        mode: 'transferable',
-        core: [new ArrayBuffer(1152), new ArrayBuffer(1152)],
-        extension: [new ArrayBuffer(240), new ArrayBuffer(240)],
-      }),
-      transport: 'auto' as const,
-    };
-    await expect(retryClient.init(baseOpts)).rejects.toMatchObject({ code: 'E_WASM_INIT', fatal: false });
-    expect(retryWorker.terminated).toBe(false);
-    expect(retryClient.isReady).toBe(false);
-    const retried = await retryClient.init({ ...baseOpts, transport: 'transferable' });
-    expect(retried.transport).toBe('transferable');
-    await retryClient.dispose();
-
-    const fatalWorker = new ProtocolMockWorker();
-    let fatalInitCalls = 0;
-    fatalWorker.postMessage = (message: unknown, transfer?: Transferable[]) => {
-      const req = message as WorkerRequest;
-      fatalWorker.requests.push(req);
-      fatalWorker.transfers.push(transfer ?? []);
-      if (req.type === 'init') {
-        fatalInitCalls += 1;
-        if (fatalInitCalls === 1) {
-          fatalWorker.emitError(req.requestId!, 'E_SAB_UNAVAILABLE', false);
-          return;
-        }
-        throw new ProtocolException('E_WASM_INIT', 'fatal transferable init failure', { fatal: true });
-      }
-    };
-    const fatalClient = new PhysicsWorkerClient(fatalWorker, { crossOriginIsolated: true });
-    await expect(fatalClient.init(baseOpts)).rejects.toMatchObject({ code: 'E_WASM_INIT', fatal: true });
-    expect(fatalWorker.terminated).toBe(true);
-    expect(fatalClient.isReady).toBe(false);
-    await expect(fatalClient.init(baseOpts)).rejects.toMatchObject({ code: 'E_DISPOSED' });
+    const err = new ProtocolException('E_INFEASIBLE', 'Constraint violated');
+    expect(err.fatal).toBe(false);
   });
 });

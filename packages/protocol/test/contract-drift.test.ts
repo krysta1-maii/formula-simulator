@@ -2,6 +2,16 @@ import { readFileSync } from 'node:fs';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import {
+  EPISODE_BUNDLE_ALIGNMENT_BYTES,
+  EPISODE_BUNDLE_HEADER_BYTES,
+  EPISODE_BUNDLE_VERSION,
+} from '../src/episode-bundle';
+import {
+  CORE_FRAME_DISCRETE_OFFSETS,
+  CORE_FRAME_QUAT_OFFSETS,
+  FRAME_EXTENSION_ANGLE_DEG_OFFSETS,
+} from '../src/frame-interpolate';
+import {
   CORE_FRAME_LAYOUT,
   FRAME_EXTENSION_LAYOUT,
   TELEMETRY_SAMPLE_LAYOUT,
@@ -9,23 +19,12 @@ import {
   TELEMETRY_SAMPLE_V6_LAYOUT,
   type FrameLayout,
 } from '../src/frame-layout';
-import {
-  EPISODE_BUNDLE_ALIGNMENT_BYTES,
-  EPISODE_BUNDLE_HEADER_BYTES,
-} from '../src/episode-bundle';
-import {
-  CORE_FRAME_DISCRETE_OFFSETS,
-  CORE_FRAME_QUAT_OFFSETS,
-  FRAME_EXTENSION_ANGLE_DEG_OFFSETS,
-} from '../src/frame-interpolate';
+import { EXCITATION_FUNCTIONS_V1_FIELDS } from '../src/excitation';
 import { CACHE_BYPASS_REQUEST_TYPES } from '../src/messages';
 import {
-  CONDITION_V3_FIELDS,
-  INPUT_V3_FIELDS,
-  RIG_CONFIG_V3_FIELDS,
-  SETUP_V3_FIELDS,
-  SPEC_V3_FIELDS,
-  VIEW_V3_FIELDS,
+  BOUNDARY_CONDITION_V1_FIELDS,
+  SETUP_V1_FIELDS,
+  VEHICLE_SPEC_V1_FIELDS,
 } from '../src/schema';
 import { SUBSYSTEM_IDS, SUBSYSTEM_REGISTRY } from '../src/subsystems';
 
@@ -88,7 +87,7 @@ function comparableEntries(layout: FrameLayout) {
 }
 
 function schemaFields(startMarker: string, endMarker: string): string[] {
-  return [...section(startMarker, endMarker).matchAll(/^\| `([^`]+)` \|/gm)]
+  return [...section(startMarker, endMarker).matchAll(/^\| `([^`]+)` \/ `[^`]+` \|/gm)]
     .map((match) => {
       const field = match[1];
       if (field === undefined) throw new Error('Malformed schema field row');
@@ -123,12 +122,16 @@ function declarationsIn(sourceText: string, fileName: string): Map<string, strin
 
 for (const [fileName, url] of [
   ['schema.ts', new URL('../src/schema.ts', import.meta.url)],
-  ['backend.ts', new URL('../src/backend.ts', import.meta.url)],
+  ['excitation.ts', new URL('../src/excitation.ts', import.meta.url)],
+  ['feasibility.ts', new URL('../src/feasibility.ts', import.meta.url)],
+  ['camera.ts', new URL('../src/camera.ts', import.meta.url)],
+  ['playback.ts', new URL('../src/playback.ts', import.meta.url)],
   ['subsystems.ts', new URL('../src/subsystems.ts', import.meta.url)],
-  ['excitation-program.ts', new URL('../src/excitation-program.ts', import.meta.url)],
   ['departure.ts', new URL('../src/departure.ts', import.meta.url)],
   ['graphics.ts', new URL('../src/graphics.ts', import.meta.url)],
+  ['backend.ts', new URL('../src/backend.ts', import.meta.url)],
   ['episode-bundle.ts', new URL('../src/episode-bundle.ts', import.meta.url)],
+  ['messages.ts', new URL('../src/messages.ts', import.meta.url)],
   ['frame-layout.ts', new URL('../src/frame-layout.ts', import.meta.url)],
 ] as const) {
   for (const [name, declaration] of declarationsIn(readFileSync(url, 'utf8'), fileName)) {
@@ -148,8 +151,8 @@ function expectTypesMatchFrozenBlock(startMarker: string, endMarker?: string): v
   }
 }
 
-describe('contracts.v5-nextgen drift guards', () => {
-  it('matches every core, extension, and 100 Hz telemetry sample offset, length and order in the frozen tables', () => {
+describe('contracts.v5-nextgen drift guards (174 + 84 binary layout and v0.11.0 M0 freeze)', () => {
+  it('preserves 100% of the frozen 144+30 render frame and 84-word 100 Hz telemetry offsets', () => {
     expect(comparableEntries(CORE_FRAME_LAYOUT)).toEqual(
       parseLayout('## 4. 核心 FrameTransportBuffer', '### 4.1'),
     );
@@ -168,41 +171,28 @@ describe('contracts.v5-nextgen drift guards', () => {
       .toEqual(comparableEntries(TELEMETRY_SAMPLE_V5_LAYOUT));
   });
 
-  it('matches all five schema field tables and the root layer order', () => {
-    expect([...SPEC_V3_FIELDS]).toEqual(schemaFields('### 2.1 `spec`', '### 2.2 `setup`'));
-    expect([...SETUP_V3_FIELDS]).toEqual(schemaFields('### 2.2 `setup`', '### 2.3 `condition`'));
-    expect([...CONDITION_V3_FIELDS]).toEqual(schemaFields('### 2.3 `condition`', '### 2.4 `input`'));
-    expect([...INPUT_V3_FIELDS]).toEqual(schemaFields('### 2.4 `input`', '### 2.5 `view`'));
-    expect([...VIEW_V3_FIELDS]).toEqual(schemaFields('### 2.5 `view`', '### 2.6 清洗'));
-
-    const rootBlock = section('五层根类型在两端一一对应', '下列各表中的');
-    const rootFields = rootBlock.match(/export interface RigConfigV3 \{([\s\S]*?)\}/)?.[1] ?? '';
-    expect([...rootFields.matchAll(/^\s{2}(spec|setup|condition|input|view):/gm)]
-      .map((match) => match[1])).toEqual([...RIG_CONFIG_V3_FIELDS]);
+  it('matches all v0.11.0 M0 canonical field tables in section 17.2', () => {
+    expect([...VEHICLE_SPEC_V1_FIELDS]).toEqual(
+      schemaFields('#### `vehicle`：`VehicleSpecV1`', '#### `setup`：`SetupV1`'),
+    );
+    expect([...SETUP_V1_FIELDS]).toEqual(
+      schemaFields('#### `setup`：`SetupV1`', '#### `boundary`：`BoundaryConditionV1`'),
+    );
+    expect([...BOUNDARY_CONDITION_V1_FIELDS]).toEqual(
+      schemaFields('#### `boundary`：`BoundaryConditionV1`', '#### `excitation`：`ExcitationFunctionsV1 | null`'),
+    );
+    expect([...EXCITATION_FUNCTIONS_V1_FIELDS]).toEqual(
+      schemaFields('#### `excitation`：`ExcitationFunctionsV1 | null`', '```ts'),
+    );
   });
 
-  it('matches frozen common, excitation and backend declarations through the TypeScript AST', () => {
-    expectTypesMatchFrozenBlock('## 1. 通用标量', '## 2. 五层参数 Schema');
-    expectTypesMatchFrozenBlock('### 2.4 `input`', '### 2.5 `view`');
-    expectTypesMatchFrozenBlock('### 8.1 完整公开类型', '### 8.2 TrimResult');
+  it('matches every frozen v0.11.0 TypeScript declaration in section 17 via compiler AST', () => {
+    expectTypesMatchFrozenBlock('## 17. `v0.11.0`');
   });
 
-  it('matches frozen trim, timeline, snapshot and sweep dependency declarations', () => {
-    expectTypesMatchFrozenBlock('### 8.2 TrimResult', '### 8.3 命令和事件信封');
-    expectTypesMatchFrozenBlock('### 8.4 配置哈希', '### 8.5 冻结错误码');
-    expectTypesMatchFrozenBlock('### 9.1 完整跨步状态审计', '### 9.2 采样和容量');
-    expectTypesMatchFrozenBlock('### 10.1 请求', '### 10.2 duration');
-  });
-
-  it('matches frozen replay sample envelope and file declarations', () => {
-    expectTypesMatchFrozenBlock('### 9.4', '## 10.');
-  });
-
-  it('matches frozen v0.9.0 (v6 backward-compatible extension) declarations and 11-subsystem partition', () => {
-    expectTypesMatchFrozenBlock('## 15. `v0.9.0`', '## 16. `v0.10.0`');
-
+  it('matches the 11-subsystem partition table over 100% of VehicleSpecV1 + SetupV1', () => {
     const rows = [
-      ...section('### 15.1', '### 15.2').matchAll(
+      ...section('### 17.3 11 逻辑子系统无漏分区', '### 17.4').matchAll(
         /^\| `([^`]+)` \| `([^`]+)` \| ([^|]+?) \| ([^|]+?) \|/gm,
       ),
     ];
@@ -210,22 +200,20 @@ describe('contracts.v5-nextgen drift guards', () => {
     for (const row of rows) {
       const id = row[1] as (typeof SUBSYSTEM_IDS)[number];
       const code = row[2];
-      const rawSpec = row[3]?.trim() ?? '';
+      const rawVehicle = row[3]?.trim() ?? '';
       const rawSetup = row[4]?.trim() ?? '';
       const parseList = (raw: string) =>
         raw === '—' ? [] : raw.replace(/`/g, '').split(',').map((s) => s.trim()).filter(Boolean);
       const meta = SUBSYSTEM_REGISTRY[id];
       expect(meta.code).toBe(code);
-      expect([...meta.specFields]).toEqual(parseList(rawSpec));
+      expect([...meta.vehicleFields]).toEqual(parseList(rawVehicle));
       expect([...meta.setupFields]).toEqual(parseList(rawSetup));
     }
   });
 
-  it('matches frozen v0.10.0 M0 FS02 header layout, interpolation offsets, and dual state-machine declarations', () => {
-    expectTypesMatchFrozenBlock('## 16. `v0.10.0`');
-
+  it('matches frozen v0.11.0 FS02 v2 48 B header layout, interpolation offsets, and cache bypass set', () => {
     const headerRows = [
-      ...section('#### 固定二进制文件头', '#### 分段排列').matchAll(
+      ...section('#### `FS02` v2 固定二进制文件头', '#### `FS01RPL6`').matchAll(
         /^\| `([^`]+)` \| (\d+)\.\.(\d+) \| (\d+) \|/gm,
       ),
     ];
@@ -242,11 +230,18 @@ describe('contracts.v5-nextgen drift guards', () => {
     }
     expect(expectedOffset).toBe(EPISODE_BUNDLE_HEADER_BYTES);
     expect(EPISODE_BUNDLE_HEADER_BYTES % EPISODE_BUNDLE_ALIGNMENT_BYTES).toBe(0);
+    expect(EPISODE_BUNDLE_VERSION).toBe(2);
 
     expect([...CORE_FRAME_DISCRETE_OFFSETS]).toEqual([0, 2, 3, 4, 134, 135, 136, 137]);
     expect([...CORE_FRAME_QUAT_OFFSETS]).toEqual([8, 34, 38, 42, 46]);
     expect([...FRAME_EXTENSION_ANGLE_DEG_OFFSETS]).toEqual([6, 7, 8]);
     expect(CACHE_BYPASS_REQUEST_TYPES.has('episodeSolve')).toBe(true);
     expect(CACHE_BYPASS_REQUEST_TYPES.has('episodeDecodeReplay')).toBe(true);
+    expect(CACHE_BYPASS_REQUEST_TYPES.has('episodeExportReplay')).toBe(true);
+    expect(CACHE_BYPASS_REQUEST_TYPES.has('evaluateFeasibility')).toBe(true);
+  });
+
+  it('preserves frozen departure and graphics settings declarations from section 15.3-15.4', () => {
+    expectTypesMatchFrozenBlock('### 15.3 失控包线诊断', '## 16. `v0.10.0`');
   });
 });

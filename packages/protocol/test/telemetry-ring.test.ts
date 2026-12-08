@@ -45,7 +45,7 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
     }
   });
 
-  it('maintains zero-drop ordering across variable batch sizes (0.05x to 2x)', () => {
+  it('maintains zero-drop ordering across variable batch sizes (0.1x to 2x)', () => {
     const ring = new TelemetrySampleRing();
     const drainedSeqs: number[] = [];
     let seq = 1;
@@ -109,7 +109,7 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
     expect([0, 1, 2, 3].map((i) => drained!.words[i * TELEMETRY_SAMPLE_WORD_COUNT])).toEqual([6, 7, 8, 9]);
   });
 
-  it('detects raw FS01RPL5 vs deterministic gzip replay containers unambiguously', () => {
+  it('detects raw FS01RPL6 vs deterministic gzip replay containers unambiguously', () => {
     const raw = new Uint8Array([...FS01_REPLAY_MAGIC_BYTES, 0xa0]);
     const gzip = new Uint8Array([...GZIP_MAGIC_BYTES, 0x08, 0x00, 0x00, 0x00, 0x00, 0x00, 0x00, 0x03]);
     expect(detectReplayContainerFormat(raw)).toBe('raw');

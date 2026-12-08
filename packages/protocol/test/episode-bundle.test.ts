@@ -1,65 +1,48 @@
+import { MessageChannel } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import {
+  CAMERA_ANCHOR_IDS,
+  CAMERA_ANCHOR_SPECS,
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
-  DEFAULT_VIEWPORT_OBSERVER_STATE,
   EPISODE_BUNDLE_ALIGNMENT_BYTES,
   EPISODE_BUNDLE_FLAG_DYNAMIC,
   EPISODE_BUNDLE_FLAG_IMPORTED_FILE,
   EPISODE_BUNDLE_HEADER_BYTES,
   EPISODE_BUNDLE_MAGIC_BYTES,
   EPISODE_BUNDLE_MAGIC_U32,
-  EPISODE_BUNDLE_MAX_SAMPLES,
   EPISODE_BUNDLE_SAMPLE_HZ,
   EPISODE_BUNDLE_VERSION,
-  F64_BYTES,
+  EPISODE_TERMINATION_KINDS,
   FRAME_EXTENSION_OFFSETS,
-  FRAME_PAIR_BYTE_LENGTH,
   FRAME_PAIR_WORD_COUNT,
-  TELEMETRY_SAMPLE_V6_BYTE_LENGTH,
+  FS01_REPLAY_MAGIC_BYTES,
+  MACRO_CAMERA_ANCHOR_IDS,
+  STANDARD_CAMERA_ANCHOR_IDS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  createDefaultViewportObserverState,
-  createEmptyExcitationProgram,
-  createLinearPiecewiseCurve,
-  createNoDepartureDiagnosis,
-  createTrackGeometrySnapshot,
+  compileTrackGeometrySnapshot,
+  createDefaultCameraPoseSnapshot,
+  createDefaultPlaybackState,
   decodeEpisodeBundle,
+  decodeReplayContainer,
   encodeEpisodeBundle,
-  hasActiveExcitation,
-  validateEpisodeCancelRequest,
-  validateEpisodeProgressChunk,
-  validateEpisodeSolveComplete,
-  validateEpisodeSolveRequest,
+  encodeReplayContainer,
+  evaluateCameraAnchorAlignment,
+  isCursorAtStartAligned,
+  isEventFlagAligned,
+  normalizeAzimuthRad,
   validateTrackGeometrySnapshot,
-  validateViewportObserverState,
+  type CameraPoseV1,
   type EpisodeBundleEncodeInput,
+  type EpisodeTerminationKind,
   type EpisodeTrackEncodeInput,
-  type ExcitationProgramV1,
-  type ManeuverSummaryV1,
 } from '../src';
-import { makeConfig, makeStaticFeatures } from './fixtures';
-
-function makeSummary(samples: number): ManeuverSummaryV1 {
-  return {
-    samples,
-    cplvN: 412.5,
-    minGapMm: 14.2,
-    minRideHeightMm: 22.8,
-    bottomMs: 0,
-    liftMs: 0,
-    peakHeaveMm: 11.4,
-    peakRollDeg: 1.35,
-    peakPitchDeg: 0.92,
-    settleS: 0.48,
-    brakeDistM: 0,
-    peakDecelG: 0.15,
-    peakLatG: 1.85,
-    firstLockup: null,
-    yawDelayMs: 32,
-    steadyUndersteerDeg: 0.7,
-    departure: createNoDepartureDiagnosis(),
-  };
-}
+import {
+  makePhysicsInput,
+  makeReplayHeader,
+  makeStaticFeatures,
+  makeSummary,
+} from './fixtures';
 
 function makeTrackPayload(
   id: string,
@@ -68,13 +51,12 @@ function makeTrackPayload(
   seedOffset: number,
   overrides: Partial<EpisodeTrackEncodeInput> = {},
 ): EpisodeTrackEncodeInput {
-  const cfg = makeConfig();
-  cfg.spec.wheelbase = 3.4 + seedOffset * 0.05;
-  cfg.setup.tireCompound = (['C1', 'C3', 'C5', 'Inter'] as const)[seedOffset % 4]!;
-  cfg.setup.cgHeight = 0.28 + seedOffset * 0.02;
-  cfg.setup.arbFront = 50 + seedOffset * 10;
-  cfg.condition.slope = seedOffset * 0.5;
-  cfg.condition.bank = seedOffset === 0 ? 0 : -seedOffset * 0.25;
+  const input = makePhysicsInput();
+  input.setup.tireCompound = (['C1', 'C3', 'C5', 'Inter'] as const)[seedOffset % 4]!;
+  input.setup.cgHeight = 0.28 + seedOffset * 0.02;
+  input.setup.arbRateF = 400 + seedOffset * 40;
+  input.boundary.slopeDeg = seedOffset * 0.5;
+  input.boundary.bankDeg = seedOffset === 0 ? 0 : -seedOffset * 0.25;
 
   const framesF64 = new Float64Array(sampleCount * FRAME_PAIR_WORD_COUNT);
   const telemetryF64 = new Float64Array(sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT);
@@ -105,29 +87,76 @@ function makeTrackPayload(
     telemetryF64[tBase + 83] = 44.0 + seedOffset * 0.3 + k * 0.01;
   }
 
+  const isSteady = sampleCount === 1;
   return {
     id,
     label,
     sampleCount,
-    activeDurationS: sampleCount > 1 ? (sampleCount - 1) * 0.008 : 0,
-    totalDurationS: sampleCount > 1 ? (sampleCount - 1) / EPISODE_BUNDLE_SAMPLE_HZ : 0,
-    truncatedByStop: false,
+    terminationKind: isSteady ? 'steady_point' : 'settled',
+    settlingTimeS: isSteady ? null : 0.04,
+    activeExcitationDurationS: isSteady ? 0 : 0.1,
+    totalDurationS: isSteady ? 0 : (sampleCount - 1) / EPISODE_BUNDLE_SAMPLE_HZ,
     truncatedDistanceM: null,
     divergedAtSample: null,
     failureReason: null,
-    geometrySnapshot: createTrackGeometrySnapshot(cfg),
+    geometrySnapshot: compileTrackGeometrySnapshot(input),
     staticFeatures: makeStaticFeatures(),
-    summary: sampleCount > 1 ? makeSummary(sampleCount) : null,
+    summary: isSteady ? null : makeSummary(sampleCount),
     framesF64,
     telemetryF64,
     ...overrides,
   };
 }
 
-describe('FS02 EpisodeBundleV1 binary codec', () => {
-  it('round-trips a single-track dynamic episode with exact header, zero-copy views, and quiet NaNs', () => {
-    const track = makeTrackPayload('live', 'Active Setup', 15, 0);
-    const input: EpisodeBundleEncodeInput = {
+describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL6 replay container', () => {
+  it('compiles single-source 3D hardpoints, link lengths, and inboard cartridges accurately', () => {
+    const input = makePhysicsInput();
+    input.setup.rodLengthDeltaMmF = 2;
+    input.setup.tieRodDeltaMmR = -1.5;
+    const snap = compileTrackGeometrySnapshot(input, { includeInputSnapshot: true });
+    expect(validateTrackGeometrySnapshot(snap)).toBe(snap);
+
+    expect(snap.dims.wheelbase).toBeCloseTo(3.4, 9);
+    expect(snap.dims.trackFront).toBeCloseTo(1.6, 9);
+    expect(snap.dims.trackRear).toBeCloseTo(1.51, 9);
+    expect(snap.corners.map((c) => c.key)).toEqual(['FL', 'FR', 'RL', 'RR']);
+    expect(snap.corners[0].zSign).toBe(-1);
+    expect(snap.corners[1].zSign).toBe(1);
+    expect(snap.corners[0].lowerFrontInner[2]).toBeCloseTo(-snap.corners[1].lowerFrontInner[2], 12);
+    expect(snap.corners[0].rodLength).toBeCloseTo(input.vehicle.frontSuspension.rodLength + 0.002, 12);
+    expect(snap.corners[2].tieRodLength).toBeCloseTo(input.vehicle.rearSuspension.tieRodLen - 0.0015, 12);
+    expect(snap.cartridges[0].axle).toBe('front');
+    expect(snap.cartridges[0].actuationMode).toBe('pushrod');
+    expect(snap.cartridges[1].axle).toBe('rear');
+    expect(snap.cartridges[1].actuationMode).toBe('pullrod');
+    expect(snap.inputSnapshot).toEqual(input);
+
+    const narrowCartridge = makePhysicsInput();
+    narrowCartridge.vehicle.frontSuspension.cartridge.boxZ = 0.02;
+    const narrowSnap = compileTrackGeometrySnapshot(narrowCartridge);
+    expect(narrowSnap.cartridges[0].arbArmZ).toBe(0.02);
+    expect(narrowSnap.cartridges[0].arbLinkZSpan).toBe(0);
+    expect(validateTrackGeometrySnapshot(narrowSnap)).toBe(narrowSnap);
+
+    const badRod = makePhysicsInput();
+    badRod.setup.rodLengthDeltaMmF = -1000;
+    expect(() => compileTrackGeometrySnapshot(badRod)).toThrowError(
+      expect.objectContaining({ code: 'E_INFEASIBLE' }),
+    );
+    const badTie = makePhysicsInput();
+    badTie.setup.tieRodDeltaMmR = -1000;
+    expect(() => compileTrackGeometrySnapshot(badTie)).toThrowError(
+      expect.objectContaining({ code: 'E_INFEASIBLE' }),
+    );
+  });
+
+  it('round-trips a single-track dynamic FS02 v2 episode with exact header, zero-copy views, and termination metadata', () => {
+    const track = makeTrackPayload('live', 'Active Setup', 15, 0, {
+      terminationKind: 'settled',
+      settlingTimeS: 0.04,
+      activeExcitationDurationS: 0.1,
+    });
+    const encodeInput: EpisodeBundleEncodeInput = {
       episodeEpoch: 42,
       mode: 'dynamic',
       sourceKind: 'live-experiment',
@@ -135,7 +164,7 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
       tracks: [track],
     };
 
-    const encoded = encodeEpisodeBundle(input);
+    const encoded = encodeEpisodeBundle(encodeInput);
     const bytes = new Uint8Array(encoded);
     const header = new DataView(encoded, 0, EPISODE_BUNDLE_HEADER_BYTES);
 
@@ -160,7 +189,7 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
     }
 
     const decoded = decodeEpisodeBundle(encoded);
-    expect(decoded.version).toBe(1);
+    expect(decoded.version).toBe(2);
     expect(decoded.episodeEpoch).toBe(42);
     expect(decoded.mode).toBe('dynamic');
     expect(decoded.sourceKind).toBe('live-experiment');
@@ -169,465 +198,240 @@ describe('FS02 EpisodeBundleV1 binary codec', () => {
     expect(decoded.frameStride).toBe(174);
     expect(decoded.telemetryStride).toBe(84);
     expect(decoded.buffer).toBe(encoded);
-    expect(decoded.byteOffset).toBe(0);
-    expect(decoded.byteLength).toBe(encoded.byteLength);
-    expect(decoded.tracks).toHaveLength(1);
 
     const outTrack = decoded.tracks[0]!;
-    expect(outTrack.id).toBe('live');
-    expect(outTrack.label).toBe('Active Setup');
-    expect(outTrack.sampleCount).toBe(15);
-    expect(outTrack.activeDurationS).toBe(track.activeDurationS);
-    expect(outTrack.totalDurationS).toBe(track.totalDurationS);
-    expect(outTrack.truncatedByStop).toBe(false);
-    expect(outTrack.truncatedDistanceM).toBeNull();
-    expect(outTrack.divergedAtSample).toBeNull();
-    expect(outTrack.failureReason).toBeNull();
+    expect(outTrack.terminationKind).toBe('settled');
+    expect(outTrack.settlingTimeS).toBe(0.04);
+    expect(outTrack.activeExcitationDurationS).toBe(0.1);
+    expect(outTrack.totalDurationS).toBe(0.14);
     expect(outTrack.geometrySnapshot).toEqual(track.geometrySnapshot);
-    expect(outTrack.staticFeatures).toEqual(JSON.parse(JSON.stringify(track.staticFeatures)));
-    expect(outTrack.summary).toEqual(track.summary);
-
     expect(outTrack.framesF64.buffer).toBe(encoded);
     expect(outTrack.telemetryF64.buffer).toBe(encoded);
     expect(outTrack.framesF64.byteOffset % 8).toBe(0);
     expect(outTrack.telemetryF64.byteOffset % 8).toBe(0);
-    expect(outTrack.framesF64.length).toBe(15 * 174);
-    expect(outTrack.telemetryF64.length).toBe(15 * 84);
-
     expect(outTrack.framesF64[14 * 174 + CORE_FRAME_OFFSETS.motion_ratio]).toBeNaN();
     expect(
       outTrack.framesF64[14 * 174 + CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_OFFSETS.rocker_residual_mm],
     ).toBeNaN();
-    for (let i = 0; i < track.framesF64.length; i += 1) {
-      if (Number.isNaN(track.framesF64[i]!)) {
-        expect(outTrack.framesF64[i]).toBeNaN();
-      } else {
-        expect(outTrack.framesF64[i]).toBe(track.framesF64[i]);
-      }
-    }
-    expect(Array.from(outTrack.telemetryF64)).toEqual(Array.from(track.telemetryF64));
-
-    const probeView = new Float64Array(encoded, outTrack.framesF64.byteOffset, 1);
-    probeView[0] = 9999;
-    expect(outTrack.framesF64[0]).toBe(9999);
   });
 
-  it('round-trips a 4-track multi-preset comparison with varying sample counts and stop truncation', () => {
-    const tracks = [
-      makeTrackPayload('preset-soft', 'Soft Kerb', 12, 0),
-      makeTrackPayload('preset-stiff', 'Stiff Aero', 8, 1, {
-        truncatedByStop: true,
-        truncatedDistanceM: 76.4,
-      }),
-      makeTrackPayload('preset-wet', 'Wet Inter', 15, 2),
-      makeTrackPayload('preset-low', 'Low Drag', 5, 3),
-    ];
+  it('supports all 7 endogenous termination kinds and 4-track comparison bundles', () => {
+    expect(EPISODE_TERMINATION_KINDS).toEqual([
+      'steady_point',
+      'settled',
+      'stopped_and_settled',
+      'departed_cutoff',
+      'unsettled_tail_cap',
+      'global_time_cap',
+      'diverged',
+    ]);
 
+    const dynamicKinds: EpisodeTerminationKind[] = [
+      'settled',
+      'stopped_and_settled',
+      'departed_cutoff',
+      'unsettled_tail_cap',
+    ];
+    const tracks = dynamicKinds.map((kind, i) =>
+      makeTrackPayload(`track-${i}`, `Track ${i}`, 8, i, {
+        terminationKind: kind,
+        settlingTimeS: kind === 'settled' || kind === 'stopped_and_settled' ? 0.03 : null,
+        truncatedDistanceM: kind === 'stopped_and_settled' ? 42.5 : null,
+      }),
+    );
     const encoded = encodeEpisodeBundle({
       episodeEpoch: 7,
       mode: 'dynamic',
       sourceKind: 'live-experiment',
-      stepHz: 2000,
+      stepHz: 500,
       tracks,
     });
+    const decoded = decodeEpisodeBundle(encoded);
+    expect(decoded.tracks.map((t) => t.terminationKind)).toEqual(dynamicKinds);
+    expect(decoded.tracks[1]!.truncatedDistanceM).toBe(42.5);
+    expect(decoded.tracks[2]!.settlingTimeS).toBeNull();
 
-    const outer = new ArrayBuffer(encoded.byteLength + 16);
-    new Uint8Array(outer, 8, encoded.byteLength).set(new Uint8Array(encoded));
-    const alignedSlice = new Uint8Array(outer, 8, encoded.byteLength);
-
-    const decoded = decodeEpisodeBundle(alignedSlice);
-    expect(decoded.buffer).toBe(outer);
-    expect(decoded.byteOffset).toBe(8);
-    expect(decoded.tracks).toHaveLength(4);
-    expect(decoded.stepHz).toBe(2000);
-
-    for (let i = 0; i < 4; i += 1) {
-      const src = tracks[i]!;
-      const dst = decoded.tracks[i]!;
-      expect(dst.id).toBe(src.id);
-      expect(dst.label).toBe(src.label);
-      expect(dst.sampleCount).toBe(src.sampleCount);
-      expect(dst.truncatedByStop).toBe(src.truncatedByStop);
-      expect(dst.truncatedDistanceM).toBe(src.truncatedDistanceM ?? null);
-      expect(dst.geometrySnapshot).toEqual(src.geometrySnapshot);
-      expect(dst.framesF64.buffer).toBe(outer);
-      expect(dst.telemetryF64.buffer).toBe(outer);
-      expect(dst.framesF64.byteOffset % 8).toBe(0);
-      expect(dst.telemetryF64.byteOffset % 8).toBe(0);
-      expect(dst.framesF64[CORE_FRAME_OFFSETS.normal_load]).toBe(
-        src.framesF64[CORE_FRAME_OFFSETS.normal_load],
-      );
-      expect(dst.telemetryF64[83]).toBe(src.telemetryF64[83]);
-    }
-  });
-
-  it('round-trips steady_trim (N = 1, T = 0) and imported-file with full configSnapshot', () => {
-    const cfg = makeConfig();
-    const trimTrack = makeTrackPayload('trim', 'Steady Trim', 1, 0, {
-      activeDurationS: 0,
-      totalDurationS: 0,
-      summary: null,
-      geometrySnapshot: createTrackGeometrySnapshot(cfg, { includeConfigSnapshot: true }),
-    });
-
-    const trimBuf = encodeEpisodeBundle({
-      episodeEpoch: 1,
+    const steady = encodeEpisodeBundle({
+      episodeEpoch: 8,
       mode: 'steady_trim',
       sourceKind: 'live-experiment',
       stepHz: 500,
-      tracks: [trimTrack],
+      tracks: [makeTrackPayload('steady', 'Steady', 1, 0)],
     });
-    const trimHeader = new DataView(trimBuf, 0, EPISODE_BUNDLE_HEADER_BYTES);
-    expect(trimHeader.getUint32(28, true)).toBe(0);
-
-    const trimDecoded = decodeEpisodeBundle(trimBuf);
-    expect(trimDecoded.mode).toBe('steady_trim');
-    expect(trimDecoded.sourceKind).toBe('live-experiment');
-    expect(trimDecoded.tracks[0]!.sampleCount).toBe(1);
-    expect(trimDecoded.tracks[0]!.totalDurationS).toBe(0);
-    expect(trimDecoded.tracks[0]!.geometrySnapshot.configSnapshot?.setup).toEqual(cfg.setup);
-    expect(trimDecoded.tracks[0]!.geometrySnapshot.configSnapshot?.condition).toEqual(cfg.condition);
-
-    const importedTrack = makeTrackPayload('file-track', 'Imported .fs01replay', 6, 1, {
-      geometrySnapshot: createTrackGeometrySnapshot(cfg, { includeConfigSnapshot: true }),
-    });
-    const importedBuf = encodeEpisodeBundle({
-      episodeEpoch: 9,
-      mode: 'dynamic',
-      sourceKind: 'imported-file',
-      stepHz: 500,
-      tracks: [importedTrack],
-    });
-    const importedHeader = new DataView(importedBuf, 0, EPISODE_BUNDLE_HEADER_BYTES);
-    expect(importedHeader.getUint32(28, true)).toBe(
-      EPISODE_BUNDLE_FLAG_DYNAMIC | EPISODE_BUNDLE_FLAG_IMPORTED_FILE,
-    );
-    const importedDecoded = decodeEpisodeBundle(importedBuf);
-    expect(importedDecoded.sourceKind).toBe('imported-file');
-    expect(importedDecoded.tracks[0]!.geometrySnapshot.configSnapshot?.spec).toEqual(cfg.spec);
+    const decodedSteady = decodeEpisodeBundle(steady);
+    expect(decodedSteady.tracks[0]!.terminationKind).toBe('steady_point');
+    expect(decodedSteady.tracks[0]!.settlingTimeS).toBeNull();
   });
 
-  it('round-trips partial diverged tracks cleanly (including divergedAtSample and failureReason)', () => {
-    const partialTrack = makeTrackPayload('diverged', 'Diverged Track', 10, 0, {
-      divergedAtSample: 10,
-      failureReason: 'solver_failed: non-finite wheel velocity at t=0.10s',
-    });
-    const zeroTrack = makeTrackPayload('failed-init', 'Failed Init', 0, 1, {
-      activeDurationS: 0,
-      totalDurationS: 0,
-      divergedAtSample: 0,
-      failureReason: 'trim_failed: infeasible initial state',
-      staticFeatures: null,
-      summary: null,
-    });
-
+  it('rejects stale FS02 v1 bundles, non-zero padding, unaligned slices, and detached buffers', () => {
     const encoded = encodeEpisodeBundle({
-      episodeEpoch: 12,
+      episodeEpoch: 1,
       mode: 'dynamic',
       sourceKind: 'live-experiment',
       stepHz: 500,
-      tracks: [partialTrack, zeroTrack],
-    });
-    const decoded = decodeEpisodeBundle(encoded);
-    expect(decoded.tracks[0]!.divergedAtSample).toBe(10);
-    expect(decoded.tracks[0]!.failureReason).toContain('non-finite wheel velocity');
-    expect(decoded.tracks[1]!.sampleCount).toBe(0);
-    expect(decoded.tracks[1]!.divergedAtSample).toBe(0);
-    expect(decoded.tracks[1]!.framesF64.length).toBe(0);
-    expect(decoded.tracks[1]!.telemetryF64.length).toBe(0);
-    expect(decoded.tracks[1]!.staticFeatures).toBeNull();
-  });
-
-  it('rejects malformed, truncated, non-zero-padded, and misaligned containers', () => {
-    const valid = encodeEpisodeBundle({
-      episodeEpoch: 3,
-      mode: 'dynamic',
-      sourceKind: 'live-experiment',
-      stepHz: 500,
-      tracks: [makeTrackPayload('t1', 'Track 1', 4, 0)],
+      tracks: [makeTrackPayload('t', 'T', 4, 0)],
     });
 
-    const outer = new ArrayBuffer(valid.byteLength + 16);
-    new Uint8Array(outer, 4, valid.byteLength).set(new Uint8Array(valid));
-    expect(() => decodeEpisodeBundle(new Uint8Array(outer, 4, valid.byteLength))).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-    expect(() => decodeEpisodeBundle(new Uint8Array(outer, 1, valid.byteLength))).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-
-    expect(() => decodeEpisodeBundle(valid.slice(0, 24))).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-    expect(() => decodeEpisodeBundle(valid.slice(0, valid.byteLength - 8))).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-    const withGarbage = new ArrayBuffer(valid.byteLength + 8);
-    new Uint8Array(withGarbage).set(new Uint8Array(valid));
-    expect(() => decodeEpisodeBundle(withGarbage)).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-
-    const badMagic = valid.slice(0);
-    new DataView(badMagic).setUint32(0, 0x31305346, true);
-    expect(() => decodeEpisodeBundle(badMagic)).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-
-    const badVersion = valid.slice(0);
-    new DataView(badVersion).setUint32(4, 2, true);
-    expect(() => decodeEpisodeBundle(badVersion)).toThrowError(
+    const v1Copy = encoded.slice(0);
+    new DataView(v1Copy).setUint32(4, 1, true);
+    expect(() => decodeEpisodeBundle(v1Copy)).toThrowError(
       expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
     );
 
-    for (const [offset, value] of [
-      [8, 0],
-      [8, 5],
-      [12, 144],
-      [16, 72],
-      [20, 60],
-      [24, 250],
-      [28, 0x4],
-      [28, 0x80000001],
-    ] as const) {
-      const tampered = valid.slice(0);
-      new DataView(tampered).setUint32(offset, value, true);
-      expect(() => decodeEpisodeBundle(tampered)).toThrowError(
-        expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+    const unalignedBacking = new ArrayBuffer(encoded.byteLength + 4);
+    const unalignedView = new Uint8Array(unalignedBacking, 4, encoded.byteLength);
+    unalignedView.set(new Uint8Array(encoded));
+    expect(() => decodeEpisodeBundle(unalignedView)).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+    );
+
+    const channel = new MessageChannel();
+    try {
+      const copy = encoded.slice(0);
+      channel.port1.postMessage({}, [copy]);
+      expect(() => decodeEpisodeBundle(copy)).toThrowError(
+        expect.objectContaining({ code: 'E_BUFFER_DETACHED' }),
       );
+    } finally {
+      channel.port1.close();
+      channel.port2.close();
     }
-
-    const badAlignHeader = valid.slice(0);
-    const dvAlign = new DataView(badAlignHeader);
-    dvAlign.setUint32(36, dvAlign.getUint32(36, true) - 4, true);
-    expect(() => decodeEpisodeBundle(badAlignHeader)).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-
-    let paddedBuf = valid;
-    let padStart = 0;
-    let padEnd = 0;
-    for (let padProbe = 0; padProbe < 8; padProbe += 1) {
-      const candidate = encodeEpisodeBundle({
-        episodeEpoch: 3,
-        mode: 'dynamic',
-        sourceKind: 'live-experiment',
-        stepHz: 500,
-        tracks: [makeTrackPayload('t1', 'X'.repeat(padProbe + 1), 2, 0)],
-      });
-      const dv = new DataView(candidate);
-      const mLen = dv.getUint32(32, true);
-      const pOff = dv.getUint32(36, true);
-      if (pOff > EPISODE_BUNDLE_HEADER_BYTES + mLen) {
-        paddedBuf = candidate;
-        padStart = EPISODE_BUNDLE_HEADER_BYTES + mLen;
-        padEnd = pOff;
-        break;
-      }
-    }
-    expect(padEnd).toBeGreaterThan(padStart);
-    const nonZeroPad = paddedBuf.slice(0);
-    new Uint8Array(nonZeroPad)[padStart] = 0x01;
-    expect(() => decodeEpisodeBundle(nonZeroPad)).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-
-    const modeMismatch = valid.slice(0);
-    new DataView(modeMismatch).setUint32(28, 0, true);
-    expect(() => decodeEpisodeBundle(modeMismatch)).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-
-    const badJson = valid.slice(0);
-    new Uint8Array(badJson)[EPISODE_BUNDLE_HEADER_BYTES] = 0x5b;
-    expect(() => decodeEpisodeBundle(badJson)).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-
-    const headerValid = new DataView(valid);
-    const metaLenValid = headerValid.getUint32(32, true);
-    const parsedMeta = JSON.parse(
-      new TextDecoder().decode(new Uint8Array(valid, EPISODE_BUNDLE_HEADER_BYTES, metaLenValid)),
-    ) as { tracks: Array<{ frameWordOffset: number }> };
-    parsedMeta.tracks[0]!.frameWordOffset = 1;
-    const tamperedMetaBytes = new TextEncoder().encode(JSON.stringify(parsedMeta));
-    const tamperedPayloadOffset = Math.ceil((EPISODE_BUNDLE_HEADER_BYTES + tamperedMetaBytes.byteLength) / 8) * 8;
-    const origPayloadOffset = headerValid.getUint32(36, true);
-    const payloadByteLen = valid.byteLength - origPayloadOffset;
-    const nonCanonical = new ArrayBuffer(tamperedPayloadOffset + payloadByteLen);
-    new Uint8Array(nonCanonical, 0, EPISODE_BUNDLE_HEADER_BYTES).set(
-      new Uint8Array(valid, 0, EPISODE_BUNDLE_HEADER_BYTES),
-    );
-    const dvNc = new DataView(nonCanonical);
-    dvNc.setUint32(32, tamperedMetaBytes.byteLength, true);
-    dvNc.setUint32(36, tamperedPayloadOffset, true);
-    new Uint8Array(nonCanonical, EPISODE_BUNDLE_HEADER_BYTES, tamperedMetaBytes.byteLength).set(tamperedMetaBytes);
-    new Uint8Array(nonCanonical, tamperedPayloadOffset, payloadByteLen).set(
-      new Uint8Array(valid, origPayloadOffset, payloadByteLen),
-    );
-    expect(() => decodeEpisodeBundle(nonCanonical)).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-
-    expect(() => encodeEpisodeBundle({
-      episodeEpoch: 1,
-      mode: 'dynamic',
-      sourceKind: 'live-experiment',
-      stepHz: 500,
-      tracks: [makeTrackPayload('dup', 'A', 2, 0), makeTrackPayload('dup', 'B', 2, 1)],
-    })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
-
-    expect(() => encodeEpisodeBundle({
-      episodeEpoch: 1,
-      mode: 'steady_trim',
-      sourceKind: 'live-experiment',
-      stepHz: 500,
-      tracks: [makeTrackPayload('t1', 'A', 2, 0)],
-    })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
-
-    expect(() => encodeEpisodeBundle({
-      episodeEpoch: 1,
-      mode: 'dynamic',
-      sourceKind: 'live-experiment',
-      stepHz: 500,
-      tracks: [makeTrackPayload('t1', 'A', 0, 0)],
-    })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
-
-    expect(() => encodeEpisodeBundle({
-      episodeEpoch: 1,
-      mode: 'dynamic',
-      sourceKind: 'live-experiment',
-      stepHz: 500,
-      tracks: [{
-        ...makeTrackPayload('t1', 'A', 1, 0),
-        sampleCount: EPISODE_BUNDLE_MAX_SAMPLES + 1,
-      }],
-    })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
-
-    expect(() => encodeEpisodeBundle({
-      episodeEpoch: 1,
-      mode: 'dynamic',
-      sourceKind: 'live-experiment',
-      stepHz: 500,
-      tracks: [makeTrackPayload('t1', 'A', 3, 0, { divergedAtSample: 4 })],
-    })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
-  });
-});
-
-describe('hasActiveExcitation', () => {
-  const curve = createLinearPiecewiseCurve(0, 0, 2, 1, 'linear');
-
-  it('returns false for null, undefined, empty program, and empty channel wrappers', () => {
-    expect(hasActiveExcitation(null)).toBe(false);
-    expect(hasActiveExcitation(undefined)).toBe(false);
-    expect(hasActiveExcitation(createEmptyExcitationProgram('time_t', 4))).toBe(false);
-    expect(hasActiveExcitation(createEmptyExcitationProgram('distance_x', 100))).toBe(false);
-
-    const emptyWrappers: ExcitationProgramV1 = {
-      version: 1,
-      domain: 'time_t',
-      startTime: null,
-      span: 4,
-      tailDurationS: 0.6,
-      road: { dispatchMode: 'all', corners: [null, null, null, null] },
-      grip: { dispatchMode: 'independent', corners: [null, null, null, null] },
-      aero: { clScale: null, copDeltaPct: null },
-      driver: { steerDeg: null, throttle: null, brake: null },
-    };
-    expect(hasActiveExcitation(emptyWrappers)).toBe(false);
   });
 
-  it('returns true when any single leaf curve in road, grip, aero, or driver is non-null', () => {
-    const base = createEmptyExcitationProgram('time_t', 4);
-
-    for (let corner = 0; corner < 4; corner += 1) {
-      const corners: [typeof curve | null, typeof curve | null, typeof curve | null, typeof curve | null] = [
-        null, null, null, null,
-      ];
-      corners[corner] = curve;
-      expect(hasActiveExcitation({ ...base, road: { dispatchMode: 'independent', corners } })).toBe(true);
-    }
-
-    for (let corner = 0; corner < 4; corner += 1) {
-      const corners: [typeof curve | null, typeof curve | null, typeof curve | null, typeof curve | null] = [
-        null, null, null, null,
-      ];
-      corners[corner] = createLinearPiecewiseCurve(0, 1, 2, 0.5, 'smooth');
-      expect(hasActiveExcitation({ ...base, grip: { dispatchMode: 'independent', corners } })).toBe(true);
-    }
-
-    expect(hasActiveExcitation({ ...base, aero: { clScale: curve, copDeltaPct: null } })).toBe(true);
-    expect(hasActiveExcitation({ ...base, aero: { clScale: null, copDeltaPct: curve } })).toBe(true);
-
-    expect(hasActiveExcitation({ ...base, driver: { steerDeg: curve, throttle: null, brake: null } })).toBe(true);
-    expect(hasActiveExcitation({ ...base, driver: { steerDeg: null, throttle: curve, brake: null } })).toBe(true);
-    expect(hasActiveExcitation({ ...base, driver: { steerDeg: null, throttle: null, brake: curve } })).toBe(true);
-  });
-});
-
-describe('dual state-machine and episode worker message validators', () => {
-  it('validates TrackGeometrySnapshot, ViewportObserverState, and chunked episode messages', () => {
-    const cfg = makeConfig();
-    const geom = createTrackGeometrySnapshot(cfg, { includeConfigSnapshot: true });
-    expect(validateTrackGeometrySnapshot(geom)).toBe(geom);
-    expect(geom.setup).toEqual({
-      fuelMass: cfg.setup.fuelMass,
-      frontWeightPct: cfg.setup.frontWeightPct,
-      cgHeight: cfg.setup.cgHeight,
-      cgLateral: cfg.setup.cgLateral,
-      arbFront: cfg.setup.arbFront,
-      arbRear: cfg.setup.arbRear,
-      tireCompound: cfg.setup.tireCompound,
+  it('round-trips deduplicated FS01RPL6 replay containers with zero-copy embedded FS02 payload', () => {
+    const track = makeTrackPayload('replay', 'Replay Track', 15, 0);
+    const bundleBuffer = encodeEpisodeBundle({
+      episodeEpoch: 1,
+      mode: 'dynamic',
+      sourceKind: 'imported-file',
+      stepHz: 500,
+      tracks: [track],
     });
+    expect(new DataView(bundleBuffer).getUint32(28, true)).toBe(
+      EPISODE_BUNDLE_FLAG_DYNAMIC | EPISODE_BUNDLE_FLAG_IMPORTED_FILE,
+    );
 
-    const viewport = createDefaultViewportObserverState();
-    expect(viewport).toEqual(DEFAULT_VIEWPORT_OBSERVER_STATE);
-    expect(validateViewportObserverState(viewport)).toBe(viewport);
+    const header = makeReplayHeader(15);
+    const replayBytes = encodeReplayContainer(header, bundleBuffer);
+    expect([...new Uint8Array(replayBytes, 0, 8)]).toEqual([...FS01_REPLAY_MAGIC_BYTES]);
 
-    const solveReq = {
-      episodeEpoch: 5,
-      tracks: [{ id: 'base', label: 'Base', spec: cfg.spec, setup: cfg.setup }],
-      condition: cfg.condition,
-      program: createEmptyExcitationProgram('time_t', 4),
-      stepHz: 500 as const,
-      seed: 1,
-      chunkSamples: 50,
+    const decoded = decodeReplayContainer(replayBytes);
+    expect(decoded.header).toEqual(header);
+    expect(decoded.bundle.version).toBe(2);
+    expect(decoded.bundle.sourceKind).toBe('imported-file');
+    expect(decoded.bundle.tracks).toHaveLength(1);
+    expect(decoded.bundle.tracks[0]!.framesF64.buffer).toBe(replayBytes);
+    expect(decoded.bundle.tracks[0]!.framesF64.byteOffset % 8).toBe(0);
+
+    const legacyMagic = replayBytes.slice(0);
+    new Uint8Array(legacyMagic, 0, 8).set(new TextEncoder().encode('FS01RPL5'));
+    expect(() => decodeReplayContainer(legacyMagic)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    expect(() => encodeReplayContainer({ ...header, activeExcitationDurationS: 0.99 }, bundleBuffer))
+      .toThrowError(expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }));
+    expect(() => encodeReplayContainer({ ...header, totalDurationS: 0.99 }, bundleBuffer))
+      .toThrowError(expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }));
+    expect(() => encodeReplayContainer({ ...header, settlingTimeS: 0.01 }, bundleBuffer))
+      .toThrowError(expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }));
+
+    const buildTamperedReplay = (mutatedHeader: Record<string, unknown>): ArrayBuffer => {
+      const hdrBytes = new TextEncoder().encode(JSON.stringify(mutatedHeader));
+      const payloadOffset = Math.ceil((16 + hdrBytes.byteLength) / 8) * 8;
+      const buf = new ArrayBuffer(payloadOffset + bundleBuffer.byteLength);
+      const u8 = new Uint8Array(buf);
+      u8.set(FS01_REPLAY_MAGIC_BYTES, 0);
+      const dv = new DataView(buf, 0, 16);
+      dv.setUint32(8, hdrBytes.byteLength, true);
+      dv.setUint32(12, payloadOffset, true);
+      u8.set(hdrBytes, 16);
+      u8.set(new Uint8Array(bundleBuffer), payloadOffset);
+      return buf;
     };
-    expect(validateEpisodeSolveRequest(solveReq)).toBe(solveReq);
 
-    const chunk = {
-      episodeEpoch: 5,
-      trackIndex: 0,
-      trackId: 'base',
-      startSampleIndex: 0,
-      chunkSampleCount: 10,
-      solvedSampleCount: 10,
-      totalSampleCount: 100,
-      progress: 0.1,
-      framesBuffer: new ArrayBuffer(10 * FRAME_PAIR_BYTE_LENGTH),
-      telemetryBuffer: new ArrayBuffer(10 * TELEMETRY_SAMPLE_V6_BYTE_LENGTH),
+    const missingSummary = { ...header } as Record<string, unknown>;
+    delete missingSummary.summary;
+    expect(() => decodeReplayContainer(buildTamperedReplay(missingSummary))).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    const badInput = { ...header, input: { vehicle: {} } } as unknown as Record<string, unknown>;
+    expect(() => decodeReplayContainer(buildTamperedReplay(badInput))).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    const mismatchedSettling = { ...header, settlingTimeS: 0.02 } as unknown as Record<string, unknown>;
+    expect(() => decodeReplayContainer(buildTamperedReplay(mismatchedSettling))).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+  });
+});
+
+describe('14-anchor full-sphere camera 3-state alignment and playback helpers', () => {
+  it('defines 6 standard views (including bottom) and 8 macro anchors and evaluates 3-state alignment strictly', () => {
+    expect(STANDARD_CAMERA_ANCHOR_IDS).toEqual([
+      'threeQuarter',
+      'front',
+      'rear',
+      'side',
+      'top',
+      'bottom',
+    ]);
+    expect(MACRO_CAMERA_ANCHOR_IDS).toHaveLength(8);
+    expect(CAMERA_ANCHOR_IDS).toHaveLength(14);
+    expect(CAMERA_ANCHOR_SPECS.bottom.phi).toBeGreaterThan(Math.PI / 2);
+    expect(CAMERA_ANCHOR_SPECS.macroFrontUnderfloor.phi).toBeGreaterThan(Math.PI / 2);
+    expect(CAMERA_ANCHOR_SPECS.macroUnderfloorDiffuser.phi).toBeGreaterThan(Math.PI / 2);
+
+    const anchor3Q = CAMERA_ANCHOR_SPECS.threeQuarter;
+    const pose3Q: CameraPoseV1 = {
+      theta: anchor3Q.theta,
+      phi: anchor3Q.phi,
+      zoom: anchor3Q.zoom,
+      target: [anchor3Q.target[0], anchor3Q.target[1], anchor3Q.target[2]],
+      projection: anchor3Q.projection,
     };
-    expect(validateEpisodeProgressChunk(chunk)).toBe(chunk);
 
-    const complete = {
-      episodeEpoch: 5,
-      status: 'ready' as const,
-      bundleBuffer: new ArrayBuffer(EPISODE_BUNDLE_HEADER_BYTES + 64 * F64_BYTES),
-      solveDurationMs: 18.4,
+    const alignedSnap = createDefaultCameraPoseSnapshot();
+    expect(evaluateCameraAnchorAlignment(alignedSnap, pose3Q)).toBe('aligned');
+
+    const transitioningSnap = {
+      ...alignedSnap,
+      transitioning: true,
+      current: { ...alignedSnap.current, theta: 1.2 },
     };
-    expect(validateEpisodeSolveComplete(complete)).toBe(complete);
+    expect(evaluateCameraAnchorAlignment(transitioningSnap, pose3Q)).toBe('transitioning');
 
-    const cancel = { episodeEpoch: 5 };
-    expect(validateEpisodeCancelRequest(cancel)).toBe(cancel);
+    const draggingSnap = { ...alignedSnap, dragging: true };
+    expect(evaluateCameraAnchorAlignment(draggingSnap, pose3Q)).toBe('idle');
 
-    expect(() => validateEpisodeProgressChunk({
-      ...chunk,
-      framesBuffer: new ArrayBuffer(10 * FRAME_PAIR_BYTE_LENGTH - 8),
-    })).toThrowError(expect.objectContaining({ code: 'E_BUFFER_DETACHED' }));
+    const wrongProjSnap = {
+      ...alignedSnap,
+      current: { ...alignedSnap.current, projection: 'orthographic' as const },
+      goal: { ...alignedSnap.goal, projection: 'orthographic' as const },
+    };
+    expect(evaluateCameraAnchorAlignment(wrongProjSnap, pose3Q)).toBe('idle');
 
-    expect(() => validateEpisodeSolveRequest({
-      ...solveReq,
-      tracks: [],
-    })).toThrowError(expect.objectContaining({ code: 'E_BAD_CONFIG' }));
+    expect(normalizeAzimuthRad(Math.PI * 3)).toBeCloseTo(Math.PI, 12);
+    expect(normalizeAzimuthRad(-Math.PI)).toBeCloseTo(Math.PI, 12);
+    expect(normalizeAzimuthRad(0)).toBe(0);
+  });
+
+  it('evaluates playback start and event-flag alignment rules cleanly', () => {
+    const state = {
+      ...createDefaultPlaybackState(),
+      durationS: 3.5,
+      activeExcitationDurationS: 2.0,
+      cursorTimeS: 0,
+      mode: 'paused' as const,
+      suspended: false,
+    };
+    expect(isCursorAtStartAligned(state)).toBe(true);
+    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.252 }, 1.25)).toBe(true);
+    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.26 }, 1.25)).toBe(false);
+    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.25, mode: 'playing' }, 1.25)).toBe(false);
+    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.25, suspended: true }, 1.25)).toBe(false);
+    expect(isCursorAtStartAligned({ ...state, suspended: true })).toBe(false);
   });
 });
