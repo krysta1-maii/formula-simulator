@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from 'vitest';
-import type { SweepResultV1 } from '@fs01/protocol';
+import type { SweepResult } from '@fs01/protocol';
 import {
   CARPET_METRIC_CATALOG,
   CARPET_METRIC_IDS,
@@ -223,8 +223,8 @@ function createMockCanvas(gl: WebGL2RenderingContext | null): MockCanvasWithEven
 }
 
 describe('CARPET_METRIC_CATALOG & Marching Squares iso-contours', () => {
-  it('exposes all 11 protocol SweepMetric definitions and colormap gradients', () => {
-    expect(CARPET_METRIC_IDS).toHaveLength(11);
+  it('exposes all 12 protocol SweepMetric definitions and colormap gradients', () => {
+    expect(CARPET_METRIC_IDS).toHaveLength(12);
     for (const id of CARPET_METRIC_IDS) {
       const def = CARPET_METRIC_CATALOG[id];
       expect(def.id).toBe(id);
@@ -301,8 +301,8 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     const yValues = Array.from({ length: ny }, (_, i) => 20 + i * 1.5);
     renderer.resize(520, 360, 2);
     renderer.setGridConfig({
-      xAxis: { path: 'setup.wheelRateF', label: '前轮刚度', unit: 'N/mm' },
-      yAxis: { path: 'setup.rideHeightF', label: '前车高', unit: 'mm' },
+      xAxis: { path: 'setup.torsionRateF', label: '前扭杆刚度', unit: 'N·m/rad' },
+      yAxis: { path: 'setup.rodLengthDeltaMmF', label: '前推拉杆螺套微调', unit: 'mm' },
       xValues,
       yValues,
       metricId: 'cplvN',
@@ -366,32 +366,24 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     dispatch('pointerleave', {});
     expect(onHover).toHaveBeenLastCalledWith(null);
 
-    const mockResult: SweepResultV1 = {
+    const mockResult: SweepResult = {
       runId: 'run-1',
       status: 'completed',
       axes: [
-        { path: 'setup.arbFront', start: 10, end: 50, count: 16, values: Array.from({ length: 16 }, (_, i) => 10 + (40 * i) / 15) },
-        { path: 'setup.arbRear', start: 10, end: 50, count: 16, values: Array.from({ length: 16 }, (_, i) => 10 + (40 * i) / 15) },
+        { path: 'setup.arbRateF', start: 200, end: 700, count: 16, values: Array.from({ length: 16 }, (_, i) => 200 + (500 * i) / 15) },
+        { path: 'setup.arbRateR', start: 250, end: 850, count: 16, values: Array.from({ length: 16 }, (_, i) => 250 + (600 * i) / 15) },
       ],
       metrics: [
         { metric: 'cplvN', values: Float64Array.from({ length: 256 }, (_, i) => 100 + i) },
       ],
       cellStatus: new Uint16Array(256),
       cellTrim: [],
-      physicsConfigHash: '0'.repeat(64),
-      experimentConfigHash: '0'.repeat(64),
+      inputHash: '0'.repeat(64),
       sweepRequestHash: '0'.repeat(64),
-      durationS: 6,
       stepHz: 500,
       seed: 1,
-      totalSteps: 3000,
-      activeSteps: 1000,
-      tailSteps: 200,
-      sampleStride: 5,
       completedCount: 256,
       error: null,
-      baseRevisions: { geometryRevision: 1, setupRevision: 1 },
-      baseInputEventSeq: 0,
     };
     renderer.applySweepResult(mockResult);
     renderer.render();
@@ -419,10 +411,10 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
 
     renderer.resize(640, 420, 2);
     renderer.setGridConfig({
-      xAxis: { path: 'setup.wheelRateF' },
-      yAxis: { path: 'setup.wheelRateR' },
-      xValues: Array.from({ length: nx }, (_, i) => 80 + i * 6),
-      yValues: Array.from({ length: ny }, (_, i) => 80 + i * 6),
+      xAxis: { path: 'setup.torsionRateF' },
+      yAxis: { path: 'setup.torsionRateR' },
+      xValues: Array.from({ length: nx }, (_, i) => 1100 + i * 25),
+      yValues: Array.from({ length: ny }, (_, i) => 1300 + i * 25),
       metricId: 'cplvN',
     });
 
@@ -504,10 +496,10 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     const ny = 16;
     renderer.resize(520, 360, 1);
     renderer.setGridConfig({
-      xAxis: { path: 'setup.wheelRateF' },
-      yAxis: { path: 'setup.wheelRateR' },
-      xValues: Array.from({ length: nx }, (_, i) => 100 + i * 5),
-      yValues: Array.from({ length: ny }, (_, i) => 120 + i * 5),
+      xAxis: { path: 'setup.torsionRateF' },
+      yAxis: { path: 'setup.torsionRateR' },
+      xValues: Array.from({ length: nx }, (_, i) => 1100 + i * 50),
+      yValues: Array.from({ length: ny }, (_, i) => 1300 + i * 50),
       metricId: 'cplvN',
     });
     renderer.setCell(0, 0, { cplvN: 10 }, 'ok');
@@ -615,12 +607,12 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     });
     renderer.resize(520, 360, 1);
 
-    const sweepResult: SweepResultV1 = {
+    const sweepResult: SweepResult = {
       runId: 'run-cancel',
       status: 'cancelled',
       axes: [
-        { path: 'setup.arbFront', start: 10, end: 30, count: 2, values: [10, 30] },
-        { path: 'setup.arbRear', start: 10, end: 30, count: 2, values: [10, 30] },
+        { path: 'setup.arbRateF', start: 250, end: 650, count: 2, values: [250, 650] },
+        { path: 'setup.arbRateR', start: 300, end: 750, count: 2, values: [300, 750] },
       ],
       metrics: [
         { metric: 'cplvN', values: new Float64Array([100, 200, Number.NaN, Number.NaN]) },
@@ -628,20 +620,12 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
       ],
       cellStatus: new Uint16Array([0, 0, 3, 1]),
       cellTrim: [],
-      physicsConfigHash: '0'.repeat(64),
-      experimentConfigHash: '0'.repeat(64),
+      inputHash: '0'.repeat(64),
       sweepRequestHash: '0'.repeat(64),
-      durationS: 2,
       stepHz: 500,
       seed: 1,
-      totalSteps: 1000,
-      activeSteps: 500,
-      tailSteps: 100,
-      sampleStride: 5,
       completedCount: 4,
       error: null,
-      baseRevisions: { geometryRevision: 1, setupRevision: 1 },
-      baseInputEventSeq: 0,
     };
     vpEvents.length = 0;
     renderer.applySweepResult(sweepResult);
@@ -677,8 +661,8 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     const nDense = 64;
     const denseVals = Array.from({ length: nDense }, (_, i) => i);
     renderer.setGridConfig({
-      xAxis: { path: 'setup.wheelRateF' },
-      yAxis: { path: 'setup.wheelRateR' },
+      xAxis: { path: 'setup.torsionRateF' },
+      yAxis: { path: 'setup.torsionRateR' },
       xValues: denseVals,
       yValues: denseVals,
       metricId: 'cplvN',

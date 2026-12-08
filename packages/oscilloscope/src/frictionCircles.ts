@@ -6,6 +6,7 @@ import {
   type OscilloscopeSeries,
   type TelemetrySampleView,
 } from './series';
+import { SUSPENDED_OVERLAY_STYLE } from './palette';
 import {
   GpuTimerTracker,
   TimingWindow,
@@ -86,6 +87,7 @@ export interface FrictionCirclesStateSnapshot {
   readonly fRefN: number;
   readonly simTime: number;
   readonly trailCounts: readonly [number, number, number, number];
+  readonly suspended: boolean;
 }
 
 export interface FrictionCirclesOptions {
@@ -394,11 +396,13 @@ export class FrictionCirclesRenderer {
   private ctx2d: CanvasRenderingContext2D | null = null;
   private _backend: RendererBackend = 'webgl2';
   private _disposed = false;
+  private _suspended = false;
   private contextLost = false;
   private onContextLostHandler: ((e: Event) => void) | null = null;
   private onContextRestoredHandler: ((e: Event) => void) | null = null;
   private geometryDirty = true;
   private cachedTriVerts = 0;
+  private cachedSuspendedTriVerts = 0;
   private cachedDashVerts = 0;
   private cachedLineVerts = 0;
   private cachedDotVerts = 0;
@@ -654,6 +658,36 @@ export class FrictionCirclesRenderer {
 
   get disposed(): boolean {
     return this._disposed;
+  }
+
+  get suspended(): boolean {
+    return this._suspended;
+  }
+
+  isSuspended(): boolean {
+    return this._suspended;
+  }
+
+  setSuspended(suspended: boolean): void {
+    const next = Boolean(suspended);
+    if (this._suspended === next) return;
+    this._suspended = next;
+    this.geometryDirty = true;
+    try {
+      if (typeof this.canvas.setAttribute === 'function') {
+        if (next) {
+          this.canvas.setAttribute('data-osc-suspended', 'true');
+        } else if (typeof this.canvas.removeAttribute === 'function') {
+          this.canvas.removeAttribute('data-osc-suspended');
+        } else {
+          this.canvas.setAttribute('data-osc-suspended', 'false');
+        }
+      }
+    } catch {
+    }
+    if (!this._disposed) {
+      this.render();
+    }
   }
 
   setReferencePeakN(fRefN: number): void {
@@ -938,6 +972,7 @@ export class FrictionCirclesRenderer {
 
     const needUpload = this.geometryDirty;
     let triVerts = this.cachedTriVerts;
+    let suspendedTriVerts = this.cachedSuspendedTriVerts;
     let lineVerts = this.cachedLineVerts;
     let dashVerts = this.cachedDashVerts;
     let dotVerts = this.cachedDotVerts;
@@ -1083,7 +1118,21 @@ export class FrictionCirclesRenderer {
       }
     }
 
+      suspendedTriVerts = 0;
+      if (this._suspended && triVerts + 6 <= MAX_TRI_VERTS) {
+        const sc = SUSPENDED_OVERLAY_STYLE.scrimRgba;
+        let o = triVerts * 6;
+        triBuf[o++] = 0; triBuf[o++] = 0; triBuf[o++] = sc[0]; triBuf[o++] = sc[1]; triBuf[o++] = sc[2]; triBuf[o++] = sc[3];
+        triBuf[o++] = cssW; triBuf[o++] = 0; triBuf[o++] = sc[0]; triBuf[o++] = sc[1]; triBuf[o++] = sc[2]; triBuf[o++] = sc[3];
+        triBuf[o++] = 0; triBuf[o++] = cssH; triBuf[o++] = sc[0]; triBuf[o++] = sc[1]; triBuf[o++] = sc[2]; triBuf[o++] = sc[3];
+        triBuf[o++] = cssW; triBuf[o++] = 0; triBuf[o++] = sc[0]; triBuf[o++] = sc[1]; triBuf[o++] = sc[2]; triBuf[o++] = sc[3];
+        triBuf[o++] = cssW; triBuf[o++] = cssH; triBuf[o++] = sc[0]; triBuf[o++] = sc[1]; triBuf[o++] = sc[2]; triBuf[o++] = sc[3];
+        triBuf[o++] = 0; triBuf[o++] = cssH; triBuf[o++] = sc[0]; triBuf[o++] = sc[1]; triBuf[o++] = sc[2]; triBuf[o++] = sc[3];
+        suspendedTriVerts = 6;
+      }
+
       this.cachedTriVerts = triVerts;
+      this.cachedSuspendedTriVerts = suspendedTriVerts;
       this.cachedLineVerts = lineVerts;
       this.cachedDashVerts = dashVerts;
       this.cachedDotVerts = dotVerts;
@@ -1101,13 +1150,16 @@ export class FrictionCirclesRenderer {
       gl.uniform2f(this.flatCanvasSizeLoc, cssW, cssH);
       gl.uniform3f(this.flatDashLoc, 0, 0, 0);
 
-      if (triVerts > 0) {
+      const totalTriVerts = triVerts + suspendedTriVerts;
+      if (totalTriVerts > 0) {
         gl.bindVertexArray(this.triVao);
         gl.bindBuffer(gl.ARRAY_BUFFER, this.triVbo);
         if (needUpload) {
-          gl.bufferSubData(gl.ARRAY_BUFFER, 0, triBuf.subarray(0, triVerts * 6));
+          gl.bufferSubData(gl.ARRAY_BUFFER, 0, triBuf.subarray(0, totalTriVerts * 6));
         }
-        gl.drawArrays(gl.TRIANGLES, 0, triVerts);
+        if (triVerts > 0) {
+          gl.drawArrays(gl.TRIANGLES, 0, triVerts);
+        }
       }
 
       if (dashVerts > 0 || lineVerts > 0) {
@@ -1141,6 +1193,14 @@ export class FrictionCirclesRenderer {
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, dotBuf.subarray(0, dotVerts * 6));
         }
         gl.drawArrays(gl.POINTS, 0, dotVerts);
+      }
+
+      if (suspendedTriVerts > 0) {
+        gl.useProgram(this.flatProgram);
+        gl.bindVertexArray(this.triVao);
+        gl.uniform2f(this.flatCanvasSizeLoc, cssW, cssH);
+        gl.uniform3f(this.flatDashLoc, 0, 0, 0);
+        gl.drawArrays(gl.TRIANGLES, triVerts, suspendedTriVerts);
       }
 
       gl.bindVertexArray(null);
@@ -1224,6 +1284,15 @@ export class FrictionCirclesRenderer {
         ctx.fill();
       }
     }
+    if (this._suspended) {
+      ctx.fillStyle = SUSPENDED_OVERLAY_STYLE.scrimCss;
+      ctx.fillRect(0, 0, cssW, cssH);
+      ctx.strokeStyle = SUSPENDED_OVERLAY_STYLE.borderCss;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.rect(0.5, 0.5, Math.max(0, cssW - 1), Math.max(0, cssH - 1));
+      ctx.stroke();
+    }
     ctx.restore();
   }
 
@@ -1271,6 +1340,7 @@ export class FrictionCirclesRenderer {
         this.trails[2].count,
         this.trails[3].count,
       ],
+      suspended: this._suspended,
     };
   }
 

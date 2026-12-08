@@ -5,6 +5,7 @@ import {
 } from './series';
 import {
   PRESET_OVERLAY_PALETTE,
+  SUSPENDED_OVERLAY_STYLE,
   type PresetLineStyle,
 } from './palette';
 import {
@@ -74,6 +75,7 @@ export interface GgDiagramSnapshot {
   readonly focusTrackId?: string | null;
   readonly cursorPoint: GgPoint | null;
   readonly presets: readonly GgPresetSnapshot[];
+  readonly suspended: boolean;
 }
 
 export interface GgDiagramOptions {
@@ -387,6 +389,7 @@ export class GgDiagramRenderer {
   private fallbackCanvas: HTMLCanvasElement | null = null;
   private _backend: RendererBackend = 'webgl2';
   private _disposed = false;
+  private _suspended = false;
   private contextLost = false;
   private onContextLostHandler: ((e: Event) => void) | null = null;
   private onContextRestoredHandler: ((e: Event) => void) | null = null;
@@ -665,6 +668,35 @@ export class GgDiagramRenderer {
     return this._disposed;
   }
 
+  get suspended(): boolean {
+    return this._suspended;
+  }
+
+  isSuspended(): boolean {
+    return this._suspended;
+  }
+
+  setSuspended(suspended: boolean): void {
+    const next = Boolean(suspended);
+    if (this._suspended === next) return;
+    this._suspended = next;
+    try {
+      if (typeof this.canvas.setAttribute === 'function') {
+        if (next) {
+          this.canvas.setAttribute('data-osc-suspended', 'true');
+        } else if (typeof this.canvas.removeAttribute === 'function') {
+          this.canvas.removeAttribute('data-osc-suspended');
+        } else {
+          this.canvas.setAttribute('data-osc-suspended', 'false');
+        }
+      }
+    } catch {
+    }
+    if (!this._disposed) {
+      this.render();
+    }
+  }
+
   setSeries(primary: OscilloscopeSeries | null, baseline?: OscilloscopeSeries | null): void {
     const entries: GgPresetOverlay[] = [];
     if (primary) {
@@ -893,6 +925,7 @@ export class GgDiagramRenderer {
         peakLatG: ov.envelope.peakLatG,
         peakCombinedG: ov.envelope.peakCombinedG,
       })),
+      suspended: this._suspended,
     };
   }
 
@@ -1064,6 +1097,26 @@ export class GgDiagramRenderer {
       gl.drawArrays(gl.POINTS, 0, 1);
     }
 
+    if (this._suspended) {
+      const sc = SUSPENDED_OVERLAY_STYLE.scrimRgba;
+      const w = this.cssWidth;
+      const h = this.cssHeight;
+      let o = 0;
+      tBuf[o++] = 0; tBuf[o++] = 0; tBuf[o++] = sc[0]; tBuf[o++] = sc[1]; tBuf[o++] = sc[2]; tBuf[o++] = sc[3];
+      tBuf[o++] = w; tBuf[o++] = 0; tBuf[o++] = sc[0]; tBuf[o++] = sc[1]; tBuf[o++] = sc[2]; tBuf[o++] = sc[3];
+      tBuf[o++] = 0; tBuf[o++] = h; tBuf[o++] = sc[0]; tBuf[o++] = sc[1]; tBuf[o++] = sc[2]; tBuf[o++] = sc[3];
+      tBuf[o++] = w; tBuf[o++] = 0; tBuf[o++] = sc[0]; tBuf[o++] = sc[1]; tBuf[o++] = sc[2]; tBuf[o++] = sc[3];
+      tBuf[o++] = w; tBuf[o++] = h; tBuf[o++] = sc[0]; tBuf[o++] = sc[1]; tBuf[o++] = sc[2]; tBuf[o++] = sc[3];
+      tBuf[o++] = 0; tBuf[o++] = h; tBuf[o++] = sc[0]; tBuf[o++] = sc[1]; tBuf[o++] = sc[2]; tBuf[o++] = sc[3];
+      gl.useProgram(this.flatProgram);
+      gl.bindVertexArray(this.triVao);
+      gl.uniform2f(this.flatLocCanvas, w, h);
+      gl.uniform3f(this.flatLocDash, 0, 0, 0);
+      gl.bindBuffer(gl.ARRAY_BUFFER, this.triVbo);
+      gl.bufferSubData(gl.ARRAY_BUFFER, 0, tBuf.subarray(0, 36));
+      gl.drawArrays(gl.TRIANGLES, 0, 6);
+    }
+
     gl.bindVertexArray(null);
     gl.bindBuffer(gl.ARRAY_BUFFER, null);
   }
@@ -1167,6 +1220,15 @@ export class GgDiagramRenderer {
       ctx.beginPath();
       ctx.arc(sx, sy, 4, 0, Math.PI * 2);
       ctx.fill();
+    }
+    if (this._suspended) {
+      ctx.fillStyle = SUSPENDED_OVERLAY_STYLE.scrimCss;
+      ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
+      ctx.strokeStyle = SUSPENDED_OVERLAY_STYLE.borderCss;
+      ctx.lineWidth = 1;
+      ctx.beginPath();
+      ctx.rect(0.5, 0.5, Math.max(0, this.cssWidth - 1), Math.max(0, this.cssHeight - 1));
+      ctx.stroke();
     }
     ctx.restore();
   }

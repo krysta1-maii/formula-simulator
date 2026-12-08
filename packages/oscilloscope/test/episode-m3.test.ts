@@ -3,7 +3,8 @@ import {
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  createTrackGeometrySnapshot,
+  compileTrackGeometrySnapshot,
+  createDefaultPhysicsInputV1,
   decodeEpisodeBundle,
   encodeEpisodeBundle,
   encodeTelemetrySampleFlags,
@@ -305,54 +306,9 @@ function buildFlatWords(
 }
 
 function makeTestGeometrySnapshot(): TrackGeometrySnapshot {
-  return createTrackGeometrySnapshot({
-    spec: {
-      chassisPreset: 'modern',
-      wheelbase: 3.4,
-      trackFront: 1.6,
-      trackRear: 1.51,
-      wheelRadius: 0.355,
-      tireWidthF: 0.28,
-      tireWidthR: 0.375,
-      dryMass: 798,
-      inertiaScale: 1,
-      maxDriveTorque: 4200,
-      maxBrakeTorque: 14000,
-      aeroRefClA: 3.6,
-      aeroRefCdA: 1.1,
-    },
-    setup: {
-      fuelMass: 0,
-      frontWeightPct: 45.5,
-      cgHeight: 0.3,
-      cgLateral: 0,
-      wheelRateF: 140,
-      wheelRateR: 160,
-      dampingF: 0.35,
-      dampingR: 0.38,
-      arbFront: 60,
-      arbRear: 60,
-      rideHeightF: 30,
-      rideHeightR: 45,
-      bumpStopGapF: 50,
-      bumpStopGapR: 55,
-      tireCompound: 'C3',
-      brakeBias: 56,
-      aeroLevel: 65,
-      aeroBalance: 44,
-    },
-    condition: {
-      venue: 'rig',
-      regime: 'static',
-      slope: 0,
-      bank: 0,
-      surfaceGrip: 1.4,
-      speedKph: 180,
-      targetLatG: 0,
-      turnRadiusM: 0,
-      speedHold: false,
-    },
-  });
+  const input = createDefaultPhysicsInputV1();
+  input.boundary.speedKph = 180;
+  return compileTrackGeometrySnapshot(input);
 }
 
 describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progressive updates', () => {
@@ -361,7 +317,9 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
     const trimSeries = OscilloscopeSeries.fromFlatWords(trimWords, 1, {
       totalSampleCount: 1,
       totalDurationS: 0,
-      activeDurationS: 0,
+      activeExcitationDurationS: 0,
+      terminationKind: 'steady_point',
+      settlingTimeS: null,
     });
 
     expect(trimSeries.words).toBe(trimWords);
@@ -421,7 +379,7 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
     const series = OscilloscopeSeries.fromFlatWords(backing, 0, {
       totalSampleCount: total,
       totalDurationS: 1.99,
-      activeDurationS: 1.2,
+      activeExcitationDurationS: 1.2,
     });
 
     expect(series.words).toBe(backing);
@@ -455,7 +413,7 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
     expect(series.getFieldAt(119, O6.t)).toBeCloseTo(1.19, 6);
   });
 
-  it('zero-copy loads decoded FS02 EpisodeBundleV1 tracks directly into MultiLaneOscilloscope', () => {
+  it('zero-copy loads decoded FS02 EpisodeBundleV2 tracks directly into MultiLaneOscilloscope', () => {
     const geom = makeTestGeometrySnapshot();
     const t0Words = buildFlatWords(101, { loadBias: 0, ayBias: 0.1 });
     const t1Words = buildFlatWords(101, { loadBias: 500, ayBias: 0.8 });
@@ -469,9 +427,10 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
           id: 'track-base',
           label: 'Baseline',
           sampleCount: 101,
-          activeDurationS: 0.6,
+          terminationKind: 'settled',
+          settlingTimeS: 0.4,
+          activeExcitationDurationS: 0.6,
           totalDurationS: 1.0,
-          truncatedByStop: false,
           divergedAtSample: null,
           failureReason: null,
           geometrySnapshot: geom,
@@ -484,9 +443,10 @@ describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progr
           id: 'track-stiff',
           label: 'Stiff Aero',
           sampleCount: 101,
-          activeDurationS: 0.6,
+          terminationKind: 'settled',
+          settlingTimeS: 0.32,
+          activeExcitationDurationS: 0.6,
           totalDurationS: 1.0,
-          truncatedByStop: false,
           divergedAtSample: null,
           failureReason: null,
           geometrySnapshot: geom,
@@ -552,8 +512,10 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
           label: 'Active Setup',
           telemetryF64: primaryWords,
           sampleCount: 151,
-          activeDurationS: 1.0,
+          activeExcitationDurationS: 1.0,
           totalDurationS: 1.5,
+          terminationKind: 'settled',
+          settlingTimeS: 0.38,
         },
       ],
       { baselineA: baseSeries },
@@ -618,8 +580,10 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
         label: cfg.label,
         telemetryF64: buildFlatWords(201, cfg),
         sampleCount: 201,
-        activeDurationS: 1.2,
+        activeExcitationDurationS: 1.2,
         totalDurationS: 2.0,
+        terminationKind: 'settled',
+        settlingTimeS: 0.55,
       })),
       { focusTrackId: 'p-stiff' },
     );
@@ -707,17 +671,20 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
           label: 'Long 3.0s',
           telemetryF64: buildFlatWords(301, { loadBias: 0 }),
           sampleCount: 301,
-          activeDurationS: 2.0,
+          activeExcitationDurationS: 2.0,
           totalDurationS: 3.0,
+          terminationKind: 'settled',
+          settlingTimeS: 0.8,
         },
         {
           id: 'short-stopped',
           label: 'Stopped 1.2s',
           telemetryF64: buildFlatWords(121, { loadBias: 300 }),
           sampleCount: 121,
-          activeDurationS: 1.2,
+          activeExcitationDurationS: 1.2,
           totalDurationS: 1.2,
-          truncatedByStop: true,
+          terminationKind: 'stopped_and_settled',
+          settlingTimeS: 0.0,
           truncatedDistanceM: 42.5,
         },
       ],
@@ -758,8 +725,9 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
           telemetryF64: buildFlatWords(101, { loadBias: 0 }),
           sampleCount: 101,
           sampleHz: 100,
-          activeDurationS: 1.0,
+          activeExcitationDurationS: 1.0,
           totalDurationS: 1.0,
+          terminationKind: 'settled',
         },
         {
           id: 'peer-02s',
@@ -767,9 +735,9 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
           telemetryF64: buildFlatWords(21, { loadBias: 350 }),
           sampleCount: 21,
           sampleHz: 100,
-          activeDurationS: 0.2,
+          activeExcitationDurationS: 0.2,
           totalDurationS: 0.2,
-          truncatedByStop: true,
+          terminationKind: 'stopped_and_settled',
         },
       ],
       { focusTrackId: 'primary-1s' },
@@ -820,7 +788,7 @@ describe('M3-2: MultiLaneOscilloscope 1..4 tracks, dynamic focusTrackId switchin
   });
 });
 
-describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDurationS / status markers', () => {
+describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeExcitationDurationS / status markers', () => {
   it('grows waveforms smoothly rightward across 0 -> 50 -> 100 -> 200 chunks in WebGL2 & Canvas2D', () => {
     const glTracker = createMockWebGL2();
     const c2dTracker = createMockCanvas2D();
@@ -844,8 +812,10 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
         telemetryF64: backing,
         solvedSampleCount: 0,
         totalSampleCount: totalSamples,
-        activeDurationS: 1.2,
+        activeExcitationDurationS: 1.2,
         totalDurationS: 2.0,
+        terminationKind: 'settled',
+        settlingTimeS: 0.65,
       },
     ]);
     stack.renderAll();
@@ -907,7 +877,7 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
     stack.dispose();
   });
 
-  it('handles activeDurationS boundary cases (0, mid-span, == total, > total truncatedByStop, zoomed out, divergedAtSample)', () => {
+  it('handles activeExcitationDurationS boundary cases (0, mid-span, == total, > total stopped_and_settled, zoomed out, divergedAtSample)', () => {
     const glTracker = createMockWebGL2();
     const stack = new MultiLaneOscilloscope({
       initialLanes: [{ id: 'lane-1', channelGroup: 'loads' }],
@@ -921,21 +891,28 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
         label: 'Dynamic',
         telemetryF64: buildFlatWords(301),
         sampleCount: 301,
-        activeDurationS: 1.5,
+        activeExcitationDurationS: 1.5,
         totalDurationS: 3.0,
+        terminationKind: 'settled',
+        settlingTimeS: 1.25,
       },
     ]);
     stack.renderAll();
     let em = lane.getViewportSnapshot().episodeMarkers!;
-    expect(em.hasFreeTail).toBe(true);
-    expect(em.activeDurationS).toBeCloseTo(1.5, 6);
+    expect(em.hasDecayTail).toBe(true);
+    expect(em.activeExcitationDurationS).toBeCloseTo(1.5, 6);
     expect(em.activeDividerNormX).toBeCloseTo(0.5, 5);
     expect(em.activeDividerScreenX).toBeCloseTo(lane.getViewportSnapshot().plotRect.x + lane.getViewportSnapshot().plotRect.width * 0.5, 3);
+    expect(em.settlingTimeS).toBeCloseTo(1.25, 6);
+    expect(em.settlingMarkerTimeS).toBeCloseTo(2.75, 6);
+    expect(em.settlingNormX).toBeCloseTo(2.75 / 3.0, 5);
+    expect(em.terminationKind).toBe('settled');
+    expect(em.terminationBadge).toContain('已收敛');
 
     stack.setTimeWindow(2.0, 1.0, false);
     stack.renderAll();
     em = lane.getViewportSnapshot().episodeMarkers!;
-    expect(em.hasFreeTail).toBe(true);
+    expect(em.hasDecayTail).toBe(true);
     expect(em.activeDividerNormX).toBeNull();
     expect(em.activeDividerScreenX).toBeNull();
 
@@ -946,15 +923,19 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
         label: 'Steady Trim',
         telemetryF64: buildFlatWords(1),
         sampleCount: 1,
-        activeDurationS: 0,
+        activeExcitationDurationS: 0,
         totalDurationS: 0,
+        terminationKind: 'steady_point',
+        settlingTimeS: null,
       },
     ]);
     stack.renderAll();
     em = lane.getViewportSnapshot().episodeMarkers!;
-    expect(em.activeDurationS).toBeNull();
+    expect(em.activeExcitationDurationS).toBeNull();
     expect(em.activeDividerNormX).toBeNull();
-    expect(em.hasFreeTail).toBe(false);
+    expect(em.hasDecayTail).toBe(false);
+    expect(em.terminationKind).toBe('steady_point');
+    expect(em.terminationBadge).toBe('稳态平衡');
 
     stack.setEpisodeTracks([
       {
@@ -962,14 +943,16 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
         label: 'Full Active',
         telemetryF64: buildFlatWords(201),
         sampleCount: 201,
-        activeDurationS: 2.0,
+        activeExcitationDurationS: 2.0,
         totalDurationS: 2.0,
+        terminationKind: 'settled',
+        settlingTimeS: 0.0,
       },
     ]);
     stack.renderAll();
     em = lane.getViewportSnapshot().episodeMarkers!;
-    expect(em.hasFreeTail).toBe(false);
-    expect(em.activeDurationS).toBeCloseTo(2.0, 6);
+    expect(em.hasDecayTail).toBe(false);
+    expect(em.activeExcitationDurationS).toBeCloseTo(2.0, 6);
     expect(em.activeDividerNormX).toBeCloseTo(1.0, 5);
 
     stack.setEpisodeTracks([
@@ -978,9 +961,10 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
         label: 'Truncated + Diverged',
         telemetryF64: buildFlatWords(121),
         sampleCount: 121,
-        activeDurationS: 3.0,
+        activeExcitationDurationS: 3.0,
         totalDurationS: 1.2,
-        truncatedByStop: true,
+        terminationKind: 'stopped_and_settled',
+        settlingTimeS: 0.0,
         truncatedDistanceM: 38.4,
         divergedAtSample: 96,
         failureReason: 'Non-finite suspension force',
@@ -988,10 +972,10 @@ describe('M3-3: Progressive chunk streaming (0 -> 50 -> 100 -> N) and activeDura
     ]);
     stack.renderAll();
     em = lane.getViewportSnapshot().episodeMarkers!;
-    expect(em.hasFreeTail).toBe(false);
-    expect(em.activeDurationS).toBeCloseTo(1.2, 6);
+    expect(em.hasDecayTail).toBe(false);
+    expect(em.activeExcitationDurationS).toBeCloseTo(1.2, 6);
     expect(em.activeDividerNormX).toBeCloseTo(1.0, 5);
-    expect(em.truncatedByStop).toBe(true);
+    expect(em.stoppedEarly).toBe(true);
     expect(em.truncatedDistanceM).toBeCloseTo(38.4, 6);
     expect(em.divergedAtSample).toBe(96);
     expect(em.divergedTimeSec).toBeCloseTo(0.96, 6);
@@ -1027,8 +1011,10 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
         label: 'Long Episode',
         telemetryF64: longWords,
         sampleCount: 501,
-        activeDurationS: 3.5,
+        activeExcitationDurationS: 3.5,
         totalDurationS: 5.0,
+        terminationKind: 'settled',
+        settlingTimeS: 1.3,
       },
     ]);
 
@@ -1073,9 +1059,10 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
         label: 'Short Truncated Episode',
         telemetryF64: shortWords,
         sampleCount: 121,
-        activeDurationS: 1.2,
+        activeExcitationDurationS: 1.2,
         totalDurationS: 1.2,
-        truncatedByStop: true,
+        terminationKind: 'stopped_and_settled',
+        settlingTimeS: 0.0,
       },
     ]);
     stack.renderAll();
@@ -1137,8 +1124,10 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
         label: 'Steady Trim',
         telemetryF64: buildFlatWords(1, { loadBias: 50 }),
         sampleCount: 1,
-        activeDurationS: 0,
+        activeExcitationDurationS: 0,
         totalDurationS: 0,
+        terminationKind: 'steady_point',
+        settlingTimeS: null,
       },
     ]);
     stack.renderAll();

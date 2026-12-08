@@ -1,4 +1,10 @@
-import type { NumericSetupPath, SweepMetric, SweepResultV1 } from '@fs01/protocol';
+import {
+  NUMERIC_SETUP_PATHS,
+  isNumericSetupPath,
+  type NumericSetupPath,
+  type SweepMetric,
+  type SweepResult,
+} from '@fs01/protocol';
 import {
   GpuTimerTracker,
   TimingWindow,
@@ -44,6 +50,7 @@ export const CARPET_METRIC_IDS: readonly CarpetMetricId[] = Object.freeze([
   'maxLatG',
   'yawDelayMs',
   'steadyUndersteerDeg',
+  'settlingTimeS',
 ] as const);
 
 function makeMetricDef(spec: {
@@ -153,7 +160,248 @@ export const CARPET_METRIC_CATALOG: Readonly<Record<CarpetMetricId, CarpetMetric
     precision: 2,
     lowerIsBetter: null,
   }),
+  settlingTimeS: makeMetricDef({
+    id: 'settlingTimeS',
+    label: '收敛时间',
+    shortLabel: 'Settling',
+    unit: 's',
+    precision: 2,
+    lowerIsBetter: true,
+  }),
 });
+
+export interface CarpetSweepAxisDef {
+  readonly path: NumericSetupPath;
+  readonly label: string;
+  readonly labelEn: string;
+  readonly shortLabel: string;
+  readonly unit: string;
+  readonly precision: number;
+}
+
+export const CARPET_SWEEP_AXIS_PATHS: readonly NumericSetupPath[] = NUMERIC_SETUP_PATHS;
+
+export const CARPET_SWEEP_AXIS_CATALOG: Readonly<Record<NumericSetupPath, CarpetSweepAxisDef>> = Object.freeze({
+  'setup.fuelMass': Object.freeze({
+    path: 'setup.fuelMass',
+    label: '燃油质量',
+    labelEn: 'Fuel Mass',
+    shortLabel: '燃油',
+    unit: 'kg',
+    precision: 0,
+  }),
+  'setup.frontWeightPct': Object.freeze({
+    path: 'setup.frontWeightPct',
+    label: '前轴荷比',
+    labelEn: 'Front Weight',
+    shortLabel: '前轴荷',
+    unit: '%',
+    precision: 1,
+  }),
+  'setup.cgHeight': Object.freeze({
+    path: 'setup.cgHeight',
+    label: '质心高度',
+    labelEn: 'CG Height',
+    shortLabel: 'CG高',
+    unit: 'm',
+    precision: 2,
+  }),
+  'setup.cgLateral': Object.freeze({
+    path: 'setup.cgLateral',
+    label: '质心横偏',
+    labelEn: 'CG Lateral',
+    shortLabel: 'CG横偏',
+    unit: 'm',
+    precision: 2,
+  }),
+  'setup.torsionRateF': Object.freeze({
+    path: 'setup.torsionRateF',
+    label: '前扭杆刚度',
+    labelEn: 'Front Torsion Rate',
+    shortLabel: '前扭杆',
+    unit: 'N·m/rad',
+    precision: 0,
+  }),
+  'setup.torsionRateR': Object.freeze({
+    path: 'setup.torsionRateR',
+    label: '后扭杆刚度',
+    labelEn: 'Rear Torsion Rate',
+    shortLabel: '后扭杆',
+    unit: 'N·m/rad',
+    precision: 0,
+  }),
+  'setup.damperRateF': Object.freeze({
+    path: 'setup.damperRateF',
+    label: '前减振阻尼',
+    labelEn: 'Front Damper Rate',
+    shortLabel: '前减振',
+    unit: 'N·s/m',
+    precision: 0,
+  }),
+  'setup.damperRateR': Object.freeze({
+    path: 'setup.damperRateR',
+    label: '后减振阻尼',
+    labelEn: 'Rear Damper Rate',
+    shortLabel: '后减振',
+    unit: 'N·s/m',
+    precision: 0,
+  }),
+  'setup.arbRateF': Object.freeze({
+    path: 'setup.arbRateF',
+    label: '前防倾杆刚度',
+    labelEn: 'Front ARB Rate',
+    shortLabel: '前ARB',
+    unit: 'N·m/rad',
+    precision: 0,
+  }),
+  'setup.arbRateR': Object.freeze({
+    path: 'setup.arbRateR',
+    label: '后防倾杆刚度',
+    labelEn: 'Rear ARB Rate',
+    shortLabel: '后ARB',
+    unit: 'N·m/rad',
+    precision: 0,
+  }),
+  'setup.bumpStopGapF': Object.freeze({
+    path: 'setup.bumpStopGapF',
+    label: '前限位间隙',
+    labelEn: 'Front Bump Gap',
+    shortLabel: '前间隙',
+    unit: 'mm',
+    precision: 1,
+  }),
+  'setup.bumpStopGapR': Object.freeze({
+    path: 'setup.bumpStopGapR',
+    label: '后限位间隙',
+    labelEn: 'Rear Bump Gap',
+    shortLabel: '后间隙',
+    unit: 'mm',
+    precision: 1,
+  }),
+  'setup.rodLengthDeltaMmF': Object.freeze({
+    path: 'setup.rodLengthDeltaMmF',
+    label: '前推拉杆螺套微调',
+    labelEn: 'Front Rod Delta',
+    shortLabel: '前推杆Δ',
+    unit: 'mm',
+    precision: 2,
+  }),
+  'setup.rodLengthDeltaMmR': Object.freeze({
+    path: 'setup.rodLengthDeltaMmR',
+    label: '后推拉杆螺套微调',
+    labelEn: 'Rear Rod Delta',
+    shortLabel: '后拉杆Δ',
+    unit: 'mm',
+    precision: 2,
+  }),
+  'setup.tieRodDeltaMmF': Object.freeze({
+    path: 'setup.tieRodDeltaMmF',
+    label: '前横拉杆微调',
+    labelEn: 'Front Tie-Rod Delta',
+    shortLabel: '前束Δ',
+    unit: 'mm',
+    precision: 2,
+  }),
+  'setup.tieRodDeltaMmR': Object.freeze({
+    path: 'setup.tieRodDeltaMmR',
+    label: '后横拉杆微调',
+    labelEn: 'Rear Tie-Rod Delta',
+    shortLabel: '后束Δ',
+    unit: 'mm',
+    precision: 2,
+  }),
+  'setup.camberShimDegF': Object.freeze({
+    path: 'setup.camberShimDegF',
+    label: '前外倾垫片微调',
+    labelEn: 'Front Camber Shim',
+    shortLabel: '前外倾Δ',
+    unit: '°',
+    precision: 2,
+  }),
+  'setup.camberShimDegR': Object.freeze({
+    path: 'setup.camberShimDegR',
+    label: '后外倾垫片微调',
+    labelEn: 'Rear Camber Shim',
+    shortLabel: '后外倾Δ',
+    unit: '°',
+    precision: 2,
+  }),
+  'setup.brakeBias': Object.freeze({
+    path: 'setup.brakeBias',
+    label: '刹车分配',
+    labelEn: 'Brake Bias',
+    shortLabel: '刹车比',
+    unit: '%',
+    precision: 1,
+  }),
+  'setup.aeroLevel': Object.freeze({
+    path: 'setup.aeroLevel',
+    label: '翼片等级',
+    labelEn: 'Aero Level',
+    shortLabel: '气动等级',
+    unit: '%',
+    precision: 0,
+  }),
+  'setup.aeroBalance': Object.freeze({
+    path: 'setup.aeroBalance',
+    label: '气动平衡',
+    labelEn: 'Aero Balance',
+    shortLabel: '气动平衡',
+    unit: '%',
+    precision: 1,
+  }),
+});
+
+export const CARPET_SWEEP_AXES: readonly CarpetSweepAxisDef[] = Object.freeze(
+  NUMERIC_SETUP_PATHS.map((path) => CARPET_SWEEP_AXIS_CATALOG[path]),
+);
+
+export function getCarpetSweepAxisDef(path: string): CarpetSweepAxisDef | null {
+  return isNumericSetupPath(path) ? CARPET_SWEEP_AXIS_CATALOG[path] : null;
+}
+
+export function resolveCarpetAxisDescriptor(axis: CarpetAxisDescriptor): {
+  readonly path: NumericSetupPath | string;
+  readonly label: string;
+  readonly unit: string;
+  readonly shortLabel: string;
+  readonly precision: number;
+} {
+  const def = getCarpetSweepAxisDef(axis.path);
+  const label = axis.label !== undefined && axis.label.trim().length > 0
+    ? axis.label
+    : (def?.label ?? axis.path);
+  const unit = axis.unit !== undefined && axis.unit.trim().length > 0
+    ? axis.unit
+    : (def?.unit ?? '');
+  return {
+    path: axis.path,
+    label,
+    unit,
+    shortLabel: def?.shortLabel ?? label,
+    precision: def?.precision ?? 2,
+  };
+}
+
+export function formatCarpetAxisValue(
+  path: NumericSetupPath | string,
+  value: number,
+  options?: { readonly includeUnit?: boolean },
+): string {
+  if (!Number.isFinite(value)) return '—';
+  const def = getCarpetSweepAxisDef(path);
+  const precision = def?.precision ?? 2;
+  const formatted = value.toFixed(precision);
+  if (options?.includeUnit === false || !def || def.unit.length === 0) {
+    return formatted;
+  }
+  return `${formatted} ${def.unit}`;
+}
+
+export function formatCarpetAxisLabel(axis: CarpetAxisDescriptor): string {
+  const resolved = resolveCarpetAxisDescriptor(axis);
+  return resolved.unit ? `${resolved.label} (${resolved.unit})` : resolved.label;
+}
 
 export function getCarpetMetricDef(metricId: CarpetMetricId): CarpetMetricDef {
   return CARPET_METRIC_CATALOG[metricId];
@@ -326,6 +574,7 @@ const METRIC_INDEX_BY_ID: Readonly<Record<CarpetMetricId, number>> = Object.free
   maxLatG: 8,
   yawDelayMs: 9,
   steadyUndersteerDeg: 10,
+  settlingTimeS: 11,
 });
 
 const NUM_METRICS = CARPET_METRIC_IDS.length;
@@ -876,10 +1125,18 @@ export class CarpetPlotRenderer {
 
   private nx = 16;
   private ny = 16;
-  private xAxis: CarpetAxisDescriptor = { path: 'setup.wheelRateF', label: '前轮刚度', unit: 'N/mm' };
-  private yAxis: CarpetAxisDescriptor = { path: 'setup.wheelRateR', label: '后轮刚度', unit: 'N/mm' };
-  private xValues: number[] = Array.from({ length: 16 }, (_, i) => 100 + i * 10);
-  private yValues: number[] = Array.from({ length: 16 }, (_, i) => 100 + i * 10);
+  private xAxis: CarpetAxisDescriptor = {
+    path: 'setup.torsionRateF',
+    label: CARPET_SWEEP_AXIS_CATALOG['setup.torsionRateF'].label,
+    unit: CARPET_SWEEP_AXIS_CATALOG['setup.torsionRateF'].unit,
+  };
+  private yAxis: CarpetAxisDescriptor = {
+    path: 'setup.torsionRateR',
+    label: CARPET_SWEEP_AXIS_CATALOG['setup.torsionRateR'].label,
+    unit: CARPET_SWEEP_AXIS_CATALOG['setup.torsionRateR'].unit,
+  };
+  private xValues: number[] = Array.from({ length: 16 }, (_, i) => 1100 + i * 50);
+  private yValues: number[] = Array.from({ length: 16 }, (_, i) => 1300 + i * 55);
   private metricId: CarpetMetricId = 'cplvN';
   private metricOrder: readonly CarpetMetricId[] = CARPET_METRIC_IDS;
 
@@ -1194,8 +1451,10 @@ export class CarpetPlotRenderer {
     const ny = clamp(Math.trunc(config.yValues.length), 2, MAX_GRID_DIM);
     this.nx = nx;
     this.ny = ny;
-    this.xAxis = { ...config.xAxis };
-    this.yAxis = { ...config.yAxis };
+    const resolvedX = resolveCarpetAxisDescriptor(config.xAxis);
+    const resolvedY = resolveCarpetAxisDescriptor(config.yAxis);
+    this.xAxis = { path: resolvedX.path, label: resolvedX.label, unit: resolvedX.unit };
+    this.yAxis = { path: resolvedY.path, label: resolvedY.label, unit: resolvedY.unit };
     this.xValues = config.xValues.slice(0, nx);
     this.yValues = config.yValues.slice(0, ny);
     this.metricId = config.metricId;
@@ -1355,20 +1614,22 @@ export class CarpetPlotRenderer {
     }
   }
 
-  applySweepResult(result: SweepResultV1, metricId?: CarpetMetricId): void {
+  applySweepResult(result: SweepResult, metricId?: CarpetMetricId): void {
     const [axX, axY] = result.axes;
     const nextMetric = metricId ?? result.metrics[0]?.metric ?? this.metricId;
     const order = result.metrics.map((m) => m.metric);
+    const defX = getCarpetSweepAxisDef(axX.path);
+    const defY = getCarpetSweepAxisDef(axY.path);
     this.configureGridInternal({
       xAxis: {
         path: axX.path,
-        label: (this.xAxis.path === axX.path ? this.xAxis.label : undefined) ?? axX.path,
-        unit: (this.xAxis.path === axX.path ? this.xAxis.unit : undefined) ?? '',
+        label: (this.xAxis.path === axX.path ? this.xAxis.label : undefined) ?? defX?.label ?? axX.path,
+        unit: (this.xAxis.path === axX.path ? this.xAxis.unit : undefined) ?? defX?.unit ?? '',
       },
       yAxis: {
         path: axY.path,
-        label: (this.yAxis.path === axY.path ? this.yAxis.label : undefined) ?? axY.path,
-        unit: (this.yAxis.path === axY.path ? this.yAxis.unit : undefined) ?? '',
+        label: (this.yAxis.path === axY.path ? this.yAxis.label : undefined) ?? defY?.label ?? axY.path,
+        unit: (this.yAxis.path === axY.path ? this.yAxis.unit : undefined) ?? defY?.unit ?? '',
       },
       xValues: axX.values,
       yValues: axY.values,

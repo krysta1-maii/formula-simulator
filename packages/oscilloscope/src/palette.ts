@@ -197,3 +197,35 @@ export const KEYPOINT_EVENT_PALETTE = Object.freeze({
   caliperBand: 'rgba(110, 178, 255, 0.12)',
   caliperLine: 'rgba(110, 178, 255, 0.85)',
 } as const);
+
+export const SUSPENDED_OVERLAY_STYLE = Object.freeze({
+  scrimCss: 'rgba(11, 17, 26, 0.62)',
+  scrimRgba: Object.freeze([11 / 255, 17 / 255, 26 / 255, 0.62] as const),
+  stripeCss: 'rgba(151, 167, 185, 0.08)',
+  stripeRgba: Object.freeze([151 / 255, 167 / 255, 185 / 255, 0.08] as const),
+  borderCss: 'rgba(151, 167, 185, 0.28)',
+  borderRgba: Object.freeze([151 / 255, 167 / 255, 185 / 255, 0.28] as const),
+  badgeBgCss: 'rgba(15, 23, 34, 0.88)',
+  badgeTextCss: 'rgba(203, 213, 225, 0.92)',
+} as const);
+
+export const TIMELINE_RULER_PALETTE = Object.freeze({
+  activeSpanBgCss: 'rgba(69, 217, 200, 0.045)',
+  activeSpanBgRgba: Object.freeze([69 / 255, 217 / 255, 200 / 255, 0.045] as const),
+  activeRulerCss: 'rgba(69, 217, 200, 0.78)',
+  activeRulerRgba: Object.freeze([69 / 255, 217 / 255, 200 / 255, 0.78] as const),
+  activeDividerCss: 'rgba(221, 181, 115, 0.84)',
+  activeDividerRgba: Object.freeze([221 / 255, 181 / 255, 115 / 255, 0.84] as const),
+  decayTailBgCss: 'rgba(156, 184, 214, 0.085)',
+  decayTailBgRgba: Object.freeze([156 / 255, 184 / 255, 214 / 255, 0.085] as const),
+  decayRulerCss: 'rgba(156, 184, 214, 0.56)',
+  decayRulerRgba: Object.freeze([156 / 255, 184 / 255, 214 / 255, 0.56] as const),
+  settlingLineCss: 'rgba(69, 217, 200, 0.88)',
+  settlingLineRgba: Object.freeze([69 / 255, 217 / 255, 200 / 255, 0.88] as const),
+  unsettledCapCss: 'rgba(255, 190, 92, 0.88)',
+  unsettledCapRgba: Object.freeze([255 / 255, 190 / 255, 92 / 255, 0.88] as const),
+  departedCapCss: 'rgba(255, 69, 58, 0.92)',
+  departedCapRgba: Object.freeze([255 / 255, 69 / 255, 58 / 255, 0.92] as const),
+  stoppedCapCss: 'rgba(156, 184, 214, 0.82)',
+  stoppedCapRgba: Object.freeze([156 / 255, 184 / 255, 214 / 255, 0.82] as const),
+} as const);

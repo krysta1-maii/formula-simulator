@@ -4,6 +4,7 @@ import {
   decodeTelemetrySampleDepartureKind,
   decodeTelemetrySampleLockWheel,
   type DepartureKind,
+  type PlaybackStateV1,
   type TelemetryLockWheel,
 } from '@fs01/protocol';
 import {
@@ -27,6 +28,18 @@ import {
 } from './waveform';
 
 export const MAX_KEYPOINT_ANCHORS = 5 as const;
+export const EVENT_FLAG_TIME_TOLERANCE_S = 0.005 as const;
+
+export interface KeypointPlaybackContext {
+  readonly paused: boolean;
+  readonly cursorTimeSec: number | null;
+  readonly suspended?: boolean;
+  readonly toleranceSec?: number;
+}
+
+export type KeypointAlignmentInput =
+  | KeypointPlaybackContext
+  | Pick<PlaybackStateV1, 'mode' | 'cursorTimeS' | 'suspended'>;
 
 export type StateBandKind = 'bottoming' | 'lifted' | 'lockup' | 'departure';
 
@@ -79,6 +92,7 @@ export interface KeypointAnchor {
   readonly calloutX: number;
   readonly calloutY: number;
   readonly calloutRow: number;
+  readonly active?: boolean;
 }
 
 export interface StepResponseMetrics {
@@ -119,6 +133,11 @@ export interface KeypointAnnotationOptions {
   readonly maxAnchors?: number;
   readonly minHorizontalGapPx?: number;
   readonly includeOutOfView?: boolean;
+  readonly playback?: Pick<PlaybackStateV1, 'mode' | 'cursorTimeS' | 'suspended'> | null;
+  readonly playbackPaused?: boolean;
+  readonly cursorTimeSec?: number | null;
+  readonly suspended?: boolean;
+  readonly flagAlignmentToleranceSec?: number;
 }
 
 const O = TELEMETRY_SAMPLE_V6_OFFSETS;
@@ -132,6 +151,64 @@ const DEFAULT_PLOT_RECT: WaveformPlotRect = Object.freeze({
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+export function isKeypointFlagAligned(
+  flagTimeSec: number,
+  context: KeypointAlignmentInput | null | undefined,
+  toleranceOverrideSec?: number,
+): boolean {
+  if (!context || !Number.isFinite(flagTimeSec)) return false;
+  const suspended = Boolean(context.suspended);
+  if (suspended) return false;
+  const paused = 'mode' in context ? context.mode === 'paused' : context.paused;
+  if (!paused) return false;
+  const cursorTimeSec = 'cursorTimeS' in context ? context.cursorTimeS : context.cursorTimeSec;
+  if (cursorTimeSec === null || !Number.isFinite(cursorTimeSec)) return false;
+  const rawTol = toleranceOverrideSec !== undefined
+    ? toleranceOverrideSec
+    : ('toleranceSec' in context && context.toleranceSec !== undefined
+      ? context.toleranceSec
+      : EVENT_FLAG_TIME_TOLERANCE_S);
+  const toleranceSec = Number.isFinite(rawTol) && rawTol > 0 ? rawTol : EVENT_FLAG_TIME_TOLERANCE_S;
+  return Math.abs(cursorTimeSec - flagTimeSec) < toleranceSec;
+}
+
+export function evaluateKeypointFlagHighlights(
+  anchors: readonly KeypointAnchor[],
+  context: KeypointAlignmentInput | null | undefined,
+  toleranceOverrideSec?: number,
+): KeypointAnchor[] {
+  return anchors.map((anchor) => ({
+    ...anchor,
+    active: isKeypointFlagAligned(anchor.timeSec, context, toleranceOverrideSec),
+  }));
+}
+
+function resolveAlignmentContext(options: {
+  readonly playback?: Pick<PlaybackStateV1, 'mode' | 'cursorTimeS' | 'suspended'> | null;
+  readonly playbackPaused?: boolean;
+  readonly cursorTimeSec?: number | null;
+  readonly suspended?: boolean;
+  readonly flagAlignmentToleranceSec?: number;
+}): KeypointPlaybackContext | null {
+  const pb = options.playback;
+  const paused = options.playbackPaused !== undefined
+    ? options.playbackPaused
+    : (pb ? pb.mode === 'paused' : false);
+  const cursorTimeSec = options.cursorTimeSec !== undefined
+    ? options.cursorTimeSec
+    : (pb ? pb.cursorTimeS : null);
+  const suspended = options.suspended !== undefined
+    ? options.suspended
+    : (pb ? pb.suspended : false);
+  if (cursorTimeSec === null || !Number.isFinite(cursorTimeSec)) return null;
+  return {
+    paused,
+    cursorTimeSec,
+    suspended,
+    toleranceSec: options.flagAlignmentToleranceSec ?? EVENT_FLAG_TIME_TOLERANCE_S,
+  };
 }
 
 export function formatDepartureReason(
@@ -736,10 +813,13 @@ export function detectKeypointsAndBands(
 
   picked.sort((a, b) => a.screenX - b.screenX);
 
+  const alignmentContext = resolveAlignmentContext(options);
+
   const selected: KeypointAnchor[] = picked.map((cand, idx) => {
     const calloutRow = idx % 2;
     const calloutX = clamp(cand.screenX, plotRect.x + 8, plotRect.x + plotRect.width - 8);
     const calloutY = plotRect.y + 8 + calloutRow * 18;
+    const active = isKeypointFlagAligned(cand.timeSec, alignmentContext);
     return {
       id: cand.id,
       kind: cand.kind,
@@ -762,6 +842,7 @@ export function detectKeypointsAndBands(
       calloutX,
       calloutY,
       calloutRow,
+      active,
     };
   });
 
@@ -779,6 +860,11 @@ export interface NormalizeKeypointAnchorOptions {
   readonly viewport?: KeypointAnnotationOptions['viewport'];
   readonly aligned?: boolean;
   readonly dropOutOfBounds?: boolean;
+  readonly playback?: Pick<PlaybackStateV1, 'mode' | 'cursorTimeS' | 'suspended'> | null;
+  readonly playbackPaused?: boolean;
+  readonly cursorTimeSec?: number | null;
+  readonly suspended?: boolean;
+  readonly flagAlignmentToleranceSec?: number;
 }
 
 export function normalizeKeypointAnchor(
@@ -819,10 +905,14 @@ export function normalizeKeypointAnchor(
   const calloutRow = Number.isFinite(anchor.calloutRow) ? Math.max(0, Math.trunc(anchor.calloutRow)) : 0;
   const calloutY = plotRect.y + 8 + (calloutRow % 2) * 18;
 
+  const safeTimeSec = Number.isFinite(timeSec) ? timeSec : 0;
+  const alignmentContext = resolveAlignmentContext(options);
+  const active = isKeypointFlagAligned(safeTimeSec, alignmentContext);
+
   return {
     ...anchor,
     sampleIndex: safeIndex,
-    timeSec: Number.isFinite(timeSec) ? timeSec : 0,
+    timeSec: safeTimeSec,
     simTimeSec: Number.isFinite(simTimeSec) ? simTimeSec : 0,
     value: Number.isFinite(anchor.value) ? anchor.value : 0,
     normX,
@@ -832,6 +922,7 @@ export function normalizeKeypointAnchor(
     calloutX,
     calloutY,
     calloutRow,
+    active,
   };
 }
 

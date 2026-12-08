@@ -4,6 +4,7 @@ import {
   decodeTelemetrySampleDepartureKind,
   decodeTelemetrySampleLockWheel,
   type DepartureKind,
+  type EpisodeTerminationKind,
 } from '@fs01/protocol';
 import {
   OSCILLOSCOPE_CHANNEL_GROUPS,
@@ -28,9 +29,114 @@ export interface FirstDepartureInfo {
   readonly sampleIndex: number;
 }
 
+export type EndogenousTerminationTone = 'neutral' | 'ok' | 'warn' | 'danger';
+
+export interface TerminationStatusDisplay {
+  readonly kind: EpisodeTerminationKind;
+  readonly labelZh: string;
+  readonly detailZh: string;
+  readonly labelEn: string;
+  readonly tone: EndogenousTerminationTone;
+  readonly converged: boolean;
+}
+
+export const TERMINATION_STATUS_CATALOG: Readonly<
+  Record<EpisodeTerminationKind, TerminationStatusDisplay>
+> = Object.freeze({
+  steady_point: Object.freeze({
+    kind: 'steady_point',
+    labelZh: '稳态平衡',
+    detailZh: '单点稳态平衡',
+    labelEn: 'Steady Equilibrium',
+    tone: 'neutral',
+    converged: true,
+  }),
+  settled: Object.freeze({
+    kind: 'settled',
+    labelZh: '已收敛',
+    detailZh: '准稳态自然收敛',
+    labelEn: 'Settled',
+    tone: 'ok',
+    converged: true,
+  }),
+  stopped_and_settled: Object.freeze({
+    kind: 'stopped_and_settled',
+    labelZh: '已收敛',
+    detailZh: '刹停已收敛',
+    labelEn: 'Stopped & Settled',
+    tone: 'ok',
+    converged: true,
+  }),
+  departed_cutoff: Object.freeze({
+    kind: 'departed_cutoff',
+    labelZh: '失控终止',
+    detailZh: '不可逆失控截断',
+    labelEn: 'Departed Cutoff',
+    tone: 'danger',
+    converged: false,
+  }),
+  unsettled_tail_cap: Object.freeze({
+    kind: 'unsettled_tail_cap',
+    labelZh: '余振未收敛',
+    detailZh: '触及最大衰减尾窗上限',
+    labelEn: 'Unsettled Tail Cap',
+    tone: 'warn',
+    converged: false,
+  }),
+  global_time_cap: Object.freeze({
+    kind: 'global_time_cap',
+    labelZh: '余振未收敛',
+    detailZh: '触及全局时长上限',
+    labelEn: 'Global Time Cap',
+    tone: 'warn',
+    converged: false,
+  }),
+  diverged: Object.freeze({
+    kind: 'diverged',
+    labelZh: '数值发散',
+    detailZh: '求解发散终止',
+    labelEn: 'Numerical Divergence',
+    tone: 'danger',
+    converged: false,
+  }),
+});
+
+export function getTerminationStatusDisplay(
+  kind: EpisodeTerminationKind | null | undefined,
+): TerminationStatusDisplay | null {
+  if (!kind) return null;
+  return TERMINATION_STATUS_CATALOG[kind] ?? null;
+}
+
+export function formatTerminationStatusBadge(
+  kind: EpisodeTerminationKind | null | undefined,
+  settlingTimeS?: number | null,
+): string | null {
+  const status = getTerminationStatusDisplay(kind);
+  if (!status) return null;
+  const hasSettling = settlingTimeS !== undefined && settlingTimeS !== null && Number.isFinite(settlingTimeS) && settlingTimeS >= 0;
+  if ((kind === 'settled' || kind === 'stopped_and_settled') && hasSettling) {
+    return `${status.labelZh} · t_settle ${settlingTimeS.toFixed(2)}s`;
+  }
+  return status.labelZh;
+}
+
+export interface SeriesSummaryOptions {
+  readonly activeExcitationDurationS?: number | null;
+  readonly totalDurationS?: number | null;
+  readonly terminationKind?: EpisodeTerminationKind | null;
+  readonly settlingTimeS?: number | null;
+}
+
 export interface SeriesSummary {
   readonly sampleCount: number;
   readonly durationSec: number;
+  readonly activeExcitationDurationS: number | null;
+  readonly decayTailDurationS: number;
+  readonly settlingTimeS: number | null;
+  readonly terminationKind: EpisodeTerminationKind | null;
+  readonly terminationStatus: TerminationStatusDisplay | null;
+  readonly terminationBadge: string | null;
   readonly cplvN: number;
   readonly bottomMs: number;
   readonly liftMs: number;
@@ -81,6 +187,7 @@ export interface SeriesSummaryDelta {
   readonly yawDelayMs: number;
   readonly steadyUndersteerDeg: number;
   readonly durationSec: number;
+  readonly settlingTimeS: number;
 }
 
 export interface CaliperTraceStats {
@@ -171,7 +278,10 @@ function sampleBrakingState(
   ];
 }
 
-export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary | null {
+export function computeSeriesSummary(
+  series: OscilloscopeSeries,
+  options?: SeriesSummaryOptions,
+): SeriesSummary | null {
   const n = series.count;
   if (n === 0) return null;
 
@@ -378,10 +488,45 @@ export function computeSeriesSummary(series: OscilloscopeSeries): SeriesSummary 
   const cplvN = Math.sqrt(varSum / (4 * n));
   const safeMinRhF = Number.isFinite(minRhFrontMm) ? minRhFrontMm : 30;
   const safeMinRhR = Number.isFinite(minRhRearMm) ? minRhRearMm : 30;
+  const totalDurationSec = options?.totalDurationS !== undefined
+    && options.totalDurationS !== null
+    && Number.isFinite(options.totalDurationS)
+    && options.totalDurationS >= 0
+    ? Math.max(options.totalDurationS, series.durationSec)
+    : series.durationSec;
+  const rawActiveExc = options?.activeExcitationDurationS !== undefined
+    ? options.activeExcitationDurationS
+    : series.activeExcitationDurationSec;
+  const activeExcitationDurationS = rawActiveExc !== null
+    && Number.isFinite(rawActiveExc)
+    && rawActiveExc >= 0
+    ? Math.min(rawActiveExc, totalDurationSec)
+    : null;
+  const decayTailDurationS = activeExcitationDurationS !== null
+    && totalDurationSec > activeExcitationDurationS + 1e-6
+    ? totalDurationSec - activeExcitationDurationS
+    : 0;
+  const terminationKind = options?.terminationKind !== undefined
+    ? options.terminationKind
+    : series.terminationKind;
+  const rawSettling = options?.settlingTimeS !== undefined
+    ? options.settlingTimeS
+    : series.settlingTimeSec;
+  const settlingTimeS = rawSettling !== null && Number.isFinite(rawSettling) && rawSettling >= 0
+    ? rawSettling
+    : null;
+  const terminationStatus = getTerminationStatusDisplay(terminationKind);
+  const terminationBadge = formatTerminationStatusBadge(terminationKind, settlingTimeS);
 
   return {
     sampleCount: n,
-    durationSec: series.durationSec,
+    durationSec: totalDurationSec,
+    activeExcitationDurationS,
+    decayTailDurationS,
+    settlingTimeS,
+    terminationKind,
+    terminationStatus,
+    terminationBadge,
     cplvN,
     bottomMs: bottomCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
     liftMs: liftCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
@@ -595,6 +740,9 @@ export function computeSummaryDelta(a: SeriesSummary, b: SeriesSummary): SeriesS
     yawDelayMs: b.yawDelayMs - a.yawDelayMs,
     steadyUndersteerDeg: b.steadyUndersteerDeg - a.steadyUndersteerDeg,
     durationSec: b.durationSec - a.durationSec,
+    settlingTimeS: a.settlingTimeS !== null && b.settlingTimeS !== null
+      ? b.settlingTimeS - a.settlingTimeS
+      : Number.NaN,
   };
 }
 
@@ -609,6 +757,7 @@ const LOWER_IS_BETTER_METRICS: ReadonlySet<keyof SeriesSummaryDelta> = new Set([
   'maxBumpN',
   'brakingDistM',
   'yawDelayMs',
+  'settlingTimeS',
 ]);
 
 const HIGHER_IS_BETTER_METRICS: ReadonlySet<keyof SeriesSummaryDelta> = new Set([

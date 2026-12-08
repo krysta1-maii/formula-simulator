@@ -1,4 +1,8 @@
-import type { EpisodeBundleV1 } from '@fs01/protocol';
+import type {
+  EpisodeBundleV2,
+  EpisodeTerminationKind,
+  PlaybackStateV1,
+} from '@fs01/protocol';
 import {
   DEFAULT_WORKSTATION_LANE_GROUPS,
   OSCILLOSCOPE_CAPACITY,
@@ -9,10 +13,13 @@ import {
 } from './series';
 import {
   computeCaliperIntervalStats,
+  computeSeriesSummary,
   type CaliperIntervalStats,
+  type SeriesSummary,
 } from './summary';
 import {
   detectKeypointsAndBands,
+  isKeypointFlagAligned,
   normalizeKeypointAnchor,
   type KeypointAnchor,
   type KeypointAnnotationResult,
@@ -62,9 +69,10 @@ export interface EpisodeOscilloscopeTrackInput {
   readonly totalSampleCount?: number;
   readonly sampleCount?: number;
   readonly sampleHz?: number;
-  readonly activeDurationS?: number | null;
+  readonly activeExcitationDurationS?: number | null;
   readonly totalDurationS?: number | null;
-  readonly truncatedByStop?: boolean;
+  readonly terminationKind?: EpisodeTerminationKind | null;
+  readonly settlingTimeS?: number | null;
   readonly truncatedDistanceM?: number | null;
   readonly divergedAtSample?: number | null;
   readonly failureReason?: string | null;
@@ -83,9 +91,10 @@ export interface EpisodeTrackState {
   readonly solvedSampleCount: number;
   readonly totalSampleCount: number;
   readonly sampleHz: number;
-  readonly activeDurationS: number | null;
+  readonly activeExcitationDurationS: number | null;
   readonly totalDurationS: number | null;
-  readonly truncatedByStop: boolean;
+  readonly terminationKind: EpisodeTerminationKind | null;
+  readonly settlingTimeS: number | null;
   readonly truncatedDistanceM: number | null;
   readonly divergedAtSample: number | null;
   readonly failureReason: string | null;
@@ -104,9 +113,10 @@ export interface EpisodeTrackProgressUpdate {
   readonly telemetryF64?: Float64Array;
   readonly solvedSampleCount: number;
   readonly totalSampleCount?: number;
-  readonly activeDurationS?: number | null;
+  readonly activeExcitationDurationS?: number | null;
   readonly totalDurationS?: number | null;
-  readonly truncatedByStop?: boolean;
+  readonly terminationKind?: EpisodeTerminationKind | null;
+  readonly settlingTimeS?: number | null;
   readonly truncatedDistanceM?: number | null;
   readonly divergedAtSample?: number | null;
   readonly failureReason?: string | null;
@@ -163,6 +173,7 @@ export interface OscilloscopeLaneSnapshot {
   readonly index: number;
   readonly channelGroup: OscilloscopeChannelGroupId;
   readonly mounted: boolean;
+  readonly suspended: boolean;
   readonly heightWeight: number;
   readonly viewport: WaveformViewportSnapshot | null;
   readonly cursorReadout: ChannelCursorReadout | null;
@@ -194,6 +205,8 @@ export interface MultiLaneOscilloscopeOptions {
   readonly onMultiTrackCursorReadout?: (readout: MultiTrackCursorReadout | null, source: CursorChangeSource) => void;
   readonly onFocusTrackChange?: (focusTrackId: string | null) => void;
   readonly onHoverChange?: (sampleIndex: number | null, timeSec: number | null, normX: number | null) => void;
+  readonly onSeekFlag?: (timeSec: number, anchor: KeypointAnchor) => void;
+  readonly onSelectKeypoint?: (anchor: KeypointAnchor, timeSec: number) => void;
   readonly onJumpToFrame?: (sampleIndex: number, simTimeSec: number, anchor: KeypointAnchor) => void;
 }
 
@@ -207,9 +220,10 @@ interface InternalEpisodeTrack {
   solvedSampleCount: number;
   totalSampleCount: number;
   sampleHz: number;
-  activeDurationS: number | null;
+  activeExcitationDurationS: number | null;
   totalDurationS: number | null;
-  truncatedByStop: boolean;
+  terminationKind: EpisodeTerminationKind | null;
+  settlingTimeS: number | null;
   truncatedDistanceM: number | null;
   divergedAtSample: number | null;
   failureReason: string | null;
@@ -237,6 +251,8 @@ export class MultiLaneOscilloscope {
   private readonly lanes: InternalLane[] = [];
   private nextLaneSeq = 1;
   private _disposed = false;
+  private _suspended = false;
+  private playbackPaused = true;
 
   private seriesB: OscilloscopeSeries | null = null;
   private seriesA: OscilloscopeSeries | null = null;
@@ -260,6 +276,7 @@ export class MultiLaneOscilloscope {
   };
   private cursorIndex: number | null = null;
   private cursorPinned = false;
+  private exactCursorTimeSec: number | null = null;
   private lastCursorViewTimeSec: number | null = null;
   private hoverNormX: number | null = null;
   private syncingViewport = false;
@@ -273,6 +290,8 @@ export class MultiLaneOscilloscope {
   private onMultiTrackCursorReadoutCb?: MultiLaneOscilloscopeOptions['onMultiTrackCursorReadout'];
   private onFocusTrackChangeCb?: MultiLaneOscilloscopeOptions['onFocusTrackChange'];
   private onHoverChangeCb?: MultiLaneOscilloscopeOptions['onHoverChange'];
+  private onSeekFlagCb?: MultiLaneOscilloscopeOptions['onSeekFlag'];
+  private onSelectKeypointCb?: MultiLaneOscilloscopeOptions['onSelectKeypoint'];
   private onJumpToFrameCb?: MultiLaneOscilloscopeOptions['onJumpToFrame'];
 
   constructor(options: MultiLaneOscilloscopeOptions = {}) {
@@ -291,6 +310,8 @@ export class MultiLaneOscilloscope {
     this.onMultiTrackCursorReadoutCb = options.onMultiTrackCursorReadout;
     this.onFocusTrackChangeCb = options.onFocusTrackChange;
     this.onHoverChangeCb = options.onHoverChange;
+    this.onSeekFlagCb = options.onSeekFlag;
+    this.onSelectKeypointCb = options.onSelectKeypoint;
     this.onJumpToFrameCb = options.onJumpToFrame;
 
     const specs: readonly OscilloscopeLaneSpec[] = options.initialLanes && options.initialLanes.length > 0
@@ -316,6 +337,68 @@ export class MultiLaneOscilloscope {
 
   get disposed(): boolean {
     return this._disposed;
+  }
+
+  get suspended(): boolean {
+    return this._suspended;
+  }
+
+  isSuspended(): boolean {
+    return this._suspended;
+  }
+
+  setSuspended(suspended: boolean): void {
+    const next = Boolean(suspended);
+    if (this._suspended === next) return;
+    this._suspended = next;
+    if (next) {
+      this.hoverNormX = null;
+    }
+    for (const lane of this.lanes) {
+      if (!lane.renderer) continue;
+      if (next) {
+        lane.renderer.setHoverNormX(null);
+      }
+      lane.renderer.setSuspended(next);
+    }
+    this.frictionCirclesRenderer?.setSuspended(next);
+    this.ggDiagramRenderer?.setSuspended(next);
+  }
+
+  setPlaybackPaused(paused: boolean): void {
+    this.playbackPaused = Boolean(paused);
+  }
+
+  isPlaybackPaused(): boolean {
+    return this.playbackPaused;
+  }
+
+  syncPlaybackState(
+    state: Pick<PlaybackStateV1, 'mode' | 'cursorTimeS' | 'suspended'>,
+  ): void {
+    this.playbackPaused = state.mode === 'paused';
+    this.setSuspended(state.suspended);
+    if (Number.isFinite(state.cursorTimeS)) {
+      if (this.seriesB && this.seriesB.count > 0) {
+        this.setCursorTime(state.cursorTimeS, { pinned: true, source: 'programmatic' });
+      } else {
+        this.exactCursorTimeSec = state.cursorTimeS;
+        this.lastCursorViewTimeSec = state.cursorTimeS;
+      }
+    }
+  }
+
+  isAnchorAligned(anchorOrTimeSec: KeypointAnchor | number, toleranceSec?: number): boolean {
+    const flagTimeSec = typeof anchorOrTimeSec === 'number' ? anchorOrTimeSec : anchorOrTimeSec.timeSec;
+    return isKeypointFlagAligned(
+      flagTimeSec,
+      {
+        paused: this.playbackPaused,
+        cursorTimeSec: this.getCursorTimeSec(),
+        suspended: this._suspended,
+      },
+      toleranceSec,
+    );
   }
 
   get laneCount(): number {
@@ -449,6 +532,7 @@ export class MultiLaneOscilloscope {
     renderer.applySynchronizedViewport(this.sharedViewport, false);
     renderer.setCursorIndex(this.cursorIndex, this.cursorPinned);
     renderer.setHoverNormX(this.hoverNormX);
+    renderer.setSuspended(this._suspended);
   }
 
   mountLaneCanvas(
@@ -485,11 +569,17 @@ export class MultiLaneOscilloscope {
         this.onViewportChangeCb?.({ ...this.sharedViewport });
       },
       onCursorChange: (sampleIndex, timeSec, source) => {
+        if (this._suspended && (source === 'pointer' || source === 'drag' || source === 'keyboard')) {
+          return;
+        }
         this.cursorIndex = sampleIndex;
         this.cursorPinned = sampleIndex !== null;
         if (sampleIndex !== null && this.seriesB && sampleIndex < this.seriesB.count) {
-          this.lastCursorViewTimeSec = this.getSeriesViewTime(this.seriesB, sampleIndex);
+          const viewT = this.getSeriesViewTime(this.seriesB, sampleIndex);
+          this.exactCursorTimeSec = viewT;
+          this.lastCursorViewTimeSec = viewT;
         } else if (sampleIndex === null) {
+          this.exactCursorTimeSec = null;
           this.lastCursorViewTimeSec = null;
         }
         for (const other of this.lanes) {
@@ -505,6 +595,7 @@ export class MultiLaneOscilloscope {
         this.emitMultiTrackCursorReadout(source);
       },
       onHoverChange: (sampleIndex, timeSec) => {
+        if (this._suspended) return;
         const normX = this.computeNormXForSample(sampleIndex);
         this.hoverNormX = normX;
         for (const other of this.lanes) {
@@ -603,14 +694,19 @@ export class MultiLaneOscilloscope {
     }
 
     return {
-      activeDurationS: track.activeDurationS !== null && Number.isFinite(track.activeDurationS) && track.activeDurationS >= 0
-        ? track.activeDurationS
+      activeExcitationDurationS: track.activeExcitationDurationS !== null
+        && Number.isFinite(track.activeExcitationDurationS)
+        && track.activeExcitationDurationS >= 0
+        ? track.activeExcitationDurationS
         : null,
       totalDurationS: totalDur,
+      terminationKind: track.terminationKind,
+      settlingTimeS: track.settlingTimeS !== null && Number.isFinite(track.settlingTimeS) && track.settlingTimeS >= 0
+        ? track.settlingTimeS
+        : null,
       solvedSampleCount: solved,
       totalSampleCount: total,
       solvedEndTimeSec,
-      truncatedByStop: track.truncatedByStop,
       truncatedDistanceM: track.truncatedDistanceM,
       divergedAtSample: track.divergedAtSample,
       divergedTimeSec,
@@ -918,12 +1014,14 @@ export class MultiLaneOscilloscope {
   attachFrictionCirclesRenderer(renderer: FrictionCirclesRenderer | null): void {
     this.frictionCirclesRenderer = renderer;
     this.syncCompanionRenderersToCursor();
+    renderer?.setSuspended(this._suspended);
   }
 
   attachGgDiagramRenderer(renderer: GgDiagramRenderer | null): void {
     this.ggDiagramRenderer = renderer;
     this.syncGgOverlays();
     this.syncCompanionRenderersToCursor();
+    renderer?.setSuspended(this._suspended);
   }
 
   setOnMultiTrackCursorReadout(cb: MultiLaneOscilloscopeOptions['onMultiTrackCursorReadout']): void {
@@ -934,12 +1032,34 @@ export class MultiLaneOscilloscope {
     this.onFocusTrackChangeCb = cb;
   }
 
+  setOnSeekFlag(cb: MultiLaneOscilloscopeOptions['onSeekFlag']): void {
+    this.onSeekFlagCb = cb;
+  }
+
+  setOnSelectKeypoint(cb: MultiLaneOscilloscopeOptions['onSelectKeypoint']): void {
+    this.onSelectKeypointCb = cb;
+  }
+
   getFocusTrackId(): string | null {
     return this.focusTrackId;
   }
 
   getEpisodeMarkers(): EpisodeTimelineMarkers | null {
     return this.episodeMarkers;
+  }
+
+  getFocusedTrackSummary(): SeriesSummary | null {
+    if (!this.seriesB || this.seriesB.count === 0) return null;
+    const focused = this.episodeMode ? this.getFocusedEpisodeTrack() : null;
+    if (focused) {
+      return computeSeriesSummary(focused.series, {
+        activeExcitationDurationS: focused.activeExcitationDurationS,
+        totalDurationS: focused.totalDurationS,
+        terminationKind: focused.terminationKind,
+        settlingTimeS: focused.settlingTimeS,
+      });
+    }
+    return computeSeriesSummary(this.seriesB);
   }
 
   getEpisodeTracks(): readonly EpisodeTrackState[] {
@@ -954,9 +1074,10 @@ export class MultiLaneOscilloscope {
       solvedSampleCount: t.series.count,
       totalSampleCount: Math.max(t.series.count, t.totalSampleCount),
       sampleHz: t.sampleHz,
-      activeDurationS: t.activeDurationS,
+      activeExcitationDurationS: t.activeExcitationDurationS,
       totalDurationS: t.totalDurationS,
-      truncatedByStop: t.truncatedByStop,
+      terminationKind: t.terminationKind,
+      settlingTimeS: t.settlingTimeS,
       truncatedDistanceM: t.truncatedDistanceM,
       divergedAtSample: t.divergedAtSample,
       failureReason: t.failureReason,
@@ -988,11 +1109,24 @@ export class MultiLaneOscilloscope {
       const sampleHz = input.sampleHz !== undefined && Number.isFinite(input.sampleHz) && input.sampleHz > 0
         ? input.sampleHz
         : defaultSampleHz;
-      const activeDurationS = input.activeDurationS !== undefined && input.activeDurationS !== null && Number.isFinite(input.activeDurationS) && input.activeDurationS >= 0
-        ? input.activeDurationS
+      const activeExcitationDurationS = input.activeExcitationDurationS !== undefined
+        && input.activeExcitationDurationS !== null
+        && Number.isFinite(input.activeExcitationDurationS)
+        && input.activeExcitationDurationS >= 0
+        ? input.activeExcitationDurationS
         : null;
-      const totalDurationS = input.totalDurationS !== undefined && input.totalDurationS !== null && Number.isFinite(input.totalDurationS) && input.totalDurationS >= 0
+      const totalDurationS = input.totalDurationS !== undefined
+        && input.totalDurationS !== null
+        && Number.isFinite(input.totalDurationS)
+        && input.totalDurationS >= 0
         ? input.totalDurationS
+        : null;
+      const terminationKind = input.terminationKind ?? null;
+      const settlingTimeS = input.settlingTimeS !== undefined
+        && input.settlingTimeS !== null
+        && Number.isFinite(input.settlingTimeS)
+        && input.settlingTimeS >= 0
+        ? input.settlingTimeS
         : null;
 
       let series: OscilloscopeSeries;
@@ -1012,14 +1146,18 @@ export class MultiLaneOscilloscope {
           series.updateFlatWords(words, rawSolved, rawTotal, {
             sampleHz,
             totalDurationS,
-            activeDurationS,
+            activeExcitationDurationS,
+            terminationKind,
+            settlingTimeS,
           });
         } else {
           series = OscilloscopeSeries.fromFlatWords(words, rawSolved, {
             totalSampleCount: rawTotal,
             sampleHz,
             totalDurationS,
-            activeDurationS,
+            activeExcitationDurationS,
+            terminationKind,
+            settlingTimeS,
           });
         }
         ownsSeries = true;
@@ -1045,9 +1183,10 @@ export class MultiLaneOscilloscope {
         solvedSampleCount: solvedCount,
         totalSampleCount: totalCount,
         sampleHz,
-        activeDurationS: activeDurationS ?? series.activeDurationSec,
+        activeExcitationDurationS: activeExcitationDurationS ?? series.activeExcitationDurationSec,
         totalDurationS: totalDurationS ?? (totalCount > 1 ? Math.max(series.durationSec, (totalCount - 1) / sampleHz) : series.durationSec),
-        truncatedByStop: Boolean(input.truncatedByStop),
+        terminationKind: terminationKind ?? series.terminationKind,
+        settlingTimeS: settlingTimeS ?? series.settlingTimeSec,
         truncatedDistanceM: input.truncatedDistanceM ?? null,
         divergedAtSample: input.divergedAtSample !== undefined && input.divergedAtSample !== null && Number.isFinite(input.divergedAtSample)
           ? Math.max(0, Math.trunc(input.divergedAtSample))
@@ -1142,7 +1281,7 @@ export class MultiLaneOscilloscope {
     }
   }
 
-  setEpisodeBundle(bundle: EpisodeBundleV1, options: SetEpisodeTracksOptions = {}): void {
+  setEpisodeBundle(bundle: EpisodeBundleV2, options: SetEpisodeTracksOptions = {}): void {
     this.setEpisodeTracks(bundle.tracks, {
       sampleHz: bundle.sampleHz,
       ...options,
@@ -1158,9 +1297,11 @@ export class MultiLaneOscilloscope {
       ? Math.max(0, Math.trunc(update.totalSampleCount))
       : Math.max(track.totalSampleCount, Math.max(0, Math.trunc(update.solvedSampleCount)));
 
-    if (update.activeDurationS !== undefined) {
-      track.activeDurationS = update.activeDurationS !== null && Number.isFinite(update.activeDurationS) && update.activeDurationS >= 0
-        ? update.activeDurationS
+    if (update.activeExcitationDurationS !== undefined) {
+      track.activeExcitationDurationS = update.activeExcitationDurationS !== null
+        && Number.isFinite(update.activeExcitationDurationS)
+        && update.activeExcitationDurationS >= 0
+        ? update.activeExcitationDurationS
         : null;
     }
     if (update.totalDurationS !== undefined) {
@@ -1168,8 +1309,13 @@ export class MultiLaneOscilloscope {
         ? update.totalDurationS
         : null;
     }
-    if (update.truncatedByStop !== undefined) {
-      track.truncatedByStop = update.truncatedByStop;
+    if (update.terminationKind !== undefined) {
+      track.terminationKind = update.terminationKind;
+    }
+    if (update.settlingTimeS !== undefined) {
+      track.settlingTimeS = update.settlingTimeS !== null && Number.isFinite(update.settlingTimeS) && update.settlingTimeS >= 0
+        ? update.settlingTimeS
+        : null;
     }
     if (update.truncatedDistanceM !== undefined) {
       track.truncatedDistanceM = update.truncatedDistanceM;
@@ -1187,7 +1333,9 @@ export class MultiLaneOscilloscope {
       track.series.updateFlatWords(update.telemetryF64, update.solvedSampleCount, nextTotal, {
         sampleHz: track.sampleHz,
         totalDurationS: track.totalDurationS,
-        activeDurationS: track.activeDurationS,
+        activeExcitationDurationS: track.activeExcitationDurationS,
+        terminationKind: track.terminationKind,
+        settlingTimeS: track.settlingTimeS,
       });
     } else {
       track.series.setSolvedSampleCount(update.solvedSampleCount, nextTotal);
@@ -1504,6 +1652,9 @@ export class MultiLaneOscilloscope {
   }
 
   getCursorTimeSec(): number | null {
+    if (this.exactCursorTimeSec !== null && Number.isFinite(this.exactCursorTimeSec)) {
+      return this.exactCursorTimeSec;
+    }
     if (this.cursorIndex === null || !this.seriesB || this.cursorIndex < 0 || this.cursorIndex >= this.seriesB.count) {
       return null;
     }
@@ -1752,11 +1903,16 @@ export class MultiLaneOscilloscope {
     pinned: boolean,
     source: CursorChangeSource,
     notifyStandardCursorCb: boolean,
+    exactViewTimeSec?: number,
   ): MultiTrackCursorReadout | null {
+    if (this._suspended && (source === 'pointer' || source === 'drag' || source === 'keyboard')) {
+      return this.getMultiTrackCursorReadout();
+    }
     if (sampleIndex === null || !Number.isFinite(sampleIndex) || !this.seriesB || this.seriesB.count === 0) {
       this.cursorIndex = null;
       this.cursorPinned = false;
       if (sampleIndex === null) {
+        this.exactCursorTimeSec = null;
         this.lastCursorViewTimeSec = null;
       }
       for (const lane of this.lanes) {
@@ -1771,7 +1927,14 @@ export class MultiLaneOscilloscope {
     const clamped = clamp(Math.round(sampleIndex), 0, this.seriesB.count - 1);
     this.cursorIndex = clamped;
     this.cursorPinned = pinned;
-    this.lastCursorViewTimeSec = this.getSeriesViewTime(this.seriesB, clamped);
+    const minViewT = this.getSeriesViewTime(this.seriesB, 0);
+    const maxViewT = this.getSeriesViewTime(this.seriesB, this.seriesB.count - 1);
+    const sampleViewT = this.getSeriesViewTime(this.seriesB, clamped);
+    const resolvedViewT = exactViewTimeSec !== undefined && Number.isFinite(exactViewTimeSec)
+      ? clamp(exactViewTimeSec, minViewT, maxViewT)
+      : sampleViewT;
+    this.exactCursorTimeSec = resolvedViewT;
+    this.lastCursorViewTimeSec = resolvedViewT;
     for (const lane of this.lanes) {
       lane.renderer?.setCursorIndex(clamped, pinned);
     }
@@ -1805,7 +1968,7 @@ export class MultiLaneOscilloscope {
     }
     const idx = this.resolveSeriesIndexForViewTime(this.seriesB, tView);
     if (idx >= 0) {
-      this.applyCursorInternal(idx, pinned, source, true);
+      this.applyCursorInternal(idx, pinned, source, true, tView);
     }
   }
 
@@ -1822,7 +1985,7 @@ export class MultiLaneOscilloscope {
     if (idx < 0) {
       return this.applyCursorInternal(null, false, source, true);
     }
-    return this.applyCursorInternal(idx, pinned, source, true);
+    return this.applyCursorInternal(idx, pinned, source, true, tSec);
   }
 
   normalizeAnchor(
@@ -1840,29 +2003,49 @@ export class MultiLaneOscilloscope {
         alignToExcitationTrigger: this.alignToExcitationTrigger,
       },
       aligned: this.alignToExcitationTrigger,
+      playbackPaused: this.playbackPaused,
+      cursorTimeSec: this.getCursorTimeSec(),
+      suspended: this._suspended,
       ...(options?.dropOutOfBounds !== undefined ? { dropOutOfBounds: options.dropOutOfBounds } : {}),
     });
   }
 
   setHoverNormX(normX: number | null): void {
+    if (this._suspended) return;
     this.hoverNormX = normX === null || !Number.isFinite(normX) ? null : clamp(normX, 0, 1);
     for (const lane of this.lanes) {
       lane.renderer?.setHoverNormX(this.hoverNormX);
     }
   }
 
-  jumpToAnchor(anchor: KeypointAnchor): void {
+  selectKeypoint(anchor: KeypointAnchor): boolean {
+    if (this._disposed || this._suspended) return false;
     const normalized = this.normalizeAnchor(anchor);
-    if (!normalized) return;
+    if (!normalized) return false;
     this.syncSharedAutoFollow();
     const viewEnd = this.sharedViewport.viewStartSec + this.sharedViewport.viewWindowSec;
     if (normalized.timeSec < this.sharedViewport.viewStartSec || normalized.timeSec > viewEnd) {
       const targetStart = normalized.timeSec - this.sharedViewport.viewWindowSec * 0.5;
       this.setTimeWindow(targetStart, this.sharedViewport.viewWindowSec, false);
     }
-    this.setCursorIndex(normalized.sampleIndex, true, 'programmatic');
+    this.applyCursorInternal(normalized.sampleIndex, true, 'programmatic', true, normalized.timeSec);
     this.renderAll();
-    this.onJumpToFrameCb?.(normalized.sampleIndex, normalized.simTimeSec, normalized);
+    const emitted: KeypointAnchor = {
+      ...normalized,
+      active: this.isAnchorAligned(normalized.timeSec),
+    };
+    this.onSeekFlagCb?.(normalized.timeSec, emitted);
+    this.onSelectKeypointCb?.(emitted, normalized.timeSec);
+    this.onJumpToFrameCb?.(normalized.sampleIndex, normalized.simTimeSec, emitted);
+    return true;
+  }
+
+  seekToFlag(anchor: KeypointAnchor): boolean {
+    return this.selectKeypoint(anchor);
+  }
+
+  jumpToAnchor(anchor: KeypointAnchor): void {
+    this.selectKeypoint(anchor);
   }
 
   resizeLane(laneId: string, width: number, height: number, dpr = 1): void {
@@ -1908,6 +2091,9 @@ export class MultiLaneOscilloscope {
       viewport: vp ?? undefined,
       units: this.units,
       aligned: this.alignToExcitationTrigger,
+      playbackPaused: this.playbackPaused,
+      cursorTimeSec: this.getCursorTimeSec(),
+      suspended: this._suspended,
     });
   }
 
@@ -1917,6 +2103,7 @@ export class MultiLaneOscilloscope {
       this.seriesB && this.cursorIndex !== null && this.cursorIndex < this.seriesB.count
         ? this.getSeriesViewTime(this.seriesB, this.cursorIndex)
         : null;
+    const alignmentTimeSec = this.getCursorTimeSec();
     const seriesATrack = this.episodeMode && this.seriesA
       ? this.episodeTracks.find((t) => t.series === this.seriesA)
       : undefined;
@@ -1936,6 +2123,9 @@ export class MultiLaneOscilloscope {
         viewport: vp ?? undefined,
         units: this.units,
         aligned: this.alignToExcitationTrigger,
+        playbackPaused: this.playbackPaused,
+        cursorTimeSec: alignmentTimeSec,
+        suspended: this._suspended,
       });
       let trackReadouts: Record<string, ChannelCursorReadout | null> | undefined;
       if (multiReadout) {
@@ -1949,6 +2139,7 @@ export class MultiLaneOscilloscope {
         index,
         channelGroup: lane.channelGroup,
         mounted: lane.renderer !== null,
+        suspended: this._suspended,
         heightWeight: lane.heightWeight,
         viewport: vp,
         cursorReadout: readout,

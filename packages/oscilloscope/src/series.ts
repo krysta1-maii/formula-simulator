@@ -8,6 +8,7 @@ import {
   decodeTelemetrySampleDepartureKind,
   decodeTelemetrySampleLockWheel,
   type DepartureKind,
+  type EpisodeTerminationKind,
   type TelemetryLockWheel,
   type TelemetrySampleStride,
 } from '@fs01/protocol';
@@ -214,7 +215,9 @@ export interface FlatWordsSeriesOptions {
   readonly totalSampleCount?: number;
   readonly sampleHz?: number;
   readonly totalDurationS?: number | null;
-  readonly activeDurationS?: number | null;
+  readonly activeExcitationDurationS?: number | null;
+  readonly terminationKind?: EpisodeTerminationKind | null;
+  readonly settlingTimeS?: number | null;
 }
 
 const DEFAULT_DASHED_STYLE: DashedStyleConfig = Object.freeze({
@@ -836,7 +839,9 @@ export class OscilloscopeSeries {
   private _totalSampleCount = 0;
   private _sampleHz = 100;
   private _explicitTotalDurationS: number | null = null;
-  private _activeDurationS: number | null = null;
+  private _activeExcitationDurationS: number | null = null;
+  private _terminationKind: EpisodeTerminationKind | null = null;
+  private _settlingTimeS: number | null = null;
 
   private _excitationCacheVersion = -1;
   private _excitationStartIndex = 0;
@@ -901,11 +906,18 @@ export class OscilloscopeSeries {
       && options.totalDurationS >= 0
       ? options.totalDurationS
       : null;
-    series._activeDurationS = options.activeDurationS !== undefined
-      && options.activeDurationS !== null
-      && Number.isFinite(options.activeDurationS)
-      && options.activeDurationS >= 0
-      ? options.activeDurationS
+    series._activeExcitationDurationS = options.activeExcitationDurationS !== undefined
+      && options.activeExcitationDurationS !== null
+      && Number.isFinite(options.activeExcitationDurationS)
+      && options.activeExcitationDurationS >= 0
+      ? options.activeExcitationDurationS
+      : null;
+    series._terminationKind = options.terminationKind ?? null;
+    series._settlingTimeS = options.settlingTimeS !== undefined
+      && options.settlingTimeS !== null
+      && Number.isFinite(options.settlingTimeS)
+      && options.settlingTimeS >= 0
+      ? options.settlingTimeS
       : null;
     series._totalAppended = clampedSolved;
     series._droppedCount = 0;
@@ -939,8 +951,16 @@ export class OscilloscopeSeries {
     return this._sampleHz;
   }
 
-  get activeDurationSec(): number | null {
-    return this._activeDurationS;
+  get activeExcitationDurationSec(): number | null {
+    return this._activeExcitationDurationS;
+  }
+
+  get terminationKind(): EpisodeTerminationKind | null {
+    return this._terminationKind;
+  }
+
+  get settlingTimeSec(): number | null {
+    return this._settlingTimeS;
   }
 
   get sampleStride(): TelemetrySampleStride {
@@ -1073,7 +1093,9 @@ export class OscilloscopeSeries {
     this._droppedCount = 0;
     this._hasV6Tail = false;
     this._explicitTotalDurationS = null;
-    this._activeDurationS = null;
+    this._activeExcitationDurationS = null;
+    this._terminationKind = null;
+    this._settlingTimeS = null;
     this._epochGeneration += 1;
     this._version += 1;
   }
@@ -1146,11 +1168,21 @@ export class OscilloscopeSeries {
         ? options.totalDurationS
         : null;
     }
-    if (options?.activeDurationS !== undefined) {
-      this._activeDurationS = options.activeDurationS !== null
-        && Number.isFinite(options.activeDurationS)
-        && options.activeDurationS >= 0
-        ? options.activeDurationS
+    if (options?.activeExcitationDurationS !== undefined) {
+      this._activeExcitationDurationS = options.activeExcitationDurationS !== null
+        && Number.isFinite(options.activeExcitationDurationS)
+        && options.activeExcitationDurationS >= 0
+        ? options.activeExcitationDurationS
+        : null;
+    }
+    if (options?.terminationKind !== undefined) {
+      this._terminationKind = options.terminationKind;
+    }
+    if (options?.settlingTimeS !== undefined) {
+      this._settlingTimeS = options.settlingTimeS !== null
+        && Number.isFinite(options.settlingTimeS)
+        && options.settlingTimeS >= 0
+        ? options.settlingTimeS
         : null;
     }
     this._hasV6Tail = stride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && clampedSolved > 0;
@@ -1326,7 +1358,9 @@ export class OscilloscopeSeries {
     snap._totalSampleCount = this._count;
     snap._sampleHz = this._sampleHz;
     snap._explicitTotalDurationS = this._explicitTotalDurationS;
-    snap._activeDurationS = this._activeDurationS;
+    snap._activeExcitationDurationS = this._activeExcitationDurationS;
+    snap._terminationKind = this._terminationKind;
+    snap._settlingTimeS = this._settlingTimeS;
     snap._totalAppended = this._count;
     snap._droppedCount = 0;
     snap._epochGeneration = 1;
