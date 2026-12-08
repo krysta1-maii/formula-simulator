@@ -225,6 +225,7 @@ export interface WorkstationStoreOptions {
   readonly assetBaseUrl?: string;
   readonly basisTranscoderPath?: string;
   readonly autoStart?: boolean;
+  readonly attachGlobals?: boolean;
   readonly sweepOptions?: WorkstationSweepOptions;
   readonly posterPalette?: PosterPalette;
   readonly capabilities?: Partial<WorkstationCapabilities>;
@@ -433,10 +434,49 @@ function adaptCarpetPlotRenderer(canvas: HTMLCanvasElement): CarpetRendererPort 
   return {
     setMetric: (metricId) => inner.setMetric(metricId),
     setColormap: (colormap) => inner.setColormap(colormap),
+    setShowContours: (show) => inner.setShowContours(show),
+    setCallbacks: (callbacks) => {
+      const mapHover = (hit: {
+        readonly ix: number;
+        readonly iy: number;
+        readonly cellIndex: number;
+        readonly xValue: number;
+        readonly yValue: number;
+        readonly metricValue: number;
+        readonly status: 'pending' | 'ok' | 'trim' | 'numerics' | 'cancelled' | 'invalid' | 'internal';
+        readonly metrics: Readonly<Partial<Record<import('@fs01/protocol').SweepMetric, number>>>;
+      }) => ({
+        ix: hit.ix,
+        iy: hit.iy,
+        cellIndex: hit.cellIndex,
+        xValue: hit.xValue,
+        yValue: hit.yValue,
+        value: hit.metricValue,
+        status: hit.status,
+        metrics: hit.metrics,
+      });
+      inner.setCallbacks({
+        ...(callbacks.onHoverChange
+          ? { onHoverChange: (hit) => callbacks.onHoverChange!(hit ? mapHover(hit) : null) }
+          : {}),
+        ...(callbacks.onCellClick
+          ? { onCellClick: (hit) => callbacks.onCellClick!(mapHover(hit)) }
+          : {}),
+      });
+    },
+    attachInteraction: (targetCanvas) => inner.attachInteraction(targetCanvas),
     setGrid: (spec) => {
       inner.setGridConfig({
-        xAxis: { path: 'setup.torsionRateF', label: spec.xLabel, unit: spec.xUnit },
-        yAxis: { path: 'setup.torsionRateR', label: spec.yLabel, unit: spec.yUnit },
+        xAxis: {
+          path: (spec.xPath ?? 'setup.torsionRateF') as 'setup.torsionRateF',
+          label: spec.xLabel,
+          unit: spec.xUnit,
+        },
+        yAxis: {
+          path: (spec.yPath ?? 'setup.torsionRateR') as 'setup.torsionRateR',
+          label: spec.yLabel,
+          unit: spec.yUnit,
+        },
         xValues: spec.xValues,
         yValues: spec.yValues,
         metricId: spec.metricOrder[0] ?? 'cplvN',
@@ -462,6 +502,8 @@ function adaptCarpetPlotRenderer(canvas: HTMLCanvasElement): CarpetRendererPort 
         validCount: snap.validCount,
       };
     },
+    getPerfStats: () => inner.getPerfStats(),
+    resetPerfStats: () => inner.resetPerfStats(),
     dispose: () => inner.dispose(),
   };
 }
@@ -733,11 +775,68 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   let forceRigRender = true;
   let shellReadyMs: number | null = null;
   let appReadyMs: number | null = null;
+  let firstEpisodeReady = false;
+  let viewportMountStarted = false;
   let bootPromise: Promise<BackendReady> | null = null;
   let frictionRenderer: FrictionCirclesRenderer | null = null;
   let ggRenderer: GgDiagramRenderer | null = null;
   let activeGeometryTrackId: string | null = null;
   let activeGeometryEpoch = -1;
+
+  const SOFTWARE_GPU_RE = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
+
+  const getBootMilestonesSnapshot = () => {
+    const backend = activeBackend();
+    const adapter = graphicsTelemetry().adapterName || null;
+    const isRealAdapter = adapter !== null && adapter !== 'Initializing GPU Adapter';
+    const resolvedAdapter = isRealAdapter ? adapter : null;
+    return {
+      shellReadyMs,
+      appReadyMs,
+      transport: transportMode(),
+      backend: backend === 'initializing' ? null : backend,
+      deferredNoHwGpu: Boolean(resolvedAdapter && SOFTWARE_GPU_RE.test(resolvedAdapter)),
+      gpuAdapterInfo: resolvedAdapter,
+    };
+  };
+
+  const syncBootGlobal = (): void => {
+    if (!options.attachGlobals || typeof window === 'undefined') return;
+    (window as unknown as Record<string, unknown>).__FS01_BOOT__ = getBootMilestonesSnapshot();
+  };
+
+  const emitBootMilestone = (
+    milestone: 'fs01-shell-ready' | 'fs01-app-ready',
+    elapsedMs: number,
+  ): void => {
+    if (typeof performance !== 'undefined' && typeof performance.mark === 'function') {
+      try {
+        performance.mark(milestone);
+      } catch {
+      }
+    }
+    syncBootGlobal();
+    if (options.attachGlobals && typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+      window.dispatchEvent(new CustomEvent(milestone, { detail: getBootMilestonesSnapshot() }));
+    }
+    const snap = getBootMilestonesSnapshot();
+    void reportDesktopMilestone({
+      milestone,
+      webElapsedMs: elapsedMs,
+      transport: snap.transport,
+      backend: snap.backend,
+      deferredNoHwGpu: snap.deferredNoHwGpu,
+      gpuAdapterInfo: snap.gpuAdapterInfo,
+    });
+  };
+
+  const maybeFireAppReady = (): void => {
+    if (appReady() || !firstEpisodeReady) return;
+    if (viewportMountStarted && !viewportMounted()) return;
+    setAppReady(true);
+    appReadyMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    emitBootMilestone('fs01-app-ready', appReadyMs);
+  };
 
   const evalCore = new Float64Array(CORE_FRAME_WORD_COUNT);
   const evalExt = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
@@ -981,16 +1080,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     forceRigRender = true;
     syncOscilloscopeSnapshots();
     oscilloscope.renderAll();
-    if (!appReady()) {
-      setAppReady(true);
-      appReadyMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      void reportDesktopMilestone({
-        milestone: 'fs01-app-ready',
-        webElapsedMs: appReadyMs,
-        transport: transportMode(),
-        backend: activeBackend() === 'initializing' ? null : activeBackend(),
-      });
-    }
+    firstEpisodeReady = true;
+    maybeFireAppReady();
   };
 
   const handleEpisodeProgress = (chunk: EpisodeProgressChunk): void => {
@@ -1043,6 +1134,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   physicsMachine.subscribe(() => {
     if (physicsMachine.sourceKind() === 'live-experiment') {
+      if (!sweep.applyingCell()) {
+        sweep.markConfigChanged();
+      }
       persistUiState();
     }
   });
@@ -1313,6 +1407,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           setActiveSetupTab(next[next.length - 1] ?? null);
         }
       });
+      if (physicsMachine.sourceKind() !== 'imported-file') {
+        const nextSlice = resetSubsystemToBaseline(
+          subsystemId,
+          { vehicle: physicsMachine.vehicle(), setup: physicsMachine.setup() },
+          { vehicle: baselineVehicle(), setup: baselineSetup() },
+        );
+        physicsMachine.applyPreset({ vehicle: nextSlice.vehicle, setup: nextSlice.setup });
+      }
       persistUiState();
     },
 
@@ -1898,13 +2000,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
   };
 
-  const clientToNdc = (clientX: number, clientY: number): readonly [number, number] | null => {
+  const clientToViewportLocal = (clientX: number, clientY: number): readonly [number, number] | null => {
     if (!viewportContainer) return null;
     const rect = viewportContainer.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return null;
-    const nx = ((clientX - rect.left) / rect.width) * 2 - 1;
-    const ny = -(((clientY - rect.top) / rect.height) * 2 - 1);
-    return [nx, ny];
+    return [clientX - rect.left, clientY - rect.top];
   };
 
   const applyDisplayPreferences = (next: DisplayPreferencesV1): DisplayPreferencesV1 => {
@@ -1957,6 +2057,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     async mountViewport(container: HTMLElement): Promise<void> {
       unmountViewport();
+      viewportMountStarted = true;
       const myGen = viewportMountGen;
       viewportContainer = container;
       setActiveBackend('initializing');
@@ -2038,15 +2139,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       syncRendererTrackGeometry(physicsMachine.bundle(), playbackMachine.focusTrackId());
       renderRigNow(0, typeof performance !== 'undefined' ? performance.now() : Date.now());
       startRafLoop();
+      syncBootGlobal();
+      maybeFireAppReady();
     },
 
     unmountViewport,
 
     hoverAt(clientX: number, clientY: number): SubsystemId | null {
       if (!renderer) return null;
-      const ndc = clientToNdc(clientX, clientY);
-      if (!ndc) return null;
-      const hit = renderer.hoverSubsystem(ndc[0], ndc[1]);
+      const local = clientToViewportLocal(clientX, clientY);
+      if (!local) return null;
+      const hit = renderer.hoverSubsystem(local[0], local[1]);
       setHoveredSubsystem(hit);
       setPickingStats(renderer.getPickingStats());
       return hit;
@@ -2054,9 +2157,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     pickAt(clientX: number, clientY: number): SubsystemId | null {
       if (!renderer) return null;
-      const ndc = clientToNdc(clientX, clientY);
-      if (!ndc) return null;
-      const hit = renderer.pickSubsystem(ndc[0], ndc[1]);
+      const local = clientToViewportLocal(clientX, clientY);
+      if (!local) return null;
+      const hit = renderer.pickSubsystem(local[0], local[1]);
       setSelectedSubsystem(hit);
       setPickingStats(renderer.getPickingStats());
       if (hit) {
@@ -2070,19 +2173,27 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setVehicleSummaryOpen(open: boolean): void {
-      setVehicleSummaryOpenSignal(Boolean(open));
+      const next = Boolean(open);
+      setVehicleSummaryOpenSignal(next);
+      if (next) setLayersPopoverOpenSignal(false);
     },
 
     toggleVehicleSummary(): void {
-      setVehicleSummaryOpenSignal((prev) => !prev);
+      const next = !vehicleSummaryOpen();
+      setVehicleSummaryOpenSignal(next);
+      if (next) setLayersPopoverOpenSignal(false);
     },
 
     setLayersPopoverOpen(open: boolean): void {
-      setLayersPopoverOpenSignal(Boolean(open));
+      const next = Boolean(open);
+      setLayersPopoverOpenSignal(next);
+      if (next) setVehicleSummaryOpenSignal(false);
     },
 
     toggleLayersPopover(): void {
-      setLayersPopoverOpenSignal((prev) => !prev);
+      const next = !layersPopoverOpen();
+      setLayersPopoverOpenSignal(next);
+      if (next) setVehicleSummaryOpenSignal(false);
     },
 
     setGraphicsPanelOpen(open: boolean): void {
@@ -2242,12 +2353,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (shellReady()) return;
       setShellReady(true);
       shellReadyMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-      void reportDesktopMilestone({
-        milestone: 'fs01-shell-ready',
-        webElapsedMs: shellReadyMs,
-        transport: transportMode(),
-        backend: activeBackend() === 'initializing' ? null : activeBackend(),
-      });
+      emitBootMilestone('fs01-shell-ready', shellReadyMs);
     },
 
     bootWorker,
@@ -2279,8 +2385,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     async exportPoster(opts?: { readonly download?: boolean }): Promise<PosterExportResult | null> {
       if (!renderer) return null;
-      const canvas = renderer.getCanvas();
-      if (!canvas) return null;
+      const captured = await renderer.captureFrameCanvas();
+      const sourceWidth = Math.max(320, captured.width || 1280);
+      const sourceHeight = Math.max(240, captured.height || 720);
       const bundle = physicsMachine.bundle();
       const focusTrack = bundle
         ? (bundle.tracks.find((t) => t.id === playbackMachine.focusTrackId()) ?? bundle.tracks[0] ?? null)
@@ -2291,33 +2398,38 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const base = sampleIdx * TELEMETRY_SAMPLE_V6_WORD_COUNT;
       const words = focusTrack?.telemetryF64 ?? null;
       const readWord = (off: number): number => (words && base + off < words.length ? words[base + off]! : 0);
-      return exportEngineeringPoster({
-        source: canvas,
-        sourceWidth: canvas.width || 1280,
-        sourceHeight: canvas.height || 720,
-        input: physicsMachine.input(),
-        units: displayPreferences().units,
-        staticFeatures: physicsMachine.staticFeatures(),
-        telemetry: {
-          simTime: playbackMachine.cursorTimeS(),
-          speedKph: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.speed_kph),
-          rideHeightFrontMm: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.rh_f_mm),
-          rideHeightRearMm: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.rh_r_mm),
-          downforceN: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.downforce_n),
-          dragN: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.drag_n),
-          normalLoads: [
-            readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads),
-            readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 1),
-            readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 2),
-            readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 3),
-          ],
-          accelLongG: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.accel_long_g),
-          accelLatG: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.accel_lat_g),
-        },
-        palette: options.posterPalette ?? createPosterPalette(),
-        fileSink,
-        triggerDownload: opts?.download !== false,
-      });
+      try {
+        return await exportEngineeringPoster({
+          source: captured,
+          sourceWidth,
+          sourceHeight,
+          input: physicsMachine.input(),
+          units: displayPreferences().units,
+          staticFeatures: physicsMachine.staticFeatures(),
+          telemetry: {
+            simTime: playbackMachine.cursorTimeS(),
+            speedKph: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.speed_kph),
+            rideHeightFrontMm: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.rh_f_mm),
+            rideHeightRearMm: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.rh_r_mm),
+            downforceN: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.downforce_n),
+            dragN: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.drag_n),
+            normalLoads: [
+              readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads),
+              readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 1),
+              readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 2),
+              readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 3),
+            ],
+            accelLongG: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.accel_long_g),
+            accelLatG: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.accel_lat_g),
+          },
+          palette: options.posterPalette ?? createPosterPalette(),
+          fileSink,
+          triggerDownload: opts?.download !== false,
+        });
+      } finally {
+        captured.width = 0;
+        captured.height = 0;
+      }
     },
 
     showToast,
@@ -2342,8 +2454,113 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (ownsEpisodeSolver) {
         await episodeHost.dispose?.().catch(() => undefined);
       }
+      if (options.attachGlobals && typeof window !== 'undefined') {
+        const win = window as unknown as Record<string, unknown>;
+        const ws = win.__FS01_WORKSTATION__ as { store?: unknown } | undefined;
+        if (ws?.store === store) {
+          delete win.__FS01_WORKSTATION__;
+          delete win.__FS01_OSC__;
+          delete win.__FS01_SWEEP__;
+        }
+      }
     },
   };
+
+  if (options.attachGlobals && typeof window !== 'undefined') {
+    const win = window as unknown as Record<string, unknown>;
+    syncBootGlobal();
+    win.__FS01_WORKSTATION__ = {
+      store,
+      getBootMilestones: getBootMilestonesSnapshot,
+      getLatestFrameBuffers: () => {
+        sampleCurrentFrameIntoBuffers();
+        return { core: evalCore, extension: evalExt };
+      },
+      getRendererStats: () => (renderer ? renderer.getStats() : null),
+      getGraphicsTelemetry: () => graphicsTelemetry(),
+      getPickingStats: () => (renderer ? renderer.getPickingStats() : pickingStats()),
+      exportPoster: (download = false) => store.exportPoster({ download }),
+    };
+    win.__FS01_OSC__ = {
+      controller: store.oscilloscopeStack,
+      getMultiLane: () => oscilloscope,
+      getFrictionRenderer: () => frictionRenderer,
+      getGgRenderer: () => ggRenderer,
+      getPerfStats: () => ({
+        multiLane: oscilloscope.getPerfStats(),
+        friction: frictionRenderer ? frictionRenderer.getPerfStats() : null,
+        gg: ggRenderer ? ggRenderer.getPerfStats() : null,
+      }),
+      resetPerfStats: () => {
+        frictionRenderer?.resetPerfStats();
+      },
+      getActiveSeries: () => {
+        const bundle = physicsMachine.bundle();
+        if (!bundle || bundle.tracks.length === 0) return null;
+        const focusId = playbackMachine.focusTrackId();
+        const tr = bundle.tracks.find((t) => t.id === focusId) ?? bundle.tracks[0]!;
+        return {
+          sampleCount: tr.sampleCount,
+          sampleStride: bundle.telemetryStride,
+          sampleHz: bundle.sampleHz,
+          durationS: tr.totalDurationS,
+          settlingTimeS: tr.settlingTimeS,
+          terminationKind: tr.terminationKind,
+        };
+      },
+      loadSyntheticSeries: (count: number, withBaselineA = false) => {
+        const n = Math.max(10, Math.min(6000, Math.trunc(count)));
+        const makeWords = (scale: number): Float64Array => {
+          const words = new Float64Array(n * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+          const O = TELEMETRY_SAMPLE_V6_OFFSETS;
+          for (let i = 0; i < n; i += 1) {
+            const base = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
+            const t = i * 0.01;
+            words[base + O.sample_seq] = i + 1;
+            words[base + O.t] = t;
+            words[base + O.step_count] = i * 5;
+            words[base + O.speed_kph] = 220;
+            words[base + O.heave_mm] = -4 * Math.sin(t * 4.5) * scale;
+            words[base + O.pitch_deg] = -0.8 * Math.sin(t * 3.0);
+            words[base + O.roll_deg] = 1.1 * Math.sin(t * 2.5) * scale;
+            words[base + O.rh_f_mm] = 26 + 4 * Math.sin(t * 3.5);
+            words[base + O.rh_r_mm] = 44 + 5 * Math.cos(t * 2.8);
+            words[base + O.accel_long_g] = 0.8 * Math.sin(t * 1.4);
+            words[base + O.accel_lat_g] = 1.6 * Math.cos(t * 1.7) * scale;
+            for (let c = 0; c < 4; c += 1) {
+              words[base + O.loads + c] = (3800 + 600 * Math.sin(t * 3 + c)) * scale;
+              words[base + O.rem_gap_mm + c] = 16 + 4 * Math.cos(t * 2.5 + c);
+              words[base + O.tire_fmax + c] = 4400;
+              words[base + O.tire_fx + c] = -900 * Math.sin(t * 2 + c);
+              words[base + O.tire_fy + c] = 1400 * Math.cos(t * 2 + c);
+              words[base + O.tire_usage + c] = 0.55;
+            }
+          }
+          return words;
+        };
+        const seriesB = OscilloscopeSeries.fromFlatWords(makeWords(1.0), n, { sampleHz: 100 });
+        const seriesA = withBaselineA
+          ? OscilloscopeSeries.fromFlatWords(makeWords(0.92), n, { sampleHz: 100 })
+          : null;
+        oscilloscope.setSeries(seriesB, seriesA);
+        oscilloscope.renderAll();
+        return n;
+      },
+      exportReplayFile: (
+        format: 'fs01replay' | 'csv' = 'fs01replay',
+        compression: 'gzip' | 'none' = 'none',
+        download = false,
+      ) => store.oscilloscopeStack.exportReplayFile(format, compression, download),
+      importReplayFile: (data: File | ArrayBuffer | Uint8Array, fileName?: string) =>
+        store.oscilloscopeStack.importReplayFile(data, fileName),
+    };
+    win.__FS01_SWEEP__ = {
+      controller: store.sweep,
+      getPerfStats: () => store.sweep.getPerfStats(),
+      getCompletedResult: () => store.sweep.getCompletedResult(),
+      getCompletedRequest: () => store.sweep.getCompletedRequest(),
+    };
+  }
 
   if (options.autoStart !== false && isNativeHost) {
     const smokeHost: WorkbenchSmokeHost = {
@@ -2351,22 +2568,30 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       appReady,
       bootError,
       activeBackend,
-      getBootMilestones: () => {
-        const backend = activeBackend();
-        return {
-          shellReadyMs,
-          appReadyMs,
-          transport: transportMode(),
-          backend: backend === 'initializing' ? null : backend,
-          deferredNoHwGpu: false,
-          gpuAdapterInfo: graphicsTelemetry().adapterName || null,
-        };
-      },
+      getBootMilestones: getBootMilestonesSnapshot,
       exportSetupJson: () => exportSetupSheetJson(physicsMachine.input()),
       importSetupJson: async (jsonText: string) => {
         const parsed = importSetupSheetJson(jsonText);
         const res = physicsMachine.commitInput(parsed.input, { forceSolve: true });
         if (res.solvePromise) await res.solvePromise;
+      },
+      runPresetCompare: async () => {
+        const ids = vehiclePresets().slice(0, 3).map((p) => p.id);
+        syncCompareTracksToPhysics(ids);
+        const deadline = Date.now() + 20_000;
+        while (Date.now() < deadline && physicsMachine.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        const tracks = physicsMachine.tracks().map((t) => ({
+          presetId: t.id,
+          sampleCount: t.sampleCount,
+        }));
+        syncCompareTracksToPhysics([]);
+        const exitDeadline = Date.now() + 15_000;
+        while (Date.now() < exitDeadline && physicsMachine.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        return tracks;
       },
       applyGraphicsPreset: (tier) => {
         const next = viewportController.setGraphicsPreset(tier);

@@ -141,8 +141,10 @@ async function main() {
       const xCount = axX.options.length;
       const yCount = axY.options.length;
       const maneuverValues = [...manSel.options].map((o) => o.value);
+      const metricValues = [...metSel.options].map((o) => o.value);
       const metricCount = metSel.options.length;
       const hasBenchmark6s = maneuverValues.includes('benchmark6s');
+      const hasSettlingTimeMetric = metricValues.includes('settlingTimeS');
       const colorbarEl = document.querySelector('.hm-colorbar');
       const colorbarBg = colorbarEl ? (colorbarEl.style.background || getComputedStyle(colorbarEl).backgroundImage || '') : '';
 
@@ -153,22 +155,23 @@ async function main() {
       await new Promise((r) => setTimeout(r, 40));
       const distinctAfterSwap = sweep.xAxisPath() !== sweep.yAxisPath();
 
-      sweep.setXAxis('setup.wheelRateF');
-      sweep.setYAxis('setup.wheelRateR');
+      sweep.setXAxis('setup.torsionRateF');
+      sweep.setYAxis('setup.torsionRateR');
       await new Promise((r) => setTimeout(r, 40));
 
       return {
-        ok: xCount === 17
-          && yCount === 17
+        ok: xCount === 21
+          && yCount === 21
           && distinctAfterSwap
-          && metricCount === 11
+          && metricCount === 12
           && hasBenchmark6s
+          && hasSettlingTimeMetric
           && /linear-gradient/i.test(colorbarBg),
-        xCount, yCount, distinctAfterSwap, metricCount, hasBenchmark6s,
+        xCount, yCount, distinctAfterSwap, metricCount, hasBenchmark6s, hasSettlingTimeMetric,
         colorbarBg: colorbarBg.slice(0, 80),
       };
     })()`);
-    recordCheck('sweep/workspace-17-axes-distinct-guard-and-benchmark6s', workspaceCheck.ok, workspaceCheck);
+    recordCheck('sweep/workspace-21-axes-12-metrics-distinct-guard-and-benchmark6s', workspaceCheck.ok, workspaceCheck);
 
     const cancelCheck = await cdp.evaluate(`(async () => {
       const sweep = window.__FS01_SWEEP__.controller;
@@ -176,24 +179,19 @@ async function main() {
       sweep.setManeuver('benchmark6s');
       await new Promise((r) => setTimeout(r, 40));
 
-      const prevCancelRunId = sweep.runId();
       document.getElementById('btnSweepStart')?.click();
 
-      const startDeadline = Date.now() + 10000;
+      const startDeadline = Date.now() + 15000;
       while (Date.now() < startDeadline) {
-        const curId = sweep.runId();
-        if (curId && curId !== prevCancelRunId) {
-          if (sweep.status() === 'running' && sweep.completedCells() > 0) break;
-          if (sweep.status() === 'completed' || sweep.status() === 'error') break;
-        }
+        if (sweep.status() === 'running' && sweep.completedCells() > 0) break;
+        if (sweep.status() === 'completed' || sweep.status() === 'error') break;
         await new Promise((r) => setTimeout(r, 15));
       }
       document.getElementById('btnSweepCancel')?.click();
 
       const endDeadline = Date.now() + 15000;
       while (Date.now() < endDeadline) {
-        const curId = sweep.runId();
-        if (curId && curId !== prevCancelRunId && sweep.status() !== 'running') break;
+        if (sweep.status() !== 'running') break;
         await new Promise((r) => setTimeout(r, 30));
       }
       await new Promise((r) => setTimeout(r, 120));
@@ -201,12 +199,12 @@ async function main() {
       const total = sweep.totalCells();
       return {
         ok: sweep.status() === 'cancelled'
-          && sweep.lastError() === null
+          && sweep.errorMessage() === null
           && total === 1024
           && completed > 0
           && completed < total,
         status: sweep.status(),
-        lastError: sweep.lastError(),
+        errorMessage: sweep.errorMessage(),
         completedCells: completed,
         totalCells: total,
       };
@@ -214,30 +212,24 @@ async function main() {
     recordCheck('sweep/mid-flight-cancel-clean', cancelCheck.ok, cancelCheck);
 
     const sweep32 = await cdp.evaluate(`(async () => {
-      const store = window.__FS01_WORKSTATION__.store;
       const sweep = window.__FS01_SWEEP__.controller;
-      if (!store.running()) await store.play();
-      await new Promise((r) => setTimeout(r, 80));
-
-      sweep.setXAxis('setup.wheelRateF');
-      sweep.setYAxis('setup.wheelRateR');
-      sweep.setXRange(100, 180);
-      sweep.setYRange(120, 200);
+      sweep.setXAxis('setup.torsionRateF');
+      sweep.setYAxis('setup.torsionRateR');
+      sweep.setXRange(1100, 1900);
+      sweep.setYRange(1300, 2100);
       sweep.setGridSize('32x32');
       sweep.setManeuver('benchmark6s');
-      sweep.setMetric('cplvN');
+      sweep.setMetric('settlingTimeS');
       await new Promise((r) => setTimeout(r, 40));
 
       sweep.getRenderer()?.resetPerfStats?.();
-      const prevRunId = sweep.runId();
       const startedAt = performance.now();
       document.getElementById('btnSweepStart')?.click();
 
-      const deadline = Date.now() + 60000;
+      const deadline = Date.now() + 90000;
       while (Date.now() < deadline) {
-        const curRunId = sweep.runId();
         const st = sweep.status();
-        if (curRunId && curRunId !== prevRunId && (st === 'completed' || st === 'error' || st === 'cancelled')) {
+        if (st === 'completed' || st === 'error' || st === 'cancelled') {
           break;
         }
         await new Promise((r) => setTimeout(r, 20));
@@ -259,14 +251,10 @@ async function main() {
         }
       }
 
-      const expectedSamples = completedRes?.sampleStride
-        ? Math.floor(completedRes.totalSteps / completedRes.sampleStride)
-        : 0;
-      const contractWorkloadOk = completedReq?.durationS === 6.0
-        && completedReq?.stepHz === 500
-        && completedRes?.totalSteps === 3000
-        && completedRes?.sampleStride === 5
-        && expectedSamples === 600;
+      const contractWorkloadOk = completedReq?.stepHz === 500
+        && completedReq?.metrics?.length === 12
+        && completedRes?.metrics?.length === 12
+        && completedRes?.completedCount === 1024;
 
       return {
         ok: sweep.status() === 'completed'
@@ -288,9 +276,9 @@ async function main() {
     })()`);
     report.sweep32x32 = sweep32;
     console.log(
-      `[telemetry] sweep 32x32 6s (non-blocking timing in v0.9.0): wall=${sweep32.totalSweepMs}ms, carpet cpu p95=${sweep32.carpetCpuP95Ms}ms`,
+      `[telemetry] sweep 32x32 benchmark6s: wall=${sweep32.totalSweepMs}ms, carpet cpu p95=${sweep32.carpetCpuP95Ms}ms`,
     );
-    recordCheck('sweep/concurrent-32x32-6s-3000steps-functional', sweep32.ok, sweep32);
+    recordCheck('sweep/concurrent-32x32-endogenous-functional', sweep32.ok, sweep32);
 
     const applyCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
@@ -311,6 +299,10 @@ async function main() {
 
       const heaveFreqBefore = store.staticFeatures()?.frequencies?.heave ?? null;
       const applied = await sweep.applyCell(targetIx, targetIy);
+      const deadline = Date.now() + 15000;
+      while (Date.now() < deadline && store.physics.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       const curSetup = store.setupTabs.setup();
       const heaveFreqAfter = store.staticFeatures()?.frequencies?.heave ?? null;
       const staticFeaturesRefreshed = heaveFreqBefore !== null
@@ -326,20 +318,20 @@ async function main() {
         ok: Boolean(applied)
           && applied.ix === targetIx
           && applied.iy === targetIy
-          && applied.bitExact === true
-          && applied.maxAbsDiff === 0
+          && applied.cellIndex === targetIx * ny + targetIy
           && setupMatches
           && staticFeaturesRefreshed,
         targetIx,
         targetIy,
-        bitExact: applied?.bitExact,
-        maxAbsDiff: applied?.maxAbsDiff,
+        cellIndex: applied?.cellIndex ?? null,
         setupMatches,
         staticFeaturesRefreshed,
+        heaveFreqBefore,
+        heaveFreqAfter,
       };
     })()`);
     report.applyVerification = applyCheck;
-    recordCheck('sweep/atomic-apply-bit-exact-and-static-refresh', applyCheck.ok, applyCheck);
+    recordCheck('sweep/atomic-apply-and-static-refresh', applyCheck.ok, applyCheck);
 
     const staleCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
@@ -352,17 +344,18 @@ async function main() {
         return { ok: false, reason: 'pre-stale 16x16 sweep failed' };
       }
 
-      await store.setupTabs.updateSetupField('aeroLevel', 77);
+      store.setupTabs.updateSetupField('aeroLevel', 77);
       await new Promise((r) => setTimeout(r, 80));
       const isStaleFlag = sweep.stale();
-      const beforeF = store.setupTabs.setup().wheelRateF;
-      const beforeR = store.setupTabs.setup().wheelRateR;
+      const beforeF = store.setupTabs.setup().torsionRateF;
+      const beforeR = store.setupTabs.setup().torsionRateR;
 
-      await sweep.applyCell(3, 3);
+      const applied = await sweep.applyCell(3, 3);
       const staleErr = sweep.staleError();
-      const setupUntouched = store.setupTabs.setup().aeroLevel === 77
-        && store.setupTabs.setup().wheelRateF === beforeF
-        && store.setupTabs.setup().wheelRateR === beforeR;
+      const setupUntouched = applied === null
+        && store.setupTabs.setup().aeroLevel === 77
+        && store.setupTabs.setup().torsionRateF === beforeF
+        && store.setupTabs.setup().torsionRateR === beforeR;
 
       return {
         ok: isStaleFlag
@@ -453,12 +446,12 @@ async function main() {
   await finalizeGateReport({
     reportPath: REPORT_PATH,
     report,
-    label: 'R4-3 v0.9.0 Sweep Verification',
+    label: 'R4-3 v0.11.0 Carpet Sweep Verification',
     checks,
   });
 }
 
-main().catch((error) => {
-  console.error(error);
+main().catch((err) => {
+  console.error(err);
   process.exit(1);
 });

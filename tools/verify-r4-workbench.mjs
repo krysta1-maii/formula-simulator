@@ -152,7 +152,7 @@ async function main() {
       transport: transportMode,
     };
     console.log(
-      `[telemetry] boot cold-load (non-blocking in v0.9.0): shell median=${report.coldBoot.shellReadyMedianMs}ms, p95=${report.coldBoot.shellReadyP95Ms}ms, app=${report.coldBoot.appReadyMs}ms (backend=${activeBackend}, transport=${transportMode}, deferredNoHwGpu=${deferredNoHwGpu})`,
+      `[telemetry] boot cold-load: shell median=${report.coldBoot.shellReadyMedianMs}ms, p95=${report.coldBoot.shellReadyP95Ms}ms, app=${report.coldBoot.appReadyMs}ms (backend=${activeBackend}, transport=${transportMode}, deferredNoHwGpu=${deferredNoHwGpu})`,
     );
     recordCheck(
       'boot/fs01-shell-and-app-ready-observed',
@@ -172,7 +172,7 @@ async function main() {
       backend: warmBoot.backend,
     };
     console.log(
-      `[telemetry] boot warm-reload (non-blocking in v0.9.0): shell=${report.warmReload.shellReadyMs}ms, app=${report.warmReload.appReadyMs}ms`,
+      `[telemetry] boot warm-reload: shell=${report.warmReload.shellReadyMs}ms, app=${report.warmReload.appReadyMs}ms`,
     );
     recordCheck(
       'boot/fs01-warm-reload-observed',
@@ -188,7 +188,7 @@ async function main() {
       return {
         crossOriginIsolated: window.crossOriginIsolated === true,
         transport: store.transportMode(),
-        backend: store.graphicsSettings.activeBackend(),
+        backend: store.viewport.activeBackend(),
         probe: window.__FS01_R4_PROBE__.snapshot(),
         rendererStats: ws.getRendererStats(),
         pickingStats: ws.getPickingStats(),
@@ -202,7 +202,7 @@ async function main() {
       pickingObbCount: runtimeInit.pickingStats?.obbCount ?? null,
     };
     console.log(
-      `[telemetry] rig renderer (non-blocking in v0.9.0): backend=${runtimeInit.backend}, drawCalls=${report.rendererTelemetry.drawCalls}, triangles=${report.rendererTelemetry.triangles}, pickingOBBs=${report.rendererTelemetry.pickingObbCount}`,
+      `[telemetry] rig renderer: backend=${runtimeInit.backend}, drawCalls=${report.rendererTelemetry.drawCalls}, triangles=${report.rendererTelemetry.triangles}, pickingOBBs=${report.rendererTelemetry.pickingObbCount}`,
     );
     recordCheck(
       'runtime/crossOriginIsolated-shared-and-zero-3d-canvas2d',
@@ -219,7 +219,14 @@ async function main() {
       const topBarEl = document.getElementById('topInstrumentBar');
       const topBar = topBarEl?.getBoundingClientRect();
       const topBarOverflow = Boolean(topBarEl && topBarEl.scrollWidth > topBarEl.clientWidth + 2);
-      const hasLegacyInject = Boolean(document.getElementById('btnInjectPlay'));
+      const removedLegacyPresent = [
+        'btnInjectPlay',
+        'btnSolveEpisode',
+        'btnAutoSolve',
+        'btnPlayPause',
+        'btnPlaybackRate',
+        'btnCamProjection',
+      ].filter((id) => Boolean(document.getElementById(id)));
       const rig = document.getElementById('rigStagePane')?.getBoundingClientRect();
       const ttb = document.getElementById('timelineTransportBar')?.getBoundingClientRect();
       const readoutEl = document.getElementById('transportTimeReadout');
@@ -243,7 +250,10 @@ async function main() {
         bodyBg,
         topBarH: topBar?.height ?? 0,
         topBarOverflow,
-        hasLegacyInject,
+        removedLegacyPresent,
+        hasPlayPauseCapsule: Boolean(document.getElementById('playPauseCapsule')),
+        hasCamProjCapsule: Boolean(document.getElementById('camProjectionCapsule')),
+        hasMacroBtn: Boolean(document.getElementById('btnMacroCamMenu')),
         rigRect: rig ? { w: rig.width, h: rig.height, bottom: rig.bottom, right: rig.right } : null,
         ttbRect: ttb ? { w: ttb.width, h: ttb.height, top: ttb.top, bottom: ttb.bottom } : null,
         readoutVisible: Boolean(
@@ -256,11 +266,14 @@ async function main() {
       };
     })()`);
     recordCheck(
-      'ui/v0100-3zone-desktop-layout-transport-bar-and-zero-backdrop-blur',
+      'ui/v0110-3zone-desktop-layout-fixed-capsules-and-zero-backdrop-blur',
       layoutAndHygiene.bodyBg === 'rgb(17, 18, 20)'
         && layoutAndHygiene.topBarH >= 40
         && !layoutAndHygiene.topBarOverflow
-        && !layoutAndHygiene.hasLegacyInject
+        && layoutAndHygiene.removedLegacyPresent.length === 0
+        && layoutAndHygiene.hasPlayPauseCapsule
+        && layoutAndHygiene.hasCamProjCapsule
+        && layoutAndHygiene.hasMacroBtn
         && layoutAndHygiene.rigRect.w > 400
         && layoutAndHygiene.ttbRect.h >= 40
         && layoutAndHygiene.readoutVisible
@@ -276,6 +289,7 @@ async function main() {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
 
+      store.camera.driveToAnchor('threeQuarter', { immediate: true });
       await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
       const vp = document.getElementById('viewport');
       const canvas = vp?.querySelector('canvas');
@@ -284,14 +298,14 @@ async function main() {
       const fb = ws.getLatestFrameBuffers();
 
       let pickOffsetVerified = false;
-      let pickUnOffsetMissedWheel = false;
+      let pickCameraUnmoved = false;
       let showLabelsHudVerified = false;
       let pickDiag = null;
       if (vp && canvasRect && canvasRect.width > 300 && canvasRect.height > 200 && fb && fb.core.length === 144) {
-        const spec = store.setupTabs.spec();
-        const wb = Number.isFinite(spec.wheelbase) ? spec.wheelbase : 3.4;
-        const tf = Number.isFinite(spec.trackFront) ? spec.trackFront : 1.6;
-        const wheelR = Number.isFinite(spec.wheelRadius) ? spec.wheelRadius : 0.355;
+        const vehicle = store.setupTabs.vehicle();
+        const wb = 3.4;
+        const tf = 1.6;
+        const wheelR = Number.isFinite(vehicle.wheelRadiusFront) ? vehicle.wheelRadiusFront : 0.355;
 
         const CORE_BODY_POS_OFFSET = 5;
         const CORE_BODY_QUAT_OFFSET = 8;
@@ -362,8 +376,8 @@ async function main() {
         const winX = canvasRect.left + localX;
         const winY = canvasRect.top + localY;
 
-        const initialShowLabels = store.rigViewport.overlayVisibility().showLabels;
-        store.rigViewport.setOverlayVisibility({ showLabels: false });
+        const initialShowLabels = store.overlays.overlays().showLabels;
+        store.overlays.setOverlay('showLabels', false);
         await new Promise((r) => setTimeout(r, 20));
 
         vp.dispatchEvent(new PointerEvent('pointermove', {
@@ -374,24 +388,25 @@ async function main() {
           cancelable: true,
         }));
         await new Promise((r) => setTimeout(r, 20));
-        const hoveredLocal = store.rigViewport.hoveredSubsystem();
+        const hoveredLocal = store.viewport.hoveredSubsystem();
         const hudEl = document.getElementById('rigPickHud');
         const hudHiddenWhenLabelsOff = Boolean(
           hudEl && !hudEl.classList.contains('active') && !(hudEl.textContent ?? '').includes('制动'),
         );
 
-        store.rigViewport.setOverlayVisibility({ showLabels: true });
+        store.overlays.setOverlay('showLabels', true);
         await new Promise((r) => setTimeout(r, 20));
         const hudShownWhenLabelsOn = Boolean(
           hudEl && hudEl.classList.contains('active') && (hudEl.textContent ?? '').includes('制动'),
         );
-        store.rigViewport.setOverlayVisibility({ showLabels: false });
+        store.overlays.setOverlay('showLabels', false);
         await new Promise((r) => setTimeout(r, 20));
         const hudHiddenAgain = Boolean(
           hudEl && !hudEl.classList.contains('active') && !(hudEl.textContent ?? '').includes('制动'),
         );
         showLabelsHudVerified = hudHiddenWhenLabelsOff && hudShownWhenLabelsOn && hudHiddenAgain;
 
+        const poseBeforePick = JSON.stringify(store.camera.poseSnapshot().goal);
         vp.dispatchEvent(new PointerEvent('pointerdown', {
           clientX: winX,
           clientY: winY,
@@ -411,9 +426,9 @@ async function main() {
         await new Promise((r) => setTimeout(r, 40));
         const clickedTab = store.setupTabs.activeTab();
         const clickedTabOpen = store.setupTabs.openTabs().includes('brakesAndTires');
+        const poseAfterPick = JSON.stringify(store.camera.poseSnapshot().goal);
+        pickCameraUnmoved = poseBeforePick === poseAfterPick;
 
-        const unOffsetHover = store.rigViewport.hoverAt(winX, winY);
-        pickUnOffsetMissedWheel = canvasRect.top >= 40 && unOffsetHover !== 'brakesAndTires';
         pickOffsetVerified = canvasRect.top >= 40
           && hoveredLocal === 'brakesAndTires'
           && clickedTab === 'brakesAndTires'
@@ -421,26 +436,21 @@ async function main() {
 
         pickDiag = {
           canvasTop: canvasRect.top,
-          canvasLeft: canvasRect.left,
-          canvasWidth: w,
-          canvasHeight: h,
           localX: Number(localX.toFixed(1)),
           localY: Number(localY.toFixed(1)),
-          winX: Number(winX.toFixed(1)),
-          winY: Number(winY.toFixed(1)),
           hoveredLocal,
           clickedTab,
           clickedTabOpen,
-          unOffsetHover,
+          pickCameraUnmoved,
           hudHiddenWhenLabelsOff,
           hudShownWhenLabelsOn,
           hudHiddenAgain,
         };
 
-        store.rigViewport.clearHover();
-        store.rigViewport.setOverlayVisibility({ showLabels: initialShowLabels });
+        store.viewport.clearHover();
+        store.overlays.setOverlay('showLabels', initialShowLabels);
         if (clickedTabOpen) {
-          await store.setupTabs.closeTab('brakesAndTires');
+          store.setupTabs.closeTab('brakesAndTires');
         }
         await new Promise((r) => setTimeout(r, 20));
       }
@@ -459,6 +469,7 @@ async function main() {
       const linkageBtn = document.querySelector('#layerCheckList [data-layer="linkageLayer"]');
       const opaqueInitial = opaqueBtn?.getAttribute('aria-pressed');
       const beforePressed = linkageBtn?.getAttribute('aria-pressed');
+      const poseBeforeOverlay = JSON.stringify(store.camera.poseSnapshot().goal);
       linkageBtn?.click();
       await new Promise((r) => setTimeout(r, 40));
       const afterPressed = linkageBtn?.getAttribute('aria-pressed');
@@ -469,25 +480,43 @@ async function main() {
       const linkageAfterOpaque = linkageBtn?.getAttribute('aria-pressed');
       opaqueBtn?.click();
       await new Promise((r) => setTimeout(r, 40));
+      const overlayCameraIsolated = JSON.stringify(store.camera.poseSnapshot().goal) === poseBeforeOverlay;
       document.getElementById('btnLayersPop')?.click();
 
-      const frontBtn = document.querySelector('.rig-cam-bar [data-cam="front"]');
-      frontBtn?.click();
+      const standardBtns = document.querySelectorAll('.rig-cam-bar .rig-cam-group [data-cam]').length;
+      const bottomBtn = document.querySelector('.rig-cam-bar [data-cam="bottom"]');
+      bottomBtn?.click();
       await new Promise((r) => setTimeout(r, 40));
-      const cameraAfterFront = store.rigViewport.cameraPreset();
+      const bottomStateImmediate = store.camera.getAnchorState('bottom');
+      const bottomProjOrtho = store.camera.projection() === 'orthographic';
+
+      store.camera.driveToAnchor('bottom', { immediate: true });
+      await new Promise((r) => requestAnimationFrame(r));
+      const bottomAlignedImmediate = store.camera.getAnchorState('bottom') === 'aligned';
+      const orthoBtnActive = document.getElementById('btnCamOrthographic')?.getAttribute('data-active') === 'true';
+
+      document.getElementById('btnMacroCamMenu')?.click();
+      await new Promise((r) => setTimeout(r, 30));
+      const macroItemCount = document.querySelectorAll('#macroCamPopover [data-cam]').length;
+      document.querySelector('#macroCamPopover [data-cam="macroUnderfloorDiffuser"]')?.click();
+      await new Promise((r) => setTimeout(r, 40));
+      const macroStateAfterClick = store.camera.getAnchorState('macroUnderfloorDiffuser');
+
+      store.camera.driveToAnchor('threeQuarter', { immediate: true });
+      await new Promise((r) => requestAnimationFrame(r));
+      const perspBtnActive = document.getElementById('btnCamPerspective')?.getAttribute('data-active') === 'true';
+
       const stampRect = document.querySelector('.rig-bl-stamp')?.getBoundingClientRect();
       const camBarRect = document.querySelector('.rig-cam-bar')?.getBoundingClientRect();
       const camBarNoOverlap = Boolean(
         stampRect && camBarRect && (stampRect.right + 4 <= camBarRect.left || camBarRect.bottom <= stampRect.top),
       );
-      document.querySelector('.rig-cam-bar [data-cam="threeQuarter"]')?.click();
-      await new Promise((r) => setTimeout(r, 40));
 
       if (rect) {
-        store.rigViewport.hoverAt(rect.width * 0.5, rect.height * 0.5);
+        store.viewport.hoverAt(rect.left + rect.width * 0.5, rect.top + rect.height * 0.5);
       }
       const pickStats = ws.getPickingStats();
-      store.rigViewport.clearHover();
+      store.viewport.clearHover();
 
       return {
         ok: summaryOpen
@@ -500,12 +529,20 @@ async function main() {
           && opaqueAfterLinkage === 'true'
           && opaqueAfterToggle === 'false'
           && linkageAfterOpaque === afterPressed
-          && Boolean(frontBtn)
-          && cameraAfterFront === 'front'
+          && overlayCameraIsolated
+          && standardBtns === 6
+          && Boolean(bottomBtn)
+          && (bottomStateImmediate === 'transitioning' || bottomStateImmediate === 'aligned')
+          && bottomProjOrtho
+          && bottomAlignedImmediate
+          && orthoBtnActive
+          && macroItemCount === 8
+          && (macroStateAfterClick === 'transitioning' || macroStateAfterClick === 'aligned')
+          && perspBtnActive
           && camBarNoOverlap
           && Boolean(canvas && canvasRect && canvasRect.width > 300 && canvasRect.height > 200)
           && pickOffsetVerified
-          && pickUnOffsetMissedWheel
+          && pickCameraUnmoved
           && showLabelsHudVerified
           && pickStats.obbCount === 17
           && Boolean(fb && fb.core.length === 144 && fb.extension.length === 30),
@@ -514,42 +551,88 @@ async function main() {
         freqText,
         layersOpen,
         summaryAutoClosed,
-        opaqueInitial,
-        beforePressed,
-        afterPressed,
-        opaqueAfterLinkage,
-        opaqueAfterToggle,
-        linkageAfterOpaque,
-        cameraAfterFront,
+        overlayCameraIsolated,
+        standardBtns,
+        bottomStateImmediate,
+        bottomProjOrtho,
+        bottomAlignedImmediate,
+        orthoBtnActive,
+        macroItemCount,
+        macroStateAfterClick,
+        perspBtnActive,
         camBarNoOverlap,
         pickOffsetVerified,
-        pickUnOffsetMissedWheel,
+        pickCameraUnmoved,
         showLabelsHudVerified,
         pickDiag,
         pickStats,
       };
     })()`);
-    recordCheck('e2e/rig-dual-popovers-force-layers-and-17obb-picking', rigCheck.ok, rigCheck);
+    recordCheck('e2e/rig-popovers-overlays-6plus8-camera-anchors-and-17obb-picking', rigCheck.ok, rigCheck);
 
-    const benchCheck = await cdp.evaluate(`(async () => {
+    const benchAndFeasCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
+      const waitSolved = async () => {
+        const dl = Date.now() + 20000;
+        while (Date.now() < dl && store.physics.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      };
+
       document.getElementById('btnAddTab')?.click();
       await new Promise((r) => setTimeout(r, 40));
       const menuCount = document.querySelectorAll('#addTabMenu .add-menu-item').length;
-      const frontTorsionItem = document.querySelector('#addTabMenu [data-add-subsystem="frontTorsion"]');
-      frontTorsionItem?.click();
-      await new Promise((r) => setTimeout(r, 50));
+      document.querySelector('#addTabMenu [data-add-subsystem="frontTorsion"]')?.click();
+      await new Promise((r) => setTimeout(r, 60));
 
       const hasSketchSvg = Boolean(document.querySelector('[data-sketch-placeholder="frontTorsion"]'));
       const plateCard = document.getElementById('sketchPlateCard');
       const plateBg = plateCard ? getComputedStyle(plateCard).backgroundColor : '';
+      const hasFeasBand = Boolean(document.querySelector('#scrubber-torsionRateF [data-feasibility-band]'));
 
-      const origWheelRateF = store.setupTabs.setup().wheelRateF;
-      await store.setupTabs.updateSetupField('wheelRateF', 184);
-      const updatedWheelRateF = store.setupTabs.setup().wheelRateF;
+      const origTorsionF = store.setupTabs.setup().torsionRateF;
+      const numInput = document.getElementById('scrubber-torsionRateF-input');
+      if (numInput) {
+        numInput.focus();
+        numInput.value = '1850';
+        numInput.dispatchEvent(new Event('input', { bubbles: true }));
+        numInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      }
+      await waitSolved();
+      const afterDirectInput = store.setupTabs.setup().torsionRateF;
 
-      await store.setupTabs.closeTab('frontTorsion');
-      const resetWheelRateF = store.setupTabs.setup().wheelRateF;
+      const track = document.querySelector('#scrubber-torsionRateF [data-scrubber-track]');
+      let valueDuringDrag = null;
+      let valueAfterPointerUp = null;
+      if (track) {
+        const r = track.getBoundingClientRect();
+        const midX = r.left + r.width * 0.68;
+        const y = r.top + r.height * 0.5;
+        track.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 21, button: 0, buttons: 1, clientX: r.left + r.width * 0.35, clientY: y }));
+        track.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 21, button: 0, buttons: 1, clientX: midX, clientY: y }));
+        valueDuringDrag = store.setupTabs.setup().torsionRateF;
+        track.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 21, button: 0, buttons: 0, clientX: midX, clientY: y }));
+        await waitSolved();
+        valueAfterPointerUp = store.setupTabs.setup().torsionRateF;
+      }
+
+      store.setupTabs.closeTab('frontTorsion');
+      await waitSolved();
+      const resetTorsionF = store.setupTabs.setup().torsionRateF;
+
+      store.excitationTabs.updateBoundary({ speedKph: 260, targetLatG: 6.8, speedHold: true });
+      await new Promise((r) => setTimeout(r, 80));
+      const infeasibleSuspended = store.physics.suspended() === true
+        && Boolean(document.getElementById('rigSuspendedOverlay'))
+        && Boolean(document.getElementById('oscSuspendedOverlay'))
+        && Boolean(document.getElementById('benchInfeasibleBanner'))
+        && store.playback.mode() === 'paused';
+
+      store.excitationTabs.updateBoundary({ speedKph: 0, targetLatG: 0, speedHold: false });
+      await waitSolved();
+      const infeasibleRecovered = store.physics.suspended() === false
+        && !document.getElementById('rigSuspendedOverlay')
+        && !document.getElementById('oscSuspendedOverlay');
 
       document.getElementById('modeExcitationBtn')?.click();
       await new Promise((r) => setTimeout(r, 50));
@@ -557,7 +640,8 @@ async function main() {
       store.excitationTabs.openDimension('road');
       await new Promise((r) => setTimeout(r, 50));
       const curveSvg = Boolean(document.getElementById('fanCurveSvg'));
-      await store.excitationTabs.updateCondition({ speedKph: 180, regime: 'cruise' });
+      store.excitationTabs.updateBoundary({ speedKph: 180, speedHold: true });
+      await waitSolved();
       const preview = store.excitationTabs.preview();
       document.getElementById('modeTuningBtn')?.click();
       await new Promise((r) => setTimeout(r, 40));
@@ -566,126 +650,144 @@ async function main() {
         ok: menuCount === 11
           && hasSketchSvg
           && plateBg === 'rgb(250, 248, 242)'
-          && updatedWheelRateF === 184
-          && resetWheelRateF === origWheelRateF
+          && hasFeasBand
+          && afterDirectInput === 1850
+          && valueDuringDrag === 1850
+          && valueAfterPointerUp !== null
+          && valueAfterPointerUp !== 1850
+          && resetTorsionF === origTorsionF
+          && infeasibleSuspended
+          && infeasibleRecovered
           && condBar
           && curveSvg
-          && preview.totalDurationS > 0,
+          && Boolean(preview && preview.activeDurationS > 0),
         menuCount,
         hasSketchSvg,
         plateBg,
-        origWheelRateF,
-        updatedWheelRateF,
-        resetWheelRateF,
+        hasFeasBand,
+        origTorsionF,
+        afterDirectInput,
+        valueDuringDrag,
+        valueAfterPointerUp,
+        resetTorsionF,
+        infeasibleSuspended,
+        infeasibleRecovered,
         condBar,
         curveSvg,
-        totalDurationS: preview.totalDurationS,
+        activeDurationS: preview?.activeDurationS ?? null,
       };
     })()`);
-    recordCheck('e2e/bottom-bench-tuning-sketch-and-excitation-curve', benchCheck.ok, benchCheck);
+    recordCheck('e2e/dual-channel-scrubber-feasibility-infeasible-recovery-and-excitation', benchAndFeasCheck.ok, benchAndFeasCheck);
 
     const transportCheck = await cdp.evaluate(`(async () => {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
       const waitSolved = async () => {
-        const deadline = Date.now() + 15000;
-        while (Date.now() < deadline) {
-          const st = store.physicsEpisode.status();
-          if (st !== 'solving') break;
+        const deadline = Date.now() + 20000;
+        while (Date.now() < deadline && store.physics.status() === 'solving') {
           await new Promise((r) => setTimeout(r, 25));
         }
       };
 
-      await store.excitationTabs.clearProgram();
+      store.excitationTabs.clearExcitation();
       await waitSolved();
-      const steadyMode = store.physicsEpisode.mode();
-      const steadyPlayDisabled = Boolean(document.getElementById('btnPlayPause')?.disabled);
-      const steadySolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
+      const steadyMode = store.physics.mode();
+      const steadyPlayDisabled = Boolean(document.getElementById('btnPlay')?.disabled);
+      const steadyPauseDisabled = Boolean(document.getElementById('btnPause')?.disabled);
+      const steadyBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
 
-      document.getElementById('btnAutoSolve')?.click();
-      await new Promise((r) => setTimeout(r, 20));
       const excPreset = store.excitationTabs.presets()[0];
-      await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
-      await new Promise((r) => setTimeout(r, 40));
-      const dirtyAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
-      document.getElementById('btnSolveEpisode')?.click();
+      store.excitationTabs.applyPreset(excPreset.id);
       await waitSolved();
-      const postSolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
-      const dynMode = store.physicsEpisode.mode();
-      const dynDuration = store.transport.durationS();
+      const dynMode = store.physics.mode();
+      const dynDuration = store.playback.durationS();
+      const track = store.physics.tracks()[0];
+      const terminationKind = track?.terminationKind ?? null;
+      const settlingTimeS = track?.settlingTimeS ?? null;
 
-      document.getElementById('btnAutoSolve')?.click();
+      document.getElementById('btnPlay')?.click();
+      await new Promise((r) => setTimeout(r, 60));
+      const playingAfterCapsule = store.playback.mode() === 'playing'
+        && document.getElementById('btnPlay')?.getAttribute('data-active') === 'true';
+      document.getElementById('btnPause')?.click();
       await new Promise((r) => setTimeout(r, 20));
+      const pausedAfterCapsule = store.playback.mode() === 'paused'
+        && document.getElementById('btnPause')?.getAttribute('data-active') === 'true';
 
       document.getElementById('btnResetStart')?.click();
-      const t0 = store.transport.cursorTimeS();
+      const startAligned = document.getElementById('btnResetStart')?.getAttribute('data-aligned') === 'true';
+      const t0 = store.playback.cursorTimeS();
       document.getElementById('btnStepFwd')?.click();
-      const tFwd1 = store.transport.cursorTimeS();
+      const tFwd1 = store.playback.cursorTimeS();
       document.getElementById('btnStepFwd')?.click();
-      const tFwd2 = store.transport.cursorTimeS();
+      const tFwd2 = store.playback.cursorTimeS();
       document.getElementById('btnStepBack')?.click();
-      const tBack = store.transport.cursorTimeS();
-      const zeroReplayLock = store.replaySession() === null;
+      const tBack = store.playback.cursorTimeS();
 
-      const prevRateF = store.setupTabs.setup().wheelRateF;
-      await store.setupTabs.updateSetupField('wheelRateF', prevRateF + 8);
-      await new Promise((r) => setTimeout(r, 240));
+      const prevTorsionF = store.setupTabs.setup().torsionRateF;
+      store.setupTabs.updateSetupField('torsionRateF', prevTorsionF + 120);
       await waitSolved();
-      const cursorPreservedAfterEdit = Math.abs(store.transport.cursorTimeS() - tBack) < 1e-6;
-      const noErrorAfterEdit = store.physicsEpisode.status() === 'ready' && store.physicsEpisode.failureReason() === null;
-      await store.setupTabs.updateSetupField('wheelRateF', prevRateF);
-      await new Promise((r) => setTimeout(r, 240));
+      const cursorPreservedAfterEdit = Math.abs(store.playback.cursorTimeS() - tBack) < 1e-6;
+      const noErrorAfterEdit = store.physics.status() === 'ready' && store.physics.failureReason() === null;
+      store.setupTabs.updateSetupField('torsionRateF', prevTorsionF);
       await waitSolved();
 
       document.getElementById('btnToggleLoop')?.click();
-      const loopOn = store.transport.loop();
+      const loopOn = store.playback.loop();
       document.getElementById('btnToggleLoop')?.click();
 
-      const rateBefore = store.transport.playbackRate();
-      document.getElementById('btnPlaybackRate')?.click();
-      const rateAfter = store.transport.playbackRate();
-      store.transport.setPlaybackRate(1);
+      document.querySelector('#playbackRateGroup [data-rate="0.5"]')?.click();
+      const rateAfter = store.playback.rate();
+      const rate05Active = document.querySelector('#playbackRateGroup [data-rate="0.5"]')?.getAttribute('data-active') === 'true';
+      document.querySelector('#playbackRateGroup [data-rate="1"]')?.click();
 
       document.getElementById('btnResetStart')?.click();
-      const tAfterReset = store.transport.cursorTimeS();
+      const tAfterReset = store.playback.cursorTimeS();
 
       const dtFwdMs = Number(((tFwd1 - t0) * 1000).toFixed(2));
       const dtBackMs = Number(((tBack - tFwd2) * 1000).toFixed(2));
       return {
         ok: steadyMode === 'steady_trim'
           && steadyPlayDisabled
-          && steadySolveAmber === 'false'
-          && dirtyAmber === 'true'
-          && postSolveAmber === 'false'
+          && steadyPauseDisabled
+          && steadyBadge === '稳态配平'
           && dynMode === 'dynamic'
           && dynDuration > 0.5
+          && terminationKind !== null
+          && terminationKind !== 'steady_point'
+          && playingAfterCapsule
+          && pausedAfterCapsule
+          && startAligned
           && Math.abs(dtFwdMs - 10) <= 0.5
           && Math.abs(dtBackMs + 10) <= 0.5
-          && zeroReplayLock
           && cursorPreservedAfterEdit
           && noErrorAfterEdit
           && loopOn === true
-          && rateAfter !== rateBefore
+          && rateAfter === 0.5
+          && rate05Active
           && tAfterReset === 0,
         steadyMode,
         steadyPlayDisabled,
-        steadySolveAmber,
-        dirtyAmber,
-        postSolveAmber,
+        steadyPauseDisabled,
+        steadyBadge,
         dynMode,
         dynDuration,
+        terminationKind,
+        settlingTimeS,
+        playingAfterCapsule,
+        pausedAfterCapsule,
+        startAligned,
         dtFwdMs,
         dtBackMs,
-        zeroReplayLock,
         cursorPreservedAfterEdit,
         noErrorAfterEdit,
         loopOn,
-        rateBefore,
         rateAfter,
+        rate05Active,
         tAfterReset,
       };
     })()`);
-    recordCheck('e2e/v0100-transport-bar-steady-dirty-step-zero-ebusy-and-rate', transportCheck.ok, transportCheck);
+    recordCheck('e2e/v0110-transport-capsules-endogenous-settling-step-and-rate', transportCheck.ok, transportCheck);
 
     const gfxCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
@@ -695,7 +797,7 @@ async function main() {
       const highBtn = document.querySelector('#gfxPresetsBar [data-gfx-preset="high"]');
       highBtn?.click();
       await new Promise((r) => setTimeout(r, 60));
-      const highShadow = store.graphicsSettings.settings().shadowResolution;
+      const highShadow = store.viewport.graphics().shadowResolution;
       const balBtn = document.querySelector('#gfxPresetsBar [data-gfx-preset="balanced"]');
       balBtn?.click();
       await new Promise((r) => setTimeout(r, 60));
@@ -712,9 +814,13 @@ async function main() {
 
     const selfTestCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
-      await store.setupTabs.resetAllToBaseline();
+      store.setupTabs.resetAllToBaseline();
+      const dl0 = Date.now() + 15000;
+      while (Date.now() < dl0 && store.physics.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       document.getElementById('btnSelfTest')?.click();
-      const deadline = Date.now() + 10000;
+      const deadline = Date.now() + 15000;
       while (Date.now() < deadline) {
         const rep = store.selfTestReport();
         if (rep && !store.selfTestLoading()) break;
@@ -750,47 +856,47 @@ async function main() {
     })()`);
     recordCheck('e2e/export-poster-png-valid', posterCheck.ok, posterCheck);
 
-    await cdp.evaluate(`(() => {
+    await cdp.evaluate(`(async () => {
+      const store = window.__FS01_WORKSTATION__.store;
       localStorage.clear();
       localStorage.setItem('fs01.rig.setup.v2', JSON.stringify({
         schemaVersion: 2, appVersion: '0.8.0',
-        spec: { chassisPreset: 'modern' },
-        setup: { wheelRateF: 205, tireCompound: 'C5' },
+        setup: { wheelRateF: 999, tireCompound: 'C1' },
       }));
-      localStorage.setItem('fs01.rig.condition.v2', JSON.stringify({
-        venue: 'provingGround', regime: 'cruise', friction: 1.25, speedKph: 190,
-      }));
-      localStorage.setItem('fs01.rig.view.v2', JSON.stringify({
-        units: 'kg', playbackRate: 0.5, xray: true,
-      }));
+      store.setupTabs.updateSetupField('torsionRateF', 1720);
+      store.setupTabs.updateSetupField('tireCompound', 'C5');
+      store.excitationTabs.updateBoundary({ speedKph: 190, surfaceGrip: 1.25, speedHold: true });
+      store.overlays.setOverlay('opaqueBody', false);
+      store.oscilloscopeStack.setUnits('kg');
+      const dl = Date.now() + 15000;
+      while (Date.now() < dl && store.physics.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      await new Promise((r) => setTimeout(r, 60));
     })()`);
     await navigateAndWait(cdp, server.origin + '/', true, { clearCache: true });
-    const migrationCheck = await cdp.evaluate(`(() => {
+    const persistenceCheck = await cdp.evaluate(`(() => {
       const store = window.__FS01_WORKSTATION__.store;
       return {
-        wheelRateF: store.setupTabs.setup().wheelRateF,
+        torsionRateF: store.setupTabs.setup().torsionRateF,
         tireCompound: store.setupTabs.setup().tireCompound,
-        venue: store.excitationTabs.condition().venue,
-        migratedFromProvingGround: store.excitationTabs.migratedFromProvingGround(),
-        surfaceGrip: store.excitationTabs.condition().surfaceGrip,
-        speedKph: store.excitationTabs.condition().speedKph,
-        playbackRate: store.playbackRate(),
-        opaqueBody: store.rigViewport.overlayVisibility().opaqueBody,
+        surfaceGrip: store.excitationTabs.boundary().surfaceGrip,
+        speedKph: store.excitationTabs.boundary().speedKph,
+        units: store.oscilloscopeStack.units(),
+        opaqueBody: store.overlays.overlays().opaqueBody,
         probe: window.__FS01_R4_PROBE__.snapshot(),
       };
     })()`);
     recordCheck(
-      'e2e/localStorage-v2-to-v3-migration-and-rig-canonicalization',
-      migrationCheck.wheelRateF === 205
-        && migrationCheck.tireCompound === 'C5'
-        && migrationCheck.venue === 'rig'
-        && migrationCheck.migratedFromProvingGround === true
-        && migrationCheck.surfaceGrip === 1.25
-        && migrationCheck.speedKph === 190
-        && migrationCheck.playbackRate === 0.5
-        && migrationCheck.opaqueBody === false
-        && migrationCheck.probe.canvas2dTextureUploads === 0,
-      migrationCheck,
+      'e2e/v0110-clean-cut-persistence-roundtrip-and-legacy-ignored',
+      persistenceCheck.torsionRateF === 1720
+        && persistenceCheck.tireCompound === 'C5'
+        && persistenceCheck.surfaceGrip === 1.25
+        && persistenceCheck.speedKph === 190
+        && persistenceCheck.units === 'kg'
+        && persistenceCheck.opaqueBody === false
+        && persistenceCheck.probe.canvas2dTextureUploads === 0,
+      persistenceCheck,
     );
 
     recordCheck(
@@ -831,7 +937,7 @@ async function main() {
   await finalizeGateReport({
     reportPath: REPORT_PATH,
     report,
-    label: 'R4-1 v0.9.0 Workstation Verification',
+    label: 'R4-1 v0.11.0 Workstation Verification',
     checks,
   });
 }

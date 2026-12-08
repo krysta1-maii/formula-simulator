@@ -191,10 +191,10 @@ export function runDocsAndVersionVerification() {
     ['apps/web/src/platform/pwa/precache.ts', `'v${version}'`],
     ['apps/web/vite.config.ts', `versionPrefix: 'v${version}'`],
     ['apps/web/src/ui/components/TopInstrumentBar.tsx', `v${version}`],
-    ['apps/web/src/ui/components/SelfTestModal.tsx', `FS-01 v${version}`],
-    ['apps/web/src/app/composition/workstation.ts', `appVersion: '${version}'`],
+    ['apps/web/src/ui/components/SelfTestModal.tsx', 'FS-01 v{APP_VERSION}'],
+    ['apps/web/src/domain/replay/controller.ts', 'appVersion: APP_VERSION'],
     ['apps/web/src/runtime/episode-client.ts', `?? '${version}'`],
-    ['apps/web/src/runtime/wasm/adapter.ts', `appVersion: '${version}'`],
+    ['apps/web/src/runtime/wasm/adapter.ts', `?? '${version}'`],
     ['packages/oscilloscope/src/index.ts', `OSCILLOSCOPE_PACKAGE_VERSION = '${version}'`],
   ];
   const codeMismatches = [];

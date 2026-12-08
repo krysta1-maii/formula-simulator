@@ -585,19 +585,19 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     originFiles.clear();
     originFiles.set('/index.html', { body: '<!doctype html><title>FS-01 vC</title>', contentType: 'text/html; charset=utf-8' });
     originFiles.set('/assets/physics.worker-cccc3333.js', { body: 'self.postMessage("worker-C");', contentType: 'text/javascript; charset=utf-8' });
-    const swC = bootSw('v0.10.2-cccc3333', Array.from(originFiles.keys()));
+    const swC = bootSw('v0.11.0-cccc3333', Array.from(originFiles.keys()));
     await swC.triggerLifecycle('install');
     await swC.triggerLifecycle('activate');
 
     expect(Array.from(cacheStorageMap.keys())).toEqual([
       'fs01-pwa-precache-v0.10.1-bbbb2222',
-      'fs01-pwa-precache-v0.10.2-cccc3333',
+      'fs01-pwa-precache-v0.11.0-cccc3333',
     ]);
     const expiredChunkRes = await swC.handleFetch(
       new Request('http://127.0.0.1:4173/assets/physics.worker-aaaa1111.js', { method: 'GET' }),
     );
     expect(expiredChunkRes.status).toBe(404);
-    expect(cacheStorageMap.get('fs01-pwa-precache-v0.10.2-cccc3333')?.has('http://127.0.0.1:4173/assets/physics.worker-aaaa1111.js')).toBe(false);
+    expect(cacheStorageMap.get('fs01-pwa-precache-v0.11.0-cccc3333')?.has('http://127.0.0.1:4173/assets/physics.worker-aaaa1111.js')).toBe(false);
   });
 
   it('guards runtime cache.put against 206, Range, Vary: *, non-static paths, and QuotaExceededError', async () => {

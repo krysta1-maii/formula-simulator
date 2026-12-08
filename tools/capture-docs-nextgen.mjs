@@ -106,7 +106,7 @@ async function startStaticServer(rootDir) {
 async function launchCdpSession(chromePath, origin, width, height) {
   const session = await openCdpSession({
     chromePath,
-    profilePrefix: 'fs-capture-v090-',
+    profilePrefix: 'fs-capture-v0110-',
     width,
     height,
     gpuMode: 'webgpu-auto',
@@ -137,7 +137,7 @@ async function launchCdpSession(chromePath, origin, width, height) {
         }
         if (ws?.store?.appReady?.() === true) {
           return {
-            backend: ws.store.graphicsSettings.activeBackend(),
+            backend: ws.store.viewport.activeBackend(),
             transport: ws.store.transportMode(),
             milestones: ws.getBootMilestones(),
           };
@@ -162,7 +162,7 @@ async function launchCdpSession(chromePath, origin, width, height) {
 
     const captureScreenshot = async (run, name, expectedTargets) => {
       await evaluate(`(async () => {
-        for (let i = 0; i < 3; i += 1) {
+        for (let i = 0; i < 4; i += 1) {
           await new Promise((r) => requestAnimationFrame(r));
         }
       })()`);
@@ -205,25 +205,25 @@ async function launchCdpSession(chromePath, origin, width, height) {
   }
 }
 
-async function runSimForSeconds(evaluate, deltaSec) {
+async function waitAndSeek(evaluate, deltaSec) {
   return evaluate(`(async () => {
     const ws = window.__FS01_WORKSTATION__;
     const s = ws.store;
-    const deadline = Date.now() + 15000;
-    while (Date.now() < deadline && s.physicsEpisode.status() === 'solving') {
+    const deadline = Date.now() + 20000;
+    while (Date.now() < deadline && s.physics.status() === 'solving') {
       await new Promise((r) => setTimeout(r, 25));
     }
-    if (s.physicsEpisode.mode() === 'dynamic' && s.transport.durationS() > 0) {
-      s.transport.pause();
-      s.transport.seekTime(Math.min(${deltaSec}, s.transport.durationS()), true);
+    if (s.physics.mode() === 'dynamic' && s.playback.durationS() > 0) {
+      s.playback.pause();
+      s.playback.seekTime(Math.min(${deltaSec}, s.playback.durationS()), { snap: true });
     }
     s.oscilloscopeStack.renderFrame();
-    for (let i = 0; i < 3; i += 1) {
+    for (let i = 0; i < 4; i += 1) {
       await new Promise((r) => requestAnimationFrame(r));
     }
     return {
-      mode: s.physicsEpisode.mode(),
-      simTime: s.transport.cursorTimeS(),
+      mode: s.physics.mode(),
+      simTime: s.playback.cursorTimeS(),
       sampleCount: s.oscilloscopeStack.sampleCount(),
     };
   })()`, 60000);
@@ -275,26 +275,32 @@ async function main() {
         s.setWorkspaceMode('rig');
         s.setLeftBenchMode('setup');
         s.setSelfTestOpen(false);
-        s.graphicsSettings.setPanelOpen(false);
-        s.rigViewport.setVehicleSummaryOpen(false);
-        s.rigViewport.setLayersPopoverOpen(false);
+        s.viewport.setGraphicsPanelOpen(false);
+        s.viewport.setVehicleSummaryOpen(false);
+        s.viewport.setLayersPopoverOpen(false);
         s.oscilloscopeStack.clearPresetCompare();
         s.oscilloscopeStack.clearCaliper();
         s.oscilloscopeStack.setDeltaMode(false);
         s.oscilloscopeStack.setBottomWidgetMode('frictionCircles');
-        if (s.physicsEpisode.sourceKind() === 'imported-file') {
-          await s.physicsEpisode.exitImportedFile();
+        if (s.physics.sourceKind() === 'imported-file') {
+          s.physics.exitImportedFile();
         }
-        s.physicsEpisode.setAutoSolve(true);
-        await s.setupTabs.resetAllToBaseline();
-        await s.excitationTabs.clearProgram();
-        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', speedKph: 0, slope: 0, bank: 0, surfaceGrip: 1.4 });
-        const settleDl = Date.now() + 10000;
-        while (Date.now() < settleDl && s.physicsEpisode.status() === 'solving') {
+        s.setupTabs.resetAllToBaseline();
+        s.excitationTabs.clearExcitation();
+        s.excitationTabs.updateBoundary({
+          speedKph: 0,
+          targetLatG: 0,
+          slopeDeg: 0,
+          bankDeg: 0,
+          surfaceGrip: 1.4,
+          speedHold: false,
+        });
+        const settleDl = Date.now() + 15000;
+        while (Date.now() < settleDl && s.physics.status() === 'solving') {
           await new Promise((r) => setTimeout(r, 20));
         }
-        s.transport.resetToStart();
-        s.viewportObserver.setOverlayVisibility(${JSON.stringify({
+        s.playback.resetToStart();
+        s.overlays.patchOverlays(${JSON.stringify({
           opaqueBody: true,
           elasticLayer: false,
           linkageLayer: false,
@@ -306,7 +312,7 @@ async function main() {
           showLabels: false,
           ...overlayPatch,
         })});
-        s.rigViewport.setCameraPreset('threeQuarter');
+        s.camera.driveToAnchor('threeQuarter', { immediate: true });
         s.setupTabs.openTab('frontTorsion');
         s.setupTabs.activateTab('frontTorsion');
         s.dismissToast();
@@ -320,7 +326,7 @@ async function main() {
 
     if (want('01-overview.png')) {
       await resetDefaultView({ showLoads: true });
-      await runSimForSeconds(evaluate, 0.4);
+      await waitAndSeek(evaluate, 0.4);
       await record('01-overview.png');
     }
 
@@ -328,10 +334,10 @@ async function main() {
       await resetDefaultView({ showLoads: true, showCG: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', slope: 8, bank: 7, surfaceGrip: 1.4 });
-        s.rigViewport.setVehicleSummaryOpen(true);
+        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 8, bankDeg: 7, surfaceGrip: 1.4, speedHold: false });
+        s.viewport.setVehicleSummaryOpen(true);
       })()`);
-      await runSimForSeconds(evaluate, 0.8);
+      await waitAndSeek(evaluate, 0.8);
       await record('02-tilt.png');
     }
 
@@ -339,10 +345,10 @@ async function main() {
       await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: true, showLoads: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 6, surfaceGrip: 1.4 });
-        s.rigViewport.setLayersPopoverOpen(true);
+        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 0, bankDeg: 6, surfaceGrip: 1.4, speedHold: false });
+        s.viewport.setLayersPopoverOpen(true);
       })()`);
-      await runSimForSeconds(evaluate, 0.6);
+      await waitAndSeek(evaluate, 0.6);
       await record('03-xray.png');
     }
 
@@ -350,11 +356,11 @@ async function main() {
       await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: false });
       await evaluate(`(() => {
         const s = window.__FS01_WORKSTATION__.store;
-        s.rigViewport.setCameraPreset('inspectSteering');
+        s.camera.driveToAnchor('macroSteeringRack', { immediate: true });
         s.setupTabs.openTab('frontDamper');
         s.setupTabs.activateTab('frontDamper');
       })()`);
-      await runSimForSeconds(evaluate, 0.3);
+      await waitAndSeek(evaluate, 0.3);
       await record('06-steering.png');
     }
 
@@ -362,25 +368,25 @@ async function main() {
       await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: false, showLoads: false });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 7, surfaceGrip: 1.4 });
-        s.rigViewport.setCameraPreset('inspectArb');
+        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 0, bankDeg: 7, surfaceGrip: 1.4, speedHold: false });
+        s.camera.driveToAnchor('macroFrontInboard', { immediate: true });
         s.setupTabs.openTab('frontArb');
         s.setupTabs.activateTab('frontArb');
       })()`);
-      await runSimForSeconds(evaluate, 0.5);
+      await waitAndSeek(evaluate, 0.5);
       await record('07-arb-front.png');
     }
 
     if (want('08-arb-rear.png')) {
-      await resetDefaultView({ elasticLayer: true, linkageLayer: true, showLoads: false });
+      await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: true, showLoads: false });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'static', slope: 0, bank: 7, surfaceGrip: 1.4 });
-        s.rigViewport.setCameraPreset('inspectArbRear');
+        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 0, bankDeg: 7, surfaceGrip: 1.4, speedHold: false });
+        s.camera.driveToAnchor('macroRearInboard', { immediate: true });
         s.setupTabs.openTab('rearArb');
         s.setupTabs.activateTab('rearArb');
       })()`);
-      await runSimForSeconds(evaluate, 0.5);
+      await waitAndSeek(evaluate, 0.5);
       await record('08-arb-rear.png');
     }
 
@@ -391,12 +397,12 @@ async function main() {
         s.setLeftBenchMode('excitation');
         const excPreset = s.excitationTabs.presets()[0];
         if (excPreset) {
-          await s.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
+          s.excitationTabs.applyPreset(excPreset.id);
         }
         s.excitationTabs.openDimension('road');
         s.excitationTabs.activateDimension('road');
       })()`);
-      await runSimForSeconds(evaluate, 1.0);
+      await waitAndSeek(evaluate, 1.0);
       await record('09-dynamics.png');
     }
 
@@ -419,13 +425,13 @@ async function main() {
       await resetDefaultView({ showLoads: true, showAeroCoP: true, showAeroFlow: true, showTireForces: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        await s.setupTabs.updateSetupField('aeroLevel', 85);
-        await s.setupTabs.updateSetupField('aeroBalance', 45);
-        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'cruise', speedKph: 260, slope: 0, bank: 0, surfaceGrip: 1.4 });
+        s.setupTabs.updateSetupField('aeroLevel', 85);
+        s.setupTabs.updateSetupField('aeroBalance', 45);
+        s.excitationTabs.updateBoundary({ speedKph: 260, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true });
         s.setupTabs.openTab('aeroWings');
         s.setupTabs.activateTab('aeroWings');
       })()`);
-      await runSimForSeconds(evaluate, 0.5);
+      await waitAndSeek(evaluate, 0.5);
       await record('14-aero-highspeed-trim.png');
     }
 
@@ -433,12 +439,12 @@ async function main() {
       await resetDefaultView({ showLoads: true, showAeroFlow: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'cruise', speedKph: 240, slope: 0, bank: 0, surfaceGrip: 1.4 });
-        s.graphicsSettings.setPanelOpen(true);
+        s.excitationTabs.updateBoundary({ speedKph: 240, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true });
+        s.viewport.setGraphicsPanelOpen(true);
       })()`);
-      await runSimForSeconds(evaluate, 0.3);
+      await waitAndSeek(evaluate, 0.3);
       await record('15-nextgen-workbench.png');
-      await evaluate('window.__FS01_WORKSTATION__.store.graphicsSettings.setPanelOpen(false)');
+      await evaluate('window.__FS01_WORKSTATION__.store.viewport.setGraphicsPanelOpen(false)');
     }
 
     if (want('16-nextgen-oscilloscope.png')) {
@@ -447,13 +453,18 @@ async function main() {
         const s = window.__FS01_WORKSTATION__.store;
         const excPreset = s.excitationTabs.presets()[0];
         if (excPreset) {
-          await s.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
+          s.excitationTabs.applyPreset(excPreset.id);
         }
         const ids = s.setupTabs.presets().slice(0, 3).map((p) => p.id);
-        await s.oscilloscopeStack.runPresetCompare(ids);
+        s.oscilloscopeStack.setComparePresetIds(ids);
+        const dl = Date.now() + 25000;
+        while (Date.now() < dl && s.physics.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 25));
+        }
         s.oscilloscopeStack.setBottomWidgetMode('ggDiagram');
         s.oscilloscopeStack.renderFrame();
       })()`);
+      await waitAndSeek(evaluate, 0.6);
       await record('16-nextgen-oscilloscope.png');
     }
 
@@ -470,12 +481,12 @@ async function main() {
           await new Promise((r) => requestAnimationFrame(r));
         }
         await s.sweep.startSweep();
-        const deadline = performance.now() + 30000;
+        const deadline = performance.now() + 45000;
         while (performance.now() < deadline) {
           const st = s.sweep.status();
           if (st === 'completed') break;
           if (st === 'error' || st === 'cancelled') {
-            throw new Error('Sweep failed: ' + st + ' ' + (s.sweep.lastError() || ''));
+            throw new Error('Sweep failed: ' + st + ' ' + (s.sweep.errorMessage() || ''));
           }
           await new Promise((r) => setTimeout(r, 40));
         }
@@ -494,7 +505,7 @@ async function main() {
           totalCells: s.sweep.totalCells(),
           elapsedMs: s.sweep.elapsedMs(),
         };
-      })()`, 45000);
+      })()`, 60000);
       console.log(
         `  carpet sweep ready: ${sweepSummary.completedCells}/${sweepSummary.totalCells} cells in ${sweepSummary.elapsedMs.toFixed(1)} ms`,
       );
@@ -503,7 +514,7 @@ async function main() {
         const s = window.__FS01_WORKSTATION__.store;
         s.setWorkspaceMode('rig');
         const deadline = performance.now() + 20000;
-        while (!s.rigViewport.mounted() && performance.now() < deadline) {
+        while (!s.viewport.mounted() && performance.now() < deadline) {
           await new Promise((r) => setTimeout(r, 50));
         }
       })()`);
@@ -513,8 +524,12 @@ async function main() {
       await resetDefaultView({ showLoads: true, showAeroCoP: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        await s.excitationTabs.updateCondition({ venue: 'rig', regime: 'cruise', speedKph: 260, slope: 0, bank: 0, surfaceGrip: 1.4 });
-        for (let i = 0; i < 3; i += 1) {
+        s.excitationTabs.updateBoundary({ speedKph: 260, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true });
+        const dl = Date.now() + 15000;
+        while (Date.now() < dl && s.physics.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        for (let i = 0; i < 4; i += 1) {
           await new Promise((r) => requestAnimationFrame(r));
         }
       })()`);

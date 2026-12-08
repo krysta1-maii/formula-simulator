@@ -373,7 +373,10 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     activePointerId = e.pointerId;
     setDraggingIdx(idx);
     setDragPreview(null);
-    (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    try {
+      (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
+    } catch {
+    }
   };
 
   const handleSvgPointerMove = (e: PointerEvent) => {

@@ -301,8 +301,8 @@ afterEach(async () => {
   vi.restoreAllMocks();
 });
 
-describe('VIEW-01: Local NDC picking coordinate subtraction & full-sphere camera controller', () => {
-  it('subtracts container getBoundingClientRect().left/top to map client coords accurately to NDC and validates AnalyticSubsystemPicker + bottom underbody camera', async () => {
+describe('VIEW-01: Local viewport picking coordinate subtraction & full-sphere camera controller', () => {
+  it('subtracts container getBoundingClientRect().left/top to map client coords accurately to viewport-local pixels and validates AnalyticSubsystemPicker + bottom underbody camera', async () => {
     const mock = makeMockRenderer('aeroWings');
     const host: EpisodeSolverHost = {
       backendKind: 'custom',
@@ -333,13 +333,13 @@ describe('VIEW-01: Local NDC picking coordinate subtraction & full-sphere camera
 
     const hitHover = store.viewport.hoverAt(520, 344);
     expect(hitHover).toBe('aeroWings');
-    expect(mock.hoverNdcCalls[0]![0]).toBeCloseTo(0, 5);
-    expect(mock.hoverNdcCalls[0]![1]).toBeCloseTo(0, 5);
+    expect(mock.hoverNdcCalls[0]![0]).toBeCloseTo(500, 5);
+    expect(mock.hoverNdcCalls[0]![1]).toBeCloseTo(300, 5);
 
     const hitPick = store.viewport.pickAt(270, 194);
     expect(hitPick).toBe('aeroWings');
-    expect(mock.pickNdcCalls[0]![0]).toBeCloseTo(-0.5, 5);
-    expect(mock.pickNdcCalls[0]![1]).toBeCloseTo(0.5, 5);
+    expect(mock.pickNdcCalls[0]![0]).toBeCloseTo(250, 5);
+    expect(mock.pickNdcCalls[0]![1]).toBeCloseTo(150, 5);
     expect(store.setupTabs.activeTab()).toBe('aeroWings');
     expect(mock.driveToAnchorSpy).not.toHaveBeenCalled();
 

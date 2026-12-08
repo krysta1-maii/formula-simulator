@@ -157,6 +157,7 @@ export function createSweepController(
   const [maneuverId, setManeuverIdSignal] = createSignal<SweepManeuverPresetId>('kerbStrike');
   const [metricId, setMetricIdSignal] = createSignal<CarpetMetricId>('cplvN');
   const [colormap, setColormapSignal] = createSignal<CarpetColormapId>('viridis');
+  const [showContours, setShowContoursSignal] = createSignal<boolean>(true);
 
   const [status, setStatus] = createSignal<SweepStatus>('idle');
   const [activeRunId, setActiveRunId] = createSignal<string | null>(null);
@@ -165,6 +166,7 @@ export function createSweepController(
   const [elapsedMs, setElapsedMs] = createSignal(0);
   const [errorMessage, setErrorMessage] = createSignal<string | null>(null);
   const [stale, setStale] = createSignal(false);
+  const [staleError, setStaleError] = createSignal<string | null>(null);
   const [hasResult, setHasResult] = createSignal(false);
   const [hoverCell, setHoverCell] = createSignal<CarpetCellHover | null>(null);
   const [selectedCell, setSelectedCell] = createSignal<{ readonly ix: number; readonly iy: number } | null>(null);
@@ -179,6 +181,7 @@ export function createSweepController(
   let activeRunBackend: 'native' | 'pool' | null = null;
   let lastResultBackend: 'native' | 'pool' | null = null;
   let renderer: CarpetRendererPort | null = null;
+  let detachCanvasInteraction: (() => void) | null = null;
   let mountedCanvas: HTMLCanvasElement | null = null;
   let resizeObserver: ResizeObserver | null = null;
 
@@ -306,7 +309,10 @@ export function createSweepController(
     const yMeta = SWEEP_AXIS_BY_PATH[request.axes[1].path];
     renderer.setMetric(metricId());
     renderer.setColormap(colormap());
+    renderer.setShowContours?.(showContours());
     renderer.setGrid({
+      xPath: request.axes[0].path,
+      yPath: request.axes[1].path,
       xValues,
       yValues,
       xLabel: xMeta.shortLabel,
@@ -430,6 +436,16 @@ export function createSweepController(
     }
   }
 
+  function setShowContours(show: boolean): void {
+    const next = Boolean(show);
+    setShowContoursSignal(next);
+    if (renderer) {
+      renderer.setShowContours?.(next);
+      renderer.render();
+      setViewport(renderer.getViewportSnapshot());
+    }
+  }
+
   function markConfigChanged(): void {
     if (lastCompleted !== null) {
       setStale(true);
@@ -442,7 +458,7 @@ export function createSweepController(
     const nx = xValues.length;
     const ny = yValues.length;
     if (ix < 0 || ix >= nx || iy < 0 || iy >= ny) return null;
-    const cellIndex = iy * nx + ix;
+    const cellIndex = ix * ny + iy;
     const metricsObj: CarpetCellMetrics = {};
     for (const series of result.metrics) {
       metricsObj[series.metric] = series.values[cellIndex]!;
@@ -495,6 +511,7 @@ export function createSweepController(
       setElapsedMs(0);
       setErrorMessage(null);
       setStale(false);
+      setStaleError(null);
       setSelectedCell(null);
       setHoverCell(null);
     });
@@ -618,11 +635,17 @@ export function createSweepController(
 
   async function applyCell(ix: number, iy: number): Promise<SweepApplySummary | null> {
     if (!lastCompleted || applyingCell()) return null;
+    if (stale()) {
+      const msg = 'E_STALE_REVISION: 当前调校或工况已变更，请重新运行扫掠后再应用格点';
+      setStaleError(msg);
+      host.showToast(msg, 3200);
+      return null;
+    }
     const { request, result, xValues, yValues } = lastCompleted;
     const nx = xValues.length;
     const ny = yValues.length;
     if (ix < 0 || ix >= nx || iy < 0 || iy >= ny) return null;
-    const cellIndex = iy * nx + ix;
+    const cellIndex = ix * ny + iy;
     const xPath = request.axes[0].path;
     const yPath = request.axes[1].path;
     const xKey = SWEEP_AXIS_BY_PATH[xPath].key;
@@ -696,8 +719,15 @@ export function createSweepController(
   function mountCanvas(canvas: HTMLCanvasElement): () => void {
     mountedCanvas = canvas;
     if (options.carpetRendererFactory) {
+      detachCanvasInteraction?.();
+      detachCanvasInteraction = null;
       renderer?.dispose();
       renderer = options.carpetRendererFactory(canvas);
+      renderer.setCallbacks?.({
+        onHoverChange: (hit) => setHoverCell(hit),
+        onCellClick: (hit) => setSelectedCell({ ix: hit.ix, iy: hit.iy }),
+      });
+      detachCanvasInteraction = renderer.attachInteraction?.(canvas) ?? null;
       replayGridToRenderer();
     }
     if (typeof ResizeObserver !== 'undefined') {
@@ -714,6 +744,8 @@ export function createSweepController(
     }
     return () => {
       if (mountedCanvas === canvas) {
+        detachCanvasInteraction?.();
+        detachCanvasInteraction = null;
         resizeObserver?.disconnect();
         resizeObserver = null;
         renderer?.dispose();
@@ -727,6 +759,8 @@ export function createSweepController(
     if (disposed) return;
     disposed = true;
     cancelPendingFlush();
+    detachCanvasInteraction?.();
+    detachCanvasInteraction = null;
     resizeObserver?.disconnect();
     resizeObserver = null;
     renderer?.dispose();
@@ -759,14 +793,18 @@ export function createSweepController(
     maneuverId: maneuverId as Accessor<SweepManeuverPresetId>,
     metricId: metricId as Accessor<CarpetMetricId>,
     colormap: colormap as Accessor<CarpetColormapId>,
+    showContours: showContours as Accessor<boolean>,
 
     status: status as Accessor<SweepStatus>,
     activeRunId: activeRunId as Accessor<string | null>,
+    runId: activeRunId as Accessor<string | null>,
     completedCells: completedCells as Accessor<number>,
     totalCells: totalCells as Accessor<number>,
     elapsedMs: elapsedMs as Accessor<number>,
     errorMessage: errorMessage as Accessor<string | null>,
+    lastError: errorMessage as Accessor<string | null>,
     stale: stale as Accessor<boolean>,
+    staleError: staleError as Accessor<string | null>,
     hasResult: hasResult as Accessor<boolean>,
     hoverCell: hoverCell as Accessor<CarpetCellHover | null>,
     selectedCell: selectedCell as Accessor<{ readonly ix: number; readonly iy: number } | null>,
@@ -783,9 +821,14 @@ export function createSweepController(
     setManeuver,
     setMetric,
     setColormap,
+    setShowContours,
     setHoverCell,
     markConfigChanged,
     getCellInfo,
+    getPerfStats: () => renderer?.getPerfStats?.() ?? null,
+    getRenderer: () => renderer,
+    getCompletedResult: () => lastCompleted?.result ?? null,
+    getCompletedRequest: () => lastCompleted?.request ?? null,
     startSweep,
     cancelSweep,
     applyCell,

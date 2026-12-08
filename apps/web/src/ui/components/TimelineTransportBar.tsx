@@ -281,7 +281,10 @@ export function TimelineTransportBar() {
     }
     activePointerId = e.pointerId;
     setScrubbing(true);
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+    }
     seekFromClientX(e.clientX, true);
   };
 

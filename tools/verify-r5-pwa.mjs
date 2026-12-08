@@ -265,48 +265,51 @@ async function runIsolatedOfflineSuite(chromePath) {
 
     const persistedBefore = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
-      await store.setupTabs.updateSetupField('wheelRateF', 188);
-      await store.setupTabs.updateSetupField('rideHeightF', 26);
-      await store.setupTabs.updateSetupField('aeroLevel', 77);
-      await store.setupTabs.updateSetupField('tireCompound', 'C5');
-      await store.excitationTabs.updateCondition({
-        regime: 'cruise',
+      store.setupTabs.updateSetupField('torsionRateF', 1650);
+      store.setupTabs.updateSetupField('rodLengthDeltaMmF', 2.0);
+      store.setupTabs.updateSetupField('aeroLevel', 77);
+      store.setupTabs.updateSetupField('tireCompound', 'C5');
+      store.excitationTabs.updateBoundary({
         speedKph: 210,
         surfaceGrip: 1.32,
+        speedHold: true,
       });
       store.oscilloscopeStack.setUnits('kg');
-      await store.setPlaybackRate(0.5);
+      store.overlays.setOverlay('opaqueBody', false);
+      const dl = Date.now() + 15000;
+      while (Date.now() < dl && store.physics.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
       await new Promise((r) => setTimeout(r, 80));
       return {
         setup: {
-          wheelRateF: store.setupTabs.setup().wheelRateF,
-          rideHeightF: store.setupTabs.setup().rideHeightF,
+          torsionRateF: store.setupTabs.setup().torsionRateF,
+          rodLengthDeltaMmF: store.setupTabs.setup().rodLengthDeltaMmF,
           aeroLevel: store.setupTabs.setup().aeroLevel,
           tireCompound: store.setupTabs.setup().tireCompound,
         },
-        condition: {
-          venue: store.excitationTabs.condition().venue,
-          regime: store.excitationTabs.condition().regime,
-          speedKph: store.excitationTabs.condition().speedKph,
-          surfaceGrip: store.excitationTabs.condition().surfaceGrip,
+        boundary: {
+          speedKph: store.excitationTabs.boundary().speedKph,
+          surfaceGrip: store.excitationTabs.boundary().surfaceGrip,
+          speedHold: store.excitationTabs.boundary().speedHold,
         },
         view: {
           units: store.oscilloscopeStack.units(),
-          playbackRate: store.playbackRate(),
+          opaqueBody: store.overlays.overlays().opaqueBody,
         },
-        storageKeysPresent: Boolean(localStorage.getItem('fs01.rig.setup.v3'))
-          && Boolean(localStorage.getItem('fs01.rig.condition.v3'))
-          && Boolean(localStorage.getItem('fs01.rig.view.v3')),
+        storageKeysPresent: Boolean(localStorage.getItem('fs01.v011.physics-input'))
+          && Boolean(localStorage.getItem('fs01.v011.scene-overlays'))
+          && Boolean(localStorage.getItem('fs01.v011.display-preferences')),
       };
     })()`);
 
     recordCheck(
       'pwa/pre-offline-settings-persisted',
       persistedBefore.storageKeysPresent
-        && persistedBefore.setup.wheelRateF === 188
-        && persistedBefore.condition.speedKph === 210
+        && persistedBefore.setup.torsionRateF === 1650
+        && persistedBefore.boundary.speedKph === 210
         && persistedBefore.view.units === 'kg'
-        && persistedBefore.view.playbackRate === 0.5,
+        && persistedBefore.view.opaqueBody === false,
       persistedBefore,
     );
 
@@ -335,22 +338,21 @@ async function runIsolatedOfflineSuite(chromePath) {
         crossOriginIsolated: window.crossOriginIsolated === true,
         sabOk,
         transport: store.transportMode(),
-        backend: store.graphicsSettings.activeBackend(),
+        backend: store.viewport.activeBackend(),
         restoredSetup: {
-          wheelRateF: store.setupTabs.setup().wheelRateF,
-          rideHeightF: store.setupTabs.setup().rideHeightF,
+          torsionRateF: store.setupTabs.setup().torsionRateF,
+          rodLengthDeltaMmF: store.setupTabs.setup().rodLengthDeltaMmF,
           aeroLevel: store.setupTabs.setup().aeroLevel,
           tireCompound: store.setupTabs.setup().tireCompound,
         },
-        restoredCondition: {
-          venue: store.excitationTabs.condition().venue,
-          regime: store.excitationTabs.condition().regime,
-          speedKph: store.excitationTabs.condition().speedKph,
-          surfaceGrip: store.excitationTabs.condition().surfaceGrip,
+        restoredBoundary: {
+          speedKph: store.excitationTabs.boundary().speedKph,
+          surfaceGrip: store.excitationTabs.boundary().surfaceGrip,
+          speedHold: store.excitationTabs.boundary().speedHold,
         },
         restoredView: {
           units: store.oscilloscopeStack.units(),
-          playbackRate: store.playbackRate(),
+          opaqueBody: store.overlays.overlays().opaqueBody,
         },
       };
     })()`);
@@ -377,19 +379,18 @@ async function runIsolatedOfflineSuite(chromePath) {
     );
 
     const persistenceRestoredOk =
-      offlineDiag.restoredSetup.wheelRateF === 188
-      && offlineDiag.restoredSetup.rideHeightF === 26
+      offlineDiag.restoredSetup.torsionRateF === 1650
+      && offlineDiag.restoredSetup.rodLengthDeltaMmF === 2.0
       && offlineDiag.restoredSetup.aeroLevel === 77
       && offlineDiag.restoredSetup.tireCompound === 'C5'
-      && offlineDiag.restoredCondition.venue === 'rig'
-      && offlineDiag.restoredCondition.regime === 'cruise'
-      && offlineDiag.restoredCondition.speedKph === 210
-      && offlineDiag.restoredCondition.surfaceGrip === 1.32
+      && offlineDiag.restoredBoundary.speedKph === 210
+      && offlineDiag.restoredBoundary.surfaceGrip === 1.32
+      && offlineDiag.restoredBoundary.speedHold === true
       && offlineDiag.restoredView.units === 'kg'
-      && offlineDiag.restoredView.playbackRate === 0.5;
+      && offlineDiag.restoredView.opaqueBody === false;
     recordCheck('pwa/offline-cross-session-persistence-restored', persistenceRestoredOk, {
       restoredSetup: offlineDiag.restoredSetup,
-      restoredCondition: offlineDiag.restoredCondition,
+      restoredBoundary: offlineDiag.restoredBoundary,
       restoredView: offlineDiag.restoredView,
     });
 
@@ -398,65 +399,61 @@ async function runIsolatedOfflineSuite(chromePath) {
       const store = ws.store;
       const osc = window.__FS01_OSC__;
       const waitSolved = async () => {
-        const dl = Date.now() + 15000;
-        while (Date.now() < dl && store.physicsEpisode.status() === 'solving') {
+        const dl = Date.now() + 20000;
+        while (Date.now() < dl && store.physics.status() === 'solving') {
           await new Promise((r) => setTimeout(r, 25));
         }
       };
 
-      store.transport.setPlaybackRate(1);
+      store.playback.setRate(1);
       const excPreset = store.excitationTabs.presets()[0];
       if (excPreset) {
-        await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
+        store.excitationTabs.applyPreset(excPreset.id);
       }
       await waitSolved();
       const liveSamples = osc.controller.sampleCount();
-      const tStart = store.transport.cursorTimeS();
-      store.transport.play();
+      const tStart = store.playback.cursorTimeS();
+      store.playback.play();
       const playDeadline = Date.now() + 6000;
-      while (Date.now() < playDeadline && store.transport.cursorTimeS() <= tStart + 0.03) {
+      while (Date.now() < playDeadline && store.playback.cursorTimeS() <= tStart + 0.03) {
         await new Promise((r) => setTimeout(r, 40));
       }
-      const tAfterRun = store.transport.cursorTimeS();
-      store.transport.pause();
+      const tAfterRun = store.playback.cursorTimeS();
+      store.playback.pause();
       const fbAfter = ws.getLatestFrameBuffers();
       const isFiniteOk = Boolean(fbAfter && fbAfter.core.every((v) => Number.isFinite(v)));
 
-      const tPaused = store.transport.cursorTimeS();
-      store.transport.step(1);
-      const tStepFwd = store.transport.cursorTimeS();
-      store.transport.step(-1);
-      const tStepBack1 = store.transport.cursorTimeS();
-      store.transport.step(-1);
-      const tStepBack2 = store.transport.cursorTimeS();
-      const zeroReplayLock = store.replaySession() === null;
+      const tPaused = store.playback.cursorTimeS();
+      store.playback.step(1);
+      const tStepFwd = store.playback.cursorTimeS();
+      store.playback.step(-1);
+      const tStepBack1 = store.playback.cursorTimeS();
+      store.playback.step(-1);
+      const tStepBack2 = store.playback.cursorTimeS();
 
       const exported = await osc.exportReplayFile('fs01replay', 'gzip', false);
       const exportBytes = exported && exported.data ? exported.data.byteLength : 0;
-      let importSamples = 0;
-      let seriesSamples = 0;
+      let importedSamples = 0;
       let importedSourceKind = null;
       if (exported && exported.data) {
-        const imported = await osc.importReplayFile(exported.data);
-        importSamples = imported?.session?.sampleCount ?? 0;
-        seriesSamples = imported?.series?.sampleCount ?? 0;
-        importedSourceKind = store.physicsEpisode.sourceKind();
+        const imported = await osc.importReplayFile(exported.data, 'offline-test.fs01replay');
+        importedSamples = imported?.bundle?.tracks?.[0]?.sampleCount ?? 0;
+        importedSourceKind = store.physics.sourceKind();
       }
-      await store.physicsEpisode.exitImportedFile();
-      const exitedImported = store.physicsEpisode.sourceKind() === 'live-experiment' && store.replaySession() === null;
+      store.physics.exitImportedFile();
+      await waitSolved();
+      const exitedImported = store.physics.sourceKind() === 'live-experiment';
 
       return {
-        episodeMode: store.physicsEpisode.mode(),
+        episodeMode: store.physics.mode(),
         timeDeltaSec: Number((tAfterRun - tStart).toFixed(4)),
         liveSamples,
         isFiniteOk,
         dtFwdMs: Number(((tStepFwd - tPaused) * 1000).toFixed(3)),
         dtBack1Ms: Number(((tStepBack1 - tStepFwd) * 1000).toFixed(3)),
         dtBack2Ms: Number(((tStepBack2 - tStepBack1) * 1000).toFixed(3)),
-        zeroReplayLock,
         exportBytes,
-        importSamples,
-        seriesSamples,
+        importedSamples,
         importedSourceKind,
         exitedImported,
       };
@@ -470,10 +467,8 @@ async function runIsolatedOfflineSuite(chromePath) {
       && Math.abs(offlineFunctional.dtFwdMs - 10.0) <= 0.5
       && Math.abs(offlineFunctional.dtBack1Ms + 10.0) <= 0.5
       && Math.abs(offlineFunctional.dtBack2Ms + 10.0) <= 0.5
-      && offlineFunctional.zeroReplayLock
       && offlineFunctional.exportBytes > 128
-      && offlineFunctional.importSamples > 0
-      && offlineFunctional.seriesSamples === offlineFunctional.importSamples
+      && offlineFunctional.importedSamples === offlineFunctional.liveSamples
       && offlineFunctional.importedSourceKind === 'imported-file'
       && offlineFunctional.exitedImported;
     recordCheck('pwa/offline-sim-replay-oscilloscope-functional', functionalOk, offlineFunctional);
@@ -526,21 +521,21 @@ async function runNonIsolatedTransferableFallbackSuite(chromePath) {
       const store = ws.store;
       const excPreset = store.excitationTabs.presets()[0];
       if (excPreset) {
-        await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
+        store.excitationTabs.applyPreset(excPreset.id);
       }
-      const deadline = Date.now() + 15000;
-      while (Date.now() < deadline && store.physicsEpisode.status() === 'solving') {
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline && store.physics.status() === 'solving') {
         await new Promise((r) => setTimeout(r, 25));
       }
-      store.transport.step(5);
+      store.playback.step(5);
       const fb = ws.getLatestFrameBuffers();
       return {
         crossOriginIsolated: window.crossOriginIsolated === true,
         transport: store.transportMode(),
-        backend: store.graphicsSettings.activeBackend(),
-        episodeMode: store.physicsEpisode.mode(),
+        backend: store.viewport.activeBackend(),
+        episodeMode: store.physics.mode(),
         sampleCount: store.oscilloscopeStack.sampleCount(),
-        cursorSampleIndex: store.transport.cursorSampleIndex(),
+        cursorSampleIndex: store.playback.cursorSampleIndex(),
         isFinite: Boolean(fb && fb.core.every((v) => Number.isFinite(v))),
       };
     })()`);
@@ -698,7 +693,7 @@ async function runVitePreviewSmokeSuite(chromePath) {
     const runtimeDiag = await cdp.evaluate(`({
       crossOriginIsolated: window.crossOriginIsolated === true,
       transport: window.__FS01_WORKSTATION__.store.transportMode(),
-      backend: window.__FS01_WORKSTATION__.store.graphicsSettings.activeBackend(),
+      backend: window.__FS01_WORKSTATION__.store.viewport.activeBackend(),
       manifestHref: document.querySelector('link[rel="manifest"]')?.getAttribute('href') || null,
     })`);
 
@@ -775,7 +770,7 @@ async function main() {
     await finalizeGateReport({
       reportPath: REPORT_PATH,
       report,
-      label: 'R5-2 PWA Verification',
+      label: 'R5-2 v0.11.0 PWA Verification',
       checks,
     });
   }

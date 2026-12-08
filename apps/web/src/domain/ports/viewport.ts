@@ -267,7 +267,15 @@ export interface CarpetViewportSnapshot {
 export interface CarpetRendererPort {
   setMetric(metricId: CarpetMetricId): void;
   setColormap(colormap: CarpetColormapId): void;
+  setShowContours?(show: boolean): void;
+  setCallbacks?(callbacks: {
+    readonly onHoverChange?: (hover: CarpetCellHover | null) => void;
+    readonly onCellClick?: (hover: CarpetCellHover) => void;
+  }): void;
+  attachInteraction?(canvas: HTMLCanvasElement): () => void;
   setGrid(spec: {
+    readonly xPath?: string;
+    readonly yPath?: string;
     readonly xValues: readonly number[];
     readonly yValues: readonly number[];
     readonly xLabel: string;
@@ -282,5 +290,7 @@ export interface CarpetRendererPort {
   resize?(width: number, height: number, dpr?: number): void;
   render(): void;
   getViewportSnapshot(): CarpetViewportSnapshot | null;
+  getPerfStats?(): unknown;
+  resetPerfStats?(): void;
   dispose(): void;
 }

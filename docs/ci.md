@@ -63,7 +63,7 @@
 1. **全仓版本号一致性**：
    - Workspace manifest：`package.json`、`apps/web/package.json`、`packages/{asset-pipeline,oscilloscope,protocol,renderer}/package.json`；
    - Rust 与 Tauri manifest：`Cargo.toml`（`[workspace.package].version`）、`apps/desktop/src-tauri/Cargo.toml`、`apps/desktop/src-tauri/tauri.conf.json`；
-   - 前端与应用内硬编码版本：`apps/web/index.html`、`apps/web/src/domain/persistence/defaults.ts`、`apps/web/src/platform/pwa/precache.ts`、`apps/web/vite.config.ts`、`apps/web/src/ui/components/TopInstrumentBar.tsx`、`apps/web/src/ui/components/SelfTestModal.tsx`、`apps/web/src/app/composition/workstation.ts`、`apps/web/src/runtime/episode-client.ts`、`apps/web/src/runtime/wasm/adapter.ts`、`packages/oscilloscope/src/index.ts`；
+   - 前端与应用内硬编码版本：`apps/web/index.html`、`apps/web/src/domain/persistence/defaults.ts`、`apps/web/src/platform/pwa/precache.ts`、`apps/web/vite.config.ts`、`apps/web/src/ui/components/TopInstrumentBar.tsx`、`apps/web/src/ui/components/SelfTestModal.tsx`（绑定 `APP_VERSION`）、`apps/web/src/domain/replay/controller.ts`（绑定 `APP_VERSION`）、`apps/web/src/runtime/episode-client.ts`、`apps/web/src/runtime/wasm/adapter.ts`、`packages/oscilloscope/src/index.ts`；
    - 根与索引文档声明：`README.md`、`DESIGN.md`、`docs/README.md`。
 2. **现行文档健康度**：
    - `README.md`、`DESIGN.md`、`docs/README.md`、`docs/ci.md`、`docs/design/*.md`、`docs/plan/*.md`、`docs/review/*.md`、`crates/fs01-wasm/README.md`、`packages/asset-pipeline/README.md` 中的所有相对 Markdown 链接与图片路径必须存在（0 断链）；

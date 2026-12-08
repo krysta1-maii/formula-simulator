@@ -1,9 +1,9 @@
 # 方程式赛车动力学模拟器：设计基线、动力学实现与实验台演进架构
 
-- 文档版本：v0.10.2（在 `v0.10.1` 35/35 全栈独立代码审查整改与工程真值加固基础上，修复弹性储能图层误淡化外露悬挂并完成热力着色门控）
-- 文档日期：2026-12-07
+- 文档版本：v0.11.0（三状态机正交化、第一性原理外侧五杆导向 + 车内弹减黑盒物理底座、原子约束超图与内生收敛 `T(u)`、全天球坐标网格实验台与固定目标胶囊 UI 重构）
+- 文档日期：2026-12-08
 - 项目性质：个人兴趣向 F1 车辆动力学交互实验台项目
-- 设计状态：**`v0.10.2`（承接 `v0.10.1` `WP-1`–`WP-6` 35/35 项全量闭环与 `v0.10.2` 渲染图层隔离修复）已正式交付**（详见 **第 26 节**；`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，**第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）质量加固与 `v0.10.2` 渲染图层修复交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
+- 设计状态：**`v0.11.0`（`M0`–`M6` 三状态机正交化、第一性原理悬挂底座与固定目标 UI 重构）已正式交付**（详见 **第 27 节**；`v0.10.1`/`v0.10.2` 审查整改与图层隔离修复见 **第 26 节**，`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）质量加固与 `v0.10.2` 渲染图层修复交付状态，**第 27 节记录 `v0.11.0`（`M0`–`M6`）三状态机正交化、第一性原理五杆+弹减黑盒物理底座、全天球网格台架与固定目标胶囊 UI 交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
 
 ## 1. 项目定位
 
@@ -956,6 +956,57 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 
 - **解除外露悬挂误淡化**：移除 `packages/renderer/src/suspension.ts` 中 `wishboneMaterial` 与 `rodMaterial` 的 `outerFadeUniform` / `dimOuter` 不透明度衰减逻辑，确保开启 ① 弹性储能层（`elasticLayer`）时外露双叉臂、推拉杆、转向横拉杆与传动半轴严格保持不透明。
 - **热力着色与减震/限位力实时门控**：在 `packages/renderer/src/shaders/torsionBar.ts` 中引入 `thermalMix` uniform，使扭杆与防倾杆热力应力着色及自发光严格受 `elasticLayer` 开关控制（关闭时保持中性钢色与实时螺旋检扭纹）；缓存最近一帧的减震阻尼力与限位力，使暂停定格态下切换 `elasticLayer` 立即刷新对应颜色；同步升级全仓版本号至 **`0.10.2`**。
+
+---
+
+## 27. `v0.11.0` 三状态机正交化、第一性原理物理底座与固定目标 UI 交付记录（`M0–M6`）
+
+围绕 [`docs/plan/physics-functional-and-suspension-foundation.md`](docs/plan/physics-functional-and-suspension-foundation.md)、[`docs/plan/camera-playback-and-ui-alignment-design.md`](docs/plan/camera-playback-and-ui-alignment-design.md) 与 [`docs/plan/v0.11.0-execution-plan.md`](docs/plan/v0.11.0-execution-plan.md)，`v0.11.0` 执行零历史向后兼容（Clean Cut）深度架构重构，在严格守住默认 2026 F1 基准物理数学真值、冻结 `144+30`（`174 × f64`）渲染帧 / `84 × f64` 100 Hz 遥测二进制布局以及五层单向依赖红线的前提下，分 7 个里程碑（`M0`–`M6`）完成从协议、物理核、渲染器、示波器到前端状态机与固定目标 UI 的全栈收敛：
+
+### 27.1 `M0` · 规范协议清退重塑与三状态机跨包契约冻结（`9d9f501`）
+
+- **零历史包袱清退（Clean Cut）**：从 `packages/protocol` 与 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 彻底移除 `FlatStateV08`、`RigConfigV3.view`、`Venue`、`Regime`、`ConditionV3.turnRadiusM`、旧 17 枚举 `ExcitationSpec`、手填 `tailDurationS`、`followOrbit / chase / portrait` 相机残留与旧版排他回放 Worker 协议。
+- **规范物理输入、可行域报告与新容器契约**：冻结 `PhysicsInputV1 = (VehicleSpecV1, SetupV1, BoundaryConditionV1, ExcitationFunctionsV1 | null)` 与单源机构几何 `SuspensionMechanismSpecV1`（`AxleMechanismSpecV1` + `InboardCartridgeSpecV1`，含 `F1_2026_DEFAULT_MECHANISM`）；将 `validation.ts` 收敛为纯 **L1 数学与结构良定性校验**；新增 `FeasibilityReportV1 / ConstraintViolationV1 / ParameterFeasibilitySliceV1`、`FS02` **`EpisodeBundleV2`**（携带编译后 `TrackGeometrySnapshot`、`EpisodeTerminationKind` 与 `settlingTimeS`）、`FS01RPL6`（`fs01.contracts.v0.11`）回放协议、**21 轴** `NUMERIC_SETUP_PATHS` 扫掠映射，以及 `CameraPoseSnapshotV1`（6 整车 + 8 微距 = 14 命名锚点 + `'idle' | 'transitioning' | 'aligned'` 三态）与 `PlaybackStateV1` 跨包类型。
+
+### 27.2 `M1` · 第一性原理五杆导向 + 车内弹减黑盒、原子约束超图与内生 `T(u)` 求解器（`3580f08`）
+
+- **外侧五杆导向 + 中轴面可移弹减黑盒内核（`crates/fs01-physics/src/suspension.rs`）**：从车体系 5 内硬点、5 根导向杆长、立柱系 3 外球头及中轴面弹减黑盒坐标与 `Pushrod / Pullrod` 模板圆周建立闭式三角求交 $A(q)\cos\theta + B(q)\sin\theta = C(q)$，按元件本体刚度/阻尼（`K_tb`, `C_damp`, `K_arb`, `bumpStopGap`）与连杆螺套/垫片微调量经虚功原理折算轮心与车体载荷，并计入黑盒高低位迁移对簧载质心的贡献；校准默认 `F1_2026_DEFAULT` 参数保证静平衡、固有频率与动态响应零退化。
+- **原子约束超图预检与离散一维可行截面扫描器（`crates/fs01-physics/src/feasibility.rs`）**：以 26 位依赖掩码对关联原子约束（质量/惯量/轮径正定、叉臂球面交截、推拉杆可达性 $C^2 \le A^2 + B^2$、满行程 3×3 雅可比非奇异、静平衡不压穿底盘/不翻覆、高速定弯附着椭圆包络）执行依赖剪枝，采用 `17` 点粗扫（高速配平启用牛顿暖启动）+ 跨零点 `4` 步二分精修求取一维局部可行区间 $I_k^{\text{local}}$ 及深水区连续违背度极小值减压落点 $x_k^*$。
+- **内生收敛周期时长 `T(u)`（`crates/fs01-physics/src/episode.rs`）**：无激励直出 `SteadyPoint`（$T = 0, N = 1$）；动态激励跨过 $T_{\text{exc}}$（或刹停时刻 $t_{\text{stop}}$）后自动监测悬挂速度、法向载荷变化率、姿态角速度、侧偏导数与轮胎滑移松弛，连续准稳态驻留满 `0.25 s` 即自然定格并记录 `settlingTimeS`；触发不可逆失控保留 `0.5 s` 观察窗后标记 `departed_cutoff`，达最大衰减尾窗 `5.0 s`（或全局 `60.0 s` 兜底）标记 `unsettled_tail_cap` / `global_time_cap`，多预设并行求解自动对齐至 $\max_k T_k$。
+- **双宿单源与测试侧历史夹具隔离**：`crates/fs01-wasm` 与 `apps/desktop/src-tauri` 同步升级至 `PhysicsInputV1`、可行域截面、`FS02 v2` 与 `FS01RPL6` 导出（WASM 严守 `<= 512 KiB` gzip）；历史 `golden/v0.8.0` 夹具转换完全封装于测试专用 `crates/fs01-parity-cli/src/legacy_v08.rs`，保持核心 `fs01-physics` 零历史类型残留的同时维持 **`3,404,178` 项比较 `0` 分歧**与 **30/30 内置物理自检全通**。
+
+### 27.3 `M2` · 全天球坐标网格实验台、单源机构渲染与三态镜头引擎（`1fbab24`）
+
+- **精密工程坐标网格地台与通透车底观测（`packages/renderer/src/venue.ts`）**：移除旧版厚重不透明混凝土地台与地下底座，改由 TSL 程序化渲染主/次度量坐标方格基准面（上半球 $y_{\text{eye}} \ge 0$ 承接柔和车底接触阴影，下半球 $y_{\text{eye}} < 0$ 完全通透零遮挡）与四轮薄型半透/线框激振靶盘。
+- **单源硬点渲染与 14 锚点全天球镜头引擎（`suspension.ts`、`linkageForces.ts`、`picking.ts`、`camera.ts`、`engine.ts`）**：删除前端重复硬编码 `buildRefCorners()`，外露叉臂/连杆、车内 `internalKit` 刚体位姿、`6×6 Plücker` 拉压杆力与 `17-OBB` 解析拾取全部绑定 `TrackGeometrySnapshot` 单源坐标；开放全天球极角 $\phi \in [0.002, \pi - 0.002]$ 与高倍微距防削穿裁剪面（`near = 0.025 m, far = 60 m`），内置 6 整车视角（含 `bottom` 底视）+ 8 机械/气动微距锚点，每次目标/交互/阻尼到位回推 `CameraPoseSnapshotV1`，并与 `setSceneOverlays(patch)` 物理隔离。
+
+### 27.4 `M3` · 示波器暂态置灰挂起、事件时间锚点与内生收敛标尺（`0a4b314`）
+
+- 在 `packages/oscilloscope` 的 `MultiLaneOscilloscope`、`FrictionCirclesRenderer` 与 `GgDiagramRenderer` 统一接入 `setSuspended(boolean)` 半透置灰挂起与游标交互门控；
+- 示波器事件旗标高亮严格由纯时间对齐条件（`paused && |t - t_flag| < 5 ms`）驱动，彻底剥离粘滞旗标态；时间轴与摘要标尺清晰区分激励有效段 `[0, T_exc]` 与自动平息衰减段 `[T_exc, T]`，直观呈现 `settlingTimeS` 或截断原因，并将 `CarpetPlot` 调校轴全面映射至 `SetupV1` 21 个数值参数。
+
+### 27.5 `M4` · 三大正交领域状态机拆分与分层缓存（`0a54488`）
+
+- 在 `apps/web/src/domain/machines/` 拆立三大严格正交状态机与平级图层模块：
+  1. **`physics-machine.ts` + `envelope.ts`**：持有唯一规范输入 $u \in \mathcal{B}$、L2 2026 F1 产品包络盒、调校/激励预设逐字段全等匹配 `alignedPresetId`、三级前缀单槽缓存（Stage 1 静力几何 $\to$ Stage 2 配平与滑块可行色带 $\to$ Stage 3 动态轨迹）及 `<= 64 MB / 6 轨` 精确哈希轨迹缓存；提交可行输入即按 `episodeEpoch` 抢占求值（移除 `autoSolve / isDirty / solveNow`），不可行暂态下达挂起信号；
+  2. **`camera-machine.ts`**：绑定 `CameraPoseSnapshotV1`，纯函数派生投影对齐态与 14 锚点的 `'idle' | 'transitioning' | 'aligned'` 三态；
+  3. **`playback-machine.ts`**：唯一持有 $p = (t, m, \text{loop}, r, \text{focusTrack})$，封装 $T = 0$ 坍缩、暂停态 `min(t_prev, T_new)` 保持、暂态强制 `Paused` 挂起与事件旗标 `seekAndPause(t_flag)`；
+  4. **`scene-overlays.ts`**：平级管理 9 项布尔可视图层及 `fs01.v011.scene-overlays` 纯净持久化（移除 v1–v3 存储迁移链）。
+- 抽离 `apps/web/src/domain/replay/controller.ts`，将 `apps/web/src/app/composition/workstation.ts` 收敛为纯依赖注入组合根，持续守住 `layer-boundary-contract.test.ts` 五层单向依赖零违规。
+
+### 27.6 `M5` · 双通道可行域调参器与全界面固定目标胶囊重构（`65c83f0`）
+
+- **双通道离散调参器（`NumericScrubber.tsx`、`BottomLeftBench.tsx`、`FanCurveEditor.tsx`）**：所有数值参数升级为并排「显式可单击直输数值输入框（`Enter / blur` 提交、方向键步进）+ 独立松手提交滑块轨道（拖拽全程 `0` 物理调用、左键 `pointerup` 提交）」，轨底可视化一维局部可行色带、斜纹禁区与高阶耦合深水区最佳减压落点 $x_k^*$，冲突提示条支持一键跳转同组冲突子系统；移除激励面板 `尾段时长` 输入与 `待重算` 横幅。
+- **全界面「固定目标 · 激活即对齐」胶囊改造（`TimelineTransportBar.tsx`、`RigStagePane.tsx`、`RightOscilloscopeColumn.tsx`）**：
+  - 播控栏移除 `[↻ 重算] / [⚡ 自动]`，升级为 **`[⏸ 暂停 / ▶ 播放]` 分段胶囊**、对齐亮起 **`[⏮ t=0]`**、**`0.1x / 0.25x / 0.5x / 1x / 2x` 直选倍速胶囊组**及内生收敛/截断/挂起状态徽章；
+  - 3D 镜头栏升级为整车 6 标准视角（含 `底视`）+ 8 锚点微距选择器（完整呈现 `idle / transitioning / aligned` 三态）+ **`[透视 / 正交]` 双态分段胶囊**；点击 3D 17-OBB 部件仅展开左下对应子系统标签，不触发相机跳转；
+  - 物理处于 $u \in \mathcal{B} \setminus \Omega$ 暂态时，左上 3D 台架与右侧示波器同步渲染半透置灰挂起层与违规物理约束诊断条。
+
+### 27.7 `M6` · 全栈 E2E 门禁适配、截图重录与 `v0.11.0` 发版收口
+
+- 全仓包、Rust Workspace / Tauri Desktop Crate、`Cargo.lock`（双向 `--locked` 验证）、HTML/Vite/PWA 预缓存前缀及源码版本常量统一同步跃迁至 **`0.11.0`**，同步更新 `README.md`、`DESIGN.md`、`docs/README.md` 与 `docs/ci.md`；
+- 升级全部无头浏览器与桌面端 E2E 门禁脚本（`tools/verify-*.mjs`、`tools/capture-docs-nextgen.mjs`）以断言三状态机隔离、双通道可行域调参、不可行暂态置灰解套、全天球车底仰视、镜头三态物理到位与内生 `T(u)` 收敛，并基于 `v0.11.0` 生产构建重新采集全部 13 张 `1440×900` 官方高清预览图（`docs/assets/*.png`）及完成全量串行 `npm run ci` 与桌面端 Rust Clippy/单测终验。
+
 
 
 

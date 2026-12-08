@@ -31,18 +31,22 @@ const CORE_WORKSTATION_IDS = [
   'rigStagePane',
   'timelineTransportBar',
   'transportStatusBadge',
-  'btnSolveEpisode',
-  'btnAutoSolve',
   'btnResetStart',
   'btnStepBack',
-  'btnPlayPause',
+  'playPauseCapsule',
+  'btnPause',
+  'btnPlay',
   'btnStepFwd',
   'btnToggleLoop',
-  'btnPlaybackRate',
+  'playbackRateGroup',
   'timelineScrubber',
   'transportTimeReadout',
   'btnSummaryPop',
   'btnLayersPop',
+  'btnMacroCamMenu',
+  'camProjectionCapsule',
+  'btnCamPerspective',
+  'btnCamOrthographic',
   'viewport',
   'bottomLeftBench',
   'modeTuningBtn',
@@ -51,8 +55,20 @@ const CORE_WORKSTATION_IDS = [
   'btnSavePreset',
   'rightOscilloscopeColumn',
   'oscCompBar',
+  'oscEventFlagsBar',
+  'oscTerminationStatus',
   'oscLanesWrap',
   'oscStateSpacePanel',
+];
+
+const REMOVED_LEGACY_IDS = [
+  'btnInjectPlay',
+  'btnSolveEpisode',
+  'btnAutoSolve',
+  'btnPlayPause',
+  'btnPlaybackRate',
+  'btnCamProjection',
+  'mobileScrim',
 ];
 
 const report = {
@@ -133,8 +149,9 @@ async function main(chromePath) {
 
   const layoutProbe = await browser.evaluateJson(`(() => {
     const requiredIds = ${JSON.stringify(CORE_WORKSTATION_IDS)};
+    const legacyIds = ${JSON.stringify(REMOVED_LEGACY_IDS)};
     const missingIds = requiredIds.filter((id) => !document.getElementById(id));
-    const hasLegacyInjectBtn = Boolean(document.getElementById('btnInjectPlay'));
+    const presentLegacyIds = legacyIds.filter((id) => Boolean(document.getElementById(id)));
     const topBarEl = document.getElementById('topInstrumentBar');
     const topBar = topBarEl?.getBoundingClientRect();
     const topBarOverflow = Boolean(topBarEl && topBarEl.scrollWidth > topBarEl.clientWidth + 2);
@@ -144,27 +161,30 @@ async function main(chromePath) {
     const bench = document.getElementById('bottomLeftBench')?.getBoundingClientRect();
     const osc = document.getElementById('rightOscilloscopeColumn')?.getBoundingClientRect();
     const bodyBg = getComputedStyle(document.body).backgroundColor;
-    const hasMobileScrim = Boolean(document.getElementById('mobileScrim'));
+    const rateButtons = document.querySelectorAll('#playbackRateGroup [data-rate]').length;
+    const standardCamButtons = document.querySelectorAll('.rig-cam-bar .rig-cam-group [data-cam]').length;
+    const hasBottomCam = Boolean(document.querySelector('.rig-cam-bar [data-cam="bottom"]'));
     return {
       missingIds,
-      hasLegacyInjectBtn,
+      presentLegacyIds,
       topBarOverflow,
       bodyBg,
-      hasMobileScrim,
       topBarH: topBar?.height ?? 0,
       rigRect: rig ? { w: rig.width, h: rig.height, bottom: rig.bottom, right: rig.right } : null,
       ttbRect: ttb ? { w: ttb.width, h: ttb.height, top: ttb.top, bottom: ttb.bottom } : null,
       camAboveTtb: Boolean(camBar && ttb && camBar.bottom <= ttb.top + 1),
       benchRect: bench ? { w: bench.width, h: bench.height, top: bench.top, right: bench.right } : null,
       oscRect: osc ? { w: osc.width, h: osc.height, left: osc.left } : null,
+      rateButtons,
+      standardCamButtons,
+      hasBottomCam,
     };
   })()`);
   check(
-    'v0100-workstation-3zone-layout-and-docked-transport-bar',
+    'v0110-workstation-3zone-layout-and-fixed-target-capsules',
     layoutProbe.missingIds.length === 0
-      && !layoutProbe.hasLegacyInjectBtn
+      && layoutProbe.presentLegacyIds.length === 0
       && !layoutProbe.topBarOverflow
-      && !layoutProbe.hasMobileScrim
       && layoutProbe.topBarH >= 40
       && layoutProbe.rigRect.w > 400
       && layoutProbe.rigRect.h > 250
@@ -175,11 +195,14 @@ async function main(chromePath) {
       && layoutProbe.oscRect.w > 400
       && layoutProbe.oscRect.h > 600
       && layoutProbe.benchRect.top >= layoutProbe.rigRect.bottom - 2
-      && layoutProbe.oscRect.left >= layoutProbe.rigRect.right - 2,
+      && layoutProbe.oscRect.left >= layoutProbe.rigRect.right - 2
+      && layoutProbe.rateButtons === 5
+      && layoutProbe.standardCamButtons === 6
+      && layoutProbe.hasBottomCam,
     layoutProbe,
   );
 
-  const popoverProbe = await browser.evaluateJson(`(() => {
+  const popoverAndCameraProbe = await browser.evaluateJson(`(() => {
     const store = window.__FS01_UI_HARNESS__.store;
     const btnSummary = document.getElementById('btnSummaryPop');
     const btnLayers = document.getElementById('btnLayersPop');
@@ -189,10 +212,12 @@ async function main(chromePath) {
     const freqText = document.getElementById('summaryModalFreq')?.textContent ?? '';
     btnLayers?.click();
     const layersVisible = Boolean(document.getElementById('layersPopover'));
+    const summaryAutoClosed = !document.getElementById('summaryPopover');
     const opaqueRow = document.querySelector('#layerCheckList [data-layer="opaqueBody"]');
     const layerRow = document.querySelector('#layerCheckList [data-layer="linkageLayer"]');
     const opaqueInitial = opaqueRow?.getAttribute('aria-pressed');
     const beforePressed = layerRow?.getAttribute('aria-pressed');
+    const poseRevBeforeOverlay = store.camera.poseSnapshot().poseRevision;
     layerRow?.click();
     const afterPressed = layerRow?.getAttribute('aria-pressed');
     const opaqueAfterLinkage = opaqueRow?.getAttribute('aria-pressed');
@@ -201,19 +226,28 @@ async function main(chromePath) {
     const linkageAfterOpaque = layerRow?.getAttribute('aria-pressed');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
     const opaqueAfterKeyX = opaqueRow?.getAttribute('aria-pressed');
+    const poseRevAfterOverlay = store.camera.poseSnapshot().poseRevision;
     btnLayers?.click();
 
     const frontBtn = document.querySelector('.rig-cam-bar [data-cam="front"]');
     frontBtn?.click();
-    const presetAfterFrontClick = store.rigViewport.cameraPreset();
+    const alignedAfterFront = store.camera.alignedAnchorId();
+    const frontStateAttr = frontBtn?.getAttribute('data-cam-state');
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
-    const presetAfterKey1 = store.rigViewport.cameraPreset();
+    const alignedAfterKey1 = store.camera.alignedAnchorId();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }));
-    const presetAfterKey2 = store.rigViewport.cameraPreset();
+    const alignedAfterKey2 = store.camera.alignedAnchorId();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '6', bubbles: true, cancelable: true }));
-    const presetAfterKey6 = store.rigViewport.cameraPreset();
+    const alignedAfterKey6 = store.camera.alignedAnchorId();
+    const bottomStateAttr = document.querySelector('.rig-cam-bar [data-cam="bottom"]')?.getAttribute('data-cam-state');
+
+    document.getElementById('btnMacroCamMenu')?.click();
+    const macroCount = document.querySelectorAll('#macroCamPopover [data-cam]').length;
+    document.querySelector('#macroCamPopover [data-cam="macroUnderfloorDiffuser"]')?.click();
+    const alignedAfterMacro = store.camera.alignedAnchorId();
+    const macroTriggerState = document.getElementById('btnMacroCamMenu')?.getAttribute('data-cam-state');
+
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '1', bubbles: true, cancelable: true }));
-    const projTitle = document.getElementById('btnCamProjection')?.getAttribute('title') ?? '';
     const stampRect = document.querySelector('.rig-bl-stamp')?.getBoundingClientRect();
     const camBarRect = document.querySelector('.rig-cam-bar')?.getBoundingClientRect();
     const noOverlap1440 = Boolean(
@@ -224,6 +258,7 @@ async function main(chromePath) {
       massText,
       freqText,
       layersVisible,
+      summaryAutoClosed,
       opaqueInitial,
       beforePressed,
       afterPressed,
@@ -231,102 +266,99 @@ async function main(chromePath) {
       opaqueAfterClick,
       linkageAfterOpaque,
       opaqueAfterKeyX,
-      hasFrontBtn: Boolean(frontBtn),
-      presetAfterFrontClick,
-      presetAfterKey1,
-      presetAfterKey2,
-      presetAfterKey6,
-      projTitle,
+      overlayCameraIsolated: poseRevBeforeOverlay === poseRevAfterOverlay,
+      alignedAfterFront,
+      frontStateAttr,
+      alignedAfterKey1,
+      alignedAfterKey2,
+      alignedAfterKey6,
+      bottomStateAttr,
+      macroCount,
+      alignedAfterMacro,
+      macroTriggerState,
       noOverlap1440,
-      stampRight1440: stampRect?.right ?? 0,
-      camLeft1440: camBarRect?.left ?? 0,
     };
   })()`);
   check(
-    'v090-rig-popovers-summary-and-layers',
-    popoverProbe.summaryVisible
-      && popoverProbe.massText.includes('kg')
-      && popoverProbe.freqText.includes('Hz')
-      && popoverProbe.layersVisible
-      && popoverProbe.opaqueInitial === 'true'
-      && popoverProbe.beforePressed !== popoverProbe.afterPressed
-      && popoverProbe.opaqueAfterLinkage === 'true'
-      && popoverProbe.opaqueAfterClick === 'false'
-      && popoverProbe.linkageAfterOpaque === popoverProbe.afterPressed
-      && popoverProbe.opaqueAfterKeyX === 'true'
-      && popoverProbe.hasFrontBtn
-      && popoverProbe.presetAfterFrontClick === 'front'
-      && popoverProbe.presetAfterKey1 === 'threeQuarter'
-      && popoverProbe.presetAfterKey2 === 'front'
-      && popoverProbe.presetAfterKey6 === 'inspectArbRear'
-      && popoverProbe.projTitle.includes('透视投影')
-      && popoverProbe.noOverlap1440,
-    popoverProbe,
+    'v0110-rig-popovers-overlays-6standard-8macro-and-3state-alignment',
+    popoverAndCameraProbe.summaryVisible
+      && popoverAndCameraProbe.massText.includes('kg')
+      && popoverAndCameraProbe.freqText.includes('Hz')
+      && popoverAndCameraProbe.layersVisible
+      && popoverAndCameraProbe.summaryAutoClosed
+      && popoverAndCameraProbe.opaqueInitial === 'true'
+      && popoverAndCameraProbe.beforePressed !== popoverAndCameraProbe.afterPressed
+      && popoverAndCameraProbe.opaqueAfterLinkage === 'true'
+      && popoverAndCameraProbe.opaqueAfterClick === 'false'
+      && popoverAndCameraProbe.linkageAfterOpaque === popoverAndCameraProbe.afterPressed
+      && popoverAndCameraProbe.opaqueAfterKeyX === 'true'
+      && popoverAndCameraProbe.overlayCameraIsolated
+      && popoverAndCameraProbe.alignedAfterFront === 'front'
+      && popoverAndCameraProbe.frontStateAttr === 'aligned'
+      && popoverAndCameraProbe.alignedAfterKey1 === 'threeQuarter'
+      && popoverAndCameraProbe.alignedAfterKey2 === 'front'
+      && popoverAndCameraProbe.alignedAfterKey6 === 'bottom'
+      && popoverAndCameraProbe.bottomStateAttr === 'aligned'
+      && popoverAndCameraProbe.macroCount === 8
+      && popoverAndCameraProbe.alignedAfterMacro === 'macroUnderfloorDiffuser'
+      && popoverAndCameraProbe.macroTriggerState === 'aligned'
+      && popoverAndCameraProbe.noOverlap1440,
+    popoverAndCameraProbe,
   );
 
   const camProjProbe = await browser.evaluateJson(`(() => {
     const store = window.__FS01_UI_HARNESS__.store;
-    const projBtn = document.getElementById('btnCamProjection');
+    const perspBtn = document.getElementById('btnCamPerspective');
+    const orthoBtn = document.getElementById('btnCamOrthographic');
     const snapshot = () => ({
-      preset: store.rigViewport.cameraPreset(),
-      projection: store.rigViewport.cameraProjection(),
-      text: projBtn?.textContent?.trim() ?? '',
-      active: projBtn?.classList.contains('active') ?? false,
+      aligned: store.camera.alignedAnchorId(),
+      projection: store.camera.projection(),
+      perspActive: perspBtn?.getAttribute('data-active') === 'true',
+      orthoActive: orthoBtn?.getAttribute('data-active') === 'true',
     });
     const clickCam = (id) => {
       document.querySelector('.rig-cam-bar [data-cam="' + id + '"]')?.click();
       return snapshot();
     };
     const afterFront = clickCam('front');
-    const afterSide = clickCam('side');
+    const afterBottom = clickCam('bottom');
     const afterThreeQuarter = clickCam('threeQuarter');
-    const afterInspectSteering = clickCam('inspectSteering');
     const afterFrontAgain = clickCam('front');
-    projBtn?.click();
-    const afterManualToggleOnFront = snapshot();
+    perspBtn?.click();
+    const afterManualPerspOnFront = snapshot();
     const afterFrontReclick = clickCam('front');
     const restoredThreeQuarter = clickCam('threeQuarter');
     return {
       afterFront,
-      afterSide,
+      afterBottom,
       afterThreeQuarter,
-      afterInspectSteering,
       afterFrontAgain,
-      afterManualToggleOnFront,
+      afterManualPerspOnFront,
       afterFrontReclick,
       restoredThreeQuarter,
     };
   })()`);
   check(
-    'v092-camera-preset-projection-sync',
-    camProjProbe.afterFront.preset === 'front'
+    'v0110-camera-projection-dual-capsule-sync',
+    camProjProbe.afterFront.aligned === 'front'
       && camProjProbe.afterFront.projection === 'orthographic'
-      && camProjProbe.afterFront.text === '正交'
-      && camProjProbe.afterFront.active === true
-      && camProjProbe.afterSide.preset === 'side'
-      && camProjProbe.afterSide.projection === 'orthographic'
-      && camProjProbe.afterSide.text === '正交'
-      && camProjProbe.afterSide.active === true
-      && camProjProbe.afterThreeQuarter.preset === 'threeQuarter'
+      && camProjProbe.afterFront.orthoActive === true
+      && camProjProbe.afterFront.perspActive === false
+      && camProjProbe.afterBottom.aligned === 'bottom'
+      && camProjProbe.afterBottom.projection === 'orthographic'
+      && camProjProbe.afterBottom.orthoActive === true
+      && camProjProbe.afterThreeQuarter.aligned === 'threeQuarter'
       && camProjProbe.afterThreeQuarter.projection === 'perspective'
-      && camProjProbe.afterThreeQuarter.text === '透视'
-      && camProjProbe.afterThreeQuarter.active === false
-      && camProjProbe.afterInspectSteering.preset === 'inspectSteering'
-      && camProjProbe.afterInspectSteering.projection === 'perspective'
-      && camProjProbe.afterInspectSteering.text === '透视'
-      && camProjProbe.afterInspectSteering.active === false
-      && camProjProbe.afterFrontAgain.text === '正交'
-      && camProjProbe.afterFrontAgain.active === true
-      && camProjProbe.afterManualToggleOnFront.preset === 'front'
-      && camProjProbe.afterManualToggleOnFront.projection === 'perspective'
-      && camProjProbe.afterManualToggleOnFront.text === '透视'
-      && camProjProbe.afterManualToggleOnFront.active === false
+      && camProjProbe.afterThreeQuarter.perspActive === true
+      && camProjProbe.afterThreeQuarter.orthoActive === false
+      && camProjProbe.afterFrontAgain.orthoActive === true
+      && camProjProbe.afterManualPerspOnFront.aligned === null
+      && camProjProbe.afterManualPerspOnFront.projection === 'perspective'
+      && camProjProbe.afterManualPerspOnFront.perspActive === true
+      && camProjProbe.afterFrontReclick.aligned === 'front'
       && camProjProbe.afterFrontReclick.projection === 'orthographic'
-      && camProjProbe.afterFrontReclick.text === '正交'
-      && camProjProbe.afterFrontReclick.active === true
       && camProjProbe.restoredThreeQuarter.projection === 'perspective'
-      && camProjProbe.restoredThreeQuarter.text === '透视'
-      && camProjProbe.restoredThreeQuarter.active === false,
+      && camProjProbe.restoredThreeQuarter.perspActive === true,
     camProjProbe,
   );
 
@@ -380,9 +412,6 @@ async function main(chromePath) {
       canvasH: canvasAreaRect?.height ?? 0,
       ttbH: ttbRect?.height ?? 0,
       topBarOverflow1280,
-      stampRight: stampRect?.right ?? 0,
-      camLeft: camBarRect?.left ?? 0,
-      camRight: camBarRect?.right ?? 0,
       noOverlap1280,
       camBarInsideRig,
       camAboveTtb1280,
@@ -402,7 +431,7 @@ async function main(chromePath) {
     return true;
   })()`);
   check(
-    'v0100-rig-cam-bar-transport-readout-and-layers-fit-1280x800',
+    'v0110-rig-cam-bar-transport-readout-and-layers-fit-1280x800',
     !narrowFitProbe.topBarOverflow1280
       && narrowFitProbe.noOverlap1280
       && narrowFitProbe.camBarInsideRig
@@ -413,34 +442,113 @@ async function main(chromePath) {
     narrowFitProbe,
   );
 
-  const tuningProbe = await browser.evaluateJson(`(() => {
+  const tuningAndSuspensionProbe = await browser.evaluateJson(`(async () => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     document.getElementById('btnAddTab')?.click();
     const menuItems = document.querySelectorAll('#addTabMenu .add-menu-item').length;
-    const brakeItem = document.querySelector('#addTabMenu [data-add-subsystem="brakesAndTires"]');
-    brakeItem?.click();
+    document.querySelector('#addTabMenu [data-add-subsystem="frontTorsion"]')?.click();
+    await sleep(30);
+
     const plateCard = document.getElementById('sketchPlateCard');
     const plateBg = plateCard ? getComputedStyle(plateCard).backgroundColor : '';
     const activeSub = plateCard?.getAttribute('data-subsystem') ?? '';
-    const hasSvgPlaceholder = Boolean(document.querySelector('[data-sketch-placeholder="brakesAndTires"]'));
+    const hasSvgPlaceholder = Boolean(document.querySelector('[data-sketch-placeholder="frontTorsion"]'));
     const scrubberCount = document.querySelectorAll('#scrubberList .scrubber-row').length;
-    window.__FS01_UI_HARNESS__.store.setupTabs.reportSketchVideoError('brakesAndTires', 'harness-simulated');
+    const hasFeasibilityBand = Boolean(document.querySelector('#scrubber-torsionRateF [data-feasibility-band]'));
+
+    const numInput = document.getElementById('scrubber-torsionRateF-input');
+    const origTorsionF = store.setupTabs.setup().torsionRateF;
+    if (numInput) {
+      numInput.focus();
+      numInput.value = '1850';
+      numInput.dispatchEvent(new Event('input', { bubbles: true }));
+      numInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    }
+    await sleep(40);
+    const afterDirectInput = store.setupTabs.setup().torsionRateF;
+
+    const track = document.querySelector('#scrubber-torsionRateF [data-scrubber-track]');
+    let valueDuringDrag = null;
+    let valueAfterPointerUp = null;
+    if (track) {
+      const rect = track.getBoundingClientRect();
+      const midX = rect.left + rect.width * 0.72;
+      const y = rect.top + rect.height * 0.5;
+      track.dispatchEvent(new PointerEvent('pointerdown', { bubbles: true, cancelable: true, pointerId: 11, button: 0, buttons: 1, clientX: rect.left + rect.width * 0.3, clientY: y }));
+      track.dispatchEvent(new PointerEvent('pointermove', { bubbles: true, cancelable: true, pointerId: 11, button: 0, buttons: 1, clientX: midX, clientY: y }));
+      valueDuringDrag = store.setupTabs.setup().torsionRateF;
+      track.dispatchEvent(new PointerEvent('pointerup', { bubbles: true, cancelable: true, pointerId: 11, button: 0, buttons: 0, clientX: midX, clientY: y }));
+      await sleep(40);
+      valueAfterPointerUp = store.setupTabs.setup().torsionRateF;
+    }
+
+    store.setupTabs.updateSetupField('torsionRateF', origTorsionF);
+    store.setupTabs.reportSketchVideoError('frontTorsion', 'harness-simulated');
     const fallbackMode = document.getElementById('sketchPlateCard')?.getAttribute('data-plate-mode');
-    return { menuItems, plateBg, activeSub, hasSvgPlaceholder, scrubberCount, fallbackMode };
+
+    store.excitationTabs.updateBoundary({ speedKph: 200, targetLatG: 5.0 });
+    await sleep(50);
+    const rigOverlayVisible = Boolean(document.getElementById('rigSuspendedOverlay'));
+    const oscOverlayVisible = Boolean(document.getElementById('oscSuspendedOverlay'));
+    const infeasibleBannerVisible = Boolean(document.getElementById('benchInfeasibleBanner'));
+    const suspendedBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
+    const playDisabledWhenSuspended = Boolean(document.getElementById('btnPlay')?.disabled);
+
+    store.excitationTabs.updateBoundary({ speedKph: 0, targetLatG: 0 });
+    await sleep(50);
+    const recoveredRig = !document.getElementById('rigSuspendedOverlay');
+    const recoveredOsc = !document.getElementById('oscSuspendedOverlay');
+
+    return {
+      menuItems,
+      plateBg,
+      activeSub,
+      hasSvgPlaceholder,
+      scrubberCount,
+      hasFeasibilityBand,
+      origTorsionF,
+      afterDirectInput,
+      valueDuringDrag,
+      valueAfterPointerUp,
+      fallbackMode,
+      rigOverlayVisible,
+      oscOverlayVisible,
+      infeasibleBannerVisible,
+      suspendedBadge,
+      playDisabledWhenSuspended,
+      recoveredRig,
+      recoveredOsc,
+    };
   })()`);
   check(
-    'v090-tuning-tabs-sketch-plate-and-scrubbers',
-    tuningProbe.menuItems === 11
-      && tuningProbe.activeSub === 'brakesAndTires'
-      && tuningProbe.hasSvgPlaceholder
-      && tuningProbe.scrubberCount >= 4
-      && tuningProbe.fallbackMode === 'placeholder'
-      && tuningProbe.plateBg.includes('250, 248, 242'),
-    tuningProbe,
+    'v0110-dual-channel-scrubber-feasibility-band-and-infeasible-recovery',
+    tuningAndSuspensionProbe.menuItems === 11
+      && tuningAndSuspensionProbe.activeSub === 'frontTorsion'
+      && tuningAndSuspensionProbe.hasSvgPlaceholder
+      && tuningAndSuspensionProbe.scrubberCount >= 1
+      && tuningAndSuspensionProbe.hasFeasibilityBand
+      && tuningAndSuspensionProbe.afterDirectInput === 1850
+      && tuningAndSuspensionProbe.valueDuringDrag === 1850
+      && tuningAndSuspensionProbe.valueAfterPointerUp !== null
+      && tuningAndSuspensionProbe.valueAfterPointerUp !== 1850
+      && tuningAndSuspensionProbe.fallbackMode === 'placeholder'
+      && tuningAndSuspensionProbe.plateBg.includes('250, 248, 242')
+      && tuningAndSuspensionProbe.rigOverlayVisible
+      && tuningAndSuspensionProbe.oscOverlayVisible
+      && tuningAndSuspensionProbe.infeasibleBannerVisible
+      && tuningAndSuspensionProbe.suspendedBadge === '物理未闭合挂起'
+      && tuningAndSuspensionProbe.playDisabledWhenSuspended
+      && tuningAndSuspensionProbe.recoveredRig
+      && tuningAndSuspensionProbe.recoveredOsc,
+    tuningAndSuspensionProbe,
   );
 
   const excitationProbe = await browser.evaluateJson(`(() => {
     document.getElementById('modeExcitationBtn')?.click();
     const condBar = Boolean(document.getElementById('condBaselineBar'));
+    const zeroSpeedBadge = Boolean(document.getElementById('condZeroSpeedNormBadge'));
+    const hasLegacyDirtyBanner = Boolean(document.getElementById('benchDirtyBanner'));
     const excAdd = document.getElementById('btnAddTab');
     excAdd?.click();
     const excChoices = document.querySelectorAll('#addTabMenu .add-menu-item').length;
@@ -450,48 +558,73 @@ async function main(chromePath) {
     document.querySelector('#segWaveformBar [data-wf="chirp"]')?.click();
     const chirpActive = document.querySelector('#segWaveformBar [data-wf="chirp"]')?.classList.contains('active') ?? false;
     const previewText = document.getElementById('xtPreviewBadge')?.textContent ?? '';
-    return { condBar, excChoices, curveSvg, segButtons, chirpActive, previewText };
+    return { condBar, zeroSpeedBadge, hasLegacyDirtyBanner, excChoices, curveSvg, segButtons, chirpActive, previewText };
   })()`);
   check(
-    'v090-excitation-condition-bar-and-fancurve',
+    'v0110-excitation-boundary-bar-and-fancurve-endogenous-preview',
     excitationProbe.condBar
+      && excitationProbe.zeroSpeedBadge
+      && !excitationProbe.hasLegacyDirtyBanner
       && excitationProbe.excChoices === 4
       && excitationProbe.curveSvg
       && excitationProbe.segButtons === 5
       && excitationProbe.chirpActive
-      && excitationProbe.previewText.includes('T ='),
+      && excitationProbe.previewText.includes('T_exc =')
+      && excitationProbe.previewText.includes('自动收敛尾窗'),
     excitationProbe,
   );
 
   const oscProbe = await browser.evaluateJson(`(async () => {
+    const store = window.__FS01_UI_HARNESS__.store;
     const lanesBefore = document.querySelectorAll('#oscLanesWrap .osc-lane').length;
     document.getElementById('btnAddOscLane')?.click();
     const lanesAfterAdd = document.querySelectorAll('#oscLanesWrap .osc-lane').length;
-    const checks = Array.from(document.querySelectorAll('#presetCheckGroup .p-check-item'));
-    if (checks.length >= 3) {
-      checks[2].click();
-    } else if (checks.length >= 2) {
-      await window.__FS01_UI_HARNESS__.store.oscilloscopeStack.runPresetCompare();
-    }
+    const presetIds = store.setupTabs.presets().slice(0, 3).map((p) => p.id);
+    store.oscilloscopeStack.setComparePresetIds(presetIds);
     await new Promise((r) => setTimeout(r, 120));
     document.getElementById('btnDeltaMode')?.click();
     const deltaActive = document.getElementById('btnDeltaMode')?.classList.contains('active') ?? false;
     document.getElementById('btnCaliper')?.click();
     const caliperVisible = Boolean(document.getElementById('caliperReadout'));
-    const compareTracks = window.__FS01_UI_HARNESS__.store.oscilloscopeStack.compareResults().length;
+    const compareTracks = store.oscilloscopeStack.compareResults().length;
+
+    const overlaysBeforeFlag = JSON.stringify(store.overlays.overlays());
+    const flagPill = document.querySelector('#oscEventFlagsBar .osc-flag-pill');
+    flagPill?.click();
+    await new Promise((r) => setTimeout(r, 40));
+    const flagAlignedAfterClick = flagPill?.getAttribute('data-aligned') === 'true';
+    const overlaysUnchangedByFlag = JSON.stringify(store.overlays.overlays()) === overlaysBeforeFlag;
+    const pausedAfterFlag = store.playback.mode() === 'paused';
+
     document.getElementById('btnViewGG')?.click();
     const ggMounted = Boolean(document.getElementById('oscGgCanvas'));
     document.getElementById('btnViewFriction')?.click();
     const frictionMounted = Boolean(document.getElementById('oscFrictionCanvas'));
-    return { lanesBefore, lanesAfterAdd, compareTracks, deltaActive, caliperVisible, ggMounted, frictionMounted };
+    return {
+      lanesBefore,
+      lanesAfterAdd,
+      compareTracks,
+      deltaActive,
+      caliperVisible,
+      hasFlagPill: Boolean(flagPill),
+      flagAlignedAfterClick,
+      overlaysUnchangedByFlag,
+      pausedAfterFlag,
+      ggMounted,
+      frictionMounted,
+    };
   })()`);
   check(
-    'v090-oscilloscope-multilane-compare-and-statespace',
+    'v0110-oscilloscope-multilane-compare-pure-time-flags-and-statespace',
     oscProbe.lanesBefore === 4
       && oscProbe.lanesAfterAdd === 5
       && oscProbe.compareTracks >= 2
       && oscProbe.deltaActive
       && oscProbe.caliperVisible
+      && oscProbe.hasFlagPill
+      && oscProbe.flagAlignedAfterClick
+      && oscProbe.overlaysUnchangedByFlag
+      && oscProbe.pausedAfterFlag
       && oscProbe.ggMounted
       && oscProbe.frictionMounted,
     oscProbe,
@@ -504,100 +637,101 @@ async function main(chromePath) {
 
     document.getElementById('btnExitCompare')?.click();
     await sleep(40);
-    await store.excitationTabs.clearProgram();
+    store.excitationTabs.clearExcitation();
     await sleep(40);
 
     const steadyBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
-    const steadyPlayDisabled = Boolean(document.getElementById('btnPlayPause')?.disabled);
-    const steadyPlayTitle = document.getElementById('btnPlayPause')?.getAttribute('title') ?? '';
-    const steadySolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
+    const steadyPlayDisabled = Boolean(document.getElementById('btnPlay')?.disabled);
+    const steadyPauseDisabled = Boolean(document.getElementById('btnPause')?.disabled);
+    const steadyPlayTitle = document.getElementById('btnPlay')?.getAttribute('title') ?? '';
     const steadyReadout = document.getElementById('transportTimeReadout')?.textContent?.trim() ?? '';
 
-    document.getElementById('btnAutoSolve')?.click();
-    await sleep(20);
-    const autoSolveOff = store.physicsEpisode.autoSolve() === false;
     const excPreset = store.excitationTabs.presets()[0];
-    await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
-    await sleep(40);
-    const dirtyBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
-    const dirtySolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
-    const dirtyBannerVisible = Boolean(document.getElementById('benchDirtyBanner'));
-
-    document.getElementById('btnSolveEpisode')?.click();
-    await sleep(60);
+    store.excitationTabs.applyPreset(excPreset.id);
+    await sleep(80);
     const dynamicBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
-    const dynamicSolveAmber = document.getElementById('btnSolveEpisode')?.getAttribute('data-amber');
-    const dynamicPlayEnabled = document.getElementById('btnPlayPause')?.disabled === false;
+    const dynamicPlayEnabled = document.getElementById('btnPlay')?.disabled === false;
+
+    document.getElementById('btnPlay')?.click();
+    await sleep(20);
+    const playBtnActive = document.getElementById('btnPlay')?.getAttribute('data-active') === 'true';
+    document.getElementById('btnPause')?.click();
+    await sleep(20);
+    const pauseBtnActive = document.getElementById('btnPause')?.getAttribute('data-active') === 'true';
+    document.getElementById('btnResetStart')?.click();
+    await sleep(20);
+    const startAlignedAtZero = document.getElementById('btnResetStart')?.getAttribute('data-aligned') === 'true';
     const dynamicReadout = document.getElementById('transportTimeReadout')?.textContent?.trim() ?? '';
 
     window.dispatchEvent(new KeyboardEvent('keydown', { key: ']', bubbles: true, cancelable: true }));
-    const idxAfterBracket = store.transport.cursorSampleIndex();
+    const idxAfterBracket = store.playback.cursorSampleIndex();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', altKey: true, bubbles: true, cancelable: true }));
-    const idxAfterAltRight = store.transport.cursorSampleIndex();
+    const idxAfterAltRight = store.playback.cursorSampleIndex();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: '[', bubbles: true, cancelable: true }));
-    const idxAfterBracketLeft = store.transport.cursorSampleIndex();
+    const idxAfterBracketLeft = store.playback.cursorSampleIndex();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true }));
-    const loopAfterL = store.transport.loop();
+    const loopAfterL = store.playback.loop();
     window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
-    const playingAfterSpace = store.transport.playState() === 'playing';
+    const playingAfterSpace = store.playback.mode() === 'playing';
     window.dispatchEvent(new KeyboardEvent('keydown', { key: ' ', code: 'Space', bubbles: true, cancelable: true }));
-    const pausedAfterSpace2 = store.transport.playState() === 'paused';
+    const pausedAfterSpace2 = store.playback.mode() === 'paused';
     window.dispatchEvent(new KeyboardEvent('keydown', { key: 'R', shiftKey: true, bubbles: true, cancelable: true }));
-    const idxAfterShiftR = store.transport.cursorSampleIndex();
+    const idxAfterShiftR = store.playback.cursorSampleIndex();
 
-    document.getElementById('btnAutoSolve')?.click();
-    await sleep(20);
+    document.querySelector('#playbackRateGroup [data-rate="0.25"]')?.click();
+    const rateAfterCapsule = store.playback.rate();
+    const rate025Active = document.querySelector('#playbackRateGroup [data-rate="0.25"]')?.getAttribute('data-active') === 'true';
+    document.querySelector('#playbackRateGroup [data-rate="1"]')?.click();
 
     const compareIds = store.setupTabs.presets().slice(0, 3).map((p) => p.id);
-    await store.oscilloscopeStack.runPresetCompare(compareIds);
-    await sleep(50);
+    store.oscilloscopeStack.setComparePresetIds(compareIds);
+    await sleep(80);
     const compareBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
     const focusPills = Array.from(document.querySelectorAll('#transportContextBar [data-focus-track]'));
     focusPills[1]?.click();
     await sleep(30);
-    const focusedTrackAfterPill = store.transport.focusTrackId();
+    const focusedTrackAfterPill = store.playback.focusTrackId();
     const oscFocusBtnActive = document.querySelector(
       '#presetCheckGroup [data-osc-focus-track="' + compareIds[1] + '"]',
     )?.getAttribute('aria-pressed');
     document.getElementById('btnExitCompare')?.click();
-    await sleep(50);
-    const compareExited = store.physicsEpisode.tracks().length === 1;
+    await sleep(60);
+    const compareExited = store.physics.tracks().length === 1;
 
     await harness.importSampleReplay('harness-demo.fs01replay');
-    await sleep(40);
+    await sleep(60);
     const importedBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
     const hasCloneBtn = Boolean(document.getElementById('btnCloneImported'));
     const hasExitBtn = Boolean(document.getElementById('btnExitImported'));
     const hasReadonlyBanner = Boolean(document.getElementById('importedReadonlyBanner'));
+    const baseTorsionF = store.setupTabs.baselineSetup().torsionRateF;
     document.getElementById('btnCloneImported')?.click();
-    await sleep(50);
-    const clonedSourceKind = store.physicsEpisode.sourceKind();
-    const clonedWheelRateF = store.setupTabs.setup().wheelRateF;
+    await sleep(60);
+    const clonedSourceKind = store.physics.sourceKind();
+    const clonedTorsionF = store.setupTabs.setup().torsionRateF;
 
     document.getElementById('modeExcitationBtn')?.click();
     await sleep(30);
-    await store.excitationTabs.applyPreset(excPreset.id, { autoInject: false });
-    await sleep(40);
-    document.getElementById('btnClearExcitation')?.click();
+    store.excitationTabs.applyPreset(excPreset.id);
     await sleep(50);
-    const clearedMode = store.physicsEpisode.mode();
-    const clearedPlayDisabled = Boolean(document.getElementById('btnPlayPause')?.disabled);
+    document.getElementById('btnClearExcitation')?.click();
+    await sleep(60);
+    const clearedMode = store.physics.mode();
+    const clearedPlayDisabled = Boolean(document.getElementById('btnPlay')?.disabled);
     document.getElementById('modeTuningBtn')?.click();
 
     return {
       steadyBadge,
       steadyPlayDisabled,
+      steadyPauseDisabled,
       steadyPlayTitle,
-      steadySolveAmber,
       steadyReadout,
-      autoSolveOff,
-      dirtyBadge,
-      dirtySolveAmber,
-      dirtyBannerVisible,
       dynamicBadge,
-      dynamicSolveAmber,
       dynamicPlayEnabled,
+      startAlignedAtZero,
       dynamicReadout,
+      playBtnActive,
+      pauseBtnActive,
       idxAfterBracket,
       idxAfterAltRight,
       idxAfterBracketLeft,
@@ -605,6 +739,8 @@ async function main(chromePath) {
       playingAfterSpace,
       pausedAfterSpace2,
       idxAfterShiftR,
+      rateAfterCapsule,
+      rate025Active,
       compareBadge,
       focusPillCount: focusPills.length,
       focusedTrackAfterPill,
@@ -616,26 +752,24 @@ async function main(chromePath) {
       hasExitBtn,
       hasReadonlyBanner,
       clonedSourceKind,
-      clonedWheelRateF,
+      clonedTorsionDelta: Math.round(clonedTorsionF - baseTorsionF),
       clearedMode,
       clearedPlayDisabled,
     };
   })()`);
   check(
-    'v0100-timeline-transport-bar-states-shortcuts-and-context-pills',
+    'v0110-transport-capsules-shortcuts-compare-and-imported-clone',
     transportUiProbe.steadyBadge === '稳态配平'
       && transportUiProbe.steadyPlayDisabled
+      && transportUiProbe.steadyPauseDisabled
       && transportUiProbe.steadyPlayTitle.includes('激励')
-      && transportUiProbe.steadySolveAmber === 'false'
       && transportUiProbe.steadyReadout === 't = 0.000 s (稳态)'
-      && transportUiProbe.autoSolveOff
-      && transportUiProbe.dirtyBadge === '待重算'
-      && transportUiProbe.dirtySolveAmber === 'true'
-      && transportUiProbe.dirtyBannerVisible
-      && transportUiProbe.dynamicBadge === '动态就绪'
-      && transportUiProbe.dynamicSolveAmber === 'false'
+      && transportUiProbe.dynamicBadge.startsWith('t_settle ')
       && transportUiProbe.dynamicPlayEnabled
+      && transportUiProbe.startAlignedAtZero
       && transportUiProbe.dynamicReadout.includes('/ 2.390 s (#0)')
+      && transportUiProbe.playBtnActive
+      && transportUiProbe.pauseBtnActive
       && transportUiProbe.idxAfterBracket === 1
       && transportUiProbe.idxAfterAltRight === 2
       && transportUiProbe.idxAfterBracketLeft === 1
@@ -643,6 +777,8 @@ async function main(chromePath) {
       && transportUiProbe.playingAfterSpace === true
       && transportUiProbe.pausedAfterSpace2 === true
       && transportUiProbe.idxAfterShiftR === 0
+      && transportUiProbe.rateAfterCapsule === 0.25
+      && transportUiProbe.rate025Active
       && transportUiProbe.compareBadge === '预设对比 (3)'
       && transportUiProbe.focusPillCount === 3
       && transportUiProbe.focusedTrackAfterPill === transportUiProbe.expectedSecondPreset
@@ -653,7 +789,7 @@ async function main(chromePath) {
       && transportUiProbe.hasExitBtn
       && transportUiProbe.hasReadonlyBanner
       && transportUiProbe.clonedSourceKind === 'live-experiment'
-      && transportUiProbe.clonedWheelRateF === 196
+      && transportUiProbe.clonedTorsionDelta === 240
       && transportUiProbe.clearedMode === 'steady_trim'
       && transportUiProbe.clearedPlayDisabled,
     transportUiProbe,
@@ -691,7 +827,7 @@ async function main(chromePath) {
     };
   })()`);
   check(
-    'v090-carpet-workspace-graphics-and-selftest-modals',
+    'v0110-carpet-workspace-graphics-and-selftest-modals',
     modalAndWorkspaceProbe.sweepVisible
       && modalAndWorkspaceProbe.rigRestored
       && modalAndWorkspaceProbe.gfxOpen
@@ -721,7 +857,7 @@ async function main(chromePath) {
     };
   })()`);
   check(
-    'v090-desktop-1280x800-fit',
+    'v0110-desktop-1280x800-fit',
     minDeskProbe.shellW >= 1278 && minDeskProbe.shellH >= 798 && minDeskProbe.oscW > 400 && !minDeskProbe.overflowX,
     minDeskProbe,
   );
@@ -788,7 +924,7 @@ async function main(chromePath) {
     await drag(col, -90, 0);
     await drag(row, 0, 60);
     await sleep(450);
-    const persisted = JSON.parse(localStorage.getItem('fs01.ui.pane-split.v1') ?? 'null');
+    const persisted = JSON.parse(localStorage.getItem('fs01.v011.pane-split') ?? 'null');
 
     const containerW = before.rigW + before.oscW + 6;
     const containerH = before.rigH + before.benchH + 6;
@@ -800,7 +936,7 @@ async function main(chromePath) {
   })()`);
   const near = (a, b, eps) => Math.abs(a - b) <= eps;
   check(
-    'v090-pane-splitter-drag-keyboard-and-reset',
+    'v0110-pane-splitter-drag-keyboard-and-reset',
     near(splitterProbe.beforePos.colLeft - splitterProbe.afterPos.colLeft, 60, 1.5)
       && near(splitterProbe.afterPos.rowTop - splitterProbe.beforePos.rowTop, 80, 1.5)
       && near(splitterProbe.before.rigW - splitterProbe.afterDrag.rigW, 60, 1.5)
@@ -837,7 +973,7 @@ async function main(chromePath) {
     rigH: document.getElementById('rigStagePane').getBoundingClientRect().height,
   }))()`);
   check(
-    'v090-pane-splitter-ratio-restored-after-reload',
+    'v0110-pane-splitter-ratio-restored-after-reload',
     splitterRestoreProbe.col === splitterProbe.persisted.leftColumnPct
       && splitterRestoreProbe.row === splitterProbe.persisted.stageRowPct
       && splitterRestoreProbe.rigW < splitterProbe.before.rigW
@@ -892,6 +1028,6 @@ try {
   report.ok = !report.fatal && serverClosed && gate.allPassed();
   await writeJsonReport(REPORT_PATH, report, { trailingNewline: true });
   const passed = report.checks.filter((c) => c.ok).length;
-  console.log(`\nv0.9.0 Workstation UI Harness: ${passed}/${report.checks.length} checks ${report.ok ? 'PASS' : 'FAIL'} -> ${REPORT_PATH}`);
+  console.log(`\nv0.11.0 Workstation UI Harness: ${passed}/${report.checks.length} checks ${report.ok ? 'PASS' : 'FAIL'} -> ${REPORT_PATH}`);
   process.exitCode = report.ok ? 0 : 1;
 }

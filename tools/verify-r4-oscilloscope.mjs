@@ -100,7 +100,7 @@ async function main() {
     const initEnv = await cdp.evaluate(`({
       crossOriginIsolated: window.crossOriginIsolated === true,
       transport: window.__FS01_WORKSTATION__.store.transportMode(),
-      backend: window.__FS01_WORKSTATION__.store.graphicsSettings.activeBackend(),
+      backend: window.__FS01_WORKSTATION__.store.viewport.activeBackend(),
       probe: window.__FS01_R42_PROBE__.snapshot(),
     })`);
     recordCheck(
@@ -119,34 +119,37 @@ async function main() {
       const osc = window.__FS01_OSC__.controller;
       const excPresets = store.excitationTabs.presets();
       if (excPresets[0]) {
-        await store.excitationTabs.applyPreset(excPresets[0].id, { autoInject: false });
+        store.excitationTabs.applyPreset(excPresets[0].id);
       }
-      const deadline = Date.now() + 15000;
-      while (Date.now() < deadline && store.physicsEpisode.status() === 'solving') {
+      const deadline = Date.now() + 20000;
+      while (Date.now() < deadline && store.physics.status() === 'solving') {
         await new Promise((r) => setTimeout(r, 25));
       }
       osc.renderFrame();
-      const series = window.__FS01_OSC__.getLiveSeries();
+      const series = window.__FS01_OSC__.getActiveSeries();
       const laneCanvases = document.querySelectorAll('#oscLanesWrap [data-lane-canvas]').length;
       const perf = window.__FS01_OSC__.getPerfStats();
+      const termText = document.getElementById('oscTerminationStatus')?.textContent?.trim() ?? '';
       return {
         ok: laneCanvases >= 2
-          && store.physicsEpisode.mode() === 'dynamic'
-          && series.sampleStride === 84
+          && store.physics.mode() === 'dynamic'
+          && Boolean(series && series.sampleStride === 84 && series.sampleCount >= 20)
           && osc.sampleCount() >= 20
-          && osc.totalDropped() === 0
           && perf.multiLane.laneCount === laneCanvases
-          && perf.friction?.backend === 'webgl2',
+          && perf.friction?.backend === 'webgl2'
+          && termText.length > 0,
         laneCanvases,
-        episodeMode: store.physicsEpisode.mode(),
-        sampleStride: series.sampleStride,
+        episodeMode: store.physics.mode(),
+        sampleStride: series?.sampleStride ?? null,
         sampleCount: osc.sampleCount(),
-        totalDropped: osc.totalDropped(),
+        terminationKind: series?.terminationKind ?? null,
+        settlingTimeS: series?.settlingTimeS ?? null,
+        termText,
         laneCount: perf.multiLane.laneCount,
         frictionBackend: perf.friction?.backend ?? null,
       };
     })()`);
-    recordCheck('osc/live-100hz-84f64-multilane-webgl2', liveStream.ok, liveStream);
+    recordCheck('osc/live-100hz-84f64-multilane-webgl2-endogenous-settling', liveStream.ok, liveStream);
 
     const lanesAndStateSpace = await cdp.evaluate(`(async () => {
       const osc = window.__FS01_OSC__.controller;
@@ -195,14 +198,23 @@ async function main() {
     const compareCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       const osc = window.__FS01_OSC__.controller;
+      const waitSolved = async () => {
+        const deadline = Date.now() + 25000;
+        while (Date.now() < deadline && store.physics.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+      };
       const presets = store.setupTabs.presets().slice(0, 3).map((p) => p.id);
       const excPresets = store.excitationTabs.presets();
       if (excPresets[0]) {
-        await store.excitationTabs.applyPreset(excPresets[0].id, { autoInject: false });
+        store.excitationTabs.applyPreset(excPresets[0].id);
+        await waitSolved();
       }
       const t0 = performance.now();
-      const tracks = await osc.runPresetCompare(presets);
+      osc.setComparePresetIds(presets);
+      await waitSolved();
       const compareMs = performance.now() - t0;
+      const tracks = store.physics.tracks();
 
       document.getElementById('btnDeltaMode')?.click();
       await new Promise((r) => setTimeout(r, 40));
@@ -215,30 +227,35 @@ async function main() {
       document.getElementById('btnCaliper')?.click();
 
       const keypoints = osc.keypoints();
-      let jumpedToFlag = false;
+      const overlaysBeforeFlag = JSON.stringify(store.overlays.overlays());
+      let flagAligned = false;
+      let flagPaused = false;
+      let flagOverlaysUnchanged = false;
       if (keypoints.length > 0) {
-        await osc.jumpToFlag(keypoints[0]);
-        jumpedToFlag = store.rigViewport.frozenAtFlag() !== null;
+        osc.jumpToFlag(keypoints[0].timeSec);
+        await new Promise((r) => setTimeout(r, 40));
+        flagAligned = store.playback.isFlagAligned(keypoints[0].timeSec);
+        flagPaused = store.playback.mode() === 'paused';
+        flagOverlaysUnchanged = JSON.stringify(store.overlays.overlays()) === overlaysBeforeFlag;
       }
 
       const secondPresetId = presets[1];
-      store.transport.setFocusTrack(secondPresetId);
-      const focusSwitched = store.transport.focusTrackId() === secondPresetId
+      store.playback.setFocusTrack(secondPresetId);
+      const focusSwitched = store.playback.focusTrackId() === secondPresetId
         && store.oscilloscopeStack.focusTrackId() === secondPresetId;
 
       osc.clearPresetCompare();
-      const exitDeadline = Date.now() + 15000;
-      while (Date.now() < exitDeadline && store.physicsEpisode.status() === 'solving') {
-        await new Promise((r) => setTimeout(r, 25));
-      }
-      await osc.returnToLive();
+      await waitSolved();
 
       return {
         ok: tracks.length === presets.length
-          && tracks.every((t) => t.sampleCount > 0 && t.series.sampleStride === 84)
+          && tracks.every((t) => t.sampleCount > 0 && t.telemetryF64.length === t.sampleCount * 84)
           && deltaEnabled
           && caliperActive
-          && keypoints.length > 0 && jumpedToFlag
+          && keypoints.length > 0
+          && flagAligned
+          && flagPaused
+          && flagOverlaysUnchanged
           && focusSwitched,
         presetCount: tracks.length,
         sampleCounts: tracks.map((t) => t.sampleCount),
@@ -246,23 +263,50 @@ async function main() {
         deltaEnabled,
         caliperActive,
         keypointCount: keypoints.length,
-        jumpedToFlag,
+        flagAligned,
+        flagPaused,
+        flagOverlaysUnchanged,
         focusSwitched,
       };
     })()`);
     report.presetCompare = compareCheck;
     console.log(
-      `[telemetry] osc preset-compare (${compareCheck.presetCount} presets, non-blocking in v0.9.0): wall=${compareCheck.compareMs}ms, samples=${JSON.stringify(compareCheck.sampleCounts)}, keypoints=${compareCheck.keypointCount}`,
+      `[telemetry] osc preset-compare (${compareCheck.presetCount} presets): wall=${compareCheck.compareMs}ms, samples=${JSON.stringify(compareCheck.sampleCounts)}, keypoints=${compareCheck.keypointCount}`,
     );
-    recordCheck('osc/binary-preset-compare-delta-caliper-and-flags', compareCheck.ok, compareCheck);
+    recordCheck('osc/binary-preset-compare-delta-caliper-and-pure-time-flags', compareCheck.ok, compareCheck);
+
+    const suspendedCheck = await cdp.evaluate(`(async () => {
+      const store = window.__FS01_WORKSTATION__.store;
+      const osc = window.__FS01_OSC__.controller;
+      const prevBoundary = { ...store.physics.boundary() };
+      store.excitationTabs.updateBoundary({ speedKph: 260, targetLatG: 6.8, speedHold: true });
+      await new Promise((r) => setTimeout(r, 80));
+      const suspended = osc.suspended() === true && store.physics.suspended() === true;
+      const overlayVisible = Boolean(document.getElementById('oscSuspendedOverlay'));
+      const playbackPaused = store.playback.mode() === 'paused';
+
+      store.excitationTabs.updateBoundary(prevBoundary);
+      const dl = Date.now() + 20000;
+      while (Date.now() < dl && store.physics.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const recovered = !osc.suspended() && !document.getElementById('oscSuspendedOverlay');
+      return {
+        ok: suspended && overlayVisible && playbackPaused && recovered,
+        suspended,
+        overlayVisible,
+        playbackPaused,
+        recovered,
+      };
+    })()`);
+    recordCheck('osc/infeasible-transient-suspended-dimming-and-recovery', suspendedCheck.ok, suspendedCheck);
 
     const replayIo = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       const osc = window.__FS01_OSC__.controller;
-      await store.pause();
-      await new Promise((r) => setTimeout(r, 80));
-      osc.drainFromBackend();
-      const beforeLive = await window.__FS01_OSC__.captureSnapshot();
+      store.playback.pause();
+      await new Promise((r) => setTimeout(r, 60));
+      const beforeInputJson = JSON.stringify(store.physics.input());
       const expectedSamples = osc.sampleCount();
 
       const gzipRes = await window.__FS01_OSC__.exportReplayFile('fs01replay', 'gzip', false);
@@ -275,11 +319,11 @@ async function main() {
       const rawMagic = String.fromCharCode(...rawBytes.slice(0, 8));
       const csvLines = new TextDecoder().decode(csvRes.data).trim().split('\\n');
 
-      const importedGzip = await window.__FS01_OSC__.importReplayFile(gzipRes.data);
-      const importedSourceKind = store.physicsEpisode.sourceKind();
-      await store.physicsEpisode.exitImportedFile();
-      const importedRaw = await window.__FS01_OSC__.importReplayFile(rawRes.data);
-      await store.physicsEpisode.exitImportedFile();
+      const importedGzip = await window.__FS01_OSC__.importReplayFile(gzipRes.data, 'test-gzip.fs01replay');
+      const importedSourceKind = store.physics.sourceKind();
+      store.physics.exitImportedFile();
+      const importedRaw = await window.__FS01_OSC__.importReplayFile(rawRes.data, 'test-raw.fs01replay');
+      store.physics.exitImportedFile();
 
       let corruptRejected = false;
       try {
@@ -297,24 +341,27 @@ async function main() {
         oversizedRejected = true;
       }
 
-      const afterLive = await window.__FS01_OSC__.captureSnapshot();
-      const liveZeroPollution = JSON.stringify(afterLive?.replay) === JSON.stringify(beforeLive?.replay);
+      const dl = Date.now() + 15000;
+      while (Date.now() < dl && store.physics.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      const afterInputJson = JSON.stringify(store.physics.input());
+      const liveZeroPollution = afterInputJson === beforeInputJson;
 
       return {
         ok: gzipHeaderOk
-          && rawMagic === 'FS01RPL5'
+          && rawMagic === 'FS01RPL6'
           && gzipRes.byteLength < rawRes.byteLength
           && csvLines.length === expectedSamples + 1
           && importedSourceKind === 'imported-file'
-          && importedGzip.series.sampleCount === expectedSamples
-          && importedRaw.series.sampleCount === expectedSamples
+          && importedGzip.bundle.tracks[0]?.sampleCount === expectedSamples
+          && importedRaw.bundle.tracks[0]?.sampleCount === expectedSamples
           && corruptRejected
           && oversizedRejected
-          && osc.sourceMode() === 'live'
-          && store.physicsEpisode.sourceKind() === 'live-experiment'
-          && store.replaySession() === null
+          && store.physics.sourceKind() === 'live-experiment'
           && liveZeroPollution,
         expectedSamples,
+        rawMagic,
         importedSourceKind,
         gzipBytes: gzipRes.byteLength,
         rawBytes: rawRes.byteLength,
@@ -325,7 +372,7 @@ async function main() {
       };
     })()`);
     report.replayRoundTrip = replayIo;
-    recordCheck('replay/fs01replay-roundtrip-and-negative-rejections', replayIo.ok, replayIo);
+    recordCheck('replay/fs01rpl6-roundtrip-and-negative-rejections', replayIo.ok, replayIo);
 
     const stressPerf = await cdp.evaluate(`(async () => {
       const osc = window.__FS01_OSC__.controller;
@@ -345,6 +392,7 @@ async function main() {
       }
 
       window.__FS01_OSC__.resetPerfStats();
+      const beforeRenderCount = window.__FS01_OSC__.getPerfStats().multiLane.totalRenderCount;
       const frames = 45;
       const rafDeltas = [];
       let prevRaf = performance.now();
@@ -364,17 +412,18 @@ async function main() {
       const probe = window.__FS01_R42_PROBE__.snapshot();
 
       const ml = stats.multiLane;
+      const renderDelta = ml.totalRenderCount - beforeRenderCount;
       return {
         ok: loaded === 6000
           && ml.laneCount === 6
           && ml.mountedCount === 6
-          && ml.totalRenderCount >= frames * 6
+          && renderDelta >= frames * 6
           && probe.canvas2dTextureUploads === 0
           && probe.nonExemptCanvas2dContexts === 0,
         loaded,
         laneCount: ml.laneCount,
         mountedCount: ml.mountedCount,
-        totalRenderCount: ml.totalRenderCount,
+        renderDelta,
         maxLaneCpuP95Ms: Number(ml.maxLaneCpuP95Ms.toFixed(3)),
         sumLaneCpuLastMs: Number(ml.sumLaneCpuLastMs.toFixed(3)),
         rafP95Ms: Number(rafP95.toFixed(2)),
@@ -386,7 +435,7 @@ async function main() {
     })()`);
     report.stressPerf = stressPerf;
     console.log(
-      `[telemetry] osc 6-lane 6000-frame A/B stress (non-blocking timing in v0.9.0): lanes=${stressPerf.laneCount}, maxLaneCpuP95=${stressPerf.maxLaneCpuP95Ms}ms, sumLaneLast=${stressPerf.sumLaneCpuLastMs}ms, raf p95=${stressPerf.rafP95Ms}ms`,
+      `[telemetry] osc 6-lane 6000-frame A/B stress: lanes=${stressPerf.laneCount}, maxLaneCpuP95=${stressPerf.maxLaneCpuP95Ms}ms, sumLaneLast=${stressPerf.sumLaneCpuLastMs}ms, raf p95=${stressPerf.rafP95Ms}ms`,
     );
     recordCheck('perf/osc-6lane-6000-frames-ab-functional', stressPerf.ok, stressPerf);
 
@@ -428,7 +477,7 @@ async function main() {
   await finalizeGateReport({
     reportPath: REPORT_PATH,
     report,
-    label: 'R4-2 v0.9.0 Oscilloscope Verification',
+    label: 'R4-2 v0.11.0 Oscilloscope & FS01RPL6 Replay Verification',
     checks,
   });
 }

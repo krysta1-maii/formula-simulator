@@ -1,5 +1,6 @@
 import {
   PROTOCOL_VERSION,
+  PhysicsWorkerClient,
   createEmptyExcitationFunctions,
   decodeEpisodeBundle,
   validateFeasibilityReport,
@@ -8,7 +9,6 @@ import {
   validateSweepResult,
   type BackendReady,
   type EpisodeSolveComplete,
-  type PhysicsWorkerClient,
   type SweepEventSink,
 } from '@fs01/protocol';
 import { makePhysicsInput, makeSweepRequest } from '../../../../packages/protocol/test/fixtures';
@@ -19,7 +19,6 @@ import { WasmSweepWorkerAdapter } from '../../src/runtime/wasm/sweep-pool-adapte
 type Client = PhysicsWorkerClient;
 type Check = { name: string; ok: boolean; ms: number; detail?: unknown; error?: unknown };
 
-const checks: Check[] = [];
 const windowErrors: unknown[] = [];
 const workerStats = { created: 0, terminated: 0, active: 0, errors: [] as unknown[] };
 let sessionCounter = 0;
@@ -74,18 +73,6 @@ function errorInfo(error: unknown): unknown {
   return { message: String(error) };
 }
 
-async function section(name: string, body: () => Promise<unknown>): Promise<unknown> {
-  const started = performance.now();
-  try {
-    const detail = await body();
-    checks.push({ name, ok: true, ms: performance.now() - started, detail });
-    return detail;
-  } catch (error) {
-    checks.push({ name, ok: false, ms: performance.now() - started, error: errorInfo(error) });
-    return null;
-  }
-}
-
 async function initClient(label: string): Promise<{ client: Client; ready: BackendReady }> {
   const client = createPhysicsWorkerClient({ requestTimeoutMs: 20_000, disposeTimeoutMs: 8_000 });
   const sessionId = `browser-${label}-${++sessionCounter}`;
@@ -102,7 +89,20 @@ async function initClient(label: string): Promise<{ client: Client; ready: Backe
   return { client, ready };
 }
 
-async function main(): Promise<void> {
+async function runSuite(): Promise<unknown> {
+  const checks: Check[] = [];
+  const section = async (name: string, body: () => Promise<unknown>): Promise<unknown> => {
+    const started = performance.now();
+    try {
+      const detail = await body();
+      checks.push({ name, ok: true, ms: performance.now() - started, detail });
+      return detail;
+    } catch (error) {
+      checks.push({ name, ok: false, ms: performance.now() - started, error: errorInfo(error) });
+      return null;
+    }
+  };
+
   await section('worker-feasibility-episode-replay-selftest', async () => {
     const { client } = await initClient('v6');
     try {
@@ -161,6 +161,8 @@ async function main(): Promise<void> {
 
       return {
         episodeSamples: bundle.tracks[0]!.sampleCount,
+        terminationKind: bundle.tracks[0]!.terminationKind,
+        settlingTimeS: bundle.tracks[0]!.settlingTimeS,
         replayBytes: exported.byteLength,
         selfTestsPassed: report.passed,
       };
@@ -207,12 +209,75 @@ async function main(): Promise<void> {
   });
 
   const ok = checks.every((c) => c.ok) && windowErrors.length === 0 && workerStats.errors.length === 0;
-  (window as unknown as { __FS01_WASM_REPORT__: unknown }).__FS01_WASM_REPORT__ = {
+  return {
     ok,
     checks,
     windowErrors,
-    workerStats,
+    workers: {
+      created: workerStats.created,
+      terminated: workerStats.terminated,
+      active: workerStats.active,
+      errors: [...workerStats.errors],
+    },
   };
 }
 
-void main();
+async function runLifecycle(cycles: number): Promise<unknown> {
+  const input = makePhysicsInput();
+  let exportedFrames = 0;
+  for (let i = 0; i < cycles; i += 1) {
+    const { client } = await initClient(`lc-${i}`);
+    try {
+      const solveRes = await client.solveEpisode({
+        episodeEpoch: i + 1,
+        tracks: [{ id: 'base', label: 'Base', vehicle: input.vehicle, setup: input.setup }],
+        boundary: input.boundary,
+        excitation: null,
+        stepHz: 500,
+        seed: 17,
+      }) as EpisodeSolveComplete;
+      const bundle = decodeEpisodeBundle(solveRes.bundleBuffer);
+      if (bundle.tracks[0] && bundle.tracks[0].sampleCount >= 1) {
+        exportedFrames += 1;
+      }
+    } finally {
+      await client.dispose();
+    }
+  }
+  if (typeof performance.clearResourceTimings === 'function') {
+    performance.clearResourceTimings();
+  }
+  return {
+    cycles,
+    exportedFrames,
+    workers: {
+      created: workerStats.created,
+      terminated: workerStats.terminated,
+      active: workerStats.active,
+      errors: [...workerStats.errors],
+    },
+  };
+}
+
+async function measureMemory(): Promise<{ supported: boolean; bytes: number | null }> {
+  const perf = performance as Performance & {
+    measureUserAgentSpecificMemory?: () => Promise<{ bytes: number }>;
+  };
+  if (typeof perf.measureUserAgentSpecificMemory !== 'function') {
+    return { supported: false, bytes: null };
+  }
+  try {
+    const res = await perf.measureUserAgentSpecificMemory();
+    return { supported: true, bytes: typeof res?.bytes === 'number' ? res.bytes : null };
+  } catch {
+    return { supported: false, bytes: null };
+  }
+}
+
+(window as unknown as { __wasmBrowserTest: unknown }).__wasmBrowserTest = {
+  ready: true,
+  clientPrototype: PhysicsWorkerClient.prototype,
+  run: runSuite,
+  lifecycle: runLifecycle,
+  measureMemory,
+};

@@ -324,7 +324,10 @@ export function NumericScrubber(props: NumericScrubberProps) {
     const nextPreview = clientXToSnappedValue(e.clientX);
     setPreviewValue(nextPreview);
     setDragging(true);
-    e.currentTarget.setPointerCapture?.(e.pointerId);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+    }
   };
 
   const handleTrackPointerMove = (e: PointerEvent) => {

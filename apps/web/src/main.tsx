@@ -7,6 +7,7 @@ import { createWorkstationStore } from './app/composition/workstation';
 const root = document.getElementById('app');
 const store = createWorkstationStore({
   storage: typeof globalThis !== 'undefined' && 'localStorage' in globalThis ? globalThis.localStorage : null,
+  attachGlobals: true,
 });
 
 void store.bootWorker().catch((error: unknown) => {
