@@ -1,5 +1,6 @@
 use crate::{
     actual,
+    package::{verify_suite_compared_count, VerifiedV080Golden, V080_EXPECTED_COMPARED_TIRE_AERO},
     physics_parity::{FieldError, StaticVerifyOptions, SuiteReport},
     table::Table,
 };
@@ -12,11 +13,9 @@ use fs01_physics::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{fs, path::Path};
 
-fn table_at(root: &str, path: &str) -> Result<Table, String> {
-    let data = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    crate::table::decode(path, &data)
+fn table_at(golden: &VerifiedV080Golden, path: &str) -> Result<Table, String> {
+    golden.table(path)
 }
 
 fn tire_params_json(params: &TireParams) -> Value {
@@ -323,10 +322,11 @@ pub struct TireAeroVerifyReport {
 }
 
 pub fn verify_tire_aero(options: &StaticVerifyOptions) -> Result<TireAeroVerifyReport, String> {
+    let golden = VerifiedV080Golden::open(&options.golden)?;
     let mut suites = Vec::new();
     let all = options.suite == "all";
     if all || options.suite == "ellipse" {
-        let table = table_at(&options.golden, "tire/ellipse.fsgv")?;
+        let table = table_at(&golden, "tire/ellipse.fsgv")?;
         suites.push(crate::physics_parity::compare_suite(
             "tireEllipse",
             &table,
@@ -336,7 +336,7 @@ pub fn verify_tire_aero(options: &StaticVerifyOptions) -> Result<TireAeroVerifyR
         )?);
     }
     if all || options.suite == "focused" {
-        let table = table_at(&options.golden, "tire/focused.fsgv")?;
+        let table = table_at(&golden, "tire/focused.fsgv")?;
         suites.push(crate::physics_parity::compare_suite(
             "tireFocused",
             &table,
@@ -346,7 +346,7 @@ pub fn verify_tire_aero(options: &StaticVerifyOptions) -> Result<TireAeroVerifyR
         )?);
     }
     if all || options.suite == "aero" {
-        let table = table_at(&options.golden, "unit/aero.fsgv")?;
+        let table = table_at(&golden, "unit/aero.fsgv")?;
         suites.push(crate::physics_parity::compare_suite(
             "aero",
             &table,
@@ -363,6 +363,13 @@ pub fn verify_tire_aero(options: &StaticVerifyOptions) -> Result<TireAeroVerifyR
     }
     let compared = suites.iter().map(|suite| suite.summary().0).sum();
     let divergences = suites.iter().map(|suite| suite.summary().1).sum::<u64>();
+    if all && (!options.first_divergence || divergences == 0) {
+        verify_suite_compared_count(
+            "verify-tire-aero",
+            compared,
+            V080_EXPECTED_COMPARED_TIRE_AERO,
+        )?;
+    }
     let max_abs = suites
         .iter()
         .filter_map(|suite| suite.summary().2)

@@ -1,6 +1,7 @@
 use crate::{
     actual,
     legacy_v08::{compute_static_v08, sim_from_flat},
+    package::{verify_suite_compared_count, VerifiedV080Golden, V080_EXPECTED_COMPARED_TRIM},
     physics_parity::{compare_suite, StaticVerifyOptions, SuiteReport},
     table::Table,
 };
@@ -16,7 +17,7 @@ use fs01_physics::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{collections::BTreeSet, fs, path::Path};
+use std::collections::BTreeSet;
 
 #[derive(Debug, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -50,14 +51,12 @@ pub struct TrimVerifyReport {
     pub complete: bool,
 }
 
-fn table_at(root: &str, path: &str) -> Result<Table, String> {
-    let data = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    crate::table::decode(path, &data)
+fn table_at(golden: &VerifiedV080Golden, path: &str) -> Result<Table, String> {
+    golden.table(path)
 }
 
-fn json_at(root: &str, path: &str) -> Result<Value, String> {
-    let data = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    crate::canonical::parse_document(&data)
+fn json_at(golden: &VerifiedV080Golden, path: &str) -> Result<Value, String> {
+    golden.json(path)
 }
 
 fn binary_u32(data: &[u8], offset: usize) -> Result<u32, String> {
@@ -79,14 +78,13 @@ fn binary_u64(data: &[u8], offset: usize) -> Result<u64, String> {
 }
 
 fn table_with_case_labels(
-    root: &str,
+    golden: &VerifiedV080Golden,
     table_path: &str,
     cases_path: &str,
     case_field: &str,
     label_path: &str,
 ) -> Result<Table, String> {
-    let data = fs::read(Path::new(root).join(table_path))
-        .map_err(|error| format!("{table_path}: {error}"))?;
+    let data = golden.read_verified_bytes(table_path)?;
     crate::table::decode(table_path, &data)?;
     let version = u16::from_le_bytes([data[8], data[9]]);
     let flags = u16::from_le_bytes([data[10], data[11]]);
@@ -99,7 +97,7 @@ fn table_with_case_labels(
     let header_text = std::str::from_utf8(&data[32..32 + header_bytes])
         .map_err(|error| format!("{table_path}: header UTF-8: {error}"))?;
     let mut header = crate::canonical::parse(header_text)?;
-    let document = json_at(root, cases_path)?;
+    let document = json_at(golden, cases_path)?;
     let cases = case_rows(&document)?;
     if cases.len() != rows {
         return Err(format!(
@@ -242,8 +240,8 @@ pub(crate) fn trim_json(result: &TrimResult) -> Value {
     })
 }
 
-fn directed_rows(root: &str) -> Result<Vec<Value>, String> {
-    let document = json_at(root, "trim/cases.json")?;
+fn directed_rows(golden: &VerifiedV080Golden) -> Result<Vec<Value>, String> {
+    let document = json_at(golden, "trim/cases.json")?;
     let cases = case_rows(&document)?;
     let mut output = Vec::with_capacity(cases.len());
     for (index, case) in cases.iter().enumerate() {
@@ -259,8 +257,8 @@ fn directed_rows(root: &str) -> Result<Vec<Value>, String> {
     Ok(output)
 }
 
-fn random_rows(root: &str) -> Result<Vec<Value>, String> {
-    let document = json_at(root, "random/cases.json")?;
+fn random_rows(golden: &VerifiedV080Golden) -> Result<Vec<Value>, String> {
+    let document = json_at(golden, "random/cases.json")?;
     let cases = case_rows(&document)?;
     let mut output = Vec::with_capacity(cases.len());
     for (index, case) in cases.iter().enumerate() {
@@ -455,10 +453,10 @@ fn final_state_difference(expected: &Value, actual: &Value, path: &str) -> (Scal
     }
 }
 
-fn free_run(root: &str) -> Result<(Vec<Value>, Vec<DriftCaseReport>), String> {
-    let directed = json_at(root, "trim/cases.json")?;
+fn free_run(golden: &VerifiedV080Golden) -> Result<(Vec<Value>, Vec<DriftCaseReport>), String> {
+    let directed = json_at(golden, "trim/cases.json")?;
     let directed_cases = case_rows(&directed)?;
-    let document = json_at(root, "trim/free-run-cases.json")?;
+    let document = json_at(golden, "trim/free-run-cases.json")?;
     let cases = case_rows(&document)?;
     let mut rows = Vec::with_capacity(cases.len() * 101);
     let mut reports = Vec::with_capacity(cases.len());
@@ -543,13 +541,13 @@ fn free_run(root: &str) -> Result<(Vec<Value>, Vec<DriftCaseReport>), String> {
 }
 
 pub fn verify_trim(options: &StaticVerifyOptions) -> Result<TrimVerifyReport, String> {
-    let root = &options.golden;
+    let golden = VerifiedV080Golden::open(&options.golden)?;
     let all = options.suite == "all";
     let mut suites = Vec::new();
     let mut drift = Vec::new();
     if all || options.suite == "trim" {
         let table = table_with_case_labels(
-            root,
+            &golden,
             "trim/values.fsgv",
             "trim/cases.json",
             "limitLabel",
@@ -559,13 +557,13 @@ pub fn verify_trim(options: &StaticVerifyOptions) -> Result<TrimVerifyReport, St
             "trim",
             &table,
             "/trim",
-            &directed_rows(root)?,
+            &directed_rows(&golden)?,
             options,
         )?);
     }
     if all || options.suite == "drift" {
-        let table = table_at(root, "trim/free-run.fsgv")?;
-        let (rows, reports) = free_run(root)?;
+        let table = table_at(&golden, "trim/free-run.fsgv")?;
+        let (rows, reports) = free_run(&golden)?;
         drift = reports;
         suites.push(compare_suite(
             "trimFreeRun",
@@ -577,7 +575,7 @@ pub fn verify_trim(options: &StaticVerifyOptions) -> Result<TrimVerifyReport, St
     }
     if all || options.suite == "random" {
         let table = table_with_case_labels(
-            root,
+            &golden,
             "random/trim.fsgv",
             "random/cases.json",
             "trimLimitLabel",
@@ -587,7 +585,7 @@ pub fn verify_trim(options: &StaticVerifyOptions) -> Result<TrimVerifyReport, St
             "randomTrim",
             &table,
             "/randomTrim",
-            &random_rows(root)?,
+            &random_rows(&golden)?,
             options,
         )?);
     }
@@ -601,6 +599,9 @@ pub fn verify_trim(options: &StaticVerifyOptions) -> Result<TrimVerifyReport, St
     let table_divergences = suites.iter().map(|suite| suite.summary().1).sum::<u64>();
     let drift_divergences = drift.iter().filter(|case| case.status == "fail").count() as u64;
     let divergences = table_divergences + drift_divergences;
+    if all && (!options.first_divergence || divergences == 0) {
+        verify_suite_compared_count("verify-trim", compared, V080_EXPECTED_COMPARED_TRIM)?;
+    }
     let max_abs = suites
         .iter()
         .filter_map(|suite| suite.summary().2)
@@ -637,15 +638,16 @@ mod tests {
     #[test]
     fn label_mismatch_is_a_real_compared_divergence() {
         let root = concat!(env!("CARGO_MANIFEST_DIR"), "/golden/v0.8.0");
+        let golden = VerifiedV080Golden::open(root).expect("v0.8.0 golden");
         let table = table_with_case_labels(
-            root,
+            &golden,
             "trim/values.fsgv",
             "trim/cases.json",
             "limitLabel",
             "/trim/limitLabel",
         )
         .unwrap();
-        let mut rows = directed_rows(root).unwrap();
+        let mut rows = directed_rows(&golden).unwrap();
         rows[7]["limitLabel"] = Value::String("deliberately wrong".to_owned());
         let options = StaticVerifyOptions {
             golden: root.to_owned(),

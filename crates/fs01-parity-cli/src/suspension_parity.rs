@@ -1,6 +1,7 @@
 use crate::{
-    actual, canonical,
+    actual,
     legacy_v08::compute_static_v08,
+    package::{verify_suite_compared_count, VerifiedV080Golden, V080_EXPECTED_COMPARED_SUSPENSION},
     physics_parity::{FieldError, StaticVerifyOptions, SuiteReport},
     table::Table,
 };
@@ -14,23 +15,20 @@ use fs01_physics::{
 };
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{fs, path::Path};
 
 fn corner_name(index: usize) -> &'static str {
     ["FL", "FR", "RL", "RR"][index]
 }
 
-fn table_at(root: &str, path: &str) -> Result<Table, String> {
-    let data = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    crate::table::decode(path, &data)
+fn table_at(golden: &VerifiedV080Golden, path: &str) -> Result<Table, String> {
+    golden.table(path)
 }
-fn json_at(root: &str, path: &str) -> Result<Value, String> {
-    let data = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    canonical::parse_document(&data)
+fn json_at(golden: &VerifiedV080Golden, path: &str) -> Result<Value, String> {
+    golden.json(path)
 }
 
-fn grid_envelopes(root: &str) -> Result<Vec<Value>, String> {
-    let document = json_at(root, "suspension/groups.json")?;
+fn grid_envelopes(golden: &VerifiedV080Golden) -> Result<Vec<Value>, String> {
+    let document = json_at(golden, "suspension/groups.json")?;
     let wheelbases = document
         .get("wheelbases")
         .and_then(Value::as_array)
@@ -171,8 +169,8 @@ fn mechanism_forces(
     )
 }
 
-fn degraded_envelopes(root: &str) -> Result<Vec<Value>, String> {
-    let document = json_at(root, "suspension/degraded-cases.json")?;
+fn degraded_envelopes(golden: &VerifiedV080Golden) -> Result<Vec<Value>, String> {
+    let document = json_at(golden, "suspension/degraded-cases.json")?;
     let cases = document
         .get("cases")
         .and_then(Value::as_array)
@@ -392,25 +390,26 @@ pub struct SuspensionVerifyReport {
 }
 
 pub fn verify_suspension(options: &StaticVerifyOptions) -> Result<SuspensionVerifyReport, String> {
+    let golden = VerifiedV080Golden::open(&options.golden)?;
     let mut suites = Vec::new();
     let all = options.suite == "all";
     if all || options.suite == "grid" {
-        let table = table_at(&options.golden, "suspension/grid.fsgv")?;
+        let table = table_at(&golden, "suspension/grid.fsgv")?;
         suites.push(crate::physics_parity::compare_suite(
             "suspensionGrid",
             &table,
             "/suspension",
-            &grid_envelopes(&options.golden)?,
+            &grid_envelopes(&golden)?,
             options,
         )?);
     }
     if all || options.suite == "degraded" {
-        let table = table_at(&options.golden, "suspension/degraded.fsgv")?;
+        let table = table_at(&golden, "suspension/degraded.fsgv")?;
         suites.push(crate::physics_parity::compare_suite(
             "suspensionDegraded",
             &table,
             "/degraded",
-            &degraded_envelopes(&options.golden)?,
+            &degraded_envelopes(&golden)?,
             options,
         )?);
     }
@@ -422,6 +421,13 @@ pub fn verify_suspension(options: &StaticVerifyOptions) -> Result<SuspensionVeri
     }
     let compared = suites.iter().map(|suite| suite.summary().0).sum();
     let divergences = suites.iter().map(|suite| suite.summary().1).sum::<u64>();
+    if all && (!options.first_divergence || divergences == 0) {
+        verify_suite_compared_count(
+            "verify-suspension",
+            compared,
+            V080_EXPECTED_COMPARED_SUSPENSION,
+        )?;
+    }
     let max_abs = suites
         .iter()
         .filter_map(|suite| suite.summary().2)
@@ -524,8 +530,10 @@ mod tests {
 
     #[test]
     fn grid_covers_both_seed_modes_and_rocker_branches() {
-        let rows = grid_envelopes(concat!(env!("CARGO_MANIFEST_DIR"), "/golden/v0.8.0"))
-            .expect("grid envelopes");
+        let golden =
+            VerifiedV080Golden::open(concat!(env!("CARGO_MANIFEST_DIR"), "/golden/v0.8.0"))
+                .expect("v0.8.0 golden");
+        let rows = grid_envelopes(&golden).expect("grid envelopes");
         let mut cold = 0;
         let mut warm = 0;
         let mut positive_branch = false;

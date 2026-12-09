@@ -1,9 +1,10 @@
 use crate::{
-    actual, canonical,
+    actual,
     legacy_v08::{
         advance_legacy_runtime, preset, sim_from_flat, sync_step_override, ExcitationKind,
         ExcitationRuntime,
     },
+    package::{verify_suite_compared_count, VerifiedV080Golden, V080_EXPECTED_COMPARED_DYNAMICS},
     physics_parity::{compare_suite, FieldError, StaticVerifyOptions, SuiteReport},
     table::Table,
 };
@@ -11,15 +12,13 @@ use fs01_math::Vec3;
 use fs01_physics::dynamics::{Evaluation, Sim, SIM_DT};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{fs, path::Path};
+use std::fs;
 
-fn table_at(root: &str, path: &str) -> Result<Table, String> {
-    let bytes = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    crate::table::decode(path, &bytes)
+fn table_at(golden: &VerifiedV080Golden, path: &str) -> Result<Table, String> {
+    golden.table(path)
 }
-fn json_at(root: &str, path: &str) -> Result<Value, String> {
-    let bytes = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    canonical::parse_document(&bytes)
+fn json_at(golden: &VerifiedV080Golden, path: &str) -> Result<Value, String> {
+    golden.json(path)
 }
 fn number(value: f64) -> Value {
     actual::number(value)
@@ -503,8 +502,8 @@ struct RandomRun {
     document: Value,
 }
 
-fn random_envelopes(root: &str, steps: usize) -> Result<RandomRun, String> {
-    let document = json_at(root, "random/cases.json")?;
+fn random_envelopes(golden: &VerifiedV080Golden, steps: usize) -> Result<RandomRun, String> {
+    let document = json_at(golden, "random/cases.json")?;
     let cases = document
         .get("cases")
         .and_then(Value::as_array)
@@ -512,7 +511,7 @@ fn random_envelopes(root: &str, steps: usize) -> Result<RandomRun, String> {
     if cases.len() != 1000 {
         return Err(format!("random case count {} != 1000", cases.len()));
     }
-    let expected_events = json_at(root, "random/events.json")?;
+    let expected_events = json_at(golden, "random/events.json")?;
     let checkpoint_steps = document
         .get("checkpointSteps")
         .cloned()
@@ -691,7 +690,8 @@ pub struct DynamicsVerifyReport {
 }
 
 pub fn verify_dynamics(options: &StaticVerifyOptions) -> Result<DynamicsVerifyReport, String> {
-    let document = json_at(&options.golden, "dynamics/cases.json")?;
+    let golden = VerifiedV080Golden::open(&options.golden)?;
+    let document = json_at(&golden, "dynamics/cases.json")?;
     let steps = document
         .get("stepsPerCase")
         .and_then(Value::as_u64)
@@ -736,7 +736,7 @@ pub fn verify_dynamics(options: &StaticVerifyOptions) -> Result<DynamicsVerifyRe
             .get("stateFile")
             .and_then(Value::as_str)
             .ok_or_else(|| "missing stateFile".to_owned())?;
-        let state = table_at(&options.golden, state_path)?;
+        let state = table_at(&golden, state_path)?;
         suites.push(compare_suite(
             &format!("{id}.state"),
             &state,
@@ -745,7 +745,7 @@ pub fn verify_dynamics(options: &StaticVerifyOptions) -> Result<DynamicsVerifyRe
             options,
         )?);
         if let Some(detail_path) = case.get("detailFile").and_then(Value::as_str) {
-            let detail = table_at(&options.golden, detail_path)?;
+            let detail = table_at(&golden, detail_path)?;
             suites.push(compare_suite(
                 &format!("{id}.detail"),
                 &detail,
@@ -758,7 +758,7 @@ pub fn verify_dynamics(options: &StaticVerifyOptions) -> Result<DynamicsVerifyRe
             .get("eventsFile")
             .and_then(Value::as_str)
             .ok_or_else(|| format!("{id} missing eventsFile"))?;
-        let expected_events = json_at(&options.golden, events_path)?;
+        let expected_events = json_at(&golden, events_path)?;
         let expected = json!({
             "count":expected_events.get("count"),"events":expected_events.get("events"),
             "summary":case.get("summary"),"final":case.get("final"),
@@ -777,12 +777,12 @@ pub fn verify_dynamics(options: &StaticVerifyOptions) -> Result<DynamicsVerifyRe
     let mut random_cases = 0;
     let mut checkpoint_rows = 0;
     if include_random {
-        let random_document = json_at(&options.golden, "random/cases.json")?;
+        let random_document = json_at(&golden, "random/cases.json")?;
         let random_steps = random_document
             .get("dynamicStepsPerCase")
             .and_then(Value::as_u64)
             .unwrap_or(3000) as usize;
-        let run = random_envelopes(&options.golden, random_steps)?;
+        let run = random_envelopes(&golden, random_steps)?;
         if std::env::var_os("FS01_DUMP_ACTUAL").is_some() {
             let path = format!(
                 "{}/target/reports/random-actual.json",
@@ -800,7 +800,7 @@ pub fn verify_dynamics(options: &StaticVerifyOptions) -> Result<DynamicsVerifyRe
         }
         random_cases = 1000;
         checkpoint_rows = run.checkpoints.len();
-        let checkpoint = table_at(&options.golden, "random/checkpoints.fsgv")?;
+        let checkpoint = table_at(&golden, "random/checkpoints.fsgv")?;
         suites.push(compare_suite(
             "randomCheckpoint",
             &checkpoint,
@@ -808,7 +808,7 @@ pub fn verify_dynamics(options: &StaticVerifyOptions) -> Result<DynamicsVerifyRe
             &run.checkpoints,
             options,
         )?);
-        let final_table = table_at(&options.golden, "random/final.fsgv")?;
+        let final_table = table_at(&golden, "random/final.fsgv")?;
         suites.push(compare_suite(
             "randomFinal",
             &final_table,
@@ -835,6 +835,13 @@ pub fn verify_dynamics(options: &StaticVerifyOptions) -> Result<DynamicsVerifyRe
         .iter()
         .map(|suite| suite.divergences)
         .sum::<u64>();
+    if all && (!options.first_divergence || divergences == 0) {
+        verify_suite_compared_count(
+            "verify-dynamics",
+            compared,
+            V080_EXPECTED_COMPARED_DYNAMICS,
+        )?;
+    }
     let max_abs = suites
         .iter()
         .filter_map(|suite| suite.summary().2)

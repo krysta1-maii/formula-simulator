@@ -1,30 +1,31 @@
 use crate::{
-    actual, canonical,
+    actual,
     legacy_v08::{evaluate_excitation, ExcitationSpec, FlatStateV08},
+    package::{
+        verify_suite_compared_count, VerifiedV080Golden,
+        V080_EXPECTED_COMPARED_EXCITATION_DRIVELINE,
+    },
     physics_parity::{compare_suite, FieldError, StaticVerifyOptions, SuiteReport},
     table::Table,
 };
 use fs01_physics::driveline::{self, TorqueParams, WheelStepInput};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{fs, path::Path};
 
-fn table_at(root: &str, path: &str) -> Result<Table, String> {
-    let bytes = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    crate::table::decode(path, &bytes)
+fn table_at(golden: &VerifiedV080Golden, path: &str) -> Result<Table, String> {
+    golden.table(path)
 }
 
-fn json_at(root: &str, path: &str) -> Result<Value, String> {
-    let bytes = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    canonical::parse_document(&bytes)
+fn json_at(golden: &VerifiedV080Golden, path: &str) -> Result<Value, String> {
+    golden.json(path)
 }
 
 fn numbers(values: &[f64]) -> Value {
     Value::Array(values.iter().map(|value| actual::number(*value)).collect())
 }
 
-fn road_envelopes(root: &str) -> Result<Vec<Value>, String> {
-    let document = json_at(root, "excitation/cases.json")?;
+fn road_envelopes(golden: &VerifiedV080Golden) -> Result<Vec<Value>, String> {
+    let document = json_at(golden, "excitation/cases.json")?;
     let cases = document
         .get("cases")
         .and_then(Value::as_array)
@@ -184,20 +185,21 @@ pub struct ExcitationDrivelineVerifyReport {
 pub fn verify_excitation_driveline(
     options: &StaticVerifyOptions,
 ) -> Result<ExcitationDrivelineVerifyReport, String> {
+    let golden = VerifiedV080Golden::open(&options.golden)?;
     let all = options.suite == "all";
     let mut suites = Vec::new();
     if all || options.suite == "road" || options.suite == "excitation" {
-        let table = table_at(&options.golden, "excitation/road.fsgv")?;
+        let table = table_at(&golden, "excitation/road.fsgv")?;
         suites.push(compare_suite(
             "excitationRoad",
             &table,
             "/road",
-            &road_envelopes(&options.golden)?,
+            &road_envelopes(&golden)?,
             options,
         )?);
     }
     if all || options.suite == "torques" || options.suite == "driveline" {
-        let table = table_at(&options.golden, "unit/driveline-torques.fsgv")?;
+        let table = table_at(&golden, "unit/driveline-torques.fsgv")?;
         suites.push(compare_suite(
             "drivelineTorques",
             &table,
@@ -207,7 +209,7 @@ pub fn verify_excitation_driveline(
         )?);
     }
     if all || options.suite == "step" || options.suite == "driveline" {
-        let table = table_at(&options.golden, "unit/driveline-step.fsgv")?;
+        let table = table_at(&golden, "unit/driveline-step.fsgv")?;
         suites.push(compare_suite(
             "drivelineStep",
             &table,
@@ -224,6 +226,13 @@ pub fn verify_excitation_driveline(
     }
     let compared = suites.iter().map(|suite| suite.summary().0).sum();
     let divergences = suites.iter().map(|suite| suite.summary().1).sum::<u64>();
+    if all && (!options.first_divergence || divergences == 0) {
+        verify_suite_compared_count(
+            "verify-excitation-driveline",
+            compared,
+            V080_EXPECTED_COMPARED_EXCITATION_DRIVELINE,
+        )?;
+    }
     let max_abs = suites
         .iter()
         .filter_map(|suite| suite.summary().2)

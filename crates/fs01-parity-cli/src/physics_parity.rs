@@ -1,13 +1,13 @@
 use crate::{
-    actual, canonical,
+    actual,
     legacy_v08::{boundary_from_flat, compute_static_v08},
+    package::{verify_suite_compared_count, VerifiedV080Golden, V080_EXPECTED_COMPARED_STATIC},
     table::{ColumnKind, Table},
 };
 use fs01_math::{Quat, Vec3};
 use fs01_physics::{road::compute_road_frame, suspension::solve_corner};
 use serde::Serialize;
 use serde_json::{json, Value};
-use std::{fs, path::Path};
 
 #[derive(Clone, Debug)]
 pub struct StaticVerifyOptions {
@@ -65,13 +65,11 @@ pub struct StaticVerifyReport {
     complete: bool,
 }
 
-fn table_at(root: &str, path: &str) -> Result<Table, String> {
-    let data = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    crate::table::decode(path, &data)
+fn table_at(golden: &VerifiedV080Golden, path: &str) -> Result<Table, String> {
+    golden.table(path)
 }
-fn json_at(root: &str, path: &str) -> Result<Value, String> {
-    let data = fs::read(Path::new(root).join(path)).map_err(|error| format!("{path}: {error}"))?;
-    canonical::parse_document(&data)
+fn json_at(golden: &VerifiedV080Golden, path: &str) -> Result<Value, String> {
+    golden.json(path)
 }
 fn cases(document: &Value) -> Result<&Vec<Value>, String> {
     document
@@ -210,13 +208,13 @@ pub(crate) fn compare_suite(
     })
 }
 
-fn static_envelopes(root: &str, random: bool) -> Result<Vec<Value>, String> {
+fn static_envelopes(golden: &VerifiedV080Golden, random: bool) -> Result<Vec<Value>, String> {
     let case_path = if random {
         "random/cases.json"
     } else {
         "static/cases.json"
     };
-    let document = json_at(root, case_path)?;
+    let document = json_at(golden, case_path)?;
     let mut output = Vec::new();
     for (index, case) in cases(&document)?.iter().enumerate() {
         let source = case
@@ -238,8 +236,8 @@ fn static_envelopes(root: &str, random: bool) -> Result<Vec<Value>, String> {
     Ok(output)
 }
 
-fn road_envelopes(root: &str) -> Result<Vec<Value>, String> {
-    let document = json_at(root, "static/road-frame-cases.json")?;
+fn road_envelopes(golden: &VerifiedV080Golden) -> Result<Vec<Value>, String> {
+    let document = json_at(golden, "static/road-frame-cases.json")?;
     let mut output = Vec::new();
     for (index, case) in cases(&document)?.iter().enumerate() {
         let flat = actual::parse_flat(
@@ -257,8 +255,8 @@ fn road_envelopes(root: &str) -> Result<Vec<Value>, String> {
     Ok(output)
 }
 
-fn directed_envelopes(root: &str) -> Result<(Vec<Value>, Vec<Value>), String> {
-    let document = json_at(root, "static/directed-cases.json")?;
+fn directed_envelopes(golden: &VerifiedV080Golden) -> Result<(Vec<Value>, Vec<Value>), String> {
+    let document = json_at(golden, "static/directed-cases.json")?;
     let mut curvature = Vec::new();
     let mut fallbacks = Vec::new();
     for (index, case) in cases(&document)?.iter().enumerate() {
@@ -368,32 +366,32 @@ fn directed_envelopes(root: &str) -> Result<(Vec<Value>, Vec<Value>), String> {
 }
 
 pub fn verify_static(options: &StaticVerifyOptions) -> Result<StaticVerifyReport, String> {
-    let root = &options.golden;
+    let golden = VerifiedV080Golden::open(&options.golden)?;
     let mut suites = Vec::new();
     let all = options.suite == "all";
     if all || options.suite == "road" {
-        let table = table_at(root, "static/road-frame.fsgv")?;
+        let table = table_at(&golden, "static/road-frame.fsgv")?;
         suites.push(compare_suite(
             "roadFrame",
             &table,
             "/roadFrame",
-            &road_envelopes(root)?,
+            &road_envelopes(&golden)?,
             options,
         )?);
     }
     if all || options.suite == "static" {
-        let table = table_at(root, "static/values.fsgv")?;
+        let table = table_at(&golden, "static/values.fsgv")?;
         suites.push(compare_suite(
             "static",
             &table,
             "/static",
-            &static_envelopes(root, false)?,
+            &static_envelopes(&golden, false)?,
             options,
         )?);
     }
     if all || options.suite == "curvature" {
-        let table = table_at(root, "static/curvature.fsgv")?;
-        let (rows, _) = directed_envelopes(root)?;
+        let table = table_at(&golden, "static/curvature.fsgv")?;
+        let (rows, _) = directed_envelopes(&golden)?;
         suites.push(compare_suite(
             "curvature",
             &table,
@@ -403,8 +401,8 @@ pub fn verify_static(options: &StaticVerifyOptions) -> Result<StaticVerifyReport
         )?);
     }
     if all || options.suite == "fallback" {
-        let table = table_at(root, "static/fallbacks.fsgv")?;
-        let (_, rows) = directed_envelopes(root)?;
+        let table = table_at(&golden, "static/fallbacks.fsgv")?;
+        let (_, rows) = directed_envelopes(&golden)?;
         suites.push(compare_suite(
             "staticFallback",
             &table,
@@ -414,12 +412,12 @@ pub fn verify_static(options: &StaticVerifyOptions) -> Result<StaticVerifyReport
         )?);
     }
     if all || options.suite == "random" {
-        let table = table_at(root, "random/static.fsgv")?;
+        let table = table_at(&golden, "random/static.fsgv")?;
         suites.push(compare_suite(
             "randomStatic",
             &table,
             "/randomStatic",
-            &static_envelopes(root, true)?,
+            &static_envelopes(&golden, true)?,
             options,
         )?);
     }
@@ -431,6 +429,9 @@ pub fn verify_static(options: &StaticVerifyOptions) -> Result<StaticVerifyReport
     }
     let compared = suites.iter().map(|suite| suite.compared).sum();
     let divergences = suites.iter().map(|suite| suite.divergences).sum::<u64>();
+    if all && (!options.first_divergence || divergences == 0) {
+        verify_suite_compared_count("verify-static", compared, V080_EXPECTED_COMPARED_STATIC)?;
+    }
     let max_abs = suites
         .iter()
         .filter_map(|suite| suite.max_abs)
@@ -516,8 +517,8 @@ mod tests {
 
     #[test]
     fn first_divergence_reports_the_actual_field_and_absolute_error() {
-        let table =
-            table_at(&options("static", true).golden, "static/values.fsgv").expect("static table");
+        let golden = VerifiedV080Golden::open(&options("static", true).golden).expect("v0.8.0 golden");
+        let table = table_at(&golden, "static/values.fsgv").expect("static table");
         let actual = vec![serde_json::json!({"mass": 0.0}); table.rows];
         let report = compare_suite(
             "static",

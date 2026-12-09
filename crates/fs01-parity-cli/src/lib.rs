@@ -14,6 +14,7 @@ pub mod sweep_parity;
 pub mod table;
 pub mod tire_aero_parity;
 pub mod trim_parity;
+pub mod v11_canonical_parity;
 
 use compare::CompareOptions;
 use fs01_physics::{Axle, Corner};
@@ -33,6 +34,7 @@ Usage:
   fs01-parity-cli verify-trim [--golden DIRECTORY] [--suite all|trim|drift|random] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify-dynamics [--golden DIRECTORY] [--suite all|maneuver|impulse|contact|random] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify-sweep
+  fs01-parity-cli verify-v11-canonical
   fs01-parity-cli benchmark-sweep [--threads N]
   fs01-parity-cli verify --expected DIRECTORY --actual DIRECTORY [OPTIONS]
   fs01-parity-cli compare --expected DIRECTORY --actual DIRECTORY [OPTIONS]
@@ -95,6 +97,15 @@ where
                 return Err("verify-sweep takes no arguments".to_owned());
             }
             Ok(text_output(json(&sweep_parity::verify()?)?, 0))
+        }
+        [command, rest @ ..] if command == "verify-v11-canonical" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            if !rest.is_empty() {
+                return Err("verify-v11-canonical takes no arguments".to_owned());
+            }
+            Ok(text_output(json(&v11_canonical_parity::verify()?)?, 0))
         }
         [command, rest @ ..] if command == "benchmark-sweep" => {
             if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
@@ -444,12 +455,21 @@ mod tests {
             ("verify-static", "-h"),
             ("verify-suspension", "--help"),
             ("verify-suspension", "-h"),
+            ("verify-v11-canonical", "--help"),
+            ("verify-v11-canonical", "-h"),
         ] {
             let output =
                 run_with_status([command, flag]).expect("verify-static help is a valid command");
             assert_eq!(output.exit_code, 0);
             assert!(output.text.contains(command));
         }
+        let v11_out = run_with_status(["verify-v11-canonical"]).expect("verify-v11-canonical cli");
+        assert_eq!(v11_out.exit_code, 0);
+        let parsed: serde_json::Value =
+            serde_json::from_str(&v11_out.text).expect("valid v11 canonical json");
+        assert_eq!(parsed["command"], "verify-v11-canonical");
+        assert_eq!(parsed["status"], "pass");
+        assert_eq!(parsed["crossRunBitExact"], true);
     }
 
     #[test]
