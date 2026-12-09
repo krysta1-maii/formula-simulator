@@ -3,10 +3,12 @@
 pub mod actual;
 pub mod canonical;
 pub mod compare;
+pub mod consistency_l2;
 pub mod dynamics_parity;
 pub mod excitation_driveline_parity;
 pub mod json_compare;
 pub mod legacy_v08;
+pub mod oracle_l1;
 pub mod package;
 pub mod physics_parity;
 pub mod suspension_parity;
@@ -35,6 +37,8 @@ Usage:
   fs01-parity-cli verify-dynamics [--golden DIRECTORY] [--suite all|maneuver|impulse|contact|random] [--first-divergence] [--max-errors N]
   fs01-parity-cli verify-sweep
   fs01-parity-cli verify-v11-canonical
+  fs01-parity-cli verify-l1-truth [--oracle DIRECTORY]
+  fs01-parity-cli verify-l2-consistency
   fs01-parity-cli benchmark-sweep [--threads N]
   fs01-parity-cli verify --expected DIRECTORY --actual DIRECTORY [OPTIONS]
   fs01-parity-cli compare --expected DIRECTORY --actual DIRECTORY [OPTIONS]
@@ -106,6 +110,26 @@ where
                 return Err("verify-v11-canonical takes no arguments".to_owned());
             }
             Ok(text_output(json(&v11_canonical_parity::verify()?)?, 0))
+        }
+        [command, rest @ ..] if command == "verify-l1-truth" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            let options = parse_verify_l1(rest)?;
+            let report = oracle_l1::verify(&options);
+            let exit_code = if report.status == "pass" { 0 } else { 1 };
+            Ok(text_output(json(&report)?, exit_code))
+        }
+        [command, rest @ ..] if command == "verify-l2-consistency" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            if !rest.is_empty() {
+                return Err("verify-l2-consistency takes no arguments".to_owned());
+            }
+            let report = consistency_l2::verify();
+            let exit_code = if report.status == "pass" { 0 } else { 1 };
+            Ok(text_output(json(&report)?, exit_code))
         }
         [command, rest @ ..] if command == "benchmark-sweep" => {
             if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
@@ -251,6 +275,22 @@ fn json(value: &impl serde::Serialize) -> Result<String, String> {
 
 fn text_output(text: String, exit_code: i32) -> CommandOutput {
     CommandOutput { text, exit_code }
+}
+
+fn parse_verify_l1(args: &[String]) -> Result<oracle_l1::L1VerifyOptions, String> {
+    let mut options = oracle_l1::L1VerifyOptions::default();
+    let mut index = 0;
+    while index < args.len() {
+        let (flag, inline) = split_option(&args[index]);
+        match flag {
+            "--oracle" => {
+                options.oracle_dir = option_value(args, &mut index, inline, "--oracle")?;
+            }
+            _ => return Err(format!("verify-l1-truth: unknown argument {}", args[index])),
+        }
+        index += 1;
+    }
+    Ok(options)
 }
 
 fn parse_benchmark_threads(args: &[String]) -> Result<usize, String> {
@@ -457,6 +497,10 @@ mod tests {
             ("verify-suspension", "-h"),
             ("verify-v11-canonical", "--help"),
             ("verify-v11-canonical", "-h"),
+            ("verify-l1-truth", "--help"),
+            ("verify-l1-truth", "-h"),
+            ("verify-l2-consistency", "--help"),
+            ("verify-l2-consistency", "-h"),
         ] {
             let output =
                 run_with_status([command, flag]).expect("verify-static help is a valid command");
@@ -477,5 +521,7 @@ mod tests {
         let error = run_with_status(["verify", "--expected", "somewhere"])
             .expect_err("missing actual is rejected before loading files");
         assert!(error.contains("explicit --actual"));
+        assert!(run_with_status(["verify-l1-truth", "--bogus"]).is_err());
+        assert!(run_with_status(["verify-l2-consistency", "--bogus"]).is_err());
     }
 }
