@@ -187,7 +187,6 @@ impl TrimLabel {
         true
     }
 
-    #[cfg(not(target_arch = "wasm32"))]
     fn push_byte(&mut self, byte: u8) -> bool {
         if self.len >= Self::CAPACITY {
             return false;
@@ -251,7 +250,6 @@ fn build_label(build: impl FnOnce(&mut TrimLabel) -> bool) -> TrimLabel {
     label
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 fn div_rem_u128_u32(n: u128, d: u32) -> (u128, u32) {
     let d64 = u64::from(d);
     let mut q = 0_u128;
@@ -265,19 +263,6 @@ fn div_rem_u128_u32(n: u128, d: u32) -> (u128, u32) {
     (q, rem as u32)
 }
 
-#[cfg(target_arch = "wasm32")]
-#[inline(never)]
-fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> bool {
-    if !matches!(digits, 2 | 3) || !value.is_finite() || value.abs() >= 1e21 {
-        return false;
-    }
-    match js_sys::Number::from(value).to_fixed(digits as u8) {
-        Ok(s) => s.as_string().is_some_and(|text| output.push_str(&text)),
-        Err(_) => false,
-    }
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 #[inline(never)]
 fn write_js_fixed(output: &mut TrimLabel, value: Scalar, digits: u32) -> bool {
     let scale = match digits {

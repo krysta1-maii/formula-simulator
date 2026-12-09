@@ -3,7 +3,7 @@ use crate::{
         inboard_cartridge_template, ActuationMode, AxleMechanismSpecV1, SetupV1, VehicleSpecV1,
         DEG, RAD,
     },
-    static_solver::{Dims, Wheel},
+    static_solver::Wheel,
 };
 use fs01_math::{scalar, Mat3, Quat, Scalar, Vec3};
 
@@ -888,101 +888,6 @@ pub fn suspension_build_from_spec(
     return Some((SuspensionGeometry { corners, soa }, derived));
     #[cfg(target_arch = "wasm32")]
     Some((SuspensionGeometry { corners }, derived))
-}
-
-#[allow(clippy::approx_constant)]
-#[cfg_attr(target_arch = "wasm32", inline(never))]
-pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry {
-    let corners = core::array::from_fn(|i| {
-        let wheel = wheels[i];
-        let index = wheel.index;
-        let front = wheel.front;
-        let z_sign = wheel.z_sign;
-        let actuation_mode = if front {
-            ActuationMode::Pushrod
-        } else {
-            ActuationMode::Pullrod
-        };
-        let body = if front {
-            Anchors {
-                lower_front: Vec3::new(wheel.x + 0.240, 0.266, z_sign * 0.106),
-                lower_rear: Vec3::new(wheel.x - 0.300, 0.274, z_sign * 0.132),
-                upper_front: Vec3::new(wheel.x + 0.100, 0.386, z_sign * 0.120),
-                upper_rear: Vec3::new(wheel.x - 0.320, 0.362, z_sign * 0.156),
-                track: Vec3::new(wheel.x - 0.120, 0.318, z_sign * 0.092),
-                rocker: Vec3::new(wheel.x - 0.275, 0.425, z_sign * 0.112),
-                damper: Vec3::new(wheel.x - 0.660, 0.305, z_sign * 0.088),
-            }
-        } else {
-            Anchors {
-                lower_front: Vec3::new(wheel.x + 0.260, 0.180, z_sign * 0.104),
-                lower_rear: Vec3::new(wheel.x - 0.015, 0.205, z_sign * 0.088),
-                upper_front: Vec3::new(wheel.x + 0.200, 0.348, z_sign * 0.102),
-                upper_rear: Vec3::new(wheel.x - 0.180, 0.362, z_sign * 0.084),
-                track: Vec3::new(wheel.x + 0.060, 0.262, z_sign * 0.102),
-                rocker: Vec3::new(wheel.x + 0.240, 0.220, z_sign * 0.072),
-                damper: Vec3::new(wheel.x + 0.520, 0.360, z_sign * 0.042),
-            }
-        };
-        let local = WheelLocal {
-            lower: Vec3::new(0.015, -0.215, -z_sign * 0.105),
-            upper: Vec3::new(-0.010, 0.215, -z_sign * 0.105),
-            track: if front {
-                Vec3::new(-0.102, -0.0105, -z_sign * 0.105)
-            } else {
-                Vec3::new(0.065, -0.0505, -z_sign * 0.105)
-            },
-            push: if front {
-                Vec3::new(0.020, -0.175, -z_sign * 0.097)
-            } else {
-                Vec3::new(0.000, 0.212, -z_sign * 0.080)
-            },
-        };
-        let rocker = Rocker {
-            pivot: body.rocker,
-            push_arm: if front {
-                Vec3::new(-0.0160, -0.0230, 0.0)
-            } else {
-                Vec3::new(-0.0268, -0.0085, 0.0)
-            },
-            damper_arm: if front {
-                Vec3::new(0.000, -0.125, 0.0)
-            } else {
-                Vec3::new(-0.090, 0.026, 0.0)
-            },
-            arb_arm: if front {
-                Vec3::new(-0.034, 0.020, 0.0)
-            } else {
-                Vec3::new(0.036, 0.018, 0.0)
-            },
-            base_angle: 0.0,
-        };
-        let camber = -z_sign * (if front { 1.15 } else { 0.8 }) * DEG;
-        let rest_center = Vec3::new(wheel.x, dims.r, wheel.z);
-        let rest_quat = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), camber);
-        let mut corner = CornerGeometry {
-            index,
-            front,
-            z_sign,
-            wheel,
-            anchors: body,
-            local,
-            rocker,
-            rest_center,
-            rest_quat,
-            static_camber_rad: -(if front { 1.15 } else { 0.8 }) * DEG,
-            static_toe_rad: 0.0,
-            design: empty_design(rest_quat, actuation_mode),
-        };
-        corner.design = make_design_with_overrides(&corner, actuation_mode, None, None, None);
-        corner
-    });
-    #[cfg(not(target_arch = "wasm32"))]
-    let soa = CornersSoa4::from_corners(&corners);
-    #[cfg(not(target_arch = "wasm32"))]
-    return SuspensionGeometry { corners, soa };
-    #[cfg(target_arch = "wasm32")]
-    SuspensionGeometry { corners }
 }
 
 pub(crate) fn empty_suspension_geometry() -> SuspensionGeometry {
@@ -3225,55 +3130,12 @@ fn hypot4_4(x: F64x4, y: F64x4, z: F64x4, w: F64x4) -> F64x4 {
 }
 
 #[inline(always)]
-#[allow(clippy::excessive_precision)]
 fn sin_cos_small_4(x: F64x4) -> (F64x4, F64x4) {
-    let h0 = ((x.0[0].to_bits() >> 32) as u32) & 0x7fff_ffff;
-    let h1 = ((x.0[1].to_bits() >> 32) as u32) & 0x7fff_ffff;
-    let h2 = ((x.0[2].to_bits() >> 32) as u32) & 0x7fff_ffff;
-    let h3 = ((x.0[3].to_bits() >> 32) as u32) & 0x7fff_ffff;
-    if (h0 < 0x3fd3_3333) & (h1 < 0x3fd3_3333) & (h2 < 0x3fd3_3333) & (h3 < 0x3fd3_3333) {
-        const S1: Scalar = -1.66666666666666324348e-01;
-        const S2: Scalar = 8.33333333332248946124e-03;
-        const S3: Scalar = -1.98412698298579493134e-04;
-        const S4: Scalar = 2.75573137070700676789e-06;
-        const S5: Scalar = -2.50507602534068634195e-08;
-        const S6: Scalar = 1.58969099521155010221e-10;
-        const C1: Scalar = 4.16666666666666019037e-02;
-        const C2: Scalar = -1.38888888888741095749e-03;
-        const C3: Scalar = 2.48015872894767294178e-05;
-        const C4: Scalar = -2.75573143513906633035e-07;
-        const C5: Scalar = 2.08757232129817482790e-09;
-        const C6: Scalar = -1.13596475577881948265e-11;
-        let z = x * x;
-        let v = z * x;
-        let rs = F64x4::splat(S2)
-            + z * (F64x4::splat(S3)
-                + z * (F64x4::splat(S4) + z * (F64x4::splat(S5) + z * F64x4::splat(S6))));
-        let mut s = x + v * (F64x4::splat(S1) + z * rs);
-        let rc = z
-            * (F64x4::splat(C1)
-                + z * (F64x4::splat(C2)
-                    + z * (F64x4::splat(C3)
-                        + z * (F64x4::splat(C4)
-                            + z * (F64x4::splat(C5) + z * F64x4::splat(C6))))));
-        let mut c =
-            F64x4::splat(1.0) - (F64x4::splat(0.5) * z - (z * rc - x * F64x4::splat(0.0)));
-        for (i, h) in [h0, h1, h2, h3].into_iter().enumerate() {
-            if h < 0x3e40_0000 {
-                s.0[i] = x.0[i];
-                if x.0[i] == 0.0 {
-                    c.0[i] = 1.0;
-                }
-            }
-        }
-        (s, c)
-    } else {
-        let (s0, c0) = scalar::sin_cos(x.0[0]);
-        let (s1, c1) = scalar::sin_cos(x.0[1]);
-        let (s2, c2) = scalar::sin_cos(x.0[2]);
-        let (s3, c3) = scalar::sin_cos(x.0[3]);
-        (F64x4([s0, s1, s2, s3]), F64x4([c0, c1, c2, c3]))
-    }
+    let (s0, c0) = scalar::sin_cos(x.0[0]);
+    let (s1, c1) = scalar::sin_cos(x.0[1]);
+    let (s2, c2) = scalar::sin_cos(x.0[2]);
+    let (s3, c3) = scalar::sin_cos(x.0[3]);
+    (F64x4([s0, s1, s2, s3]), F64x4([c0, c1, c2, c3]))
 }
 
 #[derive(Clone, Copy, Debug)]

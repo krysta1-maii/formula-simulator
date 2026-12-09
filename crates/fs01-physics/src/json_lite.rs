@@ -1,6 +1,4 @@
-use std::{string::String, vec::Vec};
-#[cfg(not(target_arch = "wasm32"))]
-use std::{borrow::ToOwned, collections::HashMap};
+use std::{borrow::ToOwned, collections::HashMap, string::String, vec::Vec};
 
 pub const MAX_JSON_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -161,77 +159,10 @@ pub fn obj_remove(obj: &mut Vec<(String, JVal)>, key: &str) -> Option<JVal> {
         .map(|idx| obj.remove(idx).1)
 }
 
-#[cfg(target_arch = "wasm32")]
-#[inline(never)]
 pub fn parse(input: &str) -> Result<JVal, JsonError> {
     parse_with_limit(input, MAX_JSON_INPUT_BYTES)
 }
 
-#[cfg(target_arch = "wasm32")]
-#[inline(never)]
-pub fn parse_with_limit(input: &str, max_bytes: usize) -> Result<JVal, JsonError> {
-    if input.len() > max_bytes {
-        return Err(JsonError::new("JSON input exceeds maximum allowed byte length"));
-    }
-    let root = js_sys::JSON::parse(input).map_err(|_| JsonError::new("invalid JSON"))?;
-    js_to_jval(&root, 0)
-}
-
-#[cfg(target_arch = "wasm32")]
-#[inline(never)]
-fn js_to_jval(v: &wasm_bindgen::JsValue, depth: usize) -> Result<JVal, JsonError> {
-    if depth >= 128 {
-        return Err(JsonError::new("JSON recursion depth exceeded"));
-    }
-    if v.is_null() {
-        return Ok(JVal::Null);
-    }
-    if let Some(b) = v.as_bool() {
-        return Ok(JVal::Bool(b));
-    }
-    if let Some(n) = v.as_f64() {
-        if !n.is_finite() {
-            return Err(JsonError::new("non-finite number overflow in JSON"));
-        }
-        return Ok(JVal::Num(n));
-    }
-    if let Some(s) = v.as_string() {
-        return Ok(JVal::Str(s));
-    }
-    if js_sys::Array::is_array(v) {
-        let arr = js_sys::Array::from(v);
-        let len = arr.length();
-        let mut out = Vec::with_capacity(len as usize);
-        for i in 0..len {
-            out.push(js_to_jval(&arr.get(i), depth + 1)?);
-        }
-        return Ok(JVal::Arr(out));
-    }
-    if v.is_object() {
-        let keys =
-            js_sys::Reflect::own_keys(v).map_err(|_| JsonError::new("invalid JSON object"))?;
-        let len = keys.length();
-        let mut entries = Vec::with_capacity(len as usize);
-        for i in 0..len {
-            let key_val = keys.get(i);
-            let Some(key) = key_val.as_string() else {
-                continue;
-            };
-            let prop = js_sys::Reflect::get(v, &key_val)
-                .map_err(|_| JsonError::new("invalid JSON property"))?;
-            entries.push((key, js_to_jval(&prop, depth + 1)?));
-        }
-        return Ok(JVal::Obj(entries));
-    }
-    Err(JsonError::new("unsupported JSON value"))
-}
-
-#[cfg(not(target_arch = "wasm32"))]
-pub fn parse(input: &str) -> Result<JVal, JsonError> {
-    parse_with_limit(input, MAX_JSON_INPUT_BYTES)
-}
-
-#[cfg(not(target_arch = "wasm32"))]
 pub fn parse_with_limit(input: &str, max_bytes: usize) -> Result<JVal, JsonError> {
     if input.len() > max_bytes {
         return Err(JsonError::new("JSON input exceeds maximum allowed byte length"));
@@ -250,14 +181,12 @@ pub fn parse_with_limit(input: &str, max_bytes: usize) -> Result<JVal, JsonError
     Ok(val)
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 struct Parser<'a> {
     bytes: &'a [u8],
     pos: usize,
     depth: usize,
 }
 
-#[cfg(not(target_arch = "wasm32"))]
 impl Parser<'_> {
     fn skip_ws(&mut self) {
         while let Some(&b) = self.bytes.get(self.pos) {
@@ -558,22 +487,9 @@ pub fn push_f64_into(out: &mut Vec<u8>, v: f64) {
         out.extend_from_slice(b"null");
         return;
     }
-    #[cfg(target_arch = "wasm32")]
-    {
-        if v == 0.0 && v.is_sign_negative() {
-            out.extend_from_slice(b"-0.0");
-            return;
-        }
-        if let Ok(js) = js_sys::Number::from(v).to_string_with_radix(10) {
-            let s = String::from(js);
-            out.extend_from_slice(s.as_bytes());
-        }
-    }
-    #[cfg(not(target_arch = "wasm32"))]
-    {
-        let mut b = ryu::Buffer::new();
-        out.extend_from_slice(b.format_finite(v).as_bytes());
-    }
+    let normalized = if v == 0.0 { 0.0 } else { v };
+    let mut b = ryu::Buffer::new();
+    out.extend_from_slice(b.format_finite(normalized).as_bytes());
 }
 
 pub struct JsonWriter {
@@ -1040,5 +956,24 @@ mod tests {
         big.push('}');
         let parsed_big = parse(&big).expect("large object");
         assert_eq!(parsed_big.as_object().unwrap().len(), 2000);
+    }
+
+    #[test]
+    fn push_f64_normalizes_signed_zero_and_non_finite_deterministically() {
+        let mut out = Vec::new();
+        push_f64_into(&mut out, -0.0);
+        assert_eq!(out, b"0.0");
+        out.clear();
+        push_f64_into(&mut out, 0.0);
+        assert_eq!(out, b"0.0");
+        out.clear();
+        push_f64_into(&mut out, f64::NAN);
+        assert_eq!(out, b"null");
+        out.clear();
+        push_f64_into(&mut out, f64::INFINITY);
+        assert_eq!(out, b"null");
+        out.clear();
+        push_f64_into(&mut out, f64::NEG_INFINITY);
+        assert_eq!(out, b"null");
     }
 }

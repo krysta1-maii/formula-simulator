@@ -12,7 +12,6 @@ workspace = true
 fs01-physics = { path = "../fs01-physics", features = ["std", "rayon", "parquet"] }
 fs01-math = { path = "../fs01-math" }
 hex = "0.4"
-ryu-js = "1.0"
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 sha2 = "0.10"

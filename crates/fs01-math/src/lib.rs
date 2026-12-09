@@ -22,6 +22,14 @@ pub fn all_finite(values: &[Scalar]) -> bool {
 mod tests {
     use super::{scalar, Mat3, Quat, Scalar, Vec3};
 
+    fn fnv1a_update(mut digest: u64, value: Scalar) -> u64 {
+        for byte in value.to_bits().to_le_bytes() {
+            digest ^= u64::from(byte);
+            digest = digest.wrapping_mul(0x0000_0100_0000_01b3);
+        }
+        digest
+    }
+
     #[test]
     fn vector_and_quaternion_follow_threejs_conventions() {
         let q = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), scalar::PI / 2.0);
@@ -32,7 +40,7 @@ mod tests {
     }
 
     #[test]
-    fn v8_hypot_specializations_match_reference_bits() {
+    fn hypot_specializations_match_reference_bits() {
         let tie = scalar::js_hypot3(
             0.018001678877731297,
             0.02433400749888176,
@@ -51,14 +59,150 @@ mod tests {
     }
 
     #[test]
-    fn v8_cos_kernel_matches_reference_bits() {
-        let value = 0.23800345619458865f64;
-        assert_eq!(
-            scalar::cos(value).to_bits(),
-            0.9718106222762142f64.to_bits()
-        );
-        assert_eq!(scalar::cos(-0.0), 1.0);
-        assert_eq!(scalar::cos(0.0), 1.0);
+    fn libm_cross_target_bit_digest_is_deterministic() {
+        let mut state = 0x9e37_79b9_7f4a_7c15_u64;
+        let mut unit = || {
+            state ^= state >> 12;
+            state ^= state << 25;
+            state ^= state >> 27;
+            state = state.wrapping_mul(0x2545_f491_4f6c_dd1d);
+            (state >> 11) as f64 / ((1_u64 << 53) as f64)
+        };
+        let mut digest = 0xcbf2_9ce4_8422_2325_u64;
+        let exponents = [-0.15, -0.11, 0.5, 1.75];
+        for index in 0..512 {
+            let u = unit();
+            let v = unit();
+            let angle = (u * 2.0 - 1.0) * 12.0;
+            let s = scalar::sin(angle);
+            let c = scalar::cos(angle);
+            let (sc_s, sc_c) = scalar::sin_cos(angle);
+            assert_eq!(sc_s.to_bits(), s.to_bits());
+            assert_eq!(sc_c.to_bits(), c.to_bits());
+            digest = fnv1a_update(digest, s);
+            digest = fnv1a_update(digest, c);
+            digest = fnv1a_update(digest, scalar::tan(angle * 0.1));
+            digest = fnv1a_update(digest, scalar::tanh((u * 2.0 - 1.0) * 4.0));
+            let signed_unit = u * 2.0 - 1.0;
+            digest = fnv1a_update(digest, scalar::asin(signed_unit));
+            digest = fnv1a_update(digest, scalar::acos(signed_unit));
+            digest = fnv1a_update(digest, scalar::atan((u * 2.0 - 1.0) * 8.0));
+            digest = fnv1a_update(digest, scalar::atan2(u * 2.0 - 1.0, v * 2.0 - 1.0));
+            digest = fnv1a_update(digest, scalar::exp((u * 2.0 - 1.0) * 6.0));
+            digest = fnv1a_update(digest, scalar::log1p(u * 5.0 - 0.9));
+            let positive = 0.01 + u * 10.0;
+            digest = fnv1a_update(digest, scalar::sqrt(positive));
+            digest = fnv1a_update(digest, scalar::pow(positive, exponents[index % exponents.len()]));
+        }
+        assert_eq!(digest, 0x4e32_41c2_b54b_af7d);
+    }
+
+    #[test]
+    fn libm_special_values_and_subnormals_are_guarded() {
+        let pos_zero = 0.0_f64;
+        let neg_zero = -0.0_f64;
+        let min_pos_subnormal = f64::from_bits(1);
+        let min_neg_subnormal = f64::from_bits(0x8000_0000_0000_0001);
+        let max_subnormal = f64::from_bits(0x000f_ffff_ffff_ffff);
+
+        assert_eq!(scalar::sin(pos_zero).to_bits(), pos_zero.to_bits());
+        assert_eq!(scalar::sin(neg_zero).to_bits(), neg_zero.to_bits());
+        assert_eq!(scalar::sin(min_pos_subnormal).to_bits(), min_pos_subnormal.to_bits());
+        assert_eq!(scalar::sin(min_neg_subnormal).to_bits(), min_neg_subnormal.to_bits());
+        assert!(scalar::sin(Scalar::NAN).is_nan());
+        assert!(scalar::sin(Scalar::INFINITY).is_nan());
+        assert!(scalar::sin(Scalar::NEG_INFINITY).is_nan());
+
+        assert_eq!(scalar::cos(pos_zero).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(scalar::cos(neg_zero).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(scalar::cos(min_pos_subnormal).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(scalar::cos(max_subnormal).to_bits(), 1.0_f64.to_bits());
+        assert!(scalar::cos(Scalar::NAN).is_nan());
+        assert!(scalar::cos(Scalar::INFINITY).is_nan());
+        assert!(scalar::cos(Scalar::NEG_INFINITY).is_nan());
+
+        for x in [pos_zero, neg_zero, min_pos_subnormal, min_neg_subnormal, max_subnormal] {
+            let (s, c) = scalar::sin_cos(x);
+            assert_eq!(s.to_bits(), scalar::sin(x).to_bits());
+            assert_eq!(c.to_bits(), scalar::cos(x).to_bits());
+        }
+        for x in [Scalar::NAN, Scalar::INFINITY, Scalar::NEG_INFINITY] {
+            let (s, c) = scalar::sin_cos(x);
+            assert!(s.is_nan() && c.is_nan());
+        }
+
+        assert_eq!(scalar::tan(pos_zero).to_bits(), pos_zero.to_bits());
+        assert_eq!(scalar::tan(neg_zero).to_bits(), neg_zero.to_bits());
+        assert_eq!(scalar::tan(min_pos_subnormal).to_bits(), min_pos_subnormal.to_bits());
+        assert!(scalar::tan(Scalar::NAN).is_nan());
+        assert!(scalar::tan(Scalar::INFINITY).is_nan());
+        assert!(scalar::tan(Scalar::NEG_INFINITY).is_nan());
+
+        assert_eq!(scalar::tanh(pos_zero).to_bits(), pos_zero.to_bits());
+        assert_eq!(scalar::tanh(neg_zero).to_bits(), neg_zero.to_bits());
+        assert_eq!(scalar::tanh(min_pos_subnormal).to_bits(), min_pos_subnormal.to_bits());
+        assert_eq!(scalar::tanh(min_neg_subnormal).to_bits(), min_neg_subnormal.to_bits());
+        assert_eq!(scalar::tanh(Scalar::INFINITY).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(scalar::tanh(Scalar::NEG_INFINITY).to_bits(), (-1.0_f64).to_bits());
+        assert!(scalar::tanh(Scalar::NAN).is_nan());
+
+        assert_eq!(scalar::asin(pos_zero).to_bits(), pos_zero.to_bits());
+        assert_eq!(scalar::asin(neg_zero).to_bits(), neg_zero.to_bits());
+        assert_eq!(scalar::asin(min_pos_subnormal).to_bits(), min_pos_subnormal.to_bits());
+        assert!(scalar::asin(1.5).is_nan());
+        assert!(scalar::asin(Scalar::NAN).is_nan());
+        assert!(scalar::asin(Scalar::INFINITY).is_nan());
+
+        assert_eq!(scalar::acos(1.0).to_bits(), pos_zero.to_bits());
+        assert!(scalar::acos(1.5).is_nan());
+        assert!(scalar::acos(Scalar::NAN).is_nan());
+        assert!(scalar::acos(Scalar::NEG_INFINITY).is_nan());
+
+        assert_eq!(scalar::atan(pos_zero).to_bits(), pos_zero.to_bits());
+        assert_eq!(scalar::atan(neg_zero).to_bits(), neg_zero.to_bits());
+        assert_eq!(scalar::atan(min_pos_subnormal).to_bits(), min_pos_subnormal.to_bits());
+        assert!(scalar::atan(Scalar::NAN).is_nan());
+        assert_eq!(scalar::atan(Scalar::INFINITY), scalar::PI * 0.5);
+        assert_eq!(scalar::atan(Scalar::NEG_INFINITY), -scalar::PI * 0.5);
+
+        assert_eq!(scalar::atan2(pos_zero, 1.0).to_bits(), pos_zero.to_bits());
+        assert_eq!(scalar::atan2(neg_zero, 1.0).to_bits(), neg_zero.to_bits());
+        assert_eq!(scalar::atan2(pos_zero, -1.0).to_bits(), scalar::PI.to_bits());
+        assert_eq!(scalar::atan2(neg_zero, -1.0).to_bits(), (-scalar::PI).to_bits());
+        assert!(scalar::atan2(Scalar::NAN, 1.0).is_nan());
+        assert!(scalar::atan2(1.0, Scalar::NAN).is_nan());
+
+        assert_eq!(scalar::exp(pos_zero).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(scalar::exp(neg_zero).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(scalar::exp(min_pos_subnormal).to_bits(), 1.0_f64.to_bits());
+        assert_eq!(scalar::exp(Scalar::INFINITY), Scalar::INFINITY);
+        assert_eq!(scalar::exp(Scalar::NEG_INFINITY).to_bits(), pos_zero.to_bits());
+        assert!(scalar::exp(Scalar::NAN).is_nan());
+
+        assert_eq!(scalar::log1p(pos_zero).to_bits(), pos_zero.to_bits());
+        assert_eq!(scalar::log1p(neg_zero).to_bits(), neg_zero.to_bits());
+        assert_eq!(scalar::log1p(min_pos_subnormal).to_bits(), min_pos_subnormal.to_bits());
+        assert_eq!(scalar::log1p(-1.0), Scalar::NEG_INFINITY);
+        assert_eq!(scalar::log1p(Scalar::INFINITY), Scalar::INFINITY);
+        assert!(scalar::log1p(-2.0).is_nan());
+        assert!(scalar::log1p(Scalar::NAN).is_nan());
+
+        assert_eq!(scalar::sqrt(pos_zero).to_bits(), pos_zero.to_bits());
+        assert_eq!(scalar::sqrt(neg_zero).to_bits(), neg_zero.to_bits());
+        assert_eq!(scalar::sqrt(Scalar::INFINITY), Scalar::INFINITY);
+        assert!(scalar::sqrt(-1.0).is_nan());
+        assert!(scalar::sqrt(Scalar::NAN).is_nan());
+        assert!(scalar::sqrt(min_pos_subnormal) > 0.0 && scalar::sqrt(min_pos_subnormal).is_finite());
+
+        assert_eq!(scalar::pow(2.0, -1074.0).to_bits(), 1);
+        assert_eq!(scalar::pow(2.0, -1075.0).to_bits(), 0);
+        assert_eq!(scalar::pow(-0.0, 2.0).to_bits(), pos_zero.to_bits());
+        assert_eq!(scalar::pow(-0.0, 3.0).to_bits(), neg_zero.to_bits());
+        assert_eq!(scalar::pow(0.5, Scalar::INFINITY).to_bits(), pos_zero.to_bits());
+        assert_eq!(scalar::pow(0.5, Scalar::NEG_INFINITY), Scalar::INFINITY);
+        assert_eq!(scalar::pow(Scalar::NAN, 0.0), 1.0);
+        assert!(scalar::pow(2.0, Scalar::NAN).is_nan());
+        assert!(scalar::pow(-2.0, 0.5).is_nan());
     }
 
     #[test]

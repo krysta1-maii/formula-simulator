@@ -1648,7 +1648,7 @@ pub fn run_self_tests(input: &PhysicsInputV1) -> [SelfTest; 14] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::suspension::{solve_corner, suspension_build};
+    use crate::suspension::solve_corner;
 
     #[test]
     fn default_static_reference_matches_v08_baseline() {
@@ -1694,10 +1694,10 @@ mod tests {
     }
 
     #[test]
-    fn design_intermediates_match_v08_bits() {
+    fn design_intermediates_match_default_spec() {
         let input = PhysicsInputV1::default();
-        let dims = compute_dims(&input);
-        let suspension = suspension_build(&dims, &make_wheels(&dims));
+        let (suspension, _) =
+            suspension_build_from_spec(&input.vehicle, &input.setup).expect("default spec");
         let base = solve_corner(
             &suspension.corners[0],
             Vec3::zero(),
@@ -1745,11 +1745,11 @@ mod tests {
         assert!(!sr.force_error.is_finite());
 
         let base = PhysicsInputV1::default();
-        let dims = compute_dims(&base);
-        let legacy_susp = suspension_build(&dims, &make_wheels(&dims));
-        let legacy_sr = compute_static_with_suspension(&base, Some(legacy_susp));
-        assert!((legacy_sr.static_camber_deg.front - (-1.15)).abs() < 1e-9);
-        assert!((legacy_sr.static_camber_deg.rear - (-0.80)).abs() < 1e-9);
+        let (built_susp, _) =
+            suspension_build_from_spec(&base.vehicle, &base.setup).expect("default spec");
+        let built_sr = compute_static_with_suspension(&base, Some(built_susp));
+        assert!((built_sr.static_camber_deg.front - (-1.15)).abs() < 1e-9);
+        assert!((built_sr.static_camber_deg.rear - (-0.80)).abs() < 1e-9);
     }
 
     #[test]

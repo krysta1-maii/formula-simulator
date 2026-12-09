@@ -17,19 +17,13 @@ parquet = ["std", "dep:arrow-array", "dep:arrow-schema", "dep:parquet"]
 
 [dependencies]
 fs01-math = { path = "../fs01-math" }
+ryu = { version = "1", features = ["small"] }
 serde = { version = "1", features = ["derive"], optional = true }
 serde_json = { version = "1", features = ["float_roundtrip"], optional = true }
 rayon = { version = "1.10", optional = true }
 arrow-array = { version = "53.4.0", default-features = false, optional = true }
 arrow-schema = { version = "53.4.0", default-features = false, optional = true }
 parquet = { version = "53.4.0", default-features = false, features = ["arrow"], optional = true }
-
-[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
-ryu = { version = "1", features = ["small"] }
-
-[target.'cfg(target_arch = "wasm32")'.dependencies]
-js-sys = "0.3"
-wasm-bindgen = "0.2"
 
 [dev-dependencies]
 bytes = "1"
