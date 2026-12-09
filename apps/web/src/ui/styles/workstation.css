@@ -694,6 +694,17 @@ body.is-pane-resizing-row * {
   min-height: 0;
 }
 
+.rig-stage-underlay {
+  position: relative;
+  z-index: 0;
+  display: flex;
+  flex-direction: column;
+  flex: 1;
+  min-height: 0;
+  width: 100%;
+  height: 100%;
+}
+
 .rig-viewport {
   position: relative;
   flex: 1;
@@ -1287,13 +1298,15 @@ body.is-pane-resizing-row * {
   bottom: 28px;
   right: 0;
   width: 226px;
+  max-height: var(--rig-macro-max-h, min(260px, 42vh));
   background: rgba(23, 25, 28, 0.98);
   border: 1px solid var(--border-strong);
   border-radius: var(--radius);
   z-index: 30;
   display: flex;
   flex-direction: column;
-  overflow: hidden;
+  overflow-y: auto;
+  overflow-x: hidden;
 }
 
 .rig-macro-head {
@@ -1303,6 +1316,10 @@ body.is-pane-resizing-row * {
   color: var(--text-muted);
   background: var(--bg-elevated);
   border-bottom: 1px solid var(--border);
+  flex-shrink: 0;
+  position: sticky;
+  top: 0;
+  z-index: 1;
 }
 
 .rig-macro-item {
@@ -1316,6 +1333,7 @@ body.is-pane-resizing-row * {
   border-bottom: 1px solid var(--border-subtle);
   cursor: pointer;
   text-align: left;
+  flex-shrink: 0;
 }
 
 .rig-macro-item:last-child {
@@ -1719,6 +1737,32 @@ body.is-pane-resizing-row * {
   background: var(--text-muted);
   pointer-events: none;
   z-index: 3;
+}
+
+.ttb-oob-zone {
+  position: absolute;
+  top: 0;
+  bottom: 0;
+  background: repeating-linear-gradient(
+    -45deg,
+    rgba(217, 56, 41, 0.14),
+    rgba(217, 56, 41, 0.14) 3px,
+    rgba(17, 18, 20, 0.72) 3px,
+    rgba(17, 18, 20, 0.72) 6px
+  );
+  pointer-events: none;
+  z-index: 1;
+}
+
+.ttb-focus-end-marker {
+  position: absolute;
+  top: -4px;
+  bottom: -4px;
+  width: 2px;
+  margin-left: -1px;
+  background: var(--crimson);
+  pointer-events: none;
+  z-index: 4;
 }
 
 .ttb-buffer-fill {
@@ -3145,6 +3189,25 @@ body.is-pane-resizing-row * {
   display: flex;
   flex-direction: column;
   overflow: hidden;
+}
+
+.osc-body-underlay {
+  position: relative;
+  z-index: 0;
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.compare-pending-hint {
+  font-size: 9.5px;
+  color: var(--text-muted);
+  padding: 1px 5px;
+  border: 1px dashed var(--border-strong);
+  border-radius: var(--radius);
+  white-space: nowrap;
 }
 
 .osc-lanes-wrap {

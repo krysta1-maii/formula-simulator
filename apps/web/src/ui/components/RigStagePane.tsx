@@ -20,6 +20,7 @@ import {
   useWorkstation,
 } from '../../domain/workstation';
 import { TimelineTransportBar } from './TimelineTransportBar';
+import { createEscapeDismissHandler } from './TopInstrumentBar';
 import { jumpToParameterPath } from './param-metadata';
 import { resolveViolationJumpTargets, type ViolationJumpTarget } from './viewport-labels';
 
@@ -128,6 +129,8 @@ export function RigStagePane() {
   const excTabs = useExcitationTabs();
 
   const [macroMenuOpen, setMacroMenuOpen] = createSignal(false);
+  const [macroMaxHeightPx, setMacroMaxHeightPx] = createSignal<number | null>(null);
+  let canvasAreaEl: HTMLDivElement | undefined;
   let viewportEl: HTMLDivElement | undefined;
   let macroWrapRef: HTMLDivElement | undefined;
   let pointerDownPos: { x: number; y: number } | null = null;
@@ -143,21 +146,25 @@ export function RigStagePane() {
 
   createEffect(() => {
     if (!macroMenuOpen()) return;
+    const syncMacroMaxHeight = () => {
+      if (canvasAreaEl && canvasAreaEl.clientHeight > 0) {
+        setMacroMaxHeightPx(Math.max(120, canvasAreaEl.clientHeight - 52));
+      }
+    };
+    syncMacroMaxHeight();
     const onDown = (e: PointerEvent) => {
       if (macroWrapRef && !macroWrapRef.contains(e.target as Node)) {
         setMacroMenuOpen(false);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') {
-        setMacroMenuOpen(false);
-      }
-    };
+    const onKey = createEscapeDismissHandler(() => setMacroMenuOpen(false));
     document.addEventListener('pointerdown', onDown);
     document.addEventListener('keydown', onKey);
+    window.addEventListener('resize', syncMacroMaxHeight);
     onCleanup(() => {
       document.removeEventListener('pointerdown', onDown);
       document.removeEventListener('keydown', onKey);
+      window.removeEventListener('resize', syncMacroMaxHeight);
     });
   });
 
@@ -271,7 +278,18 @@ export function RigStagePane() {
 
   return (
     <div id="rigStagePane" class="rig-stage-pane" data-suspended={physics.suspended() ? 'true' : 'false'}>
-      <div class="rig-stage-canvas-area">
+      <div
+        ref={(el) => {
+          canvasAreaEl = el;
+        }}
+        class="rig-stage-canvas-area"
+      >
+        <div
+          id="rigStageUnderlay"
+          class="rig-stage-underlay"
+          inert={physics.suspended()}
+          aria-hidden={physics.suspended() ? 'true' : undefined}
+        >
         <div class="rig-tl-controls">
           <button
             id="btnSummaryPop"
@@ -448,7 +466,9 @@ export function RigStagePane() {
 
         <div
           id="viewport"
-          ref={viewportEl}
+          ref={(el) => {
+            viewportEl = el;
+          }}
           class={physics.suspended() ? 'rig-viewport is-suspended' : 'rig-viewport'}
           onPointerMove={handlePointerMove}
           onPointerDown={handlePointerDown}
@@ -463,59 +483,6 @@ export function RigStagePane() {
             <span class="rig-stage-fallback-sub">
               {viewport.activeBackend().toUpperCase()} · 17-OBB PICKING READY
             </span>
-          </div>
-        </Show>
-
-        <Show when={physics.suspended()}>
-          <div
-            id="rigSuspendedOverlay"
-            class="suspended-overlay rig-suspended-overlay"
-            role="alert"
-            aria-label="物理不可行暂态挂起遮罩"
-          >
-            <div class="suspended-overlay-card">
-              <div class="suspended-overlay-head">
-                <span class="suspended-badge mono">物理未闭合挂起</span>
-                <span class="suspended-title">当前参数暂态超出物理可行域 Ω</span>
-              </div>
-              <p class="suspended-desc">
-                已冻结 3D 台架与播控以免误读旧轨迹。点击下方冲突参数标签跳转调整，回到可行域后自动恢复求解。
-              </p>
-              <div class="suspended-violation-list">
-                <For each={violations()}>
-                  {(violation) => {
-                    const targets = resolveViolationJumpTargets(violation);
-                    return (
-                      <div class="suspended-violation-item" data-violation-id={violation.id}>
-                        <div class="suspended-violation-main">
-                          <span class="suspended-violation-msg">{violation.message}</span>
-                          <span class="suspended-violation-margin mono">
-                            余量 {violation.margin.toFixed(2)} {violation.unit}
-                          </span>
-                        </div>
-                        <Show when={targets.length > 0}>
-                          <div class="suspended-jump-group">
-                            <For each={targets}>
-                              {(target) => (
-                                <button
-                                  type="button"
-                                  class="suspended-jump-btn"
-                                  data-violation-jump={target.key}
-                                  title={`跳转至 ${target.label}（${target.path}）`}
-                                  onClick={() => jumpToViolationTarget(target)}
-                                >
-                                  定位 · {target.label}
-                                </button>
-                              )}
-                            </For>
-                          </div>
-                        </Show>
-                      </div>
-                    );
-                  }}
-                </For>
-              </div>
-            </div>
           </div>
         </Show>
 
@@ -557,7 +524,12 @@ export function RigStagePane() {
             </For>
           </div>
 
-          <div ref={macroWrapRef} class="rig-macro-wrap">
+          <div
+            ref={(el) => {
+              macroWrapRef = el;
+            }}
+            class="rig-macro-wrap"
+          >
             <button
               id="btnMacroCamMenu"
               type="button"
@@ -581,6 +553,11 @@ export function RigStagePane() {
                 class="rig-macro-popover"
                 role="menu"
                 aria-label="机械与气动微距检视锚点"
+                style={
+                  macroMaxHeightPx() !== null
+                    ? { '--rig-macro-max-h': `${macroMaxHeightPx()}px` }
+                    : undefined
+                }
               >
                 <div class="rig-macro-head">微距检视锚点 (8)</div>
                 <For each={MACRO_CAMERA_ANCHOR_IDS}>
@@ -646,6 +623,60 @@ export function RigStagePane() {
             </button>
           </div>
         </div>
+        </div>
+
+        <Show when={physics.suspended()}>
+          <div
+            id="rigSuspendedOverlay"
+            class="suspended-overlay rig-suspended-overlay"
+            role="alert"
+            aria-label="物理不可行暂态挂起遮罩"
+          >
+            <div class="suspended-overlay-card">
+              <div class="suspended-overlay-head">
+                <span class="suspended-badge mono">物理未闭合挂起</span>
+                <span class="suspended-title">当前参数暂态超出物理可行域 Ω</span>
+              </div>
+              <p class="suspended-desc">
+                已冻结 3D 台架与播控以免误读旧轨迹。点击下方冲突参数标签跳转调整，回到可行域后自动恢复求解。
+              </p>
+              <div class="suspended-violation-list">
+                <For each={violations()}>
+                  {(violation) => {
+                    const targets = resolveViolationJumpTargets(violation);
+                    return (
+                      <div class="suspended-violation-item" data-violation-id={violation.id}>
+                        <div class="suspended-violation-main">
+                          <span class="suspended-violation-msg">{violation.message}</span>
+                          <span class="suspended-violation-margin mono">
+                            余量 {violation.margin.toFixed(2)} {violation.unit}
+                          </span>
+                        </div>
+                        <Show when={targets.length > 0}>
+                          <div class="suspended-jump-group">
+                            <For each={targets}>
+                              {(target) => (
+                                <button
+                                  type="button"
+                                  class="suspended-jump-btn"
+                                  data-violation-jump={target.key}
+                                  title={`跳转至 ${target.label}（${target.path}）`}
+                                  onClick={() => jumpToViolationTarget(target)}
+                                >
+                                  定位 · {target.label}
+                                </button>
+                              )}
+                            </For>
+                          </div>
+                        </Show>
+                      </div>
+                    );
+                  }}
+                </For>
+              </div>
+            </div>
+          </div>
+        </Show>
       </div>
 
       <TimelineTransportBar />

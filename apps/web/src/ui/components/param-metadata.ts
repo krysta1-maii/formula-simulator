@@ -731,10 +731,14 @@ export function clearHighlightedParamPath(): void {
 }
 
 export function jumpToParameterPath(
-  store: Pick<WorkstationStore, 'setLeftBenchMode' | 'setupTabs'>,
+  store: Pick<WorkstationStore, 'setLeftBenchMode' | 'setupTabs'>
+    & Partial<Pick<WorkstationStore, 'workspaceMode' | 'setWorkspaceMode'>>,
   path: string,
 ): ParameterNavigationTarget {
   const target = resolveParameterNavigationTarget(path);
+  if (store.workspaceMode && store.workspaceMode() !== 'rig') {
+    store.setWorkspaceMode?.('rig');
+  }
   if (target.benchMode === 'setup') {
     store.setLeftBenchMode('setup');
     if (target.subsystemId) {

@@ -231,9 +231,14 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
   const stateSpaceCollapsed = () => props.stateSpaceCollapsed === true;
   const toggleStateSpace = () => props.onStateSpaceCollapsedChange?.(!stateSpaceCollapsed());
 
+  const isImportedReadonly = () => physics.sourceKind() === 'imported-file';
   const isSuspended = () => physics.suspended() || osc.suspended();
   const compareChoices = createMemo(() => setupTabs.presets());
   const isCompareActive = () => osc.comparePresetIds().length >= 2 || physics.tracks().length >= 2;
+  const isComparePending = () => !isCompareActive() && osc.comparePresetIds().length === 1;
+  const canUseDeltaMode = () =>
+    physics.tracks().length >= 2 || osc.compareResults().length >= 2 || osc.baselineA() !== null;
+  const isDeltaDisabled = () => isSuspended() || !canUseDeltaMode();
 
   const focusedTrack = createMemo(() => {
     const tracks = physics.tracks();
@@ -282,6 +287,7 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
   });
 
   const handleTogglePreset = (presetId: string) => {
+    if (isSuspended() || isImportedReadonly()) return;
     osc.toggleComparePreset(presetId);
   };
 
@@ -343,6 +349,7 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
           role="group"
           aria-label="跨调校预设同屏对比"
           data-compare-active={isCompareActive() ? 'true' : 'false'}
+          data-compare-state={isCompareActive() ? 'active' : isComparePending() ? 'pending' : 'idle'}
         >
           <For each={compareChoices()}>
             {(preset) => {
@@ -363,6 +370,11 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
               };
               const isFocused3d = () =>
                 isCompareActive() && checked() && playback.focusTrackId() === preset.id;
+              const canFocusTrack = () =>
+                isCompareActive()
+                && checked()
+                && (physics.tracks().length === 0 || physics.tracks().some((t) => t.id === preset.id));
+              const isPresetDisabled = () => isSuspended() || isImportedReadonly();
               const itemClass = () => {
                 if (!checked()) return 'p-check-item';
                 if (isCompareActive()) {
@@ -376,13 +388,19 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
                     type="button"
                     data-compare-preset={preset.id}
                     data-focused-3d={isFocused3d() ? 'true' : 'false'}
+                    data-compare-pending={checked() && isComparePending() ? 'true' : 'false'}
                     aria-pressed={checked()}
+                    aria-disabled={isPresetDisabled() ? 'true' : undefined}
                     class={itemClass()}
-                    disabled={isSuspended()}
+                    disabled={isPresetDisabled()}
                     title={
-                      isCompareActive()
-                        ? `勾选对比：${preset.name}${isFocused3d() ? '（当前 3D 聚焦方案）' : ''}`
-                        : `点击切换同工况预设对比：${preset.name}（勾选 2 套及以上立即同屏对比）`
+                      isImportedReadonly()
+                        ? '文件回放只读模式已锁定，请先克隆或退出回放后再切换预设对比'
+                        : isCompareActive()
+                          ? `勾选对比：${preset.name}${isFocused3d() ? '（当前 3D 聚焦方案）' : ''}`
+                          : checked()
+                            ? `已待命勾选：${preset.name}（再勾选 1 套预设以启动同屏对比，当前主轨仍为实时调校）`
+                            : `点击切换同工况预设对比：${preset.name}（勾选 2 套及以上立即同屏对比）`
                     }
                     onClick={() => handleTogglePreset(preset.id)}
                   >
@@ -401,7 +419,7 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
                     </svg>
                     <span>{preset.name}</span>
                   </button>
-                  <Show when={isCompareActive() && checked()}>
+                  <Show when={canFocusTrack()}>
                     <button
                       type="button"
                       data-osc-focus-track={preset.id}
@@ -417,6 +435,11 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
               );
             }}
           </For>
+          <Show when={isComparePending()}>
+            <span id="comparePendingHint" class="compare-pending-hint mono">
+              再选 1 套启动对比
+            </span>
+          </Show>
         </div>
 
         <div class="osc-tools">
@@ -425,9 +448,16 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
             type="button"
             class={osc.deltaMode().enabled ? 'osc-mini-btn active' : 'osc-mini-btn'}
             aria-pressed={osc.deltaMode().enabled}
-            disabled={isSuspended()}
-            title="切换显示 方案B - 方案A 净差值曲线"
-            onClick={() => osc.setDeltaMode(!osc.deltaMode().enabled)}
+            aria-disabled={isDeltaDisabled() ? 'true' : undefined}
+            disabled={isDeltaDisabled()}
+            title={
+              isDeltaDisabled() && !isSuspended()
+                ? '需勾选 2 套及以上对比预设或先固定基线 A 后方可启用差值曲线'
+                : '切换显示 方案B - 方案A 净差值曲线'
+            }
+            onClick={() => {
+              if (!isDeltaDisabled()) osc.setDeltaMode(!osc.deltaMode().enabled);
+            }}
           >
             Δ B-A
           </button>
@@ -481,7 +511,9 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
           data-termination-kind={focusedTrack()?.terminationKind ?? 'steady_point'}
           title={
             focusedTrack()
-              ? `激励段 T_exc=${focusedTrack()!.activeExcitationDurationS.toFixed(2)}s · 总时长 T=${focusedTrack()!.totalDurationS.toFixed(2)}s`
+              ? focusedTrack()!.totalDurationS + 1e-3 < playback.durationS()
+                ? `聚焦轨激励段 T_exc=${focusedTrack()!.activeExcitationDurationS.toFixed(2)}s · 聚焦轨截断 T_focus=${focusedTrack()!.totalDurationS.toFixed(2)}s / 全局 T_max=${playback.durationS().toFixed(2)}s`
+                : `激励段 T_exc=${focusedTrack()!.activeExcitationDurationS.toFixed(2)}s · 总时长 T=${focusedTrack()!.totalDurationS.toFixed(2)}s`
               : '单点稳态平衡解'
           }
         >
@@ -519,6 +551,12 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
       </div>
 
       <div class="osc-body-region">
+        <div
+          id="oscBodyUnderlay"
+          class="osc-body-underlay"
+          inert={isSuspended()}
+          aria-hidden={isSuspended() ? 'true' : undefined}
+        >
         <div id="oscLanesWrap" class="osc-lanes-wrap">
           <For each={laneIds()}>
             {(laneId, idx) => (
@@ -568,7 +606,12 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
             <span class="osc-time-window-label">
               Δt {osc.sharedViewport().viewWindowSec.toFixed(2)} s
               <Show when={playback.durationS() > 0}>
-                {' · '}T={playback.durationS().toFixed(2)}s
+                <Show
+                  when={focusedTrack() && focusedTrack()!.totalDurationS + 1e-3 < playback.durationS()}
+                  fallback={<>{' · '}T={playback.durationS().toFixed(2)}s</>}
+                >
+                  {' · '}T_focus={(focusedTrack()?.totalDurationS ?? playback.durationS()).toFixed(2)}s / T_max={playback.durationS().toFixed(2)}s
+                </Show>
               </Show>
             </span>
             <div class="osc-time-btns">
@@ -709,6 +752,7 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
               </Show>
             </div>
           </Show>
+        </div>
         </div>
 
         <Show when={isSuspended()}>

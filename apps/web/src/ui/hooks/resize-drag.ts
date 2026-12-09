@@ -85,17 +85,7 @@ export function createAxisResizeDrag(options: AxisResizeDragOptions): AxisResize
     }
   };
 
-  const stopDrag = (event?: PointerEvent) => {
-    if (event && activePointerId !== null && event.pointerId !== activePointerId) return;
-    if (rafId !== null) {
-      cancelAnimationFrame(rafId);
-      rafId = null;
-    }
-    if (event) {
-      pendingCoord = coordOf(event);
-    }
-    flushPending();
-
+  const cleanupDragSession = () => {
     if (capturedEl && activePointerId !== null) {
       try {
         if (capturedEl.hasPointerCapture?.(activePointerId)) {
@@ -108,12 +98,41 @@ export function createAxisResizeDrag(options: AxisResizeDragOptions): AxisResize
     activePointerId = null;
     window.removeEventListener('pointermove', handlePointerMove);
     window.removeEventListener('pointerup', handlePointerUp);
-    window.removeEventListener('pointercancel', handlePointerUp);
+    window.removeEventListener('pointercancel', handlePointerCancel);
     setDragging(false);
+  };
+
+  const stopDrag = (event?: PointerEvent) => {
+    if (event && activePointerId !== null && event.pointerId !== activePointerId) return;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    if (event && Number.isFinite(coordOf(event))) {
+      pendingCoord = coordOf(event);
+    }
+    flushPending();
+    cleanupDragSession();
+  };
+
+  const cancelDrag = (event?: PointerEvent) => {
+    if (event && activePointerId !== null && event.pointerId !== activePointerId) return;
+    if (rafId !== null) {
+      cancelAnimationFrame(rafId);
+      rafId = null;
+    }
+    pendingCoord = null;
+    const restoreValue = startValue;
+    cleanupDragSession();
+    options.onUpdate(restoreValue);
   };
 
   const handlePointerUp = (event: PointerEvent) => {
     stopDrag(event);
+  };
+
+  const handlePointerCancel = (event: PointerEvent) => {
+    cancelDrag(event);
   };
 
   const onPointerDown = (event: PointerEvent) => {
@@ -127,7 +146,9 @@ export function createAxisResizeDrag(options: AxisResizeDragOptions): AxisResize
     startValue = options.getStartValue();
     pendingCoord = null;
 
-    const target = event.currentTarget instanceof HTMLElement ? event.currentTarget : null;
+    const target = typeof HTMLElement !== 'undefined' && event.currentTarget instanceof HTMLElement
+      ? event.currentTarget
+      : null;
     if (target) {
       capturedEl = target;
       try {
@@ -139,12 +160,17 @@ export function createAxisResizeDrag(options: AxisResizeDragOptions): AxisResize
     setDragging(true);
     window.addEventListener('pointermove', handlePointerMove);
     window.addEventListener('pointerup', handlePointerUp);
-    window.addEventListener('pointercancel', handlePointerUp);
+    window.addEventListener('pointercancel', handlePointerCancel);
   };
 
   onCleanup(() => {
     if (activePointerId !== null || rafId !== null) {
-      stopDrag();
+      if (rafId !== null) {
+        cancelAnimationFrame(rafId);
+        rafId = null;
+      }
+      pendingCoord = null;
+      cleanupDragSession();
     }
   });
 

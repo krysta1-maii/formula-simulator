@@ -31,7 +31,10 @@ import {
 import { FanCurveEditor } from './FanCurveEditor';
 import {
   NumericScrubber,
-  snapScrubberValue,
+  clampDirectNumericValue,
+  formatScrubberValue,
+  parseNumericInputText,
+  stepScrubberValue,
 } from './NumericScrubber';
 import { SketchPlateViewer } from './SketchPlateViewer';
 import { resolveStaticParamReadout } from './panel-readouts';
@@ -72,35 +75,156 @@ interface BoundaryNumericInputProps {
   readonly onCommit: (next: number) => void;
 }
 
+export interface BoundaryNumericControllerOptions {
+  readonly getValue: () => number;
+  readonly getMin: () => number;
+  readonly getMax: () => number;
+  readonly getStep: () => number;
+  readonly getDecimals: () => number;
+  readonly isDisabled: () => boolean;
+  readonly onCommit: (next: number) => void;
+  readonly getFocused: () => boolean;
+  readonly setFocused: (next: boolean) => void;
+  readonly getDirty: () => boolean;
+  readonly setDirty: (next: boolean) => void;
+  readonly getDraft: () => string;
+  readonly setDraft: (next: string) => void;
+}
+
+export interface BoundaryNumericController {
+  readonly commit: () => void;
+  readonly revert: () => void;
+  readonly handleFocus: (e: FocusEvent & { currentTarget: HTMLInputElement }) => void;
+  readonly handleInput: (raw: string) => void;
+  readonly handleBlur: () => void;
+  readonly handleKeyDown: (e: KeyboardEvent & { currentTarget: HTMLInputElement }) => void;
+}
+
+export function createBoundaryNumericController(
+  options: BoundaryNumericControllerOptions,
+): BoundaryNumericController {
+  const formatVal = (v: number) =>
+    formatScrubberValue(v, options.getDecimals(), options.getMin(), options.getMax());
+
+  const revert = () => {
+    options.setDirty(false);
+    options.setDraft(formatVal(options.getValue()));
+  };
+
+  const commit = () => {
+    if (!options.getDirty()) {
+      options.setDraft(formatVal(options.getValue()));
+      return;
+    }
+    const parsed = parseNumericInputText(options.getDraft());
+    options.setDirty(false);
+    if (parsed === null || options.isDisabled()) {
+      options.setDraft(formatVal(options.getValue()));
+      return;
+    }
+    const next = clampDirectNumericValue(parsed, options.getMin(), options.getMax());
+    if (Math.abs(next - options.getValue()) > 1e-9) {
+      options.onCommit(next);
+    }
+    options.setDraft(formatVal(options.getValue()));
+  };
+
+  const handleFocus = (e: FocusEvent & { currentTarget: HTMLInputElement }) => {
+    options.setFocused(true);
+    options.setDirty(false);
+    options.setDraft(formatVal(options.getValue()));
+    e.currentTarget.select?.();
+  };
+
+  const handleInput = (raw: string) => {
+    options.setDirty(true);
+    options.setDraft(raw);
+  };
+
+  const handleBlur = () => {
+    options.setFocused(false);
+    commit();
+  };
+
+  const handleKeyDown = (e: KeyboardEvent & { currentTarget: HTMLInputElement }) => {
+    if (options.isDisabled()) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commit();
+      e.currentTarget.blur?.();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      revert();
+      e.currentTarget.blur?.();
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      let safeBase = options.getValue();
+      if (options.getDirty()) {
+        const parsed = parseNumericInputText(options.getDraft());
+        if (parsed === null) {
+          revert();
+          return;
+        }
+        safeBase = parsed;
+      }
+      const mult = e.shiftKey ? 10 : 1;
+      const dir: 1 | -1 = e.key === 'ArrowUp' ? 1 : -1;
+      const next = stepScrubberValue(
+        safeBase,
+        dir,
+        mult,
+        options.getMin(),
+        options.getMax(),
+        options.getStep(),
+        options.getDecimals(),
+      );
+      options.setDirty(false);
+      if (Math.abs(next - options.getValue()) > 1e-9) {
+        options.onCommit(next);
+      }
+      options.setDraft(formatVal(options.getValue()));
+    }
+  };
+
+  return {
+    commit,
+    revert,
+    handleFocus,
+    handleInput,
+    handleBlur,
+    handleKeyDown,
+  };
+}
+
 function BoundaryNumericInput(props: BoundaryNumericInputProps) {
   const [focused, setFocused] = createSignal(false);
   const [dirty, setDirty] = createSignal(false);
-  const [draft, setDraft] = createSignal(props.value.toFixed(props.decimals));
+  const [draft, setDraft] = createSignal(
+    formatScrubberValue(props.value, props.decimals, props.min, props.max),
+  );
 
   createEffect(() => {
-    const formatted = props.value.toFixed(props.decimals);
+    const formatted = formatScrubberValue(props.value, props.decimals, props.min, props.max);
     if (!focused() || !dirty()) {
       setDraft(formatted);
     }
   });
 
-  const commit = () => {
-    if (!dirty()) {
-      setDraft(props.value.toFixed(props.decimals));
-      return;
-    }
-    const parsed = Number(draft().trim());
-    setDirty(false);
-    if (!Number.isFinite(parsed)) {
-      setDraft(props.value.toFixed(props.decimals));
-      return;
-    }
-    const next = snapScrubberValue(parsed, props.min, props.max, props.step, props.decimals);
-    setDraft(next.toFixed(props.decimals));
-    if (Math.abs(next - props.value) > 1e-9) {
-      props.onCommit(next);
-    }
-  };
+  const controller = createBoundaryNumericController({
+    getValue: () => props.value,
+    getMin: () => props.min,
+    getMax: () => props.max,
+    getStep: () => props.step,
+    getDecimals: () => props.decimals,
+    isDisabled: () => Boolean(props.disabled),
+    onCommit: (next) => props.onCommit(next),
+    getFocused: focused,
+    setFocused,
+    getDirty: dirty,
+    setDirty,
+    getDraft: draft,
+    setDraft,
+  });
 
   return (
     <input
@@ -114,53 +238,35 @@ function BoundaryNumericInput(props: BoundaryNumericInputProps) {
       aria-disabled={props.disabled ? 'true' : undefined}
       title={props.title}
       value={draft()}
-      onFocus={(e) => {
-        setFocused(true);
-        setDirty(false);
-        setDraft(props.value.toFixed(props.decimals));
-        e.currentTarget.select();
-      }}
-      onInput={(e) => {
-        setDirty(true);
-        setDraft(e.currentTarget.value);
-      }}
-      onBlur={() => {
-        setFocused(false);
-        commit();
-      }}
-      onKeyDown={(e) => {
-        if (props.disabled) return;
-        if (e.key === 'Enter') {
-          e.preventDefault();
-          commit();
-          e.currentTarget.blur();
-        } else if (e.key === 'Escape') {
-          e.preventDefault();
-          setDirty(false);
-          setDraft(props.value.toFixed(props.decimals));
-          e.currentTarget.blur();
-        } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-          e.preventDefault();
-          const mult = e.shiftKey ? 10 : 1;
-          const dir = e.key === 'ArrowUp' ? 1 : -1;
-          const base = dirty() ? Number(draft().trim()) : props.value;
-          const safeBase = Number.isFinite(base) ? base : props.value;
-          const next = snapScrubberValue(
-            safeBase + dir * props.step * mult,
-            props.min,
-            props.max,
-            props.step,
-            props.decimals,
-          );
-          setDirty(false);
-          setDraft(next.toFixed(props.decimals));
-          if (Math.abs(next - props.value) > 1e-9) {
-            props.onCommit(next);
-          }
-        }
-      }}
+      onFocus={controller.handleFocus}
+      onInput={(e) => controller.handleInput(e.currentTarget.value)}
+      onBlur={controller.handleBlur}
+      onKeyDown={controller.handleKeyDown}
     />
   );
+}
+
+export function isLockedSuspensionPath(path: string | null): boolean {
+  return Boolean(
+    path && (path.startsWith('vehicle.frontSuspension') || path.startsWith('vehicle.rearSuspension')),
+  );
+}
+
+export function shouldSurfaceFieldUnderFilter(
+  onlyChanged: boolean,
+  isChanged: boolean,
+  fieldPath: string,
+  highlightedPath: string | null,
+): boolean {
+  return !onlyChanged || isChanged || highlightedPath === fieldPath;
+}
+
+export function shouldRevealLockedSuspensionCard(
+  hasLockedGeometry: boolean,
+  onlyChanged: boolean,
+  highlightedPath: string | null,
+): boolean {
+  return hasLockedGeometry && (!onlyChanged || isLockedSuspensionPath(highlightedPath));
 }
 
 export function BottomLeftBench() {
@@ -183,8 +289,19 @@ export function BottomLeftBench() {
         setAddMenuOpen(false);
       }
     };
+    const onKey = (e: KeyboardEvent) => {
+      if (e.key === 'Escape' && !e.defaultPrevented) {
+        e.preventDefault();
+        e.stopPropagation();
+        setAddMenuOpen(false);
+      }
+    };
     document.addEventListener('pointerdown', onDown);
-    onCleanup(() => document.removeEventListener('pointerdown', onDown));
+    document.addEventListener('keydown', onKey);
+    onCleanup(() => {
+      document.removeEventListener('pointerdown', onDown);
+      document.removeEventListener('keydown', onKey);
+    });
   });
 
   const isSetup = () => store.leftBenchMode() === 'setup';
@@ -233,11 +350,49 @@ export function BottomLeftBench() {
     return cur !== base;
   };
 
+  const isLockedSuspensionHighlighted = () => isLockedSuspensionPath(highlightedParamPath());
+
+  createEffect(() => {
+    const p = highlightedParamPath();
+    if (!p || !onlyChanged()) return;
+    if (isLockedSuspensionHighlighted()) {
+      setOnlyChanged(false);
+      return;
+    }
+    if (p.startsWith('vehicle.')) {
+      const key = p.slice('vehicle.'.length) as VehicleNumericKey;
+      if (VEHICLE_NUMERIC_KEY_SET.has(key) && !isVehicleFieldChanged(key)) {
+        setOnlyChanged(false);
+      }
+      return;
+    }
+    if (p.startsWith('setup.')) {
+      const key = p.slice('setup.'.length) as keyof SetupV1;
+      if ((key === 'tireCompound' || SETUP_NUMERIC_KEY_SET.has(key)) && !isSetupFieldChanged(key)) {
+        setOnlyChanged(false);
+      }
+    }
+  });
+
   const visibleVehicleFields = createMemo(() =>
-    onlyChanged() ? editableVehicleFields().filter(isVehicleFieldChanged) : editableVehicleFields(),
+    editableVehicleFields().filter((field) =>
+      shouldSurfaceFieldUnderFilter(
+        onlyChanged(),
+        isVehicleFieldChanged(field),
+        `vehicle.${field}`,
+        highlightedParamPath(),
+      ),
+    ),
   );
   const visibleSetupFields = createMemo(() =>
-    onlyChanged() ? setupFieldList().filter(isSetupFieldChanged) : setupFieldList(),
+    setupFieldList().filter((field) =>
+      shouldSurfaceFieldUnderFilter(
+        onlyChanged(),
+        isSetupFieldChanged(field),
+        `setup.${field}`,
+        highlightedParamPath(),
+      ),
+    ),
   );
   const changedVehicleCount = createMemo(
     () => editableVehicleFields().filter(isVehicleFieldChanged).length,
@@ -318,6 +473,7 @@ export function BottomLeftBench() {
       return (
         <div
           id="scrubber-tireCompound"
+          tabIndex={-1}
           data-param-path={path}
           class={highlightedParamPath() === path ? 'scrubber-row is-highlighted' : 'scrubber-row'}
         >
@@ -601,12 +757,17 @@ export function BottomLeftBench() {
           value={currentAlignedPresetId() ?? ''}
           onChange={(e) => {
             const id = e.currentTarget.value;
-            if (!id) return;
+            if (isImportedReadonly() || !id) {
+              e.currentTarget.value = currentAlignedPresetId() ?? '';
+              return;
+            }
             if (isSetup()) setupTabs.applyPreset(id);
             else excTabs.applyPreset(id);
           }}
         >
-          <option value="">自定义</option>
+          <Show when={currentAlignedPresetId() === null}>
+            <option value="">自定义</option>
+          </Show>
           <Show
             when={isSetup()}
             fallback={
@@ -718,7 +879,7 @@ export function BottomLeftBench() {
       <Show when={physics.suspended() && allViolations().length > 0}>
         <div id="benchInfeasibleBanner" class="bench-status-banner infeasible" role="alert">
           <span class="mono">
-            物理未闭合挂起 ({allViolations().length})：{allViolations()[0]!.message}
+            物理未闭合挂起 ({allViolations().length})：{allViolations()[0]?.message ?? ''}
           </span>
           <div class="bench-infeasible-jumps">
             <For each={Array.from(violatedPathSet()).slice(0, 5)}>
@@ -816,10 +977,11 @@ export function BottomLeftBench() {
                       </section>
                     </Show>
 
-                    <Show when={hasLockedSuspensionGeometry() && !onlyChanged()}>
+                    <Show when={shouldRevealLockedSuspensionCard(hasLockedSuspensionGeometry(), onlyChanged(), highlightedParamPath())}>
                       <section
                         id="lockedSuspensionGeometryCard"
-                        class="locked-geom-card"
+                        tabIndex={-1}
+                        class={isLockedSuspensionHighlighted() ? 'locked-geom-card is-highlighted' : 'locked-geom-card'}
                         aria-label="Phase 1 锁定悬挂硬点几何"
                       >
                         <div class="locked-geom-head">
@@ -1080,8 +1242,8 @@ export function BottomLeftBench() {
           </div>
 
           <Show when={boundaryViolations().length > 0}>
-            <div id="boundaryConflictStrip" class="boundary-conflict-strip" role="note">
-              <span class="mono">{boundaryViolations()[0]!.message}</span>
+            <div id="boundaryConflictStrip" tabIndex={-1} class="boundary-conflict-strip" role="note">
+              <span class="mono">{boundaryViolations()[0]?.message ?? ''}</span>
               <div class="scrubber-conflict-siblings">
                 <For each={boundaryConflictPaths()}>
                   {(path) => (

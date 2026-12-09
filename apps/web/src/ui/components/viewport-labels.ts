@@ -41,6 +41,24 @@ const BOUNDARY_PATH_LABELS: Readonly<Record<string, string>> = Object.freeze({
 
 export function resolvePathToJumpTarget(path: string): ViolationJumpTarget | null {
   if (!path || typeof path !== 'string') return null;
+  if (path === 'vehicle.frontSuspension' || path.startsWith('vehicle.frontSuspension.')) {
+    return {
+      key: 'setup:chassisAndDrivetrain:frontSuspension',
+      kind: 'setup',
+      subsystemId: 'chassisAndDrivetrain',
+      label: '前悬机构几何',
+      path,
+    };
+  }
+  if (path === 'vehicle.rearSuspension' || path.startsWith('vehicle.rearSuspension.')) {
+    return {
+      key: 'setup:chassisAndDrivetrain:rearSuspension',
+      kind: 'setup',
+      subsystemId: 'chassisAndDrivetrain',
+      label: '后悬机构几何',
+      path,
+    };
+  }
   const subsystemId = (FIELD_PATH_TO_SUBSYSTEM as Record<string, SubsystemId | undefined>)[
     path as SubsystemFieldPath
   ];

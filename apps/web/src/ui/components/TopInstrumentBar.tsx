@@ -13,6 +13,16 @@ import {
 import { jumpToParameterPath } from './param-metadata';
 import { collectAllViolationJumpTargets } from './viewport-labels';
 
+export function createEscapeDismissHandler(onDismiss: () => void): (e: KeyboardEvent) => void {
+  return (e: KeyboardEvent) => {
+    if (e.key === 'Escape' && !e.defaultPrevented) {
+      e.preventDefault();
+      e.stopPropagation();
+      onDismiss();
+    }
+  };
+}
+
 export function TopInstrumentBar() {
   const store = useWorkstation();
   const physics = usePhysics();
@@ -34,9 +44,7 @@ export function TopInstrumentBar() {
         setExportOpen(false);
       }
     };
-    const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape') setExportOpen(false);
-    };
+    const onKey = createEscapeDismissHandler(() => setExportOpen(false));
     document.addEventListener('pointerdown', onDown);
     document.addEventListener('keydown', onKey);
     onCleanup(() => {
@@ -102,12 +110,16 @@ export function TopInstrumentBar() {
     }
   };
 
+  const isImportedReadonly = () => physics.sourceKind() === 'imported-file';
   const isSuspended = () => physics.suspended();
   const departure = () => osc.departureDiagnosis();
   const isDeparted = () => !isSuspended() && departure().kind !== 'none';
 
   const handleDepartureLampClick = () => {
     if (isSuspended()) {
+      if (store.workspaceMode() !== 'rig') {
+        store.setWorkspaceMode('rig');
+      }
       const targets = collectAllViolationJumpTargets(physics.feasibilityReport().violations);
       const first = targets[0];
       if (!first || !jumpToParameterPath(store, first.path)) {
@@ -120,13 +132,20 @@ export function TopInstrumentBar() {
       }
       return;
     }
-    const flag = osc.keypoints().find((k) => k.kind === 'departure') ?? osc.keypoints()[0];
+    if (!isDeparted()) {
+      store.showToast('当前抓地正常，未检出失控事件');
+      return;
+    }
+    if (store.workspaceMode() !== 'rig') {
+      store.setWorkspaceMode('rig');
+    }
+    const flag = osc.keypoints().find((k) => k.kind === 'departure');
     if (flag) {
       playback.seekAndPause(flag.timeSec);
     } else if (departure().triggerTimeS !== null) {
       osc.jumpToFlag(departure().triggerTimeS!);
     } else {
-      store.showToast(isDeparted() ? `失控诊断：${departure().reason}` : '当前抓地正常，未检出失控事件');
+      store.showToast(`失控诊断：${departure().reason}`);
     }
   };
 
@@ -149,14 +168,27 @@ export function TopInstrumentBar() {
         <span class="brand-ver">v0.11.0</span>
       </div>
 
-      <div class="preset-field" title="车辆调校命名预设（VehicleSpecV1 + SetupV1 · 全字段对齐）">
+      <div
+        class="preset-field"
+        title={
+          isImportedReadonly()
+            ? '文件回放只读模式已锁定，请先克隆或退出回放'
+            : '车辆调校命名预设（VehicleSpecV1 + SetupV1 · 全字段对齐）'
+        }
+      >
         <span class="preset-label">调校</span>
         <select
           id="tuningPresetSelect"
           class="preset-select"
           aria-label="车辆调校预设"
+          disabled={isImportedReadonly()}
+          aria-disabled={isImportedReadonly() ? 'true' : undefined}
           value={setupTabs.alignedPresetId() ?? ''}
           onChange={(e) => {
+            if (isImportedReadonly()) {
+              e.currentTarget.value = setupTabs.alignedPresetId() ?? '';
+              return;
+            }
             const id = e.currentTarget.value;
             if (id) setupTabs.applyPreset(id);
           }}
@@ -170,14 +202,27 @@ export function TopInstrumentBar() {
         </select>
       </div>
 
-      <div class="preset-field" title="激励编排预设（BoundaryConditionV1 + ExcitationFunctionsV1 · 全字段对齐）">
+      <div
+        class="preset-field"
+        title={
+          isImportedReadonly()
+            ? '文件回放只读模式已锁定，请先克隆或退出回放'
+            : '激励编排预设（BoundaryConditionV1 + ExcitationFunctionsV1 · 全字段对齐）'
+        }
+      >
         <span class="preset-label">激励</span>
         <select
           id="excitationPresetSelect"
           class="preset-select"
           aria-label="激励编排预设"
+          disabled={isImportedReadonly()}
+          aria-disabled={isImportedReadonly() ? 'true' : undefined}
           value={excTabs.alignedPresetId() ?? ''}
           onChange={(e) => {
+            if (isImportedReadonly()) {
+              e.currentTarget.value = excTabs.alignedPresetId() ?? '';
+              return;
+            }
             const id = e.currentTarget.value;
             if (id) excTabs.applyPreset(id);
           }}
@@ -215,7 +260,7 @@ export function TopInstrumentBar() {
                 ⚠ 已失控
                 <span class="lamp-detail">: {departure().reason}</span>
                 <Show when={departure().triggerTimeS !== null}>
-                  {' '}t={departure().triggerTimeS!.toFixed(2)}s
+                  {' '}t={departure().triggerTimeS?.toFixed(2) ?? ''}s
                 </Show>
               </Show>
             }
@@ -230,7 +275,12 @@ export function TopInstrumentBar() {
 
       <div class="bar-spacer" />
 
-      <div ref={exportWrapRef} class="dropdown-wrap">
+      <div
+        ref={(el) => {
+          exportWrapRef = el;
+        }}
+        class="dropdown-wrap"
+      >
         <button
           id="btnReplayIo"
           type="button"
@@ -309,7 +359,9 @@ export function TopInstrumentBar() {
           </button>
         </div>
         <input
-          ref={replayFileInputRef}
+          ref={(el) => {
+            replayFileInputRef = el;
+          }}
           type="file"
           accept=".fs01replay,.json"
           style={{ display: 'none' }}

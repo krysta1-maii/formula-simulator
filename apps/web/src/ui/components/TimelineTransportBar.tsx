@@ -46,6 +46,188 @@ function formatRateLabel(rate: PlaybackRate): string {
   return `${rate}x`;
 }
 
+export interface TimelineTrackBoundsInput {
+  readonly globalDurationS: number;
+  readonly globalActiveDurationS: number;
+  readonly focusedTrackDurationS: number | null;
+  readonly focusedTrackActiveDurationS: number | null;
+  readonly focusedTrackSettlingTimeS: number | null;
+  readonly cursorTimeS: number;
+  readonly isCompareMode: boolean;
+  readonly explicitCursorPastEnd?: boolean;
+}
+
+export interface TimelineSettlingMarkerInfo {
+  readonly markerTimeS: number;
+  readonly settle: number;
+  readonly pct: number;
+}
+
+export interface TimelineTrackBounds {
+  readonly globalDurationS: number;
+  readonly focusedDurationS: number;
+  readonly focusedActiveDurationS: number;
+  readonly isFocusedTruncated: boolean;
+  readonly isCursorPastFocusedEnd: boolean;
+  readonly focusedEndPct: number;
+  readonly activeZonePct: number;
+  readonly tailZoneWidthPct: number;
+  readonly settlingMarker: TimelineSettlingMarkerInfo | null;
+}
+
+export function resolveTimelineTrackBounds(input: TimelineTrackBoundsInput): TimelineTrackBounds {
+  const globalDurationS = Math.max(0, Number.isFinite(input.globalDurationS) ? input.globalDurationS : 0);
+  const rawFocusedDur = input.focusedTrackDurationS !== null && Number.isFinite(input.focusedTrackDurationS)
+    ? Math.max(0, input.focusedTrackDurationS)
+    : globalDurationS;
+  const focusedDurationS = globalDurationS > 0 ? clamp(rawFocusedDur, 0, globalDurationS) : 0;
+  const rawFocusedAct = input.focusedTrackActiveDurationS !== null && Number.isFinite(input.focusedTrackActiveDurationS)
+    ? input.focusedTrackActiveDurationS
+    : input.globalActiveDurationS;
+  const focusedActiveDurationS = focusedDurationS > 0
+    ? clamp(rawFocusedAct, 0, focusedDurationS)
+    : 0;
+  const isFocusedTruncated = input.isCompareMode
+    && globalDurationS > 0
+    && focusedDurationS + 1e-3 < globalDurationS;
+  const isCursorPastFocusedEnd = isFocusedTruncated
+    && (Boolean(input.explicitCursorPastEnd) || input.cursorTimeS > focusedDurationS + 1e-6);
+  const focusedEndPct = globalDurationS > 0
+    ? clamp((focusedDurationS / globalDurationS) * 100, 0, 100)
+    : 0;
+  const activeZonePct = globalDurationS > 0
+    ? focusedActiveDurationS > 0
+      ? clamp((focusedActiveDurationS / globalDurationS) * 100, 0, focusedEndPct)
+      : focusedEndPct
+    : 0;
+  const tailZoneWidthPct = Math.max(0, focusedEndPct - activeZonePct);
+
+  let settlingMarker: TimelineSettlingMarkerInfo | null = null;
+  const settle = input.focusedTrackSettlingTimeS;
+  if (
+    globalDurationS > 0
+    && focusedDurationS > 0
+    && settle !== null
+    && Number.isFinite(settle)
+    && settle >= 0
+  ) {
+    const markerTimeS = Math.min(focusedActiveDurationS + settle, focusedDurationS);
+    settlingMarker = {
+      markerTimeS,
+      settle,
+      pct: clamp((markerTimeS / globalDurationS) * 100, 0, focusedEndPct),
+    };
+  }
+
+  return {
+    globalDurationS,
+    focusedDurationS,
+    focusedActiveDurationS,
+    isFocusedTruncated,
+    isCursorPastFocusedEnd,
+    focusedEndPct,
+    activeZonePct,
+    tailZoneWidthPct,
+    settlingMarker,
+  };
+}
+
+export interface TimelineScrubControllerOptions {
+  readonly isDisabled: () => boolean;
+  readonly isPlaying: () => boolean;
+  readonly pause: () => void;
+  readonly getDurationS: () => number;
+  readonly getCursorTimeS: () => number;
+  readonly seekTime: (tSec: number, opts: { readonly snap: boolean }) => void;
+  readonly getTrackEl: () => HTMLDivElement | undefined;
+  readonly getScrubbing: () => boolean;
+  readonly setScrubbing: (next: boolean) => void;
+}
+
+export interface TimelineScrubController {
+  readonly handlePointerDown: (e: PointerEvent & { currentTarget: HTMLDivElement }) => void;
+  readonly handlePointerMove: (e: PointerEvent) => void;
+  readonly handlePointerUp: (e: PointerEvent & { currentTarget: HTMLDivElement }) => void;
+  readonly handlePointerCancel: (e: PointerEvent & { currentTarget: HTMLDivElement }) => void;
+}
+
+export function createTimelineScrubController(
+  options: TimelineScrubControllerOptions,
+): TimelineScrubController {
+  let activePointerId: number | null = null;
+  let initialTimeS: number | null = null;
+
+  const seekFromClientX = (clientX: number, snap = true) => {
+    const el = options.getTrackEl();
+    if (!el || options.isDisabled() || !Number.isFinite(clientX)) return;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return;
+    const ratio = clamp((clientX - rect.left) / rect.width, 0, 1);
+    options.seekTime(ratio * options.getDurationS(), { snap });
+  };
+
+  const releaseCapture = (el: HTMLDivElement, pointerId: number) => {
+    try {
+      if (typeof el.hasPointerCapture !== 'function' || el.hasPointerCapture(pointerId)) {
+        el.releasePointerCapture?.(pointerId);
+      }
+    } catch {
+    }
+  };
+
+  const handlePointerDown = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (options.isDisabled() || e.button !== 0) return;
+    initialTimeS = options.getCursorTimeS();
+    if (options.isPlaying()) {
+      options.pause();
+    }
+    activePointerId = e.pointerId;
+    options.setScrubbing(true);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+    }
+    seekFromClientX(e.clientX, true);
+  };
+
+  const handlePointerMove = (e: PointerEvent) => {
+    if (!options.getScrubbing() || activePointerId !== e.pointerId) return;
+    seekFromClientX(e.clientX, true);
+  };
+
+  const handlePointerUp = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (activePointerId !== e.pointerId) return;
+    const pointerId = activePointerId;
+    activePointerId = null;
+    initialTimeS = null;
+    options.setScrubbing(false);
+    releaseCapture(e.currentTarget, pointerId);
+    if (e.button === 0 && Number.isFinite(e.clientX)) {
+      seekFromClientX(e.clientX, true);
+    }
+  };
+
+  const handlePointerCancel = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (activePointerId !== e.pointerId) return;
+    const pointerId = activePointerId;
+    const restoreTime = initialTimeS;
+    activePointerId = null;
+    initialTimeS = null;
+    options.setScrubbing(false);
+    releaseCapture(e.currentTarget, pointerId);
+    if (restoreTime !== null && Number.isFinite(restoreTime)) {
+      options.seekTime(restoreTime, { snap: true });
+    }
+  };
+
+  return {
+    handlePointerDown,
+    handlePointerMove,
+    handlePointerUp,
+    handlePointerCancel,
+  };
+}
+
 export function TimelineTransportBar() {
   const physics = usePhysics();
   const playback = usePlayback();
@@ -53,7 +235,6 @@ export function TimelineTransportBar() {
 
   const [scrubbing, setScrubbing] = createSignal(false);
   let scrubberTrackRef: HTMLDivElement | undefined;
-  let activePointerId: number | null = null;
 
   const isImported = () => physics.sourceKind() === 'imported-file';
   const isSuspended = () => physics.suspended() || playback.suspended();
@@ -88,7 +269,6 @@ export function TimelineTransportBar() {
 
   const isCompareMode = () => compareTrackOptions().length >= 2;
   const durationS = () => Math.max(0, playback.durationS());
-  const activeDurationS = () => clamp(playback.activeExcitationDurationS(), 0, durationS());
   const isSteadyTrim = () => physics.mode() === 'steady_trim' || durationS() <= 0;
   const isTransportDisabled = () => durationS() <= 0 || isSuspended();
   const isPausedMode = () => playback.mode() === 'paused';
@@ -99,6 +279,37 @@ export function TimelineTransportBar() {
     focusedTrack()?.terminationKind ?? null;
   const settlingTimeS = (): number | null => focusedTrack()?.settlingTimeS ?? null;
   const truncatedDistanceM = (): number | null => focusedTrack()?.truncatedDistanceM ?? null;
+
+  const trackBounds = createMemo(() => {
+    const tr = focusedTrack();
+    const pbFocusedDur = typeof playback.focusedTrackDurationS === 'function'
+      ? playback.focusedTrackDurationS()
+      : null;
+    const pbFocusedAct = typeof playback.focusedTrackActiveDurationS === 'function'
+      ? playback.focusedTrackActiveDurationS()
+      : null;
+    const pbCursorPast = typeof playback.isCursorPastFocusedTrackEnd === 'function'
+      ? playback.isCursorPastFocusedTrackEnd()
+      : false;
+    return resolveTimelineTrackBounds({
+      globalDurationS: durationS(),
+      globalActiveDurationS: playback.activeExcitationDurationS(),
+      focusedTrackDurationS: tr ? tr.totalDurationS : pbFocusedDur,
+      focusedTrackActiveDurationS: tr ? tr.activeExcitationDurationS : pbFocusedAct,
+      focusedTrackSettlingTimeS: settlingTimeS(),
+      cursorTimeS: playback.cursorTimeS(),
+      isCompareMode: isCompareMode(),
+      explicitCursorPastEnd: pbCursorPast,
+    });
+  });
+
+  const activeDurationS = () => trackBounds().focusedActiveDurationS;
+  const focusedDurationS = () => trackBounds().focusedDurationS;
+  const formatDurationContext = () =>
+    trackBounds().isFocusedTruncated
+      ? `聚焦轨 ${focusedDurationS().toFixed(2)} s / 全局 ${durationS().toFixed(2)} s`
+      : `总长 ${focusedDurationS().toFixed(2)} s`;
+
   const showStoppedBadge = () => {
     const tk = terminationKind();
     return !isSuspended() && (tk === 'stopped_and_settled' || truncatedDistanceM() !== null);
@@ -153,14 +364,14 @@ export function TimelineTransportBar() {
       return {
         kind: 'diverged',
         label: '失控终止',
-        title: `车辆触发不可逆失控并在观察窗后自动截断（总长 ${durationS().toFixed(2)} s）`,
+        title: `车辆触发不可逆失控并在观察窗后自动截断（${formatDurationContext()}）`,
       };
     }
     if (tk === 'unsettled_tail_cap') {
       return {
         kind: 'unsettled',
         label: '余振未收敛',
-        title: `达到 5.0 s 最大衰减尾窗仍存在余振（欠阻尼 · 总长 ${durationS().toFixed(2)} s）`,
+        title: `达到 5.0 s 最大衰减尾窗仍存在余振（欠阻尼 · ${formatDurationContext()}）`,
       };
     }
     if (tk === 'global_time_cap') {
@@ -176,7 +387,7 @@ export function TimelineTransportBar() {
       return {
         kind: 'compare',
         label: `预设对比 (${n})`,
-        title: `同工况多预设对比模式（共 ${n} 套方案${settleText}）`,
+        title: `同工况多预设对比模式（共 ${n} 套方案${settleText} · ${formatDurationContext()}）`,
       };
     }
     if (physics.mode() === 'steady_trim' || durationS() <= 0) {
@@ -193,13 +404,13 @@ export function TimelineTransportBar() {
       return {
         kind: 'dynamic',
         label,
-        title: `${formatTerminationLabel(tk, settle)}（激励段 ${activeDurationS().toFixed(2)} s · 总长 ${durationS().toFixed(2)} s）`,
+        title: `${formatTerminationLabel(tk, settle)}（激励段 ${activeDurationS().toFixed(2)} s · ${formatDurationContext()}）`,
       };
     }
     return {
       kind: 'dynamic',
       label: '动态就绪',
-      title: `动态周期轨迹已就绪（总长 ${durationS().toFixed(2)} s · 主线程 O(1) 零 IPC 播放）`,
+      title: `动态周期轨迹已就绪（${formatDurationContext()} · 主线程 O(1) 零 IPC 播放）`,
     };
   });
 
@@ -209,25 +420,8 @@ export function TimelineTransportBar() {
     return clamp((playback.cursorTimeS() / dur) * 100, 0, 100);
   };
 
-  const activeZonePct = () => {
-    const dur = durationS();
-    if (dur <= 0) return 0;
-    const act = activeDurationS();
-    if (act <= 0) return 100;
-    return clamp((act / dur) * 100, 0, 100);
-  };
-
-  const settlingMarkerInfo = () => {
-    const dur = durationS();
-    const settle = settlingTimeS();
-    if (dur <= 0 || settle === null || !Number.isFinite(settle) || settle < 0) return null;
-    const markerTimeS = Math.min(activeDurationS() + settle, dur);
-    return {
-      markerTimeS,
-      settle,
-      pct: clamp((markerTimeS / dur) * 100, 0, 100),
-    };
-  };
+  const activeZonePct = () => trackBounds().activeZonePct;
+  const settlingMarkerInfo = () => trackBounds().settlingMarker;
 
   const bufferFillPct = () => {
     if (physics.status() === 'solving') {
@@ -263,46 +457,33 @@ export function TimelineTransportBar() {
     if (isSteadyTrim()) {
       return 't = 0.000 s (稳态)';
     }
-    return `t = ${playback.cursorTimeS().toFixed(3)} / ${durationS().toFixed(3)} s (#${playback.cursorSampleIndex()})`;
-  };
-
-  const seekFromClientX = (clientX: number, snap = true) => {
-    if (!scrubberTrackRef || isTransportDisabled()) return;
-    const rect = scrubberTrackRef.getBoundingClientRect();
-    if (rect.width <= 0) return;
-    const ratio = clamp((clientX - rect.left) / rect.width, 0, 1);
-    playback.seekTime(ratio * durationS(), { snap });
-  };
-
-  const handleScrubPointerDown = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
-    if (isTransportDisabled() || e.button !== 0) return;
-    if (isPlayingMode()) {
-      playback.pause();
+    const bounds = trackBounds();
+    const base = `t = ${playback.cursorTimeS().toFixed(3)} / ${bounds.globalDurationS.toFixed(3)} s`;
+    if (bounds.isFocusedTruncated) {
+      if (bounds.isCursorPastFocusedEnd) {
+        return `${base} · 聚焦轨止于 ${bounds.focusedDurationS.toFixed(2)}s (越界)`;
+      }
+      return `${base} · 聚焦轨 ${bounds.focusedDurationS.toFixed(2)}s (#${playback.cursorSampleIndex()})`;
     }
-    activePointerId = e.pointerId;
-    setScrubbing(true);
-    try {
-      e.currentTarget.setPointerCapture?.(e.pointerId);
-    } catch {
-    }
-    seekFromClientX(e.clientX, true);
+    return `${base} (#${playback.cursorSampleIndex()})`;
   };
 
-  const handleScrubPointerMove = (e: PointerEvent) => {
-    if (!scrubbing() || activePointerId !== e.pointerId) return;
-    seekFromClientX(e.clientX, true);
-  };
+  const scrubController = createTimelineScrubController({
+    isDisabled: isTransportDisabled,
+    isPlaying: isPlayingMode,
+    pause: () => playback.pause(),
+    getDurationS: durationS,
+    getCursorTimeS: () => playback.cursorTimeS(),
+    seekTime: (tSec, opts) => playback.seekTime(tSec, opts),
+    getTrackEl: () => scrubberTrackRef,
+    getScrubbing: scrubbing,
+    setScrubbing,
+  });
 
-  const handleScrubPointerUp = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
-    if (activePointerId !== e.pointerId) return;
-    seekFromClientX(e.clientX, true);
-    activePointerId = null;
-    setScrubbing(false);
-    try {
-      e.currentTarget.releasePointerCapture?.(e.pointerId);
-    } catch {
-    }
-  };
+  const handleScrubPointerDown = scrubController.handlePointerDown;
+  const handleScrubPointerMove = scrubController.handlePointerMove;
+  const handleScrubPointerUp = scrubController.handlePointerUp;
+  const handleScrubPointerCancel = scrubController.handlePointerCancel;
 
   const handleScrubKeyDown = (e: KeyboardEvent) => {
     if (isTransportDisabled()) return;
@@ -334,6 +515,10 @@ export function TimelineTransportBar() {
       data-source-kind={physics.sourceKind()}
       data-play-state={playback.mode()}
       data-suspended={isSuspended() ? 'true' : 'false'}
+      data-global-duration-s={trackBounds().globalDurationS.toFixed(3)}
+      data-focused-duration-s={trackBounds().focusedDurationS.toFixed(3)}
+      data-focused-truncated={trackBounds().isFocusedTruncated ? 'true' : 'false'}
+      data-cursor-past-focused-end={trackBounds().isCursorPastFocusedEnd ? 'true' : 'false'}
     >
       <div class="ttb-row ttb-row-controls">
         <div class="ttb-group ttb-status-group">
@@ -478,7 +663,9 @@ export function TimelineTransportBar() {
       <div class="ttb-row ttb-row-scrubber">
         <div
           id="timelineScrubber"
-          ref={scrubberTrackRef}
+          ref={(el) => {
+            scrubberTrackRef = el;
+          }}
           class={
             isTransportDisabled()
               ? 'ttb-scrubber is-disabled'
@@ -499,13 +686,13 @@ export function TimelineTransportBar() {
               ? '物理未闭合暂态：时间轴已挂起'
               : isSteadyTrim()
                 ? '稳态配平仅含 t = 0 单帧；添加激励维度后可拖拽时间轴'
-                : `拖拽或点击定位时间游标（激励作用段 0–${activeDurationS().toFixed(2)}s / 总长 ${durationS().toFixed(2)}s）`
+                : `拖拽或点击定位时间游标（激励作用段 0–${activeDurationS().toFixed(2)}s / ${formatDurationContext()}）`
           }
           onPointerDown={handleScrubPointerDown}
           onPointerMove={handleScrubPointerMove}
           onPointerUp={handleScrubPointerUp}
-          onPointerCancel={handleScrubPointerUp}
-          onLostPointerCapture={handleScrubPointerUp}
+          onPointerCancel={handleScrubPointerCancel}
+          onLostPointerCapture={handleScrubPointerCancel}
           onKeyDown={handleScrubKeyDown}
         >
           <div class="ttb-scrubber-track">
@@ -513,12 +700,12 @@ export function TimelineTransportBar() {
               class="ttb-active-zone"
               style={{ width: `${activeZonePct().toFixed(2)}%` }}
             />
-            <Show when={!isSteadyTrim() && activeZonePct() < 99.5}>
+            <Show when={!isSteadyTrim() && trackBounds().tailZoneWidthPct > 0.5}>
               <div
                 class="ttb-tail-zone"
                 style={{
                   left: `${activeZonePct().toFixed(2)}%`,
-                  width: `${(100 - activeZonePct()).toFixed(2)}%`,
+                  width: `${trackBounds().tailZoneWidthPct.toFixed(2)}%`,
                 }}
               />
               <div
@@ -527,10 +714,29 @@ export function TimelineTransportBar() {
                 title={`激励作用段终点 t = ${activeDurationS().toFixed(2)} s（右侧为内生平息衰减区）`}
               />
             </Show>
+            <Show when={!isSteadyTrim() && trackBounds().isFocusedTruncated}>
+              <div
+                class="ttb-oob-zone"
+                data-focused-oob-zone="true"
+                style={{
+                  left: `${trackBounds().focusedEndPct.toFixed(2)}%`,
+                  width: `${(100 - trackBounds().focusedEndPct).toFixed(2)}%`,
+                }}
+              />
+              <div
+                class="ttb-focus-end-marker"
+                data-focused-end-marker="true"
+                data-focused-duration-s={trackBounds().focusedDurationS.toFixed(3)}
+                style={{ left: `${trackBounds().focusedEndPct.toFixed(2)}%` }}
+                title={`聚焦轨截断边界 t = ${trackBounds().focusedDurationS.toFixed(2)} s（全局最大时长 ${trackBounds().globalDurationS.toFixed(2)} s）`}
+              />
+            </Show>
             <Show when={settlingMarkerInfo()}>
               {(info) => (
                 <div
                   class="ttb-settle-marker"
+                  data-settling-time-s={info().settle.toFixed(3)}
+                  data-marker-time-s={info().markerTimeS.toFixed(3)}
                   style={{ left: `${info().pct.toFixed(2)}%` }}
                   title={`准稳态收敛时刻 t = ${info().markerTimeS.toFixed(2)} s（衰减耗时 t_settle = ${info().settle.toFixed(2)} s）`}
                 />

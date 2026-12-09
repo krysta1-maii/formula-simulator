@@ -59,6 +59,43 @@ export function inferScrubberDecimals(step: number): number {
   return dot >= 0 ? s.length - dot - 1 : 2;
 }
 
+export function parseNumericInputText(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (trimmed === '') return null;
+  const parsed = Number(trimmed);
+  return Number.isFinite(parsed) ? parsed : null;
+}
+
+export function clampDirectNumericValue(raw: number, min: number, max: number): number {
+  if (!Number.isFinite(raw)) return clamp(min, min, max);
+  const clamped = clamp(raw, min, max);
+  return clamped === 0 ? 0 : clamped;
+}
+
+export function formatScrubberValue(
+  value: number,
+  decimals: number,
+  min?: number,
+  max?: number,
+): string {
+  const safeVal = Object.is(value, -0) ? 0 : value;
+  const safeDec = Math.max(0, Math.min(8, Math.trunc(decimals)));
+  const fixed = safeVal.toFixed(safeDec);
+  if (min !== undefined && max !== undefined) {
+    const shown = Number(fixed);
+    if (shown < min - 1e-12 || shown > max + 1e-12) {
+      const extra = Math.max(
+        safeDec,
+        inferScrubberDecimals(min),
+        inferScrubberDecimals(max),
+        1,
+      );
+      return safeVal.toFixed(Math.min(6, extra));
+    }
+  }
+  return fixed;
+}
+
 export function snapScrubberValue(
   raw: number,
   min: number,
@@ -66,12 +103,44 @@ export function snapScrubberValue(
   step: number,
   decimals: number,
 ): number {
+  if (!Number.isFinite(raw)) {
+    const fallback = clamp(min, min, max);
+    return fallback === 0 ? 0 : fallback;
+  }
+  if (raw <= min) {
+    return min === 0 ? 0 : min;
+  }
+  if (raw >= max) {
+    return max === 0 ? 0 : max;
+  }
   const safeStep = Number.isFinite(step) && step > 0 ? step : 1;
-  const snapped = Math.round((raw - min) / safeStep) * safeStep + min;
-  const clamped = clamp(snapped, min, max);
+  const snapped = Math.round(raw / safeStep) * safeStep;
   const factor = 10 ** Math.max(0, Math.min(8, Math.trunc(decimals)));
-  const rounded = Math.round(clamped * factor) / factor;
-  return rounded === 0 ? 0 : rounded;
+  const rounded = Math.round(snapped * factor) / factor;
+  const clamped = clamp(rounded, min, max);
+  return clamped === 0 ? 0 : clamped;
+}
+
+export function stepScrubberValue(
+  current: number,
+  direction: 1 | -1,
+  multiplier: number,
+  min: number,
+  max: number,
+  step: number,
+  decimals: number,
+): number {
+  const safeStep = Number.isFinite(step) && step > 0 ? step : 1;
+  const safeMult = Number.isFinite(multiplier) && multiplier > 0 ? Math.trunc(multiplier) : 1;
+  const ratio = current / safeStep;
+  const targetIndex = direction > 0
+    ? Math.floor(ratio + 1e-9) + safeMult
+    : Math.ceil(ratio - 1e-9) - safeMult;
+  const rawTarget = targetIndex * safeStep;
+  const factor = 10 ** Math.max(0, Math.min(8, Math.trunc(decimals)));
+  const rounded = Math.round(rawTarget * factor) / factor;
+  const clamped = clamp(rounded, min, max);
+  return clamped === 0 ? 0 : clamped;
 }
 
 export function valueToPercent(value: number, min: number, max: number): number {
@@ -100,11 +169,14 @@ export function computeFeasibilityBandSegments(
   const rawIntervals: Array<[number, number]> = [];
   for (const pair of slice.intervals) {
     if (!Array.isArray(pair) || pair.length < 2) continue;
-    const rawLo = Number(pair[0]);
-    const rawHi = Number(pair[1]);
-    if (!Number.isFinite(rawLo) || !Number.isFinite(rawHi)) continue;
-    const lo = clamp(Math.min(rawLo, rawHi), min, max);
-    const hi = clamp(Math.max(rawLo, rawHi), min, max);
+    const a = Number(pair[0]);
+    const b = Number(pair[1]);
+    if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
+    const rawLo = Math.min(a, b);
+    const rawHi = Math.max(a, b);
+    if (rawHi < min || rawLo > max) continue;
+    const lo = clamp(rawLo, min, max);
+    const hi = clamp(rawHi, min, max);
     if (hi >= lo) {
       rawIntervals.push([lo, hi]);
     }
@@ -185,9 +257,10 @@ export function extractConflictInfo(
   path: string | undefined,
   slice: ParameterFeasibilitySliceV1 | null | undefined,
   violations: readonly ConstraintViolationV1[] | undefined,
+  overrideDeepWater?: boolean,
 ): ConflictInfo {
   const list = violations ?? [];
-  const isDeepWater = Boolean(slice && slice.intervals.length === 0);
+  const isDeepWater = overrideDeepWater ?? Boolean(slice && slice.intervals.length === 0);
   if (list.length === 0) {
     return {
       relevantViolations: [],
@@ -216,16 +289,312 @@ export function extractConflictInfo(
   };
 }
 
+export interface NumericScrubberControllerOptions {
+  readonly getValue: () => number;
+  readonly getMin: () => number;
+  readonly getMax: () => number;
+  readonly getStep: () => number;
+  readonly getDecimals: () => number;
+  readonly isDisabled: () => boolean;
+  readonly onChange: (next: number) => void;
+  readonly getTrackEl: () => HTMLDivElement | undefined;
+  readonly getInputEl: () => HTMLInputElement | undefined;
+  readonly getDragging: () => boolean;
+  readonly setDragging: (next: boolean) => void;
+  readonly getPreviewValue: () => number;
+  readonly setPreviewValue: (next: number) => void;
+  readonly getFocusedInput: () => boolean;
+  readonly setFocusedInput: (next: boolean) => void;
+  readonly getInputDraft: () => string;
+  readonly setInputDraft: (next: string) => void;
+  readonly getInputDirty: () => boolean;
+  readonly setInputDirty: (next: boolean) => void;
+  readonly getActiveElement?: () => Element | null;
+}
+
+export interface NumericScrubberController {
+  readonly commitSnappedValue: (raw: number) => void;
+  readonly commitDirectValue: (raw: number) => void;
+  readonly commitInputDraft: () => void;
+  readonly revertInputDraft: () => void;
+  readonly handleInputFocus: (e: FocusEvent & { currentTarget: HTMLInputElement }) => void;
+  readonly handleInputChange: (raw: string) => void;
+  readonly handleInputBlur: () => void;
+  readonly handleInputKeyDown: (e: KeyboardEvent & { currentTarget: HTMLInputElement }) => void;
+  readonly handleTrackPointerDown: (e: PointerEvent & { currentTarget: HTMLDivElement }) => void;
+  readonly handleTrackPointerMove: (e: PointerEvent) => void;
+  readonly handleTrackPointerUp: (e: PointerEvent & { currentTarget: HTMLDivElement }) => void;
+  readonly handleTrackPointerCancel: (e: PointerEvent & { currentTarget: HTMLDivElement }) => void;
+  readonly handleTrackKeyDown: (e: KeyboardEvent) => void;
+}
+
+export function createNumericScrubberController(
+  options: NumericScrubberControllerOptions,
+): NumericScrubberController {
+  let activePointerId: number | null = null;
+
+  const formatCurrent = (value: number): string =>
+    formatScrubberValue(value, options.getDecimals(), options.getMin(), options.getMax());
+
+  const getActiveEl = (): Element | null => {
+    if (options.getActiveElement) return options.getActiveElement();
+    return typeof document !== 'undefined' ? document.activeElement : null;
+  };
+
+  const commitExact = (next: number) => {
+    if (options.isDisabled() || !Number.isFinite(next)) return;
+    if (Math.abs(next - options.getValue()) > 1e-9) {
+      options.onChange(next);
+    }
+  };
+
+  const commitSnappedValue = (raw: number) => {
+    if (options.isDisabled() || !Number.isFinite(raw)) return;
+    const next = snapScrubberValue(
+      raw,
+      options.getMin(),
+      options.getMax(),
+      options.getStep(),
+      options.getDecimals(),
+    );
+    commitExact(next);
+  };
+
+  const commitDirectValue = (raw: number) => {
+    if (options.isDisabled() || !Number.isFinite(raw)) return;
+    const next = clampDirectNumericValue(raw, options.getMin(), options.getMax());
+    commitExact(next);
+  };
+
+  const revertInputDraft = () => {
+    options.setInputDirty(false);
+    options.setInputDraft(formatCurrent(options.getValue()));
+  };
+
+  const commitInputDraft = () => {
+    if (!options.getInputDirty()) {
+      options.setInputDraft(formatCurrent(options.getValue()));
+      return;
+    }
+    const parsed = parseNumericInputText(options.getInputDraft());
+    options.setInputDirty(false);
+    if (parsed === null || options.isDisabled()) {
+      options.setInputDraft(formatCurrent(options.getValue()));
+      return;
+    }
+    const next = clampDirectNumericValue(parsed, options.getMin(), options.getMax());
+    if (Math.abs(next - options.getValue()) > 1e-9) {
+      options.onChange(next);
+    }
+    options.setInputDraft(formatCurrent(options.getValue()));
+  };
+
+  const clientXToSnappedValue = (clientX: number): number => {
+    const el = options.getTrackEl();
+    const fallback = options.getDragging() ? options.getPreviewValue() : options.getValue();
+    if (!el) return fallback;
+    const rect = el.getBoundingClientRect();
+    if (rect.width <= 0) return fallback;
+    const norm = clamp((clientX - rect.left) / rect.width, 0, 1);
+    const raw = options.getMin() + norm * (options.getMax() - options.getMin());
+    return snapScrubberValue(
+      raw,
+      options.getMin(),
+      options.getMax(),
+      options.getStep(),
+      options.getDecimals(),
+    );
+  };
+
+  const handleInputFocus = (e: FocusEvent & { currentTarget: HTMLInputElement }) => {
+    options.setFocusedInput(true);
+    options.setInputDirty(false);
+    options.setInputDraft(formatCurrent(options.getValue()));
+    e.currentTarget.select?.();
+  };
+
+  const handleInputChange = (raw: string) => {
+    options.setInputDirty(true);
+    options.setInputDraft(raw);
+  };
+
+  const handleInputBlur = () => {
+    options.setFocusedInput(false);
+    commitInputDraft();
+  };
+
+  const handleTrackPointerDown = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (options.isDisabled() || e.button !== 0) return;
+    const active = getActiveEl();
+    const inputEl = options.getInputEl();
+    if (inputEl && (active === inputEl || options.getFocusedInput())) {
+      options.setInputDirty(false);
+      options.setFocusedInput(false);
+      inputEl.blur?.();
+    } else if (
+      active
+      && active !== e.currentTarget
+      && typeof (active as HTMLElement).blur === 'function'
+    ) {
+      (active as HTMLElement).blur();
+    }
+    e.preventDefault();
+    activePointerId = e.pointerId;
+    const nextPreview = clientXToSnappedValue(e.clientX);
+    options.setPreviewValue(nextPreview);
+    options.setDragging(true);
+    try {
+      e.currentTarget.setPointerCapture?.(e.pointerId);
+    } catch {
+    }
+  };
+
+  const handleTrackPointerMove = (e: PointerEvent) => {
+    if (!options.getDragging() || activePointerId !== e.pointerId) return;
+    const nextPreview = clientXToSnappedValue(e.clientX);
+    options.setPreviewValue(nextPreview);
+  };
+
+  const handleTrackPointerUp = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (activePointerId !== e.pointerId) return;
+    const trackEl = options.getTrackEl();
+    const finalPreview = Number.isFinite(e.clientX) && trackEl && trackEl.getBoundingClientRect().width > 0
+      ? clientXToSnappedValue(e.clientX)
+      : options.getPreviewValue();
+    activePointerId = null;
+    options.setDragging(false);
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+    }
+    if (e.button === 0) {
+      commitExact(finalPreview);
+      options.setInputDraft(formatCurrent(options.getValue()));
+    }
+  };
+
+  const handleTrackPointerCancel = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
+    if (activePointerId !== e.pointerId) return;
+    activePointerId = null;
+    options.setDragging(false);
+    options.setPreviewValue(options.getValue());
+    try {
+      e.currentTarget.releasePointerCapture?.(e.pointerId);
+    } catch {
+    }
+  };
+
+  const handleTrackKeyDown = (e: KeyboardEvent) => {
+    if (options.isDisabled()) return;
+    const mult = e.shiftKey ? 10 : 1;
+    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      commitExact(
+        stepScrubberValue(
+          options.getValue(),
+          1,
+          mult,
+          options.getMin(),
+          options.getMax(),
+          options.getStep(),
+          options.getDecimals(),
+        ),
+      );
+    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      commitExact(
+        stepScrubberValue(
+          options.getValue(),
+          -1,
+          mult,
+          options.getMin(),
+          options.getMax(),
+          options.getStep(),
+          options.getDecimals(),
+        ),
+      );
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      commitDirectValue(options.getMin());
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      commitDirectValue(options.getMax());
+    }
+  };
+
+  const handleInputKeyDown = (e: KeyboardEvent & { currentTarget: HTMLInputElement }) => {
+    if (options.isDisabled()) return;
+    if (e.key === 'Enter') {
+      e.preventDefault();
+      commitInputDraft();
+      e.currentTarget.blur?.();
+    } else if (e.key === 'Escape') {
+      e.preventDefault();
+      revertInputDraft();
+      e.currentTarget.blur?.();
+    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
+      e.preventDefault();
+      let base = options.getValue();
+      if (options.getInputDirty()) {
+        const parsed = parseNumericInputText(options.getInputDraft());
+        if (parsed === null) {
+          revertInputDraft();
+          return;
+        }
+        base = parsed;
+      }
+      const mult = e.shiftKey ? 10 : 1;
+      const dir: 1 | -1 = e.key === 'ArrowUp' ? 1 : -1;
+      const next = stepScrubberValue(
+        base,
+        dir,
+        mult,
+        options.getMin(),
+        options.getMax(),
+        options.getStep(),
+        options.getDecimals(),
+      );
+      options.setInputDirty(false);
+      if (Math.abs(next - options.getValue()) > 1e-9) {
+        options.onChange(next);
+      }
+      options.setInputDraft(formatCurrent(options.getValue()));
+    }
+  };
+
+  return {
+    commitSnappedValue,
+    commitDirectValue,
+    commitInputDraft,
+    revertInputDraft,
+    handleInputFocus,
+    handleInputChange,
+    handleInputBlur,
+    handleInputKeyDown,
+    handleTrackPointerDown,
+    handleTrackPointerMove,
+    handleTrackPointerUp,
+    handleTrackPointerCancel,
+    handleTrackKeyDown,
+  };
+}
+
 export function NumericScrubber(props: NumericScrubberProps) {
   const [dragging, setDragging] = createSignal(false);
   const [previewValue, setPreviewValue] = createSignal(props.value);
   const [focusedInput, setFocusedInput] = createSignal(false);
-  const [inputDraft, setInputDraft] = createSignal('');
+  const [inputDraft, setInputDraft] = createSignal(
+    formatScrubberValue(
+      props.value,
+      props.decimals ?? inferScrubberDecimals(props.step),
+      props.min,
+      props.max,
+    ),
+  );
   const [inputDirty, setInputDirty] = createSignal(false);
 
   let trackRef: HTMLDivElement | undefined;
   let inputRef: HTMLInputElement | undefined;
-  let activePointerId: number | null = null;
 
   const decimals = () => props.decimals ?? inferScrubberDecimals(props.step);
   const displayValue = () => (dragging() ? previewValue() : props.value);
@@ -234,7 +603,7 @@ export function NumericScrubber(props: NumericScrubberProps) {
     const val = displayValue();
     const dec = decimals();
     if (!focusedInput() || !inputDirty()) {
-      setInputDraft(val.toFixed(dec));
+      setInputDraft(formatScrubberValue(val, dec, props.min, props.max));
     }
   });
 
@@ -260,13 +629,13 @@ export function NumericScrubber(props: NumericScrubberProps) {
   );
 
   const conflictInfo = createMemo(() =>
-    extractConflictInfo(props.path, props.feasibilitySlice, props.violations),
+    extractConflictInfo(props.path, props.feasibilitySlice, props.violations, bandModel().isDeepWater),
   );
 
   const isValueInfeasible = createMemo(() => {
     const slice = props.feasibilitySlice;
     if (slice) {
-      if (slice.intervals.length === 0) return true;
+      if (bandModel().isDeepWater || slice.intervals.length === 0) return true;
       return !isParameterValueInSlice(slice, displayValue(), Math.max(1e-6, props.step * 1e-4));
     }
     return conflictInfo().hasViolation;
@@ -276,135 +645,34 @@ export function NumericScrubber(props: NumericScrubberProps) {
     bandModel().isDeepWater || conflictInfo().hasViolation,
   );
 
-  const commitValue = (raw: number) => {
-    if (props.disabled || !Number.isFinite(raw)) return;
-    const next = snapScrubberValue(raw, props.min, props.max, props.step, decimals());
-    if (Math.abs(next - props.value) > 1e-9) {
-      props.onChange(next);
-    }
-  };
+  const controller = createNumericScrubberController({
+    getValue: () => props.value,
+    getMin: () => props.min,
+    getMax: () => props.max,
+    getStep: () => props.step,
+    getDecimals: decimals,
+    isDisabled: () => Boolean(props.disabled),
+    onChange: (next) => props.onChange(next),
+    getTrackEl: () => trackRef,
+    getInputEl: () => inputRef,
+    getDragging: dragging,
+    setDragging,
+    getPreviewValue: previewValue,
+    setPreviewValue,
+    getFocusedInput: focusedInput,
+    setFocusedInput,
+    getInputDraft: inputDraft,
+    setInputDraft,
+    getInputDirty: inputDirty,
+    setInputDirty,
+  });
 
-  const commitInputDraft = () => {
-    if (!inputDirty()) {
-      setInputDraft(props.value.toFixed(decimals()));
-      return;
-    }
-    const parsed = Number(inputDraft().trim());
-    setInputDirty(false);
-    if (!Number.isFinite(parsed)) {
-      setInputDraft(props.value.toFixed(decimals()));
-      return;
-    }
-    const next = snapScrubberValue(parsed, props.min, props.max, props.step, decimals());
-    setInputDraft(next.toFixed(decimals()));
-    if (Math.abs(next - props.value) > 1e-9) {
-      props.onChange(next);
-    }
-  };
-
-  const revertInputDraft = () => {
-    setInputDirty(false);
-    setInputDraft(props.value.toFixed(decimals()));
-  };
-
-  const clientXToSnappedValue = (clientX: number): number => {
-    const el = trackRef;
-    if (!el) return displayValue();
-    const rect = el.getBoundingClientRect();
-    if (rect.width <= 0) return displayValue();
-    const norm = clamp((clientX - rect.left) / rect.width, 0, 1);
-    const raw = props.min + norm * (props.max - props.min);
-    return snapScrubberValue(raw, props.min, props.max, props.step, decimals());
-  };
-
-  const handleTrackPointerDown = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
-    if (props.disabled || e.button !== 0) return;
-    e.preventDefault();
-    activePointerId = e.pointerId;
-    const nextPreview = clientXToSnappedValue(e.clientX);
-    setPreviewValue(nextPreview);
-    setDragging(true);
-    try {
-      e.currentTarget.setPointerCapture?.(e.pointerId);
-    } catch {
-    }
-  };
-
-  const handleTrackPointerMove = (e: PointerEvent) => {
-    if (!dragging() || activePointerId !== e.pointerId) return;
-    const nextPreview = clientXToSnappedValue(e.clientX);
-    setPreviewValue(nextPreview);
-  };
-
-  const handleTrackPointerUp = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
-    if (activePointerId !== e.pointerId) return;
-    const finalPreview = Number.isFinite(e.clientX) && trackRef && trackRef.getBoundingClientRect().width > 0
-      ? clientXToSnappedValue(e.clientX)
-      : previewValue();
-    activePointerId = null;
-    setDragging(false);
-    try {
-      e.currentTarget.releasePointerCapture?.(e.pointerId);
-    } catch {
-    }
-    if (e.button === 0) {
-      commitValue(finalPreview);
-    }
-  };
-
-  const handleTrackPointerCancel = (e: PointerEvent & { currentTarget: HTMLDivElement }) => {
-    if (activePointerId !== e.pointerId) return;
-    activePointerId = null;
-    setDragging(false);
-    setPreviewValue(props.value);
-    try {
-      e.currentTarget.releasePointerCapture?.(e.pointerId);
-    } catch {
-    }
-  };
-
-  const handleTrackKeyDown = (e: KeyboardEvent) => {
-    if (props.disabled) return;
-    const mult = e.shiftKey ? 10 : 1;
-    if (e.key === 'ArrowRight' || e.key === 'ArrowUp') {
-      e.preventDefault();
-      commitValue(props.value + props.step * mult);
-    } else if (e.key === 'ArrowLeft' || e.key === 'ArrowDown') {
-      e.preventDefault();
-      commitValue(props.value - props.step * mult);
-    } else if (e.key === 'Home') {
-      e.preventDefault();
-      commitValue(props.min);
-    } else if (e.key === 'End') {
-      e.preventDefault();
-      commitValue(props.max);
-    }
-  };
-
-  const handleInputKeyDown = (e: KeyboardEvent & { currentTarget: HTMLInputElement }) => {
-    if (props.disabled) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      commitInputDraft();
-      e.currentTarget.blur();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      revertInputDraft();
-      e.currentTarget.blur();
-    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      e.preventDefault();
-      const mult = e.shiftKey ? 10 : 1;
-      const baseParsed = inputDirty() ? Number(inputDraft().trim()) : props.value;
-      const base = Number.isFinite(baseParsed) ? baseParsed : props.value;
-      const dir = e.key === 'ArrowUp' ? 1 : -1;
-      const next = snapScrubberValue(base + dir * props.step * mult, props.min, props.max, props.step, decimals());
-      setInputDirty(false);
-      setInputDraft(next.toFixed(decimals()));
-      if (Math.abs(next - props.value) > 1e-9) {
-        props.onChange(next);
-      }
-    }
-  };
+  const handleTrackPointerDown = controller.handleTrackPointerDown;
+  const handleTrackPointerMove = controller.handleTrackPointerMove;
+  const handleTrackPointerUp = controller.handleTrackPointerUp;
+  const handleTrackPointerCancel = controller.handleTrackPointerCancel;
+  const handleTrackKeyDown = controller.handleTrackKeyDown;
+  const handleInputKeyDown = controller.handleInputKeyDown;
 
   const rowClass = () => {
     const classes = ['scrubber-row'];
@@ -431,6 +699,7 @@ export function NumericScrubber(props: NumericScrubberProps) {
   return (
     <div
       id={props.id}
+      tabIndex={-1}
       class={rowClass()}
       data-param-path={props.path}
       data-deep-water={bandModel().isDeepWater ? 'true' : undefined}
@@ -452,7 +721,9 @@ export function NumericScrubber(props: NumericScrubberProps) {
 
       <div class="scrubber-dual">
         <div
-          ref={trackRef}
+          ref={(el) => {
+            trackRef = el;
+          }}
           class={trackClass()}
           role="slider"
           tabIndex={props.disabled ? -1 : 0}
@@ -476,7 +747,7 @@ export function NumericScrubber(props: NumericScrubberProps) {
             <Show when={baselinePct() !== null}>
               <div
                 class="scrubber-baseline-tick"
-                style={{ left: `${baselinePct()!.toFixed(2)}%` }}
+                style={{ left: `${(baselinePct() ?? 0).toFixed(2)}%` }}
               />
             </Show>
             <div
@@ -522,8 +793,8 @@ export function NumericScrubber(props: NumericScrubberProps) {
                 <div
                   class="scrubber-relief-marker"
                   data-relief-marker=""
-                  data-relief-value={bandModel().bestApproachValue!.toFixed(decimals())}
-                  style={{ left: `${bandModel().bestApproachPct!.toFixed(2)}%` }}
+                  data-relief-value={bandModel().bestApproachValue?.toFixed(decimals()) ?? ''}
+                  style={{ left: `${(bandModel().bestApproachPct ?? 0).toFixed(2)}%` }}
                 />
               </Show>
             </Show>
@@ -532,7 +803,9 @@ export function NumericScrubber(props: NumericScrubberProps) {
 
         <div class={numWrapClass()}>
           <input
-            ref={inputRef}
+            ref={(el) => {
+              inputRef = el;
+            }}
             id={props.id ? `${props.id}-input` : undefined}
             type="text"
             inputMode="decimal"
@@ -540,20 +813,9 @@ export function NumericScrubber(props: NumericScrubberProps) {
             aria-label={`${props.label} 数值输入`}
             disabled={props.disabled}
             value={inputDraft()}
-            onFocus={(e) => {
-              setFocusedInput(true);
-              setInputDirty(false);
-              setInputDraft(props.value.toFixed(decimals()));
-              e.currentTarget.select();
-            }}
-            onInput={(e) => {
-              setInputDirty(true);
-              setInputDraft(e.currentTarget.value);
-            }}
-            onBlur={() => {
-              setFocusedInput(false);
-              commitInputDraft();
-            }}
+            onFocus={controller.handleInputFocus}
+            onInput={(e) => controller.handleInputChange(e.currentTarget.value)}
+            onBlur={controller.handleInputBlur}
             onKeyDown={handleInputKeyDown}
           />
         </div>
@@ -593,7 +855,7 @@ export function NumericScrubber(props: NumericScrubberProps) {
                 data-apply-relief={props.path ?? ''}
                 onClick={() => {
                   if (bandModel().bestApproachValue !== null) {
-                    commitValue(bandModel().bestApproachValue!);
+                    controller.commitSnappedValue(bandModel().bestApproachValue!);
                   }
                 }}
               >
@@ -604,7 +866,7 @@ export function NumericScrubber(props: NumericScrubberProps) {
 
           <Show when={bandModel().isDeepWater && conflictInfo().relevantViolations[0]?.message}>
             <div class="scrubber-conflict-msg">
-              {conflictInfo().relevantViolations[0]!.message}
+              {conflictInfo().relevantViolations[0]?.message ?? ''}
             </div>
           </Show>
 

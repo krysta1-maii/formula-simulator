@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
+import { For, Index, Show, createEffect, createMemo, createSignal, onCleanup, onMount } from 'solid-js';
 import {
   CURVE_SEGMENT_KINDS,
   WHEEL_DISPATCH_MODES,
@@ -18,7 +18,7 @@ import {
   type CurveTargetRef,
   type ExcitationDimensionId,
 } from '../../domain/workstation';
-import { NumericScrubber } from './NumericScrubber';
+import { NumericScrubber, snapScrubberValue } from './NumericScrubber';
 
 const CORNER_LABELS = ['FL', 'FR', 'RL', 'RR'] as const;
 
@@ -138,10 +138,125 @@ export interface FanCurveEditorProps {
   readonly dimension: ExcitationDimensionId;
 }
 
-interface KeyframeDragPreview {
+export interface KeyframeDragPreview {
   readonly index: number;
   readonly x: number;
   readonly y: number;
+}
+
+export interface FanCurveDragControllerOptions {
+  readonly isReadonly: () => boolean;
+  readonly getSvgEl: () => SVGSVGElement | undefined;
+  readonly getCommittedCurve: () => PiecewiseCurveV1 | null;
+  readonly getDraggingIdx: () => number | null;
+  readonly setDraggingIdx: (idx: number | null) => void;
+  readonly getDragPreview: () => KeyframeDragPreview | null;
+  readonly setDragPreview: (preview: KeyframeDragPreview | null) => void;
+  readonly setSelectedKf: (idx: number) => void;
+  readonly setSelectedSeg: (idx: number) => void;
+  readonly clientToCurvePoint: (clientX: number, clientY: number) => { x: number; y: number } | null;
+  readonly onCommitMove: (index: number, x: number, y: number) => void;
+}
+
+export interface FanCurveDragController {
+  readonly handleHandlePointerDown: (idx: number, e: PointerEvent) => void;
+  readonly handleSvgPointerMove: (e: PointerEvent) => void;
+  readonly handleSvgPointerUp: (e: PointerEvent) => void;
+  readonly handleSvgPointerCancel: (e: PointerEvent) => void;
+  readonly consumeDidDrag: () => boolean;
+}
+
+export function createFanCurveDragController(
+  options: FanCurveDragControllerOptions,
+): FanCurveDragController {
+  let activePointerId: number | null = null;
+  let didDrag = false;
+
+  const releaseCaptureOnSvg = (pointerId: number) => {
+    const svg = options.getSvgEl();
+    if (!svg) return;
+    try {
+      if (typeof svg.hasPointerCapture !== 'function' || svg.hasPointerCapture(pointerId)) {
+        svg.releasePointerCapture?.(pointerId);
+      }
+    } catch {
+    }
+  };
+
+  const handleHandlePointerDown = (idx: number, e: PointerEvent) => {
+    e.stopPropagation();
+    didDrag = false;
+    options.setSelectedKf(idx);
+    const c = options.getCommittedCurve();
+    if (c && c.segments.length > 0) {
+      options.setSelectedSeg(Math.min(idx, c.segments.length - 1));
+    }
+    if (options.isReadonly() || e.button !== 0) return;
+    activePointerId = e.pointerId;
+    options.setDraggingIdx(idx);
+    options.setDragPreview(null);
+    const svg = options.getSvgEl();
+    if (svg) {
+      try {
+        svg.setPointerCapture?.(e.pointerId);
+      } catch {
+      }
+    }
+  };
+
+  const handleSvgPointerMove = (e: PointerEvent) => {
+    if (options.isReadonly()) return;
+    const idx = options.getDraggingIdx();
+    if (idx === null || activePointerId !== e.pointerId) return;
+    didDrag = true;
+    const pt = options.clientToCurvePoint(e.clientX, e.clientY);
+    if (!pt) return;
+    options.setDragPreview({ index: idx, x: pt.x, y: pt.y });
+  };
+
+  const handleSvgPointerUp = (e: PointerEvent) => {
+    const idx = options.getDraggingIdx();
+    if (idx === null || activePointerId !== e.pointerId) return;
+    const pending = options.getDragPreview();
+    const hadDrag = didDrag;
+    const pointerId = activePointerId;
+    activePointerId = null;
+    options.setDraggingIdx(null);
+    options.setDragPreview(null);
+    releaseCaptureOnSvg(pointerId);
+    if (hadDrag && pending && e.button === 0) {
+      options.onCommitMove(pending.index, pending.x, pending.y);
+      setTimeout(() => {
+        didDrag = false;
+      }, 0);
+    } else {
+      didDrag = false;
+    }
+  };
+
+  const handleSvgPointerCancel = (e: PointerEvent) => {
+    if (activePointerId !== e.pointerId) return;
+    const pointerId = activePointerId;
+    activePointerId = null;
+    options.setDraggingIdx(null);
+    options.setDragPreview(null);
+    didDrag = false;
+    releaseCaptureOnSvg(pointerId);
+  };
+
+  const consumeDidDrag = (): boolean => {
+    if (!didDrag) return false;
+    didDrag = false;
+    return true;
+  };
+
+  return {
+    handleHandlePointerDown,
+    handleSvgPointerMove,
+    handleSvgPointerUp,
+    handleSvgPointerCancel,
+    consumeDidDrag,
+  };
 }
 
 export function FanCurveEditor(props: FanCurveEditorProps) {
@@ -177,8 +292,6 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   const [svgSize, setSvgSize] = createSignal<{ w: number; h: number }>({ w: DEFAULT_VB_W, h: DEFAULT_VB_H });
   let wrapRef: HTMLDivElement | undefined;
   let svgRef: SVGSVGElement | undefined;
-  let activePointerId: number | null = null;
-  let didDrag = false;
 
   onMount(() => {
     if (!wrapRef) return;
@@ -343,10 +456,32 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     return [sx, sy];
   };
 
+  const dragController = createFanCurveDragController({
+    isReadonly,
+    getSvgEl: () => svgRef,
+    getCommittedCurve: committedCurve,
+    getDraggingIdx: draggingIdx,
+    setDraggingIdx,
+    getDragPreview: dragPreview,
+    setDragPreview,
+    setSelectedKf,
+    setSelectedSeg,
+    clientToCurvePoint: (clientX, clientY) => {
+      const pt = clientToSvg(clientX, clientY);
+      if (!pt) return null;
+      const x = Math.round(pxToX(pt[0]) * 50) / 50;
+      const m = meta();
+      const y = snapScrubberValue(pxToY(pt[1]), m.range[0], m.range[1], m.step, m.decimals);
+      return { x, y };
+    },
+    onCommitMove: (index, x, y) => {
+      exc.moveKeyframe(target(), index, x, y);
+    },
+  });
+
   const handlePlotClick = (e: MouseEvent) => {
     if (isReadonly()) return;
-    if (didDrag) {
-      didDrag = false;
+    if (dragController.consumeDidDrag()) {
       return;
     }
     if (draggingIdx() !== null) return;
@@ -356,67 +491,15 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     const [sx, sy] = pt;
     if (sx < PAD_L || sx > vbW() - PAD_R || sy < PAD_T || sy > vbH() - PAD_B) return;
     const x = Math.round(pxToX(sx) * 20) / 20;
-    const step = meta().step;
-    const y = Math.round(pxToY(sy) / step) * step;
+    const m = meta();
+    const y = snapScrubberValue(pxToY(sy), m.range[0], m.range[1], m.step, m.decimals);
     exc.addKeyframe(target(), x, y);
   };
 
-  const handleHandlePointerDown = (idx: number, e: PointerEvent) => {
-    e.stopPropagation();
-    didDrag = false;
-    setSelectedKf(idx);
-    const c = committedCurve();
-    if (c && c.segments.length > 0) {
-      setSelectedSeg(Math.min(idx, c.segments.length - 1));
-    }
-    if (isReadonly() || e.button !== 0) return;
-    activePointerId = e.pointerId;
-    setDraggingIdx(idx);
-    setDragPreview(null);
-    try {
-      (e.currentTarget as Element).setPointerCapture?.(e.pointerId);
-    } catch {
-    }
-  };
-
-  const handleSvgPointerMove = (e: PointerEvent) => {
-    if (isReadonly()) return;
-    const idx = draggingIdx();
-    if (idx === null || activePointerId !== e.pointerId) return;
-    didDrag = true;
-    const pt = clientToSvg(e.clientX, e.clientY);
-    if (!pt) return;
-    const x = Math.round(pxToX(pt[0]) * 50) / 50;
-    const step = meta().step;
-    const y = Math.round(pxToY(pt[1]) / step) * step;
-    setDragPreview({ index: idx, x, y });
-  };
-
-  const handleSvgPointerUp = (e: PointerEvent) => {
-    const idx = draggingIdx();
-    if (idx === null || activePointerId !== e.pointerId) return;
-    const pending = dragPreview();
-    const hadDrag = didDrag;
-    activePointerId = null;
-    setDraggingIdx(null);
-    setDragPreview(null);
-    if (hadDrag && pending && e.button === 0) {
-      exc.moveKeyframe(target(), pending.index, pending.x, pending.y);
-      setTimeout(() => {
-        didDrag = false;
-      }, 0);
-    } else {
-      didDrag = false;
-    }
-  };
-
-  const handleSvgPointerCancel = (e: PointerEvent) => {
-    if (activePointerId !== e.pointerId) return;
-    activePointerId = null;
-    setDraggingIdx(null);
-    setDragPreview(null);
-    didDrag = false;
-  };
+  const handleHandlePointerDown = dragController.handleHandlePointerDown;
+  const handleSvgPointerMove = dragController.handleSvgPointerMove;
+  const handleSvgPointerUp = dragController.handleSvgPointerUp;
+  const handleSvgPointerCancel = dragController.handleSvgPointerCancel;
 
   const handleDispatchChange = (mode: WheelDispatchMode) => {
     if (isReadonly()) return;
@@ -593,9 +676,16 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
           </div>
         </div>
 
-        <div ref={wrapRef} class="curve-canvas-wrap">
+        <div
+          ref={(el) => {
+            wrapRef = el;
+          }}
+          class="curve-canvas-wrap"
+        >
           <svg
-            ref={svgRef}
+            ref={(el) => {
+              svgRef = el;
+            }}
             id="fanCurveSvg"
             class="fan-curve-svg"
             viewBox={`0 0 ${vbW()} ${vbH()}`}
@@ -693,20 +783,20 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
 
             <Show when={displayCurve()}>
               {(c) => (
-                <For each={c().keyframes}>
+                <Index each={c().keyframes}>
                   {(kf, idx) => {
-                    const cx = () => xToPx(kf.x);
-                    const cy = () => yToPx(kf.y);
-                    const isSel = () => selectedKf() === idx();
+                    const cx = () => xToPx(kf().x);
+                    const cy = () => yToPx(kf().y);
+                    const isSel = () => selectedKf() === idx;
                     return (
                       <g
                         class="kp-handle"
-                        data-kf-index={idx()}
-                        onPointerDown={(e) => handleHandlePointerDown(idx(), e)}
+                        data-kf-index={idx}
+                        onPointerDown={(e) => handleHandlePointerDown(idx, e)}
                         onDblClick={(e) => {
                           e.stopPropagation();
                           if (isReadonly()) return;
-                          exc.deleteKeyframe(target(), idx());
+                          exc.deleteKeyframe(target(), idx);
                         }}
                       >
                         <circle cx={cx()} cy={cy()} r="9" fill="transparent" />
@@ -727,12 +817,12 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
                           font-family="JetBrains Mono, monospace"
                           font-size="8.5"
                         >
-                          P{idx()}
+                          P{idx}
                         </text>
                       </g>
                     );
                   }}
-                </For>
+                </Index>
               )}
             </Show>
 
@@ -765,7 +855,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             min={EXCITATION_ENVELOPE_LIMITS.minSpan}
             max={domain() === 'distance_x' ? 300 : 20}
             step={domain() === 'distance_x' ? 5 : 0.2}
-            decimals={domain() === 'distance_x' ? 0 : 1}
+            decimals={1}
             unit={domainUnit()}
             disabled={isReadonly()}
             onChange={(v) => exc.setSpan(v)}
@@ -807,7 +897,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             <NumericScrubber
               id="scrubberSegAmp"
               label="区间波形幅值"
-              value={activeSegment()!.amplitude ?? 0}
+              value={activeSegment()?.amplitude ?? 0}
               min={-Math.abs(meta().range[1] - meta().range[0]) * 0.5}
               max={Math.abs(meta().range[1] - meta().range[0]) * 0.5}
               step={meta().step}
@@ -822,7 +912,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             <NumericScrubber
               id="scrubberSegCycles"
               label="锯齿周期数"
-              value={activeSegment()!.cycles ?? 4}
+              value={activeSegment()?.cycles ?? 4}
               min={1}
               max={EXCITATION_ENVELOPE_LIMITS.maxCycles}
               step={0.5}
@@ -837,7 +927,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             <NumericScrubber
               id="scrubberSegFreqStart"
               label="扫频起始频率"
-              value={activeSegment()!.freqStart ?? 1}
+              value={activeSegment()?.freqStart ?? 1}
               min={0.5}
               max={EXCITATION_ENVELOPE_LIMITS.maxFreq}
               step={0.5}
@@ -849,7 +939,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
             <NumericScrubber
               id="scrubberSegFreqEnd"
               label="扫频截止频率"
-              value={activeSegment()!.freqEnd ?? 12}
+              value={activeSegment()?.freqEnd ?? 12}
               min={0.5}
               max={EXCITATION_ENVELOPE_LIMITS.maxFreq}
               step={0.5}

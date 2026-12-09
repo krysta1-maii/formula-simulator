@@ -8,6 +8,7 @@ import {
 } from '../../domain/sweep/catalog';
 import { needsSweepForwardSpeedWarning } from '../../domain/rules';
 import { usePhysics, useSweep, useWorkstation } from '../../domain/workstation';
+import { parseNumericInputText } from './NumericScrubber';
 
 const VIRIDIS_STOPS: readonly (readonly [number, number, number])[] = Object.freeze([
   [68, 1, 84],
@@ -51,6 +52,35 @@ function fmtNum(val: number | null | undefined, digits = 2): string {
   return val.toFixed(digits);
 }
 
+export function commitSweepRangeInput(
+  input: Pick<HTMLInputElement, 'value'>,
+  currentValue: number,
+  apply: (next: number) => void,
+): boolean {
+  const parsed = parseNumericInputText(input.value);
+  if (parsed === null) {
+    input.value = String(currentValue);
+    return false;
+  }
+  apply(parsed);
+  return true;
+}
+
+export function handleSweepRangeKeyDown(
+  e: KeyboardEvent & { currentTarget: Pick<HTMLInputElement, 'value'> },
+  currentValue: number,
+): void {
+  if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter') {
+    if (parseNumericInputText(e.currentTarget.value) === null) {
+      e.preventDefault();
+      e.currentTarget.value = String(currentValue);
+    }
+  } else if (e.key === 'Escape') {
+    e.preventDefault();
+    e.currentTarget.value = String(currentValue);
+  }
+}
+
 export function CarpetSweepWorkspace() {
   const store = useWorkstation();
   const physics = usePhysics();
@@ -78,6 +108,7 @@ export function CarpetSweepWorkspace() {
     needsSweepForwardSpeedWarning(activeManeuverMeta(), physics.boundary()),
   );
   const isRunning = () => sw.status() === 'running';
+  const isImportedReadonly = () => physics.sourceKind() === 'imported-file';
 
   const selectedCellInfo = createMemo(() => {
     const sel = sw.selectedCell();
@@ -152,9 +183,14 @@ export function CarpetSweepWorkspace() {
               value={sw.xMin()}
               disabled={isRunning()}
               onChange={(e) => {
-                const v = Number(e.currentTarget.value);
-                if (Number.isFinite(v)) sw.setXRange(v, sw.xMax());
+                commitSweepRangeInput(e.currentTarget, sw.xMin(), (v) => sw.setXRange(v, sw.xMax()));
               }}
+              onBlur={(e) => {
+                if (parseNumericInputText(e.currentTarget.value) === null) {
+                  e.currentTarget.value = String(sw.xMin());
+                }
+              }}
+              onKeyDown={(e) => handleSweepRangeKeyDown(e, sw.xMin())}
             />
             <input
               id="sweepXMax"
@@ -167,9 +203,14 @@ export function CarpetSweepWorkspace() {
               value={sw.xMax()}
               disabled={isRunning()}
               onChange={(e) => {
-                const v = Number(e.currentTarget.value);
-                if (Number.isFinite(v)) sw.setXRange(sw.xMin(), v);
+                commitSweepRangeInput(e.currentTarget, sw.xMax(), (v) => sw.setXRange(sw.xMin(), v));
               }}
+              onBlur={(e) => {
+                if (parseNumericInputText(e.currentTarget.value) === null) {
+                  e.currentTarget.value = String(sw.xMax());
+                }
+              }}
+              onKeyDown={(e) => handleSweepRangeKeyDown(e, sw.xMax())}
             />
           </div>
         </div>
@@ -206,9 +247,14 @@ export function CarpetSweepWorkspace() {
               value={sw.yMin()}
               disabled={isRunning()}
               onChange={(e) => {
-                const v = Number(e.currentTarget.value);
-                if (Number.isFinite(v)) sw.setYRange(v, sw.yMax());
+                commitSweepRangeInput(e.currentTarget, sw.yMin(), (v) => sw.setYRange(v, sw.yMax()));
               }}
+              onBlur={(e) => {
+                if (parseNumericInputText(e.currentTarget.value) === null) {
+                  e.currentTarget.value = String(sw.yMin());
+                }
+              }}
+              onKeyDown={(e) => handleSweepRangeKeyDown(e, sw.yMin())}
             />
             <input
               id="sweepYMax"
@@ -221,9 +267,14 @@ export function CarpetSweepWorkspace() {
               value={sw.yMax()}
               disabled={isRunning()}
               onChange={(e) => {
-                const v = Number(e.currentTarget.value);
-                if (Number.isFinite(v)) sw.setYRange(sw.yMin(), v);
+                commitSweepRangeInput(e.currentTarget, sw.yMax(), (v) => sw.setYRange(sw.yMin(), v));
               }}
+              onBlur={(e) => {
+                if (parseNumericInputText(e.currentTarget.value) === null) {
+                  e.currentTarget.value = String(sw.yMax());
+                }
+              }}
+              onKeyDown={(e) => handleSweepRangeKeyDown(e, sw.yMax())}
             />
           </div>
         </div>
@@ -379,8 +430,16 @@ export function CarpetSweepWorkspace() {
                 id="btnSweepApplyCell"
                 type="button"
                 class="btn-primary-sq"
-                disabled={sw.applyingCell()}
-                onClick={() => void sw.applyCell(cell().ix, cell().iy)}
+                disabled={sw.applyingCell() || isImportedReadonly()}
+                aria-disabled={sw.applyingCell() || isImportedReadonly() ? 'true' : undefined}
+                title={
+                  isImportedReadonly()
+                    ? '文件回放只读模式已锁定，请先克隆或退出回放后再应用格参数'
+                    : undefined
+                }
+                onClick={() => {
+                  if (!isImportedReadonly()) void sw.applyCell(cell().ix, cell().iy);
+                }}
               >
                 {sw.applyingCell()
                   ? '应用中…'
