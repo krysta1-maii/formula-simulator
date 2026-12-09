@@ -47,6 +47,9 @@ import {
   CURVE_SEGMENT_KINDS,
   EXCITATION_DOMAINS,
   EXCITATION_FUNCTIONS_V1_FIELDS,
+  MAX_CURVE_KEYFRAMES,
+  MAX_SEGMENT_CYCLES,
+  MAX_SEGMENT_FREQ,
   WHEEL_DISPATCH_MODES,
   type ExcitationFunctionsV1,
   type PiecewiseCurveV1,
@@ -459,8 +462,8 @@ export function validatePiecewiseCurve(
   if (record.clampOutside !== undefined) {
     boolean(record.clampOutside, `${path}.clampOutside`, code);
   }
-  if (!Array.isArray(record.keyframes) || record.keyframes.length < 2) {
-    fail(code, `${path}.keyframes`, 'array of at least 2 keyframes required');
+  if (!Array.isArray(record.keyframes) || record.keyframes.length < 2 || record.keyframes.length > MAX_CURVE_KEYFRAMES) {
+    fail(code, `${path}.keyframes`, `array of [2, ${MAX_CURVE_KEYFRAMES}] keyframes required`);
   }
   let prevX = Number.NEGATIVE_INFINITY;
   for (const [index, kfVal] of record.keyframes.entries()) {
@@ -491,13 +494,16 @@ export function validatePiecewiseCurve(
       finite(seg.amplitude, `${path}.segments[${index}].amplitude`, code);
     }
     if (seg.cycles !== undefined) {
-      finiteMin(seg.cycles, `${path}.segments[${index}].cycles`, 0, code);
+      const c = positiveFinite(seg.cycles, `${path}.segments[${index}].cycles`, code);
+      if (c > MAX_SEGMENT_CYCLES) {
+        fail(code, `${path}.segments[${index}].cycles`, `number in (0, ${MAX_SEGMENT_CYCLES}] required`);
+      }
     }
     if (seg.freqStart !== undefined) {
-      finiteMin(seg.freqStart, `${path}.segments[${index}].freqStart`, 0, code);
+      finiteInRange(seg.freqStart, `${path}.segments[${index}].freqStart`, 0, MAX_SEGMENT_FREQ, code);
     }
     if (seg.freqEnd !== undefined) {
-      finiteMin(seg.freqEnd, `${path}.segments[${index}].freqEnd`, 0, code);
+      finiteInRange(seg.freqEnd, `${path}.segments[${index}].freqEnd`, 0, MAX_SEGMENT_FREQ, code);
     }
   }
   return value as PiecewiseCurveV1;

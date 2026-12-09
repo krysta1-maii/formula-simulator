@@ -17,6 +17,7 @@ import {
   FRAME_EXTENSION_OFFSETS,
   FRAME_PAIR_WORD_COUNT,
   FS01_REPLAY_MAGIC_BYTES,
+  INBOARD_CARTRIDGE_TEMPLATES,
   MACRO_CAMERA_ANCHOR_IDS,
   STANDARD_CAMERA_ANCHOR_IDS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
@@ -110,15 +111,26 @@ function makeTrackPayload(
 
 describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL6 replay container', () => {
   it('compiles single-source 3D hardpoints, link lengths, and inboard cartridges accurately', () => {
+    const baseline = makePhysicsInput();
+    const baseSnap = compileTrackGeometrySnapshot(baseline);
+    expect(validateTrackGeometrySnapshot(baseSnap)).toBe(baseSnap);
+    expect(baseSnap.dims.wheelbase).toBeCloseTo(3.4, 9);
+    expect(baseSnap.dims.trackFront).toBeCloseTo(1.6, 9);
+    expect(baseSnap.dims.trackRear).toBeCloseTo(1.51, 9);
+
     const input = makePhysicsInput();
     input.setup.rodLengthDeltaMmF = 2;
     input.setup.tieRodDeltaMmR = -1.5;
+    input.setup.camberShimDegF = -0.75;
     const snap = compileTrackGeometrySnapshot(input, { includeInputSnapshot: true });
     expect(validateTrackGeometrySnapshot(snap)).toBe(snap);
 
-    expect(snap.dims.wheelbase).toBeCloseTo(3.4, 9);
     expect(snap.dims.trackFront).toBeCloseTo(1.6, 9);
-    expect(snap.dims.trackRear).toBeCloseTo(1.51, 9);
+    expect(Math.abs(snap.corners[2].staticToeRad)).toBeGreaterThan(0.01);
+    expect(snap.corners[0].staticCamberRad).toBeCloseTo(
+      baseSnap.corners[0].staticCamberRad + 0.75 * (Math.PI / 180),
+      4,
+    );
     expect(snap.corners.map((c) => c.key)).toEqual(['FL', 'FR', 'RL', 'RR']);
     expect(snap.corners[0].zSign).toBe(-1);
     expect(snap.corners[1].zSign).toBe(1);
@@ -131,8 +143,21 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     expect(snap.cartridges[1].actuationMode).toBe('pullrod');
     expect(snap.inputSnapshot).toEqual(input);
 
+    const shiftedRocker = makePhysicsInput();
+    shiftedRocker.vehicle.frontSuspension.cartridge.boxY += 0.015;
+    const shiftedSnap = compileTrackGeometrySnapshot(shiftedRocker);
+    expect(Math.abs(shiftedSnap.corners[0].rockerBaseAngleRad)).toBeGreaterThan(1e-3);
+
+    expect(INBOARD_CARTRIDGE_TEMPLATES.front.pullrod.damperInnerOffset).toEqual([-0.36, -0.11, -0.024]);
+    expect(INBOARD_CARTRIDGE_TEMPLATES.front.pullrod.pushArm).toEqual([-0.025, 0.013, 0]);
+    expect(INBOARD_CARTRIDGE_TEMPLATES.front.pullrod.damperArm).toEqual([-0.034, -0.115, 0]);
+    expect(INBOARD_CARTRIDGE_TEMPLATES.rear.pushrod.damperInnerOffset).toEqual([0.28, -0.12, -0.03]);
+    expect(INBOARD_CARTRIDGE_TEMPLATES.rear.pushrod.pushArm).toEqual([-0.029, 0.021, 0]);
+    expect(INBOARD_CARTRIDGE_TEMPLATES.rear.pushrod.damperArm).toEqual([0.052, 0.047, 0]);
+
     const narrowCartridge = makePhysicsInput();
     narrowCartridge.vehicle.frontSuspension.cartridge.boxZ = 0.02;
+    narrowCartridge.vehicle.frontSuspension.rodLength += 0.085;
     const narrowSnap = compileTrackGeometrySnapshot(narrowCartridge);
     expect(narrowSnap.cartridges[0].arbArmZ).toBe(0.02);
     expect(narrowSnap.cartridges[0].arbLinkZSpan).toBe(0);
@@ -146,6 +171,11 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     const badTie = makePhysicsInput();
     badTie.setup.tieRodDeltaMmR = -1000;
     expect(() => compileTrackGeometrySnapshot(badTie)).toThrowError(
+      expect.objectContaining({ code: 'E_INFEASIBLE' }),
+    );
+    const badRockerReach = makePhysicsInput();
+    badRockerReach.vehicle.frontSuspension.rodLength = 0.1;
+    expect(() => compileTrackGeometrySnapshot(badRockerReach)).toThrowError(
       expect.objectContaining({ code: 'E_INFEASIBLE' }),
     );
   });
@@ -358,6 +388,17 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
 
     const badInput = { ...header, input: { vehicle: {} } } as unknown as Record<string, unknown>;
     expect(() => decodeReplayContainer(buildTamperedReplay(badInput))).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    const badDryMassInput = {
+      ...header,
+      input: {
+        ...header.input,
+        vehicle: { ...header.input.vehicle, dryMass: -10 },
+      },
+    } as unknown as Record<string, unknown>;
+    expect(() => decodeReplayContainer(buildTamperedReplay(badDryMassInput))).toThrowError(
       expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
     );
 

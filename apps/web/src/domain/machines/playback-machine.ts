@@ -11,6 +11,13 @@ import {
   type PlaybackStateV1,
 } from '@fs01/protocol';
 
+export interface PlaybackTrackMeta {
+  readonly id: string;
+  readonly durationS: number;
+  readonly activeExcitationDurationS: number;
+  readonly sampleCount: number;
+}
+
 export interface PlaybackEpisodeMeta {
   readonly durationS: number;
   readonly activeExcitationDurationS: number;
@@ -18,6 +25,7 @@ export interface PlaybackEpisodeMeta {
   readonly sampleHz?: number;
   readonly trackIds?: readonly string[];
   readonly defaultFocusTrackId?: string | null;
+  readonly trackMetas?: readonly PlaybackTrackMeta[];
 }
 
 export interface BindEpisodeOptions {
@@ -45,6 +53,10 @@ export interface PlaybackMachine {
   readonly loop: Accessor<boolean>;
   readonly rate: Accessor<PlaybackRate>;
   readonly focusTrackId: Accessor<string | null>;
+  readonly focusedTrackDurationS: Accessor<number>;
+  readonly focusedTrackActiveDurationS: Accessor<number>;
+  readonly focusedTrackSampleCount: Accessor<number>;
+  readonly isCursorPastFocusedTrackEnd: Accessor<boolean>;
   readonly suspended: Accessor<boolean>;
 
   getSnapshot(): PlaybackStateV1;
@@ -108,16 +120,63 @@ export function createPlaybackMachine(
   const [focusTrackId, setFocusTrackSignal] = createSignal<string | null>(
     initialState.focusTrackId,
   );
+  const [focusedTrackDurationS, setFocusedTrackDurationSignal] = createSignal<number>(
+    initialState.durationS,
+  );
+  const [focusedTrackActiveDurationS, setFocusedTrackActiveDurationSignal] = createSignal<number>(
+    initialState.activeExcitationDurationS,
+  );
+  const [focusedTrackSampleCount, setFocusedTrackSampleCountSignal] = createSignal<number>(0);
+  const [isCursorPastFocusedTrackEnd, setIsCursorPastFocusedTrackEndSignal] = createSignal<boolean>(
+    false,
+  );
   const [suspended, setSuspendedSignal] = createSignal<boolean>(initialState.suspended);
 
   let availableTrackIds: readonly string[] = [];
+  let trackMetaById = new Map<string, PlaybackTrackMeta>();
   const listeners = new Set<PlaybackMachineListener>();
+
+  const resolveFocusedMeta = (
+    focusId: string | null,
+    globalDuration: number,
+    globalActive: number,
+    globalSamples: number,
+  ): {
+    readonly durationS: number;
+    readonly activeExcitationDurationS: number;
+    readonly sampleCount: number;
+  } => {
+    const matched = focusId ? trackMetaById.get(focusId) : undefined;
+    if (matched) {
+      return {
+        durationS: matched.durationS,
+        activeExcitationDurationS: matched.activeExcitationDurationS,
+        sampleCount: matched.sampleCount,
+      };
+    }
+    return {
+      durationS: globalDuration,
+      activeExcitationDurationS: globalActive,
+      sampleCount: globalSamples,
+    };
+  };
 
   const commit = (
     next: PlaybackStateV1,
     nextSampleCount = sampleCount(),
     nextSampleHz = sampleHz(),
   ): void => {
+    const focusedMeta = resolveFocusedMeta(
+      next.focusTrackId,
+      next.durationS,
+      next.activeExcitationDurationS,
+      nextSampleCount,
+    );
+    const nextPastEnd =
+      next.durationS > 0
+      && focusedMeta.durationS < next.durationS - END_TIME_EPS
+      && next.cursorTimeS > focusedMeta.durationS + END_TIME_EPS;
+
     const prev = state();
     const same =
       prev.mode === next.mode
@@ -130,7 +189,11 @@ export function createPlaybackMachine(
       && prev.focusTrackId === next.focusTrackId
       && prev.suspended === next.suspended
       && sampleCount() === nextSampleCount
-      && sampleHz() === nextSampleHz;
+      && sampleHz() === nextSampleHz
+      && focusedTrackDurationS() === focusedMeta.durationS
+      && focusedTrackActiveDurationS() === focusedMeta.activeExcitationDurationS
+      && focusedTrackSampleCount() === focusedMeta.sampleCount
+      && isCursorPastFocusedTrackEnd() === nextPastEnd;
     if (same) return;
 
     const snapshot: PlaybackStateV1 = { ...next };
@@ -146,6 +209,10 @@ export function createPlaybackMachine(
       setLoopSignal(snapshot.loop);
       setRateSignal(snapshot.rate);
       setFocusTrackSignal(snapshot.focusTrackId);
+      setFocusedTrackDurationSignal(focusedMeta.durationS);
+      setFocusedTrackActiveDurationSignal(focusedMeta.activeExcitationDurationS);
+      setFocusedTrackSampleCountSignal(focusedMeta.sampleCount);
+      setIsCursorPastFocusedTrackEndSignal(nextPastEnd);
       setSuspendedSignal(snapshot.suspended);
     });
 
@@ -210,6 +277,28 @@ export function createPlaybackMachine(
 
     const trackIds = meta.trackIds ? [...meta.trackIds] : availableTrackIds;
     availableTrackIds = trackIds;
+    trackMetaById = new Map();
+    if (meta.trackMetas) {
+      for (const tm of meta.trackMetas) {
+        const tmSamples = Math.max(0, Math.trunc(tm.sampleCount));
+        const tmDur = tmSamples <= 1 || !Number.isFinite(tm.durationS) || tm.durationS <= 0
+          ? 0
+          : tm.durationS;
+        const tmActive = tmDur <= 0
+          ? 0
+          : clamp(
+              Number.isFinite(tm.activeExcitationDurationS) ? tm.activeExcitationDurationS : 0,
+              0,
+              tmDur,
+            );
+        trackMetaById.set(tm.id, {
+          id: tm.id,
+          durationS: tmDur,
+          activeExcitationDurationS: tmActive,
+          sampleCount: tmSamples,
+        });
+      }
+    }
     let nextFocus = cur.focusTrackId;
     if (trackIds.length === 0) {
       nextFocus = meta.defaultFocusTrackId ?? null;
@@ -320,6 +409,10 @@ export function createPlaybackMachine(
     loop,
     rate,
     focusTrackId,
+    focusedTrackDurationS,
+    focusedTrackActiveDurationS,
+    focusedTrackSampleCount,
+    isCursorPastFocusedTrackEnd,
     suspended,
 
     getSnapshot(): PlaybackStateV1 {
@@ -517,10 +610,19 @@ export function createPlaybackMachine(
         }
         if (track.sampleCount > maxSamples) maxSamples = track.sampleCount;
       }
-      if (bundle.mode === 'steady_trim' || maxSamples <= 1) {
+      const isSteady = bundle.mode === 'steady_trim' || maxSamples <= 1;
+      if (isSteady) {
         maxDuration = 0;
         maxActive = 0;
       }
+      const trackMetas: PlaybackTrackMeta[] = tracks.map((track) => ({
+        id: track.id,
+        durationS: isSteady || track.sampleCount <= 1 ? 0 : track.totalDurationS,
+        activeExcitationDurationS: isSteady || track.sampleCount <= 1
+          ? 0
+          : track.activeExcitationDurationS,
+        sampleCount: track.sampleCount,
+      }));
       bindEpisode(
         {
           durationS: maxDuration,
@@ -529,6 +631,7 @@ export function createPlaybackMachine(
           sampleHz: bundle.sampleHz,
           trackIds,
           defaultFocusTrackId: trackIds[0] ?? null,
+          trackMetas,
         },
         bindOptions,
       );

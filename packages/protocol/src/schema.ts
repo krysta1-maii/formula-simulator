@@ -116,9 +116,9 @@ export const INBOARD_CARTRIDGE_TEMPLATES: Readonly<
       nominalRockerGainRadPerM: 9.696061088773147,
     }),
     pullrod: Object.freeze({
-      damperInnerOffset: Object.freeze([-0.36, 0.11, -0.024] as const),
-      pushArm: Object.freeze([-0.016, 0.023, 0] as const),
-      damperArm: Object.freeze([0, 0.12, 0] as const),
+      damperInnerOffset: Object.freeze([-0.36, -0.11, -0.024] as const),
+      pushArm: Object.freeze([-0.025, 0.013, 0] as const),
+      damperArm: Object.freeze([-0.034, -0.115, 0] as const),
       arbArm: Object.freeze([-0.034, -0.02, 0] as const),
       arbBarOffsetXY: Object.freeze([0.09, 0.016] as const),
       arbArmLength: 0.105,
@@ -139,8 +139,8 @@ export const INBOARD_CARTRIDGE_TEMPLATES: Readonly<
     }),
     pushrod: Object.freeze({
       damperInnerOffset: Object.freeze([0.28, -0.12, -0.03] as const),
-      pushArm: Object.freeze([-0.0268, 0.0085, 0] as const),
-      damperArm: Object.freeze([-0.09, -0.026, 0] as const),
+      pushArm: Object.freeze([-0.029, 0.021, 0] as const),
+      damperArm: Object.freeze([0.052, 0.047, 0] as const),
       arbArm: Object.freeze([0.036, -0.018, 0] as const),
       arbBarOffsetXY: Object.freeze([0.185, -0.006] as const),
       arbArmLength: 0.135,
@@ -469,12 +469,16 @@ export function classifyBoundaryCondition(condition: Readonly<BoundaryConditionV
   return 'corner';
 }
 
+export type QuatTuple = readonly [number, number, number, number];
+
 export interface DerivedAxleAssemblyPose {
   readonly hubCenter: Vec3Tuple;
   readonly wheelAxis: Vec3Tuple;
   readonly lowerBallJointChassis: Vec3Tuple;
   readonly upperBallJointChassis: Vec3Tuple;
   readonly tieRodBallJointChassis: Vec3Tuple;
+  readonly rodOuterMountChassis: Vec3Tuple;
+  readonly uprightQuat: QuatTuple;
   readonly staticCamberDeg: number;
   readonly staticToeDeg: number;
 }
@@ -602,12 +606,143 @@ function solveLinear3x3(m: number[][], rhs: [number, number, number]): [number, 
   return [x0, x1, x2];
 }
 
+function quatFromRotationMatrix(m: readonly [readonly [number, number, number], readonly [number, number, number], readonly [number, number, number]]): QuatTuple {
+  const trace = m[0][0] + m[1][1] + m[2][2];
+  let w: number;
+  let x: number;
+  let y: number;
+  let z: number;
+  if (trace > 0) {
+    const s = 2 * Math.sqrt(trace + 1);
+    w = 0.25 * s;
+    x = (m[2][1] - m[1][2]) / s;
+    y = (m[0][2] - m[2][0]) / s;
+    z = (m[1][0] - m[0][1]) / s;
+  } else if (m[0][0] > m[1][1] && m[0][0] > m[2][2]) {
+    const s = 2 * Math.sqrt(1 + m[0][0] - m[1][1] - m[2][2]);
+    w = (m[2][1] - m[1][2]) / s;
+    x = 0.25 * s;
+    y = (m[0][1] + m[1][0]) / s;
+    z = (m[0][2] + m[2][0]) / s;
+  } else if (m[1][1] > m[2][2]) {
+    const s = 2 * Math.sqrt(1 + m[1][1] - m[0][0] - m[2][2]);
+    w = (m[0][2] - m[2][0]) / s;
+    x = (m[0][1] + m[1][0]) / s;
+    y = 0.25 * s;
+    z = (m[1][2] + m[2][1]) / s;
+  } else {
+    const s = 2 * Math.sqrt(1 + m[2][2] - m[0][0] - m[1][1]);
+    w = (m[1][0] - m[0][1]) / s;
+    x = (m[0][2] + m[2][0]) / s;
+    y = (m[1][2] + m[2][1]) / s;
+    z = 0.25 * s;
+  }
+  const len = Math.hypot(w, x, y, z);
+  if (!Number.isFinite(len) || len < 1e-12) {
+    return [1, 0, 0, 0];
+  }
+  if (w < 0) {
+    return [-w / len, -x / len, -y / len, -z / len];
+  }
+  return [w / len, x / len, y / len, z / len];
+}
+
+function quatFromAxisAngle(axis: Vec3Tuple, angleRad: number): QuatTuple {
+  const half = 0.5 * angleRad;
+  const s = Math.sin(half);
+  const c = Math.cos(half);
+  return [c, axis[0] * s, axis[1] * s, axis[2] * s];
+}
+
+function quatMultiply(a: QuatTuple, b: QuatTuple): QuatTuple {
+  return [
+    a[0] * b[0] - a[1] * b[1] - a[2] * b[2] - a[3] * b[3],
+    a[0] * b[1] + a[1] * b[0] + a[2] * b[3] - a[3] * b[2],
+    a[0] * b[2] - a[1] * b[3] + a[2] * b[0] + a[3] * b[1],
+    a[0] * b[3] + a[1] * b[2] - a[2] * b[1] + a[3] * b[0],
+  ];
+}
+
+export function applyQuatToVec3(v: readonly [number, number, number], q: QuatTuple): Vec3Tuple {
+  const [w, qx, qy, qz] = q;
+  const tx = 2 * (qy * v[2] - qz * v[1]);
+  const ty = 2 * (qz * v[0] - qx * v[2]);
+  const tz = 2 * (qx * v[1] - qy * v[0]);
+  return [
+    v[0] + w * tx + (qy * tz - qz * ty),
+    v[1] + w * ty + (qz * tx - qx * tz),
+    v[2] + w * tz + (qx * ty - qy * tx),
+  ];
+}
+
+function unwrapAngleNear(angle: number, reference: number): number {
+  let diff = angle - reference;
+  while (diff > Math.PI) {
+    diff -= 2 * Math.PI;
+  }
+  while (diff <= -Math.PI) {
+    diff += 2 * Math.PI;
+  }
+  return reference + diff;
+}
+
+function wrappedAngleDiff(a: number, b: number): number {
+  let diff = a - b;
+  while (diff > Math.PI) {
+    diff -= 2 * Math.PI;
+  }
+  while (diff <= -Math.PI) {
+    diff += 2 * Math.PI;
+  }
+  return Math.abs(diff);
+}
+
+export function solveNominalRockerAngle(
+  pivot: readonly [number, number, number],
+  pushArm: readonly [number, number, number],
+  pushPoint: readonly [number, number, number],
+  rodLength: number,
+): number | null {
+  if (!Number.isFinite(rodLength) || rodLength <= 0) {
+    return null;
+  }
+  const rho = Math.hypot(pushArm[0], pushArm[1]);
+  const phi = Math.atan2(pushArm[1], pushArm[0]);
+  const ux = pushPoint[0] - pivot[0];
+  const uy = pushPoint[1] - pivot[1];
+  const uz = pushPoint[2] - (pivot[2] + pushArm[2]);
+  const a = Math.hypot(ux, uy);
+  const d2 = rodLength * rodLength - uz * uz;
+  if (!Number.isFinite(a) || !Number.isFinite(rho) || a < 1e-12 || rho < 1e-12 || d2 < 0) {
+    return null;
+  }
+  const c = (rho * rho + a * a - d2) / (2 * rho * a);
+  if (!Number.isFinite(c) || Math.abs(c) > 1 + 1e-9) {
+    return null;
+  }
+  const alpha = Math.atan2(uy, ux);
+  const base = alpha - phi;
+  const psi = Math.acos(Math.max(-1, Math.min(1, c)));
+  const c0 = base + psi;
+  const c1 = base - psi;
+  const angle = wrappedAngleDiff(c0, 0) <= wrappedAngleDiff(c1, 0)
+    ? unwrapAngleNear(c0, 0)
+    : unwrapAngleNear(c1, 0);
+  if (!Number.isFinite(angle)) {
+    return null;
+  }
+  return Math.abs(angle) < 1e-12 ? 0 : angle;
+}
+
 export function deriveAxleAssemblyPose(
   axle: Readonly<AxleMechanismSpecV1>,
   wheelRadius: number,
+  tieRodDeltaMm = 0,
+  camberShimDeg = 0,
 ): DerivedAxleAssemblyPose | null {
   if (!Number.isFinite(wheelRadius) || wheelRadius <= 0) return null;
-  if (!Number.isFinite(axle.tieRodLen) || axle.tieRodLen <= 0) return null;
+  const tieLenEff = axle.tieRodLen + (Number.isFinite(tieRodDeltaMm) ? tieRodDeltaMm : 0) * 0.001;
+  if (!Number.isFinite(tieLenEff) || tieLenEff <= 0) return null;
 
   const circleL = buildWishboneCircle(
     axle.lowerFrontInner,
@@ -641,10 +776,10 @@ export function deriveAxleAssemblyPose(
   const hubC1 = vDot(hubRelLocal, u2);
   const hubC2 = vDot(hubRelLocal, u3);
 
-  const spinLocal: Vec3Tuple = [0, 0, 1];
-  const axC0 = vDot(spinLocal, u1);
-  const axC1 = vDot(spinLocal, u2);
-  const axC2 = vDot(spinLocal, u3);
+  const pRelLocal = vSub(axle.rodOuterMount, axle.lowerBallJoint);
+  const pC0 = vDot(pRelLocal, u1);
+  const pC1 = vDot(pRelLocal, u2);
+  const pC2 = vDot(pRelLocal, u3);
 
   const evaluate = (thL: number, thU: number, phi: number) => {
     const bl = pointOnWishboneCircle(circleL, thL);
@@ -675,32 +810,29 @@ export function deriveAxleAssemblyPose(
       bl[1] + e1[1] * hubC0 + e2[1] * hubC1 + e3[1] * hubC2,
       bl[2] + e1[2] * hubC0 + e2[2] * hubC1 + e3[2] * hubC2,
     ];
-    const wheelAxis: Vec3Tuple = [
-      e1[0] * axC0 + e2[0] * axC1 + e3[0] * axC2,
-      e1[1] * axC0 + e2[1] * axC1 + e3[1] * axC2,
-      e1[2] * axC0 + e2[2] * axC1 + e3[2] * axC2,
-    ];
     const f0 = segLen - kingpinLen;
-    const f1 = vLen(vSub(bt, axle.tieRodInner)) - axle.tieRodLen;
+    const f1 = vLen(vSub(bt, axle.tieRodInner)) - tieLenEff;
     const f2 = hub[1] - wheelRadius;
-    return { f: [f0, f1, f2] as [number, number, number], hub, wheelAxis, bl, bu, bt };
+    return { f: [f0, f1, f2] as [number, number, number], hub, bl, bu, bt, e1, e2, e3 };
   };
 
   const initialPhis = [0, Math.PI, Math.PI / 2, -Math.PI / 2];
   const eps = 1e-7;
+  const degToRad = Math.PI / 180;
+  const radToDeg = 180 / Math.PI;
   for (const phi0 of initialPhis) {
     let thL = 0;
     let thU = 0;
     let phi = phi0;
     let failed = false;
-    for (let iter = 0; iter < 32; iter += 1) {
+    for (let iter = 0; iter < 36; iter += 1) {
       const cur = evaluate(thL, thU, phi);
       if (!cur) {
         failed = true;
         break;
       }
       const err = Math.hypot(cur.f[0], cur.f[1], cur.f[2]);
-      if (err < 1e-13) break;
+      if (err < 1e-14) break;
       const eL = evaluate(thL + eps, thU, phi);
       const eU = evaluate(thL, thU + eps, phi);
       const eP = evaluate(thL, thU, phi + eps);
@@ -727,21 +859,52 @@ export function deriveAxleAssemblyPose(
     if (failed) continue;
     const sol = evaluate(thL, thU, phi);
     if (!sol) continue;
+    const { e1, e2, e3 } = sol;
+    const rMat = [
+      [
+        e1[0] * u1[0] + e2[0] * u2[0] + e3[0] * u3[0],
+        e1[0] * u1[1] + e2[0] * u2[1] + e3[0] * u3[1],
+        e1[0] * u1[2] + e2[0] * u2[2] + e3[0] * u3[2],
+      ],
+      [
+        e1[1] * u1[0] + e2[1] * u2[0] + e3[1] * u3[0],
+        e1[1] * u1[1] + e2[1] * u2[1] + e3[1] * u3[1],
+        e1[1] * u1[2] + e2[1] * u2[2] + e3[1] * u3[2],
+      ],
+      [
+        e1[2] * u1[0] + e2[2] * u2[0] + e3[2] * u3[0],
+        e1[2] * u1[1] + e2[2] * u2[1] + e3[2] * u3[1],
+        e1[2] * u1[2] + e2[2] * u2[2] + e3[2] * u3[2],
+      ],
+    ] as const;
+    const baseQuat = quatFromRotationMatrix(rMat);
+    const wheelQuat = Number.isFinite(camberShimDeg) && camberShimDeg !== 0
+      ? quatMultiply(baseQuat, quatFromAxisAngle([1, 0, 0], camberShimDeg * degToRad))
+      : baseQuat;
+    const baseWheelAxis = applyQuatToVec3([0, 0, 1], baseQuat);
+    const wheelAxis = applyQuatToVec3([0, 0, 1], wheelQuat);
     if (
       Math.hypot(sol.f[0], sol.f[1], sol.f[2]) < 1e-9
-      && sol.wheelAxis[2] > 0.5
+      && baseWheelAxis[2] > 0.5
+      && wheelAxis[2] > 0.5
       && sol.hub[2] > circleL.center[2]
     ) {
-      const radToDeg = 180 / Math.PI;
-      const clampedY = Math.max(-1, Math.min(1, sol.wheelAxis[1]));
+      const rodOuterMountChassis: Vec3Tuple = [
+        sol.bl[0] + e1[0] * pC0 + e2[0] * pC1 + e3[0] * pC2,
+        sol.bl[1] + e1[1] * pC0 + e2[1] * pC1 + e3[1] * pC2,
+        sol.bl[2] + e1[2] * pC0 + e2[2] * pC1 + e3[2] * pC2,
+      ];
+      const clampedY = Math.max(-1, Math.min(1, wheelAxis[1]));
       return {
         hubCenter: sol.hub,
-        wheelAxis: sol.wheelAxis,
+        wheelAxis,
         lowerBallJointChassis: sol.bl,
         upperBallJointChassis: sol.bu,
         tieRodBallJointChassis: sol.bt,
+        rodOuterMountChassis,
+        uprightQuat: baseQuat,
         staticCamberDeg: -Math.asin(clampedY) * radToDeg,
-        staticToeDeg: Math.atan2(sol.wheelAxis[0], sol.wheelAxis[2]) * radToDeg,
+        staticToeDeg: Math.atan2(wheelAxis[0], wheelAxis[2]) * radToDeg,
       };
     }
   }

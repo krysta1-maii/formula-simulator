@@ -37,6 +37,7 @@ import {
   validateFeasibilityReport,
   validatePhysicsInit,
   validatePhysicsInput,
+  validatePiecewiseCurve,
   validatePlaybackRate,
   validatePlaybackState,
   validateReplayExportResult,
@@ -426,5 +427,45 @@ describe('L1 mathematical and structural well-posedness validation', () => {
       reset: false,
       words: makeTelemetrySampleWords(2),
     })).toMatchObject({ sampleCount: 2 });
+  });
+
+  it('aligns TS piecewise curve L1 bounds with Rust wire.rs (max keyframes, cycles > 0..256, freq 0..100)', () => {
+    const tooManyKeyframes = {
+      keyframes: Array.from({ length: 65 }, (_, i) => ({ x: i, y: 0 })),
+      segments: Array.from({ length: 64 }, () => ({ kind: 'linear' as const })),
+    };
+    expect(() => validatePiecewiseCurve(tooManyKeyframes)).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_CONFIG' }),
+    );
+
+    for (const badSeg of [
+      { kind: 'sawtooth' as const, cycles: 0 },
+      { kind: 'sawtooth' as const, cycles: -1 },
+      { kind: 'sawtooth' as const, cycles: 257 },
+      { kind: 'chirp' as const, freqStart: -0.1 },
+      { kind: 'chirp' as const, freqStart: 100.1 },
+      { kind: 'chirp' as const, freqEnd: 101 },
+    ]) {
+      expect(() =>
+        validatePiecewiseCurve({
+          keyframes: [{ x: 0, y: 0 }, { x: 1, y: 0 }],
+          segments: [badSeg],
+        }),
+      ).toThrowError(expect.objectContaining({ code: 'E_BAD_CONFIG' }));
+    }
+
+    expect(
+      validatePiecewiseCurve({
+        keyframes: [{ x: 0, y: 0 }, { x: 1, y: 0 }],
+        segments: [{ kind: 'sawtooth', amplitude: 5, cycles: 256 }],
+      }).segments[0]?.cycles,
+    ).toBe(256);
+
+    expect(
+      validatePiecewiseCurve({
+        keyframes: [{ x: 0, y: 0 }, { x: 1, y: 0 }],
+        segments: [{ kind: 'chirp', amplitude: 5, freqStart: 0, freqEnd: 100 }],
+      }).segments[0]?.freqEnd,
+    ).toBe(100);
   });
 });

@@ -19,15 +19,19 @@ import {
   ACTUATION_MODES,
   INBOARD_CARTRIDGE_TEMPLATES,
   TIRE_COMPOUNDS,
+  applyQuatToVec3,
   deriveAxleAssemblyPose,
+  solveNominalRockerAngle,
   type ActuationMode,
   type BoundaryConditionV1,
   type PhysicsInputV1,
+  type QuatTuple,
   type SetupV1,
   type TireCompound,
   type Vec3Tuple,
   type VehicleSpecV1,
 } from './schema';
+import { validatePhysicsInput } from './validation';
 
 export const EPISODE_BUNDLE_MAGIC = 'FS02' as const;
 export const EPISODE_BUNDLE_MAGIC_BYTES = Object.freeze([0x46, 0x53, 0x30, 0x32] as const);
@@ -362,8 +366,18 @@ export function compileTrackGeometrySnapshot(
   input: Readonly<PhysicsInputV1>,
   options?: { includeInputSnapshot?: boolean },
 ): TrackGeometrySnapshot {
-  const frontPose = deriveAxleAssemblyPose(input.vehicle.frontSuspension, input.vehicle.wheelRadius);
-  const rearPose = deriveAxleAssemblyPose(input.vehicle.rearSuspension, input.vehicle.wheelRadius);
+  const frontPose = deriveAxleAssemblyPose(
+    input.vehicle.frontSuspension,
+    input.vehicle.wheelRadius,
+    input.setup.tieRodDeltaMmF,
+    input.setup.camberShimDegF,
+  );
+  const rearPose = deriveAxleAssemblyPose(
+    input.vehicle.rearSuspension,
+    input.vehicle.wheelRadius,
+    input.setup.tieRodDeltaMmR,
+    input.setup.camberShimDegR,
+  );
   if (!frontPose || !rearPose) {
     throw new ProtocolException(
       'E_INFEASIBLE',
@@ -401,7 +415,6 @@ export function compileTrackGeometrySnapshot(
     const boxZ = axleSpec.cartridge.boxZ;
     const rodDeltaM = (front ? input.setup.rodLengthDeltaMmF : input.setup.rodLengthDeltaMmR) * 0.001;
     const tieDeltaM = (front ? input.setup.tieRodDeltaMmF : input.setup.tieRodDeltaMmR) * 0.001;
-    const camberShimDeg = front ? input.setup.camberShimDegF : input.setup.camberShimDegR;
 
     const rodLength = axleSpec.rodLength + rodDeltaM;
     const tieRodLength = axleSpec.tieRodLen + tieDeltaM;
@@ -409,6 +422,34 @@ export function compileTrackGeometrySnapshot(
       throw new ProtocolException(
         'E_INFEASIBLE',
         'Turnbuckle adjustment produces non-positive rodLength or tieRodLength',
+      );
+    }
+
+    const restCenter: Vec3Tuple = [pose.hubCenter[0], pose.hubCenter[1], zSign * pose.hubCenter[2]];
+    const q = pose.uprightQuat;
+    const restQuat: QuatTuple = zSign < 0 ? [q[0], -q[1], -q[2], q[3]] : q;
+    const localPush: Vec3Tuple = [
+      axleSpec.rodOuterMount[0],
+      axleSpec.rodOuterMount[1],
+      zSign * axleSpec.rodOuterMount[2],
+    ];
+    const rotatedPush = applyQuatToVec3(localPush, restQuat);
+    const p0Body: Vec3Tuple = [
+      rotatedPush[0] + restCenter[0],
+      rotatedPush[1] + restCenter[1],
+      rotatedPush[2] + restCenter[2],
+    ];
+    const rockerPivot: Vec3Tuple = [boxX, boxY, zSign * boxZ];
+    const rockerBaseAngleRad = solveNominalRockerAngle(
+      rockerPivot,
+      tmpl.pushArm,
+      p0Body,
+      axleSpec.rodLength,
+    );
+    if (rockerBaseAngleRad === null) {
+      throw new ProtocolException(
+        'E_INFEASIBLE',
+        'Rocker cannot assemble for specified rodLength and cartridge position',
       );
     }
 
@@ -421,7 +462,7 @@ export function compileTrackGeometrySnapshot(
       upperFrontInner: [axleSpec.upperFrontInner[0], axleSpec.upperFrontInner[1], zSign * axleSpec.upperFrontInner[2]],
       upperRearInner: [axleSpec.upperRearInner[0], axleSpec.upperRearInner[1], zSign * axleSpec.upperRearInner[2]],
       tieRodInner: [axleSpec.tieRodInner[0], axleSpec.tieRodInner[1], zSign * axleSpec.tieRodInner[2]],
-      rockerPivot: [boxX, boxY, zSign * boxZ],
+      rockerPivot,
       damperInner: [
         boxX + tmpl.damperInnerOffset[0],
         boxY + tmpl.damperInnerOffset[1],
@@ -436,10 +477,10 @@ export function compileTrackGeometrySnapshot(
       rockerPushArm: [tmpl.pushArm[0], tmpl.pushArm[1], tmpl.pushArm[2]],
       rockerDamperArm: [tmpl.damperArm[0], tmpl.damperArm[1], tmpl.damperArm[2]],
       rockerArbArm: [tmpl.arbArm[0], tmpl.arbArm[1], tmpl.arbArm[2]],
-      rockerBaseAngleRad: 0,
+      rockerBaseAngleRad,
       rockerGainRadPerM: tmpl.nominalRockerGainRadPerM,
-      restHubCenter: [pose.hubCenter[0], pose.hubCenter[1], zSign * pose.hubCenter[2]],
-      staticCamberRad: zSign * (pose.staticCamberDeg + camberShimDeg) * DEG_TO_RAD,
+      restHubCenter: restCenter,
+      staticCamberRad: zSign * pose.staticCamberDeg * DEG_TO_RAD,
       staticToeRad: zSign * pose.staticToeDeg * DEG_TO_RAD,
       rodLength,
       tieRodLength,
@@ -471,17 +512,25 @@ export function compileTrackGeometrySnapshot(
     const arbBarY = boxY + tmpl.arbBarOffsetXY[1];
     const arbArmZ = Math.min(boxZ, Math.max(0.035, boxZ - tmpl.arbArmInset));
     const arbLinkZSpan = boxZ - arbArmZ;
-    const rockerArbTipX = boxX + tmpl.arbArm[0];
-    const rockerArbTipY = boxY + tmpl.arbArm[1];
+    const sBase = Math.sin(leftCorner.rockerBaseAngleRad);
+    const cBase = Math.cos(leftCorner.rockerBaseAngleRad);
+    const rockerArbTipX = boxX + tmpl.arbArm[0] * cBase - tmpl.arbArm[1] * sBase;
+    const rockerArbTipY = boxY + tmpl.arbArm[0] * sBase + tmpl.arbArm[1] * cBase;
     const bladeTipX = arbBarX + Math.cos(ARB_REST_ANGLE_RAD) * tmpl.arbArmLength;
     const bladeTipY = arbBarY + Math.sin(ARB_REST_ANGLE_RAD) * tmpl.arbArmLength;
     const arbPlanarLinkLength = Math.hypot(rockerArbTipX - bladeTipX, rockerArbTipY - bladeTipY);
 
-    const mid = (c: CompiledCornerHardpointsV1): Vec3Tuple => [
-      0.5 * (c.damperInner[0] + c.rockerPivot[0] + c.rockerDamperArm[0]),
-      0.5 * (c.damperInner[1] + c.rockerPivot[1] + c.rockerDamperArm[1]),
-      0.5 * (c.damperInner[2] + c.rockerPivot[2] + c.rockerDamperArm[2]),
-    ];
+    const mid = (c: CompiledCornerHardpointsV1): Vec3Tuple => {
+      const sb = Math.sin(c.rockerBaseAngleRad);
+      const cb = Math.cos(c.rockerBaseAngleRad);
+      const damX = c.rockerDamperArm[0] * cb - c.rockerDamperArm[1] * sb;
+      const damY = c.rockerDamperArm[0] * sb + c.rockerDamperArm[1] * cb;
+      return [
+        0.5 * (c.damperInner[0] + c.rockerPivot[0] + damX),
+        0.5 * (c.damperInner[1] + c.rockerPivot[1] + damY),
+        0.5 * (c.damperInner[2] + c.rockerPivot[2] + c.rockerDamperArm[2]),
+      ];
+    };
 
     return {
       axle,
@@ -1472,16 +1521,7 @@ export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedR
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header sampleHz must be 100');
   }
   assertSafeNonNegInt(rec.seed, 'replayHeader.seed');
-  const inputRec = assertRecord(rec.input, 'replayHeader.input', 'E_REPLAY_INCOMPATIBLE');
-  assertRecord(inputRec.vehicle, 'replayHeader.input.vehicle', 'E_REPLAY_INCOMPATIBLE');
-  assertRecord(inputRec.setup, 'replayHeader.input.setup', 'E_REPLAY_INCOMPATIBLE');
-  assertRecord(inputRec.boundary, 'replayHeader.input.boundary', 'E_REPLAY_INCOMPATIBLE');
-  if (!Object.prototype.hasOwnProperty.call(inputRec, 'excitation')) {
-    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header input.excitation required');
-  }
-  if (inputRec.excitation !== null) {
-    assertRecord(inputRec.excitation, 'replayHeader.input.excitation', 'E_REPLAY_INCOMPATIBLE');
-  }
+  validatePhysicsInput(rec.input, 'replayHeader.input', 'E_REPLAY_INCOMPATIBLE');
   if (typeof rec.inputHash !== 'string' || !/^[0-9a-f]{64}$/.test(rec.inputHash)) {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header inputHash must be SHA-256 hex');
   }

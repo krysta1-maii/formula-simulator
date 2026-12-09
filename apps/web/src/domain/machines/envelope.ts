@@ -37,6 +37,7 @@ export const EXCITATION_ENVELOPE_LIMITS = Object.freeze({
   maxTimeSpanS: 60,
   maxDurationS: 60,
   maxDecayTailS: 5.0,
+  minCycles: 0.5,
   maxCycles: 256,
   maxFreq: 100,
   roadMm: Object.freeze([-100, 100] as const),
@@ -250,22 +251,82 @@ function clampPiecewiseCurveToEnvelope(
   const maxAmplitude = Math.max(Math.abs(yRange[0]), Math.abs(yRange[1]));
   const ampRange: NumericRangeTuple = [-maxAmplitude, maxAmplitude];
   const rawKeyframes = curve.keyframes.slice(0, EXCITATION_ENVELOPE_LIMITS.maxKeyframes);
-  const lastRawX = rawKeyframes.length > 0 ? rawKeyframes[rawKeyframes.length - 1]!.x : 0;
-  const xScale = Number.isFinite(lastRawX) && lastRawX > span && lastRawX > 0 ? span / lastRawX : 1;
-  const keyframes = rawKeyframes.map((kf): CurveKeyframeV1 => {
-    const scaledX = Number.isFinite(kf.x) ? Math.max(0, Math.min(span, kf.x * xScale)) : kf.x;
-    return {
-      x: scaledX === 0 ? 0 : scaledX,
-      y: clampFinite(kf.y, yRange),
-    };
-  });
+  let keyframes: CurveKeyframeV1[];
+  if (rawKeyframes.length >= 2) {
+    const firstX = rawKeyframes[0]!.x;
+    const lastX = rawKeyframes[rawKeyframes.length - 1]!.x;
+    const allFinite = rawKeyframes.every((kf) => Number.isFinite(kf.x));
+    if (allFinite && lastX > firstX) {
+      const shift = firstX < 0 ? -firstX : 0;
+      const shiftedLast = lastX + shift;
+      const scale = shiftedLast > span && shiftedLast > 0 ? span / shiftedLast : 1;
+      keyframes = rawKeyframes.map((kf): CurveKeyframeV1 => {
+        const mapped = Math.max(0, Math.min(span, (kf.x + shift) * scale));
+        return {
+          x: mapped === 0 ? 0 : mapped,
+          y: clampFinite(kf.y, yRange),
+        };
+      });
+      const minGap = Math.min(1e-9, span / Math.max(2, keyframes.length * 4));
+      let strictlyIncreasing = true;
+      for (let i = 1; i < keyframes.length; i += 1) {
+        if (keyframes[i]!.x <= keyframes[i - 1]!.x) {
+          strictlyIncreasing = false;
+          break;
+        }
+      }
+      if (!strictlyIncreasing) {
+        const n = keyframes.length;
+        for (let i = 1; i < n; i += 1) {
+          const maxAllowed = span - (n - 1 - i) * minGap;
+          if (keyframes[i]!.x <= keyframes[i - 1]!.x) {
+            keyframes[i] = {
+              x: Math.min(maxAllowed, keyframes[i - 1]!.x + minGap),
+              y: keyframes[i]!.y,
+            };
+          }
+        }
+        let stillNonIncreasing = false;
+        for (let i = 1; i < n; i += 1) {
+          if (keyframes[i]!.x <= keyframes[i - 1]!.x) {
+            stillNonIncreasing = true;
+            break;
+          }
+        }
+        if (stillNonIncreasing) {
+          keyframes = keyframes.map((kf, idx): CurveKeyframeV1 => ({
+            x: idx === 0 ? 0 : (span * idx) / (n - 1),
+            y: kf.y,
+          }));
+        }
+      }
+    } else {
+      keyframes = rawKeyframes.map((kf): CurveKeyframeV1 => ({
+        x: kf.x === 0 ? 0 : kf.x,
+        y: clampFinite(kf.y, yRange),
+      }));
+    }
+  } else {
+    keyframes = rawKeyframes.map((kf): CurveKeyframeV1 => {
+      const clampedX = Number.isFinite(kf.x) ? Math.max(0, Math.min(span, kf.x)) : kf.x;
+      return {
+        x: clampedX === 0 ? 0 : clampedX,
+        y: clampFinite(kf.y, yRange),
+      };
+    });
+  }
   const segments = curve.segments
     .slice(0, Math.max(0, keyframes.length - 1))
     .map((seg): CurveSegmentV1 => ({
       kind: seg.kind,
       ...(seg.amplitude !== undefined ? { amplitude: clampFinite(seg.amplitude, ampRange) } : {}),
       ...(seg.cycles !== undefined
-        ? { cycles: clampFinite(seg.cycles, [0, EXCITATION_ENVELOPE_LIMITS.maxCycles]) }
+        ? {
+            cycles: clampFinite(seg.cycles, [
+              EXCITATION_ENVELOPE_LIMITS.minCycles,
+              EXCITATION_ENVELOPE_LIMITS.maxCycles,
+            ]),
+          }
         : {}),
       ...(seg.freqStart !== undefined
         ? { freqStart: clampFinite(seg.freqStart, [0, EXCITATION_ENVELOPE_LIMITS.maxFreq]) }

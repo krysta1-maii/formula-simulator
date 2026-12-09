@@ -356,7 +356,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       this.activeEpisode.controller.abort();
       return;
     }
-    if (episodeEpoch > this.latestRequestedEpisodeEpoch) {
+    if (episodeEpoch >= this.latestRequestedEpisodeEpoch) {
       this.rememberEpoch(this.preCancelledEpisodeEpochs, episodeEpoch);
     }
   }
@@ -488,10 +488,11 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   ): Promise<EpisodeSolveComplete | EpisodeCancelAck> {
     const solveReq = validateEpisodeSolveRequest(request.payload);
     const requestId = requiredRequestId(request);
-    if (
-      solveReq.episodeEpoch < this.latestRequestedEpisodeEpoch
-      || this.preCancelledEpisodeEpochs.delete(solveReq.episodeEpoch)
-    ) {
+    const preCancelled = this.preCancelledEpisodeEpochs.delete(solveReq.episodeEpoch);
+    if (solveReq.episodeEpoch < this.latestRequestedEpisodeEpoch || preCancelled) {
+      if (preCancelled) {
+        this.rememberEpoch(this.abortedActiveEpisodeEpochs, solveReq.episodeEpoch);
+      }
       return Promise.resolve({ episodeEpoch: solveReq.episodeEpoch, cancelled: true });
     }
     if (solveReq.episodeEpoch > this.latestRequestedEpisodeEpoch) {
@@ -620,7 +621,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     if (wasAbortedActive) {
       return { episodeEpoch: cancelReq.episodeEpoch, cancelled: true };
     }
-    if (cancelReq.episodeEpoch > this.latestRequestedEpisodeEpoch) {
+    if (cancelReq.episodeEpoch >= this.latestRequestedEpisodeEpoch) {
       this.rememberEpoch(this.preCancelledEpisodeEpochs, cancelReq.episodeEpoch);
     }
     return { episodeEpoch: cancelReq.episodeEpoch, cancelled: false };

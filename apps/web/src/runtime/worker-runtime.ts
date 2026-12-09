@@ -190,7 +190,12 @@ export class PhysicsWorkerRuntime {
     try {
       const envelope = validateWorkerEnvelope(value);
       const candidate = value as WorkerRequest;
-      if (envelope.sessionId !== this.sessionId || envelope.epoch !== this.epoch || envelope.seq <= this.inputSeq) {
+      if (
+        envelope.sessionId !== this.sessionId
+        || envelope.epoch !== this.epoch
+        || envelope.seq <= this.inputSeq
+        || (envelope.requestId !== null && this.responses.has(envelope.requestId))
+      ) {
         return;
       }
       if (candidate.type !== 'episodeCancel' && candidate.type !== 'episodeSolve') return;

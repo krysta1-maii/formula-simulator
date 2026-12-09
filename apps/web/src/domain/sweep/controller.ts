@@ -63,7 +63,8 @@ export interface SweepControllerHost {
   readonly getPhysicsInput: () => PhysicsInputV1;
   readonly getStepHz?: () => StepHz;
   readonly getSeed?: () => number;
-  readonly applySetupPatch: (patch: Partial<SetupV1>) => Promise<void> | void;
+  readonly isReadonly?: () => boolean;
+  readonly applySetupPatch: (patch: Partial<SetupV1>) => Promise<boolean | void> | boolean | void;
   readonly showToast: (msg: string, durationMs?: number) => void;
 }
 
@@ -486,6 +487,7 @@ export function createSweepController(
     const prevRun = activeRunId();
     if (prevRun) {
       await cancelSweep();
+      if (disposed) return null;
     }
 
     runSeq += 1;
@@ -542,17 +544,25 @@ export function createSweepController(
     };
 
     const useNative = canUseNativeSweep();
-    const runnerPromise = useNative
-      ? (() => {
-          const nr = ensureNativeRunner()!;
-          activeRunBackend = 'native';
-          return nr.startSweep(request, sink);
-        })()
-      : (() => {
-          const p = ensurePool();
-          activeRunBackend = 'pool';
-          return p.startSweep(request, sink);
-        })();
+    let runnerPromise: Promise<SweepResult>;
+    try {
+      runnerPromise = useNative
+        ? (() => {
+            const nr = ensureNativeRunner();
+            if (!nr) {
+              throw new ProtocolException('E_UNSUPPORTED', 'Native sweep runner is unavailable');
+            }
+            activeRunBackend = 'native';
+            return nr.startSweep(request, sink);
+          })()
+        : (() => {
+            const p = ensurePool();
+            activeRunBackend = 'pool';
+            return p.startSweep(request, sink);
+          })();
+    } catch (syncErr) {
+      runnerPromise = Promise.reject(syncErr);
+    }
 
     const wrapped = runnerPromise
       .then((result) => {
@@ -634,7 +644,7 @@ export function createSweepController(
   }
 
   async function applyCell(ix: number, iy: number): Promise<SweepApplySummary | null> {
-    if (!lastCompleted || applyingCell()) return null;
+    if (!lastCompleted || applyingCell() || host.isReadonly?.()) return null;
     if (stale()) {
       const msg = 'E_STALE_REVISION: 当前调校或工况已变更，请重新运行扫掠后再应用格点';
       setStaleError(msg);
@@ -659,7 +669,8 @@ export function createSweepController(
         [xKey]: xValue,
         [yKey]: yValue,
       };
-      await host.applySetupPatch(patch);
+      const applyResult = await host.applySetupPatch(patch);
+      if (applyResult === false) return null;
       const cellMetrics = result.metrics.map((series) => series.values[cellIndex]!);
       const summary: SweepApplySummary = {
         runId: result.runId,

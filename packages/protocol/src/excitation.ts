@@ -51,6 +51,10 @@ export interface ExcitationFunctionsV1 {
   driver: DriverInputChannelV1 | null;
 }
 
+export const MAX_CURVE_KEYFRAMES = 64 as const;
+export const MAX_SEGMENT_CYCLES = 256 as const;
+export const MAX_SEGMENT_FREQ = 100 as const;
+
 export const EXCITATION_FUNCTIONS_V1_FIELDS = [
   'domain',
   'span',

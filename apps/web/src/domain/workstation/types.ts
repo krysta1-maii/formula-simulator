@@ -175,6 +175,10 @@ export interface PlaybackController {
   readonly loop: Accessor<boolean>;
   readonly rate: Accessor<PlaybackRate>;
   readonly focusTrackId: Accessor<string | null>;
+  readonly focusedTrackDurationS: Accessor<number>;
+  readonly focusedTrackActiveDurationS: Accessor<number>;
+  readonly focusedTrackSampleCount: Accessor<number>;
+  readonly isCursorPastFocusedTrackEnd: Accessor<boolean>;
   readonly suspended: Accessor<boolean>;
 
   isStartAligned(): boolean;

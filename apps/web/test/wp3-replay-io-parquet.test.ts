@@ -1,18 +1,55 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CACHE_BYPASS_REQUEST_TYPES,
+  CAMERA_ANCHOR_SPECS,
+  CORE_FRAME_OFFSETS,
   EPISODE_REPLAY_MAX_SAMPLES,
+  FRAME_PAIR_WORD_COUNT,
+  FS01_REPLAY_CONTRACT_ID,
+  FS01_REPLAY_FORMAT_MAJOR,
+  FS01_REPLAY_FORMAT_MINOR,
   FS01_REPLAY_MAGIC_BYTES,
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
   GZIP_MAGIC_BYTES,
   ProtocolException,
+  TELEMETRY_SAMPLE_V6_OFFSETS,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  WORKER_PROTOCOL,
+  compileTrackGeometrySnapshot,
+  createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
   detectReplayContainerFormat,
+  encodeEpisodeBundle,
+  encodeReplayContainer,
   validateEpisodeExportReplayRequest,
+  type CameraAnchorId,
+  type EpisodeBundleV2,
+  type EpisodeSolveRequest,
+  type PhysicsInputV1,
+  type ReplayExportResult,
+  type StaticFeatures,
+  type WorkerEndpoint,
 } from '@fs01/protocol';
+import { makeStaticFeatures } from '../../../packages/protocol/test/fixtures';
+import type { RendererEngine } from '@fs01/renderer';
+import { createWorkstationStore } from '../src/app/composition/workstation';
+import type { StorageLike } from '../src/domain/persistence/storage';
+import type { NativeSweepRunner } from '../src/domain/ports/native-sweep';
 import { createReplayIoController } from '../src/domain/replay/controller';
 import { createSweepController } from '../src/domain/sweep/controller';
-import type { NativeSweepRunner } from '../src/domain/ports/native-sweep';
+import {
+  BUILTIN_EXCITATION_PRESETS,
+  BUILTIN_VEHICLE_PRESETS,
+  deleteExcitationPreset,
+  deleteVehiclePreset,
+  exportExcitationPresetJson,
+  exportVehiclePresetJson,
+  importExcitationPresetJson,
+  importVehiclePresetJson,
+  saveExcitationPreset,
+  saveVehiclePreset,
+} from '../src/domain/workstation';
+import { createEpisodeWorkerClient } from '../src/runtime/episode-client';
 
 describe('WP-3 domain contract: FS01RPL6 replay I/O guards & Parquet export guards', () => {
   it('enforces FS01RPL6 container detection, 6001-sample cap, and cache-bypass request types', () => {
@@ -109,5 +146,587 @@ describe('WP-3 domain contract: FS01RPL6 replay I/O guards & Parquet export guar
     );
     await expect(sweepCtrl.exportParquet()).rejects.toThrow(ProtocolException);
     await sweepCtrl.dispose();
+  });
+});
+
+function makeValidFs01ReplayContainer(input: PhysicsInputV1, loadBase: number): {
+  rawBytes: Uint8Array;
+  bundle: EpisodeBundleV2;
+} {
+  const sampleCount = 15;
+  const framesF64 = new Float64Array(sampleCount * FRAME_PAIR_WORD_COUNT);
+  const telemetryF64 = new Float64Array(sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+  for (let i = 0; i < sampleCount; i += 1) {
+    framesF64[i * FRAME_PAIR_WORD_COUNT + CORE_FRAME_OFFSETS.frame_seq] = i + 1;
+    framesF64[i * FRAME_PAIR_WORD_COUNT + CORE_FRAME_OFFSETS.sim_time] = i * 0.01;
+    framesF64[i * FRAME_PAIR_WORD_COUNT + CORE_FRAME_OFFSETS.body_quat] = 1;
+    telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = i + 1;
+    telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.t] = i * 0.01;
+    telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.loads] = loadBase + i;
+  }
+  const geometrySnapshot = compileTrackGeometrySnapshot(input, { includeInputSnapshot: true });
+  const fs02Buffer = encodeEpisodeBundle({
+    episodeEpoch: 1,
+    mode: 'dynamic',
+    sourceKind: 'imported-file',
+    stepHz: 500,
+    tracks: [
+      {
+        id: 'imported-track',
+        label: 'Imported Track',
+        sampleCount,
+        terminationKind: 'settled',
+        settlingTimeS: 0.1,
+        activeExcitationDurationS: 0.08,
+        totalDurationS: 0.14,
+        truncatedDistanceM: null,
+        divergedAtSample: null,
+        failureReason: null,
+        geometrySnapshot,
+        staticFeatures: null,
+        summary: null,
+        framesF64,
+        telemetryF64,
+      },
+    ],
+  });
+  const containerBuf = encodeReplayContainer(
+    {
+      formatMajor: FS01_REPLAY_FORMAT_MAJOR,
+      formatMinor: FS01_REPLAY_FORMAT_MINOR,
+      contract: FS01_REPLAY_CONTRACT_ID,
+      appVersion: '0.11.0',
+      createdAt: '2026-12-09T00:00:00.000Z',
+      stepHz: 500,
+      sampleHz: 100,
+      seed: 0,
+      input,
+      inputHash: 'b'.repeat(64),
+      terminationKind: 'settled',
+      activeExcitationDurationS: 0.08,
+      totalDurationS: 0.14,
+      settlingTimeS: 0.1,
+      sampleCount,
+      thermalModel: 'brake-disc-v1',
+      initialTrim: null,
+      staticFeatures: null,
+      summary: null,
+    },
+    fs02Buffer,
+  );
+  const bundle: EpisodeBundleV2 = {
+    version: 2,
+    episodeEpoch: 1,
+    mode: 'dynamic',
+    sourceKind: 'imported-file',
+    stepHz: 500,
+    sampleHz: 100,
+    frameStride: 174,
+    telemetryStride: 84,
+    buffer: fs02Buffer,
+    byteOffset: 0,
+    byteLength: fs02Buffer.byteLength,
+    tracks: [
+      {
+        id: 'imported-track',
+        label: 'Imported Track',
+        sampleCount,
+        terminationKind: 'settled',
+        settlingTimeS: 0.1,
+        activeExcitationDurationS: 0.08,
+        totalDurationS: 0.14,
+        truncatedDistanceM: null,
+        divergedAtSample: null,
+        failureReason: null,
+        geometrySnapshot,
+        staticFeatures: null,
+        summary: null,
+        framesF64,
+        telemetryF64,
+      },
+    ],
+  };
+  return { rawBytes: new Uint8Array(containerBuf), bundle };
+}
+
+function makeStaticFeaturesFixture(heaveHz: number, frontWeightPct: number): StaticFeatures {
+  const base = makeStaticFeatures();
+  return {
+    ...base,
+    frontWeightPct,
+    frequencies: {
+      ...base.frequencies,
+      heave: heaveHz,
+    },
+  };
+}
+
+describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_STALE_REVISION)', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.();
+    }
+    vi.unstubAllGlobals();
+  });
+
+  it('IO-03 / V-P1-09: poster and replay/CSV export read committed focus track snapshot and re-export imported bytes directly', async () => {
+    const posterTexts: string[] = [];
+    const mockCanvas = {
+      width: 1280,
+      height: 720,
+      getContext() {
+        const grad = { addColorStop() {} };
+        return {
+          fillStyle: '',
+          strokeStyle: '',
+          lineWidth: 1,
+          font: '',
+          textBaseline: 'alphabetic',
+          createLinearGradient: () => grad,
+          createRadialGradient: () => grad,
+          fillRect() {},
+          drawImage() {},
+          beginPath() {},
+          moveTo() {},
+          arcTo() {},
+          closePath() {},
+          fill() {},
+          stroke() {},
+          save() {},
+          restore() {},
+          clip() {},
+          fillText(text: string) {
+            posterTexts.push(text);
+          },
+        };
+      },
+      toBlob(cb: (blob: Blob | null) => void) {
+        cb(new Blob([new Uint8Array([137, 80, 78, 71])], { type: 'image/png' }));
+      },
+    };
+    vi.stubGlobal('document', { createElement: () => mockCanvas });
+
+    const exportReplaySpy = vi.fn(async (req): Promise<ReplayExportResult> => ({
+      format: req.format,
+      compression: req.compression,
+      mimeType: 'application/octet-stream',
+      suggestedFileName: 'exported.fs01replay',
+      byteLength: 12,
+      sampleCount: 10,
+      inputHash: 'c'.repeat(64),
+      data: new Uint8Array([...FS01_REPLAY_MAGIC_BYTES, 9, 9, 9, 9]).buffer,
+    }));
+
+    const importedInput = createDefaultPhysicsInputV1();
+    importedInput.setup.aeroLevel = 33;
+    importedInput.setup.torsionRateF = 2321;
+    const { rawBytes: importedRawBytes, bundle: importedBundle } = makeValidFs01ReplayContainer(
+      importedInput,
+      4444,
+    );
+
+    let allowFeasible = true;
+    const store = createWorkstationStore({
+      storage: null,
+      evaluateFeasibility: (req) => ({
+        feasible: allowFeasible,
+        violations: allowFeasible
+          ? []
+          : [{ id: 'trim.bad', margin: 1, unit: 'G', message: 'infeasible', involvedPaths: ['boundary.targetLatG'] }],
+        slices: req.parameterRanges.map((r) => ({
+          path: r.path,
+          intervals: allowFeasible ? [[r.min, r.max]] : [],
+          bestApproachValue: r.min,
+          minViolationMargin: allowFeasible ? 0 : 1,
+        })),
+      }),
+      episodeSolver: {
+        backendKind: 'custom',
+        solve: async (req: EpisodeSolveRequest) => ({
+          episodeEpoch: req.episodeEpoch,
+          cancelled: false,
+          status: 'ready',
+          bundle: {
+            version: 2,
+            episodeEpoch: req.episodeEpoch,
+            mode: 'dynamic',
+            sourceKind: 'live-experiment',
+            stepHz: 500,
+            sampleHz: 100,
+            frameStride: 174,
+            telemetryStride: 84,
+            buffer: new ArrayBuffer(64),
+            byteOffset: 0,
+            byteLength: 64,
+            tracks: req.tracks.map((tr, idx) => {
+              const count = 20;
+              const framesF64 = new Float64Array(count * FRAME_PAIR_WORD_COUNT);
+              const telemetryF64 = new Float64Array(count * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+              for (let i = 0; i < count; i += 1) {
+                framesF64[i * FRAME_PAIR_WORD_COUNT + CORE_FRAME_OFFSETS.body_quat] = 1;
+                telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.t] = i * 0.01;
+                telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.loads] =
+                  (idx + 1) * 1000 + i;
+              }
+              const trackInput: PhysicsInputV1 = {
+                vehicle: tr.vehicle,
+                setup: tr.setup,
+                boundary: req.boundary,
+                excitation: req.excitation,
+              };
+              return {
+                id: tr.id,
+                label: tr.label,
+                sampleCount: count,
+                terminationKind: 'settled',
+                settlingTimeS: 0.1,
+                activeExcitationDurationS: 0.1,
+                totalDurationS: 0.19,
+                truncatedDistanceM: null,
+                divergedAtSample: null,
+                failureReason: null,
+                geometrySnapshot: compileTrackGeometrySnapshot(trackInput, { includeInputSnapshot: true }),
+                staticFeatures: makeStaticFeaturesFixture(3.1 + idx * 0.9, idx === 0 ? 45.5 : 49.2),
+                summary: null,
+                framesF64,
+                telemetryF64,
+              };
+            }),
+          },
+        }),
+        cancel: async (e) => ({ episodeEpoch: e, cancelled: true }),
+        decodeReplay: async () => ({
+          episodeEpoch: 1,
+          status: 'ready',
+          bundle: importedBundle,
+        }),
+        exportReplay: exportReplaySpy,
+      },
+      rendererFactory: async () =>
+        ({
+          cameraController: { setDragging: vi.fn(), orbitBy: vi.fn(), panBy: vi.fn(), zoomAt: vi.fn() },
+          getActiveBackend: () => 'webgpu',
+          setRenderBackend: vi.fn(async () => 'webgpu'),
+          driveToAnchor: vi.fn(),
+          setCameraProjection: vi.fn(),
+          resolveCameraAnchorPose: (id: CameraAnchorId) => {
+            const spec = CAMERA_ANCHOR_SPECS[id];
+            return {
+              theta: spec.theta,
+              phi: spec.phi,
+              zoom: spec.zoom,
+              target: [spec.target[0], spec.target[1], spec.target[2]],
+              projection: spec.projection,
+            };
+          },
+          getCameraPoseSnapshot: () => createDefaultCameraPoseSnapshot(),
+          onCameraPoseChange: () => () => {},
+          resetCamera: vi.fn(),
+          setSceneOverlays: vi.fn(),
+          setDisplayPreferences: vi.fn(),
+          setTrackGeometry: vi.fn(),
+          hoverSubsystem: () => null,
+          pickSubsystem: () => null,
+          getPickingStats: () => ({ obbCount: 17, subsystemCount: 11, raycasterCalls: 0 }),
+          getGraphicsTelemetry: () => ({
+            backend: 'webgpu',
+            adapterName: 'Test GPU',
+            adapterVendor: '',
+            adapterArchitecture: '',
+            maxTextureDimension2D: 8192,
+            effectiveRenderWidth: 800,
+            effectiveRenderHeight: 500,
+            effectiveRenderScalePct: 100,
+            clampedByHardwareLimit: false,
+            shadowResolution: 1024,
+            geometryTier: 'high',
+            antiAliasing: 'smaa',
+            gtaoTier: 'medium',
+            bloomIntensity: 0.3,
+            fpsCap: 'uncapped',
+            targetFrameIntervalMs: 0,
+            fps: 60,
+            cpuFrameMs: 1,
+            gpuFrameMs: null,
+          }),
+          getStats: () => ({ drawCalls: 24, mainSceneDrawCalls: 24, triangles: 1000, cpuFrameMs: 1 }),
+          resize: vi.fn(),
+          renderFrame: vi.fn(),
+          captureFrameCanvas: async () => ({ width: 1280, height: 720 } as unknown as HTMLCanvasElement),
+          dispose: vi.fn(),
+        }) as unknown as RendererEngine,
+      autoStart: false,
+    });
+    cleanups.push(() => store.dispose());
+
+    await store.bootWorker();
+    await store.viewport.mountViewport({
+      clientWidth: 800,
+      clientHeight: 500,
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 800, height: 500 }),
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    } as unknown as HTMLElement);
+
+    const presetA = BUILTIN_VEHICLE_PRESETS[0]!;
+    const presetB = BUILTIN_VEHICLE_PRESETS[2]!;
+    store.oscilloscopeStack.setComparePresetIds([presetA.id, presetB.id]);
+    await vi.waitFor(() => expect(store.physics.tracks().length).toBe(2));
+    store.playback.setFocusTrack(presetB.id);
+
+    allowFeasible = false;
+    store.physics.patchSetup({ aeroLevel: 12 });
+    expect(store.physics.suspended()).toBe(true);
+
+    posterTexts.length = 0;
+    await store.exportPoster({ download: false });
+    const joinedPoster = posterTexts.join(' | ');
+    expect(joinedPoster).toContain(presetB.setup.tireCompound);
+    expect(joinedPoster).toContain('FREQ H/R/P 4.00/');
+    expect(joinedPoster).toContain('AERO 95%');
+    expect(joinedPoster).not.toContain('AERO 12%');
+
+    await store.oscilloscopeStack.exportReplayFile('fs01replay', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(1);
+    expect(exportReplaySpy.mock.calls[0]![0].input.setup.aeroLevel).toBe(presetB.setup.aeroLevel);
+    expect(exportReplaySpy.mock.calls[0]![0].input.setup.tireCompound).toBe(presetB.setup.tireCompound);
+
+    const csvLive = await store.oscilloscopeStack.exportReplayFile('csv', 'none', false);
+    const csvText = new TextDecoder().decode(csvLive.data);
+    expect(csvText).toContain(',2000,');
+    expect(exportReplaySpy).toHaveBeenCalledTimes(1);
+
+    allowFeasible = true;
+    await store.oscilloscopeStack.importReplayFile(importedRawBytes, 'external.fs01replay');
+    expect(store.physics.sourceKind()).toBe('imported-file');
+
+    const reExportRaw = await store.oscilloscopeStack.exportReplayFile('fs01replay', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(1);
+    expect(new Uint8Array(reExportRaw.data)).toEqual(importedRawBytes);
+
+    const reExportCsv = await store.oscilloscopeStack.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(1);
+    expect(new TextDecoder().decode(reExportCsv.data)).toContain(',4444,');
+  });
+
+  it('IO-04: propagates persisted=false when storage throws or is null across vehicle and excitation presets', () => {
+    const throwingStorage: StorageLike = {
+      getItem: () => null,
+      setItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+      removeItem: () => {
+        throw new Error('QuotaExceededError');
+      },
+    };
+    const base = createDefaultPhysicsInputV1();
+    const savedVeh = saveVehiclePreset(
+      BUILTIN_VEHICLE_PRESETS,
+      { name: 'Quota Test', vehicle: base.vehicle, setup: { ...base.setup, brakeBias: 60 } },
+      throwingStorage,
+    );
+    expect(savedVeh.result.persisted).toBe(false);
+
+    const delVeh = deleteVehiclePreset(savedVeh.presets, savedVeh.result.preset.id, throwingStorage);
+    expect(delVeh.result.deleted).toBe(true);
+    expect(delVeh.result.persisted).toBe(false);
+
+    const vehJson = exportVehiclePresetJson(savedVeh.result.preset);
+    const impVeh = importVehiclePresetJson(BUILTIN_VEHICLE_PRESETS, vehJson, null);
+    expect(impVeh.result.persisted).toBe(false);
+
+    const firstExc = BUILTIN_EXCITATION_PRESETS[0]!;
+    const savedExc = saveExcitationPreset(
+      BUILTIN_EXCITATION_PRESETS,
+      { name: 'Exc Quota', boundary: firstExc.boundary, excitation: firstExc.excitation },
+      throwingStorage,
+    );
+    expect(savedExc.result.persisted).toBe(false);
+
+    const delExc = deleteExcitationPreset(savedExc.presets, savedExc.result.preset.id, throwingStorage);
+    expect(delExc.result.deleted).toBe(true);
+    expect(delExc.result.persisted).toBe(false);
+
+    const excJson = exportExcitationPresetJson(savedExc.result.preset);
+    const impExc = importExcitationPresetJson(BUILTIN_EXCITATION_PRESETS, excJson, null);
+    expect(impExc.result.persisted).toBe(false);
+  });
+
+  it('STATE-02 / RT-12 & E_STALE_REVISION: enforces post-await disposed/epoch guards, sync factory catch, stale cell rejection, and eager episode-client dispose', async () => {
+    let releaseDecode!: () => void;
+    let currentHostEpoch = 10;
+    const onImported = vi.fn();
+    const validPayload = new Uint8Array([...FS01_REPLAY_MAGIC_BYTES, 1, 2, 3, 4]);
+
+    const makeCtrl = () =>
+      createReplayIoController({
+        getSolverHost: () => ({
+          backendKind: 'custom',
+          solve: vi.fn(),
+          cancel: vi.fn(),
+          decodeReplay: vi.fn(async (req) => {
+            await new Promise<void>((r) => {
+              releaseDecode = r;
+            });
+            return {
+              episodeEpoch: req.episodeEpoch,
+              status: 'ready' as const,
+              bundle: makeValidFs01ReplayContainer(createDefaultPhysicsInputV1(), 1234).bundle,
+            };
+          }),
+        }),
+        getPhysicsInput: () => createDefaultPhysicsInputV1(),
+        getActiveBundle: () => null,
+        getFocusTrackId: () => null,
+        getEpisodeEpoch: () => currentHostEpoch,
+        onImportedBundle: onImported,
+        onExitImported: vi.fn(),
+        onCloneImportedToEditable: vi.fn(),
+        showToast: vi.fn(),
+      });
+
+    const ctrlStaleEpoch = makeCtrl();
+    const staleImportP = ctrlStaleEpoch.importReplayFile(validPayload, 'stale.fs01replay');
+    await vi.waitFor(() => expect(releaseDecode).toBeTypeOf('function'));
+    currentHostEpoch = 11;
+    releaseDecode();
+    await expect(staleImportP).rejects.toMatchObject({ code: 'E_CANCELLED' });
+    expect(onImported).not.toHaveBeenCalled();
+
+    const ctrlDispose = makeCtrl();
+    const disposedImportP = ctrlDispose.importReplayFile(validPayload, 'disposed.fs01replay');
+    await vi.waitFor(() => expect(releaseDecode).toBeTypeOf('function'));
+    ctrlDispose.dispose();
+    releaseDecode();
+    await expect(disposedImportP).rejects.toMatchObject({ code: 'E_DISPOSED' });
+    expect(onImported).not.toHaveBeenCalled();
+
+    const sweepThrowCtrl = createSweepController(
+      {
+        getPhysicsInput: () => createDefaultPhysicsInputV1(),
+        applySetupPatch: vi.fn(),
+        showToast: vi.fn(),
+      },
+      {
+        poolFactory: () => {
+          throw new Error('synchronous pool factory failure');
+        },
+      },
+    );
+    const failedSweep = await sweepThrowCtrl.startSweep();
+    expect(failedSweep).toBeNull();
+    expect(sweepThrowCtrl.status()).toBe('error');
+    expect(sweepThrowCtrl.activeRunId()).toBeNull();
+    await sweepThrowCtrl.dispose();
+
+    const applyPatchSpy = vi.fn();
+    const sweepStaleCtrl = createSweepController(
+      {
+        getPhysicsInput: () => createDefaultPhysicsInputV1(),
+        applySetupPatch: applyPatchSpy,
+        showToast: vi.fn(),
+      },
+      {
+        poolFactory: () => ({
+          activeRunId: null,
+          isDisposed: false,
+          hasBrokenWorker: false,
+          startSweep: async (req) => ({
+            runId: req.runId,
+            status: 'completed',
+            inputHash: 'a'.repeat(64),
+            sweepRequestHash: 'b'.repeat(64),
+            stepHz: req.stepHz,
+            seed: req.seed,
+            axes: [
+              { ...req.axes[0], values: Array.from({ length: req.axes[0].count }, (_, i) => i) },
+              { ...req.axes[1], values: Array.from({ length: req.axes[1].count }, (_, i) => i) },
+            ],
+            total: req.axes[0].count * req.axes[1].count,
+            completedCount: req.axes[0].count * req.axes[1].count,
+            cellStatus: new Uint16Array(req.axes[0].count * req.axes[1].count),
+            cellTrim: new Array(req.axes[0].count * req.axes[1].count).fill({
+              achievedLatG: 0,
+              maxLatG: 2,
+              limitAxle: null,
+            }),
+            metrics: req.metrics.map((m) => ({
+              metric: m,
+              values: new Float64Array(req.axes[0].count * req.axes[1].count).fill(100),
+            })),
+            elapsedMs: 5,
+            error: null,
+          }),
+          cancelSweep: async () => {},
+          releaseResult: async () => true,
+          dispose: async () => {},
+        }),
+      },
+    );
+    await sweepStaleCtrl.startSweep();
+    expect(sweepStaleCtrl.status()).toBe('completed');
+    sweepStaleCtrl.markConfigChanged();
+    expect(sweepStaleCtrl.stale()).toBe(true);
+    const applied = await sweepStaleCtrl.applyCell(0, 0);
+    expect(applied).toBeNull();
+    expect(sweepStaleCtrl.staleError()).toContain('E_STALE_REVISION');
+    expect(applyPatchSpy).not.toHaveBeenCalled();
+    await sweepStaleCtrl.dispose();
+
+    const postedTypes: string[] = [];
+    const fakeEndpoint: WorkerEndpoint = {
+      onmessage: null,
+      onerror: null,
+      onmessageerror: null,
+      postMessage(message: unknown) {
+        const msg = message as { type: string; requestId: string; sessionId: string; epoch: number; seq: number };
+        postedTypes.push(msg.type);
+        if (msg.type === 'init') {
+          queueMicrotask(() => {
+            fakeEndpoint.onmessage?.({
+              data: {
+                protocol: WORKER_PROTOCOL,
+                sessionId: msg.sessionId,
+                seq: 1,
+                requestId: msg.requestId,
+                epoch: msg.epoch,
+                type: 'ready',
+                payload: {
+                  protocolVersion: 6,
+                  sessionId: msg.sessionId,
+                  epoch: msg.epoch,
+                  backend: 'wasm-worker',
+                  capabilities: {
+                    sharedTransport: false,
+                    transferableTransport: true,
+                    nativeSweep: false,
+                    workerPoolSweep: true,
+                    maxSweepWorkers: 4,
+                  },
+                },
+              },
+            } as MessageEvent<unknown>);
+          });
+        }
+      },
+      terminate: vi.fn(),
+    };
+    const epClient = createEpisodeWorkerClient({ endpoint: fakeEndpoint, timeoutMs: 200 });
+    await epClient.cancel(0).catch(() => undefined);
+    const evalInitP = epClient.evaluateFeasibility({
+      input: createDefaultPhysicsInputV1(),
+      parameterRanges: [],
+    });
+    await vi.waitFor(() => expect(postedTypes).toContain('evaluateFeasibility'));
+    const disposeP = epClient.dispose();
+    await expect(evalInitP).rejects.toMatchObject({ code: 'E_DISPOSED' });
+    await expect(epClient.cancel(1)).rejects.toMatchObject({ code: 'E_DISPOSED' });
+    const disposeCount = postedTypes.filter((t) => t === 'dispose').length;
+    expect(disposeCount).toBe(1);
+    await epClient.dispose();
+    expect(postedTypes.filter((t) => t === 'dispose').length).toBe(1);
+    await disposeP;
   });
 });

@@ -450,9 +450,10 @@ export function createEpisodeWorkerClient(
       transfer?: Transferable[];
       onProgress?: (chunk: EpisodeProgressChunk) => void;
       timeoutMs?: number;
+      allowDisposing?: boolean;
     } = {},
   ): Promise<T> => {
-    if (disposed) {
+    if (disposed && !opts.allowDisposing) {
       return Promise.reject(new ProtocolException('E_DISPOSED', 'Episode worker client is disposed'));
     }
     const target = ensureEndpoint();
@@ -545,6 +546,9 @@ export function createEpisodeWorkerClient(
     },
 
     async cancel(episodeEpoch: number): Promise<EpisodeCancelAck> {
+      if (disposed) {
+        throw new ProtocolException('E_DISPOSED', 'Episode worker client is disposed');
+      }
       if (!Number.isSafeInteger(episodeEpoch) || episodeEpoch < 0) {
         throw new ProtocolException('E_BAD_MESSAGE', 'episodeEpoch must be a non-negative safe integer');
       }
@@ -591,11 +595,15 @@ export function createEpisodeWorkerClient(
 
     async dispose(): Promise<void> {
       if (disposed) return;
-      const hadSession = initialized && endpoint !== null;
-      if (hadSession) {
-        await postRequest<null>('dispose', null, { timeoutMs: 3_000 }).catch(() => undefined);
-      }
       disposed = true;
+      const hadSession = initialized && endpoint !== null;
+      failAll(new ProtocolException('E_DISPOSED', 'Episode worker client disposed'));
+      if (hadSession && endpoint !== null) {
+        await postRequest<null>('dispose', null, {
+          timeoutMs: 3_000,
+          allowDisposing: true,
+        }).catch(() => undefined);
+      }
       failAll(new ProtocolException('E_DISPOSED', 'Episode worker client disposed'));
       const current = endpoint;
       endpoint = null;
