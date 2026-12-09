@@ -5,7 +5,8 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
 import { assertDecodePerformance, compareAssetDirectories, verifyAssets } from '../src/verify-assets.mjs';
-import { MAX_GLB_BYTES, MAX_GLB_GZIP_BYTES, MAX_TEXTURE_ENV_MANIFEST_BYTES, sha256 } from '../src/common.mjs';
+import { verifyCommittedBaseline } from '../src/reproduce.mjs';
+import { MAX_GLB_BYTES, MAX_GLB_GZIP_BYTES, MAX_TEXTURE_ENV_MANIFEST_BYTES, PACKAGE_ROOT, sha256 } from '../src/common.mjs';
 import { minimalGlb, syncArtifactMeta, writeValidFixture } from './helpers.mjs';
 
 const testRoot = mkdtempSync(join(tmpdir(), 'fs01-verify-assets-'));
@@ -307,10 +308,10 @@ test('KTX2 gate rejects codec, bidirectional sRGB, DFD alpha, NPOT, incomplete m
 
   const dirSrgbColor = fresh('ktx-srgb-color');
   await writeValidFixture(dirSrgbColor, (state, { makeSyntheticKtx2 }) => {
-    const rec = state.manifest.artifacts.find((a) => a.name === 'asphalt');
+    const rec = state.manifest.artifacts.find((a) => a.name === 'carbon');
     rec.sRGB = false;
-    const bad = makeSyntheticKtx2({ width: 64, height: 64, codec: 'ETC1S', sRGB: false, alpha: false });
-    state.textures.set('asphalt', bad);
+    const bad = makeSyntheticKtx2({ width: 64, height: 64, codec: 'UASTC', sRGB: false, alpha: false });
+    state.textures.set('carbon', bad);
     syncArtifactMeta(state, rec.url, bad);
   });
   await assert.rejects(verifyAssets({ outputDir: dirSrgbColor, performanceGate: false }), /sRGB flag/);
@@ -379,14 +380,14 @@ test('KTX2 gate rejects codec, bidirectional sRGB, DFD alpha, NPOT, incomplete m
 
   const dirOrigin = fresh('ktx-origin');
   await writeValidFixture(dirOrigin, (state) => {
-    const rec = state.manifest.artifacts.find((a) => a.name === 'asphalt');
+    const rec = state.manifest.artifacts.find((a) => a.name === 'carbon');
     rec.texelOrigin = 'bottom-left';
   });
   await assert.rejects(verifyAssets({ outputDir: dirOrigin, performanceGate: false }), /texelOrigin/);
 
   const dirFlipY = fresh('ktx-flipy');
   await writeValidFixture(dirFlipY, (state) => {
-    const rec = state.manifest.artifacts.find((a) => a.name === 'asphalt');
+    const rec = state.manifest.artifacts.find((a) => a.name === 'carbon');
     rec.flipY = true;
   });
   await assert.rejects(verifyAssets({ outputDir: dirFlipY, performanceGate: false }), /flipY/);
@@ -457,6 +458,31 @@ test('decal atlas inter-region gutter between 16px and 28px fails 32px contract 
     });
     await assert.rejects(verifyAssets({ outputDir: dir, performanceGate: false }), /violate 32px gutter/);
   }
+});
+
+test('reproduce baseline check hard-fails on SHA-256 drift with no reportOnly downgrade (V-P1-25) and verifyAssets rejects removed legacy textures (RO-P2-1)', async () => {
+  const baseline = fresh('reproduce-baseline');
+  const built = fresh('reproduce-built');
+  for (const dir of [baseline, built]) {
+    writeFileSync(join(dir, 'fs01-2026-car.glb'), minimalGlb());
+    writeFileSync(join(dir, 'manifest.v1.json'), '{"v":1}');
+  }
+  const matched = verifyCommittedBaseline(baseline, built);
+  assert.equal(matched.matched, true);
+  assert.equal(matched.ok, true);
+
+  writeFileSync(join(baseline, 'manifest.v1.json'), '{"v":2}');
+  assert.throws(() => verifyCommittedBaseline(baseline, built), /hashes differ/);
+
+  const reproduceSource = readFileSync(join(PACKAGE_ROOT, 'src', 'reproduce.mjs'), 'utf8');
+  assert.equal(reproduceSource.includes('reportOnly'), false);
+  assert.equal(reproduceSource.includes('non-blocking'), false);
+
+  const dirLegacy = fresh('legacy-asphalt');
+  await writeValidFixture(dirLegacy, (state) => {
+    state.manifest.sourceCoverage.sceneSources[0] = 'createAsphaltTexture';
+  });
+  await assert.rejects(verifyAssets({ outputDir: dirLegacy, performanceGate: false }), /createAsphaltTexture/);
 });
 
 after(() => rmSync(testRoot, { recursive: true, force: true }));

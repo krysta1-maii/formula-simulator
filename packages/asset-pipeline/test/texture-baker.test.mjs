@@ -53,7 +53,6 @@ const pot = (value) => value > 0 && (value & (value - 1)) === 0;
 const expectedMips = (width, height) => Math.floor(Math.log2(Math.max(width, height))) + 1;
 
 const TILING_TEXTURES = new Set([
-  'asphalt',
   'carbon',
   'carbonBump',
   'rubber',
@@ -181,15 +180,24 @@ test('DejaVu font LICENSE.txt includes complete Bitstream Vera and Arev Fonts co
   assert.match(license, /Copyright \(c\) 2006 by Tavmjong Bah\./);
 });
 
-test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged 8-region POT atlas with transparent gutters, and unified 512px carbon PBR', async () => {
+test('19 active source items (unused legacy venue textures removed), repeat/wrapS/wrapT, merged 8-region POT atlas with transparent gutters, and unified 512px carbon PBR', async () => {
   const sceneJs = await readFile(new URL('../src/legacy-geometry/10-scene.js', import.meta.url), 'utf8');
   const createFunctions = sceneJs.match(/^function create[A-Za-z0-9_]*Texture\(/gm) ?? [];
-  assert.equal(createFunctions.length, 13, 'legacy 10-scene.js retains 13 create*Texture functions (provingGround excluded from active pipeline)');
-  assert.equal(SCENE_SOURCES.length, 13);
-  assert.equal(SCENE_SOURCES.includes('createProvingGroundTexture'), false);
+  assert.equal(createFunctions.length, 13, 'legacy 10-scene.js retains 13 create*Texture functions (unused legacy venue textures excluded from active pipeline)');
+  assert.equal(SCENE_SOURCES.length, 8);
+  for (const removed of [
+    'createProvingGroundTexture',
+    'createAsphaltTexture',
+    'createFloorTexture',
+    'createFloorGlowTexture',
+    'createShadowTexture',
+    'createBaseGaugeTexture',
+  ]) {
+    assert.equal(SCENE_SOURCES.includes(removed), false);
+  }
   assert.equal(CAR_SOURCES.length, 11);
   assert.ok(SCENE_SOURCES.includes('createMaterials#padPlate'));
-  assert.equal(SCENE_SOURCES.length + CAR_SOURCES.length, 24);
+  assert.equal(SCENE_SOURCES.length + CAR_SOURCES.length, 19);
 
   const first = rasterizeOriginalSources();
   const second = rasterizeOriginalSources();
@@ -200,8 +208,10 @@ test('24 active source items (provingGround removed), repeat/wrapS/wrapT, merged
       assert.equal(sha(raster.data), sha(second[group][name].data), name + ' pixel SHA');
     }
   }
-  assert.equal(Object.keys(first.scene).length, 13);
-  assert.equal(first.scene.provingGround, undefined);
+  assert.equal(Object.keys(first.scene).length, 8);
+  for (const removed of ['provingGround', 'asphalt', 'floor', 'floorGlow', 'shadow', 'baseGauge']) {
+    assert.equal(first.scene[removed], undefined);
+  }
   assert.equal(first.scene.carbon.width, 512);
   assert.equal(first.scene.carbonBump.width, 512);
   assert.equal(first.scene.brakeRotor.width, 1024);
@@ -557,17 +567,19 @@ test('two complete independent builds satisfy all texture gates, KTX2 pixel deco
   const a = await bakeTextures({ outputDir: path.join(temporary, 'a') });
   const b = await bakeTextures({ outputDir: path.join(temporary, 'b') });
   assert.deepEqual(a, b, 'all metadata and hashes are reproducible');
-  assert.equal(a.textures.length, 19);
-  assert.equal(a.textures.some((t) => t.name === 'provingGround'), false);
-  assert.equal(a.sourceCoverage.sceneSourceCount, 13);
+  assert.equal(a.textures.length, 14);
+  for (const removed of ['provingGround', 'asphalt', 'floor', 'floorGlow', 'shadow', 'baseGauge']) {
+    assert.equal(a.textures.some((t) => t.name === removed), false);
+  }
+  assert.equal(a.sourceCoverage.sceneSourceCount, 8);
   assert.equal(a.sourceCoverage.carSourceCount, 11);
-  assert.equal(a.sourceCoverage.originalCount, 24);
-  assert.equal(a.sourceCoverage.sceneSources.length, 13);
+  assert.equal(a.sourceCoverage.originalCount, 19);
+  assert.equal(a.sourceCoverage.sceneSources.length, 8);
   assert.equal(a.sourceCoverage.carSources.length, 11);
   assert.equal(a.sourceCoverage.atlas.regions.length, 8);
   assert.deepEqual(a.sourceCoverage.addedSources, ['carbonNormal', 'carbonPbr']);
 
-  const requiredUastc = ['carbon', 'brakeRotor', 'carbonNormal', 'carbonPbr', 'baseGauge', 'vernierDial', 'torsionStripe', 'decalAtlas'];
+  const requiredUastc = ['carbon', 'brakeRotor', 'carbonNormal', 'carbonPbr', 'vernierDial', 'torsionStripe', 'decalAtlas'];
   for (const texture of a.textures) {
     const { width, height } = texture.textureDimensions;
     assert.ok(pot(width) && pot(height), texture.name + ' POT');

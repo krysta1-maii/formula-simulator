@@ -35,7 +35,6 @@ export type {
 };
 
 export type TextureName =
-  | 'asphalt'
   | 'carbon'
   | 'carbonBump'
   | 'rubber'
@@ -43,10 +42,6 @@ export type TextureName =
   | 'brakeRotor'
   | 'tyreSidewall'
   | 'tyreSidewallSub'
-  | 'floor'
-  | 'floorGlow'
-  | 'shadow'
-  | 'baseGauge'
   | 'torsionStripe'
   | 'vernierDial'
   | 'steeringOled'

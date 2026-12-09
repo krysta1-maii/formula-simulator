@@ -222,7 +222,8 @@ describe('v0.11.0 M2 venue (coordinate-grid translucent datum, shaker target dis
     const venueSrc = readFileSync(resolve(here, '../src/venue.ts'), 'utf8');
     expect(venueSrc).not.toContain('TEX_SHADOW');
     expect(venueSrc).not.toContain('uBlobOpacity');
-    expect(venueSrc).toContain('cameraPosition.y');
+    expect(venueSrc).not.toContain('cameraPosition.y');
+    expect(venueSrc).toContain('dot(cameraPosition.sub(positionWorld), normalize(normalWorld))');
 
     expect(venue.getVisibleDrawCalls()).toBeLessThanOrEqual(6);
     venue.dispose();

@@ -1103,27 +1103,27 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
   });
 
   it('sets texture.anisotropy in applyManifestTextureMetadata and parses aligned/unaligned studio-env via Uint16Array bulk copy (R3-F30)', () => {
-    const asphaltTex = createMockTexture('asphalt', true);
-    const asphaltArtifact: ManifestArtifact = {
-      name: 'asphalt',
+    const carbonTex = createMockTexture('carbon', true);
+    const carbonArtifact: ManifestArtifact = {
+      name: 'carbon',
       kind: 'texture',
-      url: 'textures/asphalt.ktx2',
+      url: 'textures/carbon.ktx2',
       bytes: 1024,
       sha256: '0'.repeat(64),
       sRGB: true,
       mipLevels: 10,
       textureDimensions: { width: 512, height: 512 },
-      sampler: { wrapS: 'repeat', wrapT: 'repeat', repeat: [1.35, 1] },
+      sampler: { wrapS: 'repeat', wrapT: 'repeat', repeat: [18, 18] },
     };
-    applyManifestTextureMetadata(asphaltTex, asphaltArtifact);
-    expect(asphaltTex.anisotropy).toBe(8);
-    expect(asphaltTex.flipY).toBe(false);
+    applyManifestTextureMetadata(carbonTex, carbonArtifact);
+    expect(carbonTex.anisotropy).toBe(8);
+    expect(carbonTex.flipY).toBe(false);
 
-    const glowTex = createMockTexture('floorGlow', true);
-    const glowArtifact: ManifestArtifact = {
-      name: 'floorGlow',
+    const auxTex = createMockTexture('customAux', true);
+    const auxArtifact: ManifestArtifact = {
+      name: 'customAux',
       kind: 'texture',
-      url: 'textures/floorGlow.ktx2',
+      url: 'textures/customAux.ktx2',
       bytes: 1024,
       sha256: '0'.repeat(64),
       sRGB: true,
@@ -1131,10 +1131,10 @@ describe('R3-3 / R3.1-4 PBR Materials, PostProcessing & Assets', () => {
       textureDimensions: { width: 256, height: 256 },
       sampler: { wrapS: 'clamp-to-edge', wrapT: 'clamp-to-edge', repeat: null },
     };
-    applyManifestTextureMetadata(glowTex, glowArtifact);
-    expect(glowTex.anisotropy).toBe(4);
-    asphaltTex.dispose();
-    glowTex.dispose();
+    applyManifestTextureMetadata(auxTex, auxArtifact);
+    expect(auxTex.anisotropy).toBe(4);
+    carbonTex.dispose();
+    auxTex.dispose();
 
     const headerBytes = new TextEncoder().encode(JSON.stringify({ version: 1, format: 'cubeuv-f16' }));
     const dataStart = (12 + headerBytes.byteLength + 3) & ~3;

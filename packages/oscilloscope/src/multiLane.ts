@@ -101,6 +101,7 @@ export interface EpisodeTrackState {
 }
 
 export interface SetEpisodeTracksOptions {
+  readonly episodeEpoch?: number;
   readonly focusTrackId?: string | null;
   readonly baselineA?: OscilloscopeSeries | null;
   readonly sampleHz?: number;
@@ -110,7 +111,15 @@ export interface SetEpisodeTracksOptions {
 }
 
 export interface EpisodeTrackProgressUpdate {
+  readonly episodeEpoch?: number;
+  readonly trackIndex?: number;
+  readonly label?: string;
+  readonly color?: string;
+  readonly lineStyle?: TraceLineStyle;
+  readonly sampleHz?: number;
   readonly telemetryF64?: Float64Array;
+  readonly startSampleIndex?: number;
+  readonly chunkSampleCount?: number;
   readonly solvedSampleCount: number;
   readonly totalSampleCount?: number;
   readonly activeExcitationDurationS?: number | null;
@@ -217,6 +226,7 @@ interface InternalEpisodeTrack {
   lineStyle: TraceLineStyle;
   series: OscilloscopeSeries;
   ownsSeries: boolean;
+  trackIndex: number;
   solvedSampleCount: number;
   totalSampleCount: number;
   sampleHz: number;
@@ -227,6 +237,13 @@ interface InternalEpisodeTrack {
   truncatedDistanceM: number | null;
   divergedAtSample: number | null;
   failureReason: string | null;
+}
+
+interface EpisodePreviewState {
+  readonly episodeEpoch: number;
+  readonly synthetic: boolean;
+  tracks: InternalEpisodeTrack[];
+  focusTrackId: string | null;
 }
 
 interface InternalLane {
@@ -260,6 +277,10 @@ export class MultiLaneOscilloscope {
   private presetMode = false;
   private episodeMode = false;
   private episodeTracks: InternalEpisodeTrack[] = [];
+  private episodePreview: EpisodePreviewState | null = null;
+  private committedEpisodeEpoch: number | null = null;
+  private discardedPreviewEpoch: number | null = null;
+  private committedFocusTrackId: string | null = null;
   private episodeBaselineA: OscilloscopeSeries | null = null;
   private focusTrackId: string | null = null;
   private episodeMarkers: EpisodeTimelineMarkers | null = null;
@@ -277,7 +298,7 @@ export class MultiLaneOscilloscope {
   private cursorIndex: number | null = null;
   private cursorPinned = false;
   private exactCursorTimeSec: number | null = null;
-  private lastCursorViewTimeSec: number | null = null;
+  private lastCursorSimTimeSec: number | null = null;
   private hoverNormX: number | null = null;
   private syncingViewport = false;
   private renderingAll = false;
@@ -353,6 +374,9 @@ export class MultiLaneOscilloscope {
     this._suspended = next;
     if (next) {
       this.hoverNormX = null;
+      if (this.episodePreview !== null) {
+        this.discardEpisodePreview();
+      }
     }
     for (const lane of this.lanes) {
       if (!lane.renderer) continue;
@@ -383,13 +407,13 @@ export class MultiLaneOscilloscope {
         this.setCursorTime(state.cursorTimeS, { pinned: true, source: 'programmatic' });
       } else {
         this.exactCursorTimeSec = state.cursorTimeS;
-        this.lastCursorViewTimeSec = state.cursorTimeS;
+        this.lastCursorSimTimeSec = state.cursorTimeS;
       }
     }
   }
 
   isAnchorAligned(anchorOrTimeSec: KeypointAnchor | number, toleranceSec?: number): boolean {
-    const flagTimeSec = typeof anchorOrTimeSec === 'number' ? anchorOrTimeSec : anchorOrTimeSec.timeSec;
+    const flagTimeSec = typeof anchorOrTimeSec === 'number' ? anchorOrTimeSec : anchorOrTimeSec.simTimeSec;
     return isKeypointFlagAligned(
       flagTimeSec,
       {
@@ -575,12 +599,12 @@ export class MultiLaneOscilloscope {
         this.cursorIndex = sampleIndex;
         this.cursorPinned = sampleIndex !== null;
         if (sampleIndex !== null && this.seriesB && sampleIndex < this.seriesB.count) {
-          const viewT = this.getSeriesViewTime(this.seriesB, sampleIndex);
-          this.exactCursorTimeSec = viewT;
-          this.lastCursorViewTimeSec = viewT;
+          const simT = this.seriesB.getTimeAt(sampleIndex);
+          this.exactCursorTimeSec = simT;
+          this.lastCursorSimTimeSec = simT;
         } else if (sampleIndex === null) {
           this.exactCursorTimeSec = null;
-          this.lastCursorViewTimeSec = null;
+          this.lastCursorSimTimeSec = null;
         }
         for (const other of this.lanes) {
           if (other.id !== lane.id && other.renderer) {
@@ -646,19 +670,25 @@ export class MultiLaneOscilloscope {
       : series.getRelativeTimeAt(sampleIndex);
   }
 
+  private getActiveEpisodeTracks(): readonly InternalEpisodeTrack[] {
+    return this.episodePreview ? this.episodePreview.tracks : this.episodeTracks;
+  }
+
   private getFocusedEpisodeTrack(): InternalEpisodeTrack | null {
-    if (this.episodeTracks.length === 0) return null;
+    const tracks = this.getActiveEpisodeTracks();
+    if (tracks.length === 0) return null;
     if (this.focusTrackId !== null) {
-      const found = this.episodeTracks.find((t) => t.id === this.focusTrackId);
+      const found = tracks.find((t) => t.id === this.focusTrackId);
       if (found) return found;
     }
-    return this.episodeTracks[0] ?? null;
+    return tracks[0] ?? null;
   }
 
   private getFocusedEpisodeTrackIndex(): number {
-    if (this.episodeTracks.length === 0) return -1;
+    const tracks = this.getActiveEpisodeTracks();
+    if (tracks.length === 0) return -1;
     if (this.focusTrackId !== null) {
-      const idx = this.episodeTracks.findIndex((t) => t.id === this.focusTrackId);
+      const idx = tracks.findIndex((t) => t.id === this.focusTrackId);
       if (idx >= 0) return idx;
     }
     return 0;
@@ -680,14 +710,14 @@ export class MultiLaneOscilloscope {
     }
 
     const solvedEndTimeSec = solved > 0
-      ? this.getSeriesViewTime(s, solved - 1)
+      ? s.getRelativeTimeAt(solved - 1)
       : (total > 0 ? 0 : null);
 
     let divergedTimeSec: number | null = null;
     if (track.divergedAtSample !== null && Number.isFinite(track.divergedAtSample)) {
       const dIdx = Math.max(0, Math.trunc(track.divergedAtSample));
       if (solved > 0) {
-        divergedTimeSec = this.getSeriesViewTime(s, Math.min(dIdx, solved - 1));
+        divergedTimeSec = s.getRelativeTimeAt(Math.min(dIdx, solved - 1));
       } else {
         divergedTimeSec = dIdx / sampleHz;
       }
@@ -715,9 +745,10 @@ export class MultiLaneOscilloscope {
   }
 
   private buildEpisodePresetEntries(): PresetSeriesEntry[] {
+    const tracks = this.getActiveEpisodeTracks();
     const focusIdx = this.getFocusedEpisodeTrackIndex();
     const peerStyles: readonly TraceLineStyle[] = ['long-dash', 'dash-dot', 'short-dash'];
-    return this.episodeTracks.map((track, idx) => {
+    return tracks.map((track, idx) => {
       const isFocused = idx === focusIdx;
       return {
         id: track.id,
@@ -734,13 +765,14 @@ export class MultiLaneOscilloscope {
   }
 
   private applyEpisodeDisplayToLaneRenderer(renderer: WaveformRenderer): void {
+    const tracks = this.getActiveEpisodeTracks();
     const focused = this.getFocusedEpisodeTrack();
     const focusIdx = this.getFocusedEpisodeTrackIndex();
-    if (this.episodeTracks.length <= 1) {
+    if (tracks.length <= 1) {
       renderer.setEpisodeTrackDisplay({
         mode: 'single',
         primarySeries: focused?.series ?? null,
-        baselineSeries: this.episodeBaselineA,
+        baselineSeries: this.episodePreview ? null : this.episodeBaselineA,
         focusTrackId: focused?.id ?? null,
         markers: this.episodeMarkers,
         alignToExcitationTrigger: this.alignToExcitationTrigger,
@@ -762,8 +794,9 @@ export class MultiLaneOscilloscope {
     const gg = this.ggDiagramRenderer;
     if (!gg) return;
     if (this.episodeMode) {
+      const tracks = this.getActiveEpisodeTracks();
       const focused = this.getFocusedEpisodeTrack();
-      if (this.episodeTracks.length <= 1) {
+      if (tracks.length <= 1) {
         const overlays: GgPresetOverlay[] = [];
         if (focused) {
           overlays.push({
@@ -775,7 +808,7 @@ export class MultiLaneOscilloscope {
             isFocused: true,
           });
         }
-        if (this.episodeBaselineA) {
+        if (!this.episodePreview && this.episodeBaselineA) {
           overlays.push({
             id: 'baseline-a',
             label: 'Baseline A',
@@ -790,7 +823,7 @@ export class MultiLaneOscilloscope {
       } else {
         const focusId = focused?.id ?? null;
         gg.setPresetOverlays(
-          this.episodeTracks.map((t) => ({
+          tracks.map((t) => ({
             id: t.id,
             label: t.label,
             series: t.series,
@@ -845,10 +878,11 @@ export class MultiLaneOscilloscope {
   private getDataTimeBounds(): { minT: number; maxT: number } | null {
     const active: OscilloscopeSeries[] = [];
     if (this.episodeMode) {
-      for (const t of this.episodeTracks) {
+      const tracks = this.getActiveEpisodeTracks();
+      for (const t of tracks) {
         if (t.series.count > 0) active.push(t.series);
       }
-      if (this.episodeTracks.length <= 1 && this.episodeBaselineA && this.episodeBaselineA.count > 0) {
+      if (!this.episodePreview && tracks.length <= 1 && this.episodeBaselineA && this.episodeBaselineA.count > 0) {
         active.push(this.episodeBaselineA);
       }
     } else if (this.presetMode) {
@@ -888,6 +922,11 @@ export class MultiLaneOscilloscope {
       if (hi > maxT) maxT = hi;
     }
     if (!Number.isFinite(minT) || !Number.isFinite(maxT)) return null;
+    if (this.episodeMode && this.episodeMarkers?.totalDurationS !== null && this.episodeMarkers?.totalDurationS !== undefined) {
+      if (minT + this.episodeMarkers.totalDurationS > maxT) {
+        maxT = minT + this.episodeMarkers.totalDurationS;
+      }
+    }
     return { minT, maxT: Math.max(minT, maxT) };
   }
 
@@ -906,10 +945,11 @@ export class MultiLaneOscilloscope {
   private getTimeDomain(): { minTimeSec: number; maxTimeSec: number; totalDurationSec: number } {
     const active: OscilloscopeSeries[] = [];
     if (this.episodeMode) {
-      for (const t of this.episodeTracks) {
+      const tracks = this.getActiveEpisodeTracks();
+      for (const t of tracks) {
         if (t.series.count > 0) active.push(t.series);
       }
-      if (this.episodeTracks.length <= 1 && this.episodeBaselineA && this.episodeBaselineA.count > 0) {
+      if (!this.episodePreview && tracks.length <= 1 && this.episodeBaselineA && this.episodeBaselineA.count > 0) {
         active.push(this.episodeBaselineA);
       }
       let plannedDur = this.episodeMarkers?.totalDurationS !== null && this.episodeMarkers?.totalDurationS !== undefined
@@ -1062,14 +1102,13 @@ export class MultiLaneOscilloscope {
     return computeSeriesSummary(this.seriesB);
   }
 
-  getEpisodeTracks(): readonly EpisodeTrackState[] {
-    const focused = this.getFocusedEpisodeTrack();
-    return this.episodeTracks.map((t) => ({
+  private mapTrackToState(t: InternalEpisodeTrack, focusedId: string | null): EpisodeTrackState {
+    return {
       id: t.id,
       label: t.label,
       color: t.color,
       lineStyle: t.lineStyle,
-      isFocused: focused !== null && t.id === focused.id,
+      isFocused: focusedId !== null && t.id === focusedId,
       series: t.series,
       solvedSampleCount: t.series.count,
       totalSampleCount: Math.max(t.series.count, t.totalSampleCount),
@@ -1081,7 +1120,104 @@ export class MultiLaneOscilloscope {
       truncatedDistanceM: t.truncatedDistanceM,
       divergedAtSample: t.divergedAtSample,
       failureReason: t.failureReason,
-    }));
+    };
+  }
+
+  getEpisodeTracks(): readonly EpisodeTrackState[] {
+    const tracks = this.getActiveEpisodeTracks();
+    const focused = this.getFocusedEpisodeTrack();
+    const focusedId = focused?.id ?? null;
+    return tracks.map((t) => this.mapTrackToState(t, focusedId));
+  }
+
+  getCommittedEpisodeTracks(): readonly EpisodeTrackState[] {
+    const focusedId = this.committedFocusTrackId ?? this.episodeTracks[0]?.id ?? null;
+    return this.episodeTracks.map((t) => this.mapTrackToState(t, focusedId));
+  }
+
+  isPreviewActive(): boolean {
+    return this.episodePreview !== null;
+  }
+
+  getPreviewEpisodeEpoch(): number | null {
+    return this.episodePreview && !this.episodePreview.synthetic ? this.episodePreview.episodeEpoch : null;
+  }
+
+  private applyActiveEpisodeTracksToDisplay(options: {
+    readonly preserveCursor: boolean;
+    readonly resetViewport: boolean;
+    readonly prevFocusId: string | null;
+    readonly prevViewport: TimeViewportState;
+    readonly prevCursorSimTime: number | null;
+    readonly hadCursor: boolean;
+    readonly emitFocusChange: boolean;
+  }): void {
+    const activeTracks = this.getActiveEpisodeTracks();
+    const focused = this.getFocusedEpisodeTrack();
+    const resolvedFocusId = focused?.id ?? null;
+    this.focusTrackId = resolvedFocusId;
+    this.episodeMarkers = this.buildEpisodeMarkersForTrack(focused);
+    if (activeTracks.length > 1) {
+      this.presetEntries = this.buildEpisodePresetEntries();
+      this.presetMode = true;
+      this.seriesB = focused?.series ?? null;
+      this.seriesA = activeTracks.find((t) => t.id !== resolvedFocusId)?.series ?? null;
+    } else {
+      this.presetEntries = [];
+      this.presetMode = false;
+      this.seriesB = focused?.series ?? null;
+      this.seriesA = this.episodePreview ? null : this.episodeBaselineA;
+    }
+
+    for (const lane of this.lanes) {
+      if (!lane.renderer) continue;
+      this.applyEpisodeDisplayToLaneRenderer(lane.renderer);
+    }
+
+    if (options.resetViewport) {
+      const domain = this.getTimeDomain();
+      this.sharedViewport = {
+        viewStartSec: domain.minTimeSec,
+        viewWindowSec: clamp(domain.totalDurationSec, WAVEFORM_MIN_WINDOW_SEC, WAVEFORM_MAX_WINDOW_SEC),
+        autoFollow: true,
+      };
+    } else {
+      this.syncSharedAutoFollow();
+    }
+    this.broadcastViewportToAllLanes();
+    this.clampCaliperRangeToCurrentData();
+    this.syncGgOverlays();
+
+    if (options.preserveCursor && options.hadCursor && options.prevCursorSimTime !== null && Number.isFinite(options.prevCursorSimTime)) {
+      if (this.seriesB && this.seriesB.count > 0) {
+        const clampedIdx = this.resolveSeriesIndexForSimTime(this.seriesB, options.prevCursorSimTime);
+        this.applyCursorInternal(clampedIdx, this.cursorPinned, 'programmatic', true, options.prevCursorSimTime);
+      } else {
+        this.cursorIndex = null;
+        this.exactCursorTimeSec = options.prevCursorSimTime;
+        this.lastCursorSimTimeSec = Math.max(0, options.prevCursorSimTime);
+        for (const lane of this.lanes) {
+          lane.renderer?.setCursorIndex(null, false);
+        }
+        this.syncCompanionRenderersToCursor();
+        this.onCursorChangeCb?.(null, null, 'programmatic');
+        this.emitMultiTrackCursorReadout('programmatic');
+      }
+    } else if (!options.preserveCursor) {
+      this.applyCursorInternal(null, false, 'programmatic', true);
+    } else {
+      this.syncCompanionRenderersToCursor();
+    }
+
+    const vpChanged = Math.abs(this.sharedViewport.viewStartSec - options.prevViewport.viewStartSec) > 1e-6
+      || Math.abs(this.sharedViewport.viewWindowSec - options.prevViewport.viewWindowSec) > 1e-6
+      || this.sharedViewport.autoFollow !== options.prevViewport.autoFollow;
+    if (vpChanged) {
+      this.onViewportChangeCb?.({ ...this.sharedViewport });
+    }
+    if (options.emitFocusChange && this.focusTrackId !== options.prevFocusId) {
+      this.onFocusTrackChangeCb?.(this.focusTrackId);
+    }
   }
 
   setEpisodeTracks(
@@ -1090,10 +1226,10 @@ export class MultiLaneOscilloscope {
   ): void {
     const prevViewport = { ...this.sharedViewport };
     const prevFocusId = this.focusTrackId;
-    const prevCursorTime = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
-      ? this.getSeriesViewTime(this.seriesB, this.cursorIndex)
-      : this.lastCursorViewTimeSec;
-    const hadCursor = this.cursorIndex !== null || (options.preserveCursor !== false && prevCursorTime !== null);
+    const prevCursorSimTime = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
+      ? this.seriesB.getTimeAt(this.cursorIndex)
+      : this.lastCursorSimTimeSec;
+    const hadCursor = this.cursorIndex !== null || (options.preserveCursor !== false && prevCursorSimTime !== null);
     const prevById = new Map(this.episodeTracks.map((t) => [t.id, t]));
 
     const visibleInputs = tracks
@@ -1134,14 +1270,20 @@ export class MultiLaneOscilloscope {
       if (input.series) {
         series = input.series;
         if (input.solvedSampleCount !== undefined && series.isFlatBacked) {
-          series.setSolvedSampleCount(input.solvedSampleCount, input.totalSampleCount);
+          series.setSolvedSampleCount(input.solvedSampleCount, input.totalSampleCount, {
+            sampleHz,
+            totalDurationS,
+            activeExcitationDurationS,
+            terminationKind,
+            settlingTimeS,
+          });
         }
       } else {
         const words = input.telemetryF64 ?? new Float64Array(0);
         const rawSolved = input.solvedSampleCount ?? input.sampleCount ?? Math.floor(words.length / 84);
         const rawTotal = input.totalSampleCount ?? input.sampleCount ?? rawSolved;
         const existing = prevById.get(input.id);
-        if (existing && existing.ownsSeries && existing.series.isFlatBacked) {
+        if (existing && existing.ownsSeries && existing.series.isFlatBacked && existing.series.words === words) {
           series = existing.series;
           series.updateFlatWords(words, rawSolved, rawTotal, {
             sampleHz,
@@ -1180,6 +1322,7 @@ export class MultiLaneOscilloscope {
         lineStyle: input.lineStyle ?? spec.lineStyle,
         series,
         ownsSeries,
+        trackIndex: idx,
         solvedSampleCount: solvedCount,
         totalSampleCount: totalCount,
         sampleHz,
@@ -1195,6 +1338,16 @@ export class MultiLaneOscilloscope {
       };
     });
 
+    this.episodePreview = null;
+    this.committedEpisodeEpoch = options.episodeEpoch !== undefined && Number.isFinite(options.episodeEpoch)
+      ? Math.trunc(options.episodeEpoch)
+      : null;
+    if (
+      this.committedEpisodeEpoch === null
+      || (this.discardedPreviewEpoch !== null && this.committedEpisodeEpoch >= this.discardedPreviewEpoch)
+    ) {
+      this.discardedPreviewEpoch = null;
+    }
     this.episodeMode = true;
     this.episodeTracks = nextTracks;
     this.episodeBaselineA = nextTracks.length <= 1 ? (options.baselineA ?? null) : null;
@@ -1209,206 +1362,679 @@ export class MultiLaneOscilloscope {
     let resolvedFocusId: string | null = null;
     if (options.focusTrackId && nextTracks.some((t) => t.id === options.focusTrackId)) {
       resolvedFocusId = options.focusTrackId;
+    } else if (this.committedFocusTrackId && nextTracks.some((t) => t.id === this.committedFocusTrackId)) {
+      resolvedFocusId = this.committedFocusTrackId;
     } else if (this.focusTrackId && nextTracks.some((t) => t.id === this.focusTrackId)) {
       resolvedFocusId = this.focusTrackId;
     } else {
       resolvedFocusId = nextTracks[0]?.id ?? null;
     }
+    this.committedFocusTrackId = resolvedFocusId;
     this.focusTrackId = resolvedFocusId;
 
-    const focused = this.getFocusedEpisodeTrack();
-    this.episodeMarkers = this.buildEpisodeMarkersForTrack(focused);
-    if (nextTracks.length > 1) {
-      this.presetEntries = this.buildEpisodePresetEntries();
-      this.presetMode = true;
-      this.seriesB = focused?.series ?? null;
-      this.seriesA = nextTracks.find((t) => t.id !== resolvedFocusId)?.series ?? null;
-    } else {
-      this.presetEntries = [];
-      this.presetMode = false;
-      this.seriesB = focused?.series ?? null;
-      this.seriesA = this.episodeBaselineA;
-    }
+    this.applyActiveEpisodeTracksToDisplay({
+      preserveCursor: options.preserveCursor !== false,
+      resetViewport: Boolean(options.resetViewport),
+      prevFocusId,
+      prevViewport,
+      prevCursorSimTime,
+      hadCursor,
+      emitFocusChange: true,
+    });
+  }
 
-    for (const lane of this.lanes) {
-      if (!lane.renderer) continue;
-      this.applyEpisodeDisplayToLaneRenderer(lane.renderer);
-    }
-
-    if (options.resetViewport) {
-      const domain = this.getTimeDomain();
-      this.sharedViewport = {
-        viewStartSec: domain.minTimeSec,
-        viewWindowSec: clamp(domain.totalDurationSec, WAVEFORM_MIN_WINDOW_SEC, WAVEFORM_MAX_WINDOW_SEC),
-        autoFollow: true,
-      };
-    } else {
-      this.syncSharedAutoFollow();
-    }
-    this.broadcastViewportToAllLanes();
-    this.clampCaliperRangeToCurrentData();
-    this.syncGgOverlays();
-
-    const preserve = options.preserveCursor !== false;
-    if (preserve && hadCursor && prevCursorTime !== null && Number.isFinite(prevCursorTime)) {
-      if (this.seriesB && this.seriesB.count > 0) {
-        const clampedIdx = this.resolveSeriesIndexForViewTime(this.seriesB, prevCursorTime);
-        this.applyCursorInternal(clampedIdx, this.cursorPinned, 'programmatic', true);
-      } else {
-        this.cursorIndex = null;
-        this.lastCursorViewTimeSec = Math.max(0, prevCursorTime);
-        for (const lane of this.lanes) {
-          lane.renderer?.setCursorIndex(null, false);
-        }
-        this.syncCompanionRenderersToCursor();
-        this.onCursorChangeCb?.(null, null, 'programmatic');
-        this.emitMultiTrackCursorReadout('programmatic');
-      }
-    } else if (!preserve) {
-      this.applyCursorInternal(null, false, 'programmatic', true);
-    } else {
-      this.syncCompanionRenderersToCursor();
-    }
-
-    const vpChanged = Math.abs(this.sharedViewport.viewStartSec - prevViewport.viewStartSec) > 1e-6
-      || Math.abs(this.sharedViewport.viewWindowSec - prevViewport.viewWindowSec) > 1e-6
-      || this.sharedViewport.autoFollow !== prevViewport.autoFollow;
-    if (vpChanged) {
-      this.onViewportChangeCb?.({ ...this.sharedViewport });
-    }
-    if (this.focusTrackId !== prevFocusId) {
-      this.onFocusTrackChangeCb?.(this.focusTrackId);
-    }
+  commitEpisodeTracks(
+    tracks: readonly EpisodeOscilloscopeTrackInput[],
+    options: SetEpisodeTracksOptions = {},
+  ): void {
+    this.setEpisodeTracks(tracks, options);
   }
 
   setEpisodeBundle(bundle: EpisodeBundleV2, options: SetEpisodeTracksOptions = {}): void {
     this.setEpisodeTracks(bundle.tracks, {
       sampleHz: bundle.sampleHz,
+      episodeEpoch: options.episodeEpoch ?? bundle.episodeEpoch,
       ...options,
     });
   }
 
-  updateEpisodeTrackProgress(trackId: string, update: EpisodeTrackProgressUpdate): boolean {
-    const track = this.episodeTracks.find((t) => t.id === trackId);
-    if (!track) return false;
+  discardEpisodePreview(episodeEpoch?: number): boolean {
+    if (!this.episodePreview) return false;
+    if (episodeEpoch !== undefined && Number.isFinite(episodeEpoch)) {
+      const targetEpoch = Math.trunc(episodeEpoch);
+      if (!this.episodePreview.synthetic && this.episodePreview.episodeEpoch !== targetEpoch) {
+        return false;
+      }
+    }
+
+    if (!this.episodePreview.synthetic) {
+      const discardedEpoch = this.episodePreview.episodeEpoch;
+      this.discardedPreviewEpoch = this.discardedPreviewEpoch === null
+        ? discardedEpoch
+        : Math.max(this.discardedPreviewEpoch, discardedEpoch);
+    }
 
     const prevViewport = { ...this.sharedViewport };
-    const nextTotal = update.totalSampleCount !== undefined && Number.isFinite(update.totalSampleCount)
-      ? Math.max(0, Math.trunc(update.totalSampleCount))
-      : Math.max(track.totalSampleCount, Math.max(0, Math.trunc(update.solvedSampleCount)));
+    const prevFocusId = this.focusTrackId;
+    const prevCursorSimTime = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
+      ? this.seriesB.getTimeAt(this.cursorIndex)
+      : this.lastCursorSimTimeSec;
+    const hadCursor = this.cursorIndex !== null || prevCursorSimTime !== null;
 
-    if (update.activeExcitationDurationS !== undefined) {
-      track.activeExcitationDurationS = update.activeExcitationDurationS !== null
-        && Number.isFinite(update.activeExcitationDurationS)
-        && update.activeExcitationDurationS >= 0
-        ? update.activeExcitationDurationS
-        : null;
-    }
-    if (update.totalDurationS !== undefined) {
-      track.totalDurationS = update.totalDurationS !== null && Number.isFinite(update.totalDurationS) && update.totalDurationS >= 0
-        ? update.totalDurationS
-        : null;
-    }
-    if (update.terminationKind !== undefined) {
-      track.terminationKind = update.terminationKind;
-    }
-    if (update.settlingTimeS !== undefined) {
-      track.settlingTimeS = update.settlingTimeS !== null && Number.isFinite(update.settlingTimeS) && update.settlingTimeS >= 0
-        ? update.settlingTimeS
-        : null;
-    }
-    if (update.truncatedDistanceM !== undefined) {
-      track.truncatedDistanceM = update.truncatedDistanceM;
-    }
-    if (update.divergedAtSample !== undefined) {
-      track.divergedAtSample = update.divergedAtSample !== null && Number.isFinite(update.divergedAtSample)
-        ? Math.max(0, Math.trunc(update.divergedAtSample))
-        : null;
-    }
-    if (update.failureReason !== undefined) {
-      track.failureReason = update.failureReason;
-    }
-
-    if (update.telemetryF64) {
-      track.series.updateFlatWords(update.telemetryF64, update.solvedSampleCount, nextTotal, {
-        sampleHz: track.sampleHz,
-        totalDurationS: track.totalDurationS,
-        activeExcitationDurationS: track.activeExcitationDurationS,
-        terminationKind: track.terminationKind,
-        settlingTimeS: track.settlingTimeS,
-      });
+    this.episodePreview = null;
+    if (this.committedFocusTrackId && this.episodeTracks.some((t) => t.id === this.committedFocusTrackId)) {
+      this.focusTrackId = this.committedFocusTrackId;
     } else {
-      track.series.setSolvedSampleCount(update.solvedSampleCount, nextTotal);
+      this.focusTrackId = this.episodeTracks[0]?.id ?? null;
     }
 
-    track.solvedSampleCount = track.series.count;
-    track.totalSampleCount = Math.max(track.solvedSampleCount, nextTotal);
-    if (update.totalDurationS === undefined) {
-      const byCount = track.totalSampleCount > 1 ? (track.totalSampleCount - 1) / track.sampleHz : 0;
-      track.totalDurationS = Math.max(track.series.durationSec, byCount);
-    }
-
-    const focused = this.getFocusedEpisodeTrack();
-    if (focused && focused.id === track.id) {
-      this.episodeMarkers = this.buildEpisodeMarkersForTrack(focused);
-      for (const lane of this.lanes) {
-        lane.renderer?.setEpisodeMarkers(this.episodeMarkers);
-      }
-    }
-
-    this.syncSharedAutoFollow();
-    this.broadcastViewportToAllLanes();
-    this.clampCaliperRangeToCurrentData();
-
-    if (focused && focused.id === track.id) {
-      if (this.seriesB && this.seriesB.count > 0) {
-        if (this.cursorIndex !== null) {
-          const clamped = clamp(this.cursorIndex, 0, this.seriesB.count - 1);
-          this.applyCursorInternal(clamped, this.cursorPinned, 'programmatic', false);
-        } else if (this.lastCursorViewTimeSec !== null) {
-          const idx = this.resolveSeriesIndexForViewTime(this.seriesB, this.lastCursorViewTimeSec);
-          this.applyCursorInternal(idx, true, 'programmatic', false);
-        } else {
-          this.syncCompanionRenderersToCursor();
-        }
-      } else if (this.cursorIndex !== null) {
-        this.applyCursorInternal(null, false, 'programmatic', false);
-      }
-    } else if (this.cursorIndex !== null) {
-      this.emitMultiTrackCursorReadout('programmatic');
-    }
-
-    const vpChanged = Math.abs(this.sharedViewport.viewStartSec - prevViewport.viewStartSec) > 1e-6
-      || Math.abs(this.sharedViewport.viewWindowSec - prevViewport.viewWindowSec) > 1e-6
-      || this.sharedViewport.autoFollow !== prevViewport.autoFollow;
-    if (vpChanged) {
-      this.onViewportChangeCb?.({ ...this.sharedViewport });
-    }
+    this.applyActiveEpisodeTracksToDisplay({
+      preserveCursor: true,
+      resetViewport: false,
+      prevFocusId,
+      prevViewport,
+      prevCursorSimTime,
+      hadCursor,
+      emitFocusChange: true,
+    });
     return true;
   }
 
+  restoreCommittedEpisode(): boolean {
+    if (this.episodePreview) {
+      return this.discardEpisodePreview();
+    }
+    if (!this.episodeMode) return false;
+    const prevViewport = { ...this.sharedViewport };
+    const prevFocusId = this.focusTrackId;
+    const prevCursorSimTime = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
+      ? this.seriesB.getTimeAt(this.cursorIndex)
+      : this.lastCursorSimTimeSec;
+    const hadCursor = this.cursorIndex !== null || prevCursorSimTime !== null;
+    if (this.committedFocusTrackId && this.episodeTracks.some((t) => t.id === this.committedFocusTrackId)) {
+      this.focusTrackId = this.committedFocusTrackId;
+    } else {
+      this.focusTrackId = this.episodeTracks[0]?.id ?? null;
+    }
+    this.applyActiveEpisodeTracksToDisplay({
+      preserveCursor: true,
+      resetViewport: false,
+      prevFocusId,
+      prevViewport,
+      prevCursorSimTime,
+      hadCursor,
+      emitFocusChange: true,
+    });
+    return this.episodeTracks.length > 0;
+  }
+
+  private createPreviewTrack(
+    trackId: string,
+    update: EpisodeTrackProgressUpdate,
+    existingCount: number,
+  ): InternalEpisodeTrack {
+    const committedMatch = this.episodeTracks.find((t) => t.id === trackId) ?? null;
+    const trackIdx = update.trackIndex !== undefined && Number.isFinite(update.trackIndex)
+      ? Math.max(0, Math.trunc(update.trackIndex))
+      : existingCount;
+    const spec = PRESET_OVERLAY_PALETTE[trackIdx % PRESET_OVERLAY_PALETTE.length]!;
+    const sampleHz = update.sampleHz !== undefined && Number.isFinite(update.sampleHz) && update.sampleHz > 0
+      ? update.sampleHz
+      : (committedMatch?.sampleHz ?? 100);
+    const initialTotal = Math.max(
+      1,
+      update.totalSampleCount !== undefined && Number.isFinite(update.totalSampleCount)
+        ? Math.max(0, Math.trunc(update.totalSampleCount))
+        : Math.max(0, Math.trunc(update.solvedSampleCount)),
+    );
+    const stride = committedMatch?.series.sampleStride ?? 84;
+    const series = OscilloscopeSeries.fromFlatWords(new Float64Array(initialTotal * stride), 0, {
+      totalSampleCount: initialTotal,
+      sampleHz,
+      stride,
+    });
+    return {
+      id: trackId,
+      label: update.label ?? committedMatch?.label ?? trackId,
+      color: update.color ?? committedMatch?.color ?? spec.color,
+      lineStyle: update.lineStyle ?? committedMatch?.lineStyle ?? spec.lineStyle,
+      series,
+      ownsSeries: true,
+      trackIndex: trackIdx,
+      solvedSampleCount: 0,
+      totalSampleCount: initialTotal,
+      sampleHz,
+      activeExcitationDurationS: null,
+      totalDurationS: null,
+      terminationKind: null,
+      settlingTimeS: null,
+      truncatedDistanceM: null,
+      divergedAtSample: null,
+      failureReason: null,
+    };
+  }
+
+  private resolveProgressTrackMetadata(
+    track: InternalEpisodeTrack,
+    update: EpisodeTrackProgressUpdate,
+  ): {
+    readonly nextTotal: number;
+    readonly activeExcitationDurationS: number | null;
+    readonly totalDurationS: number | null;
+    readonly terminationKind: EpisodeTerminationKind | null;
+    readonly settlingTimeS: number | null;
+    readonly truncatedDistanceM: number | null;
+    readonly divergedAtSample: number | null;
+    readonly failureReason: string | null;
+  } {
+    const rawSolved = Number.isFinite(update.solvedSampleCount)
+      ? Math.max(0, Math.trunc(update.solvedSampleCount))
+      : track.solvedSampleCount;
+    const nextTotal = update.totalSampleCount !== undefined && Number.isFinite(update.totalSampleCount)
+      ? Math.max(0, Math.trunc(update.totalSampleCount))
+      : Math.max(track.totalSampleCount, rawSolved);
+
+    const activeExcitationDurationS = update.activeExcitationDurationS !== undefined
+      ? (update.activeExcitationDurationS !== null
+        && Number.isFinite(update.activeExcitationDurationS)
+        && update.activeExcitationDurationS >= 0
+        ? update.activeExcitationDurationS
+        : null)
+      : track.activeExcitationDurationS;
+
+    const totalDurationS = update.totalDurationS !== undefined
+      ? (update.totalDurationS !== null && Number.isFinite(update.totalDurationS) && update.totalDurationS >= 0
+        ? update.totalDurationS
+        : null)
+      : track.totalDurationS;
+
+    const terminationKind = update.terminationKind !== undefined ? update.terminationKind : track.terminationKind;
+
+    const settlingTimeS = update.settlingTimeS !== undefined
+      ? (update.settlingTimeS !== null && Number.isFinite(update.settlingTimeS) && update.settlingTimeS >= 0
+        ? update.settlingTimeS
+        : null)
+      : track.settlingTimeS;
+
+    const truncatedDistanceM = update.truncatedDistanceM !== undefined
+      ? update.truncatedDistanceM
+      : track.truncatedDistanceM;
+
+    const divergedAtSample = update.divergedAtSample !== undefined
+      ? (update.divergedAtSample !== null && Number.isFinite(update.divergedAtSample)
+        ? Math.max(0, Math.trunc(update.divergedAtSample))
+        : null)
+      : track.divergedAtSample;
+
+    const failureReason = update.failureReason !== undefined ? update.failureReason : track.failureReason;
+
+    return {
+      nextTotal,
+      activeExcitationDurationS,
+      totalDurationS,
+      terminationKind,
+      settlingTimeS,
+      truncatedDistanceM,
+      divergedAtSample,
+      failureReason,
+    };
+  }
+
+  private captureTrackMetaSnapshot(track: InternalEpisodeTrack): Omit<InternalEpisodeTrack, 'series'> {
+    return {
+      id: track.id,
+      label: track.label,
+      color: track.color,
+      lineStyle: track.lineStyle,
+      ownsSeries: track.ownsSeries,
+      trackIndex: track.trackIndex,
+      solvedSampleCount: track.solvedSampleCount,
+      totalSampleCount: track.totalSampleCount,
+      sampleHz: track.sampleHz,
+      activeExcitationDurationS: track.activeExcitationDurationS,
+      totalDurationS: track.totalDurationS,
+      terminationKind: track.terminationKind,
+      settlingTimeS: track.settlingTimeS,
+      truncatedDistanceM: track.truncatedDistanceM,
+      divergedAtSample: track.divergedAtSample,
+      failureReason: track.failureReason,
+    };
+  }
+
+  private restoreTrackMetaSnapshot(track: InternalEpisodeTrack, snap: Omit<InternalEpisodeTrack, 'series'>): void {
+    track.id = snap.id;
+    track.label = snap.label;
+    track.color = snap.color;
+    track.lineStyle = snap.lineStyle;
+    track.ownsSeries = snap.ownsSeries;
+    track.trackIndex = snap.trackIndex;
+    track.solvedSampleCount = snap.solvedSampleCount;
+    track.totalSampleCount = snap.totalSampleCount;
+    track.sampleHz = snap.sampleHz;
+    track.activeExcitationDurationS = snap.activeExcitationDurationS;
+    track.totalDurationS = snap.totalDurationS;
+    track.terminationKind = snap.terminationKind;
+    track.settlingTimeS = snap.settlingTimeS;
+    track.truncatedDistanceM = snap.truncatedDistanceM;
+    track.divergedAtSample = snap.divergedAtSample;
+    track.failureReason = snap.failureReason;
+  }
+
+  private restoreCursorStateSilent(
+    cursorIndex: number | null,
+    cursorPinned: boolean,
+    exactCursorTimeSec: number | null,
+    lastCursorSimTimeSec: number | null,
+  ): void {
+    this.cursorIndex = cursorIndex;
+    this.cursorPinned = cursorPinned;
+    this.exactCursorTimeSec = exactCursorTimeSec;
+    this.lastCursorSimTimeSec = lastCursorSimTimeSec;
+    for (const lane of this.lanes) {
+      lane.renderer?.setCursorIndex(cursorIndex, cursorPinned);
+    }
+    this.syncCompanionRenderersToCursor();
+  }
+
+  updateEpisodeTrackProgress(trackId: string, update: EpisodeTrackProgressUpdate): boolean {
+    if (update.telemetryF64 !== undefined && !(update.telemetryF64 instanceof Float64Array)) {
+      throw new TypeError('updateEpisodeTrackProgress telemetryF64 must be a Float64Array');
+    }
+
+    const hasExplicitEpoch = update.episodeEpoch !== undefined && Number.isFinite(update.episodeEpoch);
+    const committedMatch = this.episodeTracks.find((t) => t.id === trackId) ?? null;
+    const hasSliceIndexing = update.startSampleIndex !== undefined || update.chunkSampleCount !== undefined;
+    const isExternalBuffer = update.telemetryF64 !== undefined
+      && (!committedMatch || update.telemetryF64 !== committedMatch.series.words);
+    const usePreview = hasExplicitEpoch || hasSliceIndexing || isExternalBuffer || this.episodePreview !== null;
+
+    if (usePreview) {
+      if (this._suspended) return false;
+      const incomingEpoch = hasExplicitEpoch ? Math.trunc(update.episodeEpoch!) : -1;
+      if (hasExplicitEpoch) {
+        if (this.committedEpisodeEpoch !== null && incomingEpoch <= this.committedEpisodeEpoch) {
+          return false;
+        }
+        if (this.discardedPreviewEpoch !== null && incomingEpoch <= this.discardedPreviewEpoch) {
+          return false;
+        }
+        if (
+          this.episodePreview !== null
+          && !this.episodePreview.synthetic
+          && incomingEpoch < this.episodePreview.episodeEpoch
+        ) {
+          return false;
+        }
+      }
+
+      const prevViewport = { ...this.sharedViewport };
+      const prevPreview = this.episodePreview;
+      const prevPreviewTracks = prevPreview ? prevPreview.tracks.slice() : null;
+      const prevPreviewFocus = prevPreview ? prevPreview.focusTrackId : null;
+      const prevEpisodeMode = this.episodeMode;
+      const prevSeriesB = this.seriesB;
+      const prevSeriesA = this.seriesA;
+      const prevPresetMode = this.presetMode;
+      const prevPresetEntries = this.presetEntries;
+      const prevFocusId = this.focusTrackId;
+      const prevMarkers = this.episodeMarkers;
+      const prevCaliperRange = this.caliperRange ? { ...this.caliperRange } : null;
+      const prevCursorIndex = this.cursorIndex;
+      const prevCursorPinned = this.cursorPinned;
+      const prevExactCursorTimeSec = this.exactCursorTimeSec;
+      const prevLastCursorSimTimeSec = this.lastCursorSimTimeSec;
+      const samePreviewEpoch = prevPreview !== null
+        && !(hasExplicitEpoch && (prevPreview.synthetic || prevPreview.episodeEpoch !== incomingEpoch));
+      const existingPreviewTrack = samePreviewEpoch
+        ? (prevPreview.tracks.find((t) => t.id === trackId) ?? null)
+        : null;
+      const prevTrackMeta = existingPreviewTrack ? this.captureTrackMetaSnapshot(existingPreviewTrack) : null;
+      const prevTrackSeriesRef = existingPreviewTrack ? existingPreviewTrack.series : null;
+      let prevTrackSeriesCheckpoint = null;
+      if (existingPreviewTrack) {
+        if (update.telemetryF64) {
+          const stride = existingPreviewTrack.series.sampleStride;
+          const availableSamples = Math.floor(update.telemetryF64.length / stride);
+          const chunkSamples = update.chunkSampleCount !== undefined && Number.isFinite(update.chunkSampleCount)
+            ? Math.min(Math.max(0, Math.trunc(update.chunkSampleCount)), availableSamples)
+            : availableSamples;
+          const rawSolved = Number.isFinite(update.solvedSampleCount)
+            ? Math.max(0, Math.trunc(update.solvedSampleCount))
+            : chunkSamples;
+          const startIdx = update.startSampleIndex !== undefined && Number.isFinite(update.startSampleIndex)
+            ? Math.max(0, Math.trunc(update.startSampleIndex))
+            : (chunkSamples < rawSolved ? Math.max(0, rawSolved - chunkSamples) : 0);
+          prevTrackSeriesCheckpoint = existingPreviewTrack.series.captureCheckpoint(startIdx, chunkSamples);
+        } else {
+          prevTrackSeriesCheckpoint = existingPreviewTrack.series.captureCheckpoint();
+        }
+      }
+
+      try {
+        let structureChanged = false;
+        if (
+          this.episodePreview === null
+          || (hasExplicitEpoch && (this.episodePreview.synthetic || this.episodePreview.episodeEpoch !== incomingEpoch))
+        ) {
+          this.episodePreview = {
+            episodeEpoch: incomingEpoch,
+            synthetic: !hasExplicitEpoch,
+            tracks: [],
+            focusTrackId: this.committedFocusTrackId ?? this.focusTrackId,
+          };
+          structureChanged = true;
+        }
+
+        const preview = this.episodePreview;
+        let track = preview.tracks.find((t) => t.id === trackId) ?? null;
+        if (!track) {
+          if (preview.tracks.length >= WAVEFORM_MAX_PRESETS) {
+            return false;
+          }
+          track = this.createPreviewTrack(trackId, update, preview.tracks.length);
+          preview.tracks.push(track);
+          preview.tracks.sort((a, b) => a.trackIndex - b.trackIndex);
+          structureChanged = true;
+        } else {
+          if (update.label !== undefined) track.label = update.label;
+          if (update.color !== undefined) track.color = update.color;
+          if (update.lineStyle !== undefined) track.lineStyle = update.lineStyle;
+          if (update.sampleHz !== undefined && Number.isFinite(update.sampleHz) && update.sampleHz > 0) {
+            track.sampleHz = update.sampleHz;
+          }
+        }
+
+        const meta = this.resolveProgressTrackMetadata(track, update);
+        const seriesMetaOptions = {
+          sampleHz: track.sampleHz,
+          totalDurationS: meta.totalDurationS,
+          activeExcitationDurationS: meta.activeExcitationDurationS,
+          terminationKind: meta.terminationKind,
+          settlingTimeS: meta.settlingTimeS,
+        };
+
+        if (update.telemetryF64) {
+          const stride = track.series.sampleStride;
+          const availableSamples = Math.floor(update.telemetryF64.length / stride);
+          const chunkSamples = update.chunkSampleCount !== undefined && Number.isFinite(update.chunkSampleCount)
+            ? Math.min(Math.max(0, Math.trunc(update.chunkSampleCount)), availableSamples)
+            : availableSamples;
+          const rawSolved = Number.isFinite(update.solvedSampleCount)
+            ? Math.max(0, Math.trunc(update.solvedSampleCount))
+            : chunkSamples;
+          const startIdx = update.startSampleIndex !== undefined && Number.isFinite(update.startSampleIndex)
+            ? Math.max(0, Math.trunc(update.startSampleIndex))
+            : (chunkSamples < rawSolved ? Math.max(0, rawSolved - chunkSamples) : 0);
+
+          if (preview.synthetic && startIdx === 0 && track.series.count > 0 && rawSolved <= track.series.count) {
+            const initialCap = Math.max(1, meta.nextTotal, rawSolved, chunkSamples);
+            track.series = OscilloscopeSeries.fromFlatWords(new Float64Array(initialCap * stride), 0, {
+              totalSampleCount: initialCap,
+              sampleHz: track.sampleHz,
+              stride,
+            });
+            structureChanged = true;
+          }
+
+          track.series.writeFlatSlice(
+            update.telemetryF64,
+            startIdx,
+            chunkSamples,
+            rawSolved,
+            meta.nextTotal,
+            seriesMetaOptions,
+          );
+        } else {
+          track.series.setSolvedSampleCount(update.solvedSampleCount, meta.nextTotal, seriesMetaOptions);
+        }
+
+        track.activeExcitationDurationS = meta.activeExcitationDurationS;
+        track.terminationKind = meta.terminationKind;
+        track.settlingTimeS = meta.settlingTimeS;
+        track.truncatedDistanceM = meta.truncatedDistanceM;
+        track.divergedAtSample = meta.divergedAtSample;
+        track.failureReason = meta.failureReason;
+        track.solvedSampleCount = track.series.count;
+        track.totalSampleCount = Math.max(track.solvedSampleCount, meta.nextTotal);
+        if (update.totalDurationS !== undefined) {
+          track.totalDurationS = meta.totalDurationS;
+        } else {
+          const byCount = track.totalSampleCount > 1 ? (track.totalSampleCount - 1) / track.sampleHz : 0;
+          track.totalDurationS = Math.max(track.series.durationSec, byCount);
+        }
+
+        this.episodeMode = true;
+        if (!preview.focusTrackId || !preview.tracks.some((t) => t.id === preview.focusTrackId)) {
+          preview.focusTrackId = preview.tracks[0]?.id ?? null;
+        }
+        this.focusTrackId = preview.focusTrackId;
+
+        const focused = this.getFocusedEpisodeTrack();
+        this.episodeMarkers = this.buildEpisodeMarkersForTrack(focused);
+        if (preview.tracks.length > 1) {
+          this.presetEntries = this.buildEpisodePresetEntries();
+          this.presetMode = true;
+          this.seriesB = focused?.series ?? null;
+          this.seriesA = preview.tracks.find((t) => t.id !== this.focusTrackId)?.series ?? null;
+        } else {
+          this.presetEntries = [];
+          this.presetMode = false;
+          this.seriesB = focused?.series ?? null;
+          this.seriesA = null;
+        }
+
+        if (structureChanged) {
+          for (const lane of this.lanes) {
+            if (!lane.renderer) continue;
+            this.applyEpisodeDisplayToLaneRenderer(lane.renderer);
+          }
+          this.syncGgOverlays();
+        } else if (focused && focused.id === track.id) {
+          for (const lane of this.lanes) {
+            lane.renderer?.setEpisodeMarkers(this.episodeMarkers);
+          }
+        }
+
+        this.syncSharedAutoFollow();
+        this.broadcastViewportToAllLanes();
+        this.clampCaliperRangeToCurrentData();
+
+        if (focused && focused.id === track.id) {
+          if (this.seriesB && this.seriesB.count > 0) {
+            if (this.cursorIndex !== null) {
+              const clamped = clamp(this.cursorIndex, 0, this.seriesB.count - 1);
+              this.applyCursorInternal(clamped, this.cursorPinned, 'programmatic', false);
+            } else if (this.lastCursorSimTimeSec !== null) {
+              const idx = this.resolveSeriesIndexForSimTime(this.seriesB, this.lastCursorSimTimeSec);
+              this.applyCursorInternal(idx, true, 'programmatic', false, this.lastCursorSimTimeSec);
+            } else {
+              this.syncCompanionRenderersToCursor();
+            }
+          } else if (this.cursorIndex !== null) {
+            this.applyCursorInternal(null, false, 'programmatic', false);
+          }
+        } else if (this.cursorIndex !== null) {
+          this.emitMultiTrackCursorReadout('programmatic');
+        }
+
+        const vpChanged = Math.abs(this.sharedViewport.viewStartSec - prevViewport.viewStartSec) > 1e-6
+          || Math.abs(this.sharedViewport.viewWindowSec - prevViewport.viewWindowSec) > 1e-6
+          || this.sharedViewport.autoFollow !== prevViewport.autoFollow;
+        if (vpChanged) {
+          this.onViewportChangeCb?.({ ...this.sharedViewport });
+        }
+        return true;
+      } catch (err) {
+        if (prevPreview && prevPreviewTracks) {
+          prevPreview.tracks = prevPreviewTracks;
+          prevPreview.focusTrackId = prevPreviewFocus;
+        }
+        if (existingPreviewTrack && prevTrackMeta && prevTrackSeriesRef && prevTrackSeriesCheckpoint) {
+          this.restoreTrackMetaSnapshot(existingPreviewTrack, prevTrackMeta);
+          existingPreviewTrack.series = prevTrackSeriesRef;
+          prevTrackSeriesRef.restoreCheckpoint(prevTrackSeriesCheckpoint);
+        }
+        this.episodePreview = prevPreview;
+        this.episodeMode = prevEpisodeMode;
+        this.seriesB = prevSeriesB;
+        this.seriesA = prevSeriesA;
+        this.presetMode = prevPresetMode;
+        this.presetEntries = prevPresetEntries;
+        this.focusTrackId = prevFocusId;
+        this.episodeMarkers = prevMarkers;
+        this.sharedViewport = prevViewport;
+        this.caliperRange = prevCaliperRange;
+        for (const lane of this.lanes) {
+          if (!lane.renderer) continue;
+          if (this.episodeMode) {
+            this.applyEpisodeDisplayToLaneRenderer(lane.renderer);
+          } else if (this.presetMode) {
+            lane.renderer.setPresetSeries(this.presetEntries);
+          } else {
+            lane.renderer.setSeries(this.seriesB, this.seriesA);
+          }
+        }
+        this.broadcastViewportToAllLanes();
+        this.syncGgOverlays();
+        this.restoreCursorStateSilent(
+          prevCursorIndex,
+          prevCursorPinned,
+          prevExactCursorTimeSec,
+          prevLastCursorSimTimeSec,
+        );
+        throw err;
+      }
+    }
+
+    const track = committedMatch;
+    if (!track) return false;
+
+    const prevViewport = { ...this.sharedViewport };
+    const prevMarkers = this.episodeMarkers;
+    const prevCaliperRange = this.caliperRange ? { ...this.caliperRange } : null;
+    const prevCursorIndex = this.cursorIndex;
+    const prevCursorPinned = this.cursorPinned;
+    const prevExactCursorTimeSec = this.exactCursorTimeSec;
+    const prevLastCursorSimTimeSec = this.lastCursorSimTimeSec;
+    const prevTrackMeta = this.captureTrackMetaSnapshot(track);
+    const prevSeriesCheckpoint = track.series.captureCheckpoint();
+
+    try {
+      const meta = this.resolveProgressTrackMetadata(track, update);
+      const seriesMetaOptions = {
+        sampleHz: track.sampleHz,
+        totalDurationS: meta.totalDurationS,
+        activeExcitationDurationS: meta.activeExcitationDurationS,
+        terminationKind: meta.terminationKind,
+        settlingTimeS: meta.settlingTimeS,
+      };
+
+      if (update.telemetryF64) {
+        track.series.updateFlatWords(update.telemetryF64, update.solvedSampleCount, meta.nextTotal, seriesMetaOptions);
+      } else {
+        track.series.setSolvedSampleCount(update.solvedSampleCount, meta.nextTotal, seriesMetaOptions);
+      }
+
+      track.activeExcitationDurationS = meta.activeExcitationDurationS;
+      track.terminationKind = meta.terminationKind;
+      track.settlingTimeS = meta.settlingTimeS;
+      track.truncatedDistanceM = meta.truncatedDistanceM;
+      track.divergedAtSample = meta.divergedAtSample;
+      track.failureReason = meta.failureReason;
+      track.solvedSampleCount = track.series.count;
+      track.totalSampleCount = Math.max(track.solvedSampleCount, meta.nextTotal);
+      if (update.totalDurationS !== undefined) {
+        track.totalDurationS = meta.totalDurationS;
+      } else {
+        const byCount = track.totalSampleCount > 1 ? (track.totalSampleCount - 1) / track.sampleHz : 0;
+        track.totalDurationS = Math.max(track.series.durationSec, byCount);
+      }
+
+      const focused = this.getFocusedEpisodeTrack();
+      if (focused && focused.id === track.id) {
+        this.episodeMarkers = this.buildEpisodeMarkersForTrack(focused);
+        for (const lane of this.lanes) {
+          lane.renderer?.setEpisodeMarkers(this.episodeMarkers);
+        }
+      }
+
+      this.syncSharedAutoFollow();
+      this.broadcastViewportToAllLanes();
+      this.clampCaliperRangeToCurrentData();
+
+      if (focused && focused.id === track.id) {
+        if (this.seriesB && this.seriesB.count > 0) {
+          if (this.cursorIndex !== null) {
+            const clamped = clamp(this.cursorIndex, 0, this.seriesB.count - 1);
+            this.applyCursorInternal(clamped, this.cursorPinned, 'programmatic', false);
+          } else if (this.lastCursorSimTimeSec !== null) {
+            const idx = this.resolveSeriesIndexForSimTime(this.seriesB, this.lastCursorSimTimeSec);
+            this.applyCursorInternal(idx, true, 'programmatic', false, this.lastCursorSimTimeSec);
+          } else {
+            this.syncCompanionRenderersToCursor();
+          }
+        } else if (this.cursorIndex !== null) {
+          this.applyCursorInternal(null, false, 'programmatic', false);
+        }
+      } else if (this.cursorIndex !== null) {
+        this.emitMultiTrackCursorReadout('programmatic');
+      }
+
+      const vpChanged = Math.abs(this.sharedViewport.viewStartSec - prevViewport.viewStartSec) > 1e-6
+        || Math.abs(this.sharedViewport.viewWindowSec - prevViewport.viewWindowSec) > 1e-6
+        || this.sharedViewport.autoFollow !== prevViewport.autoFollow;
+      if (vpChanged) {
+        this.onViewportChangeCb?.({ ...this.sharedViewport });
+      }
+      return true;
+    } catch (err) {
+      this.restoreTrackMetaSnapshot(track, prevTrackMeta);
+      track.series.restoreCheckpoint(prevSeriesCheckpoint);
+      this.episodeMarkers = prevMarkers;
+      this.sharedViewport = prevViewport;
+      this.caliperRange = prevCaliperRange;
+      for (const lane of this.lanes) {
+        lane.renderer?.setEpisodeMarkers(this.episodeMarkers);
+      }
+      this.broadcastViewportToAllLanes();
+      this.restoreCursorStateSilent(
+        prevCursorIndex,
+        prevCursorPinned,
+        prevExactCursorTimeSec,
+        prevLastCursorSimTimeSec,
+      );
+      throw err;
+    }
+  }
+
   setFocusTrack(trackId: string): MultiTrackCursorReadout | null {
-    const target = this.episodeTracks.find((t) => t.id === trackId);
+    const activeTracks = this.getActiveEpisodeTracks();
+    const target = activeTracks.find((t) => t.id === trackId);
     if (!target) {
       return this.getMultiTrackCursorReadout();
     }
     const prevFocusId = this.focusTrackId;
-    const prevCursorTime = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
-      ? this.getSeriesViewTime(this.seriesB, this.cursorIndex)
-      : this.lastCursorViewTimeSec;
+    const prevCursorSimTime = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
+      ? this.seriesB.getTimeAt(this.cursorIndex)
+      : this.lastCursorSimTimeSec;
     const hadCursor = this.cursorIndex !== null;
 
     this.focusTrackId = target.id;
+    if (this.episodePreview) {
+      this.episodePreview.focusTrackId = target.id;
+    } else {
+      this.committedFocusTrackId = target.id;
+    }
     this.seriesB = target.series;
     this.episodeMarkers = this.buildEpisodeMarkersForTrack(target);
-    if (this.episodeTracks.length > 1) {
+    if (activeTracks.length > 1) {
       this.presetEntries = this.buildEpisodePresetEntries();
       this.presetMode = true;
-      this.seriesA = this.episodeTracks.find((t) => t.id !== target.id)?.series ?? null;
+      this.seriesA = activeTracks.find((t) => t.id !== target.id)?.series ?? null;
     } else {
       this.presetEntries = [];
       this.presetMode = false;
-      this.seriesA = this.episodeBaselineA;
+      this.seriesA = this.episodePreview ? null : this.episodeBaselineA;
     }
 
     for (const lane of this.lanes) {
@@ -1422,9 +2048,9 @@ export class MultiLaneOscilloscope {
     this.syncGgOverlays();
 
     let readout: MultiTrackCursorReadout | null = null;
-    if (hadCursor && prevCursorTime !== null && this.seriesB.count > 0) {
-      const idx = this.resolveSeriesIndexForViewTime(this.seriesB, prevCursorTime);
-      readout = this.applyCursorInternal(idx, this.cursorPinned, 'programmatic', true);
+    if (hadCursor && prevCursorSimTime !== null && this.seriesB.count > 0) {
+      const idx = this.resolveSeriesIndexForSimTime(this.seriesB, prevCursorSimTime);
+      readout = this.applyCursorInternal(idx, this.cursorPinned, 'programmatic', true, prevCursorSimTime);
     } else if (hadCursor && this.seriesB.count === 0) {
       readout = this.applyCursorInternal(null, false, 'programmatic', true);
     } else {
@@ -1441,6 +2067,10 @@ export class MultiLaneOscilloscope {
   setSeries(seriesB: OscilloscopeSeries | null, seriesA?: OscilloscopeSeries | null): void {
     this.episodeMode = false;
     this.episodeTracks = [];
+    this.episodePreview = null;
+    this.committedEpisodeEpoch = null;
+    this.discardedPreviewEpoch = null;
+    this.committedFocusTrackId = null;
     this.episodeBaselineA = null;
     this.focusTrackId = null;
     this.episodeMarkers = null;
@@ -1466,6 +2096,10 @@ export class MultiLaneOscilloscope {
   setPresetSeries(entries: readonly PresetSeriesEntry[]): void {
     this.episodeMode = false;
     this.episodeTracks = [];
+    this.episodePreview = null;
+    this.committedEpisodeEpoch = null;
+    this.discardedPreviewEpoch = null;
+    this.committedFocusTrackId = null;
     this.episodeBaselineA = null;
     this.episodeMarkers = null;
     const visible = entries.filter((e) => e.visible !== false).slice(0, WAVEFORM_MAX_PRESETS);
@@ -1590,6 +2224,7 @@ export class MultiLaneOscilloscope {
   }
 
   zoomBy(factor: number, anchorNormX = 0.5): TimeViewportState {
+    if (this._suspended) return { ...this.sharedViewport };
     this.syncSharedAutoFollow();
     const domain = this.getTimeDomain();
     this.sharedViewport = zoomTimeWindow(this.sharedViewport, factor, anchorNormX, domain.totalDurationSec, domain.minTimeSec);
@@ -1607,6 +2242,7 @@ export class MultiLaneOscilloscope {
   }
 
   panByFraction(deltaNormX: number): TimeViewportState {
+    if (this._suspended) return { ...this.sharedViewport };
     this.syncSharedAutoFollow();
     const domain = this.getTimeDomain();
     this.sharedViewport = panTimeWindow(this.sharedViewport, deltaNormX, domain.totalDurationSec, domain.minTimeSec);
@@ -1616,6 +2252,7 @@ export class MultiLaneOscilloscope {
   }
 
   setTimeWindow(startSec: number, windowSec: number, autoFollow = false): TimeViewportState {
+    if (this._suspended) return { ...this.sharedViewport };
     const domain = this.getTimeDomain();
     const maxWin = Math.max(
       WAVEFORM_MIN_WINDOW_SEC,
@@ -1636,6 +2273,7 @@ export class MultiLaneOscilloscope {
   }
 
   resetView(): TimeViewportState {
+    if (this._suspended) return { ...this.sharedViewport };
     const domain = this.getTimeDomain();
     this.sharedViewport = {
       viewStartSec: domain.minTimeSec,
@@ -1658,7 +2296,13 @@ export class MultiLaneOscilloscope {
     if (this.cursorIndex === null || !this.seriesB || this.cursorIndex < 0 || this.cursorIndex >= this.seriesB.count) {
       return null;
     }
-    return this.getSeriesViewTime(this.seriesB, this.cursorIndex);
+    return this.seriesB.getTimeAt(this.cursorIndex);
+  }
+
+  private resolveSeriesIndexForSimTime(series: OscilloscopeSeries, tSim: number): number {
+    if (series.count === 0) return -1;
+    const idx = series.findNearestIndexByTime(tSim);
+    return idx >= 0 ? clamp(idx, 0, series.count - 1) : 0;
   }
 
   private resolveSeriesIndexForViewTime(series: OscilloscopeSeries, tView: number): number {
@@ -1772,49 +2416,52 @@ export class MultiLaneOscilloscope {
     const trackReadouts: EpisodeTrackCursorReadout[] = [];
     let primary: EpisodeTrackCursorReadout | null = null;
 
-    if (this.episodeMode && this.episodeTracks.length > 0) {
-      const focused = this.getFocusedEpisodeTrack();
-      const singleBaselineRaw = this.episodeTracks.length <= 1 ? this.episodeBaselineA : null;
-      const singleBaseline =
-        singleBaselineRaw && this.isSeriesViewTimeInRange(singleBaselineRaw, timeSec)
-          ? singleBaselineRaw
-          : null;
-      for (const track of this.episodeTracks) {
-        if (track.series.count === 0) continue;
-        const isFocused = focused !== null && track.id === focused.id;
-        if (!isFocused && !this.isSeriesViewTimeInRange(track.series, timeSec, track.sampleHz)) {
-          trackReadouts.push(
-            this.buildOutOfRangeTrackReadout({
+    if (this.episodeMode) {
+      const activeTracks = this.getActiveEpisodeTracks();
+      if (activeTracks.length > 0) {
+        const focused = this.getFocusedEpisodeTrack();
+        const singleBaselineRaw = !this.episodePreview && activeTracks.length <= 1 ? this.episodeBaselineA : null;
+        const singleBaseline =
+          singleBaselineRaw && this.isSeriesViewTimeInRange(singleBaselineRaw, timeSec)
+            ? singleBaselineRaw
+            : null;
+        for (const track of activeTracks) {
+          if (track.series.count === 0) continue;
+          const isFocused = focused !== null && track.id === focused.id;
+          if (!isFocused && !this.isSeriesViewTimeInRange(track.series, timeSec, track.sampleHz)) {
+            trackReadouts.push(
+              this.buildOutOfRangeTrackReadout({
+                id: track.id,
+                label: track.label,
+                color: track.color,
+                series: track.series,
+                solvedSampleCount: track.series.count,
+                totalSampleCount: Math.max(track.series.count, track.totalSampleCount),
+              }),
+            );
+            continue;
+          }
+          const tIdx = isFocused
+            ? primaryIdx
+            : this.resolveSeriesIndexForViewTime(track.series, timeSec);
+          if (tIdx < 0) continue;
+          const peerBaseline = !isFocused && focused && focused.series.count > 0 ? focused.series : null;
+          const ro = this.buildTrackReadoutAt(
+            {
               id: track.id,
               label: track.label,
               color: track.color,
+              isFocused,
               series: track.series,
               solvedSampleCount: track.series.count,
               totalSampleCount: Math.max(track.series.count, track.totalSampleCount),
-            }),
+              baseline: isFocused ? singleBaseline : peerBaseline,
+            },
+            tIdx,
           );
-          continue;
+          trackReadouts.push(ro);
+          if (isFocused) primary = ro;
         }
-        const tIdx = isFocused
-          ? primaryIdx
-          : this.resolveSeriesIndexForViewTime(track.series, timeSec);
-        if (tIdx < 0) continue;
-        const peerBaseline = !isFocused && focused && focused.series.count > 0 ? focused.series : null;
-        const ro = this.buildTrackReadoutAt(
-          {
-            id: track.id,
-            label: track.label,
-            color: track.color,
-            isFocused,
-            series: track.series,
-            solvedSampleCount: track.series.count,
-            totalSampleCount: Math.max(track.series.count, track.totalSampleCount),
-            baseline: isFocused ? singleBaseline : peerBaseline,
-          },
-          tIdx,
-        );
-        trackReadouts.push(ro);
-        if (isFocused) primary = ro;
       }
     } else if (this.presetMode && this.presetEntries.length > 0) {
       const focusIdx = Math.max(0, this.presetEntries.findIndex((e) => e.isFocused));
@@ -1903,7 +2550,7 @@ export class MultiLaneOscilloscope {
     pinned: boolean,
     source: CursorChangeSource,
     notifyStandardCursorCb: boolean,
-    exactViewTimeSec?: number,
+    exactSimTimeSec?: number,
   ): MultiTrackCursorReadout | null {
     if (this._suspended && (source === 'pointer' || source === 'drag' || source === 'keyboard')) {
       return this.getMultiTrackCursorReadout();
@@ -1913,7 +2560,7 @@ export class MultiLaneOscilloscope {
       this.cursorPinned = false;
       if (sampleIndex === null) {
         this.exactCursorTimeSec = null;
-        this.lastCursorViewTimeSec = null;
+        this.lastCursorSimTimeSec = null;
       }
       for (const lane of this.lanes) {
         lane.renderer?.setCursorIndex(null, false);
@@ -1927,14 +2574,14 @@ export class MultiLaneOscilloscope {
     const clamped = clamp(Math.round(sampleIndex), 0, this.seriesB.count - 1);
     this.cursorIndex = clamped;
     this.cursorPinned = pinned;
-    const minViewT = this.getSeriesViewTime(this.seriesB, 0);
-    const maxViewT = this.getSeriesViewTime(this.seriesB, this.seriesB.count - 1);
-    const sampleViewT = this.getSeriesViewTime(this.seriesB, clamped);
-    const resolvedViewT = exactViewTimeSec !== undefined && Number.isFinite(exactViewTimeSec)
-      ? clamp(exactViewTimeSec, minViewT, maxViewT)
-      : sampleViewT;
-    this.exactCursorTimeSec = resolvedViewT;
-    this.lastCursorViewTimeSec = resolvedViewT;
+    const minSimT = this.seriesB.getTimeAt(0);
+    const maxSimT = this.seriesB.getTimeAt(this.seriesB.count - 1);
+    const sampleSimT = this.seriesB.getTimeAt(clamped);
+    const resolvedSimT = exactSimTimeSec !== undefined && Number.isFinite(exactSimTimeSec)
+      ? clamp(exactSimTimeSec, minSimT, maxSimT)
+      : sampleSimT;
+    this.exactCursorTimeSec = resolvedSimT;
+    this.lastCursorSimTimeSec = resolvedSimT;
     for (const lane of this.lanes) {
       lane.renderer?.setCursorIndex(clamped, pinned);
     }
@@ -1968,7 +2615,8 @@ export class MultiLaneOscilloscope {
     }
     const idx = this.resolveSeriesIndexForViewTime(this.seriesB, tView);
     if (idx >= 0) {
-      this.applyCursorInternal(idx, pinned, source, true, tView);
+      const origin = this.alignToExcitationTrigger ? this.seriesB.getExcitationStartTime() : this.seriesB.firstTime;
+      this.applyCursorInternal(idx, pinned, source, true, origin + tView);
     }
   }
 
@@ -1981,7 +2629,7 @@ export class MultiLaneOscilloscope {
     if (tSec === null || Number.isNaN(tSec) || !this.seriesB || this.seriesB.count === 0) {
       return this.applyCursorInternal(null, false, source, true);
     }
-    const idx = this.resolveSeriesIndexForViewTime(this.seriesB, tSec);
+    const idx = this.resolveSeriesIndexForSimTime(this.seriesB, tSec);
     if (idx < 0) {
       return this.applyCursorInternal(null, false, source, true);
     }
@@ -2028,14 +2676,14 @@ export class MultiLaneOscilloscope {
       const targetStart = normalized.timeSec - this.sharedViewport.viewWindowSec * 0.5;
       this.setTimeWindow(targetStart, this.sharedViewport.viewWindowSec, false);
     }
-    this.applyCursorInternal(normalized.sampleIndex, true, 'programmatic', true, normalized.timeSec);
+    this.applyCursorInternal(normalized.sampleIndex, true, 'programmatic', true, normalized.simTimeSec);
     this.renderAll();
     const emitted: KeypointAnchor = {
       ...normalized,
-      active: this.isAnchorAligned(normalized.timeSec),
+      active: this.isAnchorAligned(normalized),
     };
-    this.onSeekFlagCb?.(normalized.timeSec, emitted);
-    this.onSelectKeypointCb?.(emitted, normalized.timeSec);
+    this.onSeekFlagCb?.(normalized.simTimeSec, emitted);
+    this.onSelectKeypointCb?.(emitted, normalized.simTimeSec);
     this.onJumpToFrameCb?.(normalized.sampleIndex, normalized.simTimeSec, emitted);
     return true;
   }
@@ -2105,7 +2753,7 @@ export class MultiLaneOscilloscope {
         : null;
     const alignmentTimeSec = this.getCursorTimeSec();
     const seriesATrack = this.episodeMode && this.seriesA
-      ? this.episodeTracks.find((t) => t.series === this.seriesA)
+      ? this.getActiveEpisodeTracks().find((t) => t.series === this.seriesA)
       : undefined;
     const activeSeriesA =
       this.seriesA && cursorViewTime !== null && this.isSeriesViewTimeInRange(this.seriesA, cursorViewTime, seriesATrack?.sampleHz)
@@ -2186,6 +2834,10 @@ export class MultiLaneOscilloscope {
     this.seriesA = null;
     this.presetEntries = [];
     this.episodeTracks = [];
+    this.episodePreview = null;
+    this.committedEpisodeEpoch = null;
+    this.discardedPreviewEpoch = null;
+    this.committedFocusTrackId = null;
     this.episodeBaselineA = null;
     this.episodeMarkers = null;
     this.focusTrackId = null;

@@ -54,7 +54,6 @@ const ASSETS_DIR = path.resolve(
 const DEG = Math.PI / 180;
 
 const TEXTURE_NAMES: readonly TextureName[] = [
-  'asphalt',
   'carbon',
   'carbonBump',
   'rubber',
@@ -62,10 +61,6 @@ const TEXTURE_NAMES: readonly TextureName[] = [
   'brakeRotor',
   'tyreSidewall',
   'tyreSidewallSub',
-  'floor',
-  'floorGlow',
-  'shadow',
-  'baseGauge',
   'torsionStripe',
   'vernierDial',
   'steeringOled',

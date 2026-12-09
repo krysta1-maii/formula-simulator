@@ -105,7 +105,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     tex.dispose();
   });
 
-  it('validates real manifest.v1.json contracts (20 textures, sRGB, wrap, flipY=false, atlasRegions, uvQuantization)', async () => {
+  it('validates real manifest.v1.json contracts (14 textures, sRGB, wrap, flipY=false, atlasRegions, uvQuantization)', async () => {
     const manifestRaw = await readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8');
     const manifest = JSON.parse(manifestRaw) as ManifestV1;
     validateManifestV1(manifest);

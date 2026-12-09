@@ -33,7 +33,7 @@
       ],
       "sRGB": null,
       "sha256": "5b010b10cb81edbf506f5cf72b25d88aa0c4a5b163e22619c8cf291c30430b75",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "textureDimensions": null,
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -50,70 +50,6 @@
       "triangleCount": 75968,
       "url": "fs01-2026-car.glb",
       "vertexCount": 47533
-    },
-    {
-      "alpha": false,
-      "bytes": 98291,
-      "codec": "ETC1S",
-      "desktopGpuBytes": 699064,
-      "encoder": {
-        "etc1sCompressionLevel": 2,
-        "etc1sQualityLevel": 160,
-        "generateMipmap": true,
-        "normalMap": false,
-        "perceptual": true,
-        "singleThreaded": true,
-        "uastcQualityLevel": null,
-        "uastcRdoQualityLevel": null
-      },
-      "flipY": false,
-      "gpuFormat": {
-        "desktop": "BC1",
-        "mobile": "ETC2_RGB"
-      },
-      "isNormalMap": false,
-      "kind": "texture",
-      "mipLevels": 11,
-      "mobileGpuBytes": 699064,
-      "name": "asphalt",
-      "primitiveRole": null,
-      "rgba8Bytes": 5592404,
-      "sRGB": true,
-      "sampler": {
-        "repeat": [
-          1.35,
-          1
-        ],
-        "wrapS": "repeat",
-        "wrapT": "repeat"
-      },
-      "sha256": "9656718f7f643acd79ded8e44a30eaed61de3c84fdd018580251344c6aac2318",
-      "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createAsphaltTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
-      "supercompressionScheme": 1,
-      "targets": [
-        "baseColor"
-      ],
-      "texelOrigin": "top-left",
-      "textureDimensions": {
-        "height": 1024,
-        "width": 1024
-      },
-      "toolVersions": {
-        "@gltf-transform/core": "4.5.1",
-        "@gltf-transform/extensions": "4.5.1",
-        "@gltf-transform/functions": "4.5.1",
-        "@napi-rs/canvas": "1.2.1",
-        "ktx-parse": "1.1.0",
-        "ktx2-encoder": "0.6.0",
-        "meshoptimizer": "1.1.0",
-        "mikktspace": "1.1.1",
-        "three": "0.180.0",
-        "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
-      },
-      "triangleCount": 0,
-      "url": "textures/asphalt.ktx2",
-      "vertexCount": 0
     },
     {
       "alpha": false,
@@ -153,7 +89,7 @@
       },
       "sha256": "fc1cc0e93c9085e07c1b9e031238ef67b7870020baa60e6cfe886a389ee8020c",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createCarbonTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor",
@@ -218,7 +154,7 @@
       },
       "sha256": "0d43fcb29be8390de9c12b27704a317d98bf9e3d98302e0fd373c7b3729cb982",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createCarbonBumpTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "bump"
@@ -282,7 +218,7 @@
       },
       "sha256": "4e994fdf8032fec0fc41bf33a8a929b2d794e7fd288cf73a65a7345c4918de02",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createRubberTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor"
@@ -346,7 +282,7 @@
       },
       "sha256": "60ee1c57f4eab05f0d5eeefd7442fb5bf993307418aff7fd5ed3f0fcc07053fe",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createRubberBumpTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "bump"
@@ -407,7 +343,7 @@
       },
       "sha256": "5a3e80986521cb51f93b1d6169ac499fcb5a7d71682c4a4bbe1f178d135e4e0b",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createBrakeRotorTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor",
@@ -469,7 +405,7 @@
       },
       "sha256": "1ac6b64953954251e9d81df5b146e5fd8eeddab5b2edad2353f1f7ff5daa3874",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createTyreSidewallTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "sidewallLettering"
@@ -530,7 +466,7 @@
       },
       "sha256": "bd3de0527bc18adafff705c10d7e459280f7a38fb37ee36bb6174fc6bf07521f",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createTyreSidewallSubTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "sidewallLettering"
@@ -554,254 +490,6 @@
       },
       "triangleCount": 0,
       "url": "textures/tyreSidewallSub.ktx2",
-      "vertexCount": 0
-    },
-    {
-      "alpha": true,
-      "bytes": 155083,
-      "codec": "ETC1S",
-      "desktopGpuBytes": 1398128,
-      "encoder": {
-        "etc1sCompressionLevel": 2,
-        "etc1sQualityLevel": 160,
-        "generateMipmap": true,
-        "normalMap": false,
-        "perceptual": true,
-        "singleThreaded": true,
-        "uastcQualityLevel": null,
-        "uastcRdoQualityLevel": null
-      },
-      "flipY": false,
-      "gpuFormat": {
-        "desktop": "BC3",
-        "mobile": "ETC2_RGBA"
-      },
-      "isNormalMap": false,
-      "kind": "texture",
-      "mipLevels": 11,
-      "mobileGpuBytes": 1398128,
-      "name": "floor",
-      "primitiveRole": null,
-      "rgba8Bytes": 5592404,
-      "sRGB": true,
-      "sampler": {
-        "repeat": null,
-        "wrapS": "clamp-to-edge",
-        "wrapT": "clamp-to-edge"
-      },
-      "sha256": "3b47c057279c4179939e8b781e8576fd8a03a203268797af1eab478b7c133379",
-      "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createFloorTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
-      "supercompressionScheme": 1,
-      "targets": [
-        "baseColor",
-        "alpha"
-      ],
-      "texelOrigin": "top-left",
-      "textureDimensions": {
-        "height": 1024,
-        "width": 1024
-      },
-      "toolVersions": {
-        "@gltf-transform/core": "4.5.1",
-        "@gltf-transform/extensions": "4.5.1",
-        "@gltf-transform/functions": "4.5.1",
-        "@napi-rs/canvas": "1.2.1",
-        "ktx-parse": "1.1.0",
-        "ktx2-encoder": "0.6.0",
-        "meshoptimizer": "1.1.0",
-        "mikktspace": "1.1.1",
-        "three": "0.180.0",
-        "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
-      },
-      "triangleCount": 0,
-      "url": "textures/floor.ktx2",
-      "vertexCount": 0
-    },
-    {
-      "alpha": true,
-      "bytes": 51375,
-      "codec": "ETC1S",
-      "desktopGpuBytes": 349552,
-      "encoder": {
-        "etc1sCompressionLevel": 2,
-        "etc1sQualityLevel": 160,
-        "generateMipmap": true,
-        "normalMap": false,
-        "perceptual": true,
-        "singleThreaded": true,
-        "uastcQualityLevel": null,
-        "uastcRdoQualityLevel": null
-      },
-      "flipY": false,
-      "gpuFormat": {
-        "desktop": "BC3",
-        "mobile": "ETC2_RGBA"
-      },
-      "isNormalMap": false,
-      "kind": "texture",
-      "mipLevels": 10,
-      "mobileGpuBytes": 349552,
-      "name": "floorGlow",
-      "primitiveRole": null,
-      "rgba8Bytes": 1398100,
-      "sRGB": true,
-      "sampler": {
-        "repeat": null,
-        "wrapS": "clamp-to-edge",
-        "wrapT": "clamp-to-edge"
-      },
-      "sha256": "faedf3493efcdc38658aa91bef9aaed51f4c826693ff3d6c767121d4c80db111",
-      "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createFloorGlowTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
-      "supercompressionScheme": 1,
-      "targets": [
-        "emissive",
-        "alpha"
-      ],
-      "texelOrigin": "top-left",
-      "textureDimensions": {
-        "height": 512,
-        "width": 512
-      },
-      "toolVersions": {
-        "@gltf-transform/core": "4.5.1",
-        "@gltf-transform/extensions": "4.5.1",
-        "@gltf-transform/functions": "4.5.1",
-        "@napi-rs/canvas": "1.2.1",
-        "ktx-parse": "1.1.0",
-        "ktx2-encoder": "0.6.0",
-        "meshoptimizer": "1.1.0",
-        "mikktspace": "1.1.1",
-        "three": "0.180.0",
-        "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
-      },
-      "triangleCount": 0,
-      "url": "textures/floorGlow.ktx2",
-      "vertexCount": 0
-    },
-    {
-      "alpha": true,
-      "bytes": 12505,
-      "codec": "ETC1S",
-      "desktopGpuBytes": 174800,
-      "encoder": {
-        "etc1sCompressionLevel": 2,
-        "etc1sQualityLevel": 160,
-        "generateMipmap": true,
-        "normalMap": false,
-        "perceptual": true,
-        "singleThreaded": true,
-        "uastcQualityLevel": null,
-        "uastcRdoQualityLevel": null
-      },
-      "flipY": false,
-      "gpuFormat": {
-        "desktop": "BC3",
-        "mobile": "ETC2_RGBA"
-      },
-      "isNormalMap": false,
-      "kind": "texture",
-      "mipLevels": 10,
-      "mobileGpuBytes": 174800,
-      "name": "shadow",
-      "primitiveRole": null,
-      "rgba8Bytes": 699052,
-      "sRGB": true,
-      "sampler": {
-        "repeat": null,
-        "wrapS": "clamp-to-edge",
-        "wrapT": "clamp-to-edge"
-      },
-      "sha256": "cba0856239292da155825cff162c03fc22919bc73fe8b51d41c1cab0c0d58c95",
-      "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createShadowTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
-      "supercompressionScheme": 1,
-      "targets": [
-        "shadow",
-        "alpha"
-      ],
-      "texelOrigin": "top-left",
-      "textureDimensions": {
-        "height": 256,
-        "width": 512
-      },
-      "toolVersions": {
-        "@gltf-transform/core": "4.5.1",
-        "@gltf-transform/extensions": "4.5.1",
-        "@gltf-transform/functions": "4.5.1",
-        "@napi-rs/canvas": "1.2.1",
-        "ktx-parse": "1.1.0",
-        "ktx2-encoder": "0.6.0",
-        "meshoptimizer": "1.1.0",
-        "mikktspace": "1.1.1",
-        "three": "0.180.0",
-        "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
-      },
-      "triangleCount": 0,
-      "url": "textures/shadow.ktx2",
-      "vertexCount": 0
-    },
-    {
-      "alpha": true,
-      "bytes": 70057,
-      "codec": "UASTC",
-      "desktopGpuBytes": 1398128,
-      "encoder": {
-        "etc1sCompressionLevel": null,
-        "etc1sQualityLevel": null,
-        "generateMipmap": true,
-        "normalMap": false,
-        "perceptual": true,
-        "singleThreaded": true,
-        "uastcQualityLevel": 2,
-        "uastcRdoQualityLevel": 1.25
-      },
-      "flipY": false,
-      "gpuFormat": {
-        "desktop": "BC7",
-        "mobile": "ASTC_4x4"
-      },
-      "isNormalMap": false,
-      "kind": "texture",
-      "mipLevels": 11,
-      "mobileGpuBytes": 1398128,
-      "name": "baseGauge",
-      "primitiveRole": null,
-      "rgba8Bytes": 5592404,
-      "sRGB": true,
-      "sampler": {
-        "repeat": null,
-        "wrapS": "clamp-to-edge",
-        "wrapT": "clamp-to-edge"
-      },
-      "sha256": "a1a48732e22d06f9b78acf0144ed00e173e9da0bcd478ad53b9473768e4a744c",
-      "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createBaseGaugeTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
-      "supercompressionScheme": 2,
-      "targets": [
-        "precisionScale",
-        "lettering"
-      ],
-      "texelOrigin": "top-left",
-      "textureDimensions": {
-        "height": 1024,
-        "width": 1024
-      },
-      "toolVersions": {
-        "@gltf-transform/core": "4.5.1",
-        "@gltf-transform/extensions": "4.5.1",
-        "@gltf-transform/functions": "4.5.1",
-        "@napi-rs/canvas": "1.2.1",
-        "ktx-parse": "1.1.0",
-        "ktx2-encoder": "0.6.0",
-        "meshoptimizer": "1.1.0",
-        "mikktspace": "1.1.1",
-        "three": "0.180.0",
-        "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
-      },
-      "triangleCount": 0,
-      "url": "textures/baseGauge.ktx2",
       "vertexCount": 0
     },
     {
@@ -839,7 +527,7 @@
       },
       "sha256": "fa9e0f4f88223c127a8a90e260a68f6ca332d3dda3c073ee49d155779fc53ba3",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createTorsionStripeTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "precisionScale",
@@ -901,7 +589,7 @@
       },
       "sha256": "8e469dc82bfeb372f762811a87040a280e6240127b9481232b4d570d778095a0",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createVernierDialTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "precisionScale",
@@ -963,7 +651,7 @@
       },
       "sha256": "b7c7cc931c909a7f7bfecaa7e7e0e35d63b0c9738a9e97bc6c04c8c984e83dbb",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createSteeringOledTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "emissive",
@@ -1028,7 +716,7 @@
       },
       "sha256": "025198eccd78121a2bdd7899591934cfe3f486c90610584392bc79115dfa395f",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createRadiatorCoreTexture",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor"
@@ -1313,7 +1001,7 @@
       },
       "sha256": "f4b2cee19817da30b8a8804021d09fd18ff968b208f2a09ea03ea235991bd37b",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#seven-textMaterial-functions-plus-padPlate",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "decalAtlas",
@@ -1386,7 +1074,7 @@
       },
       "sha256": "0f80a641b399f3dadf9577077fad52fc7b4c34060a2e69a29c486c8ec59874d9",
       "source": "packages/asset-pipeline/src/raster.mjs#createCarbonPBRMaps.normal",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "normal"
@@ -1457,7 +1145,7 @@
       },
       "sha256": "60b399938eb170d9526d9871921af64858b59e99e5d8bae3f755796b71301cd7",
       "source": "packages/asset-pipeline/src/raster.mjs#createCarbonPBRMaps.packed",
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "supercompressionScheme": 2,
       "targets": [
         "anisotropy",
@@ -1528,7 +1216,7 @@
         16,
         16
       ],
-      "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+      "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
       "sphericalHarmonics": {
         "bands": 3,
         "byteLength": 108,
@@ -3894,15 +3582,14 @@
       "createRadiatorCoreTexture"
     ],
     "notes": [
-      "v0.9.0 M2: provingGround.ktx2 removed (single rolling-drum + 7-post wind-tunnel rig); 13 scene sources (12 create*Texture + padPlate).",
+      "v0.11.1 RO-P2-1: removed 5 unused legacy venue textures (asphalt, floor, floorGlow, shadow, baseGauge) in addition to v0.9.0 provingGround; 8 active scene sources (7 create*Texture + padPlate).",
       "20-car.js has 11 source functions. textMaterialSidepod produces byte-identical left/right decals that share one merged sidepod-26 atlas region.",
-      "The 24 active original source items map to 17 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs (19 KTX2 total)."
+      "The 19 active original source items map to 12 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs (14 KTX2 total)."
     ],
-    "originalCount": 24,
-    "outputTextureCount": 19,
-    "sceneSourceCount": 13,
+    "originalCount": 19,
+    "outputTextureCount": 14,
+    "sceneSourceCount": 8,
     "sceneSources": [
-      "createAsphaltTexture",
       "createCarbonTexture",
       "createCarbonBumpTexture",
       "createRubberTexture",
@@ -3910,14 +3597,10 @@
       "createBrakeRotorTexture",
       "createTyreSidewallTexture",
       "createTyreSidewallSubTexture",
-      "createFloorTexture",
-      "createFloorGlowTexture",
-      "createShadowTexture",
-      "createBaseGaugeTexture",
       "createMaterials#padPlate"
     ]
   },
-  "sourceHash": "05653d63083265f48390b4f02f387e589245d40220c916d688176b98fbf3ae89",
+  "sourceHash": "09809ab03d29d108d6cce791d2a4568fb66fbb2d2f066a5437e098c4cbf8c4f9",
   "sourceStats": {
     "allPositiveVolume": true,
     "allWatertight": true,

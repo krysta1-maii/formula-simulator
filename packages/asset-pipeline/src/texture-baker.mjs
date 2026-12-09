@@ -23,7 +23,6 @@ export const TEXTURE_ENVIRONMENT_BUDGET_BYTES = MAX_TEXTURE_ENV_MANIFEST_BYTES;
 export const RESERVED_MANIFEST_BYTES = 132 * KIB;
 
 const RULES = Object.freeze({
-  asphalt: { codec: 'ETC1S', targets: ['baseColor'] },
   carbon: { codec: 'UASTC', targets: ['baseColor', 'precisionScale'] },
   carbonBump: { codec: 'UASTC', targets: ['bump'] },
   rubber: { codec: 'UASTC', targets: ['baseColor'] },
@@ -31,10 +30,6 @@ const RULES = Object.freeze({
   brakeRotor: { codec: 'UASTC', targets: ['baseColor', 'precisionScale'] },
   tyreSidewall: { codec: 'UASTC', targets: ['sidewallLettering'] },
   tyreSidewallSub: { codec: 'UASTC', targets: ['sidewallLettering'] },
-  floor: { codec: 'ETC1S', targets: ['baseColor', 'alpha'] },
-  floorGlow: { codec: 'ETC1S', targets: ['emissive', 'alpha'] },
-  shadow: { codec: 'ETC1S', targets: ['shadow', 'alpha'] },
-  baseGauge: { codec: 'UASTC', targets: ['precisionScale', 'lettering'] },
   torsionStripe: { codec: 'UASTC', targets: ['precisionScale', 'baseColor'] },
   vernierDial: { codec: 'UASTC', targets: ['precisionScale', 'baseColor'] },
   steeringOled: { codec: 'UASTC', targets: ['emissive', 'lettering'] },
@@ -45,9 +40,9 @@ const RULES = Object.freeze({
 });
 
 const ORIGINAL_ORDER = Object.freeze([
-  'asphalt', 'carbon', 'carbonBump', 'rubber', 'rubberBump',
-  'brakeRotor', 'tyreSidewall', 'tyreSidewallSub', 'floor', 'floorGlow', 'shadow',
-  'baseGauge', 'torsionStripe', 'vernierDial', 'steeringOled', 'radiatorCore', 'decalAtlas'
+  'carbon', 'carbonBump', 'rubber', 'rubberBump',
+  'brakeRotor', 'tyreSidewall', 'tyreSidewallSub',
+  'torsionStripe', 'vernierDial', 'steeringOled', 'radiatorCore', 'decalAtlas'
 ]);
 
 function isPowerOfTwo(value) { return value > 0 && (value & (value - 1)) === 0; }
@@ -224,9 +219,9 @@ export async function bakeTextures({ outputDir }) {
     sceneSources: [...SCENE_SOURCES],
     carSources: [...CAR_SOURCES],
     notes: [
-      'v0.9.0 M2: provingGround.ktx2 removed (single rolling-drum + 7-post wind-tunnel rig); 13 scene sources (12 create*Texture + padPlate).',
+      'v0.11.1 RO-P2-1: removed 5 unused legacy venue textures (asphalt, floor, floorGlow, shadow, baseGauge) in addition to v0.9.0 provingGround; 8 active scene sources (7 create*Texture + padPlate).',
       '20-car.js has 11 source functions. textMaterialSidepod produces byte-identical left/right decals that share one merged sidepod-26 atlas region.',
-      'The 24 active original source items map to 17 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs (19 KTX2 total).'
+      'The 19 active original source items map to 12 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs (14 KTX2 total).'
     ],
     atlas: {
       name: 'decalAtlas',

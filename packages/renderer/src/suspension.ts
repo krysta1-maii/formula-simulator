@@ -578,11 +578,10 @@ interface RigidKitDeltaCheck {
   readonly rearDelta: readonly [number, number, number];
 }
 
-function inspectRigidKitDelta(
+function hasUprightHardpointsChanged(
   built: TrackGeometrySnapshot,
   next: TrackGeometrySnapshot,
-): RigidKitDeltaCheck {
-  let uprightChanged = false;
+): boolean {
   for (let i = 0; i < 4; i += 1) {
     const bc = built.corners[i]!;
     const nc = next.corners[i]!;
@@ -592,10 +591,17 @@ function inspectRigidKitDelta(
       !vec3Close(bc.tieRodBallJoint, nc.tieRodBallJoint) ||
       !vec3Close(bc.rodOuterMount, nc.rodOuterMount)
     ) {
-      uprightChanged = true;
-      break;
+      return true;
     }
   }
+  return false;
+}
+
+function inspectRigidKitDelta(
+  built: TrackGeometrySnapshot,
+  next: TrackGeometrySnapshot,
+): RigidKitDeltaCheck {
+  const uprightChanged = hasUprightHardpointsChanged(built, next);
 
   const bf = built.cartridges[0];
   const nf = next.cartridges[0];
@@ -843,7 +849,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   let activeSnapshot: TrackGeometrySnapshot = opts.trackGeometry
     ? cloneTrackGeometrySnapshot(opts.trackGeometry)
     : createDefaultTrackGeometrySnapshot();
-  let builtSnapshot: TrackGeometrySnapshot = cloneTrackGeometrySnapshot(activeSnapshot);
+  let builtInternalKitSnapshot: TrackGeometrySnapshot = cloneTrackGeometrySnapshot(activeSnapshot);
+  let builtUprightSnapshot: TrackGeometrySnapshot = cloneTrackGeometrySnapshot(activeSnapshot);
   let corners: CornerHardpoints[] = cornersFromTrackGeometry(activeSnapshot);
   let arbs: ArbRef[] = arbsFromTrackGeometry(activeSnapshot);
 
@@ -1092,6 +1099,10 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   let lastCgLateral = Number.NaN;
   let lastArbRateF = Number.NaN;
   let lastArbRateR = Number.NaN;
+  let lastGain0 = Number.NaN;
+  let lastGain1 = Number.NaN;
+  let lastGain2 = Number.NaN;
+  let lastGain3 = Number.NaN;
   let hasLiveFrame = false;
 
   const syncBarReferenceParams = (
@@ -1107,6 +1118,10 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     const cgl = setup?.cgLateral ?? snap.setup.cgLateral;
     const af = setup?.arbRateF ?? snap.setup.arbRateF;
     const ar = setup?.arbRateR ?? snap.setup.arbRateR;
+    const g0 = snap.corners[0].rockerGainRadPerM;
+    const g1 = snap.corners[1].rockerGainRadPerM;
+    const g2 = snap.corners[2].rockerGainRadPerM;
+    const g3 = snap.corners[3].rockerGainRadPerM;
     if (
       dm !== lastDryMass ||
       tf !== lastTf ||
@@ -1115,7 +1130,11 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       fw !== lastFrontWeightPct ||
       cgl !== lastCgLateral ||
       af !== lastArbRateF ||
-      ar !== lastArbRateR
+      ar !== lastArbRateR ||
+      g0 !== lastGain0 ||
+      g1 !== lastGain1 ||
+      g2 !== lastGain2 ||
+      g3 !== lastGain3
     ) {
       lastDryMass = dm;
       lastTf = tf;
@@ -1125,6 +1144,10 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       lastCgLateral = cgl;
       lastArbRateF = af;
       lastArbRateR = ar;
+      lastGain0 = g0;
+      lastGain1 = g1;
+      lastGain2 = g2;
+      lastGain3 = g3;
       bars.updateReferenceParams(snap, setup);
     }
   };
@@ -1620,7 +1643,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
 
   const setTrackGeometryInternal = (nextSnapshot: TrackGeometrySnapshot): void => {
     const cloned = cloneTrackGeometrySnapshot(nextSnapshot);
-    const deltaCheck = inspectRigidKitDelta(builtSnapshot, cloned);
+    const deltaCheck = inspectRigidKitDelta(builtInternalKitSnapshot, cloned);
+    const uprightChanged = hasUprightHardpointsChanged(builtUprightSnapshot, cloned);
     activeSnapshot = cloned;
     lastSetup = { ...cloned.setup };
     corners = cornersFromTrackGeometry(cloned);
@@ -1646,11 +1670,11 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       );
       frontKitDelta.value.set(0, 0, 0);
       rearKitDelta.value.set(0, 0, 0);
-      builtSnapshot = cloneTrackGeometrySnapshot(cloned);
+      builtInternalKitSnapshot = cloneTrackGeometrySnapshot(cloned);
     }
-    if (deltaCheck.uprightChanged) {
+    if (uprightChanged) {
       kitGeo = swapGeo(kit, kitGeo, buildUprightMergedGeo(corners, geometryTier), 'geo:upright-kit');
-      builtSnapshot = cloneTrackGeometrySnapshot(cloned);
+      builtUprightSnapshot = cloneTrackGeometrySnapshot(cloned);
     }
 
     recomputeDesign();
@@ -1676,7 +1700,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     angles: readonly number[] = [0, 0, 0, 0],
   ): Float32Array => {
     const targetSnap = resolveQuerySnapshot(target);
-    const deltaCheck = inspectRigidKitDelta(builtSnapshot, targetSnap);
+    const deltaCheck = inspectRigidKitDelta(builtInternalKitSnapshot, targetSnap);
     let sourceGeo = internalKitGeo;
     let ownsTempGeo = false;
     let dxF = 0;
@@ -1999,7 +2023,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       );
       frontKitDelta.value.set(0, 0, 0);
       rearKitDelta.value.set(0, 0, 0);
-      builtSnapshot = cloneTrackGeometrySnapshot(activeSnapshot);
+      builtInternalKitSnapshot = cloneTrackGeometrySnapshot(activeSnapshot);
+      builtUprightSnapshot = cloneTrackGeometrySnapshot(activeSnapshot);
       dialGeo = swapGeo(dials, dialGeo, buildDialGeo(nextTier), 'geo:dial');
       barsMesh.geometry = bars.setGeometryTier(nextTier);
     },

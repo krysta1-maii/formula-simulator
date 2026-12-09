@@ -321,8 +321,12 @@ export class AnalyticSubsystemPicker {
     const ndcY = 1 - (viewportY / viewportHeight) * 2;
 
     if (camera.isOrthographicCamera) {
-      this.worldOrigin.set(ndcX, ndcY, -1).unproject(camera);
-      this.worldFar.set(ndcX, ndcY, 1).unproject(camera);
+      const isWebGpu = camera.coordinateSystem === 2001;
+      const isReversed = Boolean(camera.reversedDepth || camera._reversedDepth);
+      const nearNdcZ = isReversed ? 1 : isWebGpu ? 0 : -1;
+      const farNdcZ = isReversed ? (isWebGpu ? 0 : -1) : 1;
+      this.worldOrigin.set(ndcX, ndcY, nearNdcZ).unproject(camera);
+      this.worldFar.set(ndcX, ndcY, farNdcZ).unproject(camera);
       this.worldDir.subVectors(this.worldFar, this.worldOrigin);
     } else {
       this.worldOrigin.setFromMatrixPosition(camera.matrixWorld);

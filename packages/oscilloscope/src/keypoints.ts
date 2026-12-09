@@ -181,7 +181,7 @@ export function evaluateKeypointFlagHighlights(
 ): KeypointAnchor[] {
   return anchors.map((anchor) => ({
     ...anchor,
-    active: isKeypointFlagAligned(anchor.timeSec, context, toleranceOverrideSec),
+    active: isKeypointFlagAligned(anchor.simTimeSec, context, toleranceOverrideSec),
   }));
 }
 
@@ -819,7 +819,7 @@ export function detectKeypointsAndBands(
     const calloutRow = idx % 2;
     const calloutX = clamp(cand.screenX, plotRect.x + 8, plotRect.x + plotRect.width - 8);
     const calloutY = plotRect.y + 8 + calloutRow * 18;
-    const active = isKeypointFlagAligned(cand.timeSec, alignmentContext);
+    const active = isKeypointFlagAligned(cand.simTimeSec, alignmentContext);
     return {
       id: cand.id,
       kind: cand.kind,
@@ -906,14 +906,15 @@ export function normalizeKeypointAnchor(
   const calloutY = plotRect.y + 8 + (calloutRow % 2) * 18;
 
   const safeTimeSec = Number.isFinite(timeSec) ? timeSec : 0;
+  const safeSimTimeSec = Number.isFinite(simTimeSec) ? simTimeSec : 0;
   const alignmentContext = resolveAlignmentContext(options);
-  const active = isKeypointFlagAligned(safeTimeSec, alignmentContext);
+  const active = isKeypointFlagAligned(safeSimTimeSec, alignmentContext);
 
   return {
     ...anchor,
     sampleIndex: safeIndex,
     timeSec: safeTimeSec,
-    simTimeSec: Number.isFinite(simTimeSec) ? simTimeSec : 0,
+    simTimeSec: safeSimTimeSec,
     value: Number.isFinite(anchor.value) ? anchor.value : 0,
     normX,
     normY,

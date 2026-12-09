@@ -48,7 +48,7 @@ async function loadFixtures() {
 }
 
 describe('R4-1 parallel R2 asset pipeline, frame capture & projection helpers', () => {
-  it('runs GLB, studio-env.bin, and 20 KTX2 textures concurrently with bounded KTX2 concurrency and deterministic key order', async () => {
+  it('runs GLB, studio-env.bin, and 14 KTX2 textures concurrently with bounded KTX2 concurrency and deterministic key order', async () => {
     const { manifestBuf, glbBytes, envGzBytes, toArrayBuffer } = await loadFixtures();
 
     const startedBranches = new Set<'glb' | 'env' | 'ktx2'>();

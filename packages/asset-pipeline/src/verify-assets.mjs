@@ -32,7 +32,6 @@ import { CROSS_AXIS_UV_TOLERANCE, MAX_TANGENT_NORMAL_DOT } from './mesh-baker.mj
 const DEGENERATE_TRIANGLE_AREA2_EPS = 1e-12;
 const LINEAR_TEXTURE_NAMES = new Set(['carbonNormal', 'carbonPbr', 'carbonBump', 'rubberBump']);
 const REQUIRED_UASTC_TEXTURES = new Set([
-  'baseGauge',
   'brakeRotor',
   'carbon',
   'radiatorCore',
@@ -47,6 +46,22 @@ const REQUIRED_UASTC_TEXTURES = new Set([
   'carbonPbr',
   'carbonBump',
   'rubberBump',
+]);
+const REMOVED_LEGACY_SCENE_SOURCES = Object.freeze([
+  'createProvingGroundTexture',
+  'createAsphaltTexture',
+  'createFloorTexture',
+  'createFloorGlowTexture',
+  'createShadowTexture',
+  'createBaseGaugeTexture',
+]);
+const REMOVED_LEGACY_TEXTURES = Object.freeze([
+  'provingGround',
+  'asphalt',
+  'floor',
+  'floorGlow',
+  'shadow',
+  'baseGauge',
 ]);
 const GPU_FORMAT_BLOCK_BYTES = Object.freeze({
   BC1: 8,
@@ -862,12 +877,18 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
   assert.equal(manifest.sourceHash, computeSourceHash(), 'assets are stale relative to current pipeline sources');
   assertToolVersions(manifest.toolVersions, 'manifest');
 
-  assert.equal(manifest.sourceCoverage?.sceneSourceCount, 13);
+  assert.equal(manifest.sourceCoverage?.sceneSourceCount, 8);
   assert.equal(manifest.sourceCoverage?.carSourceCount, 11);
-  assert.equal(manifest.sourceCoverage?.originalCount, 24);
-  assert.equal(manifest.sourceCoverage?.sceneSources?.length, 13);
+  assert.equal(manifest.sourceCoverage?.originalCount, 19);
+  assert.equal(manifest.sourceCoverage?.sceneSources?.length, 8);
   assert.equal(manifest.sourceCoverage?.carSources?.length, 11);
-  assert.equal(manifest.sourceCoverage?.sceneSources?.includes('createProvingGroundTexture'), false, 'provingGround texture must be removed in v0.9.0 M2');
+  for (const removedSource of REMOVED_LEGACY_SCENE_SOURCES) {
+    assert.equal(
+      manifest.sourceCoverage?.sceneSources?.includes(removedSource),
+      false,
+      `${removedSource} must be excluded from active scene sources`,
+    );
+  }
   assert.ok(
     Number.isInteger(manifest.sourceCoverage?.outputTextureCount) && manifest.sourceCoverage.outputTextureCount > 0,
     'outputTextureCount must be a positive integer',
@@ -928,7 +949,13 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
   }
 
   const textureRecords = manifest.artifacts.filter((record) => record.kind === 'texture');
-  assert.equal(textureRecords.some((record) => record.name === 'provingGround'), false, 'provingGround.ktx2 must be removed in v0.9.0 M2');
+  for (const removedTexture of REMOVED_LEGACY_TEXTURES) {
+    assert.equal(
+      textureRecords.some((record) => record.name === removedTexture),
+      false,
+      `${removedTexture}.ktx2 must not be emitted in active asset outputs`,
+    );
+  }
   assert.equal(textureRecords.length, manifest.sourceCoverage.outputTextureCount);
   const textureFiles = files.map((file) => toPosix(relative(outputDir, file))).filter((url) => url.startsWith('textures/')).sort();
   assert.deepEqual(textureFiles, textureRecords.map((record) => record.url).sort(), 'texture records and actual KTX2 files differ');

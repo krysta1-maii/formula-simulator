@@ -7,6 +7,7 @@ import {
   attribute,
   cameraPosition,
   clamp as tslClamp,
+  dot,
   float,
   fract,
   fwidth,
@@ -14,7 +15,10 @@ import {
   max,
   min,
   mix,
+  normalWorld,
+  normalize,
   positionLocal,
+  positionWorld,
   select,
   sin,
   smoothstep,
@@ -334,7 +338,8 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
       smoothstep(float(RIG_GRID_FADE_INNER_M), float(RIG_GRID_FADE_OUTER_M), radialDist),
     );
     const shadowFillFade = float(1.0).sub(smoothstep(float(2.4), float(7.2), radialDist));
-    const upperHemi = smoothstep(float(0.0), float(0.025), cameraPosition.y);
+    const roadHeight = dot(cameraPosition.sub(positionWorld), normalize(normalWorld));
+    const upperHemi = smoothstep(float(0.0), float(0.025), roadHeight);
 
     const baseTint = vec3(0.048, 0.068, 0.096);
     const minorCol = vec3(0.24, 0.36, 0.49);
@@ -433,7 +438,9 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
     const crossZ = float(1.0).sub(smoothstep(float(0.010), float(0.010).add(pDeriv.x.mul(1.4)), abs(p.x)));
     const crossLine = max(crossX, crossZ).mul(inCrossRange).mul(0.75);
 
-    const ang = atan(p.y, p.x);
+    const safePX = select(r.lessThan(float(1e-4)), float(1.0), p.x);
+    const safePY = select(r.lessThan(float(1e-4)), float(0.0), p.y);
+    const ang = atan(safePY, safePX);
     const tickWave = float(1.0).sub(smoothstep(float(0.05), float(0.11), abs(sin(ang.mul(6.0)))));
     const inTickBand = smoothstep(float(0.78), float(0.81), r).mul(float(1.0).sub(smoothstep(float(0.90), float(0.92), r)));
     const ticks = tickWave.mul(inTickBand).mul(0.65);
@@ -677,6 +684,9 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
   let showAeroCoP = false;
   let showCG = false;
   let disposed = false;
+  const resolvedCx = new Float64Array(4);
+  const resolvedCz = new Float64Array(4);
+  const resolvedRoadY = new Float64Array(4);
 
   const applyVisibility = () => {
     rigGroup.visible = true;
@@ -748,11 +758,20 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
         const activeFlag = Math.abs(roadU) > PAD_MIN_ROAD_U_MM ? 1 : 0;
         const discY = RIG_SHAKER_PAD_NOMINAL_Y + clampedRoadY;
 
+        resolvedCx[i] = cx;
+        resolvedCz[i] = cz;
+        resolvedRoadY[i] = clampedRoadY;
+
         writeTRS(shakerMatrices, i, cx, discY, cz, 0, 0, 0, 1, 1, 1, 1);
         shakerPadUniforms[i]!.value.set(cx, discY, cz, activeFlag);
         shakerDataArr[i * 4] = clampedRoadY;
         shakerDataArr[i * 4 + 1] = activeFlag;
-        shakerDataArr[i * 4 + 2] = clampNum((core[O_LOAD + i] ?? 0) / maxLoad, 0, 1);
+        const rawLoad = core[O_LOAD + i];
+        shakerDataArr[i * 4 + 2] = clampNum(
+          typeof rawLoad === 'number' && Number.isFinite(rawLoad) ? rawLoad / maxLoad : 0,
+          0,
+          1,
+        );
         shakerDataArr[i * 4 + 3] = 0;
       }
       shakerDiscMesh.instanceMatrix.needsUpdate = true;
@@ -762,17 +781,11 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
         const m = loads.matrices;
         const d = loads.data;
         for (let i = 0; i < 4; i += 1) {
-          const cx = core[O_CONTACT + 3 * i]!;
-          const rawRoadUMm = extension[E_ROAD_U + i];
-          const cyy = core[O_CONTACT + 3 * i + 1]!;
-          const roadY =
-            typeof rawRoadUMm === 'number' && Number.isFinite(rawRoadUMm)
-              ? rawRoadUMm * 0.001
-              : Number.isFinite(cyy)
-                ? cyy
-                : 0;
-          const cz = core[O_CONTACT + 3 * i + 2]!;
-          const load = core[O_LOAD + i]!;
+          const cx = resolvedCx[i]!;
+          const roadY = resolvedRoadY[i]!;
+          const cz = resolvedCz[i]!;
+          const rawLoad = core[O_LOAD + i];
+          const load = typeof rawLoad === 'number' && Number.isFinite(rawLoad) ? rawLoad : 0;
           const front = i < 2;
           const zSign = i % 2 === 0 ? -1 : 1;
           const outward = zSign * ((front ? tf : tr) / 2 + 0.26);
@@ -811,8 +824,10 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
         const d = tires.data;
         const c = tires.colors;
         for (let i = 0; i < 4; i += 1) {
-          const fx = core[O_FX + i]!;
-          const fy = core[O_FY + i]!;
+          const rawFx = core[O_FX + i];
+          const rawFy = core[O_FY + i];
+          const fx = typeof rawFx === 'number' && Number.isFinite(rawFx) ? rawFx : 0;
+          const fy = typeof rawFy === 'number' && Number.isFinite(rawFy) ? rawFy : 0;
           let wFwdX = cy;
           let wFwdZ = -sy;
           let wRightX = sy;
@@ -849,22 +864,16 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
           const vx = fx * wFwdX + fy * wRightX;
           const vz = fx * wFwdZ + fy * wRightZ;
           const mag = Math.hypot(fx, fy);
-          const load = core[O_LOAD + i]!;
-          if (mag > 25 && load > 0.5) {
+          const rawLoad = core[O_LOAD + i];
+          const load = typeof rawLoad === 'number' && Number.isFinite(rawLoad) ? rawLoad : 0;
+          if (Number.isFinite(mag) && mag > 25 && load > 0.5) {
             const len = clampNum((mag / avgCorner) * 0.52, 0.14, 1.45);
             const shaftLen = Math.max(0.03, len - TIRE_HEAD);
             const dx = vx / mag;
             const dz = vz / mag;
-            const cx = core[O_CONTACT + 3 * i]!;
-            const rawRoadUMm = extension[E_ROAD_U + i];
-            const cyy = core[O_CONTACT + 3 * i + 1]!;
-            const roadY =
-              typeof rawRoadUMm === 'number' && Number.isFinite(rawRoadUMm)
-                ? rawRoadUMm * 0.001
-                : Number.isFinite(cyy)
-                  ? cyy
-                  : 0;
-            const cz = core[O_CONTACT + 3 * i + 2]!;
+            const cx = resolvedCx[i]!;
+            const roadY = resolvedRoadY[i]!;
+            const cz = resolvedCz[i]!;
             const qxx = dz * SQRT_HALF;
             const qzz = -dx * SQRT_HALF;
             writeTRS(m, i, cx, 0.016 + roadY, cz, qxx, 0, qzz, SQRT_HALF, 1, shaftLen, 1);

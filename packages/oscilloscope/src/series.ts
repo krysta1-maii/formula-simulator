@@ -220,6 +220,29 @@ export interface FlatWordsSeriesOptions {
   readonly settlingTimeS?: number | null;
 }
 
+export interface OscilloscopeSeriesCheckpoint {
+  readonly storage: Float64Array;
+  readonly capacity: number;
+  readonly sampleStride: TelemetrySampleStride;
+  readonly isFlatBacked: boolean;
+  readonly head: number;
+  readonly count: number;
+  readonly version: number;
+  readonly epochGeneration: number;
+  readonly totalAppended: number;
+  readonly droppedCount: number;
+  readonly hasV6Tail: boolean;
+  readonly totalSampleCount: number;
+  readonly sampleHz: number;
+  readonly explicitTotalDurationS: number | null;
+  readonly activeExcitationDurationS: number | null;
+  readonly terminationKind: EpisodeTerminationKind | null;
+  readonly settlingTimeS: number | null;
+  readonly excitationCacheVersion: number;
+  readonly overwrittenStartWord: number;
+  readonly overwrittenWords: Float64Array | null;
+}
+
 const DEFAULT_DASHED_STYLE: DashedStyleConfig = Object.freeze({
   alpha: 0.48,
   widthPx: 1.25,
@@ -1100,35 +1123,146 @@ export class OscilloscopeSeries {
     this._version += 1;
   }
 
-  setSolvedSampleCount(solvedSampleCount: number, totalSampleCount?: number): number {
-    const rawSolved = Number.isFinite(solvedSampleCount) ? Math.max(0, Math.trunc(solvedSampleCount)) : 0;
-    const maxWordsSamples = Math.floor(this.storage.length / this._sampleStride);
-    const clampedSolved = Math.min(rawSolved, maxWordsSamples);
-    const prevCount = this._count;
-    const prevTotal = this._totalSampleCount;
+  captureCheckpoint(
+    overwriteStartSample?: number,
+    overwriteSampleCount?: number,
+  ): OscilloscopeSeriesCheckpoint {
+    let overwrittenStartWord = 0;
+    let overwrittenWords: Float64Array | null = null;
+    if (
+      overwriteStartSample !== undefined
+      && overwriteSampleCount !== undefined
+      && this._isFlatBacked
+      && this._head === 0
+      && this._count > 0
+    ) {
+      const safeStart = Number.isFinite(overwriteStartSample) ? Math.max(0, Math.trunc(overwriteStartSample)) : 0;
+      const safeCount = Number.isFinite(overwriteSampleCount) ? Math.max(0, Math.trunc(overwriteSampleCount)) : 0;
+      if (safeCount > 0 && safeStart < this._count) {
+        const stride = this._sampleStride;
+        const maxWordsSamples = Math.floor(this.storage.length / stride);
+        const overlapEnd = Math.min(this._count, maxWordsSamples, safeStart + safeCount);
+        if (overlapEnd > safeStart) {
+          overwrittenStartWord = safeStart * stride;
+          overwrittenWords = this.storage.slice(overwrittenStartWord, overlapEnd * stride);
+        }
+      }
+    }
+    return {
+      storage: this.storage,
+      capacity: this._capacity,
+      sampleStride: this._sampleStride,
+      isFlatBacked: this._isFlatBacked,
+      head: this._head,
+      count: this._count,
+      version: this._version,
+      epochGeneration: this._epochGeneration,
+      totalAppended: this._totalAppended,
+      droppedCount: this._droppedCount,
+      hasV6Tail: this._hasV6Tail,
+      totalSampleCount: this._totalSampleCount,
+      sampleHz: this._sampleHz,
+      explicitTotalDurationS: this._explicitTotalDurationS,
+      activeExcitationDurationS: this._activeExcitationDurationS,
+      terminationKind: this._terminationKind,
+      settlingTimeS: this._settlingTimeS,
+      excitationCacheVersion: this._excitationCacheVersion,
+      overwrittenStartWord,
+      overwrittenWords,
+    };
+  }
 
-    if (totalSampleCount !== undefined && Number.isFinite(totalSampleCount)) {
-      this._totalSampleCount = Math.max(clampedSolved, Math.max(0, Math.trunc(totalSampleCount)));
-    } else {
-      this._totalSampleCount = Math.max(this._totalSampleCount, clampedSolved);
+  restoreCheckpoint(snap: OscilloscopeSeriesCheckpoint): void {
+    this.storage = snap.storage;
+    this._capacity = snap.capacity;
+    this._sampleStride = snap.sampleStride;
+    this._isFlatBacked = snap.isFlatBacked;
+    this._head = snap.head;
+    this._count = snap.count;
+    this._version = snap.version;
+    this._epochGeneration = snap.epochGeneration;
+    this._totalAppended = snap.totalAppended;
+    this._droppedCount = snap.droppedCount;
+    this._hasV6Tail = snap.hasV6Tail;
+    this._totalSampleCount = snap.totalSampleCount;
+    this._sampleHz = snap.sampleHz;
+    this._explicitTotalDurationS = snap.explicitTotalDurationS;
+    this._activeExcitationDurationS = snap.activeExcitationDurationS;
+    this._terminationKind = snap.terminationKind;
+    this._settlingTimeS = snap.settlingTimeS;
+    this._excitationCacheVersion = snap.excitationCacheVersion;
+    if (snap.overwrittenWords !== null) {
+      this.storage.set(snap.overwrittenWords, snap.overwrittenStartWord);
     }
-    if (this._isFlatBacked) {
-      this._capacity = Math.max(1, maxWordsSamples, this._totalSampleCount);
-    }
-    this._count = clampedSolved;
-    this._hasV6Tail = this._sampleStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && clampedSolved > 0;
+  }
 
-    if (clampedSolved > prevCount) {
-      this._totalAppended += clampedSolved - prevCount;
-      this._version += 1;
-    } else if (clampedSolved < prevCount) {
-      this._totalAppended = clampedSolved;
-      this._epochGeneration += 1;
-      this._version += 1;
-    } else if (this._totalSampleCount !== prevTotal) {
-      this._version += 1;
+  private applyFlatMetadataOptions(options?: Omit<FlatWordsSeriesOptions, 'totalSampleCount' | 'stride'>): void {
+    if (!options) return;
+    if (options.sampleHz !== undefined && Number.isFinite(options.sampleHz) && options.sampleHz > 0) {
+      this._sampleHz = options.sampleHz;
     }
-    return this._count;
+    if (options.totalDurationS !== undefined) {
+      this._explicitTotalDurationS = options.totalDurationS !== null
+        && Number.isFinite(options.totalDurationS)
+        && options.totalDurationS >= 0
+        ? options.totalDurationS
+        : null;
+    }
+    if (options.activeExcitationDurationS !== undefined) {
+      this._activeExcitationDurationS = options.activeExcitationDurationS !== null
+        && Number.isFinite(options.activeExcitationDurationS)
+        && options.activeExcitationDurationS >= 0
+        ? options.activeExcitationDurationS
+        : null;
+    }
+    if (options.terminationKind !== undefined) {
+      this._terminationKind = options.terminationKind;
+    }
+    if (options.settlingTimeS !== undefined) {
+      this._settlingTimeS = options.settlingTimeS !== null
+        && Number.isFinite(options.settlingTimeS)
+        && options.settlingTimeS >= 0
+        ? options.settlingTimeS
+        : null;
+    }
+  }
+
+  setSolvedSampleCount(
+    solvedSampleCount: number,
+    totalSampleCount?: number,
+    options?: Omit<FlatWordsSeriesOptions, 'totalSampleCount' | 'stride'>,
+  ): number {
+    const snap = this.captureCheckpoint();
+    try {
+      const rawSolved = Number.isFinite(solvedSampleCount) ? Math.max(0, Math.trunc(solvedSampleCount)) : 0;
+      const maxWordsSamples = Math.floor(this.storage.length / this._sampleStride);
+      const clampedSolved = Math.min(rawSolved, maxWordsSamples);
+      const prevCount = this._count;
+
+      if (totalSampleCount !== undefined && Number.isFinite(totalSampleCount)) {
+        this._totalSampleCount = Math.max(clampedSolved, Math.max(0, Math.trunc(totalSampleCount)));
+      } else {
+        this._totalSampleCount = Math.max(this._totalSampleCount, clampedSolved);
+      }
+      if (this._isFlatBacked) {
+        this._capacity = Math.max(1, maxWordsSamples, this._totalSampleCount);
+      }
+      this._count = clampedSolved;
+      this.applyFlatMetadataOptions(options);
+      this._hasV6Tail = this._sampleStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && clampedSolved > 0;
+
+      if (clampedSolved > prevCount) {
+        this._totalAppended += clampedSolved - prevCount;
+      } else if (clampedSolved < prevCount) {
+        this._totalAppended = clampedSolved;
+        this._epochGeneration += 1;
+      }
+      this._version += 1;
+      return this._count;
+    } catch (err) {
+      this.restoreCheckpoint(snap);
+      throw err;
+    }
   }
 
   updateFlatWords(
@@ -1137,69 +1271,143 @@ export class OscilloscopeSeries {
     totalSampleCount?: number,
     options?: Omit<FlatWordsSeriesOptions, 'totalSampleCount'>,
   ): number {
-    const rawSolved = Number.isFinite(solvedSampleCount) ? Math.max(0, Math.trunc(solvedSampleCount)) : 0;
-    const rawTotal = totalSampleCount !== undefined && Number.isFinite(totalSampleCount)
-      ? Math.max(rawSolved, Math.trunc(totalSampleCount))
-      : rawSolved;
-    const stride = resolveFlatStride(words, rawSolved, rawTotal, options?.stride ?? this._sampleStride);
-    const maxWordsSamples = Math.floor(words.length / stride);
-    const clampedSolved = Math.min(rawSolved, maxWordsSamples);
-    const resolvedTotal = Math.max(clampedSolved, rawTotal);
+    if (!(words instanceof Float64Array)) {
+      throw new TypeError('updateFlatWords requires a Float64Array');
+    }
+    const snap = this.captureCheckpoint();
+    try {
+      const rawSolved = Number.isFinite(solvedSampleCount) ? Math.max(0, Math.trunc(solvedSampleCount)) : 0;
+      const rawTotal = totalSampleCount !== undefined && Number.isFinite(totalSampleCount)
+        ? Math.max(rawSolved, Math.trunc(totalSampleCount))
+        : rawSolved;
+      const stride = resolveFlatStride(words, rawSolved, rawTotal, options?.stride ?? this._sampleStride);
+      const maxWordsSamples = Math.floor(words.length / stride);
+      const clampedSolved = Math.min(rawSolved, maxWordsSamples);
+      const resolvedTotal = Math.max(clampedSolved, rawTotal);
 
-    const sameBuffer = this._isFlatBacked && words === this.storage && stride === this._sampleStride;
-    const prevCount = this._count;
-    const prevTotal = this._totalSampleCount;
+      const sameBuffer = this._isFlatBacked && words === this.storage && stride === this._sampleStride;
+      const prevCount = this._count;
 
-    this.storage = words;
-    this._sampleStride = stride;
-    this._isFlatBacked = true;
-    this._head = 0;
-    this._droppedCount = 0;
-    this._capacity = Math.max(1, maxWordsSamples, resolvedTotal);
-    this._count = clampedSolved;
-    this._totalSampleCount = resolvedTotal;
-    if (options?.sampleHz !== undefined && Number.isFinite(options.sampleHz) && options.sampleHz > 0) {
-      this._sampleHz = options.sampleHz;
-    }
-    if (options?.totalDurationS !== undefined) {
-      this._explicitTotalDurationS = options.totalDurationS !== null
-        && Number.isFinite(options.totalDurationS)
-        && options.totalDurationS >= 0
-        ? options.totalDurationS
-        : null;
-    }
-    if (options?.activeExcitationDurationS !== undefined) {
-      this._activeExcitationDurationS = options.activeExcitationDurationS !== null
-        && Number.isFinite(options.activeExcitationDurationS)
-        && options.activeExcitationDurationS >= 0
-        ? options.activeExcitationDurationS
-        : null;
-    }
-    if (options?.terminationKind !== undefined) {
-      this._terminationKind = options.terminationKind;
-    }
-    if (options?.settlingTimeS !== undefined) {
-      this._settlingTimeS = options.settlingTimeS !== null
-        && Number.isFinite(options.settlingTimeS)
-        && options.settlingTimeS >= 0
-        ? options.settlingTimeS
-        : null;
-    }
-    this._hasV6Tail = stride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && clampedSolved > 0;
+      this.storage = words;
+      this._sampleStride = stride;
+      this._isFlatBacked = true;
+      this._head = 0;
+      this._droppedCount = 0;
+      this._capacity = Math.max(1, maxWordsSamples, resolvedTotal);
+      this._count = clampedSolved;
+      this._totalSampleCount = resolvedTotal;
+      this.applyFlatMetadataOptions(options);
+      this._hasV6Tail = stride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && clampedSolved > 0;
 
-    if (sameBuffer && clampedSolved >= prevCount) {
-      if (clampedSolved > prevCount) {
-        this._totalAppended += clampedSolved - prevCount;
+      if (sameBuffer && clampedSolved >= prevCount) {
+        if (clampedSolved > prevCount) {
+          this._totalAppended += clampedSolved - prevCount;
+        }
         this._version += 1;
-      } else if (resolvedTotal !== prevTotal) {
+      } else {
+        this._totalAppended = clampedSolved;
+        this._epochGeneration += 1;
         this._version += 1;
       }
-    } else {
-      this._totalAppended = clampedSolved;
-      this._epochGeneration += 1;
-      this._version += 1;
+      return this._count;
+    } catch (err) {
+      this.restoreCheckpoint(snap);
+      throw err;
     }
-    return this._count;
+  }
+
+  writeFlatSlice(
+    sliceWords: Float64Array,
+    startSampleIndex: number,
+    sliceSampleCount: number,
+    solvedSampleCount: number,
+    totalSampleCount?: number,
+    options?: Omit<FlatWordsSeriesOptions, 'totalSampleCount'>,
+  ): number {
+    if (!(sliceWords instanceof Float64Array)) {
+      throw new TypeError('writeFlatSlice requires a Float64Array');
+    }
+    const safeStart = Number.isFinite(startSampleIndex) ? Math.max(0, Math.trunc(startSampleIndex)) : 0;
+    const rawSlice = Number.isFinite(sliceSampleCount) ? Math.max(0, Math.trunc(sliceSampleCount)) : 0;
+    const rawSolved = Number.isFinite(solvedSampleCount) ? Math.max(0, Math.trunc(solvedSampleCount)) : 0;
+    const stride = this._count === 0 && rawSlice > 0
+      ? resolveFlatStride(sliceWords, rawSlice, rawSlice, options?.stride ?? this._sampleStride)
+      : (options?.stride === OSCILLOSCOPE_SAMPLE_V5_STRIDE || options?.stride === OSCILLOSCOPE_SAMPLE_V6_STRIDE
+        ? options.stride
+        : this._sampleStride);
+    const maxSliceSamples = Math.floor(sliceWords.length / stride);
+    const copySamples = Math.min(rawSlice, maxSliceSamples);
+    const snap = this.captureCheckpoint(safeStart, copySamples);
+    try {
+      const endSampleIndex = safeStart + copySamples;
+      const nextSolved = Math.max(this._count, rawSolved, endSampleIndex);
+      const rawTotal = totalSampleCount !== undefined && Number.isFinite(totalSampleCount)
+        ? Math.max(nextSolved, Math.trunc(totalSampleCount))
+        : Math.max(this._totalSampleCount, nextSolved);
+      const requiredSamples = Math.max(1, rawTotal, nextSolved, endSampleIndex);
+
+      const prevCount = this._count;
+      const prevStorageSamples = Math.floor(this.storage.length / this._sampleStride);
+      let resized = false;
+
+      if (!this._isFlatBacked || this._sampleStride !== stride || this.storage.length < requiredSamples * stride) {
+        const grownSamples = prevStorageSamples > 0 && requiredSamples > prevStorageSamples
+          ? Math.max(requiredSamples, Math.min(requiredSamples + 256, prevStorageSamples * 2))
+          : requiredSamples;
+        const nextStorage = new Float64Array(grownSamples * stride);
+        if (prevCount > 0) {
+          const prevLinear = this._isFlatBacked && this._head === 0
+            ? this.storage
+            : this.toLinearWords();
+          if (this._sampleStride === stride) {
+            const keepCount = Math.min(prevCount, grownSamples);
+            nextStorage.set(prevLinear.subarray(0, keepCount * stride), 0);
+          } else {
+            const keepCount = Math.min(prevCount, grownSamples);
+            const copyWords = Math.min(this._sampleStride, stride);
+            for (let i = 0; i < keepCount; i += 1) {
+              const srcBase = i * this._sampleStride;
+              const dstBase = i * stride;
+              for (let k = 0; k < copyWords; k += 1) {
+                nextStorage[dstBase + k] = prevLinear[srcBase + k]!;
+              }
+              for (let k = copyWords; k < stride; k += 1) {
+                nextStorage[dstBase + k] = Number.NaN;
+              }
+            }
+          }
+        }
+        this.storage = nextStorage;
+        this._sampleStride = stride;
+        this._isFlatBacked = true;
+        this._head = 0;
+        resized = true;
+      }
+
+      if (copySamples > 0) {
+        this.storage.set(sliceWords.subarray(0, copySamples * stride), safeStart * stride);
+      }
+
+      this._droppedCount = 0;
+      this._capacity = Math.max(1, Math.floor(this.storage.length / stride), rawTotal);
+      this._count = nextSolved;
+      this._totalSampleCount = rawTotal;
+      this.applyFlatMetadataOptions(options);
+      this._hasV6Tail = stride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && nextSolved > 0;
+
+      if (!resized && safeStart >= prevCount && nextSolved > prevCount) {
+        this._totalAppended += nextSolved - prevCount;
+        this._version += 1;
+      } else {
+        this._totalAppended = nextSolved;
+        this._epochGeneration += 1;
+        this._version += 1;
+      }
+      return this._count;
+    } catch (err) {
+      this.restoreCheckpoint(snap);
+      throw err;
+    }
   }
 
   private detachFlatBackingForMutation(): void {
@@ -1336,11 +1544,26 @@ export class OscilloscopeSeries {
   }
 
   cloneSnapshot(): OscilloscopeSeries {
-    const snap = new OscilloscopeSeries(this.capacity, this._sampleStride);
+    const snapCapacity = Math.max(1, this.capacity, this._totalSampleCount);
+    const snap = new OscilloscopeSeries(snapCapacity, this._sampleStride);
+    snap._isFlatBacked = this._isFlatBacked;
     snap._hasV6Tail = this._hasV6Tail;
+    snap._head = 0;
+    snap._count = this._count;
+    snap._totalSampleCount = this._isFlatBacked ? Math.max(this._count, this._totalSampleCount) : this._count;
+    snap._sampleHz = this._sampleHz;
+    snap._explicitTotalDurationS = this._explicitTotalDurationS;
+    snap._activeExcitationDurationS = this._activeExcitationDurationS;
+    snap._terminationKind = this._terminationKind;
+    snap._settlingTimeS = this._settlingTimeS;
+    snap._totalAppended = this._count;
+    snap._droppedCount = 0;
+    snap._epochGeneration = 1;
+    snap._version = 1;
     if (this._count === 0) return snap;
     const stride = this._sampleStride;
-    const firstChunk = Math.min(this._count, this.capacity - this._head);
+    const maxStorageSamples = Math.floor(this.storage.length / stride);
+    const firstChunk = Math.min(this._count, Math.max(0, maxStorageSamples - this._head));
     const secondChunk = this._count - firstChunk;
     const headOffset = this._head * stride;
     snap.storage.set(
@@ -1353,18 +1576,6 @@ export class OscilloscopeSeries {
         firstChunk * stride,
       );
     }
-    snap._head = 0;
-    snap._count = this._count;
-    snap._totalSampleCount = this._count;
-    snap._sampleHz = this._sampleHz;
-    snap._explicitTotalDurationS = this._explicitTotalDurationS;
-    snap._activeExcitationDurationS = this._activeExcitationDurationS;
-    snap._terminationKind = this._terminationKind;
-    snap._settlingTimeS = this._settlingTimeS;
-    snap._totalAppended = this._count;
-    snap._droppedCount = 0;
-    snap._epochGeneration = 1;
-    snap._version = 1;
     return snap;
   }
 

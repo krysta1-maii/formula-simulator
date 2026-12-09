@@ -87,8 +87,19 @@ export function computeBarReferenceParams(
   const rlLoad = 0.5 * rearAxleLoad * (1 - latFactorR);
   const rrLoad = 0.5 * rearAxleLoad * (1 + latFactorR);
 
-  const dThetaDyF = TORSION_REF_RATIO_FRONT * (REF_DIMS.tf / tf);
-  const dThetaDyR = TORSION_REF_RATIO_REAR * (REF_DIMS.tr / tr);
+  const fallbackDThetaDyF = TORSION_REF_RATIO_FRONT * (REF_DIMS.tf / tf);
+  const fallbackDThetaDyR = TORSION_REF_RATIO_REAR * (REF_DIMS.tr / tr);
+  const resolveCornerGain = (cornerIndex: 0 | 1 | 2 | 3, fallback: number): number => {
+    const raw = snapshot?.corners?.[cornerIndex]?.rockerGainRadPerM;
+    if (typeof raw === 'number' && Number.isFinite(raw) && Math.abs(raw) > 1e-4) {
+      return Math.abs(raw);
+    }
+    return fallback;
+  };
+  const dThetaDy0 = resolveCornerGain(0, fallbackDThetaDyF);
+  const dThetaDy1 = resolveCornerGain(1, fallbackDThetaDyF);
+  const dThetaDy2 = resolveCornerGain(2, fallbackDThetaDyR);
+  const dThetaDy3 = resolveCornerGain(3, fallbackDThetaDyR);
 
   const massScale = totalMass / DEFAULT_DRY_MASS_KG;
   const arbF = Number.isFinite(setup?.arbRateF) ? (setup!.arbRateF as number) : DEFAULT_ARB_RATE_F;
@@ -98,10 +109,10 @@ export function computeBarReferenceParams(
 
   return {
     cornerRefTorqueNm: [
-      Math.max(1, flLoad / dThetaDyF),
-      Math.max(1, frLoad / dThetaDyF),
-      Math.max(1, rlLoad / dThetaDyR),
-      Math.max(1, rrLoad / dThetaDyR),
+      Math.max(1, flLoad / dThetaDy0),
+      Math.max(1, frLoad / dThetaDy1),
+      Math.max(1, rlLoad / dThetaDy2),
+      Math.max(1, rrLoad / dThetaDy3),
     ],
     arbTorqueFullNm: [
       Math.max(10, ARB_TORQUE_FULL_NM * massScale * arbScaleF),

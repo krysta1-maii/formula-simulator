@@ -25,8 +25,11 @@ import {
   mix,
   mrt,
   normalView,
+  normalWorld,
+  normalize,
   output,
   pass,
+  positionWorld,
   screenCoordinate,
   screenUV,
   sin,
@@ -500,7 +503,8 @@ function createContactShadowRig(lifecycle: LifecycleTrackerLike | null) {
   const r2 = dot(centered, centered);
   const falloff = exp(r2.mul(-3.1)).mul(float(1.0).sub(smoothstep(0.22, 1.0, r2)));
   const instAlpha = attribute('aShadowAlpha', 'float');
-  const upperHemiGate = smoothstep(float(0.0), float(0.025), cameraPosition.y);
+  const roadHeight = dot(cameraPosition.sub(positionWorld), normalize(normalWorld));
+  const upperHemiGate = smoothstep(float(0.0), float(0.025), roadHeight);
 
   const material = new MeshBasicNodeMaterial({
     transparent: true,
@@ -1493,25 +1497,29 @@ export function createPostProcessingPipeline(
       const baseFloorY = RIG_DATUM_Y;
 
       for (let i = 0; i < 4; i += 1) {
-        const cx = core[cOff + i * 3] ?? 0;
-        const cy = core[cOff + i * 3 + 1] ?? 0;
-        const cz = core[cOff + i * 3 + 2] ?? 0;
-        const wy = core[wOff + i * 3 + 1] ?? currentWheelRadiusM;
-        const loadN = core[nOff + i] ?? 0;
+        const rawCx = core[cOff + i * 3];
+        const rawCy = core[cOff + i * 3 + 1];
+        const rawCz = core[cOff + i * 3 + 2];
+        const cx = typeof rawCx === 'number' && Number.isFinite(rawCx) ? rawCx : 0;
+        const cy = typeof rawCy === 'number' && Number.isFinite(rawCy) ? rawCy : 0;
+        const cz = typeof rawCz === 'number' && Number.isFinite(rawCz) ? rawCz : 0;
+        const rawWy = core[wOff + i * 3 + 1];
+        const wy = typeof rawWy === 'number' && Number.isFinite(rawWy) ? rawWy : currentWheelRadiusM;
+        const rawLoadN = core[nOff + i];
+        const loadN = typeof rawLoadN === 'number' && Number.isFinite(rawLoadN) ? rawLoadN : 0;
         const tireWidth = i < 2 ? currentTireWidthF : currentTireWidthR;
 
         const rawRoadUMm = extension ? extension[roadUOff + i] : undefined;
         const hasRoadU = typeof rawRoadUMm === 'number' && Number.isFinite(rawRoadUMm);
         const roadUMm = hasRoadU ? rawRoadUMm : 0;
         const roadUM = roadUMm * 0.001;
-        const safeCy = Number.isFinite(cy) ? cy : 0;
-        const effectiveContactY = hasRoadU ? roadUM : safeCy;
+        const effectiveContactY = hasRoadU ? roadUM : cy;
 
         const shakerActive = Math.abs(roadUMm) > PAD_MIN_ROAD_U_MM;
         const clampedContactY = Math.max(-0.045, Math.min(0.08, effectiveContactY));
         const surfaceY = shakerActive
           ? 0.002 + clampedContactY
-          : Math.max(effectiveContactY, baseFloorY);
+          : Math.max(clampedContactY, baseFloorY);
         const shadowY = surfaceY + 0.0025;
 
         const state = computeWheelContactShadow(

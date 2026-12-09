@@ -508,6 +508,8 @@ function trackGeometryStructureEqual(
 function setupRenderSnapshotsEqual(
   a: TrackSetupRenderSnapshot | null,
   b: TrackSetupRenderSnapshot,
+  aDryMass?: number,
+  bDryMass?: number,
 ): boolean {
   if (!a) return false;
   return (
@@ -517,6 +519,9 @@ function setupRenderSnapshotsEqual(
     Object.is(a.cgLateral, b.cgLateral) &&
     Object.is(a.arbRateF, b.arbRateF) &&
     Object.is(a.arbRateR, b.arbRateR) &&
+    Object.is(a.aeroLevel, b.aeroLevel) &&
+    Object.is(a.aeroBalance, b.aeroBalance) &&
+    Object.is(aDryMass, bDryMass) &&
     a.tireCompound === b.tireCompound
   );
 }
@@ -2302,6 +2307,13 @@ export class RendererEngine {
           : this.sceneOverlays.showAeroFlow,
     };
     this.syncVisualStateToModules();
+    if (this.lastCanonicalSlot && this.venue) {
+      this.venue.applyFrame(
+        this.lastCanonicalSlot.core,
+        this.lastCanonicalSlot.extension,
+        this.trackGeometry.dims,
+      );
+    }
     this.markSceneStructureDirty(true);
     this.markVisualDirty();
     return this.getSceneOverlays();
@@ -2564,7 +2576,12 @@ export class RendererEngine {
   private applyTrackGeometryInternal(snapshot: TrackGeometrySnapshot): void {
     const dimsChanged = !dimsEqual(this.appliedGeometry?.dims ?? null, snapshot.dims);
     const geometryChanged = !trackGeometryStructureEqual(this.appliedGeometry, snapshot);
-    const setupChanged = !setupRenderSnapshotsEqual(this.appliedSetup, snapshot.setup);
+    const setupChanged = !setupRenderSnapshotsEqual(
+      this.appliedSetup,
+      snapshot.setup,
+      this.appliedGeometry?.inputSnapshot?.vehicle.dryMass,
+      snapshot.inputSnapshot?.vehicle.dryMass,
+    );
     const slopeBankChanged =
       !Object.is(this.appliedSlope, snapshot.slopeDeg) ||
       !Object.is(this.appliedBank, snapshot.bankDeg);
@@ -2591,6 +2608,36 @@ export class RendererEngine {
     this.syncRoadSlopeBank(snapshot.slopeDeg, snapshot.bankDeg);
     this.syncKeyLightShadow();
     if (geometryChanged || setupChanged || slopeBankChanged) {
+      this.roadGroup.updateMatrixWorld?.(true);
+      if (this.lastCanonicalSlot) {
+        const core = this.lastCanonicalSlot.core;
+        const extension = this.lastCanonicalSlot.extension;
+        this.car?.applyFrame(core, extension, snapshot);
+        this.venue?.applyFrame(core, extension, snapshot.dims);
+        const steerRad = extractFrontSteerRadFromFrame(core);
+        const csOpts = this.contactShadowOptsScratch;
+        csOpts.extension = extension;
+        csOpts.dims = snapshot.dims;
+        csOpts.steerRad = steerRad;
+        this.contactShadowViewScratch.showTires = this.showTires;
+        this.postProcessing?.updateContactShadows(core, this.contactShadowViewScratch, csOpts);
+      }
+      _carWorldTmp.set(0, CAMERA_CAR_REF_Y, 0);
+      this.roadGroup.localToWorld(_carWorldTmp);
+      this.lastCarWorld.copy(_carWorldTmp);
+      const rq = this.roadGroup.quaternion;
+      this.carPosePosScratch[0] = _carWorldTmp.x;
+      this.carPosePosScratch[1] = _carWorldTmp.y;
+      this.carPosePosScratch[2] = _carWorldTmp.z;
+      this.carPoseRoadQuatScratch[0] = rq.x;
+      this.carPoseRoadQuatScratch[1] = rq.y;
+      this.carPoseRoadQuatScratch[2] = rq.z;
+      this.carPoseRoadQuatScratch[3] = rq.w;
+      this.cameraController.setCarPose(
+        this.carPosePosScratch,
+        0,
+        this.carPoseRoadQuatScratch,
+      );
       this.markSceneStructureDirty(true);
       this.markVisualDirty();
     }

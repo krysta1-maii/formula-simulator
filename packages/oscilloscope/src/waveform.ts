@@ -1678,6 +1678,7 @@ export class WaveformRenderer {
   }
 
   zoomBy(factor: number, anchorNormX = 0.5): WaveformViewportSnapshot {
+    if (this._suspended) return this.getViewportSnapshot();
     this.syncAutoFollowWindow();
     const domain = this.getTimeDomain();
     this.viewport = zoomTimeWindow(this.viewport, factor, anchorNormX, domain.totalDurationSec, domain.minTimeSec);
@@ -1696,6 +1697,7 @@ export class WaveformRenderer {
   }
 
   panByFraction(deltaNormX: number): WaveformViewportSnapshot {
+    if (this._suspended) return this.getViewportSnapshot();
     this.syncAutoFollowWindow();
     const domain = this.getTimeDomain();
     this.viewport = panTimeWindow(this.viewport, deltaNormX, domain.totalDurationSec, domain.minTimeSec);
@@ -1706,11 +1708,13 @@ export class WaveformRenderer {
   }
 
   panByPixels(deltaCssPx: number): WaveformViewportSnapshot {
+    if (this._suspended) return this.getViewportSnapshot();
     const plotW = this.getPlotRect().width;
     return this.panByFraction(-deltaCssPx / Math.max(1, plotW));
   }
 
   setTimeWindow(startSec: number, windowSec: number, autoFollow = false): WaveformViewportSnapshot {
+    if (this._suspended) return this.getViewportSnapshot();
     const domain = this.getTimeDomain();
     const maxWin = Math.max(
       WAVEFORM_MIN_WINDOW_SEC,
@@ -1746,6 +1750,7 @@ export class WaveformRenderer {
   }
 
   resetView(): WaveformViewportSnapshot {
+    if (this._suspended) return this.getViewportSnapshot();
     const domain = this.getTimeDomain();
     this.viewport = {
       viewStartSec: domain.minTimeSec,
@@ -1758,6 +1763,14 @@ export class WaveformRenderer {
     return snap;
   }
 
+  private getEpisodeMarkerAlignShift(): number {
+    if (!this.alignToExcitationTrigger || !this.seriesB || this.seriesB.count === 0) {
+      return 0;
+    }
+    const shift = this.seriesB.getExcitationStartTime() - this.seriesB.firstTime;
+    return Number.isFinite(shift) ? shift : 0;
+  }
+
   private computeEpisodeMarkerSnapshot(plot: WaveformPlotRect): EpisodeMarkerSnapshot | null {
     const m = this.episodeMarkers;
     if (!m) return null;
@@ -1765,6 +1778,8 @@ export class WaveformRenderer {
     const viewStart = this.viewport.viewStartSec;
     const viewWindow = Math.max(1e-6, this.viewport.viewWindowSec);
     const viewEnd = viewStart + viewWindow;
+    const alignShift = this.getEpisodeMarkerAlignShift();
+    const projectTime = (tRel: number): number => tRel - alignShift;
 
     const rawTotalDur = m.totalDurationS !== null && Number.isFinite(m.totalDurationS) && m.totalDurationS >= 0
       ? m.totalDurationS
@@ -1789,11 +1804,13 @@ export class WaveformRenderer {
     let activeDividerNormX: number | null = null;
     let activeDividerScreenX: number | null = null;
     if (effectiveActiveDur !== null) {
-      if (effectiveActiveDur >= viewStart && 0 <= viewEnd) {
-        activeSpanStartX = clamp(plot.x + timeToNormX(0, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
-        activeSpanEndX = clamp(plot.x + timeToNormX(effectiveActiveDur, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+      const activeStartV = projectTime(0);
+      const activeEndV = projectTime(effectiveActiveDur);
+      if (activeEndV >= viewStart && activeStartV <= viewEnd) {
+        activeSpanStartX = clamp(plot.x + timeToNormX(activeStartV, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+        activeSpanEndX = clamp(plot.x + timeToNormX(activeEndV, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
       }
-      const nx = timeToNormX(effectiveActiveDur, viewStart, viewWindow);
+      const nx = timeToNormX(activeEndV, viewStart, viewWindow);
       if (nx >= 0 && nx <= 1) {
         activeDividerNormX = nx;
         activeDividerScreenX = plot.x + nx * plot.width;
@@ -1803,9 +1820,11 @@ export class WaveformRenderer {
     let decayTailStartX: number | null = null;
     let decayTailEndX: number | null = null;
     if (hasDecayTail && effectiveActiveDur !== null && rawTotalDur !== null) {
-      if (rawTotalDur >= viewStart && effectiveActiveDur <= viewEnd) {
-        decayTailStartX = clamp(plot.x + timeToNormX(effectiveActiveDur, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
-        decayTailEndX = clamp(plot.x + timeToNormX(rawTotalDur, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+      const decayStartV = projectTime(effectiveActiveDur);
+      const decayEndV = projectTime(rawTotalDur);
+      if (decayEndV >= viewStart && decayStartV <= viewEnd) {
+        decayTailStartX = clamp(plot.x + timeToNormX(decayStartV, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+        decayTailEndX = clamp(plot.x + timeToNormX(decayEndV, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
       }
     }
 
@@ -1821,7 +1840,7 @@ export class WaveformRenderer {
     let settlingNormX: number | null = null;
     let settlingScreenX: number | null = null;
     if (settlingMarkerTimeS !== null) {
-      const nx = timeToNormX(settlingMarkerTimeS, viewStart, viewWindow);
+      const nx = timeToNormX(projectTime(settlingMarkerTimeS), viewStart, viewWindow);
       if (nx >= 0 && nx <= 1) {
         settlingNormX = nx;
         settlingScreenX = plot.x + nx * plot.width;
@@ -1844,18 +1863,20 @@ export class WaveformRenderer {
     if (isProgressive) {
       const tailStartT = solvedEndTimeSec ?? 0;
       const tailEndT = rawTotalDur ?? Math.max(tailStartT, (totalSampleCount - 1) * OSCILLOSCOPE_SAMPLE_DT);
+      const tailStartV = projectTime(tailStartT);
+      const tailEndV = projectTime(tailEndT);
       pendingTailStartT = tailStartT;
       pendingTailEndT = tailEndT;
       if (solvedEndTimeSec !== null) {
-        const nx = timeToNormX(solvedEndTimeSec, viewStart, viewWindow);
+        const nx = timeToNormX(projectTime(solvedEndTimeSec), viewStart, viewWindow);
         if (nx >= 0 && nx <= 1) {
           solvedEndNormX = nx;
           solvedEndScreenX = plot.x + nx * plot.width;
         }
       }
-      if (tailEndT > tailStartT + 1e-6 && tailEndT >= viewStart && tailStartT <= viewEnd) {
-        pendingTailStartX = clamp(plot.x + timeToNormX(tailStartT, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
-        pendingTailEndX = clamp(plot.x + timeToNormX(tailEndT, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+      if (tailEndT > tailStartT + 1e-6 && tailEndV >= viewStart && tailStartV <= viewEnd) {
+        pendingTailStartX = clamp(plot.x + timeToNormX(tailStartV, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
+        pendingTailEndX = clamp(plot.x + timeToNormX(tailEndV, viewStart, viewWindow) * plot.width, plot.x, plot.x + plot.width);
       }
     }
 
@@ -1865,7 +1886,7 @@ export class WaveformRenderer {
     let divergedNormX: number | null = null;
     let divergedScreenX: number | null = null;
     if (divergedTimeSec !== null) {
-      const nx = timeToNormX(divergedTimeSec, viewStart, viewWindow);
+      const nx = timeToNormX(projectTime(divergedTimeSec), viewStart, viewWindow);
       if (nx >= 0 && nx <= 1) {
         divergedNormX = nx;
         divergedScreenX = plot.x + nx * plot.width;
@@ -1874,8 +1895,8 @@ export class WaveformRenderer {
 
     const rulerSegments: TimelineRulerSegment[] = [];
     if (effectiveActiveDur !== null && activeSpanStartX !== null && activeSpanEndX !== null && activeSpanEndX > activeSpanStartX) {
-      const nx0 = clamp(timeToNormX(0, viewStart, viewWindow), 0, 1);
-      const nx1 = clamp(timeToNormX(effectiveActiveDur, viewStart, viewWindow), 0, 1);
+      const nx0 = clamp(timeToNormX(projectTime(0), viewStart, viewWindow), 0, 1);
+      const nx1 = clamp(timeToNormX(projectTime(effectiveActiveDur), viewStart, viewWindow), 0, 1);
       rulerSegments.push({
         kind: 'active_excitation',
         startTimeSec: 0,
@@ -1889,8 +1910,8 @@ export class WaveformRenderer {
       });
     }
     if (hasDecayTail && effectiveActiveDur !== null && rawTotalDur !== null && decayTailStartX !== null && decayTailEndX !== null && decayTailEndX > decayTailStartX) {
-      const nx0 = clamp(timeToNormX(effectiveActiveDur, viewStart, viewWindow), 0, 1);
-      const nx1 = clamp(timeToNormX(rawTotalDur, viewStart, viewWindow), 0, 1);
+      const nx0 = clamp(timeToNormX(projectTime(effectiveActiveDur), viewStart, viewWindow), 0, 1);
+      const nx1 = clamp(timeToNormX(projectTime(rawTotalDur), viewStart, viewWindow), 0, 1);
       rulerSegments.push({
         kind: 'decay_tail',
         startTimeSec: effectiveActiveDur,
@@ -1904,8 +1925,8 @@ export class WaveformRenderer {
       });
     }
     if (isProgressive && pendingTailStartT !== null && pendingTailEndT !== null && pendingTailStartX !== null && pendingTailEndX !== null && pendingTailEndX > pendingTailStartX) {
-      const nx0 = clamp(timeToNormX(pendingTailStartT, viewStart, viewWindow), 0, 1);
-      const nx1 = clamp(timeToNormX(pendingTailEndT, viewStart, viewWindow), 0, 1);
+      const nx0 = clamp(timeToNormX(projectTime(pendingTailStartT), viewStart, viewWindow), 0, 1);
+      const nx1 = clamp(timeToNormX(projectTime(pendingTailEndT), viewStart, viewWindow), 0, 1);
       rulerSegments.push({
         kind: 'pending_solve',
         startTimeSec: pendingTailStartT,
@@ -1996,6 +2017,21 @@ export class WaveformRenderer {
     this.detachInteraction();
     let mode: 'none' | 'scrub' | 'pan' = 'none';
     let lastPanX = 0;
+    let activePointerId: number | null = null;
+
+    const releaseCapture = (): void => {
+      if (activePointerId === null) return;
+      const pointerId = activePointerId;
+      activePointerId = null;
+      if (typeof element.releasePointerCapture === 'function') {
+        try {
+          if (typeof element.hasPointerCapture !== 'function' || element.hasPointerCapture(pointerId)) {
+            element.releasePointerCapture(pointerId);
+          }
+        } catch {
+        }
+      }
+    };
 
     const getNormXFromClientX = (clientX: number): number => {
       const rect = element.getBoundingClientRect();
@@ -2052,6 +2088,7 @@ export class WaveformRenderer {
       if (typeof element.setPointerCapture === 'function') {
         try {
           element.setPointerCapture(e.pointerId);
+          activePointerId = e.pointerId;
         } catch {
         }
       }
@@ -2060,6 +2097,7 @@ export class WaveformRenderer {
     const onPointerMove = (e: PointerEvent) => {
       if (this._suspended) {
         mode = 'none';
+        releaseCapture();
         return;
       }
       if (mode === 'pan') {
@@ -2092,6 +2130,7 @@ export class WaveformRenderer {
 
     const onPointerUp = () => {
       mode = 'none';
+      releaseCapture();
     };
 
     const onPointerLeave = () => {
@@ -2181,10 +2220,12 @@ export class WaveformRenderer {
 
     this.cancelActiveInteraction = () => {
       mode = 'none';
+      releaseCapture();
     };
 
     const detach = () => {
       mode = 'none';
+      releaseCapture();
       this.cancelActiveInteraction = null;
       element.removeEventListener('wheel', onWheel);
       element.removeEventListener('pointerdown', onPointerDown);
@@ -2891,22 +2932,24 @@ export class WaveformRenderer {
       bandVertCount += 6;
     };
 
+    const alignShift = this.getEpisodeMarkerAlignShift();
+
     if (markerSnap && markerSnap.activeExcitationDurationS !== null) {
       const ac = TIMELINE_RULER_PALETTE.activeSpanBgRgba;
-      pushBandQuad(0, markerSnap.activeExcitationDurationS, ac[0], ac[1], ac[2], ac[3]);
+      pushBandQuad(0 - alignShift, markerSnap.activeExcitationDurationS - alignShift, ac[0], ac[1], ac[2], ac[3]);
     }
 
     if (markerSnap && markerSnap.hasDecayTail && markerSnap.activeExcitationDurationS !== null) {
-      const totalDur = this.episodeMarkers?.totalDurationS ?? viewEnd;
+      const totalDur = this.episodeMarkers?.totalDurationS ?? (viewEnd + alignShift);
       const dc = TIMELINE_RULER_PALETTE.decayTailBgRgba;
-      pushBandQuad(markerSnap.activeExcitationDurationS, totalDur, dc[0], dc[1], dc[2], dc[3]);
+      pushBandQuad(markerSnap.activeExcitationDurationS - alignShift, totalDur - alignShift, dc[0], dc[1], dc[2], dc[3]);
     }
 
     if (markerSnap && markerSnap.isProgressive) {
       const tailStart = markerSnap.solvedEndTimeSec ?? 0;
       const tailEnd = this.episodeMarkers?.totalDurationS
         ?? Math.max(tailStart, (markerSnap.totalSampleCount - 1) * OSCILLOSCOPE_SAMPLE_DT);
-      pushBandQuad(tailStart, tailEnd, 0.39, 0.45, 0.55, 0.14);
+      pushBandQuad(tailStart - alignShift, tailEnd - alignShift, 0.39, 0.45, 0.55, 0.14);
     }
 
     for (let i = 0; i < runCount; i += 1) {
@@ -3172,7 +3215,7 @@ export class WaveformRenderer {
           || markerSnap.terminationKind === 'stopped_and_settled'
         )
       ) {
-        const nxEnd = timeToNormX(markerSnap.totalDurationS, this.viewport.viewStartSec, this.viewport.viewWindowSec);
+        const nxEnd = timeToNormX(markerSnap.totalDurationS - this.getEpisodeMarkerAlignShift(), this.viewport.viewStartSec, this.viewport.viewWindowSec);
         if (nxEnd >= 0 && nxEnd <= 1) {
           const sxEnd = plot.x + nxEnd * plot.width;
           const capRgba = markerSnap.terminationKind === 'departed_cutoff'
@@ -3512,7 +3555,7 @@ export class WaveformRenderer {
           || markerSnap.terminationKind === 'stopped_and_settled'
         )
       ) {
-        const nxEnd = timeToNormX(markerSnap.totalDurationS, viewStart, viewWindow);
+        const nxEnd = timeToNormX(markerSnap.totalDurationS - this.getEpisodeMarkerAlignShift(), viewStart, viewWindow);
         if (nxEnd >= 0 && nxEnd <= 1) {
           const capCss = markerSnap.terminationKind === 'departed_cutoff'
             ? TIMELINE_RULER_PALETTE.departedCapCss

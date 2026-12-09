@@ -69,7 +69,6 @@ export function patchGlbJson(glbBytes, mutator) {
 }
 
 const TEXTURE_SPECS = [
-  { name: 'asphalt', codec: 'ETC1S', sRGB: true, alpha: false, repeat: [1.35, 1] },
   { name: 'carbon', codec: 'UASTC', sRGB: true, alpha: false, repeat: [18, 18] },
   { name: 'carbonBump', codec: 'UASTC', sRGB: false, alpha: false, repeat: [18, 18] },
   { name: 'rubber', codec: 'UASTC', sRGB: true, alpha: false, repeat: [8, 2] },
@@ -77,10 +76,6 @@ const TEXTURE_SPECS = [
   { name: 'brakeRotor', codec: 'UASTC', sRGB: true, alpha: false, repeat: null },
   { name: 'tyreSidewall', codec: 'UASTC', sRGB: true, alpha: true, repeat: null },
   { name: 'tyreSidewallSub', codec: 'UASTC', sRGB: true, alpha: true, repeat: null },
-  { name: 'floor', codec: 'ETC1S', sRGB: true, alpha: true, repeat: null },
-  { name: 'floorGlow', codec: 'ETC1S', sRGB: true, alpha: true, repeat: null },
-  { name: 'shadow', codec: 'ETC1S', sRGB: true, alpha: true, repeat: null },
-  { name: 'baseGauge', codec: 'UASTC', sRGB: true, alpha: true, repeat: null },
   { name: 'torsionStripe', codec: 'UASTC', sRGB: true, alpha: false, repeat: null },
   { name: 'vernierDial', codec: 'UASTC', sRGB: true, alpha: true, repeat: null },
   { name: 'steeringOled', codec: 'UASTC', sRGB: true, alpha: false, repeat: null },
@@ -789,12 +784,12 @@ async function getBaseFixtureData() {
       uvQuantizationByRole: { closedShell: { scale: [16, 16], offset: [-8, -8] }, decalPatch: { scale: [1, 1], offset: [0, 0] }, detailMesh: 'per-node' },
     },
     sourceCoverage: {
-      sceneSourceCount: 13,
+      sceneSourceCount: 8,
       carSourceCount: 11,
-      originalCount: 24,
-      sceneSources: Array(13).fill('s'),
+      originalCount: 19,
+      sceneSources: Array(8).fill('s'),
       carSources: Array(11).fill('c'),
-      outputTextureCount: 19,
+      outputTextureCount: 14,
       addedSources: ['carbonNormal', 'carbonPbr'],
       atlas: { width: 1024, height: 2048, gutterPx: 16, maxSafeMipLevel: 4, regions },
     },

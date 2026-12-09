@@ -9,7 +9,6 @@ const SCENE_PATH = LEGACY_GEOMETRY_DIR + '10-scene.js';
 const CAR_PATH = LEGACY_GEOMETRY_DIR + '20-car.js';
 
 export const SCENE_SOURCES = Object.freeze([
-  'createAsphaltTexture',
   'createCarbonTexture',
   'createCarbonBumpTexture',
   'createRubberTexture',
@@ -17,10 +16,6 @@ export const SCENE_SOURCES = Object.freeze([
   'createBrakeRotorTexture',
   'createTyreSidewallTexture',
   'createTyreSidewallSubTexture',
-  'createFloorTexture',
-  'createFloorGlowTexture',
-  'createShadowTexture',
-  'createBaseGaugeTexture',
   'createMaterials#padPlate'
 ]);
 
@@ -39,7 +34,6 @@ export const CAR_SOURCES = Object.freeze([
 ]);
 
 const SCENE_NAMES = Object.freeze({
-  createAsphaltTexture: 'asphalt',
   createCarbonTexture: 'carbon',
   createCarbonBumpTexture: 'carbonBump',
   createRubberTexture: 'rubber',
@@ -47,10 +41,6 @@ const SCENE_NAMES = Object.freeze({
   createBrakeRotorTexture: 'brakeRotor',
   createTyreSidewallTexture: 'tyreSidewall',
   createTyreSidewallSubTexture: 'tyreSidewallSub',
-  createFloorTexture: 'floor',
-  createFloorGlowTexture: 'floorGlow',
-  createShadowTexture: 'shadow',
-  createBaseGaugeTexture: 'baseGauge',
   'createMaterials#padPlate': 'padPlate'
 });
 

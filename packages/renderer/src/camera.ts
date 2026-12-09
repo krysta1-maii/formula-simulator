@@ -64,8 +64,12 @@ const TARGET_MAX = new THREE.Vector3(
 
 const DEFAULT_FRONT_AXLE_X = 1.7;
 const DEFAULT_REAR_AXLE_X = -1.7;
-const DEFAULT_STEERING_X = 1.58;
-const DEFAULT_DIFF_X = -1.64;
+const DEFAULT_STEERING_POINT: readonly [number, number, number] = [1.58, 0.34, 0];
+const DEFAULT_DIFF_POINT: readonly [number, number, number] = [-1.64, 0.28, 0];
+const DEFAULT_ARB_FRONT: readonly [number, number, number] = [1.515, 0.4, 0];
+const DEFAULT_ARB_REAR: readonly [number, number, number] = [-1.275, 0.27, 0];
+const DEFAULT_FRONT_CARTRIDGE: readonly [number, number, number] = [1.35, 0.4, 0];
+const DEFAULT_REAR_CARTRIDGE: readonly [number, number, number] = [-1.34, 0.28, 0];
 
 const FRONT_MACRO_ANCHORS: ReadonlySet<CameraAnchorId> = new Set([
   'macroFrontOutboard',
@@ -193,14 +197,14 @@ export class CameraController implements CameraControllerHandle {
     frontCartridge: [number, number, number];
     rearCartridge: [number, number, number];
   } = {
-    steeringPoint: [DEFAULT_STEERING_X, 0.34, 0],
-    diffPoint: [DEFAULT_DIFF_X, 0.28, 0],
-    arbFront: [1.515, 0.4, 0],
-    arbRear: [-1.275, 0.27, 0],
+    steeringPoint: [DEFAULT_STEERING_POINT[0], DEFAULT_STEERING_POINT[1], DEFAULT_STEERING_POINT[2]],
+    diffPoint: [DEFAULT_DIFF_POINT[0], DEFAULT_DIFF_POINT[1], DEFAULT_DIFF_POINT[2]],
+    arbFront: [DEFAULT_ARB_FRONT[0], DEFAULT_ARB_FRONT[1], DEFAULT_ARB_FRONT[2]],
+    arbRear: [DEFAULT_ARB_REAR[0], DEFAULT_ARB_REAR[1], DEFAULT_ARB_REAR[2]],
     frontAxleX: DEFAULT_FRONT_AXLE_X,
     rearAxleX: DEFAULT_REAR_AXLE_X,
-    frontCartridge: [1.35, 0.4, 0],
-    rearCartridge: [-1.34, 0.28, 0],
+    frontCartridge: [DEFAULT_FRONT_CARTRIDGE[0], DEFAULT_FRONT_CARTRIDGE[1], DEFAULT_FRONT_CARTRIDGE[2]],
+    rearCartridge: [DEFAULT_REAR_CARTRIDGE[0], DEFAULT_REAR_CARTRIDGE[1], DEFAULT_REAR_CARTRIDGE[2]],
   };
 
   private readonly onChange: ((reason: string) => void) | undefined;
@@ -387,6 +391,7 @@ export class CameraController implements CameraControllerHandle {
   private syncActiveCameraProjection(): void {
     const isOrtho = this._projection === 'orthographic';
     const src = isOrtho ? this.cameraOrtho : this.cameraPersp;
+    this.activeCamera.type = isOrtho ? 'OrthographicCamera' : 'PerspectiveCamera';
     this.activeCamera.isPerspectiveCamera = !isOrtho;
     this.activeCamera.isOrthographicCamera = isOrtho;
     this.activeCamera.near = src.near;
@@ -485,12 +490,41 @@ export class CameraController implements CameraControllerHandle {
   resolveAnchorPose(id: CameraAnchorId): CameraPoseV1 {
     const spec = CAMERA_ANCHOR_SPECS[id] ?? CAMERA_ANCHOR_SPECS.threeQuarter;
     let tx = spec.target[0];
-    const ty = spec.target[1];
-    const tz = spec.target[2];
-    if (FRONT_MACRO_ANCHORS.has(spec.id)) {
-      tx += this.mechanicsAnchors.frontAxleX - DEFAULT_FRONT_AXLE_X;
+    let ty = spec.target[1];
+    let tz = spec.target[2];
+    const ma = this.mechanicsAnchors;
+    if (spec.id === 'macroSteeringRack') {
+      tx = ma.steeringPoint[0];
+      ty = ma.steeringPoint[1];
+      tz = ma.steeringPoint[2];
+    } else if (spec.id === 'macroFrontInboard') {
+      const defaultArbRelX = DEFAULT_ARB_FRONT[0] - DEFAULT_FRONT_CARTRIDGE[0];
+      const defaultArbRelY = DEFAULT_ARB_FRONT[1] - DEFAULT_FRONT_CARTRIDGE[1];
+      const defaultArbRelZ = DEFAULT_ARB_FRONT[2] - DEFAULT_FRONT_CARTRIDGE[2];
+      const arbDeltaX = ma.arbFront[0] - ma.frontCartridge[0] - defaultArbRelX;
+      const arbDeltaY = ma.arbFront[1] - ma.frontCartridge[1] - defaultArbRelY;
+      const arbDeltaZ = ma.arbFront[2] - ma.frontCartridge[2] - defaultArbRelZ;
+      tx = ma.frontCartridge[0] + 0.25 * arbDeltaX;
+      ty = ma.frontCartridge[1] + 0.25 * arbDeltaY;
+      tz = ma.frontCartridge[2] + 0.25 * arbDeltaZ;
+    } else if (spec.id === 'macroRearInboard') {
+      const defaultArbRelX = DEFAULT_ARB_REAR[0] - DEFAULT_REAR_CARTRIDGE[0];
+      const defaultArbRelY = DEFAULT_ARB_REAR[1] - DEFAULT_REAR_CARTRIDGE[1];
+      const defaultArbRelZ = DEFAULT_ARB_REAR[2] - DEFAULT_REAR_CARTRIDGE[2];
+      const arbDeltaX = ma.arbRear[0] - ma.rearCartridge[0] - defaultArbRelX;
+      const arbDeltaY = ma.arbRear[1] - ma.rearCartridge[1] - defaultArbRelY;
+      const arbDeltaZ = ma.arbRear[2] - ma.rearCartridge[2] - defaultArbRelZ;
+      tx = ma.rearCartridge[0] + 0.25 * arbDeltaX;
+      ty = ma.rearCartridge[1] + 0.25 * arbDeltaY;
+      tz = ma.rearCartridge[2] + 0.25 * arbDeltaZ;
+    } else if (spec.id === 'macroRearOutboard') {
+      tx = spec.target[0] + (ma.diffPoint[0] - DEFAULT_DIFF_POINT[0]);
+      ty = spec.target[1] + (ma.diffPoint[1] - DEFAULT_DIFF_POINT[1]);
+      tz = spec.target[2] + (ma.diffPoint[2] - DEFAULT_DIFF_POINT[2]);
+    } else if (FRONT_MACRO_ANCHORS.has(spec.id)) {
+      tx += ma.frontAxleX - DEFAULT_FRONT_AXLE_X;
     } else if (REAR_MACRO_ANCHORS.has(spec.id)) {
-      tx += this.mechanicsAnchors.rearAxleX - DEFAULT_REAR_AXLE_X;
+      tx += ma.rearAxleX - DEFAULT_REAR_AXLE_X;
     }
     return this.sanitizePose({
       theta: spec.theta,
@@ -688,38 +722,68 @@ export class CameraController implements CameraControllerHandle {
     ): v is readonly [number, number, number] =>
       Boolean(v && Number.isFinite(v[0]) && Number.isFinite(v[1]) && Number.isFinite(v[2]));
 
-    const steeringPoint: [number, number, number] = isFiniteVec3(anchors.steeringPoint)
-      ? [anchors.steeringPoint[0], anchors.steeringPoint[1], anchors.steeringPoint[2]]
-      : this.mechanicsAnchors.steeringPoint;
-    const diffPoint: [number, number, number] = isFiniteVec3(anchors.diffPoint)
-      ? [anchors.diffPoint[0], anchors.diffPoint[1], anchors.diffPoint[2]]
-      : this.mechanicsAnchors.diffPoint;
-    const arbFront: [number, number, number] = isFiniteVec3(anchors.arbFront)
-      ? [anchors.arbFront[0], anchors.arbFront[1], anchors.arbFront[2]]
-      : this.mechanicsAnchors.arbFront;
-    const arbRear: [number, number, number] = isFiniteVec3(anchors.arbRear)
-      ? [anchors.arbRear[0], anchors.arbRear[1], anchors.arbRear[2]]
-      : this.mechanicsAnchors.arbRear;
-    const frontCartridge: [number, number, number] = isFiniteVec3(anchors.frontCartridge)
-      ? [anchors.frontCartridge[0], anchors.frontCartridge[1], anchors.frontCartridge[2]]
-      : this.mechanicsAnchors.frontCartridge;
-    const rearCartridge: [number, number, number] = isFiniteVec3(anchors.rearCartridge)
-      ? [anchors.rearCartridge[0], anchors.rearCartridge[1], anchors.rearCartridge[2]]
-      : this.mechanicsAnchors.rearCartridge;
+    const prevFrontAxleX = this.mechanicsAnchors.frontAxleX;
+    const prevRearAxleX = this.mechanicsAnchors.rearAxleX;
 
-    let frontAxleX = this.mechanicsAnchors.frontAxleX;
+    let frontAxleX = prevFrontAxleX;
     if (typeof anchors.frontAxleX === 'number' && Number.isFinite(anchors.frontAxleX)) {
       frontAxleX = anchors.frontAxleX;
     } else if (isFiniteVec3(anchors.steeringPoint)) {
-      frontAxleX = DEFAULT_FRONT_AXLE_X + (anchors.steeringPoint[0] - DEFAULT_STEERING_X);
+      frontAxleX = DEFAULT_FRONT_AXLE_X + (anchors.steeringPoint[0] - DEFAULT_STEERING_POINT[0]);
     }
 
-    let rearAxleX = this.mechanicsAnchors.rearAxleX;
+    let rearAxleX = prevRearAxleX;
     if (typeof anchors.rearAxleX === 'number' && Number.isFinite(anchors.rearAxleX)) {
       rearAxleX = anchors.rearAxleX;
     } else if (isFiniteVec3(anchors.diffPoint)) {
-      rearAxleX = DEFAULT_REAR_AXLE_X + (anchors.diffPoint[0] - DEFAULT_DIFF_X);
+      rearAxleX = DEFAULT_REAR_AXLE_X + (anchors.diffPoint[0] - DEFAULT_DIFF_POINT[0]);
     }
+
+    const frontShiftX = frontAxleX - prevFrontAxleX;
+    const rearShiftX = rearAxleX - prevRearAxleX;
+
+    const steeringPoint: [number, number, number] = isFiniteVec3(anchors.steeringPoint)
+      ? [anchors.steeringPoint[0], anchors.steeringPoint[1], anchors.steeringPoint[2]]
+      : [
+          this.mechanicsAnchors.steeringPoint[0] + frontShiftX,
+          this.mechanicsAnchors.steeringPoint[1],
+          this.mechanicsAnchors.steeringPoint[2],
+        ];
+    const diffPoint: [number, number, number] = isFiniteVec3(anchors.diffPoint)
+      ? [anchors.diffPoint[0], anchors.diffPoint[1], anchors.diffPoint[2]]
+      : [
+          this.mechanicsAnchors.diffPoint[0] + rearShiftX,
+          this.mechanicsAnchors.diffPoint[1],
+          this.mechanicsAnchors.diffPoint[2],
+        ];
+    const arbFront: [number, number, number] = isFiniteVec3(anchors.arbFront)
+      ? [anchors.arbFront[0], anchors.arbFront[1], anchors.arbFront[2]]
+      : [
+          this.mechanicsAnchors.arbFront[0] + frontShiftX,
+          this.mechanicsAnchors.arbFront[1],
+          this.mechanicsAnchors.arbFront[2],
+        ];
+    const arbRear: [number, number, number] = isFiniteVec3(anchors.arbRear)
+      ? [anchors.arbRear[0], anchors.arbRear[1], anchors.arbRear[2]]
+      : [
+          this.mechanicsAnchors.arbRear[0] + rearShiftX,
+          this.mechanicsAnchors.arbRear[1],
+          this.mechanicsAnchors.arbRear[2],
+        ];
+    const frontCartridge: [number, number, number] = isFiniteVec3(anchors.frontCartridge)
+      ? [anchors.frontCartridge[0], anchors.frontCartridge[1], anchors.frontCartridge[2]]
+      : [
+          this.mechanicsAnchors.frontCartridge[0] + frontShiftX,
+          this.mechanicsAnchors.frontCartridge[1],
+          this.mechanicsAnchors.frontCartridge[2],
+        ];
+    const rearCartridge: [number, number, number] = isFiniteVec3(anchors.rearCartridge)
+      ? [anchors.rearCartridge[0], anchors.rearCartridge[1], anchors.rearCartridge[2]]
+      : [
+          this.mechanicsAnchors.rearCartridge[0] + rearShiftX,
+          this.mechanicsAnchors.rearCartridge[1],
+          this.mechanicsAnchors.rearCartridge[2],
+        ];
 
     this.mechanicsAnchors = {
       steeringPoint,
@@ -815,12 +879,36 @@ export class CameraController implements CameraControllerHandle {
   setReducedMotion(enabled: boolean): void {
     this.reducedMotion = Boolean(enabled);
     if (!this.reducedMotion) return;
-    this.cancelTransition();
+    const hadTransition = this.transition !== null;
+    const wasUnsettled = !this.isSettled();
+    if (this.transition) {
+      const target = this.transition.to;
+      this.applyPoseImmediateInternal({
+        theta: target.theta,
+        phi: target.phi,
+        zoom: target.zoom,
+        target: [target.target.x, target.target.y, target.target.z],
+        projection: target.projection,
+      });
+    } else if (wasUnsettled) {
+      this.applyPoseImmediateInternal({
+        theta: this.goalTheta,
+        phi: this.goalPhi,
+        zoom: this.goalZoom,
+        target: [this.goalTarget.x, this.goalTarget.y, this.goalTarget.z],
+        projection: this._goalProjection,
+      });
+    }
+    let stoppedAutoRotate = false;
     if (this.autoRotate) {
       this.autoRotate = false;
       this.goalTheta = this.theta;
+      stoppedAutoRotate = true;
     }
     this.bumpPoseRevision();
+    if (hadTransition || wasUnsettled || stoppedAutoRotate) {
+      this.emitPoseChange('settled');
+    }
   }
 
   setDragging(dragging: boolean): void {
@@ -835,8 +923,8 @@ export class CameraController implements CameraControllerHandle {
     this.emitPoseChange('drag');
   }
 
-  private cancelTransition(): void {
-    if (!this.transition) return;
+  private cancelTransition(): boolean {
+    if (!this.transition) return false;
     this.transition = null;
     this.goalTheta = normalizeAzimuthRad(this.theta);
     this.goalPhi = clamp(this.phi, CAMERA_PHI_MIN, CAMERA_PHI_MAX);
@@ -844,13 +932,17 @@ export class CameraController implements CameraControllerHandle {
     this.goalTarget.copy(this.target);
     this.clampTarget(this.goalTarget);
     this._goalProjection = this._projection;
+    return true;
   }
 
-  private beginManualControl(): void {
-    this.cancelTransition();
+  private beginManualControl(): boolean {
+    const cancelledTransition = this.cancelTransition();
+    let stoppedAutoRotate = false;
     if (this.autoRotate) {
       this.autoRotate = false;
+      stoppedAutoRotate = true;
     }
+    return cancelledTransition || stoppedAutoRotate;
   }
 
   orbitBy(dTheta: number, dPhi: number): void {
@@ -879,21 +971,32 @@ export class CameraController implements CameraControllerHandle {
     ) {
       return;
     }
-    this.beginManualControl();
+    const cancelled = this.beginManualControl();
     const before = this.goalZoom;
     const after = clamp(before * scale, CAMERA_MIN_ZOOM, CAMERA_MAX_ZOOM);
-    if (!Number.isFinite(after) || Math.abs(after - before) < 1e-6) return;
+    if (!Number.isFinite(after) || Math.abs(after - before) < 1e-6) {
+      if (cancelled) {
+        this.bumpPoseRevision();
+        this.emitPoseChange('manual');
+      }
+      return;
+    }
 
     this.activeCamera.updateMatrixWorld();
     const ratio = after / before;
     const ndcX = (viewportX / Math.max(1, this.viewportWidth)) * 2 - 1;
     const ndcY = 1 - (viewportY / Math.max(1, this.viewportHeight)) * 2;
     if (this._projection === 'orthographic') {
-      this.tmpOrigin.set(ndcX, ndcY, -1).unproject(this.activeCamera);
+      const isWebGpu = this.activeCamera.coordinateSystem === THREE.WebGPUCoordinateSystem;
+      const isReversed = Boolean(this.activeCamera.reversedDepth || this.activeCamera._reversedDepth);
+      const nearNdcZ = isReversed ? 1 : isWebGpu ? 0 : -1;
+      const farNdcZ = isReversed ? (isWebGpu ? 0 : -1) : 1;
+      this.tmpOrigin.set(ndcX, ndcY, nearNdcZ).unproject(this.activeCamera);
+      this.tmpCursor.set(ndcX, ndcY, farNdcZ).unproject(this.activeCamera);
     } else {
       this.tmpOrigin.copy(this.activeCamera.position);
+      this.tmpCursor.set(ndcX, ndcY, 0.5).unproject(this.activeCamera);
     }
-    this.tmpCursor.set(ndcX, ndcY, 0.5).unproject(this.activeCamera);
     this.tmpDir.copy(this.tmpCursor).sub(this.tmpOrigin);
     if (this.tmpDir.lengthSq() < 1e-12) {
       this.goalZoom = after;

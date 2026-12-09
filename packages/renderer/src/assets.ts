@@ -23,7 +23,6 @@ export const STUDIO_ENV_SH9_BYTES = STUDIO_ENV_SH9_FLOATS * 4;
 export const STUDIO_ENV_MAX_MIP = 9;
 
 export const EXPECTED_TEXTURE_NAMES: readonly TextureName[] = [
-  'asphalt',
   'carbon',
   'carbonBump',
   'rubber',
@@ -31,10 +30,6 @@ export const EXPECTED_TEXTURE_NAMES: readonly TextureName[] = [
   'brakeRotor',
   'tyreSidewall',
   'tyreSidewallSub',
-  'floor',
-  'floorGlow',
-  'shadow',
-  'baseGauge',
   'torsionStripe',
   'vernierDial',
   'steeringOled',
@@ -277,14 +272,11 @@ export function validateManifestV1(manifest: ManifestV1): void {
 }
 
 const HIGH_DETAIL_ANISOTROPY_TEXTURES = new Set<string>([
-  'asphalt',
   'carbon',
   'carbonNormal',
   'carbonPbr',
   'carbonBump',
   'decalAtlas',
-  'baseGauge',
-  'floor',
   'rubber',
   'rubberBump',
   'tyreSidewall',
