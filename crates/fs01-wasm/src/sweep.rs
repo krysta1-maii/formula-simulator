@@ -12,6 +12,7 @@ use fs01_physics::{
 use crate::error::{ApiError, ApiResult};
 
 const MAX_PENDING_CANCELS: usize = 32;
+const MAX_PREPARED_GRIDS: usize = 16;
 
 struct ActiveSweep {
     run_id: String,
@@ -89,7 +90,10 @@ impl SweepState {
     }
 
     #[inline(never)]
-    fn insert_grid(&mut self, entry: PreparedSweepGrid) -> u32 {
+    fn insert_grid(&mut self, entry: PreparedSweepGrid) -> ApiResult<u32> {
+        if self.grids.len() >= MAX_PREPARED_GRIDS {
+            return Err(ApiError::msg("E_BUSY", "too many prepared sweep grids"));
+        }
         let mut h = self.next_grid;
         if h == 0 {
             h = 1;
@@ -99,7 +103,7 @@ impl SweepState {
         }
         self.next_grid = h.wrapping_add(1).max(1);
         self.grids.push((h, entry));
-        h
+        Ok(h)
     }
 
     #[inline(never)]
@@ -269,7 +273,7 @@ pub fn prepare_sweep_grid(request_json: &str, input_hash: Option<&str>) -> ApiRe
         grid,
         scratch: Box::new(SweepStepScratch::new()),
     };
-    on_state!(s => Ok(s.insert_grid(entry)))
+    on_state!(s => s.insert_grid(entry))
 }
 
 #[inline(never)]
@@ -394,5 +398,22 @@ mod tests {
         assert_eq!(cancelled["completedCount"], 0);
         assert!(on_state!(s => Ok::<bool, ApiError>(s.entries.is_empty())).unwrap());
         assert!(on_state!(s => Ok::<bool, ApiError>(s.pending.is_empty())).unwrap());
+    }
+
+    #[test]
+    fn prepared_sweep_grid_table_is_capped() {
+        let _guard = TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        reset_for_test();
+        let req = sample_request("grid-cap");
+        let mut handles = Vec::new();
+        for _ in 0..MAX_PREPARED_GRIDS {
+            handles.push(prepare_sweep_grid(&req, None).unwrap());
+        }
+        assert_eq!(prepare_sweep_grid(&req, None).unwrap_err().code, "E_BUSY");
+        assert!(dispose_sweep_grid(handles.pop().unwrap()));
+        handles.push(prepare_sweep_grid(&req, None).unwrap());
+        for h in handles {
+            assert!(dispose_sweep_grid(h));
+        }
     }
 }

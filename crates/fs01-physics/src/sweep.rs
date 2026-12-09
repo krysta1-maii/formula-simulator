@@ -15,7 +15,7 @@ use crate::{
         has_active_excitation, EndogenousDetector, EpisodeTerminationKind,
         EPISODE_BUNDLE_MAX_SAMPLES, MAX_DECAY_TAIL_S,
     },
-    feasibility::evaluate_feasibility_only,
+    feasibility::{evaluate_feasibility_only, evaluate_non_geometry_feasibility},
     replay::{cbor_len, cbor_text, domain_hash, hash_hex, physics_input_hash_hex},
     static_solver::build_base_suspension,
     suspension::SuspensionGeometry,
@@ -701,13 +701,15 @@ fn validate_request(
     let active = has_active_excitation(request.base.excitation.as_ref());
     let rebuilds_geometry =
         axes[0].path.affects_suspension_geometry() || axes[1].path.affects_suspension_geometry();
+    let base_suspension = build_base_suspension(&request.base)
+        .ok_or_else(|| invalid("base suspension mechanism cannot assemble"))?;
     let mut grid = SweepGrid {
         axes,
         sample_stride,
         dt: 1.0 / request.step_hz as Scalar,
         has_active_excitation: active,
         rebuilds_geometry,
-        base_suspension: build_base_suspension(&request.base),
+        base_suspension,
         input_hash,
         sweep_request_hash: String::new(),
     };
@@ -825,19 +827,19 @@ fn setup_parameters_positive(setup: &SetupV1) -> bool {
     setup.fuel_mass.is_finite()
         && setup.fuel_mass >= 0.0
         && setup.front_weight_pct.is_finite()
-        && setup.front_weight_pct > 5.0
-        && setup.front_weight_pct < 95.0
+        && setup.front_weight_pct >= 5.0
+        && setup.front_weight_pct <= 95.0
         && setup.cg_height.is_finite()
         && setup.cg_height > 0.02
         && setup.cg_lateral.is_finite()
         && setup.torsion_rate_f.is_finite()
-        && setup.torsion_rate_f > 0.0
+        && setup.torsion_rate_f >= 1.0
         && setup.torsion_rate_r.is_finite()
-        && setup.torsion_rate_r > 0.0
+        && setup.torsion_rate_r >= 1.0
         && setup.damper_rate_f.is_finite()
-        && setup.damper_rate_f > 0.0
+        && setup.damper_rate_f >= 0.0
         && setup.damper_rate_r.is_finite()
-        && setup.damper_rate_r > 0.0
+        && setup.damper_rate_r >= 0.0
         && setup.arb_rate_f.is_finite()
         && setup.arb_rate_f >= 0.0
         && setup.arb_rate_r.is_finite()
@@ -847,13 +849,14 @@ fn setup_parameters_positive(setup: &SetupV1) -> bool {
         && setup.bump_stop_gap_r.is_finite()
         && setup.bump_stop_gap_r >= 0.0
         && setup.brake_bias.is_finite()
-        && setup.brake_bias > 0.0
-        && setup.brake_bias < 100.0
+        && setup.brake_bias >= 0.0
+        && setup.brake_bias <= 100.0
         && setup.aero_level.is_finite()
         && setup.aero_level >= 0.0
+        && setup.aero_level <= 100.0
         && setup.aero_balance.is_finite()
-        && setup.aero_balance > 0.0
-        && setup.aero_balance < 100.0
+        && setup.aero_balance >= 5.0
+        && setup.aero_balance <= 95.0
 }
 
 #[must_use]
@@ -903,7 +906,11 @@ pub fn execute_cell_into_slice(
         max_lat_g: trim.max_lat_g,
         limit_axle: trim.limit_axle.map(LimitAxle::from),
     };
-    if !trim.feasible || !sim_is_finite(&sim) {
+    if !trim.feasible
+        || !sim_is_finite(&sim)
+        || (!grid.rebuilds_geometry
+            && !evaluate_non_geometry_feasibility(&sim.reference.input, &sim.reference, &trim))
+    {
         metrics_out.fill(Scalar::NAN);
         return (CellStatus::Trim, trim_cell);
     }
@@ -1438,10 +1445,28 @@ fn run_native_impl(
 }
 
 #[cfg(feature = "wire")]
+fn check_sweep_allowed_keys(
+    obj: &[(String, JVal)],
+    allowed: &[&str],
+    scope: &str,
+) -> Result<(), SweepError> {
+    for (k, _) in obj {
+        if matches!(k.as_str(), "__proto__" | "constructor" | "prototype") {
+            return Err(invalid_join(scope, ": forbidden prototype key"));
+        }
+        if !allowed.contains(&k.as_str()) {
+            return Err(invalid_join(scope, ": unknown field"));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(feature = "wire")]
 fn parse_sweep_axis_lite(val: &JVal) -> Result<SweepAxis, SweepError> {
     let obj = val
         .as_object()
         .ok_or_else(|| invalid("sweep axis must be an object"))?;
+    check_sweep_allowed_keys(obj, &["path", "start", "end", "count"], "sweepAxis")?;
     let path_str = obj_get(obj, "path")
         .and_then(JVal::as_str)
         .ok_or_else(|| invalid("sweep axis path must be a string"))?;
@@ -1472,6 +1497,11 @@ pub fn parse_sweep_request_lite(val: &JVal) -> Result<SweepRequest, SweepError> 
     let obj = val
         .as_object()
         .ok_or_else(|| invalid("sweep request must be a JSON object"))?;
+    check_sweep_allowed_keys(
+        obj,
+        &["runId", "base", "axes", "metrics", "stepHz", "seed"],
+        "sweepRequest",
+    )?;
     let run_id = obj_get(obj, "runId")
         .and_then(JVal::as_str)
         .filter(|s| !s.is_empty())
@@ -1502,17 +1532,26 @@ pub fn parse_sweep_request_lite(val: &JVal) -> Result<SweepRequest, SweepError> 
             .ok_or_else(|| invalid_join("unknown sweep metric: ", s))?;
         metrics.push(metric);
     }
-    let step_hz = match obj_get(obj, "stepHz").and_then(JVal::as_f64) {
-        Some(v) if v == 500.0 || v == 1000.0 || v == 2000.0 => v as u32,
-        None => 500,
-        _ => return Err(invalid("stepHz must be 500, 1000, or 2000")),
+    let step_hz = match obj_get(obj, "stepHz") {
+        None | Some(JVal::Null) => 500,
+        Some(v) => match v.as_f64() {
+            Some(hz) if hz == 500.0 || hz == 1000.0 || hz == 2000.0 => hz as u32,
+            _ => return Err(invalid("stepHz must be 500, 1000, or 2000")),
+        },
     };
-    let seed = match obj_get(obj, "seed").and_then(JVal::as_f64) {
-        Some(v) if v.is_finite() && v >= 0.0 && v <= MAX_SAFE_INTEGER as f64 && v.fract() == 0.0 => {
-            v as u64
-        }
-        None => 0,
-        _ => return Err(invalid("seed must be an integer in [0, 2^53-1]")),
+    let seed = match obj_get(obj, "seed") {
+        None | Some(JVal::Null) => 0,
+        Some(v) => match v.as_f64() {
+            Some(n)
+                if n.is_finite()
+                    && n >= 0.0
+                    && n <= MAX_SAFE_INTEGER as f64
+                    && n.fract() == 0.0 =>
+            {
+                n as u64
+            }
+            _ => return Err(invalid("seed must be an integer in [0, 2^53-1]")),
+        },
     };
     Ok(SweepRequest {
         run_id,
@@ -1713,4 +1752,71 @@ where
         .close()
         .map_err(|error| ProtocolError::io(format!("cannot finish Parquet file: {error}")))?;
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn sweep_accepts_zero_damper_and_checks_non_geometry_hypergraph() {
+        let mut base = PhysicsInputV1::f1_2026_default();
+        base.excitation = None;
+        let damp_req = SweepRequest {
+            run_id: "zero-damper-test".into(),
+            base: base.clone(),
+            axes: [
+                SweepAxis {
+                    path: NumericSetupPath::DamperRateF,
+                    start: 0.0,
+                    end: 2000.0,
+                    count: 2,
+                },
+                SweepAxis {
+                    path: NumericSetupPath::DamperRateR,
+                    start: 0.0,
+                    end: 2000.0,
+                    count: 2,
+                },
+            ],
+            metrics: vec![SweepMetric::ALL[0]],
+            step_hz: 500,
+            seed: 1,
+        };
+        let token = CancellationToken::new();
+        let damp_res = run_sequential(&damp_req, &token).expect("zero damper sweep");
+        assert_eq!(damp_res.status, SweepRunStatus::Completed);
+        assert_eq!(
+            damp_res.cell_status[0],
+            CellStatus::Ok as u16,
+            "damper_rate == 0 must be allowed"
+        );
+
+        let hyper_req = SweepRequest {
+            run_id: "non-geom-hypergraph-test".into(),
+            base,
+            axes: [
+                SweepAxis {
+                    path: NumericSetupPath::CgLateral,
+                    start: 0.0,
+                    end: 0.60,
+                    count: 2,
+                },
+                SweepAxis {
+                    path: NumericSetupPath::BumpStopGapF,
+                    start: 0.0,
+                    end: 50.0,
+                    count: 2,
+                },
+            ],
+            metrics: vec![SweepMetric::ALL[0]],
+            step_hz: 500,
+            seed: 1,
+        };
+        let hyper_res = run_sequential(&hyper_req, &token).expect("non-geom hypergraph sweep");
+        assert_eq!(hyper_res.cell_status[0], CellStatus::Trim as u16);
+        assert_eq!(hyper_res.cell_status[1], CellStatus::Ok as u16);
+        assert_eq!(hyper_res.cell_status[2], CellStatus::Trim as u16);
+        assert_eq!(hyper_res.cell_status[3], CellStatus::Trim as u16);
+    }
 }

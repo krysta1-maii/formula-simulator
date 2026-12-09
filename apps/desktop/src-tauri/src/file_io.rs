@@ -1,5 +1,5 @@
 use std::io::{Read, Write};
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
 use fs01_physics::replay::{FS01_REPLAY_MAGIC, FS01_REPLAY_MAX_UNCOMPRESSED_BYTES};
@@ -11,6 +11,7 @@ use tauri_plugin_dialog::DialogExt;
 use crate::error::DesktopError;
 
 const MAX_REPLAY_BYTES: usize = FS01_REPLAY_MAX_UNCOMPRESSED_BYTES;
+const MAX_CSV_BYTES: usize = 64 * 1024 * 1024;
 const MAX_SETUP_JSON_BYTES: usize = 4 * 1024 * 1024;
 const MAX_PNG_BYTES: usize = 32 * 1024 * 1024;
 const GZIP_MAGIC: &[u8; 2] = &[0x1f, 0x8b];
@@ -90,6 +91,72 @@ fn direct_io_allowed() -> bool {
     std::env::var("FS01_TEST_ALLOW_DIRECT_IO").as_deref() == Ok("1")
 }
 
+fn direct_io_sandbox_root() -> PathBuf {
+    std::env::var("FS01_SMOKE_TEMP_DIR")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map_or_else(std::env::temp_dir, PathBuf::from)
+}
+
+pub fn validate_direct_io_path_in_root(
+    path: &Path,
+    sandbox_root: &Path,
+) -> Result<PathBuf, DesktopError> {
+    if path.as_os_str().is_empty() {
+        return Err(DesktopError::unsupported("direct IO path must not be empty"));
+    }
+    if path.components().any(|c| matches!(c, Component::ParentDir)) {
+        return Err(DesktopError::unsupported(
+            "direct IO path must not contain parent directory traversal",
+        ));
+    }
+    let canon_root = std::fs::canonicalize(sandbox_root)
+        .map_err(|e| DesktopError::io(format!("cannot canonicalize direct IO sandbox root: {e}")))?;
+    let candidate = if path.is_absolute() {
+        path.to_path_buf()
+    } else {
+        canon_root.join(path)
+    };
+    let mut existing = candidate.as_path();
+    let mut trailing: Vec<std::ffi::OsString> = Vec::new();
+    while !existing.exists() {
+        let Some(name) = existing.file_name() else {
+            return Err(DesktopError::unsupported(
+                "direct IO path has no valid existing ancestor inside sandbox",
+            ));
+        };
+        trailing.push(name.to_os_string());
+        let Some(parent) = existing.parent() else {
+            return Err(DesktopError::unsupported(
+                "direct IO path escapes allowed sandbox directory",
+            ));
+        };
+        existing = parent;
+    }
+    let mut resolved = std::fs::canonicalize(existing)
+        .map_err(|e| DesktopError::io(format!("cannot canonicalize direct IO path: {e}")))?;
+    if !resolved.starts_with(&canon_root) {
+        return Err(DesktopError::unsupported(
+            "direct IO path escapes allowed sandbox directory",
+        ));
+    }
+    for segment in trailing.into_iter().rev() {
+        resolved.push(segment);
+    }
+    if !resolved.starts_with(&canon_root) {
+        return Err(DesktopError::unsupported(
+            "direct IO path escapes allowed sandbox directory",
+        ));
+    }
+    Ok(resolved)
+}
+
+pub fn validate_direct_io_path(path: &Path) -> Result<PathBuf, DesktopError> {
+    let root = direct_io_sandbox_root();
+    validate_direct_io_path_in_root(path, &root)
+}
+
 fn lowercase_ext(path: &Path) -> Option<String> {
     path.extension()
         .and_then(|s| s.to_str())
@@ -159,6 +226,38 @@ pub fn validate_png_bytes(bytes: &[u8]) -> Result<(), DesktopError> {
     Ok(())
 }
 
+pub fn validate_save_payload(format: SaveFormat, bytes: &[u8]) -> Result<(), DesktopError> {
+    match format {
+        SaveFormat::Fs01Replay => validate_replay_magic(bytes),
+        SaveFormat::Png => validate_png_bytes(bytes),
+        SaveFormat::Csv => {
+            if bytes.is_empty() {
+                return Err(DesktopError::bad_message("CSV payload is empty"));
+            }
+            if bytes.len() > MAX_CSV_BYTES {
+                return Err(DesktopError::bad_message(
+                    "CSV payload exceeds 64 MiB limit",
+                ));
+            }
+            Ok(())
+        }
+        SaveFormat::Json => {
+            if bytes.is_empty() {
+                return Err(DesktopError::bad_message("JSON payload is empty"));
+            }
+            if bytes.len() > MAX_SETUP_JSON_BYTES {
+                return Err(DesktopError::bad_message(
+                    "JSON payload exceeds 4 MiB limit",
+                ));
+            }
+            Ok(())
+        }
+        SaveFormat::Parquet => Err(DesktopError::unsupported(
+            "use fs01_sweep_export_parquet for native Parquet export",
+        )),
+    }
+}
+
 fn append_extension(path: PathBuf, expected: &str) -> PathBuf {
     let mut os = path.into_os_string();
     if !os.to_string_lossy().ends_with('.') {
@@ -219,7 +318,7 @@ pub fn resolve_open_path(
                 "direct path override is disabled outside automated verification",
             ));
         }
-        let path = PathBuf::from(raw);
+        let path = validate_direct_io_path(Path::new(&raw))?;
         validate_open_path(&path, kind)?;
         return Ok(Some(path));
     }
@@ -255,7 +354,8 @@ pub fn resolve_save_path(
                 "direct path override is disabled outside automated verification",
             ));
         }
-        let path = ensure_save_extension(PathBuf::from(raw), format, true)?;
+        let sandboxed = validate_direct_io_path(Path::new(&raw))?;
+        let path = ensure_save_extension(sandboxed, format, true)?;
         return Ok(Some(path));
     }
 
@@ -530,19 +630,16 @@ pub async fn fs01_save_binary_file(
     let direct_path = decode_header_str(&request, "x-fs01-direct-path");
 
     let payload = match request.body() {
-        InvokeBody::Raw(bytes) => bytes.clone(),
+        InvokeBody::Raw(bytes) => {
+            validate_save_payload(format, bytes)?;
+            bytes.clone()
+        }
         InvokeBody::Json(_) => {
             return Err(DesktopError::unsupported(
                 "fs01_save_binary_file requires InvokeBody::Raw binary payload",
             ));
         }
     };
-
-    if format == SaveFormat::Fs01Replay {
-        validate_replay_magic(&payload)?;
-    } else if format == SaveFormat::Png {
-        validate_png_bytes(&payload)?;
-    }
 
     let app_clone = app.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<FileSaveResponse, DesktopError> {
@@ -806,5 +903,73 @@ mod tests {
         let after_ok = std::fs::read(&target).expect("read overwritten");
         assert_eq!(after_ok.as_slice(), replacement);
         assert_ne!(sha256_bytes(&after_ok), original_sha);
+    }
+
+    #[test]
+    fn validates_csv_and_json_save_payload_caps() {
+        assert!(validate_save_payload(SaveFormat::Csv, b"t,v\n0,1\n").is_ok());
+        assert_eq!(
+            validate_save_payload(SaveFormat::Csv, b"").unwrap_err().code,
+            "E_BAD_MESSAGE"
+        );
+        let over_csv = vec![b'a'; MAX_CSV_BYTES + 1];
+        assert_eq!(
+            validate_save_payload(SaveFormat::Csv, &over_csv)
+                .unwrap_err()
+                .code,
+            "E_BAD_MESSAGE"
+        );
+
+        assert!(validate_save_payload(SaveFormat::Json, b"{}").is_ok());
+        assert_eq!(
+            validate_save_payload(SaveFormat::Json, b"").unwrap_err().code,
+            "E_BAD_MESSAGE"
+        );
+        let over_json = vec![b' '; MAX_SETUP_JSON_BYTES + 1];
+        assert_eq!(
+            validate_save_payload(SaveFormat::Json, &over_json)
+                .unwrap_err()
+                .code,
+            "E_BAD_MESSAGE"
+        );
+    }
+
+    #[test]
+    fn direct_io_sandbox_allows_temp_children_and_blocks_escapes() {
+        let sandbox = tempfile::tempdir().expect("sandbox");
+        let outside = tempfile::tempdir().expect("outside");
+
+        let nested_new = sandbox.path().join("sub").join("export.csv");
+        let ok = validate_direct_io_path_in_root(&nested_new, sandbox.path()).expect("allowed");
+        assert!(ok.starts_with(std::fs::canonicalize(sandbox.path()).unwrap()));
+
+        let traversal = sandbox.path().join("..").join("escape.csv");
+        assert_eq!(
+            validate_direct_io_path_in_root(&traversal, sandbox.path())
+                .unwrap_err()
+                .code,
+            "E_UNSUPPORTED"
+        );
+
+        let outside_file = outside.path().join("secret.json");
+        assert_eq!(
+            validate_direct_io_path_in_root(&outside_file, sandbox.path())
+                .unwrap_err()
+                .code,
+            "E_UNSUPPORTED"
+        );
+
+        #[cfg(unix)]
+        {
+            let link_path = sandbox.path().join("escape-link");
+            std::os::unix::fs::symlink(outside.path(), &link_path).expect("symlink");
+            let via_symlink = link_path.join("secret.json");
+            assert_eq!(
+                validate_direct_io_path_in_root(&via_symlink, sandbox.path())
+                    .unwrap_err()
+                    .code,
+                "E_UNSUPPORTED"
+            );
+        }
     }
 }

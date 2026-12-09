@@ -1,6 +1,8 @@
 use std::{string::String, vec::Vec};
 #[cfg(not(target_arch = "wasm32"))]
-use std::borrow::ToOwned;
+use std::{borrow::ToOwned, collections::HashMap};
+
+pub const MAX_JSON_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
 #[derive(Clone, Debug, PartialEq)]
 pub enum JVal {
@@ -162,6 +164,15 @@ pub fn obj_remove(obj: &mut Vec<(String, JVal)>, key: &str) -> Option<JVal> {
 #[cfg(target_arch = "wasm32")]
 #[inline(never)]
 pub fn parse(input: &str) -> Result<JVal, JsonError> {
+    parse_with_limit(input, MAX_JSON_INPUT_BYTES)
+}
+
+#[cfg(target_arch = "wasm32")]
+#[inline(never)]
+pub fn parse_with_limit(input: &str, max_bytes: usize) -> Result<JVal, JsonError> {
+    if input.len() > max_bytes {
+        return Err(JsonError::new("JSON input exceeds maximum allowed byte length"));
+    }
     let root = js_sys::JSON::parse(input).map_err(|_| JsonError::new("invalid JSON"))?;
     js_to_jval(&root, 0)
 }
@@ -217,6 +228,14 @@ fn js_to_jval(v: &wasm_bindgen::JsValue, depth: usize) -> Result<JVal, JsonError
 
 #[cfg(not(target_arch = "wasm32"))]
 pub fn parse(input: &str) -> Result<JVal, JsonError> {
+    parse_with_limit(input, MAX_JSON_INPUT_BYTES)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+pub fn parse_with_limit(input: &str, max_bytes: usize) -> Result<JVal, JsonError> {
+    if input.len() > max_bytes {
+        return Err(JsonError::new("JSON input exceeds maximum allowed byte length"));
+    }
     let mut parser = Parser {
         bytes: input.as_bytes(),
         pos: 0,
@@ -331,7 +350,8 @@ impl Parser<'_> {
         self.depth += 1;
         let res = (|| {
             self.skip_ws();
-            let mut entries = Vec::new();
+            let mut entries: Vec<(String, JVal)> = Vec::new();
+            let mut index_by_key: HashMap<String, usize> = HashMap::new();
             if self.peek() == Some(b'}') {
                 self.pos += 1;
                 return Ok(JVal::Obj(entries));
@@ -348,7 +368,13 @@ impl Parser<'_> {
                 }
                 self.skip_ws();
                 let val = self.parse_value()?;
-                obj_insert(&mut entries, key, val);
+                if let Some(&existing_idx) = index_by_key.get(&key) {
+                    entries[existing_idx].1 = val;
+                } else {
+                    let idx = entries.len();
+                    index_by_key.insert(key.clone(), idx);
+                    entries.push((key, val));
+                }
                 self.skip_ws();
                 match self.next() {
                     Some(b',') => {}
@@ -552,8 +578,7 @@ pub fn push_f64_into(out: &mut Vec<u8>, v: f64) {
 
 pub struct JsonWriter {
     buf: Vec<u8>,
-    first_mask: u64,
-    depth: u8,
+    first_stack: Vec<bool>,
 }
 
 impl Default for JsonWriter {
@@ -572,8 +597,7 @@ impl JsonWriter {
     pub fn with_capacity(cap: usize) -> Self {
         Self {
             buf: Vec::with_capacity(cap),
-            first_mask: 0,
-            depth: 0,
+            first_stack: Vec::with_capacity(16),
         }
     }
 
@@ -583,10 +607,9 @@ impl JsonWriter {
     }
 
     fn comma_if_needed(&mut self) {
-        if self.depth > 0 {
-            let bit = 1_u64 << (self.depth & 63);
-            if (self.first_mask & bit) != 0 {
-                self.first_mask &= !bit;
+        if let Some(first) = self.first_stack.last_mut() {
+            if *first {
+                *first = false;
             } else {
                 self.buf.push(b',');
             }
@@ -596,24 +619,22 @@ impl JsonWriter {
     pub fn begin_obj(&mut self) {
         self.comma_if_needed();
         self.buf.push(b'{');
-        self.depth = self.depth.saturating_add(1);
-        self.first_mask |= 1_u64 << (self.depth & 63);
+        self.first_stack.push(true);
     }
 
     pub fn end_obj(&mut self) {
-        self.depth = self.depth.saturating_sub(1);
+        let _ = self.first_stack.pop();
         self.buf.push(b'}');
     }
 
     pub fn begin_arr(&mut self) {
         self.comma_if_needed();
         self.buf.push(b'[');
-        self.depth = self.depth.saturating_add(1);
-        self.first_mask |= 1_u64 << (self.depth & 63);
+        self.first_stack.push(true);
     }
 
     pub fn end_arr(&mut self) {
-        self.depth = self.depth.saturating_sub(1);
+        let _ = self.first_stack.pop();
         self.buf.push(b']');
     }
 
@@ -627,8 +648,8 @@ impl JsonWriter {
         self.buf.push(b'"');
         self.buf.extend_from_slice(k);
         self.buf.extend_from_slice(b"\":");
-        if self.depth > 0 {
-            self.first_mask |= 1_u64 << (self.depth & 63);
+        if let Some(first) = self.first_stack.last_mut() {
+            *first = true;
         }
     }
 
@@ -637,8 +658,8 @@ impl JsonWriter {
         self.comma_if_needed();
         self.push_escaped_bytes(k.as_bytes());
         self.buf.push(b':');
-        if self.depth > 0 {
-            self.first_mask |= 1_u64 << (self.depth & 63);
+        if let Some(first) = self.first_stack.last_mut() {
+            *first = true;
         }
     }
 
@@ -959,5 +980,65 @@ mod tests {
         assert!(parse("\"\\uD800\"").is_err());
         assert!(parse("123 trailing").is_err());
         assert!(parse("1e500").is_err());
+    }
+
+    #[test]
+    fn writer_preserves_commas_beyond_depth_64_and_escapes_keys() {
+        let mut w = JsonWriter::new();
+        w.begin_arr();
+        for _ in 0..70 {
+            w.begin_arr();
+        }
+        w.begin_obj();
+        w.key_escaped("a\"b\\c\n\x01");
+        w.u64(1);
+        w.key_escaped("second");
+        w.u64(2);
+        w.end_obj();
+        w.u64(3);
+        for _ in 0..70 {
+            w.end_arr();
+        }
+        w.u64(4);
+        w.end_arr();
+        let text = w.finish();
+        let parsed = parse(&text).expect("deep nested json must remain valid");
+        let root = parsed.as_array().expect("root array");
+        assert_eq!(root.len(), 2);
+        assert_eq!(root[1], JVal::Num(4.0));
+        let mut cur = &root[0];
+        for _ in 0..69 {
+            cur = &cur.as_array().expect("nested array")[0];
+        }
+        let leaf = cur.as_array().expect("innermost array");
+        assert_eq!(leaf.len(), 2);
+        assert_eq!(leaf[1], JVal::Num(3.0));
+        let obj = leaf[0].as_object().expect("innermost object");
+        assert_eq!(obj_get(obj, "a\"b\\c\n\x01"), Some(&JVal::Num(1.0)));
+        assert_eq!(obj_get(obj, "second"), Some(&JVal::Num(2.0)));
+    }
+
+    #[test]
+    fn parse_handles_duplicate_keys_and_enforces_byte_limit() {
+        let dup = parse(r#"{"x":1,"y":2,"x":3,"z":4}"#).expect("duplicate key json");
+        let entries = dup.as_object().expect("object");
+        assert_eq!(entries.len(), 3);
+        assert_eq!(entries[0], (String::from("x"), JVal::Num(3.0)));
+        assert_eq!(entries[1], (String::from("y"), JVal::Num(2.0)));
+        assert_eq!(entries[2], (String::from("z"), JVal::Num(4.0)));
+
+        assert!(parse_with_limit(r#"{"key":"value"}"#, 8).is_err());
+        assert!(parse_with_limit(r#"{"key":"value"}"#, 15).is_ok());
+
+        let mut big = String::from("{");
+        for i in 0..2000 {
+            if i > 0 {
+                big.push(',');
+            }
+            big.push_str(&std::format!("\"k{i}\":{i}"));
+        }
+        big.push('}');
+        let parsed_big = parse(&big).expect("large object");
+        assert_eq!(parsed_big.as_object().unwrap().len(), 2000);
     }
 }

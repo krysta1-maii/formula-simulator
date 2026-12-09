@@ -3,10 +3,11 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
+use fs01_physics::json_lite;
 use fs01_physics::sweep::{
-    run_native_with_sink, write_parquet, CancellationToken, LimitAxle, NumericSetupPath,
-    SweepCellEvent, SweepEventSink, SweepGrid, SweepMetric, SweepProgressEvent, SweepRequest,
-    SweepResult, SweepRunStatus,
+    parse_sweep_request_lite, run_native_with_sink, write_parquet, CancellationToken, LimitAxle,
+    NumericSetupPath, SweepCellEvent, SweepEventSink, SweepGrid, SweepMetric, SweepProgressEvent,
+    SweepRequest, SweepResult, SweepRunStatus,
 };
 use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
@@ -370,12 +371,20 @@ impl SweepEventSink for BatchingBinarySink {
     }
 }
 
+pub fn parse_sweep_request_value(
+    raw: &serde_json::Value,
+) -> Result<SweepRequest, DesktopError> {
+    let jval = json_lite::from_serde_value(raw);
+    parse_sweep_request_lite(&jval).map_err(DesktopError::from)
+}
+
 #[tauri::command]
 pub fn fs01_sweep_start(
-    request: SweepRequest,
+    request: serde_json::Value,
     on_event: Channel<InvokeResponseBody>,
     state: State<'_, Arc<SweepHostState>>,
 ) -> Result<SweepStartAck, DesktopError> {
+    let request = parse_sweep_request_value(&request)?;
     let grid = SweepGrid::new(&request)?;
     let total_cells = grid.len();
     let metric_count = request.metrics.len();
@@ -741,5 +750,53 @@ mod tests {
             .expect("reader2");
         let batch2 = reader2.next().expect("batch2").expect("ok");
         assert_eq!(batch2.num_rows(), 256);
+    }
+
+    #[test]
+    fn sweep_start_enforces_l1_wire_validation_on_raw_json_value() {
+        let valid_req = sample_request();
+        let valid_val = serde_json::to_value(&valid_req).expect("serialize sample request");
+        let parsed = parse_sweep_request_value(&valid_val).expect("valid request passes L1 wire");
+        assert_eq!(parsed.run_id, valid_req.run_id);
+
+        let mut unknown_top = valid_val.clone();
+        unknown_top["extraField"] = serde_json::json!(123);
+        assert_eq!(
+            parse_sweep_request_value(&unknown_top).unwrap_err().code,
+            "E_SWEEP_INVALID"
+        );
+
+        let mut proto_polluted = valid_val.clone();
+        proto_polluted["base"]["setup"]["__proto__"] = serde_json::json!({"polluted": true});
+        assert_eq!(
+            parse_sweep_request_value(&proto_polluted).unwrap_err().code,
+            "E_SWEEP_INVALID"
+        );
+
+        let mut bad_curve = valid_val;
+        bad_curve["base"]["excitation"] = serde_json::json!({
+            "domain": "time_t",
+            "span": 1.0,
+            "road": {
+                "dispatchMode": "all",
+                "corners": [
+                    {
+                        "keyframes": [{"x": 0.5, "y": 0.0}, {"x": 0.2, "y": 0.0}],
+                        "segments": [{"kind": "linear"}],
+                        "clampOutside": false
+                    },
+                    null,
+                    null,
+                    null
+                ]
+            },
+            "grip": null,
+            "aero": null,
+            "driver": null
+        });
+        assert_eq!(
+            parse_sweep_request_value(&bad_curve).unwrap_err().code,
+            "E_SWEEP_INVALID"
+        );
     }
 }

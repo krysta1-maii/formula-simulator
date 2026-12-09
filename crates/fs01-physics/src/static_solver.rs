@@ -1,12 +1,13 @@
 use crate::{
-    aero::{config_from_input, AeroConfig as CoreAeroConfig},
+    aero::{config_from_axles, AeroConfig as CoreAeroConfig},
     config::{
         PhysicsInputV1, DEG, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, GRAVITY, RAD,
     },
     road::{compute_road_frame, RoadFrame},
     suspension::{
-        derive_vehicle_dimensions_with_setup, suspension_build, suspension_build_from_spec,
-        CornerSeed, CornerSolution, DerivedVehicleDimensions, SuspensionGeometry,
+        derive_vehicle_dimensions_with_setup, empty_suspension_geometry,
+        suspension_build_from_spec, CornerSeed, CornerSolution, DerivedVehicleDimensions,
+        SuspensionGeometry,
     },
 };
 use fs01_math::{scalar, Mat3, Quat, Scalar, Vec3};
@@ -206,6 +207,7 @@ pub struct StaticReference {
     pub friction_ok: bool,
     pub friction_demand: Scalar,
     pub friction_capacity: Scalar,
+    pub assembly_ok: bool,
     pub equilibrium_ok: bool,
     pub contact_ok: bool,
     pub cg_body: Vec3,
@@ -223,6 +225,12 @@ pub fn dims_from_derived(input: &PhysicsInputV1, derived: &DerivedVehicleDimensi
     let x_f = derived.front_axle_x;
     let x_r = derived.rear_axle_x;
     let front_frac = input.setup.front_weight_pct / 100.0;
+    let x_cg_raw = x_r + front_frac * l + input.effective_cg_x_delta();
+    let x_cg = if input.effective_cg_x_delta() != 0.0 {
+        scalar::clamp(x_cg_raw, x_r + 0.05 * l, x_f - 0.05 * l)
+    } else {
+        x_r + front_frac * l
+    };
     Dims {
         l,
         tf,
@@ -234,7 +242,7 @@ pub fn dims_from_derived(input: &PhysicsInputV1, derived: &DerivedVehicleDimensi
         x_r,
         z_f: tf / 2.0,
         z_r: tr / 2.0,
-        x_cg: x_r + front_frac * l,
+        x_cg,
     }
 }
 
@@ -298,7 +306,7 @@ pub fn compute_body_inertia(input: &PhysicsInputV1, dims: &Dims) -> BodyInertia 
 }
 
 fn aero_config(input: &PhysicsInputV1, dims: &Dims, h_cg: Scalar) -> AeroConfig {
-    let core: CoreAeroConfig = config_from_input(input, dims.l);
+    let core: CoreAeroConfig = config_from_axles(input, dims.x_r, dims.l);
     let front_share = core.aero_balance_pct / 100.0;
     let x_cop = dims.x_r + front_share * dims.l;
     AeroConfig {
@@ -521,13 +529,139 @@ pub fn make_wheels(dims: &Dims) -> [Wheel; 4] {
 }
 
 #[must_use]
-pub fn build_base_suspension(input: &PhysicsInputV1) -> SuspensionGeometry {
-    if let Some((geometry, _)) = suspension_build_from_spec(&input.vehicle, &input.setup) {
-        return geometry;
-    }
+pub fn build_base_suspension(input: &PhysicsInputV1) -> Option<SuspensionGeometry> {
+    suspension_build_from_spec(&input.vehicle, &input.setup).map(|(geometry, _)| geometry)
+}
+
+#[must_use]
+fn unassembled_static_reference(input: &PhysicsInputV1) -> StaticReference {
     let dims = fallback_dims(input);
     let wheels = make_wheels(&dims);
-    suspension_build(&dims, &wheels)
+    let frame = compute_road_frame(&input.boundary);
+    let mass = scalar::js_max(1e-6, input.total_mass());
+    let total_weight = mass * GRAVITY;
+    let total_normal = -mass * frame.gravity_local.y;
+    let h_cg = input.effective_cg_height();
+    let aero = aero_config(input, &dims, h_cg);
+    let inertia = compute_body_inertia(input, &dims);
+    let zero_pair = Pair {
+        front: 0.0,
+        rear: 0.0,
+    };
+    let static_features = StaticFeatures {
+        front_weight_pct: input.setup.front_weight_pct,
+        front_roll_stiffness_pct: 0.0,
+        aero_balance_pct: aero.aero_balance_pct,
+        aero_level: aero.aero_level,
+        aero_cl_a: aero.cl_a,
+        aero_cd_a: aero.cd_a,
+        downforce_at300_n: 0.0,
+        drag_at300_n: 0.0,
+        frequencies: Frequencies::default(),
+        heave_damping_ratio: 0.0,
+        damping_ratio: zero_pair,
+        wheel_rate_n_per_mm: zero_pair,
+        motion_ratio: zero_pair,
+        ride_height_static_mm: zero_pair,
+        bump_stop_gap_mm: Pair {
+            front: scalar::js_max(0.0, input.setup.bump_stop_gap_f),
+            rear: scalar::js_max(0.0, input.setup.bump_stop_gap_r),
+        },
+        static_camber_deg: zero_pair,
+        static_toe_deg: zero_pair,
+    };
+    StaticReference {
+        input: input.clone(),
+        dims,
+        frame,
+        mass,
+        total_weight,
+        total_normal,
+        x_cg: dims.x_cg,
+        z_cg: input.setup.cg_lateral,
+        h_cg,
+        px: dims.x_cg,
+        pz: input.setup.cg_lateral,
+        projection: Projection::default(),
+        wheels,
+        base_loads: [0.0; 4],
+        level_loads: [0.0; 4],
+        spring_rates: [0.0; 4],
+        corner_mass: [0.0; 4],
+        damping_ratio: zero_pair,
+        critical_damping: [0.0; 4],
+        damper_rate_wheel: [0.0; 4],
+        damper_rate_shaft: [0.0; 4],
+        spring_rate_coil: [0.0; 4],
+        motion_ratio: zero_pair,
+        torsion_ratio: zero_pair,
+        torsion_bar_rate: [0.0; 4],
+        torsion_bar_rate_deg: [0.0; 4],
+        torsion_twist_deg: [0.0; 4],
+        static_camber_deg: zero_pair,
+        static_toe_deg: zero_pair,
+        suspension: empty_suspension_geometry(),
+        spring_design: [SpringDesign::default(); 4],
+        final_seeds: [CornerSeed::default(); 4],
+        inertia,
+        stiffness: Stiffness::default(),
+        front_roll_stiffness_pct: 0.0,
+        ride_height_static_mm: zero_pair,
+        bump_stop_gap_mm: static_features.bump_stop_gap_mm,
+        design_pose: DesignPose::default(),
+        design_corner_y: [0.0; 4],
+        frequencies: Frequencies::default(),
+        heave_damping_ratio: 0.0,
+        arb_rate: zero_pair,
+        arb_roll_stiffness: 0.0,
+        arb_moment: 0.0,
+        arb_force: [0.0; 4],
+        arb_blade_angle_deg: zero_pair,
+        heave: 0.0,
+        pitch: 0.0,
+        roll: 0.0,
+        reference_point: Vec3::zero(),
+        pose_deg: zero_pair,
+        corner_y: [0.0; 4],
+        travel_mm: [0.0; 4],
+        raw_loads: [Scalar::NAN; 4],
+        loads: [0.0; 4],
+        lifted_count: 4,
+        min_raw_load: Scalar::NAN,
+        sum_loads: 0.0,
+        front_load: 0.0,
+        rear_load: 0.0,
+        left_load: 0.0,
+        right_load: 0.0,
+        max_load: 0.0,
+        min_load: 0.0,
+        front_share: 0.0,
+        rear_share: 0.0,
+        left_share: 0.0,
+        right_share: 0.0,
+        normal_moment_x: 0.0,
+        normal_moment_z: 0.0,
+        force_error: Scalar::INFINITY,
+        moment_x_error: Scalar::INFINITY,
+        moment_z_error: Scalar::INFINITY,
+        friction_ok: false,
+        friction_demand: frame.friction_demand,
+        friction_capacity: scalar::js_max(0.0, input.boundary.surface_grip),
+        assembly_ok: false,
+        equilibrium_ok: false,
+        contact_ok: false,
+        cg_body: Vec3::new(dims.x_cg, h_cg, input.setup.cg_lateral),
+        aero,
+        contact_points: [Vec3::zero(); 4],
+        wheel_centers: [Vec3::zero(); 4],
+        static_features,
+    }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+pub fn try_compute_static(input: &PhysicsInputV1) -> Option<StaticReference> {
+    try_compute_static_with_options(input, None, None)
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -543,20 +677,28 @@ pub fn compute_static_with_suspension(
     prebuilt_suspension: Option<SuspensionGeometry>,
 ) -> StaticReference {
     let pre = prebuilt_suspension.map(|s| {
+        let l = s.corners[0].rest_center.x - s.corners[2].rest_center.x;
+        let x_f = s.corners[0].rest_center.x;
+        let x_r = s.corners[2].rest_center.x;
+        let x_cg_base = x_r + (input.setup.front_weight_pct / 100.0) * l;
+        let x_cg_delta = input.effective_cg_x_delta();
+        let x_cg = if x_cg_delta != 0.0 {
+            scalar::clamp(x_cg_base + x_cg_delta, x_r + 0.05 * l, x_f - 0.05 * l)
+        } else {
+            x_cg_base
+        };
         let dims = Dims {
-            l: s.corners[0].rest_center.x - s.corners[2].rest_center.x,
+            l,
             tf: s.corners[1].rest_center.z * 2.0,
             tr: s.corners[3].rest_center.z * 2.0,
             r: s.corners[0].rest_center.y,
             w_f: input.vehicle.tire_width_f,
             w_r: input.vehicle.tire_width_r,
-            x_f: s.corners[0].rest_center.x,
-            x_r: s.corners[2].rest_center.x,
+            x_f,
+            x_r,
             z_f: s.corners[1].rest_center.z,
             z_r: s.corners[3].rest_center.z,
-            x_cg: s.corners[2].rest_center.x
-                + (input.setup.front_weight_pct / 100.0)
-                    * (s.corners[0].rest_center.x - s.corners[2].rest_center.x),
+            x_cg,
         };
         (s, dims)
     });
@@ -570,16 +712,23 @@ pub fn compute_static_with_options(
     prebuilt_suspension: Option<(SuspensionGeometry, Dims)>,
     design_ride_height_offset_m: Option<[Scalar; 2]>,
 ) -> StaticReference {
+    try_compute_static_with_options(input, prebuilt_suspension, design_ride_height_offset_m)
+        .unwrap_or_else(|| unassembled_static_reference(input))
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+pub fn try_compute_static_with_options(
+    input: &PhysicsInputV1,
+    prebuilt_suspension: Option<(SuspensionGeometry, Dims)>,
+    design_ride_height_offset_m: Option<[Scalar; 2]>,
+) -> Option<StaticReference> {
     let (suspension, dims) = match prebuilt_suspension {
         Some((s, d)) => (s, d),
-        None => match suspension_build_from_spec(&input.vehicle, &input.setup) {
-            Some((s, derived)) => (s, dims_from_derived(input, &derived)),
-            None => {
-                let d = fallback_dims(input);
-                let w = make_wheels(&d);
-                (suspension_build(&d, &w), d)
-            }
-        },
+        None => {
+            let (s, derived) = suspension_build_from_spec(&input.vehicle, &input.setup)?;
+            (s, dims_from_derived(input, &derived))
+        }
     };
     let wheels = core::array::from_fn(|i| suspension.corners[i].wheel);
     let frame = compute_road_frame(&input.boundary);
@@ -680,11 +829,11 @@ pub fn compute_static_with_options(
             .filter(|value| value.is_finite() && value.abs() > 1e-3)
             .unwrap_or(nominal_suspension.corners[i].design.nominal_rocker_gain);
     }
-    let motion_ratio = Pair {
+    let mut motion_ratio = Pair {
         front: (corner_ratio[0].abs() + corner_ratio[1].abs()) / 2.0,
         rear: (corner_ratio[2].abs() + corner_ratio[3].abs()) / 2.0,
     };
-    let torsion_ratio = Pair {
+    let mut torsion_ratio = Pair {
         front: (corner_dtheta[0].abs() + corner_dtheta[1].abs()) / 2.0,
         rear: (corner_dtheta[2].abs() + corner_dtheta[3].abs()) / 2.0,
     };
@@ -796,7 +945,7 @@ pub fn compute_static_with_options(
         };
     }
 
-    let damping_ratio = Pair {
+    let mut damping_ratio = Pair {
         front: 0.5
             * (damper_rate_wheel[0] / scalar::js_max(critical_damping[0], 1e-9)
                 + damper_rate_wheel[1] / scalar::js_max(critical_damping[1], 1e-9)),
@@ -805,7 +954,7 @@ pub fn compute_static_with_options(
                 + damper_rate_wheel[3] / scalar::js_max(critical_damping[3], 1e-9)),
     };
 
-    let arb_rate = Pair {
+    let mut arb_rate = Pair {
         front: scalar::js_max(0.0, input.setup.arb_rate_f)
             * torsion_ratio.front
             * torsion_ratio.front,
@@ -813,7 +962,8 @@ pub fn compute_static_with_options(
             * torsion_ratio.rear
             * torsion_ratio.rear,
     };
-    let arb_roll_stiffness = arb_rate.front * dims.tf * dims.tf + arb_rate.rear * dims.tr * dims.tr;
+    let mut arb_roll_stiffness =
+        arb_rate.front * dims.tf * dims.tf + arb_rate.rear * dims.tr * dims.tr;
 
     let (mut sum_k, mut sum_kx, mut sum_kz) = (0.0, 0.0, 0.0);
     let (mut sum_kxx, mut sum_kxz, mut sum_kzz) = (0.0, 0.0, 0.0);
@@ -831,10 +981,11 @@ pub fn compute_static_with_options(
     let mut seeds = [None, None, None, None];
     let mut level_heave = design_heave;
     let mut level_pitch = design_pitch;
+    let mut level_roll = 0.0;
 
     if has_rod_delta {
         let level_target = [total_weight, total_weight * x_cg, total_weight * z_cg];
-        let (lh, lp, _lr, lev) = solve_equilibrium_newton(
+        let (lh, lp, lr, lev) = solve_equilibrium_newton(
             design_heave,
             design_pitch,
             0.0,
@@ -848,10 +999,145 @@ pub fn compute_static_with_options(
         );
         level_heave = lh;
         level_pitch = lp;
+        level_roll = lr;
         design_corner_y = lev.corner_y;
-        for (i, design) in spring_design.iter_mut().enumerate() {
-            design.design_corner_y = lev.corner_y[i];
-            design.rocker_angle0 = lev.rocker_angles[i];
+
+        let lev_quat = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), lp)
+            .multiply(Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), lr));
+        let lev_pos = Vec3::new(0.0, lh, 0.0);
+        let lev_nb = crate::suspension::body_normal(lev_quat);
+        let mut shifted_level = [CornerSolution::empty(); 4];
+        for (i, slot) in shifted_level.iter_mut().enumerate() {
+            crate::suspension::solve_corner_into(
+                &suspension.corners[i],
+                lev_pos,
+                lev_quat,
+                lev_nb,
+                0.0,
+                seeds[i],
+                true,
+                0.0,
+                slot,
+            );
+        }
+        for i in 0..4 {
+            let solution = &shifted_level[i];
+            if let Some(mr) = solution
+                .motion_ratio
+                .filter(|value| value.is_finite() && value.abs() > 1e-3)
+            {
+                corner_ratio[i] = mr;
+            }
+            if let Some(dth) = solution
+                .d_theta_dy
+                .filter(|value| value.is_finite() && value.abs() > 1e-3)
+            {
+                corner_dtheta[i] = dth;
+            }
+            if solution.ok && solution.d_theta_dy.is_some_and(|value| value.is_finite()) {
+                crate::suspension::solve_corner_into(
+                    &suspension.corners[i],
+                    Vec3::new(0.0, lh + eps, 0.0),
+                    lev_quat,
+                    lev_nb,
+                    0.0,
+                    Some(solution.seed),
+                    true,
+                    0.0,
+                    &mut tmp_sol,
+                );
+                let hi_ok = tmp_sol.ok;
+                let hi_dtheta = tmp_sol.d_theta_dy;
+                crate::suspension::solve_corner_into(
+                    &suspension.corners[i],
+                    Vec3::new(0.0, lh - eps, 0.0),
+                    lev_quat,
+                    lev_nb,
+                    0.0,
+                    Some(solution.seed),
+                    true,
+                    0.0,
+                    &mut tmp_sol,
+                );
+                if hi_ok
+                    && tmp_sol.ok
+                    && hi_dtheta.is_some_and(|value| value.is_finite())
+                    && tmp_sol.d_theta_dy.is_some_and(|value| value.is_finite())
+                {
+                    corner_d2[i] = (hi_dtheta.unwrap() - tmp_sol.d_theta_dy.unwrap()) / (2.0 * eps);
+                }
+            }
+            let dth = corner_dtheta[i];
+            spring_rates[i] = scalar::js_max(
+                1e-3,
+                torsion_bar_rate[i] * dth * dth - base_loads[i] * (corner_d2[i] / dth),
+            );
+            let mr2 = corner_ratio[i] * corner_ratio[i];
+            spring_rate_coil[i] = spring_rates[i] / mr2;
+            damper_rate_wheel[i] = damper_rate_shaft[i] * mr2;
+            critical_damping[i] =
+                2.0 * scalar::sqrt(spring_rates[i] * scalar::js_max(corner_mass[i], 1e-6));
+            let length0 = if solution.coil_length.is_finite() && solution.coil_length > 1e-6 {
+                solution.coil_length
+            } else {
+                spring_design[i].length0
+            };
+            let ratio = if corner_ratio[i].abs() > 1e-3 {
+                corner_ratio[i]
+            } else {
+                0.5
+            };
+            let ref_length = length0 + base_loads[i] / (spring_rate_coil[i] * ratio);
+            spring_design[i].length0 = length0;
+            spring_design[i].ref_length = ref_length;
+            spring_design[i].motion_ratio = corner_ratio[i];
+            spring_design[i].d_ld_delta = -corner_ratio[i];
+            spring_design[i].d_theta_dy = dth;
+            spring_design[i].d2_theta_dy2 = corner_d2[i];
+            spring_design[i].coil_rate = spring_rate_coil[i];
+            spring_design[i].design_corner_y = lev.corner_y[i];
+            spring_design[i].rocker_angle0 = lev.rocker_angles[i];
+        }
+        motion_ratio = Pair {
+            front: (corner_ratio[0].abs() + corner_ratio[1].abs()) / 2.0,
+            rear: (corner_ratio[2].abs() + corner_ratio[3].abs()) / 2.0,
+        };
+        torsion_ratio = Pair {
+            front: (corner_dtheta[0].abs() + corner_dtheta[1].abs()) / 2.0,
+            rear: (corner_dtheta[2].abs() + corner_dtheta[3].abs()) / 2.0,
+        };
+        damping_ratio = Pair {
+            front: 0.5
+                * (damper_rate_wheel[0] / scalar::js_max(critical_damping[0], 1e-9)
+                    + damper_rate_wheel[1] / scalar::js_max(critical_damping[1], 1e-9)),
+            rear: 0.5
+                * (damper_rate_wheel[2] / scalar::js_max(critical_damping[2], 1e-9)
+                    + damper_rate_wheel[3] / scalar::js_max(critical_damping[3], 1e-9)),
+        };
+        arb_rate = Pair {
+            front: scalar::js_max(0.0, input.setup.arb_rate_f)
+                * torsion_ratio.front
+                * torsion_ratio.front,
+            rear: scalar::js_max(0.0, input.setup.arb_rate_r)
+                * torsion_ratio.rear
+                * torsion_ratio.rear,
+        };
+        arb_roll_stiffness =
+            arb_rate.front * dims.tf * dims.tf + arb_rate.rear * dims.tr * dims.tr;
+        sum_k = 0.0;
+        sum_kx = 0.0;
+        sum_kz = 0.0;
+        sum_kxx = 0.0;
+        sum_kxz = 0.0;
+        sum_kzz = 0.0;
+        for (i, wheel) in wheels.iter().enumerate() {
+            let ki = spring_rates[i];
+            sum_k += ki;
+            sum_kx += ki * wheel.x;
+            sum_kz += ki * wheel.z;
+            sum_kxx += ki * wheel.x * wheel.x;
+            sum_kxz += ki * wheel.x * wheel.z;
+            sum_kzz += ki * wheel.z * wheel.z;
         }
     }
 
@@ -886,7 +1172,11 @@ pub fn compute_static_with_options(
     let solved = a.solve_gaussian(b).unwrap_or([0.0, 0.0, 0.0]);
     let init_heave = level_heave + solved[0];
     let init_pitch = level_pitch + solved[1];
-    let init_roll = solved[2];
+    let init_roll = if has_rod_delta {
+        level_roll + solved[2]
+    } else {
+        solved[2]
+    };
 
     let target = [total_normal, total_normal * px, total_normal * pz];
     if !has_rod_delta {
@@ -1039,7 +1329,7 @@ pub fn compute_static_with_options(
         static_camber_deg,
         static_toe_deg,
     };
-    StaticReference {
+    Some(StaticReference {
         input: input.clone(),
         dims,
         frame,
@@ -1098,7 +1388,7 @@ pub fn compute_static_with_options(
         design_pose: DesignPose {
             heave: level_heave,
             pitch: level_pitch,
-            roll: 0.0,
+            roll: level_roll,
         },
         design_corner_y,
         frequencies,
@@ -1152,6 +1442,7 @@ pub fn compute_static_with_options(
         friction_ok,
         friction_demand: frame.friction_demand,
         friction_capacity: surface_grip,
+        assembly_ok: true,
         equilibrium_ok: force_error < 0.05 && moment_x_error < 0.05 && moment_z_error < 0.05,
         contact_ok: lifted_count == 0 && min_load > 0.01,
         cg_body: Vec3::new(x_cg, h_cg, z_cg),
@@ -1159,7 +1450,7 @@ pub fn compute_static_with_options(
         contact_points: core::array::from_fn(|i| Vec3::new(wheels[i].x, 0.0, wheels[i].z)),
         wheel_centers: core::array::from_fn(|i| Vec3::new(wheels[i].x, dims.r, wheels[i].z)),
         static_features,
-    }
+    })
 }
 
 #[must_use]
@@ -1357,7 +1648,7 @@ pub fn run_self_tests(input: &PhysicsInputV1) -> [SelfTest; 14] {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::suspension::solve_corner;
+    use crate::suspension::{solve_corner, suspension_build};
 
     #[test]
     fn default_static_reference_matches_v08_baseline() {
@@ -1439,5 +1730,47 @@ mod tests {
             -18.023593380744884,
         );
         assert!((ordinary - 1453.9448099993863).abs() < 1e-8);
+    }
+
+    #[test]
+    fn unassembled_spec_returns_none_and_never_falls_back_to_legacy_geometry() {
+        let mut bad = PhysicsInputV1::default();
+        bad.vehicle.front_suspension.lower_front_len = 0.05;
+        assert!(build_base_suspension(&bad).is_none());
+        assert!(try_compute_static(&bad).is_none());
+        let sr = compute_static(&bad);
+        assert!(!sr.assembly_ok);
+        assert!(!sr.equilibrium_ok);
+        assert!(!sr.contact_ok);
+        assert!(!sr.force_error.is_finite());
+
+        let base = PhysicsInputV1::default();
+        let dims = compute_dims(&base);
+        let legacy_susp = suspension_build(&dims, &make_wheels(&dims));
+        let legacy_sr = compute_static_with_suspension(&base, Some(legacy_susp));
+        assert!((legacy_sr.static_camber_deg.front - (-1.15)).abs() < 1e-9);
+        assert!((legacy_sr.static_camber_deg.rear - (-0.80)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn box_x_shifts_cg_and_rod_delta_preserves_roll_and_recomputes_features() {
+        let base_in = PhysicsInputV1::default();
+        let base = compute_static(&base_in);
+
+        let mut shifted_box = base_in.clone();
+        shifted_box.vehicle.front_suspension.cartridge.box_x += 0.02;
+        let m_box = compute_static(&shifted_box);
+        assert!(m_box.assembly_ok);
+        let expected_dx = (crate::config::INBOARD_CARTRIDGE_MASS_KG / base_in.total_mass()) * 0.02;
+        assert!((m_box.dims.x_cg - (base.dims.x_cg + expected_dx)).abs() < 1e-12);
+
+        let mut delta_lat = base_in.clone();
+        delta_lat.setup.rod_length_delta_mm_f = 4.0;
+        delta_lat.setup.cg_lateral = 0.05;
+        let m_delta = compute_static(&delta_lat);
+        assert!(m_delta.assembly_ok && m_delta.equilibrium_ok);
+        assert!(m_delta.design_pose.roll.abs() > 1e-5);
+        assert!((m_delta.spring_design[0].length0 - base.spring_design[0].length0).abs() > 1e-5);
+        assert!((m_delta.spring_rates[0] - base.spring_rates[0]).abs() > 1.0);
     }
 }

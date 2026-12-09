@@ -114,13 +114,113 @@ fn validate_request(req: &PresetCompareRequest) -> Result<u32, PresetCompareErro
     Ok(req.step_hz)
 }
 
-fn run_single_preset(
+struct PresetRunState {
+    id: String,
+    label: String,
+    sim: Sim,
+    eval: Evaluation,
+    detector: EndogenousDetector,
+    words: Vec<Scalar>,
+    prev_x: Scalar,
+    prev_z: Scalar,
+    traj_dist: Scalar,
+    sample_count: usize,
+    termination_kind: EpisodeTerminationKind,
+    settling_time_s: Option<Scalar>,
+    active: bool,
+    active_duration: Scalar,
+    initial_speed_kph: Scalar,
+    truncated_by_stop: bool,
+    map_distance: Scalar,
+    dt: Scalar,
+    substeps_per_sample: usize,
+}
+
+impl PresetRunState {
+    fn extend_to_aligned_samples(&mut self, target_samples: usize) {
+        let capped = target_samples.min(PRESET_COMPARE_MAX_SAMPLES);
+        if !self.active
+            || self.termination_kind == EpisodeTerminationKind::Diverged
+            || self.termination_kind == EpisodeTerminationKind::DepartedCutoff
+            || self.sample_count >= capped
+        {
+            return;
+        }
+        let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+        for sample_idx in self.sample_count..capped {
+            for _ in 0..self.substeps_per_sample {
+                self.sim.step_into(self.dt, &mut self.eval);
+            }
+            if !self.sim.flags.finite || self.sim.solver_failed {
+                self.termination_kind = EpisodeTerminationKind::Diverged;
+                self.settling_time_s = None;
+                break;
+            }
+            self.sim.capture_committed_with_dt_into(self.dt, &mut self.eval);
+            write_telemetry_sample_into(&self.sim, &self.eval, (sample_idx + 1) as u64, 0, &mut rec);
+            self.words.extend_from_slice(&rec);
+            self.sample_count += 1;
+
+            if self.sim.state.position.x.is_finite() && self.sim.state.position.z.is_finite() {
+                self.traj_dist += scalar::js_hypot2(
+                    self.sim.state.position.x - self.prev_x,
+                    self.sim.state.position.z - self.prev_z,
+                );
+                self.prev_x = self.sim.state.position.x;
+                self.prev_z = self.sim.state.position.z;
+            }
+
+            if let Some((EpisodeTerminationKind::DepartedCutoff, _)) = self.detector.check_sample(
+                sample_idx,
+                &self.sim,
+                &self.eval,
+                self.active_duration,
+                self.initial_speed_kph,
+                self.truncated_by_stop,
+            ) {
+                self.termination_kind = EpisodeTerminationKind::DepartedCutoff;
+                self.settling_time_s = None;
+                break;
+            }
+        }
+    }
+
+    fn finish(self) -> PresetCompareItem {
+        let duration_s = if self.sample_count > 1 {
+            (self.sample_count - 1) as Scalar / 100.0
+        } else {
+            0.0
+        };
+        let summary =
+            compute_maneuver_summary(&self.words, self.active.then_some(self.active_duration));
+        let total_distance_m = if self.map_distance > 0.0 {
+            self.map_distance
+        } else {
+            self.traj_dist
+        };
+
+        PresetCompareItem {
+            id: self.id,
+            label: self.label,
+            sample_count: self.sample_count,
+            duration_s,
+            termination_kind: self.termination_kind,
+            settling_time_s: self.settling_time_s,
+            truncated_by_stop: self.truncated_by_stop,
+            total_distance_m,
+            summary,
+            words: self.words,
+        }
+    }
+}
+
+fn run_single_preset_state(
     entry: &PresetCompareEntry,
     boundary_override: Option<BoundaryConditionV1>,
     excitation_override: Option<&ExcitationFunctionsV1>,
     duration_override: Option<Scalar>,
     step_hz: u32,
-) -> PresetCompareItem {
+) -> PresetRunState {
     let mut input = entry.input.clone();
     if let Some(b) = boundary_override {
         input.boundary = b;
@@ -177,10 +277,10 @@ fn run_single_preset(
         EpisodeTerminationKind::SteadyPoint
     };
     let mut settling_time_s: Option<Scalar> = None;
+    let mut detector = EndogenousDetector::default();
 
     if active || fixed_sample_cap.is_some() {
         let max_samples = fixed_sample_cap.unwrap_or(PRESET_COMPARE_MAX_SAMPLES);
-        let mut detector = EndogenousDetector::default();
         let use_endogenous = fixed_sample_cap.is_none() && active;
         if use_endogenous {
             if let Some((term, settle)) = detector.check_sample(
@@ -195,7 +295,10 @@ fn run_single_preset(
                 settling_time_s = settle;
             }
         }
-        if !use_endogenous || settling_time_s.is_none() && termination_kind != EpisodeTerminationKind::DepartedCutoff {
+        if !use_endogenous
+            || (settling_time_s.is_none()
+                && termination_kind != EpisodeTerminationKind::DepartedCutoff)
+        {
             for sample_idx in 1..max_samples {
                 for _ in 0..substeps_per_sample {
                     sim.step_into(dt, &mut eval);
@@ -236,29 +339,26 @@ fn run_single_preset(
         }
     }
 
-    let duration_s = if sample_count > 1 {
-        (sample_count - 1) as Scalar / 100.0
-    } else {
-        0.0
-    };
-    let summary = compute_maneuver_summary(&words, active.then_some(active_duration));
-    let total_distance_m = if map_distance > 0.0 {
-        map_distance
-    } else {
-        traj_dist
-    };
-
-    PresetCompareItem {
+    PresetRunState {
         id: entry.id.clone(),
         label: entry.label.clone(),
+        sim,
+        eval,
+        detector,
+        words,
+        prev_x,
+        prev_z,
+        traj_dist,
         sample_count,
-        duration_s,
         termination_kind,
         settling_time_s,
+        active,
+        active_duration,
+        initial_speed_kph,
         truncated_by_stop,
-        total_distance_m,
-        summary,
-        words,
+        map_distance,
+        dt,
+        substeps_per_sample,
     }
 }
 
@@ -266,11 +366,11 @@ pub fn run_preset_comparison(
     request: &PresetCompareRequest,
 ) -> Result<PresetCompareResult, PresetCompareError> {
     let step_hz = validate_request(request)?;
-    let items = request
+    let mut states: Vec<PresetRunState> = request
         .presets
         .iter()
         .map(|entry| {
-            run_single_preset(
+            run_single_preset_state(
                 entry,
                 request.boundary,
                 request.excitation.as_ref(),
@@ -279,6 +379,20 @@ pub fn run_preset_comparison(
             )
         })
         .collect();
+    if request.duration_s.is_none() && states.len() >= 2 {
+        let max_samples = states
+            .iter()
+            .filter(|s| s.active && s.termination_kind != EpisodeTerminationKind::Diverged)
+            .map(|s| s.sample_count)
+            .max()
+            .unwrap_or(0);
+        if max_samples > 1 {
+            for s in &mut states {
+                s.extend_to_aligned_samples(max_samples);
+            }
+        }
+    }
+    let items = states.into_iter().map(PresetRunState::finish).collect();
     Ok(PresetCompareResult {
         stride: TELEMETRY_SAMPLE_SCALAR_COUNT,
         sample_hz: 100,
@@ -292,11 +406,11 @@ pub fn run_preset_comparison_parallel(
     request: &PresetCompareRequest,
 ) -> Result<PresetCompareResult, PresetCompareError> {
     let step_hz = validate_request(request)?;
-    let items: Vec<PresetCompareItem> = request
+    let mut states: Vec<PresetRunState> = request
         .presets
         .par_iter()
         .map(|entry| {
-            run_single_preset(
+            run_single_preset_state(
                 entry,
                 request.boundary,
                 request.excitation.as_ref(),
@@ -305,6 +419,20 @@ pub fn run_preset_comparison_parallel(
             )
         })
         .collect();
+    if request.duration_s.is_none() && states.len() >= 2 {
+        let max_samples = states
+            .iter()
+            .filter(|s| s.active && s.termination_kind != EpisodeTerminationKind::Diverged)
+            .map(|s| s.sample_count)
+            .max()
+            .unwrap_or(0);
+        if max_samples > 1 {
+            states.par_iter_mut().for_each(|s| {
+                s.extend_to_aligned_samples(max_samples);
+            });
+        }
+    }
+    let items = states.into_iter().map(PresetRunState::finish).collect();
     Ok(PresetCompareResult {
         stride: TELEMETRY_SAMPLE_SCALAR_COUNT,
         sample_hz: 100,
@@ -451,4 +579,88 @@ pub fn encode_preset_comparison_binary(result: &PresetCompareResult) -> Vec<u8> 
         }
     }
     out
+}
+
+#[cfg(test)]
+mod tests {
+    use alloc::{string::ToString, vec};
+
+    use super::*;
+    use crate::curve::{
+        CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, ExcitationDomain, PiecewiseCurveV1,
+        RoadHeightChannelV1, WheelDispatchMode,
+    };
+
+    #[test]
+    fn preset_comparison_aligns_multi_track_duration_and_matches_parallel() {
+        let bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.1, y: 0.0 },
+                CurveKeyframeV1 { x: 0.35, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(25.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let exc = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 0.4,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump),
+                ],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        };
+        let mut stiff = PhysicsInputV1::default();
+        stiff.setup.damper_rate_f *= 1.8;
+        stiff.setup.damper_rate_r *= 1.8;
+        let mut soft = PhysicsInputV1::default();
+        soft.setup.damper_rate_f *= 0.25;
+        soft.setup.damper_rate_r *= 0.25;
+
+        let req = PresetCompareRequest {
+            presets: vec![
+                PresetCompareEntry {
+                    id: "stiff".to_string(),
+                    label: "Stiff".to_string(),
+                    input: stiff,
+                },
+                PresetCompareEntry {
+                    id: "soft".to_string(),
+                    label: "Soft".to_string(),
+                    input: soft,
+                },
+            ],
+            boundary: Some(BoundaryConditionV1::default()),
+            excitation: Some(exc),
+            duration_s: None,
+            step_hz: 500,
+            seed: 0,
+        };
+        let seq = run_preset_comparison(&req).unwrap();
+        assert_eq!(seq.items.len(), 2);
+        assert_eq!(seq.items[0].sample_count, seq.items[1].sample_count);
+        assert_eq!(seq.items[0].duration_s.to_bits(), seq.items[1].duration_s.to_bits());
+        assert!(
+            seq.items[0].settling_time_s.unwrap() < seq.items[1].settling_time_s.unwrap()
+        );
+        #[cfg(feature = "rayon")]
+        {
+            let par = run_preset_comparison_parallel(&req).unwrap();
+            assert_eq!(seq.items[0].sample_count, par.items[0].sample_count);
+            assert_eq!(seq.items[1].sample_count, par.items[1].sample_count);
+        }
+    }
 }

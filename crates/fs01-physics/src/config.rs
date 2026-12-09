@@ -8,6 +8,8 @@ pub const RAD: Scalar = 180.0 / core::f64::consts::PI;
 pub const DESIGN_RIDE_HEIGHT_F: Scalar = 30.0;
 pub const DESIGN_RIDE_HEIGHT_R: Scalar = 45.0;
 pub const INBOARD_CARTRIDGE_MASS_KG: Scalar = 6.5;
+pub const F1_2026_DEFAULT_FRONT_BOX_X: Scalar = 1.425;
+pub const F1_2026_DEFAULT_REAR_BOX_X: Scalar = -1.46;
 pub const F1_2026_DEFAULT_FRONT_BOX_Y: Scalar = 0.425;
 pub const F1_2026_DEFAULT_REAR_BOX_Y: Scalar = 0.22;
 
@@ -81,9 +83,9 @@ pub const fn inboard_cartridge_template(
             nominal_rocker_gain_rad_per_m: 9.696_061_088_773_147,
         },
         (true, ActuationMode::Pullrod) => InboardCartridgeTemplateV1 {
-            damper_inner_offset: [-0.36, 0.11, -0.024],
-            push_arm: [-0.016, 0.023, 0.0],
-            damper_arm: [0.0, 0.12, 0.0],
+            damper_inner_offset: [-0.36, -0.11, -0.024],
+            push_arm: [-0.025, 0.013, 0.0],
+            damper_arm: [-0.034, -0.115, 0.0],
             arb_arm: [-0.034, -0.02, 0.0],
             arb_bar_offset_xy: [0.09, 0.016],
             arb_arm_length: 0.105,
@@ -102,8 +104,8 @@ pub const fn inboard_cartridge_template(
         },
         (false, ActuationMode::Pushrod) => InboardCartridgeTemplateV1 {
             damper_inner_offset: [0.28, -0.12, -0.03],
-            push_arm: [-0.0268, 0.0085, 0.0],
-            damper_arm: [-0.09, -0.026, 0.0],
+            push_arm: [-0.029, 0.021, 0.0],
+            damper_arm: [0.052, 0.047, 0.0],
             arb_arm: [0.036, -0.018, 0.0],
             arb_bar_offset_xy: [0.185, -0.006],
             arb_arm_length: 0.135,
@@ -403,6 +405,18 @@ impl PhysicsInputV1 {
             self.setup.cg_height + (INBOARD_CARTRIDGE_MASS_KG / total_mass) * (d_front + d_rear)
         } else {
             self.setup.cg_height
+        }
+    }
+
+    #[must_use]
+    pub fn effective_cg_x_delta(&self) -> Scalar {
+        let total_mass = self.total_mass();
+        let d_front = self.vehicle.front_suspension.cartridge.box_x - F1_2026_DEFAULT_FRONT_BOX_X;
+        let d_rear = self.vehicle.rear_suspension.cartridge.box_x - F1_2026_DEFAULT_REAR_BOX_X;
+        if total_mass.is_finite() && total_mass > 1e-6 && (d_front != 0.0 || d_rear != 0.0) {
+            (INBOARD_CARTRIDGE_MASS_KG / total_mass) * (d_front + d_rear)
+        } else {
+            0.0
         }
     }
 }

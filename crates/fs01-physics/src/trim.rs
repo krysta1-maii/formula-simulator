@@ -1889,12 +1889,52 @@ pub fn evaluate_residual(
     evaluate_candidate(&mut scratch, v0, r0, z, is_corner).res6
 }
 
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn unassembled_trim_result(reference: &StaticReference) -> TrimResult {
+    let boundary = reference.input.boundary.normalized();
+    let speed_kph = if boundary.speed_kph.is_finite() {
+        scalar::js_max(0.0, boundary.speed_kph)
+    } else {
+        0.0
+    };
+    let target_lat_g = if boundary.target_lat_g.is_finite() {
+        boundary.target_lat_g
+    } else {
+        0.0
+    };
+    TrimResult {
+        classification: boundary.classification(),
+        feasible: false,
+        reason: Some(TrimReason::Unsupported),
+        limit_axle: None,
+        limit_label: TrimLabel::from_static("悬架几何不可装配"),
+        speed_kph,
+        target_lat_g,
+        achieved_lat_g: 0.0,
+        max_lat_g: 0.0,
+        corner_radius_m: 0.0,
+        u0: TrimControl::default(),
+        x0: TrimState::default(),
+        aero: TrimAero::default(),
+        ride_height_mm: Pair {
+            front: 0.0,
+            rear: 0.0,
+        },
+        bottomed: false,
+        residual: Scalar::INFINITY,
+        iterations: 0,
+    }
+}
+
 #[must_use]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn evaluate_trim_envelope_warm(
     reference: &StaticReference,
     warm: Option<&TrimWarmStart>,
 ) -> (TrimResult, Option<TrimWarmStart>) {
+    if !reference.assembly_ok {
+        return (unassembled_trim_result(reference), None);
+    }
     let boundary = reference.input.boundary.normalized();
     let speed_kph = if boundary.speed_kph.is_finite() {
         scalar::js_max(0.0, boundary.speed_kph)
@@ -1978,7 +2018,7 @@ pub fn evaluate_trim_envelope_warm(
             }
         }
     }
-    let res = compute_trim(&TrimInput::new(&reference.input).with_reference(reference).with_max_iter(14));
+    let res = compute_trim(&TrimInput::new(&reference.input).with_reference(reference).with_max_iter(16));
     let next_ws = if res.feasible {
         Some(TrimWarmStart {
             z: [
@@ -2010,6 +2050,9 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
         owned = compute_static(input.input);
         &owned
     };
+    if !reference.assembly_ok {
+        return unassembled_trim_result(reference);
+    }
     let boundary = reference.input.boundary.normalized();
     let setup = &reference.input.setup;
     let speed_kph = if boundary.speed_kph.is_finite() {

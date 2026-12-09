@@ -494,8 +494,8 @@ pub fn physics_input_hash_hex(
     Ok(hash_hex(physics_input_hash(input, step_hz, seed)?))
 }
 
-fn align_up8(n: usize) -> usize {
-    (n + 7) & !7
+fn align_up8_checked(n: usize) -> Option<usize> {
+    n.checked_add(7).map(|v| v & !7)
 }
 
 pub fn wrap_fs01_replay_v6(
@@ -505,9 +505,13 @@ pub fn wrap_fs01_replay_v6(
     if header_json_bytes.is_empty() || bundle_bytes.is_empty() {
         return Err(ReplayError::Incompatible);
     }
-    let prefix_and_header = FS01_REPLAY_HEADER_PREFIX_BYTES + header_json_bytes.len();
-    let payload_offset = align_up8(prefix_and_header);
-    let total_bytes = payload_offset + bundle_bytes.len();
+    let prefix_and_header = FS01_REPLAY_HEADER_PREFIX_BYTES
+        .checked_add(header_json_bytes.len())
+        .ok_or(ReplayError::Incompatible)?;
+    let payload_offset = align_up8_checked(prefix_and_header).ok_or(ReplayError::Incompatible)?;
+    let total_bytes = payload_offset
+        .checked_add(bundle_bytes.len())
+        .ok_or(ReplayError::Incompatible)?;
     if total_bytes > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES {
         return Err(ReplayError::Incompatible);
     }
@@ -543,7 +547,7 @@ pub fn unwrap_fs01_replay_v6(bytes: &[u8]) -> Result<(&str, &[u8]), ReplayError>
     let prefix_and_header = FS01_REPLAY_HEADER_PREFIX_BYTES
         .checked_add(header_len)
         .ok_or(ReplayError::Incompatible)?;
-    let expected_off = align_up8(prefix_and_header);
+    let expected_off = align_up8_checked(prefix_and_header).ok_or(ReplayError::Incompatible)?;
     if prefix_and_header > bytes.len()
         || payload_off != expected_off
         || payload_off >= bytes.len()
@@ -592,5 +596,13 @@ mod tests {
         let mut bad_magic = container.clone();
         bad_magic[7] = b'5';
         assert_eq!(unwrap_fs01_replay_v6(&bad_magic), Err(ReplayError::Incompatible));
+
+        for crafted_len in [u32::MAX, u32::MAX - 10, u32::MAX - 16] {
+            let mut crafted = [0_u8; 32];
+            crafted[0..8].copy_from_slice(&FS01_REPLAY_MAGIC);
+            crafted[8..12].copy_from_slice(&crafted_len.to_le_bytes());
+            crafted[12..16].copy_from_slice(&24_u32.to_le_bytes());
+            assert_eq!(unwrap_fs01_replay_v6(&crafted), Err(ReplayError::Incompatible));
+        }
     }
 }

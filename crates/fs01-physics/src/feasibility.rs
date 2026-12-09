@@ -18,9 +18,13 @@ use crate::{
     suspension::{
         corner_jacobian_det, derive_axle_assembly_pose, rocker_reachability_margin_m,
         suspension_build_from_spec, wishbone_circle_margin, CornerGeometry, SuspensionGeometry,
+        SUSP_RATIO_MAX, SUSP_RATIO_MIN,
     },
     tire,
-    trim::{compute_trim, evaluate_trim_envelope_warm, TrimInput, TrimResult, TrimWarmStart},
+    trim::{
+        compute_trim, evaluate_trim_envelope_warm, TrimInput, TrimReason, TrimResult,
+        TrimWarmStart,
+    },
 };
 
 #[derive(Clone, Debug, PartialEq)]
@@ -72,64 +76,94 @@ pub struct FeasibilityEvalRequest {
 
 const COARSE_POINTS: usize = 17;
 const BISECT_STEPS: usize = 4;
+const TERNARY_STEPS: usize = 12;
+const POCKET_BISECT_STEPS: usize = 8;
 const TRAVEL_SAMPLES_M: [Scalar; 5] = [-0.045, -0.022, 0.0, 0.022, 0.045];
 
-const MASK_MASS_DRY: u32 = 1 << 0;
-const MASK_FUEL: u32 = 1 << 1;
-const MASK_INERTIA: u32 = 1 << 2;
-const MASK_WHEEL_R: u32 = 1 << 3;
-const MASK_TIRE_W: u32 = 1 << 4;
-const MASK_TORQUE: u32 = 1 << 5;
-const MASK_AERO_REF: u32 = 1 << 6;
-const MASK_WEIGHT_PCT: u32 = 1 << 7;
-const MASK_CG_H: u32 = 1 << 8;
-const MASK_CG_LAT: u32 = 1 << 9;
-const MASK_STIFF: u32 = 1 << 10;
-const MASK_DAMP: u32 = 1 << 11;
-const MASK_ARB: u32 = 1 << 12;
-const MASK_BUMP_GAP: u32 = 1 << 13;
-const MASK_BRAKE_BIAS: u32 = 1 << 14;
-const MASK_AERO_SETUP: u32 = 1 << 15;
-const MASK_SPEED: u32 = 1 << 16;
-const MASK_LAT_G: u32 = 1 << 17;
-const MASK_SLOPE_BANK: u32 = 1 << 18;
-const MASK_GRIP: u32 = 1 << 19;
-const MASK_FRONT_GEOM: u32 = 1 << 20;
-const MASK_REAR_GEOM: u32 = 1 << 21;
-const MASK_FRONT_ROD: u32 = 1 << 22;
-const MASK_REAR_ROD: u32 = 1 << 23;
-const MASK_STATIC_EQ: u32 = 1 << 24;
-const MASK_TRIM: u32 = 1 << 25;
+const MASK_MASS_DRY: u64 = 1 << 0;
+const MASK_FUEL: u64 = 1 << 1;
+const MASK_INERTIA: u64 = 1 << 2;
+const MASK_WHEEL_R: u64 = 1 << 3;
+const MASK_TIRE_W_F: u64 = 1 << 4;
+const MASK_TIRE_W_R: u64 = 1 << 5;
+const MASK_DRIVE_TORQUE: u64 = 1 << 6;
+const MASK_BRAKE_TORQUE: u64 = 1 << 7;
+const MASK_AERO_REF_CL: u64 = 1 << 8;
+const MASK_AERO_REF_CD: u64 = 1 << 9;
+const MASK_WEIGHT_PCT: u64 = 1 << 10;
+const MASK_CG_H: u64 = 1 << 11;
+const MASK_CG_LAT: u64 = 1 << 12;
+const MASK_STIFF_F: u64 = 1 << 13;
+const MASK_STIFF_R: u64 = 1 << 14;
+const MASK_DAMP_F: u64 = 1 << 15;
+const MASK_DAMP_R: u64 = 1 << 16;
+const MASK_ARB_F: u64 = 1 << 17;
+const MASK_ARB_R: u64 = 1 << 18;
+const MASK_BUMP_GAP_F: u64 = 1 << 19;
+const MASK_BUMP_GAP_R: u64 = 1 << 20;
+const MASK_BRAKE_BIAS: u64 = 1 << 21;
+const MASK_AERO_LEVEL: u64 = 1 << 22;
+const MASK_AERO_BALANCE: u64 = 1 << 23;
+const MASK_SPEED: u64 = 1 << 24;
+const MASK_LAT_G: u64 = 1 << 25;
+const MASK_SLOPE: u64 = 1 << 26;
+const MASK_BANK: u64 = 1 << 27;
+const MASK_GRIP: u64 = 1 << 28;
+const MASK_FRONT_GEOM: u64 = 1 << 29;
+const MASK_REAR_GEOM: u64 = 1 << 30;
+const MASK_FRONT_ROD: u64 = 1 << 31;
+const MASK_REAR_ROD: u64 = 1 << 32;
+const MASK_STATIC_EQ: u64 = 1 << 33;
+const MASK_TRIM: u64 = 1 << 34;
 
-const ALL_CONSTRAINTS_MASK: u32 = (1 << 26) - 1;
+const ALL_CONSTRAINTS_MASK: u64 = (1_u64 << 35) - 1;
 
-fn path_dependency_mask(path: &str) -> u32 {
+fn path_dependency_mask(path: &str) -> u64 {
     match path {
         "vehicle.dryMass" => MASK_MASS_DRY | MASK_CG_H | MASK_STATIC_EQ | MASK_TRIM,
         "vehicle.inertiaScale" => MASK_INERTIA,
         "vehicle.wheelRadius" => {
-            MASK_WHEEL_R | MASK_FRONT_GEOM | MASK_REAR_GEOM | MASK_FRONT_ROD | MASK_REAR_ROD | MASK_STATIC_EQ | MASK_TRIM
+            MASK_WHEEL_R
+                | MASK_FRONT_GEOM
+                | MASK_REAR_GEOM
+                | MASK_FRONT_ROD
+                | MASK_REAR_ROD
+                | MASK_STATIC_EQ
+                | MASK_TRIM
         }
-        "vehicle.tireWidthF" | "vehicle.tireWidthR" => MASK_TIRE_W | MASK_TRIM,
-        "vehicle.maxDriveTorque" | "vehicle.maxBrakeTorque" => MASK_TORQUE | MASK_TRIM,
-        "vehicle.aeroRefClA" | "vehicle.aeroRefCdA" => MASK_AERO_REF | MASK_TRIM,
-        "setup.fuelMass" => MASK_FUEL | MASK_MASS_DRY | MASK_CG_H | MASK_STATIC_EQ | MASK_TRIM,
+        "vehicle.tireWidthF" => MASK_TIRE_W_F | MASK_TRIM,
+        "vehicle.tireWidthR" => MASK_TIRE_W_R | MASK_TRIM,
+        "vehicle.maxDriveTorque" => MASK_DRIVE_TORQUE | MASK_TRIM,
+        "vehicle.maxBrakeTorque" => MASK_BRAKE_TORQUE,
+        "vehicle.aeroRefClA" => MASK_AERO_REF_CL | MASK_TRIM,
+        "vehicle.aeroRefCdA" => MASK_AERO_REF_CD | MASK_TRIM,
+        "setup.fuelMass" => MASK_FUEL | MASK_CG_H | MASK_STATIC_EQ | MASK_TRIM,
         "setup.frontWeightPct" => MASK_WEIGHT_PCT | MASK_STATIC_EQ | MASK_TRIM,
         "setup.cgHeight" => MASK_CG_H | MASK_STATIC_EQ | MASK_TRIM,
         "setup.cgLateral" => MASK_CG_LAT | MASK_STATIC_EQ | MASK_TRIM,
-        "setup.torsionRateF" | "setup.torsionRateR" => MASK_STIFF | MASK_STATIC_EQ | MASK_TRIM,
-        "setup.damperRateF" | "setup.damperRateR" => MASK_DAMP,
-        "setup.arbRateF" | "setup.arbRateR" => MASK_ARB | MASK_STATIC_EQ | MASK_TRIM,
-        "setup.bumpStopGapF" | "setup.bumpStopGapR" => MASK_BUMP_GAP | MASK_STATIC_EQ | MASK_TRIM,
+        "setup.torsionRateF" => MASK_STIFF_F | MASK_STATIC_EQ | MASK_TRIM,
+        "setup.torsionRateR" => MASK_STIFF_R | MASK_STATIC_EQ | MASK_TRIM,
+        "setup.damperRateF" => MASK_DAMP_F,
+        "setup.damperRateR" => MASK_DAMP_R,
+        "setup.arbRateF" => MASK_ARB_F | MASK_STATIC_EQ | MASK_TRIM,
+        "setup.arbRateR" => MASK_ARB_R | MASK_STATIC_EQ | MASK_TRIM,
+        "setup.bumpStopGapF" => MASK_BUMP_GAP_F | MASK_STATIC_EQ | MASK_TRIM,
+        "setup.bumpStopGapR" => MASK_BUMP_GAP_R | MASK_STATIC_EQ | MASK_TRIM,
         "setup.rodLengthDeltaMmF" => MASK_FRONT_ROD | MASK_STATIC_EQ | MASK_TRIM,
         "setup.rodLengthDeltaMmR" => MASK_REAR_ROD | MASK_STATIC_EQ | MASK_TRIM,
-        "setup.tieRodDeltaMmF" | "setup.camberShimDegF" => MASK_FRONT_GEOM | MASK_FRONT_ROD,
-        "setup.tieRodDeltaMmR" | "setup.camberShimDegR" => MASK_REAR_GEOM | MASK_REAR_ROD,
+        "setup.tieRodDeltaMmF" | "setup.camberShimDegF" => {
+            MASK_FRONT_GEOM | MASK_FRONT_ROD | MASK_STATIC_EQ | MASK_TRIM
+        }
+        "setup.tieRodDeltaMmR" | "setup.camberShimDegR" => {
+            MASK_REAR_GEOM | MASK_REAR_ROD | MASK_STATIC_EQ | MASK_TRIM
+        }
         "setup.brakeBias" => MASK_BRAKE_BIAS,
-        "setup.aeroLevel" | "setup.aeroBalance" => MASK_AERO_SETUP | MASK_TRIM,
+        "setup.aeroLevel" => MASK_AERO_LEVEL | MASK_TRIM,
+        "setup.aeroBalance" => MASK_AERO_BALANCE | MASK_TRIM,
         "boundary.speedKph" => MASK_SPEED | MASK_TRIM,
         "boundary.targetLatG" => MASK_LAT_G | MASK_TRIM,
-        "boundary.slopeDeg" | "boundary.bankDeg" => MASK_SLOPE_BANK | MASK_STATIC_EQ | MASK_TRIM,
+        "boundary.slopeDeg" => MASK_SLOPE | MASK_STATIC_EQ | MASK_TRIM,
+        "boundary.bankDeg" => MASK_BANK | MASK_STATIC_EQ | MASK_TRIM,
         "boundary.surfaceGrip" => MASK_GRIP | MASK_TRIM,
         p if p.starts_with("vehicle.frontSuspension.cartridge.boxY") => {
             MASK_CG_H | MASK_FRONT_ROD | MASK_STATIC_EQ | MASK_TRIM
@@ -140,18 +174,18 @@ fn path_dependency_mask(path: &str) -> u32 {
         p if p.starts_with("vehicle.frontSuspension.cartridge.")
             || p == "vehicle.frontSuspension.rodLength" =>
         {
-            MASK_FRONT_ROD | MASK_STATIC_EQ
+            MASK_FRONT_ROD | MASK_STATIC_EQ | MASK_TRIM
         }
         p if p.starts_with("vehicle.rearSuspension.cartridge.")
             || p == "vehicle.rearSuspension.rodLength" =>
         {
-            MASK_REAR_ROD | MASK_STATIC_EQ
+            MASK_REAR_ROD | MASK_STATIC_EQ | MASK_TRIM
         }
         p if p.starts_with("vehicle.frontSuspension.") => {
-            MASK_FRONT_GEOM | MASK_FRONT_ROD | MASK_STATIC_EQ
+            MASK_FRONT_GEOM | MASK_FRONT_ROD | MASK_STATIC_EQ | MASK_TRIM
         }
         p if p.starts_with("vehicle.rearSuspension.") => {
-            MASK_REAR_GEOM | MASK_REAR_ROD | MASK_STATIC_EQ
+            MASK_REAR_GEOM | MASK_REAR_ROD | MASK_STATIC_EQ | MASK_TRIM
         }
         _ => 0,
     }
@@ -266,9 +300,28 @@ fn strs(items: &[&str]) -> Vec<String> {
     items.iter().map(|s| (*s).to_string()).collect()
 }
 
+fn unit_scale(unit: &str) -> Scalar {
+    match unit {
+        "N" | "N·m" => 500.0,
+        "kN" => 0.5,
+        "mm" => 5.0,
+        "m" | "rad" | "det" => 0.05,
+        "G" => 0.5,
+        "deg" | "%" => 5.0,
+        "kg" => 50.0,
+        "km/h" => 20.0,
+        "N·m/rad" | "N·s/m" => 100.0,
+        "mu" | "ratio" => 0.2,
+        "x" => 0.1,
+        _ => 1.0,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
 fn push_if_violated(
     violations: &mut Vec<ConstraintViolationV1>,
     max_margin: &mut Scalar,
+    max_norm_margin: &mut Scalar,
     id: &str,
     margin: Scalar,
     unit: &str,
@@ -276,7 +329,9 @@ fn push_if_violated(
     involved: &[&str],
 ) {
     let m = if margin.is_finite() { margin } else { 1.0 };
+    let nm = m / unit_scale(unit);
     *max_margin = scalar::js_max(*max_margin, m);
+    *max_norm_margin = scalar::js_max(*max_norm_margin, nm);
     if m > 0.0 {
         violations.push(ConstraintViolationV1 {
             id: id.to_string(),
@@ -288,10 +343,11 @@ fn push_if_violated(
     }
 }
 
-fn evaluate_corner_travel(corner: &CornerGeometry) -> (Scalar, Scalar, Scalar) {
+fn evaluate_corner_travel(corner: &CornerGeometry) -> (Scalar, Scalar, Scalar, Scalar) {
     let mut max_reach_margin = Scalar::NEG_INFINITY;
     let mut max_deadpoint_margin = Scalar::NEG_INFINITY;
     let mut max_jac_margin = Scalar::NEG_INFINITY;
+    let mut max_ratio_margin = Scalar::NEG_INFINITY;
     let mut first_det_sign: Option<Scalar> = None;
     let mut prev_seed = None;
     let q_id = Quat::identity();
@@ -306,7 +362,7 @@ fn evaluate_corner_travel(corner: &CornerGeometry) -> (Scalar, Scalar, Scalar) {
         let dp_m = 0.02 - sin_psi;
         max_deadpoint_margin = scalar::js_max(max_deadpoint_margin, dp_m);
         let det_abs = if det.is_finite() { det.abs() } else { 0.0 };
-        let mut jac_m = if !sol.ok {
+        let mut jac_m = if !sol.converged {
             scalar::js_max(0.05, 1e-6 - det_abs)
         } else {
             1e-7 - det_abs
@@ -322,8 +378,25 @@ fn evaluate_corner_travel(corner: &CornerGeometry) -> (Scalar, Scalar, Scalar) {
             }
         }
         max_jac_margin = scalar::js_max(max_jac_margin, jac_m);
+        let ratio_m = if sol.converged && sol.rocker.feasible {
+            if let Some(mr) = sol.motion_ratio.filter(|v| v.is_finite()) {
+                scalar::js_max(SUSP_RATIO_MIN - mr, mr - SUSP_RATIO_MAX)
+            } else if !sol.motion_ratio_ok {
+                0.2
+            } else {
+                -0.1
+            }
+        } else {
+            -0.1
+        };
+        max_ratio_margin = scalar::js_max(max_ratio_margin, ratio_m);
     }
-    (max_reach_margin, max_deadpoint_margin, max_jac_margin)
+    (
+        max_reach_margin,
+        max_deadpoint_margin,
+        max_jac_margin,
+        max_ratio_margin,
+    )
 }
 
 fn analytic_corner_lat_g_upper_bound(input: &PhysicsInputV1, wheelbase: Scalar) -> Scalar {
@@ -357,6 +430,7 @@ fn evaluate_axle_geometry_constraints(
     check_rod: bool,
     violations: &mut Vec<ConstraintViolationV1>,
     max_margin: &mut Scalar,
+    max_norm_margin: &mut Scalar,
 ) -> bool {
     let lf_in = format!("{prefix}.lowerFrontInner");
     let lr_in = format!("{prefix}.lowerRearInner");
@@ -398,6 +472,7 @@ fn evaluate_axle_geometry_constraints(
         push_if_violated(
             violations,
             max_margin,
+            max_norm_margin,
             &format!("{prefix}.lower_wishbone_closure"),
             lower_m,
             "m",
@@ -417,6 +492,7 @@ fn evaluate_axle_geometry_constraints(
         push_if_violated(
             violations,
             max_margin,
+            max_norm_margin,
             &format!("{prefix}.upper_wishbone_closure"),
             upper_m,
             "m",
@@ -432,6 +508,7 @@ fn evaluate_axle_geometry_constraints(
         push_if_violated(
             violations,
             max_margin,
+            max_norm_margin,
             &format!("{prefix}.tie_rod_positive"),
             tie_m,
             "m",
@@ -448,6 +525,7 @@ fn evaluate_axle_geometry_constraints(
             push_if_violated(
                 violations,
                 max_margin,
+                max_norm_margin,
                 &format!("{prefix}.outer_assembly"),
                 asm_m,
                 "m",
@@ -472,6 +550,7 @@ fn evaluate_axle_geometry_constraints(
         push_if_violated(
             violations,
             max_margin,
+            max_norm_margin,
             &format!("{prefix}.rod_length_positive"),
             rod_pos_m,
             "m",
@@ -501,6 +580,7 @@ fn evaluate_axle_geometry_constraints(
                 push_if_violated(
                     violations,
                     max_margin,
+                    max_norm_margin,
                     &format!("{prefix}.rod_reachability"),
                     reach_m,
                     "m",
@@ -515,6 +595,7 @@ fn evaluate_axle_geometry_constraints(
                     push_if_violated(
                         violations,
                         max_margin,
+                        max_norm_margin,
                         &format!("{prefix}.rocker_deadpoint"),
                         dp_m,
                         "rad",
@@ -531,6 +612,7 @@ fn evaluate_axle_geometry_constraints(
 
 struct PointEval {
     margin: Scalar,
+    norm_margin: Scalar,
     violations: Vec<ConstraintViolationV1>,
     static_ref: Option<StaticReference>,
     trim_result: Option<TrimResult>,
@@ -539,39 +621,47 @@ struct PointEval {
 
 fn evaluate_point_masked(
     input: &PhysicsInputV1,
-    mask: u32,
+    mask: u64,
     warm: Option<&TrimWarmStart>,
     exact_trim: bool,
 ) -> PointEval {
     let mut violations = Vec::new();
     let mut max_margin = Scalar::NEG_INFINITY;
+    let mut max_norm_margin = Scalar::NEG_INFINITY;
 
     let v = &input.vehicle;
     let s = &input.setup;
     let b = &input.boundary;
 
-    if (mask & (MASK_MASS_DRY | MASK_FUEL)) != 0 {
+    if (mask & MASK_MASS_DRY) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "vehicle.dry_mass_positive",
             1.0 - v.dry_mass,
             "kg",
             format!("干重必须大于 1 kg (当前 {:.2} kg)", v.dry_mass),
             &["vehicle.dryMass"],
         );
+    }
+    if (mask & MASK_FUEL) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "setup.fuel_nonnegative",
             -s.fuel_mass,
             "kg",
             format!("油量不能为负 (当前 {:.2} kg)", s.fuel_mass),
             &["setup.fuelMass"],
         );
+    }
+    if (mask & (MASK_MASS_DRY | MASK_FUEL)) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "vehicle.total_mass_positive",
             1.0 - input.total_mass(),
             "kg",
@@ -584,6 +674,7 @@ fn evaluate_point_masked(
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "vehicle.inertia_positive",
             0.05 - v.inertia_scale,
             "x",
@@ -596,6 +687,7 @@ fn evaluate_point_masked(
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "vehicle.wheel_radius_positive",
             0.05 - v.wheel_radius,
             "m",
@@ -604,39 +696,78 @@ fn evaluate_point_masked(
         );
     }
 
-    if (mask & MASK_TIRE_W) != 0 {
+    if (mask & MASK_TIRE_W_F) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
-            "vehicle.tire_width_positive",
-            scalar::js_max(0.05 - v.tire_width_f, 0.05 - v.tire_width_r),
+            &mut max_norm_margin,
+            "vehicle.tire_width_f_positive",
+            0.05 - v.tire_width_f,
             "m",
-            "前后胎宽必须大于 0.05 m".to_string(),
-            &["vehicle.tireWidthF", "vehicle.tireWidthR"],
+            "前胎宽必须大于 0.05 m".to_string(),
+            &["vehicle.tireWidthF"],
         );
     }
-
-    if (mask & MASK_TORQUE) != 0 {
+    if (mask & MASK_TIRE_W_R) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
-            "vehicle.torque_nonnegative",
-            scalar::js_max(-v.max_drive_torque, -v.max_brake_torque),
+            &mut max_norm_margin,
+            "vehicle.tire_width_r_positive",
+            0.05 - v.tire_width_r,
+            "m",
+            "后胎宽必须大于 0.05 m".to_string(),
+            &["vehicle.tireWidthR"],
+        );
+    }
+
+    if (mask & MASK_DRIVE_TORQUE) != 0 {
+        push_if_violated(
+            &mut violations,
+            &mut max_margin,
+            &mut max_norm_margin,
+            "vehicle.drive_torque_nonnegative",
+            -v.max_drive_torque,
             "N·m",
-            "驱动与制动峰值扭矩不能为负".to_string(),
-            &["vehicle.maxDriveTorque", "vehicle.maxBrakeTorque"],
+            "驱动峰值扭矩不能为负".to_string(),
+            &["vehicle.maxDriveTorque"],
         );
     }
-
-    if (mask & MASK_AERO_REF) != 0 {
+    if (mask & MASK_BRAKE_TORQUE) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
-            "vehicle.aero_ref_nonnegative",
-            scalar::js_max(-v.aero_ref_cl_a, -v.aero_ref_cd_a),
+            &mut max_norm_margin,
+            "vehicle.brake_torque_nonnegative",
+            -v.max_brake_torque,
+            "N·m",
+            "制动峰值扭矩不能为负".to_string(),
+            &["vehicle.maxBrakeTorque"],
+        );
+    }
+
+    if (mask & MASK_AERO_REF_CL) != 0 {
+        push_if_violated(
+            &mut violations,
+            &mut max_margin,
+            &mut max_norm_margin,
+            "vehicle.aero_ref_cl_nonnegative",
+            -v.aero_ref_cl_a,
             "m²",
-            "基准气动下压力/阻力面积不能为负".to_string(),
-            &["vehicle.aeroRefClA", "vehicle.aeroRefCdA"],
+            "基准气动下压力面积不能为负".to_string(),
+            &["vehicle.aeroRefClA"],
+        );
+    }
+    if (mask & MASK_AERO_REF_CD) != 0 {
+        push_if_violated(
+            &mut violations,
+            &mut max_margin,
+            &mut max_norm_margin,
+            "vehicle.aero_ref_cd_nonnegative",
+            -v.aero_ref_cd_a,
+            "m²",
+            "基准气动阻力面积不能为负".to_string(),
+            &["vehicle.aeroRefCdA"],
         );
     }
 
@@ -644,6 +775,7 @@ fn evaluate_point_masked(
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "setup.weight_balance_bounds",
             scalar::js_max(5.0 - s.front_weight_pct, s.front_weight_pct - 95.0),
             "%",
@@ -657,6 +789,7 @@ fn evaluate_point_masked(
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "setup.cg_height_positive",
             0.02 - h_eff,
             "m",
@@ -669,51 +802,103 @@ fn evaluate_point_masked(
         );
     }
 
-    if (mask & MASK_STIFF) != 0 {
+    if (mask & MASK_STIFF_F) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
-            "setup.torsion_rate_positive",
-            scalar::js_max(1.0 - s.torsion_rate_f, 1.0 - s.torsion_rate_r),
+            &mut max_norm_margin,
+            "setup.torsion_rate_f_positive",
+            1.0 - s.torsion_rate_f,
             "N·m/rad",
-            "前后扭杆刚度必须为正".to_string(),
-            &["setup.torsionRateF", "setup.torsionRateR"],
+            "前扭杆刚度必须为正".to_string(),
+            &["setup.torsionRateF"],
+        );
+    }
+    if (mask & MASK_STIFF_R) != 0 {
+        push_if_violated(
+            &mut violations,
+            &mut max_margin,
+            &mut max_norm_margin,
+            "setup.torsion_rate_r_positive",
+            1.0 - s.torsion_rate_r,
+            "N·m/rad",
+            "后扭杆刚度必须为正".to_string(),
+            &["setup.torsionRateR"],
         );
     }
 
-    if (mask & MASK_DAMP) != 0 {
+    if (mask & MASK_DAMP_F) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
-            "setup.damper_rate_nonnegative",
-            scalar::js_max(-s.damper_rate_f, -s.damper_rate_r),
+            &mut max_norm_margin,
+            "setup.damper_rate_f_nonnegative",
+            -s.damper_rate_f,
             "N·s/m",
-            "前后减振器阻尼不能为负".to_string(),
-            &["setup.damperRateF", "setup.damperRateR"],
+            "前减振器阻尼不能为负".to_string(),
+            &["setup.damperRateF"],
         );
     }
-
-    if (mask & MASK_ARB) != 0 {
+    if (mask & MASK_DAMP_R) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
-            "setup.arb_rate_nonnegative",
-            scalar::js_max(-s.arb_rate_f, -s.arb_rate_r),
+            &mut max_norm_margin,
+            "setup.damper_rate_r_nonnegative",
+            -s.damper_rate_r,
+            "N·s/m",
+            "后减振器阻尼不能为负".to_string(),
+            &["setup.damperRateR"],
+        );
+    }
+
+    if (mask & MASK_ARB_F) != 0 {
+        push_if_violated(
+            &mut violations,
+            &mut max_margin,
+            &mut max_norm_margin,
+            "setup.arb_rate_f_nonnegative",
+            -s.arb_rate_f,
             "N·m/rad",
-            "前后防倾杆刚度不能为负".to_string(),
-            &["setup.arbRateF", "setup.arbRateR"],
+            "前防倾杆刚度不能为负".to_string(),
+            &["setup.arbRateF"],
         );
     }
-
-    if (mask & MASK_BUMP_GAP) != 0 {
+    if (mask & MASK_ARB_R) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
-            "setup.bump_stop_gap_nonnegative",
-            scalar::js_max(-s.bump_stop_gap_f, -s.bump_stop_gap_r),
+            &mut max_norm_margin,
+            "setup.arb_rate_r_nonnegative",
+            -s.arb_rate_r,
+            "N·m/rad",
+            "后防倾杆刚度不能为负".to_string(),
+            &["setup.arbRateR"],
+        );
+    }
+
+    if (mask & MASK_BUMP_GAP_F) != 0 {
+        push_if_violated(
+            &mut violations,
+            &mut max_margin,
+            &mut max_norm_margin,
+            "setup.bump_stop_gap_f_nonnegative",
+            -s.bump_stop_gap_f,
             "mm",
-            "缓冲块余隙不能为负".to_string(),
-            &["setup.bumpStopGapF", "setup.bumpStopGapR"],
+            "前缓冲块余隙不能为负".to_string(),
+            &["setup.bumpStopGapF"],
+        );
+    }
+    if (mask & MASK_BUMP_GAP_R) != 0 {
+        push_if_violated(
+            &mut violations,
+            &mut max_margin,
+            &mut max_norm_margin,
+            "setup.bump_stop_gap_r_nonnegative",
+            -s.bump_stop_gap_r,
+            "mm",
+            "后缓冲块余隙不能为负".to_string(),
+            &["setup.bumpStopGapR"],
         );
     }
 
@@ -721,6 +906,7 @@ fn evaluate_point_masked(
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "setup.brake_bias_bounds",
             scalar::js_max(-s.brake_bias, s.brake_bias - 100.0),
             "%",
@@ -729,19 +915,23 @@ fn evaluate_point_masked(
         );
     }
 
-    if (mask & MASK_AERO_SETUP) != 0 {
+    if (mask & MASK_AERO_LEVEL) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
-            "setup.aero_level_nonnegative",
-            -s.aero_level,
+            &mut max_norm_margin,
+            "setup.aero_level_bounds",
+            scalar::js_max(-s.aero_level, s.aero_level - 100.0),
             "%",
-            "气动挡位不能为负".to_string(),
+            "气动挡位须位于 [0%, 100%]".to_string(),
             &["setup.aeroLevel"],
         );
+    }
+    if (mask & MASK_AERO_BALANCE) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "setup.aero_balance_bounds",
             scalar::js_max(5.0 - s.aero_balance, s.aero_balance - 95.0),
             "%",
@@ -750,36 +940,39 @@ fn evaluate_point_masked(
         );
     }
 
-    if (mask & (MASK_SPEED | MASK_LAT_G)) != 0 {
+    if (mask & MASK_SPEED) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "boundary.speed_nonnegative",
             -b.speed_kph,
             "km/h",
             "初速不能为负".to_string(),
             &["boundary.speedKph"],
         );
-        if b.speed_kph <= 0.1 && b.target_lat_g.abs() > 1e-4 {
-            push_if_violated(
-                &mut violations,
-                &mut max_margin,
-                "boundary.static_zero_lat_g",
-                b.target_lat_g.abs() - 1e-4,
-                "G",
-                format!(
-                    "零速工况无法建立 {:.2} G 稳态侧向加速度",
-                    b.target_lat_g.abs()
-                ),
-                &["boundary.speedKph", "boundary.targetLatG"],
-            );
-        }
+    }
+    if (mask & (MASK_SPEED | MASK_LAT_G)) != 0 && b.speed_kph <= 0.1 && b.target_lat_g.abs() > 1e-4 {
+        push_if_violated(
+            &mut violations,
+            &mut max_margin,
+            &mut max_norm_margin,
+            "boundary.static_zero_lat_g",
+            b.target_lat_g.abs() - 1e-4,
+            "G",
+            format!(
+                "零速工况无法建立 {:.2} G 稳态侧向加速度",
+                b.target_lat_g.abs()
+            ),
+            &["boundary.speedKph", "boundary.targetLatG"],
+        );
     }
 
     if (mask & MASK_GRIP) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
             "boundary.surface_grip_positive",
             0.05 - b.surface_grip,
             "mu",
@@ -788,15 +981,28 @@ fn evaluate_point_masked(
         );
     }
 
-    if (mask & MASK_SLOPE_BANK) != 0 {
+    if (mask & MASK_SLOPE) != 0 {
         push_if_violated(
             &mut violations,
             &mut max_margin,
-            "boundary.slope_bank_bounds",
-            scalar::js_max(b.slope_deg.abs() - 45.0, b.bank_deg.abs() - 45.0),
+            &mut max_norm_margin,
+            "boundary.slope_bounds",
+            b.slope_deg.abs() - 45.0,
             "deg",
-            "路面纵坡与横坡绝对值不能超过 45°".to_string(),
-            &["boundary.slopeDeg", "boundary.bankDeg"],
+            "路面纵坡绝对值不能超过 45°".to_string(),
+            &["boundary.slopeDeg"],
+        );
+    }
+    if (mask & MASK_BANK) != 0 {
+        push_if_violated(
+            &mut violations,
+            &mut max_margin,
+            &mut max_norm_margin,
+            "boundary.bank_bounds",
+            b.bank_deg.abs() - 45.0,
+            "deg",
+            "路面横坡绝对值不能超过 45°".to_string(),
+            &["boundary.bankDeg"],
         );
     }
 
@@ -818,6 +1024,7 @@ fn evaluate_point_masked(
             check_front_rod,
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
         );
         geom_ok &= ok;
     }
@@ -833,6 +1040,7 @@ fn evaluate_point_masked(
             check_rear_rod,
             &mut violations,
             &mut max_margin,
+            &mut max_norm_margin,
         );
         geom_ok &= ok;
     }
@@ -841,9 +1049,10 @@ fn evaluate_point_masked(
         None;
     let need_full_travel = check_front_outer || check_front_rod || check_rear_outer || check_rear_rod;
     let need_static = (mask & MASK_STATIC_EQ) != 0;
+    let requires_vehicle_model = (mask & (MASK_STATIC_EQ | MASK_TRIM)) != 0;
     let need_trim = (mask & MASK_TRIM) != 0 && b.speed_kph > 0.1;
 
-    if (need_full_travel || need_static || need_trim) && geom_ok && v.wheel_radius > 0.05 {
+    if (need_full_travel || requires_vehicle_model) && geom_ok && v.wheel_radius > 0.05 {
         built_susp = suspension_build_from_spec(v, s);
         if let Some((ref susp, ref derived)) = built_susp {
             if check_front_outer || check_rear_outer || (mask & MASK_CG_LAT) != 0 {
@@ -854,6 +1063,7 @@ fn evaluate_point_masked(
                 push_if_violated(
                     &mut violations,
                     &mut max_margin,
+                    &mut max_norm_margin,
                     "susp.chassis_dimensions",
                     dim_m,
                     "m",
@@ -867,6 +1077,7 @@ fn evaluate_point_masked(
                 push_if_violated(
                     &mut violations,
                     &mut max_margin,
+                    &mut max_norm_margin,
                     "setup.cg_lateral_within_track",
                     s.cg_lateral.abs() - 0.48 * half_track,
                     "m",
@@ -876,10 +1087,11 @@ fn evaluate_point_masked(
             }
 
             if check_front_outer || check_front_rod {
-                let (reach_m, dp_m, jac_m) = evaluate_corner_travel(&susp.corners[1]);
+                let (reach_m, dp_m, jac_m, ratio_m) = evaluate_corner_travel(&susp.corners[1]);
                 push_if_violated(
                     &mut violations,
                     &mut max_margin,
+                    &mut max_norm_margin,
                     "vehicle.frontSuspension.travel_rod_reachability",
                     reach_m,
                     "m",
@@ -894,6 +1106,7 @@ fn evaluate_point_masked(
                 push_if_violated(
                     &mut violations,
                     &mut max_margin,
+                    &mut max_norm_margin,
                     "vehicle.frontSuspension.travel_deadpoint",
                     dp_m,
                     "rad",
@@ -908,6 +1121,7 @@ fn evaluate_point_masked(
                 push_if_violated(
                     &mut violations,
                     &mut max_margin,
+                    &mut max_norm_margin,
                     "vehicle.frontSuspension.travel_jacobian",
                     jac_m,
                     "det",
@@ -918,12 +1132,28 @@ fn evaluate_point_masked(
                         "setup.tieRodDeltaMmF",
                     ],
                 );
-            }
-            if check_rear_outer || check_rear_rod {
-                let (reach_m, dp_m, jac_m) = evaluate_corner_travel(&susp.corners[3]);
                 push_if_violated(
                     &mut violations,
                     &mut max_margin,
+                    &mut max_norm_margin,
+                    "vehicle.frontSuspension.travel_motion_ratio",
+                    ratio_m,
+                    "ratio",
+                    "前悬行程内传动比超出有效正值区间".to_string(),
+                    &[
+                        "vehicle.frontSuspension.rodLength",
+                        "setup.rodLengthDeltaMmF",
+                        "vehicle.frontSuspension.cartridge.boxX",
+                        "vehicle.frontSuspension.cartridge.boxY",
+                    ],
+                );
+            }
+            if check_rear_outer || check_rear_rod {
+                let (reach_m, dp_m, jac_m, ratio_m) = evaluate_corner_travel(&susp.corners[3]);
+                push_if_violated(
+                    &mut violations,
+                    &mut max_margin,
+                    &mut max_norm_margin,
                     "vehicle.rearSuspension.travel_rod_reachability",
                     reach_m,
                     "m",
@@ -938,6 +1168,7 @@ fn evaluate_point_masked(
                 push_if_violated(
                     &mut violations,
                     &mut max_margin,
+                    &mut max_norm_margin,
                     "vehicle.rearSuspension.travel_deadpoint",
                     dp_m,
                     "rad",
@@ -952,6 +1183,7 @@ fn evaluate_point_masked(
                 push_if_violated(
                     &mut violations,
                     &mut max_margin,
+                    &mut max_norm_margin,
                     "vehicle.rearSuspension.travel_jacobian",
                     jac_m,
                     "det",
@@ -960,6 +1192,98 @@ fn evaluate_point_masked(
                         "vehicle.rearSuspension.lowerFrontLen",
                         "vehicle.rearSuspension.upperFrontLen",
                         "setup.tieRodDeltaMmR",
+                    ],
+                );
+                push_if_violated(
+                    &mut violations,
+                    &mut max_margin,
+                    &mut max_norm_margin,
+                    "vehicle.rearSuspension.travel_motion_ratio",
+                    ratio_m,
+                    "ratio",
+                    "后悬行程内传动比超出有效正值区间".to_string(),
+                    &[
+                        "vehicle.rearSuspension.rodLength",
+                        "setup.rodLengthDeltaMmR",
+                        "vehicle.rearSuspension.cartridge.boxX",
+                        "vehicle.rearSuspension.cartridge.boxY",
+                    ],
+                );
+            }
+        } else {
+            let fp = derive_axle_assembly_pose(
+                &v.front_suspension,
+                v.wheel_radius,
+                s.tie_rod_delta_mm_f,
+                s.camber_shim_deg_f,
+            );
+            let rp = derive_axle_assembly_pose(
+                &v.rear_suspension,
+                v.wheel_radius,
+                s.tie_rod_delta_mm_r,
+                s.camber_shim_deg_r,
+            );
+            if let (Some(front_pose), Some(rear_pose)) = (fp, rp) {
+                let wb = front_pose.hub_center.x - rear_pose.hub_center.x;
+                let tf = front_pose.hub_center.z * 2.0;
+                let tr = rear_pose.hub_center.z * 2.0;
+                if !wb.is_finite()
+                    || !tf.is_finite()
+                    || !tr.is_finite()
+                    || wb <= 0.0
+                    || tf <= 0.0
+                    || tr <= 0.0
+                {
+                    let dim_m = if wb.is_finite() && tf.is_finite() && tr.is_finite() {
+                        scalar::js_max(0.5 - wb, scalar::js_max(0.3 - tf, 0.3 - tr))
+                    } else {
+                        1.0
+                    };
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "susp.chassis_dimensions",
+                        scalar::js_max(0.1, dim_m),
+                        "m",
+                        "编译轴距或轮距非正，不构成有效底盘尺寸".to_string(),
+                        &[
+                            "vehicle.frontSuspension.lowerFrontInner",
+                            "vehicle.rearSuspension.lowerFrontInner",
+                            "vehicle.frontSuspension.lowerFrontLen",
+                            "vehicle.rearSuspension.lowerFrontLen",
+                        ],
+                    );
+                } else if violations.is_empty() {
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "susp.assembly_closure",
+                        0.15,
+                        "m",
+                        "悬架与推/拉杆摇臂机构无法在当前配置下装配闭合".to_string(),
+                        &[
+                            "vehicle.frontSuspension.rodLength",
+                            "vehicle.rearSuspension.rodLength",
+                            "setup.rodLengthDeltaMmF",
+                            "setup.rodLengthDeltaMmR",
+                        ],
+                    );
+                }
+            } else if violations.is_empty() {
+                push_if_violated(
+                    &mut violations,
+                    &mut max_margin,
+                    &mut max_norm_margin,
+                    "susp.assembly_closure",
+                    0.15,
+                    "m",
+                    "前后悬架导向机构无法装配闭合".to_string(),
+                    &[
+                        "vehicle.frontSuspension.lowerFrontLen",
+                        "vehicle.rearSuspension.lowerFrontLen",
+                        "vehicle.wheelRadius",
                     ],
                 );
             }
@@ -977,20 +1301,63 @@ fn evaluate_point_masked(
         && input.effective_cg_height() > 0.02
         && built_susp.is_some();
 
+    if requires_vehicle_model && !basic_physics_ok && violations.is_empty() {
+        let deficit = scalar::js_max(
+            scalar::js_max(1.0 - input.total_mass(), 0.05 - v.wheel_radius),
+            scalar::js_max(
+                scalar::js_max(1.0 - s.torsion_rate_f, 1.0 - s.torsion_rate_r),
+                scalar::js_max(0.02 - input.effective_cg_height(), 0.15),
+            ),
+        );
+        push_if_violated(
+            &mut violations,
+            &mut max_margin,
+            &mut max_norm_margin,
+            "physics.prerequisites_unsatisfied",
+            scalar::js_max(0.05, deficit),
+            "1",
+            "基础物理前提（质量、刚度、质心或悬架装配）未满足，无法求解平衡与配平".to_string(),
+            &[
+                "vehicle.dryMass",
+                "vehicle.wheelRadius",
+                "setup.torsionRateF",
+                "setup.torsionRateR",
+                "setup.cgHeight",
+            ],
+        );
+    }
+
     if (need_static || need_trim) && basic_physics_ok {
         let sr = compute_static(input);
         if need_static {
-            let eq_err = scalar::js_max(
-                sr.force_error,
-                scalar::js_max(sr.moment_x_error, sr.moment_z_error),
-            );
             push_if_violated(
                 &mut violations,
                 &mut max_margin,
-                "static.equilibrium_closure",
-                eq_err - 2.0,
+                &mut max_norm_margin,
+                "static.force_equilibrium",
+                sr.force_error - 0.05,
                 "N",
-                format!("静力平衡未闭合 (残差 {:.2} N)", eq_err),
+                format!("静力垂向平衡未闭合 (残差 {:.3} N)", sr.force_error),
+                &[
+                    "setup.fuelMass",
+                    "setup.frontWeightPct",
+                    "setup.torsionRateF",
+                    "setup.torsionRateR",
+                    "setup.rodLengthDeltaMmF",
+                    "setup.rodLengthDeltaMmR",
+                    "boundary.slopeDeg",
+                    "boundary.bankDeg",
+                ],
+            );
+            let moment_err = scalar::js_max(sr.moment_x_error, sr.moment_z_error);
+            push_if_violated(
+                &mut violations,
+                &mut max_margin,
+                &mut max_norm_margin,
+                "static.moment_equilibrium",
+                moment_err - 0.05,
+                "N·m",
+                format!("静力力矩平衡未闭合 (残差 {:.3} N·m)", moment_err),
                 &[
                     "setup.fuelMass",
                     "setup.frontWeightPct",
@@ -1007,6 +1374,7 @@ fn evaluate_point_masked(
             push_if_violated(
                 &mut violations,
                 &mut max_margin,
+                &mut max_norm_margin,
                 "static.no_wheel_lift",
                 lift_m,
                 "N",
@@ -1033,6 +1401,7 @@ fn evaluate_point_masked(
             push_if_violated(
                 &mut violations,
                 &mut max_margin,
+                &mut max_norm_margin,
                 "static.ride_height_clearance",
                 2.0 - min_rh,
                 "mm",
@@ -1057,6 +1426,7 @@ fn evaluate_point_masked(
             push_if_violated(
                 &mut violations,
                 &mut max_margin,
+                &mut max_norm_margin,
                 "static.bump_stop_clearance",
                 0.5 - min_gap,
                 "mm",
@@ -1081,6 +1451,7 @@ fn evaluate_point_masked(
                 push_if_violated(
                     &mut violations,
                     &mut max_margin,
+                    &mut max_norm_margin,
                     "trim.level_road_required",
                     slope_bank_m,
                     "deg",
@@ -1091,6 +1462,7 @@ fn evaluate_point_masked(
                 push_if_violated(
                     &mut violations,
                     &mut max_margin,
+                    &mut max_norm_margin,
                     "trim.straight_cg_centered",
                     s.cg_lateral.abs() - 1e-6,
                     "m",
@@ -1105,6 +1477,7 @@ fn evaluate_point_masked(
                     push_if_violated(
                         &mut violations,
                         &mut max_margin,
+                        &mut max_norm_margin,
                         "trim.corner_grip_envelope",
                         margin,
                         "G",
@@ -1167,6 +1540,7 @@ fn evaluate_point_masked(
                         push_if_violated(
                             &mut violations,
                             &mut max_margin,
+                            &mut max_norm_margin,
                             "trim.corner_grip_envelope",
                             margin,
                             "G",
@@ -1201,6 +1575,7 @@ fn evaluate_point_masked(
                         push_if_violated(
                             &mut violations,
                             &mut max_margin,
+                            &mut max_norm_margin,
                             "trim.bottoming_clearance",
                             margin,
                             "mm",
@@ -1220,6 +1595,8 @@ fn evaluate_point_masked(
                     } else {
                         let headroom = scalar::js_max(0.01, upper_lat_g - target_abs);
                         max_margin = scalar::js_max(max_margin, -headroom);
+                        max_norm_margin =
+                            scalar::js_max(max_norm_margin, -headroom / unit_scale("G"));
                     }
                     trim_result = Some(tr);
                 }
@@ -1251,7 +1628,7 @@ fn evaluate_point_masked(
                 next_warm = ws_out;
                 if !tr.feasible {
                     let v0 = norm_b.speed_kph / 3.6;
-                    let aero_cfg = aero::config_from_input(input, sr.dims.l);
+                    let aero_cfg = aero::config_from_axles(input, sr.dims.x_r, sr.dims.l);
                     let drag = 0.5 * aero_cfg.rho * aero_cfg.cd_a * v0 * v0;
                     let omega = v0 / scalar::js_max(0.05, sr.dims.r);
                     let pf = if omega > crate::driveline::DRIVELINE_POWER_KNEE_RAD {
@@ -1260,21 +1637,97 @@ fn evaluate_point_masked(
                         1.0
                     };
                     let max_drive_f = (v.max_drive_torque * pf) / scalar::js_max(0.05, sr.dims.r);
-                    let margin = scalar::js_max(0.05, (drag - max_drive_f) / 1000.0);
+                    let (id, unit, margin, involved): (&str, &str, Scalar, &[&str]) = match tr.reason {
+                        Some(TrimReason::Traction | TrimReason::Grip) => (
+                            "trim.cruise_traction_envelope",
+                            "kN",
+                            scalar::js_max(0.05, drag / 1000.0),
+                            &[
+                                "boundary.speedKph",
+                                "boundary.surfaceGrip",
+                                "setup.aeroLevel",
+                                "setup.aeroBalance",
+                                "setup.frontWeightPct",
+                                "vehicle.tireWidthR",
+                            ],
+                        ),
+                        Some(TrimReason::Lift) => (
+                            "trim.cruise_wheel_lift",
+                            "N",
+                            scalar::js_max(10.0, tr.residual),
+                            &[
+                                "boundary.speedKph",
+                                "setup.aeroLevel",
+                                "setup.aeroBalance",
+                                "setup.frontWeightPct",
+                                "setup.cgHeight",
+                            ],
+                        ),
+                        Some(TrimReason::Steer) => (
+                            "trim.cruise_steer_envelope",
+                            "deg",
+                            scalar::js_max(0.1, tr.residual),
+                            &[
+                                "boundary.speedKph",
+                                "setup.cgLateral",
+                                "setup.tieRodDeltaMmF",
+                            ],
+                        ),
+                        Some(TrimReason::Speed) => (
+                            "trim.cruise_speed_envelope",
+                            "km/h",
+                            scalar::js_max(1.0, norm_b.speed_kph * 0.05),
+                            &["boundary.speedKph"],
+                        ),
+                        Some(TrimReason::Unsupported) => (
+                            "trim.unsupported_condition",
+                            "1",
+                            1.0,
+                            &[
+                                "boundary.speedKph",
+                                "boundary.slopeDeg",
+                                "boundary.bankDeg",
+                                "setup.cgLateral",
+                            ],
+                        ),
+                        Some(TrimReason::Residual) => (
+                            "trim.cruise_residual",
+                            "1",
+                            if tr.residual.is_finite() {
+                                scalar::js_max(0.05, tr.residual)
+                            } else {
+                                1.0
+                            },
+                            &[
+                                "boundary.speedKph",
+                                "setup.aeroLevel",
+                                "setup.torsionRateF",
+                                "setup.torsionRateR",
+                                "boundary.surfaceGrip",
+                            ],
+                        ),
+                        Some(TrimReason::Power) | None => (
+                            "trim.cruise_power_envelope",
+                            "kN",
+                            scalar::js_max(0.05, (drag - max_drive_f) / 1000.0),
+                            &[
+                                "boundary.speedKph",
+                                "setup.aeroLevel",
+                                "vehicle.aeroRefCdA",
+                                "vehicle.maxDriveTorque",
+                                "boundary.surfaceGrip",
+                            ],
+                        ),
+                    };
                     push_if_violated(
                         &mut violations,
                         &mut max_margin,
-                        "trim.cruise_power_envelope",
+                        &mut max_norm_margin,
+                        id,
                         margin,
-                        "kN",
+                        unit,
                         format!("直道稳态巡航不可行: {}", tr.limit_label.as_str()),
-                        &[
-                            "boundary.speedKph",
-                            "setup.aeroLevel",
-                            "vehicle.aeroRefCdA",
-                            "vehicle.maxDriveTorque",
-                            "boundary.surfaceGrip",
-                        ],
+                        involved,
                     );
                 } else if tr.bottomed {
                     let min_rh = scalar::js_min(tr.ride_height_mm.front, tr.ride_height_mm.rear);
@@ -1282,6 +1735,7 @@ fn evaluate_point_masked(
                     push_if_violated(
                         &mut violations,
                         &mut max_margin,
+                        &mut max_norm_margin,
                         "trim.bottoming_clearance",
                         margin,
                         "mm",
@@ -1299,6 +1753,7 @@ fn evaluate_point_masked(
                     );
                 } else {
                     max_margin = scalar::js_max(max_margin, -0.05);
+                    max_norm_margin = scalar::js_max(max_norm_margin, -0.05);
                 }
                 trim_result = Some(tr);
             }
@@ -1309,9 +1764,13 @@ fn evaluate_point_masked(
     if !max_margin.is_finite() {
         max_margin = -1.0;
     }
+    if !max_norm_margin.is_finite() {
+        max_norm_margin = -1.0;
+    }
 
     PointEval {
         margin: max_margin,
+        norm_margin: max_norm_margin,
         violations,
         static_ref,
         trim_result,
@@ -1340,16 +1799,16 @@ fn scan_parameter_slice(
     if mask == 0 {
         return ParameterFeasibilitySliceV1 {
             path: range.path.clone(),
-            intervals: vec![[lo, hi]],
+            intervals: Vec::new(),
             best_approach_value: scalar::clamp(current, lo, hi),
-            min_violation_margin: 0.0,
+            min_violation_margin: 1.0,
         };
     }
 
     if (hi - lo).abs() <= 1e-12 {
         let mut probe = base.clone();
         let _ = set_parameter_value(&mut probe, &range.path, lo);
-        let ev = evaluate_point_masked(&probe, mask, base_warm, false);
+        let ev = evaluate_point_masked(&probe, mask, base_warm, true);
         let ok = ev.margin <= 0.0;
         return ParameterFeasibilitySliceV1 {
             path: range.path.clone(),
@@ -1359,12 +1818,7 @@ fn scan_parameter_slice(
         };
     }
 
-    let mut xs = [0.0; COARSE_POINTS];
-    let mut gs = [0.0; COARSE_POINTS];
-    let mut warms: [Option<TrimWarmStart>; COARSE_POINTS] = [None; COARSE_POINTS];
-    let mut probe = base.clone();
-    let mut running_warm = base_warm.copied();
-
+    let mut xs = Vec::with_capacity(COARSE_POINTS + 1);
     for i in 0..COARSE_POINTS {
         let frac = i as Scalar / (COARSE_POINTS - 1) as Scalar;
         let x = if i == COARSE_POINTS - 1 {
@@ -1372,27 +1826,82 @@ fn scan_parameter_slice(
         } else {
             lo + (hi - lo) * frac
         };
-        xs[i] = x;
-        let _ = set_parameter_value(&mut probe, &range.path, x);
+        xs.push(x);
+    }
+    let tol = 1e-12 * scalar::js_max(1.0, hi - lo);
+    let mut current_idx_opt = None;
+    if current.is_finite() && current >= lo - tol && current <= hi + tol {
+        let clamped = scalar::clamp(current, lo, hi);
+        if let Some(pos) = xs.iter().position(|&v| (v - clamped).abs() <= tol) {
+            xs[pos] = clamped;
+            current_idx_opt = Some(pos);
+        } else {
+            let ins = xs.partition_point(|&v| v < clamped);
+            xs.insert(ins, clamped);
+            current_idx_opt = Some(ins);
+        }
+    }
+
+    let n = xs.len();
+    let mut gs = vec![0.0; n];
+    let mut ngs = vec![0.0; n];
+    let mut warms: Vec<Option<TrimWarmStart>> = vec![None; n];
+    let mut probe = base.clone();
+
+    let pivot_idx = current_idx_opt.unwrap_or_else(|| {
+        if !current.is_finite() || current <= lo {
+            0
+        } else if current >= hi {
+            n - 1
+        } else {
+            n / 2
+        }
+    });
+
+    {
+        let _ = set_parameter_value(&mut probe, &range.path, xs[pivot_idx]);
+        let exact = current_idx_opt == Some(pivot_idx);
+        let ev = evaluate_point_masked(&probe, mask, base_warm, exact);
+        gs[pivot_idx] = ev.margin;
+        ngs[pivot_idx] = ev.norm_margin;
+        warms[pivot_idx] = ev.next_warm;
+    }
+
+    let mut running_warm = warms[pivot_idx].or_else(|| base_warm.copied());
+    for i in (pivot_idx + 1)..n {
+        let _ = set_parameter_value(&mut probe, &range.path, xs[i]);
         let ev = evaluate_point_masked(&probe, mask, running_warm.as_ref(), false);
         gs[i] = ev.margin;
+        ngs[i] = ev.norm_margin;
         warms[i] = ev.next_warm;
         if ev.next_warm.is_some() {
             running_warm = ev.next_warm;
         }
     }
 
-    let mut eval_at = |x: Scalar, ws: Option<&TrimWarmStart>| -> (Scalar, Option<TrimWarmStart>) {
+    let mut running_warm_lo = warms[pivot_idx].or_else(|| base_warm.copied());
+    for i in (0..pivot_idx).rev() {
+        let _ = set_parameter_value(&mut probe, &range.path, xs[i]);
+        let ev = evaluate_point_masked(&probe, mask, running_warm_lo.as_ref(), false);
+        gs[i] = ev.margin;
+        ngs[i] = ev.norm_margin;
+        warms[i] = ev.next_warm;
+        if ev.next_warm.is_some() {
+            running_warm_lo = ev.next_warm;
+        }
+    }
+
+    let mut eval_at = |x: Scalar, ws: Option<&TrimWarmStart>| -> (Scalar, Scalar, Option<TrimWarmStart>) {
         let _ = set_parameter_value(&mut probe, &range.path, x);
         let ev = evaluate_point_masked(&probe, mask, ws, false);
-        (ev.margin, ev.next_warm)
+        (ev.margin, ev.norm_margin, ev.next_warm)
     };
 
     let mut raw_intervals: Vec<[Scalar; 2]> = Vec::new();
     let mut in_feasible = gs[0] <= 0.0;
     let mut current_lo = lo;
 
-    for i in 0..(COARSE_POINTS - 1) {
+    for i in 0..(n - 1) {
         let f0 = gs[i] <= 0.0;
         let f1 = gs[i + 1] <= 0.0;
         if f0 != f1 {
@@ -1402,7 +1911,7 @@ fn scan_parameter_slice(
             let mut ws = if a_ok { warms[i] } else { warms[i + 1] };
             for _ in 0..BISECT_STEPS {
                 let mid = 0.5 * (a + b);
-                let (gm, nws) = eval_at(mid, ws.as_ref());
+                let (gm, _, nws) = eval_at(mid, ws.as_ref());
                 if nws.is_some() {
                     ws = nws;
                 }
@@ -1469,53 +1978,212 @@ fn scan_parameter_slice(
     }
 
     let mut best_idx = 0_usize;
+    let mut best_ng = ngs[0];
     let mut best_g = gs[0];
-    for (idx, &g) in gs.iter().enumerate().skip(1) {
-        if g < best_g {
-            best_g = g;
+    for idx in 1..n {
+        if ngs[idx] < best_ng {
+            best_ng = ngs[idx];
+            best_g = gs[idx];
             best_idx = idx;
         }
     }
-    let mut left = if best_idx > 0 { xs[best_idx - 1] } else { lo };
-    let mut right = if best_idx + 1 < COARSE_POINTS {
+    let orig_left = if best_idx > 0 { xs[best_idx - 1] } else { lo };
+    let orig_right = if best_idx + 1 < n {
         xs[best_idx + 1]
     } else {
         hi
     };
+    let mut left = orig_left;
+    let mut right = orig_right;
     let mut best_x = xs[best_idx];
-    let mut ws = warms[best_idx];
-    for _ in 0..BISECT_STEPS {
+    let mut best_ws = warms[best_idx];
+    let mut ws = best_ws;
+    for _ in 0..TERNARY_STEPS {
         let m1 = left + (right - left) / 3.0;
         let m2 = right - (right - left) / 3.0;
-        let (g1, w1) = eval_at(m1, ws.as_ref());
+        let (g1, ng1, w1) = eval_at(m1, ws.as_ref());
         if w1.is_some() {
             ws = w1;
         }
-        let (g2, w2) = eval_at(m2, ws.as_ref());
+        let (g2, ng2, w2) = eval_at(m2, ws.as_ref());
         if w2.is_some() {
             ws = w2;
         }
-        if g1 < best_g {
+        if ng1 < best_ng {
+            best_ng = ng1;
             best_g = g1;
             best_x = m1;
+            best_ws = w1.or(ws);
         }
-        if g2 < best_g {
+        if ng2 < best_ng {
+            best_ng = ng2;
             best_g = g2;
             best_x = m2;
+            best_ws = w2.or(ws);
         }
-        if g1 <= g2 {
+        if best_g <= 0.0 {
+            break;
+        }
+        if ng1 <= ng2 {
             right = m2;
         } else {
             left = m1;
         }
     }
 
+    if best_g <= 0.0 {
+        let mut a_lo = orig_left;
+        let mut b_lo = best_x;
+        let mut ws_lo = best_ws;
+        let (g_left, _, _) = eval_at(orig_left, ws_lo.as_ref());
+        let iv_lo = if g_left <= 0.0 {
+            orig_left
+        } else {
+            for _ in 0..POCKET_BISECT_STEPS {
+                let mid = 0.5 * (a_lo + b_lo);
+                let (gm, _, nws) = eval_at(mid, ws_lo.as_ref());
+                if nws.is_some() {
+                    ws_lo = nws;
+                }
+                if gm <= 0.0 {
+                    b_lo = mid;
+                } else {
+                    a_lo = mid;
+                }
+            }
+            b_lo
+        };
+
+        let mut a_hi = best_x;
+        let mut b_hi = orig_right;
+        let mut ws_hi = best_ws;
+        let (g_right, _, _) = eval_at(orig_right, ws_hi.as_ref());
+        let iv_hi = if g_right <= 0.0 {
+            orig_right
+        } else {
+            for _ in 0..POCKET_BISECT_STEPS {
+                let mid = 0.5 * (a_hi + b_hi);
+                let (gm, _, nws) = eval_at(mid, ws_hi.as_ref());
+                if nws.is_some() {
+                    ws_hi = nws;
+                }
+                if gm <= 0.0 {
+                    a_hi = mid;
+                } else {
+                    b_hi = mid;
+                }
+            }
+            a_hi
+        };
+
+        let iv_lo_c = scalar::clamp(iv_lo, lo, hi);
+        let iv_hi_c = scalar::clamp(iv_hi, iv_lo_c, hi);
+        return ParameterFeasibilitySliceV1 {
+            path: range.path.clone(),
+            intervals: vec![[iv_lo_c, iv_hi_c]],
+            best_approach_value: scalar::clamp(best_x, iv_lo_c, iv_hi_c),
+            min_violation_margin: 0.0,
+        };
+    }
+
     ParameterFeasibilitySliceV1 {
         path: range.path.clone(),
         intervals: Vec::new(),
         best_approach_value: scalar::clamp(best_x, lo, hi),
-        min_violation_margin: scalar::js_max(0.0, best_g),
+        min_violation_margin: best_g,
     }
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+pub(crate) fn evaluate_non_geometry_feasibility(
+    input: &PhysicsInputV1,
+    sr: &StaticReference,
+    tr: &TrimResult,
+) -> bool {
+    let v = &input.vehicle;
+    let s = &input.setup;
+    let b = &input.boundary;
+    if !sr.assembly_ok {
+        return false;
+    }
+    if !(v.dry_mass > 1.0
+        && s.fuel_mass >= 0.0
+        && input.total_mass() > 1.0
+        && v.inertia_scale >= 0.05
+        && v.wheel_radius > 0.05
+        && v.tire_width_f > 0.05
+        && v.tire_width_r > 0.05
+        && v.max_drive_torque >= 0.0
+        && v.max_brake_torque >= 0.0
+        && v.aero_ref_cl_a >= 0.0
+        && v.aero_ref_cd_a >= 0.0
+        && (5.0..=95.0).contains(&s.front_weight_pct)
+        && input.effective_cg_height() > 0.02
+        && s.torsion_rate_f >= 1.0
+        && s.torsion_rate_r >= 1.0
+        && s.damper_rate_f >= 0.0
+        && s.damper_rate_r >= 0.0
+        && s.arb_rate_f >= 0.0
+        && s.arb_rate_r >= 0.0
+        && s.bump_stop_gap_f >= 0.0
+        && s.bump_stop_gap_r >= 0.0
+        && (0.0..=100.0).contains(&s.brake_bias)
+        && (0.0..=100.0).contains(&s.aero_level)
+        && (5.0..=95.0).contains(&s.aero_balance)
+        && b.speed_kph >= 0.0
+        && b.surface_grip >= 0.05
+        && b.slope_deg.abs() <= 45.0
+        && b.bank_deg.abs() <= 45.0)
+    {
+        return false;
+    }
+    if b.speed_kph <= 0.1 && b.target_lat_g.abs() > 1e-4 {
+        return false;
+    }
+    let half_track = 0.5 * scalar::js_min(sr.dims.tf, sr.dims.tr);
+    if !half_track.is_finite() || half_track <= 0.15 || s.cg_lateral.abs() > 0.48 * half_track {
+        return false;
+    }
+    if sr.force_error >= 0.05
+        || sr.moment_x_error >= 0.05
+        || sr.moment_z_error >= 0.05
+        || sr.min_raw_load <= 1.0
+    {
+        return false;
+    }
+    let corner_rh_f =
+        DESIGN_RIDE_HEIGHT_F + scalar::js_min(sr.corner_y[0], sr.corner_y[1]) * 1000.0;
+    let corner_rh_r =
+        DESIGN_RIDE_HEIGHT_R + scalar::js_min(sr.corner_y[2], sr.corner_y[3]) * 1000.0;
+    let min_rh = scalar::js_min(
+        scalar::js_min(sr.ride_height_static_mm.front, sr.ride_height_static_mm.rear),
+        scalar::js_min(corner_rh_f, corner_rh_r),
+    );
+    if !min_rh.is_finite() || min_rh < 2.0 {
+        return false;
+    }
+    for i in 0..4 {
+        let gap_mm = sr.spring_design[i].bump_stop_gap * 1000.0
+            - (sr.spring_design[i].design_corner_y - sr.corner_y[i]) * 1000.0;
+        if !gap_mm.is_finite() || gap_mm < 0.5 {
+            return false;
+        }
+    }
+    if b.speed_kph > 0.1 {
+        let norm_b = b.normalized();
+        let is_straight = norm_b.classification() != MotionClassification::Corner;
+        if norm_b.slope_deg.abs() > 1e-6 || norm_b.bank_deg.abs() > 1e-6 {
+            return false;
+        }
+        if is_straight && s.cg_lateral.abs() > 1e-6 {
+            return false;
+        }
+        if !tr.feasible || tr.bottomed {
+            return false;
+        }
+    }
+    true
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1688,5 +2356,179 @@ mod tests {
 
         let brake_slice = &report.slices[3];
         assert_eq!(brake_slice.intervals, vec![[48.0, 68.0]]);
+    }
+
+    #[test]
+    fn wheelbase_non_positive_emits_explicit_violation_and_infeasible() {
+        let mut bad = PhysicsInputV1::default();
+        for p in [
+            &mut bad.vehicle.rear_suspension.lower_front_inner,
+            &mut bad.vehicle.rear_suspension.lower_rear_inner,
+            &mut bad.vehicle.rear_suspension.upper_front_inner,
+            &mut bad.vehicle.rear_suspension.upper_rear_inner,
+            &mut bad.vehicle.rear_suspension.tie_rod_inner,
+        ] {
+            p[0] += 3.5;
+        }
+        bad.vehicle.rear_suspension.cartridge.box_x += 3.5;
+        let (ok, violations) = evaluate_feasibility_only(&bad);
+        assert!(!ok, "non-positive wheelbase must never be feasible");
+        assert!(
+            violations
+                .iter()
+                .any(|v| (v.id == "susp.chassis_dimensions" || v.id == "susp.assembly_closure")
+                    && v.margin > 0.0),
+            "expected chassis_dimensions or assembly_closure violation, got {:?}",
+            violations
+        );
+    }
+
+    #[test]
+    fn unrelated_basic_physics_failure_blocks_false_green_trim_slices() {
+        let mut broken = PhysicsInputV1::default();
+        broken.setup.torsion_rate_f = 0.0;
+        let req = FeasibilityEvalRequest {
+            input: broken,
+            parameter_ranges: vec![
+                ParameterRangeSpecV1 {
+                    path: "boundary.targetLatG".to_string(),
+                    min: -4.5,
+                    max: 4.5,
+                },
+                ParameterRangeSpecV1 {
+                    path: "boundary.speedKph".to_string(),
+                    min: 0.0,
+                    max: 330.0,
+                },
+                ParameterRangeSpecV1 {
+                    path: "setup.damperRateF".to_string(),
+                    min: 500.0,
+                    max: 8000.0,
+                },
+            ],
+        };
+        let report = evaluate_feasibility_and_slices(&req);
+        assert!(!report.feasible);
+        assert!(
+            report.slices[0].intervals.is_empty() && report.slices[0].min_violation_margin > 0.0,
+            "targetLatG must not report false green when basic_physics_ok is false: {:?}",
+            report.slices[0]
+        );
+        assert!(
+            report.slices[1].intervals.is_empty() && report.slices[1].min_violation_margin > 0.0,
+            "speedKph must not report false green when basic_physics_ok is false: {:?}",
+            report.slices[1]
+        );
+        assert_eq!(report.slices[2].intervals, vec![[500.0, 8000.0]]);
+    }
+
+    #[test]
+    fn narrow_pocket_and_current_point_yield_non_empty_refined_intervals() {
+        let default_input = PhysicsInputV1::default();
+        let current_rod = default_input.vehicle.front_suspension.rod_length;
+        let req_current = FeasibilityEvalRequest {
+            input: default_input.clone(),
+            parameter_ranges: vec![ParameterRangeSpecV1 {
+                path: "vehicle.frontSuspension.rodLength".to_string(),
+                min: 0.05,
+                max: 20.0,
+            }],
+        };
+        let report_current = evaluate_feasibility_and_slices(&req_current);
+        assert!(report_current.feasible);
+        let slice_cur = &report_current.slices[0];
+        assert!(
+            slice_cur
+                .intervals
+                .iter()
+                .any(|&[lo, hi]| current_rod >= lo && current_rod <= hi),
+            "slice must include feasible current point {current_rod}: {:?}",
+            slice_cur
+        );
+
+        let mut off_rod = default_input;
+        off_rod.vehicle.front_suspension.rod_length = 0.05;
+        let req_ternary = FeasibilityEvalRequest {
+            input: off_rod,
+            parameter_ranges: vec![ParameterRangeSpecV1 {
+                path: "vehicle.frontSuspension.rodLength".to_string(),
+                min: 0.05,
+                max: 20.0,
+            }],
+        };
+        let report_ternary = evaluate_feasibility_and_slices(&req_ternary);
+        assert!(!report_ternary.feasible);
+        let slice_t = &report_ternary.slices[0];
+        assert!(
+            !slice_t.intervals.is_empty() && slice_t.min_violation_margin == 0.0,
+            "ternary search finding feasible pocket must return non-empty interval: {:?}",
+            slice_t
+        );
+        let [lo, hi] = slice_t.intervals[0];
+        assert!(lo >= 0.05 && hi <= 20.0 && lo <= current_rod && current_rod <= hi);
+    }
+
+    #[test]
+    fn unknown_path_cruise_reason_unary_isolation_and_dependency_masks_work() {
+        let base = PhysicsInputV1::default();
+        let unknown_req = FeasibilityEvalRequest {
+            input: base.clone(),
+            parameter_ranges: vec![ParameterRangeSpecV1 {
+                path: "setup.doesNotExist".to_string(),
+                min: 0.0,
+                max: 10.0,
+            }],
+        };
+        let unknown_report = evaluate_feasibility_and_slices(&unknown_req);
+        assert!(unknown_report.slices[0].intervals.is_empty());
+        assert!(unknown_report.slices[0].min_violation_margin > 0.0);
+
+        let mut low_grip_cruise = base.clone();
+        low_grip_cruise.boundary.speed_kph = 260.0;
+        low_grip_cruise.boundary.target_lat_g = 0.0;
+        low_grip_cruise.boundary.surface_grip = 0.06;
+        low_grip_cruise.vehicle.max_drive_torque = 12000.0;
+        let (ok, viols) = evaluate_feasibility_only(&low_grip_cruise);
+        assert!(!ok);
+        assert!(
+            viols.iter().any(|v| v.id == "trim.cruise_traction_envelope"),
+            "expected trim.cruise_traction_envelope, got {:?}",
+            viols
+        );
+
+        let mut bad_rear_damp = base;
+        bad_rear_damp.setup.damper_rate_r = -10.0;
+        let damp_req = FeasibilityEvalRequest {
+            input: bad_rear_damp,
+            parameter_ranges: vec![
+                ParameterRangeSpecV1 {
+                    path: "setup.damperRateF".to_string(),
+                    min: 0.0,
+                    max: 8000.0,
+                },
+                ParameterRangeSpecV1 {
+                    path: "setup.damperRateR".to_string(),
+                    min: 0.0,
+                    max: 8000.0,
+                },
+            ],
+        };
+        let damp_report = evaluate_feasibility_and_slices(&damp_req);
+        assert!(!damp_report.feasible);
+        assert_eq!(damp_report.slices[0].intervals, vec![[0.0, 8000.0]]);
+        assert_eq!(damp_report.slices[1].intervals, vec![[0.0, 8000.0]]);
+
+        assert_ne!(
+            path_dependency_mask("setup.camberShimDegF") & (MASK_STATIC_EQ | MASK_TRIM),
+            0
+        );
+        assert_ne!(
+            path_dependency_mask("setup.tieRodDeltaMmF") & (MASK_STATIC_EQ | MASK_TRIM),
+            0
+        );
+        assert_ne!(
+            path_dependency_mask("vehicle.frontSuspension.lowerFrontLen") & MASK_TRIM,
+            0
+        );
     }
 }

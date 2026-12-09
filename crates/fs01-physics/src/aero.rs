@@ -95,6 +95,16 @@ impl AeroResult {
 #[must_use]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn config_from_input(input: &PhysicsInputV1, wheelbase: Scalar) -> AeroConfig {
+    config_from_axles(input, -0.5 * wheelbase, wheelbase)
+}
+
+#[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn config_from_axles(
+    input: &PhysicsInputV1,
+    rear_axle_x: Scalar,
+    wheelbase: Scalar,
+) -> AeroConfig {
     let ref_cl_a = if input.vehicle.aero_ref_cl_a.is_finite() {
         scalar::js_max(0.0, input.vehicle.aero_ref_cl_a)
     } else {
@@ -120,8 +130,8 @@ pub fn config_from_input(input: &PhysicsInputV1, wheelbase: Scalar) -> AeroConfi
         } else {
             44.0
         },
-        38.0,
-        52.0,
+        5.0,
+        95.0,
     );
     let h_cg = if input.effective_cg_height().is_finite() {
         input.effective_cg_height()
@@ -132,7 +142,11 @@ pub fn config_from_input(input: &PhysicsInputV1, wheelbase: Scalar) -> AeroConfi
     let cl_a = ref_cl_a * wing;
     let cd_a = ref_cd_a * (AERO_BASE_DRAG_SHARE + AERO_WING_DRAG_SHARE * wing);
     let front_share = aero_balance_pct / 100.0;
-    let x_cop = (front_share - 0.5) * wheelbase;
+    let x_cop = if rear_axle_x.is_finite() && (rear_axle_x + 0.5 * wheelbase).abs() > 1e-12 {
+        rear_axle_x + front_share * wheelbase
+    } else {
+        (front_share - 0.5) * wheelbase
+    };
     AeroConfig {
         enabled: true,
         rho: AERO_RHO,
@@ -238,7 +252,12 @@ pub fn evaluate_with_disturbance_into(
     };
     let balance_eff = scalar::clamp(base.aero_balance_pct + cop_delta_pct, 15.0, 85.0);
     let front_share = balance_eff / 100.0;
-    let x_cop = (front_share - 0.5) * wheelbase;
+    let rear_axle_x = base.x_cop - base.front_share * wheelbase;
+    let x_cop = if rear_axle_x.is_finite() && (rear_axle_x + 0.5 * wheelbase).abs() > 1e-12 {
+        rear_axle_x + front_share * wheelbase
+    } else {
+        (front_share - 0.5) * wheelbase
+    };
     let perturbed = AeroConfig {
         cl_a: base.cl_a * cl_scale,
         aero_level: scalar::clamp(base.aero_level * cl_scale, 0.0, 250.0),

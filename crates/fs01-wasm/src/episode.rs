@@ -20,6 +20,8 @@ use fs01_physics::{
 
 use crate::error::{validate_seed, validate_step_hz, ApiError, ApiResult};
 
+const MAX_EPISODE_JOBS: usize = 32;
+
 thread_local! {
     static EPISODE_JOBS: RefCell<Vec<(u32, Box<EpisodeJob>)>> = const { RefCell::new(Vec::new()) };
 }
@@ -77,6 +79,9 @@ pub fn create_episode_job(request_json: &str) -> ApiResult<u32> {
     let mut job_opt = Some(job);
     EPISODE_JOBS.with(|cell| {
         let mut jobs = cell.try_borrow_mut().map_err(|_| borrow_err())?;
+        if jobs.len() >= MAX_EPISODE_JOBS {
+            return Err(ApiError::msg("E_BUSY", "too many active episode jobs"));
+        }
         let mut id = allocate_job_id();
         while jobs.iter().any(|(existing, _)| *existing == id) {
             id = allocate_job_id();
@@ -247,9 +252,15 @@ pub fn export_episode_replay(request_json: &str) -> ApiResult<Vec<u8>> {
         let comp = comp_val
             .as_str()
             .ok_or_else(|| ApiError::bad_config("exportReplay.compression must be a string"))?;
-        if !matches!(comp, "none" | "gzip") {
+        if comp == "gzip" {
+            return Err(ApiError::msg(
+                "E_UNSUPPORTED",
+                "WASM replay exporter emits uncompressed FS01RPL6 containers; compress with gzip in host",
+            ));
+        }
+        if comp != "none" {
             return Err(ApiError::bad_config(
-                "exportReplay.compression must be `none` or `gzip`",
+                "exportReplay.compression must be `none`",
             ));
         }
     }
@@ -300,7 +311,7 @@ fn write_jval(w: &mut JsonWriter, v: &JVal) {
         JVal::Obj(obj) => {
             w.begin_obj();
             for (k, val) in obj {
-                w.key(k);
+                w.key_escaped(k);
                 write_jval(w, val);
             }
             w.end_obj();
@@ -341,14 +352,25 @@ fn patch_fs02_first_track_label(fs02: Vec<u8>, label: &str) -> ApiResult<Vec<u8>
     write_jval(&mut w, &meta_val);
     let patched_meta = w.finish();
     let patched_bytes = patched_meta.as_bytes();
-    let new_header_and_meta = EPISODE_BUNDLE_HEADER_BYTES + patched_bytes.len();
-    let new_payload_off = (new_header_and_meta + (EPISODE_BUNDLE_ALIGNMENT_BYTES - 1))
-        & !(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1);
+    let new_header_and_meta = EPISODE_BUNDLE_HEADER_BYTES
+        .checked_add(patched_bytes.len())
+        .ok_or_else(|| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 metadata size overflow"))?;
+    let new_payload_off = new_header_and_meta
+        .checked_add(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1)
+        .map(|n| n & !(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1))
+        .ok_or_else(|| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 payload offset overflow"))?;
+    let patched_len_u32 = u32::try_from(patched_bytes.len())
+        .map_err(|_| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 metadata exceeds u32"))?;
+    let new_payload_off_u32 = u32::try_from(new_payload_off)
+        .map_err(|_| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 payload offset exceeds u32"))?;
     let payload = &fs02[payload_off..];
-    let mut out = Vec::with_capacity(new_payload_off + payload.len());
+    let total_out_len = new_payload_off
+        .checked_add(payload.len())
+        .ok_or_else(|| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 total size overflow"))?;
+    let mut out = Vec::with_capacity(total_out_len);
     out.extend_from_slice(&fs02[0..32]);
-    out.extend_from_slice(&(patched_bytes.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(new_payload_off as u32).to_le_bytes());
+    out.extend_from_slice(&patched_len_u32.to_le_bytes());
+    out.extend_from_slice(&new_payload_off_u32.to_le_bytes());
     out.extend_from_slice(&fs02[40..48]);
     out.extend_from_slice(patched_bytes);
     out.resize(new_payload_off, 0);
@@ -647,5 +669,48 @@ mod tests {
         assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 2);
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
         assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 84);
+    }
+
+    #[test]
+    fn export_replay_rejects_gzip_and_episode_jobs_table_is_capped() {
+        let gzip_req = json!({
+            "input": {},
+            "stepHz": 500,
+            "seed": 0,
+            "format": "fs01replay",
+            "compression": "gzip"
+        })
+        .to_string();
+        assert_eq!(
+            export_episode_replay(&gzip_req).unwrap_err().code,
+            "E_UNSUPPORTED"
+        );
+
+        let job_req = json!({
+            "episodeEpoch": 1,
+            "tracks": [{ "id": "main", "label": "Main", "vehicle": {}, "setup": {} }],
+            "boundary": { "speedKph": 120.0, "targetLatG": 0.0, "slopeDeg": 0.0, "bankDeg": 0.0, "surfaceGrip": 1.4, "speedHold": true },
+            "excitation": null,
+            "stepHz": 500,
+            "seed": 0,
+            "chunkSamples": 64
+        })
+        .to_string();
+        let mut ids = Vec::new();
+        for _ in 0..MAX_EPISODE_JOBS {
+            ids.push(create_episode_job(&job_req).unwrap());
+        }
+        assert_eq!(create_episode_job(&job_req).unwrap_err().code, "E_BUSY");
+        assert!(cancel_episode_job(ids.pop().unwrap()));
+        ids.push(create_episode_job(&job_req).unwrap());
+        for id in ids {
+            assert!(cancel_episode_job(id));
+        }
+
+        let tricky = JVal::Obj(vec![("k\"1\\2\n".to_owned(), JVal::Num(7.0))]);
+        let mut w = JsonWriter::new();
+        write_jval(&mut w, &tricky);
+        let parsed = json_lite::parse(&w.finish()).unwrap();
+        assert_eq!(parsed, tricky);
     }
 }

@@ -349,6 +349,61 @@ impl ProgramRuntime {
         }
         if time >= self.active_duration_s {
             let mut out = ProgramSample::default();
+            if let (Some(map), ExcitationDomain::DistanceX) =
+                (&self.distance_map, self.program.domain)
+            {
+                if map.is_truncated() {
+                    let x_stop = map.total_distance_m;
+                    if let Some(road) = &self.program.road {
+                        let (ry, _) =
+                            map.sample_road_corners(self.active_duration_s, wheelbase, road);
+                        out.road_y = ry;
+                    }
+                    if let Some(grip) = &self.program.grip {
+                        out.grip_scale =
+                            map.sample_grip_corners(self.active_duration_s, wheelbase, grip);
+                    }
+                    if let Some(aero) = &self.program.aero {
+                        if let Some(c) = &aero.cl_scale {
+                            if c.clamp_outside.unwrap_or(false) {
+                                out.cl_scale =
+                                    c.evaluate_clamped(x_stop, CL_SCALE_MIN, CL_SCALE_MAX).y;
+                            }
+                        }
+                        if let Some(c) = &aero.cop_delta_pct {
+                            if c.clamp_outside.unwrap_or(false) {
+                                out.cop_delta_pct = c
+                                    .evaluate_clamped(x_stop, COP_DELTA_PCT_MIN, COP_DELTA_PCT_MAX)
+                                    .y;
+                            }
+                        }
+                    }
+                    if let Some(driver) = &self.program.driver {
+                        if let Some(c) = &driver.steer_deg {
+                            out.steer_deg = Some(if c.clamp_outside.unwrap_or(false) {
+                                c.evaluate_clamped(x_stop, STEER_DEG_MIN, STEER_DEG_MAX).y
+                            } else {
+                                0.0
+                            });
+                        }
+                        if let Some(c) = &driver.throttle {
+                            out.throttle = Some(if c.clamp_outside.unwrap_or(false) {
+                                c.evaluate_clamped(x_stop, 0.0, 1.0).y
+                            } else {
+                                0.0
+                            });
+                        }
+                        if let Some(c) = &driver.brake {
+                            out.brake = Some(if c.clamp_outside.unwrap_or(false) {
+                                c.evaluate_clamped(x_stop, 0.0, 1.0).y
+                            } else {
+                                0.0
+                            });
+                        }
+                    }
+                    return out;
+                }
+            }
             if let Some(road) = &self.program.road {
                 for i in 0..4 {
                     if let Some(c) = &road.corners[i] {
@@ -542,6 +597,7 @@ pub struct Sim {
     pub rack_shift: Scalar,
     pub rack_slope: Option<Scalar>,
     pub steer_applied: Scalar,
+    steer_requested: Scalar,
     pub flags: Flags,
     pub scheduler: Scheduler,
     pub previous_visual: PreviousVisual,
@@ -681,7 +737,9 @@ impl Sim {
         let q = quat_from_euler(0.0, reference.pitch, reference.roll);
         let position =
             cg_from_body_point(Vec3::new(0.0, reference.heave, 0.0), q, reference.cg_body);
-        let aero_eval = aero::config_from_input(&reference.input, reference.dims.l);
+        let aero_eval =
+            aero::config_from_axles(&reference.input, reference.dims.x_r, reference.dims.l);
+        let assembly_ok = reference.assembly_ok;
         let active_program = reference
             .input
             .excitation
@@ -709,15 +767,16 @@ impl Sim {
             corner_seed: [None; 4],
             corner_ratio: [None; 4],
             aero_eval,
-            solver_degraded: false,
-            solver_failed: false,
+            solver_degraded: !assembly_ok,
+            solver_failed: !assembly_ok,
             solver_failure_steps: 0,
             rack_shift: 0.0,
             rack_slope: None,
             steer_applied: 0.0,
+            steer_requested: 0.0,
             flags: Flags {
-                holding: true,
-                finite: true,
+                holding: assembly_ok,
+                finite: assembly_ok,
                 ..Flags::default()
             },
             scheduler: Scheduler {
@@ -763,19 +822,27 @@ impl Sim {
             0.0
         };
         let steer = scalar::clamp(base + delta, -18.0, 18.0);
-        self.steer_applied = steer;
+        self.steer_requested = steer;
         if steer.abs() < 1e-12 {
+            self.steer_applied = 0.0;
             self.rack_shift = 0.0;
             return 0.0;
         }
-        self.rack_shift = suspension::rack_for_steer(
+        let solved = suspension::rack_for_steer_on_road(
             &self.reference.suspension.corners,
             self.reference_point(),
             self.state.quaternion,
             steer * DEG,
             None,
             None,
+            [0.0, 0.0],
         );
+        self.rack_shift = solved.shift;
+        self.steer_applied = if solved.saturated {
+            solved.achieved_rad * RAD
+        } else {
+            steer
+        };
         self.rack_shift
     }
 
@@ -1063,6 +1130,7 @@ impl Sim {
         self.tire_state.sigma_y = if is_static { [0.0; 4] } else { x0.sigma_y };
         self.rack_shift = if is_static { 0.0 } else { u0.rack_shift };
         self.steer_applied = if is_static { 0.0 } else { u0.steer_deg };
+        self.steer_requested = self.steer_applied;
         self.corner_seed = [None; 4];
         self.corner_ratio = [None; 4];
         self.rack_slope = None;
@@ -2464,17 +2532,19 @@ impl Sim {
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn apply_dynamic_steer(&mut self, steer_delta_deg: Scalar) {
+    fn apply_dynamic_steer(&mut self, steer_delta_deg: Scalar, front_road_y: [Scalar; 2]) {
         let base = self.trim.map_or(0.0, |trim| trim.base_steer_deg);
         let target = scalar::clamp(base + steer_delta_deg, -18.0, 18.0);
-        let previous = if self.steer_applied.is_finite() {
-            self.steer_applied
+        let previous = if self.steer_requested.is_finite() {
+            self.steer_requested
         } else {
             0.0
         };
-        if (target - previous).abs() > 1e-6 {
+        let road_non_flat = front_road_y[0].abs() > 1e-9 || front_road_y[1].abs() > 1e-9;
+        if (target - previous).abs() > 1e-6 || (road_non_flat && target.abs() >= 1e-9) {
             if target.abs() < 1e-9 {
                 self.rack_shift = 0.0;
+                self.steer_applied = 0.0;
             } else {
                 let prev_rack = if self.rack_shift.is_finite() {
                     self.rack_shift
@@ -2490,47 +2560,62 @@ impl Sim {
                     -0.06,
                     0.06,
                 );
-                let next = suspension::rack_for_steer(
+                let solved = suspension::rack_for_steer_on_road(
                     &self.reference.suspension.corners,
                     self.reference_point(),
                     self.state.quaternion,
                     target * DEG,
                     Some(hint),
                     Some(&self.corner_seed),
+                    front_road_y,
                 );
+                let next = solved.shift;
                 let delta_steer = (target - previous) * DEG;
-                if delta_steer.abs() > 1e-6 {
+                if !solved.saturated && delta_steer.abs() > 1e-6 {
                     let estimate = (next - prev_rack) / delta_steer;
                     if estimate.is_finite() && estimate > 0.03 && estimate < 0.35 {
                         self.rack_slope = Some(estimate);
                     }
                 }
                 self.rack_shift = next;
+                self.steer_applied = if solved.saturated {
+                    solved.achieved_rad * RAD
+                } else {
+                    target
+                };
             }
-            self.steer_applied = target;
+            self.steer_requested = target;
         }
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     fn run_maneuver_prepass(&mut self) {
+        let mut front_road_y = [0.0; 2];
+        let prog_sample = self
+            .program
+            .as_ref()
+            .map(|runtime| runtime.evaluate(self.time, self.reference.dims.l));
+        if let Some(ps) = prog_sample {
+            front_road_y[0] += ps.road_y[0];
+            front_road_y[1] += ps.road_y[1];
+        }
         if let Some(ov) = self.step_override {
+            front_road_y[0] += ov.road_y[0];
+            front_road_y[1] += ov.road_y[1];
             if ov.maneuver_active && !ov.speed_hold.unwrap_or(false) {
                 self.maneuver_altered_speed = true;
             }
             if let Some(steer_deg) = ov.steer_deg.filter(|v| v.is_finite()) {
-                self.apply_dynamic_steer(steer_deg);
+                self.apply_dynamic_steer(steer_deg, front_road_y);
             }
         }
-        let prog_steer = self.program.as_ref().map(|runtime| {
-            let ps = runtime.evaluate(self.time, self.reference.dims.l);
-            (ps.steer_deg, ps.throttle.is_some() || ps.brake.is_some())
-        });
-        if let Some((steer_opt, altered)) = prog_steer {
+        if let Some(ps) = prog_sample {
+            let altered = ps.throttle.is_some() || ps.brake.is_some();
             if altered && !effective_speed_hold(&self.reference.input.boundary) {
                 self.maneuver_altered_speed = true;
             }
-            if let Some(steer_deg) = steer_opt.filter(|v| v.is_finite()) {
-                self.apply_dynamic_steer(steer_deg);
+            if let Some(steer_deg) = ps.steer_deg.filter(|v| v.is_finite()) {
+                self.apply_dynamic_steer(steer_deg, front_road_y);
             }
         }
     }
@@ -3019,7 +3104,7 @@ impl Sim {
         let delta_velocity = omega.cross(delta_arm);
         self.state.position = point.add(new_arm);
         self.state.velocity = self.state.velocity.add(delta_velocity);
-        self.aero_eval = aero::config_from_input(&next.input, next.dims.l);
+        self.aero_eval = aero::config_from_axles(&next.input, next.dims.x_r, next.dims.l);
         self.reference = next;
         let trim_stale = if self.trim.is_some() {
             let old = &previous.input;
@@ -3035,6 +3120,7 @@ impl Sim {
                 || !equal(old.total_mass(), new.total_mass())
                 || !equal(old.setup.front_weight_pct, new.setup.front_weight_pct)
                 || !equal(old.effective_cg_height(), new.effective_cg_height())
+                || !equal(old.effective_cg_x_delta(), new.effective_cg_x_delta())
                 || !equal(old.setup.cg_lateral, new.setup.cg_lateral)
                 || !equal(old.boundary.slope_deg, new.boundary.slope_deg)
                 || !equal(old.boundary.bank_deg, new.boundary.bank_deg)
@@ -3098,6 +3184,83 @@ mod dynamics_tests {
         input.boundary.speed_kph = 180.0;
         input.boundary.speed_hold = true;
         input
+    }
+
+    #[test]
+    fn distance_x_early_stop_latches_road_at_x_stop_and_zeroes_non_held_controls() {
+        use crate::curve::{
+            CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1,
+            ExcitationDomain, ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1,
+            WheelDispatchMode,
+        };
+        let mut input = PhysicsInputV1::default();
+        input.boundary.speed_kph = 72.0;
+        input.boundary.speed_hold = false;
+
+        let seg_lin = CurveSegmentV1 {
+            kind: CurveSegmentKind::Linear,
+            amplitude: None,
+            cycles: None,
+            freq_start: None,
+            freq_end: None,
+        };
+        let road_curve = PiecewiseCurveV1 {
+            keyframes: alloc::vec![
+                CurveKeyframeV1 { x: 0.0, y: 15.0 },
+                CurveKeyframeV1 { x: 30.0, y: 15.0 },
+                CurveKeyframeV1 { x: 80.0, y: 50.0 },
+                CurveKeyframeV1 { x: 100.0, y: 50.0 },
+            ],
+            segments: alloc::vec![seg_lin, seg_lin, seg_lin],
+            clamp_outside: Some(true),
+        };
+        let brake_curve = PiecewiseCurveV1 {
+            keyframes: alloc::vec![
+                CurveKeyframeV1 { x: 0.0, y: 1.0 },
+                CurveKeyframeV1 { x: 100.0, y: 1.0 },
+            ],
+            segments: alloc::vec![seg_lin],
+            clamp_outside: Some(false),
+        };
+        let steer_curve = PiecewiseCurveV1 {
+            keyframes: alloc::vec![
+                CurveKeyframeV1 { x: 0.0, y: 5.0 },
+                CurveKeyframeV1 { x: 100.0, y: 5.0 },
+            ],
+            segments: alloc::vec![seg_lin],
+            clamp_outside: Some(false),
+        };
+        let program = Arc::new(ExcitationFunctionsV1 {
+            domain: ExcitationDomain::DistanceX,
+            span: 100.0,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [
+                    Some(road_curve.clone()),
+                    Some(road_curve.clone()),
+                    Some(road_curve.clone()),
+                    Some(road_curve),
+                ],
+            }),
+            grip: None,
+            aero: None,
+            driver: Some(DriverInputChannelV1 {
+                steer_deg: Some(steer_curve),
+                throttle: None,
+                brake: Some(brake_curve),
+            }),
+        });
+        let runtime = ProgramRuntime::new(program, &input);
+        assert!(runtime.truncated_by_stop());
+        let map = runtime.distance_map.as_ref().expect("distance map");
+        assert!(map.total_distance_m < 30.0);
+
+        let after_stop = runtime.evaluate(runtime.active_duration_s + 0.5, 3.4);
+        assert!((after_stop.road_y[0] - 0.015).abs() < 1e-6);
+        assert!((after_stop.road_y[1] - 0.015).abs() < 1e-6);
+        assert_eq!(after_stop.road_vel_y, [0.0; 4]);
+        assert_eq!(after_stop.brake, Some(0.0));
+        assert_eq!(after_stop.steer_deg, Some(0.0));
     }
 
     #[test]

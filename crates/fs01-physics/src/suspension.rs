@@ -113,6 +113,7 @@ pub struct DerivedAxleAssemblyPose {
     pub tie_rod_ball_joint_chassis: Vec3,
     pub rod_outer_mount_chassis: Vec3,
     pub upright_quat: Quat,
+    pub wheel_quat: Quat,
     pub static_camber_deg: Scalar,
     pub static_toe_deg: Scalar,
 }
@@ -438,7 +439,7 @@ pub fn derive_axle_assembly_pose(
             ],
         ];
         let base_quat = quat_from_rotation_matrix(r_mat);
-        let upright_quat = if camber_shim_deg.is_finite() && camber_shim_deg != 0.0 {
+        let wheel_quat = if camber_shim_deg.is_finite() && camber_shim_deg != 0.0 {
             base_quat.multiply(Quat::from_axis_angle(
                 Vec3::new(1.0, 0.0, 0.0),
                 camber_shim_deg * DEG,
@@ -446,8 +447,10 @@ pub fn derive_axle_assembly_pose(
         } else {
             base_quat
         };
-        let wheel_axis = Vec3::new(0.0, 0.0, 1.0).apply_quat(upright_quat);
+        let base_wheel_axis = Vec3::new(0.0, 0.0, 1.0).apply_quat(base_quat);
+        let wheel_axis = Vec3::new(0.0, 0.0, 1.0).apply_quat(wheel_quat);
         if scalar::js_hypot3(f[0], f[1], f[2]) < 1e-9
+            && base_wheel_axis.z > 0.5
             && wheel_axis.z > 0.5
             && hub.z > circle_l.center.z
         {
@@ -465,7 +468,8 @@ pub fn derive_axle_assembly_pose(
                 upper_ball_joint_chassis: bu,
                 tie_rod_ball_joint_chassis: bt,
                 rod_outer_mount_chassis,
-                upright_quat,
+                upright_quat: base_quat,
+                wheel_quat,
                 static_camber_deg,
                 static_toe_deg,
             });
@@ -560,7 +564,10 @@ pub(crate) fn solve_nominal_rocker_angle(
     push_arm: Vec3,
     push_point: Vec3,
     rod_length: Scalar,
-) -> Scalar {
+) -> Option<Scalar> {
+    if !rod_length.is_finite() || rod_length <= 0.0 {
+        return None;
+    }
     let rho = scalar::js_hypot2(push_arm.x, push_arm.y);
     let phi = scalar::atan2(push_arm.y, push_arm.x);
     let ux = push_point.x - pivot.x;
@@ -568,12 +575,12 @@ pub(crate) fn solve_nominal_rocker_angle(
     let uz = push_point.z - (pivot.z + push_arm.z);
     let a = scalar::js_hypot2(ux, uy);
     let d2 = rod_length * rod_length - uz * uz;
-    if a < 1e-12 || rho < 1e-12 || d2 < 0.0 {
-        return 0.0;
+    if !a.is_finite() || !rho.is_finite() || a < 1e-12 || rho < 1e-12 || d2 < 0.0 {
+        return None;
     }
     let c = (rho * rho + a * a - d2) / (2.0 * rho * a);
     if !c.is_finite() || c.abs() > 1.0 + 1e-9 {
-        return 0.0;
+        return None;
     }
     let alpha = scalar::atan2(uy, ux);
     let base = alpha - phi;
@@ -585,10 +592,13 @@ pub(crate) fn solve_nominal_rocker_angle(
     } else {
         unwrap_near(c1, 0.0)
     };
+    if !angle.is_finite() {
+        return None;
+    }
     if angle.abs() < 1e-12 {
-        0.0
+        Some(0.0)
     } else {
-        angle
+        Some(angle)
     }
 }
 
@@ -605,12 +615,14 @@ fn rocker_point(rocker: &Rocker, arm: Vec3, angle: Scalar) -> Vec3 {
 fn make_design_with_overrides(
     corner: &CornerGeometry,
     actuation_mode: ActuationMode,
+    linkage_quat_override: Option<Quat>,
     rod_length_override: Option<(Scalar, Scalar)>,
     tie_length_override: Option<Scalar>,
 ) -> CornerDesign {
     let quat = corner.rest_quat;
+    let linkage_quat = linkage_quat_override.unwrap_or(quat);
     let center = corner.rest_center;
-    let to_body = |local: Vec3| local.apply_quat(quat).add(center);
+    let to_body = |local: Vec3| local.apply_quat(linkage_quat).add(center);
     let anchor = &corner.anchors;
     let bl0 = to_body(corner.local.lower);
     let bu0 = to_body(corner.local.upper);
@@ -717,7 +729,7 @@ pub fn suspension_build_from_spec(
     setup: &SetupV1,
 ) -> Option<(SuspensionGeometry, DerivedVehicleDimensions)> {
     let derived = derive_vehicle_dimensions_with_setup(vehicle, setup)?;
-    let corners = core::array::from_fn(|i| {
+    let build_corner = |i: usize| -> Option<CornerGeometry> {
         let front = i < 2;
         let z_sign = if i % 2 == 0 { -1.0 } else { 1.0 };
         let axle = if front {
@@ -805,16 +817,19 @@ pub fn suspension_build_from_spec(
             pose.hub_center.y,
             z_sign * pose.hub_center.z,
         );
-        let q = pose.upright_quat;
-        let rest_quat = if z_sign < 0.0 {
-            Quat::new(q.w, -q.x, -q.y, q.z)
-        } else {
-            q
+        let mirror_q = |q: Quat| {
+            if z_sign < 0.0 {
+                Quat::new(q.w, -q.x, -q.y, q.z)
+            } else {
+                q
+            }
         };
-        let p0_body = local.push.apply_quat(rest_quat).add(rest_center);
+        let linkage_quat = mirror_q(pose.upright_quat);
+        let rest_quat = mirror_q(pose.wheel_quat);
+        let p0_body = local.push.apply_quat(linkage_quat).add(rest_center);
         let push_arm = Vec3::new(tmpl.push_arm[0], tmpl.push_arm[1], tmpl.push_arm[2]);
         let base_angle =
-            solve_nominal_rocker_angle(body.rocker, push_arm, p0_body, axle.rod_length);
+            solve_nominal_rocker_angle(body.rocker, push_arm, p0_body, axle.rod_length)?;
         let rocker = Rocker {
             pivot: body.rocker,
             push_arm,
@@ -829,8 +844,15 @@ pub fn suspension_build_from_spec(
             z: rest_center.z,
             z_sign,
         };
-        let eff_rod_len = scalar::js_max(1e-4, axle.rod_length + rod_delta_m);
-        let eff_tie_len = scalar::js_max(1e-4, axle.tie_rod_len + tie_delta_m);
+        let eff_rod_len = axle.rod_length + rod_delta_m;
+        let eff_tie_len = axle.tie_rod_len + tie_delta_m;
+        if !eff_rod_len.is_finite()
+            || eff_rod_len <= 1e-4
+            || !eff_tie_len.is_finite()
+            || eff_tie_len <= 1e-4
+        {
+            return None;
+        }
         let mut corner = CornerGeometry {
             index: i,
             front,
@@ -848,11 +870,18 @@ pub fn suspension_build_from_spec(
         corner.design = make_design_with_overrides(
             &corner,
             axle.cartridge.actuation_mode,
+            Some(linkage_quat),
             Some((eff_rod_len, axle.rod_length)),
             Some(eff_tie_len),
         );
-        corner
-    });
+        Some(corner)
+    };
+    let corners = [
+        build_corner(0)?,
+        build_corner(1)?,
+        build_corner(2)?,
+        build_corner(3)?,
+    ];
     #[cfg(not(target_arch = "wasm32"))]
     let soa = CornersSoa4::from_corners(&corners);
     #[cfg(not(target_arch = "wasm32"))]
@@ -941,12 +970,69 @@ pub fn suspension_build(dims: &Dims, wheels: &[Wheel; 4]) -> SuspensionGeometry 
             rocker,
             rest_center,
             rest_quat,
-            static_camber_rad: camber,
+            static_camber_rad: -(if front { 1.15 } else { 0.8 }) * DEG,
             static_toe_rad: 0.0,
             design: empty_design(rest_quat, actuation_mode),
         };
-        corner.design = make_design_with_overrides(&corner, actuation_mode, None, None);
+        corner.design = make_design_with_overrides(&corner, actuation_mode, None, None, None);
         corner
+    });
+    #[cfg(not(target_arch = "wasm32"))]
+    let soa = CornersSoa4::from_corners(&corners);
+    #[cfg(not(target_arch = "wasm32"))]
+    return SuspensionGeometry { corners, soa };
+    #[cfg(target_arch = "wasm32")]
+    SuspensionGeometry { corners }
+}
+
+pub(crate) fn empty_suspension_geometry() -> SuspensionGeometry {
+    let corners = core::array::from_fn(|i| {
+        let front = i < 2;
+        let z_sign = if i % 2 == 0 { -1.0 } else { 1.0 };
+        let actuation_mode = if front {
+            ActuationMode::Pushrod
+        } else {
+            ActuationMode::Pullrod
+        };
+        CornerGeometry {
+            index: i,
+            front,
+            z_sign,
+            wheel: Wheel {
+                index: i,
+                front,
+                x: 0.0,
+                z: 0.0,
+                z_sign,
+            },
+            anchors: Anchors {
+                lower_front: Vec3::zero(),
+                lower_rear: Vec3::zero(),
+                upper_front: Vec3::zero(),
+                upper_rear: Vec3::zero(),
+                track: Vec3::zero(),
+                rocker: Vec3::zero(),
+                damper: Vec3::zero(),
+            },
+            local: WheelLocal {
+                lower: Vec3::zero(),
+                upper: Vec3::zero(),
+                track: Vec3::zero(),
+                push: Vec3::zero(),
+            },
+            rocker: Rocker {
+                pivot: Vec3::zero(),
+                push_arm: Vec3::zero(),
+                damper_arm: Vec3::zero(),
+                arb_arm: Vec3::zero(),
+                base_angle: 0.0,
+            },
+            rest_center: Vec3::zero(),
+            rest_quat: Quat::identity(),
+            static_camber_rad: 0.0,
+            static_toe_rad: 0.0,
+            design: empty_design(Quat::identity(), actuation_mode),
+        }
     });
     #[cfg(not(target_arch = "wasm32"))]
     let soa = CornersSoa4::from_corners(&corners);
@@ -2137,20 +2223,29 @@ pub const SUSP_RACK_SCAN_STEPS: usize = 24;
 pub const SUSP_RACK_BISECT_ROUNDS: usize = 42;
 pub const SUSP_RACK_SHIFT_EPS: Scalar = 1e-10;
 
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RackSteerResult {
+    pub shift: Scalar,
+    pub achieved_rad: Scalar,
+    pub saturated: bool,
+}
+
 fn rack_mean_at(
     fronts: &[&CornerGeometry],
     body_pos: Vec3,
     body_quat: Quat,
     shift: Scalar,
     seeds: Option<&[Option<CornerSeed>; 4]>,
+    front_road_y: [Scalar; 2],
 ) -> Scalar {
     let nb = body_normal(body_quat);
     let mut eval = EvalState::new();
     let mut jacobian = Mat3::new([[0.0; 3]; 3]);
     let mut kinematics = JacobianKinematics::default();
     let mut sum = 0.0;
-    for corner in fronts {
+    for (slot, corner) in fronts.iter().enumerate() {
         let seed = seeds.and_then(|rows| rows[corner.index]);
+        let road_y = front_road_y.get(slot).copied().unwrap_or(0.0);
         let raw = solve_raw_into(
             corner,
             body_pos,
@@ -2159,7 +2254,7 @@ fn rack_mean_at(
             shift,
             seed,
             seed.is_none(),
-            0.0,
+            road_y,
             &mut eval,
             &mut jacobian,
             &mut kinematics,
@@ -2194,8 +2289,33 @@ pub fn rack_for_steer(
     hint_shift: Option<Scalar>,
     hint_seeds: Option<&[Option<CornerSeed>; 4]>,
 ) -> Scalar {
+    rack_for_steer_on_road(
+        corners,
+        body_pos,
+        body_quat,
+        steer_rad,
+        hint_shift,
+        hint_seeds,
+        [0.0, 0.0],
+    )
+    .shift
+}
+
+pub fn rack_for_steer_on_road(
+    corners: &[CornerGeometry; 4],
+    body_pos: Vec3,
+    body_quat: Quat,
+    steer_rad: Scalar,
+    hint_shift: Option<Scalar>,
+    hint_seeds: Option<&[Option<CornerSeed>; 4]>,
+    front_road_y: [Scalar; 2],
+) -> RackSteerResult {
     if corners.iter().filter(|corner| corner.front).count() == 0 {
-        return 0.0;
+        return RackSteerResult {
+            shift: 0.0,
+            achieved_rad: 0.0,
+            saturated: false,
+        };
     }
     let fronts = [&corners[0], &corners[1]];
     let target = if steer_rad.is_finite() {
@@ -2211,10 +2331,14 @@ pub fn rack_for_steer(
         const WARM_TOL_RAD: Scalar = 1e-7;
         const WARM_MAX_JUMP: Scalar = 0.015;
         let mut s0 = hint;
-        let mut a0 = rack_mean_at(&fronts, body_pos, body_quat, s0, hint_seeds);
+        let mut a0 = rack_mean_at(&fronts, body_pos, body_quat, s0, hint_seeds, front_road_y);
         if a0.is_finite() {
             if (a0 - target).abs() <= WARM_TOL_RAD {
-                return s0;
+                return RackSteerResult {
+                    shift: s0,
+                    achieved_rad: a0,
+                    saturated: false,
+                };
             }
             let mut s1 = scalar::clamp(
                 s0 + (target - a0) * NOMINAL_SLOPE,
@@ -2229,13 +2353,18 @@ pub fn rack_for_steer(
                 );
             }
             if (s1 - hint).abs() <= WARM_MAX_JUMP {
-                let mut a1 = rack_mean_at(&fronts, body_pos, body_quat, s1, hint_seeds);
+                let mut a1 =
+                    rack_mean_at(&fronts, body_pos, body_quat, s1, hint_seeds, front_road_y);
                 for _ in 0..5 {
                     if !a1.is_finite() {
                         break;
                     }
                     if (a1 - target).abs() <= WARM_TOL_RAD {
-                        return s1;
+                        return RackSteerResult {
+                            shift: s1,
+                            achieved_rad: a1,
+                            saturated: false,
+                        };
                     }
                     let da = a1 - a0;
                     let ds = s1 - s0;
@@ -2257,14 +2386,22 @@ pub fn rack_for_steer(
                     s1 = s2;
                     if (s1 - s0).abs() <= SUSP_RACK_SHIFT_EPS {
                         if (a1 - target).abs() <= WARM_TOL_RAD {
-                            return s1;
+                            return RackSteerResult {
+                                shift: s1,
+                                achieved_rad: a1,
+                                saturated: false,
+                            };
                         }
                         break;
                     }
-                    a1 = rack_mean_at(&fronts, body_pos, body_quat, s1, hint_seeds);
+                    a1 = rack_mean_at(&fronts, body_pos, body_quat, s1, hint_seeds, front_road_y);
                 }
                 if a1.is_finite() && (a1 - target).abs() <= WARM_TOL_RAD {
-                    return s1;
+                    return RackSteerResult {
+                        shift: s1,
+                        achieved_rad: a1,
+                        saturated: false,
+                    };
                 }
             }
         }
@@ -2284,7 +2421,7 @@ pub fn rack_for_steer(
     let mut max_sample: Option<RackSample> = None;
     for index in 0..=SUSP_RACK_SCAN_STEPS {
         let shift = -SUSP_RACK_SCAN_RANGE + index as Scalar * step;
-        let angle = rack_mean_at(&fronts, body_pos, body_quat, shift, None);
+        let angle = rack_mean_at(&fronts, body_pos, body_quat, shift, None, front_road_y);
         if !angle.is_finite() {
             continue;
         }
@@ -2315,7 +2452,11 @@ pub fn rack_for_steer(
         previous = Some(sample);
     }
     if sample_count == 0 {
-        return 0.0;
+        return RackSteerResult {
+            shift: 0.0,
+            achieved_rad: 0.0,
+            saturated: true,
+        };
     }
     let empty_bracket = RackBracket {
         lo: empty,
@@ -2331,10 +2472,18 @@ pub fn rack_for_steer(
         let da = a.angle - target;
         let db = b.angle - target;
         if da == 0.0 {
-            return a.shift;
+            return RackSteerResult {
+                shift: a.shift,
+                achieved_rad: a.angle,
+                saturated: false,
+            };
         }
         if db == 0.0 {
-            return b.shift;
+            return RackSteerResult {
+                shift: b.shift,
+                achieved_rad: b.angle,
+                saturated: false,
+            };
         }
         if da * db < 0.0 {
             let slope = (b.angle - a.angle) / (b.shift - a.shift);
@@ -2358,12 +2507,24 @@ pub fn rack_for_steer(
         let min = min_sample.expect("nonempty samples have a minimum");
         let max = max_sample.expect("nonempty samples have a maximum");
         if target <= min.angle {
-            return min.shift;
+            return RackSteerResult {
+                shift: min.shift,
+                achieved_rad: min.angle,
+                saturated: true,
+            };
         }
         if target >= max.angle {
-            return max.shift;
+            return RackSteerResult {
+                shift: max.shift,
+                achieved_rad: max.angle,
+                saturated: true,
+            };
         }
-        return 0.0;
+        return RackSteerResult {
+            shift: 0.0,
+            achieved_rad: 0.0,
+            saturated: true,
+        };
     }
     let mut bracket_index = 0;
     if !monotonic {
@@ -2381,15 +2542,17 @@ pub fn rack_for_steer(
     let mut lo = bracket.lo.shift;
     let mut hi = bracket.hi.shift;
     let mut lo_angle = bracket.lo.angle;
+    let mut last_angle = lo_angle;
     for _ in 0..SUSP_RACK_BISECT_ROUNDS {
         if hi - lo <= SUSP_RACK_SHIFT_EPS {
             break;
         }
         let mid = 0.5 * (lo + hi);
-        let angle = rack_mean_at(&fronts, body_pos, body_quat, mid, None);
+        let angle = rack_mean_at(&fronts, body_pos, body_quat, mid, None, front_road_y);
         if !angle.is_finite() {
             break;
         }
+        last_angle = angle;
         if (angle - target) * (lo_angle - target) > 0.0 {
             lo = mid;
             lo_angle = angle;
@@ -2397,7 +2560,11 @@ pub fn rack_for_steer(
             hi = mid;
         }
     }
-    0.5 * (lo + hi)
+    RackSteerResult {
+        shift: 0.5 * (lo + hi),
+        achieved_rad: last_angle,
+        saturated: false,
+    }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
@@ -2432,7 +2599,7 @@ pub fn torsion_virtual_work_torque(
             };
         }
     }
-    let safe = scalar::js_max(d_theta_dy, 1e-3);
+    let safe = scalar::js_max(d_theta_dy.abs(), 1e-3);
     VirtualWorkTorque {
         total: clean_torque(scalar::js_max(0.0, spring_force) / safe),
         delta: clean_torque((spring_force - base_load) / safe),
@@ -4141,5 +4308,194 @@ mod r1_2_tests {
             }
         }
         assert!(checked >= 200, "expected >= 200 converged poses, got {checked}");
+    }
+
+    #[test]
+    fn camber_shim_preserves_arm_lengths_tie_closure_and_rod_mount() {
+        let base_v = VehicleSpecV1::f1_2026_default();
+        let base_s = SetupV1::f1_2026_default();
+        let (base_susp, _) = suspension_build_from_spec(&base_v, &base_s).expect("base build");
+
+        let mut shimmed_s = base_s;
+        shimmed_s.camber_shim_deg_f = -2.5;
+        shimmed_s.camber_shim_deg_r = 1.5;
+        let (susp, derived) = suspension_build_from_spec(&base_v, &shimmed_s).expect("shimmed build");
+
+        for i in 0..4 {
+            let c = &susp.corners[i];
+            let axle = if c.front {
+                &base_v.front_suspension
+            } else {
+                &base_v.rear_suspension
+            };
+            let pose = if c.front {
+                &derived.front_pose
+            } else {
+                &derived.rear_pose
+            };
+            let bl0 = c.design.axis_l_point.add(c.design.bl_off_l);
+            let bu0 = c.design.axis_u_point.add(c.design.bu_off_u);
+            let t0 = bl0.add(c.design.t_off_bl);
+            let p0 = bl0.add(c.design.p_off_bl);
+            assert!((bl0.distance_to(c.anchors.lower_front) - axle.lower_front_len).abs() < 1e-11);
+            assert!((bl0.distance_to(c.anchors.lower_rear) - axle.lower_rear_len).abs() < 1e-11);
+            assert!((bu0.distance_to(c.anchors.upper_front) - axle.upper_front_len).abs() < 1e-11);
+            assert!((bu0.distance_to(c.anchors.upper_rear) - axle.upper_rear_len).abs() < 1e-11);
+            assert!((t0.distance_to(c.anchors.track) - c.design.tie0).abs() < 1e-11);
+            let expected_p0 = Vec3::new(
+                pose.rod_outer_mount_chassis.x,
+                pose.rod_outer_mount_chassis.y,
+                c.z_sign * pose.rod_outer_mount_chassis.z,
+            );
+            assert!(p0.distance_to(expected_p0) < 1e-11);
+            let ev0 = eval_into(c, Vec3::zero(), Quat::identity(), 0.0, 0.0, 0.0, 0.0, 0.0);
+            assert!(ev0.f0.abs() < 1e-11);
+            assert!(ev0.f1.abs() < 1e-11);
+            assert!((wheel_steer(c.rest_quat) - wheel_steer(base_susp.corners[i].rest_quat)).abs() < 1e-11);
+        }
+        assert!((susp.corners[0].static_camber_rad - base_susp.corners[0].static_camber_rad - (-2.5 * DEG)).abs() < 1e-9);
+        assert!((susp.corners[2].static_camber_rad - base_susp.corners[2].static_camber_rad - (1.5 * DEG)).abs() < 1e-9);
+    }
+
+    #[test]
+    fn all_four_actuation_modes_have_positive_motion_ratio_and_feasible_travel() {
+        let base = PhysicsInputV1::default();
+        let modes = [
+            (ActuationMode::Pushrod, ActuationMode::Pullrod, false),
+            (ActuationMode::Pullrod, ActuationMode::Pullrod, false),
+            (ActuationMode::Pushrod, ActuationMode::Pushrod, false),
+            (ActuationMode::Pullrod, ActuationMode::Pushrod, false),
+            (ActuationMode::Pullrod, ActuationMode::Pushrod, true),
+        ];
+        for (front_mode, rear_mode, flip_mounts) in modes {
+            let mut input = base.clone();
+            input.vehicle.front_suspension.cartridge.actuation_mode = front_mode;
+            input.vehicle.rear_suspension.cartridge.actuation_mode = rear_mode;
+            if flip_mounts {
+                input.vehicle.front_suspension.cartridge.box_y = 0.22;
+                input.vehicle.front_suspension.rod_outer_mount[1] = 0.175;
+                let fp = derive_axle_assembly_pose(
+                    &input.vehicle.front_suspension,
+                    input.vehicle.wheel_radius,
+                    0.0,
+                    0.0,
+                )
+                .expect("front pose");
+                let ft = inboard_cartridge_template(true, front_mode);
+                let fpiv = Vec3::new(
+                    input.vehicle.front_suspension.cartridge.box_x + ft.push_arm[0],
+                    input.vehicle.front_suspension.cartridge.box_y + ft.push_arm[1],
+                    input.vehicle.front_suspension.cartridge.box_z + ft.push_arm[2],
+                );
+                input.vehicle.front_suspension.rod_length =
+                    fpiv.distance_to(fp.rod_outer_mount_chassis);
+
+                input.vehicle.rear_suspension.cartridge.box_y = 0.425;
+                input.vehicle.rear_suspension.rod_outer_mount[1] = -0.212;
+                let rp = derive_axle_assembly_pose(
+                    &input.vehicle.rear_suspension,
+                    input.vehicle.wheel_radius,
+                    0.0,
+                    0.0,
+                )
+                .expect("rear pose");
+                let rt = inboard_cartridge_template(false, rear_mode);
+                let rpiv = Vec3::new(
+                    input.vehicle.rear_suspension.cartridge.box_x + rt.push_arm[0],
+                    input.vehicle.rear_suspension.cartridge.box_y + rt.push_arm[1],
+                    input.vehicle.rear_suspension.cartridge.box_z + rt.push_arm[2],
+                );
+                input.vehicle.rear_suspension.rod_length =
+                    rpiv.distance_to(rp.rod_outer_mount_chassis);
+            }
+            let (susp, _) =
+                suspension_build_from_spec(&input.vehicle, &input.setup).expect("build spec");
+            for &h in &[-0.045, -0.022, 0.0, 0.022, 0.045] {
+                for corner in &susp.corners {
+                    let sol = solve_corner(
+                        corner,
+                        Vec3::new(0.0, h, 0.0),
+                        Quat::identity(),
+                        0.0,
+                        None,
+                        true,
+                        0.0,
+                    );
+                    assert!(
+                        sol.ok && sol.motion_ratio_ok,
+                        "mode=({front_mode:?},{rear_mode:?},flip={flip_mounts}) corner={} h={h} mr={:?}",
+                        corner.index,
+                        sol.motion_ratio
+                    );
+                    let mr = sol.motion_ratio.unwrap();
+                    assert!(mr > SUSP_RATIO_MIN && mr < SUSP_RATIO_MAX);
+                }
+            }
+            let (feasible, viols) = crate::feasibility::evaluate_feasibility_only(&input);
+            assert!(
+                feasible,
+                "mode=({front_mode:?},{rear_mode:?},flip={flip_mounts}) violations={viols:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn suspension_build_from_spec_and_rocker_angle_handle_degeneracy_explicitly() {
+        let v = VehicleSpecV1::f1_2026_default();
+        let s = SetupV1::f1_2026_default();
+        let (susp, derived) = suspension_build_from_spec(&v, &s).expect("valid default build");
+        assert!((derived.wheelbase - 3.40).abs() < 1e-6);
+        assert!((derived.track_front - 1.60).abs() < 1e-4);
+        assert!(susp.corners[0].static_camber_rad < 0.0 && susp.corners[1].static_camber_rad < 0.0);
+
+        assert!(solve_nominal_rocker_angle(Vec3::zero(), Vec3::zero(), Vec3::new(1.0, 0.0, 0.0), 1.0).is_none());
+        assert!(solve_nominal_rocker_angle(Vec3::zero(), Vec3::new(0.02, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 0.1).is_none());
+        assert!(solve_nominal_rocker_angle(Vec3::zero(), Vec3::new(0.02, 0.0, 0.0), Vec3::new(1.0, 0.0, 0.0), 0.0).is_none());
+
+        let mut bad_rod = v;
+        bad_rod.front_suspension.rod_length = 0.2;
+        assert!(suspension_build_from_spec(&bad_rod, &s).is_none());
+
+        let mut bad_wb = v;
+        bad_wb.front_suspension.lower_front_len = 0.05;
+        assert!(suspension_build_from_spec(&bad_wb, &s).is_none());
+    }
+
+    #[test]
+    fn rack_calibration_respects_road_height_and_reports_saturation() {
+        let model = reference();
+        let corners = &model.suspension.corners;
+        let flat = rack_for_steer_on_road(
+            corners,
+            Vec3::zero(),
+            Quat::identity(),
+            0.12,
+            None,
+            None,
+            [0.0, 0.0],
+        );
+        let bumpy = rack_for_steer_on_road(
+            corners,
+            Vec3::zero(),
+            Quat::identity(),
+            0.12,
+            None,
+            None,
+            [0.035, -0.025],
+        );
+        assert!(!flat.saturated);
+        assert!((flat.shift - bumpy.shift).abs() > 1e-6);
+
+        let sat = rack_for_steer_on_road(
+            corners,
+            Vec3::zero(),
+            Quat::identity(),
+            0.9,
+            None,
+            None,
+            [0.0, 0.0],
+        );
+        assert!(sat.saturated);
+        assert!(sat.achieved_rad.abs() < 0.9);
     }
 }

@@ -76,7 +76,7 @@ pub fn compute_torques(params: &TorqueParams) -> TorqueResult {
         14000.0
     };
     let brake_bias = if params.brake_bias.is_finite() {
-        scalar::clamp(params.brake_bias, 48.0, 68.0)
+        scalar::clamp(params.brake_bias, 0.0, 100.0)
     } else {
         56.0
     };

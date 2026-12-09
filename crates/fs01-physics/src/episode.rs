@@ -3,7 +3,6 @@ extern crate alloc;
 use alloc::{boxed::Box, string::String, vec::Vec};
 #[cfg(feature = "wire")]
 use alloc::{format, string::ToString, vec};
-#[cfg(feature = "rayon")]
 use core::sync::atomic::{AtomicBool, Ordering};
 use fs01_math::{scalar, Quat, Scalar, Vec3};
 
@@ -366,7 +365,12 @@ pub fn compile_track_geometry_snapshot(
         let rocker_pivot = Vec3::new(box_x, box_y, z_sign * box_z);
         let push_arm = Vec3::new(tmpl.push_arm[0], tmpl.push_arm[1], tmpl.push_arm[2]);
         let rocker_base_angle_rad =
-            solve_nominal_rocker_angle(rocker_pivot, push_arm, p0_body, axle_spec.rod_length);
+            solve_nominal_rocker_angle(rocker_pivot, push_arm, p0_body, axle_spec.rod_length)
+                .ok_or_else(|| {
+                    EpisodeError::infeasible(
+                        "rocker cannot assemble for specified rodLength and cartridge position",
+                    )
+                })?;
 
         Ok(CompiledCornerHardpointsV1 {
             key,
@@ -769,8 +773,17 @@ impl EndogenousDetector {
                     max_load_rate = scalar::js_max(max_load_rate, osc_rate);
                 }
 
-                let omega_pitch = sim.state.omega_body.z.abs();
-                let omega_roll = sim.state.omega_body.x.abs();
+                let (sin_phi, cos_phi) = scalar::sin_cos(eval.euler.z);
+                let (sin_theta, cos_theta) = scalar::sin_cos(eval.euler.y);
+                let omega_pitch =
+                    (sin_phi * sim.state.omega_body.y + cos_phi * sim.state.omega_body.z).abs();
+                let omega_roll = if cos_theta.abs() > 1e-3 {
+                    let cos_theta_psi_dot =
+                        cos_phi * sim.state.omega_body.y - sin_phi * sim.state.omega_body.z;
+                    (sim.state.omega_body.x - (sin_theta / cos_theta) * cos_theta_psi_dot).abs()
+                } else {
+                    sim.state.omega_body.x.abs()
+                };
                 let beta_dot = if speed_ms > 1.0 {
                     ((cur.beta_rad - prev.beta_rad) / dt_s).abs()
                 } else {
@@ -993,19 +1006,31 @@ impl EpisodeStepper {
     }
 
     pub fn extend_to_aligned_samples(&mut self, target_samples: usize) {
+        let _ = self.extend_to_aligned_samples_cancellable(target_samples, None);
+    }
+
+    pub fn extend_to_aligned_samples_cancellable(
+        &mut self,
+        target_samples: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> bool {
         let capped = target_samples.min(EPISODE_BUNDLE_MAX_SAMPLES);
         if self.mode != EpisodeMode::Dynamic
             || self.is_diverged()
             || self.termination_kind == EpisodeTerminationKind::DepartedCutoff
             || self.solved_samples >= capped
         {
-            return;
+            return true;
         }
         self.align_target_samples = Some(capped);
         self.done = false;
         while !self.done {
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return false;
+            }
             let _ = self.step_samples(DEFAULT_EPISODE_CHUNK_SAMPLES);
         }
+        true
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1093,6 +1118,21 @@ impl EpisodeStepper {
             }
 
             if let Some(target) = self.align_target_samples {
+                if let Some((EpisodeTerminationKind::DepartedCutoff, _)) =
+                    self.detector.check_sample(
+                        sample_idx,
+                        &self.sim,
+                        &self.eval,
+                        self.active_excitation_duration_s,
+                        self.initial_speed_kph,
+                        self.truncated_by_stop,
+                    )
+                {
+                    self.termination_kind = EpisodeTerminationKind::DepartedCutoff;
+                    self.settling_time_s = None;
+                    self.done = true;
+                    break;
+                }
                 if self.solved_samples >= target {
                     self.done = true;
                     break;
@@ -1510,9 +1550,7 @@ where
             .unwrap_or(0);
         if max_samples > 1 {
             steppers.par_iter_mut().for_each(|s| {
-                if !cancel.load(Ordering::Acquire) {
-                    s.extend_to_aligned_samples(max_samples);
-                }
+                let _ = s.extend_to_aligned_samples_cancellable(max_samples, Some(cancel));
             });
         }
     }
@@ -2171,39 +2209,84 @@ pub fn decode_replay_v6_to_episode_bundle(
             "embedded FS02 header carries unknown reserved flag bits",
         ));
     }
+    let expected_f_words = hdr_sample_count
+        .checked_mul(FRAME_PAIR_SCALAR_COUNT)
+        .ok_or_else(|| EpisodeError::replay_incompatible("FS02 frame word count overflow"))?;
+    let expected_t_words = hdr_sample_count
+        .checked_mul(TELEMETRY_SAMPLE_SCALAR_COUNT)
+        .ok_or_else(|| EpisodeError::replay_incompatible("FS02 telemetry word count overflow"))?;
     if frame_stride != FRAME_PAIR_SCALAR_COUNT
         || tel_stride != TELEMETRY_SAMPLE_SCALAR_COUNT
         || sample_hz != EPISODE_BUNDLE_SAMPLE_HZ
         || step_hz != hdr_step_hz
-        || total_f_words != hdr_sample_count * FRAME_PAIR_SCALAR_COUNT
-        || total_t_words != hdr_sample_count * TELEMETRY_SAMPLE_SCALAR_COUNT
+        || total_f_words != expected_f_words
+        || total_t_words != expected_t_words
         || !matches!(step_hz, 500 | 1000 | 2000)
     {
         return Err(EpisodeError::replay_incompatible(
             "embedded FS02 header dimensions invalid",
         ));
     }
-    let expected_off =
-        (EPISODE_BUNDLE_HEADER_BYTES + meta_len + (EPISODE_BUNDLE_ALIGNMENT_BYTES - 1))
-            & !(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1);
+    let meta_end = EPISODE_BUNDLE_HEADER_BYTES
+        .checked_add(meta_len)
+        .ok_or_else(|| EpisodeError::replay_incompatible("FS02 metadata length overflow"))?;
+    let expected_off = meta_end
+        .checked_add(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1)
+        .map(|n| n & !(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1))
+        .ok_or_else(|| EpisodeError::replay_incompatible("FS02 payload offset overflow"))?;
+    let total_words = total_f_words
+        .checked_add(total_t_words)
+        .ok_or_else(|| EpisodeError::replay_incompatible("FS02 word count overflow"))?;
+    let payload_bytes = total_words
+        .checked_mul(8)
+        .ok_or_else(|| EpisodeError::replay_incompatible("FS02 payload byte overflow"))?;
     let expected_len = payload_off
-        .checked_add((total_f_words + total_t_words).saturating_mul(8))
+        .checked_add(payload_bytes)
         .ok_or_else(|| EpisodeError::replay_incompatible("FS02 size overflow"))?;
     if payload_off != expected_off
+        || meta_end > payload_off
+        || payload_off > bundle_slice.len()
         || bundle_slice.len() != expected_len
-        || bundle_slice[EPISODE_BUNDLE_HEADER_BYTES + meta_len..payload_off]
-            .iter()
-            .any(|&b| b != 0)
+        || bundle_slice[meta_end..payload_off].iter().any(|&b| b != 0)
     {
         return Err(EpisodeError::replay_incompatible(
             "embedded FS02 payload layout mismatch",
         ));
     }
 
-    let meta_str = core::str::from_utf8(
-        &bundle_slice[EPISODE_BUNDLE_HEADER_BYTES..EPISODE_BUNDLE_HEADER_BYTES + meta_len],
-    )
-    .map_err(|_| EpisodeError::replay_incompatible("invalid FS02 metadata UTF-8"))?;
+    let payload_slice = &bundle_slice[payload_off..];
+    let frames_byte_len = total_f_words
+        .checked_mul(8)
+        .ok_or_else(|| EpisodeError::replay_incompatible("FS02 frame byte overflow"))?;
+    if frames_byte_len > payload_slice.len() {
+        return Err(EpisodeError::replay_incompatible(
+            "embedded FS02 frame payload bounds invalid",
+        ));
+    }
+    for (idx, chunk) in payload_slice[..frames_byte_len].chunks_exact(8).enumerate() {
+        let v = f64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        let slot = idx % FRAME_PAIR_SCALAR_COUNT;
+        if v.is_infinite() || (v.is_nan() && !(86..90).contains(&slot)) {
+            return Err(EpisodeError::replay_incompatible(
+                "embedded FS02 frame payload contains non-finite float",
+            ));
+        }
+    }
+    for chunk in payload_slice[frames_byte_len..].chunks_exact(8) {
+        let v = f64::from_le_bytes([
+            chunk[0], chunk[1], chunk[2], chunk[3], chunk[4], chunk[5], chunk[6], chunk[7],
+        ]);
+        if !v.is_finite() {
+            return Err(EpisodeError::replay_incompatible(
+                "embedded FS02 telemetry payload contains non-finite float",
+            ));
+        }
+    }
+
+    let meta_str = core::str::from_utf8(&bundle_slice[EPISODE_BUNDLE_HEADER_BYTES..meta_end])
+        .map_err(|_| EpisodeError::replay_incompatible("invalid FS02 metadata UTF-8"))?;
     let mut meta_val = json_lite::parse(meta_str)
         .map_err(|_| EpisodeError::replay_incompatible("invalid FS02 metadata JSON"))?;
     let meta_obj = meta_val
@@ -2280,11 +2363,21 @@ pub fn decode_replay_v6_to_episode_bundle(
     write_jval(&mut w, &meta_val);
     let patched_meta = w.finish();
     let patched_meta_bytes = patched_meta.as_bytes();
-    let new_header_and_meta = EPISODE_BUNDLE_HEADER_BYTES + patched_meta_bytes.len();
-    let new_payload_off = (new_header_and_meta + (EPISODE_BUNDLE_ALIGNMENT_BYTES - 1))
-        & !(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1);
-    let payload_slice = &bundle_slice[payload_off..];
-    let mut out = Vec::with_capacity(new_payload_off + payload_slice.len());
+    let new_header_and_meta = EPISODE_BUNDLE_HEADER_BYTES
+        .checked_add(patched_meta_bytes.len())
+        .ok_or_else(|| EpisodeError::replay_incompatible("patched FS02 metadata overflow"))?;
+    let new_payload_off = new_header_and_meta
+        .checked_add(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1)
+        .map(|n| n & !(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1))
+        .ok_or_else(|| EpisodeError::replay_incompatible("patched FS02 offset overflow"))?;
+    let patched_meta_len_u32 = u32::try_from(patched_meta_bytes.len())
+        .map_err(|_| EpisodeError::replay_incompatible("patched FS02 metadata exceeds u32"))?;
+    let new_payload_off_u32 = u32::try_from(new_payload_off)
+        .map_err(|_| EpisodeError::replay_incompatible("patched FS02 offset exceeds u32"))?;
+    let total_out_len = new_payload_off
+        .checked_add(payload_slice.len())
+        .ok_or_else(|| EpisodeError::replay_incompatible("patched FS02 output size overflow"))?;
+    let mut out = Vec::with_capacity(total_out_len);
     let new_flags = orig_flags | EPISODE_BUNDLE_FLAG_IMPORTED_FILE;
 
     out.extend_from_slice(&EPISODE_BUNDLE_MAGIC);
@@ -2295,8 +2388,8 @@ pub fn decode_replay_v6_to_episode_bundle(
     out.extend_from_slice(&sample_hz.to_le_bytes());
     out.extend_from_slice(&step_hz.to_le_bytes());
     out.extend_from_slice(&new_flags.to_le_bytes());
-    out.extend_from_slice(&(patched_meta_bytes.len() as u32).to_le_bytes());
-    out.extend_from_slice(&(new_payload_off as u32).to_le_bytes());
+    out.extend_from_slice(&patched_meta_len_u32.to_le_bytes());
+    out.extend_from_slice(&new_payload_off_u32.to_le_bytes());
     out.extend_from_slice(&(total_f_words as u32).to_le_bytes());
     out.extend_from_slice(&(total_t_words as u32).to_le_bytes());
     out.extend_from_slice(patched_meta_bytes);
@@ -2322,7 +2415,7 @@ fn write_jval(w: &mut JsonWriter, v: &JVal) {
         JVal::Obj(obj) => {
             w.begin_obj();
             for (k, val) in obj {
-                w.key(k);
+                w.key_escaped(k);
                 write_jval(w, val);
             }
             w.end_obj();
@@ -2709,5 +2802,188 @@ mod tests {
         assert_eq!(&decoded_fs02[0..4], b"FS02");
         assert_eq!(u32::from_le_bytes(decoded_fs02[4..8].try_into().unwrap()), 2);
         assert_eq!(u32::from_le_bytes(decoded_fs02[28..32].try_into().unwrap()) & 2, 2);
+    }
+
+    #[test]
+    fn high_speed_high_g_steady_cornering_settles_without_unsettled_tail_cap() {
+        let bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.05, y: 0.0 },
+                CurveKeyframeV1 { x: 0.25, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(8.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let exc = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 0.35,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump),
+                ],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        };
+        let boundary = BoundaryConditionV1 {
+            speed_kph: 200.0,
+            target_lat_g: 3.5,
+            speed_hold: true,
+            ..BoundaryConditionV1::default()
+        };
+        let req = single_track_req(boundary, SetupV1::f1_2026_default(), Some(exc));
+        let bundle = solve_episode_bundle(&req).unwrap();
+        let t = &bundle.tracks[0];
+        assert_eq!(
+            t.termination_kind,
+            EpisodeTerminationKind::Settled,
+            "high-G cornering must settle naturally instead of hitting UnsettledTailCap: dur={}, reason={:?}",
+            t.total_duration_s,
+            t.failure_reason
+        );
+        let settle = t.settling_time_s.expect("settling time present");
+        assert!(
+            settle < 2.5,
+            "expected rapid cornering settle, got {settle}s"
+        );
+    }
+
+    #[test]
+    fn alignment_extension_respects_cancel_and_detects_departure() {
+        let bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.05, y: 0.0 },
+                CurveKeyframeV1 { x: 0.25, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(12.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let exc = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 0.3,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump),
+                ],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        };
+        let spec = EpisodeTrackSpec {
+            id: "main".to_string(),
+            label: "Main".to_string(),
+            vehicle: VehicleSpecV1::f1_2026_default(),
+            setup: SetupV1::f1_2026_default(),
+        };
+        let mut stepper = EpisodeStepper::new(
+            &spec,
+            BoundaryConditionV1::default(),
+            Some(&exc),
+            EpisodeMode::Dynamic,
+            500,
+            false,
+        )
+        .unwrap();
+        while !stepper.is_done() {
+            let _ = stepper.step_samples(64);
+        }
+        let settled_samples = stepper.solved_samples();
+        let cancel = AtomicBool::new(true);
+        let completed = stepper.extend_to_aligned_samples_cancellable(
+            settled_samples + 400,
+            Some(&cancel),
+        );
+        assert!(!completed);
+        assert_eq!(stepper.solved_samples(), settled_samples);
+
+        stepper.sim.flags.boundary = true;
+        let completed_dep = stepper.extend_to_aligned_samples_cancellable(
+            settled_samples + 400,
+            None,
+        );
+        assert!(completed_dep);
+        let track = stepper.finish();
+        assert_eq!(track.termination_kind, EpisodeTerminationKind::DepartedCutoff);
+        assert_eq!(track.settling_time_s, None);
+        assert!(track.sample_count < settled_samples + 400);
+    }
+
+    #[cfg(feature = "wire")]
+    #[test]
+    fn decode_replay_v6_rejects_crafted_meta_len_and_non_finite_payload_and_escapes_keys() {
+        let mut input = PhysicsInputV1::default();
+        input.boundary.speed_kph = 150.0;
+        input.boundary.speed_hold = true;
+        let exported = export_episode_replay_v6(
+            &input,
+            500,
+            42,
+            "0.11.0",
+            "2026-12-09T00:00:00Z",
+        )
+        .unwrap();
+
+        let (hdr_str, bundle_slice) = unwrap_fs01_replay_v6(&exported.bytes).unwrap();
+        for crafted_meta_len in [0xFFFF_FFC9_u32, 0xFFFF_FFD0_u32, u32::MAX] {
+            let mut bad_bundle = bundle_slice.to_vec();
+            bad_bundle[32..36].copy_from_slice(&crafted_meta_len.to_le_bytes());
+            let wrapped = wrap_fs01_replay_v6(hdr_str.as_bytes(), &bad_bundle).unwrap();
+            let err = decode_replay_v6_to_episode_bundle(&wrapped, 1).unwrap_err();
+            assert_eq!(err.code, "E_REPLAY_INCOMPATIBLE");
+        }
+
+        let payload_off = u32::from_le_bytes(bundle_slice[36..40].try_into().unwrap()) as usize;
+        let mut nan_frame_bundle = bundle_slice.to_vec();
+        nan_frame_bundle[payload_off..payload_off + 8].copy_from_slice(&f64::NAN.to_le_bytes());
+        let wrapped_nan = wrap_fs01_replay_v6(hdr_str.as_bytes(), &nan_frame_bundle).unwrap();
+        assert_eq!(
+            decode_replay_v6_to_episode_bundle(&wrapped_nan, 1)
+                .unwrap_err()
+                .code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
+
+        let total_f_words = u32::from_le_bytes(bundle_slice[40..44].try_into().unwrap()) as usize;
+        let tel_off = payload_off + total_f_words * 8;
+        let mut inf_tel_bundle = bundle_slice.to_vec();
+        inf_tel_bundle[tel_off..tel_off + 8].copy_from_slice(&f64::INFINITY.to_le_bytes());
+        let wrapped_inf = wrap_fs01_replay_v6(hdr_str.as_bytes(), &inf_tel_bundle).unwrap();
+        assert_eq!(
+            decode_replay_v6_to_episode_bundle(&wrapped_inf, 1)
+                .unwrap_err()
+                .code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
+
+        let tricky = JVal::Obj(vec![(
+            "bad\"key\\with\nctrl".to_string(),
+            JVal::Str("val\"ok".to_string()),
+        )]);
+        let mut w = JsonWriter::new();
+        write_jval(&mut w, &tricky);
+        let reparsed = json_lite::parse(&w.finish()).expect("escaped key must produce valid json");
+        assert_eq!(reparsed, tricky);
     }
 }

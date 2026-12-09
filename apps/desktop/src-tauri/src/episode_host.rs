@@ -11,7 +11,7 @@ use fs01_physics::episode::{
 use fs01_physics::episode::solve_episode_bundle_parallel_cancellable_with_hook;
 use fs01_physics::feasibility::{evaluate_feasibility_and_slices, FeasibilityReportV1};
 use fs01_physics::json_lite::{self, obj_get, JVal};
-use fs01_physics::replay::MAX_SAFE_SEED;
+use fs01_physics::replay::{FS01_REPLAY_MAX_UNCOMPRESSED_BYTES, MAX_SAFE_SEED};
 use fs01_physics::wire;
 use tauri::ipc::{InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::State;
@@ -76,6 +76,21 @@ impl EpisodeHostState {
         for flag in guard.active.values() {
             flag.store(true, Ordering::Release);
             count += 1;
+        }
+        count
+    }
+
+    pub fn preempt_for_replay(&self, episode_epoch: u64) -> usize {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if episode_epoch > guard.latest_epoch {
+            guard.latest_epoch = episode_epoch;
+        }
+        let mut count = 0;
+        for (&active_epoch, flag) in &guard.active {
+            if episode_epoch == 0 || active_epoch <= episode_epoch {
+                flag.store(true, Ordering::Release);
+                count += 1;
+            }
         }
         count
     }
@@ -316,15 +331,46 @@ pub async fn fs01_export_episode_replay(request_json: String) -> Result<Response
     Ok(Response::new(InvokeResponseBody::Raw(bytes)))
 }
 
+pub fn validate_replay_decode_args(
+    payload_len: usize,
+    episode_epoch: u64,
+) -> Result<(), DesktopError> {
+    if episode_epoch > MAX_SAFE_SEED {
+        return Err(DesktopError::bad_message(
+            "episode_epoch exceeds MAX_SAFE_SEED (2^53 - 1)",
+        ));
+    }
+    if payload_len > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES {
+        return Err(DesktopError::replay_incompatible(
+            "replay payload exceeds 64 MiB uncompressed limit",
+        ));
+    }
+    Ok(())
+}
+
 pub fn decode_episode_replay_v6_raw_bytes(
     bytes: &[u8],
     episode_epoch: u64,
 ) -> Result<Vec<u8>, DesktopError> {
+    validate_replay_decode_args(bytes.len(), episode_epoch)?;
+    Ok(decode_replay_v6_to_episode_bundle(bytes, episode_epoch)?)
+}
+
+pub fn decode_episode_replay_v6_raw_bytes_with_state(
+    bytes: &[u8],
+    episode_epoch: u64,
+    state: &EpisodeHostState,
+) -> Result<Vec<u8>, DesktopError> {
+    validate_replay_decode_args(bytes.len(), episode_epoch)?;
+    state.preempt_for_replay(episode_epoch);
     Ok(decode_replay_v6_to_episode_bundle(bytes, episode_epoch)?)
 }
 
 #[tauri::command]
-pub async fn fs01_decode_episode_replay(request: Request<'_>) -> Result<Response, DesktopError> {
+pub async fn fs01_decode_episode_replay(
+    request: Request<'_>,
+    state: State<'_, Arc<EpisodeHostState>>,
+) -> Result<Response, DesktopError> {
     let episode_epoch = match request.headers().get("x-fs01-episode-epoch") {
         None => 0_u64,
         Some(header_val) => header_val
@@ -334,13 +380,17 @@ pub async fn fs01_decode_episode_replay(request: Request<'_>) -> Result<Response
             .ok_or_else(|| DesktopError::bad_message("invalid x-fs01-episode-epoch header"))?,
     };
     let payload = match request.body() {
-        InvokeBody::Raw(bytes) => bytes.clone(),
+        InvokeBody::Raw(bytes) => {
+            validate_replay_decode_args(bytes.len(), episode_epoch)?;
+            bytes.clone()
+        }
         InvokeBody::Json(_) => {
             return Err(DesktopError::unsupported(
                 "fs01_decode_episode_replay requires InvokeBody::Raw binary payload",
             ));
         }
     };
+    state.preempt_for_replay(episode_epoch);
     let bundle_bytes = tauri::async_runtime::spawn_blocking(move || {
         decode_episode_replay_v6_raw_bytes(&payload, episode_epoch)
     })
@@ -761,6 +811,62 @@ mod tests {
         .expect("pre-cancelled solve returns Ok(None)");
         assert!(res.is_none());
         assert_eq!(chunks.load(Ordering::Relaxed), 0);
+        assert_eq!(state.active_count(), 0);
+    }
+
+    #[test]
+    fn decode_replay_validates_epoch_and_size_and_preempts_active_solve() {
+        assert_eq!(
+            validate_replay_decode_args(16, MAX_SAFE_SEED + 1)
+                .unwrap_err()
+                .code,
+            "E_BAD_MESSAGE"
+        );
+        assert_eq!(
+            validate_replay_decode_args(FS01_REPLAY_MAX_UNCOMPRESSED_BYTES + 1, 1)
+                .unwrap_err()
+                .code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
+        assert_eq!(
+            decode_episode_replay_v6_raw_bytes(b"FS01RPL6", MAX_SAFE_SEED + 1)
+                .unwrap_err()
+                .code,
+            "E_BAD_MESSAGE"
+        );
+
+        let export_req = r#"{"input":{},"stepHz":500,"seed":0,"format":"fs01replay","compression":"none"}"#;
+        let replay_bytes = export_episode_replay_v6_raw_bytes(export_req).expect("export");
+
+        let state = Arc::new(EpisodeHostState::default());
+        let first_chunk_reached = Arc::new(Barrier::new(2));
+        let first_chunk_signalled = Arc::new(AtomicBool::new(false));
+        let state_bg = Arc::clone(&state);
+        let barrier_bg = Arc::clone(&first_chunk_reached);
+        let signalled_bg = Arc::clone(&first_chunk_signalled);
+
+        let solve_handle = std::thread::spawn(move || {
+            let req = long_four_track_request_json(200, 30.0);
+            solve_episode_bundle_raw_bytes_with_state_and_hook(&req, &state_bg, |_, _| {
+                if !signalled_bg.swap(true, Ordering::AcqRel) {
+                    barrier_bg.wait();
+                }
+            })
+        });
+
+        first_chunk_reached.wait();
+        let decoded = decode_episode_replay_v6_raw_bytes_with_state(&replay_bytes, 201, &state)
+            .expect("replay decode succeeds");
+        assert_eq!(&decoded[0..4], &EPISODE_BUNDLE_MAGIC);
+
+        let solve_outcome = solve_handle
+            .join()
+            .expect("solve joins")
+            .expect("preempted solve returns Ok(None)");
+        assert!(
+            solve_outcome.is_none(),
+            "active solve epoch 200 must be preempted by replay decode epoch 201"
+        );
         assert_eq!(state.active_count(), 0);
     }
 }
