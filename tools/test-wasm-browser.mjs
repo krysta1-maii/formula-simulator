@@ -17,6 +17,7 @@ const SITE_ROOT = resolve(TMP_ROOT, 'site');
 const REPORT_PATH = resolve(ROOT, 'target/.tmp-review/wasm-browser-report.json');
 const WASM_PATH = resolve(ROOT, 'crates/fs01-wasm/pkg/fs01_wasm_bg.wasm');
 const FIXTURE_PATH = resolve(ROOT, 'apps/web/test/browser/wasm-browser.html');
+const CANONICAL_DIR = resolve(ROOT, 'crates/fs01-parity-cli/golden/canonical-v1');
 const BOOTSTRAP_PATH = resolve(TMP_ROOT, 'cdp-bootstrap.html');
 
 const report = {
@@ -27,6 +28,7 @@ const report = {
   browser: null,
   server: null,
   browserResult: null,
+  canonical: null,
   lifecycle: null,
   memory: null,
   network: null,
@@ -179,6 +181,41 @@ async function main(chromePath) {
     check(entry.name, entry.ok, entry.ok ? summarize(entry.detail) : entry.error);
   }
 
+  const canonicalCasesBytes = await readFile(resolve(CANONICAL_DIR, 'cases.json'));
+  const canonicalCases = JSON.parse(canonicalCasesBytes.toString('utf8'));
+  const canonicalManifest = JSON.parse(await readFile(resolve(CANONICAL_DIR, 'manifest.json'), 'utf8'));
+  const actualCasesSha = createHash('sha256').update(canonicalCasesBytes).digest('hex');
+  check('canonical/cases-sha256', actualCasesSha === canonicalManifest.casesSha256, {
+    actual: actualCasesSha,
+    expected: canonicalManifest.casesSha256,
+  });
+  const manifestById = new Map(canonicalManifest.episodeCases.map((entry) => [entry.id, entry]));
+  const coreCases = canonicalCases.episodeCases
+    .filter((entry) => entry.core === true)
+    .map((entry) => {
+      const expected = manifestById.get(entry.id);
+      assert(expected, `missing canonical manifest entry for ${entry.id}`);
+      return {
+        id: entry.id,
+        request: entry.request,
+        expectedSha256: expected.fs02Sha256,
+        expectedByteLength: expected.fs02ByteLength,
+      };
+    });
+  assert(coreCases.length > 0, 'canonical manifest must include at least one core episode case');
+  report.canonical = await evaluateAsyncJson(
+    `window.__wasmBrowserTest.canonical(${JSON.stringify(coreCases)})`,
+  );
+  check(
+    'canonical/browser-worker-fs02-sha256-parity',
+    report.canonical?.ok === true && report.canonical?.count === coreCases.length,
+    {
+      count: report.canonical?.count ?? 0,
+      expectedCount: coreCases.length,
+      mismatches: (report.canonical?.results || []).filter((item) => !item.ok),
+    },
+  );
+
   await browser.send('Page.navigate', { url: serverOrigin + '/?lifecycle' });
   await waitForFixture();
 
@@ -318,6 +355,7 @@ try {
   report.finishedAt = new Date().toISOString();
   report.ok = !report.fatal && serverClosed && gate.allPassed()
     && report.browserResult?.ok === true
+    && report.canonical?.ok === true
     && report.lifecycle?.warmup?.cycles === 20 && report.lifecycle?.measured?.cycles === 40;
   await writeJsonReport(REPORT_PATH, report, { trailingNewline: true });
   console.log(`REPORT ${REPORT_PATH}`);

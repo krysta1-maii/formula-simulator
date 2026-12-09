@@ -1,4 +1,4 @@
-export const OSCILLOSCOPE_PACKAGE_VERSION = '0.11.1' as const;
+export const OSCILLOSCOPE_PACKAGE_VERSION = '0.12.0' as const;
 
 export * from './perf';
 export * from './series';

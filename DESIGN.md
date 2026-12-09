@@ -1,9 +1,9 @@
 # 方程式赛车动力学模拟器：设计基线、动力学实现与实验台演进架构
 
-- 文档版本：v0.11.1（基于 `v0.11.0` 三状态机正交化、第一性原理外侧五杆导向 + 车内弹减黑盒物理底座、原子约束超图与内生收敛 `T(u)`、全天球坐标网格实验台与固定目标胶囊 UI 重构，完成全面审查整改与双轨真值门禁加固）
-- 文档日期：2026-12-09
+- 文档版本：v0.12.0（退役 `v0.8.0` HTML 遗产对拍锁与 V8 `fdlibm` 模拟层，确立基于 Wolfram Engine 离线裁判的 L1/L2/L3 新三层物理校准基线，全面打通三维悬挂几何 ↔ 六自由度刚体车身 ↔ 理想化轮胎接地 U 型五步因果传导与四平台纯 Rust `FS02` `SHA-256` 逐字节全等闭环）
+- 文档日期：2026-12-10
 - 项目性质：个人兴趣向 F1 车辆动力学交互实验台项目
-- 设计状态：**`v0.11.1`（`v0.11.0` 全面代码审阅整改与门禁加固发版）已正式交付**（`v0.11.0` `M0`–`M6` 施工记录见 **第 27 节**；`v0.10.1`/`v0.10.2` 审查整改与图层隔离修复见 **第 26 节**，`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，永久数值真值锁定于 `crates/fs01-parity-cli/golden/v0.8.0/`）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）质量加固与 `v0.10.2` 渲染图层修复交付状态，**第 27 节记录 `v0.11.0`（`M0`–`M6`）三状态机正交化、第一性原理五杆+弹减黑盒物理底座、全天球网格台架与固定目标胶囊 UI 交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
+- 设计状态：**`v0.12.0`（新三层物理校准基线与三维 U 型因果传导架构）已正式交付**（详见 **第 28 节**；`v0.11.0`/`v0.11.1` 三状态机正交化与第一性原理底座记录见 **第 27 节**，`v0.10.1`/`v0.10.2` 审查整改与图层隔离修复见 **第 26 节**，`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，`v0.8.0` 黄金对拍包已于 `v0.12.0` 正式退役并升级为 L1/L2/L3 新三层校准基线）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）质量加固与 `v0.10.2` 渲染图层修复交付状态，第 27 节记录 `v0.11.0`（`M0`–`M6`）三状态机正交化、第一性原理五杆+弹减黑盒物理底座、全天球网格台架与固定目标胶囊 UI 交付状态，**第 28 节记录 `v0.12.0`（`M1`–`M4`）新三层物理校准基线、纯 Rust 跨宿主确定性底座与三维机构-车体-轮胎 U 型五步因果传导交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
 
 ## 1. 项目定位
 
@@ -1006,6 +1006,35 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 
 - 全仓包、Rust Workspace / Tauri Desktop Crate、`Cargo.lock`（双向 `--locked` 验证）、HTML/Vite/PWA 预缓存前缀及源码版本常量统一同步跃迁至 **`0.11.0`**，同步更新 `README.md`、`DESIGN.md`、`docs/README.md` 与 `docs/ci.md`；
 - 升级全部无头浏览器与桌面端 E2E 门禁脚本（`tools/verify-*.mjs`、`tools/capture-docs-nextgen.mjs`）以断言三状态机隔离、双通道可行域调参、不可行暂态置灰解套、全天球车底仰视、镜头三态物理到位与内生 `T(u)` 收敛，并基于 `v0.11.0` 生产构建重新采集全部 13 张 `1440×900` 官方高清预览图（`docs/assets/*.png`）及完成全量串行 `npm run ci` 与桌面端 Rust Clippy/单测终验。
+
+---
+
+## 28. `v0.12.0` 新三层物理校准基线与三维机构-车体-轮胎 U 型因果传导交付记录（`M1–M4`）
+
+围绕 [`docs/plan/physics-truth-and-coupling-design.md`](docs/plan/physics-truth-and-coupling-design.md) 与 [`docs/plan/v0.12.0-execution-plan.md`](docs/plan/v0.12.0-execution-plan.md)，`v0.12.0` 严守 `6 + 4 = 10` 自由度、`PhysicsInputV1`、`144+30`（`174 × f64`）渲染帧、`84 × f64` 100 Hz 遥测、`FS02` `EpisodeBundleV2`、`FS01RPL6`、`14 + 16 = 30` 内置自检分区及 `fs01_wasm_bg.wasm <= 512 KiB` gzip 边界，分 4 个顺序里程碑（`M1`–`M4`）完成物理真值基线换代、纯 Rust 跨宿主确定性统一与三维 U 型五步因果传导闭合：
+
+### 28.1 `M1` · Wolfram Engine 离线物理裁判与 L1/L2 校验器落地（`57720be`）
+
+- **离线真值卷生成链（`tools/physics-oracle/` → `crates/fs01-parity-cli/oracle/`）**：编写零注释 Wolfram Engine 脚本（`common_spec.wl`、`export_kinematics_oracle.wls`、`export_lagrangian_oracle.wls`），独立于 Rust 参数化，在 `WorkingPrecision -> 50` 下以欧氏球面/刚体距离代数方程与隐函数定理符号求导建立 **5 套三维机构测试台**（`f1_2026_front_pushrod`、`f1_2026_rear_pullrod`、`high_caster_kpi_shim`、`inclined_rc_antidive`、`ackermann_trapezoid_pair`）共 188 组多维姿态真值及 120 组 `6×6 Plücker` 静定对偶真值（`l1_kinematics_v1.json`），并在 `WorkingPrecision -> 35` 下以 `NDSolve` 导出无耗散三维耦合自由振动轨 A 与含非线性防倾杆/阻尼/光滑水平力耦合的受迫耗散轨 B（`l1_lagrangian_v1.json`），由 `SHA256SUMS` 锁定。
+- **L1 第一性原理与 L2 渐近/因果校验器（`crates/fs01-parity-cli/src/{oracle_l1.rs,consistency_l2.rs}`）**：落地 `verify-l1-truth`（17 项：真值卷哈希完整性、5 台装配与 188 组三维位姿、解析雅可比与 8 点高阶中心差分、阿克曼梯形、120 组六杆 Plücker 虚功对偶、轨 A/B 四级辛欧拉步长加密收敛、任意复合状态连续时间瞬时功率恒等式、全耗散离散功率账本收敛与左右镜像奇偶对称）与 `verify-l2-consistency`（31 项：7 项经典理论微扰渐近自洽 + 24 项三维几何/调校参数正交因果单调性矩阵，含 `friction_spragging` 拦截验证）；日常云端 CI 纯 Rust 运行，无需安装 Wolfram。
+
+### 28.2 `M2` · 退役 `v0.8.0` 历史遗产与纯 Rust 跨宿主确定性底座统一（`f13b333`）
+
+- **Clean-Cut 清退旧移植锁**：彻底移除 `crates/fs01-parity-cli/golden/v0.8.0/`（75 份归档黄金文件）、原 `legacy_v08.rs`（2,055 行）与 13 个旧 `FS01GV01` 表比对模块、`ryu-js` 依赖及 `fs01-physics` 旧测试入口 `suspension_build(&dims, &wheels)`。
+- **`fs01-math` 与 `fs01-physics` 零 `js-sys` 纯 Rust 化**：将 `libm`（`fs01-math`）与 `ryu`（`fs01-physics`）提升为全目标无条件依赖，清除 1,500 余行手写 V8 `fdlibm` 模拟代码与 `wasm32` 下 `js_sys::Number::to_string_with_radix` / `to_fixed` 格式化分叉（`json_lite.rs` 与 `trim.rs` 统一走纯 Rust `ryu` 与 `u128` 定点格式化并规范化 `-0.0`），全仓严禁 `f64::mul_add` 硬件 FMA 收缩差异，`cargo tree --target wasm32-unknown-unknown` 确认 `fs01-math` 与 `fs01-physics` 零 `js-sys`/`wasm-bindgen` 依赖。
+
+### 28.3 `M3` · 三维机构-车体-轮胎 U 型五步因果传导闭合与自检升级（`b53e318`）
+
+- **倾斜圆盘闭合与三维解析雅可比双轨同构（`crates/fs01-physics/src/suspension.rs`）**：修正 `derive_axle_assembly_pose` 计入外倾角垂向因子 $R_w\cos\gamma_0$ 并显式将 `CornerDesign.tire_radius` 绑定真实 `vehicle.wheel_radius`（消除双重 $\cos\gamma$ 折减风险）；引入纯 `f64` Dekker 双精度精修（`two_prod`/`two_sum`/`solve_cramer_refined`），同步在标量 `solve_corner_into` 与 Native `CornersSoa4` 中导出路面系轴承解耦切向刮擦斜率 $(k_x, k_z)$、立柱绕轴承轴俯仰斜率 $k_\phi$、对地外倾正弦 $\sin\gamma$ 及转向齿条速度斜率，并由逐位 `.to_bits()` 单测锁死双轨全等。
+- **极简外倾推力与载荷敏感阿克曼接地（`tire.rs` + `trim.rs`）**：在 `TireParams` 接入 $\sin\gamma_i$，导出 `effective_mu_with_camber`（$\eta_\gamma = 1 - \sin^2\gamma$）、`effective_cy`（$n_{\text{ratio}}^{-0.16}$ 限幅 `[0.65, 1.35]`）与 `camber_slip_offset`（$\Delta\sigma_y = 0.10\sin\gamma$）供 `tire.rs` 与 `trim.rs::invert_tire_kappa` 共享，同时消除 `trim.rs::evaluate_candidate_into` 历史态污染并收敛耦合迭代，保证 `220 kph / 2.0 G` 带外倾定弯初态进入 `Sim` 后 `0.5 s` 漂移 `< 1e-4`。
+- **速度-虚功共轭闭合与非线性防倾杆（`static_solver.rs`、`dynamics.rs`、`trim.rs`、`packages/renderer/src/linkageForces.ts`）**：统一使用真实接地点 $\mathbf{P}_{r,i}$ 的三维刚体速度与轮跳/转向刮擦速度驱动减震与轮胎滑移；全链路废除静态冻结线性防倾杆，改为真实摇臂角差 $\mp K_{\text{arb}}(\theta_L - \theta_R)s_{\theta,L/R}$；实装单角虚功共轭法向力耦合求解器 $N_i = \max(0, F_{\text{inboard},i} - F_{x,i}k_{x,i} - F_{z,i}k_{z,i} - \tau_{\text{upright},i}k_{\phi,i})$，严格区分外置卡钳抗点头（走接地点线）与内置半轴抗后蹲（走轮心线），并同步对齐前端只读 `linkageForces.ts` 的 `6×6 Plücker` 反力矩投影。
+- **摩擦自锁预检与 30 项自检原地升级（`feasibility.rs`、`selftest.rs`）**：在满行程扫描新增机构摩擦自锁约束（`frontSuspension.friction_spragging` / `rearSuspension.friction_spragging`，$\varepsilon_{\text{sprag}} = 0.10$，扩展 `path_dependency_mask` 第 35/36 位）；原地精炼 `14 + 16 = 30` 项在线自检。实测 `verify-l1-truth` **17/17 PASS**（Plücker 对偶 `8.19e-12 N <= 1e-11 N`、瞬时功率残差 `<= 1.24e-12 W`、镜像残差 `0`）、`verify-l2-consistency` **31/31 PASS**。
+
+### 28.4 `M4` · `canonical-v1` 规范快照签发、四平台 `FS02` 逐字节全等与全仓收口
+
+- **硬前置门控规范快照（`crates/fs01-parity-cli/src/canonical_l3.rs` + `golden/canonical-v1/`）**：实现 `bless-l3-canonical`（代码内强制先执行 `verify_l1_truth()` 17/17 与 `verify_l2_consistency()` 31/31，任一失败即拒绝签发）与 `verify-l3-canonical`，在 exact `v0.12.0` 下签发覆盖 11 项规范场景的 `cases.json`、`manifest.json` 与 `SHA256SUMS`（8 组 `core: true` 规范 `FS02` 周期：`level_static`、`slope_bank_parking`、`high_speed_cruise_260`、`corner_curb_impact_3p5g`、`heavy_braking_to_stop`、`continuous_s_curve_steer`、`dual_preset_stiff_vs_soft`、`camber_shim_comparison`，加 `FS01RPL6` 往返、1D 可行域截面与 `16×16` 扫掠摘要，并内嵌 27 项协议与畸形回放负例核验，`seq == par` 零分歧）。
+- **四平台跨宿主 `FS02` `SHA-256` 逐字节闭环**：Native `verify-l3-canonical`、Node WASM（`crates/fs01-wasm/smoke-node.cjs`，8/8 `FS02` + `FS01RPL6` 全等，`fs01_wasm_bg.wasm` 实测 `462,719 B` raw / **`211,840 B` (`206.9 KiB`) `gzip -9` <= `512 KiB`**）、Chromium Web Worker WASM（`tools/test-wasm-browser.mjs`，18/18 门禁含 8/8 `FS02` 全等）与 Tauri v2 Native（`apps/desktop/src-tauri` 23/23 单测含 8/8 `FS02` + `FS01RPL6` 全等，`fs01-desktop_0.12.0_amd64.deb` 实测 `5,108,260 B <= 80 MB`，覆盖 Linux / macOS / Windows CI 矩阵）共同消费 `golden/canonical-v1/manifest.json`，硬断言同一规范输入在四平台产出逐字节全等的 `FS02` 容器；同步将 `packages/protocol/src/schema.ts` 装配闭合对齐至倾斜圆盘模型。
+- **全仓发版与门禁终验**：全仓清单、双向 `--locked` `Cargo.lock`、`packages/asset-pipeline/assets/manifest.v1.json`（`17/17` 确定性复建全等）及前端版本锚点同步跃迁至 **`0.12.0`**；`package.json#ci:parity` 切换为 `verify-l1-truth && verify-l2-consistency && verify-l3-canonical && verify-sweep` 终态门禁，更新 `.github/workflows/ci.yml` 与权威文档（`docs/ci.md`、`README.md`、`DESIGN.md`、`docs/README.md`），重新采集 13 张 `1440×900` 官方预览图，并串行通过全量 `npm run ci` 与桌面端 Rust Clippy/单测终验。
 
 
 

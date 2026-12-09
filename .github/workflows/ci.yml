@@ -50,7 +50,7 @@ jobs:
           rust-cache-workspaces: '.'
       - name: Set up Node.js and pnpm dependencies
         uses: ./.github/actions/setup-node-pnpm
-      - name: Run Rust workspace clippy, tests, v0.8.0 golden + v0.11 canonical parity & WASM gate
+      - name: Run Rust workspace clippy, tests, L1/L2/L3 + sweep parity & WASM gate
         run: |
           npm run ci:rust
           npm run ci:parity

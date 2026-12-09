@@ -781,6 +781,14 @@ export function deriveAxleAssemblyPose(
   const pC1 = vDot(pRelLocal, u2);
   const pC2 = vDot(pRelLocal, u3);
 
+  const degToRad = Math.PI / 180;
+  const radToDeg = 180 / Math.PI;
+  const shimRad = Number.isFinite(camberShimDeg) ? camberShimDeg * degToRad : 0;
+  const aLoc: Vec3Tuple = [0, -Math.sin(shimRad), Math.cos(shimRad)];
+  const aC0 = vDot(aLoc, u1);
+  const aC1 = vDot(aLoc, u2);
+  const aC2 = vDot(aLoc, u3);
+
   const evaluate = (thL: number, thU: number, phi: number) => {
     const bl = pointOnWishboneCircle(circleL, thL);
     const bu = pointOnWishboneCircle(circleU, thU);
@@ -810,16 +818,16 @@ export function deriveAxleAssemblyPose(
       bl[1] + e1[1] * hubC0 + e2[1] * hubC1 + e3[1] * hubC2,
       bl[2] + e1[2] * hubC0 + e2[2] * hubC1 + e3[2] * hubC2,
     ];
+    const wheelAxisY = e1[1] * aC0 + e2[1] * aC1 + e3[1] * aC2;
+    const cosGamma0 = Math.sqrt(Math.max(0, 1 - wheelAxisY * wheelAxisY));
     const f0 = segLen - kingpinLen;
     const f1 = vLen(vSub(bt, axle.tieRodInner)) - tieLenEff;
-    const f2 = hub[1] - wheelRadius;
+    const f2 = hub[1] - wheelRadius * cosGamma0;
     return { f: [f0, f1, f2] as [number, number, number], hub, bl, bu, bt, e1, e2, e3 };
   };
 
   const initialPhis = [0, Math.PI, Math.PI / 2, -Math.PI / 2];
   const eps = 1e-7;
-  const degToRad = Math.PI / 180;
-  const radToDeg = 180 / Math.PI;
   for (const phi0 of initialPhis) {
     let thL = 0;
     let thU = 0;

@@ -1,5 +1,6 @@
 #![recursion_limit = "256"]
 
+pub mod canonical_l3;
 pub mod consistency_l2;
 pub mod oracle_l1;
 pub mod sweep_parity;
@@ -15,6 +16,8 @@ Usage:
   fs01-parity-cli [--help | --version]
   fs01-parity-cli verify-l1-truth [--oracle DIRECTORY]
   fs01-parity-cli verify-l2-consistency
+  fs01-parity-cli bless-l3-canonical [--canonical-dir DIRECTORY] [--oracle DIRECTORY]
+  fs01-parity-cli verify-l3-canonical [--canonical-dir DIRECTORY]
   fs01-parity-cli verify-v11-canonical
   fs01-parity-cli verify-sweep
   fs01-parity-cli benchmark-sweep [--threads N]
@@ -24,6 +27,8 @@ Without arguments, prints contract and frozen-order status.
 Options:
   --oracle DIRECTORY        Override the L1 Wolfram oracle directory
                             (default: crates/fs01-parity-cli/oracle).
+  --canonical-dir DIRECTORY Override the L3 canonical snapshot directory
+                            (default: crates/fs01-parity-cli/golden/canonical-v1).
   --threads N               Thread count for benchmark-sweep (default: 8).
 "#;
 
@@ -86,6 +91,22 @@ where
             let exit_code = if report.status == "pass" { 0 } else { 1 };
             Ok(text_output(json(&report)?, exit_code))
         }
+        [command, rest @ ..] if command == "bless-l3-canonical" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            let options = parse_l3_options(rest, true)?;
+            let report = canonical_l3::bless(&options)?;
+            Ok(text_output(json(&report)?, 0))
+        }
+        [command, rest @ ..] if command == "verify-l3-canonical" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            let options = parse_l3_options(rest, false)?;
+            let report = canonical_l3::verify(&options)?;
+            Ok(text_output(json(&report)?, 0))
+        }
         [command, rest @ ..] if command == "benchmark-sweep" => {
             if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
                 return Ok(text_output(HELP.to_owned(), 0));
@@ -140,6 +161,33 @@ fn parse_verify_l1(args: &[String]) -> Result<oracle_l1::L1VerifyOptions, String
                 options.oracle_dir = option_value(args, &mut index, inline, "--oracle")?;
             }
             _ => return Err(format!("verify-l1-truth: unknown argument {}", args[index])),
+        }
+        index += 1;
+    }
+    Ok(options)
+}
+
+fn parse_l3_options(
+    args: &[String],
+    allow_oracle: bool,
+) -> Result<canonical_l3::L3CanonicalOptions, String> {
+    let mut options = canonical_l3::L3CanonicalOptions::default();
+    let cmd = if allow_oracle {
+        "bless-l3-canonical"
+    } else {
+        "verify-l3-canonical"
+    };
+    let mut index = 0;
+    while index < args.len() {
+        let (flag, inline) = split_option(&args[index]);
+        match flag {
+            "--canonical-dir" => {
+                options.canonical_dir = option_value(args, &mut index, inline, "--canonical-dir")?;
+            }
+            "--oracle" if allow_oracle => {
+                options.oracle_dir = option_value(args, &mut index, inline, "--oracle")?;
+            }
+            _ => return Err(format!("{cmd}: unknown argument {}", args[index])),
         }
         index += 1;
     }
@@ -210,6 +258,8 @@ mod tests {
         assert!(help.contains("Usage:"));
         assert!(help.contains("verify-l1-truth"));
         assert!(help.contains("verify-l2-consistency"));
+        assert!(help.contains("bless-l3-canonical"));
+        assert!(help.contains("verify-l3-canonical"));
         assert!(help.contains("verify-v11-canonical"));
         assert!(help.contains("verify-sweep"));
         assert!(help.contains("benchmark-sweep"));
@@ -221,6 +271,10 @@ mod tests {
             ("verify-l1-truth", "-h"),
             ("verify-l2-consistency", "--help"),
             ("verify-l2-consistency", "-h"),
+            ("bless-l3-canonical", "--help"),
+            ("bless-l3-canonical", "-h"),
+            ("verify-l3-canonical", "--help"),
+            ("verify-l3-canonical", "-h"),
             ("verify-v11-canonical", "--help"),
             ("verify-v11-canonical", "-h"),
             ("verify-sweep", "--help"),
@@ -258,6 +312,9 @@ mod tests {
         }
         assert!(run_with_status(["verify-l1-truth", "--bogus"]).is_err());
         assert!(run_with_status(["verify-l2-consistency", "--bogus"]).is_err());
+        assert!(run_with_status(["bless-l3-canonical", "--bogus"]).is_err());
+        assert!(run_with_status(["verify-l3-canonical", "--bogus"]).is_err());
+        assert!(run_with_status(["verify-l3-canonical", "--oracle", "x"]).is_err());
         assert!(run_with_status(["verify-v11-canonical", "--bogus"]).is_err());
         assert!(run_with_status(["verify-sweep", "--bogus"]).is_err());
         assert!(run_with_status(["benchmark-sweep", "--threads", "0"]).is_err());

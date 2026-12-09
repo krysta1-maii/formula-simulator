@@ -114,9 +114,13 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     const baseline = makePhysicsInput();
     const baseSnap = compileTrackGeometrySnapshot(baseline);
     expect(validateTrackGeometrySnapshot(baseSnap)).toBe(baseSnap);
-    expect(baseSnap.dims.wheelbase).toBeCloseTo(3.4, 9);
-    expect(baseSnap.dims.trackFront).toBeCloseTo(1.6, 9);
-    expect(baseSnap.dims.trackRear).toBeCloseTo(1.51, 9);
+    expect(baseSnap.dims.wheelbase).toBeCloseTo(3.4, 4);
+    expect(baseSnap.dims.trackFront).toBeCloseTo(1.6, 4);
+    expect(baseSnap.dims.trackRear).toBeCloseTo(1.51, 4);
+    expect(baseSnap.corners[0].restHubCenter[1]).toBeCloseTo(
+      baseline.vehicle.wheelRadius * Math.cos(baseSnap.corners[0].staticCamberRad),
+      10,
+    );
 
     const input = makePhysicsInput();
     input.setup.rodLengthDeltaMmF = 2;
@@ -125,11 +129,15 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     const snap = compileTrackGeometrySnapshot(input, { includeInputSnapshot: true });
     expect(validateTrackGeometrySnapshot(snap)).toBe(snap);
 
-    expect(snap.dims.trackFront).toBeCloseTo(1.6, 9);
+    expect(snap.dims.trackFront).toBeCloseTo(1.6, 3);
+    expect(snap.corners[0].restHubCenter[1]).toBeCloseTo(
+      input.vehicle.wheelRadius * Math.cos(snap.corners[0].staticCamberRad),
+      10,
+    );
     expect(Math.abs(snap.corners[2].staticToeRad)).toBeGreaterThan(0.01);
     expect(snap.corners[0].staticCamberRad).toBeCloseTo(
       baseSnap.corners[0].staticCamberRad + 0.75 * (Math.PI / 180),
-      4,
+      3,
     );
     expect(snap.corners.map((c) => c.key)).toEqual(['FL', 'FR', 'RL', 'RR']);
     expect(snap.corners[0].zSign).toBe(-1);

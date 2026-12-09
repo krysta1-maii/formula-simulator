@@ -614,9 +614,13 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     expect(validatePhysicsInput(input)).toBe(input);
     const snap = createDefaultTrackGeometrySnapshot();
     expect(validateTrackGeometrySnapshot(snap)).toBe(snap);
-    expect(snap.dims.wheelbase).toBeCloseTo(3.4, 6);
-    expect(snap.dims.trackFront).toBeCloseTo(1.6, 6);
-    expect(snap.dims.trackRear).toBeCloseTo(1.51, 6);
+    expect(snap.dims.wheelbase).toBeCloseTo(3.4, 4);
+    expect(snap.dims.trackFront).toBeCloseTo(1.6, 4);
+    expect(snap.dims.trackRear).toBeCloseTo(1.51, 4);
+    expect(snap.corners[0].restHubCenter[1]).toBeCloseTo(
+      input.vehicle.wheelRadius * Math.cos(snap.corners[0].staticCamberRad),
+      10,
+    );
     expect(snap.corners.length).toBe(4);
     expect(snap.cartridges.length).toBe(2);
     const overlays = createDefaultSceneOverlays();

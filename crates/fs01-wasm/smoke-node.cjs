@@ -1,8 +1,13 @@
+const crypto = require('node:crypto');
+const fs = require('node:fs');
 const path = require('node:path');
 
+const repoRoot = path.resolve(__dirname, '../..');
 const packageDir = path.resolve(process.argv[2] || 'crates/fs01-wasm/pkg-node');
 process.chdir(packageDir);
 const wasm = require(path.join(packageDir, 'fs01_wasm.js'));
+
+const sha256Hex = (data) => crypto.createHash('sha256').update(data).digest('hex');
 
 const assert = (condition, message) => {
   if (!condition) throw new Error(message);
@@ -174,7 +179,7 @@ const replayBytes = wasm.export_episode_replay(JSON.stringify({
   seed: 7,
   format: 'fs01replay',
   compression: 'none',
-  appVersion: '0.11.0',
+  appVersion: '0.12.0',
   createdAt: '2026-12-09T00:00:00.000Z',
 }));
 assert(replayBytes.length > 16 && Buffer.from(replayBytes.slice(0, 8)).toString('ascii') === 'FS01RPL6', 'FS01RPL6 magic');
@@ -247,6 +252,70 @@ assert(cmpBytes.length > 32 && Buffer.from(cmpBytes.slice(0, 4)).toString('ascii
 const cmpDv = new DataView(cmpBytes.buffer, cmpBytes.byteOffset, 32);
 assert(cmpDv.getUint32(4, true) === 2 && cmpDv.getUint32(8, true) === 2 && cmpDv.getUint32(12, true) === 84, 'FS01 v2 2 presets x 84');
 
+const canonicalDir = path.join(repoRoot, 'crates/fs01-parity-cli/golden/canonical-v1');
+const canonicalCasesBytes = fs.readFileSync(path.join(canonicalDir, 'cases.json'));
+const canonicalCases = JSON.parse(canonicalCasesBytes.toString('utf8'));
+const canonicalManifest = JSON.parse(fs.readFileSync(path.join(canonicalDir, 'manifest.json'), 'utf8'));
+assert(
+  sha256Hex(canonicalCasesBytes) === canonicalManifest.casesSha256,
+  'canonical cases.json SHA-256 mismatch against manifest.json',
+);
+const manifestById = new Map(canonicalManifest.episodeCases.map((entry) => [entry.id, entry]));
+assert(
+  canonicalCases.episodeCases.length === canonicalManifest.episodeCases.length
+    && canonicalCases.episodeCases.length >= 8,
+  'canonical episodeCases count mismatch',
+);
+
+for (const entry of canonicalCases.episodeCases) {
+  const expected = manifestById.get(entry.id);
+  assert(expected, `missing canonical manifest entry for ${entry.id}`);
+  const jobId = wasm.create_episode_job(JSON.stringify(entry.request));
+  const chunkSamples = entry.request.chunkSamples || 64;
+  let done = false;
+  while (!done) {
+    const step = JSON.parse(wasm.step_episode_job(jobId, chunkSamples, null, null));
+    done = step.done === true;
+  }
+  const fs02Bytes = wasm.finish_episode_job(jobId);
+  const actualSha = sha256Hex(fs02Bytes);
+  assert(
+    fs02Bytes.length === expected.fs02ByteLength,
+    `canonical ${entry.id} FS02 length mismatch: node-wasm=${fs02Bytes.length} native=${expected.fs02ByteLength}`,
+  );
+  assert(
+    actualSha === expected.fs02Sha256,
+    `canonical ${entry.id} FS02 SHA-256 mismatch: node-wasm=${actualSha} native=${expected.fs02Sha256}`,
+  );
+}
+
+const canonicalReplayBytes = wasm.export_episode_replay(JSON.stringify({
+  input: canonicalCases.replayCase.input,
+  stepHz: canonicalCases.replayCase.stepHz,
+  seed: canonicalCases.replayCase.seed,
+  format: 'fs01replay',
+  compression: 'none',
+  appVersion: canonicalManifest.replaySummary.appVersion,
+  createdAt: canonicalCases.replayCase.createdAt,
+}));
+assert(
+  canonicalReplayBytes.length === canonicalManifest.replaySummary.replayByteLength,
+  `canonical replay byte length mismatch: node-wasm=${canonicalReplayBytes.length} native=${canonicalManifest.replaySummary.replayByteLength}`,
+);
+assert(
+  sha256Hex(canonicalReplayBytes) === canonicalManifest.replaySummary.replaySha256,
+  `canonical replay SHA-256 mismatch: node-wasm=${sha256Hex(canonicalReplayBytes)} native=${canonicalManifest.replaySummary.replaySha256}`,
+);
+const canonicalDecodedFs02 = wasm.decode_replay_to_episode_bundle(canonicalReplayBytes, 99, null);
+assert(
+  canonicalDecodedFs02.length === canonicalManifest.replaySummary.decodedFs02ByteLength,
+  `canonical decoded FS02 length mismatch: node-wasm=${canonicalDecodedFs02.length} native=${canonicalManifest.replaySummary.decodedFs02ByteLength}`,
+);
+assert(
+  sha256Hex(canonicalDecodedFs02) === canonicalManifest.replaySummary.decodedFs02Sha256,
+  `canonical decoded FS02 SHA-256 mismatch: node-wasm=${sha256Hex(canonicalDecodedFs02)} native=${canonicalManifest.replaySummary.decodedFs02Sha256}`,
+);
+
 console.log(JSON.stringify({
   protocolVersion: wasm.init(),
   feasibleSlices: feasibleReport.slices.length,
@@ -256,4 +325,6 @@ console.log(JSON.stringify({
   selfTestsPassed: selfTests.passed,
   sweepCells: swept.completedCount,
   cancelledSweep: cancelled.status,
+  canonicalCasesVerified: canonicalCases.episodeCases.length,
+  canonicalReplayVerified: true,
 }));

@@ -125,7 +125,7 @@ flowchart LR
 
 $$F_n = F_{\text{elastic+damp+arb+bump}} - F_x \frac{\partial x_c}{\partial y_w} - F_z \frac{\partial z_c}{\partial y_w} - \tau_{\text{shaft}} \frac{\partial \theta_{\text{upright}}}{\partial y_w}$$
 
-从而使切向载荷在刚性连杆与弹性元件之间的三维分流在 `500 Hz` 动力学积分与稳态配平器中严格闭合。
+从而使切向载荷在刚性连杆与弹性元件之间的三维分流在 `500 Hz` 动力学积分与稳态配平器中严格闭合。关于退役 `v0.8.0` 历史对拍基线、引入 Wolfram Engine 独立力学真值以及完整补齐「三维悬挂几何 ↔ 车身动力学 ↔ 理想化轮胎接地」U 型回路的具体架构规范，详见专项设计共识 **[物理真值新校准基线与三维机构-车体-轮胎传导补齐设计共识](physics-truth-and-coupling-design.md)**。
 
 ---
 

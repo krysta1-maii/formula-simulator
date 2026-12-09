@@ -1,6 +1,6 @@
 {
   "name": "formula-simulator",
-  "version": "0.11.1",
+  "version": "0.12.0",
   "private": true,
   "packageManager": "pnpm@12.5.1",
   "description": "Formula Simulator FS-01 · F1 动态实验台（七柱台架 / 轮胎制动 / 空气动力学与稳态配平）",
@@ -14,7 +14,7 @@
     "test": "pnpm -r test",
     "ci:docs": "node tools/verify-docs-and-versions.mjs",
     "ci:rust": "cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked",
-    "ci:parity": "cargo run --release --locked -p fs01-parity-cli -- verify-l1-truth && cargo run --release --locked -p fs01-parity-cli -- verify-l2-consistency && cargo run --release --locked -p fs01-parity-cli -- verify-v11-canonical && cargo run --release --locked -p fs01-parity-cli -- verify-sweep",
+    "ci:parity": "cargo run --release --locked -p fs01-parity-cli -- verify-l1-truth && cargo run --release --locked -p fs01-parity-cli -- verify-l2-consistency && cargo run --release --locked -p fs01-parity-cli -- verify-l3-canonical && cargo run --release --locked -p fs01-parity-cli -- verify-sweep",
     "ci:wasm": "bash crates/fs01-wasm/build.sh build",
     "ci:wasm:browser": "node tools/test-wasm-browser.mjs",
     "ci:r2": "pnpm --dir packages/asset-pipeline typecheck && pnpm --dir packages/asset-pipeline test && pnpm --dir packages/asset-pipeline verify && pnpm --dir packages/asset-pipeline verify:deterministic",

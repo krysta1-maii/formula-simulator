@@ -52,26 +52,31 @@ describe('public protocol type coverage and first-principles derivation', () => 
 
     expect(frontPose).not.toBeNull();
     expect(rearPose).not.toBeNull();
-    expect(frontPose!.hubCenter[0]).toBeCloseTo(1.7, 10);
-    expect(frontPose!.hubCenter[1]).toBeCloseTo(0.355, 10);
-    expect(frontPose!.hubCenter[2]).toBeCloseTo(0.8, 10);
-    expect(frontPose!.staticCamberDeg).toBeCloseTo(-1.15, 8);
-    expect(frontPose!.staticToeDeg).toBeCloseTo(0, 8);
+    const frontCos = Math.cos((frontPose!.staticCamberDeg * Math.PI) / 180);
+    const rearCos = Math.cos((rearPose!.staticCamberDeg * Math.PI) / 180);
+    expect(frontPose!.hubCenter[0]).toBeCloseTo(1.7, 4);
+    expect(frontPose!.hubCenter[1]).toBeCloseTo(spec.wheelRadius * frontCos, 10);
+    expect(frontPose!.hubCenter[2]).toBeCloseTo(0.8, 4);
+    expect(frontPose!.staticCamberDeg).toBeCloseTo(-1.15, 2);
+    expect(frontPose!.staticToeDeg).toBeCloseTo(0, 3);
 
-    expect(rearPose!.hubCenter[0]).toBeCloseTo(-1.7, 10);
-    expect(rearPose!.hubCenter[1]).toBeCloseTo(0.355, 10);
-    expect(rearPose!.hubCenter[2]).toBeCloseTo(0.755, 10);
-    expect(rearPose!.staticCamberDeg).toBeCloseTo(-0.8, 8);
-    expect(rearPose!.staticToeDeg).toBeCloseTo(0, 8);
+    expect(rearPose!.hubCenter[0]).toBeCloseTo(-1.7, 4);
+    expect(rearPose!.hubCenter[1]).toBeCloseTo(spec.wheelRadius * rearCos, 10);
+    expect(rearPose!.hubCenter[2]).toBeCloseTo(0.755, 4);
+    expect(rearPose!.staticCamberDeg).toBeCloseTo(-0.8, 2);
+    expect(rearPose!.staticToeDeg).toBeCloseTo(0, 3);
 
     const dims = deriveVehicleDimensions(DEFAULT_VEHICLE_SPEC_V1);
     expect(dims).not.toBeNull();
-    expect(dims!.wheelbase).toBeCloseTo(3.4, 10);
-    expect(dims!.trackFront).toBeCloseTo(1.6, 10);
-    expect(dims!.trackRear).toBeCloseTo(1.51, 10);
-    expect(deriveWheelbase(spec)).toBeCloseTo(3.4, 10);
-    expect(deriveTrackFront(spec)).toBeCloseTo(1.6, 10);
-    expect(deriveTrackRear(spec)).toBeCloseTo(1.51, 10);
+    expect(dims!.wheelbase).toBeCloseTo(frontPose!.hubCenter[0] - rearPose!.hubCenter[0], 12);
+    expect(dims!.trackFront).toBeCloseTo(frontPose!.hubCenter[2] * 2, 12);
+    expect(dims!.trackRear).toBeCloseTo(rearPose!.hubCenter[2] * 2, 12);
+    expect(dims!.wheelbase).toBeCloseTo(3.4, 4);
+    expect(dims!.trackFront).toBeCloseTo(1.6, 4);
+    expect(dims!.trackRear).toBeCloseTo(1.51, 4);
+    expect(deriveWheelbase(spec)).toBeCloseTo(dims!.wheelbase, 12);
+    expect(deriveTrackFront(spec)).toBeCloseTo(dims!.trackFront, 12);
+    expect(deriveTrackRear(spec)).toBeCloseTo(dims!.trackRear, 12);
     expect(spec.frontSuspension.cartridge.actuationMode).toBe('pushrod');
     expect(spec.rearSuspension.cartridge.actuationMode).toBe('pullrod');
   });

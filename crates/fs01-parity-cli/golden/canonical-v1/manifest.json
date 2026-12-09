@@ -1,0 +1,357 @@
+{
+  "schemaVersion": "fs01.l3_canonical_manifest.v1",
+  "blessedVersion": "0.12.0",
+  "l1TruthPassed": true,
+  "l1ChecksPassed": 17,
+  "l2ConsistencyPassed": true,
+  "l2ChecksPassed": 31,
+  "casesSha256": "ecb0fe825070e6102ec17c58ea1aada59b54b93c482f0f784bcb39003aca0701",
+  "episodeCases": [
+    {
+      "id": "level_static",
+      "core": true,
+      "fs02Sha256": "50ef878aba45d91da355cc9147f7dda0854d76e5dafd0df66c9e5b3ff5a49445",
+      "fs02ByteLength": 12312,
+      "mode": "steady_trim",
+      "trackCount": 1,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "base",
+          "sampleCount": 1,
+          "terminationKind": "steady_point",
+          "settlingTimeS": null,
+          "totalDurationS": 0.0,
+          "keyScalars": {
+            "t0HeaveMm": 5.170863737191667e-10,
+            "t0PitchDeg": 2.620623666825644e-10,
+            "t0RollDeg": -0.0,
+            "t0SumNormalN": 7825.706700000143,
+            "tEndSpeedKph": 0.0,
+            "peakLatG": 0.0,
+            "peakLongG": 0.0,
+            "peakRollDeg": 0.0,
+            "peakPitchDeg": 2.620623666825644e-10,
+            "maxDownforceN": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "slope_bank_parking",
+      "core": true,
+      "fs02Sha256": "ceecd1e0c45cc4f411a527d817d5f7fc0675cb37630914bc4075ec5647382608",
+      "fs02ByteLength": 12312,
+      "mode": "steady_trim",
+      "trackCount": 1,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "base",
+          "sampleCount": 1,
+          "terminationKind": "steady_point",
+          "settlingTimeS": null,
+          "totalDurationS": 0.0,
+          "keyScalars": {
+            "t0HeaveMm": 0.23221895626596156,
+            "t0PitchDeg": 0.013674767488457085,
+            "t0RollDeg": 0.006376075485368787,
+            "t0SumNormalN": 7691.783508729946,
+            "tEndSpeedKph": 0.0,
+            "peakLatG": 0.0,
+            "peakLongG": 0.0,
+            "peakRollDeg": 0.006376075485368787,
+            "peakPitchDeg": 0.013674767488457085,
+            "maxDownforceN": 0.0
+          }
+        }
+      ]
+    },
+    {
+      "id": "high_speed_cruise_260",
+      "core": true,
+      "fs02Sha256": "4f72bf4e6ef0b3678feb43b213a088f5ef637aed8263fa209ac4a248d5fe1a80",
+      "fs02ByteLength": 12344,
+      "mode": "steady_trim",
+      "trackCount": 1,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "base",
+          "sampleCount": 1,
+          "terminationKind": "steady_point",
+          "settlingTimeS": null,
+          "totalDurationS": 0.0,
+          "keyScalars": {
+            "t0HeaveMm": -12.189853760310287,
+            "t0PitchDeg": 0.08105876872638768,
+            "t0RollDeg": -1.1089425456878054e-14,
+            "t0SumNormalN": 15301.609477568709,
+            "tEndSpeedKph": 260.0,
+            "peakLatG": 2.066516582572649e-15,
+            "peakLongG": 1.0447494309475896e-12,
+            "peakRollDeg": 1.1089425456878054e-14,
+            "peakPitchDeg": 0.08105876872638768,
+            "maxDownforceN": 7475.902777777777
+          }
+        }
+      ]
+    },
+    {
+      "id": "corner_curb_impact_3p5g",
+      "core": true,
+      "fs02Sha256": "93b6401631d1205dc1af84c0915037699d368be7a4fbfced02a4986f77db8d74",
+      "fs02ByteLength": 1116608,
+      "mode": "dynamic",
+      "trackCount": 1,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "base",
+          "sampleCount": 536,
+          "terminationKind": "unsettled_tail_cap",
+          "settlingTimeS": null,
+          "totalDurationS": 5.35,
+          "keyScalars": {
+            "t0HeaveMm": -19.775331563846756,
+            "t0PitchDeg": 0.20462336197483746,
+            "t0RollDeg": -0.16359696189670156,
+            "t0SumNormalN": 22134.387248937564,
+            "tEndSpeedKph": 290.1453873858628,
+            "peakLatG": 3.7653327161448904,
+            "peakLongG": 0.283489534780087,
+            "peakRollDeg": 0.4051525055757965,
+            "peakPitchDeg": 0.21476911002437443,
+            "maxDownforceN": 14323.031059872665
+          }
+        }
+      ]
+    },
+    {
+      "id": "heavy_braking_to_stop",
+      "core": true,
+      "fs02Sha256": "25265535c2db7f4cf4545362152ec21f521649a23950f96d0872607e33d593e0",
+      "fs02ByteLength": 722664,
+      "mode": "dynamic",
+      "trackCount": 1,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "base",
+          "sampleCount": 345,
+          "terminationKind": "stopped_and_settled",
+          "settlingTimeS": 0.6400000000000001,
+          "totalDurationS": 3.44,
+          "keyScalars": {
+            "t0HeaveMm": -4.510671475639382,
+            "t0PitchDeg": 0.028376206327112165,
+            "t0RollDeg": 9.503070457078715e-16,
+            "t0SumNormalN": 10656.817811114566,
+            "tEndSpeedKph": 0.0,
+            "peakLatG": 1.2566002916095292e-15,
+            "peakLongG": 1.9822867805544446,
+            "peakRollDeg": 5.373359303176344e-15,
+            "peakPitchDeg": 0.13680618443531767,
+            "maxDownforceN": 2831.1111111111118
+          }
+        }
+      ]
+    },
+    {
+      "id": "continuous_s_curve_steer",
+      "core": true,
+      "fs02Sha256": "2cf087a0635958bf10d8869590e6a3ecea8ed9c062558dd4fec9de4bc30d41d6",
+      "fs02ByteLength": 536704,
+      "mode": "dynamic",
+      "trackCount": 1,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "base",
+          "sampleCount": 255,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.94,
+          "totalDurationS": 2.54,
+          "keyScalars": {
+            "t0HeaveMm": -3.4090192096424277,
+            "t0PitchDeg": 0.02182727622246517,
+            "t0RollDeg": 5.2600037471715546e-15,
+            "t0SumNormalN": 9993.276144445494,
+            "tEndSpeedKph": 139.71371243908928,
+            "peakLatG": 1.5975449192769857,
+            "peakLongG": 0.1326287188124308,
+            "peakRollDeg": 0.08768010275416244,
+            "peakPitchDeg": 0.060236044578878836,
+            "maxDownforceN": 2167.569444444445
+          }
+        }
+      ]
+    },
+    {
+      "id": "dual_preset_stiff_vs_soft",
+      "core": true,
+      "fs02Sha256": "e95582e915b2e0158196b4be26ce6e9e9c90b007272106384efb0a32e561e719",
+      "fs02ByteLength": 676944,
+      "mode": "dynamic",
+      "trackCount": 2,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "stiff",
+          "sampleCount": 159,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.51,
+          "totalDurationS": 1.58,
+          "keyScalars": {
+            "t0HeaveMm": -3.1545192371285613,
+            "t0PitchDeg": 0.019092131216233654,
+            "t0RollDeg": -1.2866819433813519e-14,
+            "t0SumNormalN": 10313.987950001421,
+            "tEndSpeedKph": 150.00506762559664,
+            "peakLatG": 1.0740519664174256e-14,
+            "peakLongG": 0.03399246685656197,
+            "peakRollDeg": 1.2866819433813519e-14,
+            "peakPitchDeg": 0.026941284483706134,
+            "maxDownforceN": 2489.064852778639
+          }
+        },
+        {
+          "id": "soft",
+          "sampleCount": 159,
+          "terminationKind": "settled",
+          "settlingTimeS": 1.23,
+          "totalDurationS": 1.58,
+          "keyScalars": {
+            "t0HeaveMm": -4.923728595196353,
+            "t0PitchDeg": 0.032896742543506954,
+            "t0RollDeg": 7.89981898251403e-15,
+            "t0SumNormalN": 10313.987950003433,
+            "tEndSpeedKph": 150.00811439487725,
+            "peakLatG": 2.0488293169552573e-14,
+            "peakLongG": 0.05899254946005964,
+            "peakRollDeg": 8.811779846586366e-15,
+            "peakPitchDeg": 0.08903267521498977,
+            "maxDownforceN": 2489.304902128248
+          }
+        }
+      ]
+    },
+    {
+      "id": "camber_shim_comparison",
+      "core": true,
+      "fs02Sha256": "ddc8a26a40bad7b8f2e749d98f6d1ae701ffdc9f9d4cd5c953bfd8e12500b5ac",
+      "fs02ByteLength": 416848,
+      "mode": "dynamic",
+      "trackCount": 2,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "neutral",
+          "sampleCount": 96,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.6400000000000001,
+          "totalDurationS": 0.95,
+          "keyScalars": {
+            "t0HeaveMm": -3.8086290211898355,
+            "t0PitchDeg": 0.07260651391220128,
+            "t0RollDeg": -0.06891826814978748,
+            "t0SumNormalN": 11408.831699896376,
+            "tEndSpeedKph": 180.00350887078812,
+            "peakLatG": 2.1335270175063537,
+            "peakLongG": 0.17103554417440295,
+            "peakRollDeg": 0.10296107365912253,
+            "peakPitchDeg": 0.08592076273311886,
+            "maxDownforceN": 3586.1764360059033
+          }
+        },
+        {
+          "id": "cambered",
+          "sampleCount": 96,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.6500000000000001,
+          "totalDurationS": 0.95,
+          "keyScalars": {
+            "t0HeaveMm": -3.8519792715731027,
+            "t0PitchDeg": 0.07191973459212421,
+            "t0RollDeg": -0.06926929896214967,
+            "t0SumNormalN": 11408.831699902252,
+            "tEndSpeedKph": 180.0040478982147,
+            "peakLatG": 2.1224972600213134,
+            "peakLongG": 0.17001128829587578,
+            "peakRollDeg": 0.10281352062516776,
+            "peakPitchDeg": 0.08458090099594104,
+            "maxDownforceN": 3586.1683972669166
+          }
+        }
+      ]
+    }
+  ],
+  "replaySummary": {
+    "id": "replay_v6_roundtrip",
+    "appVersion": "0.12.0",
+    "inputHash": "74d26438b5a13b20bcd60cd5fe0a7dfb60b6e8b02668442644451afe73a4f34f",
+    "sampleCount": 98,
+    "replayByteLength": 224424,
+    "replaySha256": "40bc9327e1beca686cfb044766ddeb25dca69049ac6ab721b0c31837909052ff",
+    "decodedFs02ByteLength": 215368,
+    "decodedFs02Sha256": "4a4e9740a0cd0f7dda145ab3a5482a6592f67a83c839850389c4325ed2e538b4"
+  },
+  "feasibilitySummary": {
+    "id": "feasibility_1d_slices",
+    "feasible": true,
+    "violationIds": [],
+    "slices": [
+      {
+        "path": "setup.torsionRateF",
+        "intervals": [
+          [
+            600.0,
+            3200.0
+          ]
+        ],
+        "bestApproachValue": 1453.9448099993863,
+        "minViolationMargin": 0.0
+      },
+      {
+        "path": "boundary.speedKph",
+        "intervals": [
+          [
+            0.0,
+            320.0
+          ]
+        ],
+        "bestApproachValue": 0.0,
+        "minViolationMargin": 0.0
+      },
+      {
+        "path": "vehicle.frontSuspension.lowerFrontInner.y",
+        "intervals": [
+          [
+            0.0546875,
+            0.35
+          ]
+        ],
+        "bestApproachValue": 0.266,
+        "minViolationMargin": 0.0
+      }
+    ],
+    "reportSha256": "9d7014877af6f19e9b65cd3c243c9ff21a30324b99ac7e5bbaa8027dc5332b5b"
+  },
+  "sweepSummary": {
+    "id": "sweep_16x16_summary",
+    "cells": 256,
+    "completedCount": 256,
+    "requestHash": "9b07fd65abca9549b58ccbe62f236b7ede3527486a7f98e9230ee3a3bf856a3c",
+    "parquetRows": 256,
+    "parquetColumns": 22,
+    "metricsSha256": "c91882315507783573ca5573696329f7f930e0823c6964c1d0f936a91ca11aa6"
+  }
+}

@@ -16,6 +16,7 @@ import {
   type EpisodeCancelAck,
   type EpisodeProgressChunk,
   type EpisodeSolveComplete,
+  type EpisodeSolveRequest,
   type PhysicsInputV1,
   type SweepEventSink,
   type TransportInit,
@@ -708,10 +709,81 @@ async function measureMemory(): Promise<{ supported: boolean; bytes: number | nu
   }
 }
 
+type CanonicalEpisodeCase = {
+  id: string;
+  request: EpisodeSolveRequest;
+  expectedSha256: string;
+  expectedByteLength: number;
+};
+
+async function sha256Hex(buffer: ArrayBuffer): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', buffer));
+  let out = '';
+  for (let i = 0; i < digest.length; i += 1) {
+    out += digest[i]!.toString(16).padStart(2, '0');
+  }
+  return out;
+}
+
+async function runCanonical(cases: CanonicalEpisodeCase[]): Promise<unknown> {
+  const { client } = await initClient('canonical-l3');
+  const results: Array<{
+    id: string;
+    ok: boolean;
+    byteLength: number;
+    expectedByteLength: number;
+    sha256: string;
+    expectedSha256: string;
+    ms: number;
+    error?: unknown;
+  }> = [];
+  try {
+    for (const item of cases) {
+      const started = performance.now();
+      try {
+        const solveRes = await client.solveEpisode(item.request);
+        assert(!isCancelledResult(solveRes), `canonical ${item.id} cancelled unexpectedly`);
+        assert(solveRes.status === 'ready', `canonical ${item.id} not ready`);
+        const actualSha256 = await sha256Hex(solveRes.bundleBuffer);
+        const actualByteLength = solveRes.bundleBuffer.byteLength;
+        const ok = actualByteLength === item.expectedByteLength && actualSha256 === item.expectedSha256;
+        results.push({
+          id: item.id,
+          ok,
+          byteLength: actualByteLength,
+          expectedByteLength: item.expectedByteLength,
+          sha256: actualSha256,
+          expectedSha256: item.expectedSha256,
+          ms: performance.now() - started,
+        });
+      } catch (error) {
+        results.push({
+          id: item.id,
+          ok: false,
+          byteLength: 0,
+          expectedByteLength: item.expectedByteLength,
+          sha256: '',
+          expectedSha256: item.expectedSha256,
+          ms: performance.now() - started,
+          error: errorInfo(error),
+        });
+      }
+    }
+  } finally {
+    await client.dispose();
+  }
+  return {
+    ok: results.length > 0 && results.every((r) => r.ok),
+    count: results.length,
+    results,
+  };
+}
+
 (window as unknown as { __wasmBrowserTest: unknown }).__wasmBrowserTest = {
   ready: true,
   clientPrototype: PhysicsWorkerClient.prototype,
   run: runSuite,
+  canonical: runCanonical,
   lifecycle: runLifecycle,
   measureMemory,
 };
