@@ -195,7 +195,7 @@ async function verifyStaticDistPwaBundle() {
     && missingFromPrecache.length === 0
     && extraInPrecache.length === 0
     && remoteInPrecache.length === 0
-    && ktx2Count >= 19
+    && ktx2Count >= 14
     && wasmCount >= 2
     && hasGlb
     && hasEnv

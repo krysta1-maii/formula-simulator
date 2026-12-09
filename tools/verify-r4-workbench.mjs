@@ -194,15 +194,42 @@ async function main() {
         pickingStats: ws.getPickingStats(),
       };
     })()`);
+    const mainSceneDrawCalls = runtimeInit.rendererStats?.mainSceneDrawCalls ?? null;
+    const shadowDrawCalls = runtimeInit.rendererStats?.shadowDrawCalls ?? null;
+    const postProcessingPasses = runtimeInit.rendererStats?.postProcessingPasses ?? null;
+    const totalDrawCalls = runtimeInit.rendererStats?.drawCalls ?? null;
+    const triangles = runtimeInit.rendererStats?.triangles ?? null;
+    const cpuFrameMs = runtimeInit.rendererStats?.cpuFrameMs ?? null;
+    const pickingObbCount = runtimeInit.pickingStats?.obbCount ?? null;
     report.rendererTelemetry = {
       backend: runtimeInit.backend,
-      drawCalls: runtimeInit.rendererStats?.drawCalls ?? null,
-      triangles: runtimeInit.rendererStats?.triangles ?? null,
-      cpuMs: runtimeInit.rendererStats?.cpuMs ?? null,
-      pickingObbCount: runtimeInit.pickingStats?.obbCount ?? null,
+      mainSceneDrawCalls,
+      shadowDrawCalls,
+      postProcessingPasses,
+      drawCalls: totalDrawCalls,
+      drawCallBreakdown: runtimeInit.rendererStats?.drawCallBreakdown ?? null,
+      triangles,
+      cpuFrameMs,
+      gpuFrameMs: runtimeInit.rendererStats?.gpuFrameMs ?? null,
+      pickingObbCount,
     };
     console.log(
-      `[telemetry] rig renderer: backend=${runtimeInit.backend}, drawCalls=${report.rendererTelemetry.drawCalls}, triangles=${report.rendererTelemetry.triangles}, pickingOBBs=${report.rendererTelemetry.pickingObbCount}`,
+      `[telemetry] rig renderer: backend=${runtimeInit.backend}, mainSceneDrawCalls=${mainSceneDrawCalls} (<=28), totalDrawCalls=${totalDrawCalls} (shadow=${shadowDrawCalls}, postPasses=${postProcessingPasses}), triangles=${triangles}, cpuFrameMs=${typeof cpuFrameMs === 'number' ? cpuFrameMs.toFixed(2) : null}, pickingOBBs=${pickingObbCount}`,
+    );
+    recordCheck(
+      'renderer/main-scene-draw-calls-budget-and-stats',
+      typeof mainSceneDrawCalls === 'number'
+        && mainSceneDrawCalls > 0
+        && mainSceneDrawCalls <= 28
+        && typeof totalDrawCalls === 'number'
+        && totalDrawCalls >= mainSceneDrawCalls
+        && typeof triangles === 'number'
+        && triangles > 0
+        && typeof cpuFrameMs === 'number'
+        && Number.isFinite(cpuFrameMs)
+        && cpuFrameMs >= 0
+        && pickingObbCount === 17,
+      report.rendererTelemetry,
     );
     recordCheck(
       'runtime/crossOriginIsolated-shared-and-zero-3d-canvas2d',
@@ -305,7 +332,7 @@ async function main() {
         const vehicle = store.setupTabs.vehicle();
         const wb = 3.4;
         const tf = 1.6;
-        const wheelR = Number.isFinite(vehicle.wheelRadiusFront) ? vehicle.wheelRadiusFront : 0.355;
+        const wheelR = Number.isFinite(vehicle.wheelRadius) ? vehicle.wheelRadius : 0.355;
 
         const CORE_BODY_POS_OFFSET = 5;
         const CORE_BODY_QUAT_OFFSET = 8;

@@ -268,8 +268,27 @@ async function main(chromePath) {
 function summarize(detail) {
   if (!detail || typeof detail !== 'object') return detail ?? null;
   const summary = {};
-  for (const key of ['episodeSamples', 'terminationKind', 'settlingTimeS', 'replayBytes',
-    'selfTestsPassed', 'completedCount', 'inputHash']) {
+  for (const key of [
+    'episodeSamples',
+    'terminationKind',
+    'settlingTimeS',
+    'replayBytes',
+    'selfTestsPassed',
+    'completedCount',
+    'inputHash',
+    'sharedDetached',
+    'transferableDetached',
+    'fallbackPreserved',
+    'xferProgressChunks',
+    'bitExact',
+    'midCancelled',
+    'midChunks',
+    'queuedCancelled',
+    'queuedChunks',
+    'recoveredSamples',
+    'rejectedCases',
+    'recoveredAfterMalformed',
+  ]) {
     if (key in detail) summary[key] = detail[key];
   }
   return summary;

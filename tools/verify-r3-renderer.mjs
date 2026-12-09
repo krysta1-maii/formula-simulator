@@ -856,16 +856,46 @@ async function main() {
     report.telemetry.push(entry);
     console.log(`[telemetry] ${name} withinRef=${entry.withinRef} ${JSON.stringify(detail)}`);
   };
-  const TELEMETRY_ONLY_PRIMARY_CHECKS = new Set([
-    'r3-2/dynamic-dimension-sweep-zero-cpu-rebuild',
-    'r3-2/draw-calls-normal-and-xray-le-28',
-  ]);
-  const isTimingOrDrawCallError = (detail) => {
+  const isSoftwareRasterTimingOnlyError = (detail) => {
     const msg = typeof detail === 'string'
       ? detail
       : JSON.stringify(detail ?? '');
-    return /hardware GPU p95 .* > 3\.5 ms|draw calls .* > 28|CPU geometry rebuild occurred/i.test(msg);
+    return /hardware GPU p95 .* > 3\.5 ms/i.test(msg);
   };
+  const isSweepHardCorrectnessOk = (c) => (
+    c.ok === true
+    && typeof c.detail?.geometryBuildsBefore === 'number'
+    && c.detail?.geometryBuildsAfter === c.detail.geometryBuildsBefore
+    && c.detail?.raycasterCalls === 0
+    && Array.isArray(c.detail?.sweepGpuDraws)
+    && c.detail.sweepGpuDraws.length > 0
+    && c.detail.sweepGpuDraws.every((d) => typeof d === 'number' && d > 0)
+  );
+  const isDrawCallsHardCorrectnessOk = (c) => (
+    c.ok === true
+    && typeof c.detail?.normalVisible === 'number'
+    && c.detail.normalVisible > 0
+    && c.detail.normalVisible <= 28
+    && typeof c.detail?.normalBreakdown?.mainScene === 'number'
+    && c.detail.normalBreakdown.mainScene > 0
+    && c.detail.normalBreakdown.mainScene <= 28
+    && typeof c.detail?.normalGpu?.mainSceneDraws === 'number'
+    && c.detail.normalGpu.mainSceneDraws > 0
+    && c.detail.normalGpu.mainSceneDraws <= 28
+    && typeof c.detail?.normalGpu?.totalDraws === 'number'
+    && c.detail.normalGpu.totalDraws > 0
+    && typeof c.detail?.xrayVisible === 'number'
+    && c.detail.xrayVisible > 0
+    && c.detail.xrayVisible <= 28
+    && typeof c.detail?.xrayBreakdown?.mainScene === 'number'
+    && c.detail.xrayBreakdown.mainScene > 0
+    && c.detail.xrayBreakdown.mainScene <= 28
+    && typeof c.detail?.xrayGpu?.mainSceneDraws === 'number'
+    && c.detail.xrayGpu.mainSceneDraws > 0
+    && c.detail.xrayGpu.mainSceneDraws <= 28
+    && typeof c.detail?.xrayGpu?.totalDraws === 'number'
+    && c.detail.xrayGpu.totalDraws > 0
+  );
 
   const chromePath = browserGate('verify-r3-renderer');
   let http = null;
@@ -898,10 +928,32 @@ async function main() {
 
       for (const c of primary.checks || []) {
         const ms = typeof c.ms === 'number' ? c.ms : null;
-        if (TELEMETRY_ONLY_PRIMARY_CHECKS.has(c.name) || (!c.ok && c.name === 'r3-3/quality-presets-and-timing' && isTimingOrDrawCallError(c.detail))) {
-          recordTelemetry(c.name, c.ok, c.detail, ms);
+        if (!c.ok && c.name === 'r3-3/quality-presets-and-timing' && isSoftwareRasterTimingOnlyError(c.detail)) {
+          recordTelemetry(c.name, false, c.detail, ms);
+        } else if (c.name === 'r3-2/dynamic-dimension-sweep-zero-cpu-rebuild') {
+          check(c.name, isSweepHardCorrectnessOk(c), c.detail, ms);
+          if (c.ok && Array.isArray(c.detail?.updateTimesMs)) {
+            recordTelemetry(`${c.name}:timing`, true, { updateTimesMs: c.detail.updateTimesMs }, ms);
+          }
+        } else if (c.name === 'r3-2/draw-calls-normal-and-xray-le-28') {
+          check(c.name, isDrawCallsHardCorrectnessOk(c), c.detail, ms);
+          if (c.ok && c.detail) {
+            recordTelemetry(`${c.name}:breakdown`, true, {
+              normalBreakdown: c.detail.normalBreakdown ?? null,
+              xrayBreakdown: c.detail.xrayBreakdown ?? null,
+              normalGpu: c.detail.normalGpu ?? null,
+              xrayGpu: c.detail.xrayGpu ?? null,
+            }, ms);
+          }
         } else {
           check(c.name, c.ok, c.detail, ms);
+          if (c.ok && c.name === 'r3-3/quality-presets-and-timing' && c.detail?.balanced1080p) {
+            recordTelemetry(`${c.name}:timing`, true, {
+              hardwareGpuGateStatus: c.detail.hardwareGpuGateStatus ?? null,
+              cpuSubmit: c.detail.balanced1080p.cpuSubmit ?? null,
+              gpuFrame: c.detail.balanced1080p.gpuFrame ?? null,
+            }, ms);
+          }
         }
       }
 
@@ -1042,7 +1094,7 @@ async function main() {
     const fallbackCdp = await chrome.evaluateJson('window.__r3CdpInstrumentation');
     report.fallbackRun = { result: fallback, cdpInstrumentation: fallbackCdp };
     for (const c of fallback.checks || []) {
-      if (!c.ok && isTimingOrDrawCallError(c.detail)) {
+      if (!c.ok && isSoftwareRasterTimingOnlyError(c.detail)) {
         recordTelemetry(`fallback/${c.name}`, false, c.detail);
       } else {
         check(`fallback/${c.name}`, c.ok, c.detail);

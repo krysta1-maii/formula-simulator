@@ -50,7 +50,7 @@ jobs:
           rust-cache-workspaces: '.'
       - name: Set up Node.js and pnpm dependencies
         uses: ./.github/actions/setup-node-pnpm
-      - name: Run Rust workspace clippy, tests, 6-group golden parity & WASM gate
+      - name: Run Rust workspace clippy, tests, v0.8.0 golden + v0.11 canonical parity & WASM gate
         run: |
           npm run ci:rust
           npm run ci:parity
@@ -82,7 +82,7 @@ jobs:
         with:
           node-version: '22.22.1'
           engine-strict: 'false'
-      - name: Verify R2 & deterministic 22/22 SHA-256 under Node 22.22.1
+      - name: Verify R2 & deterministic 17/17 baseline SHA-256 under Node 22.22.1
         run: |
           node -v
           npm run ci:r2
@@ -90,7 +90,7 @@ jobs:
         uses: ./.github/actions/setup-node-pnpm
         with:
           install: 'false'
-      - name: Verify R2 & deterministic 22/22 SHA-256 under Node 24.22.1
+      - name: Verify R2 & deterministic 17/17 baseline SHA-256 under Node 24.22.1
         run: |
           node -v
           npm run ci:r2:verify

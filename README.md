@@ -27,14 +27,14 @@
   - **播放控制状态机（`PlaybackMachine`）**：唯一持有主线程时间游标与走带真值 $p = (t \in [0, T], m \in \{\text{Paused}, \text{Playing}\}, \text{loop}, r, \text{focusTrack})$；支持 $T = 0$ 稳态坍缩、暂停态调参保持 $\min(t_{\text{prev}}, T_{\text{new}})$、不可行暂态强制 `Paused` 挂起与示波器事件旗标纯时间对齐（`paused && |t - t_flag| < 5 ms`）；所有播放/单步/拖拽/多预设聚焦切换均为主线程 **`O(1)` 零 Worker IPC** 寻址。
 
 - **第一性原理悬挂底座、原子约束超图与内生收敛周期 `T(u)`（`crates/fs01-physics`、`fs01-wasm`、`fs01-parity-cli`）**：
-  - **外侧五杆空间导向 + 中轴面可移车内弹减黑盒**：`suspension.rs` 从车体系 5 内硬点、5 根导向杆长、立柱系 3 外球头及中轴面弹减黑盒坐标与 `Pushrod / Pullrod` 模板圆周闭式求交 $A(q)\cos\theta + B(q)\sin\theta = C(q)$，以元件本体参数（`torsionRateF/R`、`damperRateF/R`、`arbRateF/R`、`bumpStopGapF/R`）与连杆螺套/垫片微调量经虚功投影求力，并由 `TrackGeometrySnapshot` 单源下发驱动前端渲染与 `6×6 Plücker` 静定杆力；默认 2026 F1 基准配置保持相对 `crates/fs01-parity-cli/golden/v0.8.0` **`3,404,178` 项比较 `0` 分歧** 与 **30/30 内置物理自检全通**；
+  - **外侧五杆空间导向 + 中轴面可移车内弹减黑盒**：`suspension.rs` 从车体系 5 内硬点、5 根导向杆长、立柱系 3 外球头及中轴面弹减黑盒坐标与 `Pushrod / Pullrod` 模板圆周闭式求交 $A(q)\cos\theta + B(q)\sin\theta = C(q)$，以元件本体参数（`torsionRateF/R`、`damperRateF/R`、`arbRateF/R`、`bumpStopGapF/R`）与连杆螺套/垫片微调量经虚功投影求力，并由 `TrackGeometrySnapshot` 单源下发驱动前端渲染与 `6×6 Plücker` 静定杆力；双轨验证分层护航——其一为锁定 `40409d5c` 锚点的 `v0.8.0` 归档黄金真值锁（经隔离兼容适配器 `legacy_v08.rs` 覆盖 75 份归档黄金文件、六组 **`3,404,178` 项比较 `0` 分歧**），其二为面向 `v0.11` `PhysicsInputV1` 出厂主路径的 **`verify-v11-canonical` 27 项规范核验**（覆盖五杆悬挂 `suspension_build_from_spec`、`curve.rs`、`feasibility.rs`、内生 `T(u)`、`FS01RPL6` 往返/畸形包拦截与 `FS02` 跨次逐位确定性），并叠加 **30/30 内置物理自检全通**；
   - **原子约束超图与离散一维局部可行截面（`feasibility.rs`）**：通过 26 位变量依赖掩码剪枝与 `17` 点粗扫（高速配平启用相邻点牛顿暖启动）+ `4` 步二分精修，在离散提交瞬间输出各参数一维局部可行色带 $I_k^{\text{local}}$ 及高阶耦合深水区的最佳减压落点 $x_k^*$ 与关联冲突参数列表；
   - **动力学内生周期时长 `T(u)`（`episode.rs`）**：取消手填 `tailDurationS`——无激活激励走 `SteadyPoint`（$T = 0, N = 1$）；动态激励跨过 $T_{\text{exc}}$（或距离域刹停时刻 $t_{\text{stop}}$）后自动进入准稳态监测，连续驻留满 `0.25 s` 即收敛定格并记录 `settlingTimeS`；触发不可逆失控保留 `0.5 s` 观察窗后标记 `departed_cutoff`，未收敛至衰减上限 `5.0 s`（全局兜底 `60.0 s`）标记 `unsettled_tail_cap`；多预设对比自动对齐至 $\max_k T_k$；
   - **双宿同构与容器协议**：Web WASM Worker 与 Tauri v2 `rayon` 原生宿主共享 `FS02` `EpisodeBundleV2` 与 `FS01RPL6` 去重存档协议，严守 `144+30`（`174 × f64`）渲染帧与 `84 × f64` 100 Hz 遥测布局（`wasm_bg.wasm` gzip 严守 `<= 512 KiB`）。
 
 - **全天球精密坐标网格实验台与 WebGPU/TSL 单源渲染引擎（`packages/renderer`、`packages/asset-pipeline`）**：
   - 彻底移除不透明厚重混凝土地台，升级为 TSL 程序化**精密工程坐标方格基准面**（上半球承接柔和接触阴影，下半球 $y_{\text{eye}} < 0$ 完全通透零遮挡）+ **四轮薄型半透/线框激振靶盘**；全面解锁全天球极角 $\phi \in [0.002, \pi - 0.002]$ 车底文丘里底板与扩散器仰视（`near = 0.025 m, far = 60 m` 防微距削穿）；
-  - 删除前端重复硬编码坐标表，外露叉臂/推拉杆/横拉杆、车内弹减黑盒 `internalKit`、`6×6 Plücker` 拉压杆力层与 **零 `THREE.Raycaster` 17-OBB 解析拾取** 全部统一绑定单源 `TrackGeometrySnapshot`；保留 ① 弹性储能层（外悬不淡化、`thermalMix` 严格门控）与 ② 六杆静定拉压层，以及 `GraphicsSettingsModal` 五档画质预设与 `22/22` 文件 `SHA-256` 确定性离线资产。
+  - 删除前端重复硬编码坐标表，外露叉臂/推拉杆/横拉杆、车内弹减黑盒 `internalKit`、`6×6 Plücker` 拉压杆力层与 **零 `THREE.Raycaster` 17-OBB 解析拾取** 全部统一绑定单源 `TrackGeometrySnapshot`；保留 ① 弹性储能层（外悬不淡化、`thermalMix` 严格门控）与 ② 六杆静定拉压层，以及 `GraphicsSettingsModal` 五档画质预设与 `17/17` 受控文件（14 张 `.ktx2` + `.glb` + `studio-env.bin` + `manifest.v1.json`）`SHA-256` 确定性离线资产。
 
 - **双通道可行域调参器与全界面「固定目标 · 激活即对齐」桌面工作站（`apps/web`，五层单向依赖零违规）**：
   - **顶栏（`TopInstrumentBar`，`v0.11.0`）**：呈现品牌版本（`v0.11.0`）、全字段对齐的车辆调校/激励编排预设选择器、失控/不可行告警灯、数据存取下拉（`.fs01replay`/`.csv`/桌面端 `.parquet`/海报 PNG）、30 项物理自检、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
@@ -46,7 +46,7 @@
   - 平级 **双参调校热力图室（`CarpetSweepWorkspace`）** 完整映射 `SetupV1` 全部 **21 个数值调校轴**，支持 `16×16 / 24×24 / 32×32` 网格、Viridis/Turbo 热力图 + Marching Squares 等高线与点击格点原子 `sweepApply`。
 
 - **PWA 延迟离线与 Tauri v2 混合桌面端（`apps/web/src/platform/`、`apps/desktop`）**：
-  - Web 端在 `fs01-app-ready` 后空闲延迟注册 Service Worker，确定性预缓存全部 34 项本地产物（含两代不可变哈希 chunk 平滑升级缓冲）并保持 `COOP/COEP/CORP` 跨源隔离与 `SharedArrayBuffer`；
+  - Web 端在 `fs01-app-ready` 后空闲延迟注册 Service Worker，确定性预缓存全部本地产物（含 14 张 `.ktx2` 纹理与两代不可变哈希 chunk 平滑升级缓冲）并保持 `COOP/COEP/CORP` 跨源隔离与 `SharedArrayBuffer`；
   - Tauri v2 桌面端提供原生 `rayon` 多核后台扫掠与多预设周期求解（`InvokeResponseBody::Raw` + 按 `episodeEpoch` 取消令牌）、原生系统文件对话框与原子写盘（`.fs01replay`/`.csv`/`.json`/`.parquet`）及最小 `1280×800` 桌面窗口配置。
 
 ![v0.11.0 桌面工作站、固定目标过程播控栏与图形画质弹窗](docs/assets/15-nextgen-workbench.png)
@@ -104,13 +104,13 @@ npm run ci:rust
 cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
 
-# Rust 物理核 ↔ crates/fs01-parity-cli/golden/v0.8.0：先校验 75 项黄金文件 SHA-256 完整性（inspect），再执行六组物理容差差分对拍（3,404,178 项 0 分歧）+ verify-sweep
+# Rust 物理核双轨对拍：v0.8.0 锁定 40409d5c 锚点 75 份归档黄金文件（inspect）+ 六组旧基线差分对拍（3,404,178 项 0 分歧）+ verify-sweep + v0.11 verify-v11-canonical（27 项规范主路径校验）
 npm run ci:parity
 
 # WASM 确定性单包构建与 512 KiB 桌面防呆守卫 + Node 冒烟
 npm run ci:wasm
 
-# R2：离线资产管线单测、几何/体积/显存校验与双进程 22/22 SHA-256 确定性复建
+# R2：离线资产管线单测、几何/体积/显存校验与双进程 17/17 基线 SHA-256 硬确定性复建
 npm run ci:r2
 # （仅当修改资产源码时显式重新烘焙受控资产：npm run build:assets）
 
@@ -164,7 +164,7 @@ npm run sketches:bake -- --list
 
 ## 动力学模型与物理内核
 
-物理核位于 `crates/fs01-physics`：`npm run ci:parity` 先经 `inspect --golden crates/fs01-parity-cli/golden/v0.8.0` 逐一核验全部 75 份归档黄金文件的 `SHA-256` 完整性，再由测试专用二进制 `fs01-parity-cli` 隔离完成历史夹具换算并执行六组差分对拍，全部 **`3,404,178` 项比较在逐列物理绝对容差内 `0` 分歧**（并附加 `verify-sweep` 校验）；在同平台、同编译目标与固定步长/固定随机种子下，单源 Rust/WASM 物理核保持逐位确定性可复现：
+物理核位于 `crates/fs01-physics`：`npm run ci:parity` 执行双轨校验——先经 `inspect --golden crates/fs01-parity-cli/golden/v0.8.0` 校验锁定 **`40409d5c`** 锚点的 75 份 `v0.8.0` 归档黄金文件 `SHA-256` 完整性，由测试专用二进制 `fs01-parity-cli` 经 `legacy_v08.rs` 隔离适配执行六组旧基线差分对拍，维持 **`3,404,178` 项比较在逐列物理绝对容差内 `0` 分歧** 与 `verify-sweep` 全通；随后执行面向 `v0.11` `PhysicsInputV1` 出厂主路径的 **`verify-v11-canonical`（27 项）**，端到端核验五杆悬挂 `suspension_build_from_spec`、`curve.rs`、`feasibility.rs`、内生 `T(u)`、`FS01RPL6` 编解码与畸形包拦截及 `FS02` 跨次逐位确定性。在同平台、同编译目标与固定步长/固定随机种子下，单源 Rust/WASM 物理核保持逐位确定性可复现：
 
 - **六自由度刚体与积分**：路面局部坐标取 `x` 向前、`y` 沿法向、`z` 向右；单位四元数积分与 `2 ms`（`500 Hz`）半隐式欧拉固定步长，2026 F1 默认整备质量 `798 kg`、轴距 `3.40 m`、前/后轮距 `1.60 / 1.51 m`、惯量 `I_xx = 259.9 / I_yy = 1328.6 / I_zz = 1167.0 kg·m²`。
 - **第一性原理五杆导向 + 中轴面可移弹减黑盒**：`suspension.rs` 从车体系 5 内硬点 + 5 杆长 + 立柱系 3 球头与中轴面弹减黑盒（`Pushrod / Pullrod` 双模板闭式三角求交）编译生成单源 `TrackGeometrySnapshot`，以本体刚度/阻尼（`K_tb = 1453.94 / 1732.25 N·m/rad` 等）经虚功原理折算出力与力矩，并驱动 6×6 Plücker 六杆静定拉压力解算。
@@ -205,10 +205,10 @@ formula-simulator/
 │   ├── fs01-math/                    # 确定性 f64 向量/四元数/V8 兼容标量数学与小规模线性求解器
 │   ├── fs01-physics/                 # 2026 F1 6-DOF 物理核、五杆+弹减黑盒内核、原子约束超图与可行截面、内生 T(u) 周期求解（FS02 v2）与 FS01RPL6
 │   ├── fs01-wasm/                    # wasm-bindgen 导出层、可行域截面接口、分片 Episode Job、FS01RPL6↔FS02 编解码与 build.sh
-│   └── fs01-parity-cli/              # Rust ↔ golden/v0.8.0 六组黄金真值对拍 CLI（含测试侧隔离适配 legacy_v08.rs）与永久只读真值包
+│   └── fs01-parity-cli/              # v0.8.0 锁定 40409d5c 锚点六组黄金真值对拍（legacy_v08.rs 隔离）+ v0.11 verify-v11-canonical 27 项规范主路径校验 CLI
 ├── packages/
 │   ├── protocol/                     # v0.11 Clean-Cut 规范 Schema、L1 校验、FS02 EpisodeBundleV2、镜头 14 锚点/播控契约与漂移单测
-│   ├── asset-pipeline/               # 内聚几何源、fs01-zlib.wasm、.glb / 19×.ktx2 / studio-env 离线烘焙与校验
+│   ├── asset-pipeline/               # 内聚几何源、fs01-zlib.wasm、.glb / 14×.ktx2 / studio-env 离线烘焙与 17/17 基线 SHA-256 校验
 │   ├── renderer/                     # Three.js r180 WebGPU/TSL 全天球坐标网格台架、单源硬点机构渲染、三态全天球镜头引擎与 17-OBB 拾取
 │   └── oscilloscope/                 # WebGL2 多栏示波栈（暂态置灰、时间对齐旗标、内生收敛标尺）、摩擦圆、G-G 与 21 轴 Carpet Plot 热力图
 ├── apps/
