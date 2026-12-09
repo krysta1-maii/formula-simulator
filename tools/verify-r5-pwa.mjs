@@ -423,6 +423,8 @@ async function runIsolatedOfflineSuite(chromePath) {
       const fbAfter = ws.getLatestFrameBuffers();
       const isFiniteOk = Boolean(fbAfter && fbAfter.core.every((v) => Number.isFinite(v)));
 
+      const snappedSampleIdx = Math.max(2, store.playback.cursorSampleIndex());
+      store.playback.seekSample(snappedSampleIdx);
       const tPaused = store.playback.cursorTimeS();
       store.playback.step(1);
       const tStepFwd = store.playback.cursorTimeS();

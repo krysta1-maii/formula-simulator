@@ -80,7 +80,7 @@ export async function exportEpisodeReplayTauri(
         seed: validated.seed,
         format: 'fs01replay',
         compression: 'none',
-        appVersion: validated.appVersion ?? '0.11.0',
+        appVersion: validated.appVersion ?? '0.11.1',
         createdAt: validated.createdAt ?? new Date().toISOString(),
       }),
     },

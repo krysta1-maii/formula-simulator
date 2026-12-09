@@ -1,8 +1,8 @@
 # Formula Simulator · FS-01 桌面动态实验台
 
-`v0.11.0`（彻底清退历史兼容包袱，完成物理/镜头/播控三大正交状态机、第一性原理外侧五杆导向 + 中轴面可移车内弹减黑盒物理底座、原子约束超图与一维局部可行截面、内生收敛周期时长 `T(u)`、全天球坐标网格实验台与全界面「固定目标 · 激活即对齐」双通道胶囊重构）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先、跨平台车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 四边界激励编排 + 固定目标过程播控栏 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **Rust/WASM + Tauri v2 `rayon` 多核双宿单源物理核（`FS02` `EpisodeBundleV2` 容器 + `FS01RPL6` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台 + PWA 两代哈希离线缓存**，以 Windows / Linux / macOS 原生桌面软件为旗舰形态，同时保留本地浏览器直连与无头 CDP 自动化验收通道。
+`v0.11.1`（基于 `v0.11.0` 三状态机正交化、第一性原理外侧五杆导向 + 中轴面可移车内弹减黑盒物理底座、原子约束超图与一维局部可行截面、内生收敛周期时长 `T(u)`、全天球坐标网格实验台与全界面「固定目标 · 激活即对齐」双通道胶囊架构，完成全面审查整改与工程真值门禁闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先、跨平台车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 四边界激励编排 + 固定目标过程播控栏 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **Rust/WASM + Tauri v2 `rayon` 多核双宿单源物理核（`FS02` `EpisodeBundleV2` 容器 + `FS01RPL6` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台 + PWA 两代哈希离线缓存**，以 Windows / Linux / macOS 原生桌面软件为旗舰形态，同时保留本地浏览器直连与无头 CDP 自动化验收通道。
 
-![FS-01 v0.11.0 桌面工作站总览](docs/assets/01-overview.png)
+![FS-01 v0.11.1 桌面工作站总览](docs/assets/01-overview.png)
 
 - **权威架构与施工文档**：
   - **`v0.11.0` 三状态机正交化、第一性原理物理底座与 UI 状态对齐施工计划（`M0`–`M6` 全部已交付 ✓）**：[`v0.11.0-execution-plan.md`](docs/plan/v0.11.0-execution-plan.md) · [物理状态机泛函与悬挂底座设计共识](docs/plan/physics-functional-and-suspension-foundation.md) · [镜头/播控状态机与 UI 状态对齐设计共识](docs/plan/camera-playback-and-ui-alignment-design.md)
@@ -19,7 +19,7 @@
 
 ---
 
-## 核心特性（`v0.11.0` 三状态机正交化、第一性原理物理底座与全界面状态对齐）
+## 核心特性（`v0.11.1` 三状态机正交化、第一性原理物理底座与全界面状态对齐）
 
 - **三大严格正交的状态机 + 平级可视分析图层（`apps/web/src/domain/machines/`）**：
   - **物理状态机（`PhysicsFunctionalMachine`）**：纯确定性泛函 $\mathcal{F}: \mathcal{U} \to \mathcal{Y} \cup \mathcal{E}_{\text{infeasible}}$，唯一持有规范四块正交输入 $u = (u_{\text{vehicle}}, u_{\text{setup}}, u_{\text{boundary}}, u_{\text{excitation}})$（Clean Cut 清除 `FlatStateV08`、`Venue`、`Regime`、`turnRadiusM`、旧 17 枚举激励、`tailDurationS` 与 v1–v3 迁移链）；实行 **L1 协议结构/数学良定 $\to$ L2 2026 F1 产品包络盒 $\mathcal{B}$ $\to$ L3 物理原子约束超图 $\Omega$** 三层剪枝，配套**三级前缀单槽缓存（Stage 1 静力几何 $\to$ Stage 2 初态配平与滑块可行色带 $\to$ Stage 3 动态轨迹）**与 **`<= 64 MB / 6 轨` 精确哈希轨迹缓存**；取消 `autoSolve / isDirty / solveNow`，可行输入提交即按 `episodeEpoch` 抢占求值，不可行暂态（$u \in \mathcal{B} \setminus \Omega$）挂起 3D 视口与示波器并实时指引可行退路；
@@ -37,7 +37,7 @@
   - 删除前端重复硬编码坐标表，外露叉臂/推拉杆/横拉杆、车内弹减黑盒 `internalKit`、`6×6 Plücker` 拉压杆力层与 **零 `THREE.Raycaster` 17-OBB 解析拾取** 全部统一绑定单源 `TrackGeometrySnapshot`；保留 ① 弹性储能层（外悬不淡化、`thermalMix` 严格门控）与 ② 六杆静定拉压层，以及 `GraphicsSettingsModal` 五档画质预设与 `17/17` 受控文件（14 张 `.ktx2` + `.glb` + `studio-env.bin` + `manifest.v1.json`）`SHA-256` 确定性离线资产。
 
 - **双通道可行域调参器与全界面「固定目标 · 激活即对齐」桌面工作站（`apps/web`，五层单向依赖零违规）**：
-  - **顶栏（`TopInstrumentBar`，`v0.11.0`）**：呈现品牌版本（`v0.11.0`）、全字段对齐的车辆调校/激励编排预设选择器、失控/不可行告警灯、数据存取下拉（`.fs01replay`/`.csv`/桌面端 `.parquet`/海报 PNG）、30 项物理自检、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
+  - **顶栏（`TopInstrumentBar`，`v0.11.1`）**：呈现品牌版本（`v0.11.1`）、全字段对齐的车辆调校/激励编排预设选择器、失控/不可行告警灯、数据存取下拉（`.fs01replay`/`.csv`/桌面端 `.parquet`/海报 PNG）、30 项物理自检、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
   - **左上 3D 台架与固定目标播控栏（`RigStagePane` + `TimelineTransportBar`）**：镜头栏提供 **整车 6 标准视角（含 `底视`）+ 8 锚点微距检视器（呈现 `idle / transitioning / aligned` 三态）+ `[透视 / 正交]` 双态分段胶囊**；底沿 `TimelineTransportBar` 取消 `[↻ 重算] / [⚡ 自动]`，统一为 **`[⏸ 暂停 / ▶ 播放]` 分段胶囊**、对齐高亮 **`[⏮ t=0]`**、**`0.1x / 0.25x / 0.5x / 1x / 2x` 固定目标倍速胶囊组**、区分激励段与内生收敛尾段的进度条及 `t_settle / 余振未收敛 / 失控终止 / 物理未闭合挂起` 状态徽章；
   - **左下双通道离散调参台（`BottomLeftBench` + `NumericScrubber` + `FanCurveEditor`）**：每个参数提供**显式可直输数值输入框**（`Enter` / `blur` 提交、方向键步进）与**独立松手提交滑块轨道**（拖拽全程 `0` 物理调用、左键 `pointerup` 提交），轨底实时渲染一维局部可行色带、斜纹禁区与深水区最佳减压落点 $x_k^*$，并支持一键定位关联冲突参数子系统；物理不可行暂态下，左上 3D 视口与右侧示波器同步呈现半透置灰挂起遮罩与违规诊断条。
 
@@ -196,7 +196,7 @@ npm run sketches:bake -- --list
 
 ```text
 formula-simulator/
-├── Cargo.toml                        # Rust Workspace（v0.11.0，含 exclude = ["apps/desktop/src-tauri"]）
+├── Cargo.toml                        # Rust Workspace（v0.11.1，含 exclude = ["apps/desktop/src-tauri"]）
 ├── pnpm-workspace.yaml               # 前端多包 Workspace 配置
 ├── package.json                      # 根脚本与 Node LTS 约束（>=24.0.0 <27，pnpm@12.5.1）
 ├── .nvmrc                            # CI / 参考环境锁定 Node 24.22.1

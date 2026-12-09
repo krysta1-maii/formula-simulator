@@ -677,7 +677,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       seed: req.seed,
       format: 'fs01replay',
       compression: 'none',
-      appVersion: req.appVersion ?? '0.11.0',
+      appVersion: req.appVersion ?? '0.11.1',
       createdAt: req.createdAt ?? new Date().toISOString(),
     });
     const rawBytes = this.call(bindings, 'export_episode_replay', false, () =>

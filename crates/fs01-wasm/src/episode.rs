@@ -265,7 +265,7 @@ pub fn export_episode_replay(request_json: &str) -> ApiResult<Vec<u8>> {
         }
     }
     let app_version = match obj_get(obj, "appVersion") {
-        None | Some(JVal::Null) => "0.11.0",
+        None | Some(JVal::Null) => "0.11.1",
         Some(v) => v
             .as_str()
             .filter(|s| !s.is_empty())

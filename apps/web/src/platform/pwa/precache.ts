@@ -73,7 +73,7 @@ export function buildPrecacheManifest(
     readonly hashManifest?: (canonicalPayload: string) => string;
   } = {},
 ): PrecacheManifest {
-  const versionPrefix = options.versionPrefix ?? 'v0.11.0';
+  const versionPrefix = options.versionPrefix ?? 'v0.11.1';
   const normalized = new Map<string, { sha256: string; bytes: number }>();
 
   for (const entry of entries) {

@@ -144,7 +144,7 @@ describe('Engineering poster export (v0.11.0 PhysicsInputV1)', () => {
     accelLatG: 0.4,
   };
 
-  it('releases composite canvas in finally, formats kg units, and stamps v0.11.0 header', async () => {
+  it('releases composite canvas in finally, formats kg units, and stamps v0.11.1 header', async () => {
     const canvases = installMockCanvas();
     const input = createDefaultPhysicsInputV1();
     input.boundary.speedKph = 250;
@@ -168,7 +168,7 @@ describe('Engineering poster export (v0.11.0 PhysicsInputV1)', () => {
     expect(canvases[0]!.width).toBe(0);
     expect(canvases[0]!.height).toBe(0);
     expect(canvases[0]!.clipCalls).toBeGreaterThanOrEqual(1);
-    expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes('v0.11.0'))).toBe(true);
+    expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes('v0.11.1'))).toBe(true);
     expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes('CRUISE'))).toBe(true);
     expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes('TB F/R'))).toBe(true);
 
