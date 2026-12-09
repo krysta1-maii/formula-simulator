@@ -475,6 +475,52 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     );
     expect(brakeLongDiff).toBeGreaterThan(driveLongDiff * 2.0);
 
+    const frontCoast = solveForCorner(0, 3500, +600, 0);
+    expect(Math.abs(computeLinkageSpinMomentZ(0, frontCoast.axialForcesN))).toBeLessThan(1e-3);
+
+    const rearCorner = corners[2]!;
+    const rearHub = new THREE.Vector3(-1.7, 0.355, rearCorner.zSign * 0.755);
+    const rearCp = new THREE.Vector3(-1.7, 0.0, rearCorner.zSign * 0.755);
+    const rearPushBody = rearCorner.rocker.pivot.clone().add(rearCorner.rocker.pushArm);
+    const explicitBrakeOut: CornerLinkageForces = {
+      cornerIndex: 2,
+      axialForcesN: new Float64Array(6),
+      residualNorm: 0,
+      regularized: false,
+    };
+    solver.solveCorner(
+      {
+        front: false,
+        hubChassis: rearHub,
+        contactChassis: rearCp,
+        spinAxisChassis: new THREE.Vector3(0, 0, 1),
+        forceChassis: new THREE.Vector3(-3000, 2800, 0),
+        longForceChassis: new THREE.Vector3(-3000, 0, 0),
+        rawTireFxN: -3000,
+        tauUprightNm: -3000 * 0.355,
+        bodyPoints: [
+          rearCorner.body.lowerFront,
+          rearCorner.body.lowerRear,
+          rearCorner.body.upperFront,
+          rearCorner.body.upperRear,
+          rearPushBody,
+          rearCorner.body.track,
+        ],
+        uprightPoints: [
+          rearHub.clone().add(rearCorner.wheelLocal.lower),
+          rearHub.clone().add(rearCorner.wheelLocal.lower),
+          rearHub.clone().add(rearCorner.wheelLocal.upper),
+          rearHub.clone().add(rearCorner.wheelLocal.upper),
+          rearHub.clone().add(rearCorner.wheelLocal.push),
+          rearHub.clone().add(rearCorner.wheelLocal.track),
+        ],
+      },
+      explicitBrakeOut,
+    );
+    for (let k = 0; k < 6; k += 1) {
+      expect(explicitBrakeOut.axialForcesN[k]!).toBeCloseTo(rearBrake.axialForcesN[k]!, 9);
+    }
+
     const hub = new THREE.Vector3(1.7, 0.355, -0.8);
     const degenerateIn = Array.from({ length: 6 }, () => new THREE.Vector3(1.0, 0.355, -0.2));
     const degenerateOut = Array.from({ length: 6 }, () => new THREE.Vector3(1.7, 0.355, -0.2));

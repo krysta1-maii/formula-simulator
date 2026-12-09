@@ -9,14 +9,15 @@ use crate::{
         DRIVELINE_LSD_VISCOUS, DRIVELINE_POWER_KNEE_RAD, DRIVELINE_ROLL_RESIST,
         DRIVELINE_SPIN_DAMP,
     },
+    dynamics::{solve_coupled_corner_contact, CoupledContactInput},
     static_solver::{compute_static, Pair, StaticReference},
     suspension::{
         body_normal, rocker_angle_for_coil, wheel_steer, CornerSeed,
         CornerSolution as SuspensionSolution, InstantRatioFilter,
     },
     tire::{
-        compound_spec, peak_force, wheel_heading, TireParams, TireResult,
-        TIRE_V_EPS,
+        camber_slip_offset, compound_spec, effective_cy, peak_force_with_camber, wheel_heading,
+        TireResult, TIRE_V_EPS,
     },
     Axle,
 };
@@ -850,6 +851,11 @@ fn evaluate_dynamic_into(
 
     let nb = body_normal(q);
     scratch.ev.corners = [EvalCorner::empty(); 4];
+    let mut thetas = [0.0; 4];
+    let mut s_thetas = [0.0; 4];
+    let mut k_xs = [0.0; 4];
+    let mut k_zs = [0.0; 4];
+    let mut k_phis = [0.0; 4];
     for (index, slot) in scratch.ev.corners.iter_mut().enumerate() {
         let wheel = reference.wheels[index];
         let arm = Vec3::new(
@@ -859,10 +865,7 @@ fn evaluate_dynamic_into(
         );
         let arm_road = rotate(q, arm);
         let corner_y = cg.y + arm_road.y;
-        let corner_velocity_y =
-            velocity.y + (omega_road.z * arm_road.x - omega_road.x * arm_road.z);
         let corner_rel_y = corner_y;
-        let corner_rel_vel_y = corner_velocity_y;
         let row = reference.spring_design[index];
         crate::suspension::solve_corner_into(
             &reference.suspension.corners[index],
@@ -884,7 +887,26 @@ fn evaluate_dynamic_into(
         let ratio = scratch
             .ratios
             .evaluate(index, slot.solved.motion_ratio, design_ratio);
-        let delta_dot = -corner_rel_vel_y;
+        let local = slot.solved.contact_body;
+        let tx = 2.0 * (q.y * local.z - q.z * local.y);
+        let ty = 2.0 * (q.z * local.x - q.x * local.z);
+        let tz = 2.0 * (q.x * local.y - q.y * local.x);
+        let mut contact = Vec3::new(
+            body_point.x + local.x + q.w * tx + (q.y * tz - q.z * ty),
+            body_point.y + local.y + q.w * ty + (q.z * tx - q.x * tz),
+            body_point.z + local.z + q.w * tz + (q.x * ty - q.y * tx),
+        );
+        if !slot.solved.ok && slot.solved.contact_road.is_finite() {
+            contact = slot.solved.contact_road;
+        }
+        let contact_arm = contact.sub(cg);
+        let contact_velocity = Vec3::new(
+            velocity.x + (omega_road.y * contact_arm.z - omega_road.z * contact_arm.y),
+            velocity.y + (omega_road.z * contact_arm.x - omega_road.x * contact_arm.z),
+            velocity.z + (omega_road.x * contact_arm.y - omega_road.y * contact_arm.x),
+        );
+        let yc_dot = -contact_velocity.y;
+        let corner_rel_vel_y = -yc_dot;
         let (spring_force, damping_force) = if slot.solved.ok && ratio.ok {
             let d_ld_delta = -ratio.ratio;
             let slope = slot
@@ -892,9 +914,14 @@ fn evaluate_dynamic_into(
                 .d_theta_dy
                 .filter(|value| value.is_finite())
                 .unwrap_or(row.d_theta_dy);
+            thetas[index] = slot.solved.rocker_angle;
+            s_thetas[index] = slope;
+            k_xs[index] = slot.solved.k_x;
+            k_zs[index] = slot.solved.k_z;
+            k_phis[index] = slot.solved.k_phi;
             (
                 -row.torsion_rate * (slot.solved.rocker_angle - row.ref_angle) * slope,
-                row.coil_damping * (d_ld_delta * delta_dot) * d_ld_delta,
+                row.coil_damping * (d_ld_delta * yc_dot) * d_ld_delta,
             )
         } else {
             let d_ld_delta = row.d_ld_delta;
@@ -915,6 +942,11 @@ fn evaluate_dynamic_into(
             slot.solved.rocker_angle = fallback.angle;
             slot.solved.seed.rocker_angle = fallback.angle;
             scratch.seeds[index] = Some(slot.solved.seed);
+            thetas[index] = fallback.angle;
+            s_thetas[index] = row.d_theta_dy;
+            k_xs[index] = 0.0;
+            k_zs[index] = 0.0;
+            k_phis[index] = 0.0;
             (
                 scalar::clamp(
                     -row.torsion_rate * (fallback.angle - row.ref_angle) * row.d_theta_dy,
@@ -944,24 +976,10 @@ fn evaluate_dynamic_into(
         if remaining_gap < 0.0 {
             let penetration = -remaining_gap;
             let penetration_ratio = penetration / (penetration + SIM_BUMP_REF);
-            let compression_velocity = -corner_rel_vel_y;
             let elastic = SIM_BUMP_STIFFNESS * penetration * penetration_ratio;
-            let viscous = SIM_BUMP_DAMPING * penetration_ratio * compression_velocity;
+            let viscous = SIM_BUMP_DAMPING * penetration_ratio * yc_dot;
             bump_force = scalar::js_max(0.0, elastic + viscous);
         }
-        let local = slot.solved.contact_body;
-        let tx = 2.0 * (q.y * local.z - q.z * local.y);
-        let ty = 2.0 * (q.z * local.x - q.x * local.z);
-        let tz = 2.0 * (q.x * local.y - q.y * local.x);
-        let mut contact = Vec3::new(
-            body_point.x + local.x + q.w * tx + (q.y * tz - q.z * ty),
-            body_point.y + local.y + q.w * ty + (q.z * tx - q.x * tz),
-            body_point.z + local.z + q.w * tz + (q.x * ty - q.y * tx),
-        );
-        if !slot.solved.ok && slot.solved.contact_road.is_finite() {
-            contact = slot.solved.contact_road;
-        }
-        let contact_arm = contact.sub(cg);
         slot.corner_rel_y = corner_rel_y;
         slot.remaining_gap_mm = remaining_gap * 1000.0;
         slot.raw_force = spring_force + damping_force + bump_force;
@@ -969,34 +987,22 @@ fn evaluate_dynamic_into(
         slot.arb_force = 0.0;
         slot.contact = contact;
         slot.slip_velocity = [
-            velocity.x + omega_road.y * contact_arm.z,
-            velocity.z - omega_road.y * contact_arm.x,
+            contact_velocity.x + k_xs[index] * yc_dot,
+            contact_velocity.z + k_zs[index] * yc_dot,
         ];
     }
-    for pair in [[0usize, 1usize], [2usize, 3usize]] {
-        let travel_delta =
-            scratch.ev.corners[pair[0]].corner_rel_y - scratch.ev.corners[pair[1]].corner_rel_y;
-        let rate = if pair[0] == 0 {
-            reference.arb_rate.front
-        } else {
-            reference.arb_rate.rear
-        };
-        let left = -rate * travel_delta;
-        let right = rate * travel_delta;
-        scratch.ev.corners[pair[0]].arb_force = left;
-        scratch.ev.corners[pair[1]].arb_force = right;
-        scratch.ev.corners[pair[0]].raw_force += left;
-        scratch.ev.corners[pair[1]].raw_force += right;
-    }
-    for corner in &mut scratch.ev.corners {
-        corner.force = scalar::js_max(0.0, corner.raw_force);
-        apply_force(
-            corner.contact,
-            Vec3::new(0.0, corner.force, 0.0),
-            cg,
-            &mut force,
-            &mut normal_moment,
-        );
+    let k_arb_f = scalar::js_max(0.0, setup.arb_rate_f);
+    let k_arb_r = scalar::js_max(0.0, setup.arb_rate_r);
+    let df = thetas[0] - thetas[1];
+    let dr = thetas[2] - thetas[3];
+    scratch.ev.corners[0].arb_force = -k_arb_f * df * s_thetas[0];
+    scratch.ev.corners[1].arb_force = k_arb_f * df * s_thetas[1];
+    scratch.ev.corners[2].arb_force = -k_arb_r * dr * s_thetas[2];
+    scratch.ev.corners[3].arb_force = k_arb_r * dr * s_thetas[3];
+    let mut f_inboard = [0.0; 4];
+    for (i, slot) in f_inboard.iter_mut().enumerate() {
+        scratch.ev.corners[i].raw_force += scratch.ev.corners[i].arb_force;
+        *slot = scratch.ev.corners[i].raw_force;
     }
     let aero_result = aero::evaluate(Some(&scratch.aero), body_point, q, cg, velocity);
     scratch.latest_aero = aero_result;
@@ -1043,27 +1049,39 @@ fn evaluate_dynamic_into(
     });
     for (index, corner) in scratch.ev.corners.iter_mut().enumerate() {
         let heading = wheel_heading(q, Some(corner.solved.wheel_quat));
-        crate::tire::evaluate_corner_into(
-            &TireParams {
-                normal_n: corner.force,
-                surface_grip: boundary.surface_grip,
-                compound: setup.tire_compound,
-                tire_width: if index < 2 { width_front } else { width_rear },
-                v_patch_x: corner.slip_velocity[0],
-                v_patch_z: corner.slip_velocity[1],
-                fwd_x: heading.fwd_x,
-                fwd_z: heading.fwd_z,
-                right_x: heading.right_x,
-                right_z: heading.right_z,
-                wheel_omega: scratch.wheel_omega[index],
-                wheel_radius,
-                prev_kappa: scratch.kappa[index],
-                prev_sigma_y: scratch.sigma_y[index],
-                dt: SIM_DT,
-                braking: false,
-                driving: torques.throttle_eff > 0.05 && index >= 2,
-            },
-            &mut corner.tire,
+        let (coupled_n, tire_result) = solve_coupled_corner_contact(&CoupledContactInput {
+            f_inboard: f_inboard[index],
+            k_x: k_xs[index],
+            k_z: k_zs[index],
+            k_phi: k_phis[index],
+            drive_torque: torques.drive[index],
+            brake_cap: 0.0,
+            surface_grip: boundary.surface_grip,
+            compound: setup.tire_compound,
+            tire_width: if index < 2 { width_front } else { width_rear },
+            v_patch_x: corner.slip_velocity[0],
+            v_patch_z: corner.slip_velocity[1],
+            fwd_x: heading.fwd_x,
+            fwd_z: heading.fwd_z,
+            right_x: heading.right_x,
+            right_z: heading.right_z,
+            wheel_omega: scratch.wheel_omega[index],
+            wheel_radius,
+            prev_kappa: scratch.kappa[index],
+            prev_sigma_y: scratch.sigma_y[index],
+            dt: SIM_DT,
+            braking: false,
+            driving: torques.throttle_eff > 0.05 && index >= 2,
+            sin_gamma: corner.solved.sin_gamma,
+        });
+        corner.force = coupled_n;
+        corner.tire = tire_result;
+        apply_force(
+            corner.contact,
+            Vec3::new(0.0, corner.force, 0.0),
+            cg,
+            &mut force,
+            &mut normal_moment,
         );
         apply_force(
             corner.contact,
@@ -1157,11 +1175,9 @@ fn evaluate_candidate_into(
     let velocity = Vec3::new(vx, 0.0, vz);
     let omega_body = rotate(q.conjugate(), Vec3::new(0.0, r0, 0.0));
     let nominal_omega = v0 / wheel_radius;
-    for omega in &mut scratch.wheel_omega {
-        if !omega.is_finite() || omega.abs() < 0.1 {
-            *omega = nominal_omega;
-        }
-    }
+    scratch.wheel_omega = [nominal_omega; 4];
+    scratch.kappa = [0.0; 4];
+    scratch.sigma_y = [0.0; 4];
     evaluate_dynamic_into(
         scratch,
         body_point,
@@ -1170,111 +1186,136 @@ fn evaluate_candidate_into(
         velocity,
         omega_body,
         rack_shift,
-        scalar::clamp(throttle, 0.0, 1.5),
+        scalar::clamp(throttle, 0.0, 1.0),
     );
     let mut v_longs = [0.0; 4];
     let mut sigma_ys = [0.0; 4];
+    let mut sigma_y_effs = [0.0; 4];
     let mut f_maxs = [0.0; 4];
+    let mut cy_effs = [0.0; 4];
     let mut normals = [0.0; 4];
     let mut kappas = [0.0; 4];
     let mut omegas = [nominal_omega; 4];
-    for (index, corner) in scratch.ev.corners.iter().enumerate() {
-        normals[index] = corner.force;
-        f_maxs[index] = peak_force(
-            corner.force,
-            mu_surface,
-            setup.tire_compound,
-            if index < 2 { width_front } else { width_rear },
-        );
-        let heading = wheel_heading(q, Some(corner.solved.wheel_quat));
-        let v_long =
-            corner.slip_velocity[0] * heading.fwd_x + corner.slip_velocity[1] * heading.fwd_z;
-        let v_lat =
-            corner.slip_velocity[0] * heading.right_x + corner.slip_velocity[1] * heading.right_z;
-        v_longs[index] = v_long;
-        sigma_ys[index] =
-            scalar::clamp(-v_lat / scalar::js_max(v_long.abs(), TIRE_V_EPS), -2.5, 2.5);
-        omegas[index] = v_long / wheel_radius;
-    }
-    let mut rear_traction_saturated = false;
-    for index in 0..2 {
-        for _ in 0..2 {
-            let rolling = DRIVELINE_ROLL_RESIST
-                * normals[index]
-                * wheel_radius
-                * scalar::tanh(omegas[index] / 0.5);
-            let fx_target = -(rolling + DRIVELINE_SPIN_DAMP * omegas[index]) / wheel_radius;
-            let inverse = invert_tire_kappa(
-                fx_target,
-                f_maxs[index],
-                compound.cx,
-                compound.cy,
-                sigma_ys[index],
-            );
-            kappas[index] = inverse.kappa;
-            omegas[index] = omega_from_kappa(v_longs[index], kappas[index], wheel_radius);
-        }
-    }
     let throttle_eff = scalar::clamp(throttle, 0.0, 1.0);
-    for _ in 0..4 {
-        let rear_average = scalar::js_max(0.0, 0.5 * (omegas[2] + omegas[3]));
-        let power_factor = if rear_average > DRIVELINE_POWER_KNEE_RAD {
-            DRIVELINE_POWER_KNEE_RAD / rear_average
-        } else {
-            1.0
-        };
-        let drive_total = throttle_eff * max_drive_torque * power_factor;
-        let delta_omega = omegas[3] - omegas[2];
-        let excess = if delta_omega.abs() > DRIVELINE_LSD_DEADBAND_RAD {
-            sign(delta_omega) * (delta_omega.abs() - DRIVELINE_LSD_DEADBAND_RAD)
-        } else {
-            0.0
-        };
-        let lsd_cap = DRIVELINE_LSD_MAX_SHARE * drive_total;
-        let lsd_bias = if drive_total > 0.0 {
-            scalar::clamp(DRIVELINE_LSD_VISCOUS * excess, -lsd_cap, lsd_cap)
-        } else {
-            0.0
-        };
-        rear_traction_saturated = false;
-        for index in 2..4 {
-            let drive = if index == 2 {
-                0.5 * drive_total + lsd_bias
-            } else {
-                0.5 * drive_total - lsd_bias
-            };
-            let rolling = DRIVELINE_ROLL_RESIST
-                * normals[index]
-                * wheel_radius
-                * scalar::tanh(omegas[index] / 0.5);
-            let fx_target = (drive - rolling - DRIVELINE_SPIN_DAMP * omegas[index]) / wheel_radius;
-            let inverse = invert_tire_kappa(
-                fx_target,
-                f_maxs[index],
-                compound.cx,
-                compound.cy,
-                sigma_ys[index],
+    let mut rear_traction_saturated = false;
+    for outer_pass in 0..6 {
+        let prev_normals = normals;
+        let prev_omegas = omegas;
+        for (index, corner) in scratch.ev.corners.iter().enumerate() {
+            let width = if index < 2 { width_front } else { width_rear };
+            let sin_gamma = corner.solved.sin_gamma;
+            normals[index] = corner.force;
+            f_maxs[index] = peak_force_with_camber(
+                corner.force,
+                mu_surface,
+                setup.tire_compound,
+                width,
+                sin_gamma,
             );
-            if inverse.saturated {
-                rear_traction_saturated = true;
+            cy_effs[index] = effective_cy(corner.force, setup.tire_compound, width);
+            if outer_pass == 0 {
+                let heading = wheel_heading(q, Some(corner.solved.wheel_quat));
+                let v_long = corner.slip_velocity[0] * heading.fwd_x
+                    + corner.slip_velocity[1] * heading.fwd_z;
+                let v_lat = corner.slip_velocity[0] * heading.right_x
+                    + corner.slip_velocity[1] * heading.right_z;
+                v_longs[index] = v_long;
+                sigma_ys[index] =
+                    scalar::clamp(-v_lat / scalar::js_max(v_long.abs(), TIRE_V_EPS), -2.5, 2.5);
+                sigma_y_effs[index] = sigma_ys[index] + camber_slip_offset(sin_gamma);
+                omegas[index] = v_long / wheel_radius;
             }
-            kappas[index] = inverse.kappa;
-            omegas[index] = omega_from_kappa(v_longs[index], kappas[index], wheel_radius);
+        }
+        for index in 0..2 {
+            for _ in 0..2 {
+                let rolling = DRIVELINE_ROLL_RESIST
+                    * normals[index]
+                    * wheel_radius
+                    * scalar::tanh(omegas[index] / 0.5);
+                let fx_target = -(rolling + DRIVELINE_SPIN_DAMP * omegas[index]) / wheel_radius;
+                let inverse = invert_tire_kappa(
+                    fx_target,
+                    f_maxs[index],
+                    compound.cx,
+                    cy_effs[index],
+                    sigma_y_effs[index],
+                );
+                kappas[index] = inverse.kappa;
+                omegas[index] = omega_from_kappa(v_longs[index], kappas[index], wheel_radius);
+            }
+        }
+        for _ in 0..4 {
+            let rear_average = scalar::js_max(0.0, 0.5 * (omegas[2] + omegas[3]));
+            let power_factor = if rear_average > DRIVELINE_POWER_KNEE_RAD {
+                DRIVELINE_POWER_KNEE_RAD / rear_average
+            } else {
+                1.0
+            };
+            let drive_total = throttle_eff * max_drive_torque * power_factor;
+            let delta_omega = omegas[3] - omegas[2];
+            let excess = if delta_omega.abs() > DRIVELINE_LSD_DEADBAND_RAD {
+                sign(delta_omega) * (delta_omega.abs() - DRIVELINE_LSD_DEADBAND_RAD)
+            } else {
+                0.0
+            };
+            let lsd_cap = DRIVELINE_LSD_MAX_SHARE * drive_total;
+            let lsd_bias = if drive_total > 0.0 {
+                scalar::clamp(DRIVELINE_LSD_VISCOUS * excess, -lsd_cap, lsd_cap)
+            } else {
+                0.0
+            };
+            rear_traction_saturated = false;
+            for index in 2..4 {
+                let drive = if index == 2 {
+                    0.5 * drive_total + lsd_bias
+                } else {
+                    0.5 * drive_total - lsd_bias
+                };
+                let rolling = DRIVELINE_ROLL_RESIST
+                    * normals[index]
+                    * wheel_radius
+                    * scalar::tanh(omegas[index] / 0.5);
+                let fx_target =
+                    (drive - rolling - DRIVELINE_SPIN_DAMP * omegas[index]) / wheel_radius;
+                let inverse = invert_tire_kappa(
+                    fx_target,
+                    f_maxs[index],
+                    compound.cx,
+                    cy_effs[index],
+                    sigma_y_effs[index],
+                );
+                if inverse.saturated {
+                    rear_traction_saturated = true;
+                }
+                kappas[index] = inverse.kappa;
+                omegas[index] = omega_from_kappa(v_longs[index], kappas[index], wheel_radius);
+            }
+        }
+        scratch.wheel_omega = omegas;
+        scratch.kappa = kappas;
+        scratch.sigma_y = sigma_ys;
+        evaluate_dynamic_into(
+            scratch,
+            body_point,
+            cg,
+            q,
+            velocity,
+            omega_body,
+            rack_shift,
+            throttle_eff,
+        );
+        if outer_pass >= 1 {
+            let mut max_dn = 0.0;
+            let mut max_dw = 0.0;
+            for i in 0..4 {
+                max_dn = scalar::js_max(max_dn, (scratch.ev.corners[i].force - prev_normals[i]).abs());
+                max_dw = scalar::js_max(max_dw, (omegas[i] - prev_omegas[i]).abs());
+            }
+            if max_dn < 1e-8 && max_dw < 1e-9 {
+                break;
+            }
         }
     }
-    scratch.wheel_omega = omegas;
-    scratch.kappa = kappas;
-    scratch.sigma_y = sigma_ys;
-    evaluate_dynamic_into(
-        scratch,
-        body_point,
-        cg,
-        q,
-        velocity,
-        omega_body,
-        rack_shift,
-        throttle_eff,
-    );
     let a_req_x = r0 * vz;
     let a_req_z = -r0 * vx;
     let inertia_moment = Vec3::new(

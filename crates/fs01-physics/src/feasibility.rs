@@ -79,6 +79,7 @@ const BISECT_STEPS: usize = 4;
 const TERNARY_STEPS: usize = 12;
 const POCKET_BISECT_STEPS: usize = 8;
 const TRAVEL_SAMPLES_M: [Scalar; 5] = [-0.045, -0.022, 0.0, 0.022, 0.045];
+const EPS_SPRAG: Scalar = 0.10;
 
 const MASK_MASS_DRY: u64 = 1 << 0;
 const MASK_FUEL: u64 = 1 << 1;
@@ -115,12 +116,16 @@ const MASK_FRONT_ROD: u64 = 1 << 31;
 const MASK_REAR_ROD: u64 = 1 << 32;
 const MASK_STATIC_EQ: u64 = 1 << 33;
 const MASK_TRIM: u64 = 1 << 34;
+const MASK_FRONT_SPRAG: u64 = 1 << 35;
+const MASK_REAR_SPRAG: u64 = 1 << 36;
 
-const ALL_CONSTRAINTS_MASK: u64 = (1_u64 << 35) - 1;
+const ALL_CONSTRAINTS_MASK: u64 = (1_u64 << 37) - 1;
 
 fn path_dependency_mask(path: &str) -> u64 {
     match path {
-        "vehicle.dryMass" => MASK_MASS_DRY | MASK_CG_H | MASK_STATIC_EQ | MASK_TRIM,
+        "vehicle.dryMass" => {
+            MASK_MASS_DRY | MASK_CG_H | MASK_FRONT_SPRAG | MASK_REAR_SPRAG | MASK_STATIC_EQ | MASK_TRIM
+        }
         "vehicle.inertiaScale" => MASK_INERTIA,
         "vehicle.wheelRadius" => {
             MASK_WHEEL_R
@@ -128,17 +133,23 @@ fn path_dependency_mask(path: &str) -> u64 {
                 | MASK_REAR_GEOM
                 | MASK_FRONT_ROD
                 | MASK_REAR_ROD
+                | MASK_FRONT_SPRAG
+                | MASK_REAR_SPRAG
                 | MASK_STATIC_EQ
                 | MASK_TRIM
         }
-        "vehicle.tireWidthF" => MASK_TIRE_W_F | MASK_TRIM,
-        "vehicle.tireWidthR" => MASK_TIRE_W_R | MASK_TRIM,
+        "vehicle.tireWidthF" => MASK_TIRE_W_F | MASK_FRONT_SPRAG | MASK_TRIM,
+        "vehicle.tireWidthR" => MASK_TIRE_W_R | MASK_REAR_SPRAG | MASK_TRIM,
         "vehicle.maxDriveTorque" => MASK_DRIVE_TORQUE | MASK_TRIM,
         "vehicle.maxBrakeTorque" => MASK_BRAKE_TORQUE,
         "vehicle.aeroRefClA" => MASK_AERO_REF_CL | MASK_TRIM,
         "vehicle.aeroRefCdA" => MASK_AERO_REF_CD | MASK_TRIM,
-        "setup.fuelMass" => MASK_FUEL | MASK_CG_H | MASK_STATIC_EQ | MASK_TRIM,
-        "setup.frontWeightPct" => MASK_WEIGHT_PCT | MASK_STATIC_EQ | MASK_TRIM,
+        "setup.fuelMass" => {
+            MASK_FUEL | MASK_CG_H | MASK_FRONT_SPRAG | MASK_REAR_SPRAG | MASK_STATIC_EQ | MASK_TRIM
+        }
+        "setup.frontWeightPct" => {
+            MASK_WEIGHT_PCT | MASK_FRONT_SPRAG | MASK_REAR_SPRAG | MASK_STATIC_EQ | MASK_TRIM
+        }
         "setup.cgHeight" => MASK_CG_H | MASK_STATIC_EQ | MASK_TRIM,
         "setup.cgLateral" => MASK_CG_LAT | MASK_STATIC_EQ | MASK_TRIM,
         "setup.torsionRateF" => MASK_STIFF_F | MASK_STATIC_EQ | MASK_TRIM,
@@ -149,14 +160,15 @@ fn path_dependency_mask(path: &str) -> u64 {
         "setup.arbRateR" => MASK_ARB_R | MASK_STATIC_EQ | MASK_TRIM,
         "setup.bumpStopGapF" => MASK_BUMP_GAP_F | MASK_STATIC_EQ | MASK_TRIM,
         "setup.bumpStopGapR" => MASK_BUMP_GAP_R | MASK_STATIC_EQ | MASK_TRIM,
-        "setup.rodLengthDeltaMmF" => MASK_FRONT_ROD | MASK_STATIC_EQ | MASK_TRIM,
-        "setup.rodLengthDeltaMmR" => MASK_REAR_ROD | MASK_STATIC_EQ | MASK_TRIM,
+        "setup.rodLengthDeltaMmF" => MASK_FRONT_ROD | MASK_FRONT_SPRAG | MASK_STATIC_EQ | MASK_TRIM,
+        "setup.rodLengthDeltaMmR" => MASK_REAR_ROD | MASK_REAR_SPRAG | MASK_STATIC_EQ | MASK_TRIM,
         "setup.tieRodDeltaMmF" | "setup.camberShimDegF" => {
-            MASK_FRONT_GEOM | MASK_FRONT_ROD | MASK_STATIC_EQ | MASK_TRIM
+            MASK_FRONT_GEOM | MASK_FRONT_ROD | MASK_FRONT_SPRAG | MASK_STATIC_EQ | MASK_TRIM
         }
         "setup.tieRodDeltaMmR" | "setup.camberShimDegR" => {
-            MASK_REAR_GEOM | MASK_REAR_ROD | MASK_STATIC_EQ | MASK_TRIM
+            MASK_REAR_GEOM | MASK_REAR_ROD | MASK_REAR_SPRAG | MASK_STATIC_EQ | MASK_TRIM
         }
+        "setup.tireCompound" => MASK_FRONT_SPRAG | MASK_REAR_SPRAG | MASK_TRIM,
         "setup.brakeBias" => MASK_BRAKE_BIAS,
         "setup.aeroLevel" => MASK_AERO_LEVEL | MASK_TRIM,
         "setup.aeroBalance" => MASK_AERO_BALANCE | MASK_TRIM,
@@ -164,28 +176,28 @@ fn path_dependency_mask(path: &str) -> u64 {
         "boundary.targetLatG" => MASK_LAT_G | MASK_TRIM,
         "boundary.slopeDeg" => MASK_SLOPE | MASK_STATIC_EQ | MASK_TRIM,
         "boundary.bankDeg" => MASK_BANK | MASK_STATIC_EQ | MASK_TRIM,
-        "boundary.surfaceGrip" => MASK_GRIP | MASK_TRIM,
+        "boundary.surfaceGrip" => MASK_GRIP | MASK_FRONT_SPRAG | MASK_REAR_SPRAG | MASK_TRIM,
         p if p.starts_with("vehicle.frontSuspension.cartridge.boxY") => {
-            MASK_CG_H | MASK_FRONT_ROD | MASK_STATIC_EQ | MASK_TRIM
+            MASK_CG_H | MASK_FRONT_ROD | MASK_FRONT_SPRAG | MASK_STATIC_EQ | MASK_TRIM
         }
         p if p.starts_with("vehicle.rearSuspension.cartridge.boxY") => {
-            MASK_CG_H | MASK_REAR_ROD | MASK_STATIC_EQ | MASK_TRIM
+            MASK_CG_H | MASK_REAR_ROD | MASK_REAR_SPRAG | MASK_STATIC_EQ | MASK_TRIM
         }
         p if p.starts_with("vehicle.frontSuspension.cartridge.")
             || p == "vehicle.frontSuspension.rodLength" =>
         {
-            MASK_FRONT_ROD | MASK_STATIC_EQ | MASK_TRIM
+            MASK_FRONT_ROD | MASK_FRONT_SPRAG | MASK_STATIC_EQ | MASK_TRIM
         }
         p if p.starts_with("vehicle.rearSuspension.cartridge.")
             || p == "vehicle.rearSuspension.rodLength" =>
         {
-            MASK_REAR_ROD | MASK_STATIC_EQ | MASK_TRIM
+            MASK_REAR_ROD | MASK_REAR_SPRAG | MASK_STATIC_EQ | MASK_TRIM
         }
         p if p.starts_with("vehicle.frontSuspension.") => {
-            MASK_FRONT_GEOM | MASK_FRONT_ROD | MASK_STATIC_EQ | MASK_TRIM
+            MASK_FRONT_GEOM | MASK_FRONT_ROD | MASK_FRONT_SPRAG | MASK_STATIC_EQ | MASK_TRIM
         }
         p if p.starts_with("vehicle.rearSuspension.") => {
-            MASK_REAR_GEOM | MASK_REAR_ROD | MASK_STATIC_EQ | MASK_TRIM
+            MASK_REAR_GEOM | MASK_REAR_ROD | MASK_REAR_SPRAG | MASK_STATIC_EQ | MASK_TRIM
         }
         _ => 0,
     }
@@ -343,14 +355,35 @@ fn push_if_violated(
     }
 }
 
-fn evaluate_corner_travel(corner: &CornerGeometry) -> (Scalar, Scalar, Scalar, Scalar) {
+struct CornerTravelMargins {
+    reach_m: Scalar,
+    deadpoint_m: Scalar,
+    jac_m: Scalar,
+    ratio_m: Scalar,
+    sprag_m: Scalar,
+}
+
+fn evaluate_corner_travel(
+    corner: &CornerGeometry,
+    wheel_radius: Scalar,
+    nominal_corner_load_n: Scalar,
+    surface_grip: Scalar,
+    compound: crate::config::TireCompound,
+    tire_width: Scalar,
+) -> CornerTravelMargins {
     let mut max_reach_margin = Scalar::NEG_INFINITY;
     let mut max_deadpoint_margin = Scalar::NEG_INFINITY;
     let mut max_jac_margin = Scalar::NEG_INFINITY;
     let mut max_ratio_margin = Scalar::NEG_INFINITY;
+    let mut max_sprag_margin = Scalar::NEG_INFINITY;
     let mut first_det_sign: Option<Scalar> = None;
     let mut prev_seed = None;
     let q_id = Quat::identity();
+    let eff_grip = if surface_grip.is_finite() {
+        scalar::js_max(0.0, surface_grip)
+    } else {
+        1.4
+    };
 
     for &h in &TRAVEL_SAMPLES_M {
         let (sol, det, reach_m, sin_psi) =
@@ -390,13 +423,40 @@ fn evaluate_corner_travel(corner: &CornerGeometry) -> (Scalar, Scalar, Scalar, S
             -0.1
         };
         max_ratio_margin = scalar::js_max(max_ratio_margin, ratio_m);
+
+        let sprag_m = if sol.converged
+            && sol.k_x.is_finite()
+            && sol.k_z.is_finite()
+            && sol.k_phi.is_finite()
+        {
+            let k_x_cp = sol.k_x + wheel_radius * sol.k_phi;
+            let k_x_eff = scalar::js_max(sol.k_x.abs(), k_x_cp.abs());
+            let k_mag = scalar::js_hypot2(k_x_eff, sol.k_z);
+            let mu_eff = if eff_grip > 0.0 {
+                tire::effective_mu_with_camber(
+                    nominal_corner_load_n,
+                    eff_grip,
+                    compound,
+                    tire_width,
+                    sol.sin_gamma,
+                )
+            } else {
+                0.0
+            };
+            let denom = 1.0 - mu_eff * k_mag;
+            EPS_SPRAG - denom
+        } else {
+            -0.1
+        };
+        max_sprag_margin = scalar::js_max(max_sprag_margin, sprag_m);
     }
-    (
-        max_reach_margin,
-        max_deadpoint_margin,
-        max_jac_margin,
-        max_ratio_margin,
-    )
+    CornerTravelMargins {
+        reach_m: max_reach_margin,
+        deadpoint_m: max_deadpoint_margin,
+        jac_m: max_jac_margin,
+        ratio_m: max_ratio_margin,
+        sprag_m: max_sprag_margin,
+    }
 }
 
 fn analytic_corner_lat_g_upper_bound(input: &PhysicsInputV1, wheelbase: Scalar) -> Scalar {
@@ -1010,6 +1070,8 @@ fn evaluate_point_masked(
     let check_front_rod = (mask & MASK_FRONT_ROD) != 0;
     let check_rear_outer = (mask & MASK_REAR_GEOM) != 0;
     let check_rear_rod = (mask & MASK_REAR_ROD) != 0;
+    let check_front_sprag = (mask & MASK_FRONT_SPRAG) != 0;
+    let check_rear_sprag = (mask & MASK_REAR_SPRAG) != 0;
 
     let mut geom_ok = true;
     if check_front_outer || check_front_rod {
@@ -1047,7 +1109,12 @@ fn evaluate_point_masked(
 
     let mut built_susp: Option<(SuspensionGeometry, crate::suspension::DerivedVehicleDimensions)> =
         None;
-    let need_full_travel = check_front_outer || check_front_rod || check_rear_outer || check_rear_rod;
+    let need_full_travel = check_front_outer
+        || check_front_rod
+        || check_rear_outer
+        || check_rear_rod
+        || check_front_sprag
+        || check_rear_sprag;
     let need_static = (mask & MASK_STATIC_EQ) != 0;
     let requires_vehicle_model = (mask & (MASK_STATIC_EQ | MASK_TRIM)) != 0;
     let need_trim = (mask & MASK_TRIM) != 0 && b.speed_kph > 0.1;
@@ -1086,129 +1153,198 @@ fn evaluate_point_masked(
                 );
             }
 
-            if check_front_outer || check_front_rod {
-                let (reach_m, dp_m, jac_m, ratio_m) = evaluate_corner_travel(&susp.corners[1]);
-                push_if_violated(
-                    &mut violations,
-                    &mut max_margin,
-                    &mut max_norm_margin,
-                    "vehicle.frontSuspension.travel_rod_reachability",
-                    reach_m,
-                    "m",
-                    format!("前悬行程内推/拉杆超出黑盒摇臂可达域 (余量 {:.4} m)", reach_m),
-                    &[
-                        "vehicle.frontSuspension.rodLength",
-                        "setup.rodLengthDeltaMmF",
-                        "vehicle.frontSuspension.cartridge.boxX",
-                        "vehicle.frontSuspension.cartridge.boxY",
-                    ],
+            let total_weight_nom = scalar::js_max(1.0, input.total_mass()) * GRAVITY;
+            let f_share_nom = scalar::clamp(s.front_weight_pct / 100.0, 0.05, 0.95);
+            let n_front_nom = 0.5 * total_weight_nom * f_share_nom;
+            let n_rear_nom = 0.5 * total_weight_nom * (1.0 - f_share_nom);
+
+            if check_front_outer || check_front_rod || check_front_sprag {
+                let tm = evaluate_corner_travel(
+                    &susp.corners[1],
+                    v.wheel_radius,
+                    n_front_nom,
+                    b.surface_grip,
+                    s.tire_compound,
+                    v.tire_width_f,
                 );
-                push_if_violated(
-                    &mut violations,
-                    &mut max_margin,
-                    &mut max_norm_margin,
-                    "vehicle.frontSuspension.travel_deadpoint",
-                    dp_m,
-                    "rad",
-                    "前悬行程内摇臂出现死点奇异".to_string(),
-                    &[
-                        "vehicle.frontSuspension.rodLength",
-                        "setup.rodLengthDeltaMmF",
-                        "vehicle.frontSuspension.cartridge.boxX",
-                        "vehicle.frontSuspension.cartridge.boxY",
-                    ],
-                );
-                push_if_violated(
-                    &mut violations,
-                    &mut max_margin,
-                    &mut max_norm_margin,
-                    "vehicle.frontSuspension.travel_jacobian",
-                    jac_m,
-                    "det",
-                    "前悬行程内五杆运动学 3x3 雅可比奇异或跨支翻转".to_string(),
-                    &[
-                        "vehicle.frontSuspension.lowerFrontLen",
-                        "vehicle.frontSuspension.upperFrontLen",
-                        "setup.tieRodDeltaMmF",
-                    ],
-                );
-                push_if_violated(
-                    &mut violations,
-                    &mut max_margin,
-                    &mut max_norm_margin,
-                    "vehicle.frontSuspension.travel_motion_ratio",
-                    ratio_m,
-                    "ratio",
-                    "前悬行程内传动比超出有效正值区间".to_string(),
-                    &[
-                        "vehicle.frontSuspension.rodLength",
-                        "setup.rodLengthDeltaMmF",
-                        "vehicle.frontSuspension.cartridge.boxX",
-                        "vehicle.frontSuspension.cartridge.boxY",
-                    ],
-                );
+                if check_front_outer || check_front_rod {
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "vehicle.frontSuspension.travel_rod_reachability",
+                        tm.reach_m,
+                        "m",
+                        format!("前悬行程内推/拉杆超出黑盒摇臂可达域 (余量 {:.4} m)", tm.reach_m),
+                        &[
+                            "vehicle.frontSuspension.rodLength",
+                            "setup.rodLengthDeltaMmF",
+                            "vehicle.frontSuspension.cartridge.boxX",
+                            "vehicle.frontSuspension.cartridge.boxY",
+                        ],
+                    );
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "vehicle.frontSuspension.travel_deadpoint",
+                        tm.deadpoint_m,
+                        "rad",
+                        "前悬行程内摇臂出现死点奇异".to_string(),
+                        &[
+                            "vehicle.frontSuspension.rodLength",
+                            "setup.rodLengthDeltaMmF",
+                            "vehicle.frontSuspension.cartridge.boxX",
+                            "vehicle.frontSuspension.cartridge.boxY",
+                        ],
+                    );
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "vehicle.frontSuspension.travel_jacobian",
+                        tm.jac_m,
+                        "det",
+                        "前悬行程内五杆运动学 3x3 雅可比奇异或跨支翻转".to_string(),
+                        &[
+                            "vehicle.frontSuspension.lowerFrontLen",
+                            "vehicle.frontSuspension.upperFrontLen",
+                            "setup.tieRodDeltaMmF",
+                        ],
+                    );
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "vehicle.frontSuspension.travel_motion_ratio",
+                        tm.ratio_m,
+                        "ratio",
+                        "前悬行程内传动比超出有效正值区间".to_string(),
+                        &[
+                            "vehicle.frontSuspension.rodLength",
+                            "setup.rodLengthDeltaMmF",
+                            "vehicle.frontSuspension.cartridge.boxX",
+                            "vehicle.frontSuspension.cartridge.boxY",
+                        ],
+                    );
+                }
+                if check_front_sprag {
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "frontSuspension.friction_spragging",
+                        tm.sprag_m,
+                        "ratio",
+                        format!(
+                            "前悬叉臂倾角与附着系数逼近摩擦自锁极限 (裕度违背 {:.3})",
+                            tm.sprag_m
+                        ),
+                        &[
+                            "vehicle.frontSuspension.lowerFrontInner",
+                            "vehicle.frontSuspension.lowerRearInner",
+                            "vehicle.frontSuspension.upperFrontInner",
+                            "vehicle.frontSuspension.upperRearInner",
+                            "setup.rodLengthDeltaMmF",
+                            "boundary.surfaceGrip",
+                            "setup.tireCompound",
+                        ],
+                    );
+                }
             }
-            if check_rear_outer || check_rear_rod {
-                let (reach_m, dp_m, jac_m, ratio_m) = evaluate_corner_travel(&susp.corners[3]);
-                push_if_violated(
-                    &mut violations,
-                    &mut max_margin,
-                    &mut max_norm_margin,
-                    "vehicle.rearSuspension.travel_rod_reachability",
-                    reach_m,
-                    "m",
-                    format!("后悬行程内推/拉杆超出黑盒摇臂可达域 (余量 {:.4} m)", reach_m),
-                    &[
-                        "vehicle.rearSuspension.rodLength",
-                        "setup.rodLengthDeltaMmR",
-                        "vehicle.rearSuspension.cartridge.boxX",
-                        "vehicle.rearSuspension.cartridge.boxY",
-                    ],
+            if check_rear_outer || check_rear_rod || check_rear_sprag {
+                let tm = evaluate_corner_travel(
+                    &susp.corners[3],
+                    v.wheel_radius,
+                    n_rear_nom,
+                    b.surface_grip,
+                    s.tire_compound,
+                    v.tire_width_r,
                 );
-                push_if_violated(
-                    &mut violations,
-                    &mut max_margin,
-                    &mut max_norm_margin,
-                    "vehicle.rearSuspension.travel_deadpoint",
-                    dp_m,
-                    "rad",
-                    "后悬行程内摇臂出现死点奇异".to_string(),
-                    &[
-                        "vehicle.rearSuspension.rodLength",
-                        "setup.rodLengthDeltaMmR",
-                        "vehicle.rearSuspension.cartridge.boxX",
-                        "vehicle.rearSuspension.cartridge.boxY",
-                    ],
-                );
-                push_if_violated(
-                    &mut violations,
-                    &mut max_margin,
-                    &mut max_norm_margin,
-                    "vehicle.rearSuspension.travel_jacobian",
-                    jac_m,
-                    "det",
-                    "后悬行程内五杆运动学 3x3 雅可比奇异或跨支翻转".to_string(),
-                    &[
-                        "vehicle.rearSuspension.lowerFrontLen",
-                        "vehicle.rearSuspension.upperFrontLen",
-                        "setup.tieRodDeltaMmR",
-                    ],
-                );
-                push_if_violated(
-                    &mut violations,
-                    &mut max_margin,
-                    &mut max_norm_margin,
-                    "vehicle.rearSuspension.travel_motion_ratio",
-                    ratio_m,
-                    "ratio",
-                    "后悬行程内传动比超出有效正值区间".to_string(),
-                    &[
-                        "vehicle.rearSuspension.rodLength",
-                        "setup.rodLengthDeltaMmR",
-                        "vehicle.rearSuspension.cartridge.boxX",
-                        "vehicle.rearSuspension.cartridge.boxY",
-                    ],
-                );
+                if check_rear_outer || check_rear_rod {
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "vehicle.rearSuspension.travel_rod_reachability",
+                        tm.reach_m,
+                        "m",
+                        format!("后悬行程内推/拉杆超出黑盒摇臂可达域 (余量 {:.4} m)", tm.reach_m),
+                        &[
+                            "vehicle.rearSuspension.rodLength",
+                            "setup.rodLengthDeltaMmR",
+                            "vehicle.rearSuspension.cartridge.boxX",
+                            "vehicle.rearSuspension.cartridge.boxY",
+                        ],
+                    );
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "vehicle.rearSuspension.travel_deadpoint",
+                        tm.deadpoint_m,
+                        "rad",
+                        "后悬行程内摇臂出现死点奇异".to_string(),
+                        &[
+                            "vehicle.rearSuspension.rodLength",
+                            "setup.rodLengthDeltaMmR",
+                            "vehicle.rearSuspension.cartridge.boxX",
+                            "vehicle.rearSuspension.cartridge.boxY",
+                        ],
+                    );
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "vehicle.rearSuspension.travel_jacobian",
+                        tm.jac_m,
+                        "det",
+                        "后悬行程内五杆运动学 3x3 雅可比奇异或跨支翻转".to_string(),
+                        &[
+                            "vehicle.rearSuspension.lowerFrontLen",
+                            "vehicle.rearSuspension.upperFrontLen",
+                            "setup.tieRodDeltaMmR",
+                        ],
+                    );
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "vehicle.rearSuspension.travel_motion_ratio",
+                        tm.ratio_m,
+                        "ratio",
+                        "后悬行程内传动比超出有效正值区间".to_string(),
+                        &[
+                            "vehicle.rearSuspension.rodLength",
+                            "setup.rodLengthDeltaMmR",
+                            "vehicle.rearSuspension.cartridge.boxX",
+                            "vehicle.rearSuspension.cartridge.boxY",
+                        ],
+                    );
+                }
+                if check_rear_sprag {
+                    push_if_violated(
+                        &mut violations,
+                        &mut max_margin,
+                        &mut max_norm_margin,
+                        "rearSuspension.friction_spragging",
+                        tm.sprag_m,
+                        "ratio",
+                        format!(
+                            "后悬叉臂倾角与附着系数逼近摩擦自锁极限 (裕度违背 {:.3})",
+                            tm.sprag_m
+                        ),
+                        &[
+                            "vehicle.rearSuspension.lowerFrontInner",
+                            "vehicle.rearSuspension.lowerRearInner",
+                            "vehicle.rearSuspension.upperFrontInner",
+                            "vehicle.rearSuspension.upperRearInner",
+                            "setup.rodLengthDeltaMmR",
+                            "boundary.surfaceGrip",
+                            "setup.tireCompound",
+                        ],
+                    );
+                }
             }
         } else {
             let fp = derive_axle_assembly_pose(
@@ -2529,6 +2665,76 @@ mod tests {
         assert_ne!(
             path_dependency_mask("vehicle.frontSuspension.lowerFrontLen") & MASK_TRIM,
             0
+        );
+        assert_ne!(
+            path_dependency_mask("boundary.surfaceGrip") & (MASK_FRONT_SPRAG | MASK_REAR_SPRAG),
+            0
+        );
+        assert_ne!(
+            path_dependency_mask("setup.rodLengthDeltaMmF") & MASK_FRONT_SPRAG,
+            0
+        );
+        assert_ne!(
+            path_dependency_mask("setup.tireCompound") & (MASK_FRONT_SPRAG | MASK_REAR_SPRAG),
+            0
+        );
+    }
+
+    #[test]
+    fn extreme_wishbone_inclination_triggers_friction_spragging_and_slices_boundary() {
+        let mut extreme = PhysicsInputV1::default();
+        extreme.boundary.surface_grip = 2.0;
+        extreme.setup.tire_compound = crate::config::TireCompound::C5;
+        let pose = derive_axle_assembly_pose(
+            &extreme.vehicle.front_suspension,
+            extreme.vehicle.wheel_radius,
+            0.0,
+            0.0,
+        )
+        .expect("default pose");
+        let f = &mut extreme.vehicle.front_suspension;
+        f.lower_front_inner[1] += 0.075;
+        f.lower_rear_inner[1] += 0.075;
+        f.upper_front_inner[1] += 0.075;
+        f.upper_rear_inner[1] += 0.075;
+        f.tie_rod_inner[1] += 0.075;
+        let dist = |a: Vec3, b: [Scalar; 3]| {
+            scalar::js_hypot3(a.x - b[0], a.y - b[1], a.z - b[2])
+        };
+        f.lower_front_len = dist(pose.lower_ball_joint_chassis, f.lower_front_inner);
+        f.lower_rear_len = dist(pose.lower_ball_joint_chassis, f.lower_rear_inner);
+        f.upper_front_len = dist(pose.upper_ball_joint_chassis, f.upper_front_inner);
+        f.upper_rear_len = dist(pose.upper_ball_joint_chassis, f.upper_rear_inner);
+        f.tie_rod_len = dist(pose.tie_rod_ball_joint_chassis, f.tie_rod_inner);
+
+        let req = FeasibilityEvalRequest {
+            input: extreme,
+            parameter_ranges: vec![ParameterRangeSpecV1 {
+                path: "boundary.surfaceGrip".to_string(),
+                min: 0.2,
+                max: 2.2,
+            }],
+        };
+        let report = evaluate_feasibility_and_slices(&req);
+        assert!(!report.feasible);
+        assert!(
+            report
+                .violations
+                .iter()
+                .any(|v| v.id == "frontSuspension.friction_spragging" && v.margin > 0.0),
+            "expected frontSuspension.friction_spragging, got {:?}",
+            report.violations
+        );
+        let grip_slice = &report.slices[0];
+        assert!(
+            !grip_slice.intervals.is_empty(),
+            "lower grip must remain feasible: {:?}",
+            grip_slice
+        );
+        assert!(
+            grip_slice.intervals[0][1] < 1.95,
+            "upper grip must be capped by spragging boundary: {:?}",
+            grip_slice
         );
     }
 }

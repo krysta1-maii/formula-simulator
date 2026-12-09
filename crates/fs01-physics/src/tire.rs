@@ -7,6 +7,11 @@ pub const TIRE_WIDTH_REF: Scalar = 0.305;
 pub const TIRE_V_EPS: Scalar = 0.8;
 pub const TIRE_ROLL_MIN: Scalar = 0.5;
 pub const TIRE_MIN_LOAD_RATIO: Scalar = 0.15;
+pub const TIRE_K_GAMMA_LOSS: Scalar = 1.0;
+pub const TIRE_K_CY: Scalar = 0.16;
+pub const TIRE_K_GAMMA: Scalar = 0.10;
+pub const TIRE_CY_SCALE_MIN: Scalar = 0.65;
+pub const TIRE_CY_SCALE_MAX: Scalar = 1.35;
 pub const COMPOUNDS: [TireCompound; 4] = [
     TireCompound::C1,
     TireCompound::C3,
@@ -121,6 +126,7 @@ pub struct TireParams {
     pub dt: Scalar,
     pub braking: bool,
     pub driving: bool,
+    pub sin_gamma: Scalar,
 }
 
 impl Default for TireParams {
@@ -143,6 +149,7 @@ impl Default for TireParams {
             dt: 0.002,
             braking: false,
             driving: false,
+            sin_gamma: 0.0,
         }
     }
 }
@@ -252,6 +259,58 @@ pub fn effective_mu(
 
 #[must_use]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn effective_mu_with_camber(
+    normal_n: Scalar,
+    surface_grip: Scalar,
+    compound: TireCompound,
+    tire_width: Scalar,
+    sin_gamma: Scalar,
+) -> Scalar {
+    let mu0 = effective_mu(normal_n, surface_grip, compound, tire_width);
+    let sg = if sin_gamma.is_finite() {
+        scalar::clamp(sin_gamma, -1.0, 1.0)
+    } else {
+        0.0
+    };
+    let eta = scalar::js_max(0.0, 1.0 - TIRE_K_GAMMA_LOSS * sg * sg);
+    mu0 * eta
+}
+
+#[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn effective_cy(
+    normal_n: Scalar,
+    compound: TireCompound,
+    tire_width: Scalar,
+) -> Scalar {
+    let spec = compound_spec(compound);
+    let width_ratio = if tire_width.is_finite() && tire_width > 0.1 {
+        scalar::clamp(tire_width / TIRE_WIDTH_REF, 0.70, 1.65)
+    } else {
+        1.0
+    };
+    let n_ref = TIRE_N_REF * width_ratio;
+    let n_ratio = scalar::js_max(normal_n, TIRE_MIN_LOAD_RATIO * n_ref) / n_ref;
+    let scale = scalar::clamp(
+        scalar::pow(n_ratio, -TIRE_K_CY),
+        TIRE_CY_SCALE_MIN,
+        TIRE_CY_SCALE_MAX,
+    );
+    spec.cy * scale
+}
+
+#[must_use]
+#[inline]
+pub fn camber_slip_offset(sin_gamma: Scalar) -> Scalar {
+    if sin_gamma.is_finite() {
+        TIRE_K_GAMMA * scalar::clamp(sin_gamma, -1.0, 1.0)
+    } else {
+        0.0
+    }
+}
+
+#[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn peak_force(
     normal_n: Scalar,
     surface_grip: Scalar,
@@ -262,6 +321,21 @@ pub fn peak_force(
         return 0.0;
     }
     effective_mu(normal_n, surface_grip, compound, tire_width) * normal_n
+}
+
+#[must_use]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn peak_force_with_camber(
+    normal_n: Scalar,
+    surface_grip: Scalar,
+    compound: TireCompound,
+    tire_width: Scalar,
+    sin_gamma: Scalar,
+) -> Scalar {
+    if normal_n <= 0.0 || !normal_n.is_finite() {
+        return 0.0;
+    }
+    effective_mu_with_camber(normal_n, surface_grip, compound, tire_width, sin_gamma) * normal_n
 }
 
 #[must_use]
@@ -384,10 +458,18 @@ pub fn evaluate_corner_into(params: &TireParams, out: &mut TireResult) {
 
     let next_kappa = prev_kappa + ax * (kappa_ss - prev_kappa);
     let next_sigma_y = prev_sigma_y + ay * (sigma_y_ss - prev_sigma_y);
-    let mu_eff = effective_mu(normal_n, surface_grip, params.compound, params.tire_width);
+    let mu_eff = effective_mu_with_camber(
+        normal_n,
+        surface_grip,
+        params.compound,
+        params.tire_width,
+        params.sin_gamma,
+    );
     let f_max = mu_eff * normal_n;
+    let cy_eff = effective_cy(normal_n, params.compound, params.tire_width);
+    let sigma_y_eff = next_sigma_y + camber_slip_offset(params.sin_gamma);
     let sx = spec.cx * next_kappa;
-    let sy = spec.cy * next_sigma_y;
+    let sy = cy_eff * sigma_y_eff;
     let s = scalar::js_hypot2(sx, sy);
     let th = scalar::tanh(s);
     let f_comb = f_max * th;

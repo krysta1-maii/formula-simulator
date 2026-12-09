@@ -4,7 +4,7 @@ use alloc::sync::Arc;
 
 use crate::{
     aero::{self, AeroDisturbance, AeroResult},
-    config::{MotionClassification, PhysicsInputV1, DEG, GRAVITY, RAD},
+    config::{MotionClassification, PhysicsInputV1, TireCompound, DEG, GRAVITY, RAD},
     curve::{
         ExcitationDomain, ExcitationFunctionsV1, CL_SCALE_MAX, CL_SCALE_MIN, COP_DELTA_PCT_MAX,
         COP_DELTA_PCT_MIN, GRIP_SCALE_MAX, GRIP_SCALE_MIN, ROAD_MM_MAX, ROAD_MM_MIN,
@@ -595,6 +595,7 @@ pub struct Sim {
     pub solver_failed: bool,
     pub solver_failure_steps: usize,
     pub rack_shift: Scalar,
+    pub rack_vel: Scalar,
     pub rack_slope: Option<Scalar>,
     pub steer_applied: Scalar,
     steer_requested: Scalar,
@@ -771,6 +772,7 @@ impl Sim {
             solver_failed: !assembly_ok,
             solver_failure_steps: 0,
             rack_shift: 0.0,
+            rack_vel: 0.0,
             rack_slope: None,
             steer_applied: 0.0,
             steer_requested: 0.0,
@@ -1129,6 +1131,7 @@ impl Sim {
         self.tire_state.kappa = if is_static { [0.0; 4] } else { x0.kappa };
         self.tire_state.sigma_y = if is_static { [0.0; 4] } else { x0.sigma_y };
         self.rack_shift = if is_static { 0.0 } else { u0.rack_shift };
+        self.rack_vel = 0.0;
         self.steer_applied = if is_static { 0.0 } else { u0.steer_deg };
         self.steer_requested = self.steer_applied;
         self.corner_seed = [None; 4];
@@ -1225,6 +1228,7 @@ impl Sim {
         scratch.next_seed = self.corner_seed;
         scratch.next_ratio = self.corner_ratio;
         scratch.rack_shift = self.rack_shift;
+        scratch.rack_vel = self.rack_vel;
         scratch.maneuver_altered_speed = self.maneuver_altered_speed;
         self.corner_seed = seeds;
         self.corner_ratio = ratios;
@@ -1239,6 +1243,7 @@ pub struct SweepStepScratch {
     pub next_seed: [Option<CornerSeed>; 4],
     pub next_ratio: [Option<Scalar>; 4],
     pub rack_shift: Scalar,
+    pub rack_vel: Scalar,
     pub maneuver_altered_speed: bool,
 }
 
@@ -1253,6 +1258,7 @@ impl SweepStepScratch {
             next_seed: [None; 4],
             next_ratio: [None; 4],
             rack_shift: 0.0,
+            rack_vel: 0.0,
             maneuver_altered_speed: false,
         }
     }
@@ -1287,6 +1293,220 @@ impl ForceAccumulator {
         part.y += arm.z * force.x - arm.x * force.z;
         part.z += arm.x * force.y - arm.y * force.x;
     }
+
+    fn apply_corners_symmetric(&mut self, points: [Vec3; 4], forces: [Vec3; 4], bucket: usize) {
+        let mut m = [Vec3::zero(); 4];
+        for i in 0..4 {
+            let arm = points[i].sub(self.cg);
+            let f = forces[i];
+            m[i] = Vec3::new(
+                arm.y * f.z - arm.z * f.y,
+                arm.z * f.x - arm.x * f.z,
+                arm.x * f.y - arm.y * f.x,
+            );
+        }
+        let f_tot = forces[0].add(forces[1]).add(forces[2].add(forces[3]));
+        let m_tot = m[0].add(m[1]).add(m[2].add(m[3]));
+        self.force = self.force.add(f_tot);
+        let part = match bucket {
+            0 => &mut self.parts.normal,
+            1 => &mut self.parts.friction,
+            2 => &mut self.parts.impulse,
+            _ => &mut self.parts.aero,
+        };
+        *part = part.add(m_tot);
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct CoupledContactInput {
+    pub f_inboard: Scalar,
+    pub k_x: Scalar,
+    pub k_z: Scalar,
+    pub k_phi: Scalar,
+    pub drive_torque: Scalar,
+    pub brake_cap: Scalar,
+    pub surface_grip: Scalar,
+    pub compound: TireCompound,
+    pub tire_width: Scalar,
+    pub v_patch_x: Scalar,
+    pub v_patch_z: Scalar,
+    pub fwd_x: Scalar,
+    pub fwd_z: Scalar,
+    pub right_x: Scalar,
+    pub right_z: Scalar,
+    pub wheel_omega: Scalar,
+    pub wheel_radius: Scalar,
+    pub prev_kappa: Scalar,
+    pub prev_sigma_y: Scalar,
+    pub dt: Scalar,
+    pub braking: bool,
+    pub driving: bool,
+    pub sin_gamma: Scalar,
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub(crate) fn solve_coupled_corner_contact(input: &CoupledContactInput) -> (Scalar, TireResult) {
+    let radius = if input.wheel_radius.is_finite() && input.wheel_radius > 0.05 {
+        input.wheel_radius
+    } else {
+        0.36
+    };
+    let om = if input.wheel_omega.is_finite() {
+        input.wheel_omega
+    } else {
+        0.0
+    };
+    let drive_torque = if input.drive_torque.is_finite() {
+        input.drive_torque
+    } else {
+        0.0
+    };
+    let spin_damp = driveline::DRIVELINE_SPIN_DAMP * om;
+    let roll_coeff = driveline::DRIVELINE_ROLL_RESIST * radius * scalar::tanh(om / 0.5);
+
+    let eval_at = |normal_n: Scalar| -> (Scalar, TireResult) {
+        let mut tire_res = TireResult::default();
+        tire::evaluate_corner_into(
+            &tire::TireParams {
+                normal_n,
+                surface_grip: input.surface_grip,
+                compound: input.compound,
+                tire_width: input.tire_width,
+                v_patch_x: input.v_patch_x,
+                v_patch_z: input.v_patch_z,
+                fwd_x: input.fwd_x,
+                fwd_z: input.fwd_z,
+                right_x: input.right_x,
+                right_z: input.right_z,
+                wheel_omega: om,
+                wheel_radius: radius,
+                prev_kappa: input.prev_kappa,
+                prev_sigma_y: input.prev_sigma_y,
+                dt: input.dt,
+                braking: input.braking,
+                driving: input.driving,
+                sin_gamma: input.sin_gamma,
+            },
+            &mut tire_res,
+        );
+        let brake_signed = if om.abs() > 1e-9 {
+            input.brake_cap.copysign(om)
+        } else if input.brake_cap > 0.0 {
+            scalar::clamp(
+                drive_torque - tire_res.fx * radius,
+                -input.brake_cap,
+                input.brake_cap,
+            )
+        } else {
+            0.0
+        };
+        let tau_upright = -(brake_signed + roll_coeff * normal_n + spin_damp);
+        let rhs = input.f_inboard
+            - tire_res.force_road_x * input.k_x
+            - tire_res.force_road_z * input.k_z
+            - tau_upright * input.k_phi;
+        (rhs, tire_res)
+    };
+
+    if input.k_x == 0.0 && input.k_z == 0.0 && input.k_phi == 0.0 {
+        let n = scalar::js_max(0.0, input.f_inboard);
+        let (_, res) = eval_at(n);
+        return (n, res);
+    }
+
+    let brake0 = if om.abs() > 1e-9 {
+        input.brake_cap.copysign(om)
+    } else if input.brake_cap > 0.0 {
+        scalar::clamp(drive_torque, -input.brake_cap, input.brake_cap)
+    } else {
+        0.0
+    };
+    let rhs0 = input.f_inboard + (brake0 + spin_damp) * input.k_phi;
+    if !rhs0.is_finite() || rhs0 <= 0.0 {
+        let (_, res) = eval_at(0.0);
+        return (0.0, res);
+    }
+
+    let mut n0 = scalar::js_max(1e-3, rhs0);
+    let (r0, mut res0) = eval_at(n0);
+    let mut g0 = n0 - scalar::js_max(0.0, r0);
+    if g0.abs() <= 1e-11 {
+        return (n0, res0);
+    }
+
+    let mut n1 = scalar::js_max(0.0, r0);
+    if (n1 - n0).abs() <= 1e-12 {
+        let (_, res) = eval_at(n1);
+        return (n1, res);
+    }
+    let (mut r1, mut res1) = eval_at(n1);
+    let mut g1 = n1 - scalar::js_max(0.0, r1);
+    if g1.abs() <= 1e-11 {
+        return (n1, res1);
+    }
+
+    let mut lo = 0.0;
+    let mut g_lo = -rhs0;
+    let mut hi = Scalar::INFINITY;
+    let mut g_hi = Scalar::INFINITY;
+    for (n_c, g_c) in [(n0, g0), (n1, g1)] {
+        if g_c < 0.0 && n_c > lo {
+            lo = n_c;
+            g_lo = g_c;
+        } else if g_c > 0.0 && n_c < hi {
+            hi = n_c;
+            g_hi = g_c;
+        }
+    }
+
+    for _ in 0..8 {
+        let dg = g1 - g0;
+        let mut next_n = if dg.is_finite() && dg.abs() > 1e-12 {
+            n1 - g1 * ((n1 - n0) / dg)
+        } else {
+            scalar::js_max(0.0, r1)
+        };
+        if hi.is_finite() && !(next_n > lo && next_n < hi) {
+            next_n = if (g_hi - g_lo).abs() > 1e-12 {
+                let sec = lo - g_lo * ((hi - lo) / (g_hi - g_lo));
+                if sec > lo && sec < hi {
+                    0.5 * (sec + 0.5 * (lo + hi))
+                } else {
+                    0.5 * (lo + hi)
+                }
+            } else {
+                0.5 * (lo + hi)
+            };
+        } else if !next_n.is_finite() || next_n < 0.0 {
+            next_n = scalar::js_max(0.0, 0.5 * n1);
+        }
+        let (r_next, res_next) = eval_at(next_n);
+        let g_next = next_n - scalar::js_max(0.0, r_next);
+        if g_next.abs() <= 1e-11 {
+            return (next_n, res_next);
+        }
+        if g_next < 0.0 && next_n > lo {
+            lo = next_n;
+            g_lo = g_next;
+        } else if g_next > 0.0 && next_n < hi {
+            hi = next_n;
+            g_hi = g_next;
+        }
+        n0 = n1;
+        g0 = g1;
+        res0 = res1;
+        n1 = next_n;
+        r1 = r_next;
+        g1 = g_next;
+        res1 = res_next;
+    }
+
+    if g1.abs() <= g0.abs() {
+        (n1, res1)
+    } else {
+        (n0, res0)
+    }
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1319,19 +1539,17 @@ fn ratio_state(
 
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-fn record_friction(
+fn record_friction_entry(
     index: usize,
     force: Vec3,
     tire_usage: Option<Scalar>,
     corners: &mut [CornerEvaluation; 4],
-    accum: &mut ForceAccumulator,
     output: &mut [Vec3; 4],
     usage: &mut Scalar,
     friction_coefficient: Scalar,
 ) {
     output[index] = force;
     corners[index].friction = force;
-    accum.apply(corners[index].contact, force, 1);
     if let Some(value) = tire_usage.filter(|value| value.is_finite()) {
         *usage = scalar::js_max(*usage, value);
     } else if corners[index].force > 1e-9 {
@@ -1339,6 +1557,20 @@ fn record_friction(
             *usage,
             scalar::js_hypot2(force.x, force.z) / (friction_coefficient * corners[index].force),
         );
+    }
+}
+
+fn commit_corners_to_accum(
+    corners: &[CornerEvaluation; 4],
+    friction_forces: &[Vec3; 4],
+    accum: &mut ForceAccumulator,
+    apply_friction: bool,
+) {
+    let points = core::array::from_fn(|i| corners[i].contact);
+    let normals = core::array::from_fn(|i| Vec3::new(0.0, corners[i].force, 0.0));
+    accum.apply_corners_symmetric(points, normals, 0);
+    if apply_friction {
+        accum.apply_corners_symmetric(points, *friction_forces, 1);
     }
 }
 
@@ -1411,7 +1643,7 @@ fn fill_parking_telemetry(
     out: &mut Evaluation,
     body: &BodyState,
     friction_coefficient: Scalar,
-    compound: crate::config::TireCompound,
+    compound: TireCompound,
     width_f: Scalar,
     width_r: Scalar,
     fwd_x: Scalar,
@@ -1419,14 +1651,16 @@ fn fill_parking_telemetry(
     right_x: Scalar,
     right_z: Scalar,
     wheel_radius: Scalar,
+    sin_gammas: [Scalar; 4],
 ) {
-    for index in 0..4 {
+    for (index, &sin_gamma) in sin_gammas.iter().enumerate() {
         let friction = out.corners[index].friction;
-        let mu_eff = tire::effective_mu(
+        let mu_eff = tire::effective_mu_with_camber(
             out.corners[index].force,
             friction_coefficient,
             compound,
             if index < 2 { width_f } else { width_r },
+            sin_gamma,
         );
         let f_max = if out.corners[index].force > 1e-6 {
             mu_eff * out.corners[index].force
@@ -1484,6 +1718,7 @@ fn evaluate_sim_into(
         ref mut corner_ratio,
         ref aero_eval,
         rack_shift,
+        rack_vel,
         trim,
         ..
     } = *sim;
@@ -1529,6 +1764,12 @@ fn evaluate_sim_into(
     }
     out.grip_scale = grip_scale;
     let mut wheel_quats = [None; 4];
+    let mut thetas = [0.0; 4];
+    let mut s_thetas = [0.0; 4];
+    let mut k_xs = [0.0; 4];
+    let mut k_zs = [0.0; 4];
+    let mut k_phis = [0.0; 4];
+    let mut sin_gammas = [0.0; 4];
     let mut solver_ok = true;
     let mut degraded = false;
     let nb = suspension::body_normal(q);
@@ -1553,46 +1794,57 @@ fn evaluate_sim_into(
         let arm = Vec3::new(wheel.x - cg_body.x, -cg_body.y, wheel.z - cg_body.z);
         let arm_road = rotate(q, arm);
         let corner_y = cg.y + arm_road.y;
-        let corner_velocity =
-            body.velocity.y + (omega_road.z * arm_road.x - omega_road.x * arm_road.z);
         let road_y = road_y_arr[index];
         let road_vel = road_vel_arr[index];
         let rel_y = corner_y - road_y;
-        let rel_vel = corner_velocity - road_vel;
         let geom = &reference.suspension.corners[index];
 
         let prev_seed = corner_seed[index];
-        let (solved_ok, motion_ratio_val, d_theta_dy_opt, rocker_angle, coil_length, contact_road, wheel_pos_road, wheel_quat) = {
+        #[derive(Clone, Copy)]
+        struct CornerGeomStep {
+            solved_ok: bool,
+            motion_ratio_val: Option<Scalar>,
+            d_theta_dy_opt: Option<Scalar>,
+            rocker_angle: Scalar,
+            coil_length: Scalar,
+            contact_road: Vec3,
+            wheel_pos_road: Vec3,
+            wheel_quat: Quat,
+            k_x: Scalar,
+            k_z: Scalar,
+            k_phi: Scalar,
+            sin_gamma: Scalar,
+            k_rack_x: Scalar,
+            k_rack_z: Scalar,
+            d_l_d_rack: Scalar,
+        }
+        let geom_step = {
             #[cfg(not(target_arch = "wasm32"))]
             let fast = if used_fast {
                 let fc = &fast_out[index];
                 corner_seed[index] = Some(fc.seed);
-                Some((
-                    true,
-                    Some(fc.motion_ratio),
-                    Some(fc.d_theta_dy),
-                    fc.rocker_angle,
-                    fc.coil_length,
-                    fc.contact_road,
-                    fc.wheel_pos_road,
-                    fc.wheel_quat,
-                ))
+                Some(CornerGeomStep {
+                    solved_ok: true,
+                    motion_ratio_val: Some(fc.motion_ratio),
+                    d_theta_dy_opt: Some(fc.d_theta_dy),
+                    rocker_angle: fc.rocker_angle,
+                    coil_length: fc.coil_length,
+                    contact_road: fc.contact_road,
+                    wheel_pos_road: fc.wheel_pos_road,
+                    wheel_quat: fc.wheel_quat,
+                    k_x: fc.k_x,
+                    k_z: fc.k_z,
+                    k_phi: fc.k_phi,
+                    sin_gamma: fc.sin_gamma,
+                    k_rack_x: fc.k_rack_x,
+                    k_rack_z: fc.k_rack_z,
+                    d_l_d_rack: fc.d_l_d_rack,
+                })
             } else {
                 None
             };
             #[cfg(target_arch = "wasm32")]
-            type FastCornerTuple = (
-                bool,
-                Option<Scalar>,
-                Option<Scalar>,
-                Scalar,
-                Scalar,
-                Vec3,
-                Vec3,
-                Quat,
-            );
-            #[cfg(target_arch = "wasm32")]
-            let fast: Option<FastCornerTuple> = None;
+            let fast: Option<CornerGeomStep> = None;
             if let Some(res) = fast {
                 res
             } else {
@@ -1608,32 +1860,48 @@ fn evaluate_sim_into(
                     &mut solved,
                 );
                 corner_seed[index] = Some(solved.seed);
-                (
-                    solved.ok,
-                    solved.motion_ratio,
-                    solved.d_theta_dy,
-                    solved.rocker_angle,
-                    solved.coil_length,
-                    solved.contact_road,
-                    solved.wheel_pos_road,
-                    solved.wheel_quat,
-                )
+                CornerGeomStep {
+                    solved_ok: solved.ok,
+                    motion_ratio_val: solved.motion_ratio,
+                    d_theta_dy_opt: solved.d_theta_dy,
+                    rocker_angle: solved.rocker_angle,
+                    coil_length: solved.coil_length,
+                    contact_road: solved.contact_road,
+                    wheel_pos_road: solved.wheel_pos_road,
+                    wheel_quat: solved.wheel_quat,
+                    k_x: solved.k_x,
+                    k_z: solved.k_z,
+                    k_phi: solved.k_phi,
+                    sin_gamma: solved.sin_gamma,
+                    k_rack_x: solved.k_rack_x,
+                    k_rack_z: solved.k_rack_z,
+                    d_l_d_rack: solved.d_l_d_rack,
+                }
             }
         };
 
         let (ratio_ok, ratio) = ratio_state(
             &mut corner_ratio[index],
             row.d_ld_delta,
-            motion_ratio_val,
+            geom_step.motion_ratio_val,
         );
-        if !ratio_ok || !solved_ok {
+        if !ratio_ok || !geom_step.solved_ok {
             degraded = true;
         }
+        let contact_arm = geom_step.contact_road.sub(cg);
+        let contact_velocity = Vec3::new(
+            body.velocity.x + (omega_road.y * contact_arm.z - omega_road.z * contact_arm.y),
+            body.velocity.y + (omega_road.z * contact_arm.x - omega_road.x * contact_arm.z),
+            body.velocity.z + (omega_road.x * contact_arm.y - omega_road.y * contact_arm.x),
+        );
+        let yc_dot = road_vel - contact_velocity.y;
+        let rel_vel = -yc_dot;
+
         let corner = &mut out.corners[index];
         corner.index = index;
         corner.corner_y = corner_y;
         corner.corner_rel_y = rel_y;
-        corner.corner_velocity_y = corner_velocity;
+        corner.corner_velocity_y = contact_velocity.y;
         corner.corner_rel_vel_y = rel_vel;
         corner.road_y = road_y;
         corner.road_vel_y = road_vel;
@@ -1641,17 +1909,24 @@ fn evaluate_sim_into(
         corner.fallback_reason = None;
         corner.friction = Vec3::zero();
 
-        let delta_dot = -rel_vel;
-        if solved_ok && ratio_ok {
+        sin_gammas[index] = geom_step.sin_gamma;
+        if geom_step.solved_ok && ratio_ok {
             let d_ld_delta = -ratio;
-            let length_dot = d_ld_delta * delta_dot;
-            corner.coil_length = coil_length;
+            let length_dot = d_ld_delta * yc_dot + geom_step.d_l_d_rack * rack_vel;
+            corner.coil_length = geom_step.coil_length;
             corner.length_dot = length_dot;
             corner.coil_source = "mechanism";
-            let s_th = d_theta_dy_opt
+            let s_th = geom_step
+                .d_theta_dy_opt
                 .filter(|value| value.is_finite())
                 .unwrap_or(row.d_theta_dy);
-            corner.spring_force = -row.torsion_rate * (rocker_angle - row.ref_angle) * s_th;
+            thetas[index] = geom_step.rocker_angle;
+            s_thetas[index] = s_th;
+            k_xs[index] = geom_step.k_x;
+            k_zs[index] = geom_step.k_z;
+            k_phis[index] = geom_step.k_phi;
+            corner.spring_force =
+                -row.torsion_rate * (geom_step.rocker_angle - row.ref_angle) * s_th;
             corner.damping_force = row.coil_damping * length_dot * d_ld_delta;
         } else {
             #[cfg(not(target_arch = "wasm32"))]
@@ -1677,6 +1952,11 @@ fn evaluate_sim_into(
                 &mut solved,
                 &mut corner_seed[index],
             );
+            thetas[index] = solved.rocker_angle;
+            s_thetas[index] = row.d_theta_dy;
+            k_xs[index] = 0.0;
+            k_zs[index] = 0.0;
+            k_phis[index] = 0.0;
         }
         let design_y = if row.design_corner_y == 0.0 {
             0.0
@@ -1693,52 +1973,59 @@ fn evaluate_sim_into(
         corner.remaining_gap_mm = remaining * 1000.0;
         if remaining < 0.0 {
             let penetration = -remaining;
-            let ratio = penetration / (penetration + 0.012);
-            let elastic = 420000.0 * penetration * ratio;
-            let viscous = 4500.0 * ratio * -rel_vel;
+            let bump_ratio = penetration / (penetration + 0.012);
+            let elastic = 420000.0 * penetration * bump_ratio;
+            let viscous = 4500.0 * bump_ratio * yc_dot;
             corner.bump_stop_force = scalar::js_max(0.0, elastic + viscous);
         }
         corner.motion_ratio = ratio;
-        corner.contact = contact_road;
-        corner.wheel_pos = wheel_pos_road;
+        corner.contact = geom_step.contact_road;
+        corner.wheel_pos = geom_step.wheel_pos_road;
         corner.raw_force = corner.spring_force + corner.damping_force + corner.bump_stop_force;
-        wheel_quats[index] = Some(wheel_quat);
-        if !solved_ok {
+        wheel_quats[index] = Some(geom_step.wheel_quat);
+        if !geom_step.solved_ok {
             solver_ok = false;
         }
         corner.solved = if full_telemetry { Some(solved) } else { None };
-        let contact_arm = corner.contact.sub(cg);
-        corner.contact_velocity = Vec3::new(
-            body.velocity.x + (omega_road.y * contact_arm.z - omega_road.z * contact_arm.y),
-            body.velocity.y + (omega_road.z * contact_arm.x - omega_road.x * contact_arm.z),
-            body.velocity.z + (omega_road.x * contact_arm.y - omega_road.y * contact_arm.x),
-        );
+        corner.contact_velocity = contact_velocity;
+        let (krx, krz) = if geom_step.solved_ok && ratio_ok {
+            (geom_step.k_rack_x, geom_step.k_rack_z)
+        } else {
+            (0.0, 0.0)
+        };
         corner.slip_velocity = [
-            body.velocity.x + omega_road.y * contact_arm.z,
-            body.velocity.z - omega_road.y * contact_arm.x,
+            contact_velocity.x + k_xs[index] * yc_dot + krx * rack_vel,
+            contact_velocity.z + k_zs[index] * yc_dot + krz * rack_vel,
         ];
     }
-    for pair in [[0, 1], [2, 3]] {
-        let left = pair[0];
-        let right = pair[1];
-        let rate = if left < 2 {
-            reference.arb_rate.front
-        } else {
-            reference.arb_rate.rear
-        };
-        let delta = out.corners[left].corner_rel_y - out.corners[right].corner_rel_y;
-        out.corners[left].arb_force = -rate * delta;
-        out.corners[right].arb_force = rate * delta;
-        out.corners[left].raw_force += out.corners[left].arb_force;
-        out.corners[right].raw_force += out.corners[right].arb_force;
+    let k_arb_f = scalar::js_max(0.0, setup.arb_rate_f);
+    let k_arb_r = scalar::js_max(0.0, setup.arb_rate_r);
+    let df = thetas[0] - thetas[1];
+    let dr = thetas[2] - thetas[3];
+    out.corners[0].arb_force = -k_arb_f * df * s_thetas[0];
+    out.corners[1].arb_force = k_arb_f * df * s_thetas[1];
+    out.corners[2].arb_force = -k_arb_r * dr * s_thetas[2];
+    out.corners[3].arb_force = k_arb_r * dr * s_thetas[3];
+    let mut f_inboard = [0.0; 4];
+    for i in 0..4 {
+        out.corners[i].raw_force += out.corners[i].arb_force;
+        f_inboard[i] = out.corners[i].raw_force;
+        out.corners[i].force = scalar::js_max(0.0, f_inboard[i]);
     }
-    let mut sum_normal = 0.0;
-    for corner in &mut out.corners {
-        corner.force = scalar::js_max(0.0, corner.raw_force);
-        sum_normal += corner.force;
-        accum.apply(corner.contact, Vec3::new(0.0, corner.force, 0.0), 0);
-    }
-    let normal_moment_y = accum.parts.normal.y;
+    let mut sum_normal = (out.corners[0].force + out.corners[1].force)
+        + (out.corners[2].force + out.corners[3].force);
+    let p_mx: [Scalar; 4] = core::array::from_fn(|i| {
+        -(out.corners[i].contact.z - cg.z) * out.corners[i].force
+    });
+    let p_mz: [Scalar; 4] = core::array::from_fn(|i| {
+        (out.corners[i].contact.x - cg.x) * out.corners[i].force
+    });
+    let prelim_normal_parts = Vec3::new(
+        (p_mx[0] + p_mx[1]) + (p_mx[2] + p_mx[3]),
+        0.0,
+        (p_mz[0] + p_mz[1]) + (p_mz[2] + p_mz[3]),
+    );
+    let mut normal_moment_y = prelim_normal_parts.y;
     let cl_scale = step_override
         .and_then(|ov| ov.cl_scale)
         .unwrap_or_else(|| prog_sample.map_or(1.0, |ps| ps.cl_scale));
@@ -1860,21 +2147,21 @@ fn evaluate_sim_into(
     let compound = setup.tire_compound;
     let mut hold_capacity = capacity;
     if use_tire {
-        let mut peak_sum = 0.0;
-        for (index, corner) in out.corners.iter().enumerate() {
+        let peaks: [Scalar; 4] = core::array::from_fn(|index| {
             let corner_mu = if grip_scale[index] == 1.0 {
                 friction_coefficient
             } else {
                 friction_coefficient * grip_scale[index]
             };
-            peak_sum += tire::peak_force(
-                corner.force,
+            tire::peak_force_with_camber(
+                out.corners[index].force,
                 corner_mu,
                 compound,
                 if index < 2 { width_f } else { width_r },
-            );
-        }
-        hold_capacity = peak_sum;
+                sin_gammas[index],
+            )
+        });
+        hold_capacity = (peaks[0] + peaks[1]) + (peaks[2] + peaks[3]);
     }
     let mut fwd_x = 1.0 - 2.0 * (q.y * q.y + q.z * q.z);
     let mut fwd_z = 2.0 * (q.x * q.z - q.w * q.y);
@@ -1990,8 +2277,13 @@ fn evaluate_sim_into(
             } else {
                 friction_coefficient * grip_scale[index]
             };
-            let tire_result = tire::evaluate_corner(&tire::TireParams {
-                normal_n: out.corners[index].force,
+            let (coupled_n, tire_result) = solve_coupled_corner_contact(&CoupledContactInput {
+                f_inboard: f_inboard[index],
+                k_x: k_xs[index],
+                k_z: k_zs[index],
+                k_phi: k_phis[index],
+                drive_torque: result.drive[index],
+                brake_cap: result.brake_cap[index],
                 surface_grip: corner_mu,
                 compound,
                 tire_width: if index < 2 { width_f } else { width_r },
@@ -2008,25 +2300,55 @@ fn evaluate_sim_into(
                 dt,
                 braking: brake_eff > 0.05,
                 driving: throttle_eff > 0.05 && index >= 2,
+                sin_gamma: sin_gammas[index],
             });
+            out.corners[index].force = coupled_n;
             out.corners[index].tire = tire_result;
-            record_friction(
+            record_friction_entry(
                 index,
                 Vec3::new(tire_result.force_road_x, 0.0, tire_result.force_road_z),
                 Some(tire_result.usage),
                 &mut out.corners,
-                &mut accum,
                 &mut out.friction_forces,
                 &mut usage,
                 friction_coefficient,
             );
         }
+        commit_corners_to_accum(&out.corners, &out.friction_forces, &mut accum, true);
+        sum_normal = (out.corners[0].force + out.corners[1].force)
+            + (out.corners[2].force + out.corners[3].force);
+        normal_moment_y = accum.parts.normal.y;
     } else {
-        if sum_normal > 1e-6 {
-            if mode == ContactMode::Hold {
-                for index in 0..4 {
-                    let share = out.corners[index].force / sum_normal;
-                    record_friction(
+        if mode == ContactMode::Hold {
+            let mut n = core::array::from_fn(|i| scalar::js_max(0.0, f_inboard[i]));
+            if external_tangent.x.abs() > 1e-15 || external_tangent.z.abs() > 1e-15 {
+                for _ in 0..16 {
+                    let s_n = (n[0] + n[1]) + (n[2] + n[3]);
+                    if s_n <= 1e-9 {
+                        n = [0.0; 4];
+                        break;
+                    }
+                    let mut max_diff = 0.0;
+                    for i in 0..4 {
+                        let share = n[i] / s_n;
+                        let fx = -external_tangent.x * share;
+                        let fz = -external_tangent.z * share;
+                        let next_n =
+                            scalar::js_max(0.0, f_inboard[i] - fx * k_xs[i] - fz * k_zs[i]);
+                        max_diff = scalar::js_max(max_diff, (next_n - n[i]).abs());
+                        n[i] = next_n;
+                    }
+                    if max_diff < 1e-12 {
+                        break;
+                    }
+                }
+            }
+            sum_normal = (n[0] + n[1]) + (n[2] + n[3]);
+            for index in 0..4 {
+                out.corners[index].force = n[index];
+                if sum_normal > 1e-6 {
+                    let share = n[index] / sum_normal;
+                    record_friction_entry(
                         index,
                         Vec3::new(
                             -external_tangent.x * share,
@@ -2035,33 +2357,54 @@ fn evaluate_sim_into(
                         ),
                         None,
                         &mut out.corners,
-                        &mut accum,
                         &mut out.friction_forces,
                         &mut usage,
                         friction_coefficient,
                     );
                 }
-            } else {
-                apply_sliding_parking_friction(
-                    reference,
-                    &body,
-                    &mut out.corners,
-                    &mut accum,
-                    &mut out.friction_forces,
-                    &mut usage,
-                    external_tangent,
-                    impulse,
-                    impulse_lever,
-                    normal_moment_y,
-                    demand,
-                    planar_speed,
-                    max_slip,
-                    lifted,
-                    dt,
-                    omega_road,
-                    &mut out.arrest,
-                );
             }
+            commit_corners_to_accum(
+                &out.corners,
+                &out.friction_forces,
+                &mut accum,
+                sum_normal > 1e-6,
+            );
+            normal_moment_y = accum.parts.normal.y;
+        } else if sum_normal > 1e-6 && friction_coefficient > 1e-15 {
+            apply_sliding_parking_friction(
+                reference,
+                &body,
+                &mut out.corners,
+                &mut accum,
+                &mut out.friction_forces,
+                &mut usage,
+                external_tangent,
+                impulse,
+                impulse_lever,
+                prelim_normal_parts,
+                normal_moment_y,
+                demand,
+                planar_speed,
+                max_slip,
+                lifted,
+                dt,
+                omega_road,
+                f_inboard,
+                k_xs,
+                k_zs,
+                &mut out.arrest,
+            );
+            sum_normal = (out.corners[0].force + out.corners[1].force)
+                + (out.corners[2].force + out.corners[3].force);
+            normal_moment_y = accum.parts.normal.y;
+        } else {
+            for index in 0..4 {
+                out.corners[index].force = scalar::js_max(0.0, f_inboard[index]);
+            }
+            commit_corners_to_accum(&out.corners, &out.friction_forces, &mut accum, false);
+            sum_normal = (out.corners[0].force + out.corners[1].force)
+                + (out.corners[2].force + out.corners[3].force);
+            normal_moment_y = accum.parts.normal.y;
         }
         if full_telemetry {
             fill_parking_telemetry(
@@ -2076,6 +2419,7 @@ fn evaluate_sim_into(
                 right_x,
                 right_z,
                 wheel_radius,
+                sin_gammas,
             );
         } else {
             for index in 0..4 {
@@ -2362,6 +2706,7 @@ fn apply_sliding_parking_friction(
     external_tangent: Vec3,
     impulse: Option<ExternalImpulse>,
     impulse_lever: Option<Vec3>,
+    prelim_normal_parts: Vec3,
     normal_moment_y: Scalar,
     demand: Scalar,
     planar_speed: Scalar,
@@ -2369,6 +2714,9 @@ fn apply_sliding_parking_friction(
     lifted: bool,
     dt: Scalar,
     omega_road: Vec3,
+    f_inboard: [Scalar; 4],
+    k_xs: [Scalar; 4],
+    k_zs: [Scalar; 4],
     arrest: &mut ArrestState,
 ) {
     let impulse_force = impulse.map_or(Vec3::zero(), |value| value.force_road);
@@ -2378,9 +2726,9 @@ fn apply_sliding_parking_friction(
         Vec3::zero()
     };
     let external_moment = Vec3::new(
-        accum.parts.normal.x + impulse_moment.x + accum.parts.aero.x,
-        accum.parts.normal.y + impulse_moment.y + accum.parts.aero.y,
-        accum.parts.normal.z + impulse_moment.z + accum.parts.aero.z,
+        prelim_normal_parts.x + impulse_moment.x + accum.parts.aero.x,
+        prelim_normal_parts.y + impulse_moment.y + accum.parts.aero.y,
+        prelim_normal_parts.z + impulse_moment.z + accum.parts.aero.z,
     );
     let low_kinematics = planar_speed < 0.08 && omega_road.y.abs() < 0.12 && max_slip < 0.2;
     arrest.low_speed = low_kinematics;
@@ -2400,21 +2748,25 @@ fn apply_sliding_parking_friction(
     };
     if let Some(joint) = joint {
         for index in 0..4 {
-            record_friction(
+            let f_j = Vec3::new(
+                joint.impulses[2 * index] / dt,
+                0.0,
+                joint.impulses[2 * index + 1] / dt,
+            );
+            let coupled_n =
+                scalar::js_max(0.0, f_inboard[index] - f_j.x * k_xs[index] - f_j.z * k_zs[index]);
+            corners[index].force = coupled_n;
+            record_friction_entry(
                 index,
-                Vec3::new(
-                    joint.impulses[2 * index] / dt,
-                    0.0,
-                    joint.impulses[2 * index + 1] / dt,
-                ),
+                f_j,
                 None,
                 corners,
-                accum,
                 friction_forces,
                 usage,
                 reference.input.boundary.surface_grip,
             );
         }
+        commit_corners_to_accum(corners, friction_forces, accum, true);
         arrest.joint = true;
         arrest.planar = joint.reverse_planar;
         arrest.yaw = joint.reverse_yaw;
@@ -2436,6 +2788,8 @@ fn apply_sliding_parking_friction(
         );
     }
     let mut raw = [Vec3::zero(); 4];
+    let mut coupled_normals = [0.0; 4];
+    let mut clamped_any = false;
     let inverse = road_inverse_inertia(body.quaternion, reference);
     let inertia_y = if inverse[1][1] > 1e-12 && inverse[1][1].is_finite() {
         1.0 / inverse[1][1]
@@ -2457,24 +2811,33 @@ fn apply_sliding_parking_friction(
         } else {
             global
         };
-        let mut magnitude = mu * corner.force;
+        let denom = 1.0 + mu * (direction.x * k_xs[index] + direction.z * k_zs[index]);
+        let coupled_n = if denom > 0.05 {
+            scalar::js_max(0.0, f_inboard[index] / denom)
+        } else {
+            scalar::js_max(0.0, f_inboard[index])
+        };
+        coupled_normals[index] = coupled_n;
+        let mut magnitude = mu * coupled_n;
         if clamp_stop && speed > 1e-12 {
             let arm = corner.contact.sub(accum.cg);
             let rx_t = arm.z * direction.x - arm.x * direction.z;
             let effective_mass = 1.0 / (1.0 / reference.mass + (rx_t * rx_t) / inertia_y);
-            magnitude = scalar::js_min(magnitude, speed * effective_mass / dt);
+            let limit = speed * effective_mass / dt;
+            if limit < magnitude {
+                magnitude = limit;
+                clamped_any = true;
+            }
         }
         raw[index] = Vec3::new(magnitude * direction.x, 0.0, magnitude * direction.z);
     }
-    let mut jx = 0.0;
-    let mut jz = 0.0;
-    let mut jy = 0.0;
-    for (index, corner) in corners.iter().enumerate() {
-        let arm = corner.contact.sub(accum.cg);
-        jx += raw[index].x * dt;
-        jz += raw[index].z * dt;
-        jy += (arm.z * raw[index].x - arm.x * raw[index].z) * dt;
-    }
+    let jx = ((raw[0].x + raw[1].x) + (raw[2].x + raw[3].x)) * dt;
+    let jz = ((raw[0].z + raw[1].z) + (raw[2].z + raw[3].z)) * dt;
+    let jy_c: [Scalar; 4] = core::array::from_fn(|index| {
+        let arm = corners[index].contact.sub(accum.cg);
+        (arm.z * raw[index].x - arm.x * raw[index].z) * dt
+    });
+    let jy = (jy_c[0] + jy_c[1]) + (jy_c[2] + jy_c[3]);
     let px = reference.mass * body.velocity.x + external_tangent.x * dt;
     let pz = reference.mass * body.velocity.z + external_tangent.z * dt;
     let need = scalar::js_hypot2(px, pz);
@@ -2503,23 +2866,33 @@ fn apply_sliding_parking_friction(
     arrest.k_yaw = ky;
     arrest.k = k;
     for index in 0..4 {
-        record_friction(
+        let f_final = raw[index].scale(k);
+        let final_n = if k < 1.0 || clamped_any {
+            scalar::js_max(
+                0.0,
+                f_inboard[index] - f_final.x * k_xs[index] - f_final.z * k_zs[index],
+            )
+        } else {
+            coupled_normals[index]
+        };
+        corners[index].force = final_n;
+        record_friction_entry(
             index,
-            raw[index].scale(k),
+            f_final,
             None,
             corners,
-            accum,
             friction_forces,
             usage,
             mu,
         );
     }
+    commit_corners_to_accum(corners, friction_forces, accum, true);
 }
 
 impl Sim {
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn integrate_into(&mut self, dt: Scalar, out: &mut Evaluation) {
-        self.run_maneuver_prepass();
+        self.run_maneuver_prepass(dt);
         evaluate_sim_into(self, dt, true, out);
         out.contact_next = self.apply_eval_step(out, dt);
     }
@@ -2589,7 +2962,12 @@ impl Sim {
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
-    fn run_maneuver_prepass(&mut self) {
+    fn run_maneuver_prepass(&mut self, dt: Scalar) {
+        let prev_rack = if self.rack_shift.is_finite() {
+            self.rack_shift
+        } else {
+            0.0
+        };
         let mut front_road_y = [0.0; 2];
         let prog_sample = self
             .program
@@ -2618,6 +2996,11 @@ impl Sim {
                 self.apply_dynamic_steer(steer_deg, front_road_y);
             }
         }
+        self.rack_vel = if dt.is_finite() && dt > 1e-9 && self.rack_shift.is_finite() {
+            (self.rack_shift - prev_rack) / dt
+        } else {
+            0.0
+        };
     }
 
     #[allow(clippy::needless_range_loop)]
@@ -2972,6 +3355,7 @@ impl Sim {
                 self.calibrate_rack();
             }
         }
+        self.rack_vel = 0.0;
         contact_next
     }
 
@@ -3002,9 +3386,10 @@ impl Sim {
     }
 
     pub fn step_fast(&mut self, dt: Scalar, scratch: &mut SweepStepScratch) {
-        self.run_maneuver_prepass();
+        self.run_maneuver_prepass(dt);
         let eval_ref = if scratch.has_cached
             && scratch.rack_shift.to_bits() == self.rack_shift.to_bits()
+            && scratch.rack_vel.to_bits() == self.rack_vel.to_bits()
             && scratch.maneuver_altered_speed == self.maneuver_altered_speed
         {
             scratch.has_cached = false;
@@ -3137,6 +3522,7 @@ impl Sim {
         self.corner_seed = [None; 4];
         self.corner_ratio = [None; 4];
         self.rack_slope = None;
+        self.rack_vel = 0.0;
         self.solver_degraded = false;
         self.solver_failed = false;
         self.solver_failure_steps = 0;

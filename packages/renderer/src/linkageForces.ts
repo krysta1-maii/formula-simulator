@@ -26,6 +26,7 @@ export interface CornerLinkageEndpoints {
   readonly forceChassis: Vector3;
   readonly longForceChassis: Vector3;
   readonly rawTireFxN: number;
+  readonly tauUprightNm?: number | undefined;
 }
 
 export interface CornerLinkageForces {
@@ -89,7 +90,6 @@ export class LinkageForceSolver {
   private readonly hubRoad = new Vector3();
   private readonly rArm = new Vector3();
   private readonly mExt = new Vector3();
-  private readonly mLong = new Vector3();
   private readonly rodDir = new Vector3();
   private readonly rUpright = new Vector3();
 
@@ -170,11 +170,14 @@ export class LinkageForceSolver {
     this.rArm.subVectors(input.contactChassis, input.hubChassis);
     this.mExt.crossVectors(this.rArm, input.forceChassis);
 
-    if (!input.front && input.rawTireFxN > 0) {
-      this.mLong.crossVectors(this.rArm, input.longForceChassis);
-      const spinLenSq = input.spinAxisChassis.lengthSq();
-      if (spinLenSq > 1e-8) {
-        const spinComp = this.mLong.dot(input.spinAxisChassis) / spinLenSq;
+    const spinLenSq = input.spinAxisChassis.lengthSq();
+    if (spinLenSq > 1e-8) {
+      if (typeof input.tauUprightNm === 'number' && Number.isFinite(input.tauUprightNm)) {
+        const invSpinLen = 1 / Math.sqrt(spinLenSq);
+        const spinComp = this.mExt.dot(input.spinAxisChassis) * invSpinLen;
+        this.mExt.addScaledVector(input.spinAxisChassis, (input.tauUprightNm - spinComp) * invSpinLen);
+      } else if (input.rawTireFxN > 0) {
+        const spinComp = this.mExt.dot(input.spinAxisChassis) / spinLenSq;
         this.mExt.addScaledVector(input.spinAxisChassis, -spinComp);
       }
     }
@@ -361,8 +364,10 @@ export class LinkageForceSolver {
       forceChassis: Vector3;
       longForceChassis: Vector3;
       rawTireFxN: number;
+      tauUprightNm?: number | undefined;
     };
     ep.front = front;
+    ep.tauUprightNm = undefined;
 
     ep.bodyPoints[0].copy(roadBodyLowerF).applyMatrix4(invBodyMatrix);
     ep.bodyPoints[1].copy(roadBodyLowerR).applyMatrix4(invBodyMatrix);
@@ -430,21 +435,20 @@ export class LinkageForceSolver {
     if (this.wheelQuat.lengthSq() > 1e-12) {
       this.wheelQuat.normalize();
       this.spinRoad.set(0, 0, 1).applyQuaternion(this.wheelQuat);
-      let rx = this.spinRoad.x;
-      let rz = this.spinRoad.z;
-      const rLenSq = rx * rx + rz * rz;
-      if (rLenSq > 1e-8) {
-        const invRLen = 1 / Math.sqrt(rLenSq);
-        rx *= invRLen;
-        rz *= invRLen;
-        if (rx * sy + rz * cy < 0) {
-          rx = -rx;
-          rz = -rz;
-        }
-        wRightX = rx;
-        wRightZ = rz;
-        wFwdX = rz;
-        wFwdZ = -rx;
+      const wqx = this.wheelQuat.x;
+      const wqy = this.wheelQuat.y;
+      const wqz = this.wheelQuat.z;
+      const wqw = this.wheelQuat.w;
+      let fxDir = 1 - 2 * (wqy * wqy + wqz * wqz);
+      let fzDir = 2 * (wqx * wqz - wqw * wqy);
+      const fLen = Math.hypot(fxDir, fzDir);
+      if (fLen > 1e-9) {
+        fxDir /= fLen;
+        fzDir /= fLen;
+        wFwdX = fxDir;
+        wFwdZ = fzDir;
+        wRightX = -fzDir;
+        wRightZ = fxDir;
       }
     } else {
       this.spinRoad.set(wRightX, 0, wRightZ);
@@ -486,8 +490,10 @@ export class LinkageForceSolver {
       forceChassis: Vector3;
       longForceChassis: Vector3;
       rawTireFxN: number;
+      tauUprightNm?: number | undefined;
     };
     ep.front = corner.front;
+    ep.tauUprightNm = undefined;
 
     ep.bodyPoints[0].set(corner.lowerFrontInner[0], corner.lowerFrontInner[1], corner.lowerFrontInner[2]);
     ep.bodyPoints[1].set(corner.lowerRearInner[0], corner.lowerRearInner[1], corner.lowerRearInner[2]);
@@ -524,12 +530,19 @@ export class LinkageForceSolver {
       .applyQuaternion(this.wheelQuat)
       .add(ep.hubChassis);
 
+    ep.spinAxisChassis.set(0, 0, 1).applyQuaternion(this.wheelQuat).normalize();
     if (contactChassis) {
       ep.contactChassis.copy(contactChassis);
     } else {
-      ep.contactChassis.set(corner.restHubCenter[0], 0, corner.restHubCenter[2]);
+      const ay = ep.spinAxisChassis.y;
+      const az = ep.spinAxisChassis.z;
+      const cosGammaSq = Math.max(1e-12, 1 - ay * ay);
+      ep.contactChassis.set(
+        corner.restHubCenter[0],
+        0,
+        corner.restHubCenter[2] + (corner.restHubCenter[1] * ay * az) / cosGammaSq,
+      );
     }
-    ep.spinAxisChassis.set(0, 0, 1).applyQuaternion(this.wheelQuat).normalize();
     ep.forceChassis.copy(forceChassis);
     if (longForceChassis) {
       ep.longForceChassis.copy(longForceChassis);

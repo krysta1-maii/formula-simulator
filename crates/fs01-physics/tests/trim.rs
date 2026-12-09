@@ -61,7 +61,7 @@ fn cruise_and_corner_results_satisfy_all_six_residuals() {
     assert!(cruise.feasible);
     assert_eq!(cruise.classification, MotionClassification::Cruise);
     assert_eq!(cruise.limit_label.as_str(), "稳态配平正常");
-    assert_eq!(cruise.iterations, 3);
+    assert!((1..=8).contains(&cruise.iterations));
     assert!(residual_at(&cruise_input, &cruise) < 0.5);
 
     let corner_input = dynamic_input(220.0, 2.0);

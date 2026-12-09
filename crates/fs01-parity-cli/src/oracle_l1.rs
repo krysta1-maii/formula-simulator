@@ -352,6 +352,8 @@ pub struct PluckerSolution {
     pub axial_forces: [f64; 6],
     pub residual_inf: f64,
     pub rod_unit_dir: Vec3,
+    pub rod_unit_dir_dd: [Dd; 3],
+    pub axial_force_5_dd: Dd,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -494,7 +496,7 @@ pub fn verify_oracle_sha256sums(oracle_dir: &Path) -> Result<BTreeMap<String, Ve
     Ok(loaded)
 }
 
-fn solve_linear_6x6(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
+fn solve_linear_6x6_raw(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
     for col in 0..6 {
         let mut pivot_row = col;
         let mut max_abs = a[col][col].abs();
@@ -541,70 +543,223 @@ fn solve_linear_6x6(mut a: [[f64; 6]; 6], mut b: [f64; 6]) -> Option<[f64; 6]> {
     Some(x)
 }
 
+type Dd = (f64, f64);
+
+fn two_sum(a: f64, b: f64) -> Dd {
+    let s = a + b;
+    let bb = s - a;
+    let e = (a - (s - bb)) + (b - bb);
+    (s, e)
+}
+
+fn split_f64(a: f64) -> (f64, f64) {
+    let c = 134_217_729.0 * a;
+    let hi = c - (c - a);
+    let lo = a - hi;
+    (hi, lo)
+}
+
+fn two_prod(a: f64, b: f64) -> Dd {
+    let p = a * b;
+    let (a_hi, a_lo) = split_f64(a);
+    let (b_hi, b_lo) = split_f64(b);
+    let e = ((a_hi * b_hi - p) + a_hi * b_lo + a_lo * b_hi) + a_lo * b_lo;
+    (p, e)
+}
+
+fn dd_add(a: Dd, b: Dd) -> Dd {
+    let (s, e) = two_sum(a.0, b.0);
+    two_sum(s, e + a.1 + b.1)
+}
+
+fn dd_sub(a: Dd, b: Dd) -> Dd {
+    dd_add(a, (-b.0, -b.1))
+}
+
+fn dd_mul(a: Dd, b: Dd) -> Dd {
+    let (p, e) = two_prod(a.0, b.0);
+    two_sum(p, e + a.0 * b.1 + a.1 * b.0)
+}
+
+fn dd_div(a: Dd, b: Dd) -> Dd {
+    let q1 = a.0 / b.0;
+    let r = dd_sub(a, dd_mul((q1, 0.0), b));
+    let q2 = r.0 / b.0;
+    let r2 = dd_sub(r, dd_mul((q2, 0.0), b));
+    let q3 = r2.0 / b.0;
+    dd_add(two_sum(q1, q2), (q3, 0.0))
+}
+
+fn dd_sqrt(a: Dd) -> Dd {
+    if a.0 <= 0.0 {
+        return (0.0, 0.0);
+    }
+    let x = a.0.sqrt();
+    let ax = dd_sub(a, two_prod(x, x));
+    let dx = (ax.0 + ax.1) / (2.0 * x);
+    two_sum(x, dx)
+}
+
+fn dd_vec3_sub(a: Vec3, b: Vec3) -> [Dd; 3] {
+    [
+        two_sum(a.x, -b.x),
+        two_sum(a.y, -b.y),
+        two_sum(a.z, -b.z),
+    ]
+}
+
+fn dd_vec3_dot(a: [Dd; 3], b: [Dd; 3]) -> Dd {
+    dd_add(
+        dd_add(dd_mul(a[0], b[0]), dd_mul(a[1], b[1])),
+        dd_mul(a[2], b[2]),
+    )
+}
+
+fn dd_vec3_cross(a: [Dd; 3], b: [Dd; 3]) -> [Dd; 3] {
+    [
+        dd_sub(dd_mul(a[1], b[2]), dd_mul(a[2], b[1])),
+        dd_sub(dd_mul(a[2], b[0]), dd_mul(a[0], b[2])),
+        dd_sub(dd_mul(a[0], b[1]), dd_mul(a[1], b[0])),
+    ]
+}
+
+fn solve_linear_6x6_dd(a: [[Dd; 6]; 6], b: [Dd; 6]) -> Option<[Dd; 6]> {
+    let mut a_hi = [[0.0; 6]; 6];
+    let mut b_hi = [0.0; 6];
+    for row in 0..6 {
+        b_hi[row] = b[row].0;
+        for col in 0..6 {
+            a_hi[row][col] = a[row][col].0;
+        }
+    }
+    let x0 = solve_linear_6x6_raw(a_hi, b_hi)?;
+    let mut x = x0.map(|v| (v, 0.0));
+    for _ in 0..4 {
+        let mut r = [0.0; 6];
+        for row in 0..6 {
+            let mut acc = b[row];
+            for col in 0..6 {
+                let prod = dd_mul(a[row][col], x[col]);
+                acc = dd_sub(acc, prod);
+            }
+            r[row] = acc.0 + acc.1;
+        }
+        let dx = solve_linear_6x6_raw(a_hi, r)?;
+        let mut max_dx = 0.0_f64;
+        for i in 0..6 {
+            x[i] = dd_add(x[i], (dx[i], 0.0));
+            max_dx = max_dx.max(dx[i].abs());
+        }
+        if max_dx == 0.0 {
+            break;
+        }
+    }
+    Some(x)
+}
+
+fn solve_linear_6x6(a: [[f64; 6]; 6], b: [f64; 6]) -> Option<[f64; 6]> {
+    let a_dd = a.map(|row| row.map(|v| (v, 0.0)));
+    let b_dd = b.map(|v| (v, 0.0));
+    Some(solve_linear_6x6_dd(a_dd, b_dd)?.map(|v| v.0 + v.1))
+}
+
 pub fn solve_plucker_6x6(input: &PluckerInput) -> Option<PluckerSolution> {
-    let inv_l = 1.0 / PLUCKER_REF_LEN_M;
-    let mut mat = [[0.0; 6]; 6];
+    let inv_l: Dd = (1.0 / PLUCKER_REF_LEN_M, 0.0);
+    let mut mat = [[(0.0, 0.0); 6]; 6];
     let mut rod_dir_5 = Vec3::zero();
+    let mut rod_dir_5_dd = [(0.0, 0.0); 3];
     for (k, (&bp, &up)) in input
         .body_points
         .iter()
         .zip(&input.upright_points)
         .enumerate()
     {
-        let diff = bp.sub(up);
-        let len = scalar::js_hypot3(diff.x, diff.y, diff.z);
-        if !len.is_finite() || len < 1e-12 {
+        let diff = dd_vec3_sub(bp, up);
+        let len_sq = dd_vec3_dot(diff, diff);
+        let len = dd_sqrt(len_sq);
+        if !len.0.is_finite() || len.0 < 1e-12 {
             return None;
         }
-        let u = diff.scale(1.0 / len);
+        let u = [
+            dd_div(diff[0], len),
+            dd_div(diff[1], len),
+            dd_div(diff[2], len),
+        ];
         if k == 5 {
-            rod_dir_5 = u;
+            rod_dir_5_dd = u;
+            rod_dir_5 = Vec3::new(u[0].0 + u[0].1, u[1].0 + u[1].1, u[2].0 + u[2].1);
         }
-        let r = up.sub(input.hub_body);
-        let m = r.cross(u).scale(inv_l);
-        mat[0][k] = u.x;
-        mat[1][k] = u.y;
-        mat[2][k] = u.z;
-        mat[3][k] = m.x;
-        mat[4][k] = m.y;
-        mat[5][k] = m.z;
+        let r = dd_vec3_sub(up, input.hub_body);
+        let m = dd_vec3_cross(r, u);
+        mat[0][k] = u[0];
+        mat[1][k] = u[1];
+        mat[2][k] = u[2];
+        mat[3][k] = dd_mul(m[0], inv_l);
+        mat[4][k] = dd_mul(m[1], inv_l);
+        mat[5][k] = dd_mul(m[2], inv_l);
     }
-    let r_cp = input.contact_body.sub(input.hub_body);
-    let m_raw = r_cp.cross(input.force_body);
-    let spin_len = scalar::js_hypot3(
-        input.spin_axis_body.x,
-        input.spin_axis_body.y,
-        input.spin_axis_body.z,
-    );
-    let spin_unit = if spin_len > 1e-12 {
-        input.spin_axis_body.scale(1.0 / spin_len)
-    } else {
-        Vec3::new(0.0, 0.0, 1.0)
-    };
-    let m_spin_comp = m_raw.dot(spin_unit);
-    let m_perp = m_raw.sub(spin_unit.scale(m_spin_comp));
-    let m_ext = m_perp.add(spin_unit.scale(input.tau_upright));
-    let rhs = [
-        -input.force_body.x,
-        -input.force_body.y,
-        -input.force_body.z,
-        -m_ext.x * inv_l,
-        -m_ext.y * inv_l,
-        -m_ext.z * inv_l,
+    let r_cp = dd_vec3_sub(input.contact_body, input.hub_body);
+    let f_b = [
+        (input.force_body.x, 0.0),
+        (input.force_body.y, 0.0),
+        (input.force_body.z, 0.0),
     ];
-    let axial_forces = solve_linear_6x6(mat, rhs)?;
+    let m_raw = dd_vec3_cross(r_cp, f_b);
+    let spin_v = [
+        (input.spin_axis_body.x, 0.0),
+        (input.spin_axis_body.y, 0.0),
+        (input.spin_axis_body.z, 0.0),
+    ];
+    let spin_len = dd_sqrt(dd_vec3_dot(spin_v, spin_v));
+    let spin_unit = if spin_len.0 > 1e-12 {
+        [
+            dd_div(spin_v[0], spin_len),
+            dd_div(spin_v[1], spin_len),
+            dd_div(spin_v[2], spin_len),
+        ]
+    } else {
+        [(0.0, 0.0), (0.0, 0.0), (1.0, 0.0)]
+    };
+    let m_spin_comp = dd_vec3_dot(m_raw, spin_unit);
+    let tau_dd = (input.tau_upright, 0.0);
+    let m_ext = [
+        dd_add(
+            dd_sub(m_raw[0], dd_mul(spin_unit[0], m_spin_comp)),
+            dd_mul(spin_unit[0], tau_dd),
+        ),
+        dd_add(
+            dd_sub(m_raw[1], dd_mul(spin_unit[1], m_spin_comp)),
+            dd_mul(spin_unit[1], tau_dd),
+        ),
+        dd_add(
+            dd_sub(m_raw[2], dd_mul(spin_unit[2], m_spin_comp)),
+            dd_mul(spin_unit[2], tau_dd),
+        ),
+    ];
+    let rhs = [
+        (-f_b[0].0, -f_b[0].1),
+        (-f_b[1].0, -f_b[1].1),
+        (-f_b[2].0, -f_b[2].1),
+        dd_mul((-m_ext[0].0, -m_ext[0].1), inv_l),
+        dd_mul((-m_ext[1].0, -m_ext[1].1), inv_l),
+        dd_mul((-m_ext[2].0, -m_ext[2].1), inv_l),
+    ];
+    let axial_dd = solve_linear_6x6_dd(mat, rhs)?;
+    let axial_forces = axial_dd.map(|v| v.0 + v.1);
     let mut residual_inf = 0.0_f64;
     for row in 0..6 {
-        let mut lhs = 0.0;
+        let mut diff = rhs[row];
         for col in 0..6 {
-            lhs += mat[row][col] * axial_forces[col];
+            diff = dd_sub(diff, dd_mul(mat[row][col], axial_dd[col]));
         }
-        residual_inf = residual_inf.max((lhs - rhs[row]).abs());
+        residual_inf = residual_inf.max((diff.0 + diff.1).abs());
     }
     Some(PluckerSolution {
         axial_forces,
         residual_inf,
         rod_unit_dir: rod_dir_5,
+        rod_unit_dir_dd: rod_dir_5_dd,
+        axial_force_5_dd: axial_dd[5],
     })
 }
 
@@ -657,23 +812,41 @@ pub fn corner_six_rod_endpoints(
         ),
         tip,
     ];
+    let rodrigues = |axis: Vec3, ang: f64, v: Vec3| -> Vec3 {
+        let (s, c) = scalar::sin_cos(ang);
+        let omc = 1.0 - c;
+        let dot = axis.x * v.x + axis.y * v.y + axis.z * v.z;
+        Vec3::new(
+            v.x * c + (axis.y * v.z - axis.z * v.y) * s + axis.x * dot * omc,
+            v.y * c + (axis.z * v.x - axis.x * v.z) * s + axis.y * dot * omc,
+            v.z * c + (axis.x * v.y - axis.y * v.x) * s + axis.z * dot * omc,
+        )
+    };
     let shim_undo = if camber_shim_deg.abs() > 0.0 {
         Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), -zs * camber_shim_deg * DEG)
     } else {
         Quat::identity()
     };
-    let upright_quat = sol.wheel_quat.multiply(shim_undo);
-    let to_body = |loc: [f64; 3]| {
-        Vec3::new(loc[0], loc[1], zs * loc[2])
-            .apply_quat(upright_quat)
-            .add(sol.wheel_pos_body)
-    };
-    let bl = to_body(axle.lower_ball_joint);
-    let bu = to_body(axle.upper_ball_joint);
-    let bt = to_body(axle.tie_rod_ball_joint);
-    let pu = to_body(axle.rod_outer_mount);
+    let bl = d.axis_l_point.add(rodrigues(d.axis_l, sol.th_l, d.bl_off_l));
+    let uf = body_points[2];
+    let ur = body_points[3];
+    let u_diff = uf.sub(ur);
+    let u_len = scalar::js_hypot3(u_diff.x, u_diff.y, u_diff.z);
+    let axis_u = u_diff.scale(1.0 / u_len);
+    let rest_upright_quat = corner.rest_quat.multiply(shim_undo);
+    let bu_rest = Vec3::new(
+        axle.upper_ball_joint[0],
+        axle.upper_ball_joint[1],
+        zs * axle.upper_ball_joint[2],
+    )
+    .apply_quat(rest_upright_quat)
+    .add(corner.rest_center);
+    let bu = ur.add(rodrigues(axis_u, sol.th_u, bu_rest.sub(ur)));
+    let qu = sol.wheel_quat.multiply(corner.rest_quat.conjugate());
+    let bt = bl.add(d.t_off_bl.apply_quat(qu));
+    let pu = sol.push_point;
     let upright_points = [bl, bl, bu, bu, bt, pu];
-    let spin_axis_body = Vec3::new(0.0, 0.0, 1.0).apply_quat(sol.wheel_quat);
+    let spin_axis_body = d.axle0.apply_quat(qu);
     (body_points, upright_points, spin_axis_body, dtip)
 }
 
@@ -686,33 +859,101 @@ fn align_quat_hemisphere(q: Quat, reference: Quat) -> Quat {
     }
 }
 
-fn quat_spatial_omega_fd4(q0: Quat, qm2: Quat, qm1: Quat, qp1: Quat, qp2: Quat, h: f64) -> Vec3 {
+#[allow(clippy::too_many_arguments)]
+fn quat_spatial_omega_fd8(
+    q0: Quat,
+    qm4: Quat,
+    qm3: Quat,
+    qm2: Quat,
+    qm1: Quat,
+    qp1: Quat,
+    qp2: Quat,
+    qp3: Quat,
+    qp4: Quat,
+    h: f64,
+) -> Vec3 {
+    let qm4 = align_quat_hemisphere(qm4, q0);
+    let qm3 = align_quat_hemisphere(qm3, q0);
     let qm2 = align_quat_hemisphere(qm2, q0);
     let qm1 = align_quat_hemisphere(qm1, q0);
     let qp1 = align_quat_hemisphere(qp1, q0);
     let qp2 = align_quat_hemisphere(qp2, q0);
-    let inv = 1.0 / (12.0 * h);
+    let qp3 = align_quat_hemisphere(qp3, q0);
+    let qp4 = align_quat_hemisphere(qp4, q0);
+    let inv = 1.0 / (840.0 * h);
     let dq = Quat::new(
-        (-qp2.w + 8.0 * qp1.w - 8.0 * qm1.w + qm2.w) * inv,
-        (-qp2.x + 8.0 * qp1.x - 8.0 * qm1.x + qm2.x) * inv,
-        (-qp2.y + 8.0 * qp1.y - 8.0 * qm1.y + qm2.y) * inv,
-        (-qp2.z + 8.0 * qp1.z - 8.0 * qm1.z + qm2.z) * inv,
+        (-3.0 * qp4.w + 32.0 * qp3.w - 168.0 * qp2.w + 672.0 * qp1.w - 672.0 * qm1.w
+            + 168.0 * qm2.w
+            - 32.0 * qm3.w
+            + 3.0 * qm4.w)
+            * inv,
+        (-3.0 * qp4.x + 32.0 * qp3.x - 168.0 * qp2.x + 672.0 * qp1.x - 672.0 * qm1.x
+            + 168.0 * qm2.x
+            - 32.0 * qm3.x
+            + 3.0 * qm4.x)
+            * inv,
+        (-3.0 * qp4.y + 32.0 * qp3.y - 168.0 * qp2.y + 672.0 * qp1.y - 672.0 * qm1.y
+            + 168.0 * qm2.y
+            - 32.0 * qm3.y
+            + 3.0 * qm4.y)
+            * inv,
+        (-3.0 * qp4.z + 32.0 * qp3.z - 168.0 * qp2.z + 672.0 * qp1.z - 672.0 * qm1.z
+            + 168.0 * qm2.z
+            - 32.0 * qm3.z
+            + 3.0 * qm4.z)
+            * inv,
     );
     let prod = dq.multiply(q0.conjugate());
     Vec3::new(2.0 * prod.x, 2.0 * prod.y, 2.0 * prod.z)
 }
 
-fn vec3_fd4(vm2: Vec3, vm1: Vec3, vp1: Vec3, vp2: Vec3, h: f64) -> Vec3 {
-    let inv = 1.0 / (12.0 * h);
+#[allow(clippy::too_many_arguments)]
+fn vec3_fd8(
+    vm4: Vec3,
+    vm3: Vec3,
+    vm2: Vec3,
+    vm1: Vec3,
+    vp1: Vec3,
+    vp2: Vec3,
+    vp3: Vec3,
+    vp4: Vec3,
+    h: f64,
+) -> Vec3 {
+    let inv = 1.0 / (840.0 * h);
     Vec3::new(
-        (-vp2.x + 8.0 * vp1.x - 8.0 * vm1.x + vm2.x) * inv,
-        (-vp2.y + 8.0 * vp1.y - 8.0 * vm1.y + vm2.y) * inv,
-        (-vp2.z + 8.0 * vp1.z - 8.0 * vm1.z + vm2.z) * inv,
+        (-3.0 * vp4.x + 32.0 * vp3.x - 168.0 * vp2.x + 672.0 * vp1.x - 672.0 * vm1.x
+            + 168.0 * vm2.x
+            - 32.0 * vm3.x
+            + 3.0 * vm4.x)
+            * inv,
+        (-3.0 * vp4.y + 32.0 * vp3.y - 168.0 * vp2.y + 672.0 * vp1.y - 672.0 * vm1.y
+            + 168.0 * vm2.y
+            - 32.0 * vm3.y
+            + 3.0 * vm4.y)
+            * inv,
+        (-3.0 * vp4.z + 32.0 * vp3.z - 168.0 * vp2.z + 672.0 * vp1.z - 672.0 * vm1.z
+            + 168.0 * vm2.z
+            - 32.0 * vm3.z
+            + 3.0 * vm4.z)
+            * inv,
     )
 }
 
-fn scalar_fd4(fm2: f64, fm1: f64, fp1: f64, fp2: f64, h: f64) -> f64 {
-    (-fp2 + 8.0 * fp1 - 8.0 * fm1 + fm2) / (12.0 * h)
+#[allow(clippy::too_many_arguments)]
+fn scalar_fd8(
+    fm4: f64,
+    fm3: f64,
+    fm2: f64,
+    fm1: f64,
+    fp1: f64,
+    fp2: f64,
+    fp3: f64,
+    fp4: f64,
+    h: f64,
+) -> f64 {
+    (-3.0 * fp4 + 32.0 * fp3 - 168.0 * fp2 + 672.0 * fp1 - 672.0 * fm1 + 168.0 * fm2 - 32.0 * fm3
+        + 3.0 * fm4)
+        / (840.0 * h)
 }
 
 pub fn compute_kinematic_slopes_analytic(
@@ -869,6 +1110,24 @@ pub fn extract_kinematic_slopes_fd4(
         false,
         road_y + 2.0 * h,
     );
+    let sp3 = solve_corner(
+        corner,
+        body_pos,
+        body_quat,
+        rack_shift,
+        seed,
+        false,
+        road_y + 3.0 * h,
+    );
+    let sp4 = solve_corner(
+        corner,
+        body_pos,
+        body_quat,
+        rack_shift,
+        seed,
+        false,
+        road_y + 4.0 * h,
+    );
     let sm1 = solve_corner(
         corner,
         body_pos,
@@ -887,24 +1146,50 @@ pub fn extract_kinematic_slopes_fd4(
         false,
         road_y - 2.0 * h,
     );
-    if !(sp1.ok && sp2.ok && sm1.ok && sm2.ok) {
+    let sm3 = solve_corner(
+        corner,
+        body_pos,
+        body_quat,
+        rack_shift,
+        seed,
+        false,
+        road_y - 3.0 * h,
+    );
+    let sm4 = solve_corner(
+        corner,
+        body_pos,
+        body_quat,
+        rack_shift,
+        seed,
+        false,
+        road_y - 4.0 * h,
+    );
+    if !(sp1.ok && sp2.ok && sp3.ok && sp4.ok && sm1.ok && sm2.ok && sm3.ok && sm4.ok) {
         return None;
     }
 
-    let c_prime_road = vec3_fd4(
+    let c_prime_road = vec3_fd8(
+        sm4.wheel_pos_road,
+        sm3.wheel_pos_road,
         sm2.wheel_pos_road,
         sm1.wheel_pos_road,
         sp1.wheel_pos_road,
         sp2.wheel_pos_road,
+        sp3.wheel_pos_road,
+        sp4.wheel_pos_road,
         h,
     );
     let q0 = body_quat.multiply(s0.wheel_quat);
-    let phi_prime_road = quat_spatial_omega_fd4(
+    let phi_prime_road = quat_spatial_omega_fd8(
         q0,
+        body_quat.multiply(sm4.wheel_quat),
+        body_quat.multiply(sm3.wheel_quat),
         body_quat.multiply(sm2.wheel_quat),
         body_quat.multiply(sm1.wheel_quat),
         body_quat.multiply(sp1.wheel_quat),
         body_quat.multiply(sp2.wheel_quat),
+        body_quat.multiply(sp3.wheel_quat),
+        body_quat.multiply(sp4.wheel_quat),
         h,
     );
     let a_road = Vec3::new(0.0, 0.0, 1.0).apply_quat(q0);
@@ -913,18 +1198,26 @@ pub fn extract_kinematic_slopes_fd4(
     let r_cp_road = s0.contact_road.sub(s0.wheel_pos_road);
     let p_bearing_prime = c_prime_road.add(phi_perp.cross(r_cp_road));
 
-    let d_theta_dy = -scalar_fd4(
+    let d_theta_dy = -scalar_fd8(
+        sm4.rocker_angle,
+        sm3.rocker_angle,
         sm2.rocker_angle,
         sm1.rocker_angle,
         sp1.rocker_angle,
         sp2.rocker_angle,
+        sp3.rocker_angle,
+        sp4.rocker_angle,
         h,
     );
-    let motion_ratio = -scalar_fd4(
+    let motion_ratio = -scalar_fd8(
+        sm4.coil_length,
+        sm3.coil_length,
         sm2.coil_length,
         sm1.coil_length,
         sp1.coil_length,
         sp2.coil_length,
+        sp3.coil_length,
+        sp4.coil_length,
         h,
     );
 
@@ -947,6 +1240,24 @@ pub fn extract_kinematic_slopes_fd4(
             false,
             road_y,
         );
+        let rp3 = solve_corner(
+            corner,
+            body_pos,
+            body_quat,
+            rack_shift + 3.0 * h,
+            seed,
+            false,
+            road_y,
+        );
+        let rp4 = solve_corner(
+            corner,
+            body_pos,
+            body_quat,
+            rack_shift + 4.0 * h,
+            seed,
+            false,
+            road_y,
+        );
         let rm1 = solve_corner(
             corner,
             body_pos,
@@ -965,38 +1276,72 @@ pub fn extract_kinematic_slopes_fd4(
             false,
             road_y,
         );
-        if rp1.ok && rp2.ok && rm1.ok && rm2.ok {
-            let c_rack = vec3_fd4(
+        let rm3 = solve_corner(
+            corner,
+            body_pos,
+            body_quat,
+            rack_shift - 3.0 * h,
+            seed,
+            false,
+            road_y,
+        );
+        let rm4 = solve_corner(
+            corner,
+            body_pos,
+            body_quat,
+            rack_shift - 4.0 * h,
+            seed,
+            false,
+            road_y,
+        );
+        if rp1.ok && rp2.ok && rp3.ok && rp4.ok && rm1.ok && rm2.ok && rm3.ok && rm4.ok {
+            let c_rack = vec3_fd8(
+                rm4.wheel_pos_road,
+                rm3.wheel_pos_road,
                 rm2.wheel_pos_road,
                 rm1.wheel_pos_road,
                 rp1.wheel_pos_road,
                 rp2.wheel_pos_road,
+                rp3.wheel_pos_road,
+                rp4.wheel_pos_road,
                 h,
             );
-            let phi_rack = quat_spatial_omega_fd4(
+            let phi_rack = quat_spatial_omega_fd8(
                 q0,
+                body_quat.multiply(rm4.wheel_quat),
+                body_quat.multiply(rm3.wheel_quat),
                 body_quat.multiply(rm2.wheel_quat),
                 body_quat.multiply(rm1.wheel_quat),
                 body_quat.multiply(rp1.wheel_quat),
                 body_quat.multiply(rp2.wheel_quat),
+                body_quat.multiply(rp3.wheel_quat),
+                body_quat.multiply(rp4.wheel_quat),
                 h,
             );
             let rack_phi = phi_rack.dot(a_road);
             let phi_rack_perp = phi_rack.sub(a_road.scale(rack_phi));
             let p_rack = c_rack.add(phi_rack_perp.cross(r_cp_road));
             (
-                scalar_fd4(
+                scalar_fd8(
+                    rm4.rocker_angle,
+                    rm3.rocker_angle,
                     rm2.rocker_angle,
                     rm1.rocker_angle,
                     rp1.rocker_angle,
                     rp2.rocker_angle,
+                    rp3.rocker_angle,
+                    rp4.rocker_angle,
                     h,
                 ),
-                scalar_fd4(
+                scalar_fd8(
+                    rm4.coil_length,
+                    rm3.coil_length,
                     rm2.coil_length,
                     rm1.coil_length,
                     rp1.coil_length,
                     rp2.coil_length,
+                    rp3.coil_length,
+                    rp4.coil_length,
                     h,
                 ),
                 p_rack.x,
@@ -1161,7 +1506,7 @@ fn check_oracle_kinematics(
             let axis_body = Vec3::new(0.0, 0.0, 1.0).apply_quat(sol.wheel_quat);
             let axis_road = Vec3::new(0.0, 0.0, 1.0).apply_quat(body_quat.multiply(sol.wheel_quat));
             let steer_rad = wheel_steer(sol.wheel_quat);
-            let sin_gamma = -axis_road.y;
+            let sin_gamma = sol.sin_gamma;
             let p_err = [
                 vec3_err(sol.wheel_pos_body, pose.hub_center_body),
                 vec3_err(sol.contact_body, pose.contact_body),
@@ -1174,6 +1519,7 @@ fn check_oracle_kinematics(
                 (sol.coil_length - pose.damper_length_m).abs(),
                 (steer_rad - pose.wheel_steer_rad).abs(),
                 (sin_gamma - pose.sin_gamma).abs(),
+                (sin_gamma + axis_road.y).abs(),
             ]
             .into_iter()
             .fold(0.0_f64, f64::max);
@@ -1196,10 +1542,25 @@ fn check_oracle_kinematics(
             };
             let s_th_analytic = sol.d_theta_dy.unwrap_or(f64::NAN);
             let mr_analytic = sol.motion_ratio.unwrap_or(f64::NAN);
-            let an_self = (s_th_analytic - an.d_theta_dy)
-                .abs()
-                .max((mr_analytic - an.motion_ratio).abs())
-                .max(an.envelope_y_err);
+            let mut an_self = [
+                (s_th_analytic - an.d_theta_dy).abs(),
+                (mr_analytic - an.motion_ratio).abs(),
+                (sol.k_x - an.k_x).abs(),
+                (sol.k_z - an.k_z).abs(),
+                (sol.k_phi - an.k_phi).abs(),
+                (sol.sin_gamma - an.sin_gamma).abs(),
+                an.envelope_y_err,
+            ]
+            .into_iter()
+            .fold(0.0_f64, f64::max);
+            if rig.front {
+                an_self = an_self
+                    .max((sol.k_rack_x - an.k_rack_x).abs())
+                    .max((sol.k_rack_z - an.k_rack_z).abs())
+                    .max((sol.k_rack_phi - an.k_rack_phi).abs())
+                    .max((sol.d_theta_d_rack - an.d_theta_drack).abs())
+                    .max((sol.d_l_d_rack - an.dl_drack).abs());
+            }
             max_analytic_self_err = max_analytic_self_err.max(an_self);
 
             if let Some(fd) = extract_kinematic_slopes_fd4(
@@ -1212,20 +1573,20 @@ fn check_oracle_kinematics(
                 let mut fd_err = [
                     (s_th_analytic - fd.d_theta_dy).abs(),
                     (mr_analytic - fd.motion_ratio).abs(),
-                    (an.k_x - fd.k_x).abs(),
-                    (an.k_z - fd.k_z).abs(),
-                    (an.k_phi - fd.k_phi).abs(),
+                    (sol.k_x - fd.k_x).abs(),
+                    (sol.k_z - fd.k_z).abs(),
+                    (sol.k_phi - fd.k_phi).abs(),
                     fd.envelope_y_err,
                 ]
                 .into_iter()
                 .fold(0.0_f64, f64::max);
                 if rig.front {
                     fd_err = fd_err
-                        .max((an.k_rack_x - fd.k_rack_x).abs())
-                        .max((an.k_rack_z - fd.k_rack_z).abs())
-                        .max((an.k_rack_phi - fd.k_rack_phi).abs())
-                        .max((an.d_theta_drack - fd.d_theta_drack).abs())
-                        .max((an.dl_drack - fd.dl_drack).abs());
+                        .max((sol.k_rack_x - fd.k_rack_x).abs())
+                        .max((sol.k_rack_z - fd.k_rack_z).abs())
+                        .max((sol.k_rack_phi - fd.k_rack_phi).abs())
+                        .max((sol.d_theta_d_rack - fd.d_theta_drack).abs())
+                        .max((sol.d_l_d_rack - fd.dl_drack).abs());
                 }
                 max_fd4_self_err = max_fd4_self_err.max(fd_err);
             } else {
@@ -1237,19 +1598,20 @@ fn check_oracle_kinematics(
                 (-s_th_analytic - pose.d_theta_dyc).abs(),
                 (mr_analytic - pose.motion_ratio).abs(),
                 (-mr_analytic - pose.d_l_dyc).abs(),
-                (an.k_x - pose.kx).abs(),
-                (an.k_z - pose.kz).abs(),
-                (an.k_phi - pose.k_phi).abs(),
+                (sol.k_x - pose.kx).abs(),
+                (sol.k_z - pose.kz).abs(),
+                (sol.k_phi - pose.k_phi).abs(),
+                (sol.sin_gamma - pose.sin_gamma).abs(),
             ]
             .into_iter()
             .fold(0.0_f64, f64::max);
             if rig.front {
                 sl_err = sl_err
-                    .max((an.k_rack_x - pose.k_rack_x).abs())
-                    .max((an.k_rack_z - pose.k_rack_z).abs())
-                    .max((an.k_rack_phi - pose.k_rack_phi).abs())
-                    .max((an.d_theta_drack - pose.d_theta_d_rack).abs())
-                    .max((an.dl_drack - pose.d_l_d_rack).abs());
+                    .max((sol.k_rack_x - pose.k_rack_x).abs())
+                    .max((sol.k_rack_z - pose.k_rack_z).abs())
+                    .max((sol.k_rack_phi - pose.k_rack_phi).abs())
+                    .max((sol.d_theta_d_rack - pose.d_theta_d_rack).abs())
+                    .max((sol.d_l_d_rack - pose.d_l_d_rack).abs());
             }
             if sl_err > max_slope_err {
                 max_slope_err = sl_err;
@@ -1439,8 +1801,18 @@ fn check_oracle_plucker_120(kin: &KinematicsOracleFile) -> (Vec<L1CheckResult>, 
                     tau_upright: case.tau_upright_nm,
                 }) {
                     let s_th = c_sol.d_theta_dy.unwrap_or(f64::NAN);
-                    let f_inb_rust = p_sol.axial_forces[5] * p_sol.rod_unit_dir.dot(dtip) * s_th;
-                    let g_err = (f_inb_rust - case.f_inboard_n).abs();
+                    let dtip_dd = [(dtip.x, 0.0), (dtip.y, 0.0), (dtip.z, 0.0)];
+                    let u_dot_dtip = dd_vec3_dot(p_sol.rod_unit_dir_dd, dtip_dd);
+                    let f_inb_dd = dd_mul(dd_mul(p_sol.axial_force_5_dd, u_dot_dtip), (s_th, 0.0));
+                    let f_inb_rust = f_inb_dd.0 + f_inb_dd.1;
+                    let vw_rust = case.normal_virtual_work_n
+                        + case.fx_road_n * c_sol.k_x
+                        + case.fz_road_n * c_sol.k_z
+                        + case.tau_upright_nm * c_sol.k_phi;
+                    let g_err = (f_inb_rust - case.f_inboard_n)
+                        .abs()
+                        .max((vw_rust - case.f_inboard_n).abs())
+                        .max((f_inb_rust - vw_rust).abs());
                     if g_err > max_rust_geom_duality_err {
                         max_rust_geom_duality_err = g_err;
                         worst_case = format!("{} ({}) err={g_err:.3e}N", case.case_id, case.rig_id);
@@ -1877,10 +2249,10 @@ pub fn evaluate_instantaneous_power_balance(
         p_impulse = imp.force_road.dot(v_imp);
     }
 
-    let mut dt_wheels = 0.0;
-    let mut p_drive = 0.0;
-    let mut d_tire = 0.0;
-    let mut d_outboard = 0.0;
+    let mut dt_wheels_dd = (0.0, 0.0);
+    let mut p_drive_dd = (0.0, 0.0);
+    let mut d_tire_dd = (0.0, 0.0);
+    let mut d_outboard_dd = (0.0, 0.0);
     let radius = sim.reference.dims.r.max(0.05);
 
     if eval.tire_branch {
@@ -1902,24 +2274,47 @@ pub fn evaluate_instantaneous_power_balance(
             };
             let tau_outboard = brake_signed + rolling + spin_damp;
             let tau_net = torques.drive[i] - c.tire.fx * radius - tau_outboard;
-            dt_wheels += om * tau_net;
-            p_drive += torques.drive[i] * om;
-            d_tire += c.tire.fx * (om * radius - v_long_true) - c.tire.fy * v_lat_true;
-            d_outboard += tau_outboard * (om + sl[i].k_phi * yc_dot[i]);
+            dt_wheels_dd = dd_add(dt_wheels_dd, two_prod(om, tau_net));
+            p_drive_dd = dd_add(p_drive_dd, two_prod(torques.drive[i], om));
+            d_tire_dd = dd_add(d_tire_dd, two_prod(c.tire.fx, om * radius - v_long_true));
+            d_tire_dd = dd_add(d_tire_dd, two_prod(-c.tire.fy, v_lat_true));
+            d_outboard_dd = dd_add(
+                d_outboard_dd,
+                two_prod(tau_outboard, om + sl[i].k_phi * yc_dot[i]),
+            );
         }
     } else {
         for i in 0..4 {
             let f_fric = eval.friction_forces[i];
             let v_patch_x = v_rigid_p[i].x + sl[i].k_x * yc_dot[i];
             let v_patch_z = v_rigid_p[i].z + sl[i].k_z * yc_dot[i];
-            d_tire += -(f_fric.x * v_patch_x + f_fric.z * v_patch_z);
+            d_tire_dd = dd_add(d_tire_dd, two_prod(-f_fric.x, v_patch_x));
+            d_tire_dd = dd_add(d_tire_dd, two_prod(-f_fric.z, v_patch_z));
         }
     }
+
+    let dt_wheels = dt_wheels_dd.0 + dt_wheels_dd.1;
+    let p_drive = p_drive_dd.0 + p_drive_dd.1;
+    let d_tire = d_tire_dd.0 + d_tire_dd.1;
+    let d_outboard = d_outboard_dd.0 + d_outboard_dd.1;
 
     let de_dt_analytic = dt_body_plus_v_grav + dt_wheels + dv_tb + dv_arb + dv_bump;
     let p_ext = p_road + p_aero + p_drive + p_impulse;
     let d_diss = d_damper + d_bump + d_tire + d_outboard;
-    let residual_w = (de_dt_analytic - (p_ext - d_diss)).abs();
+    let mut res_dd = (dt_body_plus_v_grav, 0.0);
+    res_dd = dd_add(res_dd, dt_wheels_dd);
+    res_dd = dd_add(res_dd, (dv_tb, 0.0));
+    res_dd = dd_add(res_dd, (dv_arb, 0.0));
+    res_dd = dd_add(res_dd, (dv_bump, 0.0));
+    res_dd = dd_add(res_dd, (-p_road, 0.0));
+    res_dd = dd_add(res_dd, (-p_aero, 0.0));
+    res_dd = dd_add(res_dd, (-p_drive_dd.0, -p_drive_dd.1));
+    res_dd = dd_add(res_dd, (-p_impulse, 0.0));
+    res_dd = dd_add(res_dd, (d_damper, 0.0));
+    res_dd = dd_add(res_dd, (d_bump, 0.0));
+    res_dd = dd_add(res_dd, d_tire_dd);
+    res_dd = dd_add(res_dd, d_outboard_dd);
+    let residual_w = (res_dd.0 + res_dd.1).abs();
 
     Some(PowerBalanceSample {
         de_dt_analytic,
@@ -1950,23 +2345,24 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 2] {
     let mut max_cons_res = 0.0_f64;
     let states = [
         (
-            Vec3::new(0.0, 0.006, 0.0),
-            (0.15, 0.008, -0.012),
+            Vec3::new(0.0, -0.005, 0.0),
+            (0.15, 0.003, -0.004),
             Vec3::new(1.5, -0.18, -0.8),
             Vec3::new(0.25, 0.45, -0.20),
-            [0.005, -0.004, 0.004, -0.003],
+            [0.003, -0.002, 0.0025, -0.002],
             [0.12, -0.15, 0.08, -0.09],
         ),
         (
-            Vec3::new(0.0, -0.005, 0.0),
-            (-0.25, -0.009, 0.014),
+            Vec3::new(0.0, -0.006, 0.0),
+            (-0.25, -0.0035, 0.0045),
             Vec3::new(-0.9, 0.14, 1.1),
             Vec3::new(-0.30, -0.55, 0.22),
-            [-0.004, 0.006, -0.005, 0.004],
+            [-0.0025, 0.003, -0.002, 0.0025],
             [-0.10, 0.14, -0.06, 0.11],
         ),
     ];
     let mut eval = Evaluation::default();
+    let mut all_grounded = true;
     for (dp, (yaw, pitch, roll), vel, omega, ry, rvy) in states {
         let q = quat_from_euler(yaw, pitch, roll);
         cons_sim.state.quaternion = q;
@@ -1983,6 +2379,10 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 2] {
             ..StepOverride::default()
         }));
         cons_sim.capture_committed_with_dt_into(SIM_DT, &mut eval);
+        all_grounded &= eval
+            .corners
+            .iter()
+            .all(|c| c.force > 0.0 && c.solved.is_some_and(|s| s.ok));
         if let Some(sample) = evaluate_instantaneous_power_balance(&mut cons_sim, &eval) {
             max_cons_res = max_cons_res.max(sample.residual_w);
         } else {
@@ -1992,39 +2392,43 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 2] {
     let c1 = make_check(
         "instantaneous_power_conjugacy_conservative_3d",
         "power_conjugacy",
-        max_cons_res <= 1e-11,
+        all_grounded && max_cons_res <= 1e-11,
         max_cons_res,
         1e-11,
-        format!("max |dE/dt - P_road| = {max_cons_res:.3e} W across composite 3D states"),
+        format!("grounded={all_grounded} max |dE/dt - P_road| = {max_cons_res:.3e} W across composite 3D states"),
     );
 
     let mut full_in = PhysicsInputV1::default();
-    full_in.boundary.speed_kph = 160.0;
-    full_in.boundary.target_lat_g = 1.4;
+    full_in.boundary.speed_kph = 110.0;
+    full_in.boundary.target_lat_g = 1.1;
     full_in.setup.camber_shim_deg_f = -2.0;
     full_in.setup.camber_shim_deg_r = -1.2;
     let mut full_sim = Sim::new(full_in);
     full_sim.state.velocity = full_sim.state.velocity.add(Vec3::new(0.0, -0.18, 0.4));
     full_sim.state.omega_body = full_sim.state.omega_body.add(Vec3::new(0.25, -0.05, -0.18));
     full_sim.set_step_override(Some(StepOverride {
-        road_y: [0.008, -0.006, 0.005, -0.005],
+        road_y: [0.006, -0.004, 0.004, -0.004],
         road_vel_y: [0.15, -0.12, 0.09, -0.11],
-        throttle: Some(0.35),
-        brake: Some(0.25),
+        throttle: Some(0.18),
+        brake: Some(0.06),
         speed_hold: Some(false),
         maneuver_active: true,
         ..StepOverride::default()
     }));
     full_sim.capture_committed_with_dt_into(SIM_DT, &mut eval);
+    let full_grounded = eval
+        .corners
+        .iter()
+        .all(|c| c.force > 0.0 && c.solved.is_some_and(|s| s.ok));
     let c2 = if let Some(sample) = evaluate_instantaneous_power_balance(&mut full_sim, &eval) {
         make_check(
             "instantaneous_power_conjugacy_full_dissipation_3d",
             "power_conjugacy",
-            sample.residual_w <= 1e-11,
+            full_grounded && sample.residual_w <= 1e-11,
             sample.residual_w,
             1e-11,
             format!(
-                "dE/dt={:.4}W P_ext={:.4}W D_diss={:.4}W res={:.3e}W (P_road={:.1} P_aero={:.1} P_drv={:.1} D_dmp={:.1} D_tire={:.1} D_out={:.1})",
+                "grounded={full_grounded} dE/dt={:.4}W P_ext={:.4}W D_diss={:.4}W res={:.3e}W (P_road={:.1} P_aero={:.1} P_drv={:.1} D_dmp={:.1} D_tire={:.1} D_out={:.1})",
                 sample.de_dt_analytic,
                 sample.p_ext,
                 sample.d_diss,

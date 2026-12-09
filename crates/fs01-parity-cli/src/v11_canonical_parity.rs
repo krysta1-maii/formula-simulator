@@ -142,28 +142,60 @@ fn check_five_link_suspension() -> Result<(usize, f64, f64, bool), String> {
         derive_axle_assembly_pose(&vehicle.front_suspension, vehicle.wheel_radius, 0.0, -2.5)
             .ok_or_else(|| "shimmed pose failed".to_owned())?;
 
-    let mut max_err = vec3_dist(
-        base_pose.rod_outer_mount_chassis,
-        shim_pose.rod_outer_mount_chassis,
-    );
+    let base_cos = (1.0 - base_pose.wheel_axis.y * base_pose.wheel_axis.y).max(0.0).sqrt();
+    let shim_cos = (1.0 - shim_pose.wheel_axis.y * shim_pose.wheel_axis.y).max(0.0).sqrt();
+    let mut max_err = (base_pose.hub_center.y - vehicle.wheel_radius * base_cos)
+        .abs()
+        .max((shim_pose.hub_center.y - vehicle.wheel_radius * shim_cos).abs())
+        .max(
+            (vec3_dist(
+                base_pose.lower_ball_joint_chassis,
+                base_pose.upper_ball_joint_chassis,
+            ) - vec3_dist(
+                shim_pose.lower_ball_joint_chassis,
+                shim_pose.upper_ball_joint_chassis,
+            ))
+            .abs(),
+        )
+        .max(
+            (vec3_dist(
+                base_pose.lower_ball_joint_chassis,
+                base_pose.rod_outer_mount_chassis,
+            ) - vec3_dist(
+                shim_pose.lower_ball_joint_chassis,
+                shim_pose.rod_outer_mount_chassis,
+            ))
+            .abs(),
+        )
+        .max(
+            (vec3_dist(
+                base_pose.lower_ball_joint_chassis,
+                base_pose.tie_rod_ball_joint_chassis,
+            ) - vec3_dist(
+                shim_pose.lower_ball_joint_chassis,
+                shim_pose.tie_rod_ball_joint_chassis,
+            ))
+            .abs(),
+        );
     for idx in 0..4 {
         let a = &base_geom.corners[idx];
         let b = &shim_geom.corners[idx];
         max_err = max_err
-            .max(vec3_dist(a.design.bl_off_l, b.design.bl_off_l))
-            .max(vec3_dist(a.design.t_off_bl, b.design.t_off_bl))
-            .max(vec3_dist(a.design.p_off_bl, b.design.p_off_bl))
             .max((a.design.tie0 - b.design.tie0).abs())
             .max((a.design.push_len0 - b.design.push_len0).abs());
         let sol = solve_corner(b, Vec3::zero(), Quat::identity(), 0.0, None, true, 0.0);
         require(
-            sol.ok && sol.converged && sol.error < 1e-9,
+            sol.ok
+                && sol.converged
+                && sol.error < 1e-12
+                && sol.th_l.abs().max(sol.th_u.abs()).max(sol.spin.abs()) < 1e-12
+                && sol.contact_road.y.abs() < 1e-12,
             format!("shimmed zero-travel closure failed at corner {idx}"),
         )?;
     }
     require(
         max_err <= 1e-12,
-        format!("camber shim distorted linkage geometry by {max_err} m"),
+        format!("camber shim distorted rigid upright or tilted-disk geometry by {max_err} m"),
     )?;
     let camber_delta_deg =
         (shim_geom.corners[1].static_camber_rad - base_geom.corners[1].static_camber_rad) * RAD;

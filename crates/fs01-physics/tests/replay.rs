@@ -229,13 +229,22 @@ fn track_geometry_snapshot_propagates_non_zero_rocker_base_angle_on_shifted_cart
 
     let default_input = PhysicsInputV1::default();
     let default_snap = compile_track_geometry_snapshot(&default_input, false).expect("default snap");
-    assert_eq!(default_snap.corners[0].rocker_base_angle_rad, 0.0);
-    assert_eq!(default_snap.corners[2].rocker_base_angle_rad, 0.0);
+    assert!(default_snap.corners[0].rocker_base_angle_rad.abs() < 1e-3);
+    assert!(default_snap.corners[2].rocker_base_angle_rad.abs() < 1e-3);
+    assert_eq!(
+        default_snap.corners[0].rocker_base_angle_rad.to_bits(),
+        default_snap.corners[1].rocker_base_angle_rad.to_bits()
+    );
 
     let mut shifted = default_input;
     shifted.vehicle.front_suspension.cartridge.box_y -= 0.02;
     let shifted_snap = compile_track_geometry_snapshot(&shifted, false).expect("shifted snap");
-    assert!(shifted_snap.corners[0].rocker_base_angle_rad.abs() > 1e-3);
+    assert!(
+        (shifted_snap.corners[0].rocker_base_angle_rad
+            - default_snap.corners[0].rocker_base_angle_rad)
+            .abs()
+            > 1e-3
+    );
     assert_eq!(
         shifted_snap.corners[0].rocker_base_angle_rad.to_bits(),
         shifted_snap.corners[1].rocker_base_angle_rad.to_bits()

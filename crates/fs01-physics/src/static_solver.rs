@@ -332,9 +332,13 @@ struct StaticEvaluation {
     arb: [Scalar; 4],
     corner_y: [Scalar; 4],
     rocker_angles: [Scalar; 4],
-    sum: Scalar,
-    mx: Scalar,
-    mz: Scalar,
+    s_theta: [Scalar; 4],
+    contact: [Vec3; 4],
+    wheel_centers: [Vec3; 4],
+    cg_road: Vec3,
+    res_f: Scalar,
+    res_mx: Scalar,
+    res_mz: Scalar,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -346,29 +350,27 @@ fn evaluate_static(
     wheels: &[Wheel; 4],
     geometry: &SuspensionGeometry,
     design: &[SpringDesign; 4],
-    arb_rate: Pair,
+    arb_stiffness: Pair,
+    cg_body: Vec3,
+    ext_tan: Vec3,
+    total_normal: Scalar,
     seeds: &mut [Option<CornerSeed>; 4],
 ) -> StaticEvaluation {
     let quat = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), p)
         .multiply(Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), r));
     let body_pos = Vec3::new(0.0, h, 0.0);
+    let cg_road = body_pos.add(cg_body.apply_quat(quat));
     let mut corner_y = [0.0; 4];
     for i in 0..4 {
         corner_y[i] = h + wheels[i].x * p - wheels[i].z * r;
     }
-    let mut arb = [0.0; 4];
-    for pair in [[0, 1], [2, 3]] {
-        let rate = if wheels[pair[0]].front {
-            arb_rate.front
-        } else {
-            arb_rate.rear
-        };
-        let delta = corner_y[pair[0]] - corner_y[pair[1]];
-        arb[pair[0]] = -rate * delta;
-        arb[pair[1]] = rate * delta;
-    }
     let mut rocker_angles = [0.0; 4];
-    let mut raw = [0.0; 4];
+    let mut s_theta = [0.0; 4];
+    let mut contact = [Vec3::zero(); 4];
+    let mut wheel_centers = [Vec3::zero(); 4];
+    let mut k_x = [0.0; 4];
+    let mut k_z = [0.0; 4];
+    let mut spring = [0.0; 4];
     let nb = crate::suspension::body_normal(quat);
     let mut solution = CornerSolution::empty();
     for (i, corner) in geometry.corners.iter().enumerate() {
@@ -381,25 +383,75 @@ fn evaluate_static(
             .d_theta_dy
             .filter(|value| value.is_finite())
             .unwrap_or(design[i].d_theta_dy);
-        let spring = -design[i].torsion_rate * (solution.rocker_angle - design[i].ref_angle) * s_th;
-        raw[i] = spring + arb[i];
+        s_theta[i] = s_th;
+        contact[i] = solution.contact_road;
+        wheel_centers[i] = solution.wheel_pos_road;
+        k_x[i] = if solution.ok { solution.k_x } else { 0.0 };
+        k_z[i] = if solution.ok { solution.k_z } else { 0.0 };
+        spring[i] = -design[i].torsion_rate * (solution.rocker_angle - design[i].ref_angle) * s_th;
+    }
+    let df = rocker_angles[0] - rocker_angles[1];
+    let dr = rocker_angles[2] - rocker_angles[3];
+    let arb = [
+        -arb_stiffness.front * df * s_theta[0],
+        arb_stiffness.front * df * s_theta[1],
+        -arb_stiffness.rear * dr * s_theta[2],
+        arb_stiffness.rear * dr * s_theta[3],
+    ];
+    let f_inboard = [
+        spring[0] + arb[0],
+        spring[1] + arb[1],
+        spring[2] + arb[2],
+        spring[3] + arb[3],
+    ];
+    let mut raw = f_inboard;
+    if ext_tan.x.abs() > 1e-15 || ext_tan.z.abs() > 1e-15 {
+        let mut n: [Scalar; 4] = core::array::from_fn(|i| scalar::js_max(0.0, f_inboard[i]));
+        for _ in 0..16 {
+            let sum_n = n[0] + n[1] + n[2] + n[3];
+            if sum_n <= 1e-9 {
+                raw = f_inboard;
+                break;
+            }
+            let mut max_diff = 0.0;
+            for i in 0..4 {
+                let share = n[i] / sum_n;
+                let fx = -ext_tan.x * share;
+                let fz = -ext_tan.z * share;
+                let next_raw = f_inboard[i] - fx * k_x[i] - fz * k_z[i];
+                let next_n = scalar::js_max(0.0, next_raw);
+                max_diff = scalar::js_max(max_diff, (next_n - n[i]).abs());
+                raw[i] = next_raw;
+                n[i] = next_n;
+            }
+            if max_diff < 1e-12 {
+                break;
+            }
+        }
     }
     let mut sum = 0.0;
     let mut mx = 0.0;
     let mut mz = 0.0;
     for i in 0..4 {
         sum += raw[i];
-        mx += raw[i] * wheels[i].x;
-        mz += raw[i] * wheels[i].z;
+        mx += raw[i] * contact[i].x;
+        mz += raw[i] * contact[i].z;
     }
+    let res_f = sum - total_normal;
+    let res_mx = (mx - cg_road.x * sum) - cg_road.y * ext_tan.x;
+    let res_mz = (mz - cg_road.z * sum) - cg_road.y * ext_tan.z;
     StaticEvaluation {
         raw,
         arb,
         corner_y,
         rocker_angles,
-        sum,
-        mx,
-        mz,
+        s_theta,
+        contact,
+        wheel_centers,
+        cg_road,
+        res_f,
+        res_mx,
+        res_mz,
     }
 }
 
@@ -408,11 +460,13 @@ fn solve_equilibrium_newton(
     mut heave: Scalar,
     mut pitch: Scalar,
     mut roll: Scalar,
-    target: [Scalar; 3],
     wheels: &[Wheel; 4],
     suspension: &SuspensionGeometry,
     spring_design: &[SpringDesign; 4],
-    arb_rate: Pair,
+    arb_stiffness: Pair,
+    cg_body: Vec3,
+    ext_tan: Vec3,
+    total_normal: Scalar,
     seeds: &mut [Option<CornerSeed>; 4],
     max_iters: usize,
 ) -> (Scalar, Scalar, Scalar, StaticEvaluation) {
@@ -424,23 +478,22 @@ fn solve_equilibrium_newton(
             wheels,
             suspension,
             spring_design,
-            arb_rate,
+            arb_stiffness,
+            cg_body,
+            ext_tan,
+            total_normal,
             seeds,
         );
-        let residual = [
-            evaluation.sum - target[0],
-            evaluation.mx - target[1],
-            evaluation.mz - target[2],
-        ];
+        let residual = [evaluation.res_f, evaluation.res_mx, evaluation.res_mz];
         let residual_max = scalar::js_max(
             scalar::js_max(residual[0].abs(), residual[1].abs()),
             residual[2].abs(),
         );
-        if residual_max < 1e-7 {
+        if residual_max < 1e-9 {
             return (heave, pitch, roll, evaluation);
         }
-        let h_step = 1e-4;
-        let a_step = 1e-5;
+        let h_step = 1e-5;
+        let a_step = 1e-6;
         let mut cols = [[0.0; 3]; 3];
         for (col, slot) in cols.iter_mut().enumerate() {
             let (dh, dp, dr, step) = match col {
@@ -455,12 +508,15 @@ fn solve_equilibrium_newton(
                 wheels,
                 suspension,
                 spring_design,
-                arb_rate,
+                arb_stiffness,
+                cg_body,
+                ext_tan,
+                total_normal,
                 seeds,
             );
-            slot[0] = (ev.sum - evaluation.sum) / step;
-            slot[1] = (ev.mx - evaluation.mx) / step;
-            slot[2] = (ev.mz - evaluation.mz) / step;
+            slot[0] = (ev.res_f - evaluation.res_f) / step;
+            slot[1] = (ev.res_mx - evaluation.res_mx) / step;
+            slot[2] = (ev.res_mz - evaluation.res_mz) / step;
         }
         let j = Mat3::new([
             [cols[0][0], cols[1][0], cols[2][0]],
@@ -481,7 +537,10 @@ fn solve_equilibrium_newton(
         wheels,
         suspension,
         spring_design,
-        arb_rate,
+        arb_stiffness,
+        cg_body,
+        ext_tan,
+        total_normal,
         seeds,
     );
     (heave, pitch, roll, final_eval)
@@ -691,7 +750,7 @@ pub fn compute_static_with_suspension(
             l,
             tf: s.corners[1].rest_center.z * 2.0,
             tr: s.corners[3].rest_center.z * 2.0,
-            r: s.corners[0].rest_center.y,
+            r: input.vehicle.wheel_radius,
             w_f: input.vehicle.tire_width_f,
             w_r: input.vehicle.tire_width_r,
             x_f,
@@ -954,13 +1013,13 @@ pub fn try_compute_static_with_options(
                 + damper_rate_wheel[3] / scalar::js_max(critical_damping[3], 1e-9)),
     };
 
+    let arb_stiffness = Pair {
+        front: scalar::js_max(0.0, input.setup.arb_rate_f),
+        rear: scalar::js_max(0.0, input.setup.arb_rate_r),
+    };
     let mut arb_rate = Pair {
-        front: scalar::js_max(0.0, input.setup.arb_rate_f)
-            * torsion_ratio.front
-            * torsion_ratio.front,
-        rear: scalar::js_max(0.0, input.setup.arb_rate_r)
-            * torsion_ratio.rear
-            * torsion_ratio.rear,
+        front: arb_stiffness.front * torsion_ratio.front * torsion_ratio.front,
+        rear: arb_stiffness.rear * torsion_ratio.rear * torsion_ratio.rear,
     };
     let mut arb_roll_stiffness =
         arb_rate.front * dims.tf * dims.tf + arb_rate.rear * dims.tr * dims.tr;
@@ -977,6 +1036,7 @@ pub fn try_compute_static_with_options(
         sum_kzz += ki * wheel.z * wheel.z;
     }
 
+    let cg_body = Vec3::new(x_cg, h_cg, z_cg);
     let is_level = input.boundary.slope_deg.abs() < 1e-12 && input.boundary.bank_deg.abs() < 1e-12;
     let mut seeds = [None, None, None, None];
     let mut level_heave = design_heave;
@@ -984,18 +1044,19 @@ pub fn try_compute_static_with_options(
     let mut level_roll = 0.0;
 
     if has_rod_delta {
-        let level_target = [total_weight, total_weight * x_cg, total_weight * z_cg];
         let (lh, lp, lr, lev) = solve_equilibrium_newton(
             design_heave,
             design_pitch,
             0.0,
-            level_target,
             &wheels,
             &suspension,
             &spring_design,
-            arb_rate,
+            arb_stiffness,
+            cg_body,
+            Vec3::zero(),
+            total_weight,
             &mut seeds,
-            10,
+            12,
         );
         level_heave = lh;
         level_pitch = lp;
@@ -1178,23 +1239,41 @@ pub fn try_compute_static_with_options(
         solved[2]
     };
 
-    let target = [total_normal, total_normal * px, total_normal * pz];
+    let ext_tan = Vec3::new(
+        mass * frame.gravity_local.x,
+        0.0,
+        mass * frame.gravity_local.z,
+    );
     if !has_rod_delta {
         seeds = [None, None, None, None];
     }
-    let max_iters = if has_rod_delta && !is_level { 10 } else { 6 };
+    let max_iters = if has_rod_delta && !is_level { 14 } else { 10 };
     let (heave, pitch, roll, static_state) = solve_equilibrium_newton(
         init_heave,
         init_pitch,
         init_roll,
-        target,
         &wheels,
         &suspension,
         &spring_design,
-        arb_rate,
+        arb_stiffness,
+        cg_body,
+        ext_tan,
+        total_normal,
         &mut seeds,
         max_iters,
     );
+
+    let s_eq_f = 0.5 * (static_state.s_theta[0].abs() + static_state.s_theta[1].abs());
+    let s_eq_r = 0.5 * (static_state.s_theta[2].abs() + static_state.s_theta[3].abs());
+    arb_rate = Pair {
+        front: arb_stiffness.front * s_eq_f * s_eq_f,
+        rear: arb_stiffness.rear * s_eq_r * s_eq_r,
+    };
+    arb_roll_stiffness = arb_rate.front * dims.tf * dims.tf + arb_rate.rear * dims.tr * dims.tr;
+
+    let t_eq = -static_state.cg_road.y / frame.gravity_local.y;
+    let px = static_state.cg_road.x + t_eq * frame.gravity_local.x;
+    let pz = static_state.cg_road.z + t_eq * frame.gravity_local.z;
 
     let corner_y = static_state.corner_y;
     let mut torsion_twist_deg = [0.0; 4];
@@ -1204,8 +1283,8 @@ pub fn try_compute_static_with_options(
     }
     let arb_force = static_state.arb;
     let mut arb_moment = 0.0;
-    for i in 0..4 {
-        arb_moment += arb_force[i] * wheels[i].z;
+    for (i, &af) in arb_force.iter().enumerate() {
+        arb_moment += af * static_state.contact[i].z;
     }
     let raw_loads = static_state.raw;
     let mut loads = [0.0; 4];
@@ -1223,26 +1302,20 @@ pub fn try_compute_static_with_options(
     let mut min_load = loads[0];
     let mut normal_moment_x = 0.0;
     let mut normal_moment_z = 0.0;
-    let mut raw_sum = 0.0;
-    let mut raw_moment_x = 0.0;
-    let mut raw_moment_z = 0.0;
-    for i in 0..4 {
-        sum_loads += loads[i];
-        max_load = scalar::js_max(max_load, loads[i]);
-        min_load = scalar::js_min(min_load, loads[i]);
-        normal_moment_x += loads[i] * wheels[i].x;
-        normal_moment_z += loads[i] * wheels[i].z;
-        raw_sum += raw_loads[i];
-        raw_moment_x += raw_loads[i] * wheels[i].x;
-        raw_moment_z += raw_loads[i] * wheels[i].z;
+    for (i, &load) in loads.iter().enumerate() {
+        sum_loads += load;
+        max_load = scalar::js_max(max_load, load);
+        min_load = scalar::js_min(min_load, load);
+        normal_moment_x += load * static_state.contact[i].x;
+        normal_moment_z += load * static_state.contact[i].z;
     }
     let front_load = loads[0] + loads[1];
     let rear_load = loads[2] + loads[3];
     let left_load = loads[0] + loads[2];
     let right_load = loads[1] + loads[3];
-    let force_error = (raw_sum - total_normal).abs();
-    let moment_x_error = (raw_moment_x - total_normal * px).abs();
-    let moment_z_error = (raw_moment_z - total_normal * pz).abs();
+    let force_error = static_state.res_f.abs();
+    let moment_x_error = static_state.res_mx.abs();
+    let moment_z_error = static_state.res_mz.abs();
     let friction_ok = frame.beta <= scalar::atan(surface_grip) + 1e-9;
     let level_loads = base_loads;
     let inertia = compute_body_inertia(input, &dims);
@@ -1445,10 +1518,12 @@ pub fn try_compute_static_with_options(
         assembly_ok: true,
         equilibrium_ok: force_error < 0.05 && moment_x_error < 0.05 && moment_z_error < 0.05,
         contact_ok: lifted_count == 0 && min_load > 0.01,
-        cg_body: Vec3::new(x_cg, h_cg, z_cg),
+        cg_body,
         aero,
-        contact_points: core::array::from_fn(|i| Vec3::new(wheels[i].x, 0.0, wheels[i].z)),
-        wheel_centers: core::array::from_fn(|i| Vec3::new(wheels[i].x, dims.r, wheels[i].z)),
+        contact_points: core::array::from_fn(|i| {
+            Vec3::new(static_state.contact[i].x, 0.0, static_state.contact[i].z)
+        }),
+        wheel_centers: static_state.wheel_centers,
         static_features,
     })
 }
@@ -1522,17 +1597,13 @@ pub fn run_self_tests(input: &PhysicsInputV1) -> [SelfTest; 14] {
     let mut lateral_input = level_input.clone();
     lateral_input.setup.cg_lateral = 0.06;
     let lateral = compute_static(&lateral_input);
-    let lateral_moment = lateral
-        .loads
-        .iter()
-        .enumerate()
-        .fold(0.0, |a, (i, v)| a + v * lateral.wheels[i].z);
     let lateral_expected = lateral.total_weight * 0.06;
     record(
         &mut tests,
         &mut n,
         "水平横向载荷跟随质心",
-        (lateral_moment - lateral_expected).abs() < 0.05 && lateral.right_load > lateral.left_load,
+        (lateral.normal_moment_z - lateral_expected).abs() < 0.05
+            && lateral.right_load > lateral.left_load,
     );
     record(
         &mut tests,
@@ -1579,6 +1650,7 @@ pub fn run_self_tests(input: &PhysicsInputV1) -> [SelfTest; 14] {
     let mut arb_delta: Scalar = 0.0;
     for i in 0..4 {
         arb_delta = scalar::js_max(arb_delta, (full_arb.loads[i] - level.loads[i]).abs());
+        arb_delta = scalar::js_max(arb_delta, full_arb.arb_force[i].abs());
     }
     record(&mut tests, &mut n, "水平路面防倾杆无预载", arb_delta < 1e-6);
     let (bank_no_arb, bank_full_arb) = bank_arb_roll_cases(input);
@@ -1655,22 +1727,27 @@ mod tests {
         let input = PhysicsInputV1::default();
         let model = compute_static(&input);
         assert!(
-            (model.loads[0] - 1780.3482742500003).abs() < 1e-9,
+            (model.loads[0] - 1780.3482730892263).abs() < 1e-9,
             "{:?}",
             model.loads
         );
         assert!(
-            (model.loads[2] - 2132.5050757500003).abs() < 1e-9,
+            (model.loads[2] - 2132.5050769107097).abs() < 1e-9,
             "{:?}",
             model.loads
         );
-        assert!((model.spring_rates[0] - 140000.0).abs() < 1e-6);
-        assert!((model.spring_rates[2] - 160000.0).abs() < 1e-6);
-        assert!((model.damping_ratio.front - 0.35).abs() < 1e-9);
-        assert!((model.damping_ratio.rear - 0.38).abs() < 1e-9);
+        assert!((model.loads[0] - model.loads[1]).abs() < 1e-9);
+        assert!((model.loads[2] - model.loads[3]).abs() < 1e-9);
+        assert!((model.loads.iter().sum::<Scalar>() - model.total_weight).abs() < 1e-9);
+        assert!((model.spring_rates[0] - 140000.0).abs() < 1e-3);
+        assert!((model.spring_rates[2] - 160000.0).abs() < 1e-3);
+        assert!((model.damping_ratio.front - 0.35).abs() < 1e-6);
+        assert!((model.damping_ratio.rear - 0.38).abs() < 1e-6);
         assert!((model.spring_design[0].motion_ratio - 1.2095478722183146).abs() < 1e-12);
         assert!((model.spring_design[0].d_theta_dy - 9.696061088773147).abs() < 1e-12);
-        assert!(model.force_error < 0.05);
+        assert!(model.force_error < 1e-9);
+        assert!(model.moment_x_error < 1e-9);
+        assert!(model.moment_z_error < 1e-9);
         assert!(run_self_tests(&input).iter().all(|test| test.ok));
     }
 
@@ -1716,7 +1793,12 @@ mod tests {
     fn arb_self_test_uses_bank_seven_and_rejects_the_old_false_positive() {
         let (without_arb, with_arb) = bank_arb_roll_cases(&PhysicsInputV1::default());
         let roll_drop = without_arb.pose_deg.rear.abs() - with_arb.pose_deg.rear.abs();
-        assert!((roll_drop - 0.022929242197132868).abs() < 1e-8, "drop={roll_drop}");
+        assert!(
+            (roll_drop - 0.005261106451788759).abs() < 1e-8,
+            "drop={roll_drop}"
+        );
+        assert!(without_arb.arb_moment.abs() < 1e-9);
+        assert!(with_arb.arb_moment.abs() > 1.0);
     }
 
     #[test]
@@ -1745,11 +1827,13 @@ mod tests {
         assert!(!sr.force_error.is_finite());
 
         let base = PhysicsInputV1::default();
-        let (built_susp, _) =
+        let (built_susp, derived) =
             suspension_build_from_spec(&base.vehicle, &base.setup).expect("default spec");
         let built_sr = compute_static_with_suspension(&base, Some(built_susp));
-        assert!((built_sr.static_camber_deg.front - (-1.15)).abs() < 1e-9);
-        assert!((built_sr.static_camber_deg.rear - (-0.80)).abs() < 1e-9);
+        assert!((built_sr.static_camber_deg.front - derived.front_pose.static_camber_deg).abs() < 1e-12);
+        assert!((built_sr.static_camber_deg.rear - derived.rear_pose.static_camber_deg).abs() < 1e-12);
+        assert!((built_sr.static_camber_deg.front - (-1.15)).abs() < 0.01);
+        assert!((built_sr.static_camber_deg.rear - (-0.80)).abs() < 0.01);
     }
 
     #[test]

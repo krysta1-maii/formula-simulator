@@ -102,7 +102,7 @@ fn first_lock_at_bias(
     base_default: &PhysicsInputV1,
     bias: Scalar,
     eval: &mut Evaluation,
-) -> (Option<usize>, Scalar, bool) {
+) -> (Option<usize>, Scalar, Scalar, bool) {
     let mut input = base_default.clone();
     input.boundary.speed_kph = 160.0;
     input.setup.brake_bias = bias;
@@ -133,8 +133,10 @@ fn first_lock_at_bias(
     let mut sim = Sim::new(input);
     let mut first = None;
     let mut min_omega = Scalar::INFINITY;
+    let mut min_pitch_deg = Scalar::INFINITY;
     for _ in 0..450 {
         sim.step_into(SIM_DT, eval);
+        min_pitch_deg = scalar::js_min(min_pitch_deg, euler_from_quat(sim.state.quaternion).y * RAD);
         for index in 0..4 {
             min_omega = scalar::js_min(min_omega, sim.state.wheel_omega[index]);
             if first.is_none() && eval.corners[index].tire.status == TireStatus::Lock {
@@ -142,7 +144,7 @@ fn first_lock_at_bias(
             }
         }
     }
-    (first, min_omega, sim.flags.finite)
+    (first, min_omega, min_pitch_deg, sim.flags.finite)
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -236,6 +238,7 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
     );
     let mut soft_roll = 0.0;
     let mut hard_roll = 0.0;
+    let mut max_arb_hard = 0.0;
     for _ in 0..450 {
         step_with_half_sine_impulse(
             &mut roll_soft,
@@ -255,6 +258,9 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
             Vec3::new(0.0, -3200.0, 0.0),
             &mut eval,
         );
+        for corner in &eval.corners {
+            max_arb_hard = scalar::js_max(max_arb_hard, corner.arb_force.abs());
+        }
         soft_roll = scalar::js_max(
             soft_roll,
             euler_from_quat(roll_soft.state.quaternion).z.abs(),
@@ -268,7 +274,7 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
         &mut tests,
         &mut n,
         "防倾杆抑制侧倾",
-        hard_roll < soft_roll && soft_roll > 1e-5,
+        hard_roll < soft_roll && soft_roll > 1e-5 && max_arb_hard > 100.0,
     );
 
     let mut det_a = settled_sim(&clean_base, 0.4);
@@ -480,10 +486,11 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
         &mut tests,
         &mut n,
         "制动分配切换前后先抱死",
-        lock_f.2
-            && lock_r.2
+        lock_f.3
+            && lock_r.3
             && lock_f.1 >= 0.0
             && lock_r.1 >= 0.0
+            && lock_f.2 < -0.02
             && lock_f.0.is_some_and(|index| index < 2)
             && lock_r.0.is_some_and(|index| index >= 2),
     );
@@ -492,7 +499,15 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
     let f_even = tire::peak_force(2000.0, 1.4, TireCompound::C3, width) * 2.0;
     let f_transfer = tire::peak_force(3200.0, 1.4, TireCompound::C3, width)
         + tire::peak_force(800.0, 1.4, TireCompound::C3, width);
+    let mu_flat = tire::effective_mu_with_camber(2000.0, 1.4, TireCompound::C3, width, 0.0);
+    let mu_camber = tire::effective_mu_with_camber(2000.0, 1.4, TireCompound::C3, width, 0.05);
+    let cy_light = tire::effective_cy(900.0, TireCompound::C3, width);
+    let cy_heavy = tire::effective_cy(3400.0, TireCompound::C3, width);
+    let camber_thrust_ok = mu_camber < mu_flat
+        && cy_light > cy_heavy
+        && tire::camber_slip_offset(0.05) > 0.0;
     let mut corner_input = base_default.clone();
+    corner_input.setup.camber_shim_deg_f = -2.0;
     corner_input.boundary.speed_kph = 140.0;
     corner_input.boundary.speed_hold = true;
     corner_input.excitation = Some(ExcitationFunctionsV1 {
@@ -533,18 +548,18 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
         "轮胎载荷敏感与摩擦椭圆有界",
         corner_sim.flags.finite
             && f_even > f_transfer + 50.0
+            && camber_thrust_ok
             && max_usage <= 1.0 + 1e-6
             && eval.accel_lat_g.abs() > 0.5,
     );
 
     let mut aero_input = base_default.clone();
+    aero_input.boundary.surface_grip = 0.0;
     aero_input.setup.aero_level = 80.0;
     aero_input.setup.aero_balance = 40.0;
     let mut aero_40 = Sim::new(aero_input.clone());
-    aero_40.force_tire_branch = true;
     aero_input.setup.aero_balance = 50.0;
     let mut aero_50 = Sim::new(aero_input);
-    aero_50.force_tire_branch = true;
     aero_40.capture_committed_into(&mut eval);
     let d0 = eval.aero.downforce_n;
     aero_40.state.velocity.x = 40.0;
@@ -559,6 +574,7 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
     aero_50.capture_committed_into(&mut eval);
     let df50 = eval.aero.downforce_n;
     let mz50 = eval.moment_parts.aero.z;
+    let sn50 = eval.sum_normal;
     let ratio = if d40 > 1.0 { df40 / d40 } else { 0.0 };
     record(
         &mut tests,
@@ -567,6 +583,7 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
         d0 == 0.0
             && (ratio - 4.0).abs() < 1e-9
             && (df40 - df50).abs() < 1e-6
+            && (sn40 - sn50).abs() < 1e-6
             && mz50 < mz40 - 1000.0
             && (sn40 - aero_40.reference.total_weight).abs() < 1.0,
     );
@@ -581,6 +598,8 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
     let cruise_dh = (cruise.reference_point().y - cruise_h0).abs();
 
     let mut trim_corner_input = base_default.clone();
+    trim_corner_input.setup.camber_shim_deg_f = -2.0;
+    trim_corner_input.setup.camber_shim_deg_r = -1.2;
     trim_corner_input.boundary.speed_kph = 220.0;
     trim_corner_input.boundary.target_lat_g = 2.0;
     let mut trim_corner = Sim::new(trim_corner_input);

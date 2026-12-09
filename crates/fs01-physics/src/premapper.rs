@@ -721,7 +721,8 @@ mod tests {
         let mut input = PhysicsInputV1::default();
         input.boundary.speed_kph = 108.0;
         input.boundary.speed_hold = true;
-        let wheelbase = 3.40;
+        let wheelbase = crate::static_solver::compute_static(&input).dims.l;
+        assert!((wheelbase - 3.40).abs() < 1e-4);
 
         let end_bump = PiecewiseCurveV1 {
             keyframes: vec![

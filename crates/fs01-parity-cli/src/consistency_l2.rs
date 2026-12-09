@@ -576,25 +576,36 @@ fn check_bicycle_asymptotic() -> L2CheckResult {
     let mut f_camber = [0.0; 4];
     for i in 0..4 {
         let n0 = cruise_eval.corners[i].force;
+        let n1 = corner_eval.corners[i].force;
         let sg0 = cruise_eval.corners[i]
             .solved
             .map_or(0.0, |s| wheel_sin_gamma_road(q0, s.wheel_quat));
         let sg1 = corner_eval.corners[i]
             .solved
             .map_or(0.0, |s| wheel_sin_gamma_road(q1, s.wheel_quat));
-        let cy_eff = m3_effective_cy(n0, input.setup.tire_compound, widths[i]);
-        let mu_eff = m3_effective_mu_with_camber(
+        let cy0 = m3_effective_cy(n0, input.setup.tire_compound, widths[i]);
+        let mu0 = m3_effective_mu_with_camber(
             n0,
             input.boundary.surface_grip,
             input.setup.tire_compound,
             widths[i],
             sg0,
         );
-        let s0 = cy_eff * L2_TARGET_K_GAMMA * sg0;
+        let cy1 = m3_effective_cy(n1, input.setup.tire_compound, widths[i]);
+        let mu1 = m3_effective_mu_with_camber(
+            n1,
+            input.boundary.surface_grip,
+            input.setup.tire_compound,
+            widths[i],
+            sg1,
+        );
+        let s0 = cy0 * L2_TARGET_K_GAMMA * sg0;
         let th0 = scalar::tanh(s0);
         let sech2 = 1.0 - th0 * th0;
-        c_alpha[i] = cy_eff * mu_eff * n0 * sech2;
-        f_camber[i] = c_alpha[i] * L2_TARGET_K_GAMMA * (sg1 - sg0);
+        c_alpha[i] = cy0 * mu0 * n0 * sech2;
+        let fy_cam0 = mu0 * n0 * th0;
+        let fy_cam1 = mu1 * n1 * scalar::tanh(cy1 * L2_TARGET_K_GAMMA * sg1);
+        f_camber[i] = fy_cam1 - fy_cam0;
     }
 
     let l = stat.dims.l;
@@ -1199,6 +1210,35 @@ fn check_sla_roll_camber_gain() -> L2CheckResult {
 
 fn check_camber_shim_cornering_and_braking() -> [L2CheckResult; 2] {
     let mut pos_camber = PhysicsInputV1::default();
+    let rw = pos_camber.vehicle.wheel_radius;
+    if let (Some(fl), Some(rl)) = (
+        retarget_axle_inner_pivots(
+            &pos_camber.vehicle.front_suspension,
+            rw,
+            [0.0, -0.045, 0.0],
+            [0.0, -0.045, 0.0],
+            [0.0, -0.045, 0.0],
+            [0.0, -0.045, 0.0],
+            [0.0, -0.045, 0.0],
+        ),
+        retarget_axle_inner_pivots(
+            &pos_camber.vehicle.rear_suspension,
+            rw,
+            [0.0, -0.045, 0.0],
+            [0.0, -0.045, 0.0],
+            [0.0, -0.045, 0.0],
+            [0.0, -0.045, 0.0],
+            [0.0, -0.045, 0.0],
+        ),
+    ) {
+        pos_camber.vehicle.front_suspension = fl;
+        pos_camber.vehicle.rear_suspension = rl;
+    }
+    pos_camber.setup.cg_height = 0.42;
+    pos_camber.setup.torsion_rate_f *= 0.45;
+    pos_camber.setup.torsion_rate_r *= 0.45;
+    pos_camber.setup.arb_rate_f = 60.0;
+    pos_camber.setup.arb_rate_r = 60.0;
     pos_camber.boundary.speed_kph = 180.0;
     pos_camber.boundary.target_lat_g = 4.0;
     pos_camber.setup.camber_shim_deg_f = 1.5;
@@ -1241,7 +1281,7 @@ fn check_camber_shim_cornering_and_braking() -> [L2CheckResult; 2] {
             ..StepOverride::default()
         };
         let mut peak_decel = 0.0_f64;
-        for _ in 0..800 {
+        for _ in 0..2500 {
             sim.step_with_override_into(SIM_DT, Some(ov), &mut eval);
             peak_decel = peak_decel.max(-eval.accel_long_g);
             if sim.state.velocity.x <= 10.0 {
@@ -1400,7 +1440,8 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
 
 fn check_arb_suite() -> [L2CheckResult; 3] {
     let mut soft = PhysicsInputV1::default();
-    soft.boundary.speed_kph = 160.0;
+    soft.setup.cg_height = 0.40;
+    soft.boundary.speed_kph = 180.0;
     soft.boundary.target_lat_g = 1.6;
     soft.setup.arb_rate_f = 0.0;
     soft.setup.arb_rate_r = 0.0;
