@@ -2,15 +2,15 @@
 
 本索引按**权威层级与时效**管理全仓文档：
 
-- **根目录**：[`README.md`](../README.md)（项目总览与快速开始）、[`DESIGN.md`](../DESIGN.md)（物理与架构总纲，至 `v0.12.4`）
+- **根目录**：[`README.md`](../README.md)（项目总览与快速开始）、[`DESIGN.md`](../DESIGN.md)（物理与架构总纲，至 `v0.13.0`）
 - **`docs/ci.md`**：[`CI 流水线、本地门禁与发版校验手册`](ci.md)
-- **`docs/plan/`**：现行权威跨语言契约、底层架构总纲与 `v0.9.0`–`v0.12.1` / `v1.0+` 执行主册
+- **`docs/plan/`**：现行权威跨语言契约、底层架构总纲与 `v0.9.0`–`v0.13.0` / `v1.0+` 执行主册
 - **`docs/review/`**：`v0.9.0`–`v0.12.0` 实测基线、问题追踪台账与独立代码审查报告
 - **`docs/design/`**：`v0.9.0+` 工作站交互原型与 13 张官方截图人工审阅规范
 - **`docs/assets/`**：13 张 `1440×900`（含 1 张工程海报）官方高清预览图，由 `npm run docs:capture` 自动采集
 - **`docs/archive/`**：只读历史归档（`v0.8.0/` 次世代重构过程档案与 `0.2.0`–`0.7.0` 单文件时代档案；旧单文件源码封存于 Git 标签 `archive/v0.8.0-legacy`）
 
-> **当前主线基线（`v0.12.4`）**：承接 `v0.12.3` 播放热路径加固、`v0.12.2` 独立车轮与刹车总成 X 光透视与 `v0.12.1` 深度代码审阅 **166 项缺陷全闭环**，完成默认 `C1`/`C3`/`C5`/`Inter` 四种轮胎与干地基准附着（`1.75`）的 F1 级参数校准，同步扩展 `surfaceGrip`/`targetLatG` 包线、Lock 4b 跨端常数守卫与 L3 规范基线；持续通过基于 Wolfram Engine 离线裁判的 **L1（20 项）/ L2（33 项）/ L3（`golden/canonical-v1` 12/12 `FS02` 四平台纯 Rust `SHA-256` 逐字节全等与 27 项协议负例核验，`blessed_version = 0.12.3` 同代数兼容）新三层物理校准基线** 与 **30/30** 内置物理自检全通（WASM 体积 `~221 KiB <= 512 KiB` gzip）。
+> **当前主线基线（`v0.13.0`）**：承接 `v0.12.4` F1 级轮胎抓地力校准与 Windows WebView2 进程崩溃自愈，完成 Tauri 桌面单宿主双核收敛（Windows NSIS 正式交付 + Linux `.deb` / `xvfb-run` 自动化桌面冒烟底座；移除 PWA、业务 Web Worker 池、`SharedArrayBuffer`、COOP/COEP 与 macOS `.dmg` 目标；原生 Rust 15 项生产 `APP_COMMANDS` 独占重算，`fs01-wasm` 精简为 11 项微核/离线测试导出；焊死永久 `Lock 9` 防回潮架构锁）；持续通过基于 Wolfram Engine 离线裁判的 **L1（20 项）/ L2（33 项）/ L3（`golden/canonical-v1` 12/12 `FS02` 跨宿主纯 Rust `SHA-256` 逐字节全等与 27 项协议负例核验，`blessed_version = 0.13.0`）新三层物理校准基线** 与 **30/30** 内置物理自检全通（精简 11 导出 WASM 体积 `~206.6 KB`（`206,550 B`，`~201.7 KiB`）`<= 512 KiB` gzip）。
 
 ---
 
@@ -18,19 +18,20 @@
 
 | 文档 | 用途 |
 | --- | --- |
-| [根 README](../README.md) | `v0.12.4` 桌面工作站总览、环境与构建说明（Node LTS `>=24.0.0 <27` / `.nvmrc` `24.22.1`）、Web/PWA 与 Tauri v2 入口、交互说明、跨平台验证矩阵与 13 张预览图 |
-| [DESIGN](../DESIGN.md) | 总体物理与软件架构基线：§1–19 初版基线、§20 刚体与同轴扭杆动力学、§21 五层实验台裁决、§22 `v0.8.0` 次世代落地架构、§23 高阶扩展口冻结、§24 `v0.9.0` 桌面工作站、§25 `v0.10.0` 双状态机与播控、§26 `v0.10.1` 质量加固与 `v0.10.2` 渲染图层修复、§27 `v0.11.0` 三状态机正交化与第一性原理底座、§28 `v0.12.0` 新三层物理校准基线与三维 U 型因果传导、§29 `v0.12.1` 深度审阅 166 项缺陷全闭环与组合根解耦交付记录（当前文档版本 `v0.12.4`） |
+| [根 README](../README.md) | `v0.13.0` 桌面工作站总览、环境与构建说明（Node LTS `>=24.0.0 <27` / `.nvmrc` `24.22.1`）、Tauri v2 桌面单宿主与无头回归入口、交互说明、Windows / Linux 验证矩阵与 13 张预览图 |
+| [DESIGN](../DESIGN.md) | 总体物理与软件架构基线：§1–19 初版基线、§20 刚体与同轴扭杆动力学、§21 五层实验台裁决、§22 `v0.8.0` 次世代落地架构、§23 高阶扩展口冻结、§24 `v0.9.0` 桌面工作站、§25 `v0.10.0` 双状态机与播控、§26 `v0.10.1` 质量加固与 `v0.10.2` 渲染图层修复、§27 `v0.11.0` 三状态机正交化与第一性原理底座、§28 `v0.12.0` 新三层物理校准基线与三维 U 型因果传导、§29 `v0.12.1` 深度审阅 166 项缺陷全闭环与组合根解耦、§30 `v0.13.0` 桌面单宿主双核收敛与永久 `Lock 9` 交付记录（当前文档版本 `v0.13.0`） |
 | **[下一代跨语言施工契约 v5（含 `v6` 与 `FS02 v2` / `v0.11` 规范契约）](plan/contracts.v5-nextgen.md)** | **唯一权威跨语言契约（生效中）**。冻结 `PhysicsInputV1`、单源机构几何、`144+30` 实时帧、`84 × f64` 100 Hz 遥测、`FS02` `EpisodeBundleV2`、`FS01RPL6` 回放、可行域截面、镜头 14 锚点/播控契约、离线资产线与 Tauri 混合宿主规则 |
-| **[CI 流水线、本地门禁与发版校验手册](ci.md)** | GitHub Actions 工作流拓扑（并发控制、缓存策略与 4 个并行 Job）、根 `package.json` 全部 `ci:*` 脚本分层、文档/版本一致性守卫与跨平台桌面打包校验说明 |
-| [`crates/fs01-wasm` 说明](../crates/fs01-wasm/README.md) | Rust→WASM 物理核构建流程（`512 KiB` 体积守卫、Node 冒烟）与 17 项规范导出接口（协议 v6、可行域截面、Episode 分片求解、`FS01RPL6` 回放、预设对比与扫掠） |
+| **[CI 流水线、本地门禁与发版校验手册](ci.md)** | GitHub Actions 工作流拓扑（并发控制、缓存策略与 4 个并行 Job）、根 `package.json` 全部 `ci:*` 脚本分层、文档/版本一致性守卫、Windows / Linux 桌面打包校验与 `Lock 1`–`Lock 9` 门禁映射 |
+| [`crates/fs01-wasm` 说明](../crates/fs01-wasm/README.md) | Rust→WASM 精简微核构建流程（`512 KiB` 体积守卫、`~206.6 KB` / `~201.7 KiB` gzip、Node 冒烟）与 11 项微核/离线测试规范导出接口（协议 v6、可行域截面、输入哈希、Episode 分片求解、`FS01RPL6` 回放、预设对比与自检；6 项扫参导出已移入禁止清单，双参扫掠全量收归原生 Rust Rayon） |
 | [`packages/asset-pipeline` 说明](../packages/asset-pipeline/README.md) | 离线资产烘焙（1 `.glb` + 14 `.ktx2` + 1 `studio-env.bin` + 1 `manifest.v1.json`，共 17 项受控产物）、`fs01-zlib.wasm` 跨 Node 主版本基线硬 `SHA-256` 确定性与校验入口 |
 
 ---
 
-## 2. 现行桌面工作站与演进文档（`v0.9.0` – `v0.12.1` & `v1.0+`）
+## 2. 现行桌面工作站与演进文档（`v0.9.0` – `v0.13.0` & `v1.0+`）
 
 | 文档 | 状态与范围 |
 | --- | --- |
+| **[FS-01 桌面单宿主收敛施工计划（保留精简 WASM，移除 PWA 与 Web Worker 池）](plan/tauri-slim-wasm-execution-plan.md)** | **`v0.13.0`（`PR-1`–`PR-5` 已全量交付 ✓）**。冻结 Tauri 桌面单宿主（Windows NSIS + Linux `.deb`）与双核零重叠边界，剥离 PWA、macOS `.dmg`、6 项 WASM 扫参导出、`SweepWorkerPool`、全部业务 Web Worker RPC、`SharedArrayBuffer` 与 COOP/COEP，接入无头 Chrome 原生 Rayon `0x01`/`0x02` 二进制扫参桥接并焊死永久 `Lock 9` 防回潮锁 |
 | **[FS-01 `v0.12.1` 代码审阅整改、治病型解耦与 `pstack` 工程治理分阶段施工计划](plan/v0.12.1-remediation-plan.md)** | **`Stage 1`–`Stage 4` 已全量交付 ✓（166/166 缺陷 + 23 处死代码全闭环）**。冻结七项跨阶段裁决与六大底层共享工程抽象，依次闭环前端测试底座通电归真与三大急诊、`WorkstationSourceMode` 总档位锁、物理单流水线并轨与一次性 `canonical-v1` 四宿主封签、3D 单源尺寸与品牌时间基、生产包剥离烟雾后门与架构锁钢钉，以及 `workstation.ts` 纯组合根物理瘦身与次级重视图 `lazy()` 分包 |
 | **[Formula Simulator · FS-01 `v0.12.0` 全面深度代码与工程审阅报告（2026-12-10）](review/v0.12.0-code-review-2026-12-10.md)** | `v0.12.0`（`fc15f72`）16 路 Wave-1 并行审阅 + 5 路 Wave-2 Live 源码交叉核验终账（**2 P0 + 60 P1 + 104 P2 = 166 项** 确证缺陷 + 23 处零调用死代码 + 15 组实测门禁矩阵，对应 `v0.12.1` 整改总账） |
 | **[FS-01 `v0.12.0` 新三层物理校准基线与三维机构-车体-轮胎 U 型传导施工计划](plan/v0.12.0-execution-plan.md)** | **`M1`–`M4` 已全量交付 ✓**。承接 `physics-truth-and-coupling-design.md`，落实现行源码四处断层审计与共轭分析力学账本、Wolfram Engine 离线真值卷与 `fs01-parity-cli` L1/L2/L3 校验器、`v0.8.0` 遗产与 `js-sys`/`fdlibm` 清退、U 型回路传导闭合（含摩擦自锁预检与 30 项自检精炼）及 Web/Node WASM ↔ Tauri Native `FS02` 逐字节 `SHA-256` 全等门禁 |

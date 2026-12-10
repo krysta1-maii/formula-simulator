@@ -923,4 +923,276 @@ describe('Stage 3 permanent architecture regression locks', () => {
       auditStaticSolverBankRollTolerance(oldStaticSolver).some((e) => e.includes('looser than 1e-12')),
     ).toBe(true);
   });
+
+  it('Lock 9: enforces single-host dual-core invariants (zero business Worker/SAB/SW, retired paths, 11-export slim WASM, deb+nsis targets & KTX2Loader blob worker CSP)', () => {
+    const walkSourceFiles = (dir: string, out: string[] = []): string[] => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          walkSourceFiles(full, out);
+        } else if (/\.(?:tsx?|[cm]?js)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
+          out.push(full);
+        }
+      }
+      return out.sort();
+    };
+
+    const auditSingleHostSourceSurface = (files: ReadonlyMap<string, string>): string[] => {
+      const errors: string[] = [];
+      for (const [relPath, text] of files.entries()) {
+        if (relPath !== 'packages/renderer/src/assets.ts' && /\bnew\s+Worker\s*\(/.test(text)) {
+          errors.push(`${relPath}: forbids new Worker(...) outside packages/renderer/src/assets.ts`);
+        }
+        if (/\bSharedArrayBuffer\b/.test(text)) {
+          errors.push(`${relPath}: forbids SharedArrayBuffer`);
+        }
+        if (/\bnavigator\.serviceWorker\s*\.\s*register\b/.test(text)) {
+          errors.push(`${relPath}: forbids navigator.serviceWorker.register(...)`);
+        } else if (relPath === 'apps/web/src/platform/desktop/smoke-driver.ts') {
+          const withoutReadonlyRegistrations = text.replace(
+            /\bnavigator\.serviceWorker\s*\.\s*getRegistrations\s*\(\s*\)/g,
+            '',
+          );
+          if (/\bnavigator\.serviceWorker\b/.test(withoutReadonlyRegistrations)) {
+            errors.push(`${relPath}: only read-only navigator.serviceWorker.getRegistrations() is exempted`);
+          }
+        } else if (/\bnavigator\.serviceWorker\b/.test(text)) {
+          errors.push(`${relPath}: forbids navigator.serviceWorker`);
+        }
+      }
+      return errors;
+    };
+
+    const RETIRED_PATHS = [
+      'apps/web/public/sw.js',
+      'apps/web/public/manifest.webmanifest',
+      'apps/web/src/platform/pwa',
+      'crates/fs01-wasm/src/sweep.rs',
+      'apps/web/src/runtime/workers/physics.worker.ts',
+      'apps/web/src/runtime/sweep-worker-pool.ts',
+      'packages/protocol/src/shared.ts',
+    ] as const;
+
+    const auditRetiredPaths = (
+      retiredPaths: readonly string[],
+      pathExists: (relPath: string) => boolean,
+    ): string[] =>
+      retiredPaths
+        .filter((relPath) => pathExists(relPath))
+        .map((relPath) => `${relPath}: retired PWA/Worker/sweep path must not exist`);
+
+    const EXPECTED_SLIM_WASM_EXPORTS = [
+      'init',
+      'evaluate_feasibility_and_slices',
+      'compute_input_hash',
+      'create_episode_job',
+      'step_episode_job',
+      'finish_episode_job',
+      'cancel_episode_job',
+      'export_episode_replay',
+      'decode_replay_to_episode_bundle',
+      'run_self_tests',
+      'run_preset_comparison',
+    ] as const;
+
+    const RETIRED_WASM_SWEEP_EXPORTS = [
+      'run_sweep',
+      'sweep_template',
+      'prepare_sweep_grid',
+      'run_sweep_cell_into',
+      'dispose_sweep_grid',
+      'cancel_sweep',
+    ] as const;
+
+    const extractStringArrayConst = (sourceText: string, constName: string): string[] | null => {
+      const sf = ts.createSourceFile('verify-exports.mjs', sourceText, ts.ScriptTarget.ESNext, true, ts.ScriptKind.JS);
+      let found: string[] | null = null;
+      const visit = (node: ts.Node): void => {
+        if (
+          ts.isVariableDeclaration(node)
+          && ts.isIdentifier(node.name)
+          && node.name.text === constName
+          && node.initializer
+          && ts.isArrayLiteralExpression(node.initializer)
+        ) {
+          const items: string[] = [];
+          for (const el of node.initializer.elements) {
+            items.push(ts.isStringLiteralLike(el) ? el.text : el.getText(sf));
+          }
+          found = items;
+          return;
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+      return found;
+    };
+
+    const auditSlimWasmExportsContract = (verifyExportsMjs: string): string[] => {
+      const errors: string[] = [];
+      const required = extractStringArrayConst(verifyExportsMjs, 'required');
+      const forbidden = extractStringArrayConst(verifyExportsMjs, 'forbidden');
+      if (!required) {
+        errors.push('crates/fs01-wasm/verify-exports.mjs: missing required export array');
+      } else {
+        const uniqueRequired = [...new Set(required)];
+        const sortedActual = [...uniqueRequired].sort();
+        const sortedExpected = [...EXPECTED_SLIM_WASM_EXPORTS].sort();
+        if (
+          required.length !== EXPECTED_SLIM_WASM_EXPORTS.length
+          || JSON.stringify(sortedActual) !== JSON.stringify(sortedExpected)
+        ) {
+          errors.push(
+            `crates/fs01-wasm/verify-exports.mjs: required exports [${required.join(', ')}] must strictly equal the 11 slim-core exports`,
+          );
+        }
+      }
+      if (!forbidden) {
+        errors.push('crates/fs01-wasm/verify-exports.mjs: missing forbidden export array');
+      } else {
+        const forbiddenSet = new Set(forbidden);
+        const missingRetired = RETIRED_WASM_SWEEP_EXPORTS.filter((name) => !forbiddenSet.has(name));
+        if (missingRetired.length > 0) {
+          errors.push(
+            `crates/fs01-wasm/verify-exports.mjs: forbidden array missing retired sweep exports [${missingRetired.join(', ')}]`,
+          );
+        }
+      }
+      return errors;
+    };
+
+    const auditTauriDesktopConfig = (tauriConfText: string): string[] => {
+      const errors: string[] = [];
+      const parsed = JSON.parse(tauriConfText) as {
+        bundle?: { targets?: unknown };
+        app?: { security?: { csp?: unknown } };
+      };
+      const targets = parsed.bundle?.targets;
+      if (
+        !Array.isArray(targets)
+        || targets.length !== 2
+        || targets[0] !== 'deb'
+        || targets[1] !== 'nsis'
+      ) {
+        errors.push(
+          `apps/desktop/src-tauri/tauri.conf.json: bundle.targets must strictly equal ["deb", "nsis"], got ${JSON.stringify(targets)}`,
+        );
+      }
+      const csp = parsed.app?.security?.csp;
+      if (typeof csp !== 'string' || !csp.includes("worker-src 'self' blob:")) {
+        errors.push(
+          `apps/desktop/src-tauri/tauri.conf.json: app.security.csp must retain worker-src 'self' blob: for Three.js KTX2Loader`,
+        );
+      }
+      if (typeof csp !== 'string' || !csp.includes("child-src 'self' blob:")) {
+        errors.push(
+          `apps/desktop/src-tauri/tauri.conf.json: app.security.csp must retain child-src 'self' blob: for Three.js KTX2Loader`,
+        );
+      }
+      return errors;
+    };
+
+    const scannedRoots = [
+      'apps/web/src',
+      'packages/protocol/src',
+      'packages/oscilloscope/src',
+      'packages/renderer/src',
+    ];
+    const sourceMap = new Map<string, string>();
+    for (const rootRel of scannedRoots) {
+      for (const absPath of walkSourceFiles(join(REPO_ROOT, rootRel))) {
+        const rel = relative(REPO_ROOT, absPath).split(sep).join('/');
+        sourceMap.set(rel, readFileSync(absPath, 'utf8'));
+      }
+    }
+    expect(sourceMap.size).toBeGreaterThan(0);
+    expect(auditSingleHostSourceSurface(sourceMap)).toEqual([]);
+    expect(auditRetiredPaths(RETIRED_PATHS, (rel) => existsSync(join(REPO_ROOT, rel)))).toEqual([]);
+
+    const verifyExportsMjs = readRepoText('crates/fs01-wasm/verify-exports.mjs');
+    expect(auditSlimWasmExportsContract(verifyExportsMjs)).toEqual([]);
+
+    const tauriConfJson = readRepoText('apps/desktop/src-tauri/tauri.conf.json');
+    expect(auditTauriDesktopConfig(tauriConfJson)).toEqual([]);
+
+    const workerRegressed = new Map(sourceMap);
+    workerRegressed.set(
+      'apps/web/src/runtime/episode-client.ts',
+      `${sourceMap.get('apps/web/src/runtime/episode-client.ts') ?? ''}\nconst leaked = new Worker(new URL('./physics.worker.ts', import.meta.url));`,
+    );
+    expect(
+      auditSingleHostSourceSurface(workerRegressed).some(
+        (e) => e.includes('apps/web/src/runtime/episode-client.ts') && e.includes('new Worker'),
+      ),
+    ).toBe(true);
+
+    const ktx2AssetsExempt = new Map(sourceMap);
+    ktx2AssetsExempt.set(
+      'packages/renderer/src/assets.ts',
+      `${sourceMap.get('packages/renderer/src/assets.ts') ?? ''}\nconst ktx2BlobWorker = new Worker(blobUrl);`,
+    );
+    expect(auditSingleHostSourceSurface(ktx2AssetsExempt)).toEqual([]);
+
+    const sabRegressed = new Map(sourceMap);
+    sabRegressed.set(
+      'packages/protocol/src/index.ts',
+      `${sourceMap.get('packages/protocol/src/index.ts') ?? ''}\nexport const leakedSab = new SharedArrayBuffer(64);`,
+    );
+    expect(
+      auditSingleHostSourceSurface(sabRegressed).some(
+        (e) => e.includes('packages/protocol/src/index.ts') && e.includes('SharedArrayBuffer'),
+      ),
+    ).toBe(true);
+
+    const swRegisterInApp = new Map(sourceMap);
+    swRegisterInApp.set(
+      'apps/web/src/main.tsx',
+      `${sourceMap.get('apps/web/src/main.tsx') ?? ''}\nvoid navigator.serviceWorker.register('/sw.js');`,
+    );
+    expect(
+      auditSingleHostSourceSurface(swRegisterInApp).some(
+        (e) => e.includes('apps/web/src/main.tsx') && e.includes('navigator.serviceWorker.register'),
+      ),
+    ).toBe(true);
+
+    const swRegisterInSmokeDriver = new Map(sourceMap);
+    swRegisterInSmokeDriver.set(
+      'apps/web/src/platform/desktop/smoke-driver.ts',
+      `${sourceMap.get('apps/web/src/platform/desktop/smoke-driver.ts') ?? ''}\nvoid navigator.serviceWorker.register('/sw.js');`,
+    );
+    expect(
+      auditSingleHostSourceSurface(swRegisterInSmokeDriver).some(
+        (e) => e.includes('smoke-driver.ts') && e.includes('navigator.serviceWorker.register'),
+      ),
+    ).toBe(true);
+
+    expect(
+      auditRetiredPaths(RETIRED_PATHS, (rel) => rel === 'apps/web/public/sw.js').some((e) =>
+        e.includes('apps/web/public/sw.js'),
+      ),
+    ).toBe(true);
+
+    const wasmSweepRequiredRegressed = verifyExportsMjs.replace(
+      "'run_preset_comparison',",
+      "'run_preset_comparison',\n  'wasm_run_sweep',",
+    );
+    expect(
+      auditSlimWasmExportsContract(wasmSweepRequiredRegressed).some((e) => e.includes('wasm_run_sweep')),
+    ).toBe(true);
+
+    const wasmMissingForbiddenRegressed = verifyExportsMjs.replace(/\s*'run_sweep',\r?\n/, '\n');
+    expect(
+      auditSlimWasmExportsContract(wasmMissingForbiddenRegressed).some((e) => e.includes('run_sweep')),
+    ).toBe(true);
+
+    const strippedWorkerCspConf = tauriConfJson.replace(" worker-src 'self' blob:;", '');
+    expect(
+      auditTauriDesktopConfig(strippedWorkerCspConf).some((e) => e.includes("worker-src 'self' blob:")),
+    ).toBe(true);
+
+    const macosTargetConf = tauriConfJson.replace('["deb", "nsis"]', '["deb", "nsis", "dmg"]');
+    expect(
+      auditTauriDesktopConfig(macosTargetConf).some((e) => e.includes('bundle.targets')),
+    ).toBe(true);
+  });
 });

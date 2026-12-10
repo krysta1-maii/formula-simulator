@@ -173,7 +173,7 @@ export function TopInstrumentBar() {
       <div class="brand-block">
         <div class="brand-mark">F1</div>
         <span class="brand-title">FS-01</span>
-        <span class="brand-ver">v0.12.4</span>
+        <span class="brand-ver">v0.13.0</span>
       </div>
 
       <div

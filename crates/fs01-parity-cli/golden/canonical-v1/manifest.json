@@ -1,6 +1,6 @@
 {
   "schemaVersion": "fs01.l3_canonical_manifest.v1",
-  "blessedVersion": "0.12.3",
+  "blessedVersion": "0.13.0",
   "l1TruthPassed": true,
   "l1ChecksPassed": 20,
   "l2ConsistencyPassed": true,
@@ -439,11 +439,11 @@
   ],
   "replaySummary": {
     "id": "replay_v6_roundtrip",
-    "appVersion": "0.12.3",
+    "appVersion": "0.13.0",
     "inputHash": "7b24fe0db56869727049953c3619a7bb29a392981d065ab24e476da9a74105c4",
     "sampleCount": 97,
     "replayByteLength": 222280,
-    "replaySha256": "3f5a8313d21e2a5859e91de591015af674d2f0163ba2b4b4ae29636ef7470676",
+    "replaySha256": "cddbd4893e9c06af0e66238e70d13d90ededd8dbb0f508bcb3d3b5271117d38f",
     "decodedFs02ByteLength": 213296,
     "decodedFs02Sha256": "7a61ac881a4910681bec825f02d45d12c4f56b6d924ce213c5cb3ec855600d17"
   },

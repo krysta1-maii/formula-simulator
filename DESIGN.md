@@ -1,9 +1,9 @@
 # 方程式赛车动力学模拟器：设计基线、动力学实现与实验台演进架构
 
-- 文档版本：v0.12.4（承接 `v0.12.3` 播放热路径稳定性加固与 `v0.12.2` 轮端 X 光透视，将默认四种轮胎配方与干地基准附着校准至 F1 级别并同步跨端 `surfaceGrip`/`targetLatG` 包线、架构锁与 L3 规范基线）
+- 文档版本：v0.13.0（桌面单宿主双核收敛：Windows NSIS 与 Linux `.deb` 交付，原生 Rust/Rayon 独占重算，精简 11 导出 WASM 承担同步热路径与离线测试，彻底移除 PWA、业务 Web Worker 池、`SharedArrayBuffer`、COOP/COEP 与 macOS 目标，焊死永久 `Lock 9` 防回潮锁）
 - 文档日期：2026-12-11
 - 项目性质：个人兴趣向 F1 车辆动力学交互实验台项目
-- 设计状态：**`v0.12.4`（F1 级轮胎抓地力校准、跨端包线同步与 `v0.12.3` 播放热路径加固基线）已正式交付**（详见 **第 29 节**；`v0.12.0` 新三层物理校准基线与三维 U 型因果传导交付记录见 **第 28 节**，`v0.11.0`/`v0.11.1` 三状态机正交化与第一性原理底座记录见 **第 27 节**，`v0.10.1`/`v0.10.2` 审查整改与图层隔离修复见 **第 26 节**，`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，`v0.8.0` 黄金对拍包已于 `v0.12.0` 正式退役并升级为 L1/L2/L3 新三层校准基线）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）质量加固与 `v0.10.2` 渲染图层修复交付状态，第 27 节记录 `v0.11.0`（`M0`–`M6`）三状态机正交化、第一性原理五杆+弹减黑盒物理底座、全天球网格台架与固定目标胶囊 UI 交付状态，第 28 节记录 `v0.12.0`（`M1`–`M4`）新三层物理校准基线、纯 Rust 跨宿主确定性底座与三维机构-车体-轮胎 U 型五步因果传导交付状态，**第 29 节记录 `v0.12.1`（`Stage 1`–`Stage 4`）深度代码审阅 166 项缺陷全闭环、六大底层共享抽象、组合根解耦与次级重视图 `lazy()` 分包交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
+- 设计状态：**`v0.13.0`（桌面单宿主双核收敛、精简 11 导出 WASM 与 `Lock 9` 防回潮基线）已正式交付**（详见 **第 30 节**；`v0.12.1` 深度审阅 166 项缺陷闭环与 `v0.12.4` F1 级轮胎抓地力校准基线见 **第 29 节**，`v0.12.0` 新三层物理校准基线与三维 U 型因果传导交付记录见 **第 28 节**，`v0.11.0`/`v0.11.1` 三状态机正交化与第一性原理底座记录见 **第 27 节**，`v0.10.1`/`v0.10.2` 审查整改与图层隔离修复见 **第 26 节**，`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，`v0.8.0` 黄金对拍包已于 `v0.12.0` 正式退役并升级为 L1/L2/L3 新三层校准基线）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）质量加固与 `v0.10.2` 渲染图层修复交付状态，第 27 节记录 `v0.11.0`（`M0`–`M6`）三状态机正交化、第一性原理五杆+弹减黑盒物理底座、全天球网格台架与固定目标胶囊 UI 交付状态，第 28 节记录 `v0.12.0`（`M1`–`M4`）新三层物理校准基线、纯 Rust 跨宿主确定性底座与三维机构-车体-轮胎 U 型五步因果传导交付状态，第 29 节记录 `v0.12.1`（`Stage 1`–`Stage 4`）深度代码审阅 166 项缺陷全闭环、六大底层共享抽象、组合根解耦与次级重视图 `lazy()` 分包交付状态，**第 30 节记录 `v0.13.0`（`PR-1`–`PR-5`）桌面单宿主双核收敛、精简 11 导出 WASM、原生 Rayon 扫参桥接、零业务 Worker / SAB / PWA 清理与永久 `Lock 9` 交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
 
 ## 1. 项目定位
 
@@ -1072,6 +1072,39 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 - **100% 行为等价的组合根物理拆解（`WP-4.1`）**：在零行为改动前提下，将近三千行的 `apps/web/src/app/composition/workstation.ts` 拆解收敛为纯依赖注入组合根（`~400` 行）与 5 个同层专职协调模块——`curve-orchestration.ts`（激励曲线编排与四轮分发）、`oscilloscope-bridge.ts`（多栏示波/摩擦圆/G-G/热力图适配同步）、`viewport-lifecycle.ts`（3D `RendererEngine` 生命周期、保活与海报导出）、`compare-preset-coordinator.ts`（多预设对比、预设库 CRUD 与手稿播放状态）及 `workstation-debug-bridges.ts`（同步挂载 `__FS01_*` 调试对象且将桌面烟雾桥接严格限定于 `VITE_FS01_DESKTOP_SMOKE === '1'` 摇树边界内），完整保持 `createWorkstationStore(options)` 对外契约与五层单向依赖零违规。
 - **次级重视图 `lazy()` 按需分包与离线预缓存全覆盖**：在 `App.tsx` 与 `BottomLeftBench.tsx` 将 `CarpetSweepWorkspace`、`SketchPlateViewer`、`SelfTestModal`、`GraphicsSettingsModal` 切换为同名 SolidJS `lazy()` + 无闪烁 `<Suspense>` 占位，配套 `vite.config.ts` 合理分包及 PWA 预缓存清单全量纳入异步 chunk（断网首次打开任一次级弹窗 0 网络请求），并升级 `tools/verify-ui-harness.mjs` 异步等待分包挂载。
 - **全仓原子跃迁 `v0.12.1`、防漏网版本守卫与唯一全量终验（`WP-4.2`）**：全仓 JSON 清单、双向 `--locked` `Cargo.lock`、HTML/PWA/Vite `versionPrefix`、源码 `APP_VERSION` / `OSCILLOSCOPE_PACKAGE_VERSION` 统一升至 **`0.12.1`**，将此前遗漏的 `apps/web/src/platform/desktop/episode-host.ts`、`crates/fs01-wasm/src/episode.rs`（改读 `env!("CARGO_PKG_VERSION")`）与 3 份核心 Web 版本单测全部纳入 `tools/verify-docs-and-versions.mjs` 防漂移守卫；同步更新 `README.md`、`DESIGN.md`、`docs/README.md` 与 `docs/ci.md`，基于 `v0.12.1` 生产构建重新采集并核验 13 张 `1440×900` 官方高清截图，并一次性串行通过全量 `FS_REQUIRE_CHROME=1 npm run ci` 正式签发 `v0.12.1`。
+
+---
+
+## 30. v0.13.0 桌面单宿主双核收敛（精简 11 导出 WASM、移除 PWA / Web Worker 池 / SAB 与 macOS 目标）
+
+围绕 [`docs/plan/tauri-slim-wasm-execution-plan.md`](docs/plan/tauri-slim-wasm-execution-plan.md)，`v0.13.0` 基于 `v0.12.4`（F1 级轮胎抓地力校准）与 `b74e464`（Windows WebView2 进程崩溃自愈与桌面内联样式 CSP 修复），在不触碰 `crates/fs01-physics` 与 `crates/fs01-math` 物理方程、不改变 `6 + 4 = 10` 自由度、`PhysicsInputV1`、`144 + 30 = 174 × f64` 渲染帧、`84 × f64` 100 Hz 遥测、`FS02` `EpisodeBundleV2`、`FS01RPL6` 与 30 项内置自检的前提下，分 5 个顺序 PR（`PR-1`–`PR-5`）完成运行时与交付矩阵收敛，消除桌面端与 Web/PWA 之间的双轨冗余：
+
+### 30.1 Tauri 桌面单宿主交付矩阵（`PR-1`，`95329bf`）
+
+- **收敛平台目标**：正式交付锁定为 **Windows NSIS（`-setup.exe`）**，辅以 **Linux `.deb` 与 `xvfb-run` 自动化桌面冒烟与 10 轮冷启门禁底座**；彻底移除 macOS `.dmg` 目标（[`apps/desktop/src-tauri/tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) 的 `bundle.targets` 收窄为 `["deb", "nsis"]`，删除 `icon.icns`、`bundle.macOS` 与 GitHub Actions `macos-latest` 矩阵项）。
+- **剥离 PWA 离线分发层**：整块移除 `apps/web/src/platform/pwa/`、`apps/web/public/sw.js`、`apps/web/public/manifest.webmanifest`、PWA 位图图标、`tools/verify-r5-pwa.mjs`、`ci:r5:pwa` 与 `vite.config.ts` 的 Service Worker 确定性预缓存构建钩子；`apps/web/dist` 仅服务于 Tauri `frontendDist` 与本地无头 Chrome 回归测试。
+
+### 30.2 互不重叠的双核边界与无头原生 Rayon 扫参桥接（`PR-2` `0dfe55b`、`PR-3` `965d0b8`）
+
+- **Tauri 原生 Rust 宿主（`apps/desktop/src-tauri` + Rayon，15 项生产 `APP_COMMANDS`）**：独占多轨 Episode 求解（`fs01_solve_episode_bundle` / `fs01_cancel_episode_bundle`）、Rayon 多核二维参数扫掠（`fs01_sweep_start` / `fs01_sweep_cancel` / `fs01_sweep_release` / `fs01_sweep_export_parquet`）、多预设并行对比（`fs01_run_preset_comparison` / `fs01_cancel_preset_comparison`）、`.fs01replay` 编解码与本地文件对话框，以及 `webview_recovery.rs` 的 Windows WebView2 进程崩溃恢复。删除原生端重复命令 `fs01_evaluate_feasibility_and_slices`，生产 `APP_COMMANDS` 由 16 项精简为 15 项。
+- **精简 11 导出 `fs01-wasm`（`452,713 B` raw / `206,550 B` `gzip -9`，约 `206.6 KB` / `201.7 KiB <= 512 KiB`）**：彻底删除 `crates/fs01-wasm/src/sweep.rs` 及 6 项扫参导出（`run_sweep`、`sweep_template`、`prepare_sweep_grid`、`run_sweep_cell_into`、`dispose_sweep_grid`、`cancel_sweep`），并将其全部移入 [`crates/fs01-wasm/verify-exports.mjs`](crates/fs01-wasm/verify-exports.mjs) `forbidden` 黑名单。桌面生产期仅由 WASM 承担亚毫秒级同步热路径（`evaluate_feasibility_and_slices`、`compute_input_hash`、`run_self_tests`），免去跨进程 IPC 往返；Node Vitest 与无头 Chrome 回归/手稿烘焙工具则复用这 11 项导出完成进程内单线程物理求解与回放编解码。
+- **无头 Chrome 原生 Rayon 二进制扫参流与单轨 `SweepController`**：删除 `SweepWorkerPool` 与 Worker 池适配器，`SweepController` 收敛为纯 `NativeSweepRunner` 单路径；无头 Chrome 扫参验证（`tools/verify-r4-sweep.mjs` 与 `tools/capture-docs-nextgen.mjs`）通过 `fs01-parity-cli run-sweep-frames` 与 [`tools/lib/dev-sweep-bridge.mjs`](tools/lib/dev-sweep-bridge.mjs) 挂载 HTTP 流式端点，直接输出与 Tauri `sweep_host.rs` 同构的 `0x01`（格点批次）/ `0x02`（终态结果）二进制帧，使浏览器端门禁零长任务执行并覆盖真实生产二进制解码链路。
+
+### 30.3 零业务 Web Worker、零 `SharedArrayBuffer` / COOP-COEP 与 KTX2 CSP 护栏（`PR-4`，`b4c32c9`）
+
+- **移除自定义物理 Worker 链路与跨源隔离头**：整块删除 `apps/web/src/runtime/workers/physics.worker.ts`、`worker-client.ts`、`worker-runtime.ts`、`packages/protocol/src/{worker-client.ts,worker-lifecycle.ts,shared.ts}` 以及 `vite.config.ts` / `tools/lib/static-server.mjs` 的默认 COOP/COEP/CORP 跨源隔离头；`apps/web/dist/assets/` 不再生成 `*worker*` 分包，页面在 `window.crossOriginIsolated === false` 与 `workerObjects === 0` 下直接调用 11 导出 WASM 或 Tauri 原生宿主。
+- **保留 Three.js `KTX2Loader` Blob Worker CSP**：[`apps/desktop/src-tauri/tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) 的 `app.security.csp` 显式保留 `worker-src 'self' blob:; child-src 'self' blob:`，专供 [`packages/renderer/src/assets.ts`](packages/renderer/src/assets.ts) 内 Three.js `KTX2Loader` 启动 `basis_transcoder.wasm` Blob Worker 解码 14 张 `.ktx2` 纹理，避免桌面端纹理转码黑屏。
+- **重铸无 Worker WASM 浏览器门禁**：`ci:wasm:browser` 在标准无跨源隔离环境直接实例化 11 导出 `fs01_wasm_bg.wasm`，校验 `workerObjects === 0`、`headers.isolated === false`、12/12 `golden/canonical-v1` `FS02` `SHA-256` 跨宿主逐字节全等、畸形回放拦截及多轮调用堆内存稳定性；`ci:browser` 收敛为 6 项 Chrome CDP 门禁。
+
+### 30.4 永久 `Lock 9` 防回潮架构锁与 `v0.13.0` 收口（`PR-5`）
+
+- **永久 `Lock 9`（单宿主双核边界防回潮锁）**：落于 [`apps/web/test/stage3-architecture-locks.test.ts`](apps/web/test/stage3-architecture-locks.test.ts)（不创建 `AGENTS.md`、`GEMINI.md` 或任何 `always_on` 规则），由静态扫描与反例单测共同强制以下四项红线：
+  1. 扫描 `apps/web/src/**`、`packages/{protocol,oscilloscope,renderer}/src/**`：禁止 `new Worker(`（仅豁免 [`packages/renderer/src/assets.ts`](packages/renderer/src/assets.ts) 的 `KTX2Loader`）、禁止 `SharedArrayBuffer`、禁止 `navigator.serviceWorker`（仅豁免 [`apps/web/src/platform/desktop/smoke-driver.ts`](apps/web/src/platform/desktop/smoke-driver.ts) 只读 `getRegistrations()`，全仓禁止 `navigator.serviceWorker.register`）；
+  2. 断言已删除的历史路径（`apps/web/public/sw.js`、`apps/web/public/manifest.webmanifest`、`apps/web/src/platform/pwa`、`crates/fs01-wasm/src/sweep.rs`、`apps/web/src/runtime/workers/physics.worker.ts`、`apps/web/src/runtime/sweep-worker-pool.ts`、`packages/protocol/src/shared.ts`）持续不存在；
+  3. 校验 [`crates/fs01-wasm/verify-exports.mjs`](crates/fs01-wasm/verify-exports.mjs) 的 `required` 严格锁定 11 项微核导出、6 项扫参导出全部位于 `forbidden`；
+  4. 校验 [`apps/desktop/src-tauri/tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) 的 `bundle.targets` 严格等于 `["deb", "nsis"]` 且 `app.security.csp` 保留 `worker-src 'self' blob:`。
+- **`v0.13.0` 版本跃迁与全量终验**：全仓清单、双向 `--locked` `Cargo.lock` 与源码版本锚点升至 **`0.13.0`**；经 `bless-l3-canonical` 为次版本跃迁重签 `golden/canonical-v1` 元数据（`blessedVersion = "0.13.0"`，12 组规范 `FS02` 周期 `SHA-256` 逐字节不变）；同步更新核心文档与 13 张官方预览图并完成全量门禁终验。
+
 
 
 

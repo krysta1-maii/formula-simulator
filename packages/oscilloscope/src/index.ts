@@ -1,4 +1,4 @@
-export const OSCILLOSCOPE_PACKAGE_VERSION = '0.12.4' as const;
+export const OSCILLOSCOPE_PACKAGE_VERSION = '0.13.0' as const;
 
 export * from './perf';
 export * from './canvasViewport';

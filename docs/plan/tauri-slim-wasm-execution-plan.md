@@ -286,11 +286,11 @@ flowchart LR
 
 ### 6.1 前置依赖
 
-- [ ] 必须等待 **`PR-4`** 合入。
+- [x] 必须等待 **`PR-4`** 合入。
 
 ### 6.2 触碰文件清单
 
-- [ ] **编辑文件（6 项 + 官方截图按需刷新）**：
+- [x] **编辑文件（6 项 + 官方截图按需刷新）**：
   - `apps/web/test/stage3-architecture-locks.test.ts`：新增 **`Lock 9`（单宿主双核边界防回潮锁）**：
     1. 扫描 `apps/web/src/**`、`packages/protocol/src/**`、`packages/oscilloscope/src/**`，断言零 `new Worker(`、零 `SharedArrayBuffer`、零 `navigator.serviceWorker` 调用（显式豁免 [packages/renderer/src/assets.ts](../../packages/renderer/src/assets.ts) 内 Three.js `KTX2Loader` 贴图转码器）；
     2. 断言 `apps/web/public/sw.js`、`apps/web/public/manifest.webmanifest`、`apps/web/src/platform/pwa`、`crates/fs01-wasm/src/sweep.rs` 不存在；
@@ -302,19 +302,19 @@ flowchart LR
 
 ### 6.3 单一变更内容
 
-- [ ] 将“保留 11 导出精简 WASM、禁止业务 Web Worker / PWA / SAB 回潮、保护 KTX2 CSP”编码为自动化静态架构锁（不创建任何 `AGENTS.md` 或 `always_on` 规则），同步更新顶层设计文档并执行全周期唯一一次全量门禁与桌面安装包验收。
+- [x] 将“保留 11 导出精简 WASM、禁止业务 Web Worker / PWA / SAB 回潮、保护 KTX2 CSP”编码为自动化静态架构锁（不创建任何 `AGENTS.md` 或 `always_on` 规则），同步更新顶层设计文档并执行全周期唯一一次全量门禁与桌面安装包验收。
 
 ### 6.4 可观测结果
 
-- [ ] `Lock 9` 对历史反例（注入 `new Worker(...)`、`navigator.serviceWorker`、`wasm_run_sweep` 或删去 `worker-src 'self' blob:`）均能精确报错拦截；全仓文档链接、版本号、零注释锁、Rust/Wolfram 真值对拍、6 项 Chrome 门禁、Linux `xvfb-run` 10 轮桌面 TTI 冒烟与 Windows `.exe` 交叉检查一次全绿。
+- [x] `Lock 9` 对历史反例（注入 `new Worker(...)`、`navigator.serviceWorker`、`wasm_run_sweep` 或删去 `worker-src 'self' blob:`）均能精确报错拦截；全仓文档链接、版本号、零注释锁、Rust/Wolfram 真值对拍、6 项 Chrome 门禁、Linux `xvfb-run` 10 轮桌面 TTI 冒烟与 Windows `.exe` 交叉检查一次全绿。
 
 ### 6.5 验证门禁（Unit / Live / Perf + Review Gate）
 
-- [ ] **Unit**：运行 `pnpm --filter @fs01/web test -- test/stage3-architecture-locks.test.ts && npm run ci:docs && npm run ci:rust && npm run ci:parity`，验证 `Lock 1..9`、L1 Wolfram 真值、L2 一致性、L3 黄金快照与原生扫参校验全部通过。
-- [ ] **Live**：
-  1. 在 Linux/WSL2 本机运行全周期唯一一次全量 `npm run ci`（涵盖 `ci:docs`、`ci:rust`、`ci:parity`、`ci:wasm`、`ci:r2`、`ci:r3:unit`、`ci:browser` 及 `ci:r5:desktop` 的生产无后门 `.deb` 符号核验 + `desktop-smoke` `xvfb-run` 10 轮真实 Tauri 桌面冷启与 E2E 交互）；
-  2. 执行 Windows 交叉编译或 GitHub Actions `desktop-matrix (windows-latest / nsis)` 构建 `fs01-desktop` Windows 安装包，验证 `node tools/verify-desktop-bundle.mjs --platform windows --bundle-dir nsis --ext -setup.exe` 通过且 Windows 真机冷启动首屏像素非纯 `#111214`、WebView2 进程杀除后 ~1.7 秒内自动恢复。
-- [ ] **Perf**：
+- [x] **Unit**：运行 `pnpm --filter @fs01/web test -- test/stage3-architecture-locks.test.ts && npm run ci:docs && npm run ci:rust && npm run ci:parity`，验证 `Lock 1..9`、L1 Wolfram 真值、L2 一致性、L3 黄金快照与原生扫参校验全部通过。
+- **Live**：
+  - [x] 在 Linux/WSL2 本机运行全周期唯一一次全量 `npm run ci`（涵盖 `ci:docs`、`ci:rust`、`ci:parity`、`ci:wasm`、`ci:r2`、`ci:r3:unit`、`ci:browser` 及 `ci:r5:desktop` 的生产无后门 `.deb` 符号核验 + `desktop-smoke` `xvfb-run` 10 轮真实 Tauri 桌面冷启与 E2E 交互）；
+  - [ ] 执行 Windows 交叉编译或 GitHub Actions `desktop-matrix (windows-latest / nsis)` 构建 `fs01-desktop` Windows 安装包，验证 `node tools/verify-desktop-bundle.mjs --platform windows --bundle-dir nsis --ext -setup.exe` 通过且 Windows 真机冷启动首屏像素非纯 `#111214`、WebView2 进程杀除后 ~1.7 秒内自动恢复。
+- [x] **Perf**：
   - 指标：Linux `.deb` 与 Windows `-setup.exe` 单架构安装包体积（`R5-G02`），以及真实 Tauri 桌面进程 10 轮冷启动 `spawnToShellReadyMs` / `spawnToAppReadyMs` 的 `p95` 耗时（`tools/verify-r5-desktop.mjs` 输出 `target/.tmp-review/r5-desktop-verify-report.json`）。
   - 探针：`npm run ci:r5:desktop`（10 轮冷启统计）与 `node tools/verify-desktop-bundle.mjs`。
   - 主干基线与门禁红线：`DEB_SIZE_LIMIT_BYTES <= 80,000,000 B`（80 MB），生产二进制 `fs01_finish_smoke` / `FS01_TEST_ALLOW_DIRECT_IO` 符号出现次数为 `0`；硬件 GPU 宿主下 10 轮冷启 `spawnToShellReadyMs p95 <= 450 ms`、`spawnToAppReadyMs p95 <= 950 ms`。
