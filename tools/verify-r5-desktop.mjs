@@ -42,29 +42,19 @@ function formatNonLinuxPlatformNotice(platform) {
         'Recommended Windows native verification commands:',
         '  1. cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked',
         '  2. cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings',
-        '  3. npm run ci:r5:pwa',
-        '  4. pnpm -r build && cd apps/desktop && cargo tauri build  # produces single-arch NSIS .exe (<= 80 MB)',
+        '  3. pnpm -r build && cd apps/desktop && cargo tauri build  # produces single-arch NSIS .exe (<= 80 MB)',
       ]
-    : platform === 'darwin'
-      ? [
-          'Recommended macOS native verification commands:',
-          '  1. cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked',
-          '  2. cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings',
-          '  3. npm run ci:r5:pwa',
-          '  4. pnpm -r build && cd apps/desktop && cargo tauri build  # produces single-arch .dmg (<= 80 MB)',
-        ]
-      : [
-          'Recommended native verification commands on non-Linux hosts:',
-          '  1. cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked',
-          '  2. npm run ci:r5:pwa',
-          '  3. pnpm -r build && cd apps/desktop && cargo tauri build',
-        ];
+    : [
+        'Recommended native verification commands on non-Linux hosts:',
+        '  1. cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked',
+        '  2. pnpm -r build && cd apps/desktop && cargo tauri build',
+      ];
   return [
     `[verify-r5-desktop] Platform applicability notice (ENG-05):`,
     `  \`npm run ci:r5:desktop\` (\`tools/verify-r5-desktop.mjs\`) is the Linux real-host desktop gate`,
     `  (requires Linux \`xvfb-run\`, \`dpkg-deb\`, and a single-arch \`.deb\` bundle); detected platform "${platform}".`,
-    `  On Windows/macOS, automated CI verifies Rust/Tauri unit tests, PWA gates, and native installer packaging`,
-    `  (NSIS \`.exe\` / \`.dmg\` <= 80 MB) separately rather than running Linux xvfb-run E2E.`,
+    `  On Windows, automated CI verifies Rust/Tauri unit tests and native installer packaging`,
+    `  (NSIS \`.exe\` <= 80 MB) separately rather than running Linux xvfb-run E2E.`,
     ...nativeSection,
   ].join('\n');
 }
@@ -200,12 +190,12 @@ function assertStaticConfig() {
     throw new Error('tauri.conf.json bundle.targets must be an array');
   }
   const lower = targets.map((t) => String(t).toLowerCase());
-  if (lower.includes('appimage') || lower.includes('universal')) {
-    throw new Error(`tauri.conf.json bundle.targets must exclude appimage/universal, got ${JSON.stringify(targets)}`);
+  if (lower.includes('appimage') || lower.includes('universal') || lower.includes('dmg')) {
+    throw new Error(`tauri.conf.json bundle.targets must exclude appimage/universal/dmg, got ${JSON.stringify(targets)}`);
   }
-  for (const required of ['deb', 'nsis', 'dmg']) {
+  for (const required of ['deb', 'nsis']) {
     if (!lower.includes(required)) {
-      throw new Error(`tauri.conf.json bundle.targets missing required tri-platform target "${required}"`);
+      throw new Error(`tauri.conf.json bundle.targets missing required desktop target "${required}"`);
     }
   }
   const csp = String(tauriConf?.app?.security?.csp || '');

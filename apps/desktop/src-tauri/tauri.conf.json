@@ -31,7 +31,7 @@
   },
   "bundle": {
     "active": true,
-    "targets": ["deb", "nsis", "dmg"],
+    "targets": ["deb", "nsis"],
     "shortDescription": "Formula Simulator FS-01 5-layer F1 vehicle dynamics rig",
     "longDescription": "Formula Simulator FS-01 desktop workbench with hybrid WASM real-time physics, native multi-core Rayon parameter sweeps, binary preset comparison, and Parquet export.",
     "category": "DeveloperTool",
@@ -39,8 +39,7 @@
       "icons/32x32.png",
       "icons/128x128.png",
       "icons/128x128@2x.png",
-      "icons/icon.ico",
-      "icons/icon.icns"
+      "icons/icon.ico"
     ],
     "linux": {
       "deb": {
@@ -52,9 +51,6 @@
       "nsis": {
         "installMode": "currentUser"
       }
-    },
-    "macOS": {
-      "minimumSystemVersion": "12.0"
     }
   }
 }

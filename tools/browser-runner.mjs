@@ -121,7 +121,6 @@ export const CI_BROWSER_SCRIPTS = Object.freeze([
   'ci:r4:oscilloscope',
   'ci:r4:sweep',
   'ci:ui:harness',
-  'ci:r5:pwa',
 ]);
 
 export function runCiBrowser() {

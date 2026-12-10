@@ -28,10 +28,9 @@
     "ci:ui:harness": "node tools/verify-ui-harness.mjs --require-chrome",
     "ci:r4:browser": "npm run ci:r4:workbench && npm run ci:r4:oscilloscope && npm run ci:r4:sweep && npm run ci:ui:harness",
     "ci:r4": "npm run ci:r3:unit && npm run ci:r4:browser",
-    "ci:r5:pwa": "node tools/verify-r5-pwa.mjs --require-chrome",
     "ci:r5:desktop": "node tools/verify-r5-desktop.mjs",
-    "ci:r5": "npm run ci:r5:pwa && npm run ci:r5:desktop",
-    "ci:browser": "npm run ci:wasm:browser && npm run ci:r3:browser && npm run ci:r4:browser && npm run ci:r5:pwa",
+    "ci:r5": "npm run ci:r5:desktop",
+    "ci:browser": "npm run ci:wasm:browser && npm run ci:r3:browser && npm run ci:r4:browser",
     "ci": "npm run ci:docs && npm run ci:rust && npm run ci:parity && npm run ci:wasm && npm run ci:r2 && npm run ci:r3:unit && npm run ci:browser && npm run ci:r5:desktop",
     "docs:capture": "node tools/capture-docs-nextgen.mjs",
     "sketches:bake": "node tools/bake-sketch-plates/bake.mjs"

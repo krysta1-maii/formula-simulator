@@ -27,10 +27,6 @@ import {
   type StorageLike,
 } from '../src/domain/persistence/storage';
 import {
-  scheduleDeferredServiceWorkerRegistration,
-  type DeferredSwRegistrationOptions,
-} from '../src/platform/pwa/register';
-import {
   createWasmPhysicsAdapter,
   instantiateWasmBindings,
   type WasmBindings,
@@ -109,7 +105,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     vi.unstubAllGlobals();
   });
 
-  it('V-P1-07: never persists infeasible transient inputs, falls back on infeasible cold boot, and still signals fs01-app-ready for PWA', async () => {
+  it('V-P1-07: never persists infeasible transient inputs, falls back on infeasible cold boot, and still signals fs01-app-ready', async () => {
     const storage = new MemoryStorage();
     const goodInput = createDefaultPhysicsInputV1();
     goodInput.setup.torsionRateF = 1600;
@@ -195,19 +191,8 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     };
     vi.stubGlobal('window', fakeWin);
 
-    const registerSw = vi.fn(async () => ({} as ServiceWorkerRegistration));
-    const pwaHandle = scheduleDeferredServiceWorkerRegistration({
-      env: { protocol: 'https:', hostname: 'sim.local', isSecureContext: true, hasServiceWorkerApi: true },
-      serviceWorker: { register: registerSw },
-      windowTarget: fakeWin as unknown as NonNullable<DeferredSwRegistrationOptions['windowTarget']>,
-      minDelayAfterAppReadyMs: 1,
-      setTimeoutFn: ((cb: () => void) => {
-        cb();
-        return 1 as unknown as ReturnType<typeof setTimeout>;
-      }) as typeof setTimeout,
-      clearTimeoutFn: (() => undefined) as typeof clearTimeout,
-    });
-    cleanups.push(() => pwaHandle.dispose());
+    const onAppReady = vi.fn();
+    (fakeWin.addEventListener as (type: string, fn: () => void) => void)('fs01-app-ready', onAppReady);
 
     const store3 = createWorkstationStore({
       storage: null,
@@ -231,7 +216,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     expect(store3.physics.status()).toBe('infeasible');
     expect(store3.appReady()).toBe(true);
     await Promise.resolve();
-    expect(registerSw).toHaveBeenCalledTimes(1);
+    expect(onAppReady).toHaveBeenCalledTimes(1);
   });
 
   it('V-P1-22: cancels a queued episodeEpoch in WASM Worker messageQueue using >= instead of strict >', async () => {

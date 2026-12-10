@@ -26,10 +26,6 @@ import {
   SKETCH_PLATE_PALETTE,
   SKETCH_PLATE_REGISTRY,
 } from '../src/domain/workstation';
-import {
-  scheduleDeferredServiceWorkerRegistration,
-  type DeferredSwRegistrationOptions,
-} from '../src/platform/pwa/register';
 
 function createSyntheticEpisodeHost(): EpisodeSolverHost {
   const buildTrack = (
@@ -304,50 +300,6 @@ describe('v0.11.0 WorkstationStore lightweight contract', () => {
     store.setupTabs.openTab(subId);
     expect(store.setupTabs.openTabs()).toContain(subId);
     expect(store.setupTabs.activeSketchPlate()?.subsystemId).toBe(subId);
-  });
-
-  it('defers PWA Service Worker registration strictly after fs01-app-ready', async () => {
-    const registerMock = vi.fn().mockResolvedValue({ scope: '/', active: null });
-    const listeners = new Map<string, Array<() => void>>();
-    let appReady = false;
-    const windowTarget: NonNullable<DeferredSwRegistrationOptions['windowTarget']> = {
-      addEventListener(type: string, listener: () => void) {
-        const list = listeners.get(type) ?? [];
-        list.push(listener);
-        listeners.set(type, list);
-      },
-      removeEventListener(type: string, listener: () => void) {
-        const list = listeners.get(type) ?? [];
-        listeners.set(type, list.filter((fn) => fn !== listener));
-      },
-      requestIdleCallback: (cb: () => void) => { cb(); return 1; },
-      cancelIdleCallback: () => undefined,
-      get __FS01_BOOT__() {
-        return appReady ? { appReadyMs: 120 } : { appReadyMs: null };
-      },
-    };
-
-    const handle = scheduleDeferredServiceWorkerRegistration({
-      env: {
-        protocol: 'https:',
-        hostname: 'fs01.local',
-        hasTauriInternals: false,
-        isSecureContext: true,
-        hasServiceWorkerApi: true,
-      },
-      windowTarget,
-      serviceWorker: { register: registerMock },
-      setTimeoutFn: ((cb: () => void) => { cb(); return 1 as unknown as ReturnType<typeof setTimeout>; }) as typeof setTimeout,
-      clearTimeoutFn: (() => undefined) as typeof clearTimeout,
-    });
-
-    expect(registerMock).not.toHaveBeenCalled();
-    expect(handle.getSnapshot().state).toBe('waiting-app-ready');
-    appReady = true;
-    for (const fn of listeners.get('fs01-app-ready') ?? []) fn();
-    await Promise.resolve();
-    expect(registerMock).toHaveBeenCalledTimes(1);
-    handle.dispose();
   });
 
   it('enforces SteadyTrim T=0 play collapse, multi-preset focus, imported FS01RPL6 clone/exit, clearExcitation, and cross-machine isolation', async () => {

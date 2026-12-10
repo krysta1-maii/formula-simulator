@@ -779,8 +779,6 @@ export function runDocsAndVersionVerification() {
   const codeVersionChecks = [
     ['apps/web/index.html', `FS-01 v${version}`],
     ['apps/web/src/domain/persistence/defaults.ts', `APP_VERSION = '${version}'`],
-    ['apps/web/src/platform/pwa/precache.ts', `'v${version}'`],
-    ['apps/web/vite.config.ts', `versionPrefix: 'v${version}'`],
     ['apps/web/src/ui/components/TopInstrumentBar.tsx', `v${version}`],
     ['apps/web/src/ui/components/SelfTestModal.tsx', 'FS-01 v{APP_VERSION}'],
     ['apps/web/src/domain/replay/controller.ts', 'appVersion: APP_VERSION'],

@@ -1,7 +1,6 @@
 import { render } from 'solid-js/web';
 import './ui/styles/index.css';
 import App from './App';
-import { scheduleDeferredServiceWorkerRegistration } from './platform/pwa';
 import { createWorkstationStore } from './app/composition/workstation';
 import { resolveBrowserStorage } from './domain/persistence/storage';
 
@@ -21,8 +20,4 @@ void store.bootWorker().catch((error: unknown) => {
 if (root) {
   render(() => <App store={store} />, root);
   store.markShellMounted();
-}
-
-if (typeof window !== 'undefined') {
-  scheduleDeferredServiceWorkerRegistration();
 }

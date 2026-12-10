@@ -34,7 +34,7 @@ jobs:
         run: npm run ci:docs
 
   toolchain:
-    name: Web, Rust, WASM & PWA Gate (Node 24.22.1)
+    name: Web, Rust, WASM & Browser Gate (Node 24.22.1)
     runs-on: ubuntu-24.04
     timeout-minutes: 45
     steps:
@@ -63,7 +63,7 @@ jobs:
         uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce
         with:
           chrome-version: stable
-      - name: Run WASM, R3, R4, UI harness & R5 PWA browser gates
+      - name: Run WASM, R3, R4 & UI harness browser gates
         run: npm run ci:browser
         env:
           FS_REQUIRE_CHROME: '1'
@@ -110,11 +110,6 @@ jobs:
             bundle: deb
             bundle_dir: deb
             ext: .deb
-          - os: macos-latest
-            platform: macos
-            bundle: dmg
-            bundle_dir: dmg
-            ext: .dmg
           - os: windows-latest
             platform: windows
             bundle: nsis
