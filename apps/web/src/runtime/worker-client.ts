@@ -35,7 +35,10 @@ export function createPhysicsWorkerClient(options: PhysicsWorkerClientOptions = 
         queued = null;
         return;
       }
-      target.postMessage({ __fs01WasmModule: module });
+      try {
+        target.postMessage({ __fs01WasmModule: module });
+      } catch {
+      }
       const pending = queued;
       queued = null;
       if (pending) {

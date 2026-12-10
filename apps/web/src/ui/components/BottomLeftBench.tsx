@@ -244,7 +244,14 @@ export function BottomLeftBench() {
   let addWrapRef: HTMLDivElement | undefined;
 
   createEffect(() => {
-    if (!addMenuOpen()) return;
+    if (store.workspaceMode() !== 'rig') {
+      if (addMenuOpen()) setAddMenuOpen(false);
+      if (saveOpen()) setSaveOpen(false);
+    }
+  });
+
+  createEffect(() => {
+    if (!addMenuOpen() || store.workspaceMode() !== 'rig') return;
     const onDown = (e: PointerEvent) => {
       if (addWrapRef && !addWrapRef.contains(e.target as Node)) {
         setAddMenuOpen(false);

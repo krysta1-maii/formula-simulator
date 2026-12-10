@@ -42,6 +42,8 @@ export function createFocusTrapController(options: FocusTrapOptions): FocusTrapC
   let active = false;
   let previousFocus: HTMLElement | null = null;
   let activationToken = 0;
+  let docListenerAttached = false;
+  const handledEvents = new WeakSet<KeyboardEvent>();
 
   const restorePreviousFocus = () => {
     const target = previousFocus;
@@ -66,32 +68,14 @@ export function createFocusTrapController(options: FocusTrapOptions): FocusTrapC
     return focusables[0] ?? preferred;
   };
 
-  const syncOpen = (open: boolean) => {
-    if (open && !active) {
-      active = true;
-      const token = ++activationToken;
-      previousFocus =
-        typeof document !== 'undefined' && isFocusableElement(document.activeElement)
-          ? document.activeElement
-          : null;
-      queueMicrotask(() => {
-        if (!active || activationToken !== token) return;
-        const target = resolveInitialFocusTarget();
-        target?.focus();
-      });
-    } else if (!open && active) {
-      active = false;
-      activationToken += 1;
-      restorePreviousFocus();
-    }
-  };
-
   const handleKeyDown = (event: KeyboardEvent) => {
+    if (handledEvents.has(event)) return;
     if (options.isOpen && !options.isOpen()) return;
     if (event.key !== 'Tab' || event.altKey || event.ctrlKey || event.metaKey) return;
     const container = options.getContainer();
     if (!container) return;
 
+    handledEvents.add(event);
     const focusables = getFocusableElements(container);
     if (focusables.length === 0) {
       event.preventDefault();
@@ -105,15 +89,59 @@ export function createFocusTrapController(options: FocusTrapOptions): FocusTrapC
         ? document.activeElement
         : null;
     const insideContainer = Boolean(activeEl && container.contains(activeEl));
+    const activeIndex = activeEl && insideContainer ? focusables.indexOf(activeEl) : -1;
 
     if (event.shiftKey) {
-      if (!activeEl || activeEl === first || !insideContainer) {
+      if (activeIndex <= 0) {
         event.preventDefault();
         last.focus();
       }
-    } else if (!activeEl || activeEl === last || !insideContainer) {
+    } else if (activeIndex === -1 || activeIndex === focusables.length - 1) {
       event.preventDefault();
       first.focus();
+    }
+  };
+
+  const handleDocumentKeyDown = (event: KeyboardEvent) => {
+    if (!active) return;
+    handleKeyDown(event);
+  };
+
+  const attachDocumentListener = () => {
+    if (docListenerAttached) return;
+    if (typeof document !== 'undefined' && typeof document.addEventListener === 'function') {
+      document.addEventListener('keydown', handleDocumentKeyDown);
+      docListenerAttached = true;
+    }
+  };
+
+  const detachDocumentListener = () => {
+    if (!docListenerAttached) return;
+    docListenerAttached = false;
+    if (typeof document !== 'undefined' && typeof document.removeEventListener === 'function') {
+      document.removeEventListener('keydown', handleDocumentKeyDown);
+    }
+  };
+
+  const syncOpen = (open: boolean) => {
+    if (open && !active) {
+      active = true;
+      const token = ++activationToken;
+      previousFocus =
+        typeof document !== 'undefined' && isFocusableElement(document.activeElement)
+          ? document.activeElement
+          : null;
+      attachDocumentListener();
+      queueMicrotask(() => {
+        if (!active || activationToken !== token) return;
+        const target = resolveInitialFocusTarget();
+        target?.focus();
+      });
+    } else if (!open && active) {
+      active = false;
+      activationToken += 1;
+      detachDocumentListener();
+      restorePreviousFocus();
     }
   };
 
@@ -121,7 +149,10 @@ export function createFocusTrapController(options: FocusTrapOptions): FocusTrapC
     if (active) {
       active = false;
       activationToken += 1;
+      detachDocumentListener();
       restorePreviousFocus();
+    } else {
+      detachDocumentListener();
     }
   };
 

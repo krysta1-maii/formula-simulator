@@ -656,6 +656,14 @@ export interface ParameterNavigationTarget {
   readonly editable: boolean;
 }
 
+function resolveExcitationDimensionFromPath(path: string): 'road' | 'grip' | 'aero' | 'driver' | null {
+  if (path === 'excitation.road' || path.startsWith('excitation.road.')) return 'road';
+  if (path === 'excitation.grip' || path.startsWith('excitation.grip.')) return 'grip';
+  if (path === 'excitation.aero' || path.startsWith('excitation.aero.')) return 'aero';
+  if (path === 'excitation.driver' || path.startsWith('excitation.driver.')) return 'driver';
+  return null;
+}
+
 export function getParameterDisplayLabel(path: string): string {
   const direct = PARAM_SLIDER_BY_PATH[path];
   if (direct) return direct.shortLabel;
@@ -663,6 +671,13 @@ export function getParameterDisplayLabel(path: string): string {
   if (path === 'boundary.speedHold') return '巡航定速';
   if (path.startsWith('vehicle.frontSuspension')) return '前悬机构几何';
   if (path.startsWith('vehicle.rearSuspension')) return '后悬机构几何';
+  if (path === 'excitation.road' || path.startsWith('excitation.road.')) return '路面高程激励';
+  if (path === 'excitation.grip' || path.startsWith('excitation.grip.')) return '路面附着激励';
+  if (path === 'excitation.aero' || path.startsWith('excitation.aero.')) return '气动扰动激励';
+  if (path === 'excitation.driver' || path.startsWith('excitation.driver.')) return '车手操控激励';
+  if (path === 'excitation.span') return '激励跨度';
+  if (path === 'excitation.domain') return '激励域';
+  if (path === 'excitation' || path.startsWith('excitation.')) return '激励编排';
   const dot = path.lastIndexOf('.');
   return dot >= 0 ? path.slice(dot + 1) : path;
 }
@@ -677,6 +692,18 @@ export function resolveParameterNavigationTarget(path: string): ParameterNavigat
       benchMode: 'excitation',
       subsystemId: null,
       elementId: BOUNDARY_ELEMENT_IDS[path] ?? null,
+      editable: true,
+    };
+  }
+  if (path === 'excitation' || path.startsWith('excitation.')) {
+    const label = getParameterDisplayLabel(path);
+    return {
+      path,
+      label,
+      shortLabel: label,
+      benchMode: 'excitation',
+      subsystemId: null,
+      elementId: 'modeExcitationBtn',
       editable: true,
     };
   }
@@ -732,7 +759,7 @@ export function clearHighlightedParamPath(): void {
 
 export function jumpToParameterPath(
   store: Pick<WorkstationStore, 'setLeftBenchMode' | 'setupTabs'>
-    & Partial<Pick<WorkstationStore, 'workspaceMode' | 'setWorkspaceMode'>>,
+    & Partial<Pick<WorkstationStore, 'workspaceMode' | 'setWorkspaceMode' | 'excitationTabs'>>,
   path: string,
 ): ParameterNavigationTarget {
   const target = resolveParameterNavigationTarget(path);
@@ -746,6 +773,10 @@ export function jumpToParameterPath(
     }
   } else {
     store.setLeftBenchMode('excitation');
+    const dim = resolveExcitationDimensionFromPath(path);
+    if (dim && store.excitationTabs?.openTabs().includes(dim)) {
+      store.excitationTabs.activateDimension(dim);
+    }
   }
 
   if (highlightClearTimer !== null) {
@@ -765,7 +796,11 @@ export function jumpToParameterPath(
       const inputEl = document.getElementById(`${baseId}-input`);
       const containerEl = document.getElementById(baseId);
       const scrollEl = containerEl ?? inputEl;
-      scrollEl?.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' });
+      const prefersReducedMotion =
+        typeof window !== 'undefined'
+        && typeof window.matchMedia === 'function'
+        && window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+      scrollEl?.scrollIntoView?.({ block: 'nearest', behavior: prefersReducedMotion ? 'auto' : 'smooth' });
       if (inputEl && typeof (inputEl as HTMLInputElement).focus === 'function' && !(inputEl as HTMLInputElement).disabled) {
         (inputEl as HTMLInputElement).focus();
         (inputEl as HTMLInputElement).select?.();

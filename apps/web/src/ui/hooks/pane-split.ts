@@ -1,5 +1,6 @@
 import { createEffect, createSignal, onCleanup, type Accessor } from 'solid-js';
-import type { StorageLike } from '../../domain/persistence/storage';
+import { hasForbiddenKeys } from '@fs01/protocol';
+import { resolveBrowserStorage, type StorageLike } from '../../domain/persistence/storage';
 
 export const FS01_PANE_SPLIT_STORAGE_KEY = 'fs01.v011.pane-split' as const;
 export const PANE_SPLIT_SCHEMA_VERSION = 1 as const;
@@ -9,7 +10,6 @@ export const PANE_SPLIT_STAGE_ROW_DEFAULT = 52 as const;
 export const PANE_SPLIT_STAGE_ROW_RANGE: readonly [number, number] = Object.freeze([32, 72] as const);
 
 const PERSIST_DEBOUNCE_MS = 280;
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 export interface PaneSplitPreferences {
   readonly leftColumnPct: number;
@@ -63,28 +63,6 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function hasForbiddenKeys(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasForbiddenKeys);
-  if (!isPlainRecord(value)) return false;
-  for (const key of Object.keys(value)) {
-    if (FORBIDDEN_KEYS.has(key)) return true;
-    if (hasForbiddenKeys(value[key])) return true;
-  }
-  return false;
-}
-
-function resolveDefaultStorage(storage?: StorageLike | null): StorageLike | null {
-  if (storage !== undefined) return storage;
-  try {
-    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
-      return globalThis.localStorage;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
 export function migratePaneSplitPreferences(raw: unknown): PaneSplitMigrationResult {
   const defaults = createDefaultPaneSplitPreferences();
   if (!isPlainRecord(raw)) {
@@ -132,7 +110,7 @@ export function migratePaneSplitPreferences(raw: unknown): PaneSplitMigrationRes
 
 export function loadPaneSplitPreferences(storage?: StorageLike | null): PaneSplitLoadResult {
   const defaults = createDefaultPaneSplitPreferences();
-  const store = resolveDefaultStorage(storage);
+  const store = resolveBrowserStorage(storage);
   if (!store) {
     return {
       source: 'default',
@@ -186,7 +164,7 @@ export function savePaneSplitPreferences(
   preferences: Readonly<PaneSplitPreferences>,
   storage?: StorageLike | null,
 ): boolean {
-  const store = resolveDefaultStorage(storage);
+  const store = resolveBrowserStorage(storage);
   if (!store) return false;
   const normalized: PaneSplitPreferences = {
     leftColumnPct: clampPaneSplitPct(

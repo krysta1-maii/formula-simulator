@@ -21,6 +21,8 @@ import {
   sha256,
   stableJson,
 } from '../src/common.mjs';
+import { SH9_FIXED_POINT_SCALE } from '../src/environment-baker.mjs';
+import { CAR_SOURCES, SCENE_SOURCES } from '../src/raster.mjs';
 
 export function minimalGlb() {
   const jsonBytes = new TextEncoder().encode(JSON.stringify({ asset: { version: '2.0' }, bufferViews: [] }) + '   ');
@@ -93,7 +95,6 @@ const ATLAS_LAYOUT = [
   ['fw-ep-26', 16, 1072, 480, 240],
   ['fin-number-26', 528, 1072, 480, 360],
   ['marshal-badges-26', 32, 1472, 512, 192],
-  ['padPlate', 32, 1696, 512, 96],
 ];
 
 const DECAL_SPECS = [
@@ -240,6 +241,9 @@ export function makeSyntheticEnv({
   nanSh = false,
   zeroSh = false,
   badQuantity = false,
+  invertOrientation = false,
+  badFaceOrder = false,
+  unquantizedSh = false,
 } = {}) {
   const width = 1536;
   const height = 2048;
@@ -253,6 +257,7 @@ export function makeSyntheticEnv({
     sigma: 0.032,
     sizeLods,
     sigmas,
+    shFixedPointScale: SH9_FIXED_POINT_SCALE,
   };
   const wireProtocol = {
     container: 'gzip',
@@ -277,6 +282,8 @@ export function makeSyntheticEnv({
     coefficients: 9,
     layout: 'coefficient-major-RGB',
     quantity: badQuantity ? 'irradiance' : 'radiance',
+    fixedPointScale: SH9_FIXED_POINT_SCALE,
+    quantizationStep: 1 / SH9_FIXED_POINT_SCALE,
   };
   const webgpuConsumer = {
     textureType: 'DataTexture',
@@ -301,6 +308,7 @@ export function makeSyntheticEnv({
     generateMipmaps: false,
     mipLevels: 12,
     layout: 'three-r149-cubeuv-full-texture-bottom-up',
+    faceOrder: badFaceOrder ? ['+X', '-Y', '+Z', '-X', '+Y', '-Z'] : ['+X', '+Y', '+Z', '-X', '-Y', '-Z'],
     cubeUV: { offset: 0, byteLength: cubeUvBytes, bytesPerTexel: 8 },
     sphericalHarmonics,
     wireProtocol,
@@ -314,18 +322,41 @@ export function makeSyntheticEnv({
   prefix.writeUInt32LE(headerBytes.byteLength, 8);
   const pad = Buffer.alloc((4 - ((prefix.length + headerBytes.length) % 4)) % 4);
   const cubeBuf = Buffer.alloc(cubeUvBytes);
+  const neutralHalf = 0x3800;
+  const brightHalf = noHdr ? 0x3b00 : 0x4400;
+  const darkHalf = 0x2e00;
   for (let i = 0; i < cubeUvBytes; i += 8) {
-    cubeBuf.writeUInt16LE(0x3800, i);
-    cubeBuf.writeUInt16LE(0x3800, i + 2);
-    cubeBuf.writeUInt16LE(0x3800, i + 4);
+    cubeBuf.writeUInt16LE(neutralHalf, i);
+    cubeBuf.writeUInt16LE(neutralHalf, i + 2);
+    cubeBuf.writeUInt16LE(neutralHalf, i + 4);
     cubeBuf.writeUInt16LE(0x3c00, i + 6);
   }
-  if (!noHdr) cubeBuf.writeUInt16LE(0x4000, 0);
+  const writeFace = (face, valueHalf) => {
+    const cubeSize = 512;
+    const col = face % 3;
+    const row = Math.floor(face / 3);
+    for (let y = 0; y < cubeSize; y += 1) {
+      for (let x = 0; x < cubeSize; x += 1) {
+        const off = ((row * cubeSize + y) * width + col * cubeSize + x) * 8;
+        cubeBuf.writeUInt16LE(valueHalf, off);
+        cubeBuf.writeUInt16LE(valueHalf, off + 2);
+        cubeBuf.writeUInt16LE(valueHalf, off + 4);
+      }
+    }
+  };
+  writeFace(invertOrientation ? 4 : 1, brightHalf);
+  writeFace(invertOrientation ? 1 : 4, darkHalf);
   if (nanPixel) cubeBuf.writeUInt16LE(0x7e00, 8);
   if (badAlpha) cubeBuf.writeUInt16LE(0x3800, 14);
   const shBuf = Buffer.alloc(sphericalHarmonicsBytes);
   for (let i = 0; i < 27; i += 1) {
-    const val = zeroSh ? 0 : (i < 3 ? 0.45 : 0.02 * ((i % 5) - 2));
+    let val = 0;
+    if (!zeroSh) {
+      if (i < 3) val = 0.5;
+      else if (i < 6) val = invertOrientation ? -0.25 : 0.25;
+      else val = ((i % 5) - 2) / 64;
+    }
+    if (unquantizedSh && i === 0) val = 0.5001234;
     shBuf.writeFloatLE(val, i * 4);
   }
   if (nanSh) shBuf.writeFloatLE(Number.NaN, 12);
@@ -546,8 +577,15 @@ export async function buildSyntheticGlb(options = {}) {
   }]));
 
   const flapNode = doc.createNode('rear-wing-flap2')
-    .setTranslation([-2.248, 0.872, 0])
-    .setRotation([0, 0, -0.16918235, 0.98558477]);
+    .setTranslation(options.badFlapTranslation ? [-2.1, 0.872, 0] : [-2.248, 0.872, 0])
+    .setRotation(
+      options.badFlapRotation
+        ? [0, 0, Math.sin(-0.1), Math.cos(-0.1)]
+        : [0, 0, Math.sin(-0.34 * 0.5), Math.cos(-0.34 * 0.5)],
+    );
+  if (options.badFlapScale) {
+    flapNode.setScale([1, 1.05, 1]);
+  }
   root.addChild(flapNode);
 
   let nextPatchId = 0;
@@ -701,10 +739,20 @@ async function getBaseFixtureData() {
   if (cachedBase) return cachedBase;
   const sourceHash = computeSourceHash();
   const { glb, nodesMeta, vertexCount, triangleCount } = await buildSyntheticGlb();
+  const regions = ATLAS_LAYOUT.map(([name, x, y, width, height]) => ({
+    name,
+    x,
+    y,
+    width,
+    height,
+    uvTopLeft: [x / 1024, y / 2048],
+    uvSize: [width / 1024, height / 2048],
+    uvClamp: [(x + 0.5) / 1024, (y + 0.5) / 2048, (x + width - 0.5) / 1024, (y + height - 0.5) / 2048],
+  }));
   const textures = TEXTURE_SPECS.map((spec) => {
-    const width = 64;
-    const height = 64;
-    const levels = 7;
+    const width = spec.name === 'decalAtlas' ? 1024 : 64;
+    const height = spec.name === 'decalAtlas' ? 2048 : 64;
+    const levels = Math.floor(Math.log2(Math.max(width, height))) + 1;
     const bytes = makeSyntheticKtx2({ width, height, codec: spec.codec, sRGB: spec.sRGB, alpha: spec.alpha });
     const gpuFormat = spec.codec === 'UASTC'
       ? { desktop: 'BC7', mobile: 'ASTC_4x4' }
@@ -741,6 +789,9 @@ async function getBaseFixtureData() {
           valueSpace: 'absolute',
           channels: { r: 'anisotropy', g: 'roughness', b: 'metallic', a: 'unused' },
         } : {}),
+        ...(spec.name === 'decalAtlas' ? {
+          atlas: { width: 1024, height: 2048, gutterPx: 16, maxSafeMipLevel: 4, regions: structuredClone(regions) },
+        } : {}),
         sampler: { repeat: spec.repeat, wrapS, wrapT },
         encoder: { normalMap: Boolean(spec.isNormalMap) },
         ...mem,
@@ -748,16 +799,6 @@ async function getBaseFixtureData() {
     };
   });
   const env = makeSyntheticEnv();
-  const regions = ATLAS_LAYOUT.map(([name, x, y, width, height]) => ({
-    name,
-    x,
-    y,
-    width,
-    height,
-    uvTopLeft: [x / 1024, y / 2048],
-    uvSize: [width / 1024, height / 2048],
-    uvClamp: [(x + 0.5) / 1024, (y + 0.5) / 2048, (x + width - 0.5) / 1024, (y + height - 0.5) / 2048],
-  }));
   const manifest = {
     schema: 'fs01.assets.v1',
     version: 1,
@@ -784,11 +825,11 @@ async function getBaseFixtureData() {
       uvQuantizationByRole: { closedShell: { scale: [16, 16], offset: [-8, -8] }, decalPatch: { scale: [1, 1], offset: [0, 0] }, detailMesh: 'per-node' },
     },
     sourceCoverage: {
-      sceneSourceCount: 8,
-      carSourceCount: 11,
-      originalCount: 19,
-      sceneSources: Array(8).fill('s'),
-      carSources: Array(11).fill('c'),
+      sceneSourceCount: SCENE_SOURCES.length,
+      carSourceCount: CAR_SOURCES.length,
+      originalCount: SCENE_SOURCES.length + CAR_SOURCES.length,
+      sceneSources: [...SCENE_SOURCES],
+      carSources: [...CAR_SOURCES],
       outputTextureCount: 14,
       addedSources: ['carbonNormal', 'carbonPbr'],
       atlas: { width: 1024, height: 2048, gutterPx: 16, maxSafeMipLevel: 4, regions },

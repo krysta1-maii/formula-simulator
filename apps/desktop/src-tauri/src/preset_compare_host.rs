@@ -1,11 +1,83 @@
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::Arc;
+
 use fs01_physics::json_lite;
 use fs01_physics::preset_compare::{
     encode_preset_comparison_binary, parse_preset_comparison_request_lite,
     run_preset_comparison_parallel,
 };
 use tauri::ipc::{InvokeResponseBody, Response};
+use tauri::State;
 
+use crate::episode_host::{HostTaskGuard, HostTaskRegistry, RegisterTaskOutcome};
 use crate::error::DesktopError;
+
+const MAX_PRE_CANCELLED_COMPARES: usize = 64;
+pub const MAX_ACTIVE_PRESET_COMPARES: usize = 2;
+
+pub struct PresetCompareHostState {
+    registry: HostTaskRegistry<String, ()>,
+    next_seq: AtomicU64,
+}
+
+impl Default for PresetCompareHostState {
+    fn default() -> Self {
+        Self {
+            registry: HostTaskRegistry::new(
+                MAX_PRE_CANCELLED_COMPARES,
+                Some(MAX_ACTIVE_PRESET_COMPARES),
+            ),
+            next_seq: AtomicU64::new(0),
+        }
+    }
+}
+
+impl PresetCompareHostState {
+    pub fn begin_compare(
+        &self,
+        run_id: Option<&str>,
+    ) -> Result<Option<HostTaskGuard<'_, String, ()>>, DesktopError> {
+        let key = run_id
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_owned)
+            .unwrap_or_else(|| {
+                let seq = self.next_seq.fetch_add(1, Ordering::Relaxed) + 1;
+                format!("preset-compare-{seq}")
+            });
+        match self.registry.begin_task(key, None) {
+            RegisterTaskOutcome::Acquired(guard) => Ok(Some(guard)),
+            RegisterTaskOutcome::Cancelled => Ok(None),
+            RegisterTaskOutcome::CapacityExceeded => Err(DesktopError::busy(
+                "preset comparison concurrency limit reached; wait or cancel active comparison",
+            )),
+        }
+    }
+
+    pub fn cancel(&self, run_id: &str) -> bool {
+        let trimmed = run_id.trim();
+        if trimmed.is_empty() {
+            return false;
+        }
+        self.registry.cancel_task(trimmed.to_owned(), None)
+    }
+
+    pub fn cancel_all(&self) -> usize {
+        self.registry.cancel_all()
+    }
+
+    pub fn reset_session(&self) -> usize {
+        self.registry.reset_session()
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.registry.active_count()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.registry.generation()
+    }
+}
 
 pub fn run_preset_comparison_raw_bytes(request_json: &str) -> Result<Vec<u8>, DesktopError> {
     let val = json_lite::parse(request_json)
@@ -15,15 +87,59 @@ pub fn run_preset_comparison_raw_bytes(request_json: &str) -> Result<Vec<u8>, De
     Ok(encode_preset_comparison_binary(&res))
 }
 
+pub fn run_preset_comparison_raw_bytes_with_state(
+    request_json: &str,
+    run_id: Option<&str>,
+    state: &PresetCompareHostState,
+) -> Result<Option<Vec<u8>>, DesktopError> {
+    let val = json_lite::parse(request_json)
+        .map_err(|e| DesktopError::bad_message(e.message))?;
+    let req = parse_preset_comparison_request_lite(&val)?;
+    let Some(task_guard) = state.begin_compare(run_id)? else {
+        return Ok(None);
+    };
+    if task_guard.is_cancelled() {
+        return Ok(None);
+    }
+    let res = run_preset_comparison_parallel(&req)?;
+    if task_guard.is_cancelled() {
+        return Ok(None);
+    }
+    Ok(Some(encode_preset_comparison_binary(&res)))
+}
+
 #[tauri::command]
-pub async fn fs01_run_preset_comparison(request_json: String) -> Result<Response, DesktopError> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        run_preset_comparison_raw_bytes(&request_json)
+pub async fn fs01_run_preset_comparison(
+    request_json: String,
+    run_id: Option<String>,
+    state: State<'_, Arc<PresetCompareHostState>>,
+) -> Result<Response, DesktopError> {
+    let state_clone = Arc::clone(state.inner());
+    let maybe_bytes = tauri::async_runtime::spawn_blocking(move || {
+        run_preset_comparison_raw_bytes_with_state(
+            &request_json,
+            run_id.as_deref(),
+            &state_clone,
+        )
     })
     .await
     .map_err(|e| DesktopError::internal(format!("preset comparison worker panicked: {e}")))??;
 
-    Ok(Response::new(InvokeResponseBody::Raw(bytes)))
+    match maybe_bytes {
+        Some(bytes) => Ok(Response::new(InvokeResponseBody::Raw(bytes))),
+        None => Err(DesktopError::new(
+            "E_CANCELLED",
+            "preset comparison cancelled",
+        )),
+    }
+}
+
+#[tauri::command]
+pub fn fs01_cancel_preset_comparison(
+    run_id: String,
+    state: State<'_, Arc<PresetCompareHostState>>,
+) -> bool {
+    state.cancel(&run_id)
 }
 
 #[cfg(test)]
@@ -80,5 +196,67 @@ mod tests {
         assert_eq!(items.len(), 2);
         assert!(items[0].get("terminationKind").is_some());
         assert!(items[1].get("terminationKind").is_some());
+    }
+
+    #[test]
+    fn preset_compare_host_enforces_concurrency_cap_pre_cancel_raii_drop_and_session_reset() {
+        let state = PresetCompareHostState::default();
+
+        assert!(!state.cancel("pre-cancelled-compare"));
+        assert!(
+            state
+                .begin_compare(Some("pre-cancelled-compare"))
+                .expect("pre-cancel outcome")
+                .is_none()
+        );
+        assert_eq!(state.active_count(), 0);
+
+        let g1 = state
+            .begin_compare(Some("cmp-1"))
+            .expect("slot 1")
+            .expect("acquired 1");
+        let g2 = state
+            .begin_compare(Some("cmp-2"))
+            .expect("slot 2")
+            .expect("acquired 2");
+        assert_eq!(state.active_count(), 2);
+
+        let busy = state
+            .begin_compare(Some("cmp-3"))
+            .err()
+            .expect("3rd concurrent compare must fail with E_BUSY");
+        assert_eq!(busy.code, "E_BUSY");
+
+        assert!(state.cancel("cmp-1"));
+        assert!(g1.is_cancelled());
+        assert!(!g2.is_cancelled());
+
+        let gen_before = state.generation();
+        assert_eq!(state.reset_session(), 2);
+        assert!(g2.is_cancelled());
+        assert_eq!(state.active_count(), 0);
+        assert_eq!(state.generation(), gen_before + 1);
+
+        let g3 = state
+            .begin_compare(Some("cmp-after-reset"))
+            .expect("post-reset slot")
+            .expect("acquired post-reset");
+        assert_eq!(state.active_count(), 1);
+        drop(g1);
+        drop(g2);
+        assert_eq!(state.active_count(), 1);
+        drop(g3);
+        assert_eq!(state.active_count(), 0);
+
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = state
+                .begin_compare(Some("cmp-panic"))
+                .expect("acquire")
+                .expect("guard");
+            assert_eq!(state.active_count(), 1);
+            panic!("simulated worker panic");
+        }));
+        assert!(panic_res.is_err());
+        assert_eq!(state.active_count(), 0);
     }
 }

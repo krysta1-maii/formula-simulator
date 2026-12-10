@@ -2,6 +2,8 @@
 
 import { spawn, spawnSync } from 'node:child_process';
 import {
+  chmodSync,
+  copyFileSync,
   existsSync,
   mkdirSync,
   mkdtempSync,
@@ -31,6 +33,8 @@ const DEB_SIZE_LIMIT_BYTES = 80_000_000;
 const SHELL_READY_P95_LIMIT_MS = 450;
 const APP_READY_P95_LIMIT_MS = 950;
 const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
+const FORBIDDEN_PRODUCTION_MARKERS = ['fs01_finish_smoke', 'FS01_TEST_ALLOW_DIRECT_IO'];
+const WEB_DIST_DIR = join(REPO_ROOT, 'apps/web/dist');
 
 function formatNonLinuxPlatformNotice(platform) {
   const nativeSection = platform === 'win32'
@@ -141,7 +145,7 @@ function buildEnv(extra = {}, stripKeys = []) {
 function runSyncChecked(cmd, args, opts = {}) {
   const res = spawnSync(cmd, args, {
     cwd: opts.cwd || REPO_ROOT,
-    env: buildEnv(opts.env),
+    env: buildEnv(opts.env, opts.stripEnvKeys),
     encoding: 'utf8',
     stdio: opts.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
   });
@@ -161,10 +165,34 @@ function toRepoDisplayPath(absPath) {
   return absPath;
 }
 
+function assertProductionWebDistClean(distDir) {
+  const assetsDir = join(distDir, 'assets');
+  if (!existsSync(assetsDir)) return;
+  const entries = readdirSync(assetsDir, { withFileTypes: true });
+  for (const entry of entries) {
+    if (!entry.isFile() || (!entry.name.endsWith('.js') && !entry.name.endsWith('.mjs'))) {
+      continue;
+    }
+    const content = readFileSync(join(assetsDir, entry.name), 'utf8');
+    if (content.includes('fs01_finish_smoke')) {
+      throw new Error(
+        `R5-G02 FAIL: production web bundle ${entry.name} still references fs01_finish_smoke (expected tree-shaken when VITE_FS01_DESKTOP_SMOKE is unset)`,
+      );
+    }
+  }
+}
+
 function assertStaticConfig() {
   const cargoToml = readFileSync(join(TAURI_DIR, 'Cargo.toml'), 'utf8');
   if (!/strip\s*=\s*"symbols"/.test(cargoToml)) {
     throw new Error('apps/desktop/src-tauri/Cargo.toml must set strip = "symbols" in [profile.release]');
+  }
+  if (!/^\s*desktop-smoke\s*=\s*\[\s*\]/m.test(cargoToml)) {
+    throw new Error('apps/desktop/src-tauri/Cargo.toml must define optional `desktop-smoke = []` feature');
+  }
+  const defaultFeatureMatch = /^\s*default\s*=\s*\[([^\]]*)\]/m.exec(cargoToml);
+  if (defaultFeatureMatch && defaultFeatureMatch[1].includes('desktop-smoke')) {
+    throw new Error('apps/desktop/src-tauri/Cargo.toml must NOT enable `desktop-smoke` in default features');
   }
   const tauriConf = JSON.parse(readFileSync(join(TAURI_DIR, 'tauri.conf.json'), 'utf8'));
   const targets = tauriConf?.bundle?.targets;
@@ -241,6 +269,7 @@ function inspectLinuxDeb(debPath, fallbackBinaryPath, source) {
 
   let binaryBytes = existsSync(fallbackBinaryPath) ? statSync(fallbackBinaryPath).size : 0;
   let strippedVerified = false;
+  let smokeBackdoorStripped = false;
 
   const extractDir = mkdtempSync(join(tmpdir(), 'fs01-deb-inspect-'));
   try {
@@ -262,6 +291,16 @@ function inspectLinuxDeb(debPath, fallbackBinaryPath, source) {
         `R5-G02 FAIL: binary inside ${debPath} is not stripped (expected strip = "symbols"): ${fileProbe.stdout.trim()}`,
       );
     }
+    const rawBinary = readFileSync(packagedBin);
+    const leakedMarkers = FORBIDDEN_PRODUCTION_MARKERS.filter((marker) =>
+      rawBinary.includes(Buffer.from(marker, 'utf8')),
+    );
+    if (leakedMarkers.length > 0) {
+      throw new Error(
+        `R5-G02 FAIL: production binary inside ${debPath} contains forbidden smoke backdoor residue: ${leakedMarkers.join(', ')}`,
+      );
+    }
+    smokeBackdoorStripped = true;
   } finally {
     rmSync(extractDir, { recursive: true, force: true });
   }
@@ -275,6 +314,7 @@ function inspectLinuxDeb(debPath, fallbackBinaryPath, source) {
     debMegabytes: Number((debBytes / 1_000_000).toFixed(3)),
     limitBytes: DEB_SIZE_LIMIT_BYTES,
     strippedVerified,
+    smokeBackdoorStripped,
     dpkgInfoSnippet: infoText.split('\n').slice(0, 12).join('\n'),
   };
 }
@@ -540,6 +580,65 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
   });
 }
 
+function buildSmokeVerificationBinary(smokeRoot, releaseBinaryPath) {
+  const smokeWebDist = join(smokeRoot, 'web-dist');
+  const prodBackupPath = join(smokeRoot, 'fs01-desktop-prod.bak');
+  const smokeBinaryPath = join(smokeRoot, 'fs01-desktop-smoke');
+
+  console.log('[verify-r5-desktop] Building isolated smoke frontend (`VITE_FS01_DESKTOP_SMOKE=1`)...');
+  runSyncChecked(
+    'pnpm',
+    ['--dir', 'apps/web', 'exec', 'vite', 'build', '--outDir', smokeWebDist, '--emptyOutDir'],
+    {
+      env: { VITE_FS01_DESKTOP_SMOKE: '1' },
+    },
+  );
+  if (!existsSync(join(smokeWebDist, 'index.html'))) {
+    throw new Error(`Expected smoke frontend build at ${smokeWebDist}`);
+  }
+
+  const hadProdBinary = existsSync(releaseBinaryPath);
+  if (hadProdBinary) {
+    copyFileSync(releaseBinaryPath, prodBackupPath);
+  }
+  try {
+    console.log('[verify-r5-desktop] Building smoke verification binary (`--features desktop-smoke`)...');
+    runSyncChecked(
+      'cargo',
+      [
+        'build',
+        '--manifest-path',
+        join(TAURI_DIR, 'Cargo.toml'),
+        '--release',
+        '--features',
+        'desktop-smoke',
+        '--locked',
+      ],
+      {
+        env: {
+          TAURI_CONFIG: JSON.stringify({
+            build: {
+              frontendDist: smokeWebDist,
+            },
+          }),
+        },
+      },
+    );
+    if (!existsSync(releaseBinaryPath)) {
+      throw new Error(`Expected smoke verification binary at ${releaseBinaryPath}`);
+    }
+    copyFileSync(releaseBinaryPath, smokeBinaryPath);
+    chmodSync(smokeBinaryPath, 0o755);
+  } finally {
+    if (hadProdBinary && existsSync(prodBackupPath)) {
+      copyFileSync(prodBackupPath, releaseBinaryPath);
+      chmodSync(releaseBinaryPath, 0o755);
+    }
+  }
+
+  return smokeBinaryPath;
+}
+
 async function main() {
   assertLinuxHost();
   const args = parseArgs(process.argv.slice(2));
@@ -562,15 +661,27 @@ async function main() {
   const staticConfig = assertStaticConfig();
 
   if (!args.skipWebBuild) {
-    console.log('[verify-r5-desktop] Building frontend dist (`pnpm --dir apps/web build`)...');
-    runSyncChecked('pnpm', ['--dir', 'apps/web', 'build']);
+    console.log('[verify-r5-desktop] Building production frontend dist (`pnpm --dir apps/web build`)...');
+    runSyncChecked('pnpm', ['--dir', 'apps/web', 'build'], {
+      stripEnvKeys: ['VITE_FS01_DESKTOP_SMOKE'],
+    });
   }
+  assertProductionWebDistClean(WEB_DIST_DIR);
 
   if (!args.skipRustTests) {
     console.log('[verify-r5-desktop] Running root workspace Rust tests (`cargo test --workspace --locked`)...');
     runSyncChecked('cargo', ['test', '--workspace', '--locked']);
-    console.log('[verify-r5-desktop] Running desktop host Rust unit tests (`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`)...');
+    console.log('[verify-r5-desktop] Running desktop production Rust unit tests (`cargo test --locked`)...');
     runSyncChecked('cargo', ['test', '--manifest-path', join(TAURI_DIR, 'Cargo.toml'), '--locked']);
+    console.log('[verify-r5-desktop] Running desktop smoke-feature Rust unit tests (`--features desktop-smoke`)...');
+    runSyncChecked('cargo', [
+      'test',
+      '--manifest-path',
+      join(TAURI_DIR, 'Cargo.toml'),
+      '--features',
+      'desktop-smoke',
+      '--locked',
+    ]);
   }
 
   const binaryPath = join(CARGO_TARGET_ROOT, 'release/fs01-desktop');
@@ -582,7 +693,7 @@ async function main() {
   );
 
   if (!canReuseExistingBinary) {
-    console.log('[verify-r5-desktop] Building release binary (`strip = "symbols"`)...');
+    console.log('[verify-r5-desktop] Building production release binary (`strip = "symbols"`, no smoke feature)...');
     runSyncChecked('cargo', [
       'build',
       '--manifest-path',
@@ -598,7 +709,7 @@ async function main() {
 
   let debInfo;
   if (args.debPath) {
-    console.log(`[verify-r5-desktop] Verifying caller-provided .deb artifact (${args.debPath})...`);
+    console.log(`[verify-r5-desktop] Verifying caller-provided production .deb artifact (${args.debPath})...`);
     debInfo = inspectLinuxDeb(args.debPath, binaryPath, 'cli-deb');
   } else {
     const officialDeb = findOfficialTauriDeb();
@@ -612,82 +723,95 @@ async function main() {
     }
   }
   console.log(
-    `[verify-r5-desktop] .deb verified [${debInfo.source}]: ${debInfo.debPath} (${debInfo.debBytes} B = ${debInfo.debMegabytes} MB <= ${(DEB_SIZE_LIMIT_BYTES / 1_000_000).toFixed(3)} MB, binary=${debInfo.binaryBytes} B, stripped=${debInfo.strippedVerified})`,
+    `[verify-r5-desktop] Production .deb verified [${debInfo.source}]: ${debInfo.debPath} (${debInfo.debBytes} B = ${debInfo.debMegabytes} MB <= ${(DEB_SIZE_LIMIT_BYTES / 1_000_000).toFixed(3)} MB, binary=${debInfo.binaryBytes} B, stripped=${debInfo.strippedVerified}, smokeBackdoorStripped=${debInfo.smokeBackdoorStripped})`,
   );
 
-  const launchOpts = { useXvfb, forceSoftwareGl };
-  const launchModeLabel = useXvfb ? 'xvfb-run (headless software GL)' : 'direct display (hardware GPU candidate)';
-  console.log(`[verify-r5-desktop] Running ${args.runs} independent spawns via ${launchModeLabel} for Tauri TTI...`);
+  const smokeRoot = mkdtempSync(join(tmpdir(), 'fs01-desktop-smoke-build-'));
+  let ttiRuns;
+  let shellSummary;
+  let appSummary;
+  let anySoftwareGpu;
+  let ttiGateStatus;
+  let e2eRun;
+  try {
+    const smokeBinaryPath = buildSmokeVerificationBinary(smokeRoot, binaryPath);
 
-  const ttiRuns = [];
-  for (let i = 0; i < args.runs; i += 1) {
-    const run = await spawnDesktopRun(binaryPath, 'tti', { ...launchOpts, timeoutMs: 60_000 });
-    if (run.exitCode !== 0 || !run.report || !run.report.ok) {
-      throw new Error(
-        `TTI spawn #${i + 1} failed (exit=${run.exitCode}): ${JSON.stringify(run.report)}\nSTDERR:\n${run.stderr}`,
+    const launchOpts = { useXvfb, forceSoftwareGl };
+    const launchModeLabel = useXvfb ? 'xvfb-run (headless software GL)' : 'direct display (hardware GPU candidate)';
+    console.log(`[verify-r5-desktop] Running ${args.runs} independent spawns via ${launchModeLabel} for Tauri TTI...`);
+
+    ttiRuns = [];
+    for (let i = 0; i < args.runs; i += 1) {
+      const run = await spawnDesktopRun(smokeBinaryPath, 'tti', { ...launchOpts, timeoutMs: 60_000 });
+      if (run.exitCode !== 0 || !run.report || !run.report.ok) {
+        throw new Error(
+          `TTI spawn #${i + 1} failed (exit=${run.exitCode}): ${JSON.stringify(run.report)}\nSTDERR:\n${run.stderr}`,
+        );
+      }
+      assertCleanDesktopRunReport(run.report, `TTI spawn #${i + 1}`);
+      const hm = run.report.hostMilestones;
+      if (typeof hm?.spawnToShellReadyMs !== 'number' || typeof hm?.spawnToAppReadyMs !== 'number') {
+        throw new Error(`TTI spawn #${i + 1} missing hostMilestones: ${JSON.stringify(hm)}`);
+      }
+      const gpuDetection = detectSoftwareGpuRun(run.report, launchOpts);
+      ttiRuns.push({
+        runIndex: i + 1,
+        spawnToShellReadyMs: Number(hm.spawnToShellReadyMs.toFixed(2)),
+        spawnToAppReadyMs: Number(hm.spawnToAppReadyMs.toFixed(2)),
+        webShellReadyMs: hm.webShellReadyMs != null ? Number(hm.webShellReadyMs.toFixed(2)) : null,
+        webAppReadyMs: hm.webAppReadyMs != null ? Number(hm.webAppReadyMs.toFixed(2)) : null,
+        transport: hm.transport,
+        backend: hm.backend,
+        deferredNoHwGpu: gpuDetection.softwareGpu,
+        softwareGpu: gpuDetection.softwareGpu,
+        softwareGpuReasons: gpuDetection.reasons,
+        gpuAdapterInfo: gpuDetection.renderer,
+        serviceWorkerRegistrations: run.report.serviceWorkerRegistrations,
+        consoleErrorCount: run.report.consoleErrors.length,
+      });
+      console.log(
+        `  [run ${i + 1}/${args.runs}] shell=${hm.spawnToShellReadyMs.toFixed(1)} ms, app=${hm.spawnToAppReadyMs.toFixed(1)} ms, backend=${hm.backend}, transport=${hm.transport}, swGpu=${gpuDetection.softwareGpu}`,
       );
     }
-    assertCleanDesktopRunReport(run.report, `TTI spawn #${i + 1}`);
-    const hm = run.report.hostMilestones;
-    if (typeof hm?.spawnToShellReadyMs !== 'number' || typeof hm?.spawnToAppReadyMs !== 'number') {
-      throw new Error(`TTI spawn #${i + 1} missing hostMilestones: ${JSON.stringify(hm)}`);
+
+    shellSummary = summarizeTimings(ttiRuns.map((r) => r.spawnToShellReadyMs));
+    appSummary = summarizeTimings(ttiRuns.map((r) => r.spawnToAppReadyMs));
+    anySoftwareGpu = args.forceSoftwareGpu || ttiRuns.some((r) => r.softwareGpu);
+    if (args.requireHwGpu && anySoftwareGpu) {
+      throw new Error(
+        `R5-G01 FAIL: --require-hw-gpu was requested but software rasterizer was detected (${JSON.stringify(ttiRuns.map((r) => r.softwareGpuReasons))})`,
+      );
     }
-    const gpuDetection = detectSoftwareGpuRun(run.report, launchOpts);
-    ttiRuns.push({
-      runIndex: i + 1,
-      spawnToShellReadyMs: Number(hm.spawnToShellReadyMs.toFixed(2)),
-      spawnToAppReadyMs: Number(hm.spawnToAppReadyMs.toFixed(2)),
-      webShellReadyMs: hm.webShellReadyMs != null ? Number(hm.webShellReadyMs.toFixed(2)) : null,
-      webAppReadyMs: hm.webAppReadyMs != null ? Number(hm.webAppReadyMs.toFixed(2)) : null,
-      transport: hm.transport,
-      backend: hm.backend,
-      deferredNoHwGpu: gpuDetection.softwareGpu,
-      softwareGpu: gpuDetection.softwareGpu,
-      softwareGpuReasons: gpuDetection.reasons,
-      gpuAdapterInfo: gpuDetection.renderer,
-      serviceWorkerRegistrations: run.report.serviceWorkerRegistrations,
-      consoleErrorCount: run.report.consoleErrors.length,
-    });
+    const ttiWithinRef = shellSummary.p95Ms <= SHELL_READY_P95_LIMIT_MS && appSummary.p95Ms <= APP_READY_P95_LIMIT_MS;
+    ttiGateStatus = anySoftwareGpu
+      ? 'DEFERRED_NO_HW_GPU'
+      : (ttiWithinRef ? 'PASS' : (args.requireHwGpu ? 'FAIL' : 'TELEMETRY_REPORT_ONLY'));
     console.log(
-      `  [run ${i + 1}/${args.runs}] shell=${hm.spawnToShellReadyMs.toFixed(1)} ms, app=${hm.spawnToAppReadyMs.toFixed(1)} ms, backend=${hm.backend}, transport=${hm.transport}, swGpu=${gpuDetection.softwareGpu}`,
+      `[telemetry] Tauri TTI (${args.requireHwGpu ? 'hard-gate --require-hw-gpu' : 'telemetry'}): status=${ttiGateStatus}, shell p95=${shellSummary.p95Ms}ms (limit ${SHELL_READY_P95_LIMIT_MS}ms), app p95=${appSummary.p95Ms}ms (limit ${APP_READY_P95_LIMIT_MS}ms)`,
     );
-  }
+    if (args.requireHwGpu && !ttiWithinRef) {
+      throw new Error(
+        `R5-G01 FAIL: Tauri hardware-GPU TTI exceeded threshold (shell p95=${shellSummary.p95Ms}ms > ${SHELL_READY_P95_LIMIT_MS}ms or app p95=${appSummary.p95Ms}ms > ${APP_READY_P95_LIMIT_MS}ms)`,
+      );
+    }
 
-  const shellSummary = summarizeTimings(ttiRuns.map((r) => r.spawnToShellReadyMs));
-  const appSummary = summarizeTimings(ttiRuns.map((r) => r.spawnToAppReadyMs));
-  const anySoftwareGpu = args.forceSoftwareGpu || ttiRuns.some((r) => r.softwareGpu);
-  if (args.requireHwGpu && anySoftwareGpu) {
-    throw new Error(
-      `R5-G01 FAIL: --require-hw-gpu was requested but software rasterizer was detected (${JSON.stringify(ttiRuns.map((r) => r.softwareGpuReasons))})`,
-    );
-  }
-  const ttiWithinRef = shellSummary.p95Ms <= SHELL_READY_P95_LIMIT_MS && appSummary.p95Ms <= APP_READY_P95_LIMIT_MS;
-  const ttiGateStatus = anySoftwareGpu
-    ? 'DEFERRED_NO_HW_GPU'
-    : (ttiWithinRef ? 'PASS' : (args.requireHwGpu ? 'FAIL' : 'TELEMETRY_REPORT_ONLY'));
-  console.log(
-    `[telemetry] Tauri TTI (${args.requireHwGpu ? 'hard-gate --require-hw-gpu' : 'telemetry'}): status=${ttiGateStatus}, shell p95=${shellSummary.p95Ms}ms (limit ${SHELL_READY_P95_LIMIT_MS}ms), app p95=${appSummary.p95Ms}ms (limit ${APP_READY_P95_LIMIT_MS}ms)`,
-  );
-  if (args.requireHwGpu && !ttiWithinRef) {
-    throw new Error(
-      `R5-G01 FAIL: Tauri hardware-GPU TTI exceeded threshold (shell p95=${shellSummary.p95Ms}ms > ${SHELL_READY_P95_LIMIT_MS}ms or app p95=${appSummary.p95Ms}ms > ${APP_READY_P95_LIMIT_MS}ms)`,
-    );
-  }
-
-  console.log(`[verify-r5-desktop] Running full real-host E2E verification via ${launchModeLabel}...`);
-  const e2eRun = await spawnDesktopRun(binaryPath, 'e2e', {
-    ...launchOpts,
-    extraEnv: { FS01_TEST_ALLOW_DIRECT_IO: '1' },
-    timeoutMs: 90_000,
-  });
-  if (e2eRun.exitCode !== 0 || !e2eRun.report || !e2eRun.report.ok) {
-    throw new Error(
-      `Desktop E2E failed (exit=${e2eRun.exitCode}): ${JSON.stringify(e2eRun.report, null, 2)}\nSTDERR:\n${e2eRun.stderr}`,
-    );
-  }
-  assertCleanDesktopRunReport(e2eRun.report, 'Desktop E2E');
-  if (!e2eRun.parquetDiskCheck?.validParquetMagic) {
-    throw new Error(`Parquet file on disk failed PAR1 magic validation: ${JSON.stringify(e2eRun.parquetDiskCheck)}`);
+    console.log(`[verify-r5-desktop] Running full real-host E2E verification via ${launchModeLabel}...`);
+    e2eRun = await spawnDesktopRun(smokeBinaryPath, 'e2e', {
+      ...launchOpts,
+      extraEnv: { FS01_TEST_ALLOW_DIRECT_IO: '1' },
+      timeoutMs: 90_000,
+    });
+    if (e2eRun.exitCode !== 0 || !e2eRun.report || !e2eRun.report.ok) {
+      throw new Error(
+        `Desktop E2E failed (exit=${e2eRun.exitCode}): ${JSON.stringify(e2eRun.report, null, 2)}\nSTDERR:\n${e2eRun.stderr}`,
+      );
+    }
+    assertCleanDesktopRunReport(e2eRun.report, 'Desktop E2E');
+    if (!e2eRun.parquetDiskCheck?.validParquetMagic) {
+      throw new Error(`Parquet file on disk failed PAR1 magic validation: ${JSON.stringify(e2eRun.parquetDiskCheck)}`);
+    }
+  } finally {
+    rmSync(smokeRoot, { recursive: true, force: true });
   }
 
   const finalReport = {

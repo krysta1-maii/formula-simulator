@@ -8,8 +8,8 @@ use fs01_physics::{
 };
 
 pub const PROTOCOL_VERSION: u32 = 6;
-pub const MAX_SAFE_INTEGER: u64 = 1_u64 << 53;
-pub const MAX_SAFE_SEED: u64 = MAX_SAFE_INTEGER - 1;
+pub const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
+pub const MAX_SAFE_SEED: u64 = MAX_SAFE_INTEGER;
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct ApiError {
@@ -119,12 +119,32 @@ impl From<SweepError> for ApiError {
 pub type ApiResult<T> = Result<T, ApiError>;
 
 pub fn checked_safe_u64(value: f64, label: &str) -> ApiResult<u64> {
-    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > MAX_SAFE_SEED as f64 {
+    if !value.is_finite() || value < 0.0 || value.fract() != 0.0 || value > MAX_SAFE_INTEGER as f64 {
         return Err(ApiError::bad_config(format!(
             "{label} must be an integer in [0, 2^53-1]"
         )));
     }
     Ok(value as u64)
+}
+
+pub fn checked_safe_u32(value: f64, label: &str) -> ApiResult<u32> {
+    let parsed = checked_safe_u64(value, label)?;
+    u32::try_from(parsed).map_err(|_| {
+        ApiError::bad_config(format!("{label} must be an integer in [0, {}]", u32::MAX))
+    })
+}
+
+pub fn checked_opt_step_hz(step_hz: Option<f64>) -> ApiResult<u32> {
+    match step_hz {
+        None => Ok(500),
+        Some(value) => {
+            let parsed = checked_safe_u64(value, "stepHz")?;
+            let hz = u32::try_from(parsed)
+                .map_err(|_| ApiError::bad_config("stepHz must be 500, 1000, or 2000"))?;
+            validate_step_hz(hz)?;
+            Ok(hz)
+        }
+    }
 }
 
 pub fn validate_step_hz(step_hz: u32) -> ApiResult<()> {

@@ -31,7 +31,7 @@
 | 脚本命令 | 执行内容 | 适用场景 |
 | :--- | :--- | :--- |
 | `npm run ci:docs` | `node tools/verify-docs-and-versions.mjs` | 修改文档、版本号、CI 或工具脚本后秒级校验 |
-| `npm run ci:rust` | `cargo clippy --workspace --all-targets --locked -- -D warnings && cargo test --workspace --locked` | 修改 `crates/*` 后验证编译警告与单元测试 |
+| `npm run ci:rust` | `cargo clippy --workspace --all-targets --locked -- -D warnings && cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings && cargo test --workspace --locked` | 修改 `crates/*` 或桌面端源码后验证编译警告与单元测试 |
 | `npm run ci:parity` | `fs01-parity-cli` 串行执行 `verify-l1-truth && verify-l2-consistency && verify-l3-canonical && verify-sweep` | 新三层物理校准基线：L1（17 项 Wolfram 离线真值卷与分析力学守恒律）+ L2（31 项渐近自洽与三维几何/调校因果单调性矩阵）+ L3（`golden/canonical-v1` 8 组 `FS02` + `FS01RPL6` + 可行域 + `16×16` 扫掠 `SHA-256` 逐字节锁与 27 项协议/畸形包负例核验）+ 扫掠确定性（重签需 `bless-l3-canonical`，强制前置 L1+L2 全绿） |
 | `npm run ci:wasm` | `bash crates/fs01-wasm/build.sh build` | 构建 WASM、核验 17 项导出、Node WASM 冒烟（8/8 `golden/canonical-v1` `FS02` 与 `FS01RPL6` `SHA-256` 逐字节全等）与 `512 KiB` 守卫（`206.9 KiB` gzip） |
 | `npm run ci:wasm:browser` | `node tools/test-wasm-browser.mjs` | Chromium Web Worker WASM 浏览器 18 项门禁：COOP/COEP SAB、`Transferable` 与非 `Transferable` 回退、8/8 规范工况 `FS02` `SHA-256` 跨宿主全等、周期求解中途/排队取消（`V-P1-22`）、畸形 `FS01RPL6` 负例拦截（`V-P1-21`）、60 轮生命周期零泄漏与扫掠验证 |
@@ -66,7 +66,7 @@
    - 前端与应用内硬编码版本：`apps/web/index.html`、`apps/web/src/domain/persistence/defaults.ts`、`apps/web/src/platform/pwa/precache.ts`、`apps/web/vite.config.ts`、`apps/web/src/ui/components/TopInstrumentBar.tsx`、`apps/web/src/ui/components/SelfTestModal.tsx`（绑定 `APP_VERSION`）、`apps/web/src/domain/replay/controller.ts`（绑定 `APP_VERSION`）、`apps/web/src/runtime/episode-client.ts`、`apps/web/src/runtime/wasm/adapter.ts`、`packages/oscilloscope/src/index.ts`；
    - 根与索引文档声明：`README.md`、`DESIGN.md`、`docs/README.md`。
 2. **现行文档健康度**：
-   - `README.md`、`DESIGN.md`、`docs/README.md`、`docs/ci.md`、`docs/design/*.md`、`docs/plan/*.md`、`docs/review/*.md`、`crates/fs01-wasm/README.md`、`packages/asset-pipeline/README.md` 中的所有相对 Markdown 链接与图片路径必须存在（0 断链）；
+   - `README.md`、`DESIGN.md`、`docs/README.md`、`docs/TODO.md`、`docs/ci.md`、`docs/design/*.md`、`docs/plan/*.md`、`docs/review/*.md`、`crates/fs01-wasm/README.md`、`packages/asset-pipeline/README.md` 中的所有相对 Markdown 链接与图片路径必须存在（0 断链）；
    - 全仓文档（含 `docs/archive/`）严禁出现指向本机文件系统路径的绝对 URI 泄漏；
    - 现行文档严禁残留指向旧资产烘焙脚本的过时命令调用；
    - `docs/assets/*.png` 文件列表必须与 `tools/capture-docs-nextgen.mjs` 的 `CAPTURE_TARGETS`（13 张）完全一致。
@@ -86,3 +86,31 @@
   ```bash
   cargo install wasm-bindgen-cli --version 0.2.130 --locked --root target/wasm-tools
   ```
+
+---
+
+## 5. 工具链基线、历史治理项（`HOST-02`）与规则-门禁映射表
+
+### 5.1 工具链与类型检查口径（`RA-02`、`CI-P2-03`）
+
+- **`RA-02`（已闭环）**：根 [`tsconfig.json`](../tsconfig.json) 已关闭 `skipLibCheck`（`"skipLibCheck": false`），全部 5 个工作区 TypeScript 工程（根工程、`@fs01/protocol`、`@fs01/oscilloscope`、`@fs01/renderer`、`@fs01/web`）均在全量 `.d.ts` 校验下零报错通过 `pnpm -r typecheck`。
+- **`CI-P2-03`（`@types/node` 与多版本矩阵边界）**：根 [`package.json`](../package.json) 声明 `engines.node >=24.0.0 <27`（`.nvmrc` 锁定 `24.22.1`），而 `devDependencies["@types/node"]` 保持 `^22.0.0`（`pnpm-lock.yaml` 锁定 `22.20.7`）。原因有二：① `r2-node-determinism` 跨主版本门禁同时在 `Node 22.22.1` 与 `Node 24.22.1` 下运行，锁定 `@types/node@22.20.7` 可在编译期防止源码无意引入仅 Node 24 存在的 API 而破坏 Node 22 兼容性；② 避免无必要修改 `pnpm-lock.yaml` 触发 `pnpm install --frozen-lockfile` 漂移。同时，CI 主 Node 24 矩阵已纳入 `@fs01/asset-pipeline` 单测执行。
+
+### 5.2 外部发版基础设施治理登记（`HOST-02`）
+
+- **`HOST-02`（桌面安装包商业代码签名与远程自动更新分发服务）**：商业 OS 代码签名证书（Apple Developer ID / Windows EV Authenticode / Linux GPG 仓库签名密钥）与外部静态更新清单托管服务属于组织级发版密钥与云端分发基础设施范畴，**与 `v0.12.1` 本地源码闭环及离线确定性门禁明确解耦**。本地 CI 仅阻断无后门生产包合规（`HOST-01`：`desktop-smoke` 条件编译隔离与 `fs01_finish_smoke` 零符号残留）、`strip = "symbols"` 及 `<= 80 MB` 体积门限；签名与在线更新器在接入组织级外部发版密钥与托管环境时单独启用。
+
+### 5.3 工程规则到自动化门禁映射表（零 `always_on` 常驻规则）
+
+依据 [`docs/plan/v0.12.1-remediation-plan.md`](plan/v0.12.1-remediation-plan.md) §0.1 护栏约定，本仓库**不创建 `AGENTS.md`、`GEMINI.md` 或任何 `trigger: always_on` 规则文件**；所有关键架构与防回归约束统一由下表自动化门禁与类型系统强制执行：
+
+| 工程约束与错题主题 | 权威单一源 / 边界定义 | 强制自动化门禁 |
+| :--- | :--- | :--- |
+| 源码零循环导入（`@fs01/oscilloscope`、`@fs01/protocol`、`@fs01/web`） | AST 静态有向导入图无环（含 `import` / `export ... from`） | [`apps/web/test/stage3-architecture-locks.test.ts`](../apps/web/test/stage3-architecture-locks.test.ts)、[`packages/protocol/test/no-circular-import.test.ts`](../packages/protocol/test/no-circular-import.test.ts)、[`packages/oscilloscope/test/no-circular-import.test.ts`](../packages/oscilloscope/test/no-circular-import.test.ts) |
+| Web 五层单向依赖方向与零 UI 越层引用 | `app` 唯一组合根；`domain`/`runtime`/`platform`/`ui` 严守单向矩阵 | [`apps/web/test/layer-boundary-contract.test.ts`](../apps/web/test/layer-boundary-contract.test.ts)、[`apps/web/test/dom-contract.test.ts`](../apps/web/test/dom-contract.test.ts) |
+| 生产构建零烟雾测试后门（`HOST-01` / `DH-P1-04`） | Cargo `desktop-smoke` 可选特性 + `VITE_FS01_DESKTOP_SMOKE === '1'` 条件门控 | [`apps/web/test/stage3-architecture-locks.test.ts`](../apps/web/test/stage3-architecture-locks.test.ts)、[`tools/verify-r5-desktop.mjs`](../tools/verify-r5-desktop.mjs) |
+| 工作台导出与快捷键遵循唯一总档位锁（`WB-P1-08`） | `WorkstationSourceMode` 与 `deriveWorkstationPermissions` | [`apps/web/test/stage3-architecture-locks.test.ts`](../apps/web/test/stage3-architecture-locks.test.ts)、[`apps/web/test/stage2a-source-mode-state.test.ts`](../apps/web/test/stage2a-source-mode-state.test.ts) |
+| 仿真时间 `SimTimeSec` 与视图对齐时间 `AlignedViewTimeSec` 编译期互斥 | [`packages/protocol/src/playback.ts`](../packages/protocol/src/playback.ts) 品牌类型 | [`apps/web/test/stage3-architecture-locks.test.ts`](../apps/web/test/stage3-architecture-locks.test.ts) + `pnpm -r typecheck`（`skipLibCheck: false`） |
+| 跨端硬边界常量与降级 `NaN` 帧槽位三方对齐 | [`crates/fs01-physics/src/config.rs`](../crates/fs01-physics/src/config.rs)、[`crates/fs01-physics/src/frame_pack.rs`](../crates/fs01-physics/src/frame_pack.rs)、[`packages/protocol/src/frame-layout.ts`](../packages/protocol/src/frame-layout.ts)、[`apps/web/src/domain/rules/zero-speed.ts`](../apps/web/src/domain/rules/zero-speed.ts) | [`packages/protocol/test/contract-drift.test.ts`](../packages/protocol/test/contract-drift.test.ts)、[`apps/web/test/stage3-architecture-locks.test.ts`](../apps/web/test/stage3-architecture-locks.test.ts) |
+| 全仓版本号同步、文档零断链与零本地路径 URI | 根 [`package.json`](../package.json) `version` 与 `activeDocs` 清单（含 `docs/TODO.md`） | `npm run ci:docs`（[`tools/verify-docs-and-versions.mjs`](../tools/verify-docs-and-versions.mjs)） |
+| 四宿主 `FS02` / `FS01RPL6` 逐字节全等与物理真值 | `L1` Wolfram + `L2` 自洽 + `L3` `golden/canonical-v1` | `npm run ci:parity`、`npm run ci:wasm`、`npm run ci:wasm:browser`、`cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked` |

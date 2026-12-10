@@ -1,7 +1,7 @@
 import { readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
-import { createCanvas, GlobalFonts, setTextRenderer } from '@napi-rs/canvas';
+import { createCanvas, getTextRenderer, GlobalFonts, setTextRenderer } from '@napi-rs/canvas';
 
 const PACKAGE_ROOT = fileURLToPath(new URL('../', import.meta.url));
 const LEGACY_GEOMETRY_DIR = fileURLToPath(new URL('./legacy-geometry/', import.meta.url));
@@ -15,8 +15,7 @@ export const SCENE_SOURCES = Object.freeze([
   'createRubberBumpTexture',
   'createBrakeRotorTexture',
   'createTyreSidewallTexture',
-  'createTyreSidewallSubTexture',
-  'createMaterials#padPlate'
+  'createTyreSidewallSubTexture'
 ]);
 
 export const CAR_SOURCES = Object.freeze([
@@ -40,8 +39,7 @@ const SCENE_NAMES = Object.freeze({
   createRubberBumpTexture: 'rubberBump',
   createBrakeRotorTexture: 'brakeRotor',
   createTyreSidewallTexture: 'tyreSidewall',
-  createTyreSidewallSubTexture: 'tyreSidewallSub',
-  'createMaterials#padPlate': 'padPlate'
+  createTyreSidewallSubTexture: 'tyreSidewallSub'
 });
 
 export const CARBON_TEXTURE_SIZE = 512;
@@ -76,10 +74,26 @@ const FONT_SOURCES = Object.freeze([
   ['DejaVuSansMono.ttf', ['FSDejaVuSansMono', 'ui-monospace', 'SF Mono', 'SFMono-Regular', 'monospace']]
 ]);
 
+export const CANVAS_TEXT_LANG = 'en';
+
+export function assertDeterministicTextEnvironment() {
+  if (typeof process.env.FREETYPE_PROPERTIES === 'string' && process.env.FREETYPE_PROPERTIES.length > 0) {
+    throw new Error(
+      'FREETYPE_PROPERTIES must be unset for deterministic @napi-rs/canvas portable text rendering (got: '
+        + process.env.FREETYPE_PROPERTIES
+        + ')',
+    );
+  }
+}
+
 let fontsReady = false;
 function registerFixedFonts() {
+  assertDeterministicTextEnvironment();
   if (fontsReady) return;
   setTextRenderer('portable');
+  if (getTextRenderer() !== 'portable') {
+    throw new Error('Expected portable text renderer, got: ' + String(getTextRenderer()));
+  }
   for (const [file, aliases] of FONT_SOURCES) {
     for (const alias of aliases) {
       const key = GlobalFonts.registerFromPath(PACKAGE_ROOT + 'fonts/' + file, alias);
@@ -242,7 +256,11 @@ function makeCpuCanvas(width, height, scale = 1) {
   canvas.getContext = (type, options) => {
     const context = getContext(type, options);
     if (type === '2d') {
-      context.lang = 'en';
+      context.lang = CANVAS_TEXT_LANG;
+      context.direction = 'ltr';
+      if (context.lang !== CANVAS_TEXT_LANG) {
+        throw new Error('Failed to lock canvas context.lang to ' + CANVAS_TEXT_LANG);
+      }
       if (scale !== 1 && !context.__fs01Scaled) {
         context.scale(scale, scale);
         context.__fs01Scaled = true;
@@ -351,33 +369,9 @@ function textureToRaster(texture, source) {
   };
 }
 
-function extractPadPlateSnippet(materialsSource) {
-  const startMatch = /\bconst\s+plateCanvas\s*=\s*makeCanvas\s*\([^)]*\)\s*;/.exec(materialsSource);
-  if (!startMatch) throw new Error('createMaterials padPlate canvas allocation not found');
-  const tail = materialsSource.slice(startMatch.index);
-  const endMatch = /\bTEX\.padPlate\s*=\s*canvasTexture\s*\(\s*plateCanvas\s*\)\s*;/.exec(tail);
-  if (!endMatch) throw new Error('createMaterials padPlate assignment not found');
-  return tail.slice(0, endMatch.index + endMatch[0].length);
-}
-
-function rasterizePadPlate() {
-  const source = readFileSync(SCENE_PATH, 'utf8');
-  const materials = extractFunction(source, 'createMaterials');
-  const snippet = extractPadPlateSnippet(materials);
-  const context = vm.createContext({
-    TEX: {},
-    document: FORBIDDEN_DOCUMENT,
-    makeCanvas: makeCpuCanvas,
-    canvasTexture: cpuCanvasTexture
-  }, { name: 'fs01-padplate-cpu-raster' });
-  new vm.Script(snippet, { filename: SCENE_PATH + '#padPlate' }).runInContext(context);
-  return textureToRaster(context.TEX.padPlate, 'packages/asset-pipeline/src/legacy-geometry/10-scene.js#createMaterials.padPlate');
-}
-
 export function rasterizeSceneTexture(functionName, context = null) {
   if (!SCENE_SOURCES.includes(functionName)) throw new Error('Unknown scene source: ' + functionName);
   registerFixedFonts();
-  if (functionName === 'createMaterials#padPlate') return rasterizePadPlate();
   if (functionName === 'createCarbonTexture') return createCarbonAlbedoRaster(CARBON_TEXTURE_SIZE);
   if (functionName === 'createCarbonBumpTexture') return createCarbonBumpRaster(CARBON_TEXTURE_SIZE);
   const scale = SUPERSAMPLE_2X_SOURCES.has(functionName) ? 2 : 1;
@@ -407,7 +401,6 @@ export function rasterizeOriginalSources() {
   for (const functionName of Object.keys(CAR_NAMES)) {
     car[CAR_NAMES[functionName]] = rasterizeCarTexture(functionName, 'left', carContext);
   }
-  decals.padPlate = scene.padPlate;
   for (const functionName of Object.keys(TEXT_NAMES)) {
     const base = TEXT_NAMES[functionName];
     if (functionName === 'textMaterialSidepod') {
@@ -432,8 +425,7 @@ export const ATLAS_LAYOUT = Object.freeze([
   Object.freeze(['rear-wing-flap-26', 32, 800, 960, 240]),
   Object.freeze(['fw-ep-26', 16, 1072, 480, 240]),
   Object.freeze(['fin-number-26', 528, 1072, 480, 360]),
-  Object.freeze(['marshal-badges-26', 32, 1472, 512, 192]),
-  Object.freeze(['padPlate', 32, 1696, 512, 96])
+  Object.freeze(['marshal-badges-26', 32, 1472, 512, 192])
 ]);
 
 function makeRegionSpec([name, x, y, width, height]) {
@@ -479,13 +471,114 @@ export function getAtlasBinding(regionName) {
   };
 }
 
+function gcdInt(a, b) {
+  let x = Math.abs(a | 0);
+  let y = Math.abs(b | 0);
+  while (y !== 0) {
+    const t = x % y;
+    x = y;
+    y = t;
+  }
+  return x || 1;
+}
+
+export function downsampleRgbaDeterministic(srcData, srcWidth, srcHeight, dstWidth, dstHeight) {
+  if (!(srcData instanceof Uint8Array) || srcData.byteLength !== srcWidth * srcHeight * 4) {
+    throw new Error('downsampleRgbaDeterministic requires an RGBA Uint8Array matching srcWidth * srcHeight * 4');
+  }
+  if (
+    !Number.isInteger(srcWidth)
+    || !Number.isInteger(srcHeight)
+    || !Number.isInteger(dstWidth)
+    || !Number.isInteger(dstHeight)
+    || srcWidth <= 0
+    || srcHeight <= 0
+    || dstWidth <= 0
+    || dstHeight <= 0
+  ) {
+    throw new Error('downsampleRgbaDeterministic requires positive integer dimensions');
+  }
+  if (srcWidth === dstWidth && srcHeight === dstHeight) {
+    return new Uint8Array(srcData);
+  }
+  const gx = gcdInt(srcWidth, dstWidth);
+  const gy = gcdInt(srcHeight, dstHeight);
+  const sxScale = srcWidth / gx;
+  const dxScale = dstWidth / gx;
+  const syScale = srcHeight / gy;
+  const dyScale = dstHeight / gy;
+  const totalWeight = sxScale * syScale;
+  const xSpans = new Array(dstWidth);
+  for (let dx = 0; dx < dstWidth; dx += 1) {
+    const x0 = dx * sxScale;
+    const x1 = x0 + sxScale;
+    const first = Math.floor(x0 / dxScale);
+    const last = Math.ceil(x1 / dxScale) - 1;
+    const entries = [];
+    for (let sx = first; sx <= last; sx += 1) {
+      const w = Math.min(x1, (sx + 1) * dxScale) - Math.max(x0, sx * dxScale);
+      if (w > 0) entries.push([sx, w]);
+    }
+    xSpans[dx] = entries;
+  }
+  const ySpans = new Array(dstHeight);
+  for (let dy = 0; dy < dstHeight; dy += 1) {
+    const y0 = dy * syScale;
+    const y1 = y0 + syScale;
+    const first = Math.floor(y0 / dyScale);
+    const last = Math.ceil(y1 / dyScale) - 1;
+    const entries = [];
+    for (let sy = first; sy <= last; sy += 1) {
+      const w = Math.min(y1, (sy + 1) * dyScale) - Math.max(y0, sy * dyScale);
+      if (w > 0) entries.push([sy, w]);
+    }
+    ySpans[dy] = entries;
+  }
+  const out = new Uint8Array(dstWidth * dstHeight * 4);
+  for (let dy = 0; dy < dstHeight; dy += 1) {
+    const yEntries = ySpans[dy];
+    const dstRow = dy * dstWidth;
+    for (let dx = 0; dx < dstWidth; dx += 1) {
+      const xEntries = xSpans[dx];
+      let sumR = 0;
+      let sumG = 0;
+      let sumB = 0;
+      let sumA = 0;
+      for (let yi = 0; yi < yEntries.length; yi += 1) {
+        const sy = yEntries[yi][0];
+        const wy = yEntries[yi][1];
+        const srcRow = sy * srcWidth;
+        for (let xi = 0; xi < xEntries.length; xi += 1) {
+          const sx = xEntries[xi][0];
+          const w = wy * xEntries[xi][1];
+          const idx = (srcRow + sx) * 4;
+          const a = srcData[idx + 3];
+          if (a === 0) continue;
+          const wa = w * a;
+          sumA += wa;
+          sumR += srcData[idx] * wa;
+          sumG += srcData[idx + 1] * wa;
+          sumB += srcData[idx + 2] * wa;
+        }
+      }
+      const outIdx = (dstRow + dx) * 4;
+      if (sumA === 0) continue;
+      const outA = Math.min(255, Math.floor((sumA * 2 + totalWeight) / (totalWeight * 2)));
+      if (outA === 0) continue;
+      out[outIdx] = Math.min(255, Math.floor((sumR * 2 + sumA) / (sumA * 2)));
+      out[outIdx + 1] = Math.min(255, Math.floor((sumG * 2 + sumA) / (sumA * 2)));
+      out[outIdx + 2] = Math.min(255, Math.floor((sumB * 2 + sumA) / (sumA * 2)));
+      out[outIdx + 3] = outA;
+    }
+  }
+  return out;
+}
+
 export function makeDecalAtlas(decals) {
   registerFixedFonts();
   const width = ATLAS_WIDTH;
   const height = ATLAS_HEIGHT;
-  const canvas = makeCpuCanvas(width, height);
-  const context = canvas.getContext('2d');
-  context.clearRect(0, 0, width, height);
+  const data = new Uint8Array(width * height * 4);
   const regions = [];
   for (const [name, x, y, regionWidth, regionHeight] of ATLAS_LAYOUT) {
     const raster = decals[name];
@@ -495,21 +588,12 @@ export function makeDecalAtlas(decals) {
     if (Math.abs(expectedAspect - targetAspect) > 1e-6) {
       throw new Error('Aspect ratio mismatch for ' + name + ': ' + raster.width + 'x' + raster.height + ' -> ' + regionWidth + 'x' + regionHeight);
     }
-    if (raster.width === regionWidth && raster.height === regionHeight) {
-      const image = context.createImageData(raster.width, raster.height);
-      image.data.set(raster.data);
-      context.putImageData(image, x, y);
-    } else {
-      const srcCanvas = makeCpuCanvas(raster.width, raster.height);
-      const srcCtx = srcCanvas.getContext('2d');
-      const image = srcCtx.createImageData(raster.width, raster.height);
-      image.data.set(raster.data);
-      srcCtx.putImageData(image, 0, 0);
-      context.save();
-      context.imageSmoothingEnabled = true;
-      context.imageSmoothingQuality = 'high';
-      context.drawImage(srcCanvas, 0, 0, raster.width, raster.height, x, y, regionWidth, regionHeight);
-      context.restore();
+    const blitted = downsampleRgbaDeterministic(raster.data, raster.width, raster.height, regionWidth, regionHeight);
+    const rowBytes = regionWidth * 4;
+    for (let row = 0; row < regionHeight; row += 1) {
+      const srcOff = row * rowBytes;
+      const dstOff = ((y + row) * width + x) * 4;
+      data.set(blitted.subarray(srcOff, srcOff + rowBytes), dstOff);
     }
     const spec = ATLAS_REGIONS[name];
     regions.push({
@@ -529,8 +613,20 @@ export function makeDecalAtlas(decals) {
       uvTransform: spec.uvTransform
     });
   }
+  let alpha = false;
+  for (let i = 3; i < data.length; i += 4) {
+    if (data[i] !== 255) { alpha = true; break; }
+  }
   return {
-    ...textureToRaster(cpuCanvasTexture(canvas), 'packages/asset-pipeline/src/legacy-geometry/20-car.js#seven-textMaterial-functions-plus-padPlate'),
+    data,
+    width,
+    height,
+    srgb: true,
+    repeat: null,
+    wrapS: 'clamp-to-edge',
+    wrapT: 'clamp-to-edge',
+    alpha,
+    source: 'packages/asset-pipeline/src/legacy-geometry/20-car.js#seven-textMaterial-functions',
     gutterPx: ATLAS_GUTTER_PX,
     maxSafeMipLevel: ATLAS_MAX_SAFE_MIP_LEVEL,
     regions

@@ -1,3 +1,5 @@
+import { hasOwnSafeKey } from './prototype-guard';
+
 export type GraphicsPresetTier = 'performance' | 'balanced' | 'high' | 'extreme' | 'custom';
 export type AntiAliasingMode = 'off' | 'smaa' | 'msaa_smaa';
 export type GeometryTier = 'standard' | 'highPoly';
@@ -148,11 +150,19 @@ export function detectGraphicsPresetTier(
   return 'custom';
 }
 
+export function computeFpsCapIntervalMs(fpsCap: FpsCapMode): number {
+  if (fpsCap === 'uncapped' || fpsCap === 'vsync') return 0;
+  const hz = Number(fpsCap);
+  return Number.isFinite(hz) && hz > 0 ? 1000 / hz : 0;
+}
+
 export function resolveGraphicsSettings(
   input?: Partial<GraphicsSettingsV1>,
 ): GraphicsSettingsV1 {
   const baseTier: BuiltinGraphicsPresetTier =
-    input?.preset && input.preset !== 'custom' && input.preset in GRAPHICS_SETTINGS_PRESETS
+    input?.preset
+    && input.preset !== 'custom'
+    && hasOwnSafeKey(GRAPHICS_SETTINGS_PRESETS, input.preset)
       ? input.preset
       : 'balanced';
   const base = GRAPHICS_SETTINGS_PRESETS[baseTier];

@@ -216,7 +216,7 @@ export class PhysicsWorkerRuntime {
   }
 
   private setSweepCancellationToken(value: unknown): void {
-    if (!this.activeSweepRunId || !this.adapter.requestSweepCancellation) return;
+    if (!this.adapter.requestSweepCancellation) return;
     try {
       const envelope = validateWorkerEnvelope(value);
       const candidate = value as WorkerRequest;
@@ -232,7 +232,9 @@ export class PhysicsWorkerRuntime {
       const runId = typeof candidate.payload === 'object' && candidate.payload !== null
         ? (candidate.payload as { runId?: unknown }).runId
         : undefined;
-      if (runId === this.activeSweepRunId) this.adapter.requestSweepCancellation(runId);
+      if (typeof runId === 'string' && runId.length > 0) {
+        this.adapter.requestSweepCancellation(runId);
+      }
     } catch {
     }
   }

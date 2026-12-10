@@ -3,6 +3,7 @@ import { CORE_FRAME_BYTE_LENGTH, CORE_FRAME_LAYOUT, CORE_FRAME_WORD_COUNT,
   FRAME_EXTENSION_WORD_COUNT, type FrameLayout } from './frame-layout';
 import type { RevisionToken } from './backend';
 import { ProtocolException } from './errors';
+import { hasOwnSafeKey } from './prototype-guard';
 
 export const SOLVER_FLAGS_MAX = 0x7ff as const;
 export const MAX_TIRE_STATUS_CODE = 4 as const;
@@ -33,7 +34,7 @@ function assertWords(layout: FrameLayout, words: Float64Array): void {
 }
 
 function field(layout: FrameLayout, name: string) {
-  if (!Object.prototype.hasOwnProperty.call(layout.fields, name)) {
+  if (!hasOwnSafeKey(layout.fields, name)) {
     throw new ProtocolException('E_BAD_MESSAGE', `Unknown frame field: ${name}`);
   }
   const entry = layout.fields[name];

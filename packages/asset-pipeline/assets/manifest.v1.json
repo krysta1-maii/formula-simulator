@@ -20,9 +20,9 @@
   ],
   "artifacts": [
     {
-      "bytes": 597744,
+      "bytes": 597768,
       "gpuFormat": null,
-      "gzipBytes": 283331,
+      "gzipBytes": 283320,
       "kind": "mesh",
       "mipLevels": 0,
       "name": "fs01-2026-car",
@@ -32,8 +32,8 @@
         "detailMesh"
       ],
       "sRGB": null,
-      "sha256": "5b010b10cb81edbf506f5cf72b25d88aa0c4a5b163e22619c8cf291c30430b75",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sha256": "639df73de61f26b9f22d659c8149e028c8a5f9ed3c71dfdc4b1ae68f245fea35",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "textureDimensions": null,
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -89,7 +89,7 @@
       },
       "sha256": "fc1cc0e93c9085e07c1b9e031238ef67b7870020baa60e6cfe886a389ee8020c",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createCarbonTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor",
@@ -154,7 +154,7 @@
       },
       "sha256": "0d43fcb29be8390de9c12b27704a317d98bf9e3d98302e0fd373c7b3729cb982",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createCarbonBumpTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "bump"
@@ -218,7 +218,7 @@
       },
       "sha256": "4e994fdf8032fec0fc41bf33a8a929b2d794e7fd288cf73a65a7345c4918de02",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createRubberTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor"
@@ -282,7 +282,7 @@
       },
       "sha256": "60ee1c57f4eab05f0d5eeefd7442fb5bf993307418aff7fd5ed3f0fcc07053fe",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createRubberBumpTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "bump"
@@ -343,7 +343,7 @@
       },
       "sha256": "5a3e80986521cb51f93b1d6169ac499fcb5a7d71682c4a4bbe1f178d135e4e0b",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createBrakeRotorTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor",
@@ -405,7 +405,7 @@
       },
       "sha256": "1ac6b64953954251e9d81df5b146e5fd8eeddab5b2edad2353f1f7ff5daa3874",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createTyreSidewallTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "sidewallLettering"
@@ -466,7 +466,7 @@
       },
       "sha256": "bd3de0527bc18adafff705c10d7e459280f7a38fb37ee36bb6174fc6bf07521f",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createTyreSidewallSubTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "sidewallLettering"
@@ -527,7 +527,7 @@
       },
       "sha256": "fa9e0f4f88223c127a8a90e260a68f6ca332d3dda3c073ee49d155779fc53ba3",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createTorsionStripeTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "precisionScale",
@@ -589,7 +589,7 @@
       },
       "sha256": "8e469dc82bfeb372f762811a87040a280e6240127b9481232b4d570d778095a0",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createVernierDialTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "precisionScale",
@@ -651,7 +651,7 @@
       },
       "sha256": "b7c7cc931c909a7f7bfecaa7e7e0e35d63b0c9738a9e97bc6c04c8c984e83dbb",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createSteeringOledTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "emissive",
@@ -716,7 +716,7 @@
       },
       "sha256": "025198eccd78121a2bdd7899591934cfe3f486c90610584392bc79115dfa395f",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createRadiatorCoreTexture",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor"
@@ -937,38 +937,11 @@
             "width": 512,
             "x": 32,
             "y": 1472
-          },
-          {
-            "gutterPx": 16,
-            "height": 96,
-            "maxSafeMipLevel": 4,
-            "name": "padPlate",
-            "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createMaterials.padPlate",
-            "sourceHeight": 96,
-            "sourceWidth": 512,
-            "uvClamp": [
-              0.03173828125,
-              0.828369140625,
-              0.53076171875,
-              0.874755859375
-            ],
-            "uvSize": [
-              0.5,
-              0.046875
-            ],
-            "uvTopLeft": [
-              0.03125,
-              0.828125
-            ],
-            "uvTransform": "uv*uvSize+uvTopLeft",
-            "width": 512,
-            "x": 32,
-            "y": 1696
           }
         ],
         "width": 1024
       },
-      "bytes": 206727,
+      "bytes": 187035,
       "codec": "UASTC",
       "desktopGpuBytes": 2796240,
       "encoder": {
@@ -999,9 +972,9 @@
         "wrapS": "clamp-to-edge",
         "wrapT": "clamp-to-edge"
       },
-      "sha256": "f4b2cee19817da30b8a8804021d09fd18ff968b208f2a09ea03ea235991bd37b",
-      "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#seven-textMaterial-functions-plus-padPlate",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sha256": "29897ee67c6fba3c240c2772712afdaa44e5af5e72fcab928227a9fac50aadc7",
+      "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#seven-textMaterial-functions",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "decalAtlas",
@@ -1074,7 +1047,7 @@
       },
       "sha256": "0f80a641b399f3dadf9577077fad52fc7b4c34060a2e69a29c486c8ec59874d9",
       "source": "packages/asset-pipeline/src/raster.mjs#createCarbonPBRMaps.normal",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "normal"
@@ -1145,7 +1118,7 @@
       },
       "sha256": "60b399938eb170d9526d9871921af64858b59e99e5d8bae3f755796b71301cd7",
       "source": "packages/asset-pipeline/src/raster.mjs#createCarbonPBRMaps.packed",
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "supercompressionScheme": 2,
       "targets": [
         "anisotropy",
@@ -1175,7 +1148,7 @@
       "vertexCount": 0
     },
     {
-      "bytes": 971463,
+      "bytes": 971438,
       "compression": "gzip",
       "cubeUvBytes": 25165824,
       "format": "fs01-studio-env.v1",
@@ -1187,7 +1160,7 @@
       "name": "studio-env",
       "primitiveRole": null,
       "sRGB": false,
-      "sha256": "d69c2e2438cce13b81fb064638aea89f8ca96fe1a213fbd901c3645afaa08615",
+      "sha256": "7e3fb2507afa11c40574ae6824a9d4d62c23c543d14eb7bccef7a7b5268339ec",
       "sigmas": [
         0,
         0.00390625,
@@ -1216,16 +1189,18 @@
         16,
         16
       ],
-      "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+      "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
       "sphericalHarmonics": {
         "bands": 3,
         "byteLength": 108,
         "coefficients": 9,
+        "fixedPointScale": 4096,
         "format": "Float32LE",
         "layout": "coefficient-major-RGB",
         "offset": 25165824,
         "order": 2,
         "quantity": "radiance",
+        "quantizationStep": 0.000244140625,
         "type": "Float32"
       },
       "sphericalHarmonicsBytes": 108,
@@ -1246,7 +1221,7 @@
         "zlibWasm": "fs01-zlib-wasm@1.0.0+flate2@1.1.9+miniz_oxide@0.8.9"
       },
       "triangleCount": 0,
-      "uncompressedBytes": 25169592,
+      "uncompressedBytes": 25169780,
       "url": "studio-env.bin",
       "vertexCount": 0,
       "webgpuConsumer": {
@@ -1313,6 +1288,9 @@
     "quantizationMaxRelativeError": 0.00390625,
     "rectangleLightformers": 8,
     "reference": "THREE.PMREMGenerator.fromScene(studio, 0.032, 0.1, 100, {size:512})",
+    "shFixedPointScale": 4096,
+    "shQuantization": "fixed-point-round-to-nearest-1-over-4096-float32le",
+    "shQuantizationStep": 0.000244140625,
     "sigma": 0.032,
     "sigmas": [
       0,
@@ -1351,7 +1329,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 14238.18197135636,
+        "INDICES": 14238.182,
         "NORMAL": 9065,
         "POSITION": 31171,
         "TANGENT": 7945,
@@ -1361,7 +1339,7 @@
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 643248,
       "deformationMode": "zone",
-      "encodedBytes": 82780.18197135636,
+      "encodedBytes": 82780.182,
       "localPivot": [
         0,
         0,
@@ -1392,7 +1370,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 7351.235256950295,
+        "INDICES": 7351.235,
         "NORMAL": 4517,
         "POSITION": 19777,
         "TANGENT": 3744,
@@ -1402,7 +1380,7 @@
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 561792,
       "deformationMode": "zone",
-      "encodedBytes": 47055.2352569503,
+      "encodedBytes": 47055.235,
       "localPivot": [
         0,
         0,
@@ -1433,7 +1411,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 1306.8862679022745,
+        "INDICES": 1306.886,
         "NORMAL": 903,
         "POSITION": 3676,
         "TANGENT": 780,
@@ -1443,7 +1421,7 @@
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 473808,
       "deformationMode": "zone",
-      "encodedBytes": 8719.886267902275,
+      "encodedBytes": 8719.886,
       "localPivot": [
         0,
         0,
@@ -1474,7 +1452,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 1582.0202190395955,
+        "INDICES": 1582.02,
         "NORMAL": 1072,
         "POSITION": 4624,
         "TANGENT": 866,
@@ -1484,7 +1462,7 @@
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 478800,
       "deformationMode": "zone",
-      "encodedBytes": 10687.020219039596,
+      "encodedBytes": 10687.02,
       "localPivot": [
         0,
         0,
@@ -1515,7 +1493,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 6878.348778433025,
+        "INDICES": 6878.349,
         "NORMAL": 3999,
         "POSITION": 16119,
         "TANGENT": 3477,
@@ -1525,7 +1503,7 @@
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 544344,
       "deformationMode": "zone",
-      "encodedBytes": 40769.34877843302,
+      "encodedBytes": 40769.349,
       "localPivot": [
         0,
         0,
@@ -1556,7 +1534,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 6878.348778433025,
+        "INDICES": 6878.349,
         "NORMAL": 4138,
         "POSITION": 15077,
         "TANGENT": 3056,
@@ -1566,7 +1544,7 @@
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 544344,
       "deformationMode": "zone",
-      "encodedBytes": 38336.34877843302,
+      "encodedBytes": 38336.349,
       "localPivot": [
         0,
         0,
@@ -1597,7 +1575,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 11353.574452401012,
+        "INDICES": 11353.574,
         "NORMAL": 7324,
         "POSITION": 25444,
         "TANGENT": 6428,
@@ -1607,7 +1585,7 @@
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 607152,
       "deformationMode": "zone",
-      "encodedBytes": 65892.57445240101,
+      "encodedBytes": 65892.574,
       "localPivot": [
         0,
         0,
@@ -1638,7 +1616,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 6667.699347093513,
+        "INDICES": 6667.699,
         "NORMAL": 4411,
         "POSITION": 15492,
         "TANGENT": 3457,
@@ -1648,7 +1626,7 @@
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 543552,
       "deformationMode": "zone",
-      "encodedBytes": 38833.69934709351,
+      "encodedBytes": 38833.699,
       "localPivot": [
         0,
         0,
@@ -1679,7 +1657,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 14646.583930075822,
+        "INDICES": 14646.584,
         "NORMAL": 8499,
         "POSITION": 35985,
         "TANGENT": 7212,
@@ -1689,7 +1667,7 @@
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 669432,
       "deformationMode": "zone",
-      "encodedBytes": 89016.58393007582,
+      "encodedBytes": 89016.584,
       "localPivot": [
         0,
         0,
@@ -1744,18 +1722,18 @@
       },
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 77.38142375737152,
+        "INDICES": 77.381,
         "NORMAL": 104,
         "POSITION": 292,
         "TANGENT": 73,
         "TEXCOORD_0": 233,
         "_ZONE_ID": 37
       },
-      "clearanceLowerBoundM": 0.0030763821131880647,
+      "clearanceLowerBoundM": 0.003076,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 457152,
       "deformationMode": "zone",
-      "encodedBytes": 816.3814237573715,
+      "encodedBytes": 816.381,
       "hostShells": [
         "front-wing-static"
       ],
@@ -1765,7 +1743,7 @@
         0
       ],
       "logicalGroupId": "fw-endplate-decal",
-      "minClearanceM": 0.0031999999191612005,
+      "minClearanceM": 0.0032,
       "name": "fw-endplate-decal",
       "nodeName": "fw-endplate-decal",
       "offsetM": 0.0032,
@@ -1776,7 +1754,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.0001236178059731358,
+      "quantizedMaxDisplacementM": 0.000124,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "BLEND",
@@ -1835,18 +1813,18 @@
       },
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 128.96903959561922,
+        "INDICES": 128.969,
         "NORMAL": 148,
         "POSITION": 454,
         "TANGENT": 109,
         "TEXCOORD_0": 319,
         "_ZONE_ID": 41
       },
-      "clearanceLowerBoundM": 0.0033202371370529534,
+      "clearanceLowerBoundM": 0.00332,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 457824,
       "deformationMode": "zone",
-      "encodedBytes": 1199.9690395956193,
+      "encodedBytes": 1199.969,
       "hostShells": [
         "rear-wing-static"
       ],
@@ -1856,7 +1834,7 @@
         0
       ],
       "logicalGroupId": "rw-endplate-decal",
-      "minClearanceM": 0.0034000000450760126,
+      "minClearanceM": 0.0034,
       "name": "rw-endplate-decal",
       "nodeName": "rw-endplate-decal",
       "offsetM": 0.0034,
@@ -1867,7 +1845,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00007976290802305921,
+      "quantizedMaxDisplacementM": 0.00008,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "BLEND",
@@ -1903,18 +1881,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 240.74220724515587,
+        "INDICES": 240.742,
         "NORMAL": 179,
         "POSITION": 742,
         "TANGENT": 128,
         "TEXCOORD_0": 485,
         "_ZONE_ID": 45
       },
-      "clearanceLowerBoundM": 0.0012907226718034369,
+      "clearanceLowerBoundM": 0.001291,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 459408,
       "deformationMode": "zone",
-      "encodedBytes": 1819.742207245156,
+      "encodedBytes": 1819.742,
       "hostShells": [
         "sidepod-left",
         "sidepod-right"
@@ -1925,7 +1903,7 @@
         0
       ],
       "logicalGroupId": "sidepod-louver-recess-decal",
-      "minClearanceM": 0.00139999995008111,
+      "minClearanceM": 0.0014,
       "name": "sidepod-louver-recess-decal",
       "nodeName": "sidepod-louver-recess-decal",
       "offsetM": 0.0014,
@@ -1936,7 +1914,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00010927727827767309,
+      "quantizedMaxDisplacementM": 0.000109,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -1968,18 +1946,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 206.35046335299074,
+        "INDICES": 206.35,
         "NORMAL": 123,
         "POSITION": 676,
         "TANGENT": 132,
         "TEXCOORD_0": 398,
         "_ZONE_ID": 45
       },
-      "clearanceLowerBoundM": 0.0013273982370118392,
+      "clearanceLowerBoundM": 0.001327,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 459072,
       "deformationMode": "zone",
-      "encodedBytes": 1580.3504633529908,
+      "encodedBytes": 1580.35,
       "hostShells": [
         "envelope-engine-cover"
       ],
@@ -1989,7 +1967,7 @@
         0
       ],
       "logicalGroupId": "engine-cover-louver-recess-decal",
-      "minClearanceM": 0.00139999995008111,
+      "minClearanceM": 0.0014,
       "name": "engine-cover-louver-recess-decal",
       "nodeName": "engine-cover-louver-recess-decal",
       "offsetM": 0.0014,
@@ -2000,7 +1978,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00007260171306927075,
+      "quantizedMaxDisplacementM": 0.000073,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -2032,18 +2010,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 670.6390058972199,
+        "INDICES": 670.639,
         "NORMAL": 453,
         "POSITION": 1882,
         "TANGENT": 430,
         "TEXCOORD_0": 1119,
         "_ZONE_ID": 57
       },
-      "clearanceLowerBoundM": 0.002182255136087269,
+      "clearanceLowerBoundM": 0.002182,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 464880,
       "deformationMode": "zone",
-      "encodedBytes": 4611.63900589722,
+      "encodedBytes": 4611.639,
       "hostShells": [
         "envelope-monocoque"
       ],
@@ -2053,7 +2031,7 @@
         0
       ],
       "logicalGroupId": "w17-nose-lower-flanks",
-      "minClearanceM": 0.002400000113993883,
+      "minClearanceM": 0.0024,
       "name": "w17-nose-lower-flanks",
       "nodeName": "w17-nose-lower-flanks",
       "offsetM": 0.0024,
@@ -2064,7 +2042,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00021774497790661413,
+      "quantizedMaxDisplacementM": 0.000218,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -2096,18 +2074,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 206.35046335299074,
+        "INDICES": 206.35,
         "NORMAL": 188,
         "POSITION": 748,
         "TANGENT": 166,
         "TEXCOORD_0": 487,
         "_ZONE_ID": 45
       },
-      "clearanceLowerBoundM": 0.0027688435091627636,
+      "clearanceLowerBoundM": 0.002769,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 459408,
       "deformationMode": "zone",
-      "encodedBytes": 1840.3504633529908,
+      "encodedBytes": 1840.35,
       "hostShells": [
         "envelope-monocoque"
       ],
@@ -2117,7 +2095,7 @@
         0
       ],
       "logicalGroupId": "nose-flank-vermilion",
-      "minClearanceM": 0.003000000026077032,
+      "minClearanceM": 0.003,
       "name": "nose-flank-vermilion",
       "nodeName": "nose-flank-vermilion",
       "offsetM": 0.003,
@@ -2128,7 +2106,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00023115651691426852,
+      "quantizedMaxDisplacementM": 0.000231,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -2160,18 +2138,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 206.35046335299074,
+        "INDICES": 206.35,
         "NORMAL": 179,
         "POSITION": 748,
         "TANGENT": 172,
         "TEXCOORD_0": 487,
         "_ZONE_ID": 45
       },
-      "clearanceLowerBoundM": 0.002979599359050915,
+      "clearanceLowerBoundM": 0.00298,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 459408,
       "deformationMode": "zone",
-      "encodedBytes": 1837.3504633529908,
+      "encodedBytes": 1837.35,
       "hostShells": [
         "envelope-monocoque"
       ],
@@ -2181,7 +2159,7 @@
         0
       ],
       "logicalGroupId": "nose-flank-teal",
-      "minClearanceM": 0.0031999999191612005,
+      "minClearanceM": 0.0032,
       "name": "nose-flank-teal",
       "nodeName": "nose-flank-teal",
       "offsetM": 0.0032,
@@ -2192,7 +2170,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00022040056011028518,
+      "quantizedMaxDisplacementM": 0.00022,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -2224,18 +2202,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 51.587615838247686,
+        "INDICES": 51.588,
         "NORMAL": 78,
         "POSITION": 248,
         "TANGENT": 77,
         "TEXCOORD_0": 152,
         "_ZONE_ID": 37
       },
-      "clearanceLowerBoundM": 0.002583838943791774,
+      "clearanceLowerBoundM": 0.002584,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 456648,
       "deformationMode": "zone",
-      "encodedBytes": 643.5876158382476,
+      "encodedBytes": 643.588,
       "hostShells": [
         "envelope-monocoque"
       ],
@@ -2245,7 +2223,7 @@
         0
       ],
       "logicalGroupId": "nose-spear-vermilion",
-      "minClearanceM": 0.0026000000070780516,
+      "minClearanceM": 0.0026,
       "name": "nose-spear-vermilion",
       "nodeName": "nose-spear-vermilion",
       "offsetM": 0.0026,
@@ -2255,7 +2233,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.000016161063286277548,
+      "quantizedMaxDisplacementM": 0.000016,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -2287,18 +2265,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 171.95871946082562,
+        "INDICES": 171.959,
         "NORMAL": 172,
         "POSITION": 575,
         "TANGENT": 153,
         "TEXCOORD_0": 365,
         "_ZONE_ID": 41
       },
-      "clearanceLowerBoundM": 0.002400803634016753,
+      "clearanceLowerBoundM": 0.002401,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 458832,
       "deformationMode": "zone",
-      "encodedBytes": 1477.9587194608257,
+      "encodedBytes": 1477.959,
       "hostShells": [
         "envelope-monocoque"
       ],
@@ -2308,7 +2286,7 @@
         0
       ],
       "logicalGroupId": "nose-shoulder-vermilion",
-      "minClearanceM": 0.0026000000070780516,
+      "minClearanceM": 0.0026,
       "name": "nose-shoulder-vermilion",
       "nodeName": "nose-shoulder-vermilion",
       "offsetM": 0.0026,
@@ -2319,7 +2297,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00019919637306129847,
+      "quantizedMaxDisplacementM": 0.000199,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -2351,18 +2329,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 189.15459140690817,
+        "INDICES": 189.155,
         "NORMAL": 149,
         "POSITION": 613,
         "TANGENT": 79,
         "TEXCOORD_0": 405,
         "_ZONE_ID": 45
       },
-      "clearanceLowerBoundM": 0.0027010345246541913,
+      "clearanceLowerBoundM": 0.002701,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 459120,
       "deformationMode": "zone",
-      "encodedBytes": 1480.1545914069081,
+      "encodedBytes": 1480.155,
       "hostShells": [
         "envelope-monocoque"
       ],
@@ -2372,7 +2350,7 @@
         0
       ],
       "logicalGroupId": "nose-spear-teal",
-      "minClearanceM": 0.002899999963119626,
+      "minClearanceM": 0.0029,
       "name": "nose-spear-teal",
       "nodeName": "nose-spear-teal",
       "offsetM": 0.0029,
@@ -2383,7 +2361,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.0001989654384654348,
+      "quantizedMaxDisplacementM": 0.000199,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -2438,18 +2416,18 @@
       },
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 171.95871946082562,
+        "INDICES": 171.959,
         "NORMAL": 155,
         "POSITION": 478,
         "TANGENT": 157,
         "TEXCOORD_0": 292,
         "_ZONE_ID": 41
       },
-      "clearanceLowerBoundM": 0.003971195771313183,
+      "clearanceLowerBoundM": 0.003971,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 458184,
       "deformationMode": "zone",
-      "encodedBytes": 1294.9587194608257,
+      "encodedBytes": 1294.959,
       "hostShells": [
         "envelope-monocoque"
       ],
@@ -2459,7 +2437,7 @@
         0
       ],
       "logicalGroupId": "nose-decal-26",
-      "minClearanceM": 0.004000000189989805,
+      "minClearanceM": 0.004,
       "name": "nose-decal-26",
       "nodeName": "nose-decal-26",
       "offsetM": 0.004,
@@ -2469,7 +2447,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.000028804418676622015,
+      "quantizedMaxDisplacementM": 0.000029,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "BLEND",
@@ -2505,18 +2483,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 137.5669755686605,
+        "INDICES": 137.567,
         "NORMAL": 155,
         "POSITION": 555,
         "TANGENT": 139,
         "TEXCOORD_0": 294,
         "_ZONE_ID": 41
       },
-      "clearanceLowerBoundM": 0.0026821715235775274,
+      "clearanceLowerBoundM": 0.002682,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 458256,
       "deformationMode": "zone",
-      "encodedBytes": 1321.5669755686604,
+      "encodedBytes": 1321.567,
       "hostShells": [
         "sidepod-left",
         "sidepod-right"
@@ -2527,7 +2505,7 @@
         0
       ],
       "logicalGroupId": "sidepod-vermilion",
-      "minClearanceM": 0.00279999990016222,
+      "minClearanceM": 0.0028,
       "name": "sidepod-vermilion",
       "nodeName": "sidepod-vermilion",
       "offsetM": 0.0028,
@@ -2538,7 +2516,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00011782837658469261,
+      "quantizedMaxDisplacementM": 0.000118,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -2570,18 +2548,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 137.5669755686605,
+        "INDICES": 137.567,
         "NORMAL": 140,
         "POSITION": 549,
         "TANGENT": 141,
         "TEXCOORD_0": 294,
         "_ZONE_ID": 41
       },
-      "clearanceLowerBoundM": 0.0029761848710118475,
+      "clearanceLowerBoundM": 0.002976,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 458256,
       "deformationMode": "zone",
-      "encodedBytes": 1302.5669755686604,
+      "encodedBytes": 1302.567,
       "hostShells": [
         "sidepod-left",
         "sidepod-right"
@@ -2592,7 +2570,7 @@
         0
       ],
       "logicalGroupId": "sidepod-teal",
-      "minClearanceM": 0.003100000089034438,
+      "minClearanceM": 0.0031,
       "name": "sidepod-teal",
       "nodeName": "sidepod-teal",
       "offsetM": 0.0031,
@@ -2603,7 +2581,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00012381521802259072,
+      "quantizedMaxDisplacementM": 0.000124,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -2658,18 +2636,18 @@
       },
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 412.7009267059815,
+        "INDICES": 412.701,
         "NORMAL": 303,
         "POSITION": 1214,
         "TANGENT": 253,
         "TEXCOORD_0": 615,
         "_ZONE_ID": 49
       },
-      "clearanceLowerBoundM": 0.0038645346520966672,
+      "clearanceLowerBoundM": 0.003865,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 461520,
       "deformationMode": "zone",
-      "encodedBytes": 2846.7009267059816,
+      "encodedBytes": 2846.701,
       "hostShells": [
         "sidepod-left",
         "sidepod-right"
@@ -2680,7 +2658,7 @@
         0
       ],
       "logicalGroupId": "sidepod-decal",
-      "minClearanceM": 0.004000000189989805,
+      "minClearanceM": 0.004,
       "name": "sidepod-decal",
       "nodeName": "sidepod-decal",
       "offsetM": 0.004,
@@ -2691,7 +2669,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.0001354655378931378,
+      "quantizedMaxDisplacementM": 0.000135,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "BLEND",
@@ -2727,18 +2705,18 @@
       "atlasBinding": null,
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 60.18555181128897,
+        "INDICES": 60.186,
         "NORMAL": 133,
         "POSITION": 247,
         "TANGENT": 125,
         "TEXCOORD_0": 155,
         "_ZONE_ID": 37
       },
-      "clearanceLowerBoundM": 0.0031079829105308955,
+      "clearanceLowerBoundM": 0.003108,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 456888,
       "deformationMode": "zone",
-      "encodedBytes": 757.185551811289,
+      "encodedBytes": 757.186,
       "hostShells": [
         "envelope-engine-cover"
       ],
@@ -2748,7 +2726,7 @@
         0
       ],
       "logicalGroupId": "shark-fin-trim",
-      "minClearanceM": 0.0031999999191612005,
+      "minClearanceM": 0.0032,
       "name": "shark-fin-trim",
       "nodeName": "shark-fin-trim",
       "offsetM": 0.0032,
@@ -2758,7 +2736,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.000092017008630305,
+      "quantizedMaxDisplacementM": 0.000092,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "OPAQUE",
@@ -2813,18 +2791,18 @@
       },
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 103.17523167649537,
+        "INDICES": 103.175,
         "NORMAL": 127,
         "POSITION": 410,
         "TANGENT": 103,
         "TEXCOORD_0": 255,
         "_ZONE_ID": 41
       },
-      "clearanceLowerBoundM": 0.003469257224780102,
+      "clearanceLowerBoundM": 0.003469,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 457488,
       "deformationMode": "zone",
-      "encodedBytes": 1039.1752316764953,
+      "encodedBytes": 1039.175,
       "hostShells": [
         "envelope-engine-cover"
       ],
@@ -2834,7 +2812,7 @@
         0
       ],
       "logicalGroupId": "fin-decal-26",
-      "minClearanceM": 0.0035000001080334187,
+      "minClearanceM": 0.0035,
       "name": "fin-decal-26",
       "nodeName": "fin-decal-26",
       "offsetM": 0.0035,
@@ -2845,7 +2823,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.000030742883253316784,
+      "quantizedMaxDisplacementM": 0.000031,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "BLEND",
@@ -2904,18 +2882,18 @@
       },
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 77.38142375737152,
+        "INDICES": 77.381,
         "NORMAL": 73,
         "POSITION": 332,
         "TANGENT": 61,
         "TEXCOORD_0": 233,
         "_ZONE_ID": 37
       },
-      "clearanceLowerBoundM": 0.0035587282810148235,
+      "clearanceLowerBoundM": 0.003559,
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 457152,
       "deformationMode": "zone",
-      "encodedBytes": 813.3814237573715,
+      "encodedBytes": 813.381,
       "hostShells": [
         "envelope-monocoque"
       ],
@@ -2925,7 +2903,7 @@
         0
       ],
       "logicalGroupId": "fia-marshal-badges",
-      "minClearanceM": 0.003599999938160181,
+      "minClearanceM": 0.0036,
       "name": "fia-marshal-badges",
       "nodeName": "fia-marshal-badges",
       "offsetM": 0.0036,
@@ -2936,7 +2914,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00004127165714535733,
+      "quantizedMaxDisplacementM": 0.000041,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "BLEND",
@@ -2986,10 +2964,10 @@
         "rotationZRule": "baseAngle + aeroAngle * aeroScale",
         "worldFormula": "p_world = T([basePosition[0] + dRear, basePosition[1], basePosition[2]]) * Rz(baseAngle + aeroAngle * aeroScale) * diag(1, 1, rearSpanScale) * p_local"
       },
-      "analyticMaxVerticalOffsetErrorM": 1.006210107856037e-9,
+      "analyticMaxVerticalOffsetErrorM": 0,
       "analyticReadbackBuriedVertices": 0,
-      "analyticReadbackMaxVerticalOffsetErrorM": 0.0000481694373303484,
-      "analyticReadbackMinNormalClearanceM": 0.002681586074729692,
+      "analyticReadbackMaxVerticalOffsetErrorM": 0.000048,
+      "analyticReadbackMinNormalClearanceM": 0.002682,
       "analyticReadbackRayMisses": 0,
       "analyticReadbackSampleCount": 65,
       "analyticReadbackToleranceM": 0.001,
@@ -3033,7 +3011,7 @@
       },
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 103.17523167649537,
+        "INDICES": 103.175,
         "NORMAL": 107,
         "POSITION": 362,
         "TANGENT": 81,
@@ -3041,12 +3019,12 @@
         "_ZONE_ID": 41
       },
       "clearanceHost": "analytic-active-flap-underside",
-      "clearanceLowerBoundM": 0.0026482381644203196,
+      "clearanceLowerBoundM": 0.002648,
       "clearanceMethod": "analytic-active-flap-underside",
       "coordinateSpace": "rear-wing-flap2-local",
       "decodedBytes": 457368,
       "deformationMode": "rear-wing-flap2-local",
-      "encodedBytes": 922.1752316764954,
+      "encodedBytes": 922.175,
       "hostShells": [],
       "localPivot": [
         -2.248,
@@ -3054,7 +3032,7 @@
         0
       ],
       "logicalGroupId": "rear-wing-decal",
-      "minClearanceM": 0.0027273223308070128,
+      "minClearanceM": 0.002727,
       "name": "rear-wing-decal",
       "nodeName": "rear-wing-decal",
       "offsetM": 0.0028,
@@ -3064,7 +3042,7 @@
       ],
       "primitiveRole": "decalPatch",
       "quantizedBuriedVertices": 0,
-      "quantizedMaxDisplacementM": 0.00007908416638669333,
+      "quantizedMaxDisplacementM": 0.000079,
       "rayMisses": 0,
       "renderHints": {
         "alphaMode": "BLEND",
@@ -3099,13 +3077,13 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 309.5256950294861,
+        "INDICES": 309.526,
         "NORMAL": 441,
         "POSITION": 1012,
         "TANGENT": 98,
         "TEXCOORD_0": 720,
         "_ZONE_ID": 49,
-        "_ZONE_WEIGHT": 446
+        "_ZONE_WEIGHT": 471
       },
       "coordinateSpace": "unmapped-ref-source",
       "decodedBytes": 461856,
@@ -3123,7 +3101,7 @@
             "zone": "bridge"
           },
           "stayB": {
-            "refAbsZ": 0.3674762563184124,
+            "refAbsZ": 0.367476,
             "refX": -1.11,
             "refY": 0.34,
             "rule": "sign = p_ref.z < 0 ? -1 : 1; stayB = [mapBodyRearBridgeX(-1.110, dims), 0.340, sign * refAbsZ]",
@@ -3143,7 +3121,7 @@
         "weightComponentType": 5126,
         "weightSemantics": "w in [0, 1], exact along-axis fraction dot(p_ref - stayA_ref, T0) / len0; 0=stayA(bridge), 1=stayB(bodyRearBridge)"
       },
-      "encodedBytes": 3075.525695029486,
+      "encodedBytes": 3100.526,
       "localPivot": [
         0,
         0,
@@ -3159,12 +3137,12 @@
       "triangleCount": 288,
       "uvQuantization": {
         "offset": [
-          -8.433311462402344,
+          -8.433312,
           0
         ],
         "scale": [
-          16.866622924804688,
-          4.6490559577941895
+          16.866624,
+          4.649056
         ]
       },
       "vertexCount": 216,
@@ -3174,7 +3152,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 309.5256950294861,
+        "INDICES": 309.526,
         "NORMAL": 431,
         "POSITION": 1076,
         "TANGENT": 265,
@@ -3185,7 +3163,7 @@
       "decodedBytes": 460992,
       "deformationMode": "zone",
       "detailCount": 1,
-      "encodedBytes": 2794.525695029486,
+      "encodedBytes": 2794.526,
       "localPivot": [
         0,
         0,
@@ -3201,12 +3179,12 @@
       "triangleCount": 288,
       "uvQuantization": {
         "offset": [
-          -11.80720043182373,
+          -11.807201,
           0
         ],
         "scale": [
-          23.61440086364746,
-          11.041871070861816
+          23.614402,
+          11.041872
         ]
       },
       "vertexCount": 216,
@@ -3216,7 +3194,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 3546.6485888795282,
+        "INDICES": 3546.649,
         "NORMAL": 4099,
         "POSITION": 10654,
         "TANGENT": 4219,
@@ -3233,7 +3211,7 @@
       },
       "deformationMode": "zone",
       "detailCount": 22,
-      "encodedBytes": 32600.64858887953,
+      "encodedBytes": 32600.649,
       "localPivot": [
         0,
         0,
@@ -3249,12 +3227,12 @@
       "triangleCount": 3300,
       "uvQuantization": {
         "offset": [
-          -0.02401999942958355,
-          -0.0681999996304512
+          -0.02402,
+          -0.0682
         ],
         "scale": [
-          0.13602000288665295,
-          0.1363999992609024
+          0.136021,
+          0.1364
         ]
       },
       "vertexCount": 2486,
@@ -3264,7 +3242,7 @@
     {
       "buriedVertices": 0,
       "bytesByAttribute": {
-        "INDICES": 3224.2259898904804,
+        "INDICES": 3224.226,
         "NORMAL": 3625,
         "POSITION": 10350,
         "TANGENT": 3776,
@@ -3281,7 +3259,7 @@
       },
       "deformationMode": "zone",
       "detailCount": 20,
-      "encodedBytes": 30147.22598989048,
+      "encodedBytes": 30147.226,
       "localPivot": [
         0,
         0,
@@ -3297,12 +3275,12 @@
       "triangleCount": 3000,
       "uvQuantization": {
         "offset": [
-          -0.022419245913624763,
-          -0.050599999725818634
+          -0.02242,
+          -0.0506
         ],
         "scale": [
-          0.12241924740374088,
-          0.10119999945163727
+          0.122421,
+          0.1012
         ]
       },
       "vertexCount": 2260,
@@ -3316,18 +3294,18 @@
     "failures": [],
     "maxima": {
       "bargeboardFrontExcessM": 0,
-      "bargeboardMaxAbsZ": 0.972779393196106,
+      "bargeboardMaxAbsZ": 0.972779,
       "buriedVertices": 0,
       "decalRayMisses": 0,
       "floorStayMisses": 0,
       "floorWheelPenetrations": 0,
-      "frontWingMaxAbsZ": 0.9792640209197998,
+      "frontWingMaxAbsZ": 0.979264,
       "missingAttachments": 0,
       "quantizedDecalBuriedVertices": 0,
       "rayMisses": 0,
       "rearBodyGapMm": 0,
-      "rearFloorStaysMaxErrMm": 0.11166672497471916,
-      "rearWingDecalMaxErrMm": 0.0823425093336515,
+      "rearFloorStaysMaxErrMm": 0.111706,
+      "rearWingDecalMaxErrMm": 0.082343,
       "rearWingPylonOverlapMm": 0
     },
     "steeringAnglesDeg": [
@@ -3536,33 +3514,6 @@
           "width": 512,
           "x": 32,
           "y": 1472
-        },
-        {
-          "gutterPx": 16,
-          "height": 96,
-          "maxSafeMipLevel": 4,
-          "name": "padPlate",
-          "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createMaterials.padPlate",
-          "sourceHeight": 96,
-          "sourceWidth": 512,
-          "uvClamp": [
-            0.03173828125,
-            0.828369140625,
-            0.53076171875,
-            0.874755859375
-          ],
-          "uvSize": [
-            0.5,
-            0.046875
-          ],
-          "uvTopLeft": [
-            0.03125,
-            0.828125
-          ],
-          "uvTransform": "uv*uvSize+uvTopLeft",
-          "width": 512,
-          "x": 32,
-          "y": 1696
         }
       ],
       "width": 1024
@@ -3582,13 +3533,13 @@
       "createRadiatorCoreTexture"
     ],
     "notes": [
-      "v0.11.1 RO-P2-1: removed 5 unused legacy venue textures (asphalt, floor, floorGlow, shadow, baseGauge) in addition to v0.9.0 provingGround; 8 active scene sources (7 create*Texture + padPlate).",
+      "v0.12.1 G-P2-18: removed zero-consumer padPlate (createMaterials#padPlate) in addition to v0.11.1 RO-P2-1 removed legacy venue textures (asphalt, floor, floorGlow, shadow, baseGauge) and v0.9.0 provingGround; 7 active scene sources.",
       "20-car.js has 11 source functions. textMaterialSidepod produces byte-identical left/right decals that share one merged sidepod-26 atlas region.",
-      "The 19 active original source items map to 12 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs (14 KTX2 total)."
+      "The 18 active original source items map to 12 KTX2 outputs through one 7-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs (14 KTX2 total)."
     ],
-    "originalCount": 19,
+    "originalCount": 18,
     "outputTextureCount": 14,
-    "sceneSourceCount": 8,
+    "sceneSourceCount": 7,
     "sceneSources": [
       "createCarbonTexture",
       "createCarbonBumpTexture",
@@ -3596,11 +3547,10 @@
       "createRubberBumpTexture",
       "createBrakeRotorTexture",
       "createTyreSidewallTexture",
-      "createTyreSidewallSubTexture",
-      "createMaterials#padPlate"
+      "createTyreSidewallSubTexture"
     ]
   },
-  "sourceHash": "55e5587acc77365d2c7f31694cb076cee7e1bf0958ab3b5df85f4ad390447400",
+  "sourceHash": "db3673125ce6fb147e6bf3c79e2a7b280e8700b63fd2dab2c3f8299a24f7173a",
   "sourceStats": {
     "allPositiveVolume": true,
     "allWatertight": true,
@@ -3623,7 +3573,7 @@
       {
         "creaseVertexCount": 7131,
         "name": "envelope-monocoque",
-        "signedVolume": 0.5027895663051756,
+        "signedVolume": 0.50279,
         "sourceTriangleCount": 13248,
         "sourceVertexCount": 6770,
         "zone": "bodyRearBridge",
@@ -3632,7 +3582,7 @@
       {
         "creaseVertexCount": 4200,
         "name": "envelope-engine-cover",
-        "signedVolume": 0.20154599689208974,
+        "signedVolume": 0.201546,
         "sourceTriangleCount": 6840,
         "sourceVertexCount": 3572,
         "zone": "bodyRearBridge",
@@ -3641,7 +3591,7 @@
       {
         "creaseVertexCount": 674,
         "name": "envelope-gearbox",
-        "signedVolume": 0.042102542923330134,
+        "signedVolume": 0.042103,
         "sourceTriangleCount": 1216,
         "sourceVertexCount": 674,
         "zone": "gearbox",
@@ -3650,7 +3600,7 @@
       {
         "creaseVertexCount": 866,
         "name": "envelope-rear-carrier",
-        "signedVolume": 0.019783212223743536,
+        "signedVolume": 0.019783,
         "sourceTriangleCount": 1472,
         "sourceVertexCount": 802,
         "zone": "rear",
@@ -3659,7 +3609,7 @@
       {
         "creaseVertexCount": 3606,
         "name": "sidepod-right",
-        "signedVolume": 0.17907877769244973,
+        "signedVolume": 0.179079,
         "sourceTriangleCount": 6400,
         "sourceVertexCount": 3330,
         "zone": "bodyRearBridge",
@@ -3668,7 +3618,7 @@
       {
         "creaseVertexCount": 3606,
         "name": "sidepod-left",
-        "signedVolume": 0.17907877769244973,
+        "signedVolume": 0.179079,
         "sourceTriangleCount": 6400,
         "sourceVertexCount": 3330,
         "zone": "bodyRearBridge",
@@ -3677,7 +3627,7 @@
       {
         "creaseVertexCount": 6238,
         "name": "front-wing-static",
-        "signedVolume": 0.006721882203523033,
+        "signedVolume": 0.006722,
         "sourceTriangleCount": 10564,
         "sourceVertexCount": 5784,
         "zone": "frontSpan",
@@ -3686,7 +3636,7 @@
       {
         "creaseVertexCount": 3626,
         "name": "rear-wing-static",
-        "signedVolume": 0.008503860025376704,
+        "signedVolume": 0.008504,
         "sourceTriangleCount": 6204,
         "sourceVertexCount": 3336,
         "zone": "rearSpan",
@@ -3695,7 +3645,7 @@
       {
         "creaseVertexCount": 8507,
         "name": "floor-venturi",
-        "signedVolume": 0.09311282443648881,
+        "signedVolume": 0.093113,
         "sourceTriangleCount": 13628,
         "sourceVertexCount": 7368,
         "zone": "bridge",
@@ -3718,7 +3668,7 @@
         "label": "engine-cover-body",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.19739247781179212,
+        "signedVolume": 0.197392,
         "triangleCount": 6400,
         "vertexCount": 3330,
         "watertight": true
@@ -3731,7 +3681,7 @@
         "label": "shark-fin",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0041535190802973534,
+        "signedVolume": 0.004154,
         "triangleCount": 440,
         "vertexCount": 242,
         "watertight": true
@@ -3744,7 +3694,7 @@
         "label": "sidepod-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.17907877769244973,
+        "signedVolume": 0.179079,
         "triangleCount": 6400,
         "vertexCount": 3330,
         "watertight": true
@@ -3757,7 +3707,7 @@
         "label": "sidepod-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.17907877769244973,
+        "signedVolume": 0.179079,
         "triangleCount": 6400,
         "vertexCount": 3330,
         "watertight": true
@@ -3770,7 +3720,7 @@
         "label": "envelope-monocoque",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.5027895663051756,
+        "signedVolume": 0.50279,
         "triangleCount": 13248,
         "vertexCount": 6770,
         "watertight": true
@@ -3783,7 +3733,7 @@
         "label": "envelope-gearbox",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.042102542923330134,
+        "signedVolume": 0.042103,
         "triangleCount": 1216,
         "vertexCount": 674,
         "watertight": true
@@ -3796,7 +3746,7 @@
         "label": "envelope-rear-carrier",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.019783212223743536,
+        "signedVolume": 0.019783,
         "triangleCount": 1472,
         "vertexCount": 802,
         "watertight": true
@@ -3809,7 +3759,7 @@
         "label": "front-wing-mainplane",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0024177379468280405,
+        "signedVolume": 0.002418,
         "triangleCount": 2292,
         "vertexCount": 1204,
         "watertight": true
@@ -3822,7 +3772,7 @@
         "label": "fw-endplate-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0008445351293901573,
+        "signedVolume": 0.000845,
         "triangleCount": 1396,
         "vertexCount": 756,
         "watertight": true
@@ -3835,7 +3785,7 @@
         "label": "fw-endplate-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0008445351293901573,
+        "signedVolume": 0.000845,
         "triangleCount": 1396,
         "vertexCount": 756,
         "watertight": true
@@ -3848,7 +3798,7 @@
         "label": "fw-footplate-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.000980092890526647,
+        "signedVolume": 0.00098,
         "triangleCount": 1008,
         "vertexCount": 550,
         "watertight": true
@@ -3861,7 +3811,7 @@
         "label": "fw-footplate-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.000980092890526647,
+        "signedVolume": 0.00098,
         "triangleCount": 1008,
         "vertexCount": 550,
         "watertight": true
@@ -3874,7 +3824,7 @@
         "label": "fw-ofp-vane-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00005587266151884086,
+        "signedVolume": 0.000056,
         "triangleCount": 348,
         "vertexCount": 208,
         "watertight": true
@@ -3887,7 +3837,7 @@
         "label": "fw-ofp-vane-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00005587266151884086,
+        "signedVolume": 0.000056,
         "triangleCount": 348,
         "vertexCount": 208,
         "watertight": true
@@ -3900,7 +3850,7 @@
         "label": "fw-diveplane-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0002118887821602113,
+        "signedVolume": 0.000212,
         "triangleCount": 920,
         "vertexCount": 506,
         "watertight": true
@@ -3913,7 +3863,7 @@
         "label": "fw-diveplane-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0002118887821602113,
+        "signedVolume": 0.000212,
         "triangleCount": 920,
         "vertexCount": 506,
         "watertight": true
@@ -3926,7 +3876,7 @@
         "label": "fw-pylon-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00005968266475163752,
+        "signedVolume": 0.00006,
         "triangleCount": 464,
         "vertexCount": 270,
         "watertight": true
@@ -3939,7 +3889,7 @@
         "label": "fw-pylon-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00005968266475163752,
+        "signedVolume": 0.00006,
         "triangleCount": 464,
         "vertexCount": 270,
         "watertight": true
@@ -3952,7 +3902,7 @@
         "label": "rear-wing-mainplane",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0020965455916079376,
+        "signedVolume": 0.002097,
         "triangleCount": 2068,
         "vertexCount": 1092,
         "watertight": true
@@ -3965,7 +3915,7 @@
         "label": "rw-endplate-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0030073375386340494,
+        "signedVolume": 0.003007,
         "triangleCount": 1400,
         "vertexCount": 754,
         "watertight": true
@@ -3978,7 +3928,7 @@
         "label": "rw-endplate-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0030073375386340494,
+        "signedVolume": 0.003007,
         "triangleCount": 1400,
         "vertexCount": 754,
         "watertight": true
@@ -3991,7 +3941,7 @@
         "label": "rw-swan-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00019631967825032423,
+        "signedVolume": 0.000196,
         "triangleCount": 668,
         "vertexCount": 368,
         "watertight": true
@@ -4004,7 +3954,7 @@
         "label": "rw-swan-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00019631967825032423,
+        "signedVolume": 0.000196,
         "triangleCount": 668,
         "vertexCount": 368,
         "watertight": true
@@ -4017,7 +3967,7 @@
         "label": "floor-stepped-diffuser",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0796205855982322,
+        "signedVolume": 0.079621,
         "triangleCount": 6236,
         "vertexCount": 3240,
         "watertight": true
@@ -4030,7 +3980,7 @@
         "label": "floor-edge-wing-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0003519681513397799,
+        "signedVolume": 0.000352,
         "triangleCount": 900,
         "vertexCount": 488,
         "watertight": true
@@ -4043,7 +3993,7 @@
         "label": "floor-edge-wing-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0003519681513397799,
+        "signedVolume": 0.000352,
         "triangleCount": 900,
         "vertexCount": 488,
         "watertight": true
@@ -4056,7 +4006,7 @@
         "label": "floor-foot-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0052005578025867616,
+        "signedVolume": 0.005201,
         "triangleCount": 612,
         "vertexCount": 344,
         "watertight": true
@@ -4069,7 +4019,7 @@
         "label": "floor-foot-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.0052005578025867616,
+        "signedVolume": 0.005201,
         "triangleCount": 612,
         "vertexCount": 344,
         "watertight": true
@@ -4082,7 +4032,7 @@
         "label": "bargeboard-vane1-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00047128622166276433,
+        "signedVolume": 0.000471,
         "triangleCount": 608,
         "vertexCount": 342,
         "watertight": true
@@ -4095,7 +4045,7 @@
         "label": "bargeboard-vane2-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00037606922702155724,
+        "signedVolume": 0.000376,
         "triangleCount": 608,
         "vertexCount": 342,
         "watertight": true
@@ -4108,7 +4058,7 @@
         "label": "bargeboard-vane3-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00027897802914846,
+        "signedVolume": 0.000279,
         "triangleCount": 608,
         "vertexCount": 342,
         "watertight": true
@@ -4121,7 +4071,7 @@
         "label": "bargeboard-boom-right",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00006725998736907334,
+        "signedVolume": 0.000067,
         "triangleCount": 360,
         "vertexCount": 206,
         "watertight": true
@@ -4134,7 +4084,7 @@
         "label": "bargeboard-vane1-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00047128622166276433,
+        "signedVolume": 0.000471,
         "triangleCount": 608,
         "vertexCount": 342,
         "watertight": true
@@ -4147,7 +4097,7 @@
         "label": "bargeboard-vane2-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00037606922702155724,
+        "signedVolume": 0.000376,
         "triangleCount": 608,
         "vertexCount": 342,
         "watertight": true
@@ -4160,7 +4110,7 @@
         "label": "bargeboard-vane3-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00027897802914846,
+        "signedVolume": 0.000279,
         "triangleCount": 608,
         "vertexCount": 342,
         "watertight": true
@@ -4173,7 +4123,7 @@
         "label": "bargeboard-boom-left",
         "nonManifoldEdges": 0,
         "positiveVolume": true,
-        "signedVolume": 0.00006725998736907334,
+        "signedVolume": 0.000067,
         "triangleCount": 360,
         "vertexCount": 206,
         "watertight": true

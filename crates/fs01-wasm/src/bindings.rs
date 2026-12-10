@@ -5,7 +5,10 @@ use wasm_bindgen::{prelude::*, JsCast};
 
 use crate::{
     episode,
-    error::{checked_safe_u64, ApiError, ApiResult, PROTOCOL_VERSION},
+    error::{
+        checked_opt_step_hz, checked_safe_u32, checked_safe_u64, ApiError, ApiResult,
+        PROTOCOL_VERSION,
+    },
     frame::FRAME_PAIR_SCALAR_COUNT,
     sweep,
     telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT,
@@ -81,16 +84,17 @@ pub fn wasm_evaluate_feasibility_and_slices(request_json: &str) -> Result<String
 #[wasm_bindgen(js_name = compute_input_hash)]
 pub fn wasm_compute_input_hash(
     input_json: &str,
-    step_hz: Option<u32>,
+    step_hz: Option<f64>,
     seed: Option<f64>,
 ) -> Result<String, JsValue> {
+    let step_hz_u32 = checked_opt_step_hz(step_hz).map_err(error_value)?;
     let seed_u64 = match seed {
         Some(v) => checked_safe_u64(v, "seed").map_err(error_value)?,
         None => 0,
     };
     str_js(episode::compute_input_hash(
         input_json,
-        step_hz.unwrap_or(500),
+        step_hz_u32,
         seed_u64,
     ))
 }
@@ -103,30 +107,33 @@ pub fn wasm_create_episode_job(request_json: &str) -> Result<u32, JsValue> {
 #[wasm_bindgen(js_name = step_episode_job)]
 pub fn wasm_step_episode_job(
     job_id: u32,
-    chunk_samples: u32,
+    chunk_samples: f64,
     out_frames: Option<Float64Array>,
     out_telemetry: Option<Float64Array>,
 ) -> Result<String, JsValue> {
+    let chunk_samples_u32 = checked_safe_u32(chunk_samples, "chunkSamples").map_err(error_value)?;
     let frames_cap = out_frames
         .as_ref()
         .map_or(usize::MAX, |a| (a.length() as usize) / FRAME_PAIR_SCALAR_COUNT);
     let tel_cap = out_telemetry
         .as_ref()
         .map_or(usize::MAX, |a| (a.length() as usize) / TELEMETRY_SAMPLE_SCALAR_COUNT);
-    if out_frames.is_some() && frames_cap == 0 && chunk_samples > 0 {
+    if out_frames.is_some() && frames_cap == 0 && chunk_samples_u32 > 0 {
         return Err(invalid_view(
             "step_episode_job out_frames must hold at least 174 f64 slots",
         ));
     }
-    if out_telemetry.is_some() && tel_cap == 0 && chunk_samples > 0 {
+    if out_telemetry.is_some() && tel_cap == 0 && chunk_samples_u32 > 0 {
         return Err(invalid_view(
             "step_episode_job out_telemetry must hold at least 84 f64 slots",
         ));
     }
-    let effective = (chunk_samples as usize).min(frames_cap).min(tel_cap);
-    str_js(episode::step_episode_job_with(
+    let effective = (chunk_samples_u32 as usize).min(frames_cap).min(tel_cap);
+    str_js(episode::step_episode_job_selected(
         job_id,
         effective,
+        out_frames.is_some(),
+        out_telemetry.is_some(),
         |frames, telemetry| {
             if let Some(dst) = out_frames.as_ref() {
                 if !frames.is_empty() {
@@ -174,16 +181,17 @@ pub fn wasm_decode_replay_to_episode_bundle(
 #[wasm_bindgen(js_name = run_self_tests)]
 pub fn wasm_run_self_tests(
     input_json: &str,
-    step_hz: Option<u32>,
+    step_hz: Option<f64>,
     seed: Option<f64>,
 ) -> Result<String, JsValue> {
+    let step_hz_u32 = checked_opt_step_hz(step_hz).map_err(error_value)?;
     let seed_u64 = match seed {
         Some(v) => checked_safe_u64(v, "seed").map_err(error_value)?,
         None => 0,
     };
     str_js(episode::run_self_tests(
         input_json,
-        step_hz.unwrap_or(500),
+        step_hz_u32,
         seed_u64,
     ))
 }

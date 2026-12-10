@@ -22,7 +22,7 @@ import {
 import { TimelineTransportBar } from './TimelineTransportBar';
 import { createEscapeDismissHandler } from './TopInstrumentBar';
 import { jumpToParameterPath } from './param-metadata';
-import { resolveViolationJumpTargets, type ViolationJumpTarget } from './viewport-labels';
+import { formatViolationUnit, resolveViolationJumpTargets, type ViolationJumpTarget } from './viewport-labels';
 
 function clampPct(v: number): number {
   if (!Number.isFinite(v)) return 0;
@@ -145,7 +145,13 @@ export function RigStagePane() {
   });
 
   createEffect(() => {
-    if (!macroMenuOpen()) return;
+    if (store.workspaceMode() !== 'rig' && macroMenuOpen()) {
+      setMacroMenuOpen(false);
+    }
+  });
+
+  createEffect(() => {
+    if (!macroMenuOpen() || store.workspaceMode() !== 'rig') return;
     const syncMacroMaxHeight = () => {
       if (canvasAreaEl && canvasAreaEl.clientHeight > 0) {
         setMacroMaxHeightPx(Math.max(120, canvasAreaEl.clientHeight - 52));
@@ -649,7 +655,7 @@ export function RigStagePane() {
                         <div class="suspended-violation-main">
                           <span class="suspended-violation-msg">{violation.message}</span>
                           <span class="suspended-violation-margin mono">
-                            余量 {violation.margin.toFixed(2)} {violation.unit}
+                            余量 {violation.margin.toFixed(2)} {formatViolationUnit(violation.unit, violation.id)}
                           </span>
                         </div>
                         <Show when={targets.length > 0}>

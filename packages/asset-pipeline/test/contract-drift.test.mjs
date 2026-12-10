@@ -122,8 +122,8 @@ test('18 decals mean 17 conforming call sites plus one active rear-flap decal', 
   assert.match(code, /rwFlap2\.add\(rwBackDecal\)/);
 });
 
-test('all 19 active logical texture sources match SCENE_SOURCES and CAR_SOURCES (unused legacy venue textures removed)', () => {
-  assert.equal(SCENE_SOURCES.length, 8);
+test('all 18 active logical texture sources match SCENE_SOURCES and CAR_SOURCES (unused legacy venue textures and padPlate removed)', () => {
+  assert.equal(SCENE_SOURCES.length, 7);
   for (const removed of [
     'createProvingGroundTexture',
     'createAsphaltTexture',
@@ -131,19 +131,16 @@ test('all 19 active logical texture sources match SCENE_SOURCES and CAR_SOURCES 
     'createFloorGlowTexture',
     'createShadowTexture',
     'createBaseGaugeTexture',
+    'createMaterials#padPlate',
   ]) {
     assert.equal(SCENE_SOURCES.includes(removed), false, `${removed} must be removed from SCENE_SOURCES`);
   }
   assert.equal(CAR_SOURCES.length, 11);
-  assert.equal(SCENE_SOURCES.length + CAR_SOURCES.length, 19);
+  assert.equal(SCENE_SOURCES.length + CAR_SOURCES.length, 18);
   const sceneCode = stripJsComments(scene);
   const carCode = stripJsComments(car);
   for (const id of SCENE_SOURCES) {
-    if (id === 'createMaterials#padPlate') {
-      assert.ok(sceneCode.includes('TEX.padPlate'), 'missing TEX.padPlate in legacy-geometry/10-scene.js');
-    } else {
-      assert.match(sceneCode, new RegExp(`\\bfunction\\s+${id}\\s*\\(`), 'missing ' + id + ' in legacy-geometry/10-scene.js');
-    }
+    assert.match(sceneCode, new RegExp(`\\bfunction\\s+${id}\\s*\\(`), 'missing ' + id + ' in legacy-geometry/10-scene.js');
   }
   for (const id of CAR_SOURCES) {
     assert.match(carCode, new RegExp(`\\bfunction\\s+${id}\\s*\\(`), 'missing ' + id + ' in legacy-geometry/20-car.js');

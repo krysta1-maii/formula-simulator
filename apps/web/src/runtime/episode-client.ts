@@ -51,6 +51,7 @@ import {
 } from './desktop-host-bridge';
 import {
   compileProductionWasmModule,
+  formatWasmErrorMessage,
   getProductionBindings,
   type WasmBindings,
 } from './wasm/adapter';
@@ -141,15 +142,22 @@ function toEpisodeProtocolException(
 ): ProtocolException {
   if (error instanceof ProtocolException) return error;
   if (typeof error === 'object' && error !== null) {
-    const candidate = error as { code?: unknown; errorCode?: unknown; message?: unknown };
+    const candidate = error as { code?: unknown; errorCode?: unknown; message?: unknown; fatal?: unknown };
     const rawCode = typeof candidate.code === 'string'
       ? candidate.code
       : (typeof candidate.errorCode === 'string' ? candidate.errorCode : null);
+    const msg = formatWasmErrorMessage(error);
     if (rawCode && (PROTOCOL_ERROR_CODES as readonly string[]).includes(rawCode)) {
-      const msg = typeof candidate.message === 'string'
-        ? candidate.message
-        : (error instanceof Error ? error.message : String(error));
-      return new ProtocolException(rawCode as ProtocolErrorCode, msg, { cause: error });
+      return new ProtocolException(rawCode as ProtocolErrorCode, msg, {
+        ...(typeof candidate.fatal === 'boolean' ? { fatal: candidate.fatal } : {}),
+        cause: error,
+      });
+    }
+    if (typeof candidate.message === 'string' && candidate.message.length > 0) {
+      return new ProtocolException(fallbackCode, msg, {
+        ...(typeof candidate.fatal === 'boolean' ? { fatal: candidate.fatal } : {}),
+        cause: error,
+      });
     }
   }
   return asProtocolException(error, fallbackCode);
@@ -197,7 +205,10 @@ function createBrowserWorkerEndpoint(): WorkerEndpoint {
         queued = null;
         return;
       }
-      target.postMessage({ __fs01WasmModule: module });
+      try {
+        target.postMessage({ __fs01WasmModule: module });
+      } catch {
+      }
       const pending = queued;
       queued = null;
       if (pending) {
@@ -771,6 +782,7 @@ export async function evaluateFeasibilityWasm(
 
 export async function evaluateFeasibilityDesktop(
   request: FeasibilityEvalRequest,
+  timeoutMs?: number,
 ): Promise<FeasibilityReportV1> {
   const validated = validateFeasibilityEvalRequest(request);
   const bridge = getRuntimeDesktopHostBridge();
@@ -778,9 +790,11 @@ export async function evaluateFeasibilityDesktop(
     throw new ProtocolException('E_UNSUPPORTED', 'Tauri desktop IPC is unavailable');
   }
   try {
-    const raw = await bridge.invoke('fs01_evaluate_feasibility_and_slices', {
-      requestJson: JSON.stringify(validated),
-    });
+    const raw = await bridge.invoke(
+      'fs01_evaluate_feasibility_and_slices',
+      { requestJson: JSON.stringify(validated) },
+      timeoutMs !== undefined ? { timeoutMs } : undefined,
+    );
     return validateFeasibilityReport(raw);
   } catch (error) {
     throw toEpisodeProtocolException(error, 'E_IO');
@@ -796,7 +810,7 @@ export async function evaluateFeasibility(
     prefer === 'tauri'
     || (prefer === 'auto' && !options.bindings && !options.workerClient && isRuntimeDesktopHost())
   ) {
-    return evaluateFeasibilityDesktop(request);
+    return evaluateFeasibilityDesktop(request, options.timeoutMs);
   }
   if (
     prefer === 'worker'
@@ -810,6 +824,7 @@ export async function evaluateFeasibility(
 
 export async function solveEpisodeBundleDesktop(
   request: EpisodeSolveRequest,
+  timeoutMs?: number,
 ): Promise<EpisodeBundleV2> {
   const validated = validateEpisodeSolveRequest(request);
   const bridge = getRuntimeDesktopHostBridge();
@@ -818,9 +833,11 @@ export async function solveEpisodeBundleDesktop(
   }
   let raw: unknown;
   try {
-    raw = await bridge.invoke('fs01_solve_episode_bundle', {
-      requestJson: JSON.stringify(validated),
-    });
+    raw = await bridge.invoke(
+      'fs01_solve_episode_bundle',
+      { requestJson: JSON.stringify(validated) },
+      timeoutMs !== undefined ? { timeoutMs } : undefined,
+    );
   } catch (error) {
     throw toEpisodeProtocolException(error, 'E_IO');
   }
@@ -846,7 +863,12 @@ export async function solveEpisodeBundleWasm(
   const wasm = bindings ?? await getProductionBindings();
   const isDynamic = hasActiveExcitation(validated.excitation);
   const chunkSamples = validated.chunkSamples ?? 64;
-  const jobId = wasm.create_episode_job(JSON.stringify(validated));
+  let jobId: number;
+  try {
+    jobId = wasm.create_episode_job(JSON.stringify(validated));
+  } catch (error) {
+    throw toEpisodeProtocolException(error, 'E_INTERNAL');
+  }
   let consumed = false;
   try {
     let done = false;
@@ -897,6 +919,8 @@ export async function solveEpisodeBundleWasm(
     consumed = true;
     const raw = wasm.finish_episode_job(jobId);
     return decodeEpisodeBundle(raw.slice().buffer);
+  } catch (error) {
+    throw toEpisodeProtocolException(error, 'E_INTERNAL');
   } finally {
     if (!consumed) {
       try {
@@ -917,7 +941,7 @@ export async function solveEpisodeBundle(
     || (prefer === 'auto' && !options.bindings && !options.workerClient && isRuntimeDesktopHost())
   ) {
     const started = performance.now();
-    const bundle = await solveEpisodeBundleDesktop(request);
+    const bundle = await solveEpisodeBundleDesktop(request, options.timeoutMs);
     const anyDiverged = bundle.tracks.some((t) => t.divergedAtSample !== null);
     return {
       episodeEpoch: bundle.episodeEpoch,
@@ -957,11 +981,16 @@ export async function decodeEpisodeReplayWasm(
   const started = performance.now();
   const rawBytes = await decodeReplayContainerBytes(validated.data);
   const wasm = bindings ?? await getProductionBindings();
-  const fs02 = wasm.decode_replay_to_episode_bundle(
-    rawBytes,
-    validated.episodeEpoch,
-    validated.fileName ?? null,
-  );
+  let fs02: Uint8Array;
+  try {
+    fs02 = wasm.decode_replay_to_episode_bundle(
+      rawBytes,
+      validated.episodeEpoch,
+      validated.fileName ?? null,
+    );
+  } catch (error) {
+    throw toEpisodeProtocolException(error, 'E_REPLAY_INCOMPATIBLE');
+  }
   const bundle = decodeEpisodeBundle(fs02.slice().buffer);
   const anyDiverged = bundle.tracks.some((t) => t.divergedAtSample !== null);
   return {
@@ -978,17 +1007,22 @@ export async function exportEpisodeReplayWasm(
 ): Promise<ReplayExportResult> {
   const validated = validateEpisodeExportReplayRequest(request);
   const wasm = bindings ?? await getProductionBindings();
-  const rawBytes = wasm.export_episode_replay(
-    JSON.stringify({
-      input: validated.input,
-      stepHz: validated.stepHz,
-      seed: validated.seed,
-      format: 'fs01replay',
-      compression: 'none',
-      appVersion: validated.appVersion ?? '0.12.0',
-      createdAt: validated.createdAt ?? new Date().toISOString(),
-    }),
-  );
+  let rawBytes: Uint8Array;
+  try {
+    rawBytes = wasm.export_episode_replay(
+      JSON.stringify({
+        input: validated.input,
+        stepHz: validated.stepHz,
+        seed: validated.seed,
+        format: 'fs01replay',
+        compression: 'none',
+        appVersion: validated.appVersion ?? '0.12.0',
+        createdAt: validated.createdAt ?? new Date().toISOString(),
+      }),
+    );
+  } catch (error) {
+    throw toEpisodeProtocolException(error, 'E_INTERNAL');
+  }
   assertReplayWithinUncompressedLimit(rawBytes);
 
   if (validated.format === 'csv') {

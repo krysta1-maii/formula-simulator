@@ -13,6 +13,7 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, State};
 
+use crate::episode_host::{HostTaskGuard, HostTaskRegistry, RegisterTaskOutcome};
 use crate::error::DesktopError;
 use crate::file_io::{
     resolve_save_path, write_file_atomic_with, FileSaveResponse, SaveFormat,
@@ -23,13 +24,63 @@ pub const SWEEP_FRAME_FINAL_RESULT: u8 = 0x02;
 pub const SWEEP_FINAL_FRAME_VERSION: u16 = 2;
 
 const MAX_ACTIVE_SWEEPS: usize = 1;
+const MAX_PRE_CANCELLED_SWEEPS: usize = 64;
 const MAX_RETAINED_RESULTS: usize = 4;
 const CELL_BATCH_FLUSH_SIZE: usize = 16;
 
-#[derive(Default)]
 pub struct SweepHostState {
-    active: Mutex<HashMap<String, CancellationToken>>,
+    registry: HostTaskRegistry<String, ()>,
+    tokens: Mutex<HashMap<String, (u64, CancellationToken)>>,
     retained: Mutex<RetainedSweepStore>,
+}
+
+impl Default for SweepHostState {
+    fn default() -> Self {
+        Self {
+            registry: HostTaskRegistry::new(MAX_PRE_CANCELLED_SWEEPS, Some(MAX_ACTIVE_SWEEPS)),
+            tokens: Mutex::new(HashMap::new()),
+            retained: Mutex::new(RetainedSweepStore::default()),
+        }
+    }
+}
+
+pub enum SweepBeginOutcome<'a> {
+    Acquired(SweepTaskGuard<'a>),
+    PreCancelled,
+}
+
+pub struct SweepTaskGuard<'a> {
+    state: &'a SweepHostState,
+    run_id: String,
+    guard: HostTaskGuard<'a, String, ()>,
+    cancel_token: CancellationToken,
+}
+
+impl SweepTaskGuard<'_> {
+    pub fn cancel_token(&self) -> &CancellationToken {
+        &self.cancel_token
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.guard.is_cancelled() || self.cancel_token.is_cancelled()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.guard.generation()
+    }
+}
+
+impl Drop for SweepTaskGuard<'_> {
+    fn drop(&mut self) {
+        let generation = self.guard.generation();
+        let mut tokens = self.state.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        if tokens
+            .get(&self.run_id)
+            .is_some_and(|(gen_id, _)| *gen_id == generation)
+        {
+            tokens.remove(&self.run_id);
+        }
+    }
 }
 
 #[derive(Default)]
@@ -59,24 +110,66 @@ impl RetainedSweepStore {
 }
 
 impl SweepHostState {
-    pub fn cancel(&self, run_id: &str) -> bool {
-        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(token) = guard.get(run_id) {
-            token.cancel();
-            true
-        } else {
-            false
+    pub fn begin_sweep(&self, run_id: &str) -> Result<SweepBeginOutcome<'_>, DesktopError> {
+        match self.registry.begin_task(run_id.to_owned(), None) {
+            RegisterTaskOutcome::Acquired(guard) => {
+                let cancel_token = CancellationToken::new();
+                let generation = guard.generation();
+                {
+                    let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+                    tokens.insert(run_id.to_owned(), (generation, cancel_token.clone()));
+                }
+                if guard.is_cancelled() {
+                    cancel_token.cancel();
+                }
+                Ok(SweepBeginOutcome::Acquired(SweepTaskGuard {
+                    state: self,
+                    run_id: run_id.to_owned(),
+                    guard,
+                    cancel_token,
+                }))
+            }
+            RegisterTaskOutcome::Cancelled => Ok(SweepBeginOutcome::PreCancelled),
+            RegisterTaskOutcome::CapacityExceeded => Err(DesktopError::busy(format!(
+                "another native sweep run is already active; cancel it before starting `{run_id}`"
+            ))),
         }
     }
 
-    pub fn cancel_all(&self) -> usize {
-        let guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        let mut count = 0;
-        for token in guard.values() {
+    pub fn cancel(&self, run_id: &str) -> bool {
+        let was_active = self.registry.cancel_task(run_id.to_owned(), None);
+        let tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some((_, token)) = tokens.get(run_id) {
             token.cancel();
-            count += 1;
+        }
+        was_active
+    }
+
+    pub fn cancel_all(&self) -> usize {
+        let count = self.registry.cancel_all();
+        let tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, token) in tokens.values() {
+            token.cancel();
         }
         count
+    }
+
+    pub fn reset_session(&self) -> usize {
+        let count = self.registry.reset_session();
+        let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        for (_, token) in tokens.values() {
+            token.cancel();
+        }
+        tokens.clear();
+        count
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.registry.active_count()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.registry.generation()
     }
 
     pub fn release(&self, run_id: &str) -> bool {
@@ -107,32 +200,6 @@ impl SweepHostState {
     pub fn store_retained(&self, run_id: String, result: SweepResult) {
         let mut guard = self.retained.lock().unwrap_or_else(|e| e.into_inner());
         guard.insert(run_id, result);
-    }
-
-    pub fn register_active(
-        &self,
-        run_id: &str,
-        token: CancellationToken,
-    ) -> Result<(), DesktopError> {
-        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.contains_key(run_id) {
-            return Err(DesktopError::busy(format!(
-                "sweep run `{run_id}` is already running"
-            )));
-        }
-        if guard.len() >= MAX_ACTIVE_SWEEPS {
-            let existing = guard.keys().next().map(String::as_str).unwrap_or("unknown");
-            return Err(DesktopError::busy(format!(
-                "another native sweep run `{existing}` is already running; cancel it before starting `{run_id}`"
-            )));
-        }
-        guard.insert(run_id.to_owned(), token);
-        Ok(())
-    }
-
-    pub fn finish_active(&self, run_id: &str) {
-        let mut guard = self.active.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(run_id);
     }
 }
 
@@ -300,8 +367,8 @@ pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, Deskto
     Ok(out)
 }
 
-struct BatchingBinarySink {
-    channel: Channel<InvokeResponseBody>,
+struct BatchingBinarySink<F: Fn(Vec<u8>) + Send + Sync> {
+    emit: F,
     total_count: usize,
     metric_count: usize,
     pending: Mutex<BatchBuffer>,
@@ -309,65 +376,164 @@ struct BatchingBinarySink {
 
 struct BatchBuffer {
     cells: Vec<SweepCellEvent>,
-    completed_count: usize,
+    received_cells: usize,
+    max_progress_count: usize,
+    last_sent_completed: usize,
+    outbound: VecDeque<Vec<u8>>,
+    draining: bool,
 }
 
-impl BatchingBinarySink {
-    fn new(
-        channel: Channel<InvokeResponseBody>,
-        total_count: usize,
-        metric_count: usize,
-    ) -> Self {
+struct DrainGuard<'a> {
+    pending: &'a Mutex<BatchBuffer>,
+    finished: bool,
+}
+
+impl Drop for DrainGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            guard.draining = false;
+        }
+    }
+}
+
+impl<F: Fn(Vec<u8>) + Send + Sync> BatchingBinarySink<F> {
+    fn new(emit: F, total_count: usize, metric_count: usize) -> Self {
         Self {
-            channel,
+            emit,
             total_count,
             metric_count,
             pending: Mutex::new(BatchBuffer {
                 cells: Vec::with_capacity(CELL_BATCH_FLUSH_SIZE),
-                completed_count: 0,
+                received_cells: 0,
+                max_progress_count: 0,
+                last_sent_completed: 0,
+                outbound: VecDeque::new(),
+                draining: false,
             }),
         }
     }
 
-    fn flush(&self) {
-        let batch = {
-            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            if guard.cells.is_empty() {
-                return;
-            }
-            let cells = core::mem::take(&mut guard.cells);
-            (cells, guard.completed_count)
+    fn enqueue_locked(&self, guard: &mut BatchBuffer) -> bool {
+        if guard.cells.is_empty() {
+            return false;
+        }
+        let cells = core::mem::take(&mut guard.cells);
+        let completed = guard
+            .received_cells
+            .max(guard.max_progress_count)
+            .max(guard.last_sent_completed)
+            .min(self.total_count);
+        guard.last_sent_completed = completed;
+        let frame = encode_cell_batch_frame(&cells, completed, self.total_count, self.metric_count);
+        guard.outbound.push_back(frame);
+        if !guard.draining {
+            guard.draining = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn drain_outbound(&self) {
+        let mut drain_guard = DrainGuard {
+            pending: &self.pending,
+            finished: false,
         };
-        let frame = encode_cell_batch_frame(&batch.0, batch.1, self.total_count, self.metric_count);
-        let _ = self.channel.send(InvokeResponseBody::Raw(frame));
+        loop {
+            let next_frame = {
+                let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(frame) = guard.outbound.pop_front() {
+                    Some(frame)
+                } else {
+                    guard.draining = false;
+                    drain_guard.finished = true;
+                    None
+                }
+            };
+            match next_frame {
+                Some(frame) => (self.emit)(frame),
+                None => break,
+            }
+        }
+    }
+
+    fn flush(&self) {
+        let should_drain = {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let enqueued_drain = self.enqueue_locked(&mut guard);
+            if enqueued_drain {
+                true
+            } else if !guard.draining && !guard.outbound.is_empty() {
+                guard.draining = true;
+                true
+            } else {
+                false
+            }
+        };
+        if should_drain {
+            self.drain_outbound();
+        }
     }
 }
 
-impl SweepEventSink for BatchingBinarySink {
+impl<F: Fn(Vec<u8>) + Send + Sync> SweepEventSink for BatchingBinarySink<F> {
     fn on_progress(&self, event: SweepProgressEvent) {
         let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        if event.completed_count > guard.completed_count {
-            guard.completed_count = event.completed_count;
+        if event.completed_count > guard.max_progress_count {
+            guard.max_progress_count = event.completed_count;
         }
     }
 
     fn on_cell(&self, event: SweepCellEvent) {
-        let to_send = {
+        let should_drain = {
             let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            guard.received_cells += 1;
             guard.cells.push(event);
-            guard.completed_count = guard.completed_count.max(guard.cells.len());
             if guard.cells.len() >= CELL_BATCH_FLUSH_SIZE {
-                let cells = core::mem::take(&mut guard.cells);
-                Some((cells, guard.completed_count))
+                self.enqueue_locked(&mut guard)
             } else {
-                None
+                false
             }
         };
-        if let Some((cells, completed)) = to_send {
-            let frame =
-                encode_cell_batch_frame(&cells, completed, self.total_count, self.metric_count);
-            let _ = self.channel.send(InvokeResponseBody::Raw(frame));
+        if should_drain {
+            self.drain_outbound();
         }
+    }
+}
+
+fn build_empty_sweep_result(
+    run_id: String,
+    request: &SweepRequest,
+    grid: SweepGrid,
+    status: SweepRunStatus,
+    error: Option<fs01_physics::sweep::ProtocolError>,
+) -> SweepResult {
+    let total_cells = grid.len();
+    let cell_status_code: u16 = match status {
+        SweepRunStatus::Cancelled => 5,
+        _ => 4,
+    };
+    SweepResult {
+        run_id,
+        status,
+        axes: grid.axes,
+        metrics: request
+            .metrics
+            .iter()
+            .map(|&metric| fs01_physics::sweep::SweepMetricSeries {
+                metric,
+                values: vec![f64::NAN; total_cells],
+            })
+            .collect(),
+        cell_status: vec![cell_status_code; total_cells],
+        cell_trim: vec![fs01_physics::sweep::SweepTrimCell::pending(); total_cells],
+        input_hash: grid.input_hash,
+        sweep_request_hash: grid.sweep_request_hash,
+        step_hz: request.step_hz,
+        seed: request.seed,
+        completed_count: 0,
+        error,
     }
 }
 
@@ -398,15 +564,48 @@ pub fn fs01_sweep_start(
         backend: "tauri-hybrid-rayon",
     };
 
-    let cancel_token = CancellationToken::new();
-    state.register_active(&run_id, cancel_token.clone())?;
-
+    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), DesktopError>>(1);
     let state_clone = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        let sink = BatchingBinarySink::new(on_event.clone(), total_cells, metric_count);
+        let task_guard = match state_clone.begin_sweep(&run_id) {
+            Ok(SweepBeginOutcome::Acquired(guard)) => {
+                let _ = ready_tx.send(Ok(()));
+                guard
+            }
+            Ok(SweepBeginOutcome::PreCancelled) => {
+                let _ = ready_tx.send(Ok(()));
+                let cancelled = build_empty_sweep_result(
+                    run_id.clone(),
+                    &request,
+                    grid,
+                    SweepRunStatus::Cancelled,
+                    None,
+                );
+                let final_frame = encode_final_result_frame(&cancelled);
+                state_clone.store_retained(run_id, cancelled);
+                if let Ok(bytes) = final_frame {
+                    let _ = on_event.send(InvokeResponseBody::Raw(bytes));
+                }
+                return;
+            }
+            Err(err) => {
+                let _ = ready_tx.send(Err(err));
+                return;
+            }
+        };
+
+        let cancel_token = task_guard.cancel_token().clone();
+        let sink_channel = on_event.clone();
+        let sink = BatchingBinarySink::new(
+            move |frame| {
+                let _ = sink_channel.send(InvokeResponseBody::Raw(frame));
+            },
+            total_cells,
+            metric_count,
+        );
         let run_res = run_native_with_sink(&request, &cancel_token, &sink);
         sink.flush();
-        state_clone.finish_active(&run_id);
+        drop(task_guard);
 
         match run_res {
             Ok(result) => {
@@ -417,27 +616,13 @@ pub fn fs01_sweep_start(
                 }
             }
             Err(err) => {
-                let empty = SweepResult {
-                    run_id: run_id.clone(),
-                    status: SweepRunStatus::Failed,
-                    axes: grid.axes,
-                    metrics: request
-                        .metrics
-                        .iter()
-                        .map(|&metric| fs01_physics::sweep::SweepMetricSeries {
-                            metric,
-                            values: vec![f64::NAN; total_cells],
-                        })
-                        .collect(),
-                    cell_status: vec![4; total_cells],
-                    cell_trim: vec![fs01_physics::sweep::SweepTrimCell::pending(); total_cells],
-                    input_hash: grid.input_hash,
-                    sweep_request_hash: grid.sweep_request_hash,
-                    step_hz: request.step_hz,
-                    seed: request.seed,
-                    completed_count: 0,
-                    error: Some(err),
-                };
+                let empty = build_empty_sweep_result(
+                    run_id,
+                    &request,
+                    grid,
+                    SweepRunStatus::Failed,
+                    Some(err),
+                );
                 if let Ok(bytes) = encode_final_result_frame(&empty) {
                     let _ = on_event.send(InvokeResponseBody::Raw(bytes));
                 }
@@ -445,7 +630,13 @@ pub fn fs01_sweep_start(
         }
     });
 
-    Ok(ack)
+    match ready_rx.recv() {
+        Ok(Ok(())) => Ok(ack),
+        Ok(Err(err)) => Err(err),
+        Err(_) => Err(DesktopError::internal(
+            "sweep worker terminated before registering active task",
+        )),
+    }
 }
 
 #[tauri::command]
@@ -630,30 +821,134 @@ mod tests {
     }
 
     #[test]
-    fn register_active_limits_concurrency_to_one_and_cancel_all_cancels_active() {
+    fn begin_sweep_enforces_concurrency_pre_cancel_raii_drop_and_session_reset() {
         let state = SweepHostState::default();
-        let token1 = CancellationToken::new();
-        let token2 = CancellationToken::new();
 
-        assert!(state.register_active("run-1", token1.clone()).is_ok());
+        assert!(!state.cancel("pre-cancelled-run"));
+        assert!(matches!(
+            state.begin_sweep("pre-cancelled-run").expect("pre-cancel outcome"),
+            SweepBeginOutcome::PreCancelled
+        ));
+        assert_eq!(state.active_count(), 0);
 
-        let dup_err = state
-            .register_active("run-1", CancellationToken::new())
-            .expect_err("duplicate run_id must be rejected");
+        let guard1 = match state.begin_sweep("run-1").expect("run-1 starts") {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel for run-1"),
+        };
+        assert_eq!(state.active_count(), 1);
+
+        let dup_err = match state.begin_sweep("run-1") {
+            Err(err) => err,
+            Ok(_) => panic!("duplicate run_id must be rejected"),
+        };
         assert_eq!(dup_err.code, "E_BUSY");
 
-        let concurrent_err = state
-            .register_active("run-2", token2.clone())
-            .expect_err("second concurrent sweep must be rejected");
+        let concurrent_err = match state.begin_sweep("run-2") {
+            Err(err) => err,
+            Ok(_) => panic!("second concurrent sweep must be rejected"),
+        };
         assert_eq!(concurrent_err.code, "E_BUSY");
 
-        assert!(!token1.is_cancelled());
+        assert!(!guard1.is_cancelled());
         assert_eq!(state.cancel_all(), 1);
-        assert!(token1.is_cancelled());
+        assert!(guard1.is_cancelled());
+        assert!(guard1.cancel_token().is_cancelled());
 
-        state.finish_active("run-1");
-        assert!(state.register_active("run-2", token2).is_ok());
-        assert_eq!(state.cancel_all(), 1);
+        drop(guard1);
+        assert_eq!(state.active_count(), 0);
+
+        let guard2 = match state.begin_sweep("run-2").expect("run-2 starts after drop") {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel for run-2"),
+        };
+        let gen_before = state.generation();
+        assert_eq!(state.reset_session(), 1);
+        assert!(guard2.is_cancelled());
+        assert_eq!(state.active_count(), 0);
+        assert_eq!(state.generation(), gen_before + 1);
+
+        let guard3 = match state.begin_sweep("run-2").expect("same id allowed after reset") {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel after reset"),
+        };
+        assert_eq!(state.active_count(), 1);
+        drop(guard2);
+        assert_eq!(state.active_count(), 1);
+        drop(guard3);
+        assert_eq!(state.active_count(), 0);
+
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = match state.begin_sweep("run-panic").expect("acquire") {
+                SweepBeginOutcome::Acquired(g) => g,
+                SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+            };
+            assert_eq!(state.active_count(), 1);
+            panic!("simulated sweep panic");
+        }));
+        assert!(panic_res.is_err());
+        assert_eq!(state.active_count(), 0);
+    }
+
+    #[test]
+    fn batching_sink_serializes_frames_monotonically_without_off_by_one() {
+        let total = 64_usize;
+        let emitted = Arc::new(Mutex::new(Vec::<Vec<u8>>::new()));
+        let emitted_clone = Arc::clone(&emitted);
+        let sink = Arc::new(BatchingBinarySink::new(
+            move |frame| {
+                emitted_clone
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .push(frame);
+            },
+            total,
+            2,
+        ));
+
+        let mut handles = Vec::new();
+        for worker in 0..4_usize {
+            let sink_ref = Arc::clone(&sink);
+            handles.push(std::thread::spawn(move || {
+                for local in 0..16_usize {
+                    let idx = worker * 16 + local;
+                    sink_ref.on_cell(SweepCellEvent {
+                        run_id: String::from("ordered-sweep"),
+                        cell_index: idx,
+                        metrics: vec![idx as f64, (idx * 2) as f64],
+                        status: 0,
+                    });
+                    sink_ref.on_progress(SweepProgressEvent {
+                        run_id: String::from("ordered-sweep"),
+                        completed_count: idx + 1,
+                        total,
+                        last_cell_index: Some(idx),
+                    });
+                }
+            }));
+        }
+        for handle in handles {
+            handle.join().expect("worker join");
+        }
+        sink.flush();
+
+        let frames = emitted.lock().unwrap_or_else(|e| e.into_inner());
+        assert!(!frames.is_empty());
+        let mut prev_completed = 0_usize;
+        let mut cumulative_cells = 0_usize;
+        for frame in frames.iter() {
+            assert_eq!(frame[0], SWEEP_FRAME_CELL_BATCH);
+            let cell_count = u16::from_le_bytes(frame[2..4].try_into().unwrap()) as usize;
+            let completed = u32::from_le_bytes(frame[4..8].try_into().unwrap()) as usize;
+            let frame_total = u32::from_le_bytes(frame[8..12].try_into().unwrap()) as usize;
+            assert_eq!(frame_total, total);
+            cumulative_cells += cell_count;
+            assert!(completed >= prev_completed);
+            assert!(completed >= cumulative_cells);
+            assert!(completed <= total);
+            prev_completed = completed;
+        }
+        assert_eq!(cumulative_cells, total);
+        assert_eq!(prev_completed, total);
     }
 
     #[test]

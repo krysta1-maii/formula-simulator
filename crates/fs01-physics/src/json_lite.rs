@@ -163,11 +163,6 @@ pub fn obj_get_mut<'a>(obj: &'a mut [(String, JVal)], key: &str) -> Option<&'a m
     obj.iter_mut().find(|(k, _)| k == key).map(|(_, v)| v)
 }
 
-#[must_use]
-pub fn obj_contains_key(obj: &[(String, JVal)], key: &str) -> bool {
-    obj.iter().any(|(k, _)| k == key)
-}
-
 pub fn obj_insert(obj: &mut Vec<(String, JVal)>, key: impl Into<String>, value: JVal) {
     let key = key.into();
     if let Some((_, slot)) = obj.iter_mut().find(|(k, _)| k == &key) {
@@ -175,18 +170,6 @@ pub fn obj_insert(obj: &mut Vec<(String, JVal)>, key: impl Into<String>, value: 
     } else {
         obj.push((key, value));
     }
-}
-
-pub fn obj_extend(dst: &mut Vec<(String, JVal)>, src: &[(String, JVal)]) {
-    for (k, v) in src {
-        obj_insert(dst, k.clone(), v.clone());
-    }
-}
-
-pub fn obj_remove(obj: &mut Vec<(String, JVal)>, key: &str) -> Option<JVal> {
-    obj.iter()
-        .position(|(k, _)| k == key)
-        .map(|idx| obj.remove(idx).1)
 }
 
 #[must_use]
@@ -944,28 +927,6 @@ pub fn from_serde_value(value: &serde_json::Value) -> JVal {
                 .map(|(k, v)| (k.clone(), from_serde_value(v)))
                 .collect(),
         ),
-    }
-}
-
-#[cfg(feature = "std")]
-#[must_use]
-pub fn to_serde_value(value: &JVal) -> serde_json::Value {
-    match value {
-        JVal::Null => serde_json::Value::Null,
-        JVal::Bool(b) => serde_json::Value::Bool(*b),
-        JVal::Int(i) => serde_json::Value::Number(serde_json::Number::from(*i)),
-        JVal::Uint(u) => serde_json::Value::Number(serde_json::Number::from(*u)),
-        JVal::Num(n) => serde_json::Number::from_f64(*n)
-            .map_or(serde_json::Value::Null, serde_json::Value::Number),
-        JVal::Str(s) => serde_json::Value::String(s.clone()),
-        JVal::Arr(a) => serde_json::Value::Array(a.iter().map(to_serde_value).collect()),
-        JVal::Obj(o) => {
-            let mut map = serde_json::Map::with_capacity(o.len());
-            for (k, v) in o {
-                map.insert(k.clone(), to_serde_value(v));
-            }
-            serde_json::Value::Object(map)
-        }
     }
 }
 

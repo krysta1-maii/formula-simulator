@@ -1,4 +1,6 @@
 import {
+  SWEEP_METRIC_CATALOG as PROTOCOL_SWEEP_METRIC_CATALOG,
+  SWEEP_METRIC_IDS,
   type BoundaryConditionV1,
   type CurveKeyframeV1,
   type CurveSegmentV1,
@@ -9,7 +11,7 @@ import {
   type SweepMetric,
 } from '@fs01/protocol';
 import { SETUP_NUMERIC_RANGES, type SetupNumericKey } from '../machines/envelope';
-import type { CarpetCellMetrics, CarpetMetricDef, CarpetMetricId } from '../ports/viewport';
+import type { CarpetMetricDef, CarpetMetricId } from '../ports/viewport';
 
 export type { SetupNumericKey as NumericSetupKey };
 
@@ -57,138 +59,10 @@ export interface SweepManeuverPreset {
   readonly buildScenario: () => SweepManeuverScenario;
 }
 
-export const ALL_SWEEP_METRICS: readonly SweepMetric[] = Object.freeze([
-  'cplvN',
-  'minGapMm',
-  'minRideHeightMm',
-  'bottomMs',
-  'liftMs',
-  'brakeDistM',
-  'peakDecelG',
-  'peakLatG',
-  'maxLatG',
-  'yawDelayMs',
-  'steadyUndersteerDeg',
-  'settlingTimeS',
-] as const);
-
-function makeMetricDef(spec: {
-  id: CarpetMetricId;
-  label: string;
-  shortLabel: string;
-  unit: string;
-  precision: number;
-  lowerIsBetter: boolean | null;
-}): CarpetMetricDef {
-  const key = spec.id;
-  return Object.freeze({
-    ...spec,
-    extract: (metrics: CarpetCellMetrics): number => {
-      const v = metrics[key];
-      return typeof v === 'number' && Number.isFinite(v) ? v : Number.NaN;
-    },
-  });
-}
+export const ALL_SWEEP_METRICS: readonly SweepMetric[] = SWEEP_METRIC_IDS;
 
 export const SWEEP_METRIC_CATALOG: Readonly<Record<CarpetMetricId, CarpetMetricDef>> =
-  Object.freeze({
-    cplvN: makeMetricDef({
-      id: 'cplvN',
-      label: 'CPLV 轮载波动',
-      shortLabel: 'CPLV',
-      unit: 'N',
-      precision: 1,
-      lowerIsBetter: true,
-    }),
-    minGapMm: makeMetricDef({
-      id: 'minGapMm',
-      label: '最小行程余量',
-      shortLabel: 'Min Gap',
-      unit: 'mm',
-      precision: 1,
-      lowerIsBetter: false,
-    }),
-    minRideHeightMm: makeMetricDef({
-      id: 'minRideHeightMm',
-      label: '最低离地间隙',
-      shortLabel: 'Min RH',
-      unit: 'mm',
-      precision: 1,
-      lowerIsBetter: false,
-    }),
-    bottomMs: makeMetricDef({
-      id: 'bottomMs',
-      label: '触底时长',
-      shortLabel: 'Bottom',
-      unit: 'ms',
-      precision: 0,
-      lowerIsBetter: true,
-    }),
-    liftMs: makeMetricDef({
-      id: 'liftMs',
-      label: '悬空卸载时长',
-      shortLabel: 'Lift',
-      unit: 'ms',
-      precision: 0,
-      lowerIsBetter: true,
-    }),
-    brakeDistM: makeMetricDef({
-      id: 'brakeDistM',
-      label: '制动距离',
-      shortLabel: 'Brake Dist',
-      unit: 'm',
-      precision: 2,
-      lowerIsBetter: true,
-    }),
-    peakDecelG: makeMetricDef({
-      id: 'peakDecelG',
-      label: '峰值减速度',
-      shortLabel: 'Peak Decel',
-      unit: 'G',
-      precision: 2,
-      lowerIsBetter: false,
-    }),
-    peakLatG: makeMetricDef({
-      id: 'peakLatG',
-      label: '峰值侧向 G',
-      shortLabel: 'Peak Lat G',
-      unit: 'G',
-      precision: 2,
-      lowerIsBetter: false,
-    }),
-    maxLatG: makeMetricDef({
-      id: 'maxLatG',
-      label: '稳态极限侧向 G',
-      shortLabel: 'Max Lat G',
-      unit: 'G',
-      precision: 2,
-      lowerIsBetter: false,
-    }),
-    yawDelayMs: makeMetricDef({
-      id: 'yawDelayMs',
-      label: '横摆响应延迟',
-      shortLabel: 'Yaw Delay',
-      unit: 'ms',
-      precision: 1,
-      lowerIsBetter: true,
-    }),
-    steadyUndersteerDeg: makeMetricDef({
-      id: 'steadyUndersteerDeg',
-      label: '稳态不足转向 Δα',
-      shortLabel: 'Understeer',
-      unit: '°',
-      precision: 2,
-      lowerIsBetter: null,
-    }),
-    settlingTimeS: makeMetricDef({
-      id: 'settlingTimeS',
-      label: '稳态收敛耗时',
-      shortLabel: 'Settle',
-      unit: 's',
-      precision: 2,
-      lowerIsBetter: true,
-    }),
-  });
+  PROTOCOL_SWEEP_METRIC_CATALOG;
 
 export const SWEEP_GRID_PRESETS: readonly SweepGridPreset[] = Object.freeze([
   { id: '16x16', nx: 16, ny: 16, label: '16 × 16 (256)' },

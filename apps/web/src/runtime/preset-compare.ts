@@ -19,6 +19,7 @@ import {
 } from './desktop-host-bridge';
 import {
   compileProductionWasmModule,
+  formatWasmErrorMessage,
   getProductionBindings,
   type WasmBindings,
 } from './wasm/adapter';
@@ -32,15 +33,22 @@ function toCompareProtocolException(
 ): ProtocolException {
   if (error instanceof ProtocolException) return error;
   if (typeof error === 'object' && error !== null) {
-    const candidate = error as { code?: unknown; errorCode?: unknown; message?: unknown };
+    const candidate = error as { code?: unknown; errorCode?: unknown; message?: unknown; fatal?: unknown };
     const rawCode = typeof candidate.code === 'string'
       ? candidate.code
       : (typeof candidate.errorCode === 'string' ? candidate.errorCode : null);
+    const msg = formatWasmErrorMessage(error);
     if (rawCode && (PROTOCOL_ERROR_CODES as readonly string[]).includes(rawCode)) {
-      const msg = typeof candidate.message === 'string'
-        ? candidate.message
-        : (error instanceof Error ? error.message : String(error));
-      return new ProtocolException(rawCode as ProtocolErrorCode, msg, { cause: error });
+      return new ProtocolException(rawCode as ProtocolErrorCode, msg, {
+        ...(typeof candidate.fatal === 'boolean' ? { fatal: candidate.fatal } : {}),
+        cause: error,
+      });
+    }
+    if (typeof candidate.message === 'string' && candidate.message.length > 0) {
+      return new ProtocolException(fallbackCode, msg, {
+        ...(typeof candidate.fatal === 'boolean' ? { fatal: candidate.fatal } : {}),
+        cause: error,
+      });
     }
   }
   return asProtocolException(error, fallbackCode);
@@ -300,6 +308,7 @@ export function createPresetCompareWorkerClient(
       buffer?: unknown;
       error?: unknown;
       errorCode?: unknown;
+      errorFatal?: unknown;
     } | null;
     if (!data || typeof data !== 'object' || typeof data.__fs01PresetCompareId !== 'string') {
       if (!attachedViaEvents && prevOnMessage) {
@@ -317,7 +326,13 @@ export function createPresetCompareWorkerClient(
         && (PROTOCOL_ERROR_CODES as readonly string[]).includes(data.errorCode)
         ? (data.errorCode as ProtocolErrorCode)
         : 'E_INTERNAL';
-      entry.reject(new ProtocolException(rawCode, data.error));
+      entry.reject(new ProtocolException(rawCode, data.error, {
+        ...(typeof data.errorFatal === 'boolean' ? { fatal: data.errorFatal } : {}),
+      }));
+      return;
+    }
+    if (data.error !== undefined && data.error !== null) {
+      entry.reject(toCompareProtocolException(data.error, 'E_INTERNAL'));
       return;
     }
     if (data.buffer instanceof ArrayBuffer || data.buffer instanceof Uint8Array) {
@@ -432,7 +447,10 @@ export function createPresetCompareWorkerClient(
             queuedMessages = null;
             return;
           }
-          target.postMessage({ __fs01WasmModule: module });
+          try {
+            target.postMessage({ __fs01WasmModule: module });
+          } catch {
+          }
           const pendingMsgs = queuedMessages;
           queuedMessages = null;
           if (pendingMsgs) {
@@ -551,6 +569,7 @@ export async function runPresetComparisonWasm(
 
 export async function runPresetComparisonDesktop(
   request: PresetCompareRequest,
+  timeoutMs?: number,
 ): Promise<PresetCompareResult> {
   const bridge = getRuntimeDesktopHostBridge();
   if (!bridge || !bridge.isDesktopHost()) {
@@ -558,9 +577,11 @@ export async function runPresetComparisonDesktop(
   }
   let raw: unknown;
   try {
-    raw = await bridge.invoke('fs01_run_preset_comparison', {
-      requestJson: JSON.stringify(request),
-    });
+    raw = await bridge.invoke(
+      'fs01_run_preset_comparison',
+      { requestJson: JSON.stringify(request) },
+      timeoutMs !== undefined ? { timeoutMs } : undefined,
+    );
   } catch (error) {
     throw toCompareProtocolException(error, 'E_IO');
   }
@@ -582,7 +603,7 @@ export async function runPresetComparison(
     prefer === 'tauri'
     || (prefer === 'auto' && !options.bindings && !options.worker && !options.workerFactory && isTauriDesktopRuntime())
   ) {
-    return runPresetComparisonDesktop(request);
+    return runPresetComparisonDesktop(request, options.timeoutMs);
   }
   if (
     prefer === 'worker'

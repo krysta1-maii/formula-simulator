@@ -18,16 +18,6 @@ import {
   migratePaneSplitPreferences,
   savePaneSplitPreferences,
 } from '../src/ui/hooks/pane-split';
-import {
-  LAYOUT_OSC_DOCK_HEIGHT_DEFAULT,
-  LAYOUT_OSC_DOCK_HEIGHT_RANGE,
-  LAYOUT_PANEL_WIDTH_DEFAULT,
-  LAYOUT_PANEL_WIDTH_RANGE,
-  clampOscDockHeight,
-  clampPanelWidth,
-  computeResizedOscDockHeight,
-  computeResizedPanelWidth,
-} from '../src/ui/hooks/resize-drag';
 
 class MemoryStorage implements StorageLike {
   readonly data = new Map<string, string>();
@@ -41,46 +31,6 @@ class ThrowingStorage implements StorageLike {
   setItem(): void { throw new Error('storage write blocked'); }
   removeItem(): void { throw new Error('storage remove blocked'); }
 }
-
-describe('resize-drag 面板宽度与高度钳制边界', () => {
-  it('clampPanelWidth 与 computeResizedPanelWidth 严格守住 [260, 420] 边界与方向', () => {
-    expect(LAYOUT_PANEL_WIDTH_DEFAULT).toBe(300);
-    expect(LAYOUT_PANEL_WIDTH_RANGE).toEqual([260, 420]);
-
-    expect(clampPanelWidth(120)).toBe(260);
-    expect(clampPanelWidth(260)).toBe(260);
-    expect(clampPanelWidth(332.6)).toBe(333);
-    expect(clampPanelWidth(420)).toBe(420);
-    expect(clampPanelWidth(640)).toBe(420);
-    expect(clampPanelWidth(Number.NaN)).toBe(300);
-    expect(clampPanelWidth(Number.POSITIVE_INFINITY)).toBe(300);
-
-    expect(computeResizedPanelWidth(300, 310, 370, 'left-panel')).toBe(360);
-    expect(computeResizedPanelWidth(300, 310, 600, 'left-panel')).toBe(420);
-    expect(computeResizedPanelWidth(300, 310, 100, 'left-panel')).toBe(260);
-
-    expect(computeResizedPanelWidth(300, 1130, 1070, 'right-panel')).toBe(360);
-    expect(computeResizedPanelWidth(300, 1130, 800, 'right-panel')).toBe(420);
-    expect(computeResizedPanelWidth(300, 1130, 1300, 'right-panel')).toBe(260);
-  });
-
-  it('clampOscDockHeight 与 computeResizedOscDockHeight 严格守住 [160, 420] 边界与方向', () => {
-    expect(LAYOUT_OSC_DOCK_HEIGHT_DEFAULT).toBe(220);
-    expect(LAYOUT_OSC_DOCK_HEIGHT_RANGE).toEqual([160, 420]);
-
-    expect(clampOscDockHeight(80)).toBe(160);
-    expect(clampOscDockHeight(160)).toBe(160);
-    expect(clampOscDockHeight(284.4)).toBe(284);
-    expect(clampOscDockHeight(420)).toBe(420);
-    expect(clampOscDockHeight(700)).toBe(420);
-    expect(clampOscDockHeight(Number.NaN)).toBe(220);
-    expect(clampOscDockHeight(Number.NEGATIVE_INFINITY)).toBe(220);
-
-    expect(computeResizedOscDockHeight(220, 650, 570)).toBe(300);
-    expect(computeResizedOscDockHeight(220, 650, 200)).toBe(420);
-    expect(computeResizedOscDockHeight(220, 650, 820)).toBe(160);
-  });
-});
 
 describe('三分区（3D 台架 / 调校与激励 / 示波器）拖拽比例与收纳状态持久化', () => {
   it('clampPaneSplitPct 守住范围、保留一位小数并回退非有限值', () => {

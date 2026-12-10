@@ -25,9 +25,10 @@ import {
   toPosix,
 } from './common.mjs';
 import { benchmarkMeshopt, parseGlb } from './binary.mjs';
-import { SPECIAL_ZONE_IDS } from './deformation.mjs';
-import { readEnvironment } from './environment-baker.mjs';
+import { REAR_WING_FLAP2_META, SPECIAL_ZONE_IDS } from './deformation.mjs';
+import { SH9_FIXED_POINT_SCALE, readEnvironment } from './environment-baker.mjs';
 import { CROSS_AXIS_UV_TOLERANCE, MAX_TANGENT_NORMAL_DOT } from './mesh-baker.mjs';
+import { ATLAS_LAYOUT, CAR_SOURCES, SCENE_SOURCES } from './raster.mjs';
 
 const DEGENERATE_TRIANGLE_AREA2_EPS = 1e-12;
 const LINEAR_TEXTURE_NAMES = new Set(['carbonNormal', 'carbonPbr', 'carbonBump', 'rubberBump']);
@@ -47,6 +48,18 @@ const REQUIRED_UASTC_TEXTURES = new Set([
   'carbonBump',
   'rubberBump',
 ]);
+const EXPECTED_TEXTURE_NAMES = REQUIRED_UASTC_TEXTURES;
+const TILING_TEXTURE_NAMES = new Set([
+  'carbon',
+  'carbonBump',
+  'rubber',
+  'rubberBump',
+  'radiatorCore',
+  'carbonNormal',
+  'carbonPbr',
+]);
+const EXPECTED_ATLAS_REGION_NAMES = Object.freeze(ATLAS_LAYOUT.map(([name]) => name));
+const EXPECTED_ENV_FACE_ORDER = Object.freeze(['+X', '+Y', '+Z', '-X', '-Y', '-Z']);
 const REMOVED_LEGACY_SCENE_SOURCES = Object.freeze([
   'createProvingGroundTexture',
   'createAsphaltTexture',
@@ -54,6 +67,7 @@ const REMOVED_LEGACY_SCENE_SOURCES = Object.freeze([
   'createFloorGlowTexture',
   'createShadowTexture',
   'createBaseGaugeTexture',
+  'createMaterials#padPlate',
 ]);
 const REMOVED_LEGACY_TEXTURES = Object.freeze([
   'provingGround',
@@ -62,6 +76,7 @@ const REMOVED_LEGACY_TEXTURES = Object.freeze([
   'floorGlow',
   'shadow',
   'baseGauge',
+  'padPlate',
 ]);
 const GPU_FORMAT_BLOCK_BYTES = Object.freeze({
   BC1: 8,
@@ -605,6 +620,51 @@ async function verifyGeometry(path, manifest) {
   return stats;
 }
 
+function halfToFloat(half) {
+  const sign = (half & 0x8000) ? -1 : 1;
+  const exponent = (half >>> 10) & 0x1f;
+  const fraction = half & 0x3ff;
+  if (exponent === 0) return sign * 2 ** -14 * (fraction / 1024);
+  if (exponent === 31) return fraction ? Number.NaN : sign * Number.POSITIVE_INFINITY;
+  return sign * 2 ** (exponent - 15) * (1 + fraction / 1024);
+}
+
+function assertVecClose(actual, expected, tolerance, message) {
+  assert.ok(Array.isArray(actual) && actual.length === expected.length, message + ': invalid vector length');
+  for (let i = 0; i < expected.length; i += 1) {
+    assert.ok(
+      typeof actual[i] === 'number' && Number.isFinite(actual[i]) && Math.abs(actual[i] - expected[i]) <= tolerance,
+      `${message}[${i}]: got ${actual[i]}, expected ${expected[i]} (±${tolerance})`,
+    );
+  }
+}
+
+function assertFlapNodeTrs(flapNode, expectedMeta) {
+  assert.ok(flapNode, 'rear-wing-flap2 node missing from GLB');
+  assert.equal(flapNode.matrix, undefined, 'rear-wing-flap2 must use explicit TRS rather than raw matrix');
+  assertVecClose(flapNode.translation, expectedMeta.basePosition, 1e-6, 'rear-wing-flap2 translation');
+  const rot = flapNode.rotation;
+  assert.ok(Array.isArray(rot) && rot.length === 4, 'rear-wing-flap2 rotation quaternion is required');
+  for (const c of rot) {
+    assert.ok(typeof c === 'number' && Number.isFinite(c), 'rear-wing-flap2 rotation has non-finite component');
+  }
+  const qNorm = Math.hypot(rot[0], rot[1], rot[2], rot[3]);
+  assert.ok(Math.abs(qNorm - 1) <= 1e-5, `rear-wing-flap2 rotation must be unit quaternion (norm=${qNorm})`);
+  const expectedQuat = [0, 0, Math.sin(expectedMeta.baseAngle * 0.5), Math.cos(expectedMeta.baseAngle * 0.5)];
+  const dotVal = rot[0] * expectedQuat[0] + rot[1] * expectedQuat[1] + rot[2] * expectedQuat[2] + rot[3] * expectedQuat[3];
+  const sign = dotVal < 0 ? -1 : 1;
+  assert.ok(Math.abs(dotVal) >= 1 - 1e-6, `rear-wing-flap2 rotation angle mismatch (|dot|=${Math.abs(dotVal)})`);
+  for (let i = 0; i < 4; i += 1) {
+    assert.ok(
+      Math.abs(rot[i] * sign - expectedQuat[i]) <= 1e-5,
+      `rear-wing-flap2 rotation[${i}] drift: got ${rot[i]}, expected ${expectedQuat[i]}`,
+    );
+  }
+  if (flapNode.scale !== undefined) {
+    assertVecClose(flapNode.scale, [1, 1, 1], 1e-6, 'rear-wing-flap2 scale');
+  }
+}
+
 function mipDimensions(width, height, levels) {
   return Array.from({ length: levels }, (_, level) => ({
     width: Math.max(1, width >> level),
@@ -641,13 +701,21 @@ function verifyTexture(path, record) {
   assert.equal(record.isNormalMap, Boolean(record.encoder?.normalMap), record.url + ': isNormalMap mismatches encoder.normalMap');
 
   assert.ok(record.sampler && typeof record.sampler === 'object', record.url + ': sampler metadata is required');
-  if (record.sampler.repeat !== null) {
+  if (TILING_TEXTURE_NAMES.has(record.name)) {
+    assert.ok(
+      Array.isArray(record.sampler.repeat)
+        && record.sampler.repeat.length === 2
+        && record.sampler.repeat.every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0),
+      record.url + ': tiling texture must declare positive 2D sampler.repeat',
+    );
     assert.equal(record.sampler.wrapS, 'repeat', record.url + ': repeating texture must use wrapS=repeat');
     assert.equal(record.sampler.wrapT, 'repeat', record.url + ': repeating texture must use wrapT=repeat');
   } else if (record.name === 'torsionStripe') {
+    assert.equal(record.sampler.repeat, null, record.url + ': torsionStripe must use sampler.repeat=null');
     assert.equal(record.sampler.wrapS, 'repeat', record.url + ': torsionStripe wraps circumferentially (wrapS=repeat)');
     assert.equal(record.sampler.wrapT, 'clamp-to-edge', record.url + ': torsionStripe must use wrapT=clamp-to-edge');
   } else {
+    assert.equal(record.sampler.repeat, null, record.url + ': non-tiling texture must use sampler.repeat=null');
     assert.equal(record.sampler.wrapS, 'clamp-to-edge', record.url + ': non-repeating texture must use wrapS=clamp-to-edge');
     assert.equal(record.sampler.wrapT, 'clamp-to-edge', record.url + ': non-repeating texture must use wrapT=clamp-to-edge');
   }
@@ -671,6 +739,19 @@ function verifyTexture(path, record) {
   if (record.name === 'carbonPbr') {
     assert.equal(record.pbrEncoding, 'gltf-roughness-g-metallic-b-anisotropy-r', 'carbonPbr pbrEncoding mismatch');
     assert.deepEqual(record.channels, { r: 'anisotropy', g: 'roughness', b: 'metallic', a: 'unused' });
+  }
+  if (record.name === 'decalAtlas') {
+    assert.ok(record.atlas && typeof record.atlas === 'object', 'decalAtlas artifact must declare atlas metadata');
+    assert.equal(record.atlas.width, record.textureDimensions.width, 'decalAtlas atlas.width mismatch');
+    assert.equal(record.atlas.height, record.textureDimensions.height, 'decalAtlas atlas.height mismatch');
+    assert.ok(record.atlas.gutterPx >= 16, 'decalAtlas gutterPx must be >= 16');
+    assert.equal(record.atlas.maxSafeMipLevel, 4, 'decalAtlas maxSafeMipLevel must be 4');
+    assert.equal(record.atlas.regions?.length, EXPECTED_ATLAS_REGION_NAMES.length, 'decalAtlas artifact must have 7 active regions');
+    assert.equal(
+      record.atlas.regions.some((r) => r.name === 'padPlate'),
+      false,
+      'zero-consumer padPlate must be absent from decalAtlas artifact regions',
+    );
   }
 
   const expectedFormats = record.codec === 'UASTC'
@@ -757,13 +838,19 @@ async function verifyEnvironment(path, record) {
   assert.deepEqual(header.textureDimensions, { width: 1536, height: 2048 });
   assert.equal(header.mipLevels, 12);
   assert.equal(header.layout, 'three-r149-cubeuv-full-texture-bottom-up');
+  assert.deepEqual(header.faceOrder, [...EXPECTED_ENV_FACE_ORDER], 'environment faceOrder must be +X/+Y/+Z/-X/-Y/-Z');
   assert.equal(header.cubeUV.byteLength, record.cubeUvBytes);
   assert.equal(header.sphericalHarmonics.byteLength, record.sphericalHarmonicsBytes);
   assert.equal(header.sphericalHarmonics.quantity, 'radiance', 'environment SH9 must declare quantity=radiance');
+  assert.equal(header.sphericalHarmonics.fixedPointScale, SH9_FIXED_POINT_SCALE, 'environment SH9 fixedPointScale mismatch');
   assert.equal(header.wireProtocol?.magic, 'FS01ENV1', 'environment wireProtocol.magic must be FS01ENV1');
   assert.equal(header.wireProtocol?.dataAlignment, 4, 'environment wireProtocol.dataAlignment must be 4');
   assert.equal(header.webgpuConsumer?.isPMREMTexture, true, 'environment webgpuConsumer must set isPMREMTexture=true');
   assert.equal(header.webgpuConsumer?.forbidPMREMNode, true, 'environment webgpuConsumer must set forbidPMREMNode=true');
+  assert.equal(header.webgpuConsumer?.flipY, false, 'environment webgpuConsumer must set flipY=false');
+  assert.equal(header.webgpuConsumer?.orientation, 'world-y-up', 'environment webgpuConsumer must set orientation=world-y-up');
+  assert.equal(header.webgpuConsumer?.samplingMode, 'tsl-textureCubeUV-world-dir', 'environment webgpuConsumer samplingMode mismatch');
+  assert.equal(record.webgpuConsumer?.orientation, 'world-y-up', 'manifest environment webgpuConsumer must set orientation=world-y-up');
   assert.equal(record.cubeUvBytes, 1536 * 2048 * 4 * 2);
   assert.equal(record.sphericalHarmonicsBytes, 108);
   assert.equal(data.byteLength, record.cubeUvBytes + record.sphericalHarmonicsBytes);
@@ -787,16 +874,66 @@ async function verifyEnvironment(path, record) {
   }
   assert.ok(hasHdr, 'environment CubeUV must contain HDR values > 1.0');
 
+  const cubeSize = 512;
+  const envWidth = 1536;
+  const faceMeanLuminance = (face) => {
+    const col = face % 3;
+    const row = Math.floor(face / 3);
+    let sum = 0;
+    for (let y = 0; y < cubeSize; y += 1) {
+      for (let x = 0; x < cubeSize; x += 1) {
+        const off = ((row * cubeSize + y) * envWidth + col * cubeSize + x) * 8;
+        const r = halfToFloat(data.readUInt16LE(off));
+        const g = halfToFloat(data.readUInt16LE(off + 2));
+        const b = halfToFloat(data.readUInt16LE(off + 4));
+        sum += (r + g + b) / 3;
+      }
+    }
+    return sum / (cubeSize * cubeSize);
+  };
+  const posYMean = faceMeanLuminance(1);
+  const negYMean = faceMeanLuminance(4);
+  assert.ok(posYMean > 0.7, `environment +Y ceiling mean luminance too low (${posYMean})`);
+  assert.ok(negYMean < 0.2, `environment -Y floor mean luminance too high (${negYMean})`);
+  assert.ok(posYMean > negYMean * 5, `environment orientation inverted: +Y (${posYMean}) must exceed 5x -Y (${negYMean})`);
+  const halfCube = cubeSize / 2;
+  const zenithOff = (halfCube * envWidth + (cubeSize + halfCube)) * 8;
+  const nadirOff = ((cubeSize + halfCube) * envWidth + (cubeSize + halfCube)) * 8;
+  const zenithLum = (
+    halfToFloat(data.readUInt16LE(zenithOff))
+    + halfToFloat(data.readUInt16LE(zenithOff + 2))
+    + halfToFloat(data.readUInt16LE(zenithOff + 4))
+  ) / 3;
+  const nadirLum = (
+    halfToFloat(data.readUInt16LE(nadirOff))
+    + halfToFloat(data.readUInt16LE(nadirOff + 2))
+    + halfToFloat(data.readUInt16LE(nadirOff + 4))
+  ) / 3;
+  assert.ok(zenithLum > 1.0, `environment +Y zenith must be HDR ceiling lightbox (got ${zenithLum})`);
+  assert.ok(nadirLum < 0.25, `environment -Y nadir must be dark studio floor (got ${nadirLum})`);
+
   let shMaxAbs = 0;
   const shDc = [];
+  const shY10 = [];
   for (let i = 0; i < 27; i += 1) {
     const value = data.readFloatLE(record.cubeUvBytes + i * 4);
     assert.ok(Number.isFinite(value), `environment SH9 coefficient ${i} is non-finite`);
+    const scaled = value * SH9_FIXED_POINT_SCALE;
+    assert.equal(
+      Math.abs(scaled - Math.round(scaled)),
+      0,
+      `environment SH9 coefficient ${i} (${value}) is not quantized to 1/${SH9_FIXED_POINT_SCALE}`,
+    );
     shMaxAbs = Math.max(shMaxAbs, Math.abs(value));
     if (i < 3) shDc.push(value);
+    else if (i < 6) shY10.push(value);
   }
   assert.ok(shMaxAbs > 0, 'environment SH9 coefficients must be non-zero');
   assert.ok(shDc[0] > 0 && shDc[1] > 0 && shDc[2] > 0, 'environment SH9 DC radiance must be positive');
+  assert.ok(
+    shY10[0] > 0 && shY10[1] > 0 && shY10[2] > 0,
+    'environment SH9 Y10 (+Y) radiance must be positive for world-y-up orientation',
+  );
 
   return {
     uncompressedBytes: nodeDecoded.byteLength,
@@ -806,6 +943,8 @@ async function verifyEnvironment(path, record) {
     cubeUvBytes: record.cubeUvBytes,
     sphericalHarmonicsBytes: record.sphericalHarmonicsBytes,
     hasHdr,
+    posYMean,
+    negYMean,
     shMaxAbs,
   };
 }
@@ -877,11 +1016,11 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
   assert.equal(manifest.sourceHash, computeSourceHash(), 'assets are stale relative to current pipeline sources');
   assertToolVersions(manifest.toolVersions, 'manifest');
 
-  assert.equal(manifest.sourceCoverage?.sceneSourceCount, 8);
-  assert.equal(manifest.sourceCoverage?.carSourceCount, 11);
-  assert.equal(manifest.sourceCoverage?.originalCount, 19);
-  assert.equal(manifest.sourceCoverage?.sceneSources?.length, 8);
-  assert.equal(manifest.sourceCoverage?.carSources?.length, 11);
+  assert.equal(manifest.sourceCoverage?.sceneSourceCount, SCENE_SOURCES.length);
+  assert.equal(manifest.sourceCoverage?.carSourceCount, CAR_SOURCES.length);
+  assert.equal(manifest.sourceCoverage?.originalCount, SCENE_SOURCES.length + CAR_SOURCES.length);
+  assert.deepEqual(manifest.sourceCoverage?.sceneSources, [...SCENE_SOURCES], 'manifest sceneSources mismatch active scene sources');
+  assert.deepEqual(manifest.sourceCoverage?.carSources, [...CAR_SOURCES], 'manifest carSources mismatch active car sources');
   for (const removedSource of REMOVED_LEGACY_SCENE_SOURCES) {
     assert.equal(
       manifest.sourceCoverage?.sceneSources?.includes(removedSource),
@@ -889,15 +1028,26 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
       `${removedSource} must be excluded from active scene sources`,
     );
   }
-  assert.ok(
-    Number.isInteger(manifest.sourceCoverage?.outputTextureCount) && manifest.sourceCoverage.outputTextureCount > 0,
-    'outputTextureCount must be a positive integer',
+  assert.equal(
+    manifest.sourceCoverage?.outputTextureCount,
+    EXPECTED_TEXTURE_NAMES.size,
+    'outputTextureCount must match the 14 required KTX2 textures',
   );
   assert.deepEqual(manifest.sourceCoverage?.addedSources, ['carbonNormal', 'carbonPbr']);
 
   const atlas = manifest.sourceCoverage?.atlas;
   assert.ok(isPowerOfTwo(atlas?.width) && isPowerOfTwo(atlas?.height), 'atlas dimensions must be POT');
-  assert.equal(atlas?.regions?.length, 8, 'decalAtlas must have 8 merged regions');
+  assert.equal(atlas?.regions?.length, EXPECTED_ATLAS_REGION_NAMES.length, 'decalAtlas must have 7 active merged regions');
+  assert.equal(
+    atlas.regions.some((r) => r.name === 'padPlate'),
+    false,
+    'zero-consumer padPlate must be excluded from decalAtlas regions',
+  );
+  assert.deepEqual(
+    atlas.regions.map((r) => r.name).sort(),
+    [...EXPECTED_ATLAS_REGION_NAMES].sort(),
+    'decalAtlas region set mismatch',
+  );
   for (const region of atlas.regions) {
     assert.ok(region.x % 4 === 0 && region.y % 4 === 0 && region.width % 4 === 0 && region.height % 4 === 0, region.name + ': unaligned atlas block');
     assert.ok(region.x >= 16 && region.y >= 16 && region.x + region.width <= atlas.width - 16 && region.y + region.height <= atlas.height - 16, region.name + ': atlas outer gutter < 16px');
@@ -956,7 +1106,20 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
       `${removedTexture}.ktx2 must not be emitted in active asset outputs`,
     );
   }
+  const actualTextureNames = new Set(textureRecords.map((record) => record.name));
+  assert.deepEqual(
+    actualTextureNames,
+    EXPECTED_TEXTURE_NAMES,
+    'manifest texture artifacts must match the exact 14 required KTX2 textures',
+  );
   assert.equal(textureRecords.length, manifest.sourceCoverage.outputTextureCount);
+  const decalAtlasRecord = textureRecords.find((record) => record.name === 'decalAtlas');
+  assert.ok(decalAtlasRecord?.atlas, 'decalAtlas artifact must include atlas metadata');
+  assert.deepEqual(
+    decalAtlasRecord.atlas.regions.map((r) => ({ name: r.name, x: r.x, y: r.y, width: r.width, height: r.height })),
+    atlas.regions.map((r) => ({ name: r.name, x: r.x, y: r.y, width: r.width, height: r.height })),
+    'decalAtlas artifact regions must match sourceCoverage.atlas.regions',
+  );
   const textureFiles = files.map((file) => toPosix(relative(outputDir, file))).filter((url) => url.startsWith('textures/')).sort();
   assert.deepEqual(textureFiles, textureRecords.map((record) => record.url).sort(), 'texture records and actual KTX2 files differ');
   assert.equal(records.size, textureRecords.length + 2, 'unexpected mesh/texture/environment artifact count');
@@ -980,6 +1143,12 @@ export async function verifyAssets({ outputDir = DEFAULT_OUTPUT_DIR, performance
   assert.ok(rearNodeIndex >= 0);
   const rearParent = glb.json.nodes.find((node) => node.children?.includes(rearNodeIndex));
   assert.equal(rearParent?.name, 'rear-wing-flap2', 'rear-wing-decal must remain under the active flap node');
+  const activeFlapMeta = (manifest.activeNodes ?? []).find((entry) => entry.name === 'rear-wing-flap2');
+  assert.ok(activeFlapMeta, 'manifest.activeNodes must declare rear-wing-flap2');
+  assertVecClose(activeFlapMeta.basePosition, REAR_WING_FLAP2_META.basePosition, 1e-6, 'manifest activeNodes rear-wing-flap2 basePosition');
+  assert.equal(activeFlapMeta.baseAngle, REAR_WING_FLAP2_META.baseAngle, 'manifest activeNodes rear-wing-flap2 baseAngle');
+  assert.equal(activeFlapMeta.aeroScale, REAR_WING_FLAP2_META.aeroScale, 'manifest activeNodes rear-wing-flap2 aeroScale');
+  assertFlapNodeTrs(rearParent, REAR_WING_FLAP2_META);
 
   for (const [meshIndex, mesh] of (glb.json.meshes ?? []).entries()) {
     const ownerNodeName = glb.json.nodes.find((node) => node.mesh === meshIndex)?.name;

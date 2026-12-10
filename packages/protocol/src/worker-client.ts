@@ -20,6 +20,7 @@ import type {
 } from './episode-bundle';
 import { ProtocolException, asProtocolException } from './errors';
 import type { FeasibilityEvalRequest, FeasibilityReportV1 } from './feasibility';
+import { F64_BYTES } from './frame-layout';
 import {
   CACHE_BYPASS_REQUEST_TYPES,
   WORKER_PROTOCOL,
@@ -66,6 +67,7 @@ export interface WorkerEndpoint {
 export interface PhysicsWorkerClientOptions {
   requestTimeoutMs?: number;
   disposeTimeoutMs?: number;
+  onCallbackError?: (error: unknown) => void;
 }
 
 interface PendingRequest {
@@ -286,6 +288,16 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     }
     const payload = cellCount > 1 ? { gridId, cellIndex, cellCount } : { gridId, cellIndex };
     const result = await this.request<SweepCellFastResult>('sweepCellFast', payload);
+    if (
+      !(result.words instanceof ArrayBuffer)
+      || (result.words as ArrayBuffer & { detached?: boolean }).detached === true
+      || result.words.byteLength % F64_BYTES !== 0
+    ) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        'sweepCellFastResult words must be an 8-byte-aligned ArrayBuffer',
+      );
+    }
     return new Float64Array(result.words);
   }
 
@@ -523,7 +535,9 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     const requestId = this.episodeRequests.get(chunk.episodeEpoch);
     if (!requestId) return;
     const pending = this.pending.get(requestId);
-    pending?.episodeSink?.onProgress(chunk);
+    const sink = pending?.episodeSink;
+    if (!sink) return;
+    this.invokeSinkCallback(() => sink.onProgress(chunk));
   }
 
   private onRequestResponse(message: WorkerResponse): void {
@@ -600,24 +614,31 @@ export class PhysicsWorkerClient implements PhysicsBackend {
         }
         result = message.payload;
         break;
-      case 'sweepCellFastResult':
+      case 'sweepCellFastResult': {
         if (pending.type !== 'sweepCellFast') {
           throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected sweepCellFastResult response', { fatal: true });
         }
+        const cellPayload = message.payload as { cellIndex?: unknown; words?: unknown } | null;
+        const words = cellPayload?.words;
         if (
-          typeof message.payload !== 'object'
-          || message.payload === null
-          || typeof (message.payload as { cellIndex?: unknown }).cellIndex !== 'number'
-          || !((message.payload as { words?: unknown }).words instanceof ArrayBuffer)
+          typeof cellPayload !== 'object'
+          || cellPayload === null
+          || typeof cellPayload.cellIndex !== 'number'
+          || !Number.isSafeInteger(cellPayload.cellIndex)
+          || cellPayload.cellIndex < 0
+          || !(words instanceof ArrayBuffer)
+          || (words as ArrayBuffer & { detached?: boolean }).detached === true
+          || words.byteLength % F64_BYTES !== 0
         ) {
           throw new ProtocolException(
             'E_BAD_MESSAGE',
-            'sweepCellFastResult requires cellIndex and words ArrayBuffer',
+            'sweepCellFastResult requires non-negative safe integer cellIndex and 8-byte-aligned words ArrayBuffer',
             { fatal: true },
           );
         }
-        result = message.payload;
+        result = cellPayload;
         break;
+      }
       case 'sweepGridDisposed':
         if (pending.type !== 'sweepGridDispose') {
           throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected sweepGridDisposed response', { fatal: true });
@@ -642,15 +663,28 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   private onSweepProgress(value: unknown): void {
     const event = validateSweepProgress(value);
     const pending = this.pendingForSweep(event.runId);
-    if (!pending) return;
-    pending.sweepSink?.onProgress(event);
+    const sink = pending?.sweepSink;
+    if (!sink) return;
+    this.invokeSinkCallback(() => sink.onProgress(event));
   }
 
   private onSweepCell(value: unknown): void {
     const event = validateSweepCell(value);
     const pending = this.pendingForSweep(event.runId);
-    if (!pending) return;
-    pending.sweepSink?.onCell(event);
+    const sink = pending?.sweepSink;
+    if (!sink) return;
+    this.invokeSinkCallback(() => sink.onCell(event));
+  }
+
+  private invokeSinkCallback(invoke: () => void): void {
+    try {
+      invoke();
+    } catch (error) {
+      try {
+        this.options.onCallbackError?.(error);
+      } catch {
+      }
+    }
   }
 
   private onSweepResult(message: WorkerResponse): void {

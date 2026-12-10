@@ -1189,19 +1189,6 @@ export function areExcitationFunctionsEqual(
   return true;
 }
 
-export function arePhysicsInputsEqual(
-  a: Readonly<PhysicsInputV1>,
-  b: Readonly<PhysicsInputV1>,
-  eps = 1e-6,
-): boolean {
-  return (
-    areVehicleSpecsEqual(a.vehicle, b.vehicle, eps)
-    && areSetupsEqual(a.setup, b.setup, eps)
-    && areBoundaryConditionsEqual(a.boundary, b.boundary, eps)
-    && areExcitationFunctionsEqual(a.excitation, b.excitation, eps)
-  );
-}
-
 export interface SetupPresetComparable {
   readonly id: string;
   readonly vehicle: Readonly<VehicleSpecV1>;

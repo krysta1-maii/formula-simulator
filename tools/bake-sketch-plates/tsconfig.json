@@ -1,0 +1,18 @@
+{
+  "extends": "../../tsconfig.json",
+  "compilerOptions": {
+    "baseUrl": ".",
+    "paths": {
+      "@fs01/protocol": ["../../packages/protocol/src/index.ts"],
+      "@fs01/renderer": ["../../packages/renderer/src/index.ts"],
+      "three": ["../../packages/renderer/node_modules/@types/three"],
+      "three/webgpu": ["../../packages/renderer/src/three-webgpu.d.ts"],
+      "three/tsl": ["../../packages/renderer/src/three-webgpu.d.ts"],
+      "three/addons/*": ["../../packages/renderer/node_modules/@types/three/examples/jsm/*"]
+    }
+  },
+  "include": [
+    "./**/*.ts",
+    "../../packages/renderer/src/three-webgpu.d.ts"
+  ]
+}

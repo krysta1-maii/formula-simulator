@@ -91,6 +91,12 @@
   background: #14161A;
 }
 
+.scrubber-track-channel:focus-visible {
+  outline: 1px solid var(--amber);
+  outline-offset: -1px;
+  border-color: var(--amber);
+}
+
 .scrubber-track-channel.is-dragging {
   border-color: var(--amber);
   background: #181A1F;
@@ -489,4 +495,10 @@
   gap: 6px;
   font-size: 10px;
   flex-shrink: 0;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .scrubber-row {
+    transition: none !important;
+  }
 }

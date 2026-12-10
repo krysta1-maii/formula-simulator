@@ -104,8 +104,9 @@ export class TransferableFrameConsumer {
       this.pending = incoming;
       return;
     }
-    if (this.current) this.recyclePair(this.current);
+    const previous = this.current;
     this.current = incoming;
+    if (previous) this.recyclePair(previous);
   }
 
   readLatestFrame(): FrameView | null {
@@ -123,12 +124,9 @@ export class TransferableFrameConsumer {
           throw new ProtocolException('E_BUFFER_DETACHED', 'Transferable lease ownership changed');
         }
         this.leased = null;
-        this.current = null;
+        this.current = this.pending;
+        this.pending = null;
         this.recyclePair(pair);
-        if (this.pending) {
-          this.current = this.pending;
-          this.pending = null;
-        }
       }, () => {
         if (pair.core.byteLength !== CORE_FRAME_BYTE_LENGTH
             || pair.extension.byteLength !== FRAME_EXTENSION_BYTE_LENGTH) {
@@ -207,14 +205,14 @@ export class TransferableFrameProducer {
 
   publishFrame(write: FrameWriteCallback, revisions: RevisionToken): number | null {
     if (this.stopped) throw new ProtocolException('E_DISPOSED', 'Transferable producer is stopped');
+    let frameSeq = this.lastSerial + 1;
+    if (frameSeq > MAX_FRAME_SERIAL) {
+      throw new ProtocolException('E_BAD_SEQUENCE', 'Frame serial exhausted; start a new session');
+    }
     const pair = this.available.shift();
     if (!pair) {
       this.publishPending = true;
       return null;
-    }
-    let frameSeq = this.lastSerial + 1;
-    if (frameSeq > MAX_FRAME_SERIAL) {
-      throw new ProtocolException('E_BAD_SEQUENCE', 'Frame serial exhausted; start a new session');
     }
     pair.revisions = { ...revisions };
     try {
@@ -252,7 +250,7 @@ export class TransferableFrameProducer {
     try {
       this.send(payload, [pair.core, pair.extension]);
     } catch (error) {
-      this.stopped = true;
+      this.dispose();
       throw new ProtocolException('E_BUFFER_DETACHED', 'Frame pair transfer failed', { cause: error });
     }
     return frameSeq;
@@ -264,11 +262,11 @@ export class TransferableFrameProducer {
       throw new ProtocolException('E_BUFFER_DETACHED', 'Duplicate or unknown frame recycle');
     }
     const pair = ownPair(payload);
-    this.outstanding.delete(payload.frameSeq);
-    this.available.push(pair);
-    if (this.available.length > 2) {
+    if (this.available.length >= 2) {
       throw new ProtocolException('E_BUFFER_DETACHED', 'More than two transferable pairs returned');
     }
+    this.outstanding.delete(payload.frameSeq);
+    this.available.push(pair);
     if (this.publishPending && this.republishLatest) {
       const publish = this.republishLatest;
       this.publishPending = false;

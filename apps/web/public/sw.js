@@ -1,6 +1,8 @@
 const PRECACHE_VERSION = '__FS01_PRECACHE_VERSION__';
 const CACHE_PREFIX = 'fs01-pwa-precache-';
 const CACHE_NAME = `${CACHE_PREFIX}${PRECACHE_VERSION}`;
+const GENERATION_META_CACHE = 'fs01-pwa-meta-v1';
+const GENERATION_META_PATH = '/__fs01_sw_generations__.json';
 const PRECACHE_ASSETS = ["__FS01_PRECACHE_MANIFEST__"];
 const MAX_RETAINED_PREVIOUS_CACHES = 1;
 
@@ -11,8 +13,8 @@ const ISOLATION_HEADERS = Object.freeze({
 });
 
 const NULL_BODY_STATUSES = new Set([101, 204, 205, 304]);
-const STATIC_RUNTIME_EXT_RE = /\.(?:html|js|mjs|css|wasm|json|webmanifest|glb|ktx2|bin|svg|png|ico|woff2?|ttf)$/i;
-const IMMUTABLE_HASHED_ASSET_RE = /^\/assets\/.+[-.][A-Za-z0-9_-]{6,}\.(?:js|mjs|css|wasm)$/i;
+const STATIC_RUNTIME_EXT_RE = /\.(?:html|js|mjs|css|wasm|json|webmanifest|glb|ktx2|bin|svg|png|jpe?g|webp|avif|ico|mp4|webm|ogg|mp3|wav|woff2?|ttf|otf)$/i;
+const IMMUTABLE_HASHED_ASSET_RE = /^\/assets\/(?!basis\/|textures\/).+[-.][A-Za-z0-9_-]{6,}\.(?:js|mjs|css|wasm|woff2?|ttf|otf|png|jpe?g|webp|avif|svg|ico|mp4|webm|ogg|mp3|wav)$/i;
 
 function isValidPrecacheList(list) {
   return (
@@ -72,9 +74,92 @@ function isImmutableHashedAssetPath(url) {
   return IMMUTABLE_HASHED_ASSET_RE.test(canonicalPath);
 }
 
+function generationMetaUrl() {
+  return new URL(GENERATION_META_PATH, self.location.origin).href;
+}
+
+async function readGenerationMeta() {
+  try {
+    const metaCache = await caches.open(GENERATION_META_CACHE);
+    const res = await metaCache.match(generationMetaUrl());
+    if (!res) {
+      return { seq: 0, entries: {} };
+    }
+    const parsed = await res.json();
+    if (!parsed || typeof parsed !== 'object') {
+      return { seq: 0, entries: {} };
+    }
+    const seq = typeof parsed.seq === 'number' && Number.isFinite(parsed.seq) && parsed.seq >= 0
+      ? Math.floor(parsed.seq)
+      : 0;
+    const rawEntries = parsed.entries && typeof parsed.entries === 'object' ? parsed.entries : {};
+    const entries = {};
+    for (const [key, value] of Object.entries(rawEntries)) {
+      if (
+        key.startsWith(CACHE_PREFIX)
+        && value
+        && typeof value === 'object'
+        && typeof value.seq === 'number'
+        && Number.isFinite(value.seq)
+      ) {
+        entries[key] = {
+          version: typeof value.version === 'string' ? value.version : key.slice(CACHE_PREFIX.length),
+          seq: value.seq,
+          activatedAtMs:
+            typeof value.activatedAtMs === 'number' && Number.isFinite(value.activatedAtMs)
+              ? value.activatedAtMs
+              : 0,
+        };
+      }
+    }
+    return { seq, entries };
+  } catch {
+    return { seq: 0, entries: {} };
+  }
+}
+
+async function writeGenerationMeta(meta) {
+  try {
+    const metaCache = await caches.open(GENERATION_META_CACHE);
+    await metaCache.put(
+      generationMetaUrl(),
+      new Response(JSON.stringify(meta), {
+        status: 200,
+        headers: { 'Content-Type': 'application/json; charset=utf-8' },
+      }),
+    );
+  } catch {
+  }
+}
+
+function sortPreviousPrecacheNames(previousKeys, meta) {
+  const entries = meta && meta.entries ? meta.entries : {};
+  return previousKeys
+    .map((key, idx) => {
+      const rec = entries[key];
+      return {
+        key,
+        idx,
+        seq: rec ? rec.seq : -1,
+        activatedAtMs: rec ? rec.activatedAtMs : -1,
+      };
+    })
+    .sort((a, b) => {
+      if (a.seq !== b.seq) return a.seq - b.seq;
+      if (a.activatedAtMs !== b.activatedAtMs) return a.activatedAtMs - b.activatedAtMs;
+      return a.idx - b.idx;
+    })
+    .map((item) => item.key);
+}
+
 async function listPreviousPrecacheNames() {
   const keys = await caches.keys();
-  return keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME);
+  const previousKeys = keys.filter((key) => key.startsWith(CACHE_PREFIX) && key !== CACHE_NAME);
+  if (previousKeys.length <= 1) {
+    return previousKeys;
+  }
+  const meta = await readGenerationMeta();
+  return sortPreviousPrecacheNames(previousKeys, meta);
 }
 
 function isCacheableRuntimeResponse(request, url, response) {
@@ -87,8 +172,23 @@ function isCacheableRuntimeResponse(request, url, response) {
   return true;
 }
 
-function withIsolationHeaders(response) {
+function hasRequiredIsolationHeaders(response) {
+  if (!response || !response.headers || typeof response.headers.get !== 'function') {
+    return false;
+  }
+  return (
+    response.headers.get('cross-origin-opener-policy') === ISOLATION_HEADERS['Cross-Origin-Opener-Policy']
+    && response.headers.get('cross-origin-embedder-policy') === ISOLATION_HEADERS['Cross-Origin-Embedder-Policy']
+    && response.headers.get('cross-origin-resource-policy') === ISOLATION_HEADERS['Cross-Origin-Resource-Policy']
+    && !response.headers.has('content-encoding')
+  );
+}
+
+function ensureIsolationHeaders(response) {
   if (!response || response.type === 'opaque' || response.status === 0) {
+    return response;
+  }
+  if (hasRequiredIsolationHeaders(response)) {
     return response;
   }
   const headers = new Headers(response.headers);
@@ -118,7 +218,7 @@ async function precacheAll(cache, assets) {
         if (!response.ok || response.status !== 200) {
           throw new Error(`FS-01 SW precache failed for ${assetPath}: HTTP ${response.status}`);
         }
-        await cache.put(reqUrl, withIsolationHeaders(response));
+        await cache.put(reqUrl, ensureIsolationHeaders(response));
       }),
     );
   }
@@ -130,16 +230,40 @@ self.addEventListener('install', (event) => {
       const cache = await caches.open(CACHE_NAME);
       await precacheAll(cache, PRECACHE_ASSETS);
     }
-    await self.skipWaiting();
   })());
 });
 
 self.addEventListener('activate', (event) => {
   event.waitUntil((async () => {
-    const previousCaches = await listPreviousPrecacheNames();
+    const allKeys = await caches.keys();
+    const precacheKeys = allKeys.filter((key) => key.startsWith(CACHE_PREFIX));
+    const existingSet = new Set(precacheKeys);
+    existingSet.add(CACHE_NAME);
+
+    const meta = await readGenerationMeta();
+    for (const key of Object.keys(meta.entries)) {
+      if (!existingSet.has(key)) {
+        delete meta.entries[key];
+      }
+    }
+    meta.seq += 1;
+    meta.entries[CACHE_NAME] = {
+      version: PRECACHE_VERSION,
+      seq: meta.seq,
+      activatedAtMs: Date.now(),
+    };
+
+    const previousCaches = sortPreviousPrecacheNames(
+      precacheKeys.filter((key) => key !== CACHE_NAME),
+      meta,
+    );
     const deleteCount = Math.max(0, previousCaches.length - MAX_RETAINED_PREVIOUS_CACHES);
     const toDelete = previousCaches.slice(0, deleteCount);
     await Promise.all(toDelete.map((key) => caches.delete(key)));
+    for (const deleted of toDelete) {
+      delete meta.entries[deleted];
+    }
+    await writeGenerationMeta(meta);
     await self.clients.claim();
   })());
 });
@@ -148,7 +272,7 @@ async function matchFromCache(request, pathname) {
   const cache = await caches.open(CACHE_NAME);
   const canonicalUrl = new URL(canonicalizePathname(pathname), self.location.origin).href;
   const hit = (await cache.match(canonicalUrl)) || (await cache.match(request, { ignoreSearch: true }));
-  return hit ? withIsolationHeaders(hit) : null;
+  return hit ? ensureIsolationHeaders(hit) : null;
 }
 
 async function matchFromPreviousCaches(url) {
@@ -161,7 +285,7 @@ async function matchFromPreviousCaches(url) {
     const cache = await caches.open(previousCaches[i]);
     const hit = await cache.match(canonicalUrl);
     if (hit) {
-      return withIsolationHeaders(hit);
+      return ensureIsolationHeaders(hit);
     }
   }
   return null;
@@ -195,16 +319,25 @@ self.addEventListener('fetch', (event) => {
 
     try {
       const networkResponse = await fetch(request);
-      const isolated = withIsolationHeaders(networkResponse);
-      if (isCacheableRuntimeResponse(request, url, isolated)) {
-        try {
-          const cache = await caches.open(CACHE_NAME);
-          const canonicalUrl = new URL(canonicalizePathname(url.pathname), self.location.origin).href;
-          await cache.put(canonicalUrl, isolated.clone());
-        } catch {
+      const cacheable = isCacheableRuntimeResponse(request, url, networkResponse);
+      const cacheSource = cacheable ? networkResponse.clone() : null;
+      const responseToReturn = ensureIsolationHeaders(networkResponse);
+      if (cacheSource) {
+        const canonicalUrl = new URL(canonicalizePathname(url.pathname), self.location.origin).href;
+        const cacheWrite = (async () => {
+          try {
+            const cache = await caches.open(CACHE_NAME);
+            await cache.put(canonicalUrl, ensureIsolationHeaders(cacheSource));
+          } catch {
+          }
+        })();
+        if (typeof event.waitUntil === 'function') {
+          event.waitUntil(cacheWrite);
+        } else {
+          await cacheWrite;
         }
       }
-      return isolated;
+      return responseToReturn;
     } catch (error) {
       if (isNavigation) {
         const fallback = await matchFromCache(request, '/index.html');
@@ -221,7 +354,19 @@ self.addEventListener('message', (event) => {
   const data = event.data;
   if (!data || typeof data !== 'object') return;
   if (data.type === 'FS01_SW_SKIP_WAITING') {
-    void self.skipWaiting();
+    const ackPort = event.ports && event.ports[0] ? event.ports[0] : null;
+    const activating = Promise.resolve(self.skipWaiting()).then(() => {
+      if (ackPort) {
+        ackPort.postMessage({
+          type: 'FS01_SW_SKIP_WAITING_ACK',
+          version: PRECACHE_VERSION,
+          cacheName: CACHE_NAME,
+        });
+      }
+    });
+    if (typeof event.waitUntil === 'function') {
+      event.waitUntil(activating);
+    }
   } else if (data.type === 'FS01_SW_STATUS' && event.ports && event.ports[0]) {
     const port = event.ports[0];
     void (async () => {

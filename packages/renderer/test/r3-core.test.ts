@@ -132,7 +132,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     }
 
     const atlas = byName.get('decalAtlas');
-    expect(atlas?.atlas?.regions.length).toBe(8);
+    expect(atlas?.atlas?.regions.length).toBe(7);
     expect(atlas?.atlas?.width).toBe(1024);
     expect(atlas?.atlas?.height).toBe(2048);
 

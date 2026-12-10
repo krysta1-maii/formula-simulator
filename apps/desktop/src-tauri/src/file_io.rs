@@ -87,16 +87,34 @@ pub struct OpenTextResponse {
     pub text: Option<String>,
 }
 
+#[cfg(feature = "desktop-smoke")]
 fn direct_io_allowed() -> bool {
     std::env::var("FS01_TEST_ALLOW_DIRECT_IO").as_deref() == Ok("1")
 }
 
-fn direct_io_sandbox_root() -> PathBuf {
-    std::env::var("FS01_SMOKE_TEMP_DIR")
+#[cfg(feature = "desktop-smoke")]
+fn direct_io_sandbox_root() -> Result<PathBuf, DesktopError> {
+    let raw = std::env::var("FS01_SMOKE_TEMP_DIR")
         .ok()
         .map(|s| s.trim().to_owned())
         .filter(|s| !s.is_empty())
-        .map_or_else(std::env::temp_dir, PathBuf::from)
+        .ok_or_else(|| {
+            DesktopError::unsupported(
+                "FS01_SMOKE_TEMP_DIR must be set to an existing directory for direct IO",
+            )
+        })?;
+    let root = PathBuf::from(raw);
+    let meta = std::fs::metadata(&root).map_err(|_| {
+        DesktopError::unsupported(
+            "FS01_SMOKE_TEMP_DIR must point to an existing directory for direct IO",
+        )
+    })?;
+    if !meta.is_dir() {
+        return Err(DesktopError::unsupported(
+            "FS01_SMOKE_TEMP_DIR must point to a directory for direct IO",
+        ));
+    }
+    Ok(root)
 }
 
 pub fn validate_direct_io_path_in_root(
@@ -111,6 +129,13 @@ pub fn validate_direct_io_path_in_root(
             "direct IO path must not contain parent directory traversal",
         ));
     }
+    let root_meta = std::fs::metadata(sandbox_root)
+        .map_err(|e| DesktopError::io(format!("cannot stat direct IO sandbox root: {e}")))?;
+    if !root_meta.is_dir() {
+        return Err(DesktopError::unsupported(
+            "direct IO sandbox root must be an existing directory",
+        ));
+    }
     let canon_root = std::fs::canonicalize(sandbox_root)
         .map_err(|e| DesktopError::io(format!("cannot canonicalize direct IO sandbox root: {e}")))?;
     let candidate = if path.is_absolute() {
@@ -120,19 +145,41 @@ pub fn validate_direct_io_path_in_root(
     };
     let mut existing = candidate.as_path();
     let mut trailing: Vec<std::ffi::OsString> = Vec::new();
-    while !existing.exists() {
-        let Some(name) = existing.file_name() else {
-            return Err(DesktopError::unsupported(
-                "direct IO path has no valid existing ancestor inside sandbox",
-            ));
-        };
-        trailing.push(name.to_os_string());
-        let Some(parent) = existing.parent() else {
-            return Err(DesktopError::unsupported(
-                "direct IO path escapes allowed sandbox directory",
-            ));
-        };
-        existing = parent;
+    loop {
+        match std::fs::symlink_metadata(existing) {
+            Ok(meta) => {
+                if meta.file_type().is_symlink() {
+                    let target = std::fs::canonicalize(existing).map_err(|_| {
+                        DesktopError::unsupported("direct IO path contains dangling symlink")
+                    })?;
+                    if !target.starts_with(&canon_root) {
+                        return Err(DesktopError::unsupported(
+                            "direct IO path escapes allowed sandbox directory",
+                        ));
+                    }
+                }
+                break;
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+                let Some(name) = existing.file_name() else {
+                    return Err(DesktopError::unsupported(
+                        "direct IO path has no valid existing ancestor inside sandbox",
+                    ));
+                };
+                trailing.push(name.to_os_string());
+                let Some(parent) = existing.parent() else {
+                    return Err(DesktopError::unsupported(
+                        "direct IO path escapes allowed sandbox directory",
+                    ));
+                };
+                existing = parent;
+            }
+            Err(_) => {
+                return Err(DesktopError::unsupported(
+                    "direct IO path cannot be inspected inside sandbox",
+                ));
+            }
+        }
     }
     let mut resolved = std::fs::canonicalize(existing)
         .map_err(|e| DesktopError::io(format!("cannot canonicalize direct IO path: {e}")))?;
@@ -143,18 +190,59 @@ pub fn validate_direct_io_path_in_root(
     }
     for segment in trailing.into_iter().rev() {
         resolved.push(segment);
-    }
-    if !resolved.starts_with(&canon_root) {
-        return Err(DesktopError::unsupported(
-            "direct IO path escapes allowed sandbox directory",
-        ));
+        if std::fs::symlink_metadata(&resolved).is_ok_and(|meta| meta.file_type().is_symlink()) {
+            let target = std::fs::canonicalize(&resolved).map_err(|_| {
+                DesktopError::unsupported("direct IO path contains dangling symlink")
+            })?;
+            if !target.starts_with(&canon_root) {
+                return Err(DesktopError::unsupported(
+                    "direct IO path escapes allowed sandbox directory",
+                ));
+            }
+            resolved = target;
+        }
+        if !resolved.starts_with(&canon_root) {
+            return Err(DesktopError::unsupported(
+                "direct IO path escapes allowed sandbox directory",
+            ));
+        }
     }
     Ok(resolved)
 }
 
+pub fn resolve_direct_save_path_in_root(
+    raw: &Path,
+    format: SaveFormat,
+    sandbox_root: &Path,
+) -> Result<PathBuf, DesktopError> {
+    if raw.as_os_str().is_empty() {
+        return Err(DesktopError::unsupported("direct IO path must not be empty"));
+    }
+    let with_ext = ensure_save_extension(raw.to_path_buf(), format, true)?;
+    let sandboxed = validate_direct_io_path_in_root(&with_ext, sandbox_root)?;
+    let expected = format.extension();
+    match lowercase_ext(&sandboxed) {
+        Some(ext) if ext == expected => Ok(sandboxed),
+        Some(other) => Err(DesktopError::unsupported(format!(
+            "resolved save path extension `.{other}` does not match required `.{expected}`"
+        ))),
+        None => Err(DesktopError::unsupported(format!(
+            "resolved save path is missing required `.{expected}` extension"
+        ))),
+    }
+}
+
+#[cfg(feature = "desktop-smoke")]
 pub fn validate_direct_io_path(path: &Path) -> Result<PathBuf, DesktopError> {
-    let root = direct_io_sandbox_root();
+    let root = direct_io_sandbox_root()?;
     validate_direct_io_path_in_root(path, &root)
+}
+
+#[cfg(not(feature = "desktop-smoke"))]
+pub fn validate_direct_io_path(_path: &Path) -> Result<PathBuf, DesktopError> {
+    Err(DesktopError::unsupported(
+        "direct IO path override is disabled in production builds",
+    ))
 }
 
 fn lowercase_ext(path: &Path) -> Option<String> {
@@ -312,6 +400,7 @@ pub fn resolve_open_path(
     kind: OpenKind,
     direct_path: Option<String>,
 ) -> Result<Option<PathBuf>, DesktopError> {
+    #[cfg(feature = "desktop-smoke")]
     if let Some(raw) = direct_path {
         if !direct_io_allowed() {
             return Err(DesktopError::unsupported(
@@ -321,6 +410,13 @@ pub fn resolve_open_path(
         let path = validate_direct_io_path(Path::new(&raw))?;
         validate_open_path(&path, kind)?;
         return Ok(Some(path));
+    }
+
+    #[cfg(not(feature = "desktop-smoke"))]
+    if direct_path.is_some() {
+        return Err(DesktopError::unsupported(
+            "direct path override is disabled in production builds",
+        ));
     }
 
     let (label, ext) = match kind {
@@ -348,15 +444,23 @@ pub fn resolve_save_path(
     suggested_name: &str,
     direct_path: Option<String>,
 ) -> Result<Option<PathBuf>, DesktopError> {
+    #[cfg(feature = "desktop-smoke")]
     if let Some(raw) = direct_path {
         if !direct_io_allowed() {
             return Err(DesktopError::unsupported(
                 "direct path override is disabled outside automated verification",
             ));
         }
-        let sandboxed = validate_direct_io_path(Path::new(&raw))?;
-        let path = ensure_save_extension(sandboxed, format, true)?;
+        let root = direct_io_sandbox_root()?;
+        let path = resolve_direct_save_path_in_root(Path::new(&raw), format, &root)?;
         return Ok(Some(path));
+    }
+
+    #[cfg(not(feature = "desktop-smoke"))]
+    if direct_path.is_some() {
+        return Err(DesktopError::unsupported(
+            "direct path override is disabled in production builds",
+        ));
     }
 
     let picked = app
@@ -500,22 +604,43 @@ impl Drop for TempFileGuard {
     }
 }
 
-fn create_unique_sibling_temp_file(
-    target: &Path,
-) -> Result<(PathBuf, std::fs::File), DesktopError> {
-    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_SIBLING_STEM_BYTES: usize = 64;
+
+fn bounded_sibling_stem(target: &Path) -> String {
+    let raw = target
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or("fs01-export");
+    let mut end = raw.len().min(MAX_SIBLING_STEM_BYTES);
+    while end > 0 && !raw.is_char_boundary(end) {
+        end -= 1;
+    }
+    let prefix = &raw[..end];
+    if prefix.is_empty() {
+        String::from("fs01-export")
+    } else {
+        prefix.to_owned()
+    }
+}
+
+fn build_unique_sibling_path(target: &Path, tag: &str, seq: u64) -> PathBuf {
     let parent = match target.parent() {
         Some(p) if !p.as_os_str().is_empty() => p,
         _ => Path::new("."),
     };
-    let stem = target
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("fs01-export");
+    let stem = bounded_sibling_stem(target);
     let pid = std::process::id();
+    parent.join(format!(".{stem}.fs01-{tag}-{pid}-{seq}"))
+}
+
+fn create_unique_sibling_temp_file(
+    target: &Path,
+) -> Result<(PathBuf, std::fs::File), DesktopError> {
+    static TEMP_SEQ: AtomicU64 = AtomicU64::new(0);
     for _ in 0..64 {
         let seq = TEMP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = parent.join(format!(".{stem}.fs01-tmp-{pid}-{seq}"));
+        let candidate = build_unique_sibling_path(target, "tmp", seq);
         match std::fs::OpenOptions::new()
             .write(true)
             .create_new(true)
@@ -536,20 +661,26 @@ fn create_unique_sibling_temp_file(
 }
 
 #[cfg(windows)]
+fn allocate_unique_backup_path(target: &Path) -> Result<PathBuf, DesktopError> {
+    static BACKUP_SEQ: AtomicU64 = AtomicU64::new(0);
+    for _ in 0..64 {
+        let seq = BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
+        let candidate = build_unique_sibling_path(target, "bak", seq);
+        if std::fs::symlink_metadata(&candidate).is_err() {
+            return Ok(candidate);
+        }
+    }
+    Err(DesktopError::io(
+        "cannot allocate unique atomic backup file after 64 attempts",
+    ))
+}
+
+#[cfg(windows)]
 fn replace_file_atomic(temp_path: &Path, target: &Path) -> Result<(), DesktopError> {
     if std::fs::rename(temp_path, target).is_ok() {
         return Ok(());
     }
-    let parent = match target.parent() {
-        Some(p) if !p.as_os_str().is_empty() => p,
-        _ => Path::new("."),
-    };
-    let stem = target
-        .file_name()
-        .and_then(|s| s.to_str())
-        .unwrap_or("fs01-export");
-    let backup = parent.join(format!(".{stem}.fs01-bak-{}", std::process::id()));
-    let _ = std::fs::remove_file(&backup);
+    let backup = allocate_unique_backup_path(target)?;
     let moved_backup = std::fs::rename(target, &backup).is_ok();
     match std::fs::rename(temp_path, target) {
         Ok(()) => {
@@ -570,9 +701,34 @@ fn replace_file_atomic(temp_path: &Path, target: &Path) -> Result<(), DesktopErr
 }
 
 #[cfg(not(windows))]
+fn sync_parent_dir(target: &Path) -> Result<(), DesktopError> {
+    let parent = match target.parent() {
+        Some(p) if !p.as_os_str().is_empty() => p,
+        _ => Path::new("."),
+    };
+    let dir = std::fs::File::open(parent)
+        .map_err(|e| DesktopError::io(format!("cannot open parent directory for sync: {e}")))?;
+    match dir.sync_all() {
+        Ok(()) => Ok(()),
+        Err(err)
+            if matches!(
+                err.kind(),
+                std::io::ErrorKind::InvalidInput | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            Ok(())
+        }
+        Err(err) => Err(DesktopError::io(format!(
+            "cannot sync parent directory: {err}"
+        ))),
+    }
+}
+
+#[cfg(not(windows))]
 fn replace_file_atomic(temp_path: &Path, target: &Path) -> Result<(), DesktopError> {
     std::fs::rename(temp_path, target)
-        .map_err(|e| DesktopError::io(format!("cannot replace target file atomically: {e}")))
+        .map_err(|e| DesktopError::io(format!("cannot replace target file atomically: {e}")))?;
+    sync_parent_dir(target)
 }
 
 pub fn write_file_atomic_with<F>(path: &Path, write_fn: F) -> Result<usize, DesktopError>
@@ -585,20 +741,22 @@ where
                 .map_err(|e| DesktopError::io(format!("create directory failed: {e}")))?;
         }
     }
-    let (temp_path, mut file) = create_unique_sibling_temp_file(path)?;
+    let (temp_path, file) = create_unique_sibling_temp_file(path)?;
     let mut guard = TempFileGuard::new(temp_path.clone());
 
-    write_fn(&mut file)?;
-    file.flush()
-        .map_err(|e| DesktopError::io(format!("cannot flush temp file: {e}")))?;
-    file.sync_all()
-        .map_err(|e| DesktopError::io(format!("cannot sync temp file: {e}")))?;
-    let meta = file
-        .metadata()
-        .map_err(|e| DesktopError::io(format!("cannot stat temp file: {e}")))?;
-    let byte_length = usize::try_from(meta.len())
-        .map_err(|_| DesktopError::io("written file length exceeds usize range"))?;
-    drop(file);
+    let byte_length = {
+        let mut file = file;
+        write_fn(&mut file)?;
+        file.flush()
+            .map_err(|e| DesktopError::io(format!("cannot flush temp file: {e}")))?;
+        file.sync_all()
+            .map_err(|e| DesktopError::io(format!("cannot sync temp file: {e}")))?;
+        let meta = file
+            .metadata()
+            .map_err(|e| DesktopError::io(format!("cannot stat temp file: {e}")))?;
+        usize::try_from(meta.len())
+            .map_err(|_| DesktopError::io("written file length exceeds usize range"))?
+    };
 
     replace_file_atomic(&temp_path, path)?;
     guard.disarm();
@@ -970,6 +1128,92 @@ mod tests {
                     .code,
                 "E_UNSUPPORTED"
             );
+
+            let dangling_file = sandbox.path().join("dangling.csv");
+            std::os::unix::fs::symlink(outside.path().join("new-secret.csv"), &dangling_file)
+                .expect("dangling file symlink");
+            assert_eq!(
+                validate_direct_io_path_in_root(&dangling_file, sandbox.path())
+                    .unwrap_err()
+                    .code,
+                "E_UNSUPPORTED"
+            );
+
+            let dangling_dir = sandbox.path().join("dangling-dir");
+            std::os::unix::fs::symlink(outside.path().join("nonexistent-sub"), &dangling_dir)
+                .expect("dangling dir symlink");
+            assert_eq!(
+                validate_direct_io_path_in_root(&dangling_dir.join("out.csv"), sandbox.path())
+                    .unwrap_err()
+                    .code,
+                "E_UNSUPPORTED"
+            );
+
+            let suffix_escape = sandbox.path().join("export.parquet");
+            std::os::unix::fs::symlink(outside.path().join("stolen.parquet"), &suffix_escape)
+                .expect("suffix symlink");
+            assert_eq!(
+                resolve_direct_save_path_in_root(
+                    &sandbox.path().join("export"),
+                    SaveFormat::Parquet,
+                    sandbox.path()
+                )
+                .unwrap_err()
+                .code,
+                "E_UNSUPPORTED"
+            );
+
+            let inner_txt = sandbox.path().join("note.txt");
+            std::fs::write(&inner_txt, b"hi").expect("write inner txt");
+            let wrong_ext_link = sandbox.path().join("alias.parquet");
+            std::os::unix::fs::symlink(&inner_txt, &wrong_ext_link).expect("alias symlink");
+            assert_eq!(
+                resolve_direct_save_path_in_root(
+                    &sandbox.path().join("alias"),
+                    SaveFormat::Parquet,
+                    sandbox.path()
+                )
+                .unwrap_err()
+                .code,
+                "E_UNSUPPORTED"
+            );
         }
+    }
+
+    #[test]
+    fn atomic_sibling_names_bound_length_and_avoid_pid_collisions() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        let long_name = format!("{}.fs01replay", "a".repeat(235));
+        let long_target = dir.path().join(&long_name);
+
+        let sib1 = build_unique_sibling_path(&long_target, "bak", 1);
+        let sib2 = build_unique_sibling_path(&long_target, "bak", 2);
+        assert_ne!(sib1, sib2);
+        let sib1_name = sib1.file_name().unwrap().to_string_lossy();
+        assert!(sib1_name.len() <= 255);
+
+        let utf8_target = dir.path().join(format!("{}.json", "赛车".repeat(40)));
+        let utf8_sib = build_unique_sibling_path(&utf8_target, "tmp", 7);
+        assert!(utf8_sib.file_name().unwrap().to_string_lossy().len() <= 255);
+
+        let written = write_file_atomic(&long_target, b"FS01RPL6-long-name-atomic-payload")
+            .expect("atomic write with 246-byte filename succeeds");
+        assert_eq!(written, 33);
+        assert_eq!(
+            std::fs::read(&long_target).expect("read long target"),
+            b"FS01RPL6-long-name-atomic-payload"
+        );
+    }
+
+    #[cfg(not(feature = "desktop-smoke"))]
+    #[test]
+    fn production_build_rejects_direct_io_override() {
+        let dir = tempfile::tempdir().expect("tempdir");
+        assert_eq!(
+            validate_direct_io_path(&dir.path().join("test.csv"))
+                .unwrap_err()
+                .code,
+            "E_UNSUPPORTED"
+        );
     }
 }

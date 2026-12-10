@@ -5,9 +5,8 @@ use crate::{
     },
     road::{compute_road_frame, RoadFrame},
     suspension::{
-        derive_vehicle_dimensions_with_setup, empty_suspension_geometry,
-        suspension_build_from_spec, CornerSeed, CornerSolution, DerivedVehicleDimensions,
-        SuspensionGeometry,
+        empty_suspension_geometry, suspension_build_from_spec, CornerSeed, CornerSolution,
+        DerivedVehicleDimensions, SuspensionGeometry,
     },
 };
 use fs01_math::{scalar, Mat3, Quat, Scalar, Vec3};
@@ -275,15 +274,6 @@ pub fn fallback_dims(input: &PhysicsInputV1) -> Dims {
         z_f: tf / 2.0,
         z_r: tr / 2.0,
         x_cg: (input.setup.front_weight_pct / 100.0 - 0.5) * l,
-    }
-}
-
-#[must_use]
-pub fn compute_dims(input: &PhysicsInputV1) -> Dims {
-    if let Some(derived) = derive_vehicle_dimensions_with_setup(&input.vehicle, &input.setup) {
-        dims_from_derived(input, &derived)
-    } else {
-        fallback_dims(input)
     }
 }
 
@@ -1648,14 +1638,6 @@ pub fn try_compute_static_with_options(
         wheel_centers: static_state.wheel_centers,
         static_features,
     })
-}
-
-#[must_use]
-pub fn compute_level_reference(input: &PhysicsInputV1) -> StaticReference {
-    let mut level = input.clone();
-    level.boundary.slope_deg = 0.0;
-    level.boundary.bank_deg = 0.0;
-    compute_static(&level)
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

@@ -219,6 +219,7 @@ export function runDocsAndVersionVerification() {
     'README.md',
     'DESIGN.md',
     'docs/README.md',
+    'docs/TODO.md',
     'docs/ci.md',
     'crates/fs01-wasm/README.md',
     'packages/asset-pipeline/README.md',

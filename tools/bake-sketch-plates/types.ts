@@ -1,4 +1,4 @@
-import type { RigConfigV3, SubsystemId } from '@fs01/protocol';
+import type { PhysicsInputV1, SubsystemId, TrackGeometrySnapshot } from '@fs01/protocol';
 
 export type PartRoleCode = 0 | 1 | 2 | 3;
 
@@ -91,7 +91,8 @@ export interface PlatePayload {
   readonly titleZh: string;
   readonly focusHintZh: string;
   readonly captionZh: string;
-  readonly config: RigConfigV3;
+  readonly input: PhysicsInputV1;
+  readonly trackGeometry: TrackGeometrySnapshot;
   readonly core: number[];
   readonly extension: number[];
   readonly camera: {

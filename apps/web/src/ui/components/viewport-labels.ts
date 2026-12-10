@@ -6,22 +6,6 @@ import {
   type SubsystemId,
 } from '@fs01/protocol';
 
-export const DEFAULT_LABEL_HOVER_RADIUS_PX = 84;
-
-export interface LabelAnchorPoint<Id extends string = string> {
-  readonly id: Id;
-  readonly x: number;
-  readonly y: number;
-  readonly visible: boolean;
-}
-
-export interface LabelAnchorSignal<Id extends string = string> {
-  readonly id: Id;
-  readonly x: () => number;
-  readonly y: () => number;
-  readonly visible: () => boolean;
-}
-
 export interface ViolationJumpTarget {
   readonly key: string;
   readonly kind: 'setup' | 'boundary' | 'excitation';
@@ -194,77 +178,17 @@ export function collectAllViolationJumpTargets(
   return out;
 }
 
-export function pickNearestLabelAnchor<Id extends string>(
-  anchors: readonly LabelAnchorPoint<Id>[],
-  pointerX: number,
-  pointerY: number,
-  maxRadiusPx = DEFAULT_LABEL_HOVER_RADIUS_PX,
-): Id | null {
-  if (
-    anchors.length === 0
-    || !Number.isFinite(pointerX)
-    || !Number.isFinite(pointerY)
-    || !Number.isFinite(maxRadiusPx)
-    || maxRadiusPx < 0
-  ) {
-    return null;
+const VIOLATION_UNIT_LABELS: Readonly<Record<string, string>> = Object.freeze({
+  ratio: '无量纲比',
+  mu: 'μ',
+  det: '行列式',
+  deg: '°',
+  x: '×',
+});
+
+export function formatViolationUnit(unit: string, violationId?: string): string {
+  if (unit === 'ratio' && violationId?.endsWith('.friction_spragging')) {
+    return '无量纲裕度';
   }
-
-  const maxDistSq = maxRadiusPx * maxRadiusPx;
-  let bestId: Id | null = null;
-  let bestDistSq = maxDistSq;
-
-  for (let i = 0; i < anchors.length; i += 1) {
-    const anchor = anchors[i]!;
-    if (!anchor.visible) continue;
-    const { x, y } = anchor;
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    const dx = x - pointerX;
-    const dy = y - pointerY;
-    const distSq = dx * dx + dy * dy;
-    if (distSq <= maxDistSq && (bestId === null || distSq < bestDistSq)) {
-      bestId = anchor.id;
-      bestDistSq = distSq;
-    }
-  }
-
-  return bestId;
-}
-
-export function pickNearestLabelSignal<Id extends string>(
-  signals: readonly LabelAnchorSignal<Id>[],
-  pointerX: number,
-  pointerY: number,
-  maxRadiusPx = DEFAULT_LABEL_HOVER_RADIUS_PX,
-): Id | null {
-  if (
-    signals.length === 0
-    || !Number.isFinite(pointerX)
-    || !Number.isFinite(pointerY)
-    || !Number.isFinite(maxRadiusPx)
-    || maxRadiusPx < 0
-  ) {
-    return null;
-  }
-
-  const maxDistSq = maxRadiusPx * maxRadiusPx;
-  let bestId: Id | null = null;
-  let bestDistSq = maxDistSq;
-
-  for (let i = 0; i < signals.length; i += 1) {
-    const signal = signals[i]!;
-    if (!signal.visible()) continue;
-    const x = signal.x();
-    const y = signal.y();
-    if (!Number.isFinite(x) || !Number.isFinite(y)) continue;
-    const dx = x - pointerX;
-    const dy = y - pointerY;
-    const distSq = dx * dx + dy * dy;
-    if (distSq <= maxDistSq && (bestId === null || distSq < bestDistSq)) {
-      bestId = signal.id;
-      bestDistSq = distSq;
-    }
-  }
-
-  return bestId;
+  return VIOLATION_UNIT_LABELS[unit] ?? unit;
 }

@@ -351,20 +351,31 @@ export function createDefaultCameraPoseSnapshot(): CameraPoseSnapshotV1 {
   };
 }
 
+function isFiniteCameraPose(pose: Readonly<CameraPoseV1>): boolean {
+  return Number.isFinite(pose.theta)
+    && Number.isFinite(pose.phi)
+    && Number.isFinite(pose.zoom)
+    && pose.zoom > 0
+    && Number.isFinite(pose.target[0])
+    && Number.isFinite(pose.target[1])
+    && Number.isFinite(pose.target[2]);
+}
+
 function cameraPoseMatches(
   pose: Readonly<CameraPoseV1>,
   anchor: Readonly<CameraPoseV1>,
 ): boolean {
   if (pose.projection !== anchor.projection) return false;
-  if (Math.abs(shortestAngleDeltaRad(pose.theta, anchor.theta)) >= CAMERA_ALIGNMENT_TOLERANCE.angleRad) {
+  if (!isFiniteCameraPose(pose) || !isFiniteCameraPose(anchor)) return false;
+  if (!(Math.abs(shortestAngleDeltaRad(pose.theta, anchor.theta)) < CAMERA_ALIGNMENT_TOLERANCE.angleRad)) {
     return false;
   }
-  if (Math.abs(pose.phi - anchor.phi) >= CAMERA_ALIGNMENT_TOLERANCE.angleRad) {
+  if (!(Math.abs(pose.phi - anchor.phi) < CAMERA_ALIGNMENT_TOLERANCE.angleRad)) {
     return false;
   }
   const safeZoom = Math.max(1e-6, pose.zoom);
   const safeAnchorZoom = Math.max(1e-6, anchor.zoom);
-  if (Math.abs(Math.log(safeZoom / safeAnchorZoom)) >= CAMERA_ALIGNMENT_TOLERANCE.zoomRel) {
+  if (!(Math.abs(Math.log(safeZoom / safeAnchorZoom)) < CAMERA_ALIGNMENT_TOLERANCE.zoomRel)) {
     return false;
   }
   const dx = pose.target[0] - anchor.target[0];

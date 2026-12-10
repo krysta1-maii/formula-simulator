@@ -240,7 +240,7 @@ export interface InputPatch {
 | `cameraMode` | `CameraMode` / enum | `preset` | 三枚举 |
 | `playbackRate` | `PlaybackRate` / f64 输入、enum 输出 | 1 | 最近档位；并列取较小档 |
 | `renderBackend` | `RenderBackend` / enum | `auto` | v5 新增；`auto` 优先 WebGPU，可回退 WebGL2 |
-| `qualityPreset` | `QualityPreset` / enum | `balanced` | v5 新增三档 |
+| `qualityPreset` | `QualityPreset` / enum | `balanced` | v5 新增；`v0.12` 校准为 4 档内置画质（`performance` / `balanced` / `high` / `extreme`，另支持 `custom`） |
 | `showBrakeGlow` | boolean / bool | true | v5 新增，关闭时不得创建对应 GPU pass |
 | `showSparks` | boolean / bool | true | v5 新增 |
 | `showTireMarks` | boolean / bool | true | v5 新增胎印与胎烟 |
@@ -1405,8 +1405,8 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 
 **纹理、图集与碳纤维 PBR 消费契约（R2.1 冻结）**：
 
-- 全部 20 张 `.ktx2` 统一保持 glTF 顶左纹素布局（`isYFlip: false`），并在清单显式写入 `texelOrigin: "top-left"` 与 `flipY: false`；对于**非 GLB 运行时程序化网格**（如 `steeringOled`、`vernierDial`、`baseGauge`、`tyreSidewall`、`tyreSidewallSub`、`padPlate`）若沿用传统底向上 UV，由于压缩 KTX2 不支持 `flipY = true`，R3 消费时**必须显式执行 V 轴翻转 `v' = 1.0 - v`**（在网格 UV 生成阶段或着色器采样阶段完成）。7 张双轴平铺纹理（`asphalt`/`provingGround`/`carbon`/`carbonBump`/`rubber`/`rubberBump`/`radiatorCore`）统一输出 `sampler.wrapS = wrapT = "repeat"`，`torsionStripe` 沿周向保持 `wrapS = "repeat"` / `wrapT = "clamp-to-edge"`，其余为 `"clamp-to-edge"`。
-- `decalAtlas.ktx2`（`1024×2048` POT，UASTC+Zstd）合并同构左右侧箱标为单一 `sidepod-26`，共 8 个子区，全部满足 `>= 16 px` 外边距与 `>= 32 px` 区间隔离带（4×4 块对齐、零边界裁切），清单输出 `sourceWidth`/`sourceHeight`、打包后区域尺寸、`uvTopLeft`、`uvSize`、半纹素内缩 `uvClamp`、`gutterPx: 16`、`maxSafeMipLevel: 4` 与 `uvTransform: "uv*uvSize+uvTopLeft"`。
+- 受控 `.ktx2` 纹理（`v0.12` 现行 **14 张 `.ktx2`**，连同 `.glb`、`studio-env.bin` 与 `manifest.v1.json` 合计 **17/17 受控离线资产**）统一保持 glTF 顶左纹素布局（`isYFlip: false`），并在清单显式写入 `texelOrigin: "top-left"` 与 `flipY: false`；对于**非 GLB 运行时程序化网格**（如 `steeringOled`、`vernierDial`、`baseGauge`、`tyreSidewall`、`tyreSidewallSub`）若沿用传统底向上 UV，由于压缩 KTX2 不支持 `flipY = true`，R3 消费时**必须显式执行 V 轴翻转 `v' = 1.0 - v`**（在网格 UV 生成阶段或着色器采样阶段完成）。7 张双轴平铺纹理（`asphalt`/`provingGround`/`carbon`/`carbonBump`/`rubber`/`rubberBump`/`radiatorCore`）统一输出 `sampler.wrapS = wrapT = "repeat"`，`torsionStripe` 沿周向保持 `wrapS = "repeat"` / `wrapT = "clamp-to-edge"`，其余为 `"clamp-to-edge"`。
+- `decalAtlas.ktx2`（`1024×2048` POT，UASTC+Zstd）合并同构左右侧箱标为单一 `sidepod-26`，共 7 个子区（`v0.12.1` 清除零消费 `padPlate`），全部满足 `>= 16 px` 外边距与 `>= 32 px` 区间隔离带（4×4 块对齐、零边界裁切），清单输出 `sourceWidth`/`sourceHeight`、打包后区域尺寸、`uvTopLeft`、`uvSize`、半纹素内缩 `uvClamp`、`gutterPx: 16`、`maxSafeMipLevel: 4` 与 `uvTransform: "uv*uvSize+uvTopLeft"`。
 - `carbonNormal.ktx2` 采用 Linear UASTC+Zstd，`gpuFormat: { desktop: "BC7", mobile: "ASTC_4x4" }`（与 UASTC RGB DFD 及 Three.js r180 `KTX2Loader` 实测路径一致），`isNormalMap: true`，遵循 glTF 2.0 §3.9.3.1 OpenGL 法线约定 `normalYConvention: "opengl"`（`+Y = up`），采用与 `carbon`/`carbonBump` 同源的 `cell = 16` 单频织纹高度场。
 - `carbonPbr.ktx2` 采用 Linear UASTC+Zstd，通道排布为 `R = anisotropy`、`G = roughness`、`B = metallic`、`A = unused`（`pbrEncoding: "gltf-roughness-g-metallic-b-anisotropy-r"`、`valueSpace: "absolute"`），直接兼容 glTF/Three.js `roughnessMap`（`.g`）与 `metalnessMap`（`.b`）；其中 `metallic ∈ [0.06, 0.10]`（对应原碳纤维 `0.08`）、`roughness ∈ [0.24, 0.51]`，同源 `cell = 16` 织纹。
 
@@ -1435,21 +1435,21 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 | 纹理与环境总量 | 全部 `.ktx2`（覆盖25项程序化贴图及新增碳纤维PBR通道）+ `studio-env` + `manifest <= 1,400 KiB` | R2-2 | 白名单递归求和精确磁盘字节（`KiB = 1024`），不含 `.glb`/decoder/WASM |
 | LDR显存下降 | LDR `.ktx2` 同尺寸同 mip 相对 `RGBA8` 基线 `>= 65%` | R2-2 | 按标准桌面（`BC7/BC5/BC3/BC1`）与移动（`ASTC_4x4/ETC2`）目标压缩格式逐面逐 mip 独立查表求和；浮点 HDR `studio-env` 独立核算不混入 LDR `RGBA8` 分母；无硬件块压缩的虚拟化软件光栅环境豁免运行时压缩格式断言 |
 | 编码选择 | 法向/高精刻度/字标图集用 `UASTC+Zstd`；漫反射用 `ETC1S` 或 `UASTC+Zstd` | R2-2 | KTX2 header/DFD/`supercompressionScheme`（ETC1S=`1` BasisLZ，UASTC+Zstd=`2` ZSTD）、POT/完整 mip 链、Zstd/BasisLZ 可解压性、DFD Alpha 与 `sampler.wrap` / `texelOrigin` / sRGB 双向断言；允许线性粗糙度/金属度/各向异性合并通道打包 |
-| 可重复构建 | 两次产物 `SHA-256` 完全一致（且与仓库已提交资产目录一致） | R2-1 / R2-2 / R5-3 | 仓库自带字体 + 纯 CPU 确定性烘焙 + 单线程确定性编码参数，`R5-1/R5-2` 在锁定 OS/架构 + Node `22.22.1` 下双独立进程重建并逐项比对已提交目录 `SHA-256`；`R5-3` 内聚解耦旧源并切换锁版本确定性 WASM `zlib` 时，允许一次性受控重刷 `studio-env.bin` 与 `manifest.v1.json` 哈希，同时强断言 `fs01-2026-car.glb` 原始字节与 20 张 `.ktx2` 共 **21 项二进制产物 `SHA-256` 100% 不变**，并在 Node 22 与新一代 LTS 下验证 `23/23` 重建全等 |
+| 可重复构建 | 两次产物 `SHA-256` 完全一致（且与仓库已提交资产目录一致，`17/17` 受控资产） | R2-1 / R2-2 / R5-3 | 仓库自带字体 + 纯 CPU 确定性烘焙 + 单线程确定性编码参数，在锁定 OS/架构下跨 Node `22.22.1` 与 `.nvmrc` `24.22.1` 双独立进程重建并硬阻断逐项比对已提交目录 **17/17 受控资产**（14 张 `.ktx2` + `fs01-2026-car.glb` + `studio-env.bin` + `manifest.v1.json`）`SHA-256` 100% 逐字节全等 |
 | 参数矩阵变形与包络 | 合法尺寸下0接缝、0底板/翼柱穿模、0贴花埋入；内部悬架越界 `= 0` | R2-1（离线）/ R3-2（浏览器） | R2-1 离线遍历 81 组尺寸矩阵并同步对烘焙量化读回 GLB 执行变形对拍，断言 `rearBodyGapMm === 0`、`rearWingPylonOverlapMm === 0`、`floorWheelPenetrations === 0`（含 `0°/±18°` 转向）、`floorStayMisses === 0`、`rearWingDecalMaxErrMm <= 0.5`、`rearFloorStaysMaxErrMm <= 0.5`、`quantizedDecalBuriedVertices === 0`、`bargeboardMaxAbsZ <= frontWingMaxAbsZ + 1e-4`；内部悬架 `outside === 0` 浏览器 `scene probe` 于 R3-2 阻断 |
 | 零运行时烘焙 | `packages/renderer` 3D 场景纹理上传 `canvas2dTextureUploads === 0` 且首屏启动期 3D 贴图烘焙 `Canvas2D === 0`；首帧运行时 `PMREM = 0`；`buildCar/updateDims Raycaster = 0` | R3-1 / R3-2 / R4-1 | Playwright `initScript` / 渲染器探针精确统计 3D 贴图/材质上传路径（明确豁免 UI 工程截图海报导出 `exportScreenshot`、非 3D 贴图用途的 2D 图表/文字层如 `#kinematicsCanvas` 或示波器文字图集，以及按需诊断探针 `sceneProbe` / `suspensionPackagingProbe` 与交互拾取射线） |
 | 断网离线运行 | warmed PWA 和 Tauri 断网核心功能可用 | R5-1 / R5-2 | Web 端在 `fs01-app-ready` 后完成 SW 预缓存，阻断外网状态下离线 `reload` 核心功能可用；Tauri 桌面端禁用 SW、阻断外网独立启动冒烟通过（按宿主实际能力自适应 `webgpu/webgl2` 与 `shared/transferable`） |
 
 未通过 R2 阻断校验的资产不得入库。修改建模或贴图烘焙脚本必须重跑完整离线验证；常规 CI 可消费受控产物和纯 Node/WASM 解码器。
 
-## 13. 性能、加载和质量门禁（v5.4 / R5-0 校准）
+## 13. 性能、加载和质量门禁（`v0.12` 现行真值校准）
 
 绝对耗时门禁只在固定版本、固定电源策略的参考runner作为merge gate。报告必须含CPU/物理核、内存、OS、浏览器、GPU/driver、DPR、分辨率、构建hash和节流状态。除冷启动外先预热至少30轮；未明确统计量的耗时按p95，并同时报告中位数和最大值。**软光栅与无头单屏分级验证规则（v5.3 / v5.4）**：在无实体 GPU 的 CI / WSL2 软件光栅环境（浏览器 `SwiftShader` 或桌面端 `xvfb` / `llvmpipe` / `lavapipe` / `WARP`）下，诚实标记 `DEFERRED_NO_HW_GPU` 豁免依赖硬件光栅的墙钟 `rAF` 间隔与 Web/Tauri `fs01-app-ready`（及无实体显示服务器下的进程冷启）绝对墙钟耗时，无头单屏环境同步豁免独立副屏窗口的并发墙钟 `rAF` 帧率；但仍强制拦截纯 CPU 数据准备耗时、主线程 `long task (> 50 ms) === 0`、零泄漏、协议一致与数值对拍。
 
 | 维度 | 冻结门禁 | 自动验证定义 |
 | --- | --- | --- |
-| WASM体积 | 方案 A（默认单包）：`wasm-opt -Oz/-O3` 后 `gzip <= 148 KiB`（`151,552 B`）；备选方案 B（双包拆包）：核心包 `<= 120 KiB` + 按需冷路径辅助包 `<= 48 KiB` | 确定性 `gzip -9 -cn <` 计最终 `.wasm` 字节，`crates/fs01-wasm/build.sh` 超限硬阻断（含 30 项自检、`.fs01replay` 编解码、`staticFeatures` 与 `tauri-hybrid` 跨引擎套用校验） |
-| Web TTI（两级） | ① `fs01-shell-ready`：本地/高速网冷启动 `p95 <= 220 ms`；② `fs01-app-ready`：实体 GPU 参考机冷启动 `<= 600 ms`、热缓存重载 `<= 250 ms` | ① `navigationStart` 至 SolidJS 工作台可交互 + `PhysicsWorker` `BackendReady`；② 至 20 张 `.ktx2` 转码 + WebGPU 首帧 TSL 编译输出首个有效 3D 帧（无头 `SwiftShader` 标记 `DEFERRED_NO_HW_GPU` 豁免绝对冷启耗时） |
+| WASM体积 | 单包 `wasm-opt -Oz` 后 `gzip -9 <= 512 KiB`（`524,288 B`）；`v0.12` 实测约 `215 KiB`（`~220 KB`） | 确定性 `gzip -9 -cn <` 计最终 `.wasm` 字节，`crates/fs01-wasm/build.sh` 超限硬阻断（含 30 项自检、`FS02`/`FS01RPL6` 编解码、可行域截面、`staticFeatures` 与 2D 扫掠） |
+| Web TTI（两级） | ① `fs01-shell-ready`：本地/高速网冷启动 `p95 <= 220 ms`；② `fs01-app-ready`：实体 GPU 参考机冷启动 `<= 600 ms`、热缓存重载 `<= 250 ms` | ① `navigationStart` 至 SolidJS 工作台可交互 + `PhysicsWorker` `BackendReady`；② 至 14 张 `.ktx2`（`17/17` 受控资产）转码 + WebGPU 首帧 TSL 编译输出首个有效 3D 帧（无头 `SwiftShader` 标记 `DEFERRED_NO_HW_GPU` 豁免绝对冷启耗时） |
 | Tauri TTI（两级） | ① `fs01-shell-ready`：实体参考机独立进程 `spawn` 冷启动 `p95 <= 450 ms`；② `fs01-app-ready`：实体 GPU 参考机独立进程 `spawn` 冷启动 `p95 <= 950 ms`、热驱动缓存进程重启 `p95 <= 650 ms` | 至少 10 轮独立进程 `spawn` 按 nearest-rank `p95` 阻断（另报 `median`/`max`）；无实体 GPU 的 CI / WSL2（`xvfb` / `llvmpipe` / `WARP`）标记 `DEFERRED_NO_HW_GPU` 豁免绝对墙钟耗时，仍强核双里程碑就绪与 0 错误 |
 | 原生单子步 | 500 Hz全链路 `<= 2.5 μs` | 固定golden，预热后>=100,000步，测完整step |
 | WASM Worker单子步 | `<= 5.0 μs`，主线程物理占用 `0 ms` | Worker performance.now；主线程trace无evaluate/integrate |
@@ -1462,8 +1462,9 @@ start/end必须有限且已经位于该setup字段的§2.2合法范围内，coun
 | 主线程UI | 纯遥测 Signal 同步段 `median <= 0.15 ms`、`p95 <= 0.35 ms` | 仅计 `performance.mark('fs01-ui-telemetry-start/end')` 包裹的纯主线程 Signal 脚本段（不含 3D 渲染、示波器绘制与异步 Layout），预热 30 帧后采 300 帧，另报 `p99`/`max` 供诊断 |
 | 示波器 | 6,000 帧满缓冲 + A/B 缩放拖动：单帧 CPU 提交 `p95 <= 2.0 ms`（有硬件 GPU 时间戳时 GPU `p95 <= 1.5 ms`）、`long task === 0`、实体 GPU 维持原生刷新率 | 实体 GPU 参考机：`60 Hz` 屏 `rAF p95 <= 18.5 ms`、`120 Hz` VSync 屏单列 `rAF p95 <= 9.5 ms`；无头 `SwiftShader` 标记 `DEFERRED_NO_HW_GPU` 仅核单帧纯 CPU 数据准备耗时与 `long task === 0`；大文件导入/导出在 Worker 异步处理，主线程单任务阻塞 `< 50 ms` |
 | 生命周期 | 20次destroy/rebuild泄漏 `= 0`，20→60轮斜率 `< 512 B/轮` | 几何、材质、纹理、RenderTarget、Worker、Client、DOM/listener和buffer增量===0；禁ResourceTiming干扰后双次GC堆斜率<512 B/轮且波动<=64 KiB；常规命令缓存 `<= 128` 条（`replayOpen`/`replayExport`/`replaySeries`/`sweepRegisterResult`/`sweepCellFast` 旁路缓存，二进制载荷强制 `Transferable`） |
-| 桌面安装包 | 单架构系统 WebView 原生安装包 `<= 15 MB`（`15,000,000 B`） | 考核启用 `strip = "symbols"` 后的 Linux `.deb`/`.rpm`、Windows NSIS `-setup.exe`、macOS 单架构 `.dmg`（`MB = 1,000,000`）；显式排除捆绑完整 WebKitGTK 运行时的 Linux `.AppImage` 与双架构 Universal 包；本地验当前宿主 OS，三端矩阵由 GitHub Actions 专用工作流阻断 |
-| 数值正确性 | 静力/机构 `<= 1e-12`；6 s轨迹 `<= 1e-9`；黄金与阶段门禁 100% PASS | `fs01-parity-cli` 基于静态 `golden/v0.8.0` 逐字段 abs/rel 报告（`R5-3` 归档旧单页前保持 `ci:node/ci:browser` 绿灯，归档后由 `fs01-parity-cli` + `ci:r2/r3/r4/r5` 承接） |
+| 画质档位 | 4 档内置画质（`performance` / `balanced` / `high` / `extreme`）+ `custom` | `packages/protocol/src/graphics.ts` 与 `packages/renderer/src/engine.ts` 单源同步阴影分辨率、抗锯齿、GTAO 与几何档位 |
+| 桌面安装包 | 单架构系统 WebView 原生安装包 `<= 80 MB`（`80,000,000 B`） | 考核启用 `strip = "symbols"` 后的 Linux `.deb`/`.rpm`、Windows NSIS `-setup.exe`、macOS 单架构 `.dmg`（`MB = 1,000,000`）；显式排除捆绑完整 WebKitGTK 运行时的 Linux `.AppImage` 与双架构 Universal 包；默认生产包严禁包含 `fs01_finish_smoke` 后门符号；由 `tools/verify-desktop-bundle.mjs` 与 `tools/verify-r5-desktop.mjs` 自动阻断 |
+| 数值正确性 | L1 Wolfram 离线真值 + L2 渐近自洽 + L3 `golden/canonical-v1` 四宿主 `FS02` `SHA-256` 逐字节全等 100% PASS | `fs01-parity-cli` 串行执行 `verify-l1-truth`、`verify-l2-consistency`、`verify-l3-canonical`（基于 `crates/fs01-parity-cli/golden/canonical-v1/`，已正式替代退役的 `golden/v0.8.0`）与 `verify-sweep`，并与 Node WASM、Browser Worker WASM 及 Tauri Native 逐字节对拍 |
 
 “主线程物理0 ms”不包括视图读取和recycle；“0 ms几何重建”指重建没有发生。
 

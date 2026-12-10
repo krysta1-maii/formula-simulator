@@ -4,6 +4,7 @@
   "description": "FS-01 main desktop workbench window permissions (includes native file dialogs)",
   "windows": ["main"],
   "permissions": [
+    "default",
     "core:default",
     "core:event:default",
     "core:window:default",

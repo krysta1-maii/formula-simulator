@@ -11,15 +11,6 @@ import {
   formatSignedLoad,
 } from '../src/ui/components/format';
 import {
-  EXCLUSIVE_PANEL_MAX_WIDTH,
-  MOBILE_DRAWER_MAX_WIDTH,
-  NARROW_MOBILE_MAX_WIDTH,
-  RESPONSIVE_MAX_WIDTH_BREAKPOINTS,
-  TABLET_COMPACT_MAX_WIDTH,
-  isExclusivePanelWidth,
-  isMobileDrawerWidth,
-} from '../src/ui/hooks/breakpoints';
-import {
   FOCUSABLE_SELECTOR,
   createFocusTrapController,
   useFocusTrap,
@@ -121,22 +112,7 @@ describe('W1-1 unified number formatting (format.ts)', () => {
   });
 });
 
-describe('W1-1 responsive breakpoints & CSS architecture invariants', () => {
-  it('exports exact single-source breakpoint constants and layout width predicates', () => {
-    expect(EXCLUSIVE_PANEL_MAX_WIDTH).toBe(1360);
-    expect(TABLET_COMPACT_MAX_WIDTH).toBe(1080);
-    expect(MOBILE_DRAWER_MAX_WIDTH).toBe(980);
-    expect(NARROW_MOBILE_MAX_WIDTH).toBe(680);
-    expect(RESPONSIVE_MAX_WIDTH_BREAKPOINTS).toEqual([1360, 1080, 980, 680]);
-
-    expect(isMobileDrawerWidth(980)).toBe(true);
-    expect(isMobileDrawerWidth(981)).toBe(false);
-    expect(isExclusivePanelWidth(980)).toBe(false);
-    expect(isExclusivePanelWidth(981)).toBe(true);
-    expect(isExclusivePanelWidth(1360)).toBe(true);
-    expect(isExclusivePanelWidth(1361)).toBe(false);
-  });
-
+describe('W1-1 CSS architecture invariants', () => {
   it('loads the workstation and dual-channel controls stylesheets and enforces desktop min-size + drafting plate tokens', () => {
     expect(existsSync(join(STYLES_DIR, 'workbench.css'))).toBe(false);
     expect(existsSync(join(STYLES_DIR, 'workstation.css'))).toBe(true);

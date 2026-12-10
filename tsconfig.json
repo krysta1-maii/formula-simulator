@@ -16,8 +16,8 @@
     "noFallthroughCasesInSwitch": true,
     "noUnusedLocals": true,
     "noUnusedParameters": true,
-    "skipLibCheck": true,
-    "types": ["node"],
+    "skipLibCheck": false,
+    "types": ["node", "vite/client"],
     "noEmit": true
   },
   "include": [

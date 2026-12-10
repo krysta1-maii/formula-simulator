@@ -591,10 +591,6 @@ export function buildProceduralAccentBodyParts(): ProceduralBodyPart[] {
   return parts;
 }
 
-export function buildProceduralBodyParts(): ProceduralBodyPart[] {
-  return [...buildProceduralShadowBodyParts(), ...buildProceduralAccentBodyParts()];
-}
-
 export function buildSteeringWheelGeometry(tier: GeometryTier = 'standard'): BufferGeometry {
   const hi = tier === 'highPoly';
   const parts: PartSpec[] = [];

@@ -1,112 +1,17 @@
-import { describe, expect, it } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
+import type { SubsystemId } from '@fs01/protocol';
 import {
-  DEFAULT_LABEL_HOVER_RADIUS_PX,
+  clearHighlightedParamPath,
+  getParameterDisplayLabel,
+  jumpToParameterPath,
+  resolveParameterNavigationTarget,
+} from '../src/ui/components/param-metadata';
+import {
   collectAllViolationJumpTargets,
-  pickNearestLabelAnchor,
-  pickNearestLabelSignal,
+  formatViolationUnit,
   resolvePathToJumpTarget,
   resolveViolationJumpTargets,
-  type LabelAnchorPoint,
-  type LabelAnchorSignal,
 } from '../src/ui/components/viewport-labels';
-
-describe('P3-4 viewport 3D labels 2D screen-space nearest-neighbor picking', () => {
-  const sampleAnchors: readonly LabelAnchorPoint<'cg' | 'cop' | 'FL' | 'FR' | 'RL' | 'RR'>[] = [
-    { id: 'cg', x: 500, y: 360, visible: true },
-    { id: 'cop', x: 540, y: 340, visible: true },
-    { id: 'FL', x: 380, y: 420, visible: true },
-    { id: 'FR', x: 620, y: 420, visible: true },
-    { id: 'RL', x: 360, y: 280, visible: true },
-    { id: 'RR', x: 640, y: 280, visible: true },
-  ];
-
-  it('returns null for an empty anchor list', () => {
-    expect(pickNearestLabelAnchor([], 500, 360)).toBeNull();
-    expect(pickNearestLabelSignal([], 500, 360)).toBeNull();
-  });
-
-  it('selects the strictly closest visible anchor within the hover radius', () => {
-    expect(pickNearestLabelAnchor(sampleAnchors, 505, 358)).toBe('cg');
-    expect(pickNearestLabelAnchor(sampleAnchors, 535, 342)).toBe('cop');
-    expect(pickNearestLabelAnchor(sampleAnchors, 392, 415)).toBe('FL');
-    expect(pickNearestLabelAnchor(sampleAnchors, 610, 418)).toBe('FR');
-    expect(pickNearestLabelAnchor(sampleAnchors, 355, 290)).toBe('RL');
-    expect(pickNearestLabelAnchor(sampleAnchors, 645, 275)).toBe('RR');
-  });
-
-  it('enforces the radius cutoff inclusively at boundary and rejects outside points', () => {
-    const anchors: readonly LabelAnchorPoint<'cg'>[] = [{ id: 'cg', x: 100, y: 100, visible: true }];
-    expect(pickNearestLabelAnchor(anchors, 130, 140, 50)).toBe('cg');
-    expect(pickNearestLabelAnchor(anchors, 130, 140.1, 50)).toBeNull();
-    expect(pickNearestLabelAnchor(anchors, 100 + DEFAULT_LABEL_HOVER_RADIUS_PX, 100)).toBe('cg');
-    expect(pickNearestLabelAnchor(anchors, 100 + DEFAULT_LABEL_HOVER_RADIUS_PX + 0.5, 100)).toBeNull();
-    expect(pickNearestLabelAnchor(anchors, 100, 100, 0)).toBe('cg');
-    expect(pickNearestLabelAnchor(anchors, 100.1, 100, 0)).toBeNull();
-  });
-
-  it('ignores hidden/invisible anchors even when closer than a visible anchor', () => {
-    const anchors: readonly LabelAnchorPoint<'cg' | 'cop'>[] = [
-      { id: 'cg', x: 500, y: 360, visible: false },
-      { id: 'cop', x: 540, y: 360, visible: true },
-    ];
-    expect(pickNearestLabelAnchor(anchors, 500, 360, 60)).toBe('cop');
-    expect(pickNearestLabelAnchor(anchors, 500, 360, 20)).toBeNull();
-  });
-
-  it('breaks exact distance ties deterministically in anchor array order', () => {
-    const anchors: readonly LabelAnchorPoint<'FL' | 'FR'>[] = [
-      { id: 'FL', x: 100, y: 200, visible: true },
-      { id: 'FR', x: 200, y: 200, visible: true },
-    ];
-    expect(pickNearestLabelAnchor(anchors, 150, 200, 80)).toBe('FL');
-
-    const reversed: readonly LabelAnchorPoint<'FL' | 'FR'>[] = [
-      { id: 'FR', x: 200, y: 200, visible: true },
-      { id: 'FL', x: 100, y: 200, visible: true },
-    ];
-    expect(pickNearestLabelAnchor(reversed, 150, 200, 80)).toBe('FR');
-  });
-
-  it('handles non-finite pointer, radius, and anchor coordinates safely', () => {
-    const withBadAnchor: readonly LabelAnchorPoint<'bad' | 'good'>[] = [
-      { id: 'bad', x: Number.NaN, y: 100, visible: true },
-      { id: 'good', x: 120, y: 100, visible: true },
-    ];
-    expect(pickNearestLabelAnchor(withBadAnchor, 110, 100, 40)).toBe('good');
-    expect(pickNearestLabelAnchor(withBadAnchor, Number.NaN, 100, 40)).toBeNull();
-    expect(pickNearestLabelAnchor(withBadAnchor, 110, Number.POSITIVE_INFINITY, 40)).toBeNull();
-    expect(pickNearestLabelAnchor(withBadAnchor, 110, 100, -10)).toBeNull();
-    expect(pickNearestLabelAnchor(withBadAnchor, 110, 100, Number.NaN)).toBeNull();
-  });
-
-  it('supports reactive LabelAnchorSignal accessors and skips reading coordinates of invisible signals', () => {
-    let invisibleCoordReads = 0;
-    const signals: readonly LabelAnchorSignal<'cg' | 'cop'>[] = [
-      {
-        id: 'cg',
-        visible: () => false,
-        x: () => {
-          invisibleCoordReads += 1;
-          return 500;
-        },
-        y: () => {
-          invisibleCoordReads += 1;
-          return 360;
-        },
-      },
-      {
-        id: 'cop',
-        visible: () => true,
-        x: () => 530,
-        y: () => 360,
-      },
-    ];
-
-    expect(pickNearestLabelSignal(signals, 500, 360, 60)).toBe('cop');
-    expect(invisibleCoordReads).toBe(0);
-    expect(pickNearestLabelSignal(signals, 500, 360, 20)).toBeNull();
-  });
-});
 
 describe('v0.11.0 feasibility violation path to subsystem jump mapping', () => {
   it('resolves setup, vehicle, boundary, and excitation paths cleanly', () => {
@@ -127,6 +32,72 @@ describe('v0.11.0 feasibility violation path to subsystem jump mapping', () => {
     const exc = resolvePathToJumpTarget('excitation.road');
     expect(exc?.kind).toBe('excitation');
     expect(resolvePathToJumpTarget('unknown.path')).toBeNull();
+  });
+
+  it('resolves excitation.* paths in resolveParameterNavigationTarget and jumpToParameterPath (WB-P2-23)', () => {
+    expect(resolveParameterNavigationTarget('excitation.road')).toMatchObject({
+      path: 'excitation.road',
+      benchMode: 'excitation',
+      subsystemId: null,
+      editable: true,
+      shortLabel: '路面高程激励',
+    });
+    expect(resolveParameterNavigationTarget('excitation.grip.corners')).toMatchObject({
+      path: 'excitation.grip.corners',
+      benchMode: 'excitation',
+      subsystemId: null,
+      editable: true,
+      shortLabel: '路面附着激励',
+    });
+    expect(resolveParameterNavigationTarget('excitation.aero.clScale')).toMatchObject({
+      benchMode: 'excitation',
+      editable: true,
+      shortLabel: '气动扰动激励',
+    });
+    expect(resolveParameterNavigationTarget('excitation.driver.steerDeg')).toMatchObject({
+      benchMode: 'excitation',
+      editable: true,
+      shortLabel: '车手操控激励',
+    });
+    expect(resolveParameterNavigationTarget('excitation.span')).toMatchObject({
+      benchMode: 'excitation',
+      editable: true,
+      shortLabel: '激励跨度',
+    });
+    expect(getParameterDisplayLabel('excitation.domain')).toBe('激励域');
+
+    const benchModes: Array<'setup' | 'excitation'> = [];
+    const activatedDims: Array<string | null> = [];
+    const mockStore = {
+      setLeftBenchMode: vi.fn((mode: 'setup' | 'excitation') => {
+        benchModes.push(mode);
+      }),
+      setupTabs: {
+        openTab: vi.fn((_id: SubsystemId) => {}),
+      },
+      excitationTabs: {
+        openTabs: () => ['road', 'driver'] as const,
+        activateDimension: vi.fn((dim: string | null) => {
+          activatedDims.push(dim);
+        }),
+      },
+    } as unknown as Parameters<typeof jumpToParameterPath>[0];
+
+    const target = jumpToParameterPath(mockStore, 'excitation.driver.steerDeg');
+    expect(target.benchMode).toBe('excitation');
+    expect(benchModes).toEqual(['excitation']);
+    expect(activatedDims).toEqual(['driver']);
+    clearHighlightedParamPath();
+  });
+
+  it('formats friction_spragging and dimensionless violation units in Chinese (WB-P2-21)', () => {
+    expect(formatViolationUnit('ratio', 'vehicle.frontSuspension.friction_spragging')).toBe('无量纲裕度');
+    expect(formatViolationUnit('ratio', 'vehicle.rearSuspension.friction_spragging')).toBe('无量纲裕度');
+    expect(formatViolationUnit('ratio', 'vehicle.frontSuspension.travel_motion_ratio')).toBe('无量纲比');
+    expect(formatViolationUnit('mu')).toBe('μ');
+    expect(formatViolationUnit('det')).toBe('行列式');
+    expect(formatViolationUnit('mm')).toBe('mm');
+    expect(formatViolationUnit('G')).toBe('G');
   });
 
   it('deduplicates jump targets within a violation and across multiple violations', () => {

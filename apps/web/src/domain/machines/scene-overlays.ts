@@ -2,9 +2,11 @@ import { createSignal, type Accessor } from 'solid-js';
 import {
   SCENE_OVERLAY_FIELDS,
   createDefaultSceneOverlays,
+  hasForbiddenKeys,
   validateSceneOverlays,
   type SceneOverlaysV1,
 } from '@fs01/protocol';
+import { resolveBrowserStorage } from '../persistence/storage';
 
 export const SCENE_OVERLAYS_STORAGE_KEY = 'fs01.v011.scene-overlays' as const;
 
@@ -31,30 +33,6 @@ export interface SceneOverlaysStore {
   resetOverlays(): SceneOverlaysV1;
   subscribe(listener: SceneOverlaysListener): () => void;
   dispose(): void;
-}
-
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
-
-function resolveDefaultStorage(storage?: OverlayStorageLike | null): OverlayStorageLike | null {
-  if (storage !== undefined) return storage;
-  try {
-    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
-      return globalThis.localStorage;
-    }
-  } catch {
-    return null;
-  }
-  return null;
-}
-
-function hasForbiddenKeys(value: unknown): boolean {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) return false;
-  const rec = value as Record<string, unknown>;
-  for (const key of Object.keys(rec)) {
-    if (FORBIDDEN_KEYS.has(key)) return true;
-    if (hasForbiddenKeys(rec[key])) return true;
-  }
-  return false;
 }
 
 function loadInitialOverlays(
@@ -117,7 +95,7 @@ function persistOverlaysSafe(
 export function createSceneOverlaysStore(
   options: SceneOverlaysStoreOptions = {},
 ): SceneOverlaysStore {
-  const storage = resolveDefaultStorage(options.storage);
+  const storage = resolveBrowserStorage(options.storage);
   const storageKey = options.storageKey ?? SCENE_OVERLAYS_STORAGE_KEY;
   const [overlays, setOverlaysSignal] = createSignal<SceneOverlaysV1>(
     loadInitialOverlays(storage, storageKey, options.initialOverlays),

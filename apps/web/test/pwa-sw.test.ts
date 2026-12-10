@@ -375,11 +375,25 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
       fn({ waitUntil: (p: Promise<unknown>) => installPromises.push(p) });
     }
     await Promise.all(installPromises);
-    expect(skipWaitingCalled).toBe(true);
+    expect(skipWaitingCalled).toBe(false);
     expect(precacheFetchInitLog).toHaveLength(3);
     for (const entry of precacheFetchInitLog) {
       expect(entry.init).toEqual({ credentials: 'same-origin', cache: 'reload' });
     }
+
+    const skipAck = await new Promise<any>((resolveAck) => {
+      for (const fn of listeners.get('message') ?? []) {
+        fn({
+          data: { type: 'FS01_SW_SKIP_WAITING' },
+          ports: [{ postMessage: (msg: any) => resolveAck(msg) }],
+        });
+      }
+    });
+    expect(skipWaitingCalled).toBe(true);
+    expect(skipAck).toMatchObject({
+      type: 'FS01_SW_SKIP_WAITING_ACK',
+      version: 'v0.8.0-0123456789abcdef',
+    });
 
     const activatePromises: Promise<unknown>[] = [];
     for (const fn of listeners.get('activate') ?? []) {
@@ -531,10 +545,14 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
       return { triggerLifecycle, handleFetch };
     };
 
+    const listPrecacheKeys = () =>
+      Array.from(cacheStorageMap.keys()).filter((key) => key.startsWith(CACHE_PREFIX));
+
     const swA = bootSw('v0.10.0-aaaa1111', Array.from(originFiles.keys()));
     await swA.triggerLifecycle('install');
     await swA.triggerLifecycle('activate');
-    expect(Array.from(cacheStorageMap.keys())).toEqual(['fs01-pwa-precache-v0.10.0-aaaa1111']);
+    expect(listPrecacheKeys()).toEqual(['fs01-pwa-precache-v0.10.0-aaaa1111']);
+    expect(cacheStorageMap.has('fs01-pwa-meta-v1')).toBe(true);
 
     originFiles.clear();
     originFiles.set('/index.html', { body: '<!doctype html><title>FS-01 vB</title>', contentType: 'text/html; charset=utf-8' });
@@ -547,7 +565,7 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     await swB.triggerLifecycle('install');
     await swB.triggerLifecycle('activate');
 
-    expect(Array.from(cacheStorageMap.keys())).toEqual([
+    expect(listPrecacheKeys()).toEqual([
       'fs01-pwa-precache-v0.10.0-aaaa1111',
       'fs01-pwa-precache-v0.10.1-bbbb2222',
     ]);
@@ -589,7 +607,7 @@ describe('COOP/COEP/CORP response header preservation & precache manifest', () =
     await swC.triggerLifecycle('install');
     await swC.triggerLifecycle('activate');
 
-    expect(Array.from(cacheStorageMap.keys())).toEqual([
+    expect(listPrecacheKeys()).toEqual([
       'fs01-pwa-precache-v0.10.1-bbbb2222',
       'fs01-pwa-precache-v0.11.0-cccc3333',
     ]);

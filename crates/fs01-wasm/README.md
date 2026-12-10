@@ -16,7 +16,7 @@ bash crates/fs01-wasm/build.sh build     # wasm-release + 17 项导出静态核�
 - 脚本依次查找 `WASM_BINDGEN_BIN`、`PATH` 与 `target/wasm-tools/bin/wasm-bindgen`（版本锁定为与 `Cargo.lock` 一致的 `0.2.130`）；`wasm-opt` 依次查找 `WASM_OPT_BIN`、`PATH`、`node_modules/.bin/wasm-opt` 与 `pnpm exec wasm-opt`。缺少 `wasm32-unknown-unknown` target、Node.js、`wasm-bindgen`、`wasm-opt` 或 `gzip` 时脚本立即失败。
 - 默认 bundler 包输出至 `crates/fs01-wasm/pkg`（可用 `FS01_WASM_OUT_DIR` / `FS01_WASM_BINDGEN_TARGET` 覆盖）；Node 冒烟绑定生成于 `target/fs01-wasm-node` 并自动执行 `node crates/fs01-wasm/smoke-node.cjs`（验证 `protocolVersion = 6`、可行域截面、`FS02 v2`、`FS01RPL6` 往返与畸形包拒绝、`30/30` 物理自检、`16` 格扫掠及 `FS01 v2` 多预设对比）。
 - `crates/fs01-wasm/verify-exports.mjs` 在 `raw` 与 `bound` 两阶段静态硬核验全部 **17 个规范导出** 存在且 22 个已退役 `v0.10.x` 旧导出（`create_instance`、`step`、`open_replay`、`sweep_apply` 等）零残留。
-- 构建末尾对 `fs01_wasm_bg.wasm` 执行确定性 `gzip -9 -cn` 体积检查并输出 `WASM_SIZE` JSON，超过桌面防呆上限 **`512 KiB`（`524,288 B`）** 时硬失败拦截（当前 `wasm-opt -Oz` 产物约 `406 KB` raw / `178 KB` `gzip -9`，占预算约 `34%`）。
+- 构建末尾对 `fs01_wasm_bg.wasm` 执行确定性 `gzip -9 -cn` 体积检查并输出 `WASM_SIZE` JSON，超过桌面防呆上限 **`512 KiB`（`524,288 B`）** 时硬失败拦截（当前 `wasm-opt -Oz` 产物约 `486 KB` raw / `220 KB`（`~215 KiB`）`gzip -9`，占预算约 `42%`）。
 
 ## 导出接口概览（`src/bindings.rs`，共 17 项）
 

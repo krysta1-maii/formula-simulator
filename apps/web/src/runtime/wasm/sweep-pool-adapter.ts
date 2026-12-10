@@ -14,6 +14,7 @@ import type {
 import {
   decodeSweepResultJson,
   getProductionBindings,
+  toWasmProtocolException,
   type WasmBindings,
   type WasmPhysicsAdapterOptions,
 } from './adapter';
@@ -32,13 +33,17 @@ export class WasmSweepWorkerAdapter implements SweepWorkerAdapter {
   async createEmptyResult(request: SweepRequest): Promise<SweepResult> {
     validateSweepRequest(request);
     const bindings = await this.loadBindings();
-    const inputHash = bindings.compute_input_hash(
-      JSON.stringify(request.base),
-      request.stepHz,
-      request.seed,
-    );
-    const json = bindings.sweep_template(JSON.stringify(request), inputHash);
-    return decodeSweepResultJson(json);
+    try {
+      const inputHash = bindings.compute_input_hash(
+        JSON.stringify(request.base),
+        request.stepHz,
+        request.seed,
+      );
+      const json = bindings.sweep_template(JSON.stringify(request), inputHash);
+      return decodeSweepResultJson(json);
+    } catch (error) {
+      throw toWasmProtocolException(error, 'E_SWEEP_INVALID', 'createEmptyResult');
+    }
   }
 
   async executeBatch(tasks: readonly SweepCellTask[], emit: SweepCellEmitter): Promise<void> {

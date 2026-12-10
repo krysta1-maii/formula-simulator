@@ -1,15 +1,11 @@
-export function makeBaseConfig() {
+export function makeBaseInput() {
   return {
-    spec: {
-      chassisPreset: 'modern',
-      wheelbase: 3.4,
-      trackFront: 1.6,
-      trackRear: 1.51,
+    vehicle: {
+      dryMass: 798,
+      inertiaScale: 1,
       wheelRadius: 0.355,
       tireWidthF: 0.28,
       tireWidthR: 0.375,
-      dryMass: 798,
-      inertiaScale: 1,
       maxDriveTorque: 4200,
       maxBrakeTorque: 14000,
       aeroRefClA: 3.6,
@@ -20,58 +16,56 @@ export function makeBaseConfig() {
       frontWeightPct: 45.5,
       cgHeight: 0.3,
       cgLateral: 0,
-      wheelRateF: 140,
-      wheelRateR: 160,
-      dampingF: 0.35,
-      dampingR: 0.38,
-      arbFront: 72,
-      arbRear: 60,
-      rideHeightF: 30,
-      rideHeightR: 45,
+      torsionRateF: 1453.9448099993863,
+      torsionRateR: 1732.251503009199,
+      damperRateF: 2412.1709361161275,
+      damperRateR: 17963.410389863555,
+      arbRateF: 446.7438641913031,
+      arbRateR: 566.6439660800547,
       bumpStopGapF: 50,
       bumpStopGapR: 55,
+      rodLengthDeltaMmF: 0,
+      rodLengthDeltaMmR: 0,
+      tieRodDeltaMmF: 0,
+      tieRodDeltaMmR: 0,
+      camberShimDegF: 0,
+      camberShimDegR: 0,
       tireCompound: 'C3',
       brakeBias: 56,
       aeroLevel: 75,
       aeroBalance: 44,
     },
-    condition: {
-      venue: 'rig',
-      regime: 'static',
-      slope: 0,
-      bank: 0,
-      surfaceGrip: 1.4,
+    boundary: {
       speedKph: 0,
       targetLatG: 0,
-      turnRadiusM: 0,
+      slopeDeg: 0,
+      bankDeg: 0,
+      surfaceGrip: 1.4,
       speedHold: false,
     },
-    input: {
-      steerDeg: 0,
-      steerHold: true,
-      throttle: 0,
-      brake: 0,
-      excitationLoop: false,
-      excitation: null,
-    },
-    view: {
-      units: 'N',
-      xray: true,
-      showLoads: false,
-      showTireForces: false,
-      showAeroCoP: false,
-      showCG: false,
-      showLabels: false,
-      showParts: true,
-      showTires: true,
-      cameraMode: 'preset',
-      playbackRate: 1,
-      renderBackend: 'auto',
-      qualityPreset: 'ultra',
-      showBrakeGlow: false,
-      showSparks: false,
-      showTireMarks: false,
-      showAeroFlow: false,
+    excitation: null,
+  };
+}
+
+function makeConstantDriverExcitation(span, driver) {
+  const constCurve = (value) => ({
+    keyframes: [
+      { x: 0, y: value },
+      { x: span, y: value },
+    ],
+    segments: [{ kind: 'linear' }],
+    clampOutside: true,
+  });
+  return {
+    domain: 'time_t',
+    span,
+    road: null,
+    grip: null,
+    aero: null,
+    driver: {
+      steerDeg: driver.steerDeg !== undefined ? constCurve(driver.steerDeg) : null,
+      throttle: driver.throttle !== undefined ? constCurve(driver.throttle) : null,
+      brake: driver.brake !== undefined ? constCurve(driver.brake) : null,
     },
   };
 }
@@ -120,88 +114,88 @@ export const SKETCH_RECIPE_CATALOG = Object.freeze([
     subsystemId: 'chassisAndDrivetrain',
     drawingCode: 'FS01-SK-01',
     titleZh: '底盘骨架与后驱传动',
-    focusHintZh: '调节：轴距轮距与驱动力上限',
-    captionZh: '轴距越长高速越稳、越短转向越灵；轮距越宽过弯越不容易侧倾',
+    focusHintZh: '调节：转动惯量比、峰值驱动扭矩与单源机构几何',
+    captionZh: '车体惯量、峰值驱动扭矩与单源五杆导向机构决定俯仰/横摆力臂与动力响应',
   },
   {
     id: 'fs01-sk-02-front-torsion',
     subsystemId: 'frontTorsion',
     drawingCode: 'FS01-SK-02',
     titleZh: '前扭杆',
-    focusHintZh: '调节：车头弹簧软硬',
-    captionZh: '调硬更扛重刹点头、响应更直接；调软压过路肩更贴地',
+    focusHintZh: '调节：前同轴扭杆本体刚度 torsionRateF',
+    captionZh: '前同轴扭杆借摇臂把车轮垂向跳动转为扭转储能，主导前轴轮心率与俯仰支撑',
   },
   {
     id: 'fs01-sk-03-rear-torsion',
     subsystemId: 'rearTorsion',
     drawingCode: 'FS01-SK-03',
     titleZh: '后扭杆',
-    focusHintZh: '调节：车尾弹簧软硬',
-    captionZh: '调硬抑制给油下蹲与高速塌尾；调软出弯给油后轮更抓地',
+    focusHintZh: '调节：后同轴扭杆本体刚度 torsionRateR',
+    captionZh: '后同轴扭杆布置于变速箱壳体两侧，平衡加速蹲坐、后轴机械抓地与高速扩散器姿态',
   },
   {
     id: 'fs01-sk-04-front-arb',
     subsystemId: 'frontArb',
     drawingCode: 'FS01-SK-04',
     titleZh: '前防倾杆',
-    focusHintZh: '调节：过弯侧倾抑制',
-    captionZh: '只在左右轮高低不同时拧紧抗侧倾；调硬车头更稳，太硬入弯易推头',
+    focusHintZh: '调节：前防倾杆本体刚度 arbRateF',
+    captionZh: '前 U 型防倾杆仅在左右轮反相跳动时受扭，决定前轴侧倾刚度占比与入弯指向性',
   },
   {
     id: 'fs01-sk-05-rear-arb',
     subsystemId: 'rearArb',
     drawingCode: 'FS01-SK-05',
     titleZh: '后防倾杆',
-    focusHintZh: '调节：车尾抗侧倾与指向',
-    captionZh: '调硬能让车头更好进弯，但调太硬出弯内侧后轮容易打滑甩尾',
+    focusHintZh: '调节：后防倾杆本体刚度 arbRateR',
+    captionZh: '后防倾杆调节后轴横向载荷转移比例，直接控制中高速弯转向过度/不足平衡',
   },
   {
     id: 'fs01-sk-06-front-damper',
     subsystemId: 'frontDamper',
     drawingCode: 'FS01-SK-06',
     titleZh: '前减振筒',
-    focusHintZh: '调节：车头止晃快慢',
-    captionZh: '像液压缓冲器一样拽住跳动：调大止晃快不乱弹，太大遇颠簸会发硬弹开',
+    focusHintZh: '调节：前减振筒本体阻尼 damperRateF',
+    captionZh: '前液压减振筒按活塞速度耗散冲击能量，抑制压路肩弹跳与重刹点头超调',
   },
   {
     id: 'fs01-sk-07-rear-damper',
     subsystemId: 'rearDamper',
     drawingCode: 'FS01-SK-07',
     titleZh: '后减振筒',
-    focusHintZh: '调节：车尾止晃快慢',
-    captionZh: '控制车尾起伏后的回稳速度，防止压过路肩后车尾连续弹跳失控',
+    focusHintZh: '调节：后减振筒本体阻尼 damperRateR',
+    captionZh: '后液压减振筒控制出弯牵引载荷建立速率与高速起伏后的车身收敛速度',
   },
   {
     id: 'fs01-sk-08-ride-bumpstop',
     subsystemId: 'rideAndBumpStop',
     drawingCode: 'FS01-SK-08',
-    titleZh: '车高与触底胶块',
-    focusHintZh: '调节：底板离地高度与缓冲余量',
-    captionZh: '车越低重心越稳，但留给弹簧压缩的余量越少，高速下压容易撞死触底',
+    titleZh: '定位与限位块',
+    focusHintZh: '调节：推拉杆螺套、前束、外倾垫片与限位块间隙',
+    captionZh: '推拉杆螺套车高微调、转向拉杆前束、外倾垫片与限位块间隙共同决定静定位与触底边界',
   },
   {
     id: 'fs01-sk-09-aero-wings',
     subsystemId: 'aeroWings',
     drawingCode: 'FS01-SK-09',
     titleZh: '前后气动翼片',
-    focusHintZh: '调节：高速下压与前后配比',
-    captionZh: '翼片越陡，高速把车按得越牢，但直道风阻也越大',
+    focusHintZh: '调节：气动下压力等级、压力中心前占比与 ClA/CdA',
+    captionZh: '翼片迎角与压力中心 CoP 决定随车速平方增长的垂向下压力及前后轴气动分配',
   },
   {
     id: 'fs01-sk-10-mass-cg',
     subsystemId: 'massAndCg',
     drawingCode: 'FS01-SK-10',
     titleZh: '车重、油量与重心',
-    focusHintZh: '调节：重量分布与重心高低',
-    captionZh: '车越轻、重心越低加减速与过弯越轻盈；前后配重直接改变四轮负担',
+    focusHintZh: '调节：干重、油量、前轴配重与三维质心位置',
+    captionZh: '整备干重、油量与三维质心位置主导静载分配及加减速/过弯的惯性载荷转移幅值',
   },
   {
     id: 'fs01-sk-11-brakes-tires',
     subsystemId: 'brakesAndTires',
     drawingCode: 'FS01-SK-11',
     titleZh: '刹车与轮胎',
-    focusHintZh: '调节：轮胎软硬与前后制动力',
-    captionZh: '软胎抓地更强；刹车越靠前越稳，太靠前重刹容易抱死前轮',
+    focusHintZh: '调节：轮胎配方、胎宽、制动偏置与峰值制动力矩',
+    captionZh: '轮胎配方与宽度设定摩擦圆附着包络，制动分配决定重刹时前后轴抱死裕度',
   },
 ]);
 
@@ -211,12 +205,9 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-01'];
-    const pose = solvePose(
-      { condition: { regime: 'cruise', speedKph: 140, speedHold: true } },
-      null,
-      0,
-      true,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 140, speedHold: true },
+    });
     const roles = emptyRoles();
     roles.shells = {
       'envelope-monocoque': 3,
@@ -294,15 +285,10 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-02'];
-    const pose = solvePose(
-      {
-        condition: { regime: 'cruise', speedKph: 230, speedHold: true },
-        setup: { aeroLevel: 85 },
-      },
-      null,
-      0,
-      true,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 230, speedHold: true },
+      setup: { aeroLevel: 85 },
+    });
     const roles = emptyRoles();
     roles.shells = { 'envelope-monocoque': 1 };
     roles.torsionBars = [3, 3, 0, 0];
@@ -378,15 +364,10 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-03'];
-    const pose = solvePose(
-      {
-        condition: { regime: 'cruise', speedKph: 220, speedHold: true },
-        setup: { aeroLevel: 80 },
-      },
-      null,
-      0,
-      true,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 220, speedHold: true },
+      setup: { aeroLevel: 80 },
+    });
     const roles = emptyRoles();
     roles.shells = { 'envelope-gearbox': 1, 'envelope-rear-carrier': 1 };
     roles.torsionBars = [0, 0, 3, 3];
@@ -463,15 +444,11 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-04'];
-    const pose = solvePose(
-      {
-        condition: { regime: 'static', bank: 14 },
-        setup: { arbFront: 85 },
-      },
-      { steerDeg: 4 },
-      260,
-      false,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 0, bankDeg: 14 },
+      setup: { arbRateF: 520 },
+      excitation: makeConstantDriverExcitation(0.52, { steerDeg: 4 }),
+    });
     const roles = emptyRoles();
     roles.shells = { 'envelope-monocoque': 1 };
     roles.arbBars = [3, 0];
@@ -547,15 +524,10 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-05'];
-    const pose = solvePose(
-      {
-        condition: { regime: 'static', bank: -14 },
-        setup: { arbRear: 85 },
-      },
-      null,
-      260,
-      false,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 0, bankDeg: -14 },
+      setup: { arbRateR: 680 },
+    });
     const roles = emptyRoles();
     roles.shells = { 'envelope-gearbox': 1, 'envelope-rear-carrier': 1 };
     roles.arbBars = [0, 3];
@@ -631,15 +603,10 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-06'];
-    const pose = solvePose(
-      {
-        condition: { regime: 'cruise', speedKph: 200, speedHold: true },
-        setup: { dampingF: 0.48 },
-      },
-      null,
-      0,
-      true,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 200, speedHold: true },
+      setup: { damperRateF: 3200 },
+    });
     const roles = emptyRoles();
     roles.shells = { 'envelope-monocoque': 1 };
     roles.dampers = [3, 3, 0, 0];
@@ -707,15 +674,10 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-07'];
-    const pose = solvePose(
-      {
-        condition: { regime: 'cruise', speedKph: 200, speedHold: true },
-        setup: { dampingR: 0.48 },
-      },
-      null,
-      0,
-      true,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 200, speedHold: true },
+      setup: { damperRateR: 22000 },
+    });
     const roles = emptyRoles();
     roles.shells = { 'envelope-gearbox': 1, 'envelope-engine-cover': 1 };
     roles.dampers = [0, 0, 3, 3];
@@ -785,15 +747,10 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-08'];
-    const pose = solvePose(
-      {
-        condition: { regime: 'cruise', speedKph: 260, speedHold: true },
-        setup: { rideHeightF: 24, rideHeightR: 42 },
-      },
-      null,
-      0,
-      true,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 260, speedHold: true },
+      setup: { rodLengthDeltaMmF: -2, rodLengthDeltaMmR: -1, bumpStopGapF: 45, bumpStopGapR: 50 },
+    });
     const roles = emptyRoles();
     roles.shells = {
       'floor-venturi': 3,
@@ -867,15 +824,10 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-09'];
-    const pose = solvePose(
-      {
-        condition: { regime: 'cruise', speedKph: 260, speedHold: true },
-        setup: { aeroLevel: 85, aeroBalance: 45.0 },
-      },
-      null,
-      0,
-      true,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 260, speedHold: true },
+      setup: { aeroLevel: 85, aeroBalance: 45.0 },
+    });
     const roles = emptyRoles();
     roles.shells = {
       'front-wing-static': 3,
@@ -991,15 +943,10 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-10'];
-    const pose = solvePose(
-      {
-        condition: { regime: 'static' },
-        setup: { fuelMass: 65, frontWeightPct: 45.5, cgHeight: 0.31 },
-      },
-      null,
-      0,
-      false,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 0 },
+      setup: { fuelMass: 65, frontWeightPct: 45.5, cgHeight: 0.31 },
+    });
     const roles = emptyRoles();
     roles.shells = {
       'envelope-monocoque': 1,
@@ -1071,15 +1018,11 @@ export function buildAllPlatePayloads(solvePose) {
 
   {
     const meta = byCode['FS01-SK-11'];
-    const pose = solvePose(
-      {
-        condition: { regime: 'static', slope: -6 },
-        setup: { brakeBias: 57.0 },
-      },
-      { steerDeg: 6, brake: 0.8 },
-      180,
-      false,
-    );
+    const pose = solvePose({
+      boundary: { speedKph: 0, slopeDeg: -6 },
+      setup: { brakeBias: 57.0 },
+      excitation: makeConstantDriverExcitation(0.36, { steerDeg: 6, brake: 0.8 }),
+    });
     const roles = emptyRoles();
     roles.shells = { 'envelope-monocoque': 1 };
     roles.rotors = [0, 3, 0, 0];

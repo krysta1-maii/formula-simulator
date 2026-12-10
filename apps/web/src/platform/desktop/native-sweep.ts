@@ -45,7 +45,8 @@ interface FinalResultMetaJson {
 const textDecoder = new TextDecoder();
 
 function align8(offset: number): number {
-  return (offset + 7) & ~7;
+  const rem = offset % 8;
+  return rem === 0 ? offset : offset + (8 - rem);
 }
 
 function asCellStatus(code: number): SweepCellEvent['status'] {
@@ -53,6 +54,20 @@ function asCellStatus(code: number): SweepCellEvent['status'] {
     return code;
   }
   return 5;
+}
+
+function safeMulInt(a: number, b: number): number | null {
+  if (!Number.isSafeInteger(a) || !Number.isSafeInteger(b) || a < 0 || b < 0) {
+    return null;
+  }
+  const prod = a * b;
+  if (!Number.isSafeInteger(prod)) {
+    return null;
+  }
+  if (a > 0 && prod / a !== b) {
+    return null;
+  }
+  return prod;
 }
 
 export function decodeSweepCellBatchFrame(buffer: ArrayBuffer): DecodedSweepCellBatch {
@@ -64,9 +79,18 @@ export function decodeSweepCellBatchFrame(buffer: ArrayBuffer): DecodedSweepCell
   const completedCount = view.getUint32(4, true);
   const totalCount = view.getUint32(8, true);
   const metricCount = view.getUint32(12, true);
-  const recordBytes = 8 + metricCount * 8;
-  const expectedBytes = 16 + cellCount * recordBytes;
-  if (buffer.byteLength < expectedBytes) {
+  const metricBytesPerCell = safeMulInt(metricCount, 8);
+  if (metricBytesPerCell === null || metricCount > 64) {
+    throw new ProtocolException('E_INTERNAL', 'Invalid binary sweep cell batch metric count');
+  }
+  const recordBytes = 8 + metricBytesPerCell;
+  const payloadBytes = safeMulInt(cellCount, recordBytes);
+  if (
+    !Number.isSafeInteger(recordBytes)
+    || payloadBytes === null
+    || !Number.isSafeInteger(16 + payloadBytes)
+    || buffer.byteLength < 16 + payloadBytes
+  ) {
     throw new ProtocolException('E_INTERNAL', 'Truncated binary sweep cell batch frame');
   }
 
@@ -99,6 +123,9 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
   }
 
   const statusByte = view.getUint8(1);
+  if (statusByte !== 0 && statusByte !== 1 && statusByte !== 2) {
+    throw new ProtocolException('E_INTERNAL', `Invalid binary sweep final status byte ${statusByte}`);
+  }
   const status: SweepResult['status'] =
     statusByte === 0 ? 'completed' : statusByte === 1 ? 'cancelled' : 'failed';
   const version = view.getUint16(2, true);
@@ -115,15 +142,70 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
   const stepHz = view.getUint32(20, true);
   const metaLen = view.getUint32(24, true);
 
+  const total = safeMulInt(nx, ny);
+  if (total === null) {
+    throw new ProtocolException(
+      'E_INTERNAL',
+      `Binary sweep final frame dimensions (${nx}x${ny}) overflow safe integer range`,
+    );
+  }
+
   let offset = 32;
-  if (offset + metaLen > buffer.byteLength) {
+  if (!Number.isSafeInteger(offset + metaLen) || offset + metaLen > buffer.byteLength) {
     throw new ProtocolException('E_INTERNAL', 'Truncated sweep final metadata JSON');
   }
-  const metaJsonStr = textDecoder.decode(new Uint8Array(buffer, offset, metaLen));
-  const meta = JSON.parse(metaJsonStr) as FinalResultMetaJson;
-  offset = align8(offset + metaLen);
+  const metaEnd = align8(offset + metaLen);
+  const axesCount = nx + ny;
+  const axesBytes = safeMulInt(axesCount, 8);
+  const statusBytes = safeMulInt(total, 2);
+  const trimFloatBytes = safeMulInt(total, 16);
+  const metricValuesCount = safeMulInt(metricCount, total);
+  const metricBytes = metricValuesCount === null ? null : safeMulInt(metricValuesCount, 8);
+  if (
+    !Number.isSafeInteger(metaEnd)
+    || axesBytes === null
+    || statusBytes === null
+    || trimFloatBytes === null
+    || metricBytes === null
+  ) {
+    throw new ProtocolException('E_INTERNAL', 'Binary sweep final frame payload size overflow');
+  }
+  const axesEnd = metaEnd + axesBytes;
+  const statusEnd = align8(axesEnd + statusBytes);
+  const trimEnd = align8(statusEnd + trimFloatBytes + total);
+  const requiredBytes = trimEnd + metricBytes;
+  if (
+    !Number.isSafeInteger(axesEnd)
+    || !Number.isSafeInteger(statusEnd)
+    || !Number.isSafeInteger(trimEnd)
+    || !Number.isSafeInteger(requiredBytes)
+    || requiredBytes > buffer.byteLength
+  ) {
+    throw new ProtocolException(
+      'E_INTERNAL',
+      `Truncated binary sweep final result frame (expected at least ${requiredBytes} bytes, got ${buffer.byteLength})`,
+    );
+  }
 
-  const total = nx * ny;
+  const metaJsonStr = textDecoder.decode(new Uint8Array(buffer, offset, metaLen));
+  let meta: FinalResultMetaJson;
+  try {
+    meta = JSON.parse(metaJsonStr) as FinalResultMetaJson;
+  } catch {
+    throw new ProtocolException('E_INTERNAL', 'Malformed binary sweep final metadata JSON');
+  }
+  if (
+    !meta
+    || typeof meta !== 'object'
+    || !Array.isArray(meta.axes)
+    || meta.axes.length !== 2
+    || !Array.isArray(meta.metrics)
+    || meta.metrics.length !== metricCount
+  ) {
+    throw new ProtocolException('E_INTERNAL', 'Binary sweep final metadata does not match frame header');
+  }
+  offset = metaEnd;
+
   const xValues = new Array<number>(nx);
   for (let i = 0; i < nx; i += 1) {
     xValues[i] = view.getFloat64(offset + i * 8, true);
@@ -140,7 +222,7 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
   for (let i = 0; i < total; i += 1) {
     cellStatus[i] = view.getUint16(offset + i * 2, true);
   }
-  offset = align8(offset + total * 2);
+  offset = statusEnd;
 
   const achievedLatG = new Float64Array(total);
   for (let i = 0; i < total; i += 1) {
@@ -163,7 +245,7 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
       limitAxle: code === 1 ? 'front' : code === 2 ? 'rear' : null,
     };
   }
-  offset = align8(offset + total);
+  offset = trimEnd;
 
   const metrics: SweepResult['metrics'] = new Array(metricCount);
   for (let m = 0; m < metricCount; m += 1) {

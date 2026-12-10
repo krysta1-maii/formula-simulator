@@ -704,10 +704,6 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
     }),
   });
 
-export function getChannelGroupDef(groupId: OscilloscopeChannelGroupId): ChannelGroupDef {
-  return OSCILLOSCOPE_CHANNEL_GROUPS[groupId];
-}
-
 export function getCornerForcesGroupId(corner: CornerKey): OscilloscopeChannelGroupId {
   switch (corner) {
     case 'FL':

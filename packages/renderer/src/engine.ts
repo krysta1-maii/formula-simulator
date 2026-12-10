@@ -3,6 +3,7 @@ import {
   CORE_FRAME_OFFSETS,
   DEFAULT_GRAPHICS_SETTINGS,
   GRAPHICS_SETTINGS_PRESETS,
+  computeFpsCapIntervalMs,
   createDefaultDisplayPreferences,
   createDefaultSceneOverlays,
   resolveGraphicsSettings,
@@ -169,11 +170,7 @@ export function projectWorldPointToScreen(
 
 export const RIG_SHADOW_FRUSTUM_HALF_EXTENT = 2.25;
 
-export function fpsCapToIntervalMs(fpsCap: FpsCapMode): number {
-  if (fpsCap === 'vsync' || fpsCap === 'uncapped') return 0;
-  const hz = Number(fpsCap);
-  return Number.isFinite(hz) && hz > 0 ? 1000 / hz : 0;
-}
+export const fpsCapToIntervalMs: (fpsCap: FpsCapMode) => number = computeFpsCapIntervalMs;
 
 export function detectMaxTextureDimension2D(renderer: any): number {
   const gpuLimit = renderer?.backend?.device?.limits?.maxTextureDimension2D;

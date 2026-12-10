@@ -78,17 +78,65 @@ export function mapDesktopError(err: unknown): ProtocolException {
   return new ProtocolException('E_INTERNAL', text);
 }
 
+export interface TauriInvokeCallOptions extends TauriInvokeOptions {
+  readonly timeoutMs?: number;
+}
+
+function withInvokeTimeout<T>(
+  cmd: string,
+  pending: Promise<T>,
+  timeoutMs?: number,
+): Promise<T> {
+  if (timeoutMs === undefined || !Number.isFinite(timeoutMs) || timeoutMs <= 0) {
+    return pending;
+  }
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const timer = setTimeout(() => {
+      if (settled) return;
+      settled = true;
+      reject(
+        new ProtocolException(
+          'E_INTERNAL',
+          `Tauri IPC command ${cmd} timed out after ${timeoutMs}ms`,
+        ),
+      );
+    }, timeoutMs);
+
+    pending.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        resolve(value);
+      },
+      (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        clearTimeout(timer);
+        reject(err);
+      },
+    );
+  });
+}
+
 export async function tauriInvoke<T>(
   cmd: string,
   args?: Record<string, unknown>,
-  options?: TauriInvokeOptions,
+  options?: TauriInvokeCallOptions,
 ): Promise<T> {
   const internals = getTauriInternals();
   if (!internals) {
     throw new ProtocolException('E_UNSUPPORTED', `Tauri desktop IPC unavailable for command ${cmd}`);
   }
+  const invokeOptions: TauriInvokeOptions | undefined =
+    options?.headers !== undefined ? { headers: options.headers } : undefined;
   try {
-    return (await internals.invoke(cmd, args ?? {}, options)) as T;
+    return await withInvokeTimeout(
+      cmd,
+      internals.invoke(cmd, args ?? {}, invokeOptions) as Promise<T>,
+      options?.timeoutMs,
+    );
   } catch (err) {
     throw mapDesktopError(err);
   }
@@ -98,6 +146,7 @@ export async function tauriInvokeRaw<T>(
   cmd: string,
   data: Uint8Array | ArrayBuffer,
   headers?: Record<string, string>,
+  timeoutMs?: number,
 ): Promise<T> {
   const internals = getTauriInternals();
   if (!internals) {
@@ -109,7 +158,11 @@ export async function tauriInvokeRaw<T>(
         ? data
         : data.slice())
       : data;
-    return (await internals.invoke(cmd, body, headers ? { headers } : undefined)) as T;
+    return await withInvokeTimeout(
+      cmd,
+      internals.invoke(cmd, body, headers ? { headers } : undefined) as Promise<T>,
+      timeoutMs,
+    );
   } catch (err) {
     throw mapDesktopError(err);
   }
@@ -270,6 +323,7 @@ export async function reportDesktopMilestone(
 }
 
 export async function finishDesktopSmoke(report: unknown, exitCode = 0): Promise<void> {
+  if (import.meta.env.VITE_FS01_DESKTOP_SMOKE !== '1') return;
   if (!isTauriDesktop()) return;
   await tauriInvoke('fs01_finish_smoke', {
     reportJson: JSON.stringify(report),
@@ -279,5 +333,5 @@ export async function finishDesktopSmoke(report: unknown, exitCode = 0): Promise
 
 registerRuntimeDesktopHostBridge({
   isDesktopHost: () => getTauriInternals() !== null,
-  invoke: (cmd, args) => tauriInvoke(cmd, args),
+  invoke: (cmd, args, options) => tauriInvoke(cmd, args, options),
 });

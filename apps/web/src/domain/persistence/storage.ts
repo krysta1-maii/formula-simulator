@@ -3,6 +3,7 @@ import {
   createDefaultDisplayPreferences,
   createDefaultPhysicsInputV1,
   createDefaultSceneOverlays,
+  hasForbiddenKeys,
   resolveGraphicsSettings,
   validateDisplayPreferences,
   validatePhysicsInput,
@@ -72,7 +73,6 @@ export interface ImportSetupSheetResult {
   readonly exportedAt: string | null;
 }
 
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 const SUBSYSTEM_ID_SET = new Set<string>(SUBSYSTEM_IDS);
 const EXCITATION_TAB_SET = new Set<string>(['road', 'grip', 'aero', 'driver']);
 
@@ -80,17 +80,7 @@ function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
 }
 
-function hasForbiddenKeys(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasForbiddenKeys);
-  if (!isPlainRecord(value)) return false;
-  for (const key of Object.keys(value)) {
-    if (FORBIDDEN_KEYS.has(key)) return true;
-    if (hasForbiddenKeys(value[key])) return true;
-  }
-  return false;
-}
-
-function resolveBrowserStorage(storage?: StorageLike | null): StorageLike | null {
+export function resolveBrowserStorage(storage?: StorageLike | null): StorageLike | null {
   if (storage !== undefined) return storage;
   try {
     if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {

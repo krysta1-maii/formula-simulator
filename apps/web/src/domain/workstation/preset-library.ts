@@ -9,6 +9,7 @@ import {
   createDefaultPhysicsInputV1,
   createDefaultSetupV1,
   createDefaultVehicleSpecV1,
+  hasForbiddenKeys,
   normalizeBoundaryCondition,
   resolveGraphicsSettings,
   validateBoundaryCondition,
@@ -37,7 +38,7 @@ import {
   matchAlignedSetupPresetId,
 } from '../machines/envelope';
 import { STORAGE_KEYS, STORAGE_SCHEMA_VERSION } from '../persistence/defaults';
-import type { StorageLike } from '../persistence/storage';
+import { resolveBrowserStorage, type StorageLike } from '../persistence/storage';
 import { clonePiecewiseCurve } from './premapper-preview';
 
 export const PRESET_LIBRARY_SCHEMA_VERSION = STORAGE_SCHEMA_VERSION;
@@ -132,32 +133,9 @@ export interface PresetDeleteResult {
 }
 
 const BUILTIN_TIMESTAMP = '2026-01-01T00:00:00.000Z';
-const FORBIDDEN_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
 
 function isPlainRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value);
-}
-
-function hasForbiddenKeys(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasForbiddenKeys);
-  if (!isPlainRecord(value)) return false;
-  for (const key of Object.keys(value)) {
-    if (FORBIDDEN_KEYS.has(key)) return true;
-    if (hasForbiddenKeys(value[key])) return true;
-  }
-  return false;
-}
-
-function resolveBrowserStorage(storage?: StorageLike | null): StorageLike | null {
-  if (storage !== undefined) return storage;
-  try {
-    if (typeof globalThis !== 'undefined' && 'localStorage' in globalThis && globalThis.localStorage) {
-      return globalThis.localStorage;
-    }
-  } catch {
-    return null;
-  }
-  return null;
 }
 
 export function cloneExcitationProgram(

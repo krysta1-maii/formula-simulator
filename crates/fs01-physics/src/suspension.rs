@@ -532,11 +532,6 @@ pub fn derive_vehicle_dimensions_with_setup(
 }
 
 #[must_use]
-pub fn derive_vehicle_dimensions(spec: &VehicleSpecV1) -> Option<DerivedVehicleDimensions> {
-    derive_vehicle_dimensions_with_setup(spec, &SetupV1::f1_2026_default())
-}
-
-#[must_use]
 pub fn rocker_reachability_margin_m(
     pivot: Vec3,
     push_arm: Vec3,
@@ -2967,42 +2962,6 @@ pub fn rocker_residual_for_test(
     angle: Scalar,
 ) -> Scalar {
     rocker_residual(&corner.design, push_point, angle)
-}
-
-pub fn rocker_angle_newton(corner: &CornerGeometry, push_point: Vec3, seed: Scalar) -> Scalar {
-    let d = &corner.design;
-    let target = d.push_len0;
-    let mut angle = if seed.is_finite() {
-        seed
-    } else {
-        corner.rocker.base_angle
-    };
-    let distance = |value: Scalar| {
-        let cos = scalar::cos(value);
-        let sin = scalar::sin(value);
-        scalar::js_hypot3(
-            d.pivot.x + d.push_arm.x * cos - d.push_arm.y * sin - push_point.x,
-            d.pivot.y + d.push_arm.x * sin + d.push_arm.y * cos - push_point.y,
-            d.pivot.z + d.push_arm.z - push_point.z,
-        )
-    };
-    for _ in 0..24 {
-        let error = distance(angle) - target;
-        if error.abs() < 1e-11 {
-            break;
-        }
-        let h = 1e-5;
-        let derivative = (distance(angle + h) - distance(angle - h)) / (2.0 * h);
-        if !derivative.is_finite() || derivative.abs() < 1e-9 {
-            break;
-        }
-        angle -= scalar::clamp(error / derivative, -0.25, 0.25);
-        if !angle.is_finite() {
-            angle = seed;
-            break;
-        }
-    }
-    angle
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]

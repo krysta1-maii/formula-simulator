@@ -1,8 +1,13 @@
+export interface RuntimeDesktopHostInvokeOptions {
+  readonly timeoutMs?: number;
+}
+
 export interface RuntimeDesktopHostBridge {
   readonly isDesktopHost: () => boolean;
   readonly invoke: <T = unknown>(
     cmd: string,
     args?: Record<string, unknown>,
+    options?: RuntimeDesktopHostInvokeOptions,
   ) => Promise<T>;
 }
 

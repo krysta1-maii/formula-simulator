@@ -11,6 +11,7 @@ import {
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   asSimTimeSec,
+  computeFpsCapIntervalMs,
   createDefaultDisplayPreferences,
   createDefaultPhysicsInputV1,
   createEmptyExcitationFunctions,
@@ -176,7 +177,11 @@ import {
 } from '../../platform/desktop';
 import type { EpisodeWorkerClient } from '../../runtime/episode-client';
 import type { SweepPoolClient } from '../../runtime/sweep-worker-pool';
-import { getProductionBindings, type WasmBindings } from '../../runtime/wasm/adapter';
+import {
+  formatWasmErrorMessage,
+  getProductionBindings,
+  type WasmBindings,
+} from '../../runtime/wasm/adapter';
 import {
   bindViewportInteractions,
   type ViewportCameraControllerLike,
@@ -206,11 +211,7 @@ export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_
   });
 }
 
-export function computeFpsCapIntervalMs(fpsCap: GraphicsSettingsV1['fpsCap']): number {
-  if (fpsCap === 'uncapped' || fpsCap === 'vsync') return 0;
-  const hz = Number(fpsCap);
-  return Number.isFinite(hz) && hz > 0 ? 1000 / hz : 0;
-}
+export { computeFpsCapIntervalMs };
 
 export function shouldRenderRigFrame(
   nowMs: number,
@@ -713,6 +714,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   let toastTimer: ReturnType<typeof setTimeout> | null = null;
   let disposed = false;
+  let disposePromise: Promise<void> | null = null;
+  let selfTestPromise: Promise<SelfTestReport | null> | null = null;
+  let selfTestRunSeq = 0;
   let renderer: RendererEngine | null = null;
   let viewportContainer: HTMLElement | null = null;
   let viewportMountGen = 0;
@@ -2057,12 +2061,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     mountFrictionCanvas(canvas: HTMLCanvasElement): () => void {
       frictionRenderer?.dispose();
-      frictionRenderer = new FrictionCirclesRenderer(canvas);
-      oscilloscope.attachFrictionCirclesRenderer(frictionRenderer);
+      const instance = new FrictionCirclesRenderer(canvas);
+      frictionRenderer = instance;
+      oscilloscope.attachFrictionCirclesRenderer(instance);
       syncOscilloscopeSnapshots();
       return () => {
+        if (frictionRenderer !== instance) return;
         oscilloscope.attachFrictionCirclesRenderer(null);
-        frictionRenderer?.dispose();
+        instance.dispose();
         frictionRenderer = null;
         setFrictionState(null);
       };
@@ -2070,12 +2076,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     mountGgCanvas(canvas: HTMLCanvasElement): () => void {
       ggRenderer?.dispose();
-      ggRenderer = new GgDiagramRenderer(canvas);
-      oscilloscope.attachGgDiagramRenderer(ggRenderer);
+      const instance = new GgDiagramRenderer(canvas);
+      ggRenderer = instance;
+      oscilloscope.attachGgDiagramRenderer(instance);
       syncOscilloscopeSnapshots();
       return () => {
+        if (ggRenderer !== instance) return;
         oscilloscope.attachGgDiagramRenderer(null);
-        ggRenderer?.dispose();
+        instance.dispose();
         ggRenderer = null;
         setGgSnapshot(null);
       };
@@ -2502,12 +2510,16 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     async setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'> {
-      if (!renderer) {
+      const currentRenderer = renderer;
+      if (!currentRenderer) {
         return backend === 'webgl2' ? 'webgl2' : 'webgpu';
       }
-      const next = await renderer.setRenderBackend(backend);
+      const next = await currentRenderer.setRenderBackend(backend);
+      if (disposed || renderer !== currentRenderer) {
+        return next;
+      }
       setActiveBackend(next);
-      setGraphicsTelemetry(renderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+      setGraphicsTelemetry(currentRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
       return next;
     },
 
@@ -2541,7 +2553,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
               ? options.episodeBindings
               : await (options.loadEpisodeBindings ? options.loadEpisodeBindings() : getProductionBindings());
           } catch (loadError) {
-            const loadMsg = loadError instanceof Error ? loadError.message : String(loadError);
+            const loadMsg = formatWasmErrorMessage(loadError);
             if (!disposed) {
               physicsMachine.setFeasibilityEvaluator(() => ({
                 feasible: false,
@@ -2733,25 +2745,42 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     bootWorker,
 
-    async runSelfTests(): Promise<SelfTestReport | null> {
+    runSelfTests(): Promise<SelfTestReport | null> {
+      if (disposed) return Promise.resolve(null);
+      if (selfTestPromise) {
+        setSelfTestOpenSignal(true);
+        return selfTestPromise;
+      }
       if (!episodeHost.runSelfTests) {
         setSelfTestError('Active solver host does not support self-tests');
-        return null;
+        return Promise.resolve(null);
       }
+      const runner = episodeHost.runSelfTests;
+      const runSeq = ++selfTestRunSeq;
       setSelfTestLoading(true);
       setSelfTestError(null);
       setSelfTestOpenSignal(true);
-      try {
-        const report = await episodeHost.runSelfTests(physicsMachine.input());
-        setSelfTestReport(report);
-        return report;
-      } catch (error) {
-        const message = error instanceof Error ? error.message : String(error);
-        setSelfTestError(message);
-        return null;
-      } finally {
-        setSelfTestLoading(false);
-      }
+      const task = (async (): Promise<SelfTestReport | null> => {
+        try {
+          const report = await runner(physicsMachine.input());
+          if (disposed) return null;
+          setSelfTestReport(report);
+          return report;
+        } catch (error) {
+          if (disposed) return null;
+          setSelfTestError(formatWasmErrorMessage(error));
+          return null;
+        } finally {
+          if (!disposed) {
+            setSelfTestLoading(false);
+          }
+          if (selfTestRunSeq === runSeq) {
+            selfTestPromise = null;
+          }
+        }
+      })();
+      selfTestPromise = task;
+      return task;
     },
 
     setSelfTestOpen(open: boolean): void {
@@ -2822,36 +2851,39 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     showToast,
     dismissToast,
 
-    async dispose(): Promise<void> {
-      if (disposed) return;
+    dispose(): Promise<void> {
+      if (disposePromise) return disposePromise;
       disposed = true;
-      disposeSourceModeRoot?.();
-      disposeSourceModeRoot = null;
-      dismissToast();
-      unmountViewport();
-      oscilloscope.dispose();
-      frictionRenderer?.dispose();
-      frictionRenderer = null;
-      ggRenderer?.dispose();
-      ggRenderer = null;
-      replayIo.dispose();
-      physicsMachine.dispose();
-      cameraMachine.dispose();
-      playbackMachine.dispose();
-      overlaysStore.dispose();
-      await sweep.dispose().catch(() => undefined);
-      if (ownsEpisodeSolver) {
-        await episodeHost.dispose?.().catch(() => undefined);
-      }
-      if (options.attachGlobals && typeof window !== 'undefined') {
-        const win = window as unknown as Record<string, unknown>;
-        const ws = win.__FS01_WORKSTATION__ as { store?: unknown } | undefined;
-        if (ws?.store === store) {
-          delete win.__FS01_WORKSTATION__;
-          delete win.__FS01_OSC__;
-          delete win.__FS01_SWEEP__;
+      disposePromise = (async (): Promise<void> => {
+        disposeSourceModeRoot?.();
+        disposeSourceModeRoot = null;
+        dismissToast();
+        unmountViewport();
+        oscilloscope.dispose();
+        frictionRenderer?.dispose();
+        frictionRenderer = null;
+        ggRenderer?.dispose();
+        ggRenderer = null;
+        replayIo.dispose();
+        physicsMachine.dispose();
+        cameraMachine.dispose();
+        playbackMachine.dispose();
+        overlaysStore.dispose();
+        await sweep.dispose().catch(() => undefined);
+        if (ownsEpisodeSolver) {
+          await episodeHost.dispose?.().catch(() => undefined);
         }
-      }
+        if (options.attachGlobals && typeof window !== 'undefined') {
+          const win = window as unknown as Record<string, unknown>;
+          const ws = win.__FS01_WORKSTATION__ as { store?: unknown } | undefined;
+          if (ws?.store === store) {
+            delete win.__FS01_WORKSTATION__;
+            delete win.__FS01_OSC__;
+            delete win.__FS01_SWEEP__;
+          }
+        }
+      })();
+      return disposePromise;
     },
   };
 
@@ -2952,7 +2984,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     };
   }
 
-  if (options.autoStart !== false && isNativeHost) {
+  if (import.meta.env.VITE_FS01_DESKTOP_SMOKE === '1' && options.autoStart !== false && isNativeHost) {
     const smokeHost: WorkbenchSmokeHost = {
       shellReady,
       appReady,

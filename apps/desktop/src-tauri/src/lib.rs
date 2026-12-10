@@ -9,10 +9,14 @@ use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::webview::PageLoadEvent;
-use tauri::{AppHandle, State, WindowEvent};
+#[cfg(feature = "desktop-smoke")]
+use tauri::AppHandle;
+use tauri::{State, WindowEvent};
 
 use crate::episode_host::EpisodeHostState;
+#[cfg(feature = "desktop-smoke")]
 use crate::error::DesktopError;
+use crate::preset_compare_host::PresetCompareHostState;
 use crate::sweep_host::SweepHostState;
 
 pub struct ProcessMetrics {
@@ -60,6 +64,21 @@ pub struct DesktopHostInfo {
 
 #[tauri::command]
 fn fs01_host_info() -> DesktopHostInfo {
+    #[cfg(feature = "desktop-smoke")]
+    let (smoke_mode, smoke_report_path, smoke_temp_dir, allow_direct_io) = (
+        std::env::var("FS01_SMOKE_MODE").ok().filter(|s| !s.is_empty()),
+        std::env::var("FS01_SMOKE_REPORT_PATH")
+            .ok()
+            .filter(|s| !s.is_empty()),
+        std::env::var("FS01_SMOKE_TEMP_DIR")
+            .ok()
+            .filter(|s| !s.is_empty()),
+        std::env::var("FS01_TEST_ALLOW_DIRECT_IO").as_deref() == Ok("1"),
+    );
+
+    #[cfg(not(feature = "desktop-smoke"))]
+    let (smoke_mode, smoke_report_path, smoke_temp_dir, allow_direct_io) = (None, None, None, false);
+
     DesktopHostInfo {
         version: env!("CARGO_PKG_VERSION"),
         runtime_mode: "tauri-hybrid",
@@ -68,14 +87,10 @@ fn fs01_host_info() -> DesktopHostInfo {
         cpu_threads: std::thread::available_parallelism()
             .map(|n| n.get())
             .unwrap_or(1),
-        smoke_mode: std::env::var("FS01_SMOKE_MODE").ok().filter(|s| !s.is_empty()),
-        smoke_report_path: std::env::var("FS01_SMOKE_REPORT_PATH")
-            .ok()
-            .filter(|s| !s.is_empty()),
-        smoke_temp_dir: std::env::var("FS01_SMOKE_TEMP_DIR")
-            .ok()
-            .filter(|s| !s.is_empty()),
-        allow_direct_io: std::env::var("FS01_TEST_ALLOW_DIRECT_IO").as_deref() == Ok("1"),
+        smoke_mode,
+        smoke_report_path,
+        smoke_temp_dir,
+        allow_direct_io,
     }
 }
 
@@ -121,6 +136,7 @@ fn fs01_report_milestone(
     guard.clone()
 }
 
+#[cfg(feature = "desktop-smoke")]
 #[tauri::command]
 fn fs01_finish_smoke(
     app: AppHandle,
@@ -173,6 +189,7 @@ fn fs01_finish_smoke(
 pub fn run_with_start_time(started_at: Instant) {
     let sweep_state = Arc::new(SweepHostState::default());
     let episode_state = Arc::new(EpisodeHostState::default());
+    let preset_compare_state = Arc::new(PresetCompareHostState::default());
     let metrics = Arc::new(ProcessMetrics {
         started_at,
         milestones: Mutex::new(MilestoneRecord::default()),
@@ -180,18 +197,22 @@ pub fn run_with_start_time(started_at: Instant) {
 
     let sweep_for_events = Arc::clone(&sweep_state);
     let episode_for_events = Arc::clone(&episode_state);
+    let preset_compare_for_events = Arc::clone(&preset_compare_state);
     let sweep_for_page_load = Arc::clone(&sweep_state);
     let episode_for_page_load = Arc::clone(&episode_state);
+    let preset_compare_for_page_load = Arc::clone(&preset_compare_state);
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(sweep_state)
         .manage(episode_state)
+        .manage(preset_compare_state)
         .manage(metrics)
         .on_page_load(move |webview, payload| {
             if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started) {
-                sweep_for_page_load.cancel_all();
+                sweep_for_page_load.reset_session();
                 episode_for_page_load.reset_session();
+                preset_compare_for_page_load.reset_session();
             }
         })
         .on_window_event(move |window, event| match event {
@@ -200,27 +221,71 @@ pub fn run_with_start_time(started_at: Instant) {
             {
                 sweep_for_events.cancel_all();
                 episode_for_events.cancel_all();
+                preset_compare_for_events.cancel_all();
             }
             _ => {}
-        })
-        .invoke_handler(tauri::generate_handler![
-            fs01_host_info,
-            fs01_report_milestone,
-            fs01_finish_smoke,
-            sweep_host::fs01_sweep_start,
-            sweep_host::fs01_sweep_cancel,
-            sweep_host::fs01_sweep_release,
-            sweep_host::fs01_sweep_export_parquet,
-            preset_compare_host::fs01_run_preset_comparison,
-            episode_host::fs01_evaluate_feasibility_and_slices,
-            episode_host::fs01_solve_episode_bundle,
-            episode_host::fs01_cancel_episode_bundle,
-            episode_host::fs01_export_episode_replay,
-            episode_host::fs01_decode_episode_replay,
-            file_io::fs01_open_replay_file,
-            file_io::fs01_open_setup_json,
-            file_io::fs01_save_binary_file,
-        ])
+        });
+
+    #[cfg(feature = "desktop-smoke")]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        fs01_host_info,
+        fs01_report_milestone,
+        fs01_finish_smoke,
+        sweep_host::fs01_sweep_start,
+        sweep_host::fs01_sweep_cancel,
+        sweep_host::fs01_sweep_release,
+        sweep_host::fs01_sweep_export_parquet,
+        preset_compare_host::fs01_run_preset_comparison,
+        preset_compare_host::fs01_cancel_preset_comparison,
+        episode_host::fs01_evaluate_feasibility_and_slices,
+        episode_host::fs01_solve_episode_bundle,
+        episode_host::fs01_cancel_episode_bundle,
+        episode_host::fs01_export_episode_replay,
+        episode_host::fs01_decode_episode_replay,
+        file_io::fs01_open_replay_file,
+        file_io::fs01_open_setup_json,
+        file_io::fs01_save_binary_file,
+    ]);
+
+    #[cfg(not(feature = "desktop-smoke"))]
+    let builder = builder.invoke_handler(tauri::generate_handler![
+        fs01_host_info,
+        fs01_report_milestone,
+        sweep_host::fs01_sweep_start,
+        sweep_host::fs01_sweep_cancel,
+        sweep_host::fs01_sweep_release,
+        sweep_host::fs01_sweep_export_parquet,
+        preset_compare_host::fs01_run_preset_comparison,
+        preset_compare_host::fs01_cancel_preset_comparison,
+        episode_host::fs01_evaluate_feasibility_and_slices,
+        episode_host::fs01_solve_episode_bundle,
+        episode_host::fs01_cancel_episode_bundle,
+        episode_host::fs01_export_episode_replay,
+        episode_host::fs01_decode_episode_replay,
+        file_io::fs01_open_replay_file,
+        file_io::fs01_open_setup_json,
+        file_io::fs01_save_binary_file,
+    ]);
+
+    builder
         .run(tauri::generate_context!())
         .expect("error while running FS-01 desktop application");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn host_info_hides_smoke_flags_in_default_production_build() {
+        let info = fs01_host_info();
+        assert_eq!(info.runtime_mode, "tauri-hybrid");
+        #[cfg(not(feature = "desktop-smoke"))]
+        {
+            assert!(info.smoke_mode.is_none());
+            assert!(info.smoke_report_path.is_none());
+            assert!(info.smoke_temp_dir.is_none());
+            assert!(!info.allow_direct_io);
+        }
+    }
 }

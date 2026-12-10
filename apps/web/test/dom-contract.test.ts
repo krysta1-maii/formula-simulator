@@ -297,7 +297,6 @@ describe('v0.11.0 structural DOM, fixed-target capsules, & component anchor cont
       /from\s+['"]@fs01\/oscilloscope['"]/,
     ];
     for (const file of uiFiles) {
-      if (file.endsWith('breakpoints.ts')) continue;
       const content = readFileSync(file, 'utf8');
       for (const pattern of bannedPatterns) {
         expect(pattern.test(content), `${file} must not contain banned pattern ${pattern}`).toBe(false);

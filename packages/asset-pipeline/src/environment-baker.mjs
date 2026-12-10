@@ -23,6 +23,7 @@ const MAGIC = Buffer.from(MAGIC_TEXT, 'ascii');
 const EXPLICIT_MANTISSA_BITS = 7;
 const QUANTIZATION_MAX_RELATIVE_ERROR = 2 ** -(EXPLICIT_MANTISSA_BITS + 1);
 const HALF_FLOAT_MAX_FINITE = 0x7bff;
+export const SH9_FIXED_POINT_SCALE = 4096;
 const BACKGROUND = Object.freeze([12 / 255, 19 / 255, 29 / 255]);
 
 const RECTANGLES = Object.freeze([
@@ -335,8 +336,14 @@ export function packFloat16(buffer) {
   return bytes;
 }
 
+export function quantizeSh9Coefficient(value) {
+  if (!Number.isFinite(value)) throw new RangeError('Non-finite SH9 coefficient: ' + value);
+  const quantized = Math.round(value * SH9_FIXED_POINT_SCALE) / SH9_FIXED_POINT_SCALE;
+  return quantized === 0 ? 0 : quantized;
+}
+
 function sphericalHarmonics(buffer) {
-  const coefficients = new Float32Array(27);
+  const accum = new Float64Array(27);
   const sampleCount = 4096;
   const weight = 4 * Math.PI / sampleCount;
   for (let i = 0; i < sampleCount; i += 1) {
@@ -358,8 +365,12 @@ function sphericalHarmonics(buffer) {
       0.5462742152960396 * (x * x - y * y)
     ];
     for (let band = 0; band < 9; band += 1) {
-      for (let c = 0; c < 3; c += 1) coefficients[band * 3 + c] += color[c] * sh[band] * weight;
+      for (let c = 0; c < 3; c += 1) accum[band * 3 + c] += color[c] * sh[band] * weight;
     }
+  }
+  const coefficients = new Float32Array(27);
+  for (let i = 0; i < 27; i += 1) {
+    coefficients[i] = quantizeSh9Coefficient(accum[i]);
   }
   return coefficients;
 }
@@ -408,6 +419,9 @@ export function createEnvironment() {
     background: [...BACKGROUND],
     colorManagement: 'three-r149-legacy-hex-components-as-linear',
     sphericalHarmonicsSamples: 4096,
+    shQuantization: 'fixed-point-round-to-nearest-1-over-4096-float32le',
+    shFixedPointScale: SH9_FIXED_POINT_SCALE,
+    shQuantizationStep: 1 / SH9_FIXED_POINT_SCALE,
     storageQuantization: 'rgba16f-round-to-nearest-7-explicit-mantissa-bits-clamped-65504',
     explicitMantissaBits: EXPLICIT_MANTISSA_BITS,
     quantizationMaxRelativeError: QUANTIZATION_MAX_RELATIVE_ERROR
@@ -434,7 +448,9 @@ export function createEnvironment() {
     bands: 3,
     coefficients: 9,
     layout: 'coefficient-major-RGB',
-    quantity: 'radiance'
+    quantity: 'radiance',
+    fixedPointScale: SH9_FIXED_POINT_SCALE,
+    quantizationStep: 1 / SH9_FIXED_POINT_SCALE
   };
   const webgpuConsumer = {
     textureType: 'DataTexture',

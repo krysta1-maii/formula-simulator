@@ -2,10 +2,6 @@ import type { LoadUnit } from '@fs01/protocol';
 
 export const GRAVITY = 9.80665;
 
-export function clamp(value: number, min: number, max: number): number {
-  return Math.min(max, Math.max(min, value));
-}
-
 function normalizeSignedZero(value: number, digits: number): number {
   const threshold = Math.pow(10, -digits) * 0.5;
   return Math.abs(value) < threshold ? 0 : value;
@@ -50,9 +46,4 @@ export function formatSignedLoad(newtons: number, units: LoadUnit): string {
     return formatSigned(newtons / GRAVITY, 1);
   }
   return formatSigned(newtons, 0);
-}
-
-export function formatInt(value: number): string {
-  if (!Number.isFinite(value)) return '—';
-  return String(Math.round(value));
 }

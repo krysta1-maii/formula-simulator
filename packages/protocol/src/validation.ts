@@ -3,7 +3,6 @@ import type {
   ProtocolError,
   ProtocolErrorCode,
   ReplayExportResult,
-  RevisionToken,
   SelfTestReport,
   StaticFeatures,
   SweepAxis,
@@ -120,7 +119,8 @@ import {
   type Vec3Tuple,
   type VehicleSpecV1,
 } from './schema';
-import { assertSharedFrameBuffer, isSharedArrayBuffer, SHARED_CONTROL, SHARED_FRAME_BYTE_LENGTH } from './shared';
+import { findForbiddenOwnKey } from './prototype-guard';
+import { assertSharedFrameBuffer, SHARED_CONTROL } from './shared';
 import { resolveSweepAxisValues } from './sweep';
 
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -170,10 +170,9 @@ function object(
   if (typeof value !== 'object' || value === null || Array.isArray(value)) {
     fail(code, path, 'object required');
   }
-  for (const key of ['__proto__', 'constructor', 'prototype']) {
-    if (Object.prototype.hasOwnProperty.call(value, key)) {
-      fail(code, path, `forbidden key ${key}`);
-    }
+  const forbidden = findForbiddenOwnKey(value);
+  if (forbidden !== null) {
+    fail(code, path, `forbidden key ${forbidden}`);
   }
   return value as Record<string, unknown>;
 }
@@ -295,9 +294,9 @@ function enumeration<T extends string>(
   return value as T;
 }
 
-function hash(value: unknown, path: string): string {
+function hash(value: unknown, path: string, code: ProtocolErrorCode = 'E_BAD_MESSAGE'): string {
   if (typeof value !== 'string' || !SHA256.test(value)) {
-    fail('E_BAD_MESSAGE', path, 'SHA-256 hex required');
+    fail(code, path, 'SHA-256 hex required');
   }
   return value;
 }
@@ -895,14 +894,6 @@ export function validateGraphicsSettings(
   return value as GraphicsSettingsV1;
 }
 
-export function validateRevisionToken(value: unknown, path = 'revisions'): RevisionToken {
-  const record = object(value, path);
-  required(record, ['geometryRevision', 'setupRevision'], path);
-  integer(record.geometryRevision, `${path}.geometryRevision`);
-  integer(record.setupRevision, `${path}.setupRevision`);
-  return value as RevisionToken;
-}
-
 export function validateTransportInit(value: unknown, expectedEpoch?: number): TransportInit {
   const record = object(value, 'transport');
   if (record.mode === 'shared') {
@@ -1289,13 +1280,18 @@ export function validateSweepRequest(value: unknown): SweepRequest {
   if ((record.axes[0] as SweepAxis).path === (record.axes[1] as SweepAxis).path) {
     fail('E_SWEEP_INVALID', 'sweepRequest.axes', 'axes must sweep distinct setup paths');
   }
-  if (!Array.isArray(record.metrics) || record.metrics.length < 1) {
-    fail('E_SWEEP_INVALID', 'sweepRequest.metrics', 'non-empty metrics array required');
+  if (!Array.isArray(record.metrics) || record.metrics.length < 1 || record.metrics.length > 12) {
+    fail('E_SWEEP_INVALID', 'sweepRequest.metrics', '1..12 unique sweep metrics required');
   }
+  const seenMetrics = new Set<string>();
   for (const [index, metric] of record.metrics.entries()) {
     if (typeof metric !== 'string' || !SWEEP_METRICS.has(metric as SweepMetric)) {
       fail('E_SWEEP_INVALID', `sweepRequest.metrics[${index}]`, 'unknown sweep metric');
     }
+    if (seenMetrics.has(metric)) {
+      fail('E_SWEEP_INVALID', `sweepRequest.metrics[${index}]`, `duplicate sweep metric ${metric}`);
+    }
+    seenMetrics.add(metric);
   }
   if (record.stepHz !== 500 && record.stepHz !== 1000 && record.stepHz !== 2000) {
     fail('E_SWEEP_INVALID', 'sweepRequest.stepHz', '500, 1000, or 2000 required');
@@ -1690,7 +1686,7 @@ export function validateReplayHeader(
   if (record.sampleHz !== 100) fail('E_REPLAY_INCOMPATIBLE', `${path}.sampleHz`, '100 required');
   integer(record.seed, `${path}.seed`, 0, 'E_REPLAY_INCOMPATIBLE');
   validatePhysicsInput(record.input, `${path}.input`, 'E_REPLAY_INCOMPATIBLE');
-  hash(record.inputHash, `${path}.inputHash`);
+  hash(record.inputHash, `${path}.inputHash`, 'E_REPLAY_INCOMPATIBLE');
   enumeration(record.terminationKind, EPISODE_TERMINATION_KINDS, `${path}.terminationKind`, 'E_REPLAY_INCOMPATIBLE');
   finiteMin(record.activeExcitationDurationS, `${path}.activeExcitationDurationS`, 0, 'E_REPLAY_INCOMPATIBLE');
   finiteMin(record.totalDurationS, `${path}.totalDurationS`, 0, 'E_REPLAY_INCOMPATIBLE');
@@ -1704,29 +1700,24 @@ export function validateReplayHeader(
   if (record.thermalModel !== 'brake-disc-v1') {
     fail('E_REPLAY_INCOMPATIBLE', `${path}.thermalModel`, 'brake-disc-v1 required');
   }
-  if (record.initialTrim !== null) {
-    validateTrimResult(record.initialTrim, `${path}.initialTrim`);
-  }
-  if (record.staticFeatures !== null) {
-    validateStaticFeatures(record.staticFeatures, `${path}.staticFeatures`);
+  try {
+    if (record.initialTrim !== null) {
+      validateTrimResult(record.initialTrim, `${path}.initialTrim`);
+    }
+    if (record.staticFeatures !== null) {
+      validateStaticFeatures(record.staticFeatures, `${path}.staticFeatures`);
+    }
+  } catch (error) {
+    if (error instanceof ProtocolException && error.code !== 'E_REPLAY_INCOMPATIBLE') {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', error.message, {
+        details: error.details,
+        cause: error,
+      });
+    }
+    throw error;
   }
   if (record.summary !== null) {
     object(record.summary, `${path}.summary`, 'E_REPLAY_INCOMPATIBLE');
   }
   return value as ReplayHeaderV2;
-}
-
-export function isSharedTransportAvailable(
-  crossOriginIsolated: boolean = globalThis.crossOriginIsolated === true,
-): boolean {
-  if (!crossOriginIsolated || typeof SharedArrayBuffer === 'undefined'
-      || typeof Atomics === 'undefined' || typeof BigInt64Array === 'undefined') return false;
-  try {
-    const buffer = new SharedArrayBuffer(SHARED_FRAME_BYTE_LENGTH);
-    if (!isSharedArrayBuffer(buffer)) return false;
-    Atomics.load(new BigInt64Array(buffer, 0, 8), 0);
-    return true;
-  } catch {
-    return false;
-  }
 }

@@ -219,9 +219,9 @@ export async function bakeTextures({ outputDir }) {
     sceneSources: [...SCENE_SOURCES],
     carSources: [...CAR_SOURCES],
     notes: [
-      'v0.11.1 RO-P2-1: removed 5 unused legacy venue textures (asphalt, floor, floorGlow, shadow, baseGauge) in addition to v0.9.0 provingGround; 8 active scene sources (7 create*Texture + padPlate).',
+      'v0.12.1 G-P2-18: removed zero-consumer padPlate (createMaterials#padPlate) in addition to v0.11.1 RO-P2-1 removed legacy venue textures (asphalt, floor, floorGlow, shadow, baseGauge) and v0.9.0 provingGround; 7 active scene sources.',
       '20-car.js has 11 source functions. textMaterialSidepod produces byte-identical left/right decals that share one merged sidepod-26 atlas region.',
-      'The 19 active original source items map to 12 KTX2 outputs through one 8-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs (14 KTX2 total).'
+      'The 18 active original source items map to 12 KTX2 outputs through one 7-region POT decal atlas with >=16 px border and >=32 px inter-region gutters; carbonNormal and carbonPbr are two additional generated outputs (14 KTX2 total).'
     ],
     atlas: {
       name: 'decalAtlas',

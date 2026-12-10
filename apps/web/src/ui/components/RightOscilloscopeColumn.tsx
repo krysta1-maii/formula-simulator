@@ -15,7 +15,7 @@ import {
   useWorkstation,
 } from '../../domain/workstation';
 import { jumpToParameterPath } from './param-metadata';
-import { resolveViolationJumpTargets, type ViolationJumpTarget } from './viewport-labels';
+import { formatViolationUnit, resolveViolationJumpTargets, type ViolationJumpTarget } from './viewport-labels';
 import { observeCanvasResize } from '../hooks/canvas-resize';
 
 interface ResizableOscilloscopeStackBridge {
@@ -557,13 +557,15 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
         <span
           id="oscTerminationStatus"
           class={`osc-term-pill is-${terminationTone()} mono`}
-          data-termination-kind={focusedTrack()?.terminationKind ?? 'steady_point'}
+          data-termination-kind={isSuspended() ? undefined : (focusedTrack()?.terminationKind ?? 'steady_point')}
           title={
-            focusedTrack()
-              ? focusedTrack()!.totalDurationS + 1e-3 < playback.durationS()
-                ? `聚焦轨激励段 T_exc=${focusedTrack()!.activeExcitationDurationS.toFixed(2)}s · 聚焦轨截断 T_focus=${focusedTrack()!.totalDurationS.toFixed(2)}s / 全局 T_max=${playback.durationS().toFixed(2)}s`
-                : `激励段 T_exc=${focusedTrack()!.activeExcitationDurationS.toFixed(2)}s · 总时长 T=${focusedTrack()!.totalDurationS.toFixed(2)}s`
-              : '单点稳态平衡解'
+            isSuspended()
+              ? '当前参数落入物理不可行域，轨迹与终止状态已挂起'
+              : focusedTrack()
+                ? focusedTrack()!.totalDurationS + 1e-3 < playback.durationS()
+                  ? `聚焦轨激励段 T_exc=${focusedTrack()!.activeExcitationDurationS.toFixed(2)}s · 聚焦轨截断 T_focus=${focusedTrack()!.totalDurationS.toFixed(2)}s / 全局 T_max=${playback.durationS().toFixed(2)}s`
+                  : `激励段 T_exc=${focusedTrack()!.activeExcitationDurationS.toFixed(2)}s · 总时长 T=${focusedTrack()!.totalDurationS.toFixed(2)}s`
+                : '单点稳态平衡解'
           }
         >
           {terminationSummaryText()}
@@ -830,7 +832,7 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
                         <div class="suspended-violation-main">
                           <span class="suspended-violation-msg">{violation.message}</span>
                           <span class="suspended-violation-margin mono">
-                            {violation.margin.toFixed(2)} {violation.unit}
+                            {violation.margin.toFixed(2)} {formatViolationUnit(violation.unit, violation.id)}
                           </span>
                         </div>
                         <Show when={targets.length > 0}>

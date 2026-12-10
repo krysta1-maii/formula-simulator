@@ -1,4 +1,4 @@
-import { For, Show } from 'solid-js';
+import { createEffect, createSignal, For, onCleanup, Show } from 'solid-js';
 import {
   SKETCH_PLATE_PALETTE,
   type SketchArrowPrimitive,
@@ -204,11 +204,59 @@ export interface SketchPlateViewerProps {
   readonly onVideoError: (reason?: string) => void;
 }
 
+function readPrefersReducedMotion(): boolean {
+  if (typeof window === 'undefined' || typeof window.matchMedia !== 'function') {
+    return false;
+  }
+  return window.matchMedia('(prefers-reduced-motion: reduce)').matches;
+}
+
 export function SketchPlateViewer(props: SketchPlateViewerProps) {
+  const [prefersReducedMotion, setPrefersReducedMotion] = createSignal(readPrefersReducedMotion());
+  const [videoEl, setVideoEl] = createSignal<HTMLVideoElement | null>(null);
+
+  if (typeof window !== 'undefined' && typeof window.matchMedia === 'function') {
+    const mql = window.matchMedia('(prefers-reduced-motion: reduce)');
+    const handleMotionChange = (event: MediaQueryListEvent) => {
+      setPrefersReducedMotion(event.matches);
+    };
+    if (typeof mql.addEventListener === 'function') {
+      mql.addEventListener('change', handleMotionChange);
+      onCleanup(() => mql.removeEventListener('change', handleMotionChange));
+    } else if (typeof mql.addListener === 'function') {
+      mql.addListener(handleMotionChange);
+      onCleanup(() => mql.removeListener(handleMotionChange));
+    }
+  }
+
   const showVideo = () =>
     props.playbackState.effectiveMode === 'video-loop'
     && Boolean(props.playbackState.videoSrc)
     && !props.playbackState.videoFailed;
+
+  createEffect(() => {
+    const active = showVideo();
+    const reduced = prefersReducedMotion();
+    const el = videoEl();
+    if (!active || !el) return;
+    el.autoplay = !reduced;
+    el.loop = !reduced;
+    if (reduced) {
+      el.pause();
+    } else {
+      const playPromise = el.play();
+      if (playPromise && typeof playPromise.catch === 'function') {
+        void playPromise.catch(() => {});
+      }
+    }
+  });
+
+  const metaLabel = () => {
+    if (showVideo()) {
+      return prefersReducedMotion() ? 'ISO-E 静态手稿帧 · 减少动态' : 'WEBM LOOP · ISO-E';
+    }
+    return 'ISO-E 矢量工程手稿';
+  };
 
   return (
     <div class="sketch-well">
@@ -217,6 +265,7 @@ export function SketchPlateViewer(props: SketchPlateViewerProps) {
         class="sketch-plate-card"
         data-subsystem={props.plate.subsystemId}
         data-plate-mode={showVideo() ? 'video-loop' : 'placeholder'}
+        data-reduced-motion={prefersReducedMotion() ? 'true' : 'false'}
       >
         <div class="plate-topbar">
           <div>
@@ -224,8 +273,8 @@ export function SketchPlateViewer(props: SketchPlateViewerProps) {
             {' · '}
             <strong id="plateTitle">{props.plate.title}</strong>
           </div>
-          <div id="plateMeta">
-            {showVideo() ? 'WEBM LOOP · ISO-E' : 'ISO-E 矢量工程手稿 · #FAF8F2'}
+          <div id="plateMeta" title={props.plate.parameterHint}>
+            {metaLabel()}
           </div>
         </div>
 
@@ -235,12 +284,23 @@ export function SketchPlateViewer(props: SketchPlateViewerProps) {
             fallback={<SketchPlatePlaceholder plate={props.plate} />}
           >
             <video
+              ref={(el) => {
+                setVideoEl(el);
+              }}
               src={props.playbackState.videoSrc ?? undefined}
               poster={props.plate.posterSrc}
-              autoplay
-              loop
+              autoplay={!prefersReducedMotion()}
+              loop={!prefersReducedMotion()}
+              controls={prefersReducedMotion()}
               muted
               playsinline
+              preload={prefersReducedMotion() ? 'metadata' : 'auto'}
+              data-reduced-motion-paused={prefersReducedMotion() ? 'true' : 'false'}
+              onLoadedData={(event) => {
+                if (prefersReducedMotion()) {
+                  event.currentTarget.pause();
+                }
+              }}
               onError={() => props.onVideoError('video-decode-failed')}
             />
           </Show>
@@ -252,16 +312,16 @@ export function SketchPlateViewer(props: SketchPlateViewerProps) {
           </span>
           <div class="plate-legend">
             <span class="plate-leg-item">
-              <span class="plate-swatch" style={{ background: '#D99B16' }} />
+              <span class="plate-swatch" style={{ background: SKETCH_PLATE_PALETTE.highlightStroke }} />
               目标件
             </span>
             <span class="plate-leg-item">
-              <span class="plate-swatch" style={{ background: '#D93829' }} />
+              <span class="plate-swatch" style={{ background: SKETCH_PLATE_PALETTE.forceInput }} />
               输入载
             </span>
             <span class="plate-leg-item">
-              <span class="plate-swatch" style={{ background: '#1F6FD6' }} />
-              反力矩
+              <span class="plate-swatch" style={{ background: SKETCH_PLATE_PALETTE.forceReaction }} />
+              反作用
             </span>
           </div>
         </div>

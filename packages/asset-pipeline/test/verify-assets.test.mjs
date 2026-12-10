@@ -5,6 +5,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import test, { after } from 'node:test';
 import { assertDecodePerformance, compareAssetDirectories, verifyAssets } from '../src/verify-assets.mjs';
+import { normalizeManifestDiagnostics } from '../src/build.mjs';
 import { verifyCommittedBaseline } from '../src/reproduce.mjs';
 import { MAX_GLB_BYTES, MAX_GLB_GZIP_BYTES, MAX_TEXTURE_ENV_MANIFEST_BYTES, PACKAGE_ROOT, sha256 } from '../src/common.mjs';
 import { minimalGlb, syncArtifactMeta, writeValidFixture } from './helpers.mjs';
@@ -100,18 +101,28 @@ test('non-GLB total exceeding 32 MiB budget fails verification', async () => {
 test('LDR VRAM reduction below 65% fails verification', async () => {
   const dir = fresh('low-vram');
   await writeValidFixture(dir, (state, { makeSyntheticKtx2 }) => {
-    for (const rec of state.manifest.artifacts.filter((a) => a.kind === 'texture')) {
-      const tiny = makeSyntheticKtx2({ width: 4, height: 4, codec: 'UASTC', sRGB: rec.sRGB, alpha: rec.alpha });
-      state.textures.set(rec.name, tiny);
+    for (const rec of state.manifest.artifacts.filter((a) => a.kind === 'texture' && a.name !== 'decalAtlas')) {
+      const width = 65536;
+      const height = 1;
+      const levels = 17;
+      const strip = makeSyntheticKtx2({ width, height, codec: 'UASTC', sRGB: rec.sRGB, alpha: rec.alpha });
+      state.textures.set(rec.name, strip);
       rec.codec = 'UASTC';
       rec.supercompressionScheme = 2;
-      rec.textureDimensions = { width: 4, height: 4 };
-      rec.mipLevels = 3;
+      rec.textureDimensions = { width, height };
+      rec.mipLevels = levels;
       rec.gpuFormat = { desktop: 'BC7', mobile: 'ASTC_4x4' };
-      rec.rgba8Bytes = (16 + 4 + 1) * 4;
-      rec.desktopGpuBytes = 3 * 16;
-      rec.mobileGpuBytes = 3 * 16;
-      syncArtifactMeta(state, rec.url, tiny);
+      let rgba8Bytes = 0;
+      let gpuBytes = 0;
+      for (let i = 0; i < levels; i += 1) {
+        const mw = Math.max(1, width >> i);
+        rgba8Bytes += mw * 4;
+        gpuBytes += Math.ceil(mw / 4) * 16;
+      }
+      rec.rgba8Bytes = rgba8Bytes;
+      rec.desktopGpuBytes = gpuBytes;
+      rec.mobileGpuBytes = gpuBytes;
+      syncArtifactMeta(state, rec.url, strip);
     }
   });
   await assert.rejects(verifyAssets({ outputDir: dir, performanceGate: false }), /memory reduction below 65%/);
@@ -278,6 +289,20 @@ test('bad rear-wing-decal parent or analytic offset fails verification', async (
     syncArtifactMeta(state, 'fs01-2026-car.glb', built.glb, { updateGzip: true });
   });
   await assert.rejects(verifyAssets({ outputDir: dirOffset, performanceGate: false }), /rear-wing-decal/);
+
+  for (const [tag, opts, pattern] of [
+    ['rw-trs-pos', { badFlapTranslation: true }, /rear-wing-flap2 translation/],
+    ['rw-trs-rot', { badFlapRotation: true }, /rear-wing-flap2 rotation/],
+    ['rw-trs-scale', { badFlapScale: true }, /rear-wing-flap2 scale/],
+  ]) {
+    const dirTrs = fresh(tag);
+    await writeValidFixture(dirTrs, async (state, { buildSyntheticGlb }) => {
+      const built = await buildSyntheticGlb(opts);
+      state.glb = built.glb;
+      syncArtifactMeta(state, 'fs01-2026-car.glb', built.glb, { updateGzip: true });
+    });
+    await assert.rejects(verifyAssets({ outputDir: dirTrs, performanceGate: false }), pattern);
+  }
 });
 
 test('parameterMatrix rejects cases != 81, failures, missing maxima, or exceeded deformation errors', async () => {
@@ -393,7 +418,7 @@ test('KTX2 gate rejects codec, bidirectional sRGB, DFD alpha, NPOT, incomplete m
   await assert.rejects(verifyAssets({ outputDir: dirFlipY, performanceGate: false }), /flipY/);
 });
 
-test('environment gate rejects NaN, bad alpha, missing HDR, non-zero mtime, bad OS byte, and bad SH9', async () => {
+test('environment gate rejects NaN, bad alpha, missing HDR, non-zero mtime, bad OS byte, bad SH9, inverted orientation, bad faceOrder, and unquantized SH9', async () => {
   const cases = [
     ['env-nan', { nanPixel: true }, /NaN or Infinity/],
     ['env-alpha', { badAlpha: true }, /alpha must be 1\.0/],
@@ -403,6 +428,9 @@ test('environment gate rejects NaN, bad alpha, missing HDR, non-zero mtime, bad 
     ['env-sh-nan', { nanSh: true }, /SH9 coefficient.*non-finite/],
     ['env-sh-zero', { zeroSh: true }, /SH9 coefficients must be non-zero/],
     ['env-sh-qty', { badQuantity: true }, /quantity=radiance/],
+    ['env-orient', { invertOrientation: true }, /\+Y ceiling mean luminance|orientation inverted/],
+    ['env-face-order', { badFaceOrder: true }, /faceOrder/],
+    ['env-sh-unquant', { unquantizedSh: true }, /not quantized/],
   ];
   for (const [name, opts, pattern] of cases) {
     const dir = fresh(name);
@@ -482,7 +510,79 @@ test('reproduce baseline check hard-fails on SHA-256 drift with no reportOnly do
   await writeValidFixture(dirLegacy, (state) => {
     state.manifest.sourceCoverage.sceneSources[0] = 'createAsphaltTexture';
   });
-  await assert.rejects(verifyAssets({ outputDir: dirLegacy, performanceGate: false }), /createAsphaltTexture/);
+  await assert.rejects(verifyAssets({ outputDir: dirLegacy, performanceGate: false }), /sceneSources|createAsphaltTexture/);
+
+  const dirPadPlate = fresh('legacy-padplate');
+  await writeValidFixture(dirPadPlate, (state) => {
+    state.manifest.sourceCoverage.atlas.regions.push({
+      name: 'padPlate',
+      x: 32,
+      y: 1696,
+      width: 512,
+      height: 96,
+      uvTopLeft: [32 / 1024, 1696 / 2048],
+      uvSize: [512 / 1024, 96 / 2048],
+      uvClamp: [32.5 / 1024, 1696.5 / 2048, 543.5 / 1024, 1791.5 / 2048],
+    });
+  });
+  await assert.rejects(verifyAssets({ outputDir: dirPadPlate, performanceGate: false }), /7 active merged regions|padPlate/);
+
+  const dirMissingTex = fresh('missing-required-tex');
+  await writeValidFixture(dirMissingTex, (state) => {
+    state.textures.delete('radiatorCore');
+    state.manifest.artifacts = state.manifest.artifacts.filter((a) => a.name !== 'radiatorCore');
+    state.manifest.sourceCoverage.outputTextureCount -= 1;
+  });
+  await assert.rejects(verifyAssets({ outputDir: dirMissingTex, performanceGate: false }), /14 required KTX2 textures/);
+
+  const dirMissingRepeat = fresh('missing-tiling-repeat');
+  await writeValidFixture(dirMissingRepeat, (state) => {
+    const rec = state.manifest.artifacts.find((a) => a.name === 'carbon');
+    rec.sampler.repeat = null;
+  });
+  await assert.rejects(verifyAssets({ outputDir: dirMissingRepeat, performanceGate: false }), /tiling texture must declare positive 2D sampler\.repeat/);
+});
+
+test('G-P1-14: normalizeManifestDiagnostics deterministically rounds diagnostic floats including stayB.refAbsZ', () => {
+  const sample = {
+    nodes: [
+      {
+        name: 'rear-floor-stays',
+        encodedBytes: 3075.525695029486,
+        bytesByAttribute: { INDICES: 309.5256950294861, POSITION: 1012 },
+        minClearanceM: 0.0031999999191612005,
+        clearanceLowerBoundM: 0.0030763821131880647,
+        quantizedMaxDisplacementM: 0.0001236178059731358,
+        analyticMaxVerticalOffsetErrorM: 1.006210107856037e-9,
+        dualZone: { anchors: { stayB: { refAbsZ: 0.3674762563184124 } } },
+      },
+    ],
+    sourceStats: {
+      parts: [{ signedVolume: 0.5027895663051756 }],
+      shells: [{ signedVolume: 0.19739247781179212 }],
+    },
+    parameterMatrix: {
+      maxima: {
+        rearFloorStaysMaxErrMm: 0.11166672497471916,
+        rearWingDecalMaxErrMm: 0.0823425093336515,
+        bargeboardMaxAbsZ: 0.972779393196106,
+      },
+    },
+  };
+  normalizeManifestDiagnostics(sample);
+  assert.equal(sample.nodes[0].encodedBytes, 3075.526);
+  assert.equal(sample.nodes[0].bytesByAttribute.INDICES, 309.526);
+  assert.equal(sample.nodes[0].bytesByAttribute.POSITION, 1012);
+  assert.equal(sample.nodes[0].minClearanceM, 0.0032);
+  assert.equal(sample.nodes[0].clearanceLowerBoundM, 0.003076);
+  assert.equal(sample.nodes[0].quantizedMaxDisplacementM, 0.000124);
+  assert.equal(sample.nodes[0].analyticMaxVerticalOffsetErrorM, 0);
+  assert.equal(sample.nodes[0].dualZone.anchors.stayB.refAbsZ, 0.367476);
+  assert.equal(sample.sourceStats.parts[0].signedVolume, 0.50279);
+  assert.equal(sample.sourceStats.shells[0].signedVolume, 0.197392);
+  assert.equal(sample.parameterMatrix.maxima.rearFloorStaysMaxErrMm, 0.111667);
+  assert.equal(sample.parameterMatrix.maxima.rearWingDecalMaxErrMm, 0.082343);
+  assert.equal(sample.parameterMatrix.maxima.bargeboardMaxAbsZ, 0.972779);
 });
 
 after(() => rmSync(testRoot, { recursive: true, force: true }));

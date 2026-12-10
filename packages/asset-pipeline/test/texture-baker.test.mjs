@@ -18,12 +18,15 @@ import {
   SCENE_SOURCES,
   CAR_SOURCES,
   CARBON_TEXTURE_SIZE,
+  CANVAS_TEXT_LANG,
   ATLAS_WIDTH,
   ATLAS_HEIGHT,
   ATLAS_GUTTER_PX,
   ATLAS_MAX_SAFE_MIP_LEVEL,
   ATLAS_LAYOUT,
   ATLAS_REGIONS,
+  assertDeterministicTextEnvironment,
+  downsampleRgbaDeterministic,
   getAtlasBinding,
   extractFunction,
   rasterizeCarTexture,
@@ -43,6 +46,8 @@ import {
   readEnvironment,
   float16,
   packFloat16,
+  quantizeSh9Coefficient,
+  SH9_FIXED_POINT_SCALE,
   CUBE_UV_SIZE_LODS,
   CUBE_UV_SIGMAS
 } from '../src/environment-baker.mjs';
@@ -180,11 +185,11 @@ test('DejaVu font LICENSE.txt includes complete Bitstream Vera and Arev Fonts co
   assert.match(license, /Copyright \(c\) 2006 by Tavmjong Bah\./);
 });
 
-test('19 active source items (unused legacy venue textures removed), repeat/wrapS/wrapT, merged 8-region POT atlas with transparent gutters, and unified 512px carbon PBR', async () => {
+test('18 active source items (unused legacy venue textures and padPlate removed), repeat/wrapS/wrapT, merged 7-region POT atlas with transparent gutters, and unified 512px carbon PBR', async () => {
   const sceneJs = await readFile(new URL('../src/legacy-geometry/10-scene.js', import.meta.url), 'utf8');
   const createFunctions = sceneJs.match(/^function create[A-Za-z0-9_]*Texture\(/gm) ?? [];
   assert.equal(createFunctions.length, 13, 'legacy 10-scene.js retains 13 create*Texture functions (unused legacy venue textures excluded from active pipeline)');
-  assert.equal(SCENE_SOURCES.length, 8);
+  assert.equal(SCENE_SOURCES.length, 7);
   for (const removed of [
     'createProvingGroundTexture',
     'createAsphaltTexture',
@@ -192,12 +197,12 @@ test('19 active source items (unused legacy venue textures removed), repeat/wrap
     'createFloorGlowTexture',
     'createShadowTexture',
     'createBaseGaugeTexture',
+    'createMaterials#padPlate',
   ]) {
     assert.equal(SCENE_SOURCES.includes(removed), false);
   }
   assert.equal(CAR_SOURCES.length, 11);
-  assert.ok(SCENE_SOURCES.includes('createMaterials#padPlate'));
-  assert.equal(SCENE_SOURCES.length + CAR_SOURCES.length, 19);
+  assert.equal(SCENE_SOURCES.length + CAR_SOURCES.length, 18);
 
   const first = rasterizeOriginalSources();
   const second = rasterizeOriginalSources();
@@ -208,8 +213,8 @@ test('19 active source items (unused legacy venue textures removed), repeat/wrap
       assert.equal(sha(raster.data), sha(second[group][name].data), name + ' pixel SHA');
     }
   }
-  assert.equal(Object.keys(first.scene).length, 8);
-  for (const removed of ['provingGround', 'asphalt', 'floor', 'floorGlow', 'shadow', 'baseGauge']) {
+  assert.equal(Object.keys(first.scene).length, 7);
+  for (const removed of ['provingGround', 'asphalt', 'floor', 'floorGlow', 'shadow', 'baseGauge', 'padPlate']) {
     assert.equal(first.scene[removed], undefined);
   }
   assert.equal(first.scene.carbon.width, 512);
@@ -218,7 +223,8 @@ test('19 active source items (unused legacy venue textures removed), repeat/wrap
   assert.equal(first.car.vernierDial.width, 1024);
   assert.equal(first.car.torsionStripe.width, 1024);
   assert.equal(Object.keys(first.car).length, 4);
-  assert.equal(Object.keys(first.decals).length, 8, '7 unique car decal functions plus padPlate (merged sidepod-26)');
+  assert.equal(Object.keys(first.decals).length, 7, '7 unique car decal functions (merged sidepod-26, padPlate removed)');
+  assert.equal(first.decals['padPlate'], undefined);
   assert.ok(first.decals['sidepod-26']);
   assert.equal(first.decals['sidepod-26-left'], undefined);
   assert.equal(first.decals['sidepod-26-right'], undefined);
@@ -258,11 +264,11 @@ test('19 active source items (unused legacy venue textures removed), repeat/wrap
   assert.equal(ATLAS_HEIGHT, 2048);
   assert.equal(ATLAS_GUTTER_PX, 16);
   assert.equal(ATLAS_MAX_SAFE_MIP_LEVEL, 4);
-  assert.equal(ATLAS_LAYOUT.length, 8);
+  assert.equal(ATLAS_LAYOUT.length, 7);
   const atlasA = makeDecalAtlas(first.decals);
   const atlasB = makeDecalAtlas(second.decals);
   assert.deepEqual([atlasA.width, atlasA.height], [ATLAS_WIDTH, ATLAS_HEIGHT]);
-  assert.equal(atlasA.regions.length, 8);
+  assert.equal(atlasA.regions.length, 7);
   assert.equal(sha(atlasA.data), sha(atlasB.data));
 
   for (let i = 0; i < atlasA.regions.length; i += 1) {
@@ -553,11 +559,59 @@ test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire
 
   const sh = [];
   for (let i = 0; i < 27; i += 1) {
-    sh.push(view.getFloat32(a.cubeUvBytes + i * 4, true));
+    const val = view.getFloat32(a.cubeUvBytes + i * 4, true);
+    sh.push(val);
+    assert.equal(val, quantizeSh9Coefficient(val), 'SH9 coefficient ' + i + ' must be fixed-point quantized');
+    assert.equal(Math.abs(val * SH9_FIXED_POINT_SCALE - Math.round(val * SH9_FIXED_POINT_SCALE)), 0);
   }
+  assert.equal(parsed.header.sphericalHarmonics.fixedPointScale, SH9_FIXED_POINT_SCALE);
   assert.ok(sh.every(Number.isFinite));
   assert.ok(sh[0] > 0.5 && sh[1] > 0.5 && sh[2] > 0.5, 'SH9 L00 DC radiance must be positive');
   assert.ok(sh[3] > 0 && sh[4] > 0 && sh[5] > 0, 'SH9 Y10 (+Y) radiance must be positive (ceiling brighter than floor)');
+});
+
+test('G-P1-14: FREETYPE_PROPERTIES guard, CANVAS_TEXT_LANG lock, and pure-JS deterministic downsampling', () => {
+  assert.equal(CANVAS_TEXT_LANG, 'en');
+  const prev = process.env.FREETYPE_PROPERTIES;
+  try {
+    delete process.env.FREETYPE_PROPERTIES;
+    assert.doesNotThrow(() => assertDeterministicTextEnvironment());
+    process.env.FREETYPE_PROPERTIES = 'truetype:interpreter-version=40';
+    assert.throws(() => assertDeterministicTextEnvironment(), /FREETYPE_PROPERTIES must be unset/);
+  } finally {
+    if (prev === undefined) delete process.env.FREETYPE_PROPERTIES;
+    else process.env.FREETYPE_PROPERTIES = prev;
+  }
+
+  const srcW = 4;
+  const srcH = 4;
+  const src = new Uint8Array(srcW * srcH * 4);
+  for (let y = 0; y < srcH; y += 1) {
+    for (let x = 0; x < srcW; x += 1) {
+      const i = (y * srcW + x) * 4;
+      if (x < 2 && y < 2) {
+        src[i] = 200;
+        src[i + 1] = 100;
+        src[i + 2] = 50;
+        src[i + 3] = 255;
+      } else {
+        src[i] = 0;
+        src[i + 1] = 0;
+        src[i + 2] = 0;
+        src[i + 3] = 0;
+      }
+    }
+  }
+  const dstA = downsampleRgbaDeterministic(src, srcW, srcH, 2, 2);
+  const dstB = downsampleRgbaDeterministic(src, srcW, srcH, 2, 2);
+  assert.deepEqual(dstA, dstB);
+  assert.deepEqual([...dstA.subarray(0, 4)], [200, 100, 50, 255]);
+  assert.deepEqual([...dstA.subarray(4, 8)], [0, 0, 0, 0]);
+  assert.deepEqual([...dstA.subarray(8, 12)], [0, 0, 0, 0]);
+  assert.deepEqual([...dstA.subarray(12, 16)], [0, 0, 0, 0]);
+
+  const half = downsampleRgbaDeterministic(src, srcW, srcH, 1, 1);
+  assert.deepEqual([...half], [200, 100, 50, 64]);
 });
 
 test('two complete independent builds satisfy all texture gates, KTX2 pixel decode, and file hashes', { timeout: 1_200_000 }, async (t) => {
@@ -571,12 +625,12 @@ test('two complete independent builds satisfy all texture gates, KTX2 pixel deco
   for (const removed of ['provingGround', 'asphalt', 'floor', 'floorGlow', 'shadow', 'baseGauge']) {
     assert.equal(a.textures.some((t) => t.name === removed), false);
   }
-  assert.equal(a.sourceCoverage.sceneSourceCount, 8);
+  assert.equal(a.sourceCoverage.sceneSourceCount, 7);
   assert.equal(a.sourceCoverage.carSourceCount, 11);
-  assert.equal(a.sourceCoverage.originalCount, 19);
-  assert.equal(a.sourceCoverage.sceneSources.length, 8);
+  assert.equal(a.sourceCoverage.originalCount, 18);
+  assert.equal(a.sourceCoverage.sceneSources.length, 7);
   assert.equal(a.sourceCoverage.carSources.length, 11);
-  assert.equal(a.sourceCoverage.atlas.regions.length, 8);
+  assert.equal(a.sourceCoverage.atlas.regions.length, 7);
   assert.deepEqual(a.sourceCoverage.addedSources, ['carbonNormal', 'carbonPbr']);
 
   const requiredUastc = ['carbon', 'brakeRotor', 'carbonNormal', 'carbonPbr', 'vernierDial', 'torsionStripe', 'decalAtlas'];
@@ -635,7 +689,7 @@ test('two complete independent builds satisfy all texture gates, KTX2 pixel deco
 
   const atlas = a.textures.find((texture) => texture.name === 'decalAtlas');
   assert.deepEqual(atlas.textureDimensions, { width: 1024, height: 2048 });
-  assert.equal(atlas.atlas.regions.length, 8);
+  assert.equal(atlas.atlas.regions.length, 7);
   assert.equal(atlas.atlas.gutterPx, 16);
   assert.equal(atlas.atlas.maxSafeMipLevel, 4);
   const atlasDecoded = await decodeKtx2Rgba(await readFile(path.join(temporary, 'a', atlas.url)), 0);

@@ -4,6 +4,7 @@ import { fileURLToPath } from 'node:url';
 import vm from 'node:vm';
 import * as THREE from 'three';
 import { createCanvas } from '@napi-rs/canvas';
+import { roundDiagnosticFloat } from './common.mjs';
 
 const MODULE_ROOT = dirname(fileURLToPath(import.meta.url));
 const LEGACY_GEOMETRY_DIR = resolvePath(MODULE_ROOT, 'legacy-geometry');
@@ -337,6 +338,7 @@ export function buildRearFloorStaysDualZoneMeta(stayBRefAbsZ) {
   if (!Number.isFinite(stayBRefAbsZ) || !(stayBRefAbsZ > 0)) {
     throw new TypeError(`Invalid stayBRefAbsZ: ${stayBRefAbsZ}`);
   }
+  const normalizedStayBRefAbsZ = roundDiagnosticFloat(stayBRefAbsZ, 6);
   return {
     mode: 'dual-anchor-sweep',
     primaryZone: 'bridge',
@@ -360,7 +362,7 @@ export function buildRearFloorStaysDualZoneMeta(stayBRefAbsZ) {
         zone: 'bodyRearBridge',
         refX: -1.110,
         refY: 0.340,
-        refAbsZ: stayBRefAbsZ,
+        refAbsZ: normalizedStayBRefAbsZ,
         rule: 'sign = p_ref.z < 0 ? -1 : 1; stayB = [mapBodyRearBridgeX(-1.110, dims), 0.340, sign * refAbsZ]'
       }
     },

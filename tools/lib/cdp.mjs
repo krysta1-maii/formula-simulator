@@ -547,7 +547,7 @@ export function buildCanvas2dUploadProbeScript({
         tag2d(this);
         if (isOscilloscope2dFallback(this)) {
           probe.oscilloscope2dFallbackContexts += 1;
-        } else if (this.id !== 'kinematicsCanvas' && !this.__fs01TestReadback) {
+        } else if (!this.__fs01TestReadback) {
           probe.nonExemptCanvas2dContexts += 1;
           if (probe.nonExempt2dStacks.length < 5) {
             probe.nonExempt2dStacks.push(new Error('getContext(2d) id=' + (this.id || '')).stack || '2d');

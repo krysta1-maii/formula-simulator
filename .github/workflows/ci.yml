@@ -57,6 +57,8 @@ jobs:
           npm run ci:wasm
       - name: Run workspace typecheck, unit tests & production build
         run: npm run ci:r3:unit
+      - name: Run @fs01/asset-pipeline unit tests on Node 24
+        run: pnpm --dir packages/asset-pipeline test
       - name: Set up stable Chrome
         id: chrome
         uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce
@@ -90,9 +92,10 @@ jobs:
         uses: ./.github/actions/setup-node-pnpm
         with:
           install: 'false'
-      - name: Verify R2 & deterministic 17/17 baseline SHA-256 under Node 24.22.1
+      - name: Verify R2 tests & deterministic 17/17 baseline SHA-256 under Node 24.22.1
         run: |
           node -v
+          pnpm --dir packages/asset-pipeline test
           npm run ci:r2:verify
 
   desktop-matrix:
@@ -156,10 +159,12 @@ jobs:
         run: |
           bash crates/fs01-wasm/build.sh build
           pnpm -r build
-      - name: Run Tauri desktop Rust clippy & unit tests
+      - name: Run Tauri desktop Rust clippy & unit tests (production & desktop-smoke)
         run: |
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
+          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --features desktop-smoke --locked -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --features desktop-smoke --locked
       - name: Build single-arch native installer (${{ matrix.bundle }})
         working-directory: apps/desktop
         run: cargo tauri build --config '{"build":{"beforeBuildCommand":""}}' --bundles "${{ matrix.bundle }}" -- --locked

@@ -30,6 +30,7 @@ export function assertReplayWithinUncompressedLimit(
 }
 
 export function readReplayHeaderMeta(rawBytes: Uint8Array): ReplayHeaderV2 {
+  assertReplayWithinUncompressedLimit(rawBytes);
   if (detectReplayContainerFormat(rawBytes) !== 'raw') {
     throw new ProtocolException(
       'E_REPLAY_INCOMPATIBLE',

@@ -30,7 +30,7 @@ export function SelfTestModal() {
         }}
         onKeyDown={handleModalKeyDown}
       >
-        <div ref={cardRef} class="selftest-modal-card">
+        <div ref={cardRef} class="selftest-modal-card" tabIndex={-1}>
           <div class="modal-head">
             <div id="selfTestModalTitle" class="modal-title">
               <span>
@@ -43,7 +43,12 @@ export function SelfTestModal() {
                 class="act-btn"
                 id="btnRerunSelfTests"
                 disabled={store.selfTestLoading()}
-                onClick={() => void store.runSelfTests()}
+                aria-busy={store.selfTestLoading() ? 'true' : undefined}
+                onClick={() => {
+                  if (!store.selfTestLoading()) {
+                    void store.runSelfTests();
+                  }
+                }}
               >
                 {store.selfTestLoading() ? '运行中…' : '重新运行'}
               </button>

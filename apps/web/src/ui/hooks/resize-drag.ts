@@ -1,48 +1,5 @@
 import { createSignal, onCleanup, type Accessor } from 'solid-js';
 
-export const LAYOUT_PANEL_WIDTH_DEFAULT = 300 as const;
-export const LAYOUT_PANEL_WIDTH_RANGE: readonly [number, number] = Object.freeze([260, 420] as const);
-export const LAYOUT_OSC_DOCK_HEIGHT_DEFAULT = 220 as const;
-export const LAYOUT_OSC_DOCK_HEIGHT_RANGE: readonly [number, number] = Object.freeze([160, 420] as const);
-
-export type PanelResizeEdge = 'left-panel' | 'right-panel';
-
-export function clampPanelWidth(value: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return LAYOUT_PANEL_WIDTH_DEFAULT;
-  const rounded = Math.round(value);
-  if (rounded < LAYOUT_PANEL_WIDTH_RANGE[0]) return LAYOUT_PANEL_WIDTH_RANGE[0];
-  if (rounded > LAYOUT_PANEL_WIDTH_RANGE[1]) return LAYOUT_PANEL_WIDTH_RANGE[1];
-  return rounded;
-}
-
-export function clampOscDockHeight(value: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) return LAYOUT_OSC_DOCK_HEIGHT_DEFAULT;
-  const rounded = Math.round(value);
-  if (rounded < LAYOUT_OSC_DOCK_HEIGHT_RANGE[0]) return LAYOUT_OSC_DOCK_HEIGHT_RANGE[0];
-  if (rounded > LAYOUT_OSC_DOCK_HEIGHT_RANGE[1]) return LAYOUT_OSC_DOCK_HEIGHT_RANGE[1];
-  return rounded;
-}
-
-export function computeResizedPanelWidth(
-  startWidth: number,
-  startClientX: number,
-  currentClientX: number,
-  edge: PanelResizeEdge,
-): number {
-  const delta = edge === 'left-panel'
-    ? currentClientX - startClientX
-    : startClientX - currentClientX;
-  return clampPanelWidth(startWidth + delta);
-}
-
-export function computeResizedOscDockHeight(
-  startHeight: number,
-  startClientY: number,
-  currentClientY: number,
-): number {
-  return clampOscDockHeight(startHeight + (startClientY - currentClientY));
-}
-
 export interface AxisResizeDragOptions {
   readonly axis: 'x' | 'y';
   readonly getStartValue: () => number;

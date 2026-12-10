@@ -41,7 +41,7 @@ import {
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   isDegradedNaNAllowedFramePairSlot,
 } from './frame-layout';
-import { FS01_REPLAY_MAGIC_BYTES } from './messages';
+import { FS01_REPLAY_MAGIC_BYTES, FS01_REPLAY_MAX_UNCOMPRESSED_BYTES } from './messages';
 import {
   INBOARD_CARTRIDGE_TEMPLATES,
   applyQuatToVec3,
@@ -591,17 +591,22 @@ function isDetachedBuffer(buffer: ArrayBufferLike): boolean {
   return 'detached' in buffer && Boolean((buffer as ArrayBuffer & { detached?: boolean }).detached);
 }
 
-function assertSafeNonNegInt(value: unknown, path: string, max?: number): number {
+function assertSafeNonNegInt(
+  value: unknown,
+  path: string,
+  max?: number,
+  code: 'E_BAD_MESSAGE' | 'E_REPLAY_INCOMPATIBLE' = 'E_BAD_MESSAGE',
+): number {
   if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
     throw new ProtocolException(
-      'E_BAD_MESSAGE',
+      code,
       `Invalid ${path}: non-negative safe integer required`,
       { details: { path } },
     );
   }
   if (max !== undefined && value > max) {
     throw new ProtocolException(
-      'E_BAD_MESSAGE',
+      code,
       `Invalid ${path}: integer ${value} exceeds maximum ${max}`,
       { details: { path } },
     );
@@ -609,22 +614,44 @@ function assertSafeNonNegInt(value: unknown, path: string, max?: number): number
   return value;
 }
 
-function assertStepHz(value: unknown, path: string): StepHz {
+function assertStepHz(
+  value: unknown,
+  path: string,
+  code: 'E_BAD_MESSAGE' | 'E_REPLAY_INCOMPATIBLE' = 'E_BAD_MESSAGE',
+): StepHz {
   if (value !== 500 && value !== 1000 && value !== 2000) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: expected 500, 1000, or 2000`, {
+    throw new ProtocolException(code, `Invalid ${path}: expected 500, 1000, or 2000`, {
       details: { path },
     });
   }
   return value;
 }
 
-function assertTerminationKind(value: unknown, path: string): EpisodeTerminationKind {
+function assertTerminationKind(
+  value: unknown,
+  path: string,
+  code: 'E_BAD_MESSAGE' | 'E_REPLAY_INCOMPATIBLE' = 'E_BAD_MESSAGE',
+): EpisodeTerminationKind {
   if (typeof value !== 'string' || !VALID_TERMINATION_KINDS.has(value)) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: unknown EpisodeTerminationKind`, {
+    throw new ProtocolException(code, `Invalid ${path}: unknown EpisodeTerminationKind`, {
       details: { path },
     });
   }
   return value as EpisodeTerminationKind;
+}
+
+function assertReplayFinite(value: unknown, path: string, min?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', `Invalid ${path}: finite number required`, {
+      details: { path },
+    });
+  }
+  if (min !== undefined && value < min) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', `Invalid ${path}: value must be >= ${min}`, {
+      details: { path },
+    });
+  }
+  return value;
 }
 
 export function assertTrackGeometrySnapshotStruct(value: unknown, path: string): TrackGeometrySnapshot {
@@ -894,6 +921,13 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
     throw new ProtocolException('E_BAD_MESSAGE', 'EpisodeBundle input must be an ArrayBuffer or Uint8Array');
   }
 
+  if (byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+    throw new ProtocolException(
+      'E_BAD_MESSAGE',
+      `EpisodeBundle payload exceeds maximum limit (${byteLength} B > ${FS01_REPLAY_MAX_UNCOMPRESSED_BYTES} B)`,
+    );
+  }
+
   if (byteLength < EPISODE_BUNDLE_HEADER_BYTES) {
     throw new ProtocolException(
       'E_BAD_MESSAGE',
@@ -1147,14 +1181,27 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
 
     const frameByteOffset = baseOffset + payloadByteOffset + frameWordOffset * F64_BYTES;
     const telemetryByteOffset = baseOffset + payloadByteOffset + telemetryWordOffset * F64_BYTES;
+    const payloadStartByteOffset = baseOffset + payloadByteOffset;
     const payloadEndByteOffset = baseOffset + byteLength;
-    const frameByteEnd = frameByteOffset + frameWordLen * F64_BYTES;
-    const telemetryByteEnd = telemetryByteOffset + telemetryWordLen * F64_BYTES;
+    const frameByteLen = frameWordLen * F64_BYTES;
+    const telemetryByteLen = telemetryWordLen * F64_BYTES;
+    const frameByteEnd = frameByteOffset + frameByteLen;
+    const telemetryByteEnd = telemetryByteOffset + telemetryByteLen;
     if (
-      !Number.isSafeInteger(frameByteEnd)
+      !Number.isSafeInteger(frameByteOffset)
+      || !Number.isSafeInteger(telemetryByteOffset)
+      || !Number.isSafeInteger(frameByteLen)
+      || !Number.isSafeInteger(telemetryByteLen)
+      || !Number.isSafeInteger(frameByteEnd)
       || !Number.isSafeInteger(telemetryByteEnd)
+      || frameByteOffset < payloadStartByteOffset
+      || telemetryByteOffset < payloadStartByteOffset
+      || frameByteOffset % EPISODE_BUNDLE_ALIGNMENT_BYTES !== 0
+      || telemetryByteOffset % EPISODE_BUNDLE_ALIGNMENT_BYTES !== 0
       || frameByteEnd > payloadEndByteOffset
       || telemetryByteEnd > payloadEndByteOffset
+      || frameByteEnd > buffer.byteLength
+      || telemetryByteEnd > buffer.byteLength
     ) {
       throw new ProtocolException(
         'E_BAD_MESSAGE',
@@ -1319,6 +1366,13 @@ export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedR
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container must be ArrayBuffer or Uint8Array');
   }
 
+  if (byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `Replay container exceeds maximum limit (${byteLength} B > ${FS01_REPLAY_MAX_UNCOMPRESSED_BYTES} B)`,
+    );
+  }
+
   if (byteLength < FS01_REPLAY_HEADER_PREFIX_BYTES) {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container truncated');
   }
@@ -1377,26 +1431,35 @@ export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedR
   if (typeof rec.createdAt !== 'string' || rec.createdAt.length === 0) {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header createdAt required');
   }
-  const stepHz = assertStepHz(rec.stepHz, 'replayHeader.stepHz');
+  const stepHz = assertStepHz(rec.stepHz, 'replayHeader.stepHz', 'E_REPLAY_INCOMPATIBLE');
   if (rec.sampleHz !== EPISODE_BUNDLE_SAMPLE_HZ) {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header sampleHz must be 100');
   }
-  assertSafeNonNegInt(rec.seed, 'replayHeader.seed');
+  assertSafeNonNegInt(rec.seed, 'replayHeader.seed', undefined, 'E_REPLAY_INCOMPATIBLE');
   validatePhysicsInput(rec.input, 'replayHeader.input', 'E_REPLAY_INCOMPATIBLE');
   if (typeof rec.inputHash !== 'string' || !/^[0-9a-f]{64}$/.test(rec.inputHash)) {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header inputHash must be SHA-256 hex');
   }
-  const terminationKind = assertTerminationKind(rec.terminationKind, 'replayHeader.terminationKind');
-  const activeExcitationDurationS = assertFinite(
+  const terminationKind = assertTerminationKind(
+    rec.terminationKind,
+    'replayHeader.terminationKind',
+    'E_REPLAY_INCOMPATIBLE',
+  );
+  const activeExcitationDurationS = assertReplayFinite(
     rec.activeExcitationDurationS,
     'replayHeader.activeExcitationDurationS',
     0,
   );
-  const totalDurationS = assertFinite(rec.totalDurationS, 'replayHeader.totalDurationS', 0);
+  const totalDurationS = assertReplayFinite(rec.totalDurationS, 'replayHeader.totalDurationS', 0);
   const settlingTimeS = rec.settlingTimeS === null
     ? null
-    : assertFinite(rec.settlingTimeS, 'replayHeader.settlingTimeS', 0);
-  const sampleCount = assertSafeNonNegInt(rec.sampleCount, 'replayHeader.sampleCount', EPISODE_BUNDLE_MAX_SAMPLES);
+    : assertReplayFinite(rec.settlingTimeS, 'replayHeader.settlingTimeS', 0);
+  const sampleCount = assertSafeNonNegInt(
+    rec.sampleCount,
+    'replayHeader.sampleCount',
+    EPISODE_BUNDLE_MAX_SAMPLES,
+    'E_REPLAY_INCOMPATIBLE',
+  );
   if (rec.thermalModel !== 'brake-disc-v1') {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Unsupported replay thermalModel');
   }
@@ -1415,13 +1478,24 @@ export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedR
   try {
     bundle = decodeEpisodeBundle(bundleSlice);
   } catch (error) {
-    if (error instanceof ProtocolException && error.code === 'E_BAD_MESSAGE') {
+    if (error instanceof ProtocolException) {
+      if (
+        error.code === 'E_PROTOCOL_VERSION'
+        || error.code === 'E_BUFFER_DETACHED'
+        || error.code === 'E_REPLAY_INCOMPATIBLE'
+      ) {
+        throw error;
+      }
       throw new ProtocolException('E_REPLAY_INCOMPATIBLE', error.message, {
         details: error.details,
         cause: error,
       });
     }
-    throw error;
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
+    );
   }
   if (bundle.tracks.length !== 1) {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container must embed a single-track FS02 bundle');

@@ -13,6 +13,13 @@ export type PwaRegistrationState =
   | 'skipped'
   | 'failed';
 
+export type PwaUpdateStatus =
+  | 'none'
+  | 'installing'
+  | 'waiting'
+  | 'activating'
+  | 'activated';
+
 export interface PwaRegistrationSnapshot {
   readonly state: PwaRegistrationState;
   readonly reason: ServiceWorkerGateReason | 'registered' | 'error';
@@ -21,14 +28,20 @@ export interface PwaRegistrationSnapshot {
   readonly appReadyObservedAtMs: number | null;
   readonly registerCalledAtMs: number | null;
   readonly registeredAtMs: number | null;
+  readonly updateStatus: PwaUpdateStatus;
+  readonly updateAvailable: boolean;
+  readonly controllerChangedAtMs: number | null;
   readonly error: string | null;
 }
 
 export interface ServiceWorkerRegisterContainerLike {
+  readonly controller?: ServiceWorker | null;
   register(
     scriptURL: string | URL,
     options?: RegistrationOptions,
   ): Promise<ServiceWorkerRegistration>;
+  addEventListener?: (type: string, listener: () => void) => void;
+  removeEventListener?: (type: string, listener: () => void) => void;
 }
 
 export interface DeferredSwRegistrationOptions {
@@ -40,6 +53,7 @@ export interface DeferredSwRegistrationOptions {
   readonly windowTarget?: {
     addEventListener(type: string, listener: () => void, options?: AddEventListenerOptions): void;
     removeEventListener(type: string, listener: () => void): void;
+    dispatchEvent?: (event: Event) => boolean;
     requestIdleCallback?: (cb: () => void, opts?: { timeout: number }) => number;
     cancelIdleCallback?: (id: number) => void;
     __FS01_BOOT__?: { appReadyMs?: number | null | undefined } | undefined;
@@ -50,10 +64,16 @@ export interface DeferredSwRegistrationOptions {
   readonly setTimeoutFn?: typeof setTimeout;
   readonly clearTimeoutFn?: typeof clearTimeout;
   readonly onStateChange?: (snapshot: PwaRegistrationSnapshot) => void;
+  readonly onUpdateAvailable?: (
+    snapshot: PwaRegistrationSnapshot,
+    applyUpdate: () => Promise<boolean>,
+  ) => void;
+  readonly onControllerChange?: (snapshot: PwaRegistrationSnapshot) => void;
 }
 
 export interface DeferredSwRegistrationHandle {
   readonly getSnapshot: () => PwaRegistrationSnapshot;
+  readonly applyUpdate: () => Promise<boolean>;
   readonly dispose: () => void;
 }
 
@@ -103,6 +123,9 @@ export function scheduleDeferredServiceWorkerRegistration(
     appReadyObservedAtMs: null,
     registerCalledAtMs: null,
     registeredAtMs: null,
+    updateStatus: 'none',
+    updateAvailable: false,
+    controllerChangedAtMs: null,
     error: null,
   };
 
@@ -124,6 +147,7 @@ export function scheduleDeferredServiceWorkerRegistration(
     });
     return {
       getSnapshot: () => snapshot,
+      applyUpdate: async () => false,
       dispose: () => {},
     };
   }
@@ -139,6 +163,7 @@ export function scheduleDeferredServiceWorkerRegistration(
     });
     return {
       getSnapshot: () => snapshot,
+      applyUpdate: async () => false,
       dispose: () => {},
     };
   }
@@ -147,6 +172,128 @@ export function scheduleDeferredServiceWorkerRegistration(
   let scheduled = false;
   let delayTimerId: ReturnType<typeof setTimeout> | null = null;
   let idleCallbackId: number | null = null;
+  let activeRegistration: ServiceWorkerRegistration | null = null;
+  let waitingWorker: ServiceWorker | null = null;
+  let trackedInstallingWorker: ServiceWorker | null = null;
+  let trackedInstallingListener: (() => void) | null = null;
+  let updateFoundListener: (() => void) | null = null;
+  let controllerChangeAttached = false;
+
+  const detachInstallingListener = () => {
+    if (trackedInstallingWorker && trackedInstallingListener) {
+      if (typeof trackedInstallingWorker.removeEventListener === 'function') {
+        trackedInstallingWorker.removeEventListener('statechange', trackedInstallingListener);
+      }
+    }
+    trackedInstallingWorker = null;
+    trackedInstallingListener = null;
+  };
+
+  const applyUpdate = async (): Promise<boolean> => {
+    if (disposed) return false;
+    if (snapshot.updateStatus === 'activating') return false;
+    const target = activeRegistration?.waiting ?? waitingWorker;
+    if (!target || typeof target.postMessage !== 'function') {
+      return false;
+    }
+    waitingWorker = target;
+    publish({
+      ...snapshot,
+      updateStatus: 'activating',
+      updateAvailable: true,
+    });
+    target.postMessage({ type: 'FS01_SW_SKIP_WAITING' });
+    return true;
+  };
+
+  const markUpdateWaiting = (worker: ServiceWorker) => {
+    if (disposed) return;
+    waitingWorker = worker;
+    publish({
+      ...snapshot,
+      updateStatus: 'waiting',
+      updateAvailable: true,
+    });
+    options.onUpdateAvailable?.(snapshot, applyUpdate);
+    if (win && typeof win.dispatchEvent === 'function' && typeof CustomEvent === 'function') {
+      try {
+        win.dispatchEvent(new CustomEvent('fs01-sw-update-available', { detail: { snapshot } }));
+      } catch {
+      }
+    }
+  };
+
+  const onControllerChange = () => {
+    if (disposed) return;
+    waitingWorker = null;
+    publish({
+      ...snapshot,
+      updateStatus: 'activated',
+      updateAvailable: false,
+      controllerChangedAtMs: now(),
+    });
+    options.onControllerChange?.(snapshot);
+  };
+
+  const watchInstallingWorker = (worker: ServiceWorker, reg: ServiceWorkerRegistration) => {
+    detachInstallingListener();
+    trackedInstallingWorker = worker;
+    const handleStateChange = () => {
+      if (disposed || trackedInstallingWorker !== worker) return;
+      if (worker.state === 'installed') {
+        detachInstallingListener();
+        if (swContainer.controller) {
+          markUpdateWaiting(reg.waiting ?? worker);
+        }
+      } else if (worker.state === 'redundant') {
+        detachInstallingListener();
+        if (snapshot.updateStatus === 'installing') {
+          publish({
+            ...snapshot,
+            updateStatus: 'none',
+            updateAvailable: false,
+          });
+        }
+      }
+    };
+    trackedInstallingListener = handleStateChange;
+    if (worker.state === 'installed') {
+      handleStateChange();
+      return;
+    }
+    if (swContainer.controller) {
+      publish({
+        ...snapshot,
+        updateStatus: 'installing',
+      });
+    }
+    if (typeof worker.addEventListener === 'function') {
+      worker.addEventListener('statechange', handleStateChange);
+    }
+  };
+
+  const bindRegistrationLifecycle = (reg: ServiceWorkerRegistration) => {
+    activeRegistration = reg;
+    if (!controllerChangeAttached && typeof swContainer.addEventListener === 'function') {
+      controllerChangeAttached = true;
+      swContainer.addEventListener('controllerchange', onControllerChange);
+    }
+    if (reg && typeof reg.addEventListener === 'function') {
+      updateFoundListener = () => {
+        if (disposed) return;
+        const installing = reg.installing;
+        if (installing) {
+          watchInstallingWorker(installing, reg);
+        }
+      };
+      reg.addEventListener('updatefound', updateFoundListener);
+    }
+    if (reg?.waiting && swContainer.controller) {
+      markUpdateWaiting(reg.waiting);
+    } else if (reg?.installing) {
+      watchInstallingWorker(reg.installing, reg);
+    }
+  };
 
   const runRegistration = () => {
     if (disposed) return;
@@ -164,7 +311,7 @@ export function scheduleDeferredServiceWorkerRegistration(
       pending = Promise.reject(err);
     }
     void pending
-      .then(() => {
+      .then((registration) => {
         if (disposed) return;
         publish({
           ...snapshot,
@@ -173,6 +320,9 @@ export function scheduleDeferredServiceWorkerRegistration(
           registeredAtMs: now(),
           error: null,
         });
+        if (registration) {
+          bindRegistrationLifecycle(registration);
+        }
       })
       .catch((err: unknown) => {
         if (disposed) return;
@@ -217,9 +367,21 @@ export function scheduleDeferredServiceWorkerRegistration(
 
   return {
     getSnapshot: () => snapshot,
+    applyUpdate,
     dispose: () => {
       if (disposed) return;
       disposed = true;
+      detachInstallingListener();
+      if (activeRegistration && updateFoundListener && typeof activeRegistration.removeEventListener === 'function') {
+        activeRegistration.removeEventListener('updatefound', updateFoundListener);
+      }
+      updateFoundListener = null;
+      activeRegistration = null;
+      waitingWorker = null;
+      if (controllerChangeAttached && typeof swContainer.removeEventListener === 'function') {
+        swContainer.removeEventListener('controllerchange', onControllerChange);
+        controllerChangeAttached = false;
+      }
       if (win) {
         win.removeEventListener('fs01-app-ready', onAppReady);
       }

@@ -12,6 +12,7 @@ import {
   MAX_GLB_BYTES,
   MAX_GLB_GZIP_BYTES,
   gzip9,
+  roundDiagnosticFloat,
   sha256
 } from './common.mjs';
 import {
@@ -540,12 +541,17 @@ function addPrimitive(doc, parent, materialCache, input) {
       minV = Math.min(minV, uvArray[i + 1]); maxV = Math.max(maxV, uvArray[i + 1]);
     }
     if (minU < 0 || minV < 0 || maxU > 1 || maxV > 1) {
-      const scaleU = Math.max(1e-9, maxU - minU), scaleV = Math.max(1e-9, maxV - minV);
+      const qMinU = roundDiagnosticFloat(Math.floor(minU * 1e6) / 1e6, 6);
+      const qMinV = roundDiagnosticFloat(Math.floor(minV * 1e6) / 1e6, 6);
+      const qMaxU = roundDiagnosticFloat(Math.ceil(maxU * 1e6) / 1e6, 6);
+      const qMaxV = roundDiagnosticFloat(Math.ceil(maxV * 1e6) / 1e6, 6);
+      const scaleU = Math.max(1e-6, roundDiagnosticFloat(qMaxU - qMinU, 6));
+      const scaleV = Math.max(1e-6, roundDiagnosticFloat(qMaxV - qMinV, 6));
       for (let i = 0; i < uvArray.length; i += 2) {
-        uvArray[i] = (uvArray[i] - minU) / scaleU;
-        uvArray[i + 1] = (uvArray[i + 1] - minV) / scaleV;
+        uvArray[i] = Math.min(1, Math.max(0, (uvArray[i] - qMinU) / scaleU));
+        uvArray[i + 1] = Math.min(1, Math.max(0, (uvArray[i + 1] - qMinV) / scaleV));
       }
-      uvQuantization = { offset: [minU, minV], scale: [scaleU, scaleV] };
+      uvQuantization = { offset: [qMinU, qMinV], scale: [scaleU, scaleV] };
     }
   }
   for (let i = 0; i < uvArray.length; i += 1) {

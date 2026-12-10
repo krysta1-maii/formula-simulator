@@ -1,22 +1,26 @@
 import { spawnSync } from 'node:child_process';
 import { existsSync, readFileSync } from 'node:fs';
-import { cp, mkdir, rm, writeFile } from 'node:fs/promises';
+import { cp, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { build } from 'vite';
 import { launchCdpSession } from '../lib/cdp.mjs';
 import { browserGate } from '../lib/chrome.mjs';
 import { startStaticServer } from '../lib/static-server.mjs';
-import { SKETCH_RECIPE_CATALOG, buildAllPlatePayloads, makeBaseConfig } from './recipes.mjs';
+import { SKETCH_RECIPE_CATALOG, buildAllPlatePayloads, makeBaseInput } from './recipes.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
 const DEFAULT_OUT_DIR = resolve(REPO_ROOT, 'target/sketch-plates');
-const TMP_SITE_DIR = resolve(REPO_ROOT, 'target/.tmp-review/sketch-baker-site');
+const TMP_REVIEW_ROOT = resolve(REPO_ROOT, 'target/.tmp-review');
 const ASSETS_DIR = resolve(REPO_ROOT, 'packages/asset-pipeline/assets');
-const WASM_NODE_DIR = resolve(REPO_ROOT, 'crates/fs01-wasm/pkg-node');
+const WASM_NODE_DIR = resolve(REPO_ROOT, 'target/fs01-wasm-node');
+const EXPECTED_PROTOCOL_VERSION = 6;
+const CORE_FRAME_WORDS = 144;
+const EXT_FRAME_WORDS = 30;
+const FRAME_PAIR_WORDS = CORE_FRAME_WORDS + EXT_FRAME_WORDS;
 
 const requireFromRepo = createRequire(resolve(REPO_ROOT, 'package.json'));
 
@@ -183,7 +187,7 @@ export function verifyManuscriptPng(filePath) {
   };
 }
 
-function loadNodeWasm() {
+export function loadNodeWasm() {
   const wasmJs = join(WASM_NODE_DIR, 'fs01_wasm.js');
   if (!existsSync(wasmJs)) {
     throw new Error(`Missing Node WASM build at ${wasmJs}; run "npm run ci:wasm" first.`);
@@ -192,42 +196,97 @@ function loadNodeWasm() {
   process.chdir(WASM_NODE_DIR);
   try {
     const mod = requireFromRepo(wasmJs);
-    mod.init();
+    const protocolVersion = mod.init();
+    if (protocolVersion !== EXPECTED_PROTOCOL_VERSION) {
+      throw new Error(`Unexpected fs01-wasm protocolVersion=${protocolVersion} (expected ${EXPECTED_PROTOCOL_VERSION})`);
+    }
     return mod;
   } finally {
     process.chdir(prevCwd);
   }
 }
 
-function createPoseSolver(wasm) {
-  return function solvePose(configPatch, inputPatch = null, stepsAfter = 0, runTrim = false) {
-    const cfg = makeBaseConfig();
-    if (configPatch.spec) Object.assign(cfg.spec, configPatch.spec);
-    if (configPatch.setup) Object.assign(cfg.setup, configPatch.setup);
-    if (configPatch.condition) Object.assign(cfg.condition, configPatch.condition);
-    if (configPatch.input) Object.assign(cfg.input, configPatch.input);
+function parseFs02SingleTrack(bytes, resolvedInput, sampleSelector = 'last') {
+  if (!(bytes instanceof Uint8Array) || bytes.byteLength < 48) {
+    throw new Error(`Invalid FS02 payload byteLength=${bytes?.byteLength ?? 0}`);
+  }
+  const magic = Buffer.from(bytes.buffer, bytes.byteOffset, 4).toString('ascii');
+  if (magic !== 'FS02') {
+    throw new Error(`Invalid FS02 magic: ${magic}`);
+  }
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, 48);
+  const version = dv.getUint32(4, true);
+  const trackCount = dv.getUint32(8, true);
+  const frameStride = dv.getUint32(12, true);
+  const metaLen = dv.getUint32(32, true);
+  const payloadOff = dv.getUint32(36, true);
+  const totalFrameWords = dv.getUint32(40, true);
+  if (version !== 2 || trackCount < 1 || frameStride !== FRAME_PAIR_WORDS) {
+    throw new Error(`Unexpected FS02 header: version=${version}, tracks=${trackCount}, stride=${frameStride}`);
+  }
+  if (payloadOff % 8 !== 0 || payloadOff + totalFrameWords * 8 > bytes.byteLength) {
+    throw new Error(`Invalid FS02 payload bounds: payloadOff=${payloadOff}, totalFrameWords=${totalFrameWords}`);
+  }
+  const metaJson = Buffer.from(bytes.buffer, bytes.byteOffset + 48, metaLen).toString('utf8');
+  const meta = JSON.parse(metaJson);
+  const track = meta.tracks?.[0];
+  if (!track || !track.geometrySnapshot || !(track.sampleCount >= 1)) {
+    throw new Error('FS02 track metadata missing geometrySnapshot or samples');
+  }
+  const sampleCount = track.sampleCount;
+  const sampleIndex = sampleSelector === 'last'
+    ? sampleCount - 1
+    : Math.max(0, Math.min(sampleCount - 1, Number(sampleSelector) || 0));
+  const frameByteOffset = bytes.byteOffset + payloadOff + sampleIndex * FRAME_PAIR_WORDS * 8;
+  const frameWords = new Float64Array(bytes.buffer, frameByteOffset, FRAME_PAIR_WORDS);
+  const core = Array.from(frameWords.subarray(0, CORE_FRAME_WORDS));
+  const extension = Array.from(frameWords.subarray(CORE_FRAME_WORDS, FRAME_PAIR_WORDS));
+  return {
+    input: track.geometrySnapshot.inputSnapshot ?? resolvedInput,
+    trackGeometry: track.geometrySnapshot,
+    core,
+    extension,
+  };
+}
 
-    const handle = wasm.create_instance(JSON.stringify(cfg), 500, 0, false);
+export function createPoseSolver(wasm) {
+  let nextEpoch = 1;
+  return function solvePose(inputPatch = {}, sampleSelector = 'last') {
+    const base = makeBaseInput();
+    const vehicle = { ...base.vehicle, ...(inputPatch.vehicle ?? {}) };
+    const setup = { ...base.setup, ...(inputPatch.setup ?? {}) };
+    const boundary = { ...base.boundary, ...(inputPatch.boundary ?? {}) };
+    const excitation = inputPatch.excitation === undefined ? base.excitation : inputPatch.excitation;
+    const resolvedInput = { vehicle, setup, boundary, excitation };
+
+    const jobId = wasm.create_episode_job(JSON.stringify({
+      episodeEpoch: nextEpoch++,
+      tracks: [{ id: 'sketch', label: 'Sketch', vehicle, setup }],
+      boundary,
+      excitation,
+      stepHz: 500,
+      seed: 0,
+      chunkSamples: 64,
+    }));
+
+    let finished = false;
     try {
-      if (inputPatch) {
-        wasm.set_input(handle, JSON.stringify(inputPatch));
+      let iterations = 0;
+      while (iterations < 512) {
+        const status = JSON.parse(wasm.step_episode_job(jobId, 64, null, null));
+        if (status.done === true) break;
+        iterations += 1;
       }
-      if (runTrim) {
-        wasm.trim(handle);
-      }
-      if (stepsAfter > 0) {
-        wasm.step(handle, stepsAfter);
-      }
-      const core = new Float64Array(144);
-      const ext = new Float64Array(30);
-      wasm.export_frame(handle, core, ext);
-      return {
-        config: cfg,
-        core: Array.from(core),
-        extension: Array.from(ext),
-      };
+      const fs02Bytes = wasm.finish_episode_job(jobId);
+      finished = true;
+      return parseFs02SingleTrack(fs02Bytes, resolvedInput, sampleSelector);
     } finally {
-      wasm.dispose(handle);
+      if (!finished) {
+        try {
+          wasm.cancel_episode_job(jobId);
+        } catch {
+        }
+      }
     }
   };
 }
@@ -239,12 +298,11 @@ function resolveBasisDir() {
   return dirname(transcoderJs);
 }
 
-async function prepareHeadlessSite() {
+async function prepareHeadlessSite(siteDir) {
   if (!existsSync(ASSETS_DIR)) {
     throw new Error(`R2 assets missing at ${ASSETS_DIR}; run "npm run build:assets" first.`);
   }
-  await rm(TMP_SITE_DIR, { recursive: true, force: true });
-  await mkdir(TMP_SITE_DIR, { recursive: true });
+  await mkdir(siteDir, { recursive: true });
 
   const threeRoot = resolve(REPO_ROOT, 'packages/renderer/node_modules/three');
 
@@ -264,7 +322,7 @@ async function prepareHeadlessSite() {
       ],
     },
     build: {
-      outDir: TMP_SITE_DIR,
+      outDir: siteDir,
       emptyOutDir: true,
       target: 'es2022',
       sourcemap: false,
@@ -276,9 +334,34 @@ async function prepareHeadlessSite() {
     logLevel: 'warn',
   });
 
-  await cp(ASSETS_DIR, resolve(TMP_SITE_DIR, 'assets'), { recursive: true });
-  await mkdir(resolve(TMP_SITE_DIR, 'basis'), { recursive: true });
-  await cp(resolveBasisDir(), resolve(TMP_SITE_DIR, 'basis'), { recursive: true });
+  await cp(ASSETS_DIR, resolve(siteDir, 'assets'), { recursive: true });
+  await mkdir(resolve(siteDir, 'basis'), { recursive: true });
+  await cp(resolveBasisDir(), resolve(siteDir, 'basis'), { recursive: true });
+}
+
+function assertNoCdpErrors(session, stageLabel) {
+  const details = {};
+  const fields = [
+    'pageErrors',
+    'consoleErrors',
+    'workerErrors',
+    'logErrors',
+    'networkErrors',
+    'networkFailures',
+    'httpErrors',
+    'serverErrors',
+    'eventErrors',
+    'externalRequests',
+  ];
+  for (const field of fields) {
+    const list = session[field];
+    if (Array.isArray(list) && list.length > 0) {
+      details[field] = list;
+    }
+  }
+  if (Object.keys(details).length > 0) {
+    throw new Error(`CDP errors during ${stageLabel}: ${JSON.stringify(details)}`);
+  }
 }
 
 function decodeDataUrlPng(dataUrl) {
@@ -322,26 +405,76 @@ async function main() {
   }
 
   console.log(`[sketches:bake] Preparing headless baker for ${selected.length} plate(s)...`);
-  await prepareHeadlessSite();
-  await mkdir(opts.outputDir, { recursive: true });
+  await mkdir(TMP_REVIEW_ROOT, { recursive: true });
+  const tmpSiteDir = await mkdtemp(join(TMP_REVIEW_ROOT, 'sketch-baker-site-'));
+  let server = null;
+  let session = null;
+  let cleaned = false;
 
-  const server = await startStaticServer(TMP_SITE_DIR, {
-    cacheControl: 'no-store',
-    crossOriginIsolation: true,
-  });
+  const cleanupAll = async () => {
+    if (cleaned) return;
+    cleaned = true;
+    const errors = [];
+    if (session) {
+      try {
+        await session.close();
+      } catch (err) {
+        errors.push(err);
+      }
+      session = null;
+    }
+    if (server) {
+      try {
+        await server.close();
+      } catch (err) {
+        errors.push(err);
+      }
+      server = null;
+    }
+    try {
+      await rm(tmpSiteDir, { recursive: true, force: true });
+    } catch (err) {
+      errors.push(err);
+    }
+    if (errors.length > 0) {
+      console.error('[sketches:bake] Cleanup warnings:', errors);
+    }
+  };
 
-  const session = await launchCdpSession({
-    chromePath,
-    profilePrefix: 'fs01-sketch-bake-',
-    width: 1400,
-    height: 900,
-    gpuMode: opts.gpuMode,
-    enablePage: true,
-    enableRuntime: true,
-  });
+  const onSignal = (signal) => {
+    void cleanupAll().finally(() => {
+      process.exit(signal === 'SIGINT' ? 130 : 143);
+    });
+  };
+  process.once('SIGINT', onSignal);
+  process.once('SIGTERM', onSignal);
 
   try {
-    await session.send('Page.navigate', { url: `${server.origin}/` });
+    await prepareHeadlessSite(tmpSiteDir);
+    await mkdir(opts.outputDir, { recursive: true });
+
+    server = await startStaticServer(tmpSiteDir, {
+      cacheControl: 'no-store',
+      crossOriginIsolation: true,
+    });
+
+    session = await launchCdpSession({
+      chromePath,
+      profilePrefix: 'fs01-sketch-bake-',
+      width: 1400,
+      height: 900,
+      gpuMode: opts.gpuMode,
+      enablePage: true,
+      enableRuntime: true,
+      enableLog: true,
+      enableNetwork: true,
+      allowedOrigin: server.origin,
+    });
+
+    const nav = await session.send('Page.navigate', { url: `${server.origin}/` });
+    if (nav?.errorText) {
+      throw new Error(`Page.navigate failed: ${nav.errorText}`);
+    }
     const boot = await session.evaluate(
       `(async () => {
         const deadline = performance.now() + 45000;
@@ -355,6 +488,7 @@ async function main() {
       })()`,
       50000,
     );
+    assertNoCdpErrors(session, 'boot');
     console.log(`[sketches:bake] Renderer ready (backend=${boot.backend}, webp=${shouldEmitWebp})`);
 
     const manifestEntries = [];
@@ -365,15 +499,7 @@ async function main() {
         `window.__SKETCH_BAKER__.bakePlate(${JSON.stringify(payload)})`,
         60000,
       );
-
-      if (session.pageErrors.length > 0 || session.consoleErrors.length > 0) {
-        throw new Error(
-          `Runtime errors while baking ${payload.drawingCode}: ${JSON.stringify({
-            page: session.pageErrors,
-            console: session.consoleErrors,
-          })}`,
-        );
-      }
+      assertNoCdpErrors(session, payload.drawingCode);
 
       const baseBuf = decodeDataUrlPng(res.basePngDataUrl);
       const annBuf = decodeDataUrlPng(res.annotatedPngDataUrl);
@@ -428,13 +554,16 @@ async function main() {
     );
     console.log(`[sketches:bake] Completed ${manifestEntries.length} plate(s) -> ${opts.outputDir}`);
   } finally {
-    await session.close();
-    await server.close();
-    await rm(TMP_SITE_DIR, { recursive: true, force: true });
+    process.off('SIGINT', onSignal);
+    process.off('SIGTERM', onSignal);
+    await cleanupAll();
   }
 }
 
-main().catch((err) => {
-  console.error('[sketches:bake] FAILED:', err);
-  process.exit(1);
-});
+const isMain = Boolean(process.argv[1]) && import.meta.url === pathToFileURL(resolve(process.argv[1])).href;
+if (isMain) {
+  main().catch((err) => {
+    console.error('[sketches:bake] FAILED:', err);
+    process.exit(1);
+  });
+}

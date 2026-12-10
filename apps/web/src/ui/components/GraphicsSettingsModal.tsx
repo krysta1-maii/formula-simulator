@@ -98,7 +98,7 @@ export function GraphicsSettingsModal() {
         }}
         onKeyDown={handleKeyDown}
       >
-        <div ref={cardRef} class="gfx-modal">
+        <div ref={cardRef} class="gfx-modal" tabIndex={-1}>
           <div class="modal-head">
             <div id="gfxModalTitle" class="modal-title">
               <span>⚙</span>
@@ -147,6 +147,7 @@ export function GraphicsSettingsModal() {
                     <button
                       type="button"
                       data-gfx-preset={tab.id}
+                      aria-pressed={s().preset === tab.id}
                       class={s().preset === tab.id ? 'gfx-preset-btn active' : 'gfx-preset-btn'}
                       disabled={tab.id === 'custom' && s().preset !== 'custom'}
                       onClick={() => {
@@ -172,6 +173,8 @@ export function GraphicsSettingsModal() {
                   <input
                     id="gfxScaleRange"
                     type="range"
+                    aria-label="渲染分辨率倍率"
+                    aria-valuetext={`${s().renderScalePct}%`}
                     min={GRAPHICS_SETTINGS_RANGES.renderScalePct[0]}
                     max={GRAPHICS_SETTINGS_RANGES.renderScalePct[1]}
                     step={5}
@@ -200,6 +203,7 @@ export function GraphicsSettingsModal() {
                       <button
                         type="button"
                         data-gfx-aa={mode}
+                        aria-pressed={s().antiAliasing === mode}
                         class={s().antiAliasing === mode ? 'gfx-opt active' : 'gfx-opt'}
                         onClick={() => viewport.updateGraphicsSettings({ antiAliasing: mode })}
                       >
@@ -221,6 +225,7 @@ export function GraphicsSettingsModal() {
                       <button
                         type="button"
                         data-gfx-geo={tier}
+                        aria-pressed={s().geometryTier === tier}
                         class={s().geometryTier === tier ? 'gfx-opt active' : 'gfx-opt'}
                         onClick={() => viewport.updateGraphicsSettings({ geometryTier: tier })}
                       >
@@ -242,6 +247,7 @@ export function GraphicsSettingsModal() {
                       <button
                         type="button"
                         data-gfx-shadow={res}
+                        aria-pressed={s().shadowResolution === res}
                         class={s().shadowResolution === res ? 'gfx-opt active' : 'gfx-opt'}
                         onClick={() => viewport.updateGraphicsSettings({ shadowResolution: res })}
                       >
@@ -263,6 +269,7 @@ export function GraphicsSettingsModal() {
                       <button
                         type="button"
                         data-gfx-gtao={tier}
+                        aria-pressed={s().gtaoTier === tier}
                         class={s().gtaoTier === tier ? 'gfx-opt active' : 'gfx-opt'}
                         onClick={() => viewport.updateGraphicsSettings({ gtaoTier: tier })}
                       >
@@ -282,6 +289,8 @@ export function GraphicsSettingsModal() {
                   <input
                     id="gfxBloomRange"
                     type="range"
+                    aria-label="物理泛光强度"
+                    aria-valuetext={`${Math.round(s().bloomIntensity * 100)}%`}
                     min={GRAPHICS_SETTINGS_RANGES.bloomIntensity[0]}
                     max={GRAPHICS_SETTINGS_RANGES.bloomIntensity[1]}
                     step={0.05}
@@ -306,6 +315,7 @@ export function GraphicsSettingsModal() {
                       <button
                         type="button"
                         data-gfx-fps={mode}
+                        aria-pressed={s().fpsCap === mode}
                         class={s().fpsCap === mode ? 'gfx-opt active' : 'gfx-opt'}
                         onClick={() => viewport.updateGraphicsSettings({ fpsCap: mode })}
                       >

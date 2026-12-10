@@ -3,10 +3,11 @@ import './ui/styles/index.css';
 import App from './App';
 import { scheduleDeferredServiceWorkerRegistration } from './platform/pwa';
 import { createWorkstationStore } from './app/composition/workstation';
+import { resolveBrowserStorage } from './domain/persistence/storage';
 
 const root = document.getElementById('app');
 const store = createWorkstationStore({
-  storage: typeof globalThis !== 'undefined' && 'localStorage' in globalThis ? globalThis.localStorage : null,
+  storage: resolveBrowserStorage(),
   attachGlobals: true,
 });
 
@@ -25,7 +26,3 @@ if (root) {
 if (typeof window !== 'undefined') {
   scheduleDeferredServiceWorkerRegistration();
 }
-
-export { createPhysicsWorkerClient } from './runtime/worker-client';
-export { SweepWorkerPool } from './runtime/sweep-worker-pool';
-export { createWasmSweepWorkerAdapter } from './runtime/wasm/sweep-pool-adapter';

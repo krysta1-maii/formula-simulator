@@ -404,8 +404,18 @@ export function TopInstrumentBar() {
         id="btnSelfTest"
         type="button"
         class={selfTestStatusClass()}
-        title="执行并查看 30 项物理自检报告"
+        disabled={store.selfTestLoading()}
+        aria-busy={store.selfTestLoading() ? 'true' : undefined}
+        title={
+          store.selfTestLoading()
+            ? '正在后台执行 30 项物理自检，请稍候…'
+            : '执行并查看 30 项物理自检报告'
+        }
         onClick={() => {
+          if (store.selfTestLoading()) {
+            store.setSelfTestOpen(true);
+            return;
+          }
           if (store.selfTestReport()) {
             store.setSelfTestOpen(true);
           } else {
@@ -413,15 +423,17 @@ export function TopInstrumentBar() {
           }
         }}
       >
-        <Show when={store.selfTestReport()}>
+        <Show when={!store.selfTestLoading() ? store.selfTestReport() : null}>
           {(r) => <span class={r().allPass ? 'pass-dot' : 'fail-dot'} />}
         </Show>
         <span>
-          {store.selfTestReport()
-            ? store.selfTestReport()!.allPass
-              ? '30项自检 PASS'
-              : `自检 ${store.selfTestReport()!.passed}/${store.selfTestReport()!.total}`
-            : '30项自检'}
+          {store.selfTestLoading()
+            ? '自检运行中…'
+            : store.selfTestReport()
+              ? store.selfTestReport()!.allPass
+                ? '30项自检 PASS'
+                : `自检 ${store.selfTestReport()!.passed}/${store.selfTestReport()!.total}`
+              : '30项自检'}
         </span>
       </button>
 

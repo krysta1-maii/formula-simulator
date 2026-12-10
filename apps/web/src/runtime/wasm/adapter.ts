@@ -236,6 +236,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   private sweepEventSink: SweepEventSink | null = null;
   private readonly cooperativeCancellations = new Set<string>();
   private readonly pendingSweepCancellations = new Set<string>();
+  private readonly queuedSweepCancellations = new Set<string>();
   private readonly preparedGridHandles = new Map<string, number>();
   private gridSequence = 0;
   private cellScratch: Float64Array | null = null;
@@ -333,9 +334,14 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   }
 
   requestSweepCancellation(runId: string): void {
-    if (this.activeSweep?.runId !== runId) return;
-    this.activeSweep.controller.abort();
-    this.cooperativeCancellations.add(runId);
+    if (!runId) return;
+    if (this.activeSweep?.runId === runId) {
+      this.activeSweep.controller.abort();
+      this.rememberSweepId(this.cooperativeCancellations, runId);
+      return;
+    }
+    this.rememberSweepId(this.pendingSweepCancellations, runId);
+    this.rememberSweepId(this.queuedSweepCancellations, runId);
   }
 
   setSweepEventSink(sink: SweepEventSink | null): void {
@@ -422,6 +428,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     this.episodeProgressSink = null;
     this.cooperativeCancellations.clear();
     this.pendingSweepCancellations.clear();
+    this.queuedSweepCancellations.clear();
     const gridHandles = [...this.preparedGridHandles.values()];
     this.preparedGridHandles.clear();
     this.cellScratch = null;
@@ -729,8 +736,12 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       this.call(bindings, 'sweep_template', false, () => bindings.sweep_template(requestJson, null)),
     );
     const preCancelled = this.pendingSweepCancellations.delete(sweepReq.runId);
+    const queuedCancelInFlight = this.queuedSweepCancellations.delete(sweepReq.runId);
     this.cooperativeCancellations.delete(sweepReq.runId);
     if (preCancelled) {
+      if (queuedCancelInFlight) {
+        this.rememberSweepId(this.cooperativeCancellations, sweepReq.runId);
+      }
       return Promise.resolve(result);
     }
     const gridHandle = this.call(bindings, 'prepare_sweep_grid', false, () =>
@@ -804,6 +815,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     if (typeof runId !== 'string' || !runId) {
       throw new ProtocolException('E_BAD_MESSAGE', 'sweepCancel.runId must be a non-empty string');
     }
+    this.queuedSweepCancellations.delete(runId);
     if (this.cooperativeCancellations.delete(runId)) {
       return { runId, cancelled: true };
     }
@@ -811,11 +823,7 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       this.activeSweep.controller.abort();
       return { runId, cancelled: true };
     }
-    this.pendingSweepCancellations.add(runId);
-    if (this.pendingSweepCancellations.size > 64) {
-      const oldest = this.pendingSweepCancellations.values().next().value;
-      if (typeof oldest === 'string') this.pendingSweepCancellations.delete(oldest);
-    }
+    this.rememberSweepId(this.pendingSweepCancellations, runId);
     const cancelled = this.call(bindings, 'cancel_sweep', false, () => bindings.cancel_sweep(runId));
     return { runId, cancelled };
   }
@@ -896,6 +904,14 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     if (target.size > 64) {
       const oldest = target.values().next().value;
       if (typeof oldest === 'number') target.delete(oldest);
+    }
+  }
+
+  private rememberSweepId(target: Set<string>, runId: string): void {
+    target.add(runId);
+    if (target.size > 64) {
+      const oldest = target.values().next().value;
+      if (typeof oldest === 'string') target.delete(oldest);
     }
   }
 
@@ -1035,6 +1051,35 @@ function yieldToMessageLoop(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
+export function formatWasmErrorMessage(error: unknown): string {
+  if (error instanceof Error) {
+    return error.message;
+  }
+  if (typeof error === 'object' && error !== null) {
+    const candidate = error as { code?: unknown; message?: unknown; error?: unknown };
+    if (typeof candidate.message === 'string' && candidate.message.length > 0) {
+      return candidate.message;
+    }
+    if (typeof candidate.error === 'string' && candidate.error.length > 0) {
+      return candidate.error;
+    }
+    if (typeof candidate.code === 'string' && candidate.code.length > 0) {
+      return candidate.code;
+    }
+  }
+  return String(error);
+}
+
+export function toWasmProtocolException(
+  error: unknown,
+  fallbackCode: ProtocolErrorCode,
+  operation = 'wasm',
+  sessionId?: string | null,
+  requestId?: string | null,
+): ProtocolException {
+  return toProtocolException(error, fallbackCode, operation, sessionId, requestId);
+}
+
 function toProtocolException(
   error: unknown,
   fallbackCode: ProtocolErrorCode,
@@ -1058,16 +1103,16 @@ function toProtocolException(
     });
   }
   const candidate = typeof error === 'object' && error !== null
-    ? (error as { code?: unknown; message?: unknown; fatal?: unknown; details?: unknown })
+    ? (error as { code?: unknown; errorCode?: unknown; message?: unknown; fatal?: unknown; details?: unknown })
     : null;
-  const wasmCode = typeof candidate?.code === 'string' ? candidate.code : null;
+  const wasmCode = typeof candidate?.code === 'string'
+    ? candidate.code
+    : (typeof candidate?.errorCode === 'string' ? candidate.errorCode : null);
   const supported = Boolean(
     wasmCode && (PROTOCOL_ERROR_CODES as readonly string[]).includes(wasmCode),
   );
   const code = supported ? (wasmCode as ProtocolErrorCode) : fallbackCode;
-  const message = typeof candidate?.message === 'string'
-    ? candidate.message
-    : (error instanceof Error ? error.message : String(error));
+  const message = formatWasmErrorMessage(error);
   const suppliedDetails = typeof candidate?.details === 'object'
     && candidate.details !== null
     && !Array.isArray(candidate.details)

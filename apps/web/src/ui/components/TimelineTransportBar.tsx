@@ -32,6 +32,72 @@ interface StatusBadgeMeta {
   readonly title: string;
 }
 
+interface TerminationBadgeMeta extends StatusBadgeMeta {
+  readonly terminationKind: EpisodeTerminationKind;
+}
+
+function resolveTerminationBadgeMeta(
+  tk: EpisodeTerminationKind | null,
+  settle: number | null,
+  activeDurationS: number,
+  durationContext: string,
+  failureReason: string | null,
+): TerminationBadgeMeta | null {
+  if (!tk) return null;
+  if (tk === 'diverged') {
+    return {
+      kind: 'diverged',
+      terminationKind: tk,
+      label: '发散截断',
+      title: failureReason ?? '物理求解在部分时刻数值发散，已保留发散前有效轨迹',
+    };
+  }
+  if (tk === 'departed_cutoff') {
+    return {
+      kind: 'diverged',
+      terminationKind: tk,
+      label: '失控终止',
+      title: `车辆触发不可逆失控并在观察窗后自动截断（${durationContext}）`,
+    };
+  }
+  if (tk === 'unsettled_tail_cap') {
+    return {
+      kind: 'unsettled',
+      terminationKind: tk,
+      label: '余振未收敛',
+      title: `达到 5.0 s 最大衰减尾窗仍存在余振（欠阻尼 · ${durationContext}）`,
+    };
+  }
+  if (tk === 'global_time_cap') {
+    return {
+      kind: 'unsettled',
+      terminationKind: tk,
+      label: '60s 截断',
+      title: '达到 60.0 s 全局积分时长上限截断',
+    };
+  }
+  if (tk === 'steady_point') {
+    return {
+      kind: 'steady',
+      terminationKind: tk,
+      label: '稳态配平',
+      title: '无动态激励输入：当前为 t = 0 单帧即时稳态配平解',
+    };
+  }
+  if (tk === 'settled' || tk === 'stopped_and_settled') {
+    const label = settle !== null && Number.isFinite(settle)
+      ? `t_settle ${settle.toFixed(2)}s`
+      : formatTerminationLabel(tk, settle);
+    return {
+      kind: 'dynamic',
+      terminationKind: tk,
+      label,
+      title: `${formatTerminationLabel(tk, settle)}（激励段 ${activeDurationS.toFixed(2)} s · ${durationContext}）`,
+    };
+  }
+  return null;
+}
+
 interface CompareTrackOption {
   readonly id: string;
   readonly label: string;
@@ -328,6 +394,17 @@ export function TimelineTransportBar() {
     return !isSuspended() && (tk === 'stopped_and_settled' || truncatedDistanceM() !== null);
   };
 
+  const importedTerminationBadge = createMemo<TerminationBadgeMeta | null>(() => {
+    if (!isImported() || isSuspended()) return null;
+    return resolveTerminationBadgeMeta(
+      terminationKind(),
+      settlingTimeS(),
+      activeDurationS(),
+      formatDurationContext(),
+      physics.failureReason(),
+    );
+  });
+
   const statusBadge = createMemo<StatusBadgeMeta>(() => {
     if (isSuspended() || physics.status() === 'infeasible') {
       const violations = physics.feasibilityReport().violations;
@@ -351,10 +428,12 @@ export function TimelineTransportBar() {
     }
     if (isImported()) {
       const fileName = physics.importedFileName() ?? '.fs01replay';
+      const tk = terminationKind();
+      const termSuffix = tk ? ` · ${formatTerminationLabel(tk, settlingTimeS())}` : '';
       return {
         kind: 'imported',
         label: '文件回放 (只读)',
-        title: `正在回放外部只读文件：${fileName}`,
+        title: `正在回放外部只读文件：${fileName}${termSuffix}`,
       };
     }
     if (st === 'error') {
@@ -373,26 +452,21 @@ export function TimelineTransportBar() {
         title: physics.failureReason() ?? '物理求解在部分时刻数值发散，已保留发散前有效轨迹',
       };
     }
-    if (tk === 'departed_cutoff') {
-      return {
-        kind: 'diverged',
-        label: '失控终止',
-        title: `车辆触发不可逆失控并在观察窗后自动截断（${formatDurationContext()}）`,
-      };
-    }
-    if (tk === 'unsettled_tail_cap') {
-      return {
-        kind: 'unsettled',
-        label: '余振未收敛',
-        title: `达到 5.0 s 最大衰减尾窗仍存在余振（欠阻尼 · ${formatDurationContext()}）`,
-      };
-    }
-    if (tk === 'global_time_cap') {
-      return {
-        kind: 'unsettled',
-        label: '60s 截断',
-        title: `达到 60.0 s 全局积分时长上限截断`,
-      };
+    if (tk === 'departed_cutoff' || tk === 'unsettled_tail_cap' || tk === 'global_time_cap') {
+      const termMeta = resolveTerminationBadgeMeta(
+        tk,
+        settle,
+        activeDurationS(),
+        formatDurationContext(),
+        physics.failureReason(),
+      );
+      if (termMeta) {
+        return {
+          kind: termMeta.kind,
+          label: termMeta.label,
+          title: termMeta.title,
+        };
+      }
     }
     if (isCompareMode()) {
       const n = compareTrackOptions().length;
@@ -411,14 +485,20 @@ export function TimelineTransportBar() {
       };
     }
     if (tk === 'settled' || tk === 'stopped_and_settled') {
-      const label = settle !== null && Number.isFinite(settle)
-        ? `t_settle ${settle.toFixed(2)}s`
-        : formatTerminationLabel(tk, settle);
-      return {
-        kind: 'dynamic',
-        label,
-        title: `${formatTerminationLabel(tk, settle)}（激励段 ${activeDurationS().toFixed(2)} s · ${formatDurationContext()}）`,
-      };
+      const termMeta = resolveTerminationBadgeMeta(
+        tk,
+        settle,
+        activeDurationS(),
+        formatDurationContext(),
+        physics.failureReason(),
+      );
+      if (termMeta) {
+        return {
+          kind: termMeta.kind,
+          label: termMeta.label,
+          title: termMeta.title,
+        };
+      }
     }
     return {
       kind: 'dynamic',
@@ -449,6 +529,7 @@ export function TimelineTransportBar() {
   };
 
   const keypointTicks = createMemo(() => {
+    if (isSuspended()) return [];
     const dur = durationS();
     if (dur <= 0) return [];
     const kps = osc.keypoints();
@@ -530,8 +611,8 @@ export function TimelineTransportBar() {
       data-suspended={isSuspended() ? 'true' : 'false'}
       data-global-duration-s={trackBounds().globalDurationS.toFixed(3)}
       data-focused-duration-s={trackBounds().focusedDurationS.toFixed(3)}
-      data-focused-truncated={trackBounds().isFocusedTruncated ? 'true' : 'false'}
-      data-cursor-past-focused-end={trackBounds().isCursorPastFocusedEnd ? 'true' : 'false'}
+      data-focused-truncated={!isSuspended() && trackBounds().isFocusedTruncated ? 'true' : 'false'}
+      data-cursor-past-focused-end={!isSuspended() && trackBounds().isCursorPastFocusedEnd ? 'true' : 'false'}
     >
       <div class="ttb-row ttb-row-controls">
         <div class="ttb-group ttb-status-group">
@@ -544,6 +625,20 @@ export function TimelineTransportBar() {
             <span class="ttb-badge-dot" aria-hidden="true" />
             <span>{statusBadge().label}</span>
           </span>
+          <Show when={importedTerminationBadge()}>
+            {(term) => (
+              <span
+                id="transportTerminationBadge"
+                class={`ttb-badge ttb-badge-${term().kind} mono`}
+                data-badge-kind={term().kind}
+                data-termination-kind={term().terminationKind}
+                title={term().title}
+              >
+                <span class="ttb-badge-dot" aria-hidden="true" />
+                <span>{term().label}</span>
+              </span>
+            )}
+          </Show>
           <Show when={showStoppedBadge()}>
             <span
               id="transportTruncatedBadge"
@@ -713,7 +808,7 @@ export function TimelineTransportBar() {
               class="ttb-active-zone"
               style={{ width: `${activeZonePct().toFixed(2)}%` }}
             />
-            <Show when={!isSteadyTrim() && trackBounds().tailZoneWidthPct > 0.5}>
+            <Show when={!isSuspended() && !isSteadyTrim() && trackBounds().tailZoneWidthPct > 0.5}>
               <div
                 class="ttb-tail-zone"
                 style={{
@@ -727,7 +822,7 @@ export function TimelineTransportBar() {
                 title={`激励作用段终点 t = ${activeDurationS().toFixed(2)} s（右侧为内生平息衰减区）`}
               />
             </Show>
-            <Show when={!isSteadyTrim() && trackBounds().isFocusedTruncated}>
+            <Show when={!isSuspended() && !isSteadyTrim() && trackBounds().isFocusedTruncated}>
               <div
                 class="ttb-oob-zone"
                 data-focused-oob-zone="true"
@@ -744,7 +839,7 @@ export function TimelineTransportBar() {
                 title={`聚焦轨截断边界 t = ${trackBounds().focusedDurationS.toFixed(2)} s（全局最大时长 ${trackBounds().globalDurationS.toFixed(2)} s）`}
               />
             </Show>
-            <Show when={settlingMarkerInfo()}>
+            <Show when={!isSuspended() ? settlingMarkerInfo() : null}>
               {(info) => (
                 <div
                   class="ttb-settle-marker"
@@ -769,7 +864,7 @@ export function TimelineTransportBar() {
                 <span
                   class={tick.kind === 'departure' ? 'ttb-tick ttb-tick-departure' : 'ttb-tick'}
                   data-tick-kind={tick.kind}
-                  style={{ left: `${tick.pct.toFixed(2)}%`, background: tick.color }}
+                  style={{ left: `${tick.pct.toFixed(2)}%`, 'background-color': tick.color }}
                   title={tick.label}
                 />
               )}

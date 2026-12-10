@@ -37,6 +37,7 @@ tempfile = "3"
 [features]
 default = ["custom-protocol"]
 custom-protocol = ["tauri/custom-protocol"]
+desktop-smoke = []
 
 [profile.release]
 opt-level = "z"

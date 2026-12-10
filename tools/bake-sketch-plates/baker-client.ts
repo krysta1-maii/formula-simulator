@@ -36,10 +36,10 @@ import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import {
   CORE_FRAME_OFFSETS,
   FRAME_EXTENSION_OFFSETS,
-  type SpecV3,
 } from '@fs01/protocol';
 import {
   FrameCanonicalizer,
+  ZONE,
   createCar,
   loadR2Assets,
   type LoadedR2Assets,
@@ -49,7 +49,7 @@ import {
   buildProceduralAccentBodyParts,
   buildProceduralShadowBodyParts,
   type ProceduralBodyPart,
-} from '@fs01/carGeometry';
+} from '../../packages/renderer/src/carGeometry';
 import type { BakePlateResult, PartRoleCode, PlatePayload } from './types';
 
 const RENDER_W = 2560;
@@ -215,7 +215,7 @@ function makeGbufferNodeMaterial(opts: {
   partIdNode: any;
   positionNode?: any;
   detailModNode?: any;
-  doubleSided?: boolean;
+  doubleSided?: boolean | undefined;
 }) {
   const mat = new THREE.MeshBasicNodeMaterial({
     toneMapped: false,
@@ -274,19 +274,18 @@ class ManuscriptBakerApp {
   }
 
   async bakePlate(payload: PlatePayload): Promise<BakePlateResult> {
-    const spec: SpecV3 = payload.config.spec;
     const car = createCar({
       assets: this.assets,
-      spec,
+      trackGeometry: payload.trackGeometry,
       materials: null,
     });
-    car.setGeometryTier('highPoly');
+    car.setGeometryTier?.('highPoly');
     car.setBodyOpaque(false);
 
     const rawCore = new Float64Array(payload.core);
     const rawExt = new Float64Array(payload.extension);
     const slot = this.canonicalizer.canonicalize(rawCore, rawExt);
-    car.applyFrame(slot.core, slot.extension, payload.config);
+    car.applyFrame(slot.core, slot.extension, { setup: payload.input.setup });
     car.root.updateMatrixWorld(true);
 
     const solidScene = new THREE.Scene();
@@ -340,9 +339,18 @@ class ManuscriptBakerApp {
     const shadowProc = buildProceduralShadowBodyParts();
     for (const pp of shadowProc) {
       let role: PartRoleCode = 0;
-      if (pp.zone === 3 || pp.zone === 4) {
+      if (
+        pp.zone === ZONE.gearbox
+        || pp.zone === ZONE.frontSpan
+        || pp.zone === ZONE.frontFlap1
+        || pp.zone === ZONE.frontFlap2
+      ) {
         role = payload.roles.proceduralFlapsFront;
-      } else if (pp.zone === 5 || pp.zone === 255) {
+      } else if (
+        pp.zone === ZONE.rearSpan
+        || pp.zone === ZONE.rearFlap1
+        || pp.zone === ZONE.rearWingFlap2Local
+      ) {
         role = payload.roles.proceduralFlapsRear;
       } else {
         role = payload.roles.proceduralCockpit;
@@ -371,7 +379,11 @@ class ManuscriptBakerApp {
     const accentProc = buildProceduralAccentBodyParts();
     for (const pp of accentProc) {
       const role: PartRoleCode =
-        pp.zone === 6 ? payload.roles.proceduralPlank : payload.roles.proceduralCockpit;
+        pp.zone === ZONE.bridge
+          ? payload.roles.proceduralPlank
+          : pp.zone === ZONE.rearSpan
+            ? payload.roles.proceduralFlapsRear
+            : payload.roles.proceduralCockpit;
       if (role === 0) {
         pp.geometry.dispose();
         continue;
@@ -438,9 +450,13 @@ class ManuscriptBakerApp {
         }),
       );
       const fuelMesh = new THREE.Mesh(fuelGeo, fuelMat);
-      const frontFrac = Math.max(0.3, Math.min(0.7, payload.config.setup.frontWeightPct / 100));
-      const cgLocalX = -spec.wheelbase * 0.5 + spec.wheelbase * frontFrac;
-      fuelMesh.position.set(cgLocalX - 0.12, payload.config.setup.cgHeight + 0.04, payload.config.setup.cgLateral);
+      const frontFrac = Math.max(0.3, Math.min(0.7, payload.input.setup.frontWeightPct / 100));
+      const cgLocalX = car.dims.rearAxleX + (car.dims.frontAxleX - car.dims.rearAxleX) * frontFrac;
+      fuelMesh.position.set(
+        cgLocalX - 0.12,
+        payload.input.setup.cgHeight + 0.04,
+        payload.input.setup.cgLateral,
+      );
       solidBodyGroup.add(fuelMesh);
     }
 
@@ -652,7 +668,8 @@ class ManuscriptBakerApp {
             }),
           );
           const mesh = new THREE.Mesh(cGeo, mat);
-          mesh.applyMatrix4(m4);
+          m4.decompose(mesh.position, mesh.quaternion, mesh.scale);
+          mesh.updateMatrix();
           mesh.frustumCulled = false;
           solidRoadGroup.add(mesh);
         }
@@ -665,7 +682,8 @@ class ManuscriptBakerApp {
             }),
           );
           const mesh = new THREE.Mesh(cGeo, mat);
-          mesh.applyMatrix4(m4);
+          m4.decompose(mesh.position, mesh.quaternion, mesh.scale);
+          mesh.updateMatrix();
           mesh.frustumCulled = false;
           ghostRoadGroup.add(mesh);
         }
@@ -1171,12 +1189,12 @@ class ManuscriptBakerApp {
       `<text x="622" y="24.5" text-anchor="end" font-family="${CJK_FONT_STACK}" font-size="9.2" fill="#6E6A60">${escapeXml(payload.focusHintZh)}</text>`,
       `<rect x="10" y="328" width="620" height="22" fill="#F4F1E8" stroke="#DCD6C8" stroke-width="1" />`,
       `<text x="18" y="342.5" font-family="${CJK_FONT_STACK}" font-size="9.6" fill="#4A463E">${escapeXml(payload.captionZh)}</text>`,
-      `<rect x="448" y="337.5" width="10" height="3" fill="#C88A00" />`,
-      `<text x="461" y="342.2" font-family="${CJK_FONT_STACK}" font-size="8.8" fill="#57534A">调整部位</text>`,
-      `<rect x="512" y="337.5" width="10" height="3" fill="#C8372D" />`,
-      `<text x="525" y="342.2" font-family="${CJK_FONT_STACK}" font-size="8.8" fill="#57534A">外力输入</text>`,
-      `<rect x="574" y="337.5" width="10" height="3" fill="#1D5FA7" />`,
-      `<text x="587" y="342.2" font-family="${CJK_FONT_STACK}" font-size="8.8" fill="#57534A">部件作用</text>`,
+      `<rect x="462" y="337.5" width="10" height="3" fill="#C88A00" />`,
+      `<text x="475" y="342.2" font-family="${CJK_FONT_STACK}" font-size="8.8" fill="#57534A">目标件</text>`,
+      `<rect x="520" y="337.5" width="10" height="3" fill="#C8372D" />`,
+      `<text x="533" y="342.2" font-family="${CJK_FONT_STACK}" font-size="8.8" fill="#57534A">输入载</text>`,
+      `<rect x="578" y="337.5" width="10" height="3" fill="#1D5FA7" />`,
+      `<text x="591" y="342.2" font-family="${CJK_FONT_STACK}" font-size="8.8" fill="#57534A">反作用</text>`,
       `</svg>`,
     ].join('\n');
 

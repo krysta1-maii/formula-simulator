@@ -23,6 +23,7 @@ import {
   artifactRecord,
   computeSourceHash,
   parseOption,
+  roundDiagnosticFloat,
   stableJson,
   toPosix,
 } from './common.mjs';
@@ -194,6 +195,58 @@ export function swapDirectoryAtomic(stageDir, targetDir, { rename = renameSync }
   rmSync(backupDir, { recursive: true, force: true });
 }
 
+export function normalizeManifestDiagnostics(manifest) {
+  if (!manifest || typeof manifest !== 'object') return manifest;
+  const nodeSixDecimalKeys = [
+    'minClearanceM',
+    'clearanceLowerBoundM',
+    'quantizedMaxDisplacementM',
+    'analyticMaxVerticalOffsetErrorM',
+    'analyticReadbackMaxVerticalOffsetErrorM',
+    'analyticReadbackMinNormalClearanceM',
+  ];
+  if (Array.isArray(manifest.nodes)) {
+    for (const node of manifest.nodes) {
+      if (!node || typeof node !== 'object') continue;
+      for (const key of nodeSixDecimalKeys) {
+        if (typeof node[key] === 'number') node[key] = roundDiagnosticFloat(node[key], 6);
+      }
+      if (typeof node.encodedBytes === 'number') {
+        node.encodedBytes = roundDiagnosticFloat(node.encodedBytes, 3);
+      }
+      if (node.bytesByAttribute && typeof node.bytesByAttribute === 'object') {
+        for (const [attrKey, attrVal] of Object.entries(node.bytesByAttribute)) {
+          if (typeof attrVal === 'number') {
+            node.bytesByAttribute[attrKey] = roundDiagnosticFloat(attrVal, 3);
+          }
+        }
+      }
+      if (typeof node.dualZone?.anchors?.stayB?.refAbsZ === 'number') {
+        node.dualZone.anchors.stayB.refAbsZ = roundDiagnosticFloat(node.dualZone.anchors.stayB.refAbsZ, 6);
+      }
+    }
+  }
+  if (manifest.sourceStats && typeof manifest.sourceStats === 'object') {
+    for (const listKey of ['parts', 'shells']) {
+      if (Array.isArray(manifest.sourceStats[listKey])) {
+        for (const entry of manifest.sourceStats[listKey]) {
+          if (entry && typeof entry.signedVolume === 'number') {
+            entry.signedVolume = roundDiagnosticFloat(entry.signedVolume, 6);
+          }
+        }
+      }
+    }
+  }
+  if (manifest.parameterMatrix?.maxima && typeof manifest.parameterMatrix.maxima === 'object') {
+    for (const [key, value] of Object.entries(manifest.parameterMatrix.maxima)) {
+      if (typeof value === 'number') {
+        manifest.parameterMatrix.maxima[key] = roundDiagnosticFloat(value, 6);
+      }
+    }
+  }
+  return manifest;
+}
+
 export async function buildAssets({ outputDir = DEFAULT_OUTPUT_DIR, verify = true } = {}) {
   const started = performance.now();
   const targetDir = resolve(outputDir);
@@ -239,6 +292,7 @@ export async function buildAssets({ outputDir = DEFAULT_OUTPUT_DIR, verify = tru
       environment: bakedTextures.environment.algorithm ?? null,
       parameterMatrix: mesh.parameterMatrix,
     };
+    normalizeManifestDiagnostics(manifest);
     const manifestPath = join(stageDir, 'manifest.v1.json');
     writeFileSync(manifestPath, stableJson(manifest));
     const verification = verify ? await verifyAssets({ outputDir: stageDir }) : null;

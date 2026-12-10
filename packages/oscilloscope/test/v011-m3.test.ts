@@ -28,7 +28,6 @@ import {
   computeSummaryDelta,
   detectKeypointsAndBands,
   evaluateKeypointFlagHighlights,
-  formatCarpetAxisLabel,
   formatCarpetAxisValue,
   formatTerminationStatusBadge,
   getCarpetSweepAxisDef,
@@ -673,7 +672,6 @@ describe('v0.11.0 M3-4: CarpetSweep canonical SetupV1 axis catalog, formatting, 
     expect(formatCarpetAxisValue('setup.camberShimDegR', -0.5)).toBe('-0.50 °');
     expect(formatCarpetAxisValue('setup.brakeBias', 56.5)).toBe('56.5 %');
     expect(formatCarpetAxisValue('setup.torsionRateF', Number.NaN)).toBe('—');
-    expect(formatCarpetAxisLabel({ path: 'setup.torsionRateF' })).toBe('前扭杆刚度 (N·m/rad)');
 
     expect(CARPET_METRIC_IDS).toContain('settlingTimeS');
     expect(CARPET_METRIC_CATALOG.settlingTimeS.unit).toBe('s');

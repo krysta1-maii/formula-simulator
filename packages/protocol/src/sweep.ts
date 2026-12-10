@@ -1,8 +1,153 @@
-import type { NumericSetupPath, ResolvedSweepAxis, SweepAxis } from './backend';
+import type { NumericSetupPath, ResolvedSweepAxis, SweepAxis, SweepMetric } from './backend';
 import { ProtocolException } from './errors';
+import { findForbiddenOwnKey } from './prototype-guard';
 
 export const SWEEP_MIN_AXIS_COUNT = 2 as const;
 export const SWEEP_MAX_AXIS_COUNT = 64 as const;
+
+export type SweepMetricValues = Partial<Record<SweepMetric, number>>;
+
+export interface SweepMetricDef {
+  readonly id: SweepMetric;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly unit: string;
+  readonly precision: number;
+  readonly lowerIsBetter: boolean | null;
+  readonly extract: (metrics: SweepMetricValues) => number;
+}
+
+export const SWEEP_METRIC_IDS: readonly SweepMetric[] = Object.freeze([
+  'cplvN',
+  'minGapMm',
+  'minRideHeightMm',
+  'bottomMs',
+  'liftMs',
+  'brakeDistM',
+  'peakDecelG',
+  'peakLatG',
+  'maxLatG',
+  'yawDelayMs',
+  'steadyUndersteerDeg',
+  'settlingTimeS',
+] as const);
+
+function makeSweepMetricDef(spec: {
+  id: SweepMetric;
+  label: string;
+  shortLabel: string;
+  unit: string;
+  precision: number;
+  lowerIsBetter: boolean | null;
+}): SweepMetricDef {
+  const key = spec.id;
+  return Object.freeze({
+    ...spec,
+    extract: (metrics: SweepMetricValues): number => {
+      const v = metrics[key];
+      return typeof v === 'number' && Number.isFinite(v) ? v : Number.NaN;
+    },
+  });
+}
+
+export const SWEEP_METRIC_CATALOG: Readonly<Record<SweepMetric, SweepMetricDef>> = Object.freeze({
+  cplvN: makeSweepMetricDef({
+    id: 'cplvN',
+    label: 'CPLV 轮载波动',
+    shortLabel: 'CPLV',
+    unit: 'N',
+    precision: 1,
+    lowerIsBetter: true,
+  }),
+  minGapMm: makeSweepMetricDef({
+    id: 'minGapMm',
+    label: '最小行程余量',
+    shortLabel: 'Min Gap',
+    unit: 'mm',
+    precision: 1,
+    lowerIsBetter: false,
+  }),
+  minRideHeightMm: makeSweepMetricDef({
+    id: 'minRideHeightMm',
+    label: '最低离地间隙',
+    shortLabel: 'Min RH',
+    unit: 'mm',
+    precision: 1,
+    lowerIsBetter: false,
+  }),
+  bottomMs: makeSweepMetricDef({
+    id: 'bottomMs',
+    label: '触底时长',
+    shortLabel: 'Bottom',
+    unit: 'ms',
+    precision: 0,
+    lowerIsBetter: true,
+  }),
+  liftMs: makeSweepMetricDef({
+    id: 'liftMs',
+    label: '悬空卸载时长',
+    shortLabel: 'Lift',
+    unit: 'ms',
+    precision: 0,
+    lowerIsBetter: true,
+  }),
+  brakeDistM: makeSweepMetricDef({
+    id: 'brakeDistM',
+    label: '制动距离',
+    shortLabel: 'Brake Dist',
+    unit: 'm',
+    precision: 2,
+    lowerIsBetter: true,
+  }),
+  peakDecelG: makeSweepMetricDef({
+    id: 'peakDecelG',
+    label: '峰值减速度',
+    shortLabel: 'Peak Decel',
+    unit: 'G',
+    precision: 2,
+    lowerIsBetter: false,
+  }),
+  peakLatG: makeSweepMetricDef({
+    id: 'peakLatG',
+    label: '峰值侧向 G',
+    shortLabel: 'Peak Lat G',
+    unit: 'G',
+    precision: 2,
+    lowerIsBetter: false,
+  }),
+  maxLatG: makeSweepMetricDef({
+    id: 'maxLatG',
+    label: '稳态极限侧向 G',
+    shortLabel: 'Max Lat G',
+    unit: 'G',
+    precision: 2,
+    lowerIsBetter: false,
+  }),
+  yawDelayMs: makeSweepMetricDef({
+    id: 'yawDelayMs',
+    label: '横摆响应延迟',
+    shortLabel: 'Yaw Delay',
+    unit: 'ms',
+    precision: 1,
+    lowerIsBetter: true,
+  }),
+  steadyUndersteerDeg: makeSweepMetricDef({
+    id: 'steadyUndersteerDeg',
+    label: '稳态不足转向 Δα',
+    shortLabel: 'Understeer',
+    unit: '°',
+    precision: 2,
+    lowerIsBetter: null,
+  }),
+  settlingTimeS: makeSweepMetricDef({
+    id: 'settlingTimeS',
+    label: '稳态收敛耗时',
+    shortLabel: 'Settle',
+    unit: 's',
+    precision: 2,
+    lowerIsBetter: true,
+  }),
+});
 
 export const NUMERIC_SETUP_PATHS = Object.freeze([
   'setup.fuelMass',
@@ -44,10 +189,9 @@ export function resolveSweepAxisValues(axis: SweepAxis): number[] {
   if (typeof axis !== 'object' || axis === null || Array.isArray(axis)) {
     invalid('sweep.axis', 'object required');
   }
-  for (const key of ['__proto__', 'constructor', 'prototype']) {
-    if (Object.prototype.hasOwnProperty.call(axis, key)) {
-      invalid('sweep.axis', `forbidden key ${key}`);
-    }
+  const forbiddenKey = findForbiddenOwnKey(axis);
+  if (forbiddenKey !== null) {
+    invalid('sweep.axis', `forbidden key ${forbiddenKey}`);
   }
   if (!isNumericSetupPath(axis.path)) {
     invalid('sweep.axis.path', 'numeric SetupV1 path required');

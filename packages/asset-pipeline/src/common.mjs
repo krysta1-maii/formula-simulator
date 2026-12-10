@@ -215,6 +215,13 @@ export function computeSourceHash() {
   return hash.digest('hex');
 }
 
+export function roundDiagnosticFloat(value, decimals = 6) {
+  if (typeof value !== 'number' || !Number.isFinite(value)) return value;
+  if (Number.isInteger(value)) return value === 0 ? 0 : value;
+  const rounded = Number(value.toFixed(decimals));
+  return rounded === 0 ? 0 : rounded;
+}
+
 function sortJson(value) {
   if (Array.isArray(value)) return value.map(sortJson);
   if (value && typeof value === 'object') {

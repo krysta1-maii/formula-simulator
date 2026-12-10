@@ -1,4 +1,4 @@
-import { Show, onCleanup, onMount } from 'solid-js';
+import { Show, createEffect, onCleanup, onMount } from 'solid-js';
 import { STANDARD_CAMERA_ANCHOR_IDS } from '@fs01/protocol';
 import {
   WorkstationContext,
@@ -52,11 +52,23 @@ export default function App(props: AppProps = {}) {
   let mainWorkspaceEl: HTMLElement | undefined;
   let leftColumnEl: HTMLElement | undefined;
 
+  createEffect(() => {
+    if (store.workspaceMode() !== 'rig') {
+      if (store.viewport.vehicleSummaryOpen()) {
+        store.viewport.setVehicleSummaryOpen(false);
+      }
+      if (store.viewport.layersPopoverOpen()) {
+        store.viewport.setLayersPopoverOpen(false);
+      }
+    }
+  });
+
   onMount(() => {
     const onKeyDown = (event: KeyboardEvent) => {
       if (event.defaultPrevented) return;
 
       if (event.key === 'Escape') {
+        if (event.repeat) return;
         if (store.viewport.graphicsPanelOpen()) {
           store.viewport.setGraphicsPanelOpen(false);
           event.preventDefault();
@@ -67,12 +79,12 @@ export default function App(props: AppProps = {}) {
           event.preventDefault();
           return;
         }
-        if (store.viewport.vehicleSummaryOpen()) {
+        if (store.workspaceMode() === 'rig' && store.viewport.vehicleSummaryOpen()) {
           store.viewport.setVehicleSummaryOpen(false);
           event.preventDefault();
           return;
         }
-        if (store.viewport.layersPopoverOpen()) {
+        if (store.workspaceMode() === 'rig' && store.viewport.layersPopoverOpen()) {
           store.viewport.setLayersPopoverOpen(false);
           event.preventDefault();
           return;
@@ -104,11 +116,13 @@ export default function App(props: AppProps = {}) {
 
       const lower = event.key.toLowerCase();
       if (lower === 'c') {
+        if (event.repeat) return;
         store.setWorkspaceMode(store.workspaceMode() === 'sweep' ? 'rig' : 'sweep');
         event.preventDefault();
         return;
       }
       if (lower === 'g') {
+        if (event.repeat) return;
         store.viewport.toggleGraphicsPanel();
         event.preventDefault();
         return;
@@ -122,8 +136,9 @@ export default function App(props: AppProps = {}) {
         ) {
           return;
         }
-        store.playback.togglePlay();
         event.preventDefault();
+        if (event.repeat) return;
+        store.playback.togglePlay();
       } else if (
         event.key === '['
         || event.key === ','
@@ -153,15 +168,18 @@ export default function App(props: AppProps = {}) {
         store.playback.step(1);
         event.preventDefault();
       } else if (lower === 'l') {
+        if (event.repeat) return;
         const nextLoop = !store.playback.loop();
         store.playback.setLoop(nextLoop);
         store.showToast(nextLoop ? '已开启循环播放' : '已切换为单次播放');
         event.preventDefault();
       } else if (lower === 'x') {
+        if (event.repeat) return;
         const next = store.overlays.toggleOverlay('opaqueBody');
         store.showToast(next.opaqueBody ? '已恢复不透明车身轮廓' : '已开启 X 光车身透视');
         event.preventDefault();
       } else if (lower === 'r') {
+        if (event.repeat) return;
         if (event.shiftKey) {
           store.playback.resetToStart();
         } else {
@@ -170,6 +188,7 @@ export default function App(props: AppProps = {}) {
         }
         event.preventDefault();
       } else if (event.key >= '1' && event.key <= '6') {
+        if (event.repeat) return;
         const anchorId = STANDARD_CAMERA_ANCHOR_IDS[Number(event.key) - 1];
         if (anchorId) {
           store.camera.driveToAnchor(anchorId);

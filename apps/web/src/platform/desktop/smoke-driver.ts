@@ -18,6 +18,12 @@ import {
   saveNativeSweepParquet,
 } from './file-dialogs';
 
+declare global {
+  interface ImportMetaEnv {
+    readonly VITE_FS01_DESKTOP_SMOKE?: string;
+  }
+}
+
 export interface SmokeBootMilestones {
   readonly shellReadyMs: number | null;
   readonly appReadyMs: number | null;
@@ -129,6 +135,7 @@ function probeDesktopGpuRenderer(
 }
 
 export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): void {
+  if (import.meta.env.VITE_FS01_DESKTOP_SMOKE !== '1') return;
   if (!isTauriDesktop()) return;
 
   const consoleErrors: string[] = [];

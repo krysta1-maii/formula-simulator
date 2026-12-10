@@ -1,6 +1,7 @@
 import { ProtocolException } from '@fs01/protocol';
 import {
   createWasmPhysicsAdapter,
+  formatWasmErrorMessage,
   getProductionBindings,
   setPrecompiledWasmModule,
 } from '../wasm/adapter';
@@ -70,10 +71,18 @@ nativeHost.onmessage = (event: MessageEvent) => {
               && typeof (error as { code?: unknown }).code === 'string'
             ? (error as { code: string }).code
             : undefined);
+        const errorFatal = error instanceof ProtocolException
+          ? error.fatal
+          : (typeof error === 'object'
+              && error !== null
+              && typeof (error as { fatal?: unknown }).fatal === 'boolean'
+            ? (error as { fatal: boolean }).fatal
+            : undefined);
         nativeHost.postMessage({
           __fs01PresetCompareId: id,
-          error: error instanceof Error ? error.message : String(error),
+          error: formatWasmErrorMessage(error),
           ...(errorCode ? { errorCode } : {}),
+          ...(errorFatal !== undefined ? { errorFatal } : {}),
         });
       }
     })();

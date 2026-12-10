@@ -94,6 +94,43 @@ pub fn create_episode_job(request_json: &str) -> ApiResult<u32> {
 }
 
 #[inline(never)]
+pub(crate) fn step_episode_job_selected<F>(
+    job_id: u32,
+    chunk_samples: usize,
+    copy_frames: bool,
+    copy_telemetry: bool,
+    mut on_slices: F,
+) -> ApiResult<String>
+where
+    F: FnMut(&[f64], &[f64]),
+{
+    let mut frames_buf = Vec::new();
+    let mut telemetry_buf = Vec::new();
+    let mut has_chunk = false;
+    let step = EPISODE_JOBS.with(|cell| {
+        let mut jobs = cell.try_borrow_mut().map_err(|_| borrow_err())?;
+        let Some((_, job)) = jobs.iter_mut().find(|(id, _)| *id == job_id) else {
+            return Err(missing_job_err());
+        };
+        Ok(job.step_chunk_with(chunk_samples, |frames, telemetry| {
+            has_chunk = true;
+            if copy_frames && !frames.is_empty() {
+                frames_buf.extend_from_slice(frames);
+            }
+            if copy_telemetry && !telemetry.is_empty() {
+                telemetry_buf.extend_from_slice(telemetry);
+            }
+        }))
+    })?;
+    if has_chunk {
+        on_slices(&frames_buf, &telemetry_buf);
+    }
+    let mut w = JsonWriter::with_capacity(256);
+    write_episode_job_step_json(&mut w, &step);
+    Ok(w.finish())
+}
+
+#[inline(never)]
 pub fn step_episode_job_with<F>(
     job_id: u32,
     chunk_samples: usize,
@@ -102,16 +139,7 @@ pub fn step_episode_job_with<F>(
 where
     F: FnMut(&[f64], &[f64]),
 {
-    let step = EPISODE_JOBS.with(|cell| {
-        let mut jobs = cell.try_borrow_mut().map_err(|_| borrow_err())?;
-        let Some((_, job)) = jobs.iter_mut().find(|(id, _)| *id == job_id) else {
-            return Err(missing_job_err());
-        };
-        Ok(job.step_chunk_with(chunk_samples, on_slices))
-    })?;
-    let mut w = JsonWriter::with_capacity(256);
-    write_episode_job_step_json(&mut w, &step);
-    Ok(w.finish())
+    step_episode_job_selected(job_id, chunk_samples, true, true, on_slices)
 }
 
 #[inline(never)]
@@ -138,14 +166,20 @@ pub fn step_episode_job_into(
         ));
     }
     let effective = chunk_samples.min(frames_cap).min(tel_cap);
-    step_episode_job_with(job_id, effective, |frames, telemetry| {
-        if let Some(dst) = out_frames.as_deref_mut() {
-            dst[..frames.len()].copy_from_slice(frames);
-        }
-        if let Some(dst) = out_telemetry.as_deref_mut() {
-            dst[..telemetry.len()].copy_from_slice(telemetry);
-        }
-    })
+    step_episode_job_selected(
+        job_id,
+        effective,
+        out_frames.is_some(),
+        out_telemetry.is_some(),
+        |frames, telemetry| {
+            if let Some(dst) = out_frames.as_deref_mut() {
+                dst[..frames.len()].copy_from_slice(frames);
+            }
+            if let Some(dst) = out_telemetry.as_deref_mut() {
+                dst[..telemetry.len()].copy_from_slice(telemetry);
+            }
+        },
+    )
 }
 
 #[inline(never)]
@@ -614,5 +648,93 @@ mod tests {
         w.val(&tricky);
         let parsed = json_lite::parse(&w.finish()).unwrap();
         assert_eq!(parsed, tricky);
+    }
+
+    #[test]
+    fn step_episode_job_decouples_refcell_borrow_and_validates_safe_integers() {
+        use crate::error::{
+            checked_opt_step_hz, checked_safe_u32, MAX_SAFE_INTEGER, MAX_SAFE_SEED,
+        };
+
+        assert_eq!(MAX_SAFE_INTEGER, (1_u64 << 53) - 1);
+        assert_eq!(MAX_SAFE_INTEGER, 9_007_199_254_740_991);
+        assert_eq!(MAX_SAFE_SEED, MAX_SAFE_INTEGER);
+
+        assert_eq!(checked_opt_step_hz(None).unwrap(), 500);
+        assert_eq!(checked_opt_step_hz(Some(1000.0)).unwrap(), 1000);
+        assert_eq!(checked_opt_step_hz(Some(2000.0)).unwrap(), 2000);
+        assert_eq!(checked_opt_step_hz(Some(500.5)).unwrap_err().code, "E_BAD_CONFIG");
+        assert_eq!(checked_opt_step_hz(Some(f64::NAN)).unwrap_err().code, "E_BAD_CONFIG");
+        assert_eq!(checked_opt_step_hz(Some(-500.0)).unwrap_err().code, "E_BAD_CONFIG");
+        assert_eq!(
+            checked_opt_step_hz(Some(((1_u64 << 32) + 500) as f64))
+                .unwrap_err()
+                .code,
+            "E_BAD_CONFIG"
+        );
+        assert_eq!(
+            checked_opt_step_hz(Some((1_u64 << 53) as f64))
+                .unwrap_err()
+                .code,
+            "E_BAD_CONFIG"
+        );
+
+        assert_eq!(checked_safe_u32(0.0, "chunkSamples").unwrap(), 0);
+        assert_eq!(checked_safe_u32(64.0, "chunkSamples").unwrap(), 64);
+        assert_eq!(
+            checked_safe_u32(-1.0, "chunkSamples").unwrap_err().code,
+            "E_BAD_CONFIG"
+        );
+        assert_eq!(
+            checked_safe_u32(1.5, "chunkSamples").unwrap_err().code,
+            "E_BAD_CONFIG"
+        );
+        assert_eq!(
+            checked_safe_u32(f64::NAN, "chunkSamples").unwrap_err().code,
+            "E_BAD_CONFIG"
+        );
+        assert_eq!(
+            checked_safe_u32((u64::from(u32::MAX) + 1) as f64, "chunkSamples")
+                .unwrap_err()
+                .code,
+            "E_BAD_CONFIG"
+        );
+        assert_eq!(
+            checked_safe_u32((1_u64 << 53) as f64, "chunkSamples")
+                .unwrap_err()
+                .code,
+            "E_BAD_CONFIG"
+        );
+
+        let job_req = json!({
+            "episodeEpoch": 11,
+            "tracks": [{ "id": "main", "label": "Main", "vehicle": {}, "setup": {} }],
+            "boundary": { "speedKph": 120.0, "targetLatG": 0.0, "slopeDeg": 0.0, "bankDeg": 0.0, "surfaceGrip": 1.4, "speedHold": true },
+            "excitation": null,
+            "stepHz": 500,
+            "seed": 0,
+            "chunkSamples": 1
+        })
+        .to_string();
+
+        let reentrant_job = create_episode_job(&job_req).unwrap();
+        let mut saw_slices = false;
+        let mut reentered_cancel = false;
+        let _ = step_episode_job_with(reentrant_job, 1, |frames, telemetry| {
+            saw_slices = !frames.is_empty() && !telemetry.is_empty();
+            reentered_cancel = cancel_episode_job(reentrant_job);
+        })
+        .unwrap();
+        assert!(saw_slices);
+        assert!(reentered_cancel);
+
+        let panicking_job = create_episode_job(&job_req).unwrap();
+        let panicked = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _ = step_episode_job_with(panicking_job, 1, |_, _| {
+                panic!("simulated js callback failure");
+            });
+        }));
+        assert!(panicked.is_err());
+        assert!(cancel_episode_job(panicking_job));
     }
 }
