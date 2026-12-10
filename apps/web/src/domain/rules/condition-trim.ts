@@ -4,6 +4,7 @@ import {
   type BoundaryConditionV1,
   type MotionClassification,
 } from '@fs01/protocol';
+import { isEffectivelyZeroSpeedKph } from './zero-speed';
 
 export const CRUISE_MIN_SPEED_KPH = 20;
 export const CRUISE_DEFAULT_SPEED_KPH = 240;
@@ -39,7 +40,7 @@ export function resolveSpeedInputPatch(
   speedKph: number,
   current: Pick<BoundaryConditionV1, 'targetLatG' | 'speedHold'>,
 ): Partial<BoundaryConditionV1> {
-  if (!Number.isFinite(speedKph) || speedKph <= 0) {
+  if (isEffectivelyZeroSpeedKph(speedKph)) {
     return {
       speedKph: 0,
       targetLatG: 0,
@@ -57,11 +58,15 @@ export function resolveTargetLatGInputPatch(
   targetLatG: number,
   current: Pick<BoundaryConditionV1, 'speedKph'>,
 ): Partial<BoundaryConditionV1> {
-  const active = Number.isFinite(targetLatG) && Math.abs(targetLatG) > TARGET_LAT_G_ACTIVE_EPS;
-  const nextSpeed = active && current.speedKph < CORNER_MIN_SPEED_KPH
+  if (!Number.isFinite(targetLatG)) {
+    return {};
+  }
+  const curSpeed = Number.isFinite(current.speedKph) ? current.speedKph : 0;
+  const active = Math.abs(targetLatG) > TARGET_LAT_G_ACTIVE_EPS;
+  const nextSpeed = active && curSpeed < CORNER_MIN_SPEED_KPH
     ? CORNER_DEFAULT_SPEED_KPH
-    : current.speedKph;
-  if (nextSpeed <= 0) {
+    : curSpeed;
+  if (isEffectivelyZeroSpeedKph(nextSpeed)) {
     return {
       speedKph: 0,
       targetLatG: 0,

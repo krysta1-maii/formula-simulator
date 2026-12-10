@@ -17,24 +17,31 @@ import {
   type VehicleNumericKey,
 } from '../../domain/machines';
 import {
+  isEffectivelyZeroSpeedKph,
   resolveSpeedInputPatch,
   resolveTargetLatGInputPatch,
 } from '../../domain/rules';
 import {
   EXCITATION_DIMENSION_IDS,
+  resolveStorePermissions,
+  resolveStoreSourceMode,
   useExcitationTabs,
   usePhysics,
   useSetupTabs,
   useWorkstation,
   type ExcitationDimensionId,
 } from '../../domain/workstation';
+import {
+  DEFAULT_NUMERIC_CHANGE_TOLERANCE,
+  createControlledNumericInputSync,
+  formatNumericValue,
+  isChanged as isNumericValueChanged,
+  syncInputElementValue,
+} from '../hooks/numeric-input-sync';
 import { FanCurveEditor } from './FanCurveEditor';
 import {
   NumericScrubber,
-  clampDirectNumericValue,
-  formatScrubberValue,
-  parseNumericInputText,
-  stepScrubberValue,
+  extractConflictInfo,
 } from './NumericScrubber';
 import { SketchPlateViewer } from './SketchPlateViewer';
 import { resolveStaticParamReadout } from './panel-readouts';
@@ -44,6 +51,7 @@ import {
   highlightedParamPath,
   jumpToParameterPath,
 } from './param-metadata';
+import { resolveConflictJumpPaths } from './viewport-labels';
 
 const VEHICLE_NUMERIC_KEY_SET: ReadonlySet<string> = new Set(Object.keys(VEHICLE_NUMERIC_RANGES));
 const SETUP_NUMERIC_KEY_SET: ReadonlySet<string> = new Set(Object.keys(SETUP_NUMERIC_RANGES));
@@ -83,6 +91,7 @@ export interface BoundaryNumericControllerOptions {
   readonly getDecimals: () => number;
   readonly isDisabled: () => boolean;
   readonly onCommit: (next: number) => void;
+  readonly getInputEl?: () => HTMLInputElement | undefined;
   readonly getFocused: () => boolean;
   readonly setFocused: (next: boolean) => void;
   readonly getDirty: () => boolean;
@@ -96,103 +105,49 @@ export interface BoundaryNumericController {
   readonly revert: () => void;
   readonly handleFocus: (e: FocusEvent & { currentTarget: HTMLInputElement }) => void;
   readonly handleInput: (raw: string) => void;
-  readonly handleBlur: () => void;
+  readonly handleBlur: (e?: { currentTarget?: HTMLInputElement | null }) => void;
   readonly handleKeyDown: (e: KeyboardEvent & { currentTarget: HTMLInputElement }) => void;
 }
 
 export function createBoundaryNumericController(
   options: BoundaryNumericControllerOptions,
 ): BoundaryNumericController {
-  const formatVal = (v: number) =>
-    formatScrubberValue(v, options.getDecimals(), options.getMin(), options.getMax());
-
-  const revert = () => {
-    options.setDirty(false);
-    options.setDraft(formatVal(options.getValue()));
-  };
-
-  const commit = () => {
-    if (!options.getDirty()) {
-      options.setDraft(formatVal(options.getValue()));
-      return;
-    }
-    const parsed = parseNumericInputText(options.getDraft());
-    options.setDirty(false);
-    if (parsed === null || options.isDisabled()) {
-      options.setDraft(formatVal(options.getValue()));
-      return;
-    }
-    const next = clampDirectNumericValue(parsed, options.getMin(), options.getMax());
-    if (Math.abs(next - options.getValue()) > 1e-9) {
-      options.onCommit(next);
-    }
-    options.setDraft(formatVal(options.getValue()));
-  };
-
-  const handleFocus = (e: FocusEvent & { currentTarget: HTMLInputElement }) => {
-    options.setFocused(true);
-    options.setDirty(false);
-    options.setDraft(formatVal(options.getValue()));
-    e.currentTarget.select?.();
-  };
-
-  const handleInput = (raw: string) => {
-    options.setDirty(true);
-    options.setDraft(raw);
-  };
-
-  const handleBlur = () => {
-    options.setFocused(false);
-    commit();
-  };
-
-  const handleKeyDown = (e: KeyboardEvent & { currentTarget: HTMLInputElement }) => {
-    if (options.isDisabled()) return;
-    if (e.key === 'Enter') {
-      e.preventDefault();
-      commit();
-      e.currentTarget.blur?.();
-    } else if (e.key === 'Escape') {
-      e.preventDefault();
-      revert();
-      e.currentTarget.blur?.();
-    } else if (e.key === 'ArrowUp' || e.key === 'ArrowDown') {
-      e.preventDefault();
-      let safeBase = options.getValue();
-      if (options.getDirty()) {
-        const parsed = parseNumericInputText(options.getDraft());
-        if (parsed === null) {
-          revert();
-          return;
-        }
-        safeBase = parsed;
-      }
-      const mult = e.shiftKey ? 10 : 1;
-      const dir: 1 | -1 = e.key === 'ArrowUp' ? 1 : -1;
-      const next = stepScrubberValue(
-        safeBase,
-        dir,
-        mult,
-        options.getMin(),
-        options.getMax(),
-        options.getStep(),
-        options.getDecimals(),
-      );
-      options.setDirty(false);
-      if (Math.abs(next - options.getValue()) > 1e-9) {
-        options.onCommit(next);
-      }
-      options.setDraft(formatVal(options.getValue()));
-    }
-  };
+  const inputSync = createControlledNumericInputSync({
+    getValue: options.getValue,
+    getMin: options.getMin,
+    getMax: options.getMax,
+    getStep: options.getStep,
+    getDecimals: options.getDecimals,
+    isDisabled: options.isDisabled,
+    onCommit: options.onCommit,
+    ...(options.getInputEl ? { getInputEl: options.getInputEl } : {}),
+    getFocused: options.getFocused,
+    setFocused: options.setFocused,
+    getDraft: options.getDraft,
+    setDraft: options.setDraft,
+    getDirty: options.getDirty,
+    setDirty: options.setDirty,
+  });
 
   return {
-    commit,
-    revert,
-    handleFocus,
-    handleInput,
-    handleBlur,
-    handleKeyDown,
+    commit: () => {
+      inputSync.commitInputDraft();
+    },
+    revert: () => {
+      inputSync.revertInputDraft();
+    },
+    handleFocus: (e) => {
+      inputSync.handleInputFocus(e);
+    },
+    handleInput: (raw) => {
+      inputSync.handleInputChange(raw);
+    },
+    handleBlur: (e) => {
+      inputSync.handleInputBlur(e);
+    },
+    handleKeyDown: (e) => {
+      inputSync.handleInputKeyDown(e);
+    },
   };
 }
 
@@ -200,13 +155,15 @@ function BoundaryNumericInput(props: BoundaryNumericInputProps) {
   const [focused, setFocused] = createSignal(false);
   const [dirty, setDirty] = createSignal(false);
   const [draft, setDraft] = createSignal(
-    formatScrubberValue(props.value, props.decimals, props.min, props.max),
+    formatNumericValue(props.value, props.decimals, props.min, props.max),
   );
+  let inputRef: HTMLInputElement | undefined;
 
   createEffect(() => {
-    const formatted = formatScrubberValue(props.value, props.decimals, props.min, props.max);
+    const formatted = formatNumericValue(props.value, props.decimals, props.min, props.max);
     if (!focused() || !dirty()) {
       setDraft(formatted);
+      syncInputElementValue(inputRef, formatted);
     }
   });
 
@@ -218,6 +175,7 @@ function BoundaryNumericInput(props: BoundaryNumericInputProps) {
     getDecimals: () => props.decimals,
     isDisabled: () => Boolean(props.disabled),
     onCommit: (next) => props.onCommit(next),
+    getInputEl: () => inputRef,
     getFocused: focused,
     setFocused,
     getDirty: dirty,
@@ -228,6 +186,9 @@ function BoundaryNumericInput(props: BoundaryNumericInputProps) {
 
   return (
     <input
+      ref={(el) => {
+        inputRef = el;
+      }}
       id={props.id}
       type="text"
       inputMode="decimal"
@@ -305,7 +266,10 @@ export function BottomLeftBench() {
   });
 
   const isSetup = () => store.leftBenchMode() === 'setup';
-  const isImportedReadonly = () => physics.sourceKind() === 'imported-file';
+  const permissions = () => resolveStorePermissions(store);
+  const sourceMode = () => resolveStoreSourceMode(store);
+  const isImportedReadonly = () => sourceMode() === 'imported-readonly' || !permissions().canEditSetup;
+  const isSuspended = () => sourceMode() === 'live-suspended' || physics.suspended();
 
   const activeSubMeta = createMemo(() => {
     const id = setupTabs.activeTab();
@@ -339,13 +303,17 @@ export function BottomLeftBench() {
   });
 
   const isVehicleFieldChanged = (field: VehicleNumericKey): boolean =>
-    Math.abs(setupTabs.vehicle()[field] - setupTabs.baselineVehicle()[field]) > 1e-6;
+    isNumericValueChanged(
+      setupTabs.vehicle()[field],
+      setupTabs.baselineVehicle()[field],
+      DEFAULT_NUMERIC_CHANGE_TOLERANCE,
+    );
 
   const isSetupFieldChanged = (field: keyof SetupV1): boolean => {
     const cur = setupTabs.setup()[field];
     const base = setupTabs.baselineSetup()[field];
     if (typeof cur === 'number' && typeof base === 'number') {
-      return Math.abs(cur - base) > 1e-6;
+      return isNumericValueChanged(cur, base, DEFAULT_NUMERIC_CHANGE_TOLERANCE);
     }
     return cur !== base;
   };
@@ -418,19 +386,17 @@ export function BottomLeftBench() {
     return set;
   });
 
+  const infeasibleJumpPaths = createMemo(() =>
+    resolveConflictJumpPaths(allViolations().flatMap((v) => v.involvedPaths)),
+  );
+
   const boundaryViolations = createMemo(() =>
     allViolations().filter((v) => v.involvedPaths.some((p) => p.startsWith('boundary.'))),
   );
 
-  const boundaryConflictPaths = createMemo(() => {
-    const set = new Set<string>();
-    for (const v of boundaryViolations()) {
-      for (const p of v.involvedPaths) {
-        set.add(p);
-      }
-    }
-    return Array.from(set);
-  });
+  const boundaryConflictPaths = createMemo(() =>
+    resolveConflictJumpPaths(boundaryViolations().flatMap((v) => v.involvedPaths)),
+  );
 
   const renderReadoutHint = (id: VehicleNumericKey | SetupNumericKey): string | null => {
     const readout = resolveStaticParamReadout(
@@ -470,12 +436,22 @@ export function BottomLeftBench() {
   const renderSetupField = (field: keyof SetupV1) => {
     if (field === 'tireCompound') {
       const path = 'setup.tireCompound';
+      const tireConflict = () =>
+        extractConflictInfo(path, physics.getSliceForPath(path), allViolations());
+      const isTireInfeasible = () => violatedPathSet().has(path) || tireConflict().hasViolation;
+      const tireRowClass = () => {
+        const classes = ['scrubber-row'];
+        if (highlightedParamPath() === path) classes.push('is-highlighted');
+        if (isTireInfeasible()) classes.push('is-infeasible');
+        return classes.join(' ');
+      };
       return (
         <div
           id="scrubber-tireCompound"
           tabIndex={-1}
           data-param-path={path}
-          class={highlightedParamPath() === path ? 'scrubber-row is-highlighted' : 'scrubber-row'}
+          data-infeasible={isTireInfeasible() ? 'true' : undefined}
+          class={tireRowClass()}
         >
           <div class="scrubber-meta">
             <span class="scrubber-name">轮胎配方 Compound</span>
@@ -493,16 +469,54 @@ export function BottomLeftBench() {
           </div>
           <select
             id="scrubber-tireCompound-input"
-            class="scrubber-select"
+            class={isTireInfeasible() ? 'scrubber-select is-infeasible' : 'scrubber-select'}
+            style={isTireInfeasible() ? { 'border-color': 'var(--crimson)' } : undefined}
             disabled={isImportedReadonly()}
+            aria-disabled={isImportedReadonly() ? 'true' : undefined}
             value={setupTabs.setup().tireCompound}
-            onChange={(e) =>
-              setupTabs.updateSetupField('tireCompound', e.currentTarget.value as TireCompound)}
+            onChange={(e) => {
+              if (isImportedReadonly()) {
+                e.currentTarget.value = setupTabs.setup().tireCompound;
+                return;
+              }
+              setupTabs.updateSetupField('tireCompound', e.currentTarget.value as TireCompound);
+            }}
           >
             <For each={TIRE_COMPOUNDS}>
               {(compound) => <option value={compound}>{compound}</option>}
             </For>
           </select>
+          <Show when={isTireInfeasible()}>
+            <div
+              class="scrubber-conflict-hint"
+              role="note"
+              data-conflict-hint={path}
+            >
+              <div class="scrubber-conflict-head">
+                <span class="scrubber-conflict-msg">
+                  {tireConflict().relevantViolations[0]?.message
+                    ?? '当前轮胎配方触发物理约束冲突，请降低附着需求或切换配方'}
+                </span>
+              </div>
+              <Show when={tireConflict().siblingPaths.length > 0}>
+                <div class="scrubber-conflict-siblings">
+                  <span class="scrubber-conflict-cap">联动参数:</span>
+                  <For each={tireConflict().siblingPaths}>
+                    {(sibPath) => (
+                      <button
+                        type="button"
+                        class="scrubber-jump-btn"
+                        data-jump-path={sibPath}
+                        onClick={() => handleJumpToPath(sibPath)}
+                      >
+                        ↗ {getParameterDisplayLabel(sibPath)}
+                      </button>
+                    )}
+                  </For>
+                </div>
+              </Show>
+            </div>
+          </Show>
         </div>
       );
     }
@@ -547,7 +561,7 @@ export function BottomLeftBench() {
   };
 
   const boundary = () => excTabs.boundary();
-  const isZeroSpeed = () => boundary().speedKph <= 1e-6;
+  const isZeroSpeed = () => isEffectivelyZeroSpeedKph(boundary().speedKph);
   const motionClass = () => classifyBoundaryCondition(boundary());
   const activeDomain = () => excTabs.excitation()?.domain ?? 'time_t';
   const hasAnyExcitation = () => excTabs.openTabs().length > 0 || excTabs.isExcitationActive();
@@ -601,6 +615,7 @@ export function BottomLeftBench() {
                     class={excTabs.activeTab() === dim ? 'dyn-tab active' : 'dyn-tab'}
                     onClick={() => excTabs.activateDimension(dim)}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         excTabs.activateDimension(dim);
@@ -619,9 +634,14 @@ export function BottomLeftBench() {
                           : `关闭并清空 ${EXC_DIM_META[dim].label}`
                       }
                       aria-label={`关闭 ${EXC_DIM_META[dim].label}`}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.stopPropagation();
+                        }
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        excTabs.closeDimension(dim);
+                        if (!isImportedReadonly()) excTabs.closeDimension(dim);
                       }}
                     >
                       ×
@@ -643,6 +663,7 @@ export function BottomLeftBench() {
                     class={setupTabs.activeTab() === subId ? 'dyn-tab active' : 'dyn-tab'}
                     onClick={() => setupTabs.activateTab(subId)}
                     onKeyDown={(e) => {
+                      if (e.target !== e.currentTarget) return;
                       if (e.key === 'Enter' || e.key === ' ') {
                         e.preventDefault();
                         setupTabs.activateTab(subId);
@@ -663,9 +684,14 @@ export function BottomLeftBench() {
                           : `关闭并将 ${meta.labelZh} 复位至基线`
                       }
                       aria-label={`关闭 ${meta.labelZh}`}
+                      onKeyDown={(e) => {
+                        if (e.key === 'Enter' || e.key === ' ') {
+                          e.stopPropagation();
+                        }
+                      }}
                       onClick={(e) => {
                         e.stopPropagation();
-                        setupTabs.closeTab(subId);
+                        if (!isImportedReadonly()) setupTabs.closeTab(subId);
                       }}
                     >
                       ×
@@ -876,13 +902,13 @@ export function BottomLeftBench() {
         </div>
       </Show>
 
-      <Show when={physics.suspended() && allViolations().length > 0}>
+      <Show when={isSuspended() && allViolations().length > 0}>
         <div id="benchInfeasibleBanner" class="bench-status-banner infeasible" role="alert">
           <span class="mono">
             物理未闭合挂起 ({allViolations().length})：{allViolations()[0]?.message ?? ''}
           </span>
           <div class="bench-infeasible-jumps">
-            <For each={Array.from(violatedPathSet()).slice(0, 5)}>
+            <For each={infeasibleJumpPaths().slice(0, 5)}>
               {(path) => (
                 <button
                   type="button"
@@ -913,7 +939,16 @@ export function BottomLeftBench() {
                     <button
                       type="button"
                       class="act-btn"
-                      onClick={() => setupTabs.openTab(subId)}
+                      disabled={isImportedReadonly()}
+                      aria-disabled={isImportedReadonly() ? 'true' : undefined}
+                      title={
+                        isImportedReadonly()
+                          ? '文件回放只读模式已锁定，请先克隆或退出回放'
+                          : undefined
+                      }
+                      onClick={() => {
+                        if (!isImportedReadonly()) setupTabs.openTab(subId);
+                      }}
                     >
                       ＋ {SUBSYSTEM_REGISTRY[subId].labelZh}
                     </button>
@@ -1278,7 +1313,15 @@ export function BottomLeftBench() {
                         type="button"
                         class="act-btn"
                         disabled={isImportedReadonly()}
-                        onClick={() => excTabs.openDimension(dim)}
+                        aria-disabled={isImportedReadonly() ? 'true' : undefined}
+                        title={
+                          isImportedReadonly()
+                            ? '文件回放只读模式已锁定，请先克隆或退出回放'
+                            : undefined
+                        }
+                        onClick={() => {
+                          if (!isImportedReadonly()) excTabs.openDimension(dim);
+                        }}
                       >
                         ＋ {EXC_DIM_META[dim].label}
                       </button>

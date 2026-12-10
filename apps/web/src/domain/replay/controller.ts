@@ -4,12 +4,16 @@ import {
   FS01_REPLAY_CONTRACT_ID,
   FS01_REPLAY_FORMAT_MAJOR,
   FS01_REPLAY_FORMAT_MINOR,
-  FS01_REPLAY_HEADER_PREFIX_BYTES,
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
   ProtocolException,
   TELEMETRY_SAMPLE_LAYOUT,
+  assertReplayWithinUncompressedLimit,
+  compressDeterministicGzip,
+  decompressGzipBounded,
   detectReplayContainerFormat,
   encodeReplayContainer,
+  formatTelemetrySeriesCsv,
+  readReplayHeaderMeta,
   type EpisodeBundleV2,
   type EpisodeSourceKind,
   type PhysicsInputV1,
@@ -38,7 +42,7 @@ export interface ReplayImportResult {
   readonly inputSnapshot: PhysicsInputV1 | null;
 }
 
-export interface ReplayIoHost {
+export interface ReplayIoHost<TExit = void, TClone = void> {
   readonly getSolverHost: () => EpisodeSolverHost | null;
   readonly getPhysicsInput: () => PhysicsInputV1;
   readonly getActiveBundle: () => EpisodeBundleV2 | null;
@@ -50,13 +54,13 @@ export interface ReplayIoHost {
   readonly getStepHz?: () => StepHz;
   readonly getSeed?: () => number;
   readonly onImportedBundle: (result: ReplayImportResult) => void;
-  readonly onExitImported: () => void;
-  readonly onCloneImportedToEditable: () => void;
+  readonly onExitImported: () => TExit;
+  readonly onCloneImportedToEditable: () => TClone;
   readonly showToast: (message: string, durationMs?: number) => void;
   readonly fileSink?: FileSink;
 }
 
-export interface ReplayIoController {
+export interface ReplayIoController<TExit = void, TClone = void> {
   readonly baselineA: Accessor<PinnedBaselineTrack | null>;
   readonly busyIo: Accessor<boolean>;
   pinBaselineA(label?: string): PinnedBaselineTrack | null;
@@ -71,20 +75,11 @@ export interface ReplayIoController {
     fileName?: string,
   ): Promise<ReplayImportResult>;
   openNativeReplayFile(directPath?: string): Promise<ReplayImportResult | null>;
-  returnToLive(): void;
-  cloneToEditable(): void;
+  returnToLive(): TExit;
+  cloneToEditable(): TClone;
+  getImportedContainerByteLength(): number;
   dispose(): void;
 }
-
-const CORNER_SUFFIXES = ['FL', 'FR', 'RL', 'RR'] as const;
-const TEXT_ENCODER = new TextEncoder();
-const TEXT_DECODER = new TextDecoder('utf-8', { fatal: false });
-
-const CSV_HEADER_LINE = TELEMETRY_SAMPLE_LAYOUT.entries.flatMap((entry) => {
-  if (entry.length === 1) return [entry.name];
-  if (entry.length === 4) return CORNER_SUFFIXES.map((corner) => `${entry.name}_${corner}`);
-  return Array.from({ length: entry.length }, (_, index) => `${entry.name}_${index}`);
-}).join(',');
 
 function toOwnedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
@@ -92,141 +87,10 @@ function toOwnedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   return copy.buffer;
 }
 
-function concatUint8Arrays(chunks: readonly Uint8Array[], totalLength: number): Uint8Array {
-  if (chunks.length === 1) return chunks[0]!;
-  const combined = new Uint8Array(totalLength);
-  let offset = 0;
-  for (const chunk of chunks) {
-    combined.set(chunk, offset);
-    offset += chunk.byteLength;
-  }
-  return combined;
-}
-
-function formatTelemetryCsvFromWords(words: Float64Array, sampleCount: number): ArrayBuffer {
-  const stride = TELEMETRY_SAMPLE_LAYOUT.wordCount;
-  if (words.length < sampleCount * stride) {
-    throw new ProtocolException('E_INTERNAL', 'Insufficient telemetry words for CSV export');
-  }
-  const lines = new Array<string>(sampleCount + 1);
-  lines[0] = CSV_HEADER_LINE;
-  const cols = new Array<string>(stride);
-  for (let row = 0; row < sampleCount; row += 1) {
-    const base = row * stride;
-    for (let col = 0; col < stride; col += 1) {
-      const value = words[base + col]!;
-      cols[col] = Number.isFinite(value) ? String(value) : '';
-    }
-    lines[row + 1] = cols.join(',');
-  }
-  return toOwnedArrayBuffer(TEXT_ENCODER.encode(`${lines.join('\n')}\n`));
-}
-
-async function compressGzipDeterministic(raw: Uint8Array): Promise<ArrayBuffer> {
-  if (typeof CompressionStream === 'undefined') {
-    throw new ProtocolException('E_UNSUPPORTED', 'CompressionStream("gzip") is unavailable in this runtime');
-  }
-  const compressor = new CompressionStream('gzip');
-  const writer = compressor.writable.getWriter();
-  const reader = compressor.readable.getReader();
-  const writePromise = (async () => {
-    try {
-      await writer.write(raw as Uint8Array<ArrayBuffer>);
-      await writer.close();
-    } catch (error) {
-      await writer.abort(error).catch(() => undefined);
-      throw error;
-    }
-  })();
-  const chunks: Uint8Array[] = [];
-  let totalLength = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) {
-        chunks.push(value);
-        totalLength += value.byteLength;
-      }
-    }
-    await writePromise;
-  } catch (error) {
-    throw new ProtocolException('E_IO', 'Failed to gzip-compress replay payload', { cause: error });
-  }
-  const out = concatUint8Arrays(chunks, totalLength);
-  if (out.byteLength >= 10 && out[0] === 0x1f && out[1] === 0x8b && out[2] === 0x08 && out[3] === 0) {
-    out[4] = 0;
-    out[5] = 0;
-    out[6] = 0;
-    out[7] = 0;
-    out[9] = 3;
-  }
-  return toOwnedArrayBuffer(out);
-}
-
-async function decompressGzipLimited(
-  compressed: Uint8Array,
-  maxBytes: number = FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
-): Promise<Uint8Array> {
-  if (typeof DecompressionStream === 'undefined') {
-    throw new ProtocolException('E_UNSUPPORTED', 'DecompressionStream("gzip") is unavailable in this runtime');
-  }
-  const decompressor = new DecompressionStream('gzip');
-  const writer = decompressor.writable.getWriter();
-  const reader = decompressor.readable.getReader();
-  const writePromise = (async () => {
-    try {
-      await writer.write(compressed as Uint8Array<ArrayBuffer>);
-      await writer.close();
-    } catch {
-    }
-  })();
-  const chunks: Uint8Array[] = [];
-  let totalLength = 0;
-  try {
-    while (true) {
-      const { done, value } = await reader.read();
-      if (done) break;
-      if (value && value.byteLength > 0) {
-        totalLength += value.byteLength;
-        if (totalLength > maxBytes) {
-          await reader.cancel().catch(() => undefined);
-          throw new ProtocolException(
-            'E_REPLAY_INCOMPATIBLE',
-            `Decompressed replay payload exceeds maximum limit of ${maxBytes} bytes`,
-          );
-        }
-        chunks.push(value);
-      }
-    }
-    await writePromise;
-  } catch (error) {
-    if (error instanceof ProtocolException) throw error;
-    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Failed to decompress gzip replay payload', {
-      cause: error,
-    });
-  }
-  return concatUint8Arrays(chunks, totalLength);
-}
-
 function tryReadRawReplayInputHash(rawBytes: Uint8Array): string | null {
-  if (
-    detectReplayContainerFormat(rawBytes) !== 'raw'
-    || rawBytes.byteLength < FS01_REPLAY_HEADER_PREFIX_BYTES
-  ) {
-    return null;
-  }
   try {
-    const view = new DataView(rawBytes.buffer, rawBytes.byteOffset, FS01_REPLAY_HEADER_PREFIX_BYTES);
-    const headerLen = view.getUint32(8, true);
-    const end = FS01_REPLAY_HEADER_PREFIX_BYTES + headerLen;
-    if (headerLen === 0 || end > rawBytes.byteLength) return null;
-    const parsed = JSON.parse(
-      TEXT_DECODER.decode(rawBytes.subarray(FS01_REPLAY_HEADER_PREFIX_BYTES, end)),
-    ) as { inputHash?: unknown };
-    return typeof parsed.inputHash === 'string' && /^[0-9a-f]{64}$/.test(parsed.inputHash)
-      ? parsed.inputHash
-      : null;
+    const meta = readReplayHeaderMeta(rawBytes);
+    return /^[0-9a-f]{64}$/.test(meta.inputHash) ? meta.inputHash : null;
   } catch {
     return null;
   }
@@ -275,10 +139,12 @@ interface ImportedContainerRecord {
   readonly bytes: Uint8Array;
   readonly format: 'raw' | 'gzip';
   readonly fileName: string;
-  readonly inputHash: string | null;
+  inputHash: string | null;
 }
 
-export function createReplayIoController(host: ReplayIoHost): ReplayIoController {
+export function createReplayIoController<TExit = void, TClone = void>(
+  host: ReplayIoHost<TExit, TClone>,
+): ReplayIoController<TExit, TClone> {
   const [baselineA, setBaselineA] = createSignal<PinnedBaselineTrack | null>(null);
   const [busyIo, setBusyIo] = createSignal(false);
   let ioInFlight = false;
@@ -298,15 +164,25 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
     }
   };
 
+  const tryComputeValidHash = (input: PhysicsInputV1 | null): string | null => {
+    if (!input || !host.computeInputHash) return null;
+    try {
+      const computed = host.computeInputHash(input);
+      return /^[0-9a-f]{64}$/.test(computed) ? computed : null;
+    } catch {
+      return null;
+    }
+  };
+
   async function saveResultToDisk(
     result: ReplayExportResult,
     download: boolean,
-  ): Promise<void> {
-    if (!download) return;
+  ): Promise<boolean> {
+    if (!download) return true;
     if (host.fileSink?.hasNativeDialog) {
       const format = result.format === 'csv' ? 'csv' : 'fs01replay';
-      await host.fileSink.saveBinary(format, result.data, result.suggestedFileName);
-      return;
+      const saveRes = await host.fileSink.saveBinary(format, result.data, result.suggestedFileName);
+      return Boolean(saveRes.saved);
     }
     if (typeof document !== 'undefined' && typeof URL !== 'undefined') {
       const blob = new Blob([result.data], { type: result.mimeType });
@@ -322,6 +198,7 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
         setTimeout(() => URL.revokeObjectURL(url), 1000);
       }
     }
+    return true;
   }
 
   async function importReplayFileUnlocked(
@@ -355,7 +232,21 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
     }
 
     const preservedBytes = normalized.bytes.slice();
-    const rawHash = format === 'raw' ? tryReadRawReplayInputHash(preservedBytes) : null;
+    let rawHash: string | null = null;
+    if (format === 'raw') {
+      rawHash = tryReadRawReplayInputHash(preservedBytes);
+    } else {
+      try {
+        const decompressed = await decompressGzipBounded(
+          preservedBytes,
+          FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
+        );
+        rawHash = tryReadRawReplayInputHash(decompressed);
+      } catch {
+        rawHash = null;
+      }
+      assertActiveOperation(opIoEpoch, preHostEpoch);
+    }
 
     const targetEpisodeEpoch = preHostEpoch !== undefined ? preHostEpoch + 1 : opIoEpoch;
     const decoded = await solver.decodeReplay({
@@ -366,6 +257,9 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
     assertActiveOperation(opIoEpoch, preHostEpoch);
 
     const inputSnapshot = decoded.bundle.tracks[0]?.geometrySnapshot.inputSnapshot ?? null;
+    if (!rawHash) {
+      rawHash = tryComputeValidHash(inputSnapshot);
+    }
     importedContainer = {
       bundleRef: decoded.bundle,
       bytes: preservedBytes,
@@ -447,6 +341,19 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
           ? importedContainer
           : null;
 
+      if (
+        format === 'fs01replay'
+        && isImported
+        && matchedImportedCache === null
+        && activeBundle !== null
+        && activeBundle.tracks.length > 1
+      ) {
+        throw new ProtocolException(
+          'E_REPLAY_INCOMPATIBLE',
+          'Uncached multi-track imported bundle cannot be re-exported as a single-track FS01RPL6 replay container',
+        );
+      }
+
       const canExportImportedFs02Direct =
         format === 'fs01replay'
         && isImported
@@ -469,20 +376,12 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
       try {
         let result: ReplayExportResult;
         if (canExportCsvDirect && focusTrack) {
-          const data = formatTelemetryCsvFromWords(focusTrack.telemetryF64, focusTrack.sampleCount);
+          const data = formatTelemetrySeriesCsv(focusTrack.telemetryF64, focusTrack.sampleCount);
           const committedInput =
             focusTrack.geometrySnapshot.inputSnapshot
             ?? host.getCommittedFocusInput?.()
             ?? null;
-          let inputHash = matchedImportedCache?.inputHash ?? null;
-          if (!inputHash && committedInput && host.computeInputHash) {
-            try {
-              const computed = host.computeInputHash(committedInput);
-              inputHash = /^[0-9a-f]{64}$/.test(computed) ? computed : null;
-            } catch {
-              inputHash = null;
-            }
-          }
+          const inputHash = matchedImportedCache?.inputHash ?? tryComputeValidHash(committedInput);
           result = {
             format: 'csv',
             compression: 'none',
@@ -498,18 +397,43 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
           let inputHash = matchedImportedCache.inputHash;
           if (compression === 'gzip') {
             if (matchedImportedCache.format === 'gzip') {
+              if (!inputHash) {
+                try {
+                  const decompressed = await decompressGzipBounded(
+                    matchedImportedCache.bytes,
+                    FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
+                  );
+                  inputHash = tryReadRawReplayInputHash(decompressed);
+                } catch {
+                  inputHash = null;
+                }
+              }
               outData = toOwnedArrayBuffer(matchedImportedCache.bytes);
             } else {
-              outData = await compressGzipDeterministic(matchedImportedCache.bytes);
+              assertReplayWithinUncompressedLimit(matchedImportedCache.bytes);
+              outData = await compressDeterministicGzip(matchedImportedCache.bytes);
             }
           } else {
             if (matchedImportedCache.format === 'raw') {
               outData = toOwnedArrayBuffer(matchedImportedCache.bytes);
             } else {
-              const rawBytes = await decompressGzipLimited(matchedImportedCache.bytes);
+              const rawBytes = await decompressGzipBounded(
+                matchedImportedCache.bytes,
+                FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
+              );
               inputHash = inputHash ?? tryReadRawReplayInputHash(rawBytes);
               outData = toOwnedArrayBuffer(rawBytes);
             }
+          }
+          if (!inputHash) {
+            const committedInput =
+              focusTrack.geometrySnapshot.inputSnapshot
+              ?? host.getCommittedFocusInput?.()
+              ?? null;
+            inputHash = tryComputeValidHash(committedInput);
+          }
+          if (inputHash && !matchedImportedCache.inputHash) {
+            matchedImportedCache.inputHash = inputHash;
           }
           assertActiveOperation(opIoEpoch, preHostEpoch);
           result = {
@@ -527,16 +451,7 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
             focusTrack.geometrySnapshot.inputSnapshot
             ?? host.getCommittedFocusInput?.()
             ?? host.getPhysicsInput();
-          let inputHash = '0'.repeat(64);
-          if (host.computeInputHash) {
-            try {
-              const computed = host.computeInputHash(committedInput);
-              if (/^[0-9a-f]{64}$/.test(computed)) {
-                inputHash = computed;
-              }
-            } catch {
-            }
-          }
+          const inputHash = tryComputeValidHash(committedInput) ?? '0'.repeat(64);
           const fs02Copy = new Uint8Array(activeBundle.byteLength);
           fs02Copy.set(
             new Uint8Array(activeBundle.buffer, activeBundle.byteOffset, activeBundle.byteLength),
@@ -563,8 +478,9 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
             summary: focusTrack.summary,
           };
           const rawContainer = new Uint8Array(encodeReplayContainer(header, fs02Copy.buffer));
+          assertReplayWithinUncompressedLimit(rawContainer);
           const outData = compression === 'gzip'
-            ? await compressGzipDeterministic(rawContainer)
+            ? await compressDeterministicGzip(rawContainer)
             : toOwnedArrayBuffer(rawContainer);
           assertActiveOperation(opIoEpoch, preHostEpoch);
           result = {
@@ -594,8 +510,8 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
           assertActiveOperation(opIoEpoch, preHostEpoch);
         }
 
-        await saveResultToDisk(result, download);
-        if (!disposed && opIoEpoch === ioEpoch) {
+        const saved = await saveResultToDisk(result, download);
+        if (saved && !disposed && opIoEpoch === ioEpoch) {
           host.showToast(`已导出 ${result.suggestedFileName}`, 2400);
         }
         return result;
@@ -655,14 +571,24 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
       }
     },
 
-    returnToLive(): void {
+    returnToLive(): TExit {
       importedContainer = null;
-      host.onExitImported();
+      return host.onExitImported();
     },
 
-    cloneToEditable(): void {
-      importedContainer = null;
-      host.onCloneImportedToEditable();
+    cloneToEditable(): TClone {
+      const result = host.onCloneImportedToEditable();
+      const stillImported = host.getSourceKind
+        ? host.getSourceKind() === 'imported-file'
+        : host.getActiveBundle()?.sourceKind === 'imported-file';
+      if (!stillImported || result !== null) {
+        importedContainer = null;
+      }
+      return result;
+    },
+
+    getImportedContainerByteLength(): number {
+      return importedContainer?.bytes.byteLength ?? 0;
     },
 
     dispose(): void {

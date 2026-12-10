@@ -1,6 +1,6 @@
 import { For, Show, createMemo, onCleanup, onMount } from 'solid-js';
 import type { NumericSetupPath } from '@fs01/protocol';
-import type { CarpetColormapId, CarpetMetricId } from '../../domain/ports/viewport';
+import type { CarpetCellStatus, CarpetColormapId, CarpetMetricId } from '../../domain/ports/viewport';
 import {
   SWEEP_MANEUVER_BY_ID,
   type SweepGridPreset,
@@ -8,7 +8,12 @@ import {
 } from '../../domain/sweep/catalog';
 import { needsSweepForwardSpeedWarning } from '../../domain/rules';
 import { usePhysics, useSweep, useWorkstation } from '../../domain/workstation';
-import { parseNumericInputText } from './NumericScrubber';
+import {
+  commitNumericInputElement,
+  formatPlainNumericValue,
+  handleNumericInputElementKeyDown,
+  type NumericInputElementLike,
+} from '../hooks/numeric-input-sync';
 
 const VIRIDIS_STOPS: readonly (readonly [number, number, number])[] = Object.freeze([
   [68, 1, 84],
@@ -52,33 +57,75 @@ function fmtNum(val: number | null | undefined, digits = 2): string {
   return val.toFixed(digits);
 }
 
+export function isFailedSweepCellStatus(status: CarpetCellStatus | undefined): boolean {
+  return status !== undefined && status !== 'ok';
+}
+
+export function describeSweepCellStatus(status: CarpetCellStatus | undefined): {
+  readonly badge: string;
+  readonly detail: string;
+} | null {
+  switch (status) {
+    case 'trim':
+      return {
+        badge: '配平失败',
+        detail: '该参数组合无法完成稳态配平或超出可行域，禁止应用到实验台',
+      };
+    case 'numerics':
+      return {
+        badge: '数值发散',
+        detail: '该参数组合仿真出现数值发散或非有限状态，禁止应用到实验台',
+      };
+    case 'invalid':
+      return {
+        badge: '参数不可行',
+        detail: '该参数组合违反物理几何或可行域约束，禁止应用到实验台',
+      };
+    case 'cancelled':
+      return {
+        badge: '已取消',
+        detail: '该格点在扫掠完成前被取消，无法应用到实验台',
+      };
+    case 'pending':
+      return {
+        badge: '未计算',
+        detail: '该格点尚未完成计算，无法应用到实验台',
+      };
+    case 'internal':
+      return {
+        badge: '内部异常',
+        detail: '该格点求解触发内部异常，禁止应用到实验台',
+      };
+    default:
+      return null;
+  }
+}
+
 export function commitSweepRangeInput(
-  input: Pick<HTMLInputElement, 'value'>,
-  currentValue: number,
+  input: NumericInputElementLike,
+  currentValue: number | (() => number),
   apply: (next: number) => void,
 ): boolean {
-  const parsed = parseNumericInputText(input.value);
-  if (parsed === null) {
-    input.value = String(currentValue);
-    return false;
-  }
-  apply(parsed);
-  return true;
+  const getValue = typeof currentValue === 'function' ? currentValue : () => currentValue;
+  return commitNumericInputElement({
+    input,
+    getValue,
+    apply,
+    formatValue: formatPlainNumericValue,
+  });
 }
 
 export function handleSweepRangeKeyDown(
-  e: KeyboardEvent & { currentTarget: Pick<HTMLInputElement, 'value'> },
-  currentValue: number,
+  e: KeyboardEvent & { currentTarget: NumericInputElementLike },
+  currentValue: number | (() => number),
+  apply?: (next: number) => void,
 ): void {
-  if (e.key === 'ArrowUp' || e.key === 'ArrowDown' || e.key === 'Enter') {
-    if (parseNumericInputText(e.currentTarget.value) === null) {
-      e.preventDefault();
-      e.currentTarget.value = String(currentValue);
-    }
-  } else if (e.key === 'Escape') {
-    e.preventDefault();
-    e.currentTarget.value = String(currentValue);
-  }
+  const getValue = typeof currentValue === 'function' ? currentValue : () => currentValue;
+  handleNumericInputElementKeyDown(e, {
+    getValue,
+    ...(apply ? { apply } : {}),
+    formatValue: formatPlainNumericValue,
+  });
 }
 
 export function CarpetSweepWorkspace() {
@@ -100,6 +147,30 @@ export function CarpetSweepWorkspace() {
     () => sw.axesCatalog.find((a) => a.path === sw.yAxisPath()) ?? sw.axesCatalog[1]!,
   );
 
+  const completedMeta = createMemo(() => {
+    if (typeof sw.completedMeta === 'function') {
+      return sw.completedMeta();
+    }
+    const req = typeof sw.getCompletedRequest === 'function' ? sw.getCompletedRequest() : null;
+    if (!req) return null;
+    return {
+      runId: req.runId,
+      xPath: req.axes[0].path,
+      yPath: req.axes[1].path,
+    };
+  });
+
+  const stageXAxisMeta = createMemo(() => {
+    const path = completedMeta()?.xPath;
+    if (!path) return xAxisMeta();
+    return sw.axesCatalog.find((a) => a.path === path) ?? xAxisMeta();
+  });
+  const stageYAxisMeta = createMemo(() => {
+    const path = completedMeta()?.yPath;
+    if (!path) return yAxisMeta();
+    return sw.axesCatalog.find((a) => a.path === path) ?? yAxisMeta();
+  });
+
   const activeMetricMeta = createMemo(
     () => sw.metricCatalog[sw.metricId()] ?? sw.metricCatalog.cplvN,
   );
@@ -108,7 +179,10 @@ export function CarpetSweepWorkspace() {
     needsSweepForwardSpeedWarning(activeManeuverMeta(), physics.boundary()),
   );
   const isRunning = () => sw.status() === 'running';
-  const isImportedReadonly = () => physics.sourceKind() === 'imported-file';
+  const isImportedReadonly = () =>
+    typeof store.sourceMode === 'function'
+      ? store.sourceMode() === 'imported-readonly'
+      : physics.sourceKind() === 'imported-file';
 
   const selectedCellInfo = createMemo(() => {
     const sel = sw.selectedCell();
@@ -183,14 +257,14 @@ export function CarpetSweepWorkspace() {
               value={sw.xMin()}
               disabled={isRunning()}
               onChange={(e) => {
-                commitSweepRangeInput(e.currentTarget, sw.xMin(), (v) => sw.setXRange(v, sw.xMax()));
+                commitSweepRangeInput(e.currentTarget, sw.xMin, (v) => sw.setXRange(v, sw.xMax()));
               }}
               onBlur={(e) => {
-                if (parseNumericInputText(e.currentTarget.value) === null) {
-                  e.currentTarget.value = String(sw.xMin());
-                }
+                commitSweepRangeInput(e.currentTarget, sw.xMin, (v) => sw.setXRange(v, sw.xMax()));
               }}
-              onKeyDown={(e) => handleSweepRangeKeyDown(e, sw.xMin())}
+              onKeyDown={(e) => {
+                handleSweepRangeKeyDown(e, sw.xMin, (v) => sw.setXRange(v, sw.xMax()));
+              }}
             />
             <input
               id="sweepXMax"
@@ -203,14 +277,14 @@ export function CarpetSweepWorkspace() {
               value={sw.xMax()}
               disabled={isRunning()}
               onChange={(e) => {
-                commitSweepRangeInput(e.currentTarget, sw.xMax(), (v) => sw.setXRange(sw.xMin(), v));
+                commitSweepRangeInput(e.currentTarget, sw.xMax, (v) => sw.setXRange(sw.xMin(), v));
               }}
               onBlur={(e) => {
-                if (parseNumericInputText(e.currentTarget.value) === null) {
-                  e.currentTarget.value = String(sw.xMax());
-                }
+                commitSweepRangeInput(e.currentTarget, sw.xMax, (v) => sw.setXRange(sw.xMin(), v));
               }}
-              onKeyDown={(e) => handleSweepRangeKeyDown(e, sw.xMax())}
+              onKeyDown={(e) => {
+                handleSweepRangeKeyDown(e, sw.xMax, (v) => sw.setXRange(sw.xMin(), v));
+              }}
             />
           </div>
         </div>
@@ -247,14 +321,14 @@ export function CarpetSweepWorkspace() {
               value={sw.yMin()}
               disabled={isRunning()}
               onChange={(e) => {
-                commitSweepRangeInput(e.currentTarget, sw.yMin(), (v) => sw.setYRange(v, sw.yMax()));
+                commitSweepRangeInput(e.currentTarget, sw.yMin, (v) => sw.setYRange(v, sw.yMax()));
               }}
               onBlur={(e) => {
-                if (parseNumericInputText(e.currentTarget.value) === null) {
-                  e.currentTarget.value = String(sw.yMin());
-                }
+                commitSweepRangeInput(e.currentTarget, sw.yMin, (v) => sw.setYRange(v, sw.yMax()));
               }}
-              onKeyDown={(e) => handleSweepRangeKeyDown(e, sw.yMin())}
+              onKeyDown={(e) => {
+                handleSweepRangeKeyDown(e, sw.yMin, (v) => sw.setYRange(v, sw.yMax()));
+              }}
             />
             <input
               id="sweepYMax"
@@ -267,14 +341,14 @@ export function CarpetSweepWorkspace() {
               value={sw.yMax()}
               disabled={isRunning()}
               onChange={(e) => {
-                commitSweepRangeInput(e.currentTarget, sw.yMax(), (v) => sw.setYRange(sw.yMin(), v));
+                commitSweepRangeInput(e.currentTarget, sw.yMax, (v) => sw.setYRange(sw.yMin(), v));
               }}
               onBlur={(e) => {
-                if (parseNumericInputText(e.currentTarget.value) === null) {
-                  e.currentTarget.value = String(sw.yMax());
-                }
+                commitSweepRangeInput(e.currentTarget, sw.yMax, (v) => sw.setYRange(sw.yMin(), v));
               }}
-              onKeyDown={(e) => handleSweepRangeKeyDown(e, sw.yMax())}
+              onKeyDown={(e) => {
+                handleSweepRangeKeyDown(e, sw.yMax, (v) => sw.setYRange(sw.yMin(), v));
+              }}
             />
           </div>
         </div>
@@ -421,31 +495,45 @@ export function CarpetSweepWorkspace() {
 
       <div class="hm-stage">
         <div class="hm-stage-head">
-          <span style={{ 'font-weight': 600 }}>
-            {xAxisMeta().label} × {yAxisMeta().label} · {activeMetricMeta().label}
+          <span id="sweepStageTitle" style={{ 'font-weight': 600 }}>
+            {stageXAxisMeta().label} × {stageYAxisMeta().label} · {activeMetricMeta().label}
           </span>
           <Show when={selectedCellInfo()}>
-            {(cell) => (
-              <button
-                id="btnSweepApplyCell"
-                type="button"
-                class="btn-primary-sq"
-                disabled={sw.applyingCell() || isImportedReadonly()}
-                aria-disabled={sw.applyingCell() || isImportedReadonly() ? 'true' : undefined}
-                title={
-                  isImportedReadonly()
-                    ? '文件回放只读模式已锁定，请先克隆或退出回放后再应用格参数'
-                    : undefined
+            {(cell) => {
+              const failedInfo = () => describeSweepCellStatus(cell().status);
+              const isFailed = () => isFailedSweepCellStatus(cell().status);
+              const isDisabled = () => sw.applyingCell() || isImportedReadonly() || isFailed();
+              const applyTitle = () => {
+                if (isImportedReadonly()) {
+                  return '文件回放只读模式已锁定，请先克隆或退出回放后再应用格参数';
                 }
-                onClick={() => {
-                  if (!isImportedReadonly()) void sw.applyCell(cell().ix, cell().iy);
-                }}
-              >
-                {sw.applyingCell()
-                  ? '应用中…'
-                  : `应用该格 (${fmtNum(cell().xValue, xAxisMeta().precision)}, ${fmtNum(cell().yValue, yAxisMeta().precision)})`}
-              </button>
-            )}
+                const info = failedInfo();
+                if (info) {
+                  return `${info.badge}：${info.detail}`;
+                }
+                return undefined;
+              };
+              return (
+                <button
+                  id="btnSweepApplyCell"
+                  type="button"
+                  class="btn-primary-sq"
+                  data-cell-status={cell().status ?? 'ok'}
+                  disabled={isDisabled()}
+                  aria-disabled={isDisabled() ? 'true' : undefined}
+                  title={applyTitle()}
+                  onClick={() => {
+                    if (!isDisabled()) void sw.applyCell(cell().ix, cell().iy);
+                  }}
+                >
+                  {sw.applyingCell()
+                    ? '应用中…'
+                    : isFailed()
+                      ? `不可应用 · ${failedInfo()?.badge ?? '失败格点'}`
+                      : `应用该格 (${fmtNum(cell().xValue, stageXAxisMeta().precision)}, ${fmtNum(cell().yValue, stageYAxisMeta().precision)})`}
+                </button>
+              );
+            }}
           </Show>
         </div>
 
@@ -459,15 +547,50 @@ export function CarpetSweepWorkspace() {
               when={activeCell()}
               fallback={<span>悬停或点击热力图网格查看参数组合与指标值</span>}
             >
-              {(cell) => (
-                <span>
-                  X={fmtNum(cell().xValue, xAxisMeta().precision)} {xAxisMeta().unit} · Y=
-                  {fmtNum(cell().yValue, yAxisMeta().precision)} {yAxisMeta().unit} →{' '}
-                  <b style={{ color: 'var(--amber)' }}>
-                    {fmtNum(cell().value, activeMetricMeta().precision)} {activeMetricMeta().unit}
-                  </b>
-                </span>
-              )}
+              {(cell) => {
+                const failedInfo = () => describeSweepCellStatus(cell().status);
+                const isFailed = () => isFailedSweepCellStatus(cell().status);
+                return (
+                  <span
+                    id="sweepActiveCellReadout"
+                    data-cell-status={cell().status ?? 'ok'}
+                    title={failedInfo()?.detail}
+                  >
+                    X={fmtNum(cell().xValue, stageXAxisMeta().precision)} {stageXAxisMeta().unit} · Y=
+                    {fmtNum(cell().yValue, stageYAxisMeta().precision)} {stageYAxisMeta().unit} →{' '}
+                    <Show
+                      when={!isFailed()}
+                      fallback={
+                        <>
+                          <b style={{ color: 'var(--crimson)' }}>
+                            不可行/失败 ({failedInfo()?.badge ?? cell().status})
+                          </b>
+                          <span
+                            class="hm-cell-status-badge"
+                            data-cell-status={cell().status}
+                            title={failedInfo()?.detail}
+                            style={{
+                              color: 'var(--crimson)',
+                              background: 'var(--crimson-dim)',
+                              border: '1px solid var(--crimson-border)',
+                              padding: '1px 5px',
+                              'border-radius': 'var(--radius)',
+                              'margin-left': '6px',
+                              'font-weight': 600,
+                            }}
+                          >
+                            ⚠ {failedInfo()?.badge ?? cell().status}
+                          </span>
+                        </>
+                      }
+                    >
+                      <b style={{ color: 'var(--amber)' }}>
+                        {fmtNum(cell().value, activeMetricMeta().precision)} {activeMetricMeta().unit}
+                      </b>
+                    </Show>
+                  </span>
+                );
+              }}
             </Show>
           </div>
           <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>

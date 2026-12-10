@@ -347,8 +347,9 @@ export function createPlaybackMachine(
 
     const preservedT = clamp(Math.min(cur.cursorTimeS, nextDuration), 0, nextDuration);
     const preservedIdx = timeToSampleIndex(preservedT, count, hz);
+    const wantsPlay = !cur.suspended && (Boolean(bindOptions.autoPlay) || cur.mode === 'playing');
 
-    if (cur.suspended || cur.mode === 'paused') {
+    if (!wantsPlay) {
       commit(
         {
           ...cur,
@@ -365,21 +366,39 @@ export function createPlaybackMachine(
       return;
     }
 
-    if (!cur.loop && preservedT >= nextDuration - END_TIME_EPS) {
-      commit(
-        {
-          ...cur,
-          mode: 'paused',
-          cursorTimeS: nextDuration,
-          cursorSampleIndex: Math.max(0, count - 1),
-          durationS: nextDuration,
-          activeExcitationDurationS: nextActive,
-          focusTrackId: nextFocus,
-        },
-        count,
-        hz,
-      );
-      return;
+    if (preservedT >= nextDuration - END_TIME_EPS) {
+      if (bindOptions.autoPlay) {
+        commit(
+          {
+            ...cur,
+            mode: 'playing',
+            cursorTimeS: 0,
+            cursorSampleIndex: 0,
+            durationS: nextDuration,
+            activeExcitationDurationS: nextActive,
+            focusTrackId: nextFocus,
+          },
+          count,
+          hz,
+        );
+        return;
+      }
+      if (!cur.loop) {
+        commit(
+          {
+            ...cur,
+            mode: 'paused',
+            cursorTimeS: nextDuration,
+            cursorSampleIndex: Math.max(0, count - 1),
+            durationS: nextDuration,
+            activeExcitationDurationS: nextActive,
+            focusTrackId: nextFocus,
+          },
+          count,
+          hz,
+        );
+        return;
+      }
     }
 
     commit(

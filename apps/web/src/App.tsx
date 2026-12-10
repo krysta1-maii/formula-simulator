@@ -2,6 +2,7 @@ import { Show, onCleanup, onMount } from 'solid-js';
 import { STANDARD_CAMERA_ANCHOR_IDS } from '@fs01/protocol';
 import {
   WorkstationContext,
+  resolveStorePermissions,
   type WorkstationStore,
 } from './domain/workstation';
 import { createWorkstationStore } from './app/composition/workstation';
@@ -88,8 +89,10 @@ export default function App(props: AppProps = {}) {
       if (isEditableTarget(event.target)) return;
       if (event.ctrlKey || event.metaKey) return;
 
+      const permissions = resolveStorePermissions(store);
+
       if (event.altKey) {
-        if (store.workspaceMode() === 'rig' && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
+        if (permissions.canUseRigShortcuts && (event.key === 'ArrowLeft' || event.key === 'ArrowRight')) {
           if (event.target instanceof HTMLElement && event.target.closest('[role="separator"], [role="slider"]')) {
             return;
           }
@@ -110,7 +113,7 @@ export default function App(props: AppProps = {}) {
         event.preventDefault();
         return;
       }
-      if (store.workspaceMode() !== 'rig') return;
+      if (!permissions.canUseRigShortcuts) return;
 
       if (event.key === ' ' || event.code === 'Space') {
         if (
@@ -195,46 +198,53 @@ export default function App(props: AppProps = {}) {
       >
         <TopInstrumentBar />
 
-        <Show
-          when={store.workspaceMode() === 'rig'}
-          fallback={<CarpetSweepWorkspace />}
+        <main
+          id="mainWorkspace"
+          class="main-workspace"
+          ref={mainWorkspaceEl}
+          hidden={store.workspaceMode() !== 'rig'}
+          inert={store.workspaceMode() !== 'rig'}
+          aria-hidden={store.workspaceMode() !== 'rig' ? 'true' : undefined}
+          style={store.workspaceMode() === 'rig' ? undefined : { display: 'none' }}
         >
-          <main id="mainWorkspace" class="main-workspace" ref={mainWorkspaceEl}>
-            <section class="left-column" ref={leftColumnEl}>
-              <RigStagePane />
-              <PaneSplitter
-                id="splitterStageBench"
-                direction="row"
-                label="3D 台架与调校工作台高度分割线"
-                hint="拖动调整 3D 台架 / 调校与激励工作台 的高度比例 · 方向键微调 · 双击恢复默认"
-                value={split.stageRowPct()}
-                min={PANE_SPLIT_STAGE_ROW_RANGE[0]}
-                max={PANE_SPLIT_STAGE_ROW_RANGE[1]}
-                defaultValue={PANE_SPLIT_STAGE_ROW_DEFAULT}
-                controls="rigStagePane bottomLeftBench"
-                containerRef={() => leftColumnEl}
-                onChange={split.setStageRowPct}
-              />
-              <BottomLeftBench />
-            </section>
+          <section class="left-column" ref={leftColumnEl}>
+            <RigStagePane />
             <PaneSplitter
-              id="splitterLeftOsc"
-              direction="column"
-              label="3D 与调校工作台列、示波器列宽度分割线"
-              hint="拖动调整 3D + 调校工作台 / 示波器 的宽度比例 · 方向键微调 · 双击恢复默认"
-              value={split.leftColumnPct()}
-              min={PANE_SPLIT_LEFT_COLUMN_RANGE[0]}
-              max={PANE_SPLIT_LEFT_COLUMN_RANGE[1]}
-              defaultValue={PANE_SPLIT_LEFT_COLUMN_DEFAULT}
-              controls="rigStagePane bottomLeftBench rightOscilloscopeColumn"
-              containerRef={() => mainWorkspaceEl}
-              onChange={split.setLeftColumnPct}
+              id="splitterStageBench"
+              direction="row"
+              label="3D 台架与调校工作台高度分割线"
+              hint="拖动调整 3D 台架 / 调校与激励工作台 的高度比例 · 方向键微调 · 双击恢复默认"
+              value={split.stageRowPct()}
+              min={PANE_SPLIT_STAGE_ROW_RANGE[0]}
+              max={PANE_SPLIT_STAGE_ROW_RANGE[1]}
+              defaultValue={PANE_SPLIT_STAGE_ROW_DEFAULT}
+              controls="rigStagePane bottomLeftBench"
+              containerRef={() => leftColumnEl}
+              onChange={split.setStageRowPct}
             />
-            <RightOscilloscopeColumn
-              stateSpaceCollapsed={split.stateSpaceCollapsed()}
-              onStateSpaceCollapsedChange={split.setStateSpaceCollapsed}
-            />
-          </main>
+            <BottomLeftBench />
+          </section>
+          <PaneSplitter
+            id="splitterLeftOsc"
+            direction="column"
+            label="3D 与调校工作台列、示波器列宽度分割线"
+            hint="拖动调整 3D + 调校工作台 / 示波器 的宽度比例 · 方向键微调 · 双击恢复默认"
+            value={split.leftColumnPct()}
+            min={PANE_SPLIT_LEFT_COLUMN_RANGE[0]}
+            max={PANE_SPLIT_LEFT_COLUMN_RANGE[1]}
+            defaultValue={PANE_SPLIT_LEFT_COLUMN_DEFAULT}
+            controls="rigStagePane bottomLeftBench rightOscilloscopeColumn"
+            containerRef={() => mainWorkspaceEl}
+            onChange={split.setLeftColumnPct}
+          />
+          <RightOscilloscopeColumn
+            stateSpaceCollapsed={split.stateSpaceCollapsed()}
+            onStateSpaceCollapsedChange={split.setStateSpaceCollapsed}
+          />
+        </main>
+
+        <Show when={store.workspaceMode() === 'sweep'}>
+          <CarpetSweepWorkspace />
         </Show>
 
         <GraphicsSettingsModal />

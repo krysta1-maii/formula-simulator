@@ -476,10 +476,6 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     await vi.waitFor(() => expect(store.physics.tracks().length).toBe(2));
     store.playback.setFocusTrack(presetB.id);
 
-    allowFeasible = false;
-    store.physics.patchSetup({ aeroLevel: 12 });
-    expect(store.physics.suspended()).toBe(true);
-
     posterTexts.length = 0;
     await store.exportPoster({ download: false });
     const joinedPoster = posterTexts.join(' | ');
@@ -496,6 +492,19 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     const csvLive = await store.oscilloscopeStack.exportReplayFile('csv', 'none', false);
     const csvText = new TextDecoder().decode(csvLive.data);
     expect(csvText).toContain(',2000,');
+    expect(exportReplaySpy).toHaveBeenCalledTimes(1);
+
+    allowFeasible = false;
+    store.physics.patchSetup({ aeroLevel: 12 });
+    expect(store.physics.suspended()).toBe(true);
+    expect(store.sourceMode?.()).toBe('live-suspended');
+    expect(await store.exportPoster({ download: false })).toBeNull();
+    await expect(
+      store.oscilloscopeStack.exportReplayFile('fs01replay', 'none', false),
+    ).rejects.toMatchObject({ code: 'E_INFEASIBLE' });
+    await expect(
+      store.oscilloscopeStack.exportReplayFile('csv', 'none', false),
+    ).rejects.toMatchObject({ code: 'E_INFEASIBLE' });
     expect(exportReplaySpy).toHaveBeenCalledTimes(1);
 
     allowFeasible = true;

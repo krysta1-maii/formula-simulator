@@ -6,7 +6,14 @@ import {
   type OscilloscopeSeries,
   type TelemetrySampleView,
 } from './series';
-import { SUSPENDED_OVERLAY_STYLE } from './palette';
+import {
+  FRICTION_CORNER_KEYS,
+  FRICTION_STATE_COLORS,
+  FRICTION_STATE_LABELS,
+  SUSPENDED_OVERLAY_STYLE,
+  type FrictionCornerKey,
+  type FrictionTireState,
+} from './paletteConstants';
 import {
   GpuTimerTracker,
   TimingWindow,
@@ -21,27 +28,13 @@ import {
   resolveCanvasResizeMetrics,
 } from './canvasViewport';
 
-export type FrictionTireState = 'NORMAL' | 'SLIDE' | 'LOCK' | 'SPIN' | 'AIR';
-export type FrictionCornerKey = 'FL' | 'FR' | 'RL' | 'RR';
-
-export const FRICTION_CORNER_KEYS: readonly [FrictionCornerKey, FrictionCornerKey, FrictionCornerKey, FrictionCornerKey] =
-  Object.freeze(['FL', 'FR', 'RL', 'RR'] as const);
-
-export const FRICTION_STATE_COLORS: Readonly<Record<FrictionTireState, string>> = Object.freeze({
-  NORMAL: '#45d9c8',
-  SLIDE: '#ffbe5c',
-  LOCK: '#ff5a52',
-  SPIN: '#ff865d',
-  AIR: '#667589',
-});
-
-export const FRICTION_STATE_LABELS: Readonly<Record<FrictionTireState, string>> = Object.freeze({
-  NORMAL: 'GRIP',
-  SLIDE: 'SLIDE 极限',
-  LOCK: 'LOCK 抱死',
-  SPIN: 'SPIN 空转',
-  AIR: 'AIR 腾空',
-});
+export {
+  FRICTION_CORNER_KEYS,
+  FRICTION_STATE_COLORS,
+  FRICTION_STATE_LABELS,
+  type FrictionCornerKey,
+  type FrictionTireState,
+};
 
 const STATE_RGBA: Readonly<Record<FrictionTireState, readonly [number, number, number, number]>> = Object.freeze({
   NORMAL: [0x45 / 255, 0xd9 / 255, 0xc8 / 255, 1.0],

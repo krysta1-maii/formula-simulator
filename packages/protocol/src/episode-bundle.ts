@@ -7,6 +7,32 @@ import type {
   StepHz,
   TrimResult,
 } from './backend';
+import {
+  CORNER_KEYS,
+  EPISODE_BUNDLE_ALIGNMENT_BYTES,
+  EPISODE_BUNDLE_FLAGS_MASK,
+  EPISODE_BUNDLE_FLAG_DYNAMIC,
+  EPISODE_BUNDLE_FLAG_IMPORTED_FILE,
+  EPISODE_BUNDLE_HEADER_BYTES,
+  EPISODE_BUNDLE_MAGIC,
+  EPISODE_BUNDLE_MAGIC_BYTES,
+  EPISODE_BUNDLE_MAGIC_U32,
+  EPISODE_BUNDLE_MAX_SAMPLES,
+  EPISODE_BUNDLE_MAX_TRACKS,
+  EPISODE_BUNDLE_SAMPLE_HZ,
+  EPISODE_BUNDLE_VERSION,
+  EPISODE_MODES,
+  EPISODE_SOURCE_KINDS,
+  EPISODE_STATUSES,
+  EPISODE_TERMINATION_KINDS,
+  FS01_REPLAY_CONTRACT_ID,
+  FS01_REPLAY_FORMAT_MAJOR,
+  FS01_REPLAY_FORMAT_MINOR,
+  FS01_REPLAY_HEADER_PREFIX_BYTES,
+  assertEpisodeFinite as assertFinite,
+  assertEpisodeRecord as assertRecord,
+  assertTrackGeometrySnapshotFields,
+} from './episode-bundle-constants';
 import { ProtocolException } from './errors';
 import type { ExcitationFunctionsV1 } from './excitation';
 import {
@@ -16,9 +42,7 @@ import {
 } from './frame-layout';
 import { FS01_REPLAY_MAGIC_BYTES } from './messages';
 import {
-  ACTUATION_MODES,
   INBOARD_CARTRIDGE_TEMPLATES,
-  TIRE_COMPOUNDS,
   applyQuatToVec3,
   deriveAxleAssemblyPose,
   solveNominalRockerAngle,
@@ -33,24 +57,29 @@ import {
 } from './schema';
 import { validatePhysicsInput } from './validation';
 
-export const EPISODE_BUNDLE_MAGIC = 'FS02' as const;
-export const EPISODE_BUNDLE_MAGIC_BYTES = Object.freeze([0x46, 0x53, 0x30, 0x32] as const);
-export const EPISODE_BUNDLE_MAGIC_U32 = 0x32305346 as const;
-export const EPISODE_BUNDLE_VERSION = 2 as const;
-export const EPISODE_BUNDLE_HEADER_BYTES = 48 as const;
-export const EPISODE_BUNDLE_ALIGNMENT_BYTES = F64_BYTES;
-export const EPISODE_BUNDLE_MAX_TRACKS = 4 as const;
-export const EPISODE_BUNDLE_MAX_SAMPLES = 6001 as const;
-export const EPISODE_BUNDLE_SAMPLE_HZ = 100 as const;
-
-export const EPISODE_BUNDLE_FLAG_DYNAMIC = 1 as const;
-export const EPISODE_BUNDLE_FLAG_IMPORTED_FILE = 2 as const;
-export const EPISODE_BUNDLE_FLAGS_MASK = 0x3 as const;
-
-export const FS01_REPLAY_FORMAT_MAJOR = 2 as const;
-export const FS01_REPLAY_FORMAT_MINOR = 0 as const;
-export const FS01_REPLAY_CONTRACT_ID = 'fs01.contracts.v0.11' as const;
-export const FS01_REPLAY_HEADER_PREFIX_BYTES = 16 as const;
+export {
+  CORNER_KEYS,
+  EPISODE_BUNDLE_ALIGNMENT_BYTES,
+  EPISODE_BUNDLE_FLAGS_MASK,
+  EPISODE_BUNDLE_FLAG_DYNAMIC,
+  EPISODE_BUNDLE_FLAG_IMPORTED_FILE,
+  EPISODE_BUNDLE_HEADER_BYTES,
+  EPISODE_BUNDLE_MAGIC,
+  EPISODE_BUNDLE_MAGIC_BYTES,
+  EPISODE_BUNDLE_MAGIC_U32,
+  EPISODE_BUNDLE_MAX_SAMPLES,
+  EPISODE_BUNDLE_MAX_TRACKS,
+  EPISODE_BUNDLE_SAMPLE_HZ,
+  EPISODE_BUNDLE_VERSION,
+  EPISODE_MODES,
+  EPISODE_SOURCE_KINDS,
+  EPISODE_STATUSES,
+  EPISODE_TERMINATION_KINDS,
+  FS01_REPLAY_CONTRACT_ID,
+  FS01_REPLAY_FORMAT_MAJOR,
+  FS01_REPLAY_FORMAT_MINOR,
+  FS01_REPLAY_HEADER_PREFIX_BYTES,
+};
 
 export type EpisodeMode = 'steady_trim' | 'dynamic';
 export type EpisodeSourceKind = 'live-experiment' | 'imported-file';
@@ -66,41 +95,6 @@ export type EpisodeTerminationKind =
   | 'diverged';
 
 export type CornerKey = 'FL' | 'FR' | 'RL' | 'RR';
-
-export const EPISODE_MODES = Object.freeze([
-  'steady_trim',
-  'dynamic',
-] as const satisfies readonly EpisodeMode[]);
-
-export const EPISODE_SOURCE_KINDS = Object.freeze([
-  'live-experiment',
-  'imported-file',
-] as const satisfies readonly EpisodeSourceKind[]);
-
-export const EPISODE_STATUSES = Object.freeze([
-  'ready',
-  'solving',
-  'infeasible',
-  'partial_diverged',
-  'error',
-] as const satisfies readonly EpisodeStatus[]);
-
-export const EPISODE_TERMINATION_KINDS = Object.freeze([
-  'steady_point',
-  'settled',
-  'stopped_and_settled',
-  'departed_cutoff',
-  'unsettled_tail_cap',
-  'global_time_cap',
-  'diverged',
-] as const satisfies readonly EpisodeTerminationKind[]);
-
-export const CORNER_KEYS = Object.freeze([
-  'FL',
-  'FR',
-  'RL',
-  'RR',
-] as const satisfies readonly CornerKey[]);
 
 export interface CompiledChassisDimsV1 {
   wheelbase: number;
@@ -577,8 +571,6 @@ const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
 
-const VALID_TIRE_COMPOUNDS = new Set<string>(TIRE_COMPOUNDS);
-const VALID_ACTUATION_MODES = new Set<string>(ACTUATION_MODES);
 const VALID_TERMINATION_KINDS = new Set<string>(EPISODE_TERMINATION_KINDS);
 
 function alignUp8(byteLength: number): number {
@@ -587,61 +579,6 @@ function alignUp8(byteLength: number): number {
 
 function isDetachedBuffer(buffer: ArrayBufferLike): boolean {
   return 'detached' in buffer && Boolean((buffer as ArrayBuffer & { detached?: boolean }).detached);
-}
-
-function assertRecord(
-  value: unknown,
-  path: string,
-  code: 'E_BAD_MESSAGE' | 'E_REPLAY_INCOMPATIBLE' = 'E_BAD_MESSAGE',
-): Record<string, unknown> {
-  if (typeof value !== 'object' || value === null || Array.isArray(value)) {
-    throw new ProtocolException(code, `Invalid ${path}: object required`, {
-      details: { path },
-    });
-  }
-  for (const key of ['__proto__', 'constructor', 'prototype']) {
-    if (Object.prototype.hasOwnProperty.call(value, key)) {
-      throw new ProtocolException(code, `Invalid ${path}: forbidden key ${key}`, {
-        details: { path },
-      });
-    }
-  }
-  return value as Record<string, unknown>;
-}
-
-function assertFinite(value: unknown, path: string, min?: number): number {
-  if (typeof value !== 'number' || !Number.isFinite(value)) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: finite number required`, {
-      details: { path },
-    });
-  }
-  if (min !== undefined && value < min) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: value must be >= ${min}`, {
-      details: { path },
-    });
-  }
-  return value;
-}
-
-function assertPositiveFinite(value: unknown, path: string): number {
-  if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: positive finite number required`, {
-      details: { path },
-    });
-  }
-  return value;
-}
-
-function assertVec3(value: unknown, path: string): Vec3Tuple {
-  if (!Array.isArray(value) || value.length !== 3) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}: 3-element numeric tuple required`, {
-      details: { path },
-    });
-  }
-  assertFinite(value[0], `${path}[0]`);
-  assertFinite(value[1], `${path}[1]`);
-  assertFinite(value[2], `${path}[2]`);
-  return value as Vec3Tuple;
 }
 
 function assertSafeNonNegInt(value: unknown, path: string, max?: number): number {
@@ -681,126 +618,7 @@ function assertTerminationKind(value: unknown, path: string): EpisodeTermination
 }
 
 export function assertTrackGeometrySnapshotStruct(value: unknown, path: string): TrackGeometrySnapshot {
-  const rec = assertRecord(value, path);
-  const dims = assertRecord(rec.dims, `${path}.dims`);
-  assertPositiveFinite(dims.wheelbase, `${path}.dims.wheelbase`);
-  assertPositiveFinite(dims.trackFront, `${path}.dims.trackFront`);
-  assertPositiveFinite(dims.trackRear, `${path}.dims.trackRear`);
-  assertFinite(dims.frontAxleX, `${path}.dims.frontAxleX`);
-  assertFinite(dims.rearAxleX, `${path}.dims.rearAxleX`);
-  assertPositiveFinite(dims.wheelRadius, `${path}.dims.wheelRadius`);
-  assertPositiveFinite(dims.tireWidthF, `${path}.dims.tireWidthF`);
-  assertPositiveFinite(dims.tireWidthR, `${path}.dims.tireWidthR`);
-
-  if (!Array.isArray(rec.corners) || rec.corners.length !== 4) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}.corners: exact 4-corner tuple required`, {
-      details: { path: `${path}.corners` },
-    });
-  }
-  for (let i = 0; i < 4; i += 1) {
-    const cPath = `${path}.corners[${i}]`;
-    const c = assertRecord(rec.corners[i], cPath);
-    if (c.key !== CORNER_KEYS[i]) {
-      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${cPath}.key: expected ${CORNER_KEYS[i]}`, {
-        details: { path: `${cPath}.key` },
-      });
-    }
-    if (typeof c.front !== 'boolean') {
-      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${cPath}.front: boolean required`, {
-        details: { path: `${cPath}.front` },
-      });
-    }
-    if (c.zSign !== -1 && c.zSign !== 1) {
-      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${cPath}.zSign: -1 or 1 required`, {
-        details: { path: `${cPath}.zSign` },
-      });
-    }
-    for (const vecField of [
-      'lowerFrontInner',
-      'lowerRearInner',
-      'upperFrontInner',
-      'upperRearInner',
-      'tieRodInner',
-      'rockerPivot',
-      'damperInner',
-      'diffInner',
-      'lowerBallJoint',
-      'upperBallJoint',
-      'tieRodBallJoint',
-      'rodOuterMount',
-      'driveOuterMount',
-      'rockerPushArm',
-      'rockerDamperArm',
-      'rockerArbArm',
-      'restHubCenter',
-    ] as const) {
-      assertVec3(c[vecField], `${cPath}.${vecField}`);
-    }
-    assertFinite(c.rockerBaseAngleRad, `${cPath}.rockerBaseAngleRad`);
-    assertFinite(c.rockerGainRadPerM, `${cPath}.rockerGainRadPerM`);
-    assertFinite(c.staticCamberRad, `${cPath}.staticCamberRad`);
-    assertFinite(c.staticToeRad, `${cPath}.staticToeRad`);
-    assertPositiveFinite(c.rodLength, `${cPath}.rodLength`);
-    assertPositiveFinite(c.tieRodLength, `${cPath}.tieRodLength`);
-  }
-
-  if (!Array.isArray(rec.cartridges) || rec.cartridges.length !== 2) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}.cartridges: exact [front, rear] tuple required`, {
-      details: { path: `${path}.cartridges` },
-    });
-  }
-  const expectedAxles = ['front', 'rear'] as const;
-  for (let i = 0; i < 2; i += 1) {
-    const kPath = `${path}.cartridges[${i}]`;
-    const k = assertRecord(rec.cartridges[i], kPath);
-    if (k.axle !== expectedAxles[i]) {
-      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${kPath}.axle: expected ${expectedAxles[i]}`, {
-        details: { path: `${kPath}.axle` },
-      });
-    }
-    if (typeof k.actuationMode !== 'string' || !VALID_ACTUATION_MODES.has(k.actuationMode)) {
-      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${kPath}.actuationMode`, {
-        details: { path: `${kPath}.actuationMode` },
-      });
-    }
-    assertVec3(k.boxCenter, `${kPath}.boxCenter`);
-    assertFinite(k.boxHalfWidthZ, `${kPath}.boxHalfWidthZ`, 0);
-    assertVec3(k.arbBarCenter, `${kPath}.arbBarCenter`);
-    assertFinite(k.arbArmZ, `${kPath}.arbArmZ`, 0);
-    assertPositiveFinite(k.arbArmLength, `${kPath}.arbArmLength`);
-    assertPositiveFinite(k.arbPlanarLinkLength, `${kPath}.arbPlanarLinkLength`);
-    assertFinite(k.arbLinkZSpan, `${kPath}.arbLinkZSpan`, 0);
-    assertVec3(k.damperMidpointLeft, `${kPath}.damperMidpointLeft`);
-    assertVec3(k.damperMidpointRight, `${kPath}.damperMidpointRight`);
-  }
-
-  const setup = assertRecord(rec.setup, `${path}.setup`);
-  assertFinite(setup.fuelMass, `${path}.setup.fuelMass`, 0);
-  assertFinite(setup.frontWeightPct, `${path}.setup.frontWeightPct`);
-  assertFinite(setup.cgHeight, `${path}.setup.cgHeight`);
-  assertFinite(setup.cgLateral, `${path}.setup.cgLateral`);
-  assertFinite(setup.arbRateF, `${path}.setup.arbRateF`, 0);
-  assertFinite(setup.arbRateR, `${path}.setup.arbRateR`, 0);
-  if (typeof setup.tireCompound !== 'string' || !VALID_TIRE_COMPOUNDS.has(setup.tireCompound)) {
-    throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${path}.setup.tireCompound`, {
-      details: { path: `${path}.setup.tireCompound` },
-    });
-  }
-  assertFinite(setup.aeroLevel, `${path}.setup.aeroLevel`);
-  assertFinite(setup.aeroBalance, `${path}.setup.aeroBalance`);
-
-  assertFinite(rec.slopeDeg, `${path}.slopeDeg`);
-  assertFinite(rec.bankDeg, `${path}.bankDeg`);
-
-  if (rec.inputSnapshot !== undefined && rec.inputSnapshot !== null) {
-    const snap = assertRecord(rec.inputSnapshot, `${path}.inputSnapshot`);
-    assertRecord(snap.vehicle, `${path}.inputSnapshot.vehicle`);
-    assertRecord(snap.setup, `${path}.inputSnapshot.setup`);
-    assertRecord(snap.boundary, `${path}.inputSnapshot.boundary`);
-    if (snap.excitation !== null && snap.excitation !== undefined) {
-      assertRecord(snap.excitation, `${path}.inputSnapshot.excitation`);
-    }
-  }
+  assertTrackGeometrySnapshotFields(value, path);
   return value as TrackGeometrySnapshot;
 }
 

@@ -14,13 +14,16 @@ import {
   getExcitationTargetBaseline,
   getExcitationTargetYRange,
 } from '../../domain/machines';
+import { isEffectivelyZeroSpeedKph } from '../../domain/rules';
 import {
   evaluatePiecewiseCurve,
   isCornerEditableForDispatch,
   moveCurveKeyframe,
   resolveEditableCornerForDispatch,
+  resolveStorePermissions,
   useExcitationTabs,
   usePhysics,
+  useWorkstation,
   type CurveTargetRef,
   type ExcitationDimensionId,
 } from '../../domain/workstation';
@@ -236,6 +239,7 @@ export function createFanCurveDragController(
 }
 
 export function FanCurveEditor(props: FanCurveEditorProps) {
+  const store = useWorkstation();
   const exc = useExcitationTabs();
   const physics = usePhysics();
 
@@ -312,6 +316,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     const measure = () => {
       if (!wrapRef) return;
       const rect = wrapRef.getBoundingClientRect();
+      if (rect.width <= 0 || rect.height <= 0) return;
       const w = Math.max(200, Math.round(rect.width));
       const h = Math.max(110, Math.round(rect.height));
       setSvgSize((prev) => (prev.w === w && prev.h === h ? prev : { w, h }));
@@ -329,7 +334,8 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
   const plotW = () => Math.max(60, vbW() - PAD_L - PAD_R);
   const plotH = () => Math.max(40, vbH() - PAD_T - PAD_B);
 
-  const isReadonly = () => physics.sourceKind() === 'imported-file';
+  const permissions = () => resolveStorePermissions(store);
+  const isReadonly = () => !permissions().canEditSetup;
   const excitation = () => exc.excitation();
   const domain = () => excitation()?.domain ?? 'time_t';
   const domainUnit = () => (domain() === 'distance_x' ? 'm' : 's');
@@ -548,7 +554,7 @@ export function FanCurveEditor(props: FanCurveEditorProps) {
     return [0, s * 0.25, s * 0.5, s * 0.75, s];
   });
 
-  const isZeroSpeed = () => exc.boundary().speedKph <= 0.5;
+  const isZeroSpeed = () => isEffectivelyZeroSpeedKph(exc.boundary().speedKph);
 
   return (
     <div class="bench-body" id="excitationBenchBody">

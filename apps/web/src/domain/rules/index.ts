@@ -62,3 +62,8 @@ export {
   needsSweepForwardSpeedWarning,
   type SweepManeuverSpeedRequirement,
 } from './sweep-warning';
+
+export {
+  EFFECTIVE_ZERO_SPEED_KPH,
+  isEffectivelyZeroSpeedKph,
+} from './zero-speed';

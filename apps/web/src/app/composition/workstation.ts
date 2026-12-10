@@ -1,4 +1,4 @@
-import { batch, createSignal } from 'solid-js';
+import { batch, createRoot, createSignal } from 'solid-js';
 import {
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
@@ -38,6 +38,7 @@ import {
   type SelfTestReport,
   type SetupV1,
   type SubsystemId,
+  type SweepMetric,
   type TransportMode,
   type VehicleSpecV1,
   type WheelDispatchMode,
@@ -120,6 +121,7 @@ import {
   clonePiecewiseCurve,
   computeVehicleKeySummary,
   createSketchPlateFallbackState,
+  createWorkstationSourceModeMachine,
   deleteCurveKeyframe,
   deleteExcitationPreset,
   deleteVehiclePreset,
@@ -347,8 +349,12 @@ function adaptGgSnapshot(snap: OscGgDiagramSnapshot | null): GgDiagramSnapshot |
 
 function adaptCarpetPlotRenderer(canvas: HTMLCanvasElement): CarpetRendererPort {
   const inner = new CarpetPlotRenderer(canvas);
+  let activeMetricId: SweepMetric = 'cplvN';
   return {
-    setMetric: (metricId) => inner.setMetric(metricId),
+    setMetric: (metricId) => {
+      activeMetricId = metricId;
+      inner.setMetric(metricId);
+    },
     setColormap: (colormap) => inner.setColormap(colormap),
     setShowContours: (show) => inner.setShowContours(show),
     setCallbacks: (callbacks) => {
@@ -382,6 +388,10 @@ function adaptCarpetPlotRenderer(canvas: HTMLCanvasElement): CarpetRendererPort 
     },
     attachInteraction: (targetCanvas) => inner.attachInteraction(targetCanvas),
     setGrid: (spec) => {
+      const nextMetric: SweepMetric = spec.metricOrder.includes(activeMetricId)
+        ? activeMetricId
+        : (spec.metricOrder[0] ?? 'cplvN');
+      activeMetricId = nextMetric;
       inner.setGridConfig({
         xAxis: {
           path: (spec.xPath ?? 'setup.torsionRateF') as 'setup.torsionRateF',
@@ -395,7 +405,7 @@ function adaptCarpetPlotRenderer(canvas: HTMLCanvasElement): CarpetRendererPort 
         },
         xValues: spec.xValues,
         yValues: spec.yValues,
-        metricId: spec.metricOrder[0] ?? 'cplvN',
+        metricId: nextMetric,
         metricOrder: spec.metricOrder,
       });
     },
@@ -726,6 +736,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   let ggRenderer: GgDiagramRenderer | null = null;
   let activeGeometryTrackId: string | null = null;
   let activeGeometryEpoch = -1;
+  let lastAbortedEpoch = -1;
+  let lastAbortedReason: 'cancelled' | 'error' | 'infeasible' | 'preempted' | null = null;
 
   const SOFTWARE_GPU_RE = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
 
@@ -816,10 +828,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   };
 
   const persistUiState = (): void => {
+    const status = physicsMachine.status();
     const canPersistPhysics =
       physicsMachine.sourceKind() === 'live-experiment'
       && physicsMachine.feasibilityReport().feasible
-      && !physicsMachine.suspended();
+      && !physicsMachine.suspended()
+      && (status === 'ready' || status === 'partial_diverged');
     if (canPersistPhysics) {
       lastFeasibleInput = clonePhysicsInput(physicsMachine.input());
     }
@@ -1111,7 +1125,16 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       syncOscilloscopeSnapshots();
     },
     onEpisodeReady: handleEpisodeReady,
-    onEpisodeAborted: ({ episodeEpoch }) => {
+    onEpisodeAborted: ({ episodeEpoch, reason }) => {
+      lastAbortedEpoch = episodeEpoch;
+      lastAbortedReason = reason;
+      if (reason === 'cancelled' && comparePresetIds().length >= 2 && physicsMachine.compareTrackCount() === 0) {
+        compareSyncGen += 1;
+        setComparePresetIdsSignal([]);
+        setCompareResults([]);
+        setCompareBusy(false);
+        setCompareError(null);
+      }
       restoreCommittedEpisodeToOscilloscope(episodeEpoch);
     },
     onProgress: handleEpisodeProgress,
@@ -1119,6 +1142,22 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   if (physicsMachine.feasibilityReport().feasible && !physicsMachine.suspended()) {
     lastFeasibleInput = clonePhysicsInput(physicsMachine.input());
   }
+
+  let compareSyncGen = 0;
+  let disposeSourceModeRoot: (() => void) | null = null;
+  const sourceModeMachine = createRoot((dispose) => {
+    disposeSourceModeRoot = dispose;
+    return createWorkstationSourceModeMachine({
+      sourceKind: physicsMachine.sourceKind,
+      suspended: () => physicsMachine.suspended() || playbackMachine.suspended(),
+      compareTrackCount: () =>
+        Math.max(
+          physicsMachine.compareTrackCount(),
+          comparePresetIds().length >= 2 ? comparePresetIds().length : 0,
+        ),
+      surface: workspaceMode,
+    });
+  });
 
   overlaysStore.subscribe((nextOverlays) => {
     renderer?.setSceneOverlays(nextOverlays);
@@ -1145,7 +1184,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   physicsMachine.subscribe(() => {
     if (physicsMachine.sourceKind() === 'live-experiment') {
       if (!sweep.applyingCell()) {
-        sweep.markConfigChanged();
+        sweep.markConfigChanged(physicsMachine.input());
       }
       persistUiState();
     }
@@ -1162,16 +1201,33 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     getEpisodeEpoch: () => physicsMachine.episodeEpoch(),
     computeInputHash: (inp) => (syncInputHashFn ? syncInputHashFn(inp) : ''),
     onImportedBundle: (result) => {
+      compareSyncGen += 1;
+      setComparePresetIdsSignal([]);
+      setCompareBusy(false);
+      setCompareError(null);
       physicsMachine.loadImportedEpisode(result.bundle, {
         fileName: result.fileName,
         input: result.inputSnapshot,
       });
     },
     onExitImported: () => {
-      physicsMachine.exitImportedFile();
+      compareSyncGen += 1;
+      setComparePresetIdsSignal([]);
+      setCompareBusy(false);
+      setCompareError(null);
+      const res = physicsMachine.exitImportedFile();
+      if (!res.feasible) {
+        setCompareResults([]);
+      }
+      return res;
     },
     onCloneImportedToEditable: () => {
-      physicsMachine.cloneImportedToEditable();
+      compareSyncGen += 1;
+      setComparePresetIdsSignal([]);
+      setCompareResults([]);
+      setCompareBusy(false);
+      setCompareError(null);
+      return physicsMachine.cloneImportedToEditable();
     },
     showToast,
     fileSink,
@@ -1180,8 +1236,16 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const sweep = createSweepController(
     {
       getPhysicsInput: () => physicsMachine.input(),
-      isReadonly: () => physicsMachine.sourceKind() === 'imported-file',
-      applySetupPatch: (patch) => physicsMachine.patchSetup(patch).accepted,
+      isReadonly: () => !sourceModeMachine.permissions().canEditSetup,
+      applySetupPatch: async (patch) => {
+        const res = physicsMachine.patchSetup(patch);
+        if (!res.accepted || !res.feasible) return false;
+        if (res.solvePromise) {
+          const solved = await res.solvePromise;
+          if (!solved) return false;
+        }
+        return !physicsMachine.suspended() && physicsMachine.status() !== 'error';
+      },
       showToast,
     },
     {
@@ -1219,8 +1283,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   };
 
   const tickRaf = (nowMs: number): void => {
-    if (disposed) {
+    if (disposed || workspaceMode() !== 'rig') {
       rafHandle = null;
+      lastRafMs = Number.NaN;
       return;
     }
     const wallDtS = Number.isFinite(lastRafMs)
@@ -1236,7 +1301,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         isAdvancingPlayback = false;
       }
     }
-    if (workspaceMode() === 'rig' && renderer) {
+    if (renderer) {
       renderRigNow(wallDtS, nowMs);
     }
     oscilloscope.renderAll();
@@ -1249,12 +1314,24 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   };
 
   const startRafLoop = (): void => {
-    if (disposed || rafHandle !== null || typeof requestAnimationFrame !== 'function') return;
+    if (
+      disposed
+      || rafHandle !== null
+      || workspaceMode() !== 'rig'
+      || typeof requestAnimationFrame !== 'function'
+    ) {
+      return;
+    }
     rafHandle = requestAnimationFrame(tickRaf);
   };
 
-  const syncCompareTracksToPhysics = (presetIds: readonly string[]): void => {
+  const syncCompareTracksToPhysics = (
+    presetIds: readonly string[],
+    allowWhenSuspended = false,
+  ): void => {
     if (physicsMachine.sourceKind() === 'imported-file') return;
+    if (!allowWhenSuspended && !sourceModeMachine.permissions().canManageCompare) return;
+    const gen = ++compareSyncGen;
     const unique = [...new Set(presetIds)].slice(0, 4);
     setComparePresetIdsSignal(unique);
     const catalog = vehiclePresets();
@@ -1278,10 +1355,45 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     }
     setCompareBusy(true);
     setCompareError(null);
-    const res = physicsMachine.setCompareTracks(extraTracks);
+    let res: ReturnType<typeof physicsMachine.setCompareTracks>;
+    try {
+      res = physicsMachine.setCompareTracks(extraTracks);
+    } catch (error) {
+      if (gen === compareSyncGen) {
+        const message = error instanceof Error ? error.message : String(error);
+        setCompareError(message);
+        setCompareBusy(false);
+      }
+      return;
+    }
+    if (!res.feasible) {
+      if (gen === compareSyncGen) {
+        setCompareError(res.report.violations[0]?.message ?? '预设对比工况不可行');
+        setCompareBusy(false);
+      }
+      return;
+    }
     if (res.solvePromise) {
-      void res.solvePromise.finally(() => setCompareBusy(false));
-    } else {
+      void res.solvePromise
+        .then((solvedBundle) => {
+          if (gen !== compareSyncGen) return;
+          if (!solvedBundle && physicsMachine.status() === 'error') {
+            setCompareError(physicsMachine.failureReason() ?? '预设对比求解失败');
+          } else if (solvedBundle) {
+            setCompareError(null);
+          }
+        })
+        .catch((error: unknown) => {
+          if (gen !== compareSyncGen) return;
+          const message = error instanceof Error ? error.message : String(error);
+          setCompareError(message);
+        })
+        .finally(() => {
+          if (gen === compareSyncGen) {
+            setCompareBusy(false);
+          }
+        });
+    } else if (gen === compareSyncGen) {
       setCompareBusy(false);
     }
   };
@@ -1309,6 +1421,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     alignedSetupPresetId: physicsMachine.alignedSetupPresetId,
     alignedExcitationPresetId: physicsMachine.alignedExcitationPresetId,
     cacheStats: physicsMachine.cacheStats,
+    compareTrackCount: physicsMachine.compareTrackCount,
+    lastCommittedInput: physicsMachine.lastCommittedInput,
     getSliceForPath: (path) => physicsMachine.getSliceForPath(path),
     commitInput: (input, opts) => physicsMachine.commitInput(input, opts),
     patchVehicle: (patch, opts) => physicsMachine.patchVehicle(patch, opts),
@@ -1317,8 +1431,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     patchExcitation: (exc, opts) => physicsMachine.patchExcitation(exc, opts),
     applyPreset: (preset, opts) => physicsMachine.applyPreset(preset, opts),
     cancelSolve: () => physicsMachine.cancelActiveSolve(),
-    cloneImportedToEditable: () => physicsMachine.cloneImportedToEditable(),
-    exitImportedFile: () => physicsMachine.exitImportedFile(),
+    cloneImportedToEditable: () => replayIo.cloneToEditable(),
+    exitImportedFile: () => replayIo.returnToLive(),
   };
 
   const playbackController: PlaybackController = {
@@ -1432,7 +1546,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           setActiveSetupTab(next[next.length - 1] ?? null);
         }
       });
-      if (physicsMachine.sourceKind() !== 'imported-file') {
+      if (sourceModeMachine.permissions().canEditSetup) {
         const nextSlice = resetSubsystemToBaseline(
           subsystemId,
           { vehicle: physicsMachine.vehicle(), setup: physicsMachine.setup() },
@@ -1525,6 +1639,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       const removed = deleteVehiclePreset(vehiclePresets(), presetId, storage);
       setVehiclePresets(removed.presets);
       physicsMachine.setPresetCatalogs({ setupPresets: removed.presets });
+      if (removed.result.deleted && comparePresetIds().includes(presetId)) {
+        syncCompareTracksToPhysics(
+          comparePresetIds().filter((id) => id !== presetId),
+          true,
+        );
+      }
       return removed.result;
     },
 
@@ -1573,7 +1693,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setDomain(domain: ExcitationDomain): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       const existing = physicsMachine.excitation();
       if (!existing) {
         if (domain === 'time_t') return;
@@ -1587,7 +1707,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setSpan(span: number): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       const cur = ensureEditableExcitation();
       const maxSpan = cur.domain === 'distance_x'
         ? EXCITATION_ENVELOPE_LIMITS.maxDistanceSpanM
@@ -1597,7 +1717,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     openDimension(dimension: ExcitationDimensionId): void {
-      if (physicsMachine.sourceKind() !== 'imported-file') {
+      if (sourceModeMachine.permissions().canEditSetup) {
         const cur = ensureEditableExcitation();
         if (dimension === 'road' && !cur.road) {
           const c = createDefaultExcitationCurve({ dimension: 'road', corner: 0 }, cur.span);
@@ -1639,7 +1759,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     closeDimension(dimension: ExcitationDimensionId): void {
-      if (physicsMachine.sourceKind() !== 'imported-file') {
+      if (sourceModeMachine.permissions().canEditSetup) {
         const cur = physicsMachine.excitation();
         if (cur) {
           const next = cloneExcitationProgram(cur);
@@ -1658,7 +1778,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setRoadDispatchMode(mode: WheelDispatchMode): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       const cur = ensureEditableExcitation();
       const existingCorners = cur.road?.corners ?? [null, null, null, null];
       const baseCurve = existingCorners[0] ?? existingCorners.find((c) => c !== null) ?? null;
@@ -1678,7 +1798,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setGripDispatchMode(mode: WheelDispatchMode): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       const cur = ensureEditableExcitation();
       const existingCorners = cur.grip?.corners ?? [null, null, null, null];
       const baseCurve = existingCorners[0] ?? existingCorners.find((c) => c !== null) ?? null;
@@ -1702,13 +1822,13 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setCurve(target: CurveTargetRef, curve: PiecewiseCurveV1 | null): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       const next = setCurveInExcitation(ensureEditableExcitation(), target, curve);
       physicsMachine.patchExcitation(hasActiveExcitation(next) ? next : null);
     },
 
     addKeyframe(target: CurveTargetRef, x: number, y: number): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       const base = ensureEditableExcitation();
       const existing = getCurveFromExcitation(base, target) ?? createNeutralExcitationCurve(target, base.span);
       const updated = addCurveKeyframe(existing, x, y, defaultCurveLimitsFor(target, base.span));
@@ -1716,7 +1836,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     moveKeyframe(target: CurveTargetRef, index: number, x: number, y: number): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       const base = ensureEditableExcitation();
       const existing = getCurveFromExcitation(base, target);
       if (!existing) return;
@@ -1725,7 +1845,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     deleteKeyframe(target: CurveTargetRef, index: number): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       const base = ensureEditableExcitation();
       const existing = getCurveFromExcitation(base, target);
       if (!existing) return;
@@ -1734,7 +1854,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setSegment(target: CurveTargetRef, segmentIndex: number, patch: Partial<CurveSegmentV1>): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       const base = ensureEditableExcitation();
       const existing = getCurveFromExcitation(base, target);
       if (!existing) return;
@@ -1743,13 +1863,13 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     applyModalHammerPulse(axis: 'heave' | 'roll' | 'pitch' = 'heave', amplitudeMm = 20): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       const next = applyRoadOnlyModalHammerPulse(physicsMachine.excitation(), axis, amplitudeMm);
       physicsMachine.patchExcitation(next, { resetCursor: true, autoPlay: true });
     },
 
     clearExcitation(): void {
-      if (physicsMachine.sourceKind() === 'imported-file') return;
+      if (!sourceModeMachine.permissions().canEditSetup) return;
       physicsMachine.patchExcitation(null, { resetCursor: true });
       batch(() => {
         setOpenExcitationTabs([]);
@@ -1839,6 +1959,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     multiTrackReadout,
 
     addLane(channelGroup?: OscilloscopeChannelGroupId): string | null {
+      if (sourceModeMachine.sourceMode() === 'live-suspended') return null;
       const id = oscilloscope.addLane(channelGroup ?? 'loads');
       syncOscilloscopeSnapshots();
       return id;
@@ -2022,8 +2143,15 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       oscilloscope.renderAll();
     },
 
-    exportReplayFile: (format, compression, download) =>
-      replayIo.exportReplayFile(format, compression, download),
+    exportReplayFile: async (format, compression, download) => {
+      if (!sourceModeMachine.permissions().canExportTrajectory) {
+        throw new ProtocolException(
+          'E_INFEASIBLE',
+          '物理未闭合挂起态禁止导出轨迹或遥测数据，请先修复冲突参数',
+        );
+      }
+      return replayIo.exportReplayFile(format, compression, download);
+    },
     importReplayFile: (input, fileName) => replayIo.importReplayFile(input, fileName),
     openNativeReplayFile: (directPath) => replayIo.openNativeReplayFile(directPath),
 
@@ -2032,6 +2160,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     setFocusTrack(trackId: string): void {
+      if (sourceModeMachine.sourceMode() === 'live-suspended') return;
       playbackMachine.setFocusTrack(trackId);
     },
 
@@ -2386,6 +2515,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
             ? 'shared'
             : 'transferable';
         setTransportMode(transport);
+        let bootCommitEpoch: number | null = null;
         if (physicsMachine.sourceKind() !== 'imported-file') {
           const preBootEpoch = physicsMachine.episodeEpoch();
           let commit = physicsMachine.commitInput(physicsMachine.input(), {
@@ -2417,6 +2547,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
               showToast('检测到不可行缓存参数，已自动回退至可行基准配置', 3600);
             }
           }
+          bootCommitEpoch = commit.episodeEpoch;
           bootFallbackEligible = false;
           if (commit.solvePromise) {
             await commit.solvePromise;
@@ -2426,8 +2557,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           }
         }
         if (physicsMachine.status() === 'error') {
+          const code =
+            bootCommitEpoch !== null
+            && lastAbortedEpoch === bootCommitEpoch
+            && lastAbortedReason === 'cancelled'
+              ? 'E_CANCELLED'
+              : 'E_INTERNAL';
           throw new ProtocolException(
-            'E_INTERNAL',
+            code,
             physicsMachine.failureReason() ?? 'Initial episode solve failed',
           );
         }
@@ -2481,6 +2618,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     sweep,
 
     workspaceMode,
+    sourceMode: sourceModeMachine.sourceMode,
+    permissions: sourceModeMachine.permissions,
     leftBenchMode,
     staticFeatures: physicsMachine.staticFeatures,
     shellReady,
@@ -2499,6 +2638,19 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setWorkspaceModeSignal(mode);
       if (mode === 'rig') {
         forceRigRender = true;
+        lastRafMs = Number.NaN;
+        if (renderer && viewportContainer) {
+          const w = Math.round(viewportContainer.clientWidth);
+          const h = Math.round(viewportContainer.clientHeight);
+          if (w > 0 && h > 0) {
+            renderer.resize(w, h);
+          }
+        }
+        if (renderer) {
+          startRafLoop();
+        }
+      } else {
+        stopRafLoop();
       }
       persistUiState();
     },
@@ -2543,7 +2695,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
 
     async exportPoster(opts?: { readonly download?: boolean }): Promise<PosterExportResult | null> {
-      if (!renderer) return null;
+      if (!sourceModeMachine.permissions().canExportPoster || !renderer) return null;
       const captured = await renderer.captureFrameCanvas();
       const sourceWidth = Math.max(320, captured.width || 1280);
       const sourceHeight = Math.max(240, captured.height || 720);
@@ -2609,6 +2761,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     async dispose(): Promise<void> {
       if (disposed) return;
       disposed = true;
+      disposeSourceModeRoot?.();
+      disposeSourceModeRoot = null;
       dismissToast();
       unmountViewport();
       oscilloscope.dispose();

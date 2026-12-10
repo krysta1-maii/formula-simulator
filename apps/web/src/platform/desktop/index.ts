@@ -2,7 +2,10 @@ export {
   TauriBinaryChannel,
   finishDesktopSmoke,
   getDesktopHostInfo,
+  getTauriInternals,
+  hasTauriInternals,
   isTauriDesktop,
+  isTauriDesktopHost,
   mapDesktopError,
   reportDesktopMilestone,
   tauriInvoke,
@@ -12,6 +15,7 @@ export {
   type DesktopMilestonePayload,
   type DesktopMilestoneRecord,
   type TauriEventEnvelope,
+  type TauriInternals,
   type TauriInvokeOptions,
 } from './tauri-ipc';
 

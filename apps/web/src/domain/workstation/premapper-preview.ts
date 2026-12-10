@@ -13,6 +13,7 @@ import {
   type WheelDispatchMode,
 } from '@fs01/protocol';
 import { EXCITATION_ENVELOPE_LIMITS } from '../machines/envelope';
+import { isEffectivelyZeroSpeedKph } from '../rules/zero-speed';
 
 const GRAVITY = 9.80665;
 const DEG = Math.PI / 180;
@@ -408,20 +409,31 @@ export function updateCurveSegment(
   if (segmentIndex < 0 || segmentIndex >= next.segments.length) return next;
   const current = next.segments[segmentIndex]!;
   const kind: CurveSegmentKind = patch.kind ?? current.kind;
-  const updated: CurveSegmentV1 = {
-    ...current,
-    ...patch,
-    kind,
-  };
-  if (kind === 'bump' && updated.amplitude === undefined) {
-    updated.amplitude = 25;
+  const mergedAmplitude = patch.amplitude !== undefined ? patch.amplitude : current.amplitude;
+  const mergedCycles = patch.cycles !== undefined ? patch.cycles : current.cycles;
+  const mergedFreqStart = patch.freqStart !== undefined ? patch.freqStart : current.freqStart;
+  const mergedFreqEnd = patch.freqEnd !== undefined ? patch.freqEnd : current.freqEnd;
+  let updated: CurveSegmentV1;
+  if (kind === 'bump') {
+    updated = {
+      kind,
+      amplitude: mergedAmplitude !== undefined ? mergedAmplitude : 25,
+    };
   } else if (kind === 'sawtooth') {
-    if (updated.amplitude === undefined) updated.amplitude = 18;
-    if (updated.cycles === undefined) updated.cycles = 5;
+    updated = {
+      kind,
+      amplitude: mergedAmplitude !== undefined ? mergedAmplitude : 18,
+      cycles: mergedCycles !== undefined ? mergedCycles : 5,
+    };
   } else if (kind === 'chirp') {
-    if (updated.amplitude === undefined) updated.amplitude = 12;
-    if (updated.freqStart === undefined) updated.freqStart = 1;
-    if (updated.freqEnd === undefined) updated.freqEnd = 15;
+    updated = {
+      kind,
+      amplitude: mergedAmplitude !== undefined ? mergedAmplitude : 12,
+      freqStart: mergedFreqStart !== undefined ? mergedFreqStart : 1,
+      freqEnd: mergedFreqEnd !== undefined ? mergedFreqEnd : 15,
+    };
+  } else {
+    updated = { kind };
   }
   next.segments[segmentIndex] = updated;
   return next;
@@ -487,7 +499,7 @@ export type DistanceMapTermination =
 export function effectiveInitialSpeedKph(
   boundary: Pick<BoundaryConditionV1, 'speedKph'>,
 ): number {
-  if (!Number.isFinite(boundary.speedKph) || boundary.speedKph <= 0.1) {
+  if (isEffectivelyZeroSpeedKph(boundary.speedKph)) {
     return 0;
   }
   return boundary.speedKph;
@@ -496,7 +508,7 @@ export function effectiveInitialSpeedKph(
 export function effectiveSpeedHold(
   boundary: Pick<BoundaryConditionV1, 'speedKph' | 'speedHold'>,
 ): boolean {
-  return Boolean(boundary.speedHold) && effectiveInitialSpeedKph(boundary) > 0.1;
+  return Boolean(boundary.speedHold) && !isEffectivelyZeroSpeedKph(effectiveInitialSpeedKph(boundary));
 }
 
 export interface PremapperPreviewSample {

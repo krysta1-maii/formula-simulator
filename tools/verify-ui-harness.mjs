@@ -1217,6 +1217,238 @@ async function main(chromePath) {
     modalAndWorkspaceProbe,
   );
 
+  const stage2aUiProbe = await browser.evaluateJson(`(async () => {
+    const harness = window.__FS01_UI_HARNESS__;
+    const store = harness.store;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+
+    store.setWorkspaceMode('rig');
+    store.setLeftBenchMode('setup');
+    store.setupTabs.openTab('frontTorsion');
+    await sleep(30);
+
+    const origTorsionF = store.setupTabs.setup().torsionRateF;
+    store.setupTabs.updateSetupField('torsionRateF', 3600);
+    await sleep(30);
+    const torsionInput = document.getElementById('scrubber-torsionRateF-input');
+    let scrubberOobDomValueAfterBlur = '';
+    if (torsionInput) {
+      torsionInput.focus();
+      torsionInput.value = '999999';
+      torsionInput.dispatchEvent(new Event('input', { bubbles: true }));
+      torsionInput.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+      await sleep(20);
+      scrubberOobDomValueAfterBlur = torsionInput.value;
+    }
+
+    store.excitationTabs.updateBoundary({ speedKph: 200, targetLatG: 5.0 });
+    await sleep(60);
+
+    const bannerJumpPaths = Array.from(
+      document.querySelectorAll('#benchInfeasibleBanner .scrubber-jump-btn'),
+    ).map((el) => el.getAttribute('data-jump-path') ?? '');
+    const bannerJumpLabels = Array.from(
+      document.querySelectorAll('#benchInfeasibleBanner .scrubber-jump-btn'),
+    ).map((el) => el.textContent?.trim() ?? '');
+    const lockedJumpCount = bannerJumpLabels.filter((t) => t.includes('前悬机构几何')).length;
+    const lockedJumpIdx = bannerJumpPaths.findIndex((p) => p.startsWith('vehicle.frontSuspension'));
+    const editableJumpLastIdx = bannerJumpPaths.reduce(
+      (acc, p, i) => (p.startsWith('setup.') || p.startsWith('boundary.') ? i : acc),
+      -1,
+    );
+
+    const reliefBtn = document.querySelector('#scrubber-torsionRateF [data-apply-relief="setup.torsionRateF"]');
+    const reliefBtnVisible = Boolean(reliefBtn);
+    reliefBtn?.click();
+    await sleep(40);
+    const torsionAfterRelief = store.setupTabs.setup().torsionRateF;
+
+    store.setupTabs.openTab('brakesAndTires');
+    await sleep(30);
+    const tireRow = document.getElementById('scrubber-tireCompound');
+    const tireInfeasibleClass = Boolean(tireRow?.classList.contains('is-infeasible'));
+    const tireInfeasibleAttr = tireRow?.getAttribute('data-infeasible') === 'true';
+    const tireConflictHintVisible = Boolean(
+      document.querySelector('#scrubber-tireCompound [data-conflict-hint="setup.tireCompound"]'),
+    );
+
+    const suspExportReplayDisabled = Boolean(document.getElementById('btnExportReplay')?.disabled);
+    const suspExportCsvDisabled = Boolean(document.getElementById('btnExportCsv')?.disabled);
+    const suspPosterDisabled = Boolean(document.getElementById('btnPoster')?.disabled);
+    const suspAddLaneDisabled = Boolean(document.getElementById('btnAddOscLane')?.disabled);
+
+    const opaqueBeforeSuspKeys = store.overlays.overlays().opaqueBody;
+    const loopBeforeSuspKeys = store.playback.loop();
+    const camBeforeSuspKeys = JSON.stringify(store.camera.poseSnapshot().current);
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'x', bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'l', bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: '2', bubbles: true, cancelable: true }));
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'r', bubbles: true, cancelable: true }));
+    await sleep(30);
+    const suspShortcutsBlocked =
+      store.overlays.overlays().opaqueBody === opaqueBeforeSuspKeys
+      && store.playback.loop() === loopBeforeSuspKeys
+      && JSON.stringify(store.camera.poseSnapshot().current) === camBeforeSuspKeys;
+
+    store.setupTabs.updateSetupField('torsionRateF', origTorsionF);
+    store.excitationTabs.updateBoundary({ speedKph: 0, targetLatG: 0 });
+    await sleep(60);
+
+    store.camera.driveToAnchor('side', { immediate: true });
+    await sleep(30);
+    const camBeforeSweep = JSON.stringify(store.camera.poseSnapshot().current);
+    const mainBeforeSweep = document.getElementById('mainWorkspace');
+    const rigBeforeSweep = document.getElementById('rigStagePane');
+    const canvasBeforeSweep = document.querySelector('#viewport canvas');
+
+    document.getElementById('wsHeatmapBtn')?.click();
+    await sleep(50);
+    const sweepWorkspaceMounted = Boolean(document.getElementById('carpetSweepWorkspace'));
+    const mainKeptAlive = document.getElementById('mainWorkspace') === mainBeforeSweep;
+    const mainHiddenInSweep = Boolean(mainBeforeSweep?.hidden);
+    const mainInertInSweep = Boolean(mainBeforeSweep?.inert);
+    const mainDisplayInSweep = mainBeforeSweep ? getComputedStyle(mainBeforeSweep).display : '';
+    const rigKeptAlive = document.getElementById('rigStagePane') === rigBeforeSweep;
+    const canvasKeptAlive = document.querySelector('#viewport canvas') === canvasBeforeSweep;
+    const posterBtnInSweep = document.getElementById('btnPoster');
+    const posterDisabledInSweep = Boolean(posterBtnInSweep?.disabled);
+    const posterTitleInSweep = posterBtnInSweep?.getAttribute('title') ?? '';
+
+    const origXMin = store.sweep.xMin();
+    const origXMax = store.sweep.xMax();
+    const xAxisMeta = store.sweep.axesCatalog.find((a) => a.path === store.sweep.xAxisPath());
+    const axisMax = xAxisMeta ? xAxisMeta.max : origXMax;
+    store.sweep.setXRange(origXMin, axisMax);
+    await sleep(30);
+    const sweepXMaxInput = document.getElementById('sweepXMax');
+    let sweepOobBlurValue = '';
+    let sweepOobEnterValue = '';
+    if (sweepXMaxInput) {
+      sweepXMaxInput.focus();
+      sweepXMaxInput.value = String(axisMax + 9999);
+      sweepXMaxInput.dispatchEvent(new Event('input', { bubbles: true }));
+      sweepXMaxInput.dispatchEvent(new Event('change', { bubbles: true }));
+      sweepXMaxInput.dispatchEvent(new FocusEvent('blur', { bubbles: true }));
+      await sleep(20);
+      sweepOobBlurValue = sweepXMaxInput.value;
+
+      sweepXMaxInput.focus();
+      sweepXMaxInput.value = String(axisMax + 8888);
+      sweepXMaxInput.dispatchEvent(new Event('input', { bubbles: true }));
+      sweepXMaxInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+      await sleep(20);
+      sweepOobEnterValue = sweepXMaxInput.value;
+    }
+    const expectedSweepMaxText = String(store.sweep.xMax());
+    store.sweep.setXRange(origXMin, origXMax);
+
+    document.getElementById('btnBackToRig')?.click();
+    await sleep(50);
+    const mainVisibleAfterReturn =
+      Boolean(mainBeforeSweep)
+      && !mainBeforeSweep.hidden
+      && !mainBeforeSweep.inert
+      && getComputedStyle(mainBeforeSweep).display !== 'none';
+    const rigSameAfterReturn = document.getElementById('rigStagePane') === rigBeforeSweep;
+    const canvasSameAfterReturn = document.querySelector('#viewport canvas') === canvasBeforeSweep;
+    const camPreservedAfterReturn = JSON.stringify(store.camera.poseSnapshot().current) === camBeforeSweep;
+    const posterEnabledInRig = document.getElementById('btnPoster')?.disabled === false;
+    store.camera.driveToAnchor('threeQuarter', { immediate: true });
+
+    await harness.importSampleReplay('stage2a-readonly.fs01replay');
+    await sleep(60);
+    const readonlyTuningSelectDisabled = Boolean(document.getElementById('tuningPresetSelect')?.disabled);
+    const readonlyExcSelectDisabled = Boolean(document.getElementById('excitationPresetSelect')?.disabled);
+    const readonlyAddTabDisabled = Boolean(document.getElementById('btnAddTab')?.disabled);
+    const compareButtons = Array.from(document.querySelectorAll('#presetCheckGroup [data-compare-preset]'));
+    const readonlyAllCompareDisabled =
+      compareButtons.length > 0 && compareButtons.every((b) => Boolean(b.disabled));
+    const readonlyExportStillEnabled = document.getElementById('btnExportReplay')?.disabled === false;
+    document.getElementById('btnExitImported')?.click();
+    await sleep(60);
+    const liveTuningSelectRestored = document.getElementById('tuningPresetSelect')?.disabled === false;
+
+    return {
+      scrubberOobDomValueAfterBlur,
+      bannerJumpPaths,
+      lockedJumpCount,
+      lockedJumpIdx,
+      editableJumpLastIdx,
+      reliefBtnVisible,
+      torsionAfterRelief,
+      tireInfeasibleClass,
+      tireInfeasibleAttr,
+      tireConflictHintVisible,
+      suspExportReplayDisabled,
+      suspExportCsvDisabled,
+      suspPosterDisabled,
+      suspAddLaneDisabled,
+      suspShortcutsBlocked,
+      sweepWorkspaceMounted,
+      mainKeptAlive,
+      mainHiddenInSweep,
+      mainInertInSweep,
+      mainDisplayInSweep,
+      rigKeptAlive,
+      canvasKeptAlive,
+      posterDisabledInSweep,
+      posterTitleInSweep,
+      sweepOobBlurValue,
+      sweepOobEnterValue,
+      expectedSweepMaxText,
+      mainVisibleAfterReturn,
+      rigSameAfterReturn,
+      canvasSameAfterReturn,
+      camPreservedAfterReturn,
+      posterEnabledInRig,
+      readonlyTuningSelectDisabled,
+      readonlyExcSelectDisabled,
+      readonlyAddTabDisabled,
+      readonlyAllCompareDisabled,
+      readonlyExportStillEnabled,
+      liveTuningSelectRestored,
+    };
+  })()`);
+  check(
+    'v0121-stage2a-relief-exact-sweep-oob-keepalive-and-source-mode-locks',
+    stage2aUiProbe.scrubberOobDomValueAfterBlur === '3600'
+      && stage2aUiProbe.lockedJumpCount <= 1
+      && (stage2aUiProbe.lockedJumpIdx === -1 || stage2aUiProbe.lockedJumpIdx > stage2aUiProbe.editableJumpLastIdx)
+      && stage2aUiProbe.reliefBtnVisible
+      && Math.abs(stage2aUiProbe.torsionAfterRelief - 1737.4) < 1e-6
+      && stage2aUiProbe.tireInfeasibleClass
+      && stage2aUiProbe.tireInfeasibleAttr
+      && stage2aUiProbe.tireConflictHintVisible
+      && stage2aUiProbe.suspExportReplayDisabled
+      && stage2aUiProbe.suspExportCsvDisabled
+      && stage2aUiProbe.suspPosterDisabled
+      && stage2aUiProbe.suspAddLaneDisabled
+      && stage2aUiProbe.suspShortcutsBlocked
+      && stage2aUiProbe.sweepWorkspaceMounted
+      && stage2aUiProbe.mainKeptAlive
+      && stage2aUiProbe.mainHiddenInSweep
+      && stage2aUiProbe.mainInertInSweep
+      && stage2aUiProbe.mainDisplayInSweep === 'none'
+      && stage2aUiProbe.rigKeptAlive
+      && stage2aUiProbe.canvasKeptAlive
+      && stage2aUiProbe.posterDisabledInSweep
+      && stage2aUiProbe.posterTitleInSweep === '切回 3D 实验台即可导出工程海报'
+      && stage2aUiProbe.sweepOobBlurValue === stage2aUiProbe.expectedSweepMaxText
+      && stage2aUiProbe.sweepOobEnterValue === stage2aUiProbe.expectedSweepMaxText
+      && stage2aUiProbe.mainVisibleAfterReturn
+      && stage2aUiProbe.rigSameAfterReturn
+      && stage2aUiProbe.canvasSameAfterReturn
+      && stage2aUiProbe.camPreservedAfterReturn
+      && stage2aUiProbe.posterEnabledInRig
+      && stage2aUiProbe.readonlyTuningSelectDisabled
+      && stage2aUiProbe.readonlyExcSelectDisabled
+      && stage2aUiProbe.readonlyAddTabDisabled
+      && stage2aUiProbe.readonlyAllCompareDisabled
+      && stage2aUiProbe.readonlyExportStillEnabled
+      && stage2aUiProbe.liveTuningSelectRestored,
+    stage2aUiProbe,
+  );
+
   await browser.send('Emulation.setDeviceMetricsOverride', {
     width: 1280,
     height: 800,

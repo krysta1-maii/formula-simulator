@@ -24,6 +24,17 @@ import {
   type CameraPoseV1,
 } from './camera';
 import { DEPARTURE_KINDS, type DepartureDiagnosisV1 } from './departure';
+import type {
+  EpisodeCancelAck,
+  EpisodeCancelRequest,
+  EpisodeDecodeReplayRequest,
+  EpisodeExportReplayRequest,
+  EpisodeProgressChunk,
+  EpisodeSolveComplete,
+  EpisodeSolveRequest,
+  ReplayHeaderV2,
+  TrackGeometrySnapshot,
+} from './episode-bundle';
 import {
   EPISODE_BUNDLE_MAX_SAMPLES,
   EPISODE_BUNDLE_MAX_TRACKS,
@@ -31,17 +42,8 @@ import {
   FS01_REPLAY_CONTRACT_ID,
   FS01_REPLAY_FORMAT_MAJOR,
   FS01_REPLAY_FORMAT_MINOR,
-  assertTrackGeometrySnapshotStruct,
-  type EpisodeCancelAck,
-  type EpisodeCancelRequest,
-  type EpisodeDecodeReplayRequest,
-  type EpisodeExportReplayRequest,
-  type EpisodeProgressChunk,
-  type EpisodeSolveComplete,
-  type EpisodeSolveRequest,
-  type ReplayHeaderV2,
-  type TrackGeometrySnapshot,
-} from './episode-bundle';
+  assertTrackGeometrySnapshotFields,
+} from './episode-bundle-constants';
 import { PROTOCOL_ERROR_CODES, ProtocolException } from './errors';
 import {
   CURVE_SEGMENT_KINDS,
@@ -1446,7 +1448,8 @@ export function validateTrackGeometrySnapshot(
   value: unknown,
   path = 'geometrySnapshot',
 ): TrackGeometrySnapshot {
-  return assertTrackGeometrySnapshotStruct(value, path);
+  assertTrackGeometrySnapshotFields(value, path);
+  return value as TrackGeometrySnapshot;
 }
 
 export function validateEpisodeSolveRequest(

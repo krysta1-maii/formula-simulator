@@ -1,3 +1,5 @@
+import { hasTauriInternals } from '../desktop/host-probe';
+
 export interface HostEnvironmentLike {
   readonly protocol?: string | null | undefined;
   readonly hostname?: string | null | undefined;
@@ -36,7 +38,7 @@ export function readCurrentHostEnvironment(): HostEnvironmentLike {
     protocol: loc?.protocol ?? '',
     hostname: loc?.hostname ?? '',
     href: loc?.href ?? '',
-    hasTauriInternals: Boolean(win && '__TAURI_INTERNALS__' in win && win.__TAURI_INTERNALS__),
+    hasTauriInternals: hasTauriInternals(),
     hasTauriGlobal: Boolean(win && '__TAURI__' in win && win.__TAURI__),
     isSecureContext: typeof globalThis !== 'undefined' && 'isSecureContext' in globalThis
       ? Boolean((globalThis as unknown as { isSecureContext?: boolean }).isSecureContext)

@@ -14,6 +14,10 @@ import {
   type TelemetrySampleStride,
 } from '@fs01/protocol';
 import {
+  getRuntimeDesktopHostBridge,
+  isRuntimeDesktopHost,
+} from './desktop-host-bridge';
+import {
   compileProductionWasmModule,
   getProductionBindings,
   type WasmBindings,
@@ -136,9 +140,7 @@ export interface PresetCompareOptions {
 }
 
 export function isTauriDesktopRuntime(): boolean {
-  return typeof globalThis !== 'undefined'
-    && typeof (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ === 'object'
-    && (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ !== null;
+  return isRuntimeDesktopHost();
 }
 
 export function decodePresetComparisonBinary(input: ArrayBuffer | Uint8Array): PresetCompareResult {
@@ -550,15 +552,13 @@ export async function runPresetComparisonWasm(
 export async function runPresetComparisonDesktop(
   request: PresetCompareRequest,
 ): Promise<PresetCompareResult> {
-  const internals = (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ as
-    | { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> }
-    | undefined;
-  if (!internals || typeof internals.invoke !== 'function') {
+  const bridge = getRuntimeDesktopHostBridge();
+  if (!bridge || !bridge.isDesktopHost()) {
     throw new ProtocolException('E_UNSUPPORTED', 'Tauri desktop IPC is unavailable');
   }
   let raw: unknown;
   try {
-    raw = await internals.invoke('fs01_run_preset_comparison', {
+    raw = await bridge.invoke('fs01_run_preset_comparison', {
       requestJson: JSON.stringify(request),
     });
   } catch (error) {

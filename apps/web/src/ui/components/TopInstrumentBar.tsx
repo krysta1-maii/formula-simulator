@@ -1,6 +1,8 @@
 import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
 import type { ReplayExportFormat } from '@fs01/protocol';
 import {
+  resolveStorePermissions,
+  resolveStoreSourceMode,
   useExcitationTabs,
   useOscilloscopeStack,
   usePhysics,
@@ -53,8 +55,16 @@ export function TopInstrumentBar() {
     });
   });
 
+  const permissions = () => resolveStorePermissions(store);
+  const sourceMode = () => resolveStoreSourceMode(store);
+  const isImportedReadonly = () => sourceMode() === 'imported-readonly' || !permissions().canEditSetup;
+  const isSuspended = () => sourceMode() === 'live-suspended' || physics.suspended();
+  const canExportTrajectory = () => permissions().canExportTrajectory;
+  const canExportPoster = () => permissions().canExportPoster;
+
   const handleExport = async (format: ReplayExportFormat) => {
     setExportOpen(false);
+    if (!canExportTrajectory()) return;
     try {
       await osc.exportReplayFile(format, 'none', true);
     } catch (error) {
@@ -110,8 +120,6 @@ export function TopInstrumentBar() {
     }
   };
 
-  const isImportedReadonly = () => physics.sourceKind() === 'imported-file';
-  const isSuspended = () => physics.suspended();
   const departure = () => osc.departureDiagnosis();
   const isDeparted = () => !isSuspended() && departure().kind !== 'none';
 
@@ -300,6 +308,13 @@ export function TopInstrumentBar() {
             type="button"
             role="menuitem"
             class="export-item"
+            disabled={!canExportTrajectory()}
+            aria-disabled={!canExportTrajectory() ? 'true' : undefined}
+            title={
+              canExportTrajectory()
+                ? '导出当前聚焦轨或对比轨的 .fs01replay 工程回放包'
+                : '物理未闭合挂起态不可导出轨迹，请先修复冲突参数'
+            }
             onClick={() => void handleExport('fs01replay')}
           >
             <span>导出工程回放包</span>
@@ -310,6 +325,13 @@ export function TopInstrumentBar() {
             type="button"
             role="menuitem"
             class="export-item"
+            disabled={!canExportTrajectory()}
+            aria-disabled={!canExportTrajectory() ? 'true' : undefined}
+            title={
+              canExportTrajectory()
+                ? '导出当前聚焦轨 84 列遥测表 (.csv)'
+                : '物理未闭合挂起态不可导出遥测，请先修复冲突参数'
+            }
             onClick={() => void handleExport('csv')}
           >
             <span>导出 84 列遥测表</span>
@@ -337,8 +359,17 @@ export function TopInstrumentBar() {
             type="button"
             role="menuitem"
             class="export-item"
-            title="输出高分辨率无UI工程海报截图"
+            disabled={!canExportPoster()}
+            aria-disabled={!canExportPoster() ? 'true' : undefined}
+            title={
+              store.workspaceMode() !== 'rig'
+                ? '切回 3D 实验台即可导出工程海报'
+                : isSuspended()
+                  ? '物理未闭合挂起态不可导出工程海报，请先修复冲突参数'
+                  : '输出高分辨率无UI工程海报截图'
+            }
             onClick={() => {
+              if (!canExportPoster()) return;
               setExportOpen(false);
               void store.exportPoster({ download: true });
             }}

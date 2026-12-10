@@ -59,16 +59,7 @@ export function bindViewportInteractions(
     if (typeof document !== 'undefined') {
       const active = document.activeElement as HTMLElement | null;
       if (active && active !== container && active !== document.body && typeof active.blur === 'function') {
-        const tag = active.tagName ? active.tagName.toLowerCase() : '';
-        const inputType = tag === 'input' ? ((active as HTMLInputElement).type || '').toLowerCase() : '';
-        const isTextInput =
-          tag === 'textarea' ||
-          tag === 'select' ||
-          Boolean(active.isContentEditable) ||
-          (tag === 'input' && !['button', 'submit', 'reset', 'checkbox', 'radio', 'range'].includes(inputType));
-        if (!isTextInput) {
-          active.blur();
-        }
+        active.blur();
       }
     }
     dragging = true;

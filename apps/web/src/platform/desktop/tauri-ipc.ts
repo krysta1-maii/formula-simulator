@@ -1,25 +1,27 @@
 import { PROTOCOL_ERROR_CODES, ProtocolException } from '@fs01/protocol';
+import { registerRuntimeDesktopHostBridge } from '../../runtime/desktop-host-bridge';
+import {
+  getTauriInternals,
+  hasTauriInternals,
+  isTauriDesktop,
+  isTauriDesktopHost,
+  type TauriInternals,
+  type TauriInvokeOptions,
+} from './host-probe';
+
+export {
+  getTauriInternals,
+  hasTauriInternals,
+  isTauriDesktop,
+  isTauriDesktopHost,
+  type TauriInternals,
+  type TauriInvokeOptions,
+};
 
 type ProtocolErrorCode = ConstructorParameters<typeof ProtocolException>[0];
 
 const SERIALIZE_TO_IPC_FN = '__TAURI_TO_IPC_KEY__';
 const IPC_CHANNEL_PREFIX = '__CHANNEL__:';
-
-export interface TauriInvokeOptions {
-  readonly headers?: Record<string, string>;
-}
-
-interface TauriInternals {
-  invoke: (cmd: string, payload?: unknown, options?: TauriInvokeOptions) => Promise<unknown>;
-  transformCallback: (callback: (payload: unknown) => void, once?: boolean) => number;
-  unregisterCallback: (id: number) => void;
-}
-
-declare global {
-  interface Window {
-    __TAURI_INTERNALS__?: TauriInternals;
-  }
-}
 
 export interface DesktopHostInfo {
   readonly version: string;
@@ -53,31 +55,6 @@ export interface DesktopMilestoneRecord {
   readonly gpuAdapterInfo: string | null;
 }
 
-function getInternals(): TauriInternals | null {
-  if (typeof window === 'undefined') return null;
-  const internals = window.__TAURI_INTERNALS__;
-  if (
-    internals
-    && typeof internals.invoke === 'function'
-    && typeof internals.transformCallback === 'function'
-  ) {
-    return internals;
-  }
-  return null;
-}
-
-export function isTauriDesktop(): boolean {
-  if (getInternals() !== null) return true;
-  if (typeof window !== 'undefined' && window.location) {
-    const proto = window.location.protocol;
-    const host = window.location.hostname;
-    if (proto === 'tauri:' || host === 'tauri.localhost') {
-      return true;
-    }
-  }
-  return false;
-}
-
 const KNOWN_ERROR_CODES: ReadonlySet<string> = new Set<string>(PROTOCOL_ERROR_CODES);
 
 export function mapDesktopError(err: unknown): ProtocolException {
@@ -106,7 +83,7 @@ export async function tauriInvoke<T>(
   args?: Record<string, unknown>,
   options?: TauriInvokeOptions,
 ): Promise<T> {
-  const internals = getInternals();
+  const internals = getTauriInternals();
   if (!internals) {
     throw new ProtocolException('E_UNSUPPORTED', `Tauri desktop IPC unavailable for command ${cmd}`);
   }
@@ -122,7 +99,7 @@ export async function tauriInvokeRaw<T>(
   data: Uint8Array | ArrayBuffer,
   headers?: Record<string, string>,
 ): Promise<T> {
-  const internals = getInternals();
+  const internals = getTauriInternals();
   if (!internals) {
     throw new ProtocolException('E_UNSUPPORTED', `Tauri desktop IPC unavailable for command ${cmd}`);
   }
@@ -154,7 +131,7 @@ export class TauriBinaryChannel<T = ArrayBuffer> {
   private closed = false;
 
   constructor(onmessage?: (message: T) => void, onend?: () => void) {
-    const internals = getInternals();
+    const internals = getTauriInternals();
     if (!internals) {
       throw new ProtocolException('E_UNSUPPORTED', 'Tauri desktop IPC unavailable for Channel');
     }
@@ -207,7 +184,7 @@ export class TauriBinaryChannel<T = ArrayBuffer> {
     if (this.closed) return;
     this.closed = true;
     this.pending.clear();
-    const internals = getInternals();
+    const internals = getTauriInternals();
     try {
       internals?.unregisterCallback(this.id);
     } catch {
@@ -225,7 +202,7 @@ export async function tauriListen<T>(
   event: string,
   handler: (payload: T) => void,
 ): Promise<() => Promise<void>> {
-  const internals = getInternals();
+  const internals = getTauriInternals();
   if (!internals) {
     return async () => undefined;
   }
@@ -299,3 +276,8 @@ export async function finishDesktopSmoke(report: unknown, exitCode = 0): Promise
     exitCode,
   });
 }
+
+registerRuntimeDesktopHostBridge({
+  isDesktopHost: () => getTauriInternals() !== null,
+  invoke: (cmd, args) => tauriInvoke(cmd, args),
+});

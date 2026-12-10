@@ -188,14 +188,25 @@ function createSyntheticFrames(count: number, offsetScale = 1.0): Float64Array {
 }
 
 function evaluateHarnessFeasibility(request: FeasibilityEvalRequest): FeasibilityReportV1 {
-  const slices = request.parameterRanges.map((spec) => ({
-    path: spec.path,
-    intervals: [[spec.min, spec.max]] as [number, number][],
-    bestApproachValue: (spec.min + spec.max) * 0.5,
-    minViolationMargin: 0,
-  }));
   const latG = Math.abs(request.input.boundary.targetLatG);
-  if (request.input.boundary.speedKph > 0 && latG > 4.2) {
+  const isOverLatLimit = request.input.boundary.speedKph > 0 && latG > 4.2;
+  const slices = request.parameterRanges.map((spec) => {
+    if (isOverLatLimit && spec.path === 'setup.torsionRateF') {
+      return {
+        path: spec.path,
+        intervals: [] as [number, number][],
+        bestApproachValue: 1737.4,
+        minViolationMargin: 4.2 - latG,
+      };
+    }
+    return {
+      path: spec.path,
+      intervals: [[spec.min, spec.max]] as [number, number][],
+      bestApproachValue: (spec.min + spec.max) * 0.5,
+      minViolationMargin: 0,
+    };
+  });
+  if (isOverLatLimit) {
     return {
       feasible: false,
       violations: [
@@ -204,7 +215,16 @@ function evaluateHarnessFeasibility(request: FeasibilityEvalRequest): Feasibilit
           margin: 4.2 - latG,
           unit: 'G',
           message: '稳态侧向加速度需求超出当前气动与轮胎附着极限',
-          involvedPaths: ['boundary.targetLatG', 'setup.aeroLevel', 'setup.torsionRateF'],
+          involvedPaths: [
+            'vehicle.frontSuspension.lowerFrontInner',
+            'vehicle.frontSuspension.lowerRearInner',
+            'vehicle.frontSuspension.upperFrontInner',
+            'vehicle.frontSuspension.upperRearInner',
+            'boundary.targetLatG',
+            'setup.aeroLevel',
+            'setup.torsionRateF',
+            'setup.tireCompound',
+          ],
         },
       ],
       slices,

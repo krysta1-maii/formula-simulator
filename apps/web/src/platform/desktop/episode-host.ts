@@ -1,7 +1,12 @@
 import {
   ProtocolException,
+  assertReplayWithinUncompressedLimit,
+  compressDeterministicGzip,
   decodeEpisodeBundle,
   decodeReplayContainer,
+  decodeReplayContainerBytes,
+  formatTelemetrySeriesCsv,
+  readReplayHeaderMeta,
   validateEpisodeDecodeReplayRequest,
   validateEpisodeExportReplayRequest,
   validateEpisodeSolveRequest,
@@ -15,13 +20,6 @@ import {
   type FeasibilityReportV1,
   type ReplayExportResult,
 } from '@fs01/protocol';
-import {
-  assertReplayWithinUncompressedLimit,
-  compressDeterministicGzip,
-  decodeReplayContainerBytes,
-  formatTelemetrySeriesCsv,
-  readReplayHeaderMeta,
-} from '../../runtime/wasm/replay-codec';
 import { tauriInvoke, tauriInvokeRaw } from './tauri-ipc';
 
 function decodeRawBinaryResponse(raw: unknown, cmd: string): ArrayBuffer {

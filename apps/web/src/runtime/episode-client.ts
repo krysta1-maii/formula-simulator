@@ -6,9 +6,14 @@ import {
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   WORKER_PROTOCOL,
   asProtocolException,
+  assertReplayWithinUncompressedLimit,
+  compressDeterministicGzip,
   decodeEpisodeBundle,
   decodeReplayContainer,
+  decodeReplayContainerBytes,
+  formatTelemetrySeriesCsv,
   hasActiveExcitation,
+  readReplayHeaderMeta,
   validateEpisodeCancelAck,
   validateEpisodeDecodeReplayRequest,
   validateEpisodeExportReplayRequest,
@@ -40,19 +45,15 @@ import {
   type WorkerRequestType,
   type WorkerResponse,
 } from '@fs01/protocol';
-import { isTauriDesktopRuntime } from './preset-compare';
+import {
+  getRuntimeDesktopHostBridge,
+  isRuntimeDesktopHost,
+} from './desktop-host-bridge';
 import {
   compileProductionWasmModule,
   getProductionBindings,
   type WasmBindings,
 } from './wasm/adapter';
-import {
-  assertReplayWithinUncompressedLimit,
-  compressDeterministicGzip,
-  decodeReplayContainerBytes,
-  formatTelemetrySeriesCsv,
-  readReplayHeaderMeta,
-} from './wasm/replay-codec';
 
 const DEFAULT_EPISODE_TIMEOUT_MS = 60_000;
 
@@ -772,14 +773,12 @@ export async function evaluateFeasibilityDesktop(
   request: FeasibilityEvalRequest,
 ): Promise<FeasibilityReportV1> {
   const validated = validateFeasibilityEvalRequest(request);
-  const internals = (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ as
-    | { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> }
-    | undefined;
-  if (!internals || typeof internals.invoke !== 'function') {
+  const bridge = getRuntimeDesktopHostBridge();
+  if (!bridge || !bridge.isDesktopHost()) {
     throw new ProtocolException('E_UNSUPPORTED', 'Tauri desktop IPC is unavailable');
   }
   try {
-    const raw = await internals.invoke('fs01_evaluate_feasibility_and_slices', {
+    const raw = await bridge.invoke('fs01_evaluate_feasibility_and_slices', {
       requestJson: JSON.stringify(validated),
     });
     return validateFeasibilityReport(raw);
@@ -795,7 +794,7 @@ export async function evaluateFeasibility(
   const prefer = options.preferBackend ?? 'auto';
   if (
     prefer === 'tauri'
-    || (prefer === 'auto' && !options.bindings && !options.workerClient && isTauriDesktopRuntime())
+    || (prefer === 'auto' && !options.bindings && !options.workerClient && isRuntimeDesktopHost())
   ) {
     return evaluateFeasibilityDesktop(request);
   }
@@ -813,15 +812,13 @@ export async function solveEpisodeBundleDesktop(
   request: EpisodeSolveRequest,
 ): Promise<EpisodeBundleV2> {
   const validated = validateEpisodeSolveRequest(request);
-  const internals = (globalThis as Record<string, unknown>).__TAURI_INTERNALS__ as
-    | { invoke?: (cmd: string, args?: Record<string, unknown>) => Promise<unknown> }
-    | undefined;
-  if (!internals || typeof internals.invoke !== 'function') {
+  const bridge = getRuntimeDesktopHostBridge();
+  if (!bridge || !bridge.isDesktopHost()) {
     throw new ProtocolException('E_UNSUPPORTED', 'Tauri desktop IPC is unavailable');
   }
   let raw: unknown;
   try {
-    raw = await internals.invoke('fs01_solve_episode_bundle', {
+    raw = await bridge.invoke('fs01_solve_episode_bundle', {
       requestJson: JSON.stringify(validated),
     });
   } catch (error) {
@@ -917,7 +914,7 @@ export async function solveEpisodeBundle(
   const prefer = options.preferBackend ?? 'auto';
   if (
     prefer === 'tauri'
-    || (prefer === 'auto' && !options.bindings && !options.workerClient && isTauriDesktopRuntime())
+    || (prefer === 'auto' && !options.bindings && !options.workerClient && isRuntimeDesktopHost())
   ) {
     const started = performance.now();
     const bundle = await solveEpisodeBundleDesktop(request);

@@ -213,6 +213,8 @@ export interface PhysicsMachine {
   readonly alignedSetupPresetId: Accessor<string | null>;
   readonly alignedExcitationPresetId: Accessor<string | null>;
   readonly cacheStats: Accessor<PhysicsCacheStats>;
+  readonly compareTrackCount: Accessor<number>;
+  readonly lastCommittedInput: Accessor<PhysicsInputV1 | null>;
 
   getSnapshot(): PhysicsMachineSnapshot;
   getSliceForPath(path: string): ParameterFeasibilitySliceV1 | null;
@@ -535,6 +537,16 @@ export function createPhysicsMachine(
   const bundleTrackInputs = new WeakMap<EpisodeBundleV2, ReadonlyMap<string, PhysicsInputV1>>();
   let disposed = false;
 
+  interface CommittedPhysicsSnapshot {
+    readonly input: PhysicsInputV1;
+    readonly report: FeasibilityReportV1;
+    readonly compareTracks: readonly EpisodeTrackSpec[];
+    readonly stage1Slot: Stage1CacheSlot | null;
+    readonly stage2Slot: Stage2CacheSlot | null;
+  }
+
+  let lastCommitted: CommittedPhysicsSnapshot | null = null;
+
   const listeners = new Set<PhysicsMachineListener>();
 
   const validateAndClamp = (rawInput: PhysicsInputV1): PhysicsInputV1 => {
@@ -542,6 +554,35 @@ export function createPhysicsMachine(
     const clamped = clampToProductEnvelope(rawInput, { lockSuspensionGeometry });
     validatePhysicsInput(clamped, 'input');
     return clamped;
+  };
+
+  const cloneTrackSpecs = (
+    specs: readonly EpisodeTrackSpec[],
+    refInput: Readonly<PhysicsInputV1>,
+  ): EpisodeTrackSpec[] =>
+    specs.map((t) => ({
+      id: t.id,
+      label: t.label,
+      vehicle: clonePhysicsInput({ ...refInput, vehicle: t.vehicle }).vehicle,
+      setup: { ...t.setup },
+    }));
+
+  const clampCompareTrackSpec = (
+    track: EpisodeTrackSpec,
+    refInput: Readonly<PhysicsInputV1>,
+  ): EpisodeTrackSpec => {
+    const clampedTrackInput = validateAndClamp({
+      vehicle: track.vehicle,
+      setup: track.setup,
+      boundary: refInput.boundary,
+      excitation: refInput.excitation,
+    });
+    return {
+      id: track.id,
+      label: track.label,
+      vehicle: clampedTrackInput.vehicle,
+      setup: clampedTrackInput.setup,
+    };
   };
 
   const initialInput = validateAndClamp(
@@ -566,6 +607,15 @@ export function createPhysicsMachine(
     report: initialReport,
     trim: null,
   };
+  if (!episodeHost && initialReport.feasible) {
+    lastCommitted = {
+      input: clonePhysicsInput(initialInput),
+      report: initialReport,
+      compareTracks: [],
+      stage1Slot: { ...stage1Slot },
+      stage2Slot: { ...stage2Slot },
+    };
+  }
 
   const computeCacheStats = (): PhysicsCacheStats => ({
     stage1Hits,
@@ -619,6 +669,10 @@ export function createPhysicsMachine(
     string | null
   >(matchAlignedExcitationPresetId(initialInput.boundary, initialInput.excitation, excitationPresets));
   const [cacheStats, setCacheStatsSignal] = createSignal<PhysicsCacheStats>(computeCacheStats());
+  const [compareTrackCount, setCompareTrackCountSignal] = createSignal<number>(0);
+  const [lastCommittedInput, setLastCommittedInputSignal] = createSignal<PhysicsInputV1 | null>(
+    lastCommitted ? lastCommitted.input : null,
+  );
 
   const getSnapshot = (): PhysicsMachineSnapshot => ({
     input: input(),
@@ -692,12 +746,7 @@ export function createPhysicsMachine(
   const buildRequestTracks = (canonicalInput: Readonly<PhysicsInputV1>): EpisodeTrackSpec[] => {
     const activeCompare = getActiveCompareTracks();
     if (activeCompare.length >= 2) {
-      return activeCompare.map((t) => ({
-        id: t.id,
-        label: t.label,
-        vehicle: clonePhysicsInput({ ...canonicalInput, vehicle: t.vehicle }).vehicle,
-        setup: { ...t.setup },
-      }));
+      return activeCompare.map((t) => clampCompareTrackSpec(t, canonicalInput));
     }
     return [
       {
@@ -738,12 +787,16 @@ export function createPhysicsMachine(
     fromCache: boolean,
     resetCursor: boolean,
     autoPlay: boolean,
+    resolvedInput: PhysicsInputV1,
+    resolvedReport: FeasibilityReportV1,
+    resolvedCompareTracks: readonly EpisodeTrackSpec[],
     resolvedTrackInputs?: ReadonlyMap<string, PhysicsInputV1> | null,
   ): void => {
     const primaryTrack = resolvedBundle.tracks[0] ?? null;
     const sf = primaryTrack?.staticFeatures ?? null;
     const geom = primaryTrack?.geometrySnapshot ?? null;
     const samples = primaryTrack?.sampleCount ?? 0;
+    const isCompareBundle = resolvedCompareTracks.length >= 2;
 
     const nextTrackInputs = new Map<string, PhysicsInputV1>();
     const cachedMap = resolvedTrackInputs ?? bundleTrackInputs.get(resolvedBundle) ?? null;
@@ -758,12 +811,19 @@ export function createPhysicsMachine(
     }
     committedTrackInputs = nextTrackInputs;
 
-    if (stage1Slot && stage1Slot.key === stage1Key) {
-      stage1Slot = {
-        key: stage1Key,
-        staticFeatures: sf,
-        geometrySnapshot: geom,
-      };
+    let nextStaticFeatures: StaticFeatures | null;
+    if (!isCompareBundle) {
+      if (stage1Slot && stage1Slot.key === stage1Key) {
+        stage1Slot = {
+          key: stage1Key,
+          staticFeatures: sf,
+          geometrySnapshot: geom,
+        };
+      }
+      nextStaticFeatures = sf;
+    } else {
+      nextStaticFeatures =
+        stage1Slot && stage1Slot.key === stage1Key ? stage1Slot.staticFeatures : null;
     }
 
     const byteWeight = computeEpisodeBundleByteWeight(resolvedBundle);
@@ -779,20 +839,105 @@ export function createPhysicsMachine(
       exactCache.set(stage3Key, inputHash, resolvedBundle);
     }
 
+    const committedCopy = clonePhysicsInput(resolvedInput);
+    lastCommitted = {
+      input: committedCopy,
+      report: resolvedReport,
+      compareTracks: cloneTrackSpecs(resolvedCompareTracks, committedCopy),
+      stage1Slot: stage1Slot ? { ...stage1Slot } : null,
+      stage2Slot: stage2Slot ? { ...stage2Slot } : null,
+    };
+
     batch(() => {
       setBundleSignal(resolvedBundle);
       setTracksSignal(resolvedBundle.tracks);
-      setStaticFeaturesSignal(sf);
+      setStaticFeaturesSignal(nextStaticFeatures);
       setModeSignal(resolvedBundle.mode);
       setStatusSignal(resolvedStatus);
       setProgressSignal(1);
       setSolvedSampleCountSignal(samples);
       setTotalSampleCountSignal(samples);
       setFailureReasonSignal(primaryTrack?.failureReason ?? null);
+      setLastCommittedInputSignal(committedCopy);
+      setCompareTrackCountSignal(resolvedCompareTracks.length);
       setCacheStatsSignal(computeCacheStats());
     });
 
     options.onEpisodeReady?.(resolvedBundle, { fromCache, resetCursor, autoPlay });
+    notifyListeners();
+  };
+
+  const rollbackCancelledSolve = (abortedEpoch: number, bumpEpoch: boolean): void => {
+    if (bumpEpoch) {
+      epochCounter += 1;
+    }
+    const nextEpoch = epochCounter;
+    const prevSuspended = suspended();
+    const existingBundle = bundle();
+    const primaryTrack = existingBundle?.tracks[0] ?? null;
+    const restoredSamples = primaryTrack?.sampleCount ?? 0;
+    const rollbackSnapshot = lastCommitted;
+    const restoredInput = rollbackSnapshot
+      ? clonePhysicsInput(rollbackSnapshot.input)
+      : clonePhysicsInput(initialInput);
+    const restoredReport = rollbackSnapshot ? rollbackSnapshot.report : initialReport;
+    const restoredCompareTracks = rollbackSnapshot
+      ? cloneTrackSpecs(rollbackSnapshot.compareTracks, restoredInput)
+      : [];
+    const restoredSetupPreset = matchAlignedSetupPresetId(
+      restoredInput.vehicle,
+      restoredInput.setup,
+      setupPresets,
+    );
+    const restoredExcitationPreset = matchAlignedExcitationPresetId(
+      restoredInput.boundary,
+      restoredInput.excitation,
+      excitationPresets,
+    );
+    const restoredMode: EpisodeMode = existingBundle
+      ? existingBundle.mode
+      : (hasActiveExcitation(restoredInput.excitation) ? 'dynamic' : 'steady_trim');
+    const hasCommittedBundle = existingBundle !== null;
+    const nextSuspended = prevSuspended || !hasCommittedBundle;
+    const restoredStatus: EpisodeStatus = !hasCommittedBundle
+      ? 'error'
+      : (prevSuspended ? 'infeasible' : resolveBundleStatus(existingBundle));
+    const restoredFailureReason = !hasCommittedBundle
+      ? '求解已取消，尚无可用已提交结果'
+      : (primaryTrack?.failureReason ?? null);
+
+    stage1Slot = rollbackSnapshot?.stage1Slot ? { ...rollbackSnapshot.stage1Slot } : null;
+    stage2Slot = rollbackSnapshot?.stage2Slot ? { ...rollbackSnapshot.stage2Slot } : null;
+    compareTracks = restoredCompareTracks;
+
+    const restoredStaticFeatures = hasCommittedBundle
+      ? (restoredCompareTracks.length >= 2
+        ? (stage1Slot?.staticFeatures ?? staticFeatures())
+        : (primaryTrack?.staticFeatures ?? null))
+      : null;
+
+    batch(() => {
+      setInputSignal(restoredInput);
+      setVehicleSignal(restoredInput.vehicle);
+      setSetupSignal(restoredInput.setup);
+      setBoundarySignal(restoredInput.boundary);
+      setExcitationSignal(restoredInput.excitation);
+      setFeasibilityReportSignal(restoredReport);
+      setAlignedSetupPresetIdSignal(restoredSetupPreset);
+      setAlignedExcitationPresetIdSignal(restoredExcitationPreset);
+      setCompareTrackCountSignal(restoredCompareTracks.length);
+      setModeSignal(restoredMode);
+      setEpisodeEpochSignal(nextEpoch);
+      setStatusSignal(restoredStatus);
+      setSuspendedSignal(nextSuspended);
+      setProgressSignal(hasCommittedBundle ? 1 : 0);
+      setSolvedSampleCountSignal(restoredSamples);
+      setTotalSampleCountSignal(restoredSamples);
+      setFailureReasonSignal(restoredFailureReason);
+      setStaticFeaturesSignal(restoredStaticFeatures);
+    });
+    syncSuspendedCallback(prevSuspended, nextSuspended);
+    options.onEpisodeAborted?.({ episodeEpoch: abortedEpoch, reason: 'cancelled' });
     notifyListeners();
   };
 
@@ -809,6 +954,7 @@ export function createPhysicsMachine(
     }
 
     const clamped = validateAndClamp(rawInput);
+    const wasImported = sourceKind() === 'imported-file';
     const prevSuspended = suspended();
     const activeCompare = getActiveCompareTracks();
 
@@ -934,6 +1080,10 @@ export function createPhysicsMachine(
       epochCounter += 1;
       const infeasibleEpoch = epochCounter;
       const reason = report.violations[0]?.message ?? 'Physical feasibility violated';
+      if (wasImported) {
+        committedTrackInputs = new Map();
+        lastCommitted = null;
+      }
       batch(() => {
         setInputSignal(clamped);
         setVehicleSignal(clamped.vehicle);
@@ -951,6 +1101,15 @@ export function createPhysicsMachine(
         setImportedFileNameSignal(null);
         setAlignedSetupPresetIdSignal(nextSetupPreset);
         setAlignedExcitationPresetIdSignal(nextExcitationPreset);
+        setCompareTrackCountSignal(compareTracks.length);
+        if (wasImported) {
+          setBundleSignal(null);
+          setTracksSignal([]);
+          setStaticFeaturesSignal(null);
+          setSolvedSampleCountSignal(0);
+          setTotalSampleCountSignal(0);
+          setLastCommittedInputSignal(null);
+        }
         setCacheStatsSignal(computeCacheStats());
       });
       syncSuspendedCallback(prevSuspended, true);
@@ -974,6 +1133,7 @@ export function createPhysicsMachine(
     const inputHash = computeInputHashValue(clamped);
     const resetCursor = Boolean(commitOptions.resetCursor);
     const autoPlay = Boolean(commitOptions.autoPlay);
+    const activeCompareSnapshot = cloneTrackSpecs(activeCompare, clamped);
 
     if (!commitOptions.forceSolve && stage3Slot !== null && stage3Slot.key === stage3Key) {
       cancelInFlight('preempted');
@@ -994,6 +1154,7 @@ export function createPhysicsMachine(
         setImportedFileNameSignal(null);
         setAlignedSetupPresetIdSignal(nextSetupPreset);
         setAlignedExcitationPresetIdSignal(nextExcitationPreset);
+        setCompareTrackCountSignal(compareTracks.length);
       });
       syncSuspendedCallback(prevSuspended, false);
       applyResolvedBundle(
@@ -1006,6 +1167,9 @@ export function createPhysicsMachine(
         true,
         resetCursor,
         autoPlay,
+        clamped,
+        report,
+        activeCompareSnapshot,
       );
       return {
         accepted: true,
@@ -1044,6 +1208,7 @@ export function createPhysicsMachine(
         setImportedFileNameSignal(null);
         setAlignedSetupPresetIdSignal(nextSetupPreset);
         setAlignedExcitationPresetIdSignal(nextExcitationPreset);
+        setCompareTrackCountSignal(compareTracks.length);
       });
       syncSuspendedCallback(prevSuspended, false);
       applyResolvedBundle(
@@ -1056,6 +1221,9 @@ export function createPhysicsMachine(
         true,
         resetCursor,
         autoPlay,
+        clamped,
+        report,
+        activeCompareSnapshot,
       );
       return {
         accepted: true,
@@ -1079,36 +1247,50 @@ export function createPhysicsMachine(
     epochCounter += 1;
     const targetEpoch = epochCounter;
 
-    batch(() => {
-      setInputSignal(clamped);
-      setVehicleSignal(clamped.vehicle);
-      setSetupSignal(clamped.setup);
-      setBoundarySignal(clamped.boundary);
-      setExcitationSignal(clamped.excitation);
-      setFeasibilityReportSignal(report);
-      setSuspendedSignal(false);
-      setModeSignal(nextMode);
-      setEpisodeEpochSignal(targetEpoch);
-      setFailureReasonSignal(null);
-      setSourceKindSignal('live-experiment');
-      setImportedFileNameSignal(null);
-      setAlignedSetupPresetIdSignal(nextSetupPreset);
-      setAlignedExcitationPresetIdSignal(nextExcitationPreset);
-      if (episodeHost) {
-        setStatusSignal('solving');
-        setProgressSignal(0);
-        setSolvedSampleCountSignal(0);
-        setTotalSampleCountSignal(0);
-      } else {
-        setStatusSignal('ready');
-        setProgressSignal(1);
-      }
-      setCacheStatsSignal(computeCacheStats());
-    });
-    syncSuspendedCallback(prevSuspended, false);
-    notifyListeners();
+    if (wasImported) {
+      committedTrackInputs = new Map();
+      lastCommitted = null;
+    }
 
     if (!episodeHost) {
+      const committedCopy = clonePhysicsInput(clamped);
+      lastCommitted = {
+        input: committedCopy,
+        report,
+        compareTracks: activeCompareSnapshot,
+        stage1Slot: stage1Slot ? { ...stage1Slot } : null,
+        stage2Slot: stage2Slot ? { ...stage2Slot } : null,
+      };
+      batch(() => {
+        setInputSignal(clamped);
+        setVehicleSignal(clamped.vehicle);
+        setSetupSignal(clamped.setup);
+        setBoundarySignal(clamped.boundary);
+        setExcitationSignal(clamped.excitation);
+        setFeasibilityReportSignal(report);
+        setSuspendedSignal(false);
+        setModeSignal(nextMode);
+        setEpisodeEpochSignal(targetEpoch);
+        setFailureReasonSignal(null);
+        setSourceKindSignal('live-experiment');
+        setImportedFileNameSignal(null);
+        setAlignedSetupPresetIdSignal(nextSetupPreset);
+        setAlignedExcitationPresetIdSignal(nextExcitationPreset);
+        setCompareTrackCountSignal(compareTracks.length);
+        setLastCommittedInputSignal(committedCopy);
+        if (wasImported) {
+          setBundleSignal(null);
+          setTracksSignal([]);
+          setStaticFeaturesSignal(null);
+          setSolvedSampleCountSignal(0);
+          setTotalSampleCountSignal(0);
+        }
+        setStatusSignal('ready');
+        setProgressSignal(1);
+        setCacheStatsSignal(computeCacheStats());
+      });
+      syncSuspendedCallback(prevSuspended, false);
+      notifyListeners();
       return {
         accepted: true,
         feasible: true,
@@ -1124,6 +1306,37 @@ export function createPhysicsMachine(
         solvePromise: null,
       };
     }
+
+    batch(() => {
+      setInputSignal(clamped);
+      setVehicleSignal(clamped.vehicle);
+      setSetupSignal(clamped.setup);
+      setBoundarySignal(clamped.boundary);
+      setExcitationSignal(clamped.excitation);
+      setFeasibilityReportSignal(report);
+      setSuspendedSignal(false);
+      setModeSignal(nextMode);
+      setEpisodeEpochSignal(targetEpoch);
+      setFailureReasonSignal(null);
+      setSourceKindSignal('live-experiment');
+      setImportedFileNameSignal(null);
+      setAlignedSetupPresetIdSignal(nextSetupPreset);
+      setAlignedExcitationPresetIdSignal(nextExcitationPreset);
+      setCompareTrackCountSignal(compareTracks.length);
+      if (wasImported) {
+        setBundleSignal(null);
+        setTracksSignal([]);
+        setStaticFeaturesSignal(null);
+        setLastCommittedInputSignal(null);
+      }
+      setStatusSignal('solving');
+      setProgressSignal(0);
+      setSolvedSampleCountSignal(0);
+      setTotalSampleCountSignal(0);
+      setCacheStatsSignal(computeCacheStats());
+    });
+    syncSuspendedCallback(prevSuspended, false);
+    notifyListeners();
 
     activeSolveEpoch = targetEpoch;
     const requestTracks = buildRequestTracks(clamped);
@@ -1155,18 +1368,7 @@ export function createPhysicsMachine(
           activeSolveEpoch = null;
         }
         if (res.cancelled) {
-          const existingBundle = bundle();
-          const primaryTrack = existingBundle?.tracks[0] ?? null;
-          const restoredSamples = primaryTrack?.sampleCount ?? 0;
-          batch(() => {
-            setStatusSignal(resolveBundleStatus(existingBundle));
-            setProgressSignal(existingBundle ? 1 : 0);
-            setSolvedSampleCountSignal(restoredSamples);
-            setTotalSampleCountSignal(restoredSamples);
-            setFailureReasonSignal(primaryTrack?.failureReason ?? null);
-          });
-          options.onEpisodeAborted?.({ episodeEpoch: res.episodeEpoch, reason: 'cancelled' });
-          notifyListeners();
+          rollbackCancelledSolve(res.episodeEpoch, false);
           return null;
         }
         applyResolvedBundle(
@@ -1179,6 +1381,9 @@ export function createPhysicsMachine(
           false,
           resetCursor,
           autoPlay,
+          clamped,
+          report,
+          activeCompareSnapshot,
           requestTrackInputs,
         );
         return res.bundle;
@@ -1251,6 +1456,8 @@ export function createPhysicsMachine(
     alignedSetupPresetId,
     alignedExcitationPresetId,
     cacheStats,
+    compareTrackCount,
+    lastCommittedInput,
 
     getSnapshot,
 
@@ -1397,13 +1604,11 @@ export function createPhysicsMachine(
     ): PhysicsCommitResult {
       if (disposed) return makeRejectedResult('disposed');
       if (sourceKind() === 'imported-file') return makeRejectedResult('readonly-imported');
+      const refInput = input();
+      const clampedTracks = nextTracks.map((t) => clampCompareTrackSpec(t, refInput));
       const wasActive = compareTracks.length >= 2;
-      compareTracks = nextTracks.map((t) => ({
-        id: t.id,
-        label: t.label,
-        vehicle: clonePhysicsInput({ ...input(), vehicle: t.vehicle }).vehicle,
-        setup: { ...t.setup },
-      }));
+      compareTracks = clampedTracks;
+      setCompareTrackCountSignal(compareTracks.length);
       const isActive = compareTracks.length >= 2;
       if (!wasActive && !isActive) {
         return {
@@ -1436,13 +1641,15 @@ export function createPhysicsMachine(
       cancelInFlight('preempted');
       const prevSuspended = suspended();
       if (sourceKind() === 'live-experiment') {
-        liveInputBackup = clonePhysicsInput(input());
+        const liveSource = status() === 'solving' && lastCommitted ? lastCommitted.input : input();
+        liveInputBackup = clonePhysicsInput(liveSource);
       }
       const extracted =
         importOptions?.input
         ?? importedBundle.tracks[0]?.geometrySnapshot.inputSnapshot
         ?? null;
       importedInputSnapshot = extracted ? clonePhysicsInput(extracted) : null;
+      compareTracks = [];
       const primaryTrack = importedBundle.tracks[0] ?? null;
       const samples = primaryTrack?.sampleCount ?? 0;
       const importedStatus = resolveBundleStatus(importedBundle);
@@ -1456,10 +1663,33 @@ export function createPhysicsMachine(
       }
       committedTrackInputs = nextCommitted;
 
+      const projectedInput = importedInputSnapshot ? clonePhysicsInput(importedInputSnapshot) : null;
+      const projectedSetupPreset = projectedInput
+        ? matchAlignedSetupPresetId(projectedInput.vehicle, projectedInput.setup, setupPresets)
+        : null;
+      const projectedExcitationPreset = projectedInput
+        ? matchAlignedExcitationPresetId(projectedInput.boundary, projectedInput.excitation, excitationPresets)
+        : null;
+      const projectedReport = buildPermissiveFeasibilityReport(
+        projectedInput ?? input(),
+        parameterRanges,
+      );
+
       epochCounter += 1;
       const nextEpoch = epochCounter;
 
       batch(() => {
+        if (projectedInput) {
+          setInputSignal(projectedInput);
+          setVehicleSignal(projectedInput.vehicle);
+          setSetupSignal(projectedInput.setup);
+          setBoundarySignal(projectedInput.boundary);
+          setExcitationSignal(projectedInput.excitation);
+        }
+        setAlignedSetupPresetIdSignal(projectedSetupPreset);
+        setAlignedExcitationPresetIdSignal(projectedExcitationPreset);
+        setFeasibilityReportSignal(projectedReport);
+        setCompareTrackCountSignal(0);
         setSourceKindSignal('imported-file');
         setImportedFileNameSignal(importOptions?.fileName ?? null);
         setBundleSignal(importedBundle);
@@ -1490,9 +1720,12 @@ export function createPhysicsMachine(
         ?? bundle()?.tracks[0]?.geometrySnapshot.inputSnapshot
         ?? null;
       if (!candidate) return null;
+      const validated = validateAndClamp(clonePhysicsInput(candidate));
+      compareTracks = [];
+      setCompareTrackCountSignal(0);
       liveInputBackup = null;
       importedInputSnapshot = null;
-      return commitInputInternal(clonePhysicsInput(candidate), { resetCursor: true }, true);
+      return commitInputInternal(validated, { resetCursor: true }, true);
     },
 
     exitImportedFile(): PhysicsCommitResult {
@@ -1532,6 +1765,13 @@ export function createPhysicsMachine(
       if (catalogs.excitationPresets !== undefined) {
         excitationPresets = catalogs.excitationPresets;
       }
+      if (sourceKind() === 'imported-file' && importedInputSnapshot === null) {
+        batch(() => {
+          setAlignedSetupPresetIdSignal(null);
+          setAlignedExcitationPresetIdSignal(null);
+        });
+        return;
+      }
       const cur = input();
       batch(() => {
         setAlignedSetupPresetIdSignal(
@@ -1547,24 +1787,7 @@ export function createPhysicsMachine(
       if (activeSolveEpoch === null && status() !== 'solving') return;
       const target = activeSolveEpoch ?? epochCounter;
       activeSolveEpoch = null;
-      epochCounter += 1;
-      const nextEpoch = epochCounter;
-      const existingBundle = bundle();
-      const primaryTrack = existingBundle?.tracks[0] ?? null;
-      const restoredSamples = primaryTrack?.sampleCount ?? 0;
-      const restoredStatus: EpisodeStatus = suspended()
-        ? 'infeasible'
-        : resolveBundleStatus(existingBundle);
-      batch(() => {
-        setEpisodeEpochSignal(nextEpoch);
-        setStatusSignal(restoredStatus);
-        setProgressSignal(existingBundle ? 1 : 0);
-        setSolvedSampleCountSignal(restoredSamples);
-        setTotalSampleCountSignal(restoredSamples);
-        setFailureReasonSignal(primaryTrack?.failureReason ?? null);
-      });
-      options.onEpisodeAborted?.({ episodeEpoch: target, reason: 'cancelled' });
-      notifyListeners();
+      rollbackCancelledSolve(target, true);
       await episodeHost?.cancel(target).catch(() => {});
     },
 

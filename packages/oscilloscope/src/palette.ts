@@ -1,4 +1,9 @@
-import { FRICTION_STATE_COLORS, type FrictionCornerKey, type FrictionTireState } from './frictionCircles';
+import {
+  FRICTION_STATE_COLORS,
+  SUSPENDED_OVERLAY_STYLE,
+  type FrictionCornerKey,
+  type FrictionTireState,
+} from './paletteConstants';
 import { OSCILLOSCOPE_CHANNEL_GROUPS, parseHexColor } from './series';
 
 export interface OscilloscopeSurfacePalette {
@@ -198,16 +203,7 @@ export const KEYPOINT_EVENT_PALETTE = Object.freeze({
   caliperLine: 'rgba(110, 178, 255, 0.85)',
 } as const);
 
-export const SUSPENDED_OVERLAY_STYLE = Object.freeze({
-  scrimCss: 'rgba(11, 17, 26, 0.62)',
-  scrimRgba: Object.freeze([11 / 255, 17 / 255, 26 / 255, 0.62] as const),
-  stripeCss: 'rgba(151, 167, 185, 0.08)',
-  stripeRgba: Object.freeze([151 / 255, 167 / 255, 185 / 255, 0.08] as const),
-  borderCss: 'rgba(151, 167, 185, 0.28)',
-  borderRgba: Object.freeze([151 / 255, 167 / 255, 185 / 255, 0.28] as const),
-  badgeBgCss: 'rgba(15, 23, 34, 0.88)',
-  badgeTextCss: 'rgba(203, 213, 225, 0.92)',
-} as const);
+export { SUSPENDED_OVERLAY_STYLE };
 
 export const TIMELINE_RULER_PALETTE = Object.freeze({
   activeSpanBgCss: 'rgba(69, 217, 200, 0.045)',

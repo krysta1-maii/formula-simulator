@@ -83,8 +83,14 @@ import type {
   SketchPlateDescriptor,
   SketchPlatePlaybackState,
 } from './sketch-plates';
+import type {
+  WorkspaceSurface,
+  WorkstationPermissions,
+  WorkstationSourceMode,
+} from './source-mode';
 
-export type WorkstationWorkspaceMode = 'rig' | 'sweep';
+export type { WorkspaceSurface, WorkstationPermissions, WorkstationSourceMode };
+export type WorkstationWorkspaceMode = WorkspaceSurface;
 export type BenchLeftMode = 'setup' | 'excitation';
 export type ExcitationDimensionId = 'road' | 'grip' | 'aero' | 'driver';
 export type OscilloscopeBottomWidgetMode = 'frictionCircles' | 'ggDiagram';
@@ -142,6 +148,8 @@ export interface PhysicsController {
   readonly alignedSetupPresetId: Accessor<string | null>;
   readonly alignedExcitationPresetId: Accessor<string | null>;
   readonly cacheStats: Accessor<PhysicsCacheStats>;
+  readonly compareTrackCount?: Accessor<number>;
+  readonly lastCommittedInput?: Accessor<PhysicsInputV1 | null>;
 
   getSliceForPath(path: string): ParameterFeasibilitySliceV1 | null;
   commitInput(input: PhysicsInputV1, options?: PhysicsCommitOptions): PhysicsCommitResult;
@@ -436,6 +444,8 @@ export interface WorkstationStore {
   readonly sweep: SweepController;
 
   readonly workspaceMode: Accessor<WorkstationWorkspaceMode>;
+  readonly sourceMode?: Accessor<WorkstationSourceMode>;
+  readonly permissions?: Accessor<WorkstationPermissions>;
   readonly leftBenchMode: Accessor<BenchLeftMode>;
   readonly staticFeatures: Accessor<StaticFeatures | null>;
   readonly shellReady: Accessor<boolean>;

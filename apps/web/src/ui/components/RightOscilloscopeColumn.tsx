@@ -7,6 +7,7 @@ import type {
 } from '../../domain/ports/viewport';
 import {
   formatTerminationLabel,
+  resolveStorePermissions,
   useOscilloscopeStack,
   usePhysics,
   usePlayback,
@@ -259,11 +260,15 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
   const stateSpaceCollapsed = () => props.stateSpaceCollapsed === true;
   const toggleStateSpace = () => props.onStateSpaceCollapsedChange?.(!stateSpaceCollapsed());
 
-  const isImportedReadonly = () => physics.sourceKind() === 'imported-file';
-  const isSuspended = () => physics.suspended() || osc.suspended();
+  const permissions = () => resolveStorePermissions(store);
+  const isImportedReadonly = () => !permissions().canEditSetup;
+  const isSuspended = () => physics.suspended() || osc.suspended() || !permissions().canExportTrajectory;
+  const canManageCompare = () => permissions().canManageCompare && !osc.suspended();
   const compareChoices = createMemo(() => setupTabs.presets());
-  const isCompareActive = () => osc.comparePresetIds().length >= 2 || physics.tracks().length >= 2;
-  const isComparePending = () => !isCompareActive() && osc.comparePresetIds().length === 1;
+  const isCompareActive = () =>
+    !isImportedReadonly() && (osc.comparePresetIds().length >= 2 || physics.tracks().length >= 2);
+  const isComparePending = () =>
+    !isImportedReadonly() && !isCompareActive() && osc.comparePresetIds().length === 1;
   const canUseDeltaMode = () =>
     physics.tracks().length >= 2 || osc.compareResults().length >= 2 || osc.baselineA() !== null;
   const isDeltaDisabled = () => isSuspended() || !canUseDeltaMode();
@@ -315,11 +320,12 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
   });
 
   const handleTogglePreset = (presetId: string) => {
-    if (isSuspended() || isImportedReadonly()) return;
+    if (!canManageCompare()) return;
     osc.toggleComparePreset(presetId);
   };
 
   const handleToggleCaliper = () => {
+    if (isSuspended()) return;
     if (osc.caliperRange()) {
       osc.clearCaliper();
     } else {
@@ -402,7 +408,7 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
                 isCompareActive()
                 && checked()
                 && (physics.tracks().length === 0 || physics.tracks().some((t) => t.id === preset.id));
-              const isPresetDisabled = () => isSuspended() || isImportedReadonly();
+              const isPresetDisabled = () => !canManageCompare();
               const itemClass = () => {
                 if (!checked()) return 'p-check-item';
                 if (isCompareActive()) {
@@ -452,9 +458,17 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
                       type="button"
                       data-osc-focus-track={preset.id}
                       aria-pressed={isFocused3d()}
+                      disabled={!canManageCompare()}
+                      aria-disabled={!canManageCompare() ? 'true' : undefined}
                       class={isFocused3d() ? 'p-focus-btn active' : 'p-focus-btn'}
-                      title={`将左上 3D 台架聚焦至 ${preset.name}`}
-                      onClick={() => playback.setFocusTrack(preset.id)}
+                      title={
+                        !canManageCompare()
+                          ? '当前状态不可切换 3D 聚焦方案'
+                          : `将左上 3D 台架聚焦至 ${preset.name}`
+                      }
+                      onClick={() => {
+                        if (canManageCompare()) playback.setFocusTrack(preset.id);
+                      }}
                     >
                       3D
                     </button>
@@ -523,9 +537,16 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
             id="btnAddOscLane"
             type="button"
             class="osc-mini-btn"
-            disabled={osc.lanes().length >= MULTI_LANE_MAX_LANES}
-            title="添加示波栏位（最多 6 栏）"
-            onClick={() => osc.addLane()}
+            disabled={isSuspended() || osc.lanes().length >= MULTI_LANE_MAX_LANES}
+            aria-disabled={isSuspended() || osc.lanes().length >= MULTI_LANE_MAX_LANES ? 'true' : undefined}
+            title={
+              isSuspended()
+                ? '物理未闭合挂起态已锁定示波栏位操作'
+                : '添加示波栏位（最多 6 栏）'
+            }
+            onClick={() => {
+              if (!isSuspended()) osc.addLane();
+            }}
           >
             ＋栏
           </button>
@@ -566,7 +587,9 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
                     disabled={isSuspended()}
                     style={{ '--flag-accent': flag.color }}
                     title={`${flag.detail}（点击纯时间定位并暂停于 t = ${flag.timeSec.toFixed(3)}s，不修改任何 3D 图层）`}
-                    onClick={() => playback.seekAndPause(flag.timeSec)}
+                    onClick={() => {
+                      if (!isSuspended()) playback.seekAndPause(flag.timeSec);
+                    }}
                   >
                     <span class="osc-flag-dot" style={{ background: flag.color }} aria-hidden="true" />
                     <span>{formatFlagPillText(flag)}</span>

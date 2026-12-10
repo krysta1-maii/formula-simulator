@@ -417,7 +417,7 @@ describe('viewport-input bindViewportInteractions', () => {
     dispose();
   });
 
-  it('releases focus from non-text controls on pointerdown while preserving focus on text inputs, selects, textareas, and contenteditable', () => {
+  it('releases focus from controls including text inputs, selects, textareas, and contenteditable on pointerdown (WB-P1-09)', () => {
     const viewport = createMockViewport();
     const cam = createMockCameraController();
     const body = { tagName: 'BODY', blur: vi.fn() };
@@ -449,6 +449,11 @@ describe('viewport-input bindViewportInteractions', () => {
       { tagName: 'INPUT', type: 'button', blur: vi.fn() },
       { tagName: 'INPUT', type: 'submit', blur: vi.fn() },
       { tagName: 'INPUT', type: 'reset', blur: vi.fn() },
+      { tagName: 'INPUT', type: 'text', blur: vi.fn() },
+      { tagName: 'INPUT', type: 'number', blur: vi.fn() },
+      { tagName: 'TEXTAREA', blur: vi.fn() },
+      { tagName: 'SELECT', blur: vi.fn() },
+      { tagName: 'DIV', isContentEditable: true, blur: vi.fn() },
     ];
     for (let i = 0; i < shouldBlur.length; i += 1) {
       const el = shouldBlur[i]!;
@@ -457,20 +462,9 @@ describe('viewport-input bindViewportInteractions', () => {
       expect(el.blur, `expected ${el.tagName}[type=${(el as { type?: string }).type ?? ''}] to blur`).toHaveBeenCalledTimes(1);
     }
 
-    const shouldKeepFocus = [
-      { tagName: 'INPUT', type: 'text', blur: vi.fn() },
-      { tagName: 'INPUT', type: 'number', blur: vi.fn() },
-      { tagName: 'TEXTAREA', blur: vi.fn() },
-      { tagName: 'SELECT', blur: vi.fn() },
-      { tagName: 'DIV', isContentEditable: true, blur: vi.fn() },
-      body,
-    ];
-    for (let i = 0; i < shouldKeepFocus.length; i += 1) {
-      const el = shouldKeepFocus[i]!;
-      fakeDocument.activeElement = el;
-      triggerDown(200 + i);
-      expect(el.blur, `expected ${el.tagName} to keep focus`).not.toHaveBeenCalled();
-    }
+    fakeDocument.activeElement = body;
+    triggerDown(200);
+    expect(body.blur).not.toHaveBeenCalled();
 
     const containerBlur = vi.fn();
     (viewport.container as unknown as { blur: () => void }).blur = containerBlur;

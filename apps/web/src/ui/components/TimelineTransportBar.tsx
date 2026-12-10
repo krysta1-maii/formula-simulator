@@ -2,9 +2,12 @@ import { For, Show, createMemo, createSignal } from 'solid-js';
 import { PLAYBACK_RATES, type EpisodeTerminationKind, type PlaybackRate } from '@fs01/protocol';
 import {
   formatTerminationLabel,
+  resolveStorePermissions,
+  resolveStoreSourceMode,
   useOscilloscopeStack,
   usePhysics,
   usePlayback,
+  useWorkstation,
 } from '../../domain/workstation';
 
 type StatusBadgeKind =
@@ -229,6 +232,7 @@ export function createTimelineScrubController(
 }
 
 export function TimelineTransportBar() {
+  const store = useWorkstation();
   const physics = usePhysics();
   const playback = usePlayback();
   const osc = useOscilloscopeStack();
@@ -236,8 +240,12 @@ export function TimelineTransportBar() {
   const [scrubbing, setScrubbing] = createSignal(false);
   let scrubberTrackRef: HTMLDivElement | undefined;
 
-  const isImported = () => physics.sourceKind() === 'imported-file';
-  const isSuspended = () => physics.suspended() || playback.suspended();
+  const permissions = () => resolveStorePermissions(store);
+  const sourceMode = () => resolveStoreSourceMode(store);
+  const isImported = () => sourceMode() === 'imported-readonly';
+  const isSuspended = () =>
+    sourceMode() === 'live-suspended' || physics.suspended() || playback.suspended();
+  const canManageCompare = () => permissions().canManageCompare && !playback.suspended();
 
   const focusedTrack = createMemo(() => {
     const tracks = physics.tracks();
@@ -787,9 +795,17 @@ export function TimelineTransportBar() {
                       data-focus-track={tr.id}
                       aria-pressed={focused()}
                       data-active={focused() ? 'true' : 'false'}
+                      disabled={!canManageCompare()}
+                      aria-disabled={!canManageCompare() ? 'true' : undefined}
                       class={focused() ? 'ttb-ctx-pill active' : 'ttb-ctx-pill'}
-                      title={`切换左上 3D 台架与示波主轨聚焦至：${tr.label}`}
-                      onClick={() => playback.setFocusTrack(tr.id)}
+                      title={
+                        !canManageCompare()
+                          ? '当前状态不可切换 3D 聚焦方案'
+                          : `切换左上 3D 台架与示波主轨聚焦至：${tr.label}`
+                      }
+                      onClick={() => {
+                        if (canManageCompare()) playback.setFocusTrack(tr.id);
+                      }}
                     >
                       <span class="ttb-ctx-swatch" style={{ background: tr.color }} />
                       <span>{tr.label}</span>
@@ -802,7 +818,11 @@ export function TimelineTransportBar() {
               id="btnExitCompare"
               type="button"
               class="ttb-ctx-action"
-              onClick={() => osc.clearPresetCompare()}
+              disabled={!canManageCompare()}
+              aria-disabled={!canManageCompare() ? 'true' : undefined}
+              onClick={() => {
+                if (canManageCompare()) osc.clearPresetCompare();
+              }}
             >
               退出对比
             </button>

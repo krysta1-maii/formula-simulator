@@ -297,12 +297,19 @@ async function main() {
         && completedReq?.metrics?.length === 12
         && completedRes?.metrics?.length === 12
         && completedRes?.completedCount === 1024;
+      const activeMetricId = sweep.metricId();
+      const viewportMetricId = sweep.viewport()?.metricId ?? null;
+      const rendererMetricId = sweep.getRenderer()?.getViewportSnapshot?.()?.metricId ?? null;
+      const metricPreservedOnNewGrid = activeMetricId === 'settlingTimeS'
+        && viewportMetricId === 'settlingTimeS'
+        && rendererMetricId === 'settlingTimeS';
 
       return {
         ok: sweep.status() === 'completed'
           && sweep.completedCells() === 1024
           && sweep.totalCells() === 1024
           && contractWorkloadOk
+          && metricPreservedOnNewGrid
           && perf?.backend === 'webgl2'
           && (perf?.renderCount ?? 0) > 0
           && nonBgPixels > 500
@@ -313,6 +320,10 @@ async function main() {
         status: sweep.status(),
         completedCells: sweep.completedCells(),
         totalCells: sweep.totalCells(),
+        activeMetricId,
+        viewportMetricId,
+        rendererMetricId,
+        metricPreservedOnNewGrid,
         totalSweepMs: Number(totalSweepMs.toFixed(1)),
         reportedElapsedMs: Number(sweep.elapsedMs().toFixed(1)),
         carpetCpuP95Ms: perf ? Number(perf.cpuMs.p95.toFixed(4)) : null,
@@ -356,6 +367,8 @@ async function main() {
       if (store.physics.status() === 'solving') {
         throw new Error('applyCheck waitSolved timed out after 15000ms');
       }
+      await new Promise((r) => setTimeout(r, 80));
+      const staleAfterFirstApply = sweep.stale();
       const curSetup = store.setupTabs.setup();
       const heaveFreqAfter = store.staticFeatures()?.frequencies?.heave ?? null;
       const staticFeaturesRefreshed = heaveFreqBefore !== null
@@ -367,18 +380,58 @@ async function main() {
         && Math.abs(curSetup[xKey] - applied.xValue) < 1e-9
         && Math.abs(curSetup[yKey] - applied.yValue) < 1e-9;
 
+      let secondIx = 8;
+      let secondIy = 22;
+      if (
+        (secondIx === targetIx && secondIy === targetIy)
+        || result.cellStatus[secondIx * ny + secondIy] !== 0
+      ) {
+        const secondIdx = Array.from(result.cellStatus).findIndex(
+          (s, idx) => s === 0 && idx !== targetIx * ny + targetIy,
+        );
+        if (secondIdx < 0) return { ok: false, reason: 'no second ok cell' };
+        secondIx = Math.floor(secondIdx / ny);
+        secondIy = secondIdx % ny;
+      }
+      const appliedSecond = await sweep.applyCell(secondIx, secondIy);
+      const deadline2 = Date.now() + 15000;
+      while (Date.now() < deadline2 && store.physics.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      if (store.physics.status() === 'solving') {
+        throw new Error('applyCheck second waitSolved timed out after 15000ms');
+      }
+      await new Promise((r) => setTimeout(r, 80));
+      const staleAfterSecondApply = sweep.stale();
+      const curSetupSecond = store.setupTabs.setup();
+      const setupMatchesSecond = Boolean(appliedSecond)
+        && appliedSecond.ix === secondIx
+        && appliedSecond.iy === secondIy
+        && appliedSecond.cellIndex === secondIx * ny + secondIy
+        && Math.abs(curSetupSecond[xKey] - appliedSecond.xValue) < 1e-9
+        && Math.abs(curSetupSecond[yKey] - appliedSecond.yValue) < 1e-9;
+
       return {
         ok: Boolean(applied)
           && applied.ix === targetIx
           && applied.iy === targetIy
           && applied.cellIndex === targetIx * ny + targetIy
           && setupMatches
-          && staticFeaturesRefreshed,
+          && staticFeaturesRefreshed
+          && staleAfterFirstApply === false
+          && setupMatchesSecond
+          && staleAfterSecondApply === false,
         targetIx,
         targetIy,
         cellIndex: applied?.cellIndex ?? null,
         setupMatches,
         staticFeaturesRefreshed,
+        staleAfterFirstApply,
+        secondIx,
+        secondIy,
+        secondCellIndex: appliedSecond?.cellIndex ?? null,
+        setupMatchesSecond,
+        staleAfterSecondApply,
         heaveFreqBefore,
         heaveFreqAfter,
       };

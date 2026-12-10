@@ -59,12 +59,29 @@ export interface SweepApplySummary {
   readonly appliedAtIso: string;
 }
 
+export interface SweepApplyPatchOutcome {
+  readonly accepted: boolean;
+  readonly feasible?: boolean;
+  readonly solvePromise?: Promise<unknown> | null;
+}
+
+export interface CompletedSweepMeta {
+  readonly runId: string;
+  readonly xPath: NumericSetupPath;
+  readonly yPath: NumericSetupPath;
+  readonly maneuverId: SweepManeuverPresetId;
+  readonly nx: number;
+  readonly ny: number;
+}
+
 export interface SweepControllerHost {
   readonly getPhysicsInput: () => PhysicsInputV1;
   readonly getStepHz?: () => StepHz;
   readonly getSeed?: () => number;
   readonly isReadonly?: () => boolean;
-  readonly applySetupPatch: (patch: Partial<SetupV1>) => Promise<boolean | void> | boolean | void;
+  readonly applySetupPatch: (
+    patch: Partial<SetupV1>,
+  ) => Promise<boolean | SweepApplyPatchOutcome | void> | boolean | SweepApplyPatchOutcome | void;
   readonly showToast: (msg: string, durationMs?: number) => void;
 }
 
@@ -97,6 +114,8 @@ interface CompletedSweepRecord {
   readonly result: SweepResult;
   readonly xValues: readonly number[];
   readonly yValues: readonly number[];
+  readonly hostBaseInput: PhysicsInputV1;
+  readonly maneuverId: SweepManeuverPresetId;
 }
 
 interface QueuedCellUpdate {
@@ -123,6 +142,67 @@ const CELL_STATUS_LABELS: readonly CarpetCellStatus[] = [
 
 function decodeCellStatus(code: number): CarpetCellStatus {
   return CELL_STATUS_LABELS[code] ?? 'internal';
+}
+
+function isSweepApplyPatchOutcome(value: unknown): value is SweepApplyPatchOutcome {
+  return typeof value === 'object' && value !== null && typeof (value as SweepApplyPatchOutcome).accepted === 'boolean';
+}
+
+function deepEqualValues(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number') {
+    if (Number.isNaN(a) && Number.isNaN(b)) return true;
+    return Math.abs(a - b) <= 1e-12;
+  }
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return false;
+  }
+  if (Array.isArray(a) || Array.isArray(b)) {
+    if (!Array.isArray(a) || !Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqualValues(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  const objA = a as Record<string, unknown>;
+  const objB = b as Record<string, unknown>;
+  const keysA = Object.keys(objA).filter((k) => objA[k] !== undefined);
+  const keysB = Object.keys(objB).filter((k) => objB[k] !== undefined);
+  if (keysA.length !== keysB.length) return false;
+  for (const key of keysA) {
+    if (!deepEqualValues(objA[key], objB[key])) return false;
+  }
+  return true;
+}
+
+function haveNonSweptBaseParamsChanged(
+  base: PhysicsInputV1,
+  current: PhysicsInputV1,
+  xKey: keyof SetupV1,
+  yKey: keyof SetupV1,
+): boolean {
+  if (!deepEqualValues(base.vehicle, current.vehicle)) return true;
+  if (!deepEqualValues(base.boundary, current.boundary)) return true;
+  if (!deepEqualValues(base.excitation, current.excitation)) return true;
+  const setupKeys = new Set([
+    ...Object.keys(base.setup),
+    ...Object.keys(current.setup),
+  ]) as Set<keyof SetupV1>;
+  for (const key of setupKeys) {
+    if (key === xKey || key === yKey) continue;
+    if (!deepEqualValues(base.setup[key], current.setup[key])) return true;
+  }
+  return false;
+}
+
+function haveSweptAxesChanged(
+  base: PhysicsInputV1,
+  current: PhysicsInputV1,
+  xKey: keyof SetupV1,
+  yKey: keyof SetupV1,
+): boolean {
+  return !deepEqualValues(base.setup[xKey], current.setup[xKey])
+    || !deepEqualValues(base.setup[yKey], current.setup[yKey]);
 }
 
 function adaptiveWorkerCount(override?: number): number {
@@ -169,6 +249,7 @@ export function createSweepController(
   const [stale, setStale] = createSignal(false);
   const [staleError, setStaleError] = createSignal<string | null>(null);
   const [hasResult, setHasResult] = createSignal(false);
+  const [completedMeta, setCompletedMeta] = createSignal<CompletedSweepMeta | null>(null);
   const [hoverCell, setHoverCell] = createSignal<CarpetCellHover | null>(null);
   const [selectedCell, setSelectedCell] = createSignal<{ readonly ix: number; readonly iy: number } | null>(null);
   const [lastApply, setLastApply] = createSignal<SweepApplySummary | null>(null);
@@ -187,7 +268,11 @@ export function createSweepController(
   let resizeObserver: ResizeObserver | null = null;
 
   let runSeq = 0;
+  let startingSweep = false;
   let currentRunPromise: Promise<SweepResult | null> | null = null;
+  let currentExportPromise: Promise<FileSaveResult> | null = null;
+  let disposePromise: Promise<void> | null = null;
+  const pendingReleaseRunIds = new Set<string>();
   let lastCompleted: CompletedSweepRecord | null = null;
   let partialGrid: PartialSweepGridBuffer | null = null;
   let disposed = false;
@@ -232,7 +317,7 @@ export function createSweepController(
 
   function flushPendingCells(): void {
     rafFlushId = null;
-    if (!renderer || pendingCellQueue.length === 0) {
+    if (disposed || !renderer || pendingCellQueue.length === 0) {
       pendingCellQueue.length = 0;
       return;
     }
@@ -245,7 +330,7 @@ export function createSweepController(
   }
 
   function scheduleCellFlush(): void {
-    if (rafFlushId !== null) return;
+    if (disposed || rafFlushId !== null) return;
     if (typeof requestAnimationFrame === 'function') {
       rafFlushId = requestAnimationFrame(flushPendingCells);
     } else {
@@ -257,9 +342,12 @@ export function createSweepController(
     readonly request: SweepRequest;
     readonly xValues: number[];
     readonly yValues: number[];
+    readonly hostBaseInput: PhysicsInputV1;
+    readonly runManeuverId: SweepManeuverPresetId;
   } {
     const grid = SWEEP_GRID_PRESETS.find((g) => g.id === gridPresetId()) ?? SWEEP_GRID_PRESETS[0]!;
-    const maneuver = SWEEP_MANEUVER_BY_ID[maneuverId()];
+    const runManeuverId = maneuverId();
+    const maneuver = SWEEP_MANEUVER_BY_ID[runManeuverId];
     const scenario = maneuver.buildScenario();
     const baseInput = clonePhysicsInput(host.getPhysicsInput());
     const boundary = scenario.boundaryOverride
@@ -297,7 +385,7 @@ export function createSweepController(
       seed: host.getSeed ? host.getSeed() : 0,
     };
 
-    return { request, xValues, yValues };
+    return { request, xValues, yValues, hostBaseInput: baseInput, runManeuverId };
   }
 
   function configureRendererForGrid(
@@ -308,9 +396,6 @@ export function createSweepController(
     if (!renderer) return;
     const xMeta = SWEEP_AXIS_BY_PATH[request.axes[0].path];
     const yMeta = SWEEP_AXIS_BY_PATH[request.axes[1].path];
-    renderer.setMetric(metricId());
-    renderer.setColormap(colormap());
-    renderer.setShowContours?.(showContours());
     renderer.setGrid({
       xPath: request.axes[0].path,
       yPath: request.axes[1].path,
@@ -322,6 +407,9 @@ export function createSweepController(
       yUnit: yMeta.unit,
       metricOrder: request.metrics,
     });
+    renderer.setMetric(metricId());
+    renderer.setColormap(colormap());
+    renderer.setShowContours?.(showContours());
     renderer.setSelectedCell(null, null);
     renderer.render();
     setViewport(renderer.getViewportSnapshot());
@@ -447,10 +535,32 @@ export function createSweepController(
     }
   }
 
-  function markConfigChanged(): void {
-    if (lastCompleted !== null) {
+  function hasBaseConfigDrifted(record: CompletedSweepRecord, current: PhysicsInputV1): boolean {
+    const xKey = SWEEP_AXIS_BY_PATH[record.request.axes[0].path].key;
+    const yKey = SWEEP_AXIS_BY_PATH[record.request.axes[1].path].key;
+    const stepHzChanged = (host.getStepHz ? host.getStepHz() : 500) !== record.request.stepHz;
+    const seedChanged = (host.getSeed ? host.getSeed() : 0) !== record.request.seed;
+    return stepHzChanged
+      || seedChanged
+      || haveNonSweptBaseParamsChanged(record.hostBaseInput, current, xKey, yKey);
+  }
+
+  function markConfigChanged(nextInput?: PhysicsInputV1): void {
+    if (lastCompleted === null || applyingCell()) return;
+    const current = nextInput ?? host.getPhysicsInput();
+    if (hasBaseConfigDrifted(lastCompleted, current)) {
       setStale(true);
+      return;
     }
+    if (nextInput !== undefined) {
+      return;
+    }
+    const xKey = SWEEP_AXIS_BY_PATH[lastCompleted.request.axes[0].path].key;
+    const yKey = SWEEP_AXIS_BY_PATH[lastCompleted.request.axes[1].path].key;
+    if (haveSweptAxesChanged(lastCompleted.hostBaseInput, current, xKey, yKey)) {
+      return;
+    }
+    setStale(true);
   }
 
   function getCellInfo(ix: number, iy: number): (CarpetCellHover & { readonly trim?: SweepTrimCell }) | null {
@@ -482,152 +592,204 @@ export function createSweepController(
     };
   }
 
-  async function startSweep(): Promise<SweepResult | null> {
-    if (disposed) return null;
-    const prevRun = activeRunId();
-    if (prevRun) {
-      await cancelSweep();
-      if (disposed) return null;
-    }
-
-    runSeq += 1;
-    const runId = `sweep-${runSeq}-${Date.now().toString(36)}`;
-    const { request, xValues, yValues } = buildCurrentRequest(runId);
-    const total = xValues.length * yValues.length;
-
-    partialGrid = {
-      request,
-      xValues,
-      yValues,
-      cells: new Map(),
-    };
-    pendingCellQueue.length = 0;
+  function restoreLastCompletedAfterAbort(prevStale: boolean): void {
     cancelPendingFlush();
-
-    runStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
-    batch(() => {
-      setStatus('running');
-      setActiveRunId(runId);
-      setCompletedCells(0);
-      setTotalCells(total);
-      setElapsedMs(0);
-      setErrorMessage(null);
-      setStale(false);
-      setStaleError(null);
-      setSelectedCell(null);
-      setHoverCell(null);
-    });
-
-    configureRendererForGrid(request, xValues, yValues);
-
-    const sink: SweepEventSink = {
-      onProgress(event) {
-        if (disposed || activeRunId() !== event.runId) return;
-        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        batch(() => {
-          setCompletedCells(event.completedCount);
-          setTotalCells(event.total);
-          setElapsedMs(Math.max(0, now - runStartMs));
-        });
-      },
-      onCell(event) {
-        if (disposed || activeRunId() !== event.runId) return;
-        const update: QueuedCellUpdate = {
-          cellIndex: event.cellIndex,
-          metrics: event.metrics,
-          status: event.status,
-        };
-        partialGrid?.cells.set(event.cellIndex, update);
-        pendingCellQueue.push(update);
-        scheduleCellFlush();
-      },
-    };
-
-    const useNative = canUseNativeSweep();
-    let runnerPromise: Promise<SweepResult>;
-    try {
-      runnerPromise = useNative
-        ? (() => {
-            const nr = ensureNativeRunner();
-            if (!nr) {
-              throw new ProtocolException('E_UNSUPPORTED', 'Native sweep runner is unavailable');
-            }
-            activeRunBackend = 'native';
-            return nr.startSweep(request, sink);
-          })()
-        : (() => {
-            const p = ensurePool();
-            activeRunBackend = 'pool';
-            return p.startSweep(request, sink);
-          })();
-    } catch (syncErr) {
-      runnerPromise = Promise.reject(syncErr);
+    pendingCellQueue.length = 0;
+    partialGrid = null;
+    if (lastCompleted !== null) {
+      const restoredStale = prevStale || hasBaseConfigDrifted(lastCompleted, host.getPhysicsInput());
+      batch(() => {
+        setHasResult(true);
+        setStale(restoredStale);
+        setSelectedCell(null);
+        setHoverCell(null);
+      });
+      replayGridToRenderer();
+    } else {
+      batch(() => {
+        setHasResult(false);
+        setCompletedMeta(null);
+        setStale(false);
+        setSelectedCell(null);
+        setHoverCell(null);
+      });
     }
+  }
 
-    const wrapped = runnerPromise
-      .then((result) => {
-        if (disposed || activeRunId() !== runId) return result;
-        flushPendingCells();
-        const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
-        if (result.status === 'completed') {
-          if (lastCompleted && lastCompleted.result.runId !== result.runId) {
-            const oldRunId = lastCompleted.result.runId;
-            if (lastResultBackend === 'native') {
-              void nativeRunner?.releaseResult(oldRunId).catch(() => {});
-            } else {
-              void pool?.releaseResult(oldRunId).catch(() => {});
+  async function startSweep(): Promise<SweepResult | null> {
+    if (disposed || startingSweep || activeRunId() !== null || currentRunPromise !== null) {
+      return null;
+    }
+    startingSweep = true;
+    const prevStale = stale();
+    let wrappedRef: Promise<SweepResult | null> | null = null;
+
+    try {
+      runSeq += 1;
+      const runId = `sweep-${runSeq}-${Date.now().toString(36)}`;
+      const { request, xValues, yValues, hostBaseInput, runManeuverId } = buildCurrentRequest(runId);
+      const total = xValues.length * yValues.length;
+
+      partialGrid = {
+        request,
+        xValues,
+        yValues,
+        cells: new Map(),
+      };
+      pendingCellQueue.length = 0;
+      cancelPendingFlush();
+
+      runStartMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      batch(() => {
+        setStatus('running');
+        setActiveRunId(runId);
+        setCompletedCells(0);
+        setTotalCells(total);
+        setElapsedMs(0);
+        setErrorMessage(null);
+        setStale(false);
+        setStaleError(null);
+        setSelectedCell(null);
+        setHoverCell(null);
+      });
+
+      configureRendererForGrid(request, xValues, yValues);
+
+      const sink: SweepEventSink = {
+        onProgress(event) {
+          if (disposed || activeRunId() !== event.runId) return;
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          batch(() => {
+            setCompletedCells(event.completedCount);
+            setTotalCells(event.total);
+            setElapsedMs(Math.max(0, now - runStartMs));
+          });
+        },
+        onCell(event) {
+          if (disposed || activeRunId() !== event.runId) return;
+          const update: QueuedCellUpdate = {
+            cellIndex: event.cellIndex,
+            metrics: event.metrics,
+            status: event.status,
+          };
+          partialGrid?.cells.set(event.cellIndex, update);
+          pendingCellQueue.push(update);
+          scheduleCellFlush();
+        },
+      };
+
+      const useNative = canUseNativeSweep();
+      let runnerPromise: Promise<SweepResult>;
+      try {
+        runnerPromise = useNative
+          ? (() => {
+              const nr = ensureNativeRunner();
+              if (!nr) {
+                throw new ProtocolException('E_UNSUPPORTED', 'Native sweep runner is unavailable');
+              }
+              activeRunBackend = 'native';
+              return nr.startSweep(request, sink);
+            })()
+          : (() => {
+              const p = ensurePool();
+              activeRunBackend = 'pool';
+              return p.startSweep(request, sink);
+            })();
+      } catch (syncErr) {
+        runnerPromise = Promise.reject(syncErr);
+      }
+
+      const wrapped = runnerPromise
+        .then((result) => {
+          if (disposed || activeRunId() !== runId) return result;
+          const now = typeof performance !== 'undefined' ? performance.now() : Date.now();
+          if (result.status === 'completed') {
+            cancelPendingFlush();
+            pendingCellQueue.length = 0;
+            if (lastCompleted && lastCompleted.result.runId !== result.runId) {
+              const oldRunId = lastCompleted.result.runId;
+              if (lastResultBackend === 'native') {
+                if (exportingParquet()) {
+                  pendingReleaseRunIds.add(oldRunId);
+                } else {
+                  void nativeRunner?.releaseResult(oldRunId).catch(() => {});
+                }
+              } else {
+                void pool?.releaseResult(oldRunId).catch(() => {});
+              }
             }
+            lastCompleted = {
+              request,
+              result,
+              xValues,
+              yValues,
+              hostBaseInput,
+              maneuverId: runManeuverId,
+            };
+            lastResultBackend = activeRunBackend;
+            partialGrid = null;
+            batch(() => {
+              setStatus('completed');
+              setActiveRunId(null);
+              setCompletedCells(result.completedCount);
+              setElapsedMs(Math.max(0, now - runStartMs));
+              setHasResult(true);
+              setCompletedMeta({
+                runId: result.runId,
+                xPath: request.axes[0].path,
+                yPath: request.axes[1].path,
+                maneuverId: runManeuverId,
+                nx: xValues.length,
+                ny: yValues.length,
+              });
+              setStale(false);
+            });
+            replayGridToRenderer();
+          } else if (result.status === 'cancelled') {
+            batch(() => {
+              setStatus('cancelled');
+              setActiveRunId(null);
+              setElapsedMs(Math.max(0, now - runStartMs));
+            });
+            restoreLastCompletedAfterAbort(prevStale);
+          } else {
+            batch(() => {
+              setStatus('error');
+              setActiveRunId(null);
+              setErrorMessage(result.error?.message ?? 'Sweep failed');
+              setElapsedMs(Math.max(0, now - runStartMs));
+            });
+            restoreLastCompletedAfterAbort(prevStale);
           }
-          lastCompleted = { request, result, xValues, yValues };
-          lastResultBackend = activeRunBackend;
-          partialGrid = null;
-          batch(() => {
-            setStatus('completed');
-            setActiveRunId(null);
-            setCompletedCells(result.completedCount);
-            setElapsedMs(Math.max(0, now - runStartMs));
-            setHasResult(true);
-            setStale(false);
-          });
-          replayGridToRenderer();
-        } else if (result.status === 'cancelled') {
-          partialGrid = null;
-          batch(() => {
-            setStatus('cancelled');
-            setActiveRunId(null);
-            setElapsedMs(Math.max(0, now - runStartMs));
-          });
-        } else {
-          partialGrid = null;
+          return result;
+        })
+        .catch((err: unknown) => {
+          if (disposed || activeRunId() !== runId) return null;
+          const msg = err instanceof Error ? err.message : String(err);
           batch(() => {
             setStatus('error');
             setActiveRunId(null);
-            setErrorMessage(result.error?.message ?? 'Sweep failed');
-            setElapsedMs(Math.max(0, now - runStartMs));
+            setErrorMessage(msg);
           });
-        }
-        return result;
-      })
-      .catch((err: unknown) => {
-        if (disposed || activeRunId() !== runId) return null;
-        partialGrid = null;
-        const msg = err instanceof Error ? err.message : String(err);
-        batch(() => {
-          setStatus('error');
-          setActiveRunId(null);
-          setErrorMessage(msg);
+          restoreLastCompletedAfterAbort(prevStale);
+          host.showToast(`参数扫掠失败：${msg}`, 3200);
+          return null;
+        })
+        .finally(() => {
+          if (currentRunPromise === wrapped) {
+            currentRunPromise = null;
+          }
+          startingSweep = false;
         });
-        host.showToast(`参数扫掠失败：${msg}`, 3200);
-        return null;
-      })
-      .finally(() => {
-        if (currentRunPromise === wrapped) {
-          currentRunPromise = null;
-        }
-      });
 
-    currentRunPromise = wrapped;
-    return wrapped;
+      wrappedRef = wrapped;
+      currentRunPromise = wrapped;
+      return wrapped;
+    } finally {
+      if (wrappedRef === null) {
+        startingSweep = false;
+      }
+    }
   }
 
   async function cancelSweep(): Promise<void> {
@@ -644,7 +806,7 @@ export function createSweepController(
   }
 
   async function applyCell(ix: number, iy: number): Promise<SweepApplySummary | null> {
-    if (!lastCompleted || applyingCell() || host.isReadonly?.()) return null;
+    if (disposed || !lastCompleted || applyingCell() || host.isReadonly?.()) return null;
     if (stale()) {
       const msg = 'E_STALE_REVISION: 当前调校或工况已变更，请重新运行扫掠后再应用格点';
       setStaleError(msg);
@@ -656,6 +818,15 @@ export function createSweepController(
     const ny = yValues.length;
     if (ix < 0 || ix >= nx || iy < 0 || iy >= ny) return null;
     const cellIndex = ix * ny + iy;
+    const statusCode = result.cellStatus[cellIndex] ?? 5;
+    if (statusCode !== 0) {
+      const statusLabel = decodeCellStatus(statusCode);
+      host.showToast(
+        `无法套用失败或不可行格点 (${ix}, ${iy}) [${statusLabel}]`,
+        3000,
+      );
+      return null;
+    }
     const xPath = request.axes[0].path;
     const yPath = request.axes[1].path;
     const xKey = SWEEP_AXIS_BY_PATH[xPath].key;
@@ -670,7 +841,30 @@ export function createSweepController(
         [yKey]: yValue,
       };
       const applyResult = await host.applySetupPatch(patch);
-      if (applyResult === false) return null;
+      if (disposed) return null;
+      if (applyResult === false) {
+        host.showToast(
+          `格点 (${SWEEP_AXIS_BY_PATH[xPath].shortLabel}=${xValue}, ${SWEEP_AXIS_BY_PATH[yPath].shortLabel}=${yValue}) 当前工况不可行或求解失败，未套用`,
+          3200,
+        );
+        return null;
+      }
+      if (isSweepApplyPatchOutcome(applyResult)) {
+        if (!applyResult.accepted || applyResult.feasible === false) {
+          host.showToast(
+            `格点 (${SWEEP_AXIS_BY_PATH[xPath].shortLabel}=${xValue}, ${SWEEP_AXIS_BY_PATH[yPath].shortLabel}=${yValue}) 当前工况不可行，未套用`,
+            3200,
+          );
+          return null;
+        }
+        if (applyResult.solvePromise) {
+          const solved = await applyResult.solvePromise;
+          if (disposed || solved === null) {
+            return null;
+          }
+        }
+      }
+      if (disposed) return null;
       const cellMetrics = result.metrics.map((series) => series.values[cellIndex]!);
       const summary: SweepApplySummary = {
         runId: result.runId,
@@ -705,26 +899,53 @@ export function createSweepController(
     suggestedName?: string,
     directPath?: string,
   ): Promise<FileSaveResult> {
+    if (disposed) {
+      throw new ProtocolException('E_DISPOSED', 'Sweep controller has been disposed');
+    }
+    if (exportingParquet() || currentExportPromise !== null) {
+      throw new ProtocolException('E_BUSY', 'Parquet export is already in progress');
+    }
     if (!lastCompleted || lastResultBackend !== 'native' || !nativeRunner) {
       throw new ProtocolException(
         'E_UNSUPPORTED',
         'Parquet export requires a completed native desktop sweep result',
       );
     }
+    const targetRunId = lastCompleted.result.runId;
+    const targetRunner = nativeRunner;
     setExportingParquet(true);
-    try {
-      const res = await nativeRunner.exportParquet(
-        lastCompleted.result.runId,
-        suggestedName,
-        directPath,
-      );
-      if (res.saved) {
-        host.showToast(`已导出 Parquet (${res.byteLength} B)`, 2400);
+    let promise: Promise<FileSaveResult> | null = null;
+    promise = (async () => {
+      try {
+        const res = await targetRunner.exportParquet(
+          targetRunId,
+          suggestedName,
+          directPath,
+        );
+        if (disposed) {
+          throw new ProtocolException('E_DISPOSED', 'Sweep controller was disposed during Parquet export');
+        }
+        if (res.saved) {
+          host.showToast(`已导出 Parquet (${res.byteLength} B)`, 2400);
+        }
+        return res;
+      } finally {
+        setExportingParquet(false);
+        if (currentExportPromise === promise) {
+          currentExportPromise = null;
+        }
+        if (pendingReleaseRunIds.size > 0 && !disposed) {
+          for (const oldId of pendingReleaseRunIds) {
+            if (oldId !== lastCompleted?.result.runId) {
+              void nativeRunner?.releaseResult(oldId).catch(() => {});
+            }
+          }
+          pendingReleaseRunIds.clear();
+        }
       }
-      return res;
-    } finally {
-      setExportingParquet(false);
-    }
+    })();
+    currentExportPromise = promise;
+    return promise;
   }
 
   function mountCanvas(canvas: HTMLCanvasElement): () => void {
@@ -746,8 +967,11 @@ export function createSweepController(
       resizeObserver = new ResizeObserver((entries) => {
         const entry = entries[0];
         if (!entry || !renderer) return;
+        const w = entry.contentRect.width;
+        const h = entry.contentRect.height;
+        if (!Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) return;
         const dpr = typeof window !== 'undefined' ? window.devicePixelRatio || 1 : 1;
-        renderer.resize?.(entry.contentRect.width, entry.contentRect.height, dpr);
+        renderer.resize?.(w, h, dpr);
         renderer.render();
         setViewport(renderer.getViewportSnapshot());
       });
@@ -767,22 +991,33 @@ export function createSweepController(
   }
 
   async function dispose(): Promise<void> {
-    if (disposed) return;
+    if (disposePromise) return disposePromise;
     disposed = true;
-    cancelPendingFlush();
-    detachCanvasInteraction?.();
-    detachCanvasInteraction = null;
-    resizeObserver?.disconnect();
-    resizeObserver = null;
-    renderer?.dispose();
-    renderer = null;
-    if (activeRunId()) {
-      await cancelSweep().catch(() => {});
-    }
-    await pool?.dispose().catch(() => {});
-    pool = null;
-    await nativeRunner?.dispose().catch(() => {});
-    nativeRunner = null;
+    disposePromise = (async () => {
+      cancelPendingFlush();
+      pendingCellQueue.length = 0;
+      pendingReleaseRunIds.clear();
+      detachCanvasInteraction?.();
+      detachCanvasInteraction = null;
+      resizeObserver?.disconnect();
+      resizeObserver = null;
+      renderer?.dispose();
+      renderer = null;
+      if (activeRunId()) {
+        await cancelSweep().catch(() => {});
+      }
+      if (currentRunPromise) {
+        await currentRunPromise.catch(() => {});
+      }
+      if (currentExportPromise) {
+        await currentExportPromise.catch(() => {});
+      }
+      await pool?.dispose().catch(() => {});
+      pool = null;
+      await nativeRunner?.dispose().catch(() => {});
+      nativeRunner = null;
+    })();
+    return disposePromise;
   }
 
   return {
@@ -817,6 +1052,7 @@ export function createSweepController(
     stale: stale as Accessor<boolean>,
     staleError: staleError as Accessor<string | null>,
     hasResult: hasResult as Accessor<boolean>,
+    completedMeta: completedMeta as Accessor<CompletedSweepMeta | null>,
     hoverCell: hoverCell as Accessor<CarpetCellHover | null>,
     selectedCell: selectedCell as Accessor<{ readonly ix: number; readonly iy: number } | null>,
     lastApply: lastApply as Accessor<SweepApplySummary | null>,
