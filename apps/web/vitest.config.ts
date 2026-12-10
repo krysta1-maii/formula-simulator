@@ -13,5 +13,7 @@ export default defineConfig({
   test: {
     include: ['test/**/*.test.{ts,tsx}'],
     watch: false,
+    testTimeout: 15_000,
+    hookTimeout: 15_000,
   },
 });

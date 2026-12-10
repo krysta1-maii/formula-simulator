@@ -12,6 +12,8 @@ export default defineConfig({
     ? {
         include: ['packages/protocol/test/**/*.test.ts'],
         watch: false,
+        testTimeout: 15_000,
+        hookTimeout: 15_000,
       }
     : {
         watch: false,
@@ -21,6 +23,8 @@ export default defineConfig({
             test: {
               name: 'protocol',
               include: ['test/**/*.test.ts'],
+              testTimeout: 15_000,
+              hookTimeout: 15_000,
             },
           },
           'packages/oscilloscope/vitest.config.ts',

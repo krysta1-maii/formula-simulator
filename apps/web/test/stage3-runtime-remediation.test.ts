@@ -899,4 +899,57 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
     await expect(p2).resolves.toBeNull();
     expect(store.selfTestError()).toBeNull();
   });
+
+  it('WR-P1-02 deterministically completes EpisodeWorkerClient and WorkstationStore dispose in < 200ms without 3s ACK drops', async () => {
+    let terminatedCount = 0;
+    const host: WorkerHost = {
+      onmessage: null,
+      postMessage(msg: unknown) {
+        queueMicrotask(() => {
+          fakeEndpoint.onmessage?.({ data: msg });
+        });
+      },
+    };
+    const adapter: PhysicsWorkerAdapter = {
+      initialize: (init) => ({ ...makeReady(), sessionId: init.sessionId, epoch: init.epoch }),
+      execute: async (req) => (req.type === 'evaluateFeasibility' ? makeFeasibilityReport() : null),
+    };
+    const runtime = new PhysicsWorkerRuntime(host, adapter);
+    const fakeEndpoint = {
+      onmessage: null as ((event: { data: unknown }) => void) | null,
+      onerror: null as ((event: unknown) => void) | null,
+      onmessageerror: null as ((event: unknown) => void) | null,
+      postMessage(raw: unknown) {
+        queueMicrotask(() => {
+          host.onmessage?.({ data: raw } as MessageEvent<unknown>);
+        });
+      },
+      terminate() {
+        terminatedCount += 1;
+      },
+    };
+
+    const client = createEpisodeWorkerClient({
+      endpointFactory: () => fakeEndpoint,
+    });
+    const evalRes = await client.evaluateFeasibility({
+      input: createDefaultPhysicsInputV1(),
+      parameterRanges: [],
+    });
+    expect(evalRes.feasible).toBe(true);
+
+    const t0 = performance.now();
+    const store = createWorkstationStore({
+      autoStart: false,
+      storage: null,
+      episodeWorkerClient: client,
+      evaluateFeasibility: () => makeFeasibilityReport(),
+    });
+    await store.dispose();
+    await client.dispose();
+    const elapsedMs = performance.now() - t0;
+    expect(elapsedMs).toBeLessThan(200);
+    expect(terminatedCount).toBe(1);
+    await runtime.dispose();
+  });
 });
