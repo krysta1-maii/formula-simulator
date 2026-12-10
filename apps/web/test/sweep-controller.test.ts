@@ -22,7 +22,6 @@ import {
 import {
   createSweepController,
   type SweepControllerHost,
-  type SweepPoolRunner,
 } from '../src/domain/sweep/controller';
 
 function makeMockSweepResult(req: SweepRequest): SweepResult {
@@ -98,14 +97,13 @@ describe('v0.11.0 Dual-Parameter Setup Carpet Sweep Catalog & Controller', () =>
     }
   });
 
-  it('runs pool sweep, swaps distinct axes, applies cell setup patch cleanly, and marks stale on config change', async () => {
+  it('runs native sweep, swaps distinct axes, applies cell setup patch cleanly, and marks stale on config change', async () => {
     const appliedPatches: Partial<SetupV1>[] = [];
     const baseInput = createDefaultPhysicsInputV1();
 
-    const poolRunner: SweepPoolRunner = {
+    const nativeRunner: NativeSweepRunner = {
       activeRunId: null,
       isDisposed: false,
-      hasBrokenWorker: false,
       startSweep: vi.fn(async (req, sink) => {
         const res = makeMockSweepResult(req);
         sink?.onCell({ runId: req.runId, cellIndex: 0, metrics: req.metrics.map(() => 10), status: 0 });
@@ -118,7 +116,10 @@ describe('v0.11.0 Dual-Parameter Setup Carpet Sweep Catalog & Controller', () =>
         return res;
       }),
       cancelSweep: vi.fn(async () => {}),
-      releaseResult: vi.fn(async () => true),
+      releaseResult: vi.fn(async () => {}),
+      exportParquet: vi.fn(async () => {
+        throw new ProtocolException('E_UNSUPPORTED', 'Parquet export requires desktop host');
+      }),
       dispose: vi.fn(async () => {}),
     };
 
@@ -131,7 +132,7 @@ describe('v0.11.0 Dual-Parameter Setup Carpet Sweep Catalog & Controller', () =>
     };
 
     const ctrl = createSweepController(host, {
-      poolFactory: () => poolRunner,
+      nativeSweepRunnerFactory: () => nativeRunner,
     });
 
     expect(ctrl.xAxisPath()).toBe('setup.torsionRateF');

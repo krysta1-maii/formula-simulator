@@ -85,25 +85,7 @@ export interface SweepControllerHost {
   readonly showToast: (msg: string, durationMs?: number) => void;
 }
 
-export interface SweepPoolRunner {
-  readonly activeRunId: string | null;
-  readonly isDisposed: boolean;
-  readonly hasBrokenWorker: boolean;
-  startSweep(request: SweepRequest, sink?: SweepEventSink): Promise<SweepResult>;
-  cancelSweep(runId: string): Promise<void>;
-  releaseResult(runId: string): Promise<boolean | void>;
-  dispose(): Promise<void>;
-}
-
-export interface SweepPoolFactoryParams {
-  readonly concurrency: number;
-}
-
-export type SweepPoolFactory = (params: SweepPoolFactoryParams) => SweepPoolRunner;
-
 export interface SweepControllerOptions {
-  readonly workerCount?: number;
-  readonly poolFactory?: SweepPoolFactory;
   readonly nativeSweepRunner?: NativeSweepRunner;
   readonly nativeSweepRunnerFactory?: NativeSweepRunnerFactory;
   readonly carpetRendererFactory?: (canvas: HTMLCanvasElement) => CarpetRendererPort;
@@ -205,19 +187,6 @@ function haveSweptAxesChanged(
     || !deepEqualValues(base.setup[yKey], current.setup[yKey]);
 }
 
-function adaptiveWorkerCount(override?: number): number {
-  if (typeof override === 'number' && Number.isInteger(override) && override >= 1) {
-    return override;
-  }
-  const cores = typeof navigator !== 'undefined' && typeof navigator.hardwareConcurrency === 'number'
-    ? navigator.hardwareConcurrency
-    : 4;
-  if (cores >= 8) {
-    return Math.min(6, Math.max(4, Math.floor(cores / 2)));
-  }
-  return Math.max(2, Math.min(3, cores - 1));
-}
-
 export function createSweepController(
   host: SweepControllerHost,
   options: SweepControllerOptions = {},
@@ -257,11 +226,7 @@ export function createSweepController(
   const [viewport, setViewport] = createSignal<CarpetViewportSnapshot | null>(null);
   const [exportingParquet, setExportingParquet] = createSignal(false);
 
-  const concurrency = adaptiveWorkerCount(options.workerCount);
-  let pool: SweepPoolRunner | null = null;
   let nativeRunner: NativeSweepRunner | null = options.nativeSweepRunner ?? null;
-  let activeRunBackend: 'native' | 'pool' | null = null;
-  let lastResultBackend: 'native' | 'pool' | null = null;
   let renderer: CarpetRendererPort | null = null;
   let detachCanvasInteraction: (() => void) | null = null;
   let mountedCanvas: HTMLCanvasElement | null = null;
@@ -291,21 +256,6 @@ export function createSweepController(
       return nativeRunner;
     }
     return null;
-  }
-
-  function ensurePool(): SweepPoolRunner {
-    if (pool && !pool.isDisposed && !pool.hasBrokenWorker) return pool;
-    if (pool && !pool.isDisposed) {
-      void pool.dispose().catch(() => {});
-    }
-    if (!options.poolFactory) {
-      throw new ProtocolException(
-        'E_UNSUPPORTED',
-        'No sweep worker pool factory configured',
-      );
-    }
-    pool = options.poolFactory({ concurrency });
-    return pool;
   }
 
   function cancelPendingFlush(): void {
@@ -678,23 +628,13 @@ export function createSweepController(
         },
       };
 
-      const useNative = canUseNativeSweep();
       let runnerPromise: Promise<SweepResult>;
       try {
-        runnerPromise = useNative
-          ? (() => {
-              const nr = ensureNativeRunner();
-              if (!nr) {
-                throw new ProtocolException('E_UNSUPPORTED', 'Native sweep runner is unavailable');
-              }
-              activeRunBackend = 'native';
-              return nr.startSweep(request, sink);
-            })()
-          : (() => {
-              const p = ensurePool();
-              activeRunBackend = 'pool';
-              return p.startSweep(request, sink);
-            })();
+        const nr = ensureNativeRunner();
+        if (!nr) {
+          throw new ProtocolException('E_UNSUPPORTED', 'Native sweep runner is unavailable');
+        }
+        runnerPromise = nr.startSweep(request, sink);
       } catch (syncErr) {
         runnerPromise = Promise.reject(syncErr);
       }
@@ -708,14 +648,10 @@ export function createSweepController(
             pendingCellQueue.length = 0;
             if (lastCompleted && lastCompleted.result.runId !== result.runId) {
               const oldRunId = lastCompleted.result.runId;
-              if (lastResultBackend === 'native') {
-                if (exportingParquet()) {
-                  pendingReleaseRunIds.add(oldRunId);
-                } else {
-                  void nativeRunner?.releaseResult(oldRunId).catch(() => {});
-                }
+              if (exportingParquet()) {
+                pendingReleaseRunIds.add(oldRunId);
               } else {
-                void pool?.releaseResult(oldRunId).catch(() => {});
+                void nativeRunner?.releaseResult(oldRunId).catch(() => {});
               }
             }
             lastCompleted = {
@@ -726,7 +662,6 @@ export function createSweepController(
               hostBaseInput,
               maneuverId: runManeuverId,
             };
-            lastResultBackend = activeRunBackend;
             partialGrid = null;
             batch(() => {
               setStatus('completed');
@@ -795,11 +730,7 @@ export function createSweepController(
   async function cancelSweep(): Promise<void> {
     const runId = activeRunId();
     if (!runId) return;
-    if (activeRunBackend === 'native') {
-      await nativeRunner?.cancelSweep(runId).catch(() => {});
-    } else {
-      await pool?.cancelSweep(runId).catch(() => {});
-    }
+    await nativeRunner?.cancelSweep(runId).catch(() => {});
     if (currentRunPromise) {
       await currentRunPromise.catch(() => {});
     }
@@ -905,7 +836,7 @@ export function createSweepController(
     if (exportingParquet() || currentExportPromise !== null) {
       throw new ProtocolException('E_BUSY', 'Parquet export is already in progress');
     }
-    if (!lastCompleted || lastResultBackend !== 'native' || !nativeRunner) {
+    if (!lastCompleted || !nativeRunner) {
       throw new ProtocolException(
         'E_UNSUPPORTED',
         'Parquet export requires a completed native desktop sweep result',
@@ -1012,8 +943,6 @@ export function createSweepController(
       if (currentExportPromise) {
         await currentExportPromise.catch(() => {});
       }
-      await pool?.dispose().catch(() => {});
-      pool = null;
       await nativeRunner?.dispose().catch(() => {});
       nativeRunner = null;
     })();
@@ -1026,7 +955,6 @@ export function createSweepController(
     maneuverPresets: SWEEP_MANEUVER_PRESETS as readonly SweepManeuverPreset[],
     metricCatalog: SWEEP_METRIC_CATALOG as Readonly<Record<CarpetMetricId, CarpetMetricDef>>,
     metricIds: ALL_SWEEP_METRICS as readonly CarpetMetricId[],
-    concurrency,
     hasNativeSweep: canUseNativeSweep(),
 
     xAxisPath: xAxisPath as Accessor<NumericSetupPath>,

@@ -17,8 +17,6 @@ import {
   validateFeasibilityReport,
   validatePhysicsInput,
   validateSelfTestReport,
-  validateSweepRequest,
-  validateSweepResult,
   type BackendReady,
   type EpisodeCancelAck,
   type EpisodeProgressChunk,
@@ -32,11 +30,6 @@ import {
   type SelfTestReport,
   type Sha256Hex,
   type StepHz,
-  type SweepCancelAck,
-  type SweepCellEvent,
-  type SweepEventSink,
-  type SweepRequest,
-  type SweepResult,
   type WorkerInitPayload,
   type WorkerRequest,
 } from '@fs01/protocol';
@@ -77,12 +70,6 @@ export interface WasmBindings {
     fileName?: string | null,
   ): Uint8Array;
   run_self_tests(inputJson: string, stepHz?: number | null, seed?: number | null): string;
-  run_sweep(requestJson: string): string;
-  sweep_template(requestJson: string, inputHash?: string | null): string;
-  prepare_sweep_grid(requestJson: string, inputHash?: string | null): number;
-  run_sweep_cell_into(gridHandle: number, cellIndex: number, out: Float64Array): number;
-  dispose_sweep_grid(gridHandle: number): boolean;
-  cancel_sweep(runId: string): boolean;
   run_preset_comparison(requestJson: string): Uint8Array;
 }
 
@@ -97,9 +84,6 @@ export interface WasmPhysicsAdapterOptions {
 export interface WasmPhysicsAdapter extends PhysicsWorkerAdapter {
   evaluateFeasibility(request: FeasibilityEvalRequest): FeasibilityReportV1;
   computeInputHash(input: PhysicsInputV1, stepHz?: StepHz, seed?: number): Sha256Hex;
-  sweepTemplate(request: SweepRequest, inputHash?: Sha256Hex | null): SweepResult;
-  requestSweepCancellation(runId: string): void;
-  setSweepEventSink(sink: SweepEventSink | null): void;
   isEpisodeSolving(): boolean;
   requestEpisodeCancellation(episodeEpoch: number): void;
   requestEpisodePreemption(nextEpisodeEpoch: number): void;
@@ -200,26 +184,6 @@ export function getProductionBindings(): Promise<WasmBindings> {
   return productionBindings;
 }
 
-export function decodeSweepResultJson(json: string): SweepResult {
-  const raw = parseJson<SweepResult & {
-    metrics: Array<{ metric: SweepResult['metrics'][number]['metric']; values: unknown }>;
-    cellStatus: unknown;
-  }>(json);
-  return validateSweepResult({
-    ...raw,
-    metrics: raw.metrics.map((metric, index) => ({
-      metric: metric.metric,
-      values: Float64Array.from(metricValues(metric.values, `sweep.metrics[${index}].values`)),
-    })),
-    cellStatus: Uint16Array.from(numericArray(raw.cellStatus, 'sweep.cellStatus')),
-    cellTrim: raw.cellTrim.map((trim, index) => ({
-      achievedLatG: losslessF64(trim.achievedLatG, `sweep.cellTrim[${index}].achievedLatG`),
-      maxLatG: losslessF64(trim.maxLatG, `sweep.cellTrim[${index}].maxLatG`),
-      limitAxle: trim.limitAxle,
-    })),
-  });
-}
-
 export function createWasmPhysicsAdapter(options: WasmPhysicsAdapterOptions = {}): WasmPhysicsAdapter {
   return new RealWasmPhysicsAdapter(options.loadBindings ?? getProductionBindings);
 }
@@ -232,14 +196,6 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
   private memoryBuffer: ArrayBuffer | null = null;
   private memoryView: Uint8Array | null = null;
   private initializing = false;
-  private activeSweep: { runId: string; controller: AbortController } | null = null;
-  private sweepEventSink: SweepEventSink | null = null;
-  private readonly cooperativeCancellations = new Set<string>();
-  private readonly pendingSweepCancellations = new Set<string>();
-  private readonly queuedSweepCancellations = new Set<string>();
-  private readonly preparedGridHandles = new Map<string, number>();
-  private gridSequence = 0;
-  private cellScratch: Float64Array | null = null;
   private episodeProgressSink: ((requestId: string, chunk: EpisodeProgressChunk) => void) | null = null;
   private activeEpisode: {
     episodeEpoch: number;
@@ -282,8 +238,8 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
           sharedTransport: typeof SharedArrayBuffer !== 'undefined',
           transferableTransport: true,
           nativeSweep: false,
-          workerPoolSweep: true,
-          maxSweepWorkers: 4,
+          workerPoolSweep: false,
+          maxSweepWorkers: 0,
         },
       };
     } catch (error) {
@@ -319,33 +275,6 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     } catch (error) {
       throw toProtocolException(error, 'E_INTERNAL', 'compute_input_hash', this.initData?.sessionId);
     }
-  }
-
-  sweepTemplate(request: SweepRequest, inputHash?: Sha256Hex | null): SweepResult {
-    const validated = validateSweepRequest(request);
-    const bindings = this.requireBindings();
-    try {
-      const json = this.call(bindings, 'sweep_template', false, () =>
-        bindings.sweep_template(JSON.stringify(validated), inputHash ?? null));
-      return decodeSweepResultJson(json);
-    } catch (error) {
-      throw toProtocolException(error, 'E_SWEEP_INVALID', 'sweep_template', this.initData?.sessionId);
-    }
-  }
-
-  requestSweepCancellation(runId: string): void {
-    if (!runId) return;
-    if (this.activeSweep?.runId === runId) {
-      this.activeSweep.controller.abort();
-      this.rememberSweepId(this.cooperativeCancellations, runId);
-      return;
-    }
-    this.rememberSweepId(this.pendingSweepCancellations, runId);
-    this.rememberSweepId(this.queuedSweepCancellations, runId);
-  }
-
-  setSweepEventSink(sink: SweepEventSink | null): void {
-    this.sweepEventSink = sink;
   }
 
   isEpisodeSolving(): boolean {
@@ -406,9 +335,6 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     const bindings = this.bindings;
     this.bindings = null;
     this.initData = null;
-    this.activeSweep?.controller.abort();
-    this.activeSweep = null;
-    this.sweepEventSink = null;
     if (this.activeEpisode) {
       const activeEp = this.activeEpisode;
       this.activeEpisode = null;
@@ -426,20 +352,6 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     this.abortedActiveEpisodeEpochs.clear();
     this.preemptedEpisodeEpochs.clear();
     this.episodeProgressSink = null;
-    this.cooperativeCancellations.clear();
-    this.pendingSweepCancellations.clear();
-    this.queuedSweepCancellations.clear();
-    const gridHandles = [...this.preparedGridHandles.values()];
-    this.preparedGridHandles.clear();
-    this.cellScratch = null;
-    if (bindings) {
-      for (const gridHandle of gridHandles) {
-        try {
-          bindings.dispose_sweep_grid(gridHandle);
-        } catch {
-        }
-      }
-    }
     this.clearMemoryTracking();
   }
 
@@ -459,15 +371,14 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
       case 'selfTests':
         return this.runSelfTests(request, bindings);
       case 'sweepStart':
-        return this.startCooperativeSweep(request, bindings);
       case 'sweepCancel':
-        return this.cancelSweepRequest(request, bindings);
       case 'sweepGridPrepare':
-        return this.prepareSweepGridFast(request, bindings);
       case 'sweepCellFast':
-        return this.executeSweepCellFast(request, bindings);
       case 'sweepGridDispose':
-        return this.disposeSweepGridFast(request, bindings);
+        throw new ProtocolException(
+          'E_UNSUPPORTED',
+          `${request.type} is not supported by fs01-wasm; use NativeSweepRunner`,
+        );
       default:
         throw new ProtocolException(
           'E_BAD_MESSAGE',
@@ -723,195 +634,11 @@ class RealWasmPhysicsAdapter implements WasmPhysicsAdapter {
     };
   }
 
-  private startCooperativeSweep(
-    request: WorkerRequest,
-    bindings: WasmBindings,
-  ): Promise<SweepResult> {
-    if (this.activeSweep) {
-      throw new ProtocolException('E_BUSY', 'A cooperative sweep is already active');
-    }
-    const sweepReq = validateSweepRequest(request.payload);
-    const requestJson = JSON.stringify(sweepReq);
-    const result = decodeSweepResultJson(
-      this.call(bindings, 'sweep_template', false, () => bindings.sweep_template(requestJson, null)),
-    );
-    const preCancelled = this.pendingSweepCancellations.delete(sweepReq.runId);
-    const queuedCancelInFlight = this.queuedSweepCancellations.delete(sweepReq.runId);
-    this.cooperativeCancellations.delete(sweepReq.runId);
-    if (preCancelled) {
-      if (queuedCancelInFlight) {
-        this.rememberSweepId(this.cooperativeCancellations, sweepReq.runId);
-      }
-      return Promise.resolve(result);
-    }
-    const gridHandle = this.call(bindings, 'prepare_sweep_grid', false, () =>
-      bindings.prepare_sweep_grid(requestJson, result.inputHash));
-    const active = { runId: sweepReq.runId, controller: new AbortController() };
-    this.activeSweep = active;
-    return this.performCooperativeSweep(sweepReq, gridHandle, bindings, result, active);
-  }
-
-  private async performCooperativeSweep(
-    request: SweepRequest,
-    gridHandle: number,
-    bindings: WasmBindings,
-    result: SweepResult,
-    active: { runId: string; controller: AbortController },
-  ): Promise<SweepResult> {
-    const total = request.axes[0].count * request.axes[1].count;
-    const metricCount = request.metrics.length;
-    const scratch = (this.cellScratch ??= new Float64Array(16));
-    try {
-      for (let cellIndex = 0; cellIndex < total; cellIndex += 1) {
-        await yieldToMessageLoop();
-        if (active.controller.signal.aborted) break;
-        const written = this.call(bindings, 'run_sweep_cell_into', true, () =>
-          bindings.run_sweep_cell_into(gridHandle, cellIndex, scratch));
-        if (written < 4 + metricCount) {
-          throw new ProtocolException('E_INTERNAL', `WASM cell ${cellIndex} returned insufficient scalars`);
-        }
-        const status = scratch[0]! as SweepCellEvent['status'];
-        const achievedLatG = scratch[1]!;
-        const maxLatG = scratch[2]!;
-        const limitCode = scratch[3]!;
-        const limitAxle = limitCode === 1 ? 'front' : limitCode === 2 ? 'rear' : null;
-        result.cellStatus[cellIndex] = status;
-        result.cellTrim[cellIndex] = { achievedLatG, maxLatG, limitAxle };
-        const cellMetrics = new Array<number>(metricCount);
-        for (let m = 0; m < metricCount; m += 1) {
-          const val = scratch[4 + m]!;
-          result.metrics[m]!.values[cellIndex] = val;
-          cellMetrics[m] = val;
-        }
-        result.completedCount += 1;
-        this.sweepEventSink?.onCell({
-          runId: request.runId,
-          cellIndex,
-          metrics: cellMetrics,
-          status,
-        });
-        this.sweepEventSink?.onProgress({
-          runId: request.runId,
-          completedCount: result.completedCount,
-          total,
-          lastCellIndex: cellIndex,
-        });
-      }
-      result.status = active.controller.signal.aborted ? 'cancelled' : 'completed';
-      result.error = null;
-      return result;
-    } finally {
-      try {
-        this.call(bindings, 'dispose_sweep_grid', false, () => bindings.dispose_sweep_grid(gridHandle));
-      } catch {
-      }
-      if (this.activeSweep === active) this.activeSweep = null;
-    }
-  }
-
-  private cancelSweepRequest(request: WorkerRequest, bindings: WasmBindings): SweepCancelAck {
-    const payload = record(request.payload, 'sweepCancel');
-    const runId = payload.runId;
-    if (typeof runId !== 'string' || !runId) {
-      throw new ProtocolException('E_BAD_MESSAGE', 'sweepCancel.runId must be a non-empty string');
-    }
-    this.queuedSweepCancellations.delete(runId);
-    if (this.cooperativeCancellations.delete(runId)) {
-      return { runId, cancelled: true };
-    }
-    if (this.activeSweep?.runId === runId) {
-      this.activeSweep.controller.abort();
-      return { runId, cancelled: true };
-    }
-    this.rememberSweepId(this.pendingSweepCancellations, runId);
-    const cancelled = this.call(bindings, 'cancel_sweep', false, () => bindings.cancel_sweep(runId));
-    return { runId, cancelled };
-  }
-
-  private prepareSweepGridFast(request: WorkerRequest, bindings: WasmBindings): { gridId: string } {
-    const payload = record(request.payload, 'sweepGridPrepare');
-    const sweepRequest = validateSweepRequest(payload.request);
-    const inputHash = payload.inputHash;
-    if (typeof inputHash !== 'string' || !inputHash) {
-      throw new ProtocolException('E_SWEEP_INVALID', 'sweepGridPrepare requires a non-empty inputHash');
-    }
-    const gridHandle = this.call(bindings, 'prepare_sweep_grid', false, () =>
-      bindings.prepare_sweep_grid(JSON.stringify(sweepRequest), inputHash));
-    const gridId = `grid:${++this.gridSequence}`;
-    this.preparedGridHandles.set(gridId, gridHandle);
-    return { gridId };
-  }
-
-  private executeSweepCellFast(
-    request: WorkerRequest,
-    bindings: WasmBindings,
-  ): { cellIndex: number; words: ArrayBuffer } {
-    if (this.activeSweep) throw new ProtocolException('E_BUSY', 'A cooperative sweep is active');
-    const payload = record(request.payload, 'sweepCellFast');
-    const gridId = payload.gridId;
-    const cellIndex = payload.cellIndex;
-    if (typeof gridId !== 'string' || !gridId) {
-      throw new ProtocolException('E_BAD_MESSAGE', 'sweepCellFast.gridId must be a non-empty string');
-    }
-    const gridHandle = this.preparedGridHandles.get(gridId);
-    if (gridHandle === undefined) {
-      throw new ProtocolException('E_NOT_READY', `Unknown prepared sweep grid: ${gridId}`);
-    }
-    if (!Number.isSafeInteger(cellIndex) || (cellIndex as number) < 0 || (cellIndex as number) > 0xffff_ffff) {
-      throw new ProtocolException('E_SWEEP_INVALID', 'cellIndex must be a non-negative uint32 integer');
-    }
-    const cellCount = payload.cellCount === undefined ? 1 : payload.cellCount;
-    if (!Number.isSafeInteger(cellCount) || (cellCount as number) < 1 || (cellCount as number) > 32) {
-      throw new ProtocolException('E_SWEEP_INVALID', 'cellCount must be an integer in [1, 32]');
-    }
-    const count = cellCount as number;
-    const baseCell = cellIndex as number;
-    const scratch = (this.cellScratch ??= new Float64Array(16));
-    const stride = this.call(bindings, 'run_sweep_cell_into', true, () =>
-      bindings.run_sweep_cell_into(gridHandle, baseCell, scratch));
-    if (count === 1) {
-      return { cellIndex: baseCell, words: scratch.slice(0, stride).buffer };
-    }
-    const out = new Float64Array(count * stride);
-    out.set(scratch.subarray(0, stride), 0);
-    for (let offset = 1; offset < count; offset += 1) {
-      const nextWritten = this.call(bindings, 'run_sweep_cell_into', true, () =>
-        bindings.run_sweep_cell_into(gridHandle, baseCell + offset, scratch));
-      if (nextWritten !== stride) {
-        throw new ProtocolException('E_INTERNAL', 'inconsistent sweep cell scalar stride across batch');
-      }
-      out.set(scratch.subarray(0, stride), offset * stride);
-    }
-    return { cellIndex: baseCell, words: out.buffer };
-  }
-
-  private disposeSweepGridFast(request: WorkerRequest, bindings: WasmBindings): null {
-    const payload = record(request.payload, 'sweepGridDispose');
-    const gridId = payload.gridId;
-    if (typeof gridId !== 'string' || !gridId) {
-      throw new ProtocolException('E_BAD_MESSAGE', 'sweepGridDispose.gridId must be a non-empty string');
-    }
-    const gridHandle = this.preparedGridHandles.get(gridId);
-    if (gridHandle !== undefined) {
-      this.preparedGridHandles.delete(gridId);
-      this.call(bindings, 'dispose_sweep_grid', false, () => bindings.dispose_sweep_grid(gridHandle));
-    }
-    return null;
-  }
-
   private rememberEpoch(target: Set<number>, epoch: number): void {
     target.add(epoch);
     if (target.size > 64) {
       const oldest = target.values().next().value;
       if (typeof oldest === 'number') target.delete(oldest);
-    }
-  }
-
-  private rememberSweepId(target: Set<string>, runId: string): void {
-    target.add(runId);
-    if (target.size > 64) {
-      const oldest = target.values().next().value;
-      if (typeof oldest === 'string') target.delete(oldest);
     }
   }
 
@@ -1025,26 +752,6 @@ function parseJson<T>(json: string): T {
     if (error instanceof ProtocolException) throw error;
     throw new ProtocolException('E_INTERNAL', 'WASM returned invalid JSON', { cause: error });
   }
-}
-
-function numericArray(value: unknown, path: string): number[] {
-  if (!Array.isArray(value) || value.some((item) => typeof item !== 'number')) {
-    throw new ProtocolException('E_BAD_MESSAGE', `${path} must be a numeric array`);
-  }
-  return value as number[];
-}
-
-function metricValues(value: unknown, path: string): number[] {
-  if (!Array.isArray(value)) {
-    throw new ProtocolException('E_BAD_MESSAGE', `${path} must be an array`);
-  }
-  return value.map((item, index) => losslessF64(item, `${path}[${index}]`));
-}
-
-function losslessF64(value: unknown, path: string): number {
-  if (typeof value === 'number') return value;
-  if (value === null) return Number.NaN;
-  throw new ProtocolException('E_BAD_MESSAGE', `${path} must be a number, null, or $f64 tag`);
 }
 
 function yieldToMessageLoop(): Promise<void> {

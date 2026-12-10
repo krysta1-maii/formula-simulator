@@ -11,20 +11,16 @@ import {
   validateFeasibilityReport,
   validateReplayExportResult,
   validateSelfTestReport,
-  validateSweepResult,
   type BackendReady,
   type EpisodeCancelAck,
   type EpisodeProgressChunk,
   type EpisodeSolveComplete,
   type EpisodeSolveRequest,
   type PhysicsInputV1,
-  type SweepEventSink,
   type TransportInit,
 } from '@fs01/protocol';
-import { makePhysicsInput, makeSweepRequest } from '../../../../packages/protocol/test/fixtures';
+import { makePhysicsInput } from '../../../../packages/protocol/test/fixtures';
 import { createPhysicsWorkerClient } from '../../src/runtime/worker-client';
-import { SweepWorkerPool } from '../../src/runtime/sweep-worker-pool';
-import { WasmSweepWorkerAdapter } from '../../src/runtime/wasm/sweep-pool-adapter';
 
 type Client = PhysicsWorkerClient;
 type Check = { name: string; ok: boolean; ms: number; detail?: unknown; error?: unknown };
@@ -603,43 +599,6 @@ async function runSuite(): Promise<unknown> {
       };
     } finally {
       await client.dispose();
-    }
-  });
-
-  await section('sweep-worker-pool-v6', async () => {
-    const clients = [
-      createPhysicsWorkerClient({ requestTimeoutMs: 20_000 }),
-      createPhysicsWorkerClient({ requestTimeoutMs: 20_000 }),
-    ];
-    const pool = new SweepWorkerPool(clients, new WasmSweepWorkerAdapter(), {
-      concurrency: 2,
-      sessionIdPrefix: 'browser-pool',
-    });
-    const req = {
-      ...makeSweepRequest(),
-      runId: 'browser-sweep-1',
-      axes: [
-        { path: 'setup.torsionRateF' as const, start: 1100, end: 1800, count: 4 },
-        { path: 'setup.torsionRateR' as const, start: 1300, end: 2100, count: 4 },
-      ] as [
-        { path: 'setup.torsionRateF'; start: number; end: number; count: number },
-        { path: 'setup.torsionRateR'; start: number; end: number; count: number },
-      ],
-    };
-    let cells = 0;
-    const sink: SweepEventSink = {
-      onCell() { cells += 1; },
-      onProgress() {},
-    };
-    try {
-      const result = await pool.startSweep(req, sink);
-      validateSweepResult(result);
-      assert(result.status === 'completed' && result.completedCount === 16, 'sweep must complete 16 cells');
-      assert(cells === 16, 'sink must observe 16 cells');
-      await pool.releaseResult(req.runId);
-      return { completedCount: result.completedCount, inputHash: result.inputHash };
-    } finally {
-      await pool.dispose();
     }
   });
 

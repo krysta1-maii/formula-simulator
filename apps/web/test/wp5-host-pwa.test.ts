@@ -5,12 +5,10 @@ import vm from 'node:vm';
 import { MessageChannel } from 'node:worker_threads';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  ProtocolException,
   createDefaultPhysicsInputV1,
   createEmptyExcitationFunctions,
   type EpisodeSolveRequest,
   type ExcitationFunctionsV1,
-  type SweepRequest,
   type WorkerEndpoint,
   type WorkerResponse,
 } from '@fs01/protocol';
@@ -19,11 +17,6 @@ import {
   OSCILLOSCOPE_2D_FALLBACK_SYMBOL,
 } from '../../../packages/oscilloscope/src/waveform';
 import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
-import {
-  STALE_APP_VERSION_PROMPT,
-  createDefaultSweepPoolFactory,
-  isCrossVersionWorkerLoadError,
-} from '../src/app/composition/sweep-runtime';
 import { createEpisodeWorkerClient } from '../src/runtime/episode-client';
 import {
   createWasmPhysicsAdapter,
@@ -73,20 +66,6 @@ function makeEpisodeRequest(overrides: Partial<EpisodeSolveRequest> = {}): Episo
     seed: 0,
     chunkSamples: 32,
     ...overrides,
-  };
-}
-
-function makeSweepRequest(): SweepRequest {
-  return {
-    runId: 'stale-sweep-1',
-    base: baseInput,
-    axes: [
-      { path: 'setup.torsionRateF', start: 1100, end: 1900, count: 4 },
-      { path: 'setup.torsionRateR', start: 1200, end: 2000, count: 4 },
-    ],
-    metrics: ['cplvN', 'settlingTimeS'],
-    stepHz: 500,
-    seed: 0,
   };
 }
 
@@ -221,86 +200,6 @@ describe('HOST-02: Tauri episode cancellation IPC wiring', () => {
     expect(solveOutcome).toEqual({ episodeEpoch: 9, cancelled: true });
 
     await host.dispose?.();
-  });
-});
-
-describe('HOST-03: Cross-version 404 lazy Worker load recovery prompts', () => {
-  it('wraps SweepWorkerPool cross-version 404 / chunk load errors with actionable save-and-reload prompt', async () => {
-    expect(isCrossVersionWorkerLoadError(new Error('HTTP 404 Not Found: /assets/physics.worker-a1b2c3d4.js'))).toBe(true);
-    expect(isCrossVersionWorkerLoadError(new ProtocolException('E_WASM_INIT', 'Failed to fetch wasm'))).toBe(true);
-    expect(isCrossVersionWorkerLoadError(new ProtocolException('E_SWEEP_INVALID', 'bad axis'))).toBe(false);
-
-    const detectedPrompts: string[] = [];
-    const factory = createDefaultSweepPoolFactory({
-      onStaleVersionDetected: (prompt) => detectedPrompts.push(prompt),
-      sweepClientFactory: () => {
-        throw new Error('Failed to load script /assets/physics.worker-aaaa1111.js (404 Not Found)');
-      },
-    });
-
-    expect(() => factory({ concurrency: 1 })).toThrowError(
-      expect.objectContaining({
-        code: 'E_WASM_INIT',
-        message: STALE_APP_VERSION_PROMPT,
-      }),
-    );
-    expect(detectedPrompts).toEqual([STALE_APP_VERSION_PROMPT]);
-
-    const detectedAsync: string[] = [];
-    const asyncFactory = createDefaultSweepPoolFactory({
-      onStaleVersionDetected: (prompt) => detectedAsync.push(prompt),
-      loadBindings: async () => {
-        throw new ProtocolException('E_WASM_INIT', 'HTTP 404 for /assets/fs01_wasm_bg-aaaa1111.wasm');
-      },
-      sweepClientFactory: () => ({
-        isReady: false,
-        async init() {
-          throw new ProtocolException('E_INTERNAL', 'Physics Worker error', {
-            details: { message: 'Failed to fetch dynamically imported module (404)' },
-          });
-        },
-        async dispose() {},
-      } as never),
-    });
-
-    const runner = asyncFactory({ concurrency: 1 });
-    const req = makeSweepRequest();
-    await expect(runner.startSweep(req)).rejects.toMatchObject({
-      code: 'E_WASM_INIT',
-      message: STALE_APP_VERSION_PROMPT,
-    });
-    expect(detectedAsync).toEqual([STALE_APP_VERSION_PROMPT]);
-    await runner.dispose();
-  });
-
-  it('surfaces actionable recovery prompt when EpisodeWorkerClient encounters a cold 404 worker load error', async () => {
-    let onErrorHandler: WorkerEndpoint['onerror'] = null;
-    const fakeEndpoint: WorkerEndpoint = {
-      onmessage: null,
-      set onerror(fn) {
-        onErrorHandler = fn;
-      },
-      get onerror() {
-        return onErrorHandler;
-      },
-      onmessageerror: null,
-      postMessage() {
-        queueMicrotask(() => {
-          onErrorHandler?.({ message: '' } as ErrorEvent);
-        });
-      },
-      terminate() {},
-    };
-
-    const client = createEpisodeWorkerClient({ endpoint: fakeEndpoint });
-    try {
-      await expect(client.solve(makeEpisodeRequest())).rejects.toMatchObject({
-        code: 'E_WASM_INIT',
-        message: STALE_APP_VERSION_PROMPT,
-      });
-    } finally {
-      await client.dispose();
-    }
   });
 });
 

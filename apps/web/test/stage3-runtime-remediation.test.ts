@@ -42,40 +42,16 @@ import {
   runPresetComparisonWasm,
 } from '../src/runtime/preset-compare';
 import {
-  createWasmPhysicsAdapter,
   formatWasmErrorMessage,
   toWasmProtocolException,
   type WasmBindings,
 } from '../src/runtime/wasm/adapter';
-import { createWasmSweepWorkerAdapter } from '../src/runtime/wasm/sweep-pool-adapter';
 import { createPhysicsWorkerClient } from '../src/runtime/worker-client';
 import {
   PhysicsWorkerRuntime,
   type PhysicsWorkerAdapter,
   type WorkerHost,
 } from '../src/runtime/worker-runtime';
-
-function makeMockSweepTemplateJson(runId: string): string {
-  const base = makeSweepResult('cancelled');
-  const total = base.cellStatus.length;
-  return JSON.stringify({
-    ...base,
-    runId,
-    metrics: base.metrics.map((m) => ({
-      metric: m.metric,
-      values: new Array(total).fill(null),
-    })),
-    cellStatus: new Array(total).fill(3),
-    cellTrim: Array.from({ length: total }, () => ({
-      achievedLatG: null,
-      maxLatG: null,
-      limitAxle: null,
-    })),
-    status: 'cancelled',
-    completedCount: 0,
-    error: null,
-  });
-}
 
 function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindings {
   const memory = new WebAssembly.Memory({ initial: 1 });
@@ -110,23 +86,6 @@ function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindin
       dynamicTests: [],
       evalDurationMs: 1,
     }),
-    run_sweep: () => makeMockSweepTemplateJson('run-1'),
-    sweep_template: (reqJson: string) => {
-      const parsed = JSON.parse(reqJson) as { runId: string };
-      return makeMockSweepTemplateJson(parsed.runId);
-    },
-    prepare_sweep_grid: () => 1,
-    run_sweep_cell_into: (_handle: number, _cell: number, out: Float64Array) => {
-      out[0] = 0;
-      out[1] = 0;
-      out[2] = 2.0;
-      out[3] = 0;
-      out[4] = 150.0;
-      out[5] = 0.4;
-      return 6;
-    },
-    dispose_sweep_grid: () => true,
-    cancel_sweep: () => true,
     run_preset_comparison: () => new Uint8Array(0),
     ...overrides,
   };
@@ -255,81 +214,6 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
     const sweepMsg = responses.find((m) => m.type === 'sweepResult');
     expect((sweepMsg?.payload as SweepResult | undefined)?.status).toBe('cancelled');
     await runtime.dispose();
-
-    const cancelSweepSpy = vi.fn(() => true);
-    let triggerActiveCancel: (() => void) | null = null;
-    const cellSpy = vi.fn((_h: number, idx: number, out: Float64Array) => {
-      out[0] = 0;
-      out[1] = 0;
-      out[2] = 2;
-      out[3] = 0;
-      out[4] = 100;
-      out[5] = 0.4;
-      if (idx === 0 && triggerActiveCancel) {
-        const fire = triggerActiveCancel;
-        triggerActiveCancel = null;
-        fire();
-      }
-      return 6;
-    });
-    const wasmAdapter = createWasmPhysicsAdapter({
-      loadBindings: async () => makeMockWasmBindings({
-        cancel_sweep: cancelSweepSpy,
-        run_sweep_cell_into: cellSpy,
-      }),
-    });
-    const wasmResponses: WorkerResponse[] = [];
-    const wasmHost: WorkerHost = {
-      onmessage: null,
-      postMessage(msg: unknown) {
-        wasmResponses.push(msg as WorkerResponse);
-      },
-    };
-    const wasmRuntime = new PhysicsWorkerRuntime(wasmHost, wasmAdapter);
-    const sendWasm = (seq: number, type: WorkerRequest['type'], requestId: string, payload: unknown) => {
-      wasmHost.onmessage?.({
-        data: {
-          protocol: WORKER_PROTOCOL,
-          sessionId: 'sess-w',
-          seq,
-          requestId,
-          epoch: 1,
-          type,
-          payload,
-        },
-      } as MessageEvent<unknown>);
-    };
-
-    sendWasm(1, 'init', 'w1', { ...makeInit(), sessionId: 'sess-w' });
-    await new Promise((r) => setTimeout(r, 10));
-    sendWasm(2, 'sweepStart', 'w2', { ...makeSweepRequest(), runId: 'queued-wasm-run' });
-    sendWasm(3, 'sweepCancel', 'w3', { runId: 'queued-wasm-run' });
-    await new Promise((r) => setTimeout(r, 30));
-
-    const queuedResult = wasmResponses.find((m) => m.requestId === 'w2');
-    const queuedAck = wasmResponses.find((m) => m.requestId === 'w3');
-    expect(queuedResult?.type).toBe('sweepResult');
-    expect((queuedResult?.payload as SweepResult).status).toBe('cancelled');
-    expect((queuedResult?.payload as SweepResult).completedCount).toBe(0);
-    expect(queuedAck?.type).toBe('sweepCancelled');
-    expect((queuedAck?.payload as { cancelled: boolean }).cancelled).toBe(true);
-    expect(cellSpy).not.toHaveBeenCalled();
-    expect(cancelSweepSpy).not.toHaveBeenCalled();
-
-    triggerActiveCancel = () => {
-      sendWasm(5, 'sweepCancel', 'w5', { runId: 'active-wasm-run' });
-    };
-    sendWasm(4, 'sweepStart', 'w4', { ...makeSweepRequest(), runId: 'active-wasm-run' });
-    await new Promise((r) => setTimeout(r, 40));
-
-    const activeResult = wasmResponses.find((m) => m.requestId === 'w4' && m.type === 'sweepResult');
-    const activeAck = wasmResponses.find((m) => m.requestId === 'w5');
-    expect(activeResult?.type).toBe('sweepResult');
-    expect((activeResult?.payload as SweepResult).status).toBe('cancelled');
-    expect((activeResult?.payload as SweepResult).completedCount).toBe(1);
-    expect(activeAck?.type).toBe('sweepCancelled');
-    expect((activeAck?.payload as { cancelled: boolean }).cancelled).toBe(true);
-    await wasmRuntime.dispose();
   });
 
   it('WR-P2-07 falls back gracefully when postMessage({ __fs01WasmModule }) throws across all 3 Worker clients', async () => {
@@ -440,9 +324,6 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
       run_preset_comparison: () => {
         throw { code: 'E_BAD_CONFIG', message: 'invalid comparison preset', fatal: false };
       },
-      sweep_template: () => {
-        throw { code: 'E_SWEEP_INVALID', message: 'sweep axis invalid', fatal: false };
-      },
     });
 
     const input = createDefaultPhysicsInputV1();
@@ -487,15 +368,6 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
     }, failingBindings)).rejects.toMatchObject({
       code: 'E_BAD_CONFIG',
       message: 'invalid comparison preset',
-      fatal: false,
-    });
-
-    const sweepAdapter = createWasmSweepWorkerAdapter({
-      loadBindings: async () => failingBindings,
-    });
-    await expect(sweepAdapter.createEmptyResult(makeSweepRequest())).rejects.toMatchObject({
-      code: 'E_SWEEP_INVALID',
-      message: 'sweep axis invalid',
       fatal: false,
     });
 

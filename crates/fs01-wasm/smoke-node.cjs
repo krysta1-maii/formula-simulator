@@ -198,48 +198,6 @@ const selfTests = JSON.parse(wasm.run_self_tests('{}', 500, 0));
 assert(selfTests.total === 30 && selfTests.passed === 30 && selfTests.allPass === true, '30/30 self-tests');
 assert(/^[0-9a-f]{64}$/.test(selfTests.inputHash), 'self-tests inputHash');
 
-const sweepBase = {
-  vehicle: {},
-  setup: {},
-  boundary: { speedKph: 160, targetLatG: 0, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true },
-  excitation: null,
-};
-const sweepBaseHash = wasm.compute_input_hash(JSON.stringify(sweepBase), 500, 0);
-const makeSweepReq = (runId) => JSON.stringify({
-  runId,
-  base: sweepBase,
-  axes: [
-    { path: 'setup.torsionRateF', start: 1200, end: 1600, count: 4 },
-    { path: 'setup.damperRateR', start: 15000, end: 20000, count: 4 },
-  ],
-  metrics: ['cplvN', 'minGapMm', 'settlingTimeS'],
-  stepHz: 500,
-  seed: 0,
-});
-const tpl = JSON.parse(wasm.sweep_template(makeSweepReq('smoke-tpl'), sweepBaseHash));
-assert(tpl.status === 'cancelled' && tpl.completedCount === 0 && tpl.cellStatus.length === 16, 'sweep template');
-assert(tpl.inputHash === sweepBaseHash, 'sweep template inputHash');
-
-const swept = JSON.parse(wasm.run_sweep(makeSweepReq('smoke-run')));
-assert(swept.status === 'completed' && swept.completedCount === 16, 'sweep completed');
-assert(swept.inputHash === sweepBaseHash, 'sweep inputHash');
-assert(swept.metrics.length === 3, 'sweep 3 metrics incl settlingTimeS');
-
-const gridHandle = wasm.prepare_sweep_grid(makeSweepReq('smoke-grid'), sweepBaseHash);
-const fastOut = new Float64Array(16);
-const written = wasm.run_sweep_cell_into(gridHandle, 5, fastOut);
-assert(written === 7, 'binary sweep cell length 4 + 3');
-assert(fastOut[0] === swept.cellStatus[5], 'binary sweep cell status');
-assert(Object.is(fastOut[4], swept.metrics[0].values[5]), 'binary sweep metric 0 match');
-assert(Object.is(fastOut[5], swept.metrics[1].values[5]), 'binary sweep metric 1 match');
-assert(wasm.dispose_sweep_grid(gridHandle) && !wasm.dispose_sweep_grid(gridHandle), 'dispose sweep grid');
-expectCode('E_NOT_READY', () => wasm.run_sweep_cell_into(gridHandle, 0, fastOut), false);
-expectCode('E_SWEEP_INVALID', () => wasm.prepare_sweep_grid(makeSweepReq('bad-hash'), '0'.repeat(64)), false);
-
-assert(wasm.cancel_sweep('smoke-precancel') === true, 'precancel sweep');
-const cancelled = JSON.parse(wasm.run_sweep(makeSweepReq('smoke-precancel')));
-assert(cancelled.status === 'cancelled' && cancelled.completedCount === 0, 'precancelled sweep');
-
 const cmpBytes = wasm.run_preset_comparison(JSON.stringify({
   presets: [
     { id: 'soft', label: 'Soft', input: { setup: { torsionRateF: 1100 } } },
@@ -325,8 +283,6 @@ console.log(JSON.stringify({
   dynamicSamples: dynFs02.meta.tracks[0].sampleCount,
   importedLabel: importedFs02.meta.tracks[0].label,
   selfTestsPassed: selfTests.passed,
-  sweepCells: swept.completedCount,
-  cancelledSweep: cancelled.status,
   canonicalCasesVerified: canonicalCases.episodeCases.length,
   canonicalReplayVerified: true,
 }));

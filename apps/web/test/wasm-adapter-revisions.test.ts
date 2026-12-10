@@ -67,7 +67,7 @@ function makeDynamicSolveRequest(episodeEpoch: number): EpisodeSolveRequest {
 }
 
 describe('WASM adapter epoch preemption and inputHash integrity across Worker boundary', () => {
-  it('preempts superseded episodeEpoch and rejects mismatched sweep inputHash', async () => {
+  it('preempts superseded episodeEpoch and rejects removed WASM sweepGridPrepare with E_UNSUPPORTED', async () => {
     const { host, endpoint } = createInProcessWorkerPair();
     const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindings });
     const runtime = new PhysicsWorkerRuntime(host, adapter);
@@ -102,14 +102,11 @@ describe('WASM adapter epoch preemption and inputHash integrity across Worker bo
       expect(cancelledEpoch5).toEqual({ episodeEpoch: 5, cancelled: true });
 
       const sweepReq = makeSweepRequest();
-      await expect(
-        client.prepareSweepGrid(sweepReq, '0'.repeat(64)),
-      ).rejects.toMatchObject({ code: 'E_SWEEP_INVALID' });
-
       const validHash = adapter.computeInputHash(sweepReq.base, sweepReq.stepHz, sweepReq.seed);
-      const gridId = await client.prepareSweepGrid(sweepReq, validHash);
-      expect(gridId).toBeTruthy();
-      await client.disposeSweepGrid(gridId);
+      expect(validHash).toMatch(/^[0-9a-f]{64}$/);
+      await expect(
+        client.prepareSweepGrid(sweepReq, validHash),
+      ).rejects.toMatchObject({ code: 'E_UNSUPPORTED' });
     } finally {
       await client.dispose();
       await runtime.dispose();

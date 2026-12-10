@@ -7,19 +7,15 @@ import {
   validateFeasibilityReport,
   validateReplayExportResult,
   validateSelfTestReport,
-  validateSweepCancelAck,
-  validateSweepResult,
   type EpisodeSolveComplete,
   type EpisodeSolveRequest,
   type FeasibilityReportV1,
   type ReplayExportResult,
   type SelfTestReport,
-  type SweepCancelAck,
-  type SweepResult,
   type WorkerRequest,
   type WorkerRequestType,
 } from '@fs01/protocol';
-import { makeInit, makePhysicsInput, makeSweepRequest } from '../../../packages/protocol/test/fixtures';
+import { makeInit, makePhysicsInput } from '../../../packages/protocol/test/fixtures';
 import {
   createWasmPhysicsAdapter,
   instantiateWasmBindings,
@@ -85,69 +81,17 @@ describe('production WASM adapter with real generated fs01-wasm (v0.11.0)', () =
     expect(infeasibleReport.feasible).toBe(false);
     expect(infeasibleReport.violations.length).toBeGreaterThan(0);
 
-    const sweepRequest = {
-      ...makeSweepRequest(),
-      axes: [
-        { path: 'setup.torsionRateF' as const, start: 1100, end: 1800, count: 3 },
-        { path: 'setup.torsionRateR' as const, start: 1300, end: 2100, count: 3 },
-      ] as [
-        { path: 'setup.torsionRateF'; start: number; end: number; count: number },
-        { path: 'setup.torsionRateR'; start: number; end: number; count: number },
-      ],
-      metrics: ['cplvN' as const, 'minGapMm' as const, 'settlingTimeS' as const],
-    };
-
-    const templateResult = adapter.sweepTemplate(sweepRequest, inputHash);
-    validateSweepResult(templateResult);
-    expect(templateResult.status).toBe('cancelled');
-    expect(templateResult.completedCount).toBe(0);
-    expect(templateResult.inputHash).toBe(inputHash);
-    expect(templateResult.metrics[0]?.values.every(Number.isNaN)).toBe(true);
-
-    const swept = await adapter.execute(makeRequest('sweepStart', sweepRequest)) as SweepResult;
-    validateSweepResult(swept);
-    expect(swept.status).toBe('completed');
-    expect(swept.completedCount).toBe(9);
-    expect(swept.inputHash).toBe(inputHash);
-    expect(swept.metrics).toHaveLength(3);
-    expect(swept.cellStatus).toBeInstanceOf(Uint16Array);
-
-    const prepared = adapter.execute(makeRequest('sweepGridPrepare', {
-      request: sweepRequest,
-      inputHash,
-    })) as { gridId: string };
-    expect(prepared.gridId).toBeTruthy();
-
-    const fastCell = adapter.execute(makeRequest('sweepCellFast', {
-      gridId: prepared.gridId,
-      cellIndex: 4,
-    })) as { cellIndex: number; words: ArrayBuffer };
-    const fastWords = new Float64Array(fastCell.words);
-    expect(fastCell.cellIndex).toBe(4);
-    expect(fastWords.length).toBe(7);
-    expect(fastWords[0]).toBe(swept.cellStatus[4]);
-    expect(fastWords[4]).toBe(swept.metrics[0]!.values[4]);
-    expect(fastWords[5]).toBe(swept.metrics[1]!.values[4]);
-
-    expect(adapter.execute(makeRequest('sweepGridDispose', { gridId: prepared.gridId }))).toBeNull();
-    expect(() => adapter.execute(makeRequest('sweepCellFast', {
-      gridId: prepared.gridId,
-      cellIndex: 0,
-    }))).toThrowError(expect.objectContaining({ code: 'E_NOT_READY' }));
-
-    const preCancelAck = adapter.execute(
-      makeRequest('sweepCancel', { runId: 'real-precancel' }),
-    ) as SweepCancelAck;
-    validateSweepCancelAck(preCancelAck);
-    expect(preCancelAck).toEqual({ runId: 'real-precancel', cancelled: true });
-
-    const cancelled = await adapter.execute(makeRequest('sweepStart', {
-      ...sweepRequest,
-      runId: 'real-precancel',
-    })) as SweepResult;
-    validateSweepResult(cancelled);
-    expect(cancelled.status).toBe('cancelled');
-    expect(cancelled.completedCount).toBe(0);
+    for (const unsupportedType of [
+      'sweepStart',
+      'sweepCancel',
+      'sweepGridPrepare',
+      'sweepCellFast',
+      'sweepGridDispose',
+    ] as const) {
+      expect(() => adapter.execute(makeRequest(unsupportedType, {}))).toThrowError(
+        expect.objectContaining({ code: 'E_UNSUPPORTED' }),
+      );
+    }
 
     const solveReq: EpisodeSolveRequest = {
       episodeEpoch: 1,

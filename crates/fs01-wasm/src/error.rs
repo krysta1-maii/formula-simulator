@@ -3,7 +3,6 @@ use fs01_physics::{
     json_lite::JsonError,
     preset_compare::PresetCompareError,
     replay::ReplayError,
-    sweep::SweepError,
     wire::WireError,
 };
 
@@ -98,21 +97,6 @@ impl From<EpisodeError> for ApiError {
 impl From<PresetCompareError> for ApiError {
     fn from(error: PresetCompareError) -> Self {
         Self::new(error.code, error.message)
-    }
-}
-
-impl From<SweepError> for ApiError {
-    fn from(error: SweepError) -> Self {
-        let code = match error.code.as_str() {
-            "E_SWEEP_INVALID" => "E_SWEEP_INVALID",
-            "E_BAD_CONFIG" => "E_BAD_CONFIG",
-            "E_BAD_MESSAGE" => "E_BAD_MESSAGE",
-            "E_INFEASIBLE" => "E_INFEASIBLE",
-            "E_CANCELLED" => "E_CANCELLED",
-            "E_IO" => "E_IO",
-            _ => "E_INTERNAL",
-        };
-        Self::new(code, error.message)
     }
 }
 

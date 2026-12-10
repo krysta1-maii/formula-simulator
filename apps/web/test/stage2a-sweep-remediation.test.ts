@@ -32,7 +32,6 @@ import {
 import {
   createSweepController,
   type SweepControllerHost,
-  type SweepPoolRunner,
 } from '../src/domain/sweep/controller';
 import { WorkstationContext, type WorkstationStore } from '../src/domain/workstation';
 import { CarpetSweepWorkspace } from '../src/ui/components/CarpetSweepWorkspace';
@@ -457,13 +456,13 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
   it('WB-P1-02: preserves selected metricId after renderer.setGrid on startSweep and mountCanvas replay', async () => {
     const fakeRenderer = createFakeCarpetRenderer();
     const baseInput = createDefaultPhysicsInputV1();
-    const poolRunner: SweepPoolRunner = {
+    const nativeRunner: NativeSweepRunner = {
       activeRunId: null,
       isDisposed: false,
-      hasBrokenWorker: false,
       startSweep: vi.fn(async (req) => makeSweepResult(req)),
       cancelSweep: vi.fn(async () => {}),
-      releaseResult: vi.fn(async () => true),
+      releaseResult: vi.fn(async () => {}),
+      exportParquet: vi.fn(async () => ({ saved: false, path: null, byteLength: 0 })),
       dispose: vi.fn(async () => {}),
     };
 
@@ -474,7 +473,7 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
         showToast: vi.fn(),
       },
       {
-        poolFactory: () => poolRunner,
+        nativeSweepRunnerFactory: () => nativeRunner,
         carpetRendererFactory: () => fakeRenderer.port,
       },
     );
@@ -503,10 +502,9 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
     let releaseSolve: ((bundle: unknown) => void) | null = null;
     let nextFeasible = true;
 
-    const poolRunner: SweepPoolRunner = {
+    const nativeRunner: NativeSweepRunner = {
       activeRunId: null,
       isDisposed: false,
-      hasBrokenWorker: false,
       startSweep: vi.fn(async (req) => {
         const total = req.axes[0].count * req.axes[1].count;
         const cellStatus = new Uint16Array(total);
@@ -516,7 +514,8 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
         return makeSweepResult(req, { cellStatus });
       }),
       cancelSweep: vi.fn(async () => {}),
-      releaseResult: vi.fn(async () => true),
+      releaseResult: vi.fn(async () => {}),
+      exportParquet: vi.fn(async () => ({ saved: false, path: null, byteLength: 0 })),
       dispose: vi.fn(async () => {}),
     };
 
@@ -546,7 +545,7 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
       showToast: (msg) => toasts.push(msg),
     };
 
-    ctrl = createSweepController(host, { poolFactory: () => poolRunner });
+    ctrl = createSweepController(host, { nativeSweepRunnerFactory: () => nativeRunner });
     ctrl.setGridSize('16x16');
     await ctrl.startSweep();
     expect(ctrl.stale()).toBe(false);
@@ -624,10 +623,9 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
     let callIndex = 0;
     let releaseRun2: ((res: SweepResult) => void) | null = null;
     let rejectRun3: ((err: Error) => void) | null = null;
-    const poolRunner: SweepPoolRunner = {
+    const nativeRunner: NativeSweepRunner = {
       activeRunId: null,
       isDisposed: false,
-      hasBrokenWorker: false,
       startSweep: vi.fn(async (req, sink?: SweepEventSink) => {
         callIndex += 1;
         if (callIndex === 1) {
@@ -655,7 +653,8 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
         });
       }),
       cancelSweep: vi.fn(async () => {}),
-      releaseResult: vi.fn(async () => true),
+      releaseResult: vi.fn(async () => {}),
+      exportParquet: vi.fn(async () => ({ saved: false, path: null, byteLength: 0 })),
       dispose: vi.fn(async () => {}),
     };
 
@@ -666,7 +665,7 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
         showToast: vi.fn(),
       },
       {
-        poolFactory: () => poolRunner,
+        nativeSweepRunnerFactory: () => nativeRunner,
         carpetRendererFactory: () => fakeRenderer.port,
       },
     );
@@ -686,7 +685,7 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
     expect(fakeRenderer.getLastGrid()?.xPath).toBe('setup.bumpStopGapF');
     expect(scheduledRafs.size).toBe(1);
 
-    const req2 = (poolRunner.startSweep as ReturnType<typeof vi.fn>).mock.calls[1]![0] as SweepRequest;
+    const req2 = (nativeRunner.startSweep as ReturnType<typeof vi.fn>).mock.calls[1]![0] as SweepRequest;
     releaseRun2!(makeSweepResult(req2, { status: 'cancelled' }));
     await run2Promise;
 

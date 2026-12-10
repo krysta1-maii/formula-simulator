@@ -188,11 +188,11 @@ flowchart LR
 
 ### 4.1 前置依赖
 
-- [ ] 必须等待 **`PR-2`** 合入（确保无头 Chrome 扫参门禁与文档截图工具已切换至原生扫参桥接）。
+- [x] 必须等待 **`PR-2`** 合入（确保无头 Chrome 扫参门禁与文档截图工具已切换至原生扫参桥接）。
 
 ### 4.2 触碰文件清单
 
-- [ ] **删除文件（7 项）**：
+- [x] **删除文件（7 项）**：
   - `crates/fs01-wasm/src/sweep.rs`（419 行）
   - `apps/web/src/runtime/sweep-worker-pool.ts`（618 行）
   - `apps/web/src/runtime/wasm/sweep-pool-adapter.ts`（160 行）
@@ -200,7 +200,7 @@ flowchart LR
   - `apps/web/test/SweepWorkerPool.test.ts`
   - `apps/web/test/wasm-sweep-pool-adapter.test.ts`
   - `apps/web/test/wasm-sweep-cancellation.test.ts`
-- [ ] **编辑文件（11 项）**：
+- [x] **编辑文件（11 项）**：
   - `crates/fs01-wasm/src/lib.rs`：移除 `mod sweep;`。
   - [crates/fs01-wasm/src/bindings.rs](../../crates/fs01-wasm/src/bindings.rs)：删除 `use crate::sweep;` 及 `wasm_run_sweep`、`wasm_sweep_template`、`wasm_prepare_sweep_grid`、`wasm_run_sweep_cell_into`、`wasm_dispose_sweep_grid`、`wasm_cancel_sweep` 共 6 个 `#[wasm_bindgen]` 函数，保留其余 11 个导出。
   - [crates/fs01-wasm/verify-exports.mjs](../../crates/fs01-wasm/verify-exports.mjs)：将 `'run_sweep'`、`'sweep_template'`、`'prepare_sweep_grid'`、`'run_sweep_cell_into'`、`'dispose_sweep_grid'`、`'cancel_sweep'` 从 `required` 移入 `forbidden`，使 `required` 严格锁定为 11 项导出。
@@ -213,17 +213,17 @@ flowchart LR
 
 ### 4.3 单一变更内容
 
-- [ ] 将 `fs01-wasm` 导出面由 17 项收敛为 11 项（彻底剥离 WASM 端扫参网格状态机），并将前端 `SweepController` 从“原生 / Worker 池双轨分叉”收敛为纯 `NativeSweepRunner` 单轨状态机。
+- [x] 将 `fs01-wasm` 导出面由 17 项收敛为 11 项（彻底剥离 WASM 端扫参网格状态机），并将前端 `SweepController` 从“原生 / Worker 池双轨分叉”收敛为纯 `NativeSweepRunner` 单轨状态机。
 
 ### 4.4 可观测结果
 
-- [ ] `npm run ci:wasm` 输出 `WASM raw/bound 导出核验通过`（11 项导出，且 6 项扫参导出若回潮会触发 `WASM 残留历史导出` 报错阻断构建），生成体积更小的 `crates/fs01-wasm/pkg/fs01_wasm_bg.wasm`。
+- [x] `npm run ci:wasm` 输出 `WASM raw/bound 导出核验通过`（11 项导出，且 6 项扫参导出若回潮会触发 `WASM 残留历史导出` 报错阻断构建），生成体积更小的 `crates/fs01-wasm/pkg/fs01_wasm_bg.wasm`。
 
 ### 4.5 验证门禁（Unit / Live / Perf）
 
-- [ ] **Unit**：运行 `npm run ci:wasm && npm run ci:docs && pnpm -r typecheck && pnpm --filter @fs01/web test`，全部通过，且 `crates/fs01-wasm/smoke-node.cjs` 中全部 L3 黄金 `FS02` 与 `FS01RPL6` `SHA-256` 校验 100% 吻合。
-- [ ] **Live**：运行 `pnpm -r build && FS_REQUIRE_CHROME=1 npm run ci:r3:browser && FS_REQUIRE_CHROME=1 npm run ci:r4:sweep && npm run sketches:bake -- --check`（若 `sketches:bake` 无 `--check` 则运行 `node tools/bake-sketch-plates/bake.mjs --dry-run` 或验证 `verify-ui-harness.mjs`：`FS_REQUIRE_CHROME=1 npm run ci:ui:harness`）。通过谓词：R3 渲染门禁、R4 原生桥接扫参门禁与 UI 真浏览器组件门禁全部 `ok === true`，证明精简后的 11 导出 WASM 对现有无头 Chrome 工具零破坏。
-- [ ] **Perf**：
+- [x] **Unit**：运行 `npm run ci:wasm && npm run ci:docs && pnpm -r typecheck && pnpm --filter @fs01/web test`，全部通过，且 `crates/fs01-wasm/smoke-node.cjs` 中全部 L3 黄金 `FS02` 与 `FS01RPL6` `SHA-256` 校验 100% 吻合。
+- [x] **Live**：运行 `pnpm -r build && FS_REQUIRE_CHROME=1 npm run ci:r3:browser && FS_REQUIRE_CHROME=1 npm run ci:r4:sweep && npm run sketches:bake -- --check`（若 `sketches:bake` 无 `--check` 则运行 `node tools/bake-sketch-plates/bake.mjs --dry-run` 或验证 `verify-ui-harness.mjs`：`FS_REQUIRE_CHROME=1 npm run ci:ui:harness`）。通过谓词：R3 渲染门禁、R4 原生桥接扫参门禁与 UI 真浏览器组件门禁全部 `ok === true`，证明精简后的 11 导出 WASM 对现有无头 Chrome 工具零破坏。
+- [x] **Perf**：
   - 指标：`crates/fs01-wasm/pkg/fs01_wasm_bg.wasm` 原始字节数（`rawBytes`）、`gzip -9` 压缩字节数（`gzipBytes`）及同步 `compute_input_hash` / `evaluate_feasibility_and_slices` 延迟。
   - 探针：`npm run ci:wasm` 输出的 `WASM_SIZE` JSON 行，以及在 Node 24 下连续 7 轮调用 `evaluate_feasibility_and_slices`（4 截面）与 `compute_input_hash`。
   - 主干基线（`main @ b74e464` 实测）：`rawBytes = 486,683 B`、`gzipBytes = 220,861 B`（硬上限 `524,288 B`）；7 轮 `compute_input_hash` 中位 `0.059 ms`（范围 `0.044..0.140 ms`），7 轮 4 截面 `evaluate_feasibility_and_slices` 中位 `57.559 ms`（范围 `56.472..59.295 ms`），均受单核 `json_lite` + 静态装配求解 CPU 限制。

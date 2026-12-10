@@ -27,15 +27,5 @@ declare module '*fs01_wasm_bg.js' {
     step_hz?: number | null,
     seed?: number | null,
   ): string;
-  export function run_sweep(request_json: string): string;
-  export function sweep_template(request_json: string, input_hash?: string | null): string;
-  export function prepare_sweep_grid(request_json: string, input_hash?: string | null): number;
-  export function run_sweep_cell_into(
-    grid_handle: number,
-    cell_index: number,
-    out: Float64Array,
-  ): number;
-  export function dispose_sweep_grid(grid_handle: number): boolean;
-  export function cancel_sweep(run_id: string): boolean;
   export function run_preset_comparison(request_json: string): Uint8Array;
 }

@@ -17,12 +17,6 @@ const required = [
   'export_episode_replay',
   'decode_replay_to_episode_bundle',
   'run_self_tests',
-  'run_sweep',
-  'sweep_template',
-  'prepare_sweep_grid',
-  'run_sweep_cell_into',
-  'dispose_sweep_grid',
-  'cancel_sweep',
   'run_preset_comparison',
 ];
 const forbidden = [
@@ -48,6 +42,12 @@ const forbidden = [
   'resetDynamics',
   'register_sweep_result',
   'dispose',
+  'run_sweep',
+  'sweep_template',
+  'prepare_sweep_grid',
+  'run_sweep_cell_into',
+  'dispose_sweep_grid',
+  'cancel_sweep',
 ];
 const names = [...present];
 const matches = (name) => present.has(name)

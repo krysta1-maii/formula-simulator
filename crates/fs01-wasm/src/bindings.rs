@@ -10,7 +10,6 @@ use crate::{
         PROTOCOL_VERSION,
     },
     frame::FRAME_PAIR_SCALAR_COUNT,
-    sweep,
     telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT,
 };
 
@@ -194,55 +193,6 @@ pub fn wasm_run_self_tests(
         step_hz_u32,
         seed_u64,
     ))
-}
-
-#[wasm_bindgen(js_name = run_sweep)]
-pub fn wasm_run_sweep(request_json: &str) -> Result<String, JsValue> {
-    str_js(sweep::run_sweep(request_json))
-}
-
-#[wasm_bindgen(js_name = sweep_template)]
-pub fn wasm_sweep_template(
-    request_json: &str,
-    input_hash: Option<String>,
-) -> Result<String, JsValue> {
-    str_js(sweep::sweep_template(request_json, input_hash.as_deref()))
-}
-
-#[wasm_bindgen(js_name = prepare_sweep_grid)]
-pub fn wasm_prepare_sweep_grid(
-    request_json: &str,
-    input_hash: Option<String>,
-) -> Result<u32, JsValue> {
-    u32_js(sweep::prepare_sweep_grid(
-        request_json,
-        input_hash.as_deref(),
-    ))
-}
-
-#[wasm_bindgen(js_name = run_sweep_cell_into)]
-pub fn wasm_run_sweep_cell_into(
-    grid_handle: u32,
-    cell_index: u32,
-    out: &Float64Array,
-) -> Result<u32, JsValue> {
-    let mut buf = [0.0_f64; 16];
-    let len = (out.length() as usize).min(buf.len());
-    let written =
-        sweep::run_sweep_cell_into_slice(grid_handle, cell_index, &mut buf[..len])
-            .map_err(error_value)?;
-    copy_f64_to_js(out, &buf[..written as usize]);
-    Ok(written)
-}
-
-#[wasm_bindgen(js_name = dispose_sweep_grid)]
-pub fn wasm_dispose_sweep_grid(grid_handle: u32) -> bool {
-    sweep::dispose_sweep_grid(grid_handle)
-}
-
-#[wasm_bindgen(js_name = cancel_sweep)]
-pub fn wasm_cancel_sweep(run_id: &str) -> Result<bool, JsValue> {
-    sweep::cancel_sweep(run_id).map_err(error_value)
 }
 
 #[wasm_bindgen(js_name = run_preset_comparison)]

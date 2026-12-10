@@ -619,8 +619,8 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
         showToast: vi.fn(),
       },
       {
-        poolFactory: () => {
-          throw new Error('synchronous pool factory failure');
+        nativeSweepRunnerFactory: () => {
+          throw new Error('synchronous native sweep runner factory failure');
         },
       },
     );
@@ -638,10 +638,9 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
         showToast: vi.fn(),
       },
       {
-        poolFactory: () => ({
+        nativeSweepRunnerFactory: () => ({
           activeRunId: null,
           isDisposed: false,
-          hasBrokenWorker: false,
           startSweep: async (req) => ({
             runId: req.runId,
             status: 'completed',
@@ -653,7 +652,6 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
               { ...req.axes[0], values: Array.from({ length: req.axes[0].count }, (_, i) => i) },
               { ...req.axes[1], values: Array.from({ length: req.axes[1].count }, (_, i) => i) },
             ],
-            total: req.axes[0].count * req.axes[1].count,
             completedCount: req.axes[0].count * req.axes[1].count,
             cellStatus: new Uint16Array(req.axes[0].count * req.axes[1].count),
             cellTrim: new Array(req.axes[0].count * req.axes[1].count).fill({
@@ -665,11 +663,11 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
               metric: m,
               values: new Float64Array(req.axes[0].count * req.axes[1].count).fill(100),
             })),
-            elapsedMs: 5,
             error: null,
           }),
           cancelSweep: async () => {},
-          releaseResult: async () => true,
+          releaseResult: async () => {},
+          exportParquet: async () => ({ saved: false, path: null, byteLength: 0 }),
           dispose: async () => {},
         }),
       },

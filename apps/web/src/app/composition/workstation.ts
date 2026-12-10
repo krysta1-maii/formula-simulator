@@ -39,7 +39,6 @@ import {
   isTauriDesktop,
 } from '../../platform/desktop';
 import type { EpisodeWorkerClient } from '../../runtime/episode-client';
-import type { SweepPoolClient } from '../../runtime/sweep-worker-pool';
 import type { WasmBindings } from '../../runtime/wasm/adapter';
 import { createComparePresetCoordinator } from './compare-preset-coordinator';
 import { createExcitationTabsController } from './curve-orchestration';
@@ -49,7 +48,6 @@ import {
   createDesktopNativeSweepRunnerFactory,
   createWorkstationEpisodeSolverHost,
 } from './platform-ports';
-import { createDefaultSweepPoolFactory } from './sweep-runtime';
 import { createViewportLifecycle } from './viewport-lifecycle';
 import {
   attachWorkstationDebugGlobals,
@@ -62,10 +60,7 @@ import {
 export { computeFpsCapIntervalMs };
 export { createPosterPalette, shouldRenderRigFrame } from './viewport-lifecycle';
 
-export interface WorkstationSweepOptions extends SweepControllerOptions {
-  readonly sweepClientFactory?: () => SweepPoolClient;
-  readonly loadBindings?: () => Promise<WasmBindings>;
-}
+export interface WorkstationSweepOptions extends SweepControllerOptions {}
 
 export interface WorkstationStoreOptions {
   readonly storage?: StorageLike | null;
@@ -338,13 +333,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
     {
       ...sweepOpts,
-      poolFactory:
-        sweepOpts?.poolFactory
-        ?? createDefaultSweepPoolFactory({
-          ...(sweepOpts?.sweepClientFactory ? { sweepClientFactory: sweepOpts.sweepClientFactory } : {}),
-          ...(sweepOpts?.loadBindings ? { loadBindings: sweepOpts.loadBindings } : {}),
-          onStaleVersionDetected: (prompt) => toast.show(prompt, 6000),
-        }),
       ...(capabilitiesValue.nativeSweep && !sweepOpts?.nativeSweepRunner
         ? {
             nativeSweepRunnerFactory:

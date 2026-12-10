@@ -4,7 +4,6 @@ mod bindings;
 mod episode;
 mod error;
 mod frame;
-mod sweep;
 mod telemetry;
 
 pub use episode::{
@@ -21,10 +20,6 @@ pub use frame::{
     FrameExtensionBuffer, FramePair, FrameTransportBuffer, CORE_FRAME_BYTES,
     CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_BYTES, EXTENSION_FRAME_SCALAR_COUNT, FRAME_PAIR_BYTES,
     FRAME_PAIR_SCALAR_COUNT,
-};
-pub use sweep::{
-    cancel_sweep, dispose_sweep_grid, prepare_sweep_grid, run_sweep, run_sweep_cell_into_slice,
-    sweep_template,
 };
 pub use telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT;
 
