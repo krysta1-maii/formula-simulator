@@ -1,3 +1,4 @@
+import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -452,5 +453,449 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(existsSync(join(REPO_ROOT, 'AGENTS.md'))).toBe(false);
     expect(existsSync(join(REPO_ROOT, 'GEMINI.md'))).toBe(false);
     expect(existsSync(join(REPO_ROOT, 'apps/web/src/ui/hooks/breakpoints.ts'))).toBe(false);
+  });
+
+  it('Lock 6: forbids dead Tauri IPC commands, uncancellable HostTaskRegistry solvers, and ad-hoc Worker RPC lifecycles (proven on 3ece231 mistakes)', () => {
+    const extractProductionBuildCommands = (buildRs: string): string[] => {
+      const prodBlock = buildRs.match(
+        /#\[cfg\(not\(feature\s*=\s*"desktop-smoke"\)\)\]\s*const\s+APP_COMMANDS:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
+      );
+      if (!prodBlock) return [];
+      return [...prodBlock[1]!.matchAll(/"(fs01_[a-z0-9_]+)"/g)].map((m) => m[1]!);
+    };
+
+    const extractProductionLibHandlers = (libRs: string): string[] => {
+      const handlerBlock = libRs.match(
+        /#\[cfg\(not\(feature\s*=\s*"desktop-smoke"\)\)\]\s*(?:[^#\n]*\n?){0,3}?[^\n]*tauri::generate_handler!\[([\s\S]*?)\]/,
+      );
+      if (!handlerBlock) return [];
+      return [...handlerBlock[1]!.matchAll(/\b(fs01_[a-z0-9_]+)\b/g)].map((m) => m[1]!);
+    };
+
+    const auditTauriIpcCommandCoverage = (
+      buildRs: string,
+      libRs: string,
+      frontendFiles: ReadonlyMap<string, string>,
+    ): string[] => {
+      const errors: string[] = [];
+      const buildCmds = extractProductionBuildCommands(buildRs);
+      const libCmds = extractProductionLibHandlers(libRs);
+      if (buildCmds.length === 0) {
+        errors.push('apps/desktop/src-tauri/build.rs: failed to parse production APP_COMMANDS');
+        return errors;
+      }
+      const sortedBuild = [...buildCmds].sort();
+      const sortedLib = [...libCmds].sort();
+      if (JSON.stringify(sortedBuild) !== JSON.stringify(sortedLib)) {
+        errors.push(
+          `apps/desktop/src-tauri/build.rs APP_COMMANDS [${sortedBuild.join(', ')}] drifted from src/lib.rs generate_handler! [${sortedLib.join(', ')}]`,
+        );
+      }
+
+      const invokedCommands = new Set<string>();
+      const cancelWrapperFunctions = new Map<string, string>();
+      const allCallIdentifierNames = new Set<string>();
+
+      for (const [relFile, sourceText] of frontendFiles.entries()) {
+        if (relFile.endsWith('/smoke-driver.ts')) continue;
+        const sf = ts.createSourceFile(
+          relFile,
+          sourceText,
+          ts.ScriptTarget.ESNext,
+          true,
+          relFile.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+        );
+        const enclosingFnStack: string[] = [];
+
+        const visit = (node: ts.Node): void => {
+          let pushedFn = false;
+          if (ts.isFunctionDeclaration(node) && node.name) {
+            enclosingFnStack.push(node.name.text);
+            pushedFn = true;
+          } else if (
+            ts.isVariableDeclaration(node)
+            && ts.isIdentifier(node.name)
+            && node.initializer
+            && (ts.isArrowFunction(node.initializer) || ts.isFunctionExpression(node.initializer))
+          ) {
+            enclosingFnStack.push(node.name.text);
+            pushedFn = true;
+          } else if (ts.isMethodDeclaration(node) && ts.isIdentifier(node.name)) {
+            enclosingFnStack.push(node.name.text);
+            pushedFn = true;
+          }
+
+          if (ts.isCallExpression(node)) {
+            let calleeName: string | null = null;
+            if (ts.isIdentifier(node.expression)) {
+              calleeName = node.expression.text;
+              allCallIdentifierNames.add(calleeName);
+            } else if (ts.isPropertyAccessExpression(node.expression)) {
+              calleeName = node.expression.name.text;
+              allCallIdentifierNames.add(calleeName);
+            }
+            if (
+              (calleeName === 'tauriInvoke' || calleeName === 'tauriInvokeRaw' || calleeName === 'invoke')
+              && node.arguments.length >= 1
+            ) {
+              const firstArg = node.arguments[0]!;
+              if (ts.isStringLiteralLike(firstArg) && firstArg.text.startsWith('fs01_')) {
+                invokedCommands.add(firstArg.text);
+                if (firstArg.text.includes('cancel') && enclosingFnStack.length > 0) {
+                  cancelWrapperFunctions.set(firstArg.text, enclosingFnStack[enclosingFnStack.length - 1]!);
+                }
+              }
+            }
+          }
+
+          ts.forEachChild(node, visit);
+          if (pushedFn) enclosingFnStack.pop();
+        };
+
+        visit(sf);
+      }
+
+      for (const cmd of buildCmds) {
+        if (!invokedCommands.has(cmd)) {
+          errors.push(
+            `Dead Tauri IPC command "${cmd}": wire a live tauriInvoke/bridge.invoke('${cmd}', ...) caller in apps/web/src/platform/desktop or apps/web/src/runtime, or remove "${cmd}" from apps/desktop/src-tauri/build.rs and src/lib.rs`,
+          );
+          continue;
+        }
+        const wrapperName = cancelWrapperFunctions.get(cmd);
+        if (wrapperName && !allCallIdentifierNames.has(wrapperName)) {
+          errors.push(
+            `Unwired cancel wrapper "${wrapperName}" for "${cmd}": call ${wrapperName}(...) from active frontend cancellation/abort paths instead of leaving an unused export`,
+          );
+        }
+      }
+      return errors;
+    };
+
+    const auditDesktopHostCancellationWiring = (hostFiles: ReadonlyMap<string, string>): string[] => {
+      const errors: string[] = [];
+      for (const [relFile, rustSrc] of hostFiles.entries()) {
+        if (!rustSrc.includes('HostTaskRegistry')) continue;
+        const testSplit = rustSrc.split(/#\[cfg\(test\)\]\s*mod\s+tests\b/)[0] ?? rustSrc;
+        const hasTokenForwarding =
+          /solve_episode_bundle_parallel_cancellable(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(testSplit)
+          || /run_preset_comparison_parallel_cancellable(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(testSplit)
+          || /run_native_with_sink\s*\([^;]*&cancel_token/.test(testSplit);
+        if (!hasTokenForwarding) {
+          errors.push(
+            `${relFile}: uses HostTaskRegistry without passing task_guard.token() / cancel_token into a *_cancellable physics solver entrypoint`,
+          );
+        }
+        const fnBlocks = testSplit.split(/\b(?:pub\s+)?(?:async\s+)?fn\s+/);
+        for (const block of fnBlocks) {
+          const acquiresGuard = /\bbegin_(?:compare|episode|sweep|task)(?:_for_session)?\s*\(/.test(block);
+          if (!acquiresGuard) continue;
+          if (/\brun_preset_comparison_parallel\s*\(/.test(block)) {
+            errors.push(
+              `${relFile}: calls uncancellable run_preset_comparison_parallel(...) inside a guarded host task; use run_preset_comparison_parallel_cancellable_with_hook(..., task_guard.token(), ...)`,
+            );
+          }
+          if (/\bsolve_episode_bundle(?:_parallel)?\s*\(/.test(block)) {
+            errors.push(
+              `${relFile}: calls uncancellable solve_episode_bundle(...) inside a guarded host task; use solve_episode_bundle_parallel_cancellable(..., task_guard.token())`,
+            );
+          }
+        }
+      }
+      return errors;
+    };
+
+    const auditWorkerSessionLifecycleAdoption = (clientFiles: ReadonlyMap<string, string>): string[] => {
+      const errors: string[] = [];
+      for (const [relFile, tsSrc] of clientFiles.entries()) {
+        if (!/\bnew\s+WorkerSessionLifecycle\s*\(/.test(tsSrc)) {
+          errors.push(
+            `${relFile}: bypasses shared 5-state WorkerSessionLifecycle; import and instantiate new WorkerSessionLifecycle(...) from @fs01/protocol`,
+          );
+        }
+      }
+      return errors;
+    };
+
+    const buildRs = readRepoText('apps/desktop/src-tauri/build.rs');
+    const libRs = readRepoText('apps/desktop/src-tauri/src/lib.rs');
+    const frontendMap = new Map<string, string>();
+    for (const absPath of walkTsFiles(join(REPO_ROOT, 'apps/web/src'))) {
+      const rel = relative(REPO_ROOT, absPath).split(sep).join('/');
+      frontendMap.set(rel, readFileSync(absPath, 'utf8'));
+    }
+    expect(auditTauriIpcCommandCoverage(buildRs, libRs, frontendMap)).toEqual([]);
+
+    const hostPaths = [
+      'apps/desktop/src-tauri/src/episode_host.rs',
+      'apps/desktop/src-tauri/src/preset_compare_host.rs',
+      'apps/desktop/src-tauri/src/sweep_host.rs',
+    ];
+    const hostMap = new Map<string, string>(hostPaths.map((p) => [p, readRepoText(p)]));
+    expect(auditDesktopHostCancellationWiring(hostMap)).toEqual([]);
+
+    const workerClientPaths = [
+      'packages/protocol/src/worker-client.ts',
+      'apps/web/src/runtime/episode-client.ts',
+      'apps/web/src/runtime/preset-compare.ts',
+    ];
+    const workerClientMap = new Map<string, string>(workerClientPaths.map((p) => [p, readRepoText(p)]));
+    expect(auditWorkerSessionLifecycleAdoption(workerClientMap)).toEqual([]);
+
+    const readGitHistoricalOrFallback = (revPath: string, fallback: string): string => {
+      try {
+        return execFileSync('git', ['show', revPath], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+      } catch {
+        return fallback;
+      }
+    };
+
+    const historicalPresetCompareTs = readGitHistoricalOrFallback(
+      '3ece231:apps/web/src/runtime/preset-compare.ts',
+      `export async function runPresetComparisonDesktop(req: unknown, bridge: { invoke: (c: string, a: unknown) => Promise<unknown> }) {
+        return bridge.invoke('fs01_run_preset_comparison', { requestJson: JSON.stringify(req) });
+      }`,
+    );
+    const regressedFrontendMap = new Map(frontendMap);
+    regressedFrontendMap.set('apps/web/src/runtime/preset-compare.ts', historicalPresetCompareTs);
+    const ipcRegressionErrors = auditTauriIpcCommandCoverage(buildRs, libRs, regressedFrontendMap);
+    expect(ipcRegressionErrors.some((e) => e.includes('fs01_cancel_preset_comparison'))).toBe(true);
+
+    const historicalPresetCompareHostRs = readGitHistoricalOrFallback(
+      '3ece231:apps/desktop/src-tauri/src/preset_compare_host.rs',
+      `pub struct PresetCompareHostState { registry: HostTaskRegistry<String, ()> }
+       pub fn run_preset_comparison_raw_bytes_with_state(req: &str, state: &PresetCompareHostState) {
+         let Some(task_guard) = state.begin_compare(None) else { return; };
+         let _ = run_preset_comparison_parallel(req);
+       }`,
+    );
+    const regressedHostMap = new Map(hostMap);
+    regressedHostMap.set('apps/desktop/src-tauri/src/preset_compare_host.rs', historicalPresetCompareHostRs);
+    const hostRegressionErrors = auditDesktopHostCancellationWiring(regressedHostMap);
+    expect(
+      hostRegressionErrors.some(
+        (e) =>
+          e.includes('apps/desktop/src-tauri/src/preset_compare_host.rs')
+          && e.includes('run_preset_comparison_parallel_cancellable'),
+      ),
+    ).toBe(true);
+
+    const regressedWorkerMap = new Map(workerClientMap);
+    regressedWorkerMap.set('apps/web/src/runtime/preset-compare.ts', historicalPresetCompareTs);
+    const workerRegressionErrors = auditWorkerSessionLifecycleAdoption(regressedWorkerMap);
+    expect(
+      workerRegressionErrors.some(
+        (e) =>
+          e.includes('apps/web/src/runtime/preset-compare.ts')
+          && e.includes('WorkerSessionLifecycle'),
+      ),
+    ).toBe(true);
+  });
+
+  it('Lock 7: proves ci:docs incremental zero-comment lexer and duplicate-CI-suite detector fail on real past mistakes', async () => {
+    const docsVerifierUrl = new URL('../../../tools/verify-docs-and-versions.mjs', import.meta.url).href;
+    const docsVerifier = (await import(docsVerifierUrl)) as {
+      scanAddedCommentsInDiff: (diffText: string) => ReadonlyArray<{ file: string; line: number; comment: string }>;
+      findDuplicateCiWorkflowSuites: (ciYmlText: string) => ReadonlyArray<string>;
+    };
+
+    const slash = '/';
+    const star = '*';
+    const lineCommentPrefix = slash + slash;
+    const blockOpen = slash + star;
+    const blockClose = star + slash;
+    const htmlOpen = '<' + '!--';
+    const htmlClose = '--' + '>';
+    const wlOpen = '(' + '*';
+    const wlClose = '*' + ')';
+
+    const cleanDiff = [
+      '+++ b/tools/sample.sh',
+      '@@ -0,0 +1,2 @@',
+      '+#!/usr/bin/env bash',
+      '+if [ "${#debs[@]}" -ne 1 ]; then echo "https://example.com/#anchor"; fi',
+      '+++ b/crates/fs01-physics/src/sample.rs',
+      '@@ -10,0 +11,4 @@',
+      '+let ratio = a',
+      '+  * inverse;',
+      "+let life: &'static str = \"permissions/autogenerated/*.toml\";",
+      `+let raw = r#"http:${slash}${slash}127.0.0.1:4173"#;`,
+      '+++ b/packages/protocol/src/sample.ts',
+      '@@ -1,0 +2,2 @@',
+      '+const re = /^file:\\/\\/\\/[A-Za-z0-9._~/-]/;',
+      `+const url = \`https:${slash}${slash}example.com/a/*b*/\`;`,
+    ].join('\n');
+    expect(docsVerifier.scanAddedCommentsInDiff(cleanDiff)).toEqual([]);
+
+    const dirtyDiff = [
+      '+++ b/packages/protocol/src/bad.ts',
+      '@@ -4,0 +5,1 @@',
+      `+const x = 1; ${lineCommentPrefix} forbidden inline note`,
+      '+++ b/crates/fs01-physics/src/bad.rs',
+      '@@ -8,0 +9,1 @@',
+      `+${blockOpen} rust block note ${blockClose} let y = 2;`,
+      '+++ b/apps/web/src/ui/styles/bad.css',
+      '@@ -1,0 +2,1 @@',
+      `+${blockOpen} css note ${blockClose}`,
+      '+++ b/apps/web/index.html',
+      '@@ -1,0 +2,1 @@',
+      `+${htmlOpen} html note ${htmlClose}`,
+      '+++ b/tools/physics-oracle/bad.wl',
+      '@@ -1,0 +2,1 @@',
+      `+x = 1; ${wlOpen} wl note ${wlClose}`,
+      '+++ b/.github/workflows/ci.yml',
+      '@@ -3,0 +4,1 @@',
+      '+  # yaml note',
+    ].join('\n');
+    const hits = docsVerifier.scanAddedCommentsInDiff(dirtyDiff);
+    expect(hits.map((h) => `${h.file}:${h.line}`)).toEqual([
+      'packages/protocol/src/bad.ts:5',
+      'crates/fs01-physics/src/bad.rs:9',
+      'apps/web/src/ui/styles/bad.css:2',
+      'apps/web/index.html:2',
+      'tools/physics-oracle/bad.wl:2',
+      '.github/workflows/ci.yml:4',
+    ]);
+
+    const currentCiYml = readRepoText('.github/workflows/ci.yml');
+    expect(docsVerifier.findDuplicateCiWorkflowSuites(currentCiYml)).toEqual([]);
+
+    let historicalCiYml = '';
+    try {
+      historicalCiYml = execFileSync('git', ['show', '3ece231:.github/workflows/ci.yml'], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      historicalCiYml = currentCiYml.replace(
+        '      - name: Run workspace typecheck, unit tests & production build\n        run: npm run ci:r3:unit',
+        '      - name: Run workspace typecheck, unit tests & production build\n        run: npm run ci:r3:unit\n      - name: Run @fs01/asset-pipeline unit tests on Node 24\n        run: pnpm --dir packages/asset-pipeline test',
+      );
+    }
+    const ciDuplicates = docsVerifier.findDuplicateCiWorkflowSuites(historicalCiYml);
+    expect(
+      ciDuplicates.some(
+        (msg) =>
+          msg.includes('pnpm --dir packages/asset-pipeline test')
+          && msg.includes('toolchain')
+          && msg.includes('r2-node-determinism'),
+      ),
+    ).toBe(true);
+  });
+
+  it('Lock 8: enforces >= 15s Vitest timeouts, blocking warm-reload budget, and exact static_solver roll_drop tolerance', () => {
+    const auditVitestTimeoutConfigs = (configsByPath: ReadonlyMap<string, string>): string[] => {
+      const errors: string[] = [];
+      for (const [relPath, text] of configsByPath.entries()) {
+        const testTimeouts = [...text.matchAll(/\btestTimeout\s*:\s*([0-9_]+)/g)].map((m) =>
+          Number(m[1]!.replace(/_/g, '')),
+        );
+        const hookTimeouts = [...text.matchAll(/\bhookTimeout\s*:\s*([0-9_]+)/g)].map((m) =>
+          Number(m[1]!.replace(/_/g, '')),
+        );
+        const expectedBlocks = relPath === 'vitest.config.ts' ? 2 : 1;
+        if (testTimeouts.length < expectedBlocks || testTimeouts.some((v) => !Number.isFinite(v) || v < 15_000)) {
+          errors.push(
+            `${relPath}: declare explicit testTimeout >= 15_000 in every Vitest test config block to prevent 5s parallel CPU timeout flakes`,
+          );
+        }
+        if (hookTimeouts.length < expectedBlocks || hookTimeouts.some((v) => !Number.isFinite(v) || v < 15_000)) {
+          errors.push(
+            `${relPath}: declare explicit hookTimeout >= 15_000 in every Vitest test config block`,
+          );
+        }
+      }
+      return errors;
+    };
+
+    const auditWarmReloadHardGate = (workbenchGateText: string): string[] => {
+      const errors: string[] = [];
+      const warmSectionMatch = workbenchGateText.match(
+        /report\.warmReload\s*=\s*\{[\s\S]{0,1200}?recordCheck\(\s*'boot\/fs01-warm-reload-observed'[\s\S]{0,500}?\);/,
+      );
+      if (!warmSectionMatch) {
+        errors.push('tools/verify-r4-workbench.mjs: missing boot/fs01-warm-reload-observed gate block');
+        return errors;
+      }
+      const block = warmSectionMatch[0];
+      if (/telemetryReportOnly\s*:\s*true/.test(block) || !/warmBoot\.shellReadyMs\s*<\s*warmShellBudgetMs/.test(block)) {
+        errors.push(
+          'tools/verify-r4-workbench.mjs: boot/fs01-warm-reload-observed must enforce telemetryReportOnly: false and warmBoot.shellReadyMs < warmShellBudgetMs',
+        );
+      }
+      return errors;
+    };
+
+    const auditStaticSolverBankRollTolerance = (staticSolverRs: string): string[] => {
+      const fnMatch = staticSolverRs.match(
+        /fn\s+arb_self_test_uses_bank_seven_and_rejects_the_old_false_positive\s*\(\)\s*\{([\s\S]*?)\n    \}/,
+      );
+      if (!fnMatch) {
+        return ['crates/fs01-physics/src/static_solver.rs: missing arb_self_test_uses_bank_seven_and_rejects_the_old_false_positive'];
+      }
+      const tolMatch = fnMatch[1]!.match(/roll_drop\s*-\s*[0-9.]+\)\.abs\(\)\s*<\s*([0-9.eE+-]+)/);
+      if (!tolMatch) {
+        return ['crates/fs01-physics/src/static_solver.rs: missing roll_drop exact constant tolerance assertion'];
+      }
+      const tol = Number(tolMatch[1]);
+      if (!Number.isFinite(tol) || tol > 1e-12) {
+        return [
+          `crates/fs01-physics/src/static_solver.rs: roll_drop tolerance ${tolMatch[1]} is looser than 1e-12; update expected physical constant instead of widening tolerance`,
+        ];
+      }
+      return [];
+    };
+
+    const vitestConfigPaths = [
+      'vitest.config.ts',
+      'apps/web/vitest.config.ts',
+      'packages/oscilloscope/vitest.config.ts',
+      'packages/renderer/vitest.config.ts',
+    ];
+    const vitestMap = new Map<string, string>(vitestConfigPaths.map((p) => [p, readRepoText(p)]));
+    expect(auditVitestTimeoutConfigs(vitestMap)).toEqual([]);
+    expect(auditWarmReloadHardGate(readRepoText('tools/verify-r4-workbench.mjs'))).toEqual([]);
+    expect(auditStaticSolverBankRollTolerance(readRepoText('crates/fs01-physics/src/static_solver.rs'))).toEqual([]);
+
+    const readGitOrFallback = (revPath: string, fallback: string): string => {
+      try {
+        return execFileSync('git', ['show', revPath], {
+          cwd: REPO_ROOT,
+          encoding: 'utf8',
+          stdio: ['ignore', 'pipe', 'ignore'],
+        });
+      } catch {
+        return fallback;
+      }
+    };
+
+    const oldWebVitest = readGitOrFallback(
+      '3ece231:apps/web/vitest.config.ts',
+      `export default { test: { include: ['test/**/*.test.ts'], watch: false } };`,
+    );
+    const regressedVitestMap = new Map(vitestMap);
+    regressedVitestMap.set('apps/web/vitest.config.ts', oldWebVitest);
+    expect(
+      auditVitestTimeoutConfigs(regressedVitestMap).some((e) => e.includes('apps/web/vitest.config.ts')),
+    ).toBe(true);
+
+    const oldWorkbenchGate = readGitOrFallback(
+      '3ece231:tools/verify-r4-workbench.mjs',
+      `report.warmReload = { telemetryReportOnly: true }; recordCheck('boot/fs01-warm-reload-observed', Number.isFinite(warmBoot.shellReadyMs), report.warmReload);`,
+    );
+    expect(auditWarmReloadHardGate(oldWorkbenchGate).length).toBeGreaterThan(0);
+
+    const oldStaticSolver = readGitOrFallback(
+      '3ece231:crates/fs01-physics/src/static_solver.rs',
+      `    fn arb_self_test_uses_bank_seven_and_rejects_the_old_false_positive() {\n        assert!((roll_drop - 0.005261106451788759).abs() < 1e-4);\n    }`,
+    );
+    expect(
+      auditStaticSolverBankRollTolerance(oldStaticSolver).some((e) => e.includes('looser than 1e-12')),
+    ).toBe(true);
   });
 });
