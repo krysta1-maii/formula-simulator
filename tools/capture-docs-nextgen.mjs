@@ -6,6 +6,7 @@ import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { launchCdpSession as openCdpSession } from './lib/cdp.mjs';
 import { browserGate } from './lib/chrome.mjs';
+import { createDevSweepBridge } from './lib/dev-sweep-bridge.mjs';
 import { startStaticServer as startLocalStaticServer } from './lib/static-server.mjs';
 
 const ROOT = dirname(dirname(fileURLToPath(import.meta.url)));
@@ -96,14 +97,15 @@ export function publishCaptureRun(run, outputDirectory, expectedTargets = CAPTUR
   }
 }
 
-async function startStaticServer(rootDir) {
+async function startStaticServer(rootDir, bridge = null) {
   return startLocalStaticServer(rootDir, {
     cacheControl: 'no-store',
     allowMethods: ['GET', 'HEAD'],
+    ...(bridge ? { handleRequest: bridge.handleRequest } : {}),
   });
 }
 
-async function launchCdpSession(chromePath, origin, width, height) {
+async function launchCdpSession(chromePath, origin, width, height, { initScript = null } = {}) {
   const session = await openCdpSession({
     chromePath,
     profilePrefix: 'fs-capture-v0110-',
@@ -120,6 +122,7 @@ async function launchCdpSession(chromePath, origin, width, height) {
     emulateViewport: true,
     emulateMobile: false,
     prefixWorkerConsoleErrors: true,
+    ...(initScript ? { initScript } : {}),
   });
 
   const { send, close } = session;
@@ -258,14 +261,17 @@ async function main() {
   }
 
   const chromePath = browserGate('capture-nextgen', { required: true });
-  const server = await startStaticServer(DIST_DIR);
+  const bridge = createDevSweepBridge({ root: ROOT, requireBin: want('17-nextgen-sweep.png') });
+  const server = await startStaticServer(DIST_DIR, bridge);
   const run = createCaptureRun(outputDir);
   const capturedMeta = [];
 
   let desktop = null;
   try {
     console.log(`Serving apps/web/dist at ${server.origin}`);
-    desktop = await launchCdpSession(chromePath, server.origin, 1440, 900);
+    desktop = await launchCdpSession(chromePath, server.origin, 1440, 900, {
+      initScript: bridge.buildInitScript(),
+    });
     const { evaluate, captureScreenshot, bootState } = desktop;
     console.log(`Desktop session ready: backend=${bootState.backend}, transport=${bootState.transport}`);
 
@@ -562,6 +568,7 @@ async function main() {
     console.log(`ALL ${targets.length} v${APP_VERSION} DESKTOP WORKSTATION SCREENSHOTS CAPTURED AND VERIFIED -> ${outputDir}`);
   } finally {
     if (desktop) await desktop.close();
+    await bridge.close();
     await server.close();
     rmSync(run.directory, { recursive: true, force: true });
   }

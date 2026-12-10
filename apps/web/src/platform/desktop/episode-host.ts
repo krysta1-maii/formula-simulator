@@ -10,14 +10,10 @@ import {
   validateEpisodeDecodeReplayRequest,
   validateEpisodeExportReplayRequest,
   validateEpisodeSolveRequest,
-  validateFeasibilityEvalRequest,
-  validateFeasibilityReport,
   type EpisodeBundleV2,
   type EpisodeDecodeReplayRequest,
   type EpisodeExportReplayRequest,
   type EpisodeSolveRequest,
-  type FeasibilityEvalRequest,
-  type FeasibilityReportV1,
   type ReplayExportResult,
 } from '@fs01/protocol';
 import { getDesktopSessionToken, tauriInvoke, tauriInvokeRaw } from './tauri-ipc';
@@ -59,16 +55,6 @@ export async function cancelEpisodeBundleTauri(episodeEpoch: number): Promise<bo
     episodeEpoch,
     sessionToken: getDesktopSessionToken(),
   });
-}
-
-export async function evaluateFeasibilityTauri(
-  request: FeasibilityEvalRequest,
-): Promise<FeasibilityReportV1> {
-  const validated = validateFeasibilityEvalRequest(request);
-  const raw = await tauriInvoke<unknown>('fs01_evaluate_feasibility_and_slices', {
-    requestJson: JSON.stringify(validated),
-  });
-  return validateFeasibilityReport(raw);
 }
 
 export async function exportEpisodeReplayTauri(

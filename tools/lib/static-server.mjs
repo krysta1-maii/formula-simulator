@@ -51,6 +51,7 @@ export async function startStaticServer(rootDir, {
   logNotFound = false,
   mimeTypes = DEFAULT_MIME_TYPES,
   errorIsolationHeaders = true,
+  handleRequest = null,
 } = {}) {
   const resolvedRoot = resolve(rootDir);
   const sockets = new Set();
@@ -64,6 +65,37 @@ export async function startStaticServer(rootDir, {
     const method = req.method || 'GET';
     let pathname = '/';
     let requestPath = req.url || '/';
+
+    if (handleRequest) {
+      let url;
+      try {
+        url = new URL(req.url || '/', `http://${host}`);
+      } catch {
+        url = new URL('/', `http://${host}`);
+      }
+      requestPath = url.pathname;
+      const isolationHeaders = crossOriginIsolation ? { ...ISOLATION_HEADERS } : {};
+      try {
+        const handled = await handleRequest(req, res, { url, method, isolationHeaders });
+        if (handled) {
+          return;
+        }
+      } catch {
+        serverRequests.push({ method, path: requestPath, status: 500 });
+        serverErrors.push({ method, pathname: requestPath, status: 500 });
+        if (!res.headersSent) {
+          const errHeaders = crossOriginIsolation && errorIsolationHeaders ? ISOLATION_HEADERS : undefined;
+          if (errHeaders) {
+            res.writeHead(500, errHeaders).end('Server error');
+          } else {
+            res.writeHead(500).end('Server error');
+          }
+        } else if (!res.writableEnded) {
+          res.end();
+        }
+        return;
+      }
+    }
 
     if (allowMethods && !allowMethods.includes(method)) {
       res.writeHead(405).end('Method Not Allowed');

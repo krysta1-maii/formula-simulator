@@ -3,6 +3,7 @@
 pub mod canonical_l3;
 pub mod consistency_l2;
 pub mod oracle_l1;
+pub mod sweep_frames;
 pub mod sweep_parity;
 pub mod v11_canonical_parity;
 
@@ -21,6 +22,7 @@ Usage:
   fs01-parity-cli verify-v11-canonical
   fs01-parity-cli verify-sweep
   fs01-parity-cli benchmark-sweep [--threads N]
+  fs01-parity-cli run-sweep-frames [--threads N]
 
 Without arguments, prints contract and frozen-order status.
 
@@ -29,8 +31,13 @@ Options:
                             (default: crates/fs01-parity-cli/oracle).
   --canonical-dir DIRECTORY Override the L3 canonical snapshot directory
                             (default: crates/fs01-parity-cli/golden/canonical-v1).
-  --threads N               Thread count for benchmark-sweep (default: 8).
+  --threads N               Thread count for benchmark-sweep (default: 8) or run-sweep-frames.
 "#;
+
+#[must_use]
+pub const fn help_text() -> &'static str {
+    HELP
+}
 
 #[derive(Debug, Eq, PartialEq)]
 pub struct CommandOutput {
@@ -119,6 +126,13 @@ where
                 1
             };
             Ok(text_output(json(&report)?, exit_code))
+        }
+        [command, rest @ ..] if command == "run-sweep-frames" => {
+            if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
+                return Ok(text_output(HELP.to_owned(), 0));
+            }
+            let _ = sweep_frames::parse_threads(rest).map_err(|error| error.message)?;
+            Err("run-sweep-frames streams binary frames over stdio and must be run via the CLI binary".to_owned())
         }
         _ => Err(format!(
             "invalid arguments; try --help\n\n{HELP}"
@@ -263,6 +277,7 @@ mod tests {
         assert!(help.contains("verify-v11-canonical"));
         assert!(help.contains("verify-sweep"));
         assert!(help.contains("benchmark-sweep"));
+        assert!(help.contains("run-sweep-frames"));
         assert!(run(["--version"])
             .expect("version succeeds")
             .contains(env!("CARGO_PKG_VERSION")));
@@ -281,6 +296,8 @@ mod tests {
             ("verify-sweep", "-h"),
             ("benchmark-sweep", "--help"),
             ("benchmark-sweep", "-h"),
+            ("run-sweep-frames", "--help"),
+            ("run-sweep-frames", "-h"),
         ] {
             let output = run_with_status([command, flag]).expect("subcommand help is valid");
             assert_eq!(output.exit_code, 0);
@@ -318,5 +335,7 @@ mod tests {
         assert!(run_with_status(["verify-v11-canonical", "--bogus"]).is_err());
         assert!(run_with_status(["verify-sweep", "--bogus"]).is_err());
         assert!(run_with_status(["benchmark-sweep", "--threads", "0"]).is_err());
+        assert!(run_with_status(["run-sweep-frames", "--threads", "0"]).is_err());
+        assert!(run_with_status(["run-sweep-frames", "--bogus"]).is_err());
     }
 }

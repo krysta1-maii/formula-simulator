@@ -12,19 +12,22 @@ import {
   type SweepResult,
 } from '@fs01/protocol';
 import {
+  HttpDevNativeSweepRunner,
   SWEEP_FINAL_FRAME_VERSION,
   SWEEP_FRAME_CELL_BATCH,
   SWEEP_FRAME_FINAL_RESULT,
   TauriBinaryChannel,
   TauriNativeSweepRunner,
   cancelEpisodeBundleTauri,
+  createHttpDevNativeSweepRunnerFactory,
   decodeEpisodeReplayTauri,
   decodeOpenReplayBinaryResponse,
   decodeSweepCellBatchFrame,
   decodeSweepFinalResultFrame,
-  evaluateFeasibilityTauri,
   exportEpisodeReplayTauri,
   getDesktopSessionToken,
+  getDevSweepEndpoint,
+  hasDevSweepEndpoint,
   isTauriDesktop,
   mapDesktopError,
   openNativeReplayFile,
@@ -34,6 +37,7 @@ import {
   type NativeSweepRunner,
 } from '../src/platform/desktop';
 import { resetDesktopSessionTokenForTests } from '../src/platform/desktop/tauri-ipc';
+import { createWorkstationStore } from '../src/app/composition/workstation';
 import { createSweepController } from '../src/domain/sweep/controller';
 
 function installMockTauriInternals() {
@@ -75,7 +79,55 @@ function uninstallMockTauriInternals() {
   const win = (globalThis as unknown as { window?: Record<string, unknown> }).window;
   if (win) {
     delete win.__TAURI_INTERNALS__;
+    delete win.__FS01_DEV_SWEEP_ENDPOINT__;
   }
+  delete (globalThis as unknown as Record<string, unknown>).__FS01_DEV_SWEEP_ENDPOINT__;
+}
+
+function buildCellBatchFrame(
+  completedCount: number,
+  totalCount: number,
+  cells: ReadonlyArray<{ readonly cellIndex: number; readonly status: number; readonly metrics: readonly number[] }>,
+): ArrayBuffer {
+  const metricCount = cells[0]?.metrics.length ?? 0;
+  const recordBytes = 8 + metricCount * 8;
+  const buf = new ArrayBuffer(16 + cells.length * recordBytes);
+  const view = new DataView(buf);
+  view.setUint8(0, SWEEP_FRAME_CELL_BATCH);
+  view.setUint8(1, 0);
+  view.setUint16(2, cells.length, true);
+  view.setUint32(4, completedCount, true);
+  view.setUint32(8, totalCount, true);
+  view.setUint32(12, metricCount, true);
+  let off = 16;
+  for (const cell of cells) {
+    view.setUint32(off, cell.cellIndex, true);
+    view.setUint16(off + 4, cell.status, true);
+    view.setUint16(off + 6, 0, true);
+    off += 8;
+    for (let m = 0; m < metricCount; m += 1) {
+      view.setFloat64(off + m * 8, cell.metrics[m]!, true);
+    }
+    off += metricCount * 8;
+  }
+  return buf;
+}
+
+function wrapLengthPrefixedFrames(frames: readonly ArrayBuffer[]): Uint8Array {
+  let totalBytes = 0;
+  for (const frame of frames) {
+    totalBytes += 4 + frame.byteLength;
+  }
+  const out = new Uint8Array(totalBytes);
+  const view = new DataView(out.buffer);
+  let off = 0;
+  for (const frame of frames) {
+    view.setUint32(off, frame.byteLength, true);
+    off += 4;
+    out.set(new Uint8Array(frame), off);
+    off += frame.byteLength;
+  }
+  return out;
 }
 
 function buildFinalSweepFrameV2(result: SweepResult): ArrayBuffer {
@@ -353,7 +405,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     });
   });
 
-  it('wires Tauri v2 episode, feasibility, and FS01RPL6 export/decode IPC commands cleanly', async () => {
+  it('wires Tauri v2 episode and FS01RPL6 export/decode IPC commands cleanly', async () => {
     const mock = installMockTauriInternals();
     const input = createDefaultPhysicsInputV1();
     const fs02Buffer = encodeEpisodeBundle({
@@ -415,14 +467,6 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
       if (cmd === 'fs01_cancel_episode_bundle') {
         return true;
       }
-      if (cmd === 'fs01_evaluate_feasibility_and_slices') {
-        return {
-          feasible: true,
-          violations: [],
-          slices: [],
-          evalDurationMs: 0.8,
-        };
-      }
       if (cmd === 'fs01_export_episode_replay') {
         return replayBuffer.slice(0);
       }
@@ -445,9 +489,6 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
 
     const cancelled = await cancelEpisodeBundleTauri(7);
     expect(cancelled).toBe(true);
-
-    const report = await evaluateFeasibilityTauri({ input, parameterRanges: [] });
-    expect(report.feasible).toBe(true);
 
     const exported = await exportEpisodeReplayTauri({
       input,
@@ -733,5 +774,355 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     expect(cmd).toBe('fs01_save_binary_file');
     expect(body).toBeInstanceOf(Uint8Array);
     expect((opts as { headers: Record<string, string> }).headers['x-fs01-format']).toBe('png');
+  });
+});
+
+describe('HTTP Dev Native Sweep Bridge Runner', () => {
+  afterEach(() => {
+    uninstallMockTauriInternals();
+    vi.restoreAllMocks();
+  });
+
+  const makeReq = (runId: string): SweepRequest => ({
+    runId,
+    base: createDefaultPhysicsInputV1(),
+    axes: [
+      { path: 'setup.torsionRateF', start: 1100, end: 1900, count: 16 },
+      { path: 'setup.torsionRateR', start: 1200, end: 2000, count: 16 },
+    ],
+    metrics: ['cplvN', 'settlingTimeS'],
+    stepHz: 500,
+    seed: 0,
+  });
+
+  const makeRes = (
+    req: SweepRequest,
+    status: SweepResult['status'],
+    completedCount: number,
+  ): SweepResult => {
+    const total = req.axes[0].count * req.axes[1].count;
+    const cellStatus = new Uint16Array(total);
+    cellStatus[1] = 1;
+    return {
+      runId: req.runId,
+      status,
+      axes: [
+        { ...req.axes[0], values: Array.from({ length: 16 }, (_, i) => 1100 + (800 * i) / 15) },
+        { ...req.axes[1], values: Array.from({ length: 16 }, (_, i) => 1200 + (800 * i) / 15) },
+      ],
+      metrics: [
+        { metric: 'cplvN', values: Float64Array.from({ length: total }, (_, i) => (i === 1 ? Number.NaN : 10 + i)) },
+        { metric: 'settlingTimeS', values: Float64Array.from({ length: total }, () => 0.42) },
+      ],
+      cellStatus,
+      cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
+      inputHash: '1'.repeat(64),
+      sweepRequestHash: '3'.repeat(64),
+      stepHz: 500,
+      seed: 0,
+      completedCount,
+      error: null,
+    };
+  };
+
+  it('detects injected __FS01_DEV_SWEEP_ENDPOINT__ and enables nativeSweep without Tauri host pollution', async () => {
+    uninstallMockTauriInternals();
+    (globalThis as unknown as { window?: Record<string, unknown> }).window = {
+      location: { protocol: 'http:', hostname: '127.0.0.1', search: '' },
+    };
+    expect(getDevSweepEndpoint()).toBeNull();
+    expect(hasDevSweepEndpoint()).toBe(false);
+    expect(isTauriDesktop()).toBe(false);
+
+    (globalThis as unknown as { window: Record<string, unknown> }).window.__FS01_DEV_SWEEP_ENDPOINT__ =
+      '/__fs01_dev_sweep///';
+    expect(getDevSweepEndpoint()).toBe('/__fs01_dev_sweep');
+    expect(hasDevSweepEndpoint()).toBe(true);
+    expect(isTauriDesktop()).toBe(false);
+
+    const store = createWorkstationStore({ autoStart: false });
+    expect(store.capabilities().nativeSweep).toBe(true);
+    expect(store.capabilities().nativeFileDialog).toBe(false);
+    expect(store.sweep.hasNativeSweep).toBe(true);
+    await store.dispose();
+
+    const overriddenStore = createWorkstationStore({
+      autoStart: false,
+      capabilities: { nativeSweep: false },
+    });
+    expect(overriddenStore.capabilities().nativeSweep).toBe(false);
+    expect(overriddenStore.sweep.hasNativeSweep).toBe(false);
+    await overriddenStore.dispose();
+  });
+
+  it('decodes incremental multi-chunk [u32 LE len][0x01/0x02] ReadableStream across arbitrary chunk boundaries', async () => {
+    const req = makeReq('http-stream-1');
+    const finalRes = makeRes(req, 'completed', 256);
+    const batch1 = buildCellBatchFrame(2, 256, [
+      { cellIndex: 0, status: 0, metrics: [10.5, 0.42] },
+      { cellIndex: 1, status: 1, metrics: [Number.NaN, 0.42] },
+    ]);
+    const batch2 = buildCellBatchFrame(3, 256, [
+      { cellIndex: 2, status: 0, metrics: [12.5, 0.42] },
+    ]);
+    const finalFrame = buildFinalSweepFrameV2(finalRes);
+    const fullBytes = wrapLengthPrefixedFrames([batch1, batch2, finalFrame]);
+
+    const splits = [2, 5, 19, 4 + batch1.byteLength + 1, 4 + batch1.byteLength + 11, 4 + batch1.byteLength + 4 + batch2.byteLength + 7];
+    const chunks: Uint8Array[] = [];
+    let cursor = 0;
+    for (const point of splits) {
+      chunks.push(fullBytes.slice(cursor, point));
+      if (point === 19) chunks.push(new Uint8Array(0));
+      cursor = point;
+    }
+    chunks.push(fullBytes.slice(cursor));
+
+    const fetchSpy = vi.fn<typeof fetch>(async (url, init) => {
+      expect(url).toBe('/__fs01_dev_sweep/start');
+      expect(init?.method).toBe('POST');
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          for (const chunk of chunks) {
+            controller.enqueue(chunk);
+          }
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream' },
+      });
+    });
+
+    const factory = createHttpDevNativeSweepRunnerFactory('/__fs01_dev_sweep/', { fetchImpl: fetchSpy });
+    const runner = factory();
+    const cellEvents: Array<{ cellIndex: number; status: number; metrics: number[] }> = [];
+    const progressEvents: Array<{ completedCount: number; total: number; lastCellIndex: number | null }> = [];
+
+    const result = await runner.startSweep(req, {
+      onCell: (ev) => cellEvents.push({ cellIndex: ev.cellIndex, status: ev.status, metrics: ev.metrics }),
+      onProgress: (ev) =>
+        progressEvents.push({
+          completedCount: ev.completedCount,
+          total: ev.total,
+          lastCellIndex: ev.lastCellIndex,
+        }),
+    });
+
+    expect(cellEvents).toHaveLength(3);
+    expect(cellEvents[0]).toEqual({ cellIndex: 0, status: 0, metrics: [10.5, 0.42] });
+    expect(cellEvents[1]!.cellIndex).toBe(1);
+    expect(cellEvents[1]!.status).toBe(1);
+    expect(Number.isNaN(cellEvents[1]!.metrics[0])).toBe(true);
+    expect(cellEvents[2]).toEqual({ cellIndex: 2, status: 0, metrics: [12.5, 0.42] });
+    expect(progressEvents).toEqual([
+      { completedCount: 2, total: 256, lastCellIndex: 1 },
+      { completedCount: 3, total: 256, lastCellIndex: 2 },
+    ]);
+    expect(result.runId).toBe('http-stream-1');
+    expect(result.status).toBe('completed');
+    expect(result.completedCount).toBe(256);
+    expect(Number.isNaN(result.metrics[0]!.values[1])).toBe(true);
+    expect(result.metrics[0]!.values[255]).toBe(265);
+    expect(runner.activeRunId).toBeNull();
+    await runner.dispose();
+  });
+
+  it('supports mid-run cancel settlement without premature abort and handles cancel timeout cleanly', async () => {
+    const req1 = makeReq('http-cancel-1');
+    const req2 = makeReq('http-cancel-2');
+    let streamController1: ReadableStreamDefaultController<Uint8Array> | null = null;
+    let start1Aborted = false;
+    const controlCalls: Array<{ url: string; body: unknown }> = [];
+
+    const fetchSpy = vi.fn<typeof fetch>(async (url, init) => {
+      const target = String(url);
+      if (target === '/__fs01_dev_sweep/start') {
+        const parsed = JSON.parse(String(init?.body)) as SweepRequest;
+        if (parsed.runId === 'http-cancel-1') {
+          init?.signal?.addEventListener('abort', () => {
+            start1Aborted = true;
+          });
+          const stream = new ReadableStream<Uint8Array>({
+            start(controller) {
+              streamController1 = controller;
+              controller.enqueue(
+                wrapLengthPrefixedFrames([
+                  buildCellBatchFrame(16, 256, [{ cellIndex: 0, status: 0, metrics: [10, 0.42] }]),
+                ]),
+              );
+            },
+          });
+          return new Response(stream, { status: 200 });
+        }
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(wrapLengthPrefixedFrames([buildFinalSweepFrameV2(makeRes(parsed, 'completed', 256))]));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      if (target === '/__fs01_dev_sweep/cancel') {
+        const body = JSON.parse(String(init?.body)) as { runId: string };
+        controlCalls.push({ url: target, body });
+        if (body.runId === 'http-cancel-1' && streamController1) {
+          setTimeout(() => {
+            streamController1!.enqueue(
+              wrapLengthPrefixedFrames([buildFinalSweepFrameV2(makeRes(req1, 'cancelled', 16))]),
+            );
+            streamController1!.close();
+          }, 15);
+        }
+        return new Response(JSON.stringify({ cancelled: true }), { status: 200 });
+      }
+      if (target === '/__fs01_dev_sweep/release') {
+        controlCalls.push({ url: target, body: JSON.parse(String(init?.body)) });
+        return new Response(JSON.stringify({ released: false }), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const runner = new HttpDevNativeSweepRunner('/__fs01_dev_sweep', {
+      cancelSettleTimeoutMs: 500,
+      fetchImpl: fetchSpy,
+    });
+    const sink = { onCell: () => undefined, onProgress: () => undefined };
+
+    const run1Promise = runner.startSweep(req1, sink);
+    expect(runner.activeRunId).toBe('http-cancel-1');
+    await runner.cancelSweep('http-cancel-1');
+    expect(start1Aborted).toBe(false);
+    expect(runner.activeRunId).toBeNull();
+
+    const res1 = await run1Promise;
+    expect(res1.status).toBe('cancelled');
+    expect(res1.completedCount).toBe(16);
+
+    const res2 = await runner.startSweep(req2, sink);
+    expect(res2.status).toBe('completed');
+    expect(res2.runId).toBe('http-cancel-2');
+
+    await runner.releaseResult('http-cancel-2');
+    expect(controlCalls).toEqual([
+      { url: '/__fs01_dev_sweep/cancel', body: { runId: 'http-cancel-1' } },
+      { url: '/__fs01_dev_sweep/release', body: { runId: 'http-cancel-2' } },
+    ]);
+
+    await expect(runner.exportParquet('http-cancel-2')).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_UNSUPPORTED',
+    });
+    await runner.dispose();
+
+    let hungAborted = false;
+    const hungFetch = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).endsWith('/start')) {
+        init?.signal?.addEventListener('abort', () => {
+          hungAborted = true;
+        });
+        const stream = new ReadableStream<Uint8Array>({
+          start() {
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response(JSON.stringify({ cancelled: true }), { status: 200 });
+    });
+
+    const timeoutRunner = new HttpDevNativeSweepRunner('/__fs01_dev_sweep', {
+      cancelSettleTimeoutMs: 25,
+      fetchImpl: hungFetch,
+    });
+    const hungPromise = timeoutRunner.startSweep(makeReq('http-hung-1'), sink);
+    const hungExpect = expect(hungPromise).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_CANCELLED',
+    });
+    await timeoutRunner.cancelSweep('http-hung-1');
+    expect(hungAborted).toBe(true);
+    expect(timeoutRunner.activeRunId).toBeNull();
+    await hungExpect;
+    await timeoutRunner.dispose();
+  });
+
+  it('handles HTTP errors, truncated streams, and dispose cancellation cleanly', async () => {
+    const sink = { onCell: () => undefined, onProgress: () => undefined };
+
+    const busyRunner = new HttpDevNativeSweepRunner('/__fs01_dev_sweep', {
+      fetchImpl: vi.fn<typeof fetch>(async () =>
+        new Response(JSON.stringify({ code: 'E_BUSY', message: 'busy sweep' }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        })),
+    });
+    await expect(busyRunner.startSweep(makeReq('err-busy'), sink)).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_BUSY',
+    });
+    expect(busyRunner.activeRunId).toBeNull();
+
+    const invalidRunner = new HttpDevNativeSweepRunner('/__fs01_dev_sweep', {
+      fetchImpl: vi.fn<typeof fetch>(async () =>
+        new Response(JSON.stringify({ code: 'E_SWEEP_INVALID', message: 'bad axis' }), {
+          status: 400,
+          headers: { 'Content-Type': 'application/json' },
+        })),
+    });
+    await expect(invalidRunner.startSweep(makeReq('err-invalid'), sink)).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_SWEEP_INVALID',
+    });
+
+    const truncatedRunner = new HttpDevNativeSweepRunner('/__fs01_dev_sweep', {
+      fetchImpl: vi.fn<typeof fetch>(async () => {
+        const onlyBatch = wrapLengthPrefixedFrames([
+          buildCellBatchFrame(1, 256, [{ cellIndex: 0, status: 0, metrics: [1, 2] }]),
+        ]);
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(onlyBatch);
+            controller.enqueue(new Uint8Array([0x10, 0x00]));
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }),
+    });
+    await expect(truncatedRunner.startSweep(makeReq('err-trunc'), sink)).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_INTERNAL',
+    });
+    expect(truncatedRunner.activeRunId).toBeNull();
+
+    const cancelOnDispose: string[] = [];
+    let disposeAborted = false;
+    const disposeRunner = new HttpDevNativeSweepRunner('/__fs01_dev_sweep', {
+      fetchImpl: vi.fn<typeof fetch>(async (url, init) => {
+        if (String(url).endsWith('/start')) {
+          init?.signal?.addEventListener('abort', () => {
+            disposeAborted = true;
+          });
+          return new Response(new ReadableStream<Uint8Array>({ start() {} }), { status: 200 });
+        }
+        if (String(url).endsWith('/cancel')) {
+          cancelOnDispose.push((JSON.parse(String(init?.body)) as { runId: string }).runId);
+        }
+        return new Response(JSON.stringify({ cancelled: true }), { status: 200 });
+      }),
+    });
+
+    const pendingDispose = disposeRunner.startSweep(makeReq('dispose-http-1'), sink);
+    const disposeExpect = expect(pendingDispose).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_DISPOSED',
+    });
+    await disposeRunner.dispose();
+    expect(disposeRunner.isDisposed).toBe(true);
+    expect(disposeRunner.activeRunId).toBeNull();
+    expect(disposeAborted).toBe(true);
+    expect(cancelOnDispose).toEqual(['dispose-http-1']);
+    await disposeExpect;
   });
 });

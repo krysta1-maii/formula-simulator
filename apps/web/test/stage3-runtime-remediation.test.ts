@@ -24,12 +24,13 @@ import {
   computeFpsCapIntervalMs as workstationComputeFpsCapIntervalMs,
   createWorkstationStore,
 } from '../src/app/composition/workstation';
+import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 import { registerRuntimeDesktopHostBridge } from '../src/runtime/desktop-host-bridge';
 import {
   createEpisodeWorkerClient,
   decodeEpisodeReplayWasm,
-  evaluateFeasibilityDesktop,
+  evaluateFeasibility,
   exportEpisodeReplayWasm,
   solveEpisodeBundleDesktop,
   solveEpisodeBundleWasm,
@@ -540,10 +541,6 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
       },
     });
 
-    await expect(evaluateFeasibilityDesktop({
-      input: makePhysicsInput(),
-      parameterRanges: [],
-    }, 1234)).rejects.toThrow();
     await expect(solveEpisodeBundleDesktop({
       episodeEpoch: 1,
       tracks: [{
@@ -562,10 +559,79 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
     }, 3456)).rejects.toThrow();
 
     expect(invocations).toEqual([
-      { cmd: 'fs01_evaluate_feasibility_and_slices', options: { timeoutMs: 1234 } },
       { cmd: 'fs01_solve_episode_bundle', options: { timeoutMs: 2345 } },
       { cmd: 'fs01_run_preset_comparison', options: { timeoutMs: 3456 } },
     ]);
+  });
+
+  it('converges evaluateFeasibility on desktop hosts to in-process WASM without Tauri IPC or Worker spawn', async () => {
+    const tauriInvocations: string[] = [];
+    registerRuntimeDesktopHostBridge({
+      isDesktopHost: () => true,
+      invoke: async (cmd) => {
+        tauriInvocations.push(cmd);
+        throw new Error(`Unexpected Tauri invoke ${cmd}`);
+      },
+    });
+
+    const originalWorker = (globalThis as unknown as { Worker?: unknown }).Worker;
+    const workerCtor = vi.fn(() => {
+      throw new Error('Unexpected Worker spawn during desktop evaluateFeasibility');
+    });
+    (globalThis as unknown as { Worker?: unknown }).Worker = workerCtor;
+
+    try {
+      let autoWasmAttempted = false;
+      try {
+        const autoReport = await evaluateFeasibility({
+          input: makePhysicsInput(),
+          parameterRanges: [],
+        });
+        expect(autoReport.feasible).toBe(true);
+        autoWasmAttempted = true;
+      } catch (error) {
+        expect(error).toBeInstanceOf(ProtocolException);
+        expect((error as ProtocolException).code).toBe('E_WASM_INIT');
+        autoWasmAttempted = true;
+      }
+      expect(autoWasmAttempted).toBe(true);
+      expect(tauriInvocations).toEqual([]);
+      expect(workerCtor).not.toHaveBeenCalled();
+
+      const mockBindings = makeMockWasmBindings({
+        evaluate_feasibility_and_slices: vi.fn(() => JSON.stringify(makeFeasibilityReport())),
+      });
+      const directReport = await evaluateFeasibility(
+        {
+          input: makePhysicsInput(),
+          parameterRanges: [],
+        },
+        { bindings: mockBindings },
+      );
+      expect(directReport.feasible).toBe(true);
+      expect(mockBindings.evaluate_feasibility_and_slices).toHaveBeenCalledTimes(1);
+
+      const host = createWorkstationEpisodeSolverHost({
+        preferBackend: 'tauri',
+        loadBindings: async () => mockBindings,
+      });
+      expect(host.evaluateFeasibility).toBeTypeOf('function');
+      const hostReport = await host.evaluateFeasibility!({
+        input: makePhysicsInput(),
+        parameterRanges: [],
+      });
+      expect(hostReport.feasible).toBe(true);
+      expect(mockBindings.evaluate_feasibility_and_slices).toHaveBeenCalledTimes(2);
+      expect(tauriInvocations).toEqual([]);
+      expect(workerCtor).not.toHaveBeenCalled();
+      await host.dispose?.();
+    } finally {
+      if (originalWorker === undefined) {
+        delete (globalThis as unknown as { Worker?: unknown }).Worker;
+      } else {
+        (globalThis as unknown as { Worker?: unknown }).Worker = originalWorker;
+      }
+    }
   });
 
   it('DH-P2-09 wires runId, sessionToken, and AbortSignal cancellation for desktop preset comparison', async () => {

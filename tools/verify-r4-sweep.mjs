@@ -21,6 +21,7 @@ import {
   detectEnvironmentThrottling,
   finalizeGateReport,
 } from './lib/gate-report.mjs';
+import { createDevSweepBridge } from './lib/dev-sweep-bridge.mjs';
 import { startStaticServer } from './lib/static-server.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
@@ -40,11 +41,18 @@ async function main() {
   const metadata = collectHostMetadata({ root: ROOT, width: 1440, height: 900, dpr: 1 });
   const { cliVersion } = getChromeCliVersion(chromePath);
 
+  let bridge = null;
   let server = null;
   let cdp = null;
   let report = null;
   try {
-    server = await startStaticServer(DIST_DIR, { cacheFiles: true, cacheControl: 'no-store' });
+    bridge = createDevSweepBridge({ root: ROOT, requireBin: true });
+    watchdog.cleanups.add(() => bridge.close());
+    server = await startStaticServer(DIST_DIR, {
+      cacheFiles: true,
+      cacheControl: 'no-store',
+      handleRequest: bridge.handleRequest,
+    });
     cdp = await launchCdpSession({
       chromePath,
       profilePrefix: 'fs-r4-sweep-',
@@ -55,10 +63,13 @@ async function main() {
       autoAttachWorkers: true,
       emulateViewport: true,
       emulateMobile: false,
-      initScript: buildCanvas2dUploadProbeScript({
-        globalName: '__FS01_R43_PROBE__',
-        trackLongTasks: true,
-      }),
+      initScript: [
+        buildCanvas2dUploadProbeScript({
+          globalName: '__FS01_R43_PROBE__',
+          trackLongTasks: true,
+        }),
+        bridge.buildInitScript(),
+      ],
       cleanups: watchdog.cleanups,
     });
     report = {
@@ -107,6 +118,8 @@ async function main() {
       backend: window.__FS01_BOOT__?.backend ?? null,
       probe: window.__FS01_R43_PROBE__?.snapshot?.() ?? null,
       hasSweepGlobal: Boolean(window.__FS01_SWEEP__?.controller),
+      hasNativeSweep: Boolean(window.__FS01_SWEEP__?.controller?.hasNativeSweep),
+      devSweepEndpoint: window.__FS01_DEV_SWEEP_ENDPOINT__ ?? null,
     }))()`);
     recordCheck(
       'runtime/crossOriginIsolated-and-zero-3d-canvas2d',
@@ -117,7 +130,8 @@ async function main() {
         && runtimeInfo.probe?.oscilloscope2dFallbackContexts === 0
         && runtimeInfo.probe?.offscreen2dContexts === 0
         && runtimeInfo.probe?.canvas2dImageBitmaps === 0
-        && runtimeInfo.hasSweepGlobal,
+        && runtimeInfo.hasSweepGlobal
+        && runtimeInfo.hasNativeSweep,
       runtimeInfo,
     );
 
@@ -548,6 +562,7 @@ async function main() {
   } finally {
     watchdog.cancel();
     if (cdp) await cdp.close();
+    if (bridge) await bridge.close();
     if (server) await server.close();
   }
 

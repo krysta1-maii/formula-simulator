@@ -10,7 +10,6 @@ use fs01_physics::episode::{
 };
 #[cfg(test)]
 use fs01_physics::episode::solve_episode_bundle_parallel_cancellable_with_hook;
-use fs01_physics::feasibility::{evaluate_feasibility_and_slices, FeasibilityReportV1};
 use fs01_physics::json_lite::{self, obj_get, JVal};
 use fs01_physics::replay::{FS01_REPLAY_MAX_UNCOMPRESSED_BYTES, MAX_SAFE_SEED};
 use fs01_physics::wire;
@@ -496,26 +495,6 @@ pub async fn fs01_solve_episode_bundle(
     }
 }
 
-pub fn evaluate_feasibility_and_slices_from_json(
-    request_json: &str,
-) -> Result<FeasibilityReportV1, DesktopError> {
-    let val = json_lite::parse(request_json)
-        .map_err(|e| DesktopError::bad_message(e.message))?;
-    let req = wire::parse_feasibility_eval_request_lite(&val)?;
-    Ok(evaluate_feasibility_and_slices(&req))
-}
-
-#[tauri::command]
-pub async fn fs01_evaluate_feasibility_and_slices(
-    request_json: String,
-) -> Result<FeasibilityReportV1, DesktopError> {
-    tauri::async_runtime::spawn_blocking(move || {
-        evaluate_feasibility_and_slices_from_json(&request_json)
-    })
-    .await
-    .map_err(|e| DesktopError::internal(format!("feasibility evaluator panicked: {e}")))?
-}
-
 pub fn export_episode_replay_v6_raw_bytes(request_json: &str) -> Result<Vec<u8>, DesktopError> {
     let val = json_lite::parse(request_json)
         .map_err(|e| DesktopError::bad_message(e.message))?;
@@ -934,69 +913,6 @@ mod tests {
         assert_eq!(tracks.len(), 2);
         assert_eq!(tracks[0]["sampleCount"], tracks[1]["sampleCount"]);
         assert!(tracks[0]["terminationKind"].as_str().is_some());
-    }
-
-    #[test]
-    fn desktop_evaluate_feasibility_and_slices_covers_feasible_infeasible_and_l1_reject() {
-        let feasible_req = r#"{
-          "input": {
-            "vehicle": {},
-            "setup": {},
-            "boundary": { "speedKph": 200, "targetLatG": 1.5, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.75, "speedHold": true },
-            "excitation": null
-          },
-          "parameterRanges": [
-            { "path": "setup.torsionRateF", "min": 900, "max": 2600 },
-            { "path": "boundary.targetLatG", "min": -5.0, "max": 5.0 }
-          ]
-        }"#;
-        let report = evaluate_feasibility_and_slices_from_json(feasible_req)
-            .expect("feasible request succeeds");
-        assert!(report.feasible);
-        assert!(report.violations.is_empty());
-        assert_eq!(report.slices.len(), 2);
-        assert!(!report.slices[0].intervals.is_empty());
-        assert!(!report.slices[1].intervals.is_empty());
-
-        let infeasible_req = r#"{
-          "input": {
-            "vehicle": {},
-            "setup": {},
-            "boundary": { "speedKph": 200, "targetLatG": 9.5, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.75, "speedHold": true },
-            "excitation": null
-          },
-          "parameterRanges": [
-            { "path": "boundary.targetLatG", "min": 0.0, "max": 10.0 }
-          ]
-        }"#;
-        let bad_report = evaluate_feasibility_and_slices_from_json(infeasible_req)
-            .expect("infeasible request returns report");
-        assert!(!bad_report.feasible);
-        assert!(!bad_report.violations.is_empty());
-        assert_eq!(bad_report.slices.len(), 1);
-        assert!(bad_report.slices[0].best_approach_value.is_finite());
-
-        let bad_l1 = r#"{
-          "input": { "vehicle": { "dryMass": -10 } },
-          "parameterRanges": []
-        }"#;
-        assert_eq!(
-            evaluate_feasibility_and_slices_from_json(bad_l1)
-                .unwrap_err()
-                .code,
-            "E_BAD_CONFIG"
-        );
-
-        let bad_range = r#"{
-          "input": {},
-          "parameterRanges": [{ "path": "setup.fuelMass", "min": 50, "max": 10 }]
-        }"#;
-        assert_eq!(
-            evaluate_feasibility_and_slices_from_json(bad_range)
-                .unwrap_err()
-                .code,
-            "E_BAD_CONFIG"
-        );
     }
 
     #[test]

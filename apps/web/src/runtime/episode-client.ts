@@ -124,7 +124,7 @@ export interface SolveEpisodeBundleOptions {
 }
 
 export interface EvaluateFeasibilityOptions {
-  readonly preferBackend?: 'auto' | 'tauri' | 'worker' | 'wasm';
+  readonly preferBackend?: 'auto' | 'worker' | 'wasm';
   readonly bindings?: WasmBindings;
   readonly workerClient?: EpisodeWorkerClient;
   readonly timeoutMs?: number;
@@ -756,37 +756,18 @@ export async function evaluateFeasibilityWasm(
   }
 }
 
-export async function evaluateFeasibilityDesktop(
-  request: FeasibilityEvalRequest,
-  timeoutMs?: number,
-): Promise<FeasibilityReportV1> {
-  const validated = validateFeasibilityEvalRequest(request);
-  const bridge = getRuntimeDesktopHostBridge();
-  if (!bridge || !bridge.isDesktopHost()) {
-    throw new ProtocolException('E_UNSUPPORTED', 'Tauri desktop IPC is unavailable');
-  }
-  try {
-    const raw = await bridge.invoke(
-      'fs01_evaluate_feasibility_and_slices',
-      { requestJson: JSON.stringify(validated) },
-      timeoutMs !== undefined ? { timeoutMs } : undefined,
-    );
-    return validateFeasibilityReport(raw);
-  } catch (error) {
-    throw toEpisodeProtocolException(error, 'E_IO');
-  }
-}
-
 export async function evaluateFeasibility(
   request: FeasibilityEvalRequest,
   options: EvaluateFeasibilityOptions = {},
 ): Promise<FeasibilityReportV1> {
   const prefer = options.preferBackend ?? 'auto';
   if (
-    prefer === 'tauri'
-    || (prefer === 'auto' && !options.bindings && !options.workerClient && isRuntimeDesktopHost())
+    prefer === 'auto'
+    && !options.bindings
+    && !options.workerClient
+    && isRuntimeDesktopHost()
   ) {
-    return evaluateFeasibilityDesktop(request, options.timeoutMs);
+    return evaluateFeasibilityWasm(request, options.bindings);
   }
   if (
     prefer === 'worker'

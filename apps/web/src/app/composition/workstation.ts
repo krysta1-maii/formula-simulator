@@ -33,7 +33,11 @@ import {
   type WorkstationStore,
   type WorkstationWorkspaceMode,
 } from '../../domain/workstation';
-import { isTauriDesktop } from '../../platform/desktop';
+import {
+  createHttpDevNativeSweepRunnerFactory,
+  getDevSweepEndpoint,
+  isTauriDesktop,
+} from '../../platform/desktop';
 import type { EpisodeWorkerClient } from '../../runtime/episode-client';
 import type { SweepPoolClient } from '../../runtime/sweep-worker-pool';
 import type { WasmBindings } from '../../runtime/wasm/adapter';
@@ -92,9 +96,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const loadedExcitationPresets = loadExcitationPresetLibrary(storage);
   const fileSink = createDesktopFileSink();
   const isNativeHost = isTauriDesktop();
+  const devSweepEndpoint = isNativeHost ? null : getDevSweepEndpoint();
   const capabilitiesValue: WorkstationCapabilities = {
     nativeFileDialog: options.capabilities?.nativeFileDialog ?? fileSink.hasNativeDialog,
-    nativeSweep: options.capabilities?.nativeSweep ?? isNativeHost,
+    nativeSweep: options.capabilities?.nativeSweep ?? (isNativeHost || devSweepEndpoint !== null),
   };
   const ownsEpisodeSolver = options.episodeSolver === undefined;
   const episodeHost: EpisodeSolverHost =
@@ -341,7 +346,13 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           onStaleVersionDetected: (prompt) => toast.show(prompt, 6000),
         }),
       ...(capabilitiesValue.nativeSweep && !sweepOpts?.nativeSweepRunner
-        ? { nativeSweepRunnerFactory: sweepOpts?.nativeSweepRunnerFactory ?? createDesktopNativeSweepRunnerFactory() }
+        ? {
+            nativeSweepRunnerFactory:
+              sweepOpts?.nativeSweepRunnerFactory
+              ?? (devSweepEndpoint !== null
+                ? createHttpDevNativeSweepRunnerFactory(devSweepEndpoint)
+                : createDesktopNativeSweepRunnerFactory()),
+          }
         : {}),
       carpetRendererFactory: sweepOpts?.carpetRendererFactory ?? ((canvas) => adaptCarpetPlotRenderer(canvas)),
     },

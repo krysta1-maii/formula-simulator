@@ -21,13 +21,18 @@ export {
 } from './tauri-ipc';
 
 export {
+  HttpDevNativeSweepRunner,
   SWEEP_FRAME_CELL_BATCH,
   SWEEP_FRAME_FINAL_RESULT,
   SWEEP_FINAL_FRAME_VERSION,
   TauriNativeSweepRunner,
+  createHttpDevNativeSweepRunnerFactory,
   decodeSweepCellBatchFrame,
   decodeSweepFinalResultFrame,
+  getDevSweepEndpoint,
+  hasDevSweepEndpoint,
   type DecodedSweepCellBatch,
+  type HttpDevNativeSweepRunnerOptions,
   type NativeSweepRunner,
   type TauriNativeSweepRunnerOptions,
 } from './native-sweep';
@@ -51,7 +56,6 @@ export {
 export {
   cancelEpisodeBundleTauri,
   decodeEpisodeReplayTauri,
-  evaluateFeasibilityTauri,
   exportEpisodeReplayTauri,
   solveEpisodeBundleTauri,
 } from './episode-host';

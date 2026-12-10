@@ -18,6 +18,28 @@ export const SWEEP_FRAME_CELL_BATCH = 0x01;
 export const SWEEP_FRAME_FINAL_RESULT = 0x02;
 export const SWEEP_FINAL_FRAME_VERSION = 2;
 
+declare global {
+  interface Window {
+    __FS01_DEV_SWEEP_ENDPOINT__?: string;
+  }
+}
+
+export function getDevSweepEndpoint(): string | null {
+  let raw: unknown;
+  if (typeof window !== 'undefined' && typeof window.__FS01_DEV_SWEEP_ENDPOINT__ === 'string') {
+    raw = window.__FS01_DEV_SWEEP_ENDPOINT__;
+  } else if (typeof globalThis !== 'undefined') {
+    raw = (globalThis as Record<string, unknown>).__FS01_DEV_SWEEP_ENDPOINT__;
+  }
+  if (typeof raw !== 'string') return null;
+  const trimmed = raw.trim().replace(/\/+$/, '');
+  return trimmed.length > 0 ? trimmed : null;
+}
+
+export function hasDevSweepEndpoint(): boolean {
+  return getDevSweepEndpoint() !== null;
+}
+
 export interface DecodedSweepCellBatch {
   readonly completedCount: number;
   readonly totalCount: number;
@@ -293,7 +315,50 @@ export interface TauriNativeSweepRunnerOptions {
   readonly cancelSettleTimeoutMs?: number;
 }
 
+export interface HttpDevNativeSweepRunnerOptions {
+  readonly cancelSettleTimeoutMs?: number;
+  readonly fetchImpl?: typeof fetch;
+}
+
 const DEFAULT_CANCEL_SETTLE_TIMEOUT_MS = 5_000;
+const MAX_SWEEP_STREAM_FRAME_BYTES = 64 * 1024 * 1024;
+
+function dispatchSweepBinaryFrame(
+  buffer: ArrayBuffer,
+  runId: string,
+  sink: SweepEventSink,
+  strictTag = false,
+): SweepResult | null {
+  if (buffer.byteLength === 0) return null;
+  const tag = new DataView(buffer).getUint8(0);
+  if (tag === SWEEP_FRAME_CELL_BATCH) {
+    const batch = decodeSweepCellBatchFrame(buffer);
+    let lastCellIndex: number | null = null;
+    for (const cell of batch.cells) {
+      lastCellIndex = cell.cellIndex;
+      sink.onCell({
+        runId,
+        cellIndex: cell.cellIndex,
+        metrics: cell.metrics,
+        status: cell.status,
+      });
+    }
+    sink.onProgress({
+      runId,
+      completedCount: batch.completedCount,
+      total: batch.totalCount,
+      lastCellIndex,
+    });
+    return null;
+  }
+  if (tag === SWEEP_FRAME_FINAL_RESULT) {
+    return decodeSweepFinalResultFrame(buffer);
+  }
+  if (strictTag) {
+    throw new ProtocolException('E_INTERNAL', `Unexpected binary sweep frame tag 0x${tag.toString(16)}`);
+  }
+  return null;
+}
 
 export class TauriNativeSweepRunner implements NativeSweepRunner {
   private currentRunId: string | null = null;
@@ -371,27 +436,8 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
             if (!buffer || buffer.byteLength === 0) return;
 
             try {
-              const tag = new DataView(buffer).getUint8(0);
-              if (tag === SWEEP_FRAME_CELL_BATCH) {
-                const batch = decodeSweepCellBatchFrame(buffer);
-                let lastCellIndex: number | null = null;
-                for (const cell of batch.cells) {
-                  lastCellIndex = cell.cellIndex;
-                  sink.onCell({
-                    runId,
-                    cellIndex: cell.cellIndex,
-                    metrics: cell.metrics,
-                    status: cell.status,
-                  });
-                }
-                sink.onProgress({
-                  runId,
-                  completedCount: batch.completedCount,
-                  total: batch.totalCount,
-                  lastCellIndex,
-                });
-              } else if (tag === SWEEP_FRAME_FINAL_RESULT) {
-                const result = decodeSweepFinalResultFrame(buffer);
+              const result = dispatchSweepBinaryFrame(buffer, runId, sink);
+              if (result !== null) {
                 finish(() => resolve(result));
               }
             } catch (err) {
@@ -503,4 +549,332 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
       }).catch(() => false);
     }
   }
+}
+
+export class HttpDevNativeSweepRunner implements NativeSweepRunner {
+  private readonly endpoint: string;
+  private readonly cancelSettleTimeoutMs: number;
+  private readonly fetchImpl: typeof fetch | null;
+  private currentRunId: string | null = null;
+  private activeAbort: AbortController | null = null;
+  private activePromise: Promise<SweepResult> | null = null;
+  private activeSettleReject: ((err: ProtocolException) => void) | null = null;
+  private activeRunToken: symbol | null = null;
+  private disposed = false;
+
+  constructor(endpoint: string, options?: HttpDevNativeSweepRunnerOptions) {
+    const normalized = endpoint.trim().replace(/\/+$/, '');
+    if (!normalized) {
+      throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint must be non-empty');
+    }
+    this.endpoint = normalized;
+    const rawTimeout = options?.cancelSettleTimeoutMs;
+    this.cancelSettleTimeoutMs =
+      typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0
+        ? rawTimeout
+        : DEFAULT_CANCEL_SETTLE_TIMEOUT_MS;
+    this.fetchImpl = options?.fetchImpl ?? null;
+  }
+
+  get activeRunId(): string | null {
+    return this.currentRunId;
+  }
+
+  get isDisposed(): boolean {
+    return this.disposed;
+  }
+
+  private resolveFetch(): typeof fetch {
+    const fn = this.fetchImpl ?? globalThis.fetch;
+    if (typeof fn !== 'function') {
+      throw new ProtocolException('E_UNSUPPORTED', 'fetch API is unavailable for dev sweep runner');
+    }
+    return fn;
+  }
+
+  private async postControl(subpath: '/cancel' | '/release', payload: { readonly runId: string }): Promise<void> {
+    const fetchFn = this.resolveFetch();
+    await fetchFn(`${this.endpoint}${subpath}`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+  }
+
+  private async readHttpError(response: Response): Promise<ProtocolException> {
+    let text = '';
+    try {
+      text = (await response.text()).trim();
+    } catch {
+      text = '';
+    }
+    if (text.length > 0) {
+      try {
+        const parsed = JSON.parse(text) as unknown;
+        if (parsed && typeof parsed === 'object') {
+          const rec = parsed as Record<string, unknown>;
+          if (typeof rec.code === 'string' && typeof rec.message === 'string') {
+            return mapDesktopError(parsed);
+          }
+        }
+      } catch {
+      }
+    }
+    const fallbackCode =
+      response.status === 409
+        ? 'E_BUSY'
+        : response.status === 400
+          ? 'E_BAD_MESSAGE'
+          : response.status === 503
+            ? 'E_UNSUPPORTED'
+            : 'E_IO';
+    return new ProtocolException(
+      fallbackCode,
+      text || `Dev sweep bridge returned HTTP ${response.status}`,
+    );
+  }
+
+  async startSweep(request: SweepRequest, sink: SweepEventSink): Promise<SweepResult> {
+    if (this.disposed) {
+      throw new ProtocolException('E_DISPOSED', 'HttpDevNativeSweepRunner is disposed');
+    }
+    validateSweepRequest(request);
+    if (this.currentRunId) {
+      throw new ProtocolException('E_BUSY', `Sweep ${this.currentRunId} is already active`);
+    }
+
+    const fetchFn = this.resolveFetch();
+    const runId = request.runId;
+    const token = Symbol(runId);
+    const abortController = new AbortController();
+    this.currentRunId = runId;
+    this.activeRunToken = token;
+    this.activeAbort = abortController;
+
+    const runPromise = new Promise<SweepResult>((resolve, reject) => {
+      let settled = false;
+      let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+
+      const finish = (fn: () => void) => {
+        if (settled) return;
+        settled = true;
+        if (this.activeRunToken === token) {
+          this.currentRunId = null;
+          this.activeAbort = null;
+          this.activePromise = null;
+          this.activeSettleReject = null;
+          this.activeRunToken = null;
+        }
+        const activeReader = reader;
+        reader = null;
+        if (activeReader) {
+          void activeReader.cancel().catch(() => undefined);
+        }
+        fn();
+      };
+
+      this.activeSettleReject = (err: ProtocolException) => {
+        finish(() => reject(err));
+      };
+
+      void (async () => {
+        try {
+          const response = await fetchFn(`${this.endpoint}/start`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify(request),
+            signal: abortController.signal,
+          });
+          if (settled) return;
+          if (!response.ok) {
+            const err = await this.readHttpError(response);
+            finish(() => reject(err));
+            return;
+          }
+
+          let stash = new Uint8Array(0);
+          const consumeChunk = (chunk: Uint8Array): SweepResult | null => {
+            if (chunk.byteLength === 0) return null;
+            let buf: Uint8Array;
+            if (stash.byteLength === 0) {
+              buf = chunk;
+            } else {
+              buf = new Uint8Array(stash.byteLength + chunk.byteLength);
+              buf.set(stash, 0);
+              buf.set(chunk, stash.byteLength);
+            }
+            let offset = 0;
+            while (buf.byteLength - offset >= 4) {
+              const frameLen = new DataView(
+                buf.buffer,
+                buf.byteOffset + offset,
+                4,
+              ).getUint32(0, true);
+              if (frameLen === 0 || frameLen > MAX_SWEEP_STREAM_FRAME_BYTES) {
+                throw new ProtocolException(
+                  'E_INTERNAL',
+                  `Invalid binary sweep stream frame length ${frameLen}`,
+                );
+              }
+              if (buf.byteLength - offset - 4 < frameLen) {
+                break;
+              }
+              const frameBytes = buf.slice(offset + 4, offset + 4 + frameLen);
+              offset += 4 + frameLen;
+              const finalResult = dispatchSweepBinaryFrame(frameBytes.buffer, runId, sink, true);
+              if (finalResult !== null) {
+                stash = new Uint8Array(0);
+                return finalResult;
+              }
+            }
+            stash = offset < buf.byteLength ? buf.slice(offset) : new Uint8Array(0);
+            return null;
+          };
+
+          if (response.body) {
+            reader = response.body.getReader();
+            while (!settled) {
+              const { done, value } = await reader.read();
+              if (settled) return;
+              if (value && value.byteLength > 0) {
+                const finalResult = consumeChunk(value);
+                if (finalResult !== null) {
+                  finish(() => resolve(finalResult));
+                  return;
+                }
+              }
+              if (done) {
+                break;
+              }
+            }
+          } else {
+            const raw = new Uint8Array(await response.arrayBuffer());
+            if (settled) return;
+            const finalResult = consumeChunk(raw);
+            if (finalResult !== null) {
+              finish(() => resolve(finalResult));
+              return;
+            }
+          }
+
+          if (!settled) {
+            finish(() =>
+              reject(
+                new ProtocolException(
+                  'E_INTERNAL',
+                  stash.byteLength > 0
+                    ? 'Truncated binary sweep HTTP stream before final result'
+                    : 'Native dev sweep HTTP stream ended before final result',
+                ),
+              ));
+          }
+        } catch (err) {
+          if (settled) return;
+          if (this.disposed) {
+            finish(() =>
+              reject(
+                new ProtocolException(
+                  'E_DISPOSED',
+                  'HttpDevNativeSweepRunner disposed while sweep active',
+                ),
+              ));
+            return;
+          }
+          if (err instanceof ProtocolException) {
+            finish(() => reject(err));
+            return;
+          }
+          if (err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError') {
+            finish(() =>
+              reject(new ProtocolException('E_CANCELLED', `Dev native sweep ${runId} aborted`)));
+            return;
+          }
+          finish(() => reject(mapDesktopError(err)));
+        }
+      })();
+    });
+
+    if (this.activeRunToken === token) {
+      this.activePromise = runPromise;
+    }
+    return runPromise;
+  }
+
+  async cancelSweep(runId: string): Promise<void> {
+    if (!runId) return;
+    const targetToken = this.currentRunId === runId ? this.activeRunToken : null;
+    const pending = targetToken ? this.activePromise : null;
+    await this.postControl('/cancel', { runId }).catch(() => undefined);
+    if (!targetToken || !pending || this.activeRunToken !== targetToken) {
+      return;
+    }
+
+    let timer: ReturnType<typeof setTimeout> | null = null;
+    try {
+      const outcome = await Promise.race([
+        pending.then(
+          () => 'settled' as const,
+          () => 'settled' as const,
+        ),
+        new Promise<'timeout'>((resolve) => {
+          timer = setTimeout(() => resolve('timeout'), this.cancelSettleTimeoutMs);
+        }),
+      ]);
+      if (outcome === 'timeout' && this.activeRunToken === targetToken) {
+        this.activeAbort?.abort();
+        this.activeSettleReject?.(
+          new ProtocolException(
+            'E_CANCELLED',
+            `Dev native sweep ${runId} cancel timed out waiting for host settlement`,
+          ),
+        );
+      }
+    } finally {
+      if (timer !== null) {
+        clearTimeout(timer);
+      }
+    }
+  }
+
+  async releaseResult(runId: string): Promise<void> {
+    if (!runId) return;
+    await this.postControl('/release', { runId }).catch(() => undefined);
+  }
+
+  async exportParquet(
+    _runId: string,
+    _suggestedName?: string,
+    _directPath?: string,
+  ): Promise<FileSaveResponse> {
+    throw new ProtocolException('E_UNSUPPORTED', 'Native Parquet export requires Tauri desktop host');
+  }
+
+  async dispose(): Promise<void> {
+    if (this.disposed) return;
+    this.disposed = true;
+    const run = this.currentRunId;
+    const abort = this.activeAbort;
+    const rejectPending = this.activeSettleReject;
+    abort?.abort();
+    if (rejectPending) {
+      rejectPending(
+        new ProtocolException('E_DISPOSED', 'HttpDevNativeSweepRunner disposed while sweep active'),
+      );
+    } else {
+      this.currentRunId = null;
+      this.activeAbort = null;
+      this.activePromise = null;
+      this.activeRunToken = null;
+    }
+    if (run) {
+      await this.postControl('/cancel', { runId: run }).catch(() => undefined);
+    }
+  }
+}
+
+export function createHttpDevNativeSweepRunnerFactory(
+  endpoint: string,
+  options?: HttpDevNativeSweepRunnerOptions,
+): () => NativeSweepRunner {
+  return () => new HttpDevNativeSweepRunner(endpoint, options);
 }

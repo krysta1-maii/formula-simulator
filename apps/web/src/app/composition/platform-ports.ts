@@ -18,7 +18,6 @@ import {
   TauriNativeSweepRunner,
   cancelEpisodeBundleTauri,
   decodeEpisodeReplayTauri,
-  evaluateFeasibilityTauri,
   exportEpisodeReplayTauri,
   isTauriDesktop,
   openNativeReplayFile,
@@ -280,9 +279,6 @@ export function createWorkstationEpisodeSolverHost(
     async evaluateFeasibility(request: FeasibilityEvalRequest): Promise<FeasibilityReportV1> {
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
-      }
-      if (useTauri) {
-        return evaluateFeasibilityTauri(request);
       }
       if (useWorker) {
         return ensureWorkerClient().evaluateFeasibility(request);
