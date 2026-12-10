@@ -315,14 +315,14 @@ dependencies = [
 
 [[package]]
 name = "fs01-math"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "libm",
 ]
 
 [[package]]
 name = "fs01-parity-cli"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "fs01-math",
  "fs01-physics",
@@ -335,7 +335,7 @@ dependencies = [
 
 [[package]]
 name = "fs01-physics"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "arrow-array",
  "arrow-schema",
@@ -350,7 +350,7 @@ dependencies = [
 
 [[package]]
 name = "fs01-wasm"
-version = "0.12.3"
+version = "0.12.4"
 dependencies = [
  "fs01-math",
  "fs01-physics",

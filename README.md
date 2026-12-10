@@ -1,8 +1,8 @@
 # Formula Simulator · FS-01 桌面动态实验台
 
-`v0.12.3`（承接 `v0.12.2` 轮端与刹车 X 光透视及 `v0.12.1` 深度代码审阅 166 项缺陷全闭环，新增 `RendererEngine.renderFrame()` 全临界区串行化与 RAF 单飞门控、消除循环播放热路径每帧 DOM 节点销毁重建风暴并设定桌面宿主 `#111214` 暗色窗口背景，持续守住纯 Rust `libm`/`ryu` 四平台跨宿主 `FS02` `SHA-256` 逐字节全等闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先、跨平台车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 四边界激励编排 + 固定目标过程播控栏 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **纯 Rust（`libm`/`ryu`）WASM + Tauri v2 `rayon` 多核双宿同构单源物理核（`FS02` `EpisodeBundleV2` 容器 + `FS01RPL6` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台 + PWA 两代哈希离线缓存**，以 Windows / Linux / macOS 原生桌面软件为旗舰形态，同时保留本地浏览器直连与无头 CDP 自动化验收通道。
+`v0.12.4`（承接 `v0.12.3` 播放热路径稳定性加固与 `v0.12.2` 轮端与刹车 X 光透视，将默认 `C1`/`C3`/`C5`/`Inter` 四种轮胎配方及干地基准附着校准至 F1 级别（`DEFAULT_SURFACE_GRIP = 1.75`、`TIRE_N_REF = 3000 N`、`TIRE_MIN_LOAD_RATIO = 0.25`），同步扩展 `surfaceGrip` `[0.20, 2.20]` 与 `targetLatG` `[-5.5, 5.5] G` 包线、Lock 4b 跨端常数守卫与 L3 规范基线，持续守住纯 Rust `libm`/`ryu` 四平台跨宿主 `FS02` `SHA-256` 逐字节全等闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先、跨平台车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 四边界激励编排 + 固定目标过程播控栏 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **纯 Rust（`libm`/`ryu`）WASM + Tauri v2 `rayon` 多核双宿同构单源物理核（`FS02` `EpisodeBundleV2` 容器 + `FS01RPL6` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台 + PWA 两代哈希离线缓存**，以 Windows / Linux / macOS 原生桌面软件为旗舰形态，同时保留本地浏览器直连与无头 CDP 自动化验收通道。
 
-![FS-01 v0.12.3 桌面工作站总览](docs/assets/01-overview.png)
+![FS-01 v0.12.4 桌面工作站总览](docs/assets/01-overview.png)
 
 - **权威架构与施工文档**：
   - **`v0.12.1` 代码审阅整改、治病型解耦与工程治理施工计划（`Stage 1`–`Stage 4` 全部已交付 ✓，166/166 缺陷闭环）**：[`v0.12.1-remediation-plan.md`](docs/plan/v0.12.1-remediation-plan.md) · [`v0.12.0` 全面深度代码与工程审阅报告](docs/review/v0.12.0-code-review-2026-12-10.md)
@@ -21,7 +21,7 @@
 
 ---
 
-## 核心特性（`v0.12.3` 播放热路径稳定性加固、轮端与刹车 X 光透视与三状态机正交工作站）
+## 核心特性（`v0.12.4` F1 级轮胎抓地力校准、播放热路径加固与三状态机正交工作站）
 
 - **三大严格正交的状态机 + 平级可视分析图层（`apps/web/src/domain/machines/`）**：
   - **物理状态机（`PhysicsFunctionalMachine`）**：纯确定性泛函 $\mathcal{F}: \mathcal{U} \to \mathcal{Y} \cup \mathcal{E}_{\text{infeasible}}$，唯一持有规范四块正交输入 $u = (u_{\text{vehicle}}, u_{\text{setup}}, u_{\text{boundary}}, u_{\text{excitation}})$（Clean Cut 清除 `FlatStateV08`、`Venue`、`Regime`、`turnRadiusM`、旧 17 枚举激励、`tailDurationS` 与 v1–v3 迁移链）；实行 **L1 协议结构/数学良定 $\to$ L2 2026 F1 产品包络盒 $\mathcal{B}$ $\to$ L3 物理原子约束超图 $\Omega$** 三层剪枝，配套**三级前缀单槽缓存（Stage 1 静力几何 $\to$ Stage 2 初态配平与滑块可行色带 $\to$ Stage 3 动态轨迹）**与 **`<= 64 MB / 6 轨` 精确哈希轨迹缓存**；取消 `autoSolve / isDirty / solveNow`，可行输入提交即按 `episodeEpoch` 抢占求值，不可行暂态（$u \in \mathcal{B} \setminus \Omega$）挂起 3D 视口与示波器并实时指引可行退路；
