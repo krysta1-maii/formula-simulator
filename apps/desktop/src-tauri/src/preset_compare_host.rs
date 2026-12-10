@@ -207,7 +207,7 @@ mod tests {
             { "id": "soft", "label": "Soft", "input": { "setup": { "torsionRateF": 1100, "torsionRateR": 1300 } } },
             { "id": "stiff", "label": "Stiff", "input": { "setup": { "torsionRateF": 2200, "torsionRateR": 2400 } } }
           ],
-          "boundary": { "speedKph": 160, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+          "boundary": { "speedKph": 160, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.75, "speedHold": true },
           "excitation": {
             "domain": "distance_x",
             "span": 30.0,
@@ -324,7 +324,7 @@ mod tests {
             { "id": "p3", "label": "P3", "input": { "setup": { "torsionRateF": 1900, "torsionRateR": 2100 } } },
             { "id": "p4", "label": "P4", "input": { "setup": { "torsionRateF": 2300, "torsionRateR": 2500 } } }
           ],
-          "boundary": { "speedKph": 160, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+          "boundary": { "speedKph": 160, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.75, "speedHold": true },
           "excitation": {
             "domain": "time_t",
             "span": 6.0,

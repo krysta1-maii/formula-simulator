@@ -257,7 +257,8 @@ describe('L1 mathematical and structural well-posedness validation', () => {
       input: makePhysicsInput(),
       parameterRanges: [
         { path: 'setup.torsionRateF', min: 500, max: 3500 },
-        { path: 'boundary.targetLatG', min: -4.5, max: 4.5 },
+        { path: 'boundary.targetLatG', min: -5.5, max: 5.5 },
+        { path: 'boundary.surfaceGrip', min: 0.2, max: 2.2 },
       ],
     };
     expect(validateFeasibilityEvalRequest(evalReq)).toBe(evalReq);

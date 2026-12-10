@@ -5,8 +5,8 @@ use alloc::sync::Arc;
 use crate::{
     aero::{self, AeroDisturbance, AeroResult},
     config::{
-        MotionClassification, PhysicsInputV1, TireCompound, DEG, EFFECTIVE_ZERO_SPEED_KPH,
-        GRAVITY, RAD,
+        MotionClassification, PhysicsInputV1, TireCompound, DEFAULT_SURFACE_GRIP, DEG,
+        EFFECTIVE_ZERO_SPEED_KPH, GRAVITY, RAD,
     },
     curve::{
         ExcitationDomain, ExcitationFunctionsV1, CL_SCALE_MAX, CL_SCALE_MIN, COP_DELTA_PCT_MAX,
@@ -2279,7 +2279,7 @@ fn evaluate_sim_into(
     let friction_coefficient = if boundary.surface_grip.is_finite() {
         boundary.surface_grip
     } else {
-        1.4
+        DEFAULT_SURFACE_GRIP
     };
     let capacity = friction_coefficient * sum_normal;
     let at_rest = body.velocity.x.abs() < SIM_REST_SPEED
@@ -2838,7 +2838,7 @@ fn joint_arrest_impulses(
     let mu = if reference.input.boundary.surface_grip.is_finite() {
         reference.input.boundary.surface_grip
     } else {
-        1.4
+        DEFAULT_SURFACE_GRIP
     };
     for (index, corner) in corners.iter().enumerate() {
         let arm = corner.contact.sub(cg);
@@ -3038,7 +3038,7 @@ fn apply_sliding_parking_friction(
     let mu = if reference.input.boundary.surface_grip.is_finite() {
         reference.input.boundary.surface_grip
     } else {
-        1.4
+        DEFAULT_SURFACE_GRIP
     };
     for (index, corner) in corners.iter().enumerate() {
         let yc_dot = -corner.corner_rel_vel_y;

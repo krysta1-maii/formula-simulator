@@ -249,10 +249,10 @@ export const SETUP_NUMERIC_RANGES: Readonly<Record<SetupNumericKey, NumericRange
 export const BOUNDARY_NUMERIC_RANGES: Readonly<Record<BoundaryNumericKey, NumericRangeTuple>> =
   Object.freeze({
     speedKph: Object.freeze([0, 330] as const),
-    targetLatG: Object.freeze([-4.5, 4.5] as const),
+    targetLatG: Object.freeze([-5.5, 5.5] as const),
     slopeDeg: Object.freeze([-10, 10] as const),
     bankDeg: Object.freeze([-10, 10] as const),
-    surfaceGrip: Object.freeze([0.2, 1.8] as const),
+    surfaceGrip: Object.freeze([0.2, 2.2] as const),
   });
 
 export const PRODUCT_ENVELOPE_B = Object.freeze({

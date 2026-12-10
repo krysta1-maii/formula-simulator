@@ -171,7 +171,7 @@
           "targetLatG": 0.0,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": false
         },
         "excitation": null,
@@ -350,7 +350,7 @@
           "targetLatG": 0.0,
           "slopeDeg": 8.0,
           "bankDeg": 7.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": false
         },
         "excitation": null,
@@ -529,7 +529,7 @@
           "targetLatG": 0.0,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": true
         },
         "excitation": null,
@@ -708,7 +708,7 @@
           "targetLatG": 3.5,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": true
         },
         "excitation": {
@@ -938,7 +938,7 @@
           "targetLatG": 0.0,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": false
         },
         "excitation": {
@@ -1169,7 +1169,7 @@
           "targetLatG": 0.0,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": true
         },
         "excitation": {
@@ -1547,7 +1547,7 @@
           "targetLatG": 0.0,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": true
         },
         "excitation": {
@@ -1970,7 +1970,7 @@
           "targetLatG": 1.6,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": true
         },
         "excitation": {
@@ -2236,7 +2236,7 @@
           "targetLatG": 0.0,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": false
         },
         "excitation": {
@@ -2466,7 +2466,7 @@
           "targetLatG": 1.0,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": true
         },
         "excitation": {
@@ -2722,7 +2722,7 @@
           "targetLatG": 0.0,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": true
         },
         "excitation": {
@@ -3104,7 +3104,7 @@
           "targetLatG": 1.2,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": true
         },
         "excitation": {
@@ -3362,7 +3362,7 @@
         "targetLatG": 0.0,
         "slopeDeg": 0.0,
         "bankDeg": 0.0,
-        "surfaceGrip": 1.4,
+        "surfaceGrip": 1.75,
         "speedHold": true
       },
       "excitation": {
@@ -3620,7 +3620,7 @@
           "targetLatG": 0.0,
           "slopeDeg": 0.0,
           "bankDeg": 0.0,
-          "surfaceGrip": 1.4,
+          "surfaceGrip": 1.75,
           "speedHold": false
         },
         "excitation": null
@@ -3806,7 +3806,7 @@
         "targetLatG": 0.0,
         "slopeDeg": 0.0,
         "bankDeg": 0.0,
-        "surfaceGrip": 1.4,
+        "surfaceGrip": 1.75,
         "speedHold": false
       },
       "excitation": {

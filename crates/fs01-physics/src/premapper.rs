@@ -6,8 +6,8 @@ use fs01_math::{scalar, Scalar};
 use crate::{
     aero::{self, AeroConfig},
     config::{
-        BoundaryConditionV1, PhysicsInputV1, TireCompound, AERO_BALANCE_PCT_CLAMP, DEG,
-        EFFECTIVE_ZERO_SPEED_KPH, GRAVITY, MIN_SURFACE_GRIP,
+        BoundaryConditionV1, PhysicsInputV1, TireCompound, AERO_BALANCE_PCT_CLAMP,
+        DEFAULT_SURFACE_GRIP, DEG, EFFECTIVE_ZERO_SPEED_KPH, GRAVITY, MIN_SURFACE_GRIP,
     },
     curve::{
         AeroDisturbanceChannelV1, DecoupledGripChannelV1, DriverInputChannelV1,
@@ -373,7 +373,7 @@ fn build_distance_time_map_inner(
     let surface_grip = if boundary.surface_grip.is_finite() {
         scalar::js_max(MIN_SURFACE_GRIP, boundary.surface_grip)
     } else {
-        1.4
+        DEFAULT_SURFACE_GRIP
     };
     let (sin_slope, cos_slope) = scalar::sin_cos(slope_rad);
     let cos_bank = scalar::cos(bank_rad);
@@ -692,7 +692,7 @@ mod tests {
     fn grip_clamp_limits_braking_deceleration_and_truncates_on_stop() {
         let cond = BoundaryConditionV1 {
             speed_kph: 144.0,
-            surface_grip: 1.4,
+            surface_grip: DEFAULT_SURFACE_GRIP,
             ..BoundaryConditionV1::default()
         };
         let vehicle = default_vehicle();
@@ -853,7 +853,7 @@ mod tests {
     fn mu_split_braking_clamps_per_wheel_not_per_axle() {
         let cond = BoundaryConditionV1 {
             speed_kph: 144.0,
-            surface_grip: 1.4,
+            surface_grip: DEFAULT_SURFACE_GRIP,
             ..BoundaryConditionV1::default()
         };
         let vehicle = default_vehicle();

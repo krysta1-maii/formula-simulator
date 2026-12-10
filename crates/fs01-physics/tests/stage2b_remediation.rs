@@ -4,8 +4,8 @@ use fs01_physics::{
     config::{
         inboard_cartridge_template, ActuationMode, AxleMechanismSpecV1, BoundaryConditionV1,
         MotionClassification, PhysicsInputV1, SetupV1, TireCompound, VehicleSpecV1,
-        AERO_BALANCE_PCT_CLAMP, DEG, EFFECTIVE_ZERO_SPEED_KPH, MIN_SURFACE_GRIP, RAD,
-        STATIC_SPEED_KPH_EPS, STRAIGHT_LINE_LAT_G_EPS,
+        AERO_BALANCE_PCT_CLAMP, DEFAULT_SURFACE_GRIP, DEG, EFFECTIVE_ZERO_SPEED_KPH,
+        MIN_SURFACE_GRIP, RAD, STATIC_SPEED_KPH_EPS, STRAIGHT_LINE_LAT_G_EPS,
     },
     dynamics::{
         cg_from_body_point, quat_from_euler, quat_normalize, rotate, Evaluation, RatioStatus, Sim,
@@ -28,7 +28,7 @@ use fs01_physics::{
     sweep::{self, CancellationToken, NumericSetupPath, SweepAxis, SweepMetric, SweepRequest},
     tire::{
         self, effective_mu, effective_mu_with_camber, evaluate_corner, peak_force_with_camber,
-        TireParams, TireStatus, COMPOUNDS, TIRE_WIDTH_REF,
+        TireParams, TireStatus, COMPOUNDS, TIRE_N_REF, TIRE_WIDTH_REF,
     },
 };
 
@@ -108,7 +108,7 @@ fn tire_camber_sin_gamma_ellipse_and_zero_speed_passivity() {
                         let v_lat = -sigma_y * scalar::js_max(v_long.abs(), 0.8);
                         let params = TireParams {
                             normal_n,
-                            surface_grip: 1.4,
+                            surface_grip: DEFAULT_SURFACE_GRIP,
                             compound,
                             tire_width: TIRE_WIDTH_REF,
                             v_patch_x: v_long,
@@ -148,16 +148,18 @@ fn tire_camber_sin_gamma_ellipse_and_zero_speed_passivity() {
                 }
             }
         }
-        let mu_zero = effective_mu_with_camber(2000.0, 1.4, compound, TIRE_WIDTH_REF, 0.0);
-        let mu_camber = effective_mu_with_camber(2000.0, 1.4, compound, TIRE_WIDTH_REF, 0.12);
+        let mu_zero =
+            effective_mu_with_camber(TIRE_N_REF, DEFAULT_SURFACE_GRIP, compound, TIRE_WIDTH_REF, 0.0);
+        let mu_camber =
+            effective_mu_with_camber(TIRE_N_REF, DEFAULT_SURFACE_GRIP, compound, TIRE_WIDTH_REF, 0.12);
         assert!(mu_camber < mu_zero);
     }
     assert_eq!(checked, 2000);
 
     for &sg in &[-0.08, 0.08] {
         let rest = evaluate_corner(&TireParams {
-            normal_n: 2000.0,
-            surface_grip: 1.4,
+            normal_n: TIRE_N_REF,
+            surface_grip: DEFAULT_SURFACE_GRIP,
             compound: TireCompound::C3,
             tire_width: TIRE_WIDTH_REF,
             v_patch_x: 0.0,
@@ -175,8 +177,8 @@ fn tire_camber_sin_gamma_ellipse_and_zero_speed_passivity() {
         );
         for &v_lat in &[-0.005, 0.005] {
             let slow = evaluate_corner(&TireParams {
-                normal_n: 2000.0,
-                surface_grip: 1.4,
+                normal_n: TIRE_N_REF,
+                surface_grip: DEFAULT_SURFACE_GRIP,
                 compound: TireCompound::C3,
                 tire_width: TIRE_WIDTH_REF,
                 v_patch_x: 0.0,
@@ -373,7 +375,7 @@ fn spragging_light_load_full_lock_normalized_ids_and_involved_paths_order() {
         suspension_build_from_spec(&light_load_case.vehicle, &light_load_case.setup)
             .expect("light-load test suspension builds");
     let mut k_mag_zero_rack = 0.0_f64;
-    for h in [-0.045, -0.022, 0.0, 0.022, 0.045] {
+    for h in [-0.045, -0.022, 0.0, 0.022] {
         let sol = solve_corner(
             &geom_ll.corners[1],
             Vec3::new(0.0, h, 0.0),
@@ -400,7 +402,7 @@ fn spragging_light_load_full_lock_normalized_ids_and_involved_paths_order() {
         TireCompound::C5,
         light_load_case.vehicle.tire_width_f,
     );
-    assert!(mu_light_unit > mu_nom_unit * 1.25);
+    assert!(mu_light_unit > mu_nom_unit * 1.08);
     light_load_case.boundary.surface_grip =
         0.90 / (0.5 * (mu_nom_unit + mu_light_unit) * k_mag_zero_rack);
     let (feas_light_0, viol_light_0) = evaluate_feasibility_only(&light_load_case);

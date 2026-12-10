@@ -1,8 +1,8 @@
 use crate::{
     aero,
     config::{
-        MotionClassification, PhysicsInputV1, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R,
-        EFFECTIVE_ZERO_SPEED_KPH, GRAVITY, RAD, STRAIGHT_LINE_LAT_G_EPS,
+        MotionClassification, PhysicsInputV1, DEFAULT_SURFACE_GRIP, DESIGN_RIDE_HEIGHT_F,
+        DESIGN_RIDE_HEIGHT_R, EFFECTIVE_ZERO_SPEED_KPH, GRAVITY, RAD, STRAIGHT_LINE_LAT_G_EPS,
     },
     driveline::{
         compute_torques, TorqueParams, DRIVELINE_LSD_DEADBAND_RAD, DRIVELINE_LSD_MAX_SHARE,
@@ -1205,7 +1205,7 @@ fn evaluate_candidate_into(
     let mu_surface = if boundary.surface_grip.is_finite() {
         boundary.surface_grip
     } else {
-        1.4
+        DEFAULT_SURFACE_GRIP
     };
     let compound = compound_spec(setup.tire_compound);
     let max_drive_torque = if vehicle.max_drive_torque.is_finite() {

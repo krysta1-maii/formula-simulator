@@ -5,6 +5,7 @@ import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_BOUNDARY_CONDITION_V1,
   SWEEP_METRIC_CATALOG as PROTOCOL_SWEEP_METRIC_CATALOG,
   asAlignedViewTimeSec,
   asSimTimeSec,
@@ -394,28 +395,83 @@ describe('Stage 3 permanent architecture regression locks', () => {
   });
 
   it('Lock 4b: enforces cross-end TS <-> Rust hard-boundary constant alignment', () => {
+    const parseRustConst = (src: string, name: string): number => {
+      const match = src.match(new RegExp(`pub const ${name}:\\s*Scalar\\s*=\\s*([0-9._]+)\\s*;`));
+      expect(match, `missing Rust const ${name}`).not.toBeNull();
+      return Number(match![1]!.replace(/_/g, ''));
+    };
+    const parseTsConst = (src: string, name: string): number => {
+      const match = src.match(new RegExp(`\\bconst\\s+${name}\\s*=\\s*([0-9._]+)\\s*;`));
+      expect(match, `missing TS const ${name}`).not.toBeNull();
+      return Number(match![1]!.replace(/_/g, ''));
+    };
+
     const rustConfig = readRepoText('crates/fs01-physics/src/config.rs');
-    const minGripMatch = rustConfig.match(/pub const MIN_SURFACE_GRIP:\s*Scalar\s*=\s*([0-9.]+)\s*;/);
     const aeroClampMatch = rustConfig.match(
       /pub const AERO_BALANCE_PCT_CLAMP:\s*\(Scalar,\s*Scalar\)\s*=\s*\(([0-9.]+),\s*([0-9.]+)\)\s*;/,
     );
-    const zeroSpeedMatch = rustConfig.match(
-      /pub const EFFECTIVE_ZERO_SPEED_KPH:\s*Scalar\s*=\s*([0-9.]+)\s*;/,
-    );
-
-    expect(minGripMatch).not.toBeNull();
     expect(aeroClampMatch).not.toBeNull();
-    expect(zeroSpeedMatch).not.toBeNull();
 
-    const rustMinGrip = Number(minGripMatch![1]);
+    const rustMinGrip = parseRustConst(rustConfig, 'MIN_SURFACE_GRIP');
+    const rustDefaultSurfaceGrip = parseRustConst(rustConfig, 'DEFAULT_SURFACE_GRIP');
     const rustAeroMin = Number(aeroClampMatch![1]);
     const rustAeroMax = Number(aeroClampMatch![2]);
-    const rustZeroSpeed = Number(zeroSpeedMatch![1]);
+    const rustZeroSpeed = parseRustConst(rustConfig, 'EFFECTIVE_ZERO_SPEED_KPH');
 
+    expect(DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip).toBe(rustDefaultSurfaceGrip);
     expect(EXCITATION_ENVELOPE_LIMITS.gripScale[0]).toBe(rustMinGrip);
     expect(BOUNDARY_NUMERIC_RANGES.surfaceGrip[0]).toBeGreaterThanOrEqual(rustMinGrip);
+    expect(BOUNDARY_NUMERIC_RANGES.surfaceGrip[0]).toBeLessThanOrEqual(rustDefaultSurfaceGrip);
+    expect(BOUNDARY_NUMERIC_RANGES.surfaceGrip[1]).toBeGreaterThanOrEqual(rustDefaultSurfaceGrip);
+
     const premapperPreviewTs = readRepoText('apps/web/src/domain/workstation/premapper-preview.ts');
-    expect(premapperPreviewTs).toContain(`Math.max(${rustMinGrip}, surfaceGrip)`);
+    expect(premapperPreviewTs).toContain('DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip');
+
+    const rustTire = readRepoText('crates/fs01-physics/src/tire.rs');
+    const rustTireNRef = parseRustConst(rustTire, 'TIRE_N_REF');
+    const rustTireMinLoadRatio = parseRustConst(rustTire, 'TIRE_MIN_LOAD_RATIO');
+    const rustTireMuMax = parseRustConst(rustTire, 'TIRE_MU_MAX');
+
+    expect(parseTsConst(premapperPreviewTs, 'MIN_SURFACE_GRIP')).toBe(rustMinGrip);
+    expect(parseTsConst(premapperPreviewTs, 'TIRE_N_REF')).toBe(rustTireNRef);
+    expect(parseTsConst(premapperPreviewTs, 'TIRE_MIN_LOAD_RATIO')).toBe(rustTireMinLoadRatio);
+    expect(parseTsConst(premapperPreviewTs, 'TIRE_MU_MAX')).toBe(rustTireMuMax);
+
+    for (const compound of ['C1', 'C3', 'C5', 'Inter'] as const) {
+      const rustCompoundMatch = rustTire.match(
+        new RegExp(
+          `TireCompound::${compound}\\s*=>\\s*CompoundSpec\\s*\\{[\\s\\S]*?grip_scale:\\s*([0-9._]+)[\\s\\S]*?k_load:\\s*([0-9._]+)`,
+        ),
+      );
+      expect(rustCompoundMatch, `missing Rust CompoundSpec for ${compound}`).not.toBeNull();
+      const rustGripScale = Number(rustCompoundMatch![1]!.replace(/_/g, ''));
+      const rustKLoad = Number(rustCompoundMatch![2]!.replace(/_/g, ''));
+
+      const tsCompoundMatch = premapperPreviewTs.match(
+        new RegExp(
+          `\\b${compound}\\s*:\\s*(?:Object\\.freeze\\s*\\(\\s*)?\\{\\s*gripScale\\s*:\\s*([0-9._]+)\\s*,\\s*kLoad\\s*:\\s*([0-9._]+)\\s*\\}`,
+        ),
+      );
+      expect(tsCompoundMatch, `missing TS COMPOUND_PARAMS for ${compound}`).not.toBeNull();
+      expect(Number(tsCompoundMatch![1]!.replace(/_/g, ''))).toBe(rustGripScale);
+      expect(Number(tsCompoundMatch![2]!.replace(/_/g, ''))).toBe(rustKLoad);
+    }
+
+    const tirePeakForceMatch = premapperPreviewTs.match(/function\s+tirePeakForce\b[\s\S]*?\n\}/);
+    expect(tirePeakForceMatch).not.toBeNull();
+    const resolveClampBound = (token: string): number =>
+      /^[0-9.]+$/.test(token) ? Number(token) : parseTsConst(premapperPreviewTs, token);
+    const muBaseFloorMatch = tirePeakForceMatch![0]!.match(
+      /Math\.max\(\s*([A-Z0-9_]+|[0-9.]+)\s*,\s*surfaceGrip\s*\)/,
+    );
+    expect(muBaseFloorMatch).not.toBeNull();
+    expect(resolveClampBound(muBaseFloorMatch![1]!)).toBe(rustMinGrip);
+    const muEffClampMatch = tirePeakForceMatch![0]!.match(
+      /const\s+muEff\s*=\s*clamp\s*\([\s\S]*?,\s*([A-Z0-9_]+|[0-9.]+)\s*,\s*([A-Z0-9_]+|[0-9.]+)\s*,?\s*\)/,
+    );
+    expect(muEffClampMatch).not.toBeNull();
+    expect(resolveClampBound(muEffClampMatch![1]!)).toBe(rustMinGrip);
+    expect(resolveClampBound(muEffClampMatch![2]!)).toBe(rustTireMuMax);
 
     expect(SETUP_NUMERIC_RANGES.aeroBalance[0]).toBeGreaterThanOrEqual(rustAeroMin);
     expect(SETUP_NUMERIC_RANGES.aeroBalance[1]).toBeLessThanOrEqual(rustAeroMax);

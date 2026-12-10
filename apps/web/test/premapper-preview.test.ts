@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import {
+  DEFAULT_BOUNDARY_CONDITION_V1,
   createDefaultBoundaryConditionV1,
   createDefaultSetupV1,
   createDefaultVehicleSpecV1,
@@ -134,5 +135,84 @@ describe('premapper-preview: BoundaryConditionV1 initial speed & 60s cutoff with
     expect(fastEst.maxDecayTailS).toBeCloseTo(5.0, 6);
     expect(fastEst.maxEstimatedDurationS).toBeCloseTo(fastEst.activeDurationS + 5.0, 6);
     expect(fastEst.timeAtDistance(250)).toBeGreaterThan(28);
+  });
+
+  it('uses calibrated F1 compound grip ordering, default surfaceGrip fallback, and 0.05 muEff floor', () => {
+    const brakingExcitation: ExcitationFunctionsV1 = {
+      domain: 'distance_x',
+      span: 40,
+      road: null,
+      grip: null,
+      aero: null,
+      driver: {
+        steerDeg: null,
+        throttle: null,
+        brake: makeLinearCurve(0, 1.0, 40, 1.0),
+      },
+    };
+    const baseBoundary: BoundaryConditionV1 = {
+      ...createDefaultBoundaryConditionV1(),
+      speedKph: 180,
+      speedHold: false,
+    };
+
+    const withDefaultGrip = estimateExcitationPreview(
+      brakingExcitation,
+      baseBoundary,
+      defaultVehicle,
+      defaultSetup,
+    );
+    const withNanGrip = estimateExcitationPreview(
+      brakingExcitation,
+      { ...baseBoundary, surfaceGrip: Number.NaN },
+      defaultVehicle,
+      defaultSetup,
+    );
+    expect(baseBoundary.surfaceGrip).toBe(DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip);
+    expect(withNanGrip.stopDistanceM).toBe(withDefaultGrip.stopDistanceM);
+    expect(withNanGrip.endSpeedKph).toBe(withDefaultGrip.endSpeedKph);
+
+    const lowGripBoundary: BoundaryConditionV1 = { ...baseBoundary, speedKph: 120, surfaceGrip: 0.4 };
+    const estInter = estimateExcitationPreview(
+      brakingExcitation,
+      lowGripBoundary,
+      defaultVehicle,
+      { ...defaultSetup, tireCompound: 'Inter' },
+    );
+    const estC1 = estimateExcitationPreview(
+      brakingExcitation,
+      lowGripBoundary,
+      defaultVehicle,
+      { ...defaultSetup, tireCompound: 'C1' },
+    );
+    const estC3 = estimateExcitationPreview(
+      brakingExcitation,
+      lowGripBoundary,
+      defaultVehicle,
+      { ...defaultSetup, tireCompound: 'C3' },
+    );
+    const estC5 = estimateExcitationPreview(
+      brakingExcitation,
+      lowGripBoundary,
+      defaultVehicle,
+      { ...defaultSetup, tireCompound: 'C5' },
+    );
+    expect(estC5.endSpeedKph).toBeLessThan(estC3.endSpeedKph);
+    expect(estC3.endSpeedKph).toBeLessThan(estC1.endSpeedKph);
+    expect(estC1.endSpeedKph).toBeLessThan(estInter.endSpeedKph);
+
+    const estIce008 = estimateExcitationPreview(
+      brakingExcitation,
+      { ...baseBoundary, speedKph: 100, surfaceGrip: 0.08 },
+      defaultVehicle,
+      defaultSetup,
+    );
+    const estIce015 = estimateExcitationPreview(
+      brakingExcitation,
+      { ...baseBoundary, speedKph: 100, surfaceGrip: 0.15 },
+      defaultVehicle,
+      defaultSetup,
+    );
+    expect(estIce008.endSpeedKph).toBeGreaterThan(estIce015.endSpeedKph);
   });
 });

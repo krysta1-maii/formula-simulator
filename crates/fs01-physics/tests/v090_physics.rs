@@ -1,7 +1,7 @@
 use std::sync::Arc;
 
 use fs01_physics::{
-    config::{BoundaryConditionV1, PhysicsInputV1},
+    config::{BoundaryConditionV1, PhysicsInputV1, DEFAULT_SURFACE_GRIP},
     curve::{
         AeroDisturbanceChannelV1, CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1,
         DecoupledGripChannelV1, DriverInputChannelV1, ExcitationDomain, ExcitationFunctionsV1,
@@ -76,7 +76,7 @@ fn mu_split_braking_induces_asymmetric_yaw_and_records_84_f64_telemetry() {
         boundary: BoundaryConditionV1 {
             speed_kph: 180.0,
             speed_hold: false,
-            surface_grip: 1.4,
+            surface_grip: DEFAULT_SURFACE_GRIP,
             ..BoundaryConditionV1::default()
         },
         excitation: Some(exc),

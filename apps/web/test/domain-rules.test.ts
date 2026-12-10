@@ -42,7 +42,7 @@ describe('domain/rules: boundary classification & motion preset patches', () => 
         targetLatG: 0,
         slopeDeg: 0,
         bankDeg: 0,
-        surfaceGrip: 1.4,
+        surfaceGrip: 1.75,
         speedHold: false,
       }),
     ).toBe('static');
@@ -52,7 +52,7 @@ describe('domain/rules: boundary classification & motion preset patches', () => 
         targetLatG: 0,
         slopeDeg: 0,
         bankDeg: 0,
-        surfaceGrip: 1.4,
+        surfaceGrip: 1.75,
         speedHold: true,
       }),
     ).toBe('cruise');
@@ -62,7 +62,7 @@ describe('domain/rules: boundary classification & motion preset patches', () => 
         targetLatG: 1.8,
         slopeDeg: 0,
         bankDeg: 0,
-        surfaceGrip: 1.4,
+        surfaceGrip: 1.75,
         speedHold: true,
       }),
     ).toBe('corner');
@@ -73,7 +73,7 @@ describe('domain/rules: boundary classification & motion preset patches', () => 
         targetLatG: 2.0,
         slopeDeg: 3,
         bankDeg: -2,
-        surfaceGrip: 1.4,
+        surfaceGrip: 1.75,
         speedHold: true,
       }),
     ).toEqual({
@@ -81,7 +81,7 @@ describe('domain/rules: boundary classification & motion preset patches', () => 
       targetLatG: 0,
       slopeDeg: 3,
       bankDeg: -2,
-      surfaceGrip: 1.4,
+      surfaceGrip: 1.75,
       speedHold: false,
     });
   });

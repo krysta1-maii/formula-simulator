@@ -354,7 +354,7 @@ export const BUILTIN_EXCITATION_PRESETS: readonly ExcitationProgramPreset[] = Ob
     boundaryPatch: {
       speedKph: 180,
       targetLatG: 0,
-      surfaceGrip: 1.4,
+      surfaceGrip: DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip,
       slopeDeg: 0,
       bankDeg: 0,
       speedHold: false,
@@ -401,7 +401,7 @@ export const BUILTIN_EXCITATION_PRESETS: readonly ExcitationProgramPreset[] = Ob
     boundaryPatch: {
       speedKph: 200,
       targetLatG: 0,
-      surfaceGrip: 1.4,
+      surfaceGrip: DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip,
       slopeDeg: 0,
       bankDeg: 0,
       speedHold: false,
@@ -448,7 +448,7 @@ export const BUILTIN_EXCITATION_PRESETS: readonly ExcitationProgramPreset[] = Ob
     boundaryPatch: {
       speedKph: 240,
       targetLatG: 0,
-      surfaceGrip: 1.4,
+      surfaceGrip: DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip,
       slopeDeg: 0,
       bankDeg: 0,
       speedHold: true,
@@ -524,7 +524,7 @@ export const BUILTIN_EXCITATION_PRESETS: readonly ExcitationProgramPreset[] = Ob
     boundaryPatch: {
       speedKph: 0,
       targetLatG: 0,
-      surfaceGrip: 1.4,
+      surfaceGrip: DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip,
       slopeDeg: 0,
       bankDeg: 0,
       speedHold: false,
@@ -553,7 +553,7 @@ export const BUILTIN_EXCITATION_PRESETS: readonly ExcitationProgramPreset[] = Ob
     boundaryPatch: {
       speedKph: 0,
       targetLatG: 0,
-      surfaceGrip: 1.4,
+      surfaceGrip: DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip,
       slopeDeg: 0,
       bankDeg: 0,
       speedHold: false,

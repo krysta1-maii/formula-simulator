@@ -1,7 +1,8 @@
 use crate::{
     aero::{config_from_axles, AeroConfig as CoreAeroConfig},
     config::{
-        PhysicsInputV1, DEG, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, GRAVITY, RAD,
+        PhysicsInputV1, DEFAULT_SURFACE_GRIP, DEG, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R,
+        GRAVITY, RAD,
     },
     road::{compute_road_frame, RoadFrame},
     suspension::{
@@ -893,7 +894,7 @@ pub fn try_compute_static_with_options(
     let surface_grip = if input.boundary.surface_grip.is_finite() {
         scalar::js_max(0.0, input.boundary.surface_grip)
     } else {
-        1.4
+        DEFAULT_SURFACE_GRIP
     };
     let total_weight = mass * GRAVITY;
     let total_normal = -mass * frame.gravity_local.y;

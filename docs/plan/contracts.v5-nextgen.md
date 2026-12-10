@@ -130,9 +130,9 @@ export interface RigConfigV3 {
 | `regime` | `Regime` / enum | — | `static` | `static/cruise/corner` |
 | `slope` | number / f64 | ° | 0 | [-10, 10] |
 | `bank` | number / f64 | ° | 0 | [-10, 10] |
-| `surfaceGrip` | number / f64 | 附着倍率 | 1.40 | [0.20, 1.80] |
+| `surfaceGrip` | number / f64 | 附着倍率 | 1.75 | [0.20, 2.20] |
 | `speedKph` | number / f64 | km/h | 0 | [0, 330] |
-| `targetLatG` | number / f64 | G | 0 | [-4.5, 4.5] |
+| `targetLatG` | number / f64 | G | 0 | [-5.5, 5.5] |
 | `turnRadiusM` | number / f64 | m | 0 | [0, 2000] |
 | `speedHold` | boolean / bool | — | false | 仅通过真实后轮驱动力闭环 |
 
@@ -2060,7 +2060,7 @@ export type MotionClassification = 'static' | 'cruise' | 'corner';
 | `targetLatG` / `target_lat_g` | `number / f64` | `G` | `0` | 有限 |
 | `slopeDeg` / `slope_deg` | `number / f64` | `°` | `0` | 有限 |
 | `bankDeg` / `bank_deg` | `number / f64` | `°` | `0` | 有限 |
-| `surfaceGrip` / `surface_grip` | `number / f64` | 无量纲 | `1.4` | 有限且 `>= 0` |
+| `surfaceGrip` / `surface_grip` | `number / f64` | 无量纲 | `1.75` | 有限且 `>= 0` |
 | `speedHold` / `speed_hold` | `boolean / bool` | — | `false` | 严格布尔 |
 
 #### `excitation`：`ExcitationFunctionsV1 | null`

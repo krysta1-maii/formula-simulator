@@ -471,7 +471,7 @@ describe('Real DOM behavioral tests for NumericScrubber and BoundaryNumericInput
       targetLatG: 2.8,
       slopeDeg: 0,
       bankDeg: 0,
-      surfaceGrip: 1.4,
+      surfaceGrip: 1.75,
       speedHold: true,
     };
     const [focused, setFocused] = createSignal(false);

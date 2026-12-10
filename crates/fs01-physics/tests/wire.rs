@@ -1,7 +1,7 @@
 use fs01_physics::{
     config::{
         ActuationMode, BoundaryConditionV1, MotionClassification, PhysicsInputV1, SetupV1,
-        TireCompound, VehicleSpecV1,
+        TireCompound, VehicleSpecV1, DEFAULT_SURFACE_GRIP,
     },
     curve::{
         CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, ExcitationDomain,
@@ -185,7 +185,7 @@ fn boundary_normalization_and_classification_follow_m0_contract() {
         target_lat_g: 2.5,
         slope_deg: 0.0,
         bank_deg: 0.0,
-        surface_grip: 1.4,
+        surface_grip: DEFAULT_SURFACE_GRIP,
         speed_hold: true,
     };
     let norm = b.normalized();

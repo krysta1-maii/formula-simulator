@@ -1,4 +1,5 @@
 import {
+  DEFAULT_BOUNDARY_CONDITION_V1,
   deriveWheelbase,
   type BoundaryConditionV1,
   type CurveSegmentKind,
@@ -20,9 +21,11 @@ const DEG = Math.PI / 180;
 const AERO_RHO = 1.225;
 const AERO_BASE_DRAG_SHARE = 0.55;
 const AERO_WING_DRAG_SHARE = 0.45;
-const TIRE_N_REF = 2000;
+const MIN_SURFACE_GRIP = 0.05;
+const TIRE_N_REF = 3000;
+const TIRE_MU_MAX = 2.8;
 const TIRE_WIDTH_REF = 0.305;
-const TIRE_MIN_LOAD_RATIO = 0.15;
+const TIRE_MIN_LOAD_RATIO = 0.25;
 const DRIVELINE_ROLL_RESIST = 0.012;
 const DRIVELINE_POWER_KNEE_RAD = 150.0;
 const PREMAPPER_DT = 1 / 500;
@@ -35,10 +38,10 @@ interface CompoundParams {
 }
 
 const COMPOUND_PARAMS: Readonly<Record<TireCompound, CompoundParams>> = Object.freeze({
-  C1: Object.freeze({ gripScale: 0.88, kLoad: 0.11 }),
-  C3: Object.freeze({ gripScale: 1.0, kLoad: 0.13 }),
-  C5: Object.freeze({ gripScale: 1.14, kLoad: 0.15 }),
-  Inter: Object.freeze({ gripScale: 0.78, kLoad: 0.09 }),
+  C1: Object.freeze({ gripScale: 0.94, kLoad: 0.08 }),
+  C3: Object.freeze({ gripScale: 1.0, kLoad: 0.09 }),
+  C5: Object.freeze({ gripScale: 1.07, kLoad: 0.1 }),
+  Inter: Object.freeze({ gripScale: 0.78, kLoad: 0.07 }),
 });
 
 function clamp(v: number, lo: number, hi: number): number {
@@ -463,13 +466,19 @@ function tirePeakForce(
 ): number {
   if (!Number.isFinite(normalN) || normalN <= 0) return 0;
   const spec = COMPOUND_PARAMS[compound] ?? COMPOUND_PARAMS.C3;
-  const muBase = Number.isFinite(surfaceGrip) ? Math.max(0.05, surfaceGrip) : 1.4;
+  const muBase = Number.isFinite(surfaceGrip)
+    ? Math.max(MIN_SURFACE_GRIP, surfaceGrip)
+    : DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip;
   const widthRatio = Number.isFinite(tireWidth) && tireWidth > 0.1
     ? clamp(tireWidth / TIRE_WIDTH_REF, 0.7, 1.65)
     : 1.0;
   const nRef = TIRE_N_REF * widthRatio;
   const nRatio = Math.max(normalN, TIRE_MIN_LOAD_RATIO * nRef) / nRef;
-  const muEff = clamp(muBase * spec.gripScale * Math.pow(nRatio, -spec.kLoad), 0.15, 2.8);
+  const muEff = clamp(
+    muBase * spec.gripScale * Math.pow(nRatio, -spec.kLoad),
+    MIN_SURFACE_GRIP,
+    TIRE_MU_MAX,
+  );
   return normalN * muEff;
 }
 
@@ -656,8 +665,10 @@ export function estimateExcitationPreview(
 
   const slopeRad = (Number.isFinite(boundary.slopeDeg) ? boundary.slopeDeg : 0) * DEG;
   const surfaceGrip = Math.max(
-    0.05,
-    Number.isFinite(boundary.surfaceGrip) ? boundary.surfaceGrip : 1.4,
+    MIN_SURFACE_GRIP,
+    Number.isFinite(boundary.surfaceGrip)
+      ? boundary.surfaceGrip
+      : DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip,
   );
   const sinSlope = Math.sin(slopeRad);
   const cosSlope = Math.cos(slopeRad);

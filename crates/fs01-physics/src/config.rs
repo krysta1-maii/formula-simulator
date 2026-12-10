@@ -13,6 +13,7 @@ pub const F1_2026_DEFAULT_REAR_BOX_X: Scalar = -1.46;
 pub const F1_2026_DEFAULT_FRONT_BOX_Y: Scalar = 0.425;
 pub const F1_2026_DEFAULT_REAR_BOX_Y: Scalar = 0.22;
 pub const MIN_SURFACE_GRIP: Scalar = 0.05;
+pub const DEFAULT_SURFACE_GRIP: Scalar = 1.75;
 pub const AERO_BALANCE_PCT_CLAMP: (Scalar, Scalar) = (5.0, 95.0);
 pub const STATIC_SPEED_KPH_EPS: Scalar = 1e-9;
 pub const EFFECTIVE_ZERO_SPEED_KPH: Scalar = 0.1;
@@ -336,7 +337,7 @@ impl BoundaryConditionV1 {
             target_lat_g: 0.0,
             slope_deg: 0.0,
             bank_deg: 0.0,
-            surface_grip: 1.4,
+            surface_grip: DEFAULT_SURFACE_GRIP,
             speed_hold: false,
         }
     }

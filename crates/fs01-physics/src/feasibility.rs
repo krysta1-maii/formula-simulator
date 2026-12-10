@@ -12,8 +12,8 @@ use crate::{
     aero,
     config::{
         AxleMechanismSpecV1, MotionClassification, PhysicsInputV1, AERO_BALANCE_PCT_CLAMP,
-        DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, EFFECTIVE_ZERO_SPEED_KPH, GRAVITY,
-        MIN_SURFACE_GRIP, STRAIGHT_LINE_LAT_G_EPS,
+        DEFAULT_SURFACE_GRIP, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, EFFECTIVE_ZERO_SPEED_KPH,
+        GRAVITY, MIN_SURFACE_GRIP, STRAIGHT_LINE_LAT_G_EPS,
     },
     static_solver::{compute_static, StaticReference},
     suspension::{
@@ -394,7 +394,7 @@ pub(crate) fn sprag_margin_for_sample(
     let eff_grip = if surface_grip.is_finite() {
         scalar::js_max(0.0, surface_grip)
     } else {
-        1.4
+        DEFAULT_SURFACE_GRIP
     };
     let mu_eff = if eff_grip > 0.0 {
         let mu_nom = tire::effective_mu_with_camber(
@@ -2934,7 +2934,7 @@ mod tests {
                 ParameterRangeSpecV1 {
                     path: "boundary.surfaceGrip".to_string(),
                     min: 0.2,
-                    max: 1.4,
+                    max: DEFAULT_SURFACE_GRIP,
                 },
                 ParameterRangeSpecV1 {
                     path: "boundary.targetLatG".to_string(),
@@ -3290,15 +3290,15 @@ mod tests {
 
         let mut stock_c5 = PhysicsInputV1::default();
         stock_c5.setup.tire_compound = crate::config::TireCompound::C5;
-        stock_c5.boundary.surface_grip = 1.4;
+        stock_c5.boundary.surface_grip = DEFAULT_SURFACE_GRIP;
         let (ok_c5, viols_c5) = evaluate_feasibility_only(&stock_c5);
-        assert!(ok_c5, "stock F1 C5 at grip=1.4 must be feasible: {viols_c5:?}");
+        assert!(ok_c5, "stock F1 C5 at default grip must be feasible: {viols_c5:?}");
         stock_c5.setup.camber_shim_deg_f = -2.0;
         stock_c5.setup.camber_shim_deg_r = -1.2;
         let (ok_c5_camber, viols_c5_camber) = evaluate_feasibility_only(&stock_c5);
         assert!(
             ok_c5_camber,
-            "stock F1 C5 with camber shim at grip=1.4 must be feasible: {viols_c5_camber:?}"
+            "stock F1 C5 with camber shim at default grip must be feasible: {viols_c5_camber:?}"
         );
     }
 }

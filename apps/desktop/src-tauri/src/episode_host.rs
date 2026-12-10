@@ -799,7 +799,7 @@ mod tests {
                 {{ "id": "t2", "label": "T2", "vehicle": {{}}, "setup": {{ "torsionRateF": 1750, "torsionRateR": 2000 }} }},
                 {{ "id": "t3", "label": "T3", "vehicle": {{}}, "setup": {{ "torsionRateF": 2150, "torsionRateR": 2400 }} }}
               ],
-              "boundary": {{ "speedKph": 160, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true }},
+              "boundary": {{ "speedKph": 160, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.75, "speedHold": true }},
               "excitation": {{
                 "domain": "time_t",
                 "span": {span_s},
@@ -830,7 +830,7 @@ mod tests {
           "tracks": [
             { "id": "main", "label": "Main", "vehicle": {}, "setup": { "torsionRateF": 1650 } }
           ],
-          "boundary": { "speedKph": 200, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+          "boundary": { "speedKph": 200, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.75, "speedHold": true },
           "excitation": null,
           "stepHz": 500,
           "seed": 0
@@ -882,7 +882,7 @@ mod tests {
             { "id": "soft", "label": "Soft", "vehicle": {}, "setup": { "torsionRateF": 1100, "torsionRateR": 1300 } },
             { "id": "stiff", "label": "Stiff", "vehicle": {}, "setup": { "torsionRateF": 2200, "torsionRateR": 2400 } }
           ],
-          "boundary": { "speedKph": 160, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+          "boundary": { "speedKph": 160, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.75, "speedHold": true },
           "excitation": {
             "domain": "distance_x",
             "span": 30.0,
@@ -942,7 +942,7 @@ mod tests {
           "input": {
             "vehicle": {},
             "setup": {},
-            "boundary": { "speedKph": 200, "targetLatG": 1.5, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+            "boundary": { "speedKph": 200, "targetLatG": 1.5, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.75, "speedHold": true },
             "excitation": null
           },
           "parameterRanges": [
@@ -962,7 +962,7 @@ mod tests {
           "input": {
             "vehicle": {},
             "setup": {},
-            "boundary": { "speedKph": 200, "targetLatG": 9.5, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+            "boundary": { "speedKph": 200, "targetLatG": 9.5, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.75, "speedHold": true },
             "excitation": null
           },
           "parameterRanges": [
@@ -1005,7 +1005,7 @@ mod tests {
           "input": {
             "vehicle": {},
             "setup": { "torsionRateF": 1500, "torsionRateR": 1750 },
-            "boundary": { "speedKph": 140, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.4, "speedHold": true },
+            "boundary": { "speedKph": 140, "targetLatG": 0, "slopeDeg": 0, "bankDeg": 0, "surfaceGrip": 1.75, "speedHold": true },
             "excitation": {
               "domain": "time_t",
               "span": 0.6,

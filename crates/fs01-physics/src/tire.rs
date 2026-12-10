@@ -1,12 +1,13 @@
 use fs01_math::{scalar, Quat, Scalar};
 
-use crate::config::{TireCompound, MIN_SURFACE_GRIP, RAD};
+use crate::config::{TireCompound, DEFAULT_SURFACE_GRIP, MIN_SURFACE_GRIP, RAD};
 
-pub const TIRE_N_REF: Scalar = 2000.0;
+pub const TIRE_N_REF: Scalar = 3000.0;
+pub const TIRE_MU_MAX: Scalar = 2.80;
 pub const TIRE_WIDTH_REF: Scalar = 0.305;
 pub const TIRE_V_EPS: Scalar = 0.8;
 pub const TIRE_ROLL_MIN: Scalar = 0.5;
-pub const TIRE_MIN_LOAD_RATIO: Scalar = 0.15;
+pub const TIRE_MIN_LOAD_RATIO: Scalar = 0.25;
 pub const TIRE_K_GAMMA_LOSS: Scalar = 1.0;
 pub const TIRE_K_CY: Scalar = 0.16;
 pub const TIRE_K_GAMMA: Scalar = 0.10;
@@ -36,8 +37,8 @@ pub const fn compound_spec(compound: TireCompound) -> CompoundSpec {
     match compound {
         TireCompound::C1 => CompoundSpec {
             compound,
-            grip_scale: 0.88,
-            k_load: 0.11,
+            grip_scale: 0.94,
+            k_load: 0.08,
             cx: 18.0,
             cy: 17.0,
             relax_long: 0.28,
@@ -46,7 +47,7 @@ pub const fn compound_spec(compound: TireCompound) -> CompoundSpec {
         TireCompound::C3 => CompoundSpec {
             compound,
             grip_scale: 1.00,
-            k_load: 0.13,
+            k_load: 0.09,
             cx: 20.5,
             cy: 19.5,
             relax_long: 0.26,
@@ -54,8 +55,8 @@ pub const fn compound_spec(compound: TireCompound) -> CompoundSpec {
         },
         TireCompound::C5 => CompoundSpec {
             compound,
-            grip_scale: 1.14,
-            k_load: 0.15,
+            grip_scale: 1.07,
+            k_load: 0.10,
             cx: 23.0,
             cy: 22.0,
             relax_long: 0.24,
@@ -64,7 +65,7 @@ pub const fn compound_spec(compound: TireCompound) -> CompoundSpec {
         TireCompound::Inter => CompoundSpec {
             compound,
             grip_scale: 0.78,
-            k_load: 0.09,
+            k_load: 0.07,
             cx: 15.0,
             cy: 14.5,
             relax_long: 0.32,
@@ -133,7 +134,7 @@ impl Default for TireParams {
     fn default() -> Self {
         Self {
             normal_n: 0.0,
-            surface_grip: 1.4,
+            surface_grip: DEFAULT_SURFACE_GRIP,
             compound: TireCompound::C3,
             tire_width: TIRE_WIDTH_REF,
             v_patch_x: 0.0,
@@ -241,7 +242,7 @@ pub fn effective_mu(
     let mu_base = if surface_grip.is_finite() {
         scalar::js_max(MIN_SURFACE_GRIP, surface_grip)
     } else {
-        1.4
+        DEFAULT_SURFACE_GRIP
     };
     let width_ratio = if tire_width.is_finite() && tire_width > 0.1 {
         scalar::clamp(tire_width / TIRE_WIDTH_REF, 0.70, 1.65)
@@ -253,7 +254,7 @@ pub fn effective_mu(
     scalar::clamp(
         mu_base * spec.grip_scale * scalar::pow(n_ratio, -spec.k_load),
         MIN_SURFACE_GRIP,
-        2.80,
+        TIRE_MU_MAX,
     )
 }
 
@@ -402,7 +403,7 @@ pub fn evaluate_corner_into(params: &TireParams, out: &mut TireResult) {
     let surface_grip = if params.surface_grip.is_finite() {
         params.surface_grip
     } else {
-        1.4
+        DEFAULT_SURFACE_GRIP
     };
     let wheel_omega = if params.wheel_omega.is_finite() {
         params.wheel_omega

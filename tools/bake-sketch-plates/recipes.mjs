@@ -40,7 +40,7 @@ export function makeBaseInput() {
       targetLatG: 0,
       slopeDeg: 0,
       bankDeg: 0,
-      surfaceGrip: 1.4,
+      surfaceGrip: 1.75,
       speedHold: false,
     },
     excitation: null,

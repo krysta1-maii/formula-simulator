@@ -1,9 +1,11 @@
 use fs01_math::{scalar, Quat, Vec3};
 use fs01_physics::{
     aero::{config_from_input, evaluate as evaluate_aero},
-    config::{PhysicsInputV1, TireCompound},
+    config::{PhysicsInputV1, TireCompound, DEFAULT_SURFACE_GRIP},
+    feasibility::evaluate_feasibility_only,
     tire::{
-        evaluate_corner, peak_force, TireParams, TireStatus, COMPOUNDS, TIRE_V_EPS, TIRE_WIDTH_REF,
+        effective_mu, evaluate_corner, peak_force, TireParams, TireStatus, COMPOUNDS, TIRE_N_REF,
+        TIRE_V_EPS, TIRE_WIDTH_REF,
     },
 };
 
@@ -21,7 +23,7 @@ fn params_for_slip(compound: TireCompound, normal_n: f64, kappa: f64, sigma_y: f
     let v_lat = -sigma_y * scalar::js_max(v_long.abs(), 0.8);
     TireParams {
         normal_n,
-        surface_grip: 1.4,
+        surface_grip: DEFAULT_SURFACE_GRIP,
         compound,
         tire_width: TIRE_WIDTH_REF,
         v_patch_x: v_long,
@@ -188,14 +190,118 @@ fn grip_lift_lock_spin_slide_states_and_status_codes_are_directed() {
 #[test]
 fn all_compounds_keep_load_sensitivity_and_tire_width_reference() {
     for compound in COMPOUNDS {
-        let low = fs01_physics::tire::effective_mu(500.0, 1.4, compound, TIRE_WIDTH_REF);
-        let high = fs01_physics::tire::effective_mu(6000.0, 1.4, compound, TIRE_WIDTH_REF);
+        let low = effective_mu(500.0, DEFAULT_SURFACE_GRIP, compound, TIRE_WIDTH_REF);
+        let high = effective_mu(6000.0, DEFAULT_SURFACE_GRIP, compound, TIRE_WIDTH_REF);
         assert!(low > high, "{compound:?} must lose mu with load");
-        let reference = fs01_physics::tire::effective_mu(2000.0, 1.4, compound, 0.305);
-        let undefined_width = fs01_physics::tire::effective_mu(2000.0, 1.4, compound, f64::NAN);
+        let reference = effective_mu(TIRE_N_REF, DEFAULT_SURFACE_GRIP, compound, TIRE_WIDTH_REF);
+        let undefined_width = effective_mu(TIRE_N_REF, DEFAULT_SURFACE_GRIP, compound, f64::NAN);
         assert_eq!(reference.to_bits(), undefined_width.to_bits());
-        let wide = fs01_physics::tire::effective_mu(2000.0, 1.4, compound, 0.50);
+        let wide = effective_mu(TIRE_N_REF, DEFAULT_SURFACE_GRIP, compound, 0.50);
         assert!(wide > reference);
+    }
+}
+
+#[test]
+fn calibrated_compounds_match_f1_slick_grip_hierarchy_and_default_feasibility() {
+    for &normal_n in &[2000.0, TIRE_N_REF, 5000.0] {
+        let mu_inter = effective_mu(normal_n, DEFAULT_SURFACE_GRIP, TireCompound::Inter, TIRE_WIDTH_REF);
+        let mu_c1 = effective_mu(normal_n, DEFAULT_SURFACE_GRIP, TireCompound::C1, TIRE_WIDTH_REF);
+        let mu_c3 = effective_mu(normal_n, DEFAULT_SURFACE_GRIP, TireCompound::C3, TIRE_WIDTH_REF);
+        let mu_c5 = effective_mu(normal_n, DEFAULT_SURFACE_GRIP, TireCompound::C5, TIRE_WIDTH_REF);
+        assert!(
+            mu_inter < mu_c1 && mu_c1 < mu_c3 && mu_c3 < mu_c5,
+            "compound ordering broken at N={normal_n}: Inter={mu_inter}, C1={mu_c1}, C3={mu_c3}, C5={mu_c5}"
+        );
+        assert!(
+            (1.50..=1.80).contains(&mu_c1)
+                && (1.60..=1.90).contains(&mu_c3)
+                && (1.70..=2.05).contains(&mu_c5),
+            "slick effective_mu out of calibrated F1 range at N={normal_n}: C1={mu_c1}, C3={mu_c3}, C5={mu_c5}"
+        );
+        let ratio = mu_c5 / mu_c1;
+        assert!(
+            (1.12..=1.15).contains(&ratio),
+            "C5/C1 grip ratio out of range at N={normal_n}: {ratio}"
+        );
+    }
+
+    for compound in COMPOUNDS {
+        let mut input = PhysicsInputV1::f1_2026_default();
+        input.setup.tire_compound = compound;
+        input.boundary.surface_grip = DEFAULT_SURFACE_GRIP;
+        let (ok, violations) = evaluate_feasibility_only(&input);
+        assert!(
+            ok && violations.is_empty(),
+            "default F1 2026 setup must remain feasible for {compound:?} at default grip: {violations:?}"
+        );
+    }
+
+    let mut c5_headroom = PhysicsInputV1::f1_2026_default();
+    c5_headroom.setup.tire_compound = TireCompound::C5;
+    c5_headroom.boundary.surface_grip = 1.80;
+    let (ok_headroom, viol_headroom) = evaluate_feasibility_only(&c5_headroom);
+    assert!(
+        ok_headroom && viol_headroom.is_empty(),
+        "stock F1 2026 C5 must keep positive spragging headroom at surface_grip=1.80: {viol_headroom:?}"
+    );
+
+    let mut stiff_front = PhysicsInputV1::f1_2026_default();
+    stiff_front.setup.torsion_rate_f = 2180.0;
+    stiff_front.setup.damper_rate_f = 3300.0;
+    stiff_front.setup.arb_rate_f = 685.0;
+    stiff_front.setup.rod_length_delta_mm_f = 1.5;
+    stiff_front.setup.bump_stop_gap_f = 44.0;
+    stiff_front.setup.brake_bias = 58.5;
+
+    let mut high_df_street = PhysicsInputV1::f1_2026_default();
+    high_df_street.setup.aero_level = 95.0;
+    high_df_street.setup.aero_balance = 45.5;
+    high_df_street.setup.tire_compound = TireCompound::C5;
+    high_df_street.setup.torsion_rate_f = 1300.0;
+    high_df_street.setup.torsion_rate_r = 1570.0;
+    high_df_street.setup.arb_rate_f = 335.0;
+    high_df_street.setup.arb_rate_r = 453.0;
+    high_df_street.setup.rod_length_delta_mm_f = 1.0;
+    high_df_street.setup.rod_length_delta_mm_r = -1.5;
+
+    let mut soft_arb_wet = PhysicsInputV1::f1_2026_default();
+    soft_arb_wet.setup.tire_compound = TireCompound::Inter;
+    soft_arb_wet.setup.arb_rate_f = 180.0;
+    soft_arb_wet.setup.arb_rate_r = 210.0;
+    soft_arb_wet.setup.torsion_rate_f = 1165.0;
+    soft_arb_wet.setup.torsion_rate_r = 1385.0;
+    soft_arb_wet.setup.damper_rate_f = 2070.0;
+    soft_arb_wet.setup.damper_rate_r = 15100.0;
+    soft_arb_wet.setup.rod_length_delta_mm_f = 3.0;
+    soft_arb_wet.setup.rod_length_delta_mm_r = -3.5;
+    soft_arb_wet.setup.brake_bias = 53.5;
+    soft_arb_wet.setup.aero_level = 82.0;
+
+    let mut low_drag = PhysicsInputV1::f1_2026_default();
+    low_drag.vehicle.dry_mass = 760.0;
+    low_drag.vehicle.inertia_scale = 0.94;
+    low_drag.vehicle.aero_ref_cd_a = 0.95;
+    low_drag.setup.front_weight_pct = 46.2;
+    low_drag.setup.cg_height = 0.28;
+    low_drag.setup.torsion_rate_f = 1820.0;
+    low_drag.setup.torsion_rate_r = 2050.0;
+    low_drag.setup.aero_level = 35.0;
+    low_drag.setup.aero_balance = 43.0;
+    low_drag.setup.rod_length_delta_mm_f = -1.5;
+    low_drag.setup.rod_length_delta_mm_r = 0.2;
+
+    for (name, preset) in [
+        ("builtin-standard-2026", PhysicsInputV1::f1_2026_default()),
+        ("builtin-stiff-front-antidive", stiff_front),
+        ("builtin-high-df-street", high_df_street),
+        ("builtin-soft-arb-wet", soft_arb_wet),
+        ("builtin-low-drag-high-speed", low_drag),
+    ] {
+        let (ok, violations) = evaluate_feasibility_only(&preset);
+        assert!(
+            ok && violations.is_empty(),
+            "builtin preset {name} must be feasible at default grip: {violations:?}"
+        );
     }
 }
 

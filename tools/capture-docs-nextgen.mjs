@@ -292,7 +292,7 @@ async function main() {
           targetLatG: 0,
           slopeDeg: 0,
           bankDeg: 0,
-          surfaceGrip: 1.4,
+          surfaceGrip: 1.75,
           speedHold: false,
         });
         const settleDl = Date.now() + 15000;
@@ -335,7 +335,7 @@ async function main() {
       await resetDefaultView({ showLoads: true, showCG: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 8, bankDeg: 7, surfaceGrip: 1.4, speedHold: false });
+        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 8, bankDeg: 7, surfaceGrip: 1.75, speedHold: false });
         s.viewport.setVehicleSummaryOpen(true);
       })()`);
       await waitAndSeek(evaluate, 0.8);
@@ -346,7 +346,7 @@ async function main() {
       await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: true, showLoads: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 0, bankDeg: 6, surfaceGrip: 1.4, speedHold: false });
+        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 0, bankDeg: 6, surfaceGrip: 1.75, speedHold: false });
         s.viewport.setLayersPopoverOpen(true);
       })()`);
       await waitAndSeek(evaluate, 0.6);
@@ -369,7 +369,7 @@ async function main() {
       await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: false, showLoads: false });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 0, bankDeg: 7, surfaceGrip: 1.4, speedHold: false });
+        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 0, bankDeg: 7, surfaceGrip: 1.75, speedHold: false });
         s.camera.driveToAnchor('macroFrontInboard', { immediate: true });
         s.setupTabs.openTab('frontArb');
         s.setupTabs.activateTab('frontArb');
@@ -382,7 +382,7 @@ async function main() {
       await resetDefaultView({ opaqueBody: false, elasticLayer: true, linkageLayer: true, showLoads: false });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 0, bankDeg: 7, surfaceGrip: 1.4, speedHold: false });
+        s.excitationTabs.updateBoundary({ speedKph: 0, slopeDeg: 0, bankDeg: 7, surfaceGrip: 1.75, speedHold: false });
         s.camera.driveToAnchor('macroRearInboard', { immediate: true });
         s.setupTabs.openTab('rearArb');
         s.setupTabs.activateTab('rearArb');
@@ -428,7 +428,7 @@ async function main() {
         const s = window.__FS01_WORKSTATION__.store;
         s.setupTabs.updateSetupField('aeroLevel', 85);
         s.setupTabs.updateSetupField('aeroBalance', 45);
-        s.excitationTabs.updateBoundary({ speedKph: 260, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true });
+        s.excitationTabs.updateBoundary({ speedKph: 260, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.75, speedHold: true });
         s.setupTabs.openTab('aeroWings');
         s.setupTabs.activateTab('aeroWings');
       })()`);
@@ -440,7 +440,7 @@ async function main() {
       await resetDefaultView({ showLoads: true, showAeroFlow: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        s.excitationTabs.updateBoundary({ speedKph: 240, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true });
+        s.excitationTabs.updateBoundary({ speedKph: 240, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.75, speedHold: true });
         s.viewport.setGraphicsPanelOpen(true);
       })()`);
       await waitAndSeek(evaluate, 0.3);
@@ -525,7 +525,7 @@ async function main() {
       await resetDefaultView({ showLoads: true, showAeroCoP: true });
       await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
-        s.excitationTabs.updateBoundary({ speedKph: 260, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true });
+        s.excitationTabs.updateBoundary({ speedKph: 260, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.75, speedHold: true });
         const dl = Date.now() + 15000;
         while (Date.now() < dl && s.physics.status() === 'solving') {
           await new Promise((r) => setTimeout(r, 25));

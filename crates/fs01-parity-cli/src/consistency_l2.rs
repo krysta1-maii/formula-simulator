@@ -2156,6 +2156,7 @@ pub fn verify() -> L2ConsistencyReport {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use fs01_physics::config::DEFAULT_SURFACE_GRIP;
 
     #[test]
     fn modal_extractor_recovers_analytic_damped_sinusoid() {
@@ -2238,9 +2239,20 @@ mod tests {
         let cy_light = m3_effective_cy(1000.0, TireCompound::C3, 0.305);
         let cy_heavy = m3_effective_cy(4000.0, TireCompound::C3, 0.305);
         assert!(cy_light > cy_heavy);
-        let mu_zero = m3_effective_mu_with_camber(2000.0, 1.4, TireCompound::C3, 0.305, 0.0);
-        let mu_tilted =
-            m3_effective_mu_with_camber(2000.0, 1.4, TireCompound::C3, 0.305, (5.0 * DEG).sin());
+        let mu_zero = m3_effective_mu_with_camber(
+            TIRE_N_REF,
+            DEFAULT_SURFACE_GRIP,
+            TireCompound::C3,
+            TIRE_WIDTH_REF,
+            0.0,
+        );
+        let mu_tilted = m3_effective_mu_with_camber(
+            TIRE_N_REF,
+            DEFAULT_SURFACE_GRIP,
+            TireCompound::C3,
+            TIRE_WIDTH_REF,
+            (5.0 * DEG).sin(),
+        );
         assert!(mu_zero > mu_tilted);
     }
 
@@ -2276,6 +2288,13 @@ mod tests {
         assert!(max_finite(1.0, f64::NAN).is_nan());
         assert!(min_finite(-1.0, f64::NAN).is_nan());
         assert!(m3_effective_cy(f64::NAN, TireCompound::C3, 0.305).is_nan());
-        assert!(m3_effective_mu_with_camber(2000.0, 1.4, TireCompound::C3, 0.305, f64::NAN).is_nan());
+        assert!(m3_effective_mu_with_camber(
+            TIRE_N_REF,
+            DEFAULT_SURFACE_GRIP,
+            TireCompound::C3,
+            TIRE_WIDTH_REF,
+            f64::NAN
+        )
+        .is_nan());
     }
 }

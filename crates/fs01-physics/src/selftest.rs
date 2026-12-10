@@ -4,14 +4,14 @@ use alloc::vec;
 use fs01_math::{scalar, Scalar, Vec3};
 
 use crate::{
-    config::{BoundaryConditionV1, PhysicsInputV1, TireCompound, RAD},
+    config::{BoundaryConditionV1, PhysicsInputV1, TireCompound, DEFAULT_SURFACE_GRIP, RAD},
     curve::{
         CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1, ExcitationDomain,
         ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
     },
     dynamics::{euler_from_quat, Evaluation, ExternalImpulse, Sim, StepOverride, SIM_DT},
     static_solver::{run_self_tests, SelfTest},
-    tire::{self, TireStatus},
+    tire::{self, TireStatus, TIRE_N_REF},
     trim::{compute_trim, TrimInput},
 };
 
@@ -551,11 +551,11 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
 
     let width = clean_base.vehicle.tire_width_f;
     let compound = clean_base.setup.tire_compound;
-    let f_even = tire::peak_force(2000.0, 1.4, compound, width) * 2.0;
-    let f_transfer = tire::peak_force(3200.0, 1.4, compound, width)
-        + tire::peak_force(800.0, 1.4, compound, width);
-    let mu_flat = tire::effective_mu_with_camber(2000.0, 1.4, compound, width, 0.0);
-    let mu_camber = tire::effective_mu_with_camber(2000.0, 1.4, compound, width, 0.05);
+    let f_even = tire::peak_force(TIRE_N_REF, DEFAULT_SURFACE_GRIP, compound, width) * 2.0;
+    let f_transfer = tire::peak_force(TIRE_N_REF * 1.6, DEFAULT_SURFACE_GRIP, compound, width)
+        + tire::peak_force(TIRE_N_REF * 0.4, DEFAULT_SURFACE_GRIP, compound, width);
+    let mu_flat = tire::effective_mu_with_camber(TIRE_N_REF, DEFAULT_SURFACE_GRIP, compound, width, 0.0);
+    let mu_camber = tire::effective_mu_with_camber(TIRE_N_REF, DEFAULT_SURFACE_GRIP, compound, width, 0.05);
     let cy_light = tire::effective_cy(900.0, compound, width);
     let cy_heavy = tire::effective_cy(3400.0, compound, width);
     let camber_thrust_ok = mu_camber < mu_flat

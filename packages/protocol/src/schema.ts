@@ -405,7 +405,7 @@ export const DEFAULT_BOUNDARY_CONDITION_V1: Readonly<BoundaryConditionV1> = Obje
   targetLatG: 0,
   slopeDeg: 0,
   bankDeg: 0,
-  surfaceGrip: 1.4,
+  surfaceGrip: 1.75,
   speedHold: false,
 });
 

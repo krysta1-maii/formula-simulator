@@ -199,6 +199,7 @@ describe('PhysicsMachine: L1/L2/L3 3-layer pruning & real WASM multi-coupled fea
     raw.boundary.speedKph = 500;
     raw.boundary.slopeDeg = -25;
     raw.boundary.targetLatG = 9.0;
+    raw.boundary.surfaceGrip = 3.5;
     raw.excitation = {
       domain: 'time_t',
       span: 120,
@@ -221,9 +222,20 @@ describe('PhysicsMachine: L1/L2/L3 3-layer pruning & real WASM multi-coupled fea
     expect(clamped.setup.brakeBias).toBe(PRODUCT_ENVELOPE_B.setup.brakeBias[1]);
     expect(clamped.setup.torsionRateF).toBe(PRODUCT_ENVELOPE_B.setup.torsionRateF[1]);
     expect(clamped.setup.rodLengthDeltaMmF).toBe(PRODUCT_ENVELOPE_B.setup.rodLengthDeltaMmF[1]);
+    expect(PRODUCT_ENVELOPE_B.boundary.surfaceGrip).toEqual([0.2, 2.2]);
+    expect(PRODUCT_ENVELOPE_B.boundary.targetLatG).toEqual([-5.5, 5.5]);
     expect(clamped.boundary.speedKph).toBe(PRODUCT_ENVELOPE_B.boundary.speedKph[1]);
     expect(clamped.boundary.slopeDeg).toBe(PRODUCT_ENVELOPE_B.boundary.slopeDeg[0]);
-    expect(clamped.boundary.targetLatG).toBe(PRODUCT_ENVELOPE_B.boundary.targetLatG[1]);
+    expect(clamped.boundary.targetLatG).toBe(5.5);
+    expect(clamped.boundary.surfaceGrip).toBe(2.2);
+
+    const lowBoundaryRaw = createDefaultPhysicsInputV1();
+    lowBoundaryRaw.boundary.speedKph = 200;
+    lowBoundaryRaw.boundary.targetLatG = -9.0;
+    lowBoundaryRaw.boundary.surfaceGrip = 0.05;
+    const lowBoundaryClamped = clampToProductEnvelope(lowBoundaryRaw);
+    expect(lowBoundaryClamped.boundary.targetLatG).toBe(-5.5);
+    expect(lowBoundaryClamped.boundary.surfaceGrip).toBe(0.2);
     expect(clamped.excitation?.span).toBe(PRODUCT_ENVELOPE_B.excitation.maxTimeSpanS);
     expect(clamped.excitation?.driver?.steerDeg?.keyframes[1]?.x).toBe(60);
     expect(clamped.excitation?.driver?.steerDeg?.keyframes[1]?.y).toBe(

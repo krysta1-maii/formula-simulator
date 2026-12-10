@@ -5,6 +5,7 @@ import { EXCITATION_FUNCTIONS_V1_FIELDS, type ExcitationFunctionsV1 } from '../s
 import {
   AXLE_MECHANISM_SPEC_V1_FIELDS,
   BOUNDARY_CONDITION_V1_FIELDS,
+  DEFAULT_BOUNDARY_CONDITION_V1,
   DEFAULT_VEHICLE_SPEC_V1,
   F1_2026_DEFAULT_MECHANISM,
   INBOARD_CARTRIDGE_SPEC_V1_FIELDS,
@@ -121,6 +122,8 @@ describe('public protocol type coverage and first-principles derivation', () => 
 
     const input = createDefaultPhysicsInputV1();
     expect(input.excitation).toBeNull();
+    expect(DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip).toBe(1.75);
+    expect(input.boundary.surfaceGrip).toBe(1.75);
     expect(input.setup.torsionRateF).toBe(1453.9448099993863);
     expect(input.setup.torsionRateR).toBe(1732.251503009199);
     expect(input.setup.damperRateF).toBe(2412.1709361161275);
