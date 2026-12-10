@@ -1,4 +1,4 @@
-import { For, Show, createMemo, onCleanup, onMount } from 'solid-js';
+import { For, Index, Show, createMemo, onCleanup, onMount } from 'solid-js';
 import type {
   KeypointFlagSnapshot,
   OscilloscopeChannelGroupId,
@@ -170,17 +170,17 @@ function LanePlotView(props: LanePlotViewProps) {
             fallback={<span style={{ color: 'var(--text-muted)' }}>{groupDef().unit}</span>}
           >
             {(readout) => (
-              <For each={readout().traces.slice(0, 4)}>
+              <Index each={readout().traces.slice(0, 4)}>
                 {(tr) => (
                   <span class="ch-val">
-                    <span class="ch-dot" style={{ background: tr.color }} />
-                    <span>{tr.label}</span>
+                    <span class="ch-dot" style={{ background: tr().color }} />
+                    <span>{tr().label}</span>
                     <b style={{ color: 'var(--text-primary)' }}>
-                      {Number.isFinite(tr.value) ? tr.value.toFixed(1) : '—'}
+                      {Number.isFinite(tr().value) ? tr().value.toFixed(1) : '—'}
                     </b>
                   </span>
                 )}
-              </For>
+              </Index>
             )}
           </Show>
 
@@ -575,30 +575,34 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
             when={osc.keypoints().length > 0}
             fallback={<span class="osc-flags-empty mono">无关键事件旗标</span>}
           >
-            <For each={osc.keypoints()}>
-              {(flag) => {
-                const aligned = () => !isSuspended() && playback.isFlagAligned(flag.simTimeSec);
+            <Index each={osc.keypoints()}>
+              {(flagItem) => {
+                const aligned = () => {
+                  const flag = flagItem();
+                  return !isSuspended() && playback.isFlagAligned(flag.simTimeSec);
+                };
                 return (
                   <button
                     type="button"
                     class={aligned() ? 'osc-flag-pill active mono' : 'osc-flag-pill mono'}
-                    data-flag-id={flag.id}
-                    data-flag-kind={flag.kind}
+                    data-flag-id={flagItem().id}
+                    data-flag-kind={flagItem().kind}
                     data-aligned={aligned() ? 'true' : 'false'}
                     aria-pressed={aligned()}
                     disabled={isSuspended()}
-                    style={{ '--flag-accent': flag.color }}
-                    title={`${flag.detail}（点击纯时间定位并暂停于 t = ${flag.simTimeSec.toFixed(3)}s，不修改任何 3D 图层）`}
+                    style={{ '--flag-accent': flagItem().color }}
+                    title={`${flagItem().detail}（点击纯时间定位并暂停于 t = ${flagItem().simTimeSec.toFixed(3)}s，不修改任何 3D 图层）`}
                     onClick={() => {
+                      const flag = flagItem();
                       if (!isSuspended()) playback.seekAndPause(flag.simTimeSec);
                     }}
                   >
-                    <span class="osc-flag-dot" style={{ background: flag.color }} aria-hidden="true" />
-                    <span>{formatFlagPillText(flag)}</span>
+                    <span class="osc-flag-dot" style={{ background: flagItem().color }} aria-hidden="true" />
+                    <span>{formatFlagPillText(flagItem())}</span>
                   </button>
                 );
               }}
-            </For>
+            </Index>
           </Show>
         </div>
       </div>
@@ -761,25 +765,25 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
                 >
                   <Show when={osc.frictionState()} fallback={<span>四轮抓地监控就绪</span>}>
                     {(fs) => (
-                      <For each={fs().corners}>
+                      <Index each={fs().corners}>
                         {(c) => (
                           <span>
-                            {c.key}{' '}
+                            {c().key}{' '}
                             <b
                               style={{
                                 color:
-                                  c.state === 'LOCK' || c.state === 'SLIDE'
+                                  c().state === 'LOCK' || c().state === 'SLIDE'
                                     ? 'var(--crimson)'
-                                    : c.usage >= 0.85
+                                    : c().usage >= 0.85
                                       ? 'var(--amber)'
                                       : 'var(--text-primary)',
                               }}
                             >
-                              {Math.round(c.usage * 100)}%
+                              {Math.round(c().usage * 100)}%
                             </b>
                           </span>
                         )}
-                      </For>
+                      </Index>
                     )}
                   </Show>
                 </Show>

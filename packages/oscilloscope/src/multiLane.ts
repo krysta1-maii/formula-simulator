@@ -195,6 +195,25 @@ export interface OscilloscopeLaneSnapshot {
   readonly trackReadouts?: Readonly<Record<string, ChannelCursorReadout | null>>;
 }
 
+export interface GetLaneSnapshotsOptions {
+  readonly includeAnnotations?: boolean;
+  readonly includeTrackReadouts?: boolean;
+}
+
+const EMPTY_STATE_BANDS: KeypointAnnotationResult['stateBands'] = Object.freeze([]);
+const EMPTY_KEYPOINT_ANCHORS: KeypointAnnotationResult['anchors'] = Object.freeze([]);
+
+function emptyLaneAnnotations(channelGroupId: OscilloscopeChannelGroupId): KeypointAnnotationResult {
+  return {
+    channelGroupId,
+    stateBands: EMPTY_STATE_BANDS,
+    anchors: EMPTY_KEYPOINT_ANCHORS,
+    stepResponse: null,
+    departureDetected: false,
+    primaryDepartureKind: 'none',
+  };
+}
+
 export interface MultiLanePerfSummary {
   readonly laneCount: number;
   readonly mountedCount: number;
@@ -2852,13 +2871,17 @@ export class MultiLaneOscilloscope {
     });
   }
 
-  getLaneSnapshots(): readonly OscilloscopeLaneSnapshot[] {
-    const multiReadout = this.episodeMode ? this.getMultiTrackCursorReadout() : null;
+  getLaneSnapshots(options?: GetLaneSnapshotsOptions): readonly OscilloscopeLaneSnapshot[] {
+    const includeAnnotations = options?.includeAnnotations !== false;
+    const includeTrackReadouts = options?.includeTrackReadouts !== false;
+    const multiReadout = includeTrackReadouts && this.episodeMode
+      ? this.getMultiTrackCursorReadout()
+      : null;
     const cursorViewTime =
       this.seriesB && this.cursorIndex !== null && this.cursorIndex < this.seriesB.count
         ? this.getSeriesViewTime(this.seriesB, this.cursorIndex)
         : null;
-    const alignmentTimeSec = this.getCursorTimeSec();
+    const alignmentTimeSec = includeAnnotations ? this.getCursorTimeSec() : null;
     const seriesATrack = this.episodeMode && this.seriesA
       ? this.getActiveEpisodeTracks().find((t) => t.series === this.seriesA)
       : undefined;
@@ -2873,15 +2896,17 @@ export class MultiLaneOscilloscope {
             aligned: this.alignToExcitationTrigger,
           })
         : null;
-      const annotations = detectKeypointsAndBands(this.seriesB, {
-        channelGroupId: lane.channelGroup,
-        viewport: vp ?? undefined,
-        units: this.units,
-        aligned: this.alignToExcitationTrigger,
-        playbackPaused: this.playbackPaused,
-        cursorTimeSec: alignmentTimeSec,
-        suspended: this._suspended,
-      });
+      const annotations = includeAnnotations
+        ? detectKeypointsAndBands(this.seriesB, {
+            channelGroupId: lane.channelGroup,
+            viewport: vp ?? undefined,
+            units: this.units,
+            aligned: this.alignToExcitationTrigger,
+            playbackPaused: this.playbackPaused,
+            cursorTimeSec: alignmentTimeSec,
+            suspended: this._suspended,
+          })
+        : emptyLaneAnnotations(lane.channelGroup);
       let trackReadouts: Record<string, ChannelCursorReadout | null> | undefined;
       if (multiReadout) {
         trackReadouts = {};

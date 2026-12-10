@@ -1,4 +1,4 @@
-import { createSignal, type Accessor } from 'solid-js';
+import { batch, createSignal, untrack, type Accessor } from 'solid-js';
 import {
   EPISODE_BUNDLE_SAMPLE_HZ,
   ProtocolException,
@@ -86,6 +86,47 @@ export function adaptTimeViewport(
     followTail: vp.autoFollow,
     alignToExcitationTrigger,
   };
+}
+
+function visibleTraceKeysEqual(
+  a: readonly string[] | null | undefined,
+  b: readonly string[] | null | undefined,
+): boolean {
+  if (a === b) return true;
+  if (!a || !b || a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
+function laneConfigsEqual(
+  a: readonly OscilloscopeLaneSpec[],
+  b: readonly OscilloscopeLaneSpec[],
+): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    const la = a[i]!;
+    const lb = b[i]!;
+    if (
+      la.id !== lb.id
+      || la.channelGroup !== lb.channelGroup
+      || la.heightWeight !== lb.heightWeight
+      || !visibleTraceKeysEqual(la.visibleTraceKeys, lb.visibleTraceKeys)
+    ) {
+      return false;
+    }
+  }
+  return true;
+}
+
+function timeViewportsEqual(a: TimeViewportState, b: TimeViewportState): boolean {
+  return (
+    a.viewStartSec === b.viewStartSec
+    && a.viewWindowSec === b.viewWindowSec
+    && a.followTail === b.followTail
+    && a.alignToExcitationTrigger === b.alignToExcitationTrigger
+  );
 }
 
 export function adaptCaliperStats(stats: CaliperIntervalStats | null): CaliperIntervalStatsSnapshot | null {
@@ -261,6 +302,7 @@ export interface OscilloscopeBridge {
   getFrictionRenderer(): FrictionCirclesRenderer | null;
   getGgRenderer(): GgDiagramRenderer | null;
   syncSnapshots(): void;
+  syncCursorSnapshots(): void;
   disableDeltaModeIfEnabled(): void;
   bindEpisodeBundle(
     bundle: EpisodeBundleV2,
@@ -409,6 +451,12 @@ export function createOscilloscopeBridge(deps: OscilloscopeBridgeDeps): Oscillos
   const oscilloscope = new MultiLaneOscilloscope({
     ...(deps.initialLanes ? { initialLanes: deps.initialLanes } : {}),
     units: deps.initialUnits,
+    onViewportChange: (vp) => {
+      const nextViewport = adaptTimeViewport(vp, untrack(alignToTrigger));
+      if (!timeViewportsEqual(untrack(sharedViewport), nextViewport)) {
+        setSharedViewport(nextViewport);
+      }
+    },
     onCursorChange: (_sampleIndex, timeSec, source) => {
       if (
         (source === 'pointer' || source === 'drag' || source === 'keyboard')
@@ -444,84 +492,142 @@ export function createOscilloscopeBridge(deps: OscilloscopeBridgeDeps): Oscillos
     });
   };
 
+  const mapLaneSnapshots = (
+    snaps: ReturnType<MultiLaneOscilloscope['getLaneSnapshots']>,
+  ): OscilloscopeLaneSnapshot[] =>
+    snaps.map((s) => ({
+      id: s.id,
+      index: s.index,
+      channelGroup: s.channelGroup,
+      mounted: s.mounted,
+      suspended: s.suspended,
+      heightWeight: s.heightWeight,
+      cursorReadout: adaptCursorReadout(s.cursorReadout),
+      ...(s.focusTrackId !== undefined ? { focusTrackId: s.focusTrackId } : {}),
+    }));
+
+  const syncSharedViewportIfChanged = (): void => {
+    const nextViewport = adaptTimeViewport(oscilloscope.getSharedViewport(), alignToTrigger());
+    if (!timeViewportsEqual(sharedViewport(), nextViewport)) {
+      setSharedViewport(nextViewport);
+    }
+  };
+
   const syncSnapshots = (): void => {
-    const snaps = oscilloscope.getLaneSnapshots();
-    setLanes(oscilloscope.getLaneConfigs());
-    setLaneSnapshots(
-      snaps.map((s) => ({
-        id: s.id,
-        index: s.index,
-        channelGroup: s.channelGroup,
-        mounted: s.mounted,
-        suspended: s.suspended,
-        heightWeight: s.heightWeight,
-        cursorReadout: adaptCursorReadout(s.cursorReadout),
-        ...(s.focusTrackId !== undefined ? { focusTrackId: s.focusTrackId } : {}),
-      })),
-    );
-    setSharedViewport(adaptTimeViewport(oscilloscope.getSharedViewport(), alignToTrigger()));
-    const cr = oscilloscope.getCaliperRange();
-    setCaliperRangeSignal(cr ? { t1Sec: cr.t1, t2Sec: cr.t2 } : null);
-    const statsMap: Record<string, CaliperIntervalStatsSnapshot | null> = {};
-    for (const lane of snaps) {
-      statsMap[lane.id] = adaptCaliperStats(oscilloscope.getLaneCaliperStats(lane.id));
-    }
-    setCaliperStatsByLane(statsMap);
-    const oscDelta = oscilloscope.getDeltaModeConfig();
-    if (oscDelta.enabled !== deltaMode().enabled) {
-      setDeltaModeSignal({
-        enabled: oscDelta.enabled,
-        presetAIndex: oscDelta.presetAIndex,
-        presetBIndex: oscDelta.presetBIndex,
+    batch(() => {
+      const snaps = oscilloscope.getLaneSnapshots({
+        includeAnnotations: false,
+        includeTrackReadouts: false,
       });
-    }
-    const firstAnnotations = snaps[0]?.annotations;
-    const rawFlags: KeypointFlagSnapshot[] = firstAnnotations
-      ? firstAnnotations.anchors.map((a) => ({
-          id: a.id,
-          kind: a.kind,
-          priority: a.priority,
-          sampleIndex: a.sampleIndex,
-          timeSec: a.timeSec,
-          simTimeSec: a.simTimeSec,
-          value: a.value,
-          unit: a.unit,
-          symbol: a.symbol,
-          label: a.label,
-          detail: a.detail,
-          color: a.color,
-          departureKind: a.departureKind,
-          wheel: a.wheel,
-          active: playbackMachine.isFlagAligned(a.simTimeSec),
-        }))
-      : [];
-    const activeBundle = physicsMachine.bundle();
-    const focusedTrack = activeBundle
-      ? (activeBundle.tracks.find((t) => t.id === playbackMachine.focusTrackId()) ?? activeBundle.tracks[0] ?? null)
-      : null;
-    const sampleHz = activeBundle?.sampleHz ?? 100;
-    const diag = resolveTrackDepartureDiagnosis({
-      status: physicsMachine.status(),
-      focusedTrack,
-      sampleHz,
+      const nextLanes = oscilloscope.getLaneConfigs();
+      if (!laneConfigsEqual(lanes(), nextLanes)) {
+        setLanes(nextLanes);
+      }
+      setLaneSnapshots(mapLaneSnapshots(snaps));
+      syncSharedViewportIfChanged();
+      const cr = oscilloscope.getCaliperRange();
+      setCaliperRangeSignal(cr ? { t1Sec: cr.t1, t2Sec: cr.t2 } : null);
+      const statsMap: Record<string, CaliperIntervalStatsSnapshot | null> = {};
+      for (const lane of snaps) {
+        statsMap[lane.id] = adaptCaliperStats(oscilloscope.getLaneCaliperStats(lane.id));
+      }
+      setCaliperStatsByLane(statsMap);
+      const oscDelta = oscilloscope.getDeltaModeConfig();
+      if (oscDelta.enabled !== deltaMode().enabled) {
+        setDeltaModeSignal({
+          enabled: oscDelta.enabled,
+          presetAIndex: oscDelta.presetAIndex,
+          presetBIndex: oscDelta.presetBIndex,
+        });
+      }
+      const firstAnnotations = snaps[0] ? oscilloscope.getLaneAnnotations(snaps[0].id) : undefined;
+      const rawFlags: KeypointFlagSnapshot[] = firstAnnotations
+        ? firstAnnotations.anchors.map((a) => ({
+            id: a.id,
+            kind: a.kind,
+            priority: a.priority,
+            sampleIndex: a.sampleIndex,
+            timeSec: a.timeSec,
+            simTimeSec: a.simTimeSec,
+            value: a.value,
+            unit: a.unit,
+            symbol: a.symbol,
+            label: a.label,
+            detail: a.detail,
+            color: a.color,
+            departureKind: a.departureKind,
+            wheel: a.wheel,
+            active: playbackMachine.isFlagAligned(a.simTimeSec),
+          }))
+        : [];
+      const activeBundle = physicsMachine.bundle();
+      const focusedTrack = activeBundle
+        ? (activeBundle.tracks.find((t) => t.id === playbackMachine.focusTrackId()) ?? activeBundle.tracks[0] ?? null)
+        : null;
+      const sampleHz = activeBundle?.sampleHz ?? 100;
+      const diag = resolveTrackDepartureDiagnosis({
+        status: physicsMachine.status(),
+        focusedTrack,
+        sampleHz,
+      });
+      const oscTracks = oscilloscope.getEpisodeTracks();
+      const focusedOscTrack = oscTracks.find(
+        (t) => t.id === (focusedTrack?.id ?? playbackMachine.focusTrackId()),
+      ) ?? oscTracks[0] ?? null;
+      const excitationStartTimeS = focusedOscTrack
+        ? focusedOscTrack.series.getExcitationStartTime()
+        : 0;
+      setDepartureDiagnosis(diag);
+      const nextKeypoints = reconcileDepartureKeypoints(
+        rawFlags,
+        diag,
+        focusedTrack?.sampleCount ?? 0,
+        sampleHz,
+        {
+          alignToExcitationTrigger: alignToTrigger(),
+          excitationStartTimeS,
+          isFlagAligned: (simTime) => playbackMachine.isFlagAligned(simTime),
+        },
+      );
+      setKeypoints(nextKeypoints);
+      setFrictionState(
+        frictionRenderer ? (frictionRenderer.getStateSnapshot() as FrictionCirclesStateSnapshot) : null,
+      );
+      setGgSnapshot(adaptGgSnapshot(ggRenderer ? ggRenderer.getSnapshot() : null));
     });
-    const oscTracks = oscilloscope.getEpisodeTracks();
-    const focusedOscTrack = oscTracks.find(
-      (t) => t.id === (focusedTrack?.id ?? playbackMachine.focusTrackId()),
-    ) ?? oscTracks[0] ?? null;
-    const excitationStartTimeS = focusedOscTrack
-      ? focusedOscTrack.series.getExcitationStartTime()
-      : 0;
-    setDepartureDiagnosis(diag);
-    setKeypoints(
-      reconcileDepartureKeypoints(rawFlags, diag, focusedTrack?.sampleCount ?? 0, sampleHz, {
-        alignToExcitationTrigger: alignToTrigger(),
-        excitationStartTimeS,
-        isFlagAligned: (simTime) => playbackMachine.isFlagAligned(simTime),
-      }),
-    );
-    setFrictionState(frictionRenderer ? (frictionRenderer.getStateSnapshot() as FrictionCirclesStateSnapshot) : null);
-    setGgSnapshot(adaptGgSnapshot(ggRenderer ? ggRenderer.getSnapshot() : null));
+  };
+
+  const syncCursorSnapshots = (): void => {
+    batch(() => {
+      const snaps = oscilloscope.getLaneSnapshots({
+        includeAnnotations: false,
+        includeTrackReadouts: false,
+      });
+      setLaneSnapshots(mapLaneSnapshots(snaps));
+      syncSharedViewportIfChanged();
+      const currentKeypoints = untrack(keypoints);
+      if (currentKeypoints.length > 0) {
+        let activeChanged = false;
+        for (let i = 0; i < currentKeypoints.length; i += 1) {
+          const kp = currentKeypoints[i]!;
+          if (kp.active !== playbackMachine.isFlagAligned(kp.simTimeSec)) {
+            activeChanged = true;
+            break;
+          }
+        }
+        if (activeChanged) {
+          const nextKeypoints = currentKeypoints.map((kp) => {
+            const nextActive = playbackMachine.isFlagAligned(kp.simTimeSec);
+            return kp.active === nextActive ? kp : { ...kp, active: nextActive };
+          });
+          setKeypoints(nextKeypoints);
+        }
+      }
+      setFrictionState(
+        frictionRenderer ? (frictionRenderer.getStateSnapshot() as FrictionCirclesStateSnapshot) : null,
+      );
+      setGgSnapshot(adaptGgSnapshot(ggRenderer ? ggRenderer.getSnapshot() : null));
+    });
   };
 
   const controller: OscilloscopeStackController = {
@@ -787,6 +893,7 @@ export function createOscilloscopeBridge(deps: OscilloscopeBridgeDeps): Oscillos
     getFrictionRenderer: () => frictionRenderer,
     getGgRenderer: () => ggRenderer,
     syncSnapshots,
+    syncCursorSnapshots,
     disableDeltaModeIfEnabled,
 
     bindEpisodeBundle(bundle, opts) {
@@ -863,6 +970,7 @@ export function createOscilloscopeBridge(deps: OscilloscopeBridgeDeps): Oscillos
 
     setUnits(units: LoadUnit): void {
       oscilloscope.setUnits(units);
+      syncSnapshots();
     },
 
     renderAll(): void {

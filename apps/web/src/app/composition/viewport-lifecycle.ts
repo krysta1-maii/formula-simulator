@@ -194,6 +194,8 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   let lastRafMs = Number.NaN;
   let lastRigRenderMs = Number.NaN;
   let forceRigRender = true;
+  let rigRenderInFlight = false;
+  let rigRenderPending = false;
   let isAdvancingPlayback = false;
   let viewportMountStarted = false;
   let viewportBootError: string | null = null;
@@ -266,11 +268,16 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   const renderRigNow = (wallDtS: number, nowMs: number): void => {
     if (!renderer || isDisposed()) return;
     const targetInterval = computeFpsCapIntervalMs(displayPreferences().graphics.fpsCap);
-    if (!shouldRenderRigFrame(nowMs, lastRigRenderMs, targetInterval, forceRigRender)) {
+    if (!shouldRenderRigFrame(nowMs, lastRigRenderMs, targetInterval, forceRigRender || rigRenderPending)) {
+      return;
+    }
+    if (rigRenderInFlight) {
+      rigRenderPending = true;
       return;
     }
     lastRigRenderMs = nowMs;
     forceRigRender = false;
+    rigRenderPending = false;
     const bundle = physicsMachine.bundle();
     syncTrackGeometry(bundle, playbackMachine.focusTrackId());
     const hasFrame = sampleCurrentFrameIntoBuffers();
@@ -282,8 +289,30 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
           extension: evalExt,
         }
       : null;
-    renderer.renderFrame(frameArg, wallDtS);
-    setGraphicsTelemetry(renderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+    const activeRenderer = renderer;
+    const myGen = viewportMountGen;
+    const renderResult = activeRenderer.renderFrame(frameArg, wallDtS) as unknown;
+    if (
+      renderResult
+      && (typeof renderResult === 'object' || typeof renderResult === 'function')
+      && typeof (renderResult as PromiseLike<unknown>).then === 'function'
+    ) {
+      rigRenderInFlight = true;
+      Promise.resolve(renderResult)
+        .then(() => {
+          if (!isDisposed() && viewportMountGen === myGen && renderer === activeRenderer) {
+            setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+          }
+        })
+        .catch(() => {})
+        .finally(() => {
+          if (viewportMountGen === myGen) {
+            rigRenderInFlight = false;
+          }
+        });
+    } else if (!isDisposed() && viewportMountGen === myGen && renderer === activeRenderer) {
+      setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+    }
   };
 
   const stopRafLoop = (): void => {
@@ -358,6 +387,8 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
 
   const unmountViewport = (): void => {
     viewportMountGen += 1;
+    rigRenderInFlight = false;
+    rigRenderPending = false;
     stopRafLoop();
     detachViewportInputs?.();
     detachViewportInputs = null;

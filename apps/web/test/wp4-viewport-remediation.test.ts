@@ -506,4 +506,117 @@ describe('VIEW-03: FPS cap frame pacing & forced interactive/end-of-episode rend
     expect(store.overlays.overlays()).toEqual(overlaysBeforeJump);
     expect(mock.driveToAnchorSpy).not.toHaveBeenCalled();
   });
+
+  it('coalesces RAF ticks while async renderFrame() is in flight and handles rejections without unhandledRejection', async () => {
+    let nextRafId = 1;
+    const rafQueue = new Map<number, (nowMs: number) => void>();
+    vi.stubGlobal('requestAnimationFrame', (cb: (nowMs: number) => void) => {
+      const id = nextRafId++;
+      rafQueue.set(id, cb);
+      return id;
+    });
+    vi.stubGlobal('cancelAnimationFrame', (id: number) => {
+      rafQueue.delete(id);
+    });
+
+    const stepRaf = (nowMs: number) => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) {
+        cb(nowMs);
+      }
+    };
+
+    const mock = makeMockRenderer();
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const renderGates: Array<ReturnType<typeof createDeferred<void>>> = [];
+    mock.renderFrameSpy.mockImplementation(() => {
+      inFlight += 1;
+      maxInFlight = Math.max(maxInFlight, inFlight);
+      const gate = createDeferred<void>();
+      renderGates.push(gate);
+      return gate.promise.finally(() => {
+        inFlight -= 1;
+      });
+    });
+
+    const host: EpisodeSolverHost = {
+      backendKind: 'custom',
+      evaluateFeasibilitySync: () => ({ feasible: true, violations: [], slices: [], evalDurationMs: 0.1 }),
+      solve: async (req) => ({
+        episodeEpoch: req.episodeEpoch,
+        cancelled: false,
+        status: 'ready',
+        bundle: makeDynamicEpisodeBundle(req, 2.0),
+      }),
+      cancel: async (episodeEpoch) => ({ episodeEpoch, cancelled: true }),
+      decodeReplay: async () => {
+        throw new Error('unused');
+      },
+      dispose: async () => undefined,
+    };
+
+    const unhandled: unknown[] = [];
+    const onUnhandledRejection = (reason: unknown) => {
+      unhandled.push(reason);
+    };
+    process.on('unhandledRejection', onUnhandledRejection);
+
+    try {
+      const store = createWorkstationStore({
+        storage: new MemoryStorage(),
+        episodeSolver: host,
+        rendererFactory: async () => mock.engine,
+        autoStart: false,
+      });
+      activeStores.push(store);
+
+      await store.bootWorker();
+      store.viewport.updateGraphicsSettings({ fpsCap: '60' });
+      await store.viewport.mountViewport(createOffsetContainer(0, 0, 800, 500));
+
+      expect(mock.renderFrameSpy).toHaveBeenCalledTimes(1);
+      expect(inFlight).toBe(1);
+      expect(maxInFlight).toBe(1);
+
+      store.playback.play();
+      stepRaf(100);
+      stepRaf(116);
+      stepRaf(132);
+
+      expect(inFlight).toBe(1);
+      expect(maxInFlight).toBe(1);
+      expect(mock.renderFrameSpy).toHaveBeenCalledTimes(1);
+
+      renderGates[0]!.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(inFlight).toBe(0);
+
+      stepRaf(134);
+      expect(mock.renderFrameSpy).toHaveBeenCalledTimes(2);
+      expect(inFlight).toBe(1);
+      expect(maxInFlight).toBe(1);
+
+      renderGates[1]!.reject(new Error('Simulated WebGPU renderAsync failure'));
+      await new Promise((resolve) => setTimeout(resolve, 15));
+
+      expect(unhandled).toHaveLength(0);
+      expect(inFlight).toBe(0);
+
+      stepRaf(160);
+      expect(mock.renderFrameSpy).toHaveBeenCalledTimes(3);
+      expect(maxInFlight).toBe(1);
+
+      renderGates[2]!.resolve();
+      await new Promise((resolve) => setTimeout(resolve, 0));
+      expect(inFlight).toBe(0);
+      expect(unhandled).toHaveLength(0);
+    } finally {
+      process.off('unhandledRejection', onUnhandledRejection);
+      for (const gate of renderGates) {
+        gate.resolve();
+      }
+    }
+  });
 });

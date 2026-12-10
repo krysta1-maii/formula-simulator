@@ -348,10 +348,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   );
 
   overlaysStore.subscribe((nextOverlays) => viewportLifecycle.applySceneOverlays(nextOverlays));
-  playbackMachine.subscribe((pState) => {
+  playbackMachine.subscribe((pState, change) => {
     oscilloscopeBridge.syncPlaybackAndFocusTrack(pState);
     viewportLifecycle.syncPlaybackFrame(physicsMachine.bundle(), pState);
-    oscilloscopeBridge.syncSnapshots();
+    if (change === 'structural') {
+      oscilloscopeBridge.syncSnapshots();
+    } else {
+      oscilloscopeBridge.syncCursorSnapshots();
+    }
   });
   cameraMachine.subscribe(() => viewportLifecycle.markForceRender());
   physicsMachine.subscribe(() => {

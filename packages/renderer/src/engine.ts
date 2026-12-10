@@ -1984,7 +1984,7 @@ export class RendererEngine {
     const prevBackend = this.activeBackend;
     const hadPostProcessing = Boolean(this.postProcessing);
 
-    if (this.inFlightRender) {
+    while (this.inFlightRender) {
       await this.inFlightRender.catch(() => {});
       if (this.disposed) {
         throw new Error('RendererEngine is disposed');
@@ -2735,8 +2735,38 @@ export class RendererEngine {
       throw new Error('RendererEngine is disposed');
     }
 
-    await this.waitForBackendReady();
+    while (true) {
+      await this.waitForBackendReady();
+      if (!this.inFlightRender) {
+        break;
+      }
+      await this.inFlightRender.catch(() => {});
+      if (this.disposed) {
+        throw new Error('RendererEngine is disposed');
+      }
+    }
 
+    let releaseRender!: () => void;
+    const renderTurn = new Promise<void>((resolve) => {
+      releaseRender = resolve;
+    });
+    this.inFlightRender = renderTurn;
+
+    try {
+      return await this.executeRenderFrame(frame, wallDtS, options);
+    } finally {
+      if (this.inFlightRender === renderTurn) {
+        this.inFlightRender = null;
+      }
+      releaseRender();
+    }
+  }
+
+  private async executeRenderFrame(
+    frame: FrameView | FrameTelemetryInput | null,
+    wallDtS: number,
+    options?: RenderFrameOptions | null,
+  ): Promise<RenderFrameStats> {
     const renderOpts = options ?? undefined;
 
     if (this.contextLost || this.contextRecovering || !this.renderer) {
@@ -2974,29 +3004,18 @@ export class RendererEngine {
     if (this.disposed || this.contextLost || this.contextRecovering || !this.renderer) {
       return;
     }
-    const submit = async (): Promise<void> => {
-      if (this.postProcessing) {
-        await this.postProcessing.render(this.scene, this.cameraController.camera);
-      } else {
-        const releaseHook = installOrthoBackgroundHook(this.renderer);
-        try {
-          if (typeof this.renderer?.renderAsync === 'function') {
-            await this.renderer.renderAsync(this.scene, this.cameraController.camera);
-          } else if (typeof this.renderer?.render === 'function') {
-            this.renderer.render(this.scene, this.cameraController.camera);
-          }
-        } finally {
-          releaseHook();
+    if (this.postProcessing) {
+      await this.postProcessing.render(this.scene, this.cameraController.camera);
+    } else {
+      const releaseHook = installOrthoBackgroundHook(this.renderer);
+      try {
+        if (typeof this.renderer?.renderAsync === 'function') {
+          await this.renderer.renderAsync(this.scene, this.cameraController.camera);
+        } else if (typeof this.renderer?.render === 'function') {
+          this.renderer.render(this.scene, this.cameraController.camera);
         }
-      }
-    };
-    const task = submit();
-    this.inFlightRender = task;
-    try {
-      await task;
-    } finally {
-      if (this.inFlightRender === task) {
-        this.inFlightRender = null;
+      } finally {
+        releaseHook();
       }
     }
   }

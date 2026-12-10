@@ -1,4 +1,4 @@
-import { For, Show, createMemo, createSignal } from 'solid-js';
+import { For, Index, Show, createMemo, createSignal } from 'solid-js';
 import {
   PLAYBACK_RATES,
   asSimTimeSec,
@@ -859,16 +859,16 @@ export function TimelineTransportBar() {
               class="ttb-played-fill"
               style={{ width: `${cursorPct().toFixed(2)}%` }}
             />
-            <For each={keypointTicks()}>
+            <Index each={keypointTicks()}>
               {(tick) => (
                 <span
-                  class={tick.kind === 'departure' ? 'ttb-tick ttb-tick-departure' : 'ttb-tick'}
-                  data-tick-kind={tick.kind}
-                  style={{ left: `${tick.pct.toFixed(2)}%`, 'background-color': tick.color }}
-                  title={tick.label}
+                  class={tick().kind === 'departure' ? 'ttb-tick ttb-tick-departure' : 'ttb-tick'}
+                  data-tick-kind={tick().kind}
+                  style={{ left: `${tick().pct.toFixed(2)}%`, 'background-color': tick().color }}
+                  title={tick().label}
                 />
               )}
-            </For>
+            </Index>
           </div>
           <div
             class="ttb-thumb"

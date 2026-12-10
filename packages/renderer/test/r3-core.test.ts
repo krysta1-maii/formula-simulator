@@ -1948,6 +1948,98 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
 
     cam.dispose();
   });
+
+  it('serializes overlapping async renderFrame() calls so renderAsync never executes concurrently', async () => {
+    const [gzBytes, manifestRaw] = await Promise.all([
+      readFile(path.join(ASSETS_DIR, 'studio-env.bin')),
+      readFile(path.join(ASSETS_DIR, 'manifest.v1.json'), 'utf8'),
+    ]);
+    const parsedEnv = parseStudioEnvBinary(await decompressGzipBytes(gzBytes));
+    const envTex = createStudioEnvDataTexture(parsedEnv);
+    const manifest = JSON.parse(manifestRaw) as ManifestV1;
+
+    const fakeAssets: LoadedR2Assets = {
+      manifest,
+      manifestByNodeName: new Map(manifest.nodes.map((n) => [n.name, n])),
+      manifestByArtifactName: new Map(manifest.artifacts.map((a) => [a.name, a])),
+      atlasRegions: new Map(),
+      carGltf: { scene: new THREE.Group(), scenes: [], animations: [], asset: {} },
+      textures: {} as LoadedR2Assets['textures'],
+      studioEnv: { ...parsedEnv, texture: envTex },
+      dispose: vi.fn(),
+    };
+
+    let activeRenders = 0;
+    let maxConcurrent = 0;
+    let totalStarts = 0;
+    const renderResolvers: Array<() => void> = [];
+
+    const rendererFactory = {
+      create() {
+        return {
+          domElement: { parentNode: null },
+          backend: { isWebGPUBackend: true, isWebGLBackend: false },
+          shadowMap: { enabled: false },
+          info: { autoReset: true, render: { calls: 0, drawCalls: 4, triangles: 120 }, reset() {} },
+          init: async () => {},
+          setPixelRatio: () => {},
+          setSize: () => {},
+          renderAsync: async () => {
+            totalStarts += 1;
+            activeRenders += 1;
+            maxConcurrent = Math.max(maxConcurrent, activeRenders);
+            await new Promise<void>((resolve) => {
+              renderResolvers.push(resolve);
+            });
+            activeRenders -= 1;
+          },
+          dispose: () => {},
+        };
+      },
+    };
+
+    const container = { clientWidth: 1280, clientHeight: 720 } as unknown as HTMLElement;
+    const engine = await RendererEngine.create({
+      container,
+      renderBackend: 'webgl2',
+      assets: fakeAssets,
+      rendererFactory,
+      autoAssemble: false,
+    });
+
+    try {
+      const first = engine.renderFrame(null, 1 / 60);
+      const second = engine.renderFrame(null, 1 / 60);
+
+      await vi.waitFor(() => {
+        expect(totalStarts).toBeGreaterThanOrEqual(1);
+      });
+      await new Promise((resolve) => setTimeout(resolve, 10));
+
+      expect(activeRenders).toBe(1);
+      expect(maxConcurrent).toBe(1);
+      expect(totalStarts).toBe(1);
+
+      renderResolvers.shift()!();
+      await vi.waitFor(() => {
+        expect(totalStarts).toBe(2);
+      });
+      expect(maxConcurrent).toBe(1);
+
+      renderResolvers.shift()!();
+      await Promise.all([first, second]);
+
+      expect(activeRenders).toBe(0);
+      expect(maxConcurrent).toBe(1);
+      expect(totalStarts).toBe(2);
+    } finally {
+      while (renderResolvers.length > 0) {
+        renderResolvers.shift()!();
+      }
+      engine.dispose();
+      envTex.dispose();
+    }
+  });
 });
 
 const CORE_INDEX_BODY_QUAT = 8;

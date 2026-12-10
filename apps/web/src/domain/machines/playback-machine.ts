@@ -34,7 +34,12 @@ export interface BindEpisodeOptions {
   readonly autoPlay?: boolean;
 }
 
-export type PlaybackMachineListener = (state: PlaybackStateV1) => void;
+export type PlaybackChangeKind = 'cursor' | 'structural';
+
+export type PlaybackMachineListener = (
+  state: PlaybackStateV1,
+  change: PlaybackChangeKind,
+) => void;
 
 export interface PlaybackMachineOptions {
   readonly initialLoop?: boolean;
@@ -197,6 +202,14 @@ export function createPlaybackMachine(
       && isCursorPastFocusedTrackEnd() === nextPastEnd;
     if (same) return;
 
+    const change: PlaybackChangeKind =
+      prev.focusTrackId !== next.focusTrackId
+      || prev.suspended !== next.suspended
+      || prev.durationS !== next.durationS
+      || sampleCount() !== nextSampleCount
+        ? 'structural'
+        : 'cursor';
+
     const snapshot: PlaybackStateV1 = { ...next };
     batch(() => {
       setStateSignal(snapshot);
@@ -218,7 +231,7 @@ export function createPlaybackMachine(
     });
 
     for (const listener of listeners) {
-      listener(snapshot);
+      listener(snapshot, change);
     }
   };
 
