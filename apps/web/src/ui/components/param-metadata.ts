@@ -627,6 +627,7 @@ export interface SceneOverlayToggleMeta {
 
 export const SCENE_OVERLAY_TOGGLES: readonly SceneOverlayToggleMeta[] = Object.freeze([
   { id: 'opaqueBody', title: '不透明车身轮廓', desc: '关闭进入 X 光剖视，直接透视车内弹减与连杆机构' },
+  { id: 'opaqueWheels', title: '不透明车轮与刹车总成', desc: '关闭进入 X 光透视，透视轮胎、轮辋/轮毂与刹车盘卡钳，保留立柱与悬架杆系实体' },
   { id: 'elasticLayer', title: '弹性体应力着色', desc: '高亮扭杆、减振筒、防倾杆与缓冲限位块实时载荷' },
   { id: 'linkageLayer', title: '五杆与推拉杆轴力', desc: '按拉压轴力着色外侧导向杆系与推/拉杆' },
   { id: 'showLoads', title: '轮载法向矢量', desc: '显示四角法向力箭头与接地载荷分布' },

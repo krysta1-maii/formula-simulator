@@ -940,14 +940,10 @@ export interface UprightKitDims {
   readonly rotorCenterZ?: number | undefined;
 }
 
-export function buildUprightKitGeometry(
+function resolveUprightDims(
   sideZ: -1 | 1,
-  wheelLocalHardpoints: { lower: Vector3; upper: Vector3; push: Vector3; track: Vector3 },
-  tier: GeometryTier = 'standard',
   dims?: UprightKitDims,
-): BufferGeometry {
-  const hi = tier === 'highPoly';
-  const zSign = sideZ;
+): { readonly R: number; readonly rotorR: number; readonly width: number; readonly discZ: number } {
   const R =
     typeof dims?.wheelRadius === 'number' && Number.isFinite(dims.wheelRadius) && dims.wheelRadius > 0
       ? dims.wheelRadius
@@ -957,6 +953,22 @@ export function buildUprightKitGeometry(
     typeof dims?.tireWidth === 'number' && Number.isFinite(dims.tireWidth) && dims.tireWidth > 0
       ? dims.tireWidth
       : REF_WHEEL.halfWFront * 2;
+  const discZ =
+    typeof dims?.rotorCenterZ === 'number' && Number.isFinite(dims.rotorCenterZ)
+      ? dims.rotorCenterZ
+      : computeRotorCenterZ(sideZ, width);
+  return { R, rotorR, width, discZ };
+}
+
+export function buildUprightKitGeometry(
+  sideZ: -1 | 1,
+  wheelLocalHardpoints: { lower: Vector3; upper: Vector3; push: Vector3; track: Vector3 },
+  tier: GeometryTier = 'standard',
+  dims?: UprightKitDims,
+): BufferGeometry {
+  const hi = tier === 'highPoly';
+  const zSign = sideZ;
+  const { width } = resolveUprightDims(zSign, dims);
   const plateZ = -zSign * width * 0.1;
   const hardpoints = [
     wheelLocalHardpoints.lower,
@@ -991,12 +1003,20 @@ export function buildUprightKitGeometry(
     boss.translate(p.x, p.y, bossCenterZ);
     parts.push({ geometry: boss, color: 0x9ca7b3 });
   }
+  return mergeParts(parts, ['color'], true);
+}
+
+export function buildBrakeKitGeometry(
+  sideZ: -1 | 1,
+  tier: GeometryTier = 'standard',
+  dims?: UprightKitDims,
+): BufferGeometry {
+  const hi = tier === 'highPoly';
+  const zSign = sideZ;
+  const { R, rotorR, width, discZ } = resolveUprightDims(zSign, dims);
+  const parts: PartSpec[] = [];
   const calAng = -0.26 * Math.PI;
   const calSpan = 0.145 * Math.PI;
-  const discZ =
-    typeof dims?.rotorCenterZ === 'number' && Number.isFinite(dims.rotorCenterZ)
-      ? dims.rotorCenterZ
-      : computeRotorCenterZ(zSign, width);
   for (const off of [-0.66, 0, 0.66]) {
     const a = calAng + off * calSpan;
     const jaw = hi

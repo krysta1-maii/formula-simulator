@@ -57,6 +57,7 @@ export interface ForceVisualizationLayers {
 
 export interface RendererOverlayVisibility extends ForceVisualizationLayers {
   readonly opaqueBody: boolean;
+  readonly opaqueWheels: boolean;
   readonly showLabels: boolean;
   readonly showLoads: boolean;
   readonly showTireForces: boolean;
@@ -449,6 +450,8 @@ export interface CarAssemblyHandle {
   getForceLayers?(): ForceVisualizationLayers;
   setBodyOpaque?(opaque: boolean): void;
   getBodyOpaque?(): boolean;
+  setWheelsOpaque?(opaque: boolean): void;
+  getWheelsOpaque?(): boolean;
   getLinkageForces?(): readonly {
     readonly cornerIndex: 0 | 1 | 2 | 3;
     readonly axialForcesN: Float64Array;

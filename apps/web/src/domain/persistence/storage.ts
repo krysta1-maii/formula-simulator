@@ -276,7 +276,12 @@ export function loadPersistedSceneOverlays(
     };
   }
   try {
-    const validated = validateSceneOverlays(parsed.value.overlays, 'sceneOverlays');
+    const rawOverlays = parsed.value.overlays;
+    const normalizedOverlays =
+      isPlainRecord(rawOverlays) && !('opaqueWheels' in rawOverlays) && 'opaqueBody' in rawOverlays
+        ? { ...rawOverlays, opaqueWheels: createDefaultSceneOverlays().opaqueWheels }
+        : rawOverlays;
+    const validated = validateSceneOverlays(normalizedOverlays, 'sceneOverlays');
     return { value: { ...validated }, source: 'storage', warning: null };
   } catch (error) {
     return {

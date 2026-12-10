@@ -482,6 +482,7 @@ describe('VIEW-03: FPS cap frame pacing & forced interactive/end-of-episode rend
 
     const overlayKeys: Array<keyof SceneOverlaysV1> = [
       'opaqueBody',
+      'opaqueWheels',
       'elasticLayer',
       'linkageLayer',
       'showLabels',

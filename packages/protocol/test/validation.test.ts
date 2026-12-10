@@ -317,9 +317,13 @@ describe('L1 mathematical and structural well-posedness validation', () => {
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
 
-    expect(SCENE_OVERLAY_FIELDS).toHaveLength(9);
+    expect(SCENE_OVERLAY_FIELDS).toHaveLength(10);
     const overlays = createDefaultSceneOverlays();
+    expect(overlays.opaqueWheels).toBe(true);
     expect(validateSceneOverlays(overlays)).toEqual(DEFAULT_SCENE_OVERLAYS);
+    expect(() => validateSceneOverlays({ ...overlays, opaqueWheels: 'yes' })).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_CONFIG' }),
+    );
     expect(() => validateSceneOverlays({ ...overlays, cameraPreset: 'threeQuarter' })).toThrowError(
       expect.objectContaining({ code: 'E_BAD_CONFIG' }),
     );

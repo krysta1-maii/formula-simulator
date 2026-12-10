@@ -731,6 +731,7 @@ async function runAll() {
 
       const allFalse = makeSceneOverlays({
         opaqueBody: false,
+        opaqueWheels: false,
         elasticLayer: false,
         linkageLayer: false,
         showLabels: false,
@@ -742,6 +743,7 @@ async function runAll() {
       });
       const allTrue = makeSceneOverlays({
         opaqueBody: true,
+        opaqueWheels: true,
         elasticLayer: true,
         linkageLayer: true,
         showLabels: true,

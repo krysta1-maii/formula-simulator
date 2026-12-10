@@ -54,6 +54,7 @@ describe('v0.11.0 Clean-Cut persistence storage & JSON setup sheets', () => {
 
     const overlays = createDefaultSceneOverlays();
     overlays.opaqueBody = false;
+    overlays.opaqueWheels = false;
     overlays.elasticLayer = true;
     overlays.showLabels = true;
 
@@ -126,6 +127,17 @@ describe('v0.11.0 Clean-Cut persistence storage & JSON setup sheets', () => {
     expect(corrupt.state.physicsInput).toEqual(createDefaultPhysicsInputV1());
     expect(corrupt.state.sceneOverlays).toEqual(createDefaultSceneOverlays());
     expect(corrupt.state.displayPreferences).toEqual(createDefaultDisplayPreferences());
+
+    const legacyV4Overlays: Record<string, unknown> = { ...createDefaultSceneOverlays(), opaqueBody: false };
+    delete legacyV4Overlays.opaqueWheels;
+    store.setItem(
+      STORAGE_KEYS.sceneOverlays,
+      JSON.stringify({ schemaVersion: STORAGE_SCHEMA_VERSION, overlays: legacyV4Overlays }),
+    );
+    const upgraded = loadPersistedWorkstationState(store);
+    expect(upgraded.sources.sceneOverlays).toBe('storage');
+    expect(upgraded.state.sceneOverlays.opaqueBody).toBe(false);
+    expect(upgraded.state.sceneOverlays.opaqueWheels).toBe(true);
   });
 
   it('round-trips v4 JSON setup sheets, locks suspension geometry, clamps L2 envelope, and rejects prototype pollution', () => {

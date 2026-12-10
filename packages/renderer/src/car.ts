@@ -306,6 +306,8 @@ export interface CarAssembly extends CarAssemblyHandle {
   getTrackGeometry(): TrackGeometrySnapshot;
   setBodyOpaque(opaque: boolean): void;
   getBodyOpaque(): boolean;
+  setWheelsOpaque(opaque: boolean): void;
+  getWheelsOpaque(): boolean;
   getBuildStats(): CarBuildStats;
   getDrawCalls(): number;
 }
@@ -623,7 +625,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     trackGeometry: activeSnapshot,
     geometryTier,
   });
-  geometryBuilds += 15;
+  geometryBuilds += 16;
   bodyPivot.add(suspension.bodyGroup);
   root.add(suspension.roadGroup);
 
@@ -660,12 +662,14 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   let lockedSetup: Partial<TrackSetupRenderSnapshot> = { ...activeSnapshot.setup };
   const defaultView: CarOverlayView = {
     opaqueBody: true,
+    opaqueWheels: true,
     elasticLayer: false,
     linkageLayer: false,
     showTires: true,
     ...(options.initialView ?? {}),
   };
   let opaqueBody = defaultView.opaqueBody !== false;
+  let opaqueWheels = defaultView.opaqueWheels !== false;
   let forceLayers: ForceVisualizationLayers = {
     elasticLayer: Boolean(defaultView.elasticLayer),
     linkageLayer: Boolean(defaultView.linkageLayer),
@@ -690,6 +694,10 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     suspension.setBodyOpaque(opaqueBody);
   };
 
+  const syncWheelOpacity = (): void => {
+    suspension.setWheelsOpaque(opaqueWheels);
+  };
+
   const syncForceLayers = (): void => {
     suspension.setForceLayers(forceLayers);
   };
@@ -697,6 +705,9 @@ export function createCar(options: CreateCarOptions): CarAssembly {
   const applyViewInternal = (view: CarOverlayView): void => {
     if (typeof view.opaqueBody === 'boolean') {
       opaqueBody = view.opaqueBody;
+    }
+    if (typeof view.opaqueWheels === 'boolean') {
+      opaqueWheels = view.opaqueWheels;
     }
     if (typeof view.elasticLayer === 'boolean' || typeof view.linkageLayer === 'boolean') {
       forceLayers = {
@@ -709,6 +720,7 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     setXray(!opaqueBody);
     suspension.applyView({
       opaqueBody,
+      opaqueWheels,
       elasticLayer: forceLayers.elasticLayer,
       linkageLayer: forceLayers.linkageLayer,
       showTires: view.showTires !== false,
@@ -837,31 +849,41 @@ export function createCar(options: CreateCarOptions): CarAssembly {
     getBodyOpaque(): boolean {
       return opaqueBody;
     },
+    setWheelsOpaque(opaque: boolean): void {
+      opaqueWheels = Boolean(opaque);
+      syncWheelOpacity();
+    },
+    getWheelsOpaque(): boolean {
+      return opaqueWheels;
+    },
     getLinkageForces() {
       return suspension.getLinkageForces();
     },
     getDrawCallEstimate() {
       const saved = lastView;
       const prevOpaque = opaqueBody;
+      const prevOpaqueWheels = opaqueWheels;
       const prevLayers = { ...forceLayers };
       const wasTires = suspension.meshes.tyres.visible;
       forceLayers = { elasticLayer: false, linkageLayer: false };
-      applyViewInternal({ opaqueBody: true, showTires: true });
+      applyViewInternal({ opaqueBody: true, opaqueWheels: true, showTires: true });
       const normal = countVisibleDrawCalls(root);
-      applyViewInternal({ opaqueBody: false, showTires: true });
+      applyViewInternal({ opaqueBody: false, opaqueWheels: true, showTires: true });
       const xray = countVisibleDrawCalls(root);
       const breakdown: Record<string, number> = {};
-      applyViewInternal({ opaqueBody: false, showTires: true });
+      applyViewInternal({ opaqueBody: false, opaqueWheels: true, showTires: true });
       root.traverseVisible((o: any) => {
         if (o.isMesh) breakdown[`xray:${o.name}`] = 1;
       });
-      applyViewInternal({ opaqueBody: true, showTires: true });
+      applyViewInternal({ opaqueBody: true, opaqueWheels: true, showTires: true });
       root.traverseVisible((o: any) => {
         if (o.isMesh) breakdown[o.name] = 1;
       });
       opaqueBody = prevOpaque;
+      opaqueWheels = prevOpaqueWheels;
       forceLayers = prevLayers;
       syncBodyOpacity();
+      syncWheelOpacity();
       syncForceLayers();
       suspension.meshes.tyres.visible = wasTires;
       suspension.meshes.rims.visible = wasTires;

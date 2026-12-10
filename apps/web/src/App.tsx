@@ -191,6 +191,11 @@ export default function App(props: AppProps = {}) {
         const next = store.overlays.toggleOverlay('opaqueBody');
         store.showToast(next.opaqueBody ? '已恢复不透明车身轮廓' : '已开启 X 光车身透视');
         event.preventDefault();
+      } else if (lower === 'w') {
+        if (event.repeat) return;
+        const next = store.overlays.toggleOverlay('opaqueWheels');
+        store.showToast(next.opaqueWheels ? '已恢复不透明车轮与刹车' : '已开启 X 光车轮与刹车透视');
+        event.preventDefault();
       } else if (lower === 'r') {
         if (event.repeat) return;
         if (event.shiftKey) {

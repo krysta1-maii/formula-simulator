@@ -293,8 +293,8 @@ function createMockStore(opts: MockStoreOptions = {}) {
     resetToStart: vi.fn(),
     step: vi.fn(),
     setLoop: vi.fn((v: boolean) => setLoop(v)),
-    toggleOverlay: vi.fn(() => {
-      const next = { ...overlaysState(), opaqueBody: !overlaysState().opaqueBody };
+    toggleOverlay: vi.fn((key: keyof typeof DEFAULT_SCENE_OVERLAYS = 'opaqueBody') => {
+      const next = { ...overlaysState(), [key]: !overlaysState()[key] };
       setOverlaysState(next);
       return next;
     }),

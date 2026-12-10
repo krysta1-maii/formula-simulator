@@ -50,11 +50,13 @@ describe('v0.11.0 structural DOM, fixed-target capsules, & component anchor cont
       'store.playback.step(',
       'store.playback.setLoop(',
       "store.overlays.toggleOverlay('opaqueBody')",
+      "store.overlays.toggleOverlay('opaqueWheels')",
       'store.camera.driveToAnchor(',
       'STANDARD_CAMERA_ANCHOR_IDS',
       "event.key <= '6'",
       "lower === 'l'",
       "lower === 'x'",
+      "lower === 'w'",
     ]);
   });
 
@@ -146,7 +148,7 @@ describe('v0.11.0 structural DOM, fixed-target capsules, & component anchor cont
     expect(css).not.toMatch(/\.lamp-detail\s*\{[^}]*display\s*:\s*none/i);
   });
 
-  it('RigStagePane exposes 6 standard + 8 macro 3-state camera controls, [透视 / 正交] capsule, 9 independent overlays, suspended dimmed overlay, and zero frozenAtFlag', () => {
+  it('RigStagePane exposes 6 standard + 8 macro 3-state camera controls, [透视 / 正交] capsule, 10 independent overlays, suspended dimmed overlay, and zero frozenAtFlag', () => {
     expectAnchorsInFile('ui/components/RigStagePane.tsx', [
       'id="rigStagePane"',
       'class="rig-stage-canvas-area"',

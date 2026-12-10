@@ -1787,6 +1787,7 @@ export interface EpisodeTrackSpec {
 
 export interface ViewportOverlayVisibility {
   opaqueBody: boolean;
+  opaqueWheels: boolean;
   elasticLayer: boolean;
   linkageLayer: boolean;
   showLabels: boolean;
@@ -2602,6 +2603,7 @@ export interface PlaybackStateV1 {
 
 export interface SceneOverlaysV1 {
   opaqueBody: boolean;
+  opaqueWheels: boolean;
   elasticLayer: boolean;
   linkageLayer: boolean;
   showLabels: boolean;

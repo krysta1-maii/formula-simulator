@@ -165,6 +165,10 @@ describe('Stage 2C single-source 3D geometry & linkage remediation', () => {
       m.decompose(pos, q, scl);
       expect(q.angleTo(expectedUprightQuats[i]!)).toBeLessThan(1e-6);
 
+      susp.meshes.brakeKit.getMatrixAt(i, m);
+      m.decompose(pos, q, scl);
+      expect(q.angleTo(expectedUprightQuats[i]!)).toBeLessThan(1e-6);
+
       susp.meshes.tyres.getMatrixAt(i, m);
       m.decompose(pos, q, scl);
       expect(q.angleTo(expectedWheelQuats[i]!)).toBeLessThan(1e-6);
@@ -231,12 +235,18 @@ describe('Stage 2C single-source 3D geometry & linkage remediation', () => {
       const posAttr = kitGeo.getAttribute('position');
       const colAttr = kitGeo.getAttribute('color');
       const cornerAttr = kitGeo.getAttribute('aCorner');
+      const brakeKitGeo = susp.meshes.brakeKit.geometry;
+      const brakePosAttr = brakeKitGeo.getAttribute('position');
+      const brakeColAttr = brakeKitGeo.getAttribute('color');
+      const brakeCornerAttr = brakeKitGeo.getAttribute('aCorner');
 
       for (const cornerIdx of [2, 3] as const) {
         const c = snap.corners[cornerIdx]!;
         const kitMat = new Matrix4();
+        const brakeKitMat = new Matrix4();
         const rotorMat = new Matrix4();
         susp.meshes.kit.getMatrixAt(cornerIdx, kitMat);
+        susp.meshes.brakeKit.getMatrixAt(cornerIdx, brakeKitMat);
         susp.meshes.rotors.getMatrixAt(cornerIdx, rotorMat);
 
         const kp = new Vector3();
@@ -263,18 +273,26 @@ describe('Stage 2C single-source 3D geometry & linkage remediation', () => {
         const bossVerts: Vector3[] = [];
         const tmp = new Vector3();
 
-        for (let v = 0; v < posAttr.count; v += 1) {
-          if (Math.round(cornerAttr.getX(v)) !== cornerIdx) continue;
-          const r = colAttr.getX(v);
-          const g = colAttr.getY(v);
-          const b = colAttr.getZ(v);
-          tmp.set(posAttr.getX(v), posAttr.getY(v), posAttr.getZ(v)).applyMatrix4(kitMat);
+        for (let v = 0; v < brakePosAttr.count; v += 1) {
+          if (Math.round(brakeCornerAttr.getX(v)) !== cornerIdx) continue;
+          const r = brakeColAttr.getX(v);
+          const g = brakeColAttr.getY(v);
+          const b = brakeColAttr.getZ(v);
+          tmp.set(brakePosAttr.getX(v), brakePosAttr.getY(v), brakePosAttr.getZ(v)).applyMatrix4(brakeKitMat);
           const dCal = Math.hypot(r - caliperTarget.r, g - caliperTarget.g, b - caliperTarget.b);
           if (dCal < 0.05) {
             if (tmp.z < calMinZ) calMinZ = tmp.z;
             if (tmp.z > calMaxZ) calMaxZ = tmp.z;
             calCount += 1;
           }
+        }
+
+        for (let v = 0; v < posAttr.count; v += 1) {
+          if (Math.round(cornerAttr.getX(v)) !== cornerIdx) continue;
+          const r = colAttr.getX(v);
+          const g = colAttr.getY(v);
+          const b = colAttr.getZ(v);
+          tmp.set(posAttr.getX(v), posAttr.getY(v), posAttr.getZ(v)).applyMatrix4(kitMat);
           const dBoss = Math.hypot(r - bossTarget.r, g - bossTarget.g, b - bossTarget.b);
           if (dBoss < 0.05) {
             bossVerts.push(tmp.clone());
@@ -673,6 +691,7 @@ describe('Stage 2C single-source 3D geometry & linkage remediation', () => {
     assertInstancedMeshFinite(susp.meshes.rims, 'rims');
     assertInstancedMeshFinite(susp.meshes.rotors, 'rotors');
     assertInstancedMeshFinite(susp.meshes.kit, 'kit');
+    assertInstancedMeshFinite(susp.meshes.brakeKit, 'brakeKit');
     assertInstancedMeshFinite(susp.meshes.wishbones, 'wishbones');
     assertInstancedMeshFinite(susp.meshes.rods, 'rods');
     assertInstancedMeshFinite(susp.meshes.joints, 'joints');

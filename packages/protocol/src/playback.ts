@@ -69,6 +69,7 @@ export interface PlaybackStateV1 {
 
 export interface SceneOverlaysV1 {
   opaqueBody: boolean;
+  opaqueWheels: boolean;
   elasticLayer: boolean;
   linkageLayer: boolean;
   showLabels: boolean;
@@ -89,6 +90,7 @@ export interface DisplayPreferencesV1 {
 
 export const SCENE_OVERLAY_FIELDS = Object.freeze([
   'opaqueBody',
+  'opaqueWheels',
   'elasticLayer',
   'linkageLayer',
   'showLabels',
@@ -128,6 +130,7 @@ export const DEFAULT_PLAYBACK_STATE: Readonly<PlaybackStateV1> = Object.freeze(
 export function createDefaultSceneOverlays(): SceneOverlaysV1 {
   return {
     opaqueBody: true,
+    opaqueWheels: true,
     elasticLayer: false,
     linkageLayer: false,
     showLabels: false,

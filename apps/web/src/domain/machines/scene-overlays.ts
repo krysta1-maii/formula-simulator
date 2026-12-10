@@ -48,9 +48,17 @@ function loadInitialOverlays(
         const parsed: unknown = JSON.parse(raw);
         if (!hasForbiddenKeys(parsed) && typeof parsed === 'object' && parsed !== null && !Array.isArray(parsed)) {
           const envelope = parsed as Record<string, unknown>;
-          const candidate = envelope.schemaVersion === 4 && envelope.overlays !== undefined
+          const rawCandidate = envelope.schemaVersion === 4 && envelope.overlays !== undefined
             ? envelope.overlays
             : parsed;
+          const candidate =
+            typeof rawCandidate === 'object'
+            && rawCandidate !== null
+            && !Array.isArray(rawCandidate)
+            && !('opaqueWheels' in rawCandidate)
+            && 'opaqueBody' in rawCandidate
+              ? { ...(rawCandidate as Record<string, unknown>), opaqueWheels: base.opaqueWheels }
+              : rawCandidate;
           const validated = validateSceneOverlays(candidate, 'sceneOverlays');
           base = { ...validated };
         }

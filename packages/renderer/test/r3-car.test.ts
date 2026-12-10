@@ -440,6 +440,8 @@ describe('R3.1-3 ARB 4-bar kinematics, rear suspension/CV boots & dynamic torsio
       expect(Math.abs(m.determinant())).toBeGreaterThan(1e-4);
       car.suspension.meshes.kit.getMatrixAt(i, m);
       expect(Math.abs(m.determinant())).toBeGreaterThan(1e-4);
+      car.suspension.meshes.brakeKit.getMatrixAt(i, m);
+      expect(Math.abs(m.determinant())).toBeGreaterThan(1e-4);
       car.suspension.meshes.cvBoots.getMatrixAt(i, m);
       expect(Math.abs(m.determinant())).toBeGreaterThan(0.5);
     }

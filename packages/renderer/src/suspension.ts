@@ -1,11 +1,13 @@
 import {
   Color,
   DynamicDrawUsage,
+  FrontSide,
   Group,
   InstancedBufferAttribute,
   InstancedMesh,
   Matrix4,
   Mesh,
+  MeshBasicNodeMaterial,
   MeshStandardNodeMaterial,
   Quaternion,
   Vector3,
@@ -51,6 +53,7 @@ import {
 import type { ChassisDimsLike, ForceVisualizationLayers, LifecycleTrackerLike } from './types';
 import type { BodyDeformUniforms } from './shaders/bodyDeform';
 import { cloneNodeMaterialWithPbr } from './materials';
+import { isolateTransparentMrtNormal } from './postprocessing';
 import {
   LinkageForceSolver,
   encodeLinkageForceColor,
@@ -66,6 +69,7 @@ import {
   M,
   REF_WHEEL,
   TYRE_BAND,
+  buildBrakeKitGeometry,
   buildBushingKitGeometry,
   buildChamferedBoxGeometry,
   buildCncHexNutGeometry,
@@ -819,6 +823,7 @@ export interface SuspensionOptions {
 
 export interface SuspensionView {
   readonly opaqueBody?: boolean;
+  readonly opaqueWheels?: boolean;
   readonly showTires: boolean;
   readonly elasticLayer?: boolean;
   readonly linkageLayer?: boolean;
@@ -838,6 +843,7 @@ export interface SuspensionAssembly {
     readonly rims: InstancedMesh;
     readonly rotors: InstancedMesh;
     readonly kit: InstancedMesh;
+    readonly brakeKit: InstancedMesh;
     readonly wishbones: InstancedMesh;
     readonly rods: InstancedMesh;
     readonly joints: InstancedMesh;
@@ -858,6 +864,8 @@ export interface SuspensionAssembly {
   getForceLayers(): ForceVisualizationLayers;
   setBodyOpaque(opaque: boolean): void;
   getBodyOpaque(): boolean;
+  setWheelsOpaque(opaque: boolean): void;
+  getWheelsOpaque(): boolean;
   getLinkageForces(): readonly CornerLinkageForces[];
   setCompoundColor(hex: number): void;
   setTrackGeometry(snapshot: TrackGeometrySnapshot): void;
@@ -927,6 +935,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   let elasticLayer = false;
   let linkageLayer = false;
   let opaqueBody = true;
+  let opaqueWheels = true;
   const linkageSolver = new LinkageForceSolver();
   const linkageMixUniform = uniform(0.0);
 
@@ -1029,27 +1038,43 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   })();
 
   const cornerIdxArr = uniformArray([0, 1, 2, 3], 'float');
+  const buildCornerSelectPositionNode = () => {
+    const cornerAttr = attribute('aCorner', 'float');
+    return Fn(() => select(cornerAttr.sub(cornerIdxArr.element(instanceIndex)).abs().lessThan(0.5), positionLocal, vec3(0, 0, 0)))();
+  };
   const kitMaterial = (() => {
     const m = new MeshStandardNodeMaterial({ metalness: 0.45, roughness: 0.42, vertexColors: true });
-    const cornerAttr = attribute('aCorner', 'float');
-    m.positionNode = Fn(() => select(cornerAttr.sub(cornerIdxArr.element(instanceIndex)).abs().lessThan(0.5), positionLocal, vec3(0, 0, 0)))();
+    m.positionNode = buildCornerSelectPositionNode();
     if (envNode) m.envNode = envNode;
     return own(m, 'mat:kit');
   })();
 
-  const buildUprightMergedGeo = (
-    targetCorners: readonly CornerHardpoints[],
-    targetDims: CompiledChassisDimsV1,
-    tier: GeometryTier,
-  ): BufferGeometry => {
-    const cornerKitGeos = targetCorners.map((c) => {
-      const tireWidth = c.front ? targetDims.tireWidthF : targetDims.tireWidthR;
-      return buildUprightKitGeometry(c.zSign, c.wheelLocal, tier, {
-        wheelRadius: targetDims.wheelRadius,
-        tireWidth,
-        rotorCenterZ: computeRotorCenterZ(c.zSign, tireWidth),
-      });
+  const makeWheelXrayMaterial = (opacity: number, label: string, positionNode?: any): any => {
+    const m = new MeshBasicNodeMaterial({
+      color: 0x86b5ff,
+      transparent: true,
+      opacity,
+      depthWrite: false,
+      side: FrontSide,
+      toneMapped: false,
     });
+    if (positionNode) m.positionNode = positionNode;
+    isolateTransparentMrtNormal(m);
+    return own(m, `mat:xray:${label}`);
+  };
+  const tyreXrayMaterial = makeWheelXrayMaterial(
+    0.07,
+    'tyre',
+    (() => {
+      const band = attribute('aBand', 'float');
+      return Fn(() => select(band.lessThan(1.5), positionLocal, vec3(0, 0, 0)))();
+    })(),
+  );
+  const rimXrayMaterial = makeWheelXrayMaterial(0.08, 'rim');
+  const rotorXrayMaterial = makeWheelXrayMaterial(0.09, 'rotor');
+  const brakeKitXrayMaterial = makeWheelXrayMaterial(0.07, 'brake-kit', buildCornerSelectPositionNode());
+
+  const mergeCornerKitGeos = (cornerKitGeos: readonly BufferGeometry[]): BufferGeometry => {
     const merged = mergeParts(
       cornerKitGeos.map((g, idx) => ({
         geometry: g,
@@ -1062,6 +1087,38 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     for (const g of cornerKitGeos) g.dispose();
     return merged;
   };
+
+  const buildUprightMergedGeo = (
+    targetCorners: readonly CornerHardpoints[],
+    targetDims: CompiledChassisDimsV1,
+    tier: GeometryTier,
+  ): BufferGeometry =>
+    mergeCornerKitGeos(
+      targetCorners.map((c) => {
+        const tireWidth = c.front ? targetDims.tireWidthF : targetDims.tireWidthR;
+        return buildUprightKitGeometry(c.zSign, c.wheelLocal, tier, {
+          wheelRadius: targetDims.wheelRadius,
+          tireWidth,
+          rotorCenterZ: computeRotorCenterZ(c.zSign, tireWidth),
+        });
+      }),
+    );
+
+  const buildBrakeMergedGeo = (
+    targetCorners: readonly CornerHardpoints[],
+    targetDims: CompiledChassisDimsV1,
+    tier: GeometryTier,
+  ): BufferGeometry =>
+    mergeCornerKitGeos(
+      targetCorners.map((c) => {
+        const tireWidth = c.front ? targetDims.tireWidthF : targetDims.tireWidthR;
+        return buildBrakeKitGeometry(c.zSign, tier, {
+          wheelRadius: targetDims.wheelRadius,
+          tireWidth,
+          rotorCenterZ: computeRotorCenterZ(c.zSign, tireWidth),
+        });
+      }),
+    );
   const buildDialGeo = (tier: GeometryTier): BufferGeometry => {
     const g = new CircleGeometry(1, tier === 'highPoly' ? 64 : 28);
     const t = g.getAttribute('uv');
@@ -1082,6 +1139,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   let rimGeo = own(buildRimKitGeometry(geometryTier), 'geo:rim');
   let rotorGeo = own(buildRotorGeometry(geometryTier), 'geo:rotor');
   let kitGeo = own(buildUprightMergedGeo(corners, activeSnapshot.dims, geometryTier), 'geo:upright-kit');
+  let brakeKitGeo = own(buildBrakeMergedGeo(corners, activeSnapshot.dims, geometryTier), 'geo:brake-kit');
   let cylGeo = own(buildUnitCylinder(rodSegsForTier(geometryTier)), 'geo:unit-cylinder');
   let wishboneCylGeo = own(buildUnitCylinder(rodSegsForTier(geometryTier)), 'geo:wishbone-cylinder');
   wishboneCylGeo.setAttribute('aForceRgba', wishboneForceAttr);
@@ -1147,6 +1205,15 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   const rims = makeInstanced(rimGeo, rimMaterial, 4, 'wheel-rims');
   const rotors = makeInstanced(rotorGeo, matRotor, 4, 'wheel-brake-rotors');
   const kit = makeInstanced(kitGeo, kitMaterial, 4, 'wheel-upright-kit');
+  const brakeKit = makeInstanced(brakeKitGeo, kitMaterial, 4, 'wheel-brake-kit');
+  tyres.userData.originalMaterial = tyreMaterial;
+  tyres.userData.xrayMaterial = tyreXrayMaterial;
+  rims.userData.originalMaterial = rimMaterial;
+  rims.userData.xrayMaterial = rimXrayMaterial;
+  rotors.userData.originalMaterial = matRotor;
+  rotors.userData.xrayMaterial = rotorXrayMaterial;
+  brakeKit.userData.originalMaterial = kitMaterial;
+  brakeKit.userData.xrayMaterial = brakeKitXrayMaterial;
   const wishbones = makeInstanced(wishboneCylGeo, wishboneMaterial, 16, 'susp-wishbones');
   const rods = makeInstanced(rodCylGeo, rodMaterial, 10, 'susp-rods');
   const joints = makeInstanced(sphereGeo, matTitanium, 52, 'susp-joints');
@@ -1177,8 +1244,8 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   for (let i = 29; i < 37; i += 1) cylColor(i, 0x9ca7b3);
   (cylinders.instanceColor as InstancedBufferAttribute).needsUpdate = true;
 
-  const wheelMeshes = [tyres, rims, rotors, kit];
-  const roadMeshes = [tyres, rims, rotors, kit, wishbones, rods, joints, bushings, cvBoots];
+  const wheelMeshes = [tyres, rims, rotors, kit, brakeKit];
+  const roadMeshes = [tyres, rims, rotors, kit, brakeKit, wishbones, rods, joints, bushings, cvBoots];
   for (const mesh of roadMeshes) roadGroup.add(mesh);
   internalRoad.add(cylinders);
   internalGroup.add(internalKit, dials, barsMesh);
@@ -1424,6 +1491,18 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     (cylinders.instanceColor as InstancedBufferAttribute).needsUpdate = true;
   };
 
+  const syncWheelOpacityState = (): void => {
+    const fadeWheels = !opaqueWheels;
+    tyres.material = fadeWheels ? tyreXrayMaterial : tyreMaterial;
+    rims.material = fadeWheels ? rimXrayMaterial : rimMaterial;
+    rotors.material = fadeWheels ? rotorXrayMaterial : matRotor;
+    brakeKit.material = fadeWheels ? brakeKitXrayMaterial : kitMaterial;
+    rotors.renderOrder = fadeWheels ? 4 : 0;
+    brakeKit.renderOrder = fadeWheels ? 5 : 0;
+    rims.renderOrder = fadeWheels ? 6 : 0;
+    tyres.renderOrder = fadeWheels ? 7 : 0;
+  };
+
   const syncLayerMaterialState = (): void => {
     const showInternal = elasticLayer || !opaqueBody;
     internalGroup.visible = showInternal;
@@ -1525,6 +1604,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       rotors.setMatrixAt(i, mat);
       mat.compose(wheelP, uprightQ, unitScale);
       kit.setMatrixAt(i, mat);
+      brakeKit.setMatrixAt(i, mat);
 
       const rawRocker = core[frameOffsets.rocker + i];
       const rAngle = Number.isFinite(rawRocker) ? rawRocker! : c.rocker.baseAngle;
@@ -1747,6 +1827,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     rims.instanceMatrix.needsUpdate = true;
     rotors.instanceMatrix.needsUpdate = true;
     kit.instanceMatrix.needsUpdate = true;
+    brakeKit.instanceMatrix.needsUpdate = true;
     wishbones.instanceMatrix.needsUpdate = true;
     rods.instanceMatrix.needsUpdate = true;
     joints.instanceMatrix.needsUpdate = true;
@@ -1831,6 +1912,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     }
     if (uprightChanged) {
       kitGeo = swapGeo(kit, kitGeo, buildUprightMergedGeo(corners, activeSnapshot.dims, geometryTier), 'geo:upright-kit');
+      brakeKitGeo = swapGeo(brakeKit, brakeKitGeo, buildBrakeMergedGeo(corners, activeSnapshot.dims, geometryTier), 'geo:brake-kit');
       builtUprightSnapshot = cloneTrackGeometrySnapshot(cloned);
     }
 
@@ -1851,6 +1933,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
   writeBodyStatic();
   applyStaticPose();
   syncLayerMaterialState();
+  syncWheelOpacityState();
 
   const getInternalSamplePoints = (
     target?: SuspensionQueryTarget,
@@ -2128,6 +2211,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       rims,
       rotors,
       kit,
+      brakeKit,
       wishbones,
       rods,
       joints,
@@ -2154,6 +2238,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       rimGeo = swapGeo(rims, rimGeo, buildRimKitGeometry(nextTier), 'geo:rim');
       rotorGeo = swapGeo(rotors, rotorGeo, buildRotorGeometry(nextTier), 'geo:rotor');
       kitGeo = swapGeo(kit, kitGeo, buildUprightMergedGeo(corners, activeSnapshot.dims, nextTier), 'geo:upright-kit');
+      brakeKitGeo = swapGeo(brakeKit, brakeKitGeo, buildBrakeMergedGeo(corners, activeSnapshot.dims, nextTier), 'geo:brake-kit');
       cylGeo = swapGeo(cylinders, cylGeo, buildUnitCylinder(segs), 'geo:unit-cylinder');
 
       const nextWishCyl = buildUnitCylinder(segs);
@@ -2210,6 +2295,13 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
     getBodyOpaque(): boolean {
       return opaqueBody;
     },
+    setWheelsOpaque(opaque: boolean): void {
+      opaqueWheels = Boolean(opaque);
+      syncWheelOpacityState();
+    },
+    getWheelsOpaque(): boolean {
+      return opaqueWheels;
+    },
     getLinkageForces(): readonly CornerLinkageForces[] {
       return linkageSolver.results;
     },
@@ -2229,6 +2321,9 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
       if (typeof view.opaqueBody === 'boolean') {
         opaqueBody = view.opaqueBody;
       }
+      if (typeof view.opaqueWheels === 'boolean') {
+        opaqueWheels = view.opaqueWheels;
+      }
       if (typeof view.elasticLayer === 'boolean') {
         elasticLayer = view.elasticLayer;
       }
@@ -2236,6 +2331,7 @@ export function createSuspensionAssembly(opts: SuspensionOptions): SuspensionAss
         linkageLayer = view.linkageLayer;
       }
       syncLayerMaterialState();
+      syncWheelOpacityState();
       tyres.visible = view.showTires;
       rims.visible = view.showTires;
     },

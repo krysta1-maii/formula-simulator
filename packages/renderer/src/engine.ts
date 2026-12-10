@@ -2339,6 +2339,10 @@ export class RendererEngine {
     this.sceneOverlays = {
       opaqueBody:
         patch.opaqueBody !== undefined ? Boolean(patch.opaqueBody) : this.sceneOverlays.opaqueBody,
+      opaqueWheels:
+        patch.opaqueWheels !== undefined
+          ? Boolean(patch.opaqueWheels)
+          : this.sceneOverlays.opaqueWheels,
       elasticLayer:
         patch.elasticLayer !== undefined
           ? Boolean(patch.elasticLayer)
@@ -2442,6 +2446,16 @@ export class RendererEngine {
 
   getBodyOpaque(): boolean {
     return this.sceneOverlays.opaqueBody;
+  }
+
+  setWheelsOpaque(opaque: boolean): boolean {
+    if (this.disposed) return this.sceneOverlays.opaqueWheels;
+    this.setSceneOverlays({ opaqueWheels: Boolean(opaque) });
+    return this.sceneOverlays.opaqueWheels;
+  }
+
+  getWheelsOpaque(): boolean {
+    return this.sceneOverlays.opaqueWheels;
   }
 
   getLinkageForces() {
@@ -2630,6 +2644,7 @@ export class RendererEngine {
     };
     this.car?.applyView(carView);
     this.car?.setBodyOpaque?.(this.sceneOverlays.opaqueBody);
+    this.car?.setWheelsOpaque?.(this.sceneOverlays.opaqueWheels);
     this.car?.setForceLayers?.({
       elasticLayer: this.sceneOverlays.elasticLayer,
       linkageLayer: this.sceneOverlays.linkageLayer,

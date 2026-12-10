@@ -420,8 +420,11 @@ describe('v0.11.0 WorkstationStore lightweight contract', () => {
 
     const poseBeforeOverlay = store.camera.poseSnapshot();
     expect(store.overlays.overlays().opaqueBody).toBe(true);
+    expect(store.overlays.overlays().opaqueWheels).toBe(true);
     store.overlays.setOverlay('opaqueBody', false);
+    store.overlays.setOverlay('opaqueWheels', false);
     expect(store.overlays.overlays().opaqueBody).toBe(false);
+    expect(store.overlays.overlays().opaqueWheels).toBe(false);
     expect(store.camera.poseSnapshot()).toEqual(poseBeforeOverlay);
 
     const overlaysBeforeSeek = store.overlays.overlays();

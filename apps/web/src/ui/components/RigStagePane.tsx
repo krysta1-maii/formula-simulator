@@ -77,6 +77,13 @@ const OVERLAY_ROWS: readonly OverlayRowSpec[] = Object.freeze([
     swatchBorder: (on) => (on ? 'var(--border-strong)' : '#60A8FF'),
   },
   {
+    key: 'opaqueWheels',
+    label: '渲染不透明车轮与刹车 (关=X光透视)',
+    title: '取消勾选即切换轮胎、轮辋/轮毂与刹车系统为 X 光半透明透视（快捷键 W），保留立柱本体与悬架连杆实体，仅改变图层绝不移动镜头',
+    swatchBg: (on) => (on ? '#4A515D' : 'rgba(96, 168, 255, 0.35)'),
+    swatchBorder: (on) => (on ? 'var(--border-strong)' : '#60A8FF'),
+  },
+  {
     key: 'elasticLayer',
     label: '① 弹性与阻尼储能件层 (扭杆/ARB)',
     swatchBg: () => 'var(--amber)',
@@ -403,7 +410,7 @@ export function RigStagePane() {
         <Show when={viewport.layersPopoverOpen()}>
           <div id="layersPopover" class="rig-popover layers-pop" role="region" aria-label="图层与空间标注控制">
             <div class="pop-head">
-              <span class="pop-head-title">图层、车身透视与空间标注</span>
+              <span class="pop-head-title">图层、透视与空间标注</span>
               <button
                 type="button"
                 class="pop-close"

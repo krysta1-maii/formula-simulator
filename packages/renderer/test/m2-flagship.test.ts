@@ -881,6 +881,7 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     });
     expect(vis).toEqual({
       opaqueBody: true,
+      opaqueWheels: true,
       showLabels: true,
       showLoads: false,
       showTireForces: true,
@@ -1212,6 +1213,81 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
     expect(car.getBodyOpaque()).toBe(false);
     expect(shellPaint.material).toBe(shellPaint.userData.xrayMaterial);
     expect(car.getForceLayers()).toEqual({ elasticLayer: true, linkageLayer: false });
+
+    engine.dispose();
+    assets.dispose();
+    expect(engine.lifecycle.getStats().leakCount).toBe(0);
+  });
+
+  it('opaqueWheels X-ray fades tyres, rims, rotors, and brakeKit while preserving opaque upright carrier and orthogonality with opaqueBody', async () => {
+    const assets = await loadRealAssetsForTests();
+    const mockRenderer = createMockWebGpuRenderer({
+      isWebGPURenderer: true,
+      maxTextureDimension2D: 8192,
+    });
+
+    const defaultSnap = createDefaultTrackGeometrySnapshot();
+    const engine = await createRendererEngine({
+      container: { clientWidth: 1280, clientHeight: 720, appendChild() {}, removeChild() {} } as any,
+      width: 1280,
+      height: 720,
+      devicePixelRatio: 1.0,
+      assets,
+      renderBackend: 'webgpu',
+      rendererFactory: { create: () => mockRenderer },
+      initialTrackGeometry: defaultSnap,
+    });
+
+    const car = engine.getCar() as any;
+    const { tyres, rims, rotors, brakeKit, kit, wishbones, rods } = car.suspension.meshes;
+    const { shellPaint } = car.bodyMeshes;
+
+    expect(engine.getOverlayVisibility().opaqueWheels).toBe(true);
+    expect(engine.getWheelsOpaque()).toBe(true);
+    expect(car.getWheelsOpaque()).toBe(true);
+    expect(tyres.material).toBe(tyres.userData.originalMaterial);
+    expect(rims.material).toBe(rims.userData.originalMaterial);
+    expect(rotors.material).toBe(rotors.userData.originalMaterial);
+    expect(brakeKit.material).toBe(brakeKit.userData.originalMaterial);
+    expect(kit.material.transparent).toBe(false);
+
+    const wheelXray = engine.setSceneOverlays({ opaqueWheels: false });
+    expect(wheelXray.opaqueWheels).toBe(false);
+    expect(wheelXray.opaqueBody).toBe(true);
+    expect(engine.getWheelsOpaque()).toBe(false);
+    expect(car.getWheelsOpaque()).toBe(false);
+    expect(shellPaint.material).toBe(shellPaint.userData.originalMaterial);
+
+    for (const [mesh, expectedOrder] of [
+      [rotors, 4],
+      [brakeKit, 5],
+      [rims, 6],
+      [tyres, 7],
+    ] as const) {
+      expect(mesh.material).toBe(mesh.userData.xrayMaterial);
+      expect(mesh.material.transparent).toBe(true);
+      expect(mesh.material.depthWrite).toBe(false);
+      expect(mesh.material.userData?.fs01IsolateMrtNormal).toBe(true);
+      expect(mesh.renderOrder).toBe(expectedOrder);
+    }
+    expect(kit.material.transparent).toBe(false);
+    expect(wishbones.material.transparent).toBe(false);
+    expect(rods.material.transparent).toBe(false);
+
+    const est = car.getDrawCallEstimate();
+    expect(est.normal).toBeLessThanOrEqual(22);
+    expect(est.xray).toBeLessThanOrEqual(24);
+    expect(car.getWheelsOpaque()).toBe(false);
+    expect(tyres.material).toBe(tyres.userData.xrayMaterial);
+
+    engine.setWheelsOpaque(true);
+    expect(engine.getWheelsOpaque()).toBe(true);
+    expect(tyres.material).toBe(tyres.userData.originalMaterial);
+    expect(rims.material).toBe(rims.userData.originalMaterial);
+    expect(rotors.material).toBe(rotors.userData.originalMaterial);
+    expect(brakeKit.material).toBe(brakeKit.userData.originalMaterial);
+    expect(tyres.renderOrder).toBe(0);
+    expect(brakeKit.renderOrder).toBe(0);
 
     engine.dispose();
     assets.dispose();

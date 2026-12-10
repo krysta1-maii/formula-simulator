@@ -302,6 +302,7 @@ async function main() {
         s.playback.resetToStart();
         s.overlays.patchOverlays(${JSON.stringify({
           opaqueBody: true,
+          opaqueWheels: true,
           elasticLayer: false,
           linkageLayer: false,
           showLoads: true,

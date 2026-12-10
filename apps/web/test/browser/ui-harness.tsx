@@ -391,6 +391,7 @@ async function createMockRenderer(opts: RendererInitOptions): Promise<RendererEn
   const poseListeners = new Set<CameraPoseChangeListener>();
   let overlays: SceneOverlaysV1 = {
     opaqueBody: true,
+    opaqueWheels: true,
     elasticLayer: false,
     linkageLayer: false,
     showLabels: false,
