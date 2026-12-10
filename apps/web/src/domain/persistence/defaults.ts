@@ -41,7 +41,7 @@ import {
   type VehicleNumericKey,
 } from '../machines/envelope';
 
-export const APP_VERSION = '0.12.2' as const;
+export const APP_VERSION = '0.12.3' as const;
 export const STORAGE_SCHEMA_VERSION = 4 as const;
 
 export const STORAGE_KEYS = Object.freeze({

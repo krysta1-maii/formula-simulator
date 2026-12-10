@@ -996,7 +996,7 @@ export async function exportEpisodeReplayWasm(
         seed: validated.seed,
         format: 'fs01replay',
         compression: 'none',
-        appVersion: validated.appVersion ?? '0.12.2',
+        appVersion: validated.appVersion ?? '0.12.3',
         createdAt: validated.createdAt ?? new Date().toISOString(),
       }),
     );
