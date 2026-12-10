@@ -34,6 +34,45 @@ const gate = createGateRecorder({ logDetailOnPass: true });
 const checks = gate.checks;
 const recordCheck = gate.record;
 
+const BUSINESS_WORKER_PROBE_SCRIPT = `(() => {
+  if (window.__FS01_WORKER_PROBE__ || typeof window.Worker !== 'function') return;
+  const NativeWorker = window.Worker;
+  const created = [];
+  const business = [];
+  window.Worker = class ObservedWorker extends NativeWorker {
+    constructor(scriptURL, options) {
+      const url = typeof scriptURL === 'string' ? scriptURL : String(scriptURL);
+      const isBlob = url.startsWith('blob:');
+      const type = options && typeof options.type === 'string' ? options.type : 'classic';
+      const entry = { url, type, isBlob };
+      created.push(entry);
+      if (!isBlob || type === 'module') {
+        business.push(entry);
+      }
+      if (options !== undefined) {
+        super(scriptURL, options);
+      } else {
+        super(scriptURL);
+      }
+    }
+  };
+  Object.defineProperty(window, '__FS01_WORKER_PROBE__', {
+    value: {
+      snapshot() {
+        return {
+          totalCreated: created.length,
+          blobCreated: created.filter((entry) => entry.isBlob).length,
+          businessCreated: business.length,
+          businessWorkers: business.slice(),
+        };
+      },
+    },
+    configurable: false,
+    enumerable: true,
+    writable: false,
+  });
+})();`;
+
 async function navigateAndWait(cdp, url, waitForAppReady = false, { clearCache = true, quiesceGpu = false, timeoutMs = 60000 } = {}) {
   if (clearCache) {
     await cdp.send('Network.clearBrowserCache');
@@ -77,10 +116,13 @@ async function main() {
       gpuMode: 'webgpu-auto',
       disableCache: true,
       autoAttachWorkers: true,
-      initScript: buildCanvas2dUploadProbeScript({
-        globalName: '__FS01_R4_PROBE__',
-        trackLongTasks: false,
-      }),
+      initScript: [
+        buildCanvas2dUploadProbeScript({
+          globalName: '__FS01_R4_PROBE__',
+          trackLongTasks: false,
+        }),
+        BUSINESS_WORKER_PROBE_SCRIPT,
+      ],
       cleanups: watchdog.cleanups,
     });
 
@@ -203,6 +245,7 @@ async function main() {
         transport: store.transportMode(),
         backend: store.viewport.activeBackend(),
         probe: window.__FS01_R4_PROBE__.snapshot(),
+        workers: window.__FS01_WORKER_PROBE__?.snapshot?.() ?? null,
         rendererStats: ws.getRendererStats(),
         pickingStats: ws.getPickingStats(),
       };
@@ -245,9 +288,10 @@ async function main() {
       report.rendererTelemetry,
     );
     recordCheck(
-      'runtime/crossOriginIsolated-shared-and-zero-3d-canvas2d',
-      runtimeInit.crossOriginIsolated
-        && runtimeInit.transport === 'shared'
+      'runtime/direct-wasm-no-coop-zero-business-workers-and-zero-3d-canvas2d',
+      runtimeInit.crossOriginIsolated === false
+        && runtimeInit.transport === 'direct-wasm'
+        && runtimeInit.workers?.businessCreated === 0
         && runtimeInit.probe.canvas2dTextureUploads === 0
         && runtimeInit.probe.nonExemptCanvas2dContexts === 0
         && runtimeInit.probe.offscreen2dContexts === 0
@@ -872,7 +916,7 @@ async function main() {
       const deadline = Date.now() + 15000;
       while (Date.now() < deadline) {
         const rep = store.selfTestReport();
-        if (rep && !store.selfTestLoading()) break;
+        if (rep && !store.selfTestLoading() && document.getElementById('selfTestModal')) break;
         await new Promise((r) => setTimeout(r, 30));
       }
       if (!store.selfTestReport() || store.selfTestLoading()) {
@@ -969,6 +1013,7 @@ async function main() {
       { legacyIsolation, legacyIgnoredOk, ...persistenceCheck },
     );
 
+    const finalWorkerProbe = await cdp.evaluate('window.__FS01_WORKER_PROBE__?.snapshot?.() ?? null');
     const allServerErrors = [...cdp.serverErrors, ...server.serverErrors];
     recordCheck(
       'runtime/zero-page-worker-log-network-errors',
@@ -978,7 +1023,8 @@ async function main() {
         && cdp.logErrors.length === 0
         && cdp.networkErrors.length === 0
         && cdp.httpErrors.length === 0
-        && allServerErrors.length === 0,
+        && allServerErrors.length === 0
+        && finalWorkerProbe?.businessCreated === 0,
       {
         pageErrors: cdp.pageErrors,
         consoleErrors: cdp.consoleErrors,
@@ -987,6 +1033,7 @@ async function main() {
         networkErrors: cdp.networkErrors,
         httpErrors: cdp.httpErrors,
         serverErrors: allServerErrors,
+        workers: finalWorkerProbe,
       },
     );
 

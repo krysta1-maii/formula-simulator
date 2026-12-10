@@ -68,7 +68,7 @@ export function SelfTestModal() {
           <div class="selftest-summary-bar" id="selfTestSummary">
             <Show
               when={!store.selfTestLoading()}
-              fallback={<span>正在 PhysicsWorker 后台执行静态与动态物理校验…</span>}
+              fallback={<span>正在 WASM 物理内核执行静态与动态物理校验…</span>}
             >
               <Show
                 when={store.selfTestReport()}

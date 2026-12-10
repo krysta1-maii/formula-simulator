@@ -38,7 +38,7 @@ export interface EpisodeSolveHostOptions {
 }
 
 export interface EpisodeSolverHost {
-  readonly backendKind: 'tauri' | 'worker' | 'wasm' | 'custom';
+  readonly backendKind: 'tauri' | 'wasm' | 'custom';
   solve(
     request: EpisodeSolveRequest,
     options?: EpisodeSolveHostOptions,

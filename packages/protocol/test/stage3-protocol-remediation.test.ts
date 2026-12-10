@@ -11,16 +11,11 @@ import {
   FS01_REPLAY_HEADER_PREFIX_BYTES,
   FS01_REPLAY_MAGIC_BYTES,
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
-  PhysicsWorkerClient,
   ProtocolException,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  TransferableFrameConsumer,
-  TransferableFrameProducer,
-  WORKER_PROTOCOL,
   compileTrackGeometrySnapshot,
   computeFpsCapIntervalMs,
   createDefaultCameraPoseSnapshot,
-  createTransferableBufferPairs,
   decodeEpisodeBundle,
   decodeReplayContainer,
   encodeEpisodeBundle,
@@ -38,26 +33,18 @@ import {
   validateReplayHeader,
   validateSweepRequest,
   writeFrameArray,
-  writeFrameHeader,
   writeFrameScalar,
   type EpisodeBundleEncodeInput,
   type EpisodeTrackEncodeInput,
-  type FrameMessagePayload,
   type ReplayHeaderV2,
   type SweepMetric,
-  type WorkerEndpoint,
-  type WorkerRequest,
-  type WorkerResponse,
 } from '../src';
 import {
-  makeInit,
   makePhysicsInput,
-  makeReady,
   makeReplayHeader,
   makeStaticFeatures,
   makeSummary,
   makeSweepRequest,
-  makeSweepResult,
 } from './fixtures';
 
 function makeValidTrack(sampleCount = 4): EpisodeTrackEncodeInput {
@@ -141,54 +128,7 @@ function makeMatchingReplayHeader(sampleCount = 4): ReplayHeaderV2 {
   };
 }
 
-class Stage3MockEndpoint implements WorkerEndpoint {
-  onmessage: ((event: MessageEvent<unknown>) => unknown) | null = null;
-  onerror: ((event: ErrorEvent) => unknown) | null = null;
-  onmessageerror: ((event: MessageEvent<unknown>) => unknown) | null = null;
-  terminated = false;
-  seq = 0;
-  readonly received: WorkerRequest[] = [];
-  private readonly responder: (request: WorkerRequest, endpoint: Stage3MockEndpoint) => void;
-
-  constructor(responder: (request: WorkerRequest, endpoint: Stage3MockEndpoint) => void) {
-    this.responder = responder;
-  }
-
-  postMessage(message: unknown): void {
-    const req = message as WorkerRequest;
-    this.received.push(req);
-    queueMicrotask(() => {
-      if (this.terminated) return;
-      this.responder(req, this);
-    });
-  }
-
-  terminate(): void {
-    this.terminated = true;
-  }
-
-  emit(
-    type: WorkerResponse['type'],
-    requestId: string | null,
-    payload: unknown,
-    sessionId = 'sess-s3',
-    epoch = 1,
-  ): void {
-    this.onmessage?.({
-      data: {
-        protocol: WORKER_PROTOCOL,
-        sessionId,
-        seq: ++this.seq,
-        requestId,
-        epoch,
-        type,
-        payload,
-      },
-    } as MessageEvent<unknown>);
-  }
-}
-
-describe('Stage 3 protocol remediation (Base 6, PW-P1-03, PW-P2-02/06/07)', () => {
+describe('Stage 3 protocol remediation (Base 6, PW-P1-03, PW-P2-02/07)', () => {
   it('unifies prototype-pollution detection in prototype-guard.ts', () => {
     expect(isForbiddenPrototypeKey('__proto__')).toBe(true);
     expect(isForbiddenPrototypeKey('constructor')).toBe(true);
@@ -373,68 +313,7 @@ describe('Stage 3 protocol remediation (Base 6, PW-P1-03, PW-P2-02/06/07)', () =
     })).toThrowError(expect.objectContaining({ code: 'E_SWEEP_INVALID' }));
   });
 
-  it('PW-P2-06 validates sweepCellFastResult alignment and isolates throwing UI callbacks', async () => {
-    const callbackErrors: unknown[] = [];
-    const endpoint = new Stage3MockEndpoint((req, ep) => {
-      if (req.type === 'init') {
-        ep.emit('ready', req.requestId, { ...makeReady(), sessionId: req.sessionId, epoch: req.epoch }, req.sessionId, req.epoch);
-        return;
-      }
-      if (req.type === 'sweepStart') {
-        const sweepReq = req.payload as ReturnType<typeof makeSweepRequest>;
-        ep.emit('sweepCell', req.requestId, {
-          runId: sweepReq.runId,
-          cellIndex: 0,
-          metrics: [100, 0.4],
-          status: 0,
-        }, req.sessionId, req.epoch);
-        ep.emit('sweepProgress', req.requestId, {
-          runId: sweepReq.runId,
-          completedCount: 1,
-          total: 4,
-          lastCellIndex: 0,
-        }, req.sessionId, req.epoch);
-        ep.emit('sweepResult', req.requestId, makeSweepResult('completed'), req.sessionId, req.epoch);
-        return;
-      }
-      if (req.type === 'sweepCellFast') {
-        ep.emit('sweepCellFastResult', req.requestId, {
-          cellIndex: 0,
-          words: new ArrayBuffer(12),
-        }, req.sessionId, req.epoch);
-        return;
-      }
-      if (req.type === 'dispose') {
-        ep.emit('disposed', req.requestId, null, req.sessionId, req.epoch);
-      }
-    });
-
-    const client = new PhysicsWorkerClient(endpoint, {
-      onCallbackError: (err) => callbackErrors.push(err),
-    });
-    await client.init({ ...makeInit(), sessionId: 'sess-s3' });
-
-    const sweepReq = makeSweepRequest();
-    const sweepRes = await client.startSweep(sweepReq, {
-      onCell: () => {
-        throw new Error('ui cell boom');
-      },
-      onProgress: () => {
-        throw new Error('ui progress boom');
-      },
-    });
-    expect(sweepRes.status).toBe('completed');
-    expect(client.isReady).toBe(true);
-    expect(endpoint.terminated).toBe(false);
-    expect(callbackErrors).toHaveLength(2);
-
-    await expect(client.runSweepCellFast('grid-1', 0)).rejects.toMatchObject({
-      code: 'E_BAD_MESSAGE',
-    });
-    await client.dispose();
-  });
-
-  it('PW-P2-07 hardens frame-io, graphics, camera NaN alignment, and transferable exception cleanup', () => {
+  it('PW-P2-07 hardens frame-io, graphics, and camera NaN alignment', () => {
     const core = new Float64Array(CORE_FRAME_WORD_COUNT);
     for (const forbidden of ['__proto__', 'constructor', 'prototype', 'toString']) {
       expect(() => readFrameScalar(CORE_FRAME_LAYOUT, core, forbidden)).toThrowError(
@@ -479,58 +358,5 @@ describe('Stage 3 protocol remediation (Base 6, PW-P1-03, PW-P2-02/06/07)', () =
         goal: badPose,
       }, anchor)).toBe('idle');
     }
-
-    const makeFramePayload = (frameSeq: number): FrameMessagePayload => {
-      const pairs = createTransferableBufferPairs();
-      const coreView = new Float64Array(pairs.core[0]);
-      writeFrameHeader(coreView, {
-        frameSeq,
-        simTime: frameSeq * 0.01,
-        revisions: { geometryRevision: 1, setupRevision: 1 },
-        solverFlags: 0,
-      });
-      return {
-        frameSeq,
-        revisions: { geometryRevision: 1, setupRevision: 1 },
-        core: pairs.core[0],
-        extension: pairs.extension[0],
-      };
-    };
-
-    let throwOnRecycle = false;
-    const consumer = new TransferableFrameConsumer(() => {
-      if (throwOnRecycle) throw new Error('recycle failed');
-    });
-    consumer.install(makeFramePayload(1));
-    const lease = consumer.readLatestFrame();
-    expect(lease?.frameSeq).toBe(1);
-    consumer.install(makeFramePayload(2));
-    throwOnRecycle = true;
-    expect(() => lease!.release()).toThrow('recycle failed');
-    throwOnRecycle = false;
-    const promoted = consumer.readLatestFrame();
-    expect(promoted?.frameSeq).toBe(2);
-    promoted?.release();
-    consumer.dispose();
-
-    const prodPairs = createTransferableBufferPairs();
-    const producer = new TransferableFrameProducer(prodPairs, () => {
-      throw new Error('postMessage transfer failed');
-    });
-    expect(() => producer.publishFrame((coreWords) => {
-      writeFrameHeader(coreWords, {
-        frameSeq: 1,
-        simTime: 0.01,
-        revisions: { geometryRevision: 1, setupRevision: 1 },
-        solverFlags: 0,
-      });
-    }, { geometryRevision: 1, setupRevision: 1 })).toThrowError(
-      expect.objectContaining({ code: 'E_BUFFER_DETACHED' }),
-    );
-    expect(producer.availablePairs).toBe(0);
-    expect(() => producer.publishFrame(() => undefined, {
-      geometryRevision: 1,
-      setupRevision: 1,
-    })).toThrowError(expect.objectContaining({ code: 'E_DISPOSED' }));
   });
 });

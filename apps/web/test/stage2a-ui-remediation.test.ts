@@ -343,7 +343,7 @@ function createMockStore(overrides: {
     shellReady: () => true,
     appReady: () => true,
     bootError: () => null,
-    transportMode: () => 'worker',
+    transportMode: () => 'direct-wasm',
     capabilities: () => ({ nativeFileDialog: false, nativeSweep: false }),
     selfTestOpen: () => false,
     setSelfTestOpen: vi.fn(),

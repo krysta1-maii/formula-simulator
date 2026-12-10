@@ -33,6 +33,45 @@ const gate = createGateRecorder({ logDetailOnPass: true });
 const checks = gate.checks;
 const recordCheck = gate.record;
 
+const BUSINESS_WORKER_PROBE_SCRIPT = `(() => {
+  if (window.__FS01_WORKER_PROBE__ || typeof window.Worker !== 'function') return;
+  const NativeWorker = window.Worker;
+  const created = [];
+  const business = [];
+  window.Worker = class ObservedWorker extends NativeWorker {
+    constructor(scriptURL, options) {
+      const url = typeof scriptURL === 'string' ? scriptURL : String(scriptURL);
+      const isBlob = url.startsWith('blob:');
+      const type = options && typeof options.type === 'string' ? options.type : 'classic';
+      const entry = { url, type, isBlob };
+      created.push(entry);
+      if (!isBlob || type === 'module') {
+        business.push(entry);
+      }
+      if (options !== undefined) {
+        super(scriptURL, options);
+      } else {
+        super(scriptURL);
+      }
+    }
+  };
+  Object.defineProperty(window, '__FS01_WORKER_PROBE__', {
+    value: {
+      snapshot() {
+        return {
+          totalCreated: created.length,
+          blobCreated: created.filter((entry) => entry.isBlob).length,
+          businessCreated: business.length,
+          businessWorkers: business.slice(),
+        };
+      },
+    },
+    configurable: false,
+    enumerable: true,
+    writable: false,
+  });
+})();`;
+
 async function main() {
   assert(existsSync(resolve(DIST_DIR, 'index.html')), `Missing built bundle at ${DIST_DIR}`);
 
@@ -68,6 +107,7 @@ async function main() {
           globalName: '__FS01_R43_PROBE__',
           trackLongTasks: true,
         }),
+        BUSINESS_WORKER_PROBE_SCRIPT,
         bridge.buildInitScript(),
       ],
       cleanups: watchdog.cleanups,
@@ -117,14 +157,16 @@ async function main() {
       transport: window.__FS01_BOOT__?.transport ?? null,
       backend: window.__FS01_BOOT__?.backend ?? null,
       probe: window.__FS01_R43_PROBE__?.snapshot?.() ?? null,
+      workers: window.__FS01_WORKER_PROBE__?.snapshot?.() ?? null,
       hasSweepGlobal: Boolean(window.__FS01_SWEEP__?.controller),
       hasNativeSweep: Boolean(window.__FS01_SWEEP__?.controller?.hasNativeSweep),
       devSweepEndpoint: window.__FS01_DEV_SWEEP_ENDPOINT__ ?? null,
     }))()`);
     recordCheck(
-      'runtime/crossOriginIsolated-and-zero-3d-canvas2d',
-      runtimeInfo.crossOriginIsolated
-        && runtimeInfo.transport === 'shared'
+      'runtime/direct-wasm-no-coop-zero-business-workers-and-zero-3d-canvas2d',
+      runtimeInfo.crossOriginIsolated === false
+        && runtimeInfo.transport === 'direct-wasm'
+        && runtimeInfo.workers?.businessCreated === 0
         && runtimeInfo.probe?.canvas2dTextureUploads === 0
         && runtimeInfo.probe?.nonExemptCanvas2dContexts === 0
         && runtimeInfo.probe?.oscilloscope2dFallbackContexts === 0
@@ -529,6 +571,7 @@ async function main() {
     })()`);
     recordCheck('ui/workspace-shortcuts-zero-backdrop-blur-and-zero-canvas2d', uiHygiene.ok, uiHygiene);
 
+    const finalWorkerProbe = await cdp.evaluate('window.__FS01_WORKER_PROBE__?.snapshot?.() ?? null');
     const allServerErrors = [...cdp.serverErrors, ...server.serverErrors];
     recordCheck(
       'runtime/zero-page-worker-log-network-errors',
@@ -538,7 +581,8 @@ async function main() {
         && cdp.logErrors.length === 0
         && cdp.networkErrors.length === 0
         && cdp.httpErrors.length === 0
-        && allServerErrors.length === 0,
+        && allServerErrors.length === 0
+        && finalWorkerProbe?.businessCreated === 0,
       {
         pageErrors: cdp.pageErrors,
         consoleErrors: cdp.consoleErrors,
@@ -547,6 +591,7 @@ async function main() {
         networkErrors: cdp.networkErrors,
         httpErrors: cdp.httpErrors,
         serverErrors: allServerErrors,
+        workers: finalWorkerProbe,
       },
     );
 

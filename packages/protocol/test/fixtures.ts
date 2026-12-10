@@ -1,7 +1,6 @@
 import type {
   BackendReady,
   ManeuverSummaryV1,
-  PhysicsInit,
   ReplayExportResult,
   SelfTestReport,
   StaticFeatures,
@@ -23,17 +22,6 @@ export const HASH_C = 'c'.repeat(64);
 
 export function makePhysicsInput(): PhysicsInputV1 {
   return createDefaultPhysicsInputV1();
-}
-
-export function makeInit(transport?: PhysicsInit['transport']): PhysicsInit {
-  return {
-    protocolVersion: PROTOCOL_VERSION,
-    sessionId: 'session-1',
-    epoch: 1,
-    stepHz: 500,
-    seed: 0,
-    ...(transport ? { transport } : {}),
-  };
 }
 
 export function makeStaticFeatures(): StaticFeatures {
@@ -132,13 +120,9 @@ export function makeReady(): BackendReady {
     protocolVersion: PROTOCOL_VERSION,
     sessionId: 'session-1',
     epoch: 1,
-    backend: 'wasm-worker',
+    backend: 'direct-wasm',
     capabilities: {
-      sharedTransport: true,
-      transferableTransport: true,
       nativeSweep: false,
-      workerPoolSweep: true,
-      maxSweepWorkers: 4,
     },
   };
 }

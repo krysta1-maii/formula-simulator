@@ -67,7 +67,6 @@ import {
   runPresetComparison,
   runPresetComparisonWasm,
   type PresetCompareRequest,
-  type PresetCompareWorkerLike,
 } from '../src/runtime/preset-compare';
 import {
   computeFpsCapIntervalMs,
@@ -596,7 +595,7 @@ describe('v0.11.0 M4: FS01 v2 preset comparison & FPS cap pacing', () => {
     expect(() => decodePresetComparisonBinary(badBuf)).toThrow();
   });
 
-  it('routes preset comparison over Worker Transferable channel and wraps errors cleanly', async () => {
+  it('routes preset comparison through direct WASM bindings and wraps errors cleanly', async () => {
     const bindings = await bindingsPromise;
     const base = BUILTIN_EXCITATION_PRESETS[0]!;
     const req: PresetCompareRequest = {
@@ -618,28 +617,30 @@ describe('v0.11.0 M4: FS01 v2 preset comparison & FPS cap pacing', () => {
       ],
     };
 
-    const fakeWorker: PresetCompareWorkerLike = {
-      onmessage: null,
-      onerror: null,
-      postMessage(msg: unknown) {
-        const m = msg as { __fs01PresetCompareId: string; requestJson: string };
-        const raw = bindings.run_preset_comparison(m.requestJson);
-        const buf = raw.slice().buffer;
-        queueMicrotask(() => {
-          fakeWorker.onmessage?.({
-            data: { __fs01PresetCompareId: m.__fs01PresetCompareId, ok: true, buffer: buf },
-          } as MessageEvent<unknown>);
-        });
-      },
-      terminate: vi.fn(),
-    };
-
     const result = await runPresetComparison(req, {
-      preferBackend: 'worker',
-      worker: fakeWorker,
+      preferBackend: 'wasm',
+      bindings,
     });
     expect(result.items).toHaveLength(1);
     expect(result.items[0]!.sampleCount).toBeGreaterThan(10);
+
+    const failingBindings = new Proxy(bindings, {
+      get(target, prop, receiver) {
+        if (prop === 'run_preset_comparison') {
+          return () => {
+            throw { code: 'E_BAD_CONFIG', message: 'invalid preset payload', fatal: false };
+          };
+        }
+        const value = Reflect.get(target, prop, receiver);
+        return typeof value === 'function' ? value.bind(target) : value;
+      },
+    });
+    await expect(
+      runPresetComparison(req, { preferBackend: 'wasm', bindings: failingBindings }),
+    ).rejects.toMatchObject({
+      code: 'E_BAD_CONFIG',
+      message: 'invalid preset payload',
+    });
   });
 
   it('computes FPS cap intervals and gates rig frames while preserving forced renders', () => {

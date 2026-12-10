@@ -41,7 +41,6 @@ import {
   validateExcitationFunctions,
   validateGraphicsSettings,
   validatePiecewiseCurve,
-  validateTelemetrySamplesPayload,
   type DepartureDiagnosisV1,
   type ExcitationFunctionsV1,
   type GraphicsSettingsV1,
@@ -260,15 +259,6 @@ describe('subsystem partition, piecewise excitations, departure diagnosis, telem
       expect(drained?.sampleCount).toBe(2);
       expect(drained?.words[83]).toBe(44.5);
       expect(drained?.words[167]).toBe(45.2);
-
-      const payload = {
-        experimentConfigHash: HASH_A,
-        segment: 0,
-        sampleCount: 2,
-        reset: false,
-        words: batch.buffer,
-      };
-      expect(validateTelemetrySamplesPayload(payload, 84)).toBe(payload);
     });
   });
 

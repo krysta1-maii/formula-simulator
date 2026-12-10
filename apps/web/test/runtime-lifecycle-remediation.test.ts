@@ -2,126 +2,56 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   FS01_REPLAY_MAGIC_BYTES,
   ProtocolException,
-  WORKER_PROTOCOL,
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
   type EpisodeBundleV2,
-  type WorkerEndpoint,
-  type WorkerRequest,
-  type WorkerResponse,
 } from '@fs01/protocol';
 import {
   makeFeasibilityReport,
-  makeInit,
   makePhysicsInput,
-  makeReady,
 } from '../../../packages/protocol/test/fixtures';
+import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import { createWorkstationStore } from '../src/app/composition/workstation';
 import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 import { createReplayIoController, type ReplayIoHost } from '../src/domain/replay/controller';
-import { createEpisodeWorkerClient } from '../src/runtime/episode-client';
-import {
-  PhysicsWorkerRuntime,
-  type PhysicsWorkerAdapter,
-  type WorkerHost,
-} from '../src/runtime/worker-runtime';
+import type { WasmBindings } from '../src/runtime/wasm/adapter';
 
-interface MockEpisodeWorkerRecord {
-  readonly endpoint: WorkerEndpoint;
-  readonly requests: WorkerRequest[];
-  readonly sendResponse: (
-    type: WorkerResponse['type'],
-    requestId: string | null,
-    payload: unknown,
-    sessionOverride?: string,
-  ) => void;
-  readonly triggerError: (message: string) => void;
-  readonly triggerMessageError: () => void;
-  readonly isTerminated: () => boolean;
-}
-
-function createMockEpisodeEndpoint(opts: {
-  autoReady?: boolean;
-  autoDisposeAck?: 'disposed' | 'error' | 'hold';
-  onRequest?: (req: WorkerRequest, rec: MockEpisodeWorkerRecord) => void;
-} = {}): MockEpisodeWorkerRecord {
-  const autoReady = opts.autoReady ?? true;
-  const autoDisposeAck = opts.autoDisposeAck ?? 'disposed';
-  const requests: WorkerRequest[] = [];
-  let terminated = false;
-  let seq = 0;
-  let activeSessionId = '';
-  let activeEpoch = 1;
-
-  const endpoint: WorkerEndpoint = {
-    onmessage: null,
-    onerror: null,
-    onmessageerror: null,
-    postMessage(message: unknown) {
-      const req = message as WorkerRequest;
-      requests.push(req);
-      activeSessionId = req.sessionId;
-      activeEpoch = req.epoch;
-      if (req.type === 'init' && autoReady) {
-        queueMicrotask(() => {
-          rec.sendResponse('ready', req.requestId, {
-            ...makeReady(),
-            sessionId: req.sessionId,
-            epoch: req.epoch,
-          });
-        });
-        return;
-      }
-      if (req.type === 'dispose' && autoDisposeAck !== 'hold') {
-        queueMicrotask(() => {
-          if (autoDisposeAck === 'disposed') {
-            rec.sendResponse('disposed', req.requestId, null);
-          } else {
-            rec.sendResponse('error', req.requestId, {
-              code: 'E_DISPOSED',
-              sessionId: null,
-              requestId: null,
-              fatal: false,
-              message: 'already disposed',
-              details: null,
-            });
-          }
-        });
-        return;
-      }
-      opts.onRequest?.(req, rec);
-    },
-    terminate() {
-      terminated = true;
-    },
+function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindings {
+  return {
+    memory: new WebAssembly.Memory({ initial: 1 }),
+    init: () => 6,
+    evaluate_feasibility_and_slices: () => JSON.stringify(makeFeasibilityReport(true)),
+    compute_input_hash: () => 'a'.repeat(64),
+    create_episode_job: () => 1,
+    step_episode_job: () => JSON.stringify({
+      episodeEpoch: 1,
+      trackIndex: 0,
+      trackId: 'primary',
+      startSampleIndex: 0,
+      chunkSampleCount: 0,
+      solvedSampleCount: 1,
+      totalSampleCount: 1,
+      progress: 1,
+      done: true,
+      diverged: false,
+    }),
+    finish_episode_job: () => new Uint8Array(0),
+    cancel_episode_job: () => true,
+    export_episode_replay: () => new Uint8Array(0),
+    decode_replay_to_episode_bundle: () => new Uint8Array(0),
+    run_self_tests: () => JSON.stringify({
+      inputHash: 'a'.repeat(64),
+      allPass: true,
+      passed: 30,
+      total: 30,
+      staticCount: 14,
+      dynamicCount: 16,
+      durationMs: 1,
+      tests: [],
+    }),
+    run_preset_comparison: () => new Uint8Array(0),
+    ...overrides,
   };
-
-  const rec: MockEpisodeWorkerRecord = {
-    endpoint,
-    requests,
-    sendResponse(type, requestId, payload, sessionOverride) {
-      endpoint.onmessage?.({
-        data: {
-          protocol: WORKER_PROTOCOL,
-          sessionId: sessionOverride ?? activeSessionId,
-          epoch: activeEpoch,
-          seq: ++seq,
-          requestId,
-          type,
-          payload,
-        },
-      } as MessageEvent<unknown>);
-    },
-    triggerError(message: string) {
-      endpoint.onerror?.({ message } as ErrorEvent);
-    },
-    triggerMessageError() {
-      endpoint.onmessageerror?.({} as MessageEvent<unknown>);
-    },
-    isTerminated: () => terminated,
-  };
-
-  return rec;
 }
 
 function makeMockBundle(episodeEpoch: number): EpisodeBundleV2 {
@@ -161,273 +91,101 @@ function makeMockBundle(episodeEpoch: number): EpisodeBundleV2 {
 }
 
 describe('WP-1.4 runtime lifecycle remediation', () => {
-  it('WR-P1-02: completes dispose immediately on disposed/error ACK and shares disposePromise across concurrent callers', async () => {
-    const worker = createMockEpisodeEndpoint({
-      autoDisposeAck: 'hold',
-      onRequest(req, rec) {
-        if (req.type === 'evaluateFeasibility') {
-          queueMicrotask(() => {
-            rec.sendResponse('feasibilityResult', req.requestId, makeFeasibilityReport(true));
-          });
-        }
-      },
+  it('WR-P1-02: completes direct WASM EpisodeSolverHost dispose deterministically and rejects post-dispose calls with E_DISPOSED', async () => {
+    const bindings = makeMockWasmBindings();
+    const host = createWorkstationEpisodeSolverHost({
+      preferBackend: 'wasm',
+      loadBindings: async () => bindings,
     });
-    const client = createEpisodeWorkerClient({ endpointFactory: () => worker.endpoint });
+    expect(host.backendKind).toBe('wasm');
 
-    const feas = await client.evaluateFeasibility({
+    const feas = await host.evaluateFeasibility!({
       input: makePhysicsInput(),
       parameterRanges: [],
     });
     expect(feas.feasible).toBe(true);
 
     const started = performance.now();
-    const p1 = client.dispose();
-    const p2 = client.dispose();
-    expect(p1).toBe(p2);
+    await Promise.all([host.dispose!(), host.dispose!()]);
+    expect(performance.now() - started).toBeLessThan(200);
 
     await expect(
-      client.evaluateFeasibility({ input: makePhysicsInput(), parameterRanges: [] }),
+      host.evaluateFeasibility!({ input: makePhysicsInput(), parameterRanges: [] }),
     ).rejects.toMatchObject({ code: 'E_DISPOSED' });
-
-    const disposeReq = worker.requests.find((r) => r.type === 'dispose');
-    expect(disposeReq).toBeDefined();
-    worker.sendResponse('disposed', disposeReq!.requestId, null);
-
-    await Promise.all([p1, p2]);
-    const elapsedMs = performance.now() - started;
-    expect(elapsedMs).toBeLessThan(500);
-    expect(worker.isTerminated()).toBe(true);
-
-    const errorAckWorker = createMockEpisodeEndpoint({
-      autoDisposeAck: 'error',
-      onRequest(req, rec) {
-        if (req.type === 'evaluateFeasibility') {
-          queueMicrotask(() => {
-            rec.sendResponse('feasibilityResult', req.requestId, makeFeasibilityReport(true));
-          });
-        }
-      },
+    await expect(host.runSelfTests!(makePhysicsInput())).rejects.toMatchObject({
+      code: 'E_DISPOSED',
     });
-    const client2 = createEpisodeWorkerClient({ endpointFactory: () => errorAckWorker.endpoint });
-    await client2.evaluateFeasibility({ input: makePhysicsInput(), parameterRanges: [] });
-    const started2 = performance.now();
-    await client2.dispose();
-    expect(performance.now() - started2).toBeLessThan(500);
-    expect(errorAckWorker.isTerminated()).toBe(true);
   });
 
-  it('WR-P1-01: terminates crashed owned worker, resets seq to 0, rotates sessionId, and auto-recovers on next call', async () => {
-    const spawned: MockEpisodeWorkerRecord[] = [];
-    const client = createEpisodeWorkerClient({
-      endpointFactory: () => {
-        const idx = spawned.length;
-        const rec = createMockEpisodeEndpoint({
-          onRequest(req, current) {
-            if (req.type === 'evaluateFeasibility') {
-              queueMicrotask(() => {
-                if (idx === 0) {
-                  current.sendResponse('error', req.requestId, {
-                    code: 'E_NUMERICS',
-                    sessionId: null,
-                    requestId: null,
-                    fatal: true,
-                    message: 'simulated fatal crash',
-                    details: null,
-                  });
-                } else if (idx === 1) {
-                  current.triggerError('worker uncaught runtime error');
-                } else if (idx === 2) {
-                  current.triggerMessageError();
-                } else {
-                  current.sendResponse('feasibilityResult', req.requestId, makeFeasibilityReport(true));
-                }
-              });
-            }
-          },
-        });
-        spawned.push(rec);
-        return rec.endpoint;
+  it('WR-P1-01: clears failed bindings load promise and recovers cleanly on subsequent call', async () => {
+    let attempts = 0;
+    const host = createWorkstationEpisodeSolverHost({
+      preferBackend: 'wasm',
+      loadBindings: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new ProtocolException('E_WASM_INIT', 'transient wasm fetch error');
+        }
+        return makeMockWasmBindings();
       },
     });
 
     try {
       await expect(
-        client.evaluateFeasibility({ input: makePhysicsInput(), parameterRanges: [] }),
-      ).rejects.toMatchObject({ code: 'E_NUMERICS', fatal: true });
-      expect(spawned).toHaveLength(1);
-      expect(spawned[0]!.isTerminated()).toBe(true);
+        host.evaluateFeasibility!({ input: makePhysicsInput(), parameterRanges: [] }),
+      ).rejects.toMatchObject({ code: 'E_WASM_INIT' });
+      expect(attempts).toBe(1);
 
-      await expect(
-        client.evaluateFeasibility({ input: makePhysicsInput(), parameterRanges: [] }),
-      ).rejects.toMatchObject({ code: 'E_INTERNAL' });
-      expect(spawned).toHaveLength(2);
-      expect(spawned[1]!.isTerminated()).toBe(true);
-      expect(spawned[1]!.requests[0]!.type).toBe('init');
-      expect(spawned[1]!.requests[0]!.seq).toBe(1);
-      expect(spawned[1]!.requests[0]!.sessionId).not.toBe(spawned[0]!.requests[0]!.sessionId);
-
-      await expect(
-        client.evaluateFeasibility({ input: makePhysicsInput(), parameterRanges: [] }),
-      ).rejects.toMatchObject({ code: 'E_BAD_MESSAGE' });
-      expect(spawned).toHaveLength(3);
-      expect(spawned[2]!.isTerminated()).toBe(true);
-      expect(spawned[2]!.requests[0]!.seq).toBe(1);
-      expect(spawned[2]!.requests[0]!.sessionId).not.toBe(spawned[1]!.requests[0]!.sessionId);
-
-      const recovered = await client.evaluateFeasibility({
+      const recovered = await host.evaluateFeasibility!({
         input: makePhysicsInput(),
         parameterRanges: [],
       });
       expect(recovered.feasible).toBe(true);
-      expect(spawned).toHaveLength(4);
-      expect(spawned[3]!.requests[0]!.type).toBe('init');
-      expect(spawned[3]!.requests[0]!.seq).toBe(1);
-      expect(spawned[3]!.requests[0]!.sessionId).not.toBe(spawned[2]!.requests[0]!.sessionId);
+      expect(attempts).toBe(2);
     } finally {
-      await client.dispose();
+      await host.dispose?.();
     }
   });
 
-  it('WR-P1-03: backfills requestId/sessionId in worker-runtime error envelopes and resolves envelope requestId fallback in episode-client', async () => {
-    const messages: WorkerResponse[] = [];
-    const host: WorkerHost = {
-      onmessage: null,
-      postMessage(message) {
-        messages.push(message as WorkerResponse);
-      },
-    };
-    const adapter: PhysicsWorkerAdapter = {
-      initialize(init) {
-        if (init.sessionId === 'fail-init-sess') {
-          throw new ProtocolException('E_WASM_INIT', 'init failed without ids');
-        }
-        return { ...makeReady(), sessionId: init.sessionId, epoch: init.epoch };
-      },
-      execute() {
-        throw new ProtocolException('E_BAD_CONFIG', 'non-fatal execute error without ids');
-      },
-    };
-
-    const failInitRuntime = new PhysicsWorkerRuntime(host, adapter);
-    host.onmessage?.({
-      data: {
-        protocol: WORKER_PROTOCOL,
-        sessionId: 'fail-init-sess',
-        seq: 1,
-        requestId: 'req-init-fail',
-        epoch: 1,
-        type: 'init',
-        payload: { ...makeInit(), sessionId: 'fail-init-sess' },
-      },
-    } as MessageEvent<unknown>);
-    await new Promise((r) => setTimeout(r, 15));
-    expect(messages[0]).toMatchObject({
-      type: 'error',
-      sessionId: 'fail-init-sess',
-      requestId: 'req-init-fail',
-      payload: {
-        code: 'E_WASM_INIT',
-        sessionId: 'fail-init-sess',
-        requestId: 'req-init-fail',
-        fatal: true,
-      },
-    });
-    await failInitRuntime.dispose();
-
-    const activeMessages: WorkerResponse[] = [];
-    const activeHost: WorkerHost = {
-      onmessage: null,
-      postMessage(message) {
-        activeMessages.push(message as WorkerResponse);
-      },
-    };
-    const activeRuntime = new PhysicsWorkerRuntime(activeHost, adapter);
-    activeHost.onmessage?.({
-      data: {
-        protocol: WORKER_PROTOCOL,
-        sessionId: 'sess-live',
-        seq: 1,
-        requestId: 'req-init-ok',
-        epoch: 1,
-        type: 'init',
-        payload: { ...makeInit(), sessionId: 'sess-live' },
-      },
-    } as MessageEvent<unknown>);
-    activeHost.onmessage?.({
-      data: {
-        protocol: WORKER_PROTOCOL,
-        sessionId: 'sess-live',
-        seq: 2,
-        requestId: 'req-feas-err',
-        epoch: 1,
-        type: 'evaluateFeasibility',
-        payload: { input: makePhysicsInput(), parameterRanges: [] },
-      },
-    } as MessageEvent<unknown>);
-    await new Promise((r) => setTimeout(r, 15));
-    const errEnv = activeMessages.find((m) => m.type === 'error');
-    expect(errEnv).toMatchObject({
-      sessionId: 'sess-live',
-      requestId: 'req-feas-err',
-      payload: {
-        code: 'E_BAD_CONFIG',
-        sessionId: 'sess-live',
-        requestId: 'req-feas-err',
-        fatal: false,
-      },
-    });
-    expect(activeRuntime.isStopped).toBe(false);
-    await activeRuntime.dispose();
-
+  it('WR-P1-03: maps plain WASM non-fatal errors without poisoning subsequent direct host calls', async () => {
     let callCount = 0;
-    const worker = createMockEpisodeEndpoint({
-      onRequest(req, rec) {
-        if (req.type === 'evaluateFeasibility') {
+    const host = createWorkstationEpisodeSolverHost({
+      preferBackend: 'wasm',
+      bindings: makeMockWasmBindings({
+        evaluate_feasibility_and_slices: () => {
           callCount += 1;
-          queueMicrotask(() => {
-            if (callCount === 1) {
-              rec.sendResponse('error', req.requestId, {
-                code: 'E_BAD_CONFIG',
-                sessionId: null,
-                requestId: null,
-                fatal: false,
-                message: 'payload missing requestId',
-                details: null,
-              });
-            } else if (callCount === 2) {
-              rec.sendResponse('error', req.requestId, { invalidPayload: 123 });
-            } else {
-              rec.sendResponse('feasibilityResult', req.requestId, makeFeasibilityReport(true));
-            }
-          });
-        }
-      },
+          if (callCount === 1) {
+            throw { code: 'E_BAD_CONFIG', message: 'invalid setup range', fatal: false };
+          }
+          if (callCount === 2) {
+            return '{not-json';
+          }
+          return JSON.stringify(makeFeasibilityReport(true));
+        },
+      }),
     });
-    const client = createEpisodeWorkerClient({ endpointFactory: () => worker.endpoint });
+
     try {
       await expect(
-        client.evaluateFeasibility({ input: makePhysicsInput(), parameterRanges: [] }),
+        host.evaluateFeasibility!({ input: makePhysicsInput(), parameterRanges: [] }),
       ).rejects.toMatchObject({
         code: 'E_BAD_CONFIG',
         fatal: false,
       });
-      expect(worker.isTerminated()).toBe(false);
 
       await expect(
-        client.evaluateFeasibility({ input: makePhysicsInput(), parameterRanges: [] }),
+        host.evaluateFeasibility!({ input: makePhysicsInput(), parameterRanges: [] }),
       ).rejects.toMatchObject({
-        code: 'E_BAD_MESSAGE',
-        fatal: false,
+        code: 'E_INTERNAL',
       });
-      expect(worker.isTerminated()).toBe(false);
 
-      const ok = await client.evaluateFeasibility({
+      const ok = await host.evaluateFeasibility!({
         input: makePhysicsInput(),
         parameterRanges: [],
       });
       expect(ok.feasible).toBe(true);
     } finally {
-      await client.dispose();
+      await host.dispose?.();
     }
   });
 

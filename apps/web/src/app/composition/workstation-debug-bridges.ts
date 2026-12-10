@@ -53,6 +53,7 @@ import {
 import {
   formatWasmErrorMessage,
   getProductionBindings,
+  parseWasmJson,
   type WasmBindings,
 } from '../../runtime/wasm/adapter';
 
@@ -279,7 +280,7 @@ export function createWorkstationBootRunner(
           deps.onSyncInputHashUpdate(hashFn);
           deps.physicsMachine.setFeasibilityEvaluator((req: FeasibilityEvalRequest) => {
             const raw = bindings.evaluate_feasibility_and_slices(JSON.stringify(req));
-            return validateFeasibilityReport(JSON.parse(raw));
+            return validateFeasibilityReport(parseWasmJson(raw));
           }, { reevaluate: false });
           deps.physicsMachine.setInputHashEvaluator(hashFn);
         }
@@ -287,9 +288,7 @@ export function createWorkstationBootRunner(
           throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during boot');
         }
         const transport: TransportMode =
-          typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true
-            ? 'shared'
-            : 'transferable';
+          deps.episodeHost.backendKind === 'tauri' ? 'tauri-hybrid' : 'direct-wasm';
         deps.setTransportMode(transport);
         let bootCommitEpoch: number | null = null;
         if (deps.physicsMachine.sourceKind() !== 'imported-file') {
@@ -361,13 +360,9 @@ export function createWorkstationBootRunner(
           protocolVersion: PROTOCOL_VERSION,
           sessionId: 'workstation-main',
           epoch: 1,
-          backend: deps.episodeHost.backendKind === 'tauri' ? 'tauri-hybrid' : 'wasm-worker',
+          backend: deps.episodeHost.backendKind === 'tauri' ? 'tauri-hybrid' : 'direct-wasm',
           capabilities: {
-            sharedTransport: transport === 'shared',
-            transferableTransport: true,
             nativeSweep: deps.nativeSweep,
-            workerPoolSweep: true,
-            maxSweepWorkers: 4,
           },
         };
       } catch (error) {

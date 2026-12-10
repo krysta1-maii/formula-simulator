@@ -2,22 +2,15 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_GRAPHICS_SETTINGS,
   ProtocolException,
-  WORKER_PROTOCOL,
   computeFpsCapIntervalMs as protocolComputeFpsCapIntervalMs,
   createDefaultPhysicsInputV1,
   type RenderBackend,
   type SelfTestReport,
-  type SweepResult,
-  type WorkerRequest,
-  type WorkerResponse,
 } from '@fs01/protocol';
 import type { RendererEngine } from '@fs01/renderer';
 import {
   makeFeasibilityReport,
-  makeInit,
   makePhysicsInput,
-  makeReady,
-  makeSweepRequest,
   makeSweepResult,
 } from '../../../packages/protocol/test/fixtures';
 import {
@@ -28,7 +21,6 @@ import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platf
 import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 import { registerRuntimeDesktopHostBridge } from '../src/runtime/desktop-host-bridge';
 import {
-  createEpisodeWorkerClient,
   decodeEpisodeReplayWasm,
   evaluateFeasibility,
   exportEpisodeReplayWasm,
@@ -37,7 +29,6 @@ import {
 } from '../src/runtime/episode-client';
 import {
   cancelPresetComparisonDesktop,
-  createPresetCompareWorkerClient,
   runPresetComparisonDesktop,
   runPresetComparisonWasm,
 } from '../src/runtime/preset-compare';
@@ -46,12 +37,6 @@ import {
   toWasmProtocolException,
   type WasmBindings,
 } from '../src/runtime/wasm/adapter';
-import { createPhysicsWorkerClient } from '../src/runtime/worker-client';
-import {
-  PhysicsWorkerRuntime,
-  type PhysicsWorkerAdapter,
-  type WorkerHost,
-} from '../src/runtime/worker-runtime';
 
 function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindings {
   const memory = new WebAssembly.Memory({ initial: 1 });
@@ -137,166 +122,11 @@ function makeSelfTestReport(): SelfTestReport {
   };
 }
 
-describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12)', () => {
+describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12 & DH-P2-09)', () => {
   afterEach(() => {
     registerRuntimeDesktopHostBridge(null);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
-  });
-
-  it('WR-P1-06 delivers cooperative sweepCancel symmetrically in both queued and active states', async () => {
-    const cancelCalls: string[] = [];
-    let releaseBlocker!: () => void;
-    const blocker = new Promise<void>((resolve) => {
-      releaseBlocker = resolve;
-    });
-    const responses: WorkerResponse[] = [];
-    const host: WorkerHost = {
-      onmessage: null,
-      postMessage(msg: unknown) {
-        responses.push(msg as WorkerResponse);
-      },
-    };
-    const adapter: PhysicsWorkerAdapter = {
-      initialize: (init) => ({ ...makeReady(), sessionId: init.sessionId, epoch: init.epoch }),
-      execute: async (req) => {
-        if (req.type === 'evaluateFeasibility') {
-          await blocker;
-          return makeFeasibilityReport();
-        }
-        if (req.type === 'sweepStart') {
-          const sweepReq = req.payload as ReturnType<typeof makeSweepRequest>;
-          const wasCancelled = cancelCalls.includes(sweepReq.runId);
-          return {
-            ...makeSweepResult(wasCancelled ? 'cancelled' : 'completed'),
-            runId: sweepReq.runId,
-          };
-        }
-        if (req.type === 'sweepCancel') {
-          const runId = (req.payload as { runId: string }).runId;
-          return { runId, cancelled: true };
-        }
-        return null;
-      },
-      requestSweepCancellation: (runId) => {
-        cancelCalls.push(runId);
-      },
-    };
-
-    const runtime = new PhysicsWorkerRuntime(host, adapter);
-    const send = (seq: number, type: WorkerRequest['type'], requestId: string, payload: unknown) => {
-      host.onmessage?.({
-        data: {
-          protocol: WORKER_PROTOCOL,
-          sessionId: 'sess-q',
-          seq,
-          requestId,
-          epoch: 1,
-          type,
-          payload,
-        },
-      } as MessageEvent<unknown>);
-    };
-
-    send(1, 'init', 'r1', { ...makeInit(), sessionId: 'sess-q' });
-    await new Promise((r) => setTimeout(r, 10));
-
-    send(2, 'evaluateFeasibility', 'r2', {
-      input: makePhysicsInput(),
-      parameterRanges: [],
-    });
-    send(3, 'sweepStart', 'r3', makeSweepRequest());
-    send(4, 'sweepCancel', 'r4', { runId: 'sweep-1' });
-
-    expect(cancelCalls).toEqual(['sweep-1']);
-    releaseBlocker();
-    await new Promise((r) => setTimeout(r, 20));
-    const sweepMsg = responses.find((m) => m.type === 'sweepResult');
-    expect((sweepMsg?.payload as SweepResult | undefined)?.status).toBe('cancelled');
-    await runtime.dispose();
-  });
-
-  it('WR-P2-07 falls back gracefully when postMessage({ __fs01WasmModule }) throws across all 3 Worker clients', async () => {
-    const emptyWasm = new Uint8Array([0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00]);
-    const compiledModule = await WebAssembly.compile(emptyWasm);
-    vi.stubGlobal('fetch', vi.fn(async () => ({
-      ok: true,
-      status: 200,
-      clone() {
-        return this;
-      },
-      arrayBuffer: async () => emptyWasm.buffer,
-    })));
-    vi.spyOn(WebAssembly, 'compileStreaming').mockResolvedValue(compiledModule);
-
-    const postedPerWorker: unknown[][] = [];
-    class CloneFailingWorker {
-      onmessage: ((event: MessageEvent<unknown>) => void) | null = null;
-      onerror: ((event: ErrorEvent) => void) | null = null;
-      onmessageerror: ((event: MessageEvent<unknown>) => void) | null = null;
-      private readonly log: unknown[] = [];
-      private seq = 0;
-
-      constructor() {
-        postedPerWorker.push(this.log);
-      }
-
-      postMessage(message: unknown): void {
-        if (typeof message === 'object' && message !== null && '__fs01WasmModule' in message) {
-          throw new Error('DataCloneError: cannot clone WebAssembly.Module');
-        }
-        this.log.push(message);
-        const req = message as Partial<WorkerRequest> | null;
-        if (req && req.type === 'dispose' && typeof req.sessionId === 'string') {
-          queueMicrotask(() => {
-            this.onmessage?.({
-              data: {
-                protocol: WORKER_PROTOCOL,
-                sessionId: req.sessionId,
-                epoch: req.epoch ?? 1,
-                seq: ++this.seq,
-                requestId: req.requestId ?? null,
-                type: 'disposed',
-                payload: null,
-              },
-            } as MessageEvent<unknown>);
-          });
-        }
-      }
-
-      terminate(): void {}
-    }
-    vi.stubGlobal('Worker', CloneFailingWorker);
-
-    const physicsClient = createPhysicsWorkerClient({ requestTimeoutMs: 25, disposeTimeoutMs: 25 });
-    const physicsInitPromise = physicsClient.init({ ...makeInit(), sessionId: 'sess-p' }).catch(() => undefined);
-
-    const episodeClient = createEpisodeWorkerClient({ timeoutMs: 25 });
-    const episodeEvalPromise = episodeClient.evaluateFeasibility({
-      input: makePhysicsInput(),
-      parameterRanges: [],
-    }, 25).catch(() => undefined);
-
-    const compareClient = createPresetCompareWorkerClient({ timeoutMs: 25 });
-    const comparePromise = compareClient.run({
-      presets: [{ id: 'a', label: 'A', input: makePhysicsInput() }],
-    }, 25).catch(() => undefined);
-
-    await new Promise((r) => setTimeout(r, 40));
-
-    expect(postedPerWorker).toHaveLength(3);
-    expect(postedPerWorker[0]!.length).toBeGreaterThanOrEqual(1);
-    expect(postedPerWorker[1]!.length).toBeGreaterThanOrEqual(1);
-    expect(postedPerWorker[2]!.length).toBeGreaterThanOrEqual(1);
-
-    await Promise.all([
-      physicsClient.dispose(),
-      episodeClient.dispose(),
-      Promise.resolve(compareClient.dispose()),
-      physicsInitPromise,
-      episodeEvalPromise,
-      comparePromise,
-    ]);
   });
 
   it('WR-P2-11 formats plain WASM { code, message, fatal } errors cleanly without [object Object]', async () => {
@@ -370,37 +200,6 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
       message: 'invalid comparison preset',
       fatal: false,
     });
-
-    let workerMsgHandler: ((ev: MessageEvent<unknown>) => void) | null = null;
-    const compareClient = createPresetCompareWorkerClient({
-      worker: {
-        postMessage(msg: unknown) {
-          const id = (msg as { __fs01PresetCompareId: string }).__fs01PresetCompareId;
-          queueMicrotask(() => {
-            workerMsgHandler?.({
-              data: {
-                __fs01PresetCompareId: id,
-                error: { code: 'E_BAD_CONFIG', message: 'worker plain wasm error', fatal: false },
-              },
-            } as MessageEvent<unknown>);
-          });
-        },
-        get onmessage() {
-          return workerMsgHandler;
-        },
-        set onmessage(fn) {
-          workerMsgHandler = fn;
-        },
-      },
-    });
-    await expect(compareClient.run({
-      presets: [{ id: 'a', label: 'A', input }],
-    })).rejects.toMatchObject({
-      code: 'E_BAD_CONFIG',
-      message: 'worker plain wasm error',
-      fatal: false,
-    });
-    compareClient.dispose();
   });
 
   it('forwards timeoutMs through RuntimeDesktopHostBridge.invoke for desktop calls', async () => {
@@ -836,58 +635,5 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
     rejectSelfTest({ code: 'E_INTERNAL', message: 'late error after dispose', fatal: true });
     await expect(p2).resolves.toBeNull();
     expect(store.selfTestError()).toBeNull();
-  });
-
-  it('WR-P1-02 deterministically completes EpisodeWorkerClient and WorkstationStore dispose in < 200ms without 3s ACK drops', async () => {
-    let terminatedCount = 0;
-    const host: WorkerHost = {
-      onmessage: null,
-      postMessage(msg: unknown) {
-        queueMicrotask(() => {
-          fakeEndpoint.onmessage?.({ data: msg });
-        });
-      },
-    };
-    const adapter: PhysicsWorkerAdapter = {
-      initialize: (init) => ({ ...makeReady(), sessionId: init.sessionId, epoch: init.epoch }),
-      execute: async (req) => (req.type === 'evaluateFeasibility' ? makeFeasibilityReport() : null),
-    };
-    const runtime = new PhysicsWorkerRuntime(host, adapter);
-    const fakeEndpoint = {
-      onmessage: null as ((event: { data: unknown }) => void) | null,
-      onerror: null as ((event: unknown) => void) | null,
-      onmessageerror: null as ((event: unknown) => void) | null,
-      postMessage(raw: unknown) {
-        queueMicrotask(() => {
-          host.onmessage?.({ data: raw } as MessageEvent<unknown>);
-        });
-      },
-      terminate() {
-        terminatedCount += 1;
-      },
-    };
-
-    const client = createEpisodeWorkerClient({
-      endpointFactory: () => fakeEndpoint,
-    });
-    const evalRes = await client.evaluateFeasibility({
-      input: createDefaultPhysicsInputV1(),
-      parameterRanges: [],
-    });
-    expect(evalRes.feasible).toBe(true);
-
-    const t0 = performance.now();
-    const store = createWorkstationStore({
-      autoStart: false,
-      storage: null,
-      episodeWorkerClient: client,
-      evaluateFeasibility: () => makeFeasibilityReport(),
-    });
-    await store.dispose();
-    await client.dispose();
-    const elapsedMs = performance.now() - t0;
-    expect(elapsedMs).toBeLessThan(200);
-    expect(terminatedCount).toBe(1);
-    await runtime.dispose();
   });
 });

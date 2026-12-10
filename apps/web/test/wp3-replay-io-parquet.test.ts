@@ -1,6 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  CACHE_BYPASS_REQUEST_TYPES,
   CAMERA_ANCHOR_SPECS,
   CORE_FRAME_OFFSETS,
   EPISODE_REPLAY_MAX_SAMPLES,
@@ -14,7 +13,6 @@ import {
   ProtocolException,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  WORKER_PROTOCOL,
   compileTrackGeometrySnapshot,
   createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
@@ -28,10 +26,10 @@ import {
   type PhysicsInputV1,
   type ReplayExportResult,
   type StaticFeatures,
-  type WorkerEndpoint,
 } from '@fs01/protocol';
 import { makeStaticFeatures } from '../../../packages/protocol/test/fixtures';
 import type { RendererEngine } from '@fs01/renderer';
+import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import { createWorkstationStore } from '../src/app/composition/workstation';
 import type { StorageLike } from '../src/domain/persistence/storage';
 import type { NativeSweepRunner } from '../src/domain/ports/native-sweep';
@@ -49,12 +47,10 @@ import {
   saveExcitationPreset,
   saveVehiclePreset,
 } from '../src/domain/workstation';
-import { createEpisodeWorkerClient } from '../src/runtime/episode-client';
+import type { WasmBindings } from '../src/runtime/wasm/adapter';
 
 describe('WP-3 domain contract: FS01RPL6 replay I/O guards & Parquet export guards', () => {
-  it('enforces FS01RPL6 container detection, 6001-sample cap, and cache-bypass request types', () => {
-    expect(CACHE_BYPASS_REQUEST_TYPES.has('episodeExportReplay')).toBe(true);
-    expect(CACHE_BYPASS_REQUEST_TYPES.has('evaluateFeasibility')).toBe(true);
+  it('enforces FS01RPL6 container detection and 6001-sample cap', () => {
     expect(EPISODE_REPLAY_MAX_SAMPLES).toBe(6001);
     expect(FS01_REPLAY_MAX_UNCOMPRESSED_BYTES).toBe(64 * 1024 * 1024);
 
@@ -682,58 +678,41 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     expect(applyPatchSpy).not.toHaveBeenCalled();
     await sweepStaleCtrl.dispose();
 
-    const postedTypes: string[] = [];
-    const fakeEndpoint: WorkerEndpoint = {
-      onmessage: null,
-      onerror: null,
-      onmessageerror: null,
-      postMessage(message: unknown) {
-        const msg = message as { type: string; requestId: string; sessionId: string; epoch: number; seq: number };
-        postedTypes.push(msg.type);
-        if (msg.type === 'init') {
-          queueMicrotask(() => {
-            fakeEndpoint.onmessage?.({
-              data: {
-                protocol: WORKER_PROTOCOL,
-                sessionId: msg.sessionId,
-                seq: 1,
-                requestId: msg.requestId,
-                epoch: msg.epoch,
-                type: 'ready',
-                payload: {
-                  protocolVersion: 6,
-                  sessionId: msg.sessionId,
-                  epoch: msg.epoch,
-                  backend: 'wasm-worker',
-                  capabilities: {
-                    sharedTransport: false,
-                    transferableTransport: true,
-                    nativeSweep: false,
-                    workerPoolSweep: true,
-                    maxSweepWorkers: 4,
-                  },
-                },
-              },
-            } as MessageEvent<unknown>);
-          });
-        }
-      },
-      terminate: vi.fn(),
-    };
-    const epClient = createEpisodeWorkerClient({ endpoint: fakeEndpoint, timeoutMs: 200 });
-    await epClient.cancel(0).catch(() => undefined);
-    const evalInitP = epClient.evaluateFeasibility({
+    let evalCalls = 0;
+    const host = createWorkstationEpisodeSolverHost({
+      preferBackend: 'wasm',
+      bindings: {
+        memory: new WebAssembly.Memory({ initial: 1 }),
+        init: () => 6,
+        evaluate_feasibility_and_slices: () => {
+          evalCalls += 1;
+          return JSON.stringify({ feasible: true, violations: [], slices: [], evalDurationMs: 0.1 });
+        },
+        compute_input_hash: () => 'a'.repeat(64),
+        create_episode_job: () => 1,
+        step_episode_job: () => JSON.stringify({ done: true }),
+        finish_episode_job: () => new Uint8Array(0),
+        cancel_episode_job: () => true,
+        export_episode_replay: () => new Uint8Array(0),
+        decode_replay_to_episode_bundle: () => new Uint8Array(0),
+        run_self_tests: () => '{}',
+        run_preset_comparison: () => new Uint8Array(0),
+      } as WasmBindings,
+    });
+    await host.cancel(0);
+    const evalOk = await host.evaluateFeasibility!({
       input: createDefaultPhysicsInputV1(),
       parameterRanges: [],
     });
-    await vi.waitFor(() => expect(postedTypes).toContain('evaluateFeasibility'));
-    const disposeP = epClient.dispose();
-    await expect(evalInitP).rejects.toMatchObject({ code: 'E_DISPOSED' });
-    await expect(epClient.cancel(1)).rejects.toMatchObject({ code: 'E_DISPOSED' });
-    const disposeCount = postedTypes.filter((t) => t === 'dispose').length;
-    expect(disposeCount).toBe(1);
-    await epClient.dispose();
-    expect(postedTypes.filter((t) => t === 'dispose').length).toBe(1);
-    await disposeP;
+    expect(evalOk.feasible).toBe(true);
+    expect(evalCalls).toBe(1);
+    await host.dispose?.();
+    await host.dispose?.();
+    await expect(
+      host.evaluateFeasibility!({
+        input: createDefaultPhysicsInputV1(),
+        parameterRanges: [],
+      }),
+    ).rejects.toMatchObject({ code: 'E_DISPOSED' });
   });
 });

@@ -784,7 +784,6 @@ export function runDocsAndVersionVerification() {
     ['apps/web/src/domain/replay/controller.ts', 'appVersion: APP_VERSION'],
     ['apps/web/src/platform/desktop/episode-host.ts', `?? '${version}'`],
     ['apps/web/src/runtime/episode-client.ts', `?? '${version}'`],
-    ['apps/web/src/runtime/wasm/adapter.ts', `?? '${version}'`],
     ['packages/oscilloscope/src/index.ts', `OSCILLOSCOPE_PACKAGE_VERSION = '${version}'`],
     ['crates/fs01-wasm/src/episode.rs', 'None | Some(JVal::Null) => env!("CARGO_PKG_VERSION"),'],
     ['apps/desktop/src-tauri/src/episode_host.rs', 'None | Some(JVal::Null) => env!("CARGO_PKG_VERSION"),'],

@@ -448,7 +448,7 @@ describe('R3-4 FX modules', () => {
 
     const lease = gate.acquire(
       {
-        transport: 'shared',
+        transport: 'direct-wasm',
         frameSeq: 42,
         simTime: 1.25,
         revisions: { geometryRevision: 1, setupRevision: 1 },

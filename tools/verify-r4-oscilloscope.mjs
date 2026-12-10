@@ -31,6 +31,45 @@ const gate = createGateRecorder({ logDetailOnPass: true });
 const checks = gate.checks;
 const recordCheck = gate.record;
 
+const BUSINESS_WORKER_PROBE_SCRIPT = `(() => {
+  if (window.__FS01_WORKER_PROBE__ || typeof window.Worker !== 'function') return;
+  const NativeWorker = window.Worker;
+  const created = [];
+  const business = [];
+  window.Worker = class ObservedWorker extends NativeWorker {
+    constructor(scriptURL, options) {
+      const url = typeof scriptURL === 'string' ? scriptURL : String(scriptURL);
+      const isBlob = url.startsWith('blob:');
+      const type = options && typeof options.type === 'string' ? options.type : 'classic';
+      const entry = { url, type, isBlob };
+      created.push(entry);
+      if (!isBlob || type === 'module') {
+        business.push(entry);
+      }
+      if (options !== undefined) {
+        super(scriptURL, options);
+      } else {
+        super(scriptURL);
+      }
+    }
+  };
+  Object.defineProperty(window, '__FS01_WORKER_PROBE__', {
+    value: {
+      snapshot() {
+        return {
+          totalCreated: created.length,
+          blobCreated: created.filter((entry) => entry.isBlob).length,
+          businessCreated: business.length,
+          businessWorkers: business.slice(),
+        };
+      },
+    },
+    configurable: false,
+    enumerable: true,
+    writable: false,
+  });
+})();`;
+
 async function main() {
   assert(existsSync(join(DIST_DIR, 'index.html')), `apps/web/dist missing at ${DIST_DIR}; run pnpm --dir apps/web build first`);
 
@@ -52,10 +91,13 @@ async function main() {
       gpuMode: 'webgpu-auto',
       disableCache: true,
       autoAttachWorkers: true,
-      initScript: buildCanvas2dUploadProbeScript({
-        globalName: '__FS01_R42_PROBE__',
-        trackLongTasks: true,
-      }),
+      initScript: [
+        buildCanvas2dUploadProbeScript({
+          globalName: '__FS01_R42_PROBE__',
+          trackLongTasks: true,
+        }),
+        BUSINESS_WORKER_PROBE_SCRIPT,
+      ],
       cleanups: watchdog.cleanups,
     });
 
@@ -102,11 +144,13 @@ async function main() {
       transport: window.__FS01_WORKSTATION__.store.transportMode(),
       backend: window.__FS01_WORKSTATION__.store.viewport.activeBackend(),
       probe: window.__FS01_R42_PROBE__.snapshot(),
+      workers: window.__FS01_WORKER_PROBE__?.snapshot?.() ?? null,
     })`);
     recordCheck(
-      'runtime/crossOriginIsolated-and-zero-3d-canvas2d',
-      initEnv.crossOriginIsolated
-        && initEnv.transport === 'shared'
+      'runtime/direct-wasm-no-coop-zero-business-workers-and-zero-3d-canvas2d',
+      initEnv.crossOriginIsolated === false
+        && initEnv.transport === 'direct-wasm'
+        && initEnv.workers?.businessCreated === 0
         && initEnv.probe.canvas2dTextureUploads === 0
         && initEnv.probe.nonExemptCanvas2dContexts === 0
         && initEnv.probe.oscilloscope2dFallbackContexts === 0
@@ -504,6 +548,7 @@ async function main() {
     );
     recordCheck('perf/osc-6lane-6000-frames-ab-functional', stressPerf.ok, stressPerf);
 
+    const finalWorkerProbe = await cdp.evaluate('window.__FS01_WORKER_PROBE__?.snapshot?.() ?? null');
     const allServerErrors = [...cdp.serverErrors, ...server.serverErrors];
     recordCheck(
       'runtime/zero-page-worker-log-network-errors',
@@ -513,7 +558,8 @@ async function main() {
         && cdp.logErrors.length === 0
         && cdp.networkErrors.length === 0
         && cdp.httpErrors.length === 0
-        && allServerErrors.length === 0,
+        && allServerErrors.length === 0
+        && finalWorkerProbe?.businessCreated === 0,
       {
         pageErrors: cdp.pageErrors,
         consoleErrors: cdp.consoleErrors,
@@ -522,6 +568,7 @@ async function main() {
         networkErrors: cdp.networkErrors,
         httpErrors: cdp.httpErrors,
         serverErrors: allServerErrors,
+        workers: finalWorkerProbe,
       },
     );
 

@@ -318,7 +318,7 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           presetCompareCheck,
           graphicsCheck,
           nativeSweep: {
-            backend: store.sweep.isNativeBackend() ? 'tauri-hybrid-rayon' : 'web-pool',
+            backend: store.sweep.isNativeBackend() ? 'tauri-hybrid-rayon' : 'unavailable',
             runId: sweepRes.runId,
             completedCount: sweepRes.completedCount,
             elapsedMs: sweepElapsedMs,

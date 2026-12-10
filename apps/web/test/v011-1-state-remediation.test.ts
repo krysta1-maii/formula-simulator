@@ -4,8 +4,6 @@ import {
   CAMERA_ANCHOR_SPECS,
   CORE_FRAME_OFFSETS,
   FRAME_PAIR_WORD_COUNT,
-  PROTOCOL_VERSION,
-  PhysicsWorkerClient,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   asSimTimeSec,
@@ -17,9 +15,9 @@ import {
   type CameraAnchorId,
   type EpisodeBundleV2,
   type EpisodeSolveRequest,
-  type WorkerEndpoint,
 } from '@fs01/protocol';
 import type { RendererEngine } from '@fs01/renderer';
+import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import { createWorkstationStore } from '../src/app/composition/workstation';
 import {
   loadPersistedPhysicsInput,
@@ -27,11 +25,9 @@ import {
   type StorageLike,
 } from '../src/domain/persistence/storage';
 import {
-  createWasmPhysicsAdapter,
   instantiateWasmBindings,
   type WasmBindings,
 } from '../src/runtime/wasm/adapter';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 
 const wasmBytes = Uint8Array.from(
   readFileSync(new URL('../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url)),
@@ -219,29 +215,8 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     expect(onAppReady).toHaveBeenCalledTimes(1);
   });
 
-  it('V-P1-22: cancels a queued episodeEpoch in WASM Worker messageQueue using >= instead of strict >', async () => {
+  it('V-P1-22: cancels a queued episodeEpoch in direct WASM EpisodeSolverHost before create_episode_job runs', async () => {
     const bindings = await bindingsPromise;
-    const host: WorkerHost = {
-      onmessage: null,
-      postMessage(message: unknown) {
-        queueMicrotask(() => {
-          endpoint.onmessage?.({ data: message } as MessageEvent<unknown>);
-        });
-      },
-    };
-    const endpoint: WorkerEndpoint = {
-      onmessage: null,
-      onerror: null,
-      onmessageerror: null,
-      postMessage(message: unknown) {
-        queueMicrotask(() => {
-          host.onmessage?.({ data: message } as MessageEvent<unknown>);
-        });
-      },
-      terminate() {
-        host.onmessage = null;
-      },
-    };
     const createdEpochs: number[] = [];
     const spiedBindings = new Proxy(bindings, {
       get(target, prop, receiver) {
@@ -255,20 +230,12 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
         return typeof value === 'function' ? value.bind(target) : value;
       },
     });
-    const adapter = createWasmPhysicsAdapter({ loadBindings: async () => spiedBindings });
-    const runtime = new PhysicsWorkerRuntime(host, adapter);
-    const client = new PhysicsWorkerClient(endpoint);
-    cleanups.push(async () => {
-      await client.dispose();
-      await runtime.dispose();
+    const host = createWorkstationEpisodeSolverHost({
+      preferBackend: 'wasm',
+      bindings: spiedBindings,
     });
-
-    await client.init({
-      protocolVersion: PROTOCOL_VERSION,
-      sessionId: 'session-v-p1-22',
-      epoch: 1,
-      stepHz: 500,
-      seed: 0,
+    cleanups.push(async () => {
+      await host.dispose?.();
     });
 
     const makeReq = (episodeEpoch: number): EpisodeSolveRequest => {
@@ -296,13 +263,13 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
       };
     };
 
-    const solve1P = client.solveEpisode(makeReq(1));
-    const solve2P = client.solveEpisode(makeReq(2));
-    const cancel2P = client.cancelEpisode(2);
+    const solve1P = host.solve(makeReq(1));
+    const solve2P = host.solve(makeReq(2));
+    const cancel2P = host.cancel(2);
 
     const [res1, res2, ack2] = await Promise.all([solve1P, solve2P, cancel2P]);
-    expect('cancelled' in res1 && res1.cancelled).toBe(true);
-    expect('cancelled' in res2 && res2.cancelled).toBe(true);
+    expect(res1.cancelled).toBe(true);
+    expect(res2.cancelled).toBe(true);
     expect(ack2).toEqual({ episodeEpoch: 2, cancelled: true });
 
     expect(createdEpochs).not.toContain(2);

@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { MessageChannel } from 'node:worker_threads';
 import { describe, expect, it } from 'vitest';
 import {
   CORE_FRAME_WORD_COUNT,
@@ -17,11 +16,10 @@ import {
   validateStaticFeatures,
   type EpisodeProgressChunk,
   type EpisodeSolveRequest,
-  type WorkerEndpoint,
 } from '@fs01/protocol';
 import { makePhysicsInput } from '../../../packages/protocol/test/fixtures';
+import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import {
-  createEpisodeWorkerClient,
   decodeEpisodeReplayWasm,
   evaluateFeasibilityWasm,
   exportEpisodeReplayWasm,
@@ -31,12 +29,8 @@ import {
   PRESET_COMPARE_VERSION,
   runPresetComparisonWasm,
 } from '../src/runtime/preset-compare';
-import {
-  createWasmPhysicsAdapter,
-  instantiateWasmBindings,
-} from '../src/runtime/wasm/adapter';
+import { instantiateWasmBindings } from '../src/runtime/wasm/adapter';
 import { decodeReplayContainerBytes } from '../src/runtime/wasm/replay-codec';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm',
@@ -83,47 +77,7 @@ function makeEpisodeRequest(overrides: Partial<EpisodeSolveRequest> = {}): Episo
   };
 }
 
-function createConnectedEpisodeWorker() {
-  const channel = new MessageChannel();
-  const workerHost: WorkerHost = {
-    onmessage: null,
-    postMessage(message, transfer = []) {
-      channel.port2.postMessage(message, transfer as ArrayBuffer[]);
-    },
-  };
-  const clientEndpoint: WorkerEndpoint = {
-    onmessage: null,
-    onerror: null,
-    onmessageerror: null,
-    postMessage(message, transfer = []) {
-      channel.port1.postMessage(message, transfer as ArrayBuffer[]);
-    },
-    terminate() {},
-  };
-  channel.port1.on('message', (data) => {
-    clientEndpoint.onmessage?.({ data } as MessageEvent<unknown>);
-  });
-  channel.port2.on('message', (data) => {
-    workerHost.onmessage?.({ data } as MessageEvent<unknown>);
-  });
-  channel.port1.start();
-  channel.port2.start();
-
-  const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindingsPromise });
-  const runtime = new PhysicsWorkerRuntime(workerHost, adapter);
-  const client = createEpisodeWorkerClient({ endpoint: clientEndpoint });
-
-  const cleanup = async () => {
-    await client.dispose();
-    await runtime.dispose();
-    channel.port1.close();
-    channel.port2.close();
-  };
-
-  return { adapter, runtime, client, cleanup };
-}
-
-describe('v0.11.0 EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and Worker preemption', () => {
+describe('EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and direct WASM host preemption', () => {
   it('solves SteadyPoint N=1 cleanly, decodes via @fs01/protocol, and handles empty channel wrappers', async () => {
     const bindings = await bindingsPromise;
     const emptyWrappers = createEmptyExcitationFunctions('time_t', 4.0);
@@ -236,7 +190,7 @@ describe('v0.11.0 EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and Worker preempti
     }
   }, 30_000);
 
-  it('roundtrips FS01RPL6 export & decode with embedded PhysicsInputV1 and supports Worker evaluateFeasibility/preemption', async () => {
+  it('roundtrips FS01RPL6 export & decode with embedded PhysicsInputV1 and supports direct EpisodeSolverHost evaluateFeasibility/preemption', async () => {
     const bindings = await bindingsPromise;
     const base = makePhysicsInput();
     base.boundary.speedKph = 160;
@@ -288,20 +242,23 @@ describe('v0.11.0 EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and Worker preempti
     expect(cmp.items).toHaveLength(2);
     expect(cmp.items[0]!.sampleCount).toBeGreaterThan(50);
 
-    const worker = createConnectedEpisodeWorker();
+    const host = createWorkstationEpisodeSolverHost({
+      preferBackend: 'wasm',
+      bindings,
+    });
     try {
-      const workerFeas = await worker.client.evaluateFeasibility({
+      const hostFeas = await host.evaluateFeasibility!({
         input: base,
         parameterRanges: [{ path: 'setup.torsionRateF', min: 600, max: 3200 }],
       });
-      expect(workerFeas.feasible).toBe(true);
+      expect(hostFeas.feasible).toBe(true);
 
-      const p1 = worker.client.solve(makeEpisodeRequest({
+      const p1 = host.solve(makeEpisodeRequest({
         episodeEpoch: 20,
         excitation: makeDynamicRoadExcitation(1.2),
         chunkSamples: 12,
       }));
-      const p2 = worker.client.solve(makeEpisodeRequest({
+      const p2 = host.solve(makeEpisodeRequest({
         episodeEpoch: 21,
         excitation: null,
       }));
@@ -313,29 +270,29 @@ describe('v0.11.0 EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and Worker preempti
         expect(r2.bundle.mode).toBe('steady_trim');
       }
 
-      const selfTests = await worker.client.runSelfTests(base);
+      const selfTests = await host.runSelfTests!(base);
       validateSelfTestReport(selfTests);
       expect(selfTests.allPass).toBe(true);
 
-      const exportedWorker = await worker.client.exportReplay({
+      const exportedHost = await host.exportReplay!({
         input: base,
         stepHz: 500,
         seed: 0,
         format: 'fs01replay',
         compression: 'none',
       });
-      validateReplayExportResult(exportedWorker);
-      const decodedWorker = await worker.client.decodeReplay({
+      validateReplayExportResult(exportedHost);
+      const decodedHost = await host.decodeReplay({
         episodeEpoch: 22,
-        data: exportedWorker.data.slice(0),
-        fileName: 'worker.fs01replay',
+        data: exportedHost.data.slice(0),
+        fileName: 'direct.fs01replay',
       });
-      expect(decodedWorker.bundle.tracks[0]!.label).toBe('worker.fs01replay');
-      expect(decodeEpisodeBundle(exportedWorker.data.slice(
-        new DataView(exportedWorker.data).getUint32(12, true),
-      )).tracks[0]!.sampleCount).toBe(exportedWorker.sampleCount);
+      expect(decodedHost.bundle.tracks[0]!.label).toBe('direct.fs01replay');
+      expect(decodeEpisodeBundle(exportedHost.data.slice(
+        new DataView(exportedHost.data).getUint32(12, true),
+      )).tracks[0]!.sampleCount).toBe(exportedHost.sampleCount);
     } finally {
-      await worker.cleanup();
+      await host.dispose?.();
     }
   }, 30_000);
 });

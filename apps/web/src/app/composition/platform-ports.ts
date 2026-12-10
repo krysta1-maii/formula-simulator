@@ -3,7 +3,6 @@ import {
   validateFeasibilityEvalRequest,
   validateFeasibilityReport,
   validatePhysicsInput,
-  validateSelfTestReport,
   type EpisodeCancelAck,
   type EpisodeDecodeReplayRequest,
   type EpisodeExportReplayRequest,
@@ -25,14 +24,17 @@ import {
   solveEpisodeBundleTauri,
 } from '../../platform/desktop';
 import {
-  createEpisodeWorkerClient,
   decodeEpisodeReplayWasm,
   evaluateFeasibilityWasm,
   exportEpisodeReplayWasm,
+  runSelfTestsWasm,
   solveEpisodeBundleWasm,
-  type EpisodeWorkerClient,
 } from '../../runtime/episode-client';
-import { getProductionBindings, type WasmBindings } from '../../runtime/wasm/adapter';
+import {
+  getProductionBindings,
+  parseWasmJson,
+  type WasmBindings,
+} from '../../runtime/wasm/adapter';
 import type {
   EpisodeDecodeReplayHostResult,
   EpisodeSolveHostOptions,
@@ -58,8 +60,7 @@ export function createDesktopNativeSweepRunnerFactory(): NativeSweepRunnerFactor
 }
 
 export interface WorkstationEpisodeSolverHostOptions {
-  readonly preferBackend?: 'auto' | 'tauri' | 'worker' | 'wasm';
-  readonly workerClient?: EpisodeWorkerClient;
+  readonly preferBackend?: 'auto' | 'tauri' | 'wasm';
   readonly bindings?: WasmBindings;
   readonly loadBindings?: () => Promise<WasmBindings>;
 }
@@ -72,25 +73,11 @@ export function createWorkstationEpisodeSolverHost(
     prefer === 'tauri'
     || (
       prefer === 'auto'
-      && !options.workerClient
       && !options.bindings
       && !options.loadBindings
       && isTauriDesktop()
     );
-  const useWorker =
-    !useTauri
-    && (
-      prefer === 'worker'
-      || (
-        prefer === 'auto'
-        && !options.bindings
-        && !options.loadBindings
-        && (options.workerClient !== undefined || typeof Worker !== 'undefined')
-      )
-    );
 
-  let managedWorkerClient: EpisodeWorkerClient | null = null;
-  const externalWorkerClient = options.workerClient ?? null;
   let cachedBindings: WasmBindings | null = options.bindings ?? null;
   let bindingsPromise: Promise<WasmBindings> | null = options.bindings
     ? Promise.resolve(options.bindings)
@@ -98,15 +85,8 @@ export function createWorkstationEpisodeSolverHost(
   let disposed = false;
   let latestRequestedEpoch = 0;
   let activeTauriEpoch: number | null = null;
+  let activeWasmSolve: { readonly episodeEpoch: number; readonly controller: AbortController } | null = null;
   const cancelledEpochs = new Set<number>();
-
-  const ensureWorkerClient = (): EpisodeWorkerClient => {
-    if (externalWorkerClient) return externalWorkerClient;
-    if (!managedWorkerClient) {
-      managedWorkerClient = createEpisodeWorkerClient();
-    }
-    return managedWorkerClient;
-  };
 
   const ensureBindings = (): Promise<WasmBindings> => {
     if (!bindingsPromise) {
@@ -123,20 +103,8 @@ export function createWorkstationEpisodeSolverHost(
     return bindingsPromise;
   };
 
-  const runSelfTestsWasm = async (input: PhysicsInputV1): Promise<SelfTestReport> => {
-    const validated = validatePhysicsInput(input);
-    const started = performance.now();
-    const bindings = await ensureBindings();
-    const rawJson = bindings.run_self_tests(JSON.stringify(validated), 500, 0);
-    const parsed = JSON.parse(rawJson) as SelfTestReport;
-    return validateSelfTestReport({
-      ...parsed,
-      durationMs: Math.max(0, performance.now() - started),
-    });
-  };
-
   const host: EpisodeSolverHost = {
-    backendKind: useTauri ? 'tauri' : useWorker ? 'worker' : 'wasm',
+    backendKind: useTauri ? 'tauri' : 'wasm',
 
     async solve(
       request: EpisodeSolveRequest,
@@ -147,6 +115,9 @@ export function createWorkstationEpisodeSolverHost(
       }
       if (request.episodeEpoch > latestRequestedEpoch) {
         latestRequestedEpoch = request.episodeEpoch;
+        if (activeWasmSolve && activeWasmSolve.episodeEpoch < latestRequestedEpoch) {
+          activeWasmSolve.controller.abort();
+        }
       }
 
       if (useTauri) {
@@ -186,23 +157,51 @@ export function createWorkstationEpisodeSolverHost(
         };
       }
 
-      if (useWorker) {
-        return ensureWorkerClient().solve(request, {
-          ...(callOpts?.onProgress ? { onProgress: callOpts.onProgress } : {}),
-          ...(callOpts?.timeoutMs !== undefined ? { timeoutMs: callOpts.timeoutMs } : {}),
-        });
-      }
-
       if (cancelledEpochs.delete(request.episodeEpoch) || request.episodeEpoch < latestRequestedEpoch) {
         return { episodeEpoch: request.episodeEpoch, cancelled: true };
       }
       const started = performance.now();
-      const bindings = await ensureBindings();
-      if (disposed || cancelledEpochs.delete(request.episodeEpoch) || request.episodeEpoch < latestRequestedEpoch) {
-        return { episodeEpoch: request.episodeEpoch, cancelled: true };
+      const active = { episodeEpoch: request.episodeEpoch, controller: new AbortController() };
+      activeWasmSolve = active;
+      let bundle;
+      try {
+        const bindings = await ensureBindings();
+        if (
+          disposed
+          || active.controller.signal.aborted
+          || cancelledEpochs.delete(request.episodeEpoch)
+          || request.episodeEpoch < latestRequestedEpoch
+        ) {
+          return { episodeEpoch: request.episodeEpoch, cancelled: true };
+        }
+        bundle = await solveEpisodeBundleWasm(
+          request,
+          bindings,
+          callOpts?.onProgress,
+          active.controller.signal,
+        );
+      } catch (error) {
+        if (
+          disposed
+          || (error instanceof ProtocolException && error.code === 'E_CANCELLED')
+          || active.controller.signal.aborted
+          || cancelledEpochs.delete(request.episodeEpoch)
+          || request.episodeEpoch < latestRequestedEpoch
+        ) {
+          return { episodeEpoch: request.episodeEpoch, cancelled: true };
+        }
+        throw error;
+      } finally {
+        if (activeWasmSolve === active) {
+          activeWasmSolve = null;
+        }
       }
-      const bundle = await solveEpisodeBundleWasm(request, bindings, callOpts?.onProgress);
-      if (disposed || cancelledEpochs.delete(request.episodeEpoch) || request.episodeEpoch < latestRequestedEpoch) {
+      if (
+        disposed
+        || active.controller.signal.aborted
+        || cancelledEpochs.delete(request.episodeEpoch)
+        || request.episodeEpoch < latestRequestedEpoch
+      ) {
         return { episodeEpoch: request.episodeEpoch, cancelled: true };
       }
       const anyDiverged = bundle.tracks.some((t) => t.divergedAtSample !== null);
@@ -221,6 +220,9 @@ export function createWorkstationEpisodeSolverHost(
         const oldest = cancelledEpochs.values().next().value;
         if (oldest !== undefined) cancelledEpochs.delete(oldest);
       }
+      if (activeWasmSolve && activeWasmSolve.episodeEpoch === episodeEpoch) {
+        activeWasmSolve.controller.abort();
+      }
       if (useTauri) {
         try {
           await cancelEpisodeBundleTauri(episodeEpoch);
@@ -228,15 +230,11 @@ export function createWorkstationEpisodeSolverHost(
         }
         return { episodeEpoch, cancelled: true };
       }
-      if (useWorker && (externalWorkerClient || managedWorkerClient)) {
-        return ensureWorkerClient().cancel(episodeEpoch);
-      }
       return { episodeEpoch, cancelled: true };
     },
 
     async decodeReplay(
       request: EpisodeDecodeReplayRequest,
-      timeoutMs?: number,
     ): Promise<EpisodeDecodeReplayHostResult> {
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
@@ -252,25 +250,18 @@ export function createWorkstationEpisodeSolverHost(
           solveDurationMs: Math.max(0, performance.now() - started),
         };
       }
-      if (useWorker) {
-        return ensureWorkerClient().decodeReplay(request, timeoutMs);
-      }
       const bindings = await ensureBindings();
       return decodeEpisodeReplayWasm(request, bindings);
     },
 
     async exportReplay(
       request: EpisodeExportReplayRequest,
-      timeoutMs?: number,
     ): Promise<ReplayExportResult> {
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
       }
       if (useTauri) {
         return exportEpisodeReplayTauri(request);
-      }
-      if (useWorker) {
-        return ensureWorkerClient().exportReplay(request, timeoutMs);
       }
       const bindings = await ensureBindings();
       return exportEpisodeReplayWasm(request, bindings);
@@ -280,9 +271,6 @@ export function createWorkstationEpisodeSolverHost(
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
       }
-      if (useWorker) {
-        return ensureWorkerClient().evaluateFeasibility(request);
-      }
       const bindings = await ensureBindings();
       return evaluateFeasibilityWasm(request, bindings);
     },
@@ -291,10 +279,8 @@ export function createWorkstationEpisodeSolverHost(
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
       }
-      if (useWorker) {
-        return ensureWorkerClient().runSelfTests(input);
-      }
-      return runSelfTestsWasm(input);
+      const bindings = await ensureBindings();
+      return runSelfTestsWasm(input, bindings);
     },
 
     async dispose(): Promise<void> {
@@ -302,14 +288,14 @@ export function createWorkstationEpisodeSolverHost(
       disposed = true;
       const pendingTauriEpoch = activeTauriEpoch;
       activeTauriEpoch = null;
+      const pendingWasm = activeWasmSolve;
+      activeWasmSolve = null;
       cancelledEpochs.clear();
+      if (pendingWasm) {
+        pendingWasm.controller.abort();
+      }
       if (useTauri && pendingTauriEpoch !== null) {
         await cancelEpisodeBundleTauri(pendingTauriEpoch).catch(() => undefined);
-      }
-      if (managedWorkerClient) {
-        const client = managedWorkerClient;
-        managedWorkerClient = null;
-        await client.dispose();
       }
     },
   };
@@ -322,7 +308,7 @@ export function createWorkstationEpisodeSolverHost(
     syncHost.evaluateFeasibilitySync = (request: FeasibilityEvalRequest): FeasibilityReportV1 => {
       const validated = validateFeasibilityEvalRequest(request);
       const rawJson = cachedBindings!.evaluate_feasibility_and_slices(JSON.stringify(validated));
-      return validateFeasibilityReport(JSON.parse(rawJson));
+      return validateFeasibilityReport(parseWasmJson<FeasibilityReportV1>(rawJson));
     };
     syncHost.computeInputHashSync = (input: PhysicsInputV1): string => {
       const validated = validatePhysicsInput(input);

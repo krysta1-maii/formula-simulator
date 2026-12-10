@@ -14,7 +14,6 @@ import {
   decodeTelemetrySampleLockWheel,
   detectReplayContainerFormat,
   encodeTelemetrySampleFlags,
-  validateTelemetrySamplesPayload,
 } from '../src';
 import { HASH_A, HASH_B, makeTelemetrySampleWords } from './fixtures';
 
@@ -118,7 +117,7 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
     expect(detectReplayContainerFormat(new Uint8Array([]))).toBe('unknown');
   });
 
-  it('throws E_BUFFER_DETACHED on detached 0-byte ArrayBuffer and rejects empty non-reset payloads (P3-2)', () => {
+  it('throws E_BUFFER_DETACHED on detached 0-byte ArrayBuffer (P3-2)', () => {
     const ring = new TelemetrySampleRing(8);
     const detached = new ArrayBuffer(TELEMETRY_SAMPLE_BYTE_LENGTH);
     const channel = new MessageChannel();
@@ -130,31 +129,6 @@ describe('100 Hz telemetry sample layout and lossless ring', () => {
       expect(() => ring.pushBuffer(detached, HASH_A, false)).toThrowError(
         expect.objectContaining({ code: 'E_BUFFER_DETACHED' }),
       );
-
-      expect(() => validateTelemetrySamplesPayload({
-        experimentConfigHash: HASH_A,
-        segment: 0,
-        sampleCount: 0,
-        reset: false,
-        words: new ArrayBuffer(0),
-      })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
-
-      const resetOnly = {
-        experimentConfigHash: HASH_A,
-        segment: 0,
-        sampleCount: 0,
-        reset: true,
-        words: new ArrayBuffer(0),
-      };
-      expect(validateTelemetrySamplesPayload(resetOnly)).toBe(resetOnly);
-
-      expect(() => validateTelemetrySamplesPayload({
-        experimentConfigHash: HASH_A,
-        segment: 0,
-        sampleCount: 0,
-        reset: true,
-        words: detached,
-      })).toThrowError(expect.objectContaining({ code: 'E_BUFFER_DETACHED' }));
     } finally {
       channel.port1.close();
       channel.port2.close();

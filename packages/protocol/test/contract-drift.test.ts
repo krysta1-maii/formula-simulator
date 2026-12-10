@@ -25,7 +25,6 @@ import {
   type FrameLayout,
 } from '../src/frame-layout';
 import { EXCITATION_FUNCTIONS_V1_FIELDS } from '../src/excitation';
-import { CACHE_BYPASS_REQUEST_TYPES } from '../src/messages';
 import {
   BOUNDARY_CONDITION_V1_FIELDS,
   SETUP_V1_FIELDS,
@@ -302,7 +301,7 @@ describe('contracts.v5-nextgen drift guards (174 + 84 binary layout and v0.11.0 
     }
   });
 
-  it('matches frozen v0.11.0 FS02 v2 48 B header layout, interpolation offsets, and cache bypass set', () => {
+  it('matches frozen v0.11.0 FS02 v2 48 B header layout and interpolation offsets', () => {
     const headerRows = [
       ...section('#### `FS02` v2 固定二进制文件头', '#### `FS01RPL6`').matchAll(
         /^\| `([^`]+)` \| (\d+)\.\.(\d+) \| (\d+) \|/gm,
@@ -326,10 +325,6 @@ describe('contracts.v5-nextgen drift guards (174 + 84 binary layout and v0.11.0 
     expect([...CORE_FRAME_DISCRETE_OFFSETS]).toEqual([0, 2, 3, 4, 134, 135, 136, 137]);
     expect([...CORE_FRAME_QUAT_OFFSETS]).toEqual([8, 34, 38, 42, 46]);
     expect([...FRAME_EXTENSION_ANGLE_DEG_OFFSETS]).toEqual([6, 7, 8]);
-    expect(CACHE_BYPASS_REQUEST_TYPES.has('episodeSolve')).toBe(true);
-    expect(CACHE_BYPASS_REQUEST_TYPES.has('episodeDecodeReplay')).toBe(true);
-    expect(CACHE_BYPASS_REQUEST_TYPES.has('episodeExportReplay')).toBe(true);
-    expect(CACHE_BYPASS_REQUEST_TYPES.has('evaluateFeasibility')).toBe(true);
   });
 
   it('preserves frozen departure and graphics settings declarations from section 15.3-15.4', () => {

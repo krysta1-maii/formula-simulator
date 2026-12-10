@@ -235,11 +235,11 @@ flowchart LR
 
 ### 5.1 前置依赖
 
-- [ ] 必须等待 **`PR-1`** 与 **`PR-3`** 均已合入。
+- [x] 必须等待 **`PR-1`** 与 **`PR-3`** 均已合入。
 
 ### 5.2 触碰文件清单
 
-- [ ] **删除文件（10 项）**：
+- [x] **删除文件（10 项）**：
   - `apps/web/src/runtime/workers/physics.worker.ts`（92 行）
   - `apps/web/src/runtime/worker-client.ts`（97 行）
   - `apps/web/src/runtime/worker-runtime.ts`（571 行）
@@ -250,7 +250,7 @@ flowchart LR
   - `packages/protocol/test/shared.test.ts`
   - `apps/web/test/worker-runtime.test.ts`
   - `apps/web/test/wp5-host-pwa.test.ts`
-- [ ] **编辑文件（22 项 + 历史文档去链接）**：
+- [x] **编辑文件（22 项 + 历史文档去链接）**：
   - [contracts.v5-nextgen.md](contracts.v5-nextgen.md) 与 `packages/protocol/test/contract-drift.test.ts`：在契约文档中标记 §6 `SharedArrayBuffer` 三重缓冲与 §17.7 `WorkerRequestType` / `WorkerResponseType` / `PhysicsBackend` Worker RPC 退役，同步更新 `packages/protocol/src/{backend.ts,frame-view.ts,messages.ts,validation.ts,index.ts}` 与 `packages/protocol/test/stage3-protocol-remediation.test.ts`（保持 §4、§5、§9、§15、§16、§17.2–17.6 的 `174 + 84` 二进制帧、`FS02`、`FS01RPL6`、`PhysicsInputV1` AST 冻结锁 100% 原样保留）。
   - [apps/web/src/app/composition/platform-ports.ts](../../apps/web/src/app/composition/platform-ports.ts)：删除 `useWorker`、`EpisodeWorkerClient`、`managedWorkerClient` 分支；`EpisodeSolverHost.backendKind` 收敛为 `'tauri' | 'wasm' | 'custom'`。
   - `apps/web/src/runtime/episode-client.ts`：删除 `createBrowserWorkerEndpoint`、`createEpisodeWorkerClient`、`disposeSharedEpisodeWorker` 及全部 `'worker'` 分支，仅保留 Tauri IPC 与直接 WASM 调用函数。
@@ -264,17 +264,17 @@ flowchart LR
 
 ### 5.3 单一变更内容
 
-- [ ] 一次性删除前端与 `@fs01/protocol` 中全部自定义物理 Web Worker RPC、`SharedArrayBuffer` 环形共享帧协议与 COOP/COEP 跨源隔离头依赖，避免保留任何死兼容包装层。
+- [x] 一次性删除前端与 `@fs01/protocol` 中全部自定义物理 Web Worker RPC、`SharedArrayBuffer` 环形共享帧协议与 COOP/COEP 跨源隔离头依赖，避免保留任何死兼容包装层。
 
 ### 5.4 可观测结果
 
-- [ ] `pnpm --filter @fs01/web build` 产物 `apps/web/dist/assets/` 中不再生成任何 `physics.worker-*.js` 独立 Worker chunk；页面在无 `COOP` / `COEP` 响应头（`window.crossOriginIsolated === false`）的标准 WebView / 浏览器环境下零警告启动并跑通全部 3D 渲染、示波器、扫参与回放功能。
+- [x] `pnpm --filter @fs01/web build` 产物 `apps/web/dist/assets/` 中不再生成任何 `physics.worker-*.js` 独立 Worker chunk；页面在无 `COOP` / `COEP` 响应头（`window.crossOriginIsolated === false`）的标准 WebView / 浏览器环境下零警告启动并跑通全部 3D 渲染、示波器、扫参与回放功能。
 
 ### 5.5 验证门禁（Unit / Live / Perf）
 
-- [ ] **Unit**：运行 `npm run ci:docs && npm run ci:r3:unit`，全部 `@fs01/protocol`、`@fs01/oscilloscope`、`@fs01/renderer`、`@fs01/web` 类型检查、Vitest 单测（含 16 个物理联动测试）与生产打包 100% 通过，且 `ls apps/web/dist/assets/*worker*` 无匹配文件。
-- [ ] **Live**：运行 `FS_REQUIRE_CHROME=1 npm run ci:browser`（依次执行重铸后的 `ci:wasm:browser`、`ci:r3:browser`、`ci:r4:workbench`、`ci:r4:oscilloscope`、`ci:r4:sweep`、`ci:ui:harness`）。通过谓词：6 大真实 Chrome CDP 门禁全部 `ok === true`，`window.crossOriginIsolated === false` 下 KTX2 贴图加载、L3 `FS02` `SHA-256` 逐字节校验、示波多轨对比与热力图扫参全部零错误通过。
-- [ ] **Perf**：
+- [x] **Unit**：运行 `npm run ci:docs && npm run ci:r3:unit`，全部 `@fs01/protocol`、`@fs01/oscilloscope`、`@fs01/renderer`、`@fs01/web` 类型检查、Vitest 单测（含 16 个物理联动测试）与生产打包 100% 通过，且 `ls apps/web/dist/assets/*worker*` 无匹配文件。
+- [x] **Live**：运行 `FS_REQUIRE_CHROME=1 npm run ci:browser`（依次执行重铸后的 `ci:wasm:browser`、`ci:r3:browser`、`ci:r4:workbench`、`ci:r4:oscilloscope`、`ci:r4:sweep`、`ci:ui:harness`）。通过谓词：6 大真实 Chrome CDP 门禁全部 `ok === true`，`window.crossOriginIsolated === false` 下 KTX2 贴图加载、L3 `FS02` `SHA-256` 逐字节校验、示波多轨对比与热力图扫参全部零错误通过。
+- [x] **Perf**：
   - 指标：桌面端/无头工作台冷启动 `shellReadyMedianMs`、`appReadyMs`（`tools/verify-r4-workbench.mjs` `report.coldBoot`）与 `apps/web/dist/assets/*.js` JS 总打包体积。
   - 探针：`FS_REQUIRE_CHROME=1 npm run ci:r4:workbench` 读取 `target/.tmp-review/r4-workbench-report.json` 中 `coldBoot.shellReadyMedianMs`、`coldBoot.shellReadyP95Ms`、`coldBoot.appReadyMs` 与 `warmReload.shellReadyMs`。
   - 主干基线与门禁约束（`verify-r5-desktop.mjs` / `verify-r4-workbench.mjs` 既有硬门禁）：桌面端冷启动 `SHELL_READY_P95_LIMIT_MS <= 450 ms`、`APP_READY_P95_LIMIT_MS <= 950 ms`，且 `Lock 8` 强制要求 `warmBoot.shellReadyMs < warmShellBudgetMs`（受 JS 解析、WebGPU/WebGL2 初始化与首帧同步 WASM 可行域编译限制）。

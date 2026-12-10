@@ -1,5 +1,4 @@
 import { readFileSync } from 'node:fs';
-import { MessageChannel } from 'node:worker_threads';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CAMERA_ANCHOR_SPECS,
@@ -22,7 +21,6 @@ import {
   type EpisodeBundleV2,
   type EpisodeSolveRequest,
   type TrackGeometrySnapshot,
-  type WorkerEndpoint,
 } from '@fs01/protocol';
 import type {
   CameraPoseChangeListener,
@@ -39,14 +37,9 @@ import type { StorageLike } from '../src/domain/persistence/storage';
 import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 import { BUILTIN_EXCITATION_PRESETS, BUILTIN_VEHICLE_PRESETS } from '../src/domain/workstation';
 import {
-  createEpisodeWorkerClient,
-  type EpisodeWorkerClient,
-} from '../src/runtime/episode-client';
-import {
-  createWasmPhysicsAdapter,
   instantiateWasmBindings,
+  type WasmBindings,
 } from '../src/runtime/wasm/adapter';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
 
 const wasmBytes = Uint8Array.from(
   readFileSync(new URL('../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url)),
@@ -76,55 +69,29 @@ async function waitUntil(cond: () => boolean, timeoutMs = 15_000): Promise<void>
   }
 }
 
-function createConnectedEpisodeWorker(): {
-  episodeClient: EpisodeWorkerClient;
-  runtime: PhysicsWorkerRuntime;
-  getPostMessageCount(): number;
-  resetPostMessageCount(): void;
-  close(): Promise<void>;
+function createInstrumentedWasmBindings(baseBindings: WasmBindings): {
+  bindings: WasmBindings;
+  getSolveCount(): number;
+  resetSolveCount(): void;
 } {
-  const channel = new MessageChannel();
-  let postCount = 0;
-  const workerHost: WorkerHost = {
-    onmessage: null,
-    postMessage(message, transfer = []) {
-      channel.port2.postMessage(message, transfer as ArrayBuffer[]);
+  let solveCount = 0;
+  const bindings = new Proxy(baseBindings, {
+    get(target, prop, receiver) {
+      if (prop === 'create_episode_job') {
+        return (reqJson: string) => {
+          solveCount += 1;
+          return target.create_episode_job(reqJson);
+        };
+      }
+      const value = Reflect.get(target, prop, receiver);
+      return typeof value === 'function' ? value.bind(target) : value;
     },
-  };
-  const clientEndpoint: WorkerEndpoint = {
-    onmessage: null,
-    onerror: null,
-    onmessageerror: null,
-    postMessage(message, transfer = []) {
-      postCount += 1;
-      channel.port1.postMessage(message, transfer as ArrayBuffer[]);
-    },
-    terminate() {},
-  };
-  channel.port1.on('message', (data) => clientEndpoint.onmessage?.({ data } as MessageEvent<unknown>));
-  channel.port2.on('message', (data) => workerHost.onmessage?.({ data } as MessageEvent<unknown>));
-  channel.port1.start();
-  channel.port2.start();
-
-  const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindingsPromise });
-  const runtime = new PhysicsWorkerRuntime(workerHost, adapter);
-  const episodeClient = createEpisodeWorkerClient({
-    endpoint: clientEndpoint,
-    timeoutMs: 20_000,
   });
-
   return {
-    episodeClient,
-    runtime,
-    getPostMessageCount: () => postCount,
-    resetPostMessageCount: () => {
-      postCount = 0;
-    },
-    async close() {
-      await episodeClient.dispose();
-      await runtime.dispose();
-      channel.port1.close();
-      channel.port2.close();
+    bindings,
+    getSolveCount: () => solveCount,
+    resetSolveCount: () => {
+      solveCount = 0;
     },
   };
 }
@@ -273,17 +240,12 @@ afterEach(async () => {
 describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
   it('Matrix 1: paused cursor step -> setup torsion stiffness edit -> re-solve with 0 E_BUSY and exact min(t_prev, T_new) preservation', async () => {
     const bindings = await bindingsPromise;
-    const worker = createConnectedEpisodeWorker();
     const store = createWorkstationStore({
       storage: new MemoryStorage(),
-      episodeWorkerClient: worker.episodeClient,
       episodeBindings: bindings,
       autoStart: false,
     });
-    cleanups.push(async () => {
-      await store.dispose();
-      await worker.close();
-    });
+    cleanups.push(() => store.dispose());
 
     await store.bootWorker();
     store.excitationTabs.applyPreset(BUILTIN_EXCITATION_PRESETS[0]!.id);
@@ -302,19 +264,15 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     expect(store.playback.cursorTimeS()).toBeCloseTo(Math.min(savedT, store.playback.durationS()), 2);
   }, 25_000);
 
-  it('Matrix 2: exact episode cache hit returns synchronously with ZERO Worker IPC and interpolates frames cleanly', async () => {
-    const bindings = await bindingsPromise;
-    const worker = createConnectedEpisodeWorker();
+  it('Matrix 2: exact episode cache hit returns synchronously with ZERO WASM re-solve and interpolates frames cleanly', async () => {
+    const baseBindings = await bindingsPromise;
+    const spy = createInstrumentedWasmBindings(baseBindings);
     const store = createWorkstationStore({
       storage: new MemoryStorage(),
-      episodeWorkerClient: worker.episodeClient,
-      episodeBindings: bindings,
+      episodeBindings: spy.bindings,
       autoStart: false,
     });
-    cleanups.push(async () => {
-      await store.dispose();
-      await worker.close();
-    });
+    cleanups.push(() => store.dispose());
 
     await store.bootWorker();
     const excA = BUILTIN_EXCITATION_PRESETS[0]!;
@@ -342,28 +300,24 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     store.excitationTabs.applyPreset(excB.id);
     await waitUntil(() => store.physics.status() === 'ready');
 
-    worker.resetPostMessageCount();
+    spy.resetSolveCount();
     const cacheHitsBefore = store.physics.cacheStats().exactCacheHits;
     store.excitationTabs.applyPreset(excA.id);
     expect(store.physics.cacheStats().exactCacheHits).toBe(cacheHitsBefore + 1);
-    expect(worker.getPostMessageCount()).toBe(0);
+    expect(spy.getSolveCount()).toBe(0);
   }, 25_000);
 
-  it('Matrix 3: 3-preset compare -> switch focusTrackId -> renderer TrackGeometrySnapshot updates with ZERO Worker IPC', async () => {
-    const bindings = await bindingsPromise;
-    const worker = createConnectedEpisodeWorker();
+  it('Matrix 3: 3-preset compare -> switch focusTrackId -> renderer TrackGeometrySnapshot updates with ZERO WASM re-solve', async () => {
+    const baseBindings = await bindingsPromise;
+    const spy = createInstrumentedWasmBindings(baseBindings);
     const mockRenderer = createMockRendererForEpisode();
     const store = createWorkstationStore({
       storage: new MemoryStorage(),
-      episodeWorkerClient: worker.episodeClient,
-      episodeBindings: bindings,
+      episodeBindings: spy.bindings,
       rendererFactory: async () => mockRenderer.engine,
       autoStart: false,
     });
-    cleanups.push(async () => {
-      await store.dispose();
-      await worker.close();
-    });
+    cleanups.push(() => store.dispose());
 
     await store.bootWorker();
     await store.viewport.mountViewport(createFakeContainer());
@@ -372,28 +326,23 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     store.oscilloscopeStack.setComparePresetIds(compareIds);
     await waitUntil(() => store.physics.tracks().length === 3 && store.physics.status() === 'ready');
 
-    worker.resetPostMessageCount();
+    spy.resetSolveCount();
     const geoCallsBefore = mockRenderer.setTrackGeometry.mock.calls.length;
 
     store.playback.setFocusTrack(compareIds[2]!);
     expect(store.playback.focusTrackId()).toBe(compareIds[2]);
     expect(mockRenderer.setTrackGeometry.mock.calls.length).toBeGreaterThan(geoCallsBefore);
-    expect(worker.getPostMessageCount()).toBe(0);
+    expect(spy.getSolveCount()).toBe(0);
   }, 25_000);
 
   it('Matrix 4: FS01RPL6 export -> import -> scrub -> exitImportedFile() AND cloneImportedToEditable()', async () => {
     const bindings = await bindingsPromise;
-    const worker = createConnectedEpisodeWorker();
     const store = createWorkstationStore({
       storage: new MemoryStorage(),
-      episodeWorkerClient: worker.episodeClient,
       episodeBindings: bindings,
       autoStart: false,
     });
-    cleanups.push(async () => {
-      await store.dispose();
-      await worker.close();
-    });
+    cleanups.push(() => store.dispose());
 
     await store.bootWorker();
     const originalKf = store.setupTabs.setup().torsionRateF;

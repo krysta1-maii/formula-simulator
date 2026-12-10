@@ -2,67 +2,64 @@ import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
   PROTOCOL_VERSION,
-  WORKER_PROTOCOL,
-  decodeEpisodeBundle,
   validateFeasibilityReport,
   validateReplayExportResult,
   validateSelfTestReport,
-  type EpisodeSolveComplete,
   type EpisodeSolveRequest,
-  type FeasibilityReportV1,
-  type ReplayExportResult,
-  type SelfTestReport,
-  type WorkerRequest,
-  type WorkerRequestType,
 } from '@fs01/protocol';
-import { makeInit, makePhysicsInput } from '../../../packages/protocol/test/fixtures';
+import { makePhysicsInput } from '../../../packages/protocol/test/fixtures';
 import {
-  createWasmPhysicsAdapter,
+  decodeEpisodeReplayWasm,
+  evaluateFeasibilityWasm,
+  exportEpisodeReplayWasm,
+  runSelfTestsWasm,
+  solveEpisodeBundleWasm,
+} from '../src/runtime/episode-client';
+import {
+  PRESET_COMPARE_VERSION,
+  runPresetComparisonWasm,
+} from '../src/runtime/preset-compare';
+import {
   instantiateWasmBindings,
+  parseWasmJson,
+  toWasmProtocolException,
 } from '../src/runtime/wasm/adapter';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm',
   import.meta.url,
 )));
-const bindings = instantiateWasmBindings(wasmBytes);
-let requestSequence = 0;
+const bindingsPromise = instantiateWasmBindings(wasmBytes);
 
-function makeRequest(type: WorkerRequestType, payload: unknown): WorkerRequest {
-  const seq = ++requestSequence;
-  return {
-    protocol: WORKER_PROTOCOL,
-    sessionId: 'session-1',
-    seq,
-    requestId: `real-${seq}`,
-    epoch: 1,
-    type,
-    payload,
-  };
-}
+describe('production direct WASM bindings with real generated fs01-wasm (v0.13.0 slim core)', () => {
+  it('exercises all 11 slim fs01-wasm exports cleanly without Worker RPC or mock physics', async () => {
+    const bindings = await bindingsPromise;
+    expect(bindings.init()).toBe(PROTOCOL_VERSION);
+    expect(bindings.memory).toBeInstanceOf(WebAssembly.Memory);
 
-describe('production WASM adapter with real generated fs01-wasm (v0.11.0)', () => {
-  it('exercises all v0.11.0 WASM exports cleanly without mock physics', async () => {
-    const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindings });
-    const ready = await adapter.initialize(makeInit());
-    expect(ready).toMatchObject({
-      protocolVersion: PROTOCOL_VERSION,
-      backend: 'wasm-worker',
-      sessionId: 'session-1',
-      epoch: 1,
-    });
+    const recordBindings = bindings as unknown as Record<string, unknown>;
+    for (const prunedExport of [
+      'run_sweep',
+      'sweep_template',
+      'prepare_sweep_grid',
+      'run_sweep_cell_into',
+      'dispose_sweep_grid',
+      'cancel_sweep',
+    ]) {
+      expect(recordBindings[prunedExport]).toBeUndefined();
+    }
 
     const baseInput = makePhysicsInput();
-    const inputHash = adapter.computeInputHash(baseInput, 500, 0);
+    const inputHash = bindings.compute_input_hash(JSON.stringify(baseInput), 500, 0);
     expect(inputHash).toMatch(/^[0-9a-f]{64}$/);
 
-    const feasibleReport = adapter.execute(makeRequest('evaluateFeasibility', {
+    const feasibleReport = await evaluateFeasibilityWasm({
       input: baseInput,
       parameterRanges: [
         { path: 'setup.torsionRateF', min: 600, max: 3200 },
         { path: 'boundary.targetLatG', min: -3.5, max: 3.5 },
       ],
-    })) as FeasibilityReportV1;
+    }, bindings);
     validateFeasibilityReport(feasibleReport);
     expect(feasibleReport.feasible).toBe(true);
     expect(feasibleReport.violations).toEqual([]);
@@ -71,27 +68,15 @@ describe('production WASM adapter with real generated fs01-wasm (v0.11.0)', () =
     const infeasibleInput = makePhysicsInput();
     infeasibleInput.boundary.speedKph = 180;
     infeasibleInput.boundary.targetLatG = 6.0;
-    const infeasibleReport = adapter.execute(makeRequest('evaluateFeasibility', {
+    const infeasibleReport = await evaluateFeasibilityWasm({
       input: infeasibleInput,
       parameterRanges: [
         { path: 'boundary.targetLatG', min: -6.0, max: 6.0 },
       ],
-    })) as FeasibilityReportV1;
+    }, bindings);
     validateFeasibilityReport(infeasibleReport);
     expect(infeasibleReport.feasible).toBe(false);
     expect(infeasibleReport.violations.length).toBeGreaterThan(0);
-
-    for (const unsupportedType of [
-      'sweepStart',
-      'sweepCancel',
-      'sweepGridPrepare',
-      'sweepCellFast',
-      'sweepGridDispose',
-    ] as const) {
-      expect(() => adapter.execute(makeRequest(unsupportedType, {}))).toThrowError(
-        expect.objectContaining({ code: 'E_UNSUPPORTED' }),
-      );
-    }
 
     const solveReq: EpisodeSolveRequest = {
       episodeEpoch: 1,
@@ -103,55 +88,79 @@ describe('production WASM adapter with real generated fs01-wasm (v0.11.0)', () =
       stepHz: 500,
       seed: 0,
     };
-    const episodeRes = await adapter.execute(makeRequest('episodeSolve', solveReq)) as EpisodeSolveComplete;
-    const bundle = decodeEpisodeBundle(episodeRes.bundleBuffer);
+    const bundle = await solveEpisodeBundleWasm(solveReq, bindings);
     expect(bundle.version).toBe(2);
     expect(bundle.mode).toBe('steady_trim');
     expect(bundle.tracks[0]!.terminationKind).toBe('steady_point');
     expect(bundle.tracks[0]!.sampleCount).toBe(1);
 
-    const exported = await adapter.execute(makeRequest('episodeExportReplay', {
+    const exported = await exportEpisodeReplayWasm({
       input: baseInput,
       stepHz: 500,
       seed: 0,
       format: 'fs01replay',
       compression: 'gzip',
-    })) as ReplayExportResult;
+    }, bindings);
     validateReplayExportResult(exported);
     expect(exported.inputHash).toBe(inputHash);
     expect(exported.sampleCount).toBe(1);
 
-    const decoded = await adapter.execute(makeRequest('episodeDecodeReplay', {
+    const decoded = await decodeEpisodeReplayWasm({
       episodeEpoch: 2,
       data: exported.data.slice(0),
       fileName: 'imported.fs01replay',
-    })) as EpisodeSolveComplete;
-    const decodedBundle = decodeEpisodeBundle(decoded.bundleBuffer);
-    expect(decodedBundle.episodeEpoch).toBe(2);
-    expect(decodedBundle.sourceKind).toBe('imported-file');
-    expect(decodedBundle.tracks[0]!.label).toBe('imported.fs01replay');
+    }, bindings);
+    expect(decoded.bundle.episodeEpoch).toBe(2);
+    expect(decoded.bundle.sourceKind).toBe('imported-file');
+    expect(decoded.bundle.tracks[0]!.label).toBe('imported.fs01replay');
 
-    const csvExport = await adapter.execute(makeRequest('episodeExportReplay', {
+    const csvExport = await exportEpisodeReplayWasm({
       input: baseInput,
       stepHz: 500,
       seed: 0,
       format: 'csv',
       compression: 'none',
-    })) as ReplayExportResult;
+    }, bindings);
     validateReplayExportResult(csvExport);
     const csvText = new TextDecoder().decode(csvExport.data);
     expect(csvText.split('\n').length).toBeGreaterThanOrEqual(2);
 
-    const selfTests = adapter.execute(makeRequest('selfTests', { input: baseInput })) as SelfTestReport;
+    const selfTests = await runSelfTestsWasm(baseInput, bindings, 500, 0);
     validateSelfTestReport(selfTests);
     expect(selfTests.allPass).toBe(true);
     expect(selfTests.total).toBe(30);
     expect(selfTests.inputHash).toBe(inputHash);
 
-    adapter.dispose();
-    adapter.dispose();
-    expect(() => adapter.computeInputHash(baseInput)).toThrowError(expect.objectContaining({
-      code: 'E_NOT_READY',
-    }));
+    const compared = await runPresetComparisonWasm({
+      presets: [
+        { id: 'base', label: 'Base', input: baseInput },
+      ],
+      boundary: baseInput.boundary,
+      excitation: null,
+      stepHz: 500,
+      seed: 0,
+    }, bindings);
+    expect(compared.version).toBe(PRESET_COMPARE_VERSION);
+    expect(compared.items).toHaveLength(1);
+
+    const parsedSpecial = parseWasmJson<{ negZero: number; nan: number; inf: number }>(
+      JSON.stringify({
+        negZero: { $f64: '-0' },
+        nan: { $f64: 'NaN' },
+        inf: { $f64: '+Infinity' },
+      }),
+    );
+    expect(Object.is(parsedSpecial.negZero, -0)).toBe(true);
+    expect(Number.isNaN(parsedSpecial.nan)).toBe(true);
+    expect(parsedSpecial.inf).toBe(Number.POSITIVE_INFINITY);
+
+    const mapped = toWasmProtocolException(
+      { code: 'E_BAD_CONFIG', message: 'invalid parameter', fatal: false },
+      'E_INTERNAL',
+      'unit_test',
+    );
+    expect(mapped.code).toBe('E_BAD_CONFIG');
+    expect(mapped.message).toBe('invalid parameter');
+    expect(mapped.fatal).toBe(false);
   }, 30_000);
 });

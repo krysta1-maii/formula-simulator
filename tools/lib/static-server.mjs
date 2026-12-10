@@ -43,7 +43,7 @@ export async function startStaticServer(rootDir, {
   host = '127.0.0.1',
   port = 0,
   indexFile = 'index.html',
-  crossOriginIsolation = true,
+  crossOriginIsolation = false,
   cacheFiles = false,
   cacheControl = 'no-store',
   extraHeaders = null,

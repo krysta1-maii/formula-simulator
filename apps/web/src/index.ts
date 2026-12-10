@@ -1,8 +1,14 @@
-export { PhysicsWorkerRuntime } from './runtime/worker-runtime';
-export type { PhysicsWorkerAdapter, WorkerHost } from './runtime/worker-runtime';
-export { createPhysicsWorkerClient } from './runtime/worker-client';
-export { createWasmPhysicsAdapter } from './runtime/wasm/adapter';
-export type { WasmBindings, WasmPhysicsAdapter, WasmPhysicsAdapterOptions } from './runtime/wasm/adapter';
+export {
+  compileProductionWasmModule,
+  formatWasmErrorMessage,
+  getProductionBindings,
+  instantiateWasmBindings,
+  instantiateWasmModule,
+  parseWasmJson,
+  setPrecompiledWasmModule,
+  toWasmProtocolException,
+} from './runtime/wasm/adapter';
+export type { WasmBindings } from './runtime/wasm/adapter';
 export * from './runtime/episode-client';
 export * from './runtime/preset-compare';
 export * from './domain/machines';

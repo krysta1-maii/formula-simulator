@@ -1,6 +1,4 @@
 import { describe, expect, expectTypeOf, it } from 'vitest';
-import type { PhysicsBackend } from '../src/backend';
-import { PHYSICS_BACKEND_METHODS } from '../src/backend';
 import { EXCITATION_FUNCTIONS_V1_FIELDS, type ExcitationFunctionsV1 } from '../src/excitation';
 import {
   AXLE_MECHANISM_SPEC_V1_FIELDS,
@@ -39,11 +37,6 @@ describe('public protocol type coverage and first-principles derivation', () => 
     expectTypeOf<keyof BoundaryConditionV1>().toEqualTypeOf<(typeof BOUNDARY_CONDITION_V1_FIELDS)[number]>();
     expectTypeOf<keyof ExcitationFunctionsV1>().toEqualTypeOf<(typeof EXCITATION_FUNCTIONS_V1_FIELDS)[number]>();
     expectTypeOf<keyof PhysicsInputV1>().toEqualTypeOf<(typeof PHYSICS_INPUT_V1_FIELDS)[number]>();
-  });
-
-  it('keeps PhysicsBackend method keys aligned with the public method manifest', () => {
-    expectTypeOf<keyof PhysicsBackend>()
-      .toEqualTypeOf<(typeof PHYSICS_BACKEND_METHODS)[number]>();
   });
 
   it('derives exact 2026 F1 wheelbase, front/rear track, and camber purely from F1_2026_DEFAULT_MECHANISM', () => {

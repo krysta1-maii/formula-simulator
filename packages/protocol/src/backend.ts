@@ -1,48 +1,19 @@
 import type { DepartureDiagnosisV1 } from './departure';
-import type {
-  EpisodeCancelAck,
-  EpisodeDecodeReplayRequest,
-  EpisodeExportReplayRequest,
-  EpisodeProgressChunk,
-  EpisodeSolveComplete,
-  EpisodeSolveRequest,
-} from './episode-bundle';
-import type { FeasibilityEvalRequest, FeasibilityReportV1 } from './feasibility';
+import type { EpisodeProgressChunk } from './episode-bundle';
 import type { MotionClassification, PhysicsInputV1, SetupV1 } from './schema';
 
-export type TransportMode = 'shared' | 'transferable';
-export type BackendKind = 'wasm-worker' | 'tauri-hybrid';
+export type TransportMode = 'tauri-hybrid' | 'direct-wasm';
+export type BackendKind = 'direct-wasm' | 'tauri-hybrid';
 export type StepHz = 500 | 1000 | 2000;
 export type Sha256Hex = string;
-
-export type TransportInit =
-  | { mode: 'shared'; buffer: SharedArrayBuffer }
-  | {
-      mode: 'transferable';
-      core: [ArrayBuffer, ArrayBuffer];
-      extension: [ArrayBuffer, ArrayBuffer];
-    };
 
 export interface RevisionToken {
   geometryRevision: number;
   setupRevision: number;
 }
 
-export interface PhysicsInit {
-  protocolVersion: 6;
-  sessionId: string;
-  epoch: number;
-  stepHz: StepHz;
-  seed: number;
-  transport?: TransportInit;
-}
-
 export interface BackendCapabilities {
-  sharedTransport: boolean;
-  transferableTransport: boolean;
   nativeSweep: boolean;
-  workerPoolSweep: boolean;
-  maxSweepWorkers: number;
 }
 
 export interface BackendReady {
@@ -300,38 +271,3 @@ export type ProtocolErrorCode =
   | 'E_BUFFER_DETACHED' | 'E_NUMERICS' | 'E_SNAPSHOT_INVALID'
   | 'E_REPLAY_INCOMPATIBLE' | 'E_SWEEP_INVALID' | 'E_CANCELLED'
   | 'E_IO' | 'E_INTERNAL';
-
-export interface PhysicsBackend {
-  init(options: PhysicsInit): Promise<BackendReady>;
-  evaluateFeasibility(request: FeasibilityEvalRequest): Promise<FeasibilityReportV1>;
-  solveEpisode(
-    request: EpisodeSolveRequest,
-    sink?: EpisodeEventSink,
-  ): Promise<EpisodeSolveComplete | EpisodeCancelAck>;
-  cancelEpisode(episodeEpoch: number): Promise<EpisodeCancelAck>;
-  decodeReplay(request: EpisodeDecodeReplayRequest): Promise<EpisodeSolveComplete>;
-  exportReplay(request: EpisodeExportReplayRequest): Promise<ReplayExportResult>;
-  runSelfTests(input: PhysicsInputV1): Promise<SelfTestReport>;
-  startSweep(request: SweepRequest, sink: SweepEventSink): Promise<SweepResult>;
-  cancelSweep(runId: string): Promise<SweepCancelAck>;
-  prepareSweepGrid(request: SweepRequest, inputHash: Sha256Hex): Promise<string>;
-  runSweepCellFast(gridId: string, cellIndex: number, cellCount?: number): Promise<Float64Array>;
-  disposeSweepGrid(gridId: string): Promise<void>;
-  dispose(): Promise<void>;
-}
-
-export const PHYSICS_BACKEND_METHODS = [
-  'init',
-  'evaluateFeasibility',
-  'solveEpisode',
-  'cancelEpisode',
-  'decodeReplay',
-  'exportReplay',
-  'runSelfTests',
-  'startSweep',
-  'cancelSweep',
-  'prepareSweepGrid',
-  'runSweepCellFast',
-  'disposeSweepGrid',
-  'dispose',
-] as const;

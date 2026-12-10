@@ -38,7 +38,6 @@ import {
   getDevSweepEndpoint,
   isTauriDesktop,
 } from '../../platform/desktop';
-import type { EpisodeWorkerClient } from '../../runtime/episode-client';
 import type { WasmBindings } from '../../runtime/wasm/adapter';
 import { createComparePresetCoordinator } from './compare-preset-coordinator';
 import { createExcitationTabsController } from './curve-orchestration';
@@ -65,7 +64,6 @@ export interface WorkstationSweepOptions extends SweepControllerOptions {}
 export interface WorkstationStoreOptions {
   readonly storage?: StorageLike | null;
   readonly episodeSolver?: EpisodeSolverHost;
-  readonly episodeWorkerClient?: EpisodeWorkerClient;
   readonly episodeBindings?: WasmBindings;
   readonly loadEpisodeBindings?: () => Promise<WasmBindings>;
   readonly evaluateFeasibility?: SynchronousFeasibilityEvaluator | null;
@@ -100,7 +98,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const episodeHost: EpisodeSolverHost =
     options.episodeSolver
     ?? createWorkstationEpisodeSolverHost({
-      ...(options.episodeWorkerClient ? { workerClient: options.episodeWorkerClient } : {}),
       ...(options.episodeBindings ? { bindings: options.episodeBindings } : {}),
       ...(options.loadEpisodeBindings ? { loadBindings: options.loadEpisodeBindings } : {}),
     });

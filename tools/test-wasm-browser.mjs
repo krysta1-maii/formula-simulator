@@ -31,6 +31,7 @@ const report = {
   canonical: null,
   lifecycle: null,
   memory: null,
+  workerObjects: null,
   network: null,
   errors: [],
   fatal: null,
@@ -98,7 +99,6 @@ async function memorySnapshot(label) {
   ]);
   const metrics = metricMap(performanceMetrics);
   const workerObjects = await objectCount('window.Worker.prototype');
-  const clientObjects = await objectCount('window.__wasmBrowserTest.clientPrototype');
   const userAgentMemory = await evaluateAsyncJson('window.__wasmBrowserTest.measureMemory()');
   return {
     label,
@@ -106,11 +106,12 @@ async function memorySnapshot(label) {
     jsHeapTotalSize: metrics.JSHeapTotalSize ?? null,
     runtimeUsedSize: heap.usedSize ?? null,
     runtimeTotalSize: heap.totalSize ?? null,
+    performanceMemoryUsedBytes: userAgentMemory?.jsHeapUsedBytes ?? null,
+    performanceMemoryTotalBytes: userAgentMemory?.jsHeapTotalBytes ?? null,
     documents: dom.documents ?? null,
     nodes: dom.nodes ?? null,
     jsEventListeners: dom.jsEventListeners ?? null,
     workerObjects,
-    clientObjects,
     userAgentMemory,
   };
 }
@@ -159,7 +160,7 @@ async function main(chromePath) {
     cacheControl: 'no-store',
   });
   const serverOrigin = httpServer.origin;
-  report.server = { origin: serverOrigin, coop: 'same-origin', coep: 'require-corp', closed: false };
+  report.server = { origin: serverOrigin, coop: null, coep: null, closed: false };
 
   browser = await launchBrowser({
     chromePath,
@@ -176,12 +177,20 @@ async function main(chromePath) {
     status: response.status,
     coop: response.headers.get('cross-origin-opener-policy'),
     coep: response.headers.get('cross-origin-embedder-policy'),
+    corp: response.headers.get('cross-origin-resource-policy'),
     isolated: crossOriginIsolated,
     sab: typeof SharedArrayBuffer !== 'undefined'
   }))`);
   report.server.headers = headers;
-  check('http/coop-coep-sab', headers.status === 200 && headers.coop === 'same-origin'
-    && headers.coep === 'require-corp' && headers.isolated === true && headers.sab === true, headers);
+  check(
+    'http/no-coop-coep-direct-wasm',
+    headers.status === 200
+      && headers.coop === null
+      && headers.coep === null
+      && headers.corp === null
+      && headers.isolated === false,
+    headers,
+  );
 
   report.browserResult = await evaluateAsyncJson('window.__wasmBrowserTest.run()');
   for (const entry of report.browserResult.checks || []) {
@@ -214,7 +223,7 @@ async function main(chromePath) {
     `window.__wasmBrowserTest.canonical(${JSON.stringify(coreCases)})`,
   );
   check(
-    'canonical/browser-worker-fs02-sha256-parity',
+    'canonical/direct-wasm-fs02-sha256-parity',
     report.canonical?.ok === true && report.canonical?.count === coreCases.length,
     {
       count: report.canonical?.count ?? 0,
@@ -243,7 +252,6 @@ async function main(chromePath) {
     'nodes',
     'jsEventListeners',
     'workerObjects',
-    'clientObjects',
   ];
   const coreSamplesNumeric = requiredNumericKeys.every(
     (key) => isFiniteNumber(before[key]) && isFiniteNumber(after[key]),
@@ -252,16 +260,17 @@ async function main(chromePath) {
     && after.userAgentMemory?.supported === true
     && isFiniteNumber(before.userAgentMemory?.bytes)
     && isFiniteNumber(after.userAgentMemory?.bytes);
-  const allMemorySamplesNumeric = coreSamplesNumeric && uaMemoryNumeric;
+  const uaMemoryExpected = headers.isolated === true;
+  const allMemorySamplesNumeric = coreSamplesNumeric && (!uaMemoryExpected || uaMemoryNumeric);
   const safeDiff = (a, b) => (isFiniteNumber(a) && isFiniteNumber(b) ? a - b : null);
   const delta = {
     jsHeapUsedSize: safeDiff(after.jsHeapUsedSize, before.jsHeapUsedSize),
     runtimeUsedSize: safeDiff(after.runtimeUsedSize, before.runtimeUsedSize),
+    performanceMemoryUsedBytes: safeDiff(after.performanceMemoryUsedBytes, before.performanceMemoryUsedBytes),
     documents: safeDiff(after.documents, before.documents),
     nodes: safeDiff(after.nodes, before.nodes),
     jsEventListeners: safeDiff(after.jsEventListeners, before.jsEventListeners),
     workerObjects: safeDiff(after.workerObjects, before.workerObjects),
-    clientObjects: safeDiff(after.clientObjects, before.clientObjects),
     userAgentMemoryBytes: uaMemoryNumeric
       ? after.userAgentMemory.bytes - before.userAgentMemory.bytes : null,
   };
@@ -271,10 +280,20 @@ async function main(chromePath) {
     userAgentBytesPerCycle: isFiniteNumber(delta.userAgentMemoryBytes)
       ? delta.userAgentMemoryBytes / measuredCycles : null,
   };
+  const runWorkers = report.browserResult?.workers || {};
+  const canonicalWorkers = report.canonical?.workers || {};
+  const warmupWorkers = warmup.workers || {};
   const workers = lifecycle.workers || {};
-  const zeroResourceGrowth = workers.active === 0 && workers.created === workers.terminated;
-  const zeroWorkerObjectGrowth = before.workerObjects === 0 && after.workerObjects === 0
-    && before.clientObjects === 0 && after.clientObjects === 0;
+  const zeroWorkersCreated = runWorkers.created === 0
+    && runWorkers.active === 0
+    && canonicalWorkers.created === 0
+    && canonicalWorkers.active === 0
+    && warmupWorkers.created === 0
+    && warmupWorkers.active === 0
+    && workers.created === 0
+    && workers.terminated === 0
+    && workers.active === 0;
+  const zeroWorkerObjects = before.workerObjects === 0 && after.workerObjects === 0;
   const boundedHeapGrowth = isFiniteNumber(delta.jsHeapUsedSize)
     && isFiniteNumber(delta.runtimeUsedSize)
     && isFiniteNumber(slopes.jsHeapBytesPerCycle)
@@ -285,55 +304,81 @@ async function main(chromePath) {
     && isFiniteNumber(delta.nodes)
     && isFiniteNumber(delta.jsEventListeners)
     && delta.documents <= 0 && delta.nodes <= 0 && delta.jsEventListeners <= 0;
-  const boundedUaGrowth = uaMemoryNumeric
-    && isFiniteNumber(delta.userAgentMemoryBytes)
-    && isFiniteNumber(slopes.userAgentBytesPerCycle)
-    && slopes.userAgentBytesPerCycle < 512 && delta.userAgentMemoryBytes <= 65536;
+  const boundedUaGrowth = !uaMemoryExpected
+    ? (!uaMemoryNumeric || (
+      isFiniteNumber(delta.userAgentMemoryBytes)
+      && isFiniteNumber(slopes.userAgentBytesPerCycle)
+      && slopes.userAgentBytesPerCycle < 512
+      && delta.userAgentMemoryBytes <= 65536
+    ))
+    : (
+      uaMemoryNumeric
+      && isFiniteNumber(delta.userAgentMemoryBytes)
+      && isFiniteNumber(slopes.userAgentBytesPerCycle)
+      && slopes.userAgentBytesPerCycle < 512
+      && delta.userAgentMemoryBytes <= 65536
+    );
+  report.workerObjects = isFiniteNumber(before.workerObjects) && isFiniteNumber(after.workerObjects)
+    ? Math.max(before.workerObjects, after.workerObjects)
+    : null;
   report.lifecycle = {
-    warmup, measured: lifecycle, allMemorySamplesNumeric, zeroResourceGrowth, zeroWorkerObjectGrowth, zeroDomGrowth,
+    warmup,
+    measured: lifecycle,
+    allMemorySamplesNumeric,
+    zeroWorkersCreated,
+    zeroWorkerObjects,
+    zeroDomGrowth,
     boundedSlopeGate: { jsHeap: boundedHeapGrowth, userAgentMemory: boundedUaGrowth, slopes },
   };
   report.memory = {
     instrumentationWarmup, before, after, delta, slopes,
-    method: '20 warmup cycles + two CDP HeapProfiler.collectGarbage calls (M20), then 40 cycles + two GC calls (M60); ResourceTiming cleared.',
-    lifecycleGate: 'Zero live Workers/wrappers/DOM/listeners; numeric heap/DOM/UA samples required; M20->M60 slope < 512 B/cycle and <= 65536 B total delta.',
+    method: '20 warmup direct-WASM cycles + two CDP HeapProfiler.collectGarbage calls (M20), then 40 cycles + two GC calls (M60); ResourceTiming cleared.',
+    lifecycleGate: 'Zero business Workers created/live; numeric CDP heap/DOM samples required (UA memory gated when crossOriginIsolated); M20->M60 slope < 512 B/cycle and <= 65536 B total delta.',
   };
   check('lifecycle/20-warmup-40-measured-cycles',
     warmup.cycles === 20 && lifecycle.cycles === 40 && lifecycle.exportedFrames === 40,
     { warmupCycles: warmup.cycles, cycles: lifecycle.cycles, exportedFrames: lifecycle.exportedFrames });
   check('lifecycle/memory-samples-numeric', allMemorySamplesNumeric, {
+    uaMemoryExpected,
     before: {
       jsHeapUsedSize: typeof before.jsHeapUsedSize,
       runtimeUsedSize: typeof before.runtimeUsedSize,
+      performanceMemoryUsedBytes: typeof before.performanceMemoryUsedBytes,
       documents: typeof before.documents,
       nodes: typeof before.nodes,
       jsEventListeners: typeof before.jsEventListeners,
       workerObjects: typeof before.workerObjects,
-      clientObjects: typeof before.clientObjects,
       uaSupported: before.userAgentMemory?.supported ?? false,
-      uaBytes: typeof before.userAgentMemory?.bytes,
+      uaSkippedReason: before.userAgentMemory?.skippedReason ?? null,
     },
     after: {
       jsHeapUsedSize: typeof after.jsHeapUsedSize,
       runtimeUsedSize: typeof after.runtimeUsedSize,
+      performanceMemoryUsedBytes: typeof after.performanceMemoryUsedBytes,
       documents: typeof after.documents,
       nodes: typeof after.nodes,
       jsEventListeners: typeof after.jsEventListeners,
       workerObjects: typeof after.workerObjects,
-      clientObjects: typeof after.clientObjects,
       uaSupported: after.userAgentMemory?.supported ?? false,
-      uaBytes: typeof after.userAgentMemory?.bytes,
+      uaSkippedReason: after.userAgentMemory?.skippedReason ?? null,
     },
   });
-  check('lifecycle/zero-retained-workers', zeroResourceGrowth, workers);
-  check('lifecycle/zero-worker-wrapper-growth', zeroWorkerObjectGrowth, {
-    beforeWorker: before.workerObjects, afterWorker: after.workerObjects,
-    beforeClient: before.clientObjects, afterClient: after.clientObjects,
+  check('lifecycle/zero-workers-created', zeroWorkersCreated, {
+    run: runWorkers,
+    canonical: canonicalWorkers,
+    warmup: warmupWorkers,
+    lifecycle: workers,
+  });
+  check('lifecycle/zero-worker-objects', zeroWorkerObjects, {
+    beforeWorker: before.workerObjects,
+    afterWorker: after.workerObjects,
   });
   check('lifecycle/zero-dom-listener-growth', zeroDomGrowth, delta);
   check('lifecycle/bounded-js-heap-slope', boundedHeapGrowth, { delta, slopes });
   check('lifecycle/bounded-ua-memory-when-supported', boundedUaGrowth, {
+    expected: uaMemoryExpected,
     supported: uaMemoryNumeric,
+    skippedReason: after.userAgentMemory?.skippedReason ?? null,
     deltaBytes: delta.userAgentMemoryBytes,
     slopeBytesPerCycle: slopes.userAgentBytesPerCycle,
   });
@@ -362,9 +407,10 @@ async function main(chromePath) {
     && browser.serverErrors.length === 0
     && httpServer.serverErrors.length === 0
     && (report.browserResult.windowErrors || []).length === 0
-    && (report.browserResult.workers?.errors || []).length === 0
-    && (warmup.workers?.errors || []).length === 0
-    && (lifecycle.workers?.errors || []).length === 0, {
+    && (runWorkers.errors || []).length === 0
+    && (canonicalWorkers.errors || []).length === 0
+    && (warmupWorkers.errors || []).length === 0
+    && (workers.errors || []).length === 0, {
     cdpPageErrors: browser.pageErrors,
     cdpConsoleErrors: browser.consoleErrors,
     cdpWorkerErrors: browser.workerErrors,
@@ -374,9 +420,10 @@ async function main(chromePath) {
     cdpServerErrors: browser.serverErrors,
     httpServerErrors: httpServer.serverErrors,
     runWindowErrors: report.browserResult.windowErrors,
-    runWorkerErrors: report.browserResult.workers?.errors,
-    warmupWorkerErrors: warmup.workers?.errors,
-    lifecycleWorkerErrors: lifecycle.workers?.errors,
+    runWorkerErrors: runWorkers.errors,
+    canonicalWorkerErrors: canonicalWorkers.errors,
+    warmupWorkerErrors: warmupWorkers.errors,
+    lifecycleWorkerErrors: workers.errors,
   });
   check('browser/all-protocol-sections', report.browserResult.ok === true, null);
 }
@@ -385,22 +432,21 @@ function summarize(detail) {
   if (!detail || typeof detail !== 'object') return detail ?? null;
   const summary = {};
   for (const key of [
+    'requiredExports',
+    'forbiddenAbsent',
+    'inputHash',
+    'steadySamples',
     'episodeSamples',
+    'dynamicChunks',
     'terminationKind',
     'settlingTimeS',
     'replayBytes',
+    'gzipReplayBytes',
     'selfTestsPassed',
-    'completedCount',
-    'inputHash',
-    'sharedDetached',
-    'transferableDetached',
-    'fallbackPreserved',
-    'xferProgressChunks',
-    'bitExact',
+    'presetCount',
+    'presetSamples',
     'midCancelled',
     'midChunks',
-    'queuedCancelled',
-    'queuedChunks',
     'recoveredSamples',
     'rejectedCases',
     'recoveredAfterMalformed',

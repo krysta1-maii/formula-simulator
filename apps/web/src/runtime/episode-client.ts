@@ -1,11 +1,8 @@
 import {
   FRAME_PAIR_WORD_COUNT,
   PROTOCOL_ERROR_CODES,
-  PROTOCOL_VERSION,
   ProtocolException,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  WORKER_PROTOCOL,
-  WorkerSessionLifecycle,
   asProtocolException,
   assertReplayWithinUncompressedLimit,
   compressDeterministicGzip,
@@ -15,21 +12,14 @@ import {
   formatTelemetrySeriesCsv,
   hasActiveExcitation,
   readReplayHeaderMeta,
-  validateEpisodeCancelAck,
   validateEpisodeDecodeReplayRequest,
   validateEpisodeExportReplayRequest,
-  validateEpisodeProgressChunk,
-  validateEpisodeSolveComplete,
   validateEpisodeSolveRequest,
   validateFeasibilityEvalRequest,
   validateFeasibilityReport,
   validatePhysicsInput,
-  validateProtocolError,
-  validateReplayExportResult,
   validateSelfTestReport,
-  validateWorkerEnvelope,
   type EpisodeBundleV2,
-  type EpisodeCancelAck,
   type EpisodeDecodeReplayRequest,
   type EpisodeExportReplayRequest,
   type EpisodeProgressChunk,
@@ -40,24 +30,18 @@ import {
   type ProtocolErrorCode,
   type ReplayExportResult,
   type SelfTestReport,
-  type WorkerEndpoint,
-  type WorkerInitPayload,
-  type WorkerRequest,
-  type WorkerRequestType,
-  type WorkerResponse,
+  type StepHz,
 } from '@fs01/protocol';
 import {
   getRuntimeDesktopHostBridge,
   isRuntimeDesktopHost,
 } from './desktop-host-bridge';
 import {
-  compileProductionWasmModule,
   formatWasmErrorMessage,
   getProductionBindings,
+  parseWasmJson,
   type WasmBindings,
 } from './wasm/adapter';
-
-const DEFAULT_EPISODE_TIMEOUT_MS = 60_000;
 
 export type EpisodeSolveClientResult =
   | {
@@ -82,59 +66,25 @@ export interface EpisodeDecodeReplayClientResult {
 export interface EpisodeSolveCallOptions {
   readonly onProgress?: (chunk: EpisodeProgressChunk) => void;
   readonly timeoutMs?: number;
-}
-
-export interface EpisodeWorkerClientOptions {
-  readonly endpoint?: WorkerEndpoint;
-  readonly endpointFactory?: () => WorkerEndpoint;
-  readonly timeoutMs?: number;
-}
-
-export interface EpisodeWorkerClient {
-  evaluateFeasibility(
-    request: FeasibilityEvalRequest,
-    timeoutMs?: number,
-  ): Promise<FeasibilityReportV1>;
-  solve(
-    request: EpisodeSolveRequest,
-    options?: EpisodeSolveCallOptions,
-  ): Promise<EpisodeSolveClientResult>;
-  cancel(episodeEpoch: number): Promise<EpisodeCancelAck>;
-  decodeReplay(
-    request: EpisodeDecodeReplayRequest,
-    timeoutMs?: number,
-  ): Promise<EpisodeDecodeReplayClientResult>;
-  exportReplay(
-    request: EpisodeExportReplayRequest,
-    timeoutMs?: number,
-  ): Promise<ReplayExportResult>;
-  runSelfTests(
-    input: PhysicsInputV1,
-    timeoutMs?: number,
-  ): Promise<SelfTestReport>;
-  dispose(): Promise<void>;
+  readonly signal?: AbortSignal;
 }
 
 export interface SolveEpisodeBundleOptions {
-  readonly preferBackend?: 'auto' | 'tauri' | 'worker' | 'wasm';
+  readonly preferBackend?: 'auto' | 'tauri' | 'wasm';
   readonly bindings?: WasmBindings;
-  readonly workerClient?: EpisodeWorkerClient;
   readonly onProgress?: (chunk: EpisodeProgressChunk) => void;
   readonly timeoutMs?: number;
+  readonly signal?: AbortSignal;
 }
 
 export interface EvaluateFeasibilityOptions {
-  readonly preferBackend?: 'auto' | 'worker' | 'wasm';
+  readonly preferBackend?: 'auto' | 'wasm';
   readonly bindings?: WasmBindings;
-  readonly workerClient?: EpisodeWorkerClient;
-  readonly timeoutMs?: number;
 }
 
 export interface ExportEpisodeReplayOptions {
-  readonly preferBackend?: 'auto' | 'tauri' | 'worker' | 'wasm';
+  readonly preferBackend?: 'auto' | 'wasm';
   readonly bindings?: WasmBindings;
-  readonly workerClient?: EpisodeWorkerClient;
-  readonly timeoutMs?: number;
 }
 
 function toEpisodeProtocolException(
@@ -164,582 +114,8 @@ function toEpisodeProtocolException(
   return asProtocolException(error, fallbackCode);
 }
 
-interface PendingEpisodeRequest {
-  readonly type: WorkerRequestType;
-  readonly requestId: string;
-  readonly onProgress?: (chunk: EpisodeProgressChunk) => void;
-  readonly resolve: (value: unknown) => void;
-  readonly reject: (error: ProtocolException) => void;
-  readonly timer: ReturnType<typeof setTimeout> | null;
-}
-
-function createBrowserWorkerEndpoint(): WorkerEndpoint {
-  if (typeof Worker === 'undefined') {
-    throw new ProtocolException('E_UNSUPPORTED', 'Web Worker is unavailable in this environment');
-  }
-  let target: Worker | null = new Worker(
-    new URL('./workers/physics.worker.ts', import.meta.url),
-    { type: 'module' },
-  );
-  let terminated = false;
-  let moduleSettled = false;
-  let queued: Array<{ message: unknown; transfer?: Transferable[] }> | null = [];
-  let onmessageHandler: WorkerEndpoint['onmessage'] = null;
-
-  const dispatch = (message: unknown, transfer?: Transferable[]): void => {
-    if (!target || terminated) return;
-    if (transfer !== undefined && transfer.length > 0) {
-      target.postMessage(message, transfer);
-    } else {
-      target.postMessage(message);
-    }
-  };
-
-  target.onmessage = (event: MessageEvent<unknown>) => {
-    onmessageHandler?.(event);
-  };
-
-  void compileProductionWasmModule().then(
-    (module) => {
-      moduleSettled = true;
-      if (terminated || !target) {
-        queued = null;
-        return;
-      }
-      try {
-        target.postMessage({ __fs01WasmModule: module });
-      } catch {
-      }
-      const pending = queued;
-      queued = null;
-      if (pending) {
-        for (const item of pending) dispatch(item.message, item.transfer);
-      }
-    },
-    () => {
-      moduleSettled = true;
-      const pending = queued;
-      queued = null;
-      if (pending && !terminated && target) {
-        for (const item of pending) dispatch(item.message, item.transfer);
-      }
-    },
-  );
-
-  return {
-    postMessage(message: unknown, transfer?: Transferable[]): void {
-      if (terminated || !target) return;
-      if (!moduleSettled && queued) {
-        queued.push(transfer !== undefined ? { message, transfer } : { message });
-        return;
-      }
-      dispatch(message, transfer);
-    },
-    terminate(): void {
-      if (terminated) return;
-      terminated = true;
-      queued = null;
-      onmessageHandler = null;
-      const current = target;
-      target = null;
-      if (current) {
-        current.onmessage = null;
-        current.onerror = null;
-        current.onmessageerror = null;
-        current.terminate();
-      }
-    },
-    get onmessage() {
-      return onmessageHandler;
-    },
-    set onmessage(handler: WorkerEndpoint['onmessage']) {
-      onmessageHandler = handler;
-    },
-    get onerror() {
-      return target?.onerror ?? null;
-    },
-    set onerror(handler: WorkerEndpoint['onerror']) {
-      if (target) target.onerror = handler;
-    },
-    get onmessageerror() {
-      return target?.onmessageerror ?? null;
-    },
-    set onmessageerror(handler: WorkerEndpoint['onmessageerror']) {
-      if (target) target.onmessageerror = handler;
-    },
-  };
-}
-
-let episodeSessionCounter = 0;
-
-export function createEpisodeWorkerClient(
-  options: EpisodeWorkerClientOptions = {},
-): EpisodeWorkerClient {
-  const defaultTimeoutMs = options.timeoutMs ?? DEFAULT_EPISODE_TIMEOUT_MS;
-  const externalEndpoint = options.endpoint ?? null;
-  const endpointFactory = options.endpointFactory ?? null;
-  let endpoint: WorkerEndpoint | null = null;
-  let ownsEndpoint = false;
-  const lifecycle = new WorkerSessionLifecycle('Episode worker client');
-  let initPromise: Promise<void> | null = null;
-  let sessionId = `episode:${++episodeSessionCounter}`;
-  const epoch = 1;
-  let seq = 0;
-  let requestCounter = 0;
-  const pending = new Map<string, PendingEpisodeRequest>();
-
-  const failPending = (error: ProtocolException): void => {
-    const entries = [...pending.values()];
-    pending.clear();
-    for (const entry of entries) {
-      if (entry.timer !== null) clearTimeout(entry.timer);
-      entry.reject(error);
-    }
-  };
-
-  const recycleOwnedEndpoint = (): void => {
-    if (!ownsEndpoint || endpoint === null) return;
-    const current = endpoint;
-    endpoint = null;
-    ownsEndpoint = false;
-    current.onmessage = null;
-    current.onerror = null;
-    current.onmessageerror = null;
-    try {
-      current.terminate();
-    } catch {
-    }
-    seq = 0;
-    sessionId = `episode:${++episodeSessionCounter}`;
-  };
-
-  const resetOnFatal = (error: ProtocolException): void => {
-    failPending(error);
-    initPromise = null;
-    lifecycle.resetToIdle();
-    recycleOwnedEndpoint();
-  };
-
-  const handleErrorResponse = (message: WorkerResponse): void => {
-    let resolvedRequestId: string | null = message.requestId;
-    let err: ProtocolException;
-    try {
-      const errData = validateProtocolError(message.payload);
-      resolvedRequestId = errData.requestId ?? message.requestId;
-      err = asProtocolException(errData, 'E_INTERNAL', {
-        sessionId,
-        requestId: resolvedRequestId,
-      });
-    } catch (validationError) {
-      const base = asProtocolException(validationError, 'E_BAD_MESSAGE', {
-        sessionId,
-        requestId: resolvedRequestId,
-      });
-      err = resolvedRequestId === null
-        ? new ProtocolException(base.code, base.message, {
-            sessionId,
-            requestId: null,
-            fatal: true,
-            details: base.details,
-            cause: validationError,
-          })
-        : base;
-    }
-    if (resolvedRequestId) {
-      const entry = pending.get(resolvedRequestId);
-      if (entry) {
-        pending.delete(resolvedRequestId);
-        if (entry.timer !== null) clearTimeout(entry.timer);
-        entry.reject(err);
-      }
-    }
-    if (err.fatal) {
-      resetOnFatal(err);
-    }
-  };
-
-  const handleMessage = (raw: unknown): void => {
-    if (lifecycle.isDisposed) return;
-    let message: WorkerResponse;
-    try {
-      const envelope = validateWorkerEnvelope(raw);
-      if (envelope.sessionId !== sessionId || envelope.epoch !== epoch) return;
-      message = raw as WorkerResponse;
-    } catch {
-      return;
-    }
-
-    if (!lifecycle.allowsIncomingMessage(message.type)) {
-      return;
-    }
-
-    if (message.type === 'episodeProgress') {
-      try {
-        const chunk = validateEpisodeProgressChunk(message.payload);
-        if (message.requestId) {
-          pending.get(message.requestId)?.onProgress?.(chunk);
-        }
-      } catch {
-      }
-      return;
-    }
-
-    if (message.type === 'error') {
-      handleErrorResponse(message);
-      return;
-    }
-
-    if (!message.requestId) return;
-    const entry = pending.get(message.requestId);
-    if (!entry) return;
-    pending.delete(message.requestId);
-    if (entry.timer !== null) clearTimeout(entry.timer);
-
-    try {
-      switch (message.type) {
-        case 'ready':
-          if (entry.type === 'init') {
-            entry.resolve(message.payload);
-            return;
-          }
-          break;
-        case 'disposed':
-          if (entry.type === 'dispose') {
-            entry.resolve(null);
-            return;
-          }
-          break;
-        case 'feasibilityResult':
-          if (entry.type === 'evaluateFeasibility') {
-            entry.resolve(validateFeasibilityReport(message.payload));
-            return;
-          }
-          break;
-        case 'episodeComplete': {
-          const complete = validateEpisodeSolveComplete(message.payload);
-          const bundle = decodeEpisodeBundle(complete.bundleBuffer);
-          if (entry.type === 'episodeDecodeReplay') {
-            const out: EpisodeDecodeReplayClientResult = {
-              episodeEpoch: complete.episodeEpoch,
-              status: complete.status,
-              bundle,
-              ...(complete.solveDurationMs !== undefined
-                ? { solveDurationMs: complete.solveDurationMs }
-                : {}),
-            };
-            entry.resolve(out);
-          } else {
-            const out: EpisodeSolveClientResult = {
-              episodeEpoch: complete.episodeEpoch,
-              cancelled: false,
-              status: complete.status,
-              bundle,
-              ...(complete.solveDurationMs !== undefined
-                ? { solveDurationMs: complete.solveDurationMs }
-                : {}),
-            };
-            entry.resolve(out);
-          }
-          return;
-        }
-        case 'episodeCancelled': {
-          const ack = validateEpisodeCancelAck(message.payload);
-          if (entry.type === 'episodeSolve') {
-            entry.resolve({
-              episodeEpoch: ack.episodeEpoch,
-              cancelled: true,
-            } satisfies EpisodeSolveClientResult);
-          } else {
-            entry.resolve(ack);
-          }
-          return;
-        }
-        case 'replayExported':
-          entry.resolve(validateReplayExportResult(message.payload));
-          return;
-        case 'selfTestReport':
-          entry.resolve(validateSelfTestReport(message.payload));
-          return;
-        default:
-          break;
-      }
-      entry.reject(
-        new ProtocolException('E_BAD_MESSAGE', `Unexpected ${message.type} for ${entry.type}`),
-      );
-    } catch (error) {
-      entry.reject(toEpisodeProtocolException(error, 'E_BAD_MESSAGE'));
-    }
-  };
-
-  const ensureEndpoint = (): WorkerEndpoint => {
-    if (endpoint) return endpoint;
-    const target = externalEndpoint ?? (endpointFactory ? endpointFactory() : createBrowserWorkerEndpoint());
-    ownsEndpoint = externalEndpoint === null;
-    endpoint = target;
-    target.onmessage = (event) => {
-      if (endpoint !== target) return;
-      handleMessage(event.data);
-    };
-    target.onerror = (event) => {
-      if (endpoint !== target) return;
-      const rawMsg = event?.message || '';
-      const isColdLoadError = (lifecycle.isIdle || lifecycle.isInitializing) && (
-        rawMsg.length === 0
-        || /\b404\b|not\s+found|failed\s+to\s+fetch|failed\s+to\s+load|importing\s+a\s+module|script\s+error|networkerror/i.test(rawMsg)
-      );
-      resetOnFatal(
-        isColdLoadError
-          ? new ProtocolException(
-              'E_WASM_INIT',
-              '检测到新版本已就绪，请先导出保存当前实验后刷新页面',
-              {
-                fatal: false,
-                details: {
-                  staleVersionRecovery: true,
-                  originalMessage: rawMsg || 'Episode worker failed to load',
-                },
-                cause: event?.error ?? event,
-              },
-            )
-          : new ProtocolException('E_INTERNAL', rawMsg || 'Episode worker error', {
-              cause: event?.error ?? event,
-            }),
-      );
-    };
-    target.onmessageerror = () => {
-      if (endpoint !== target) return;
-      resetOnFatal(new ProtocolException('E_BAD_MESSAGE', 'Episode worker message deserialization failed', {
-        fatal: true,
-      }));
-    };
-    return target;
-  };
-
-  const postRequest = <T>(
-    type: WorkerRequestType,
-    payload: unknown,
-    opts: {
-      transfer?: Transferable[];
-      onProgress?: (chunk: EpisodeProgressChunk) => void;
-      timeoutMs?: number;
-      allowDisposing?: boolean;
-    } = {},
-  ): Promise<T> => {
-    try {
-      lifecycle.assertCanSend({
-        allowNotReady: true,
-        ...(opts.allowDisposing !== undefined ? { allowDisposing: opts.allowDisposing } : {}),
-      });
-    } catch (error) {
-      return Promise.reject(error);
-    }
-    let target: WorkerEndpoint;
-    try {
-      target = ensureEndpoint();
-    } catch (error) {
-      return Promise.reject(toEpisodeProtocolException(error, 'E_INTERNAL'));
-    }
-    const activeSessionId = sessionId;
-    const nextSeq = ++seq;
-    const requestId = `${activeSessionId}:${nextSeq}:${++requestCounter}`;
-    const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs;
-
-    return new Promise<T>((resolve, reject) => {
-      const timer = Number.isFinite(timeoutMs) && timeoutMs > 0
-        ? setTimeout(() => {
-            if (!pending.delete(requestId)) return;
-            reject(
-              new ProtocolException('E_IO', `Episode worker request timed out: ${type}`, {
-                sessionId: activeSessionId,
-                requestId,
-              }),
-            );
-          }, timeoutMs)
-        : null;
-      pending.set(requestId, {
-        type,
-        requestId,
-        ...(opts.onProgress ? { onProgress: opts.onProgress } : {}),
-        resolve: resolve as (value: unknown) => void,
-        reject,
-        timer,
-      });
-      const req: WorkerRequest = {
-        protocol: WORKER_PROTOCOL,
-        sessionId: activeSessionId,
-        seq: nextSeq,
-        requestId,
-        epoch,
-        type,
-        payload,
-      };
-      try {
-        target.postMessage(req, opts.transfer ?? []);
-      } catch (error) {
-        if (pending.delete(requestId) && timer !== null) clearTimeout(timer);
-        reject(toEpisodeProtocolException(error, 'E_BAD_MESSAGE'));
-      }
-    });
-  };
-
-  const ensureInitialized = async (): Promise<void> => {
-    if (lifecycle.isClosed) {
-      throw new ProtocolException('E_DISPOSED', 'Episode worker client is disposed');
-    }
-    if (lifecycle.isReady) return;
-    if (!initPromise) {
-      lifecycle.beginInit();
-      const initPayload: WorkerInitPayload = {
-        protocolVersion: PROTOCOL_VERSION,
-        sessionId,
-        epoch,
-        stepHz: 500,
-        seed: 0,
-      };
-      const promise = postRequest<unknown>('init', initPayload)
-        .then(() => {
-          if (initPromise === promise && lifecycle.isInitializing) {
-            lifecycle.markReady();
-          }
-        })
-        .catch((error) => {
-          if (initPromise === promise) {
-            initPromise = null;
-          }
-          if (lifecycle.isInitializing) {
-            lifecycle.resetToIdle();
-            recycleOwnedEndpoint();
-          }
-          throw error;
-        });
-      initPromise = promise;
-    }
-    await initPromise;
-    if (lifecycle.isClosed) {
-      throw new ProtocolException('E_DISPOSED', 'Episode worker client is disposed');
-    }
-    if (!lifecycle.isReady) {
-      throw new ProtocolException('E_NOT_READY', 'Episode worker client failed to reach ready state');
-    }
-  };
-
-  return {
-    async evaluateFeasibility(
-      request: FeasibilityEvalRequest,
-      timeoutMs?: number,
-    ): Promise<FeasibilityReportV1> {
-      const validated = validateFeasibilityEvalRequest(request);
-      await ensureInitialized();
-      return postRequest<FeasibilityReportV1>('evaluateFeasibility', validated, {
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      });
-    },
-
-    async solve(
-      request: EpisodeSolveRequest,
-      callOpts?: EpisodeSolveCallOptions,
-    ): Promise<EpisodeSolveClientResult> {
-      const validated = validateEpisodeSolveRequest(request);
-      await ensureInitialized();
-      return postRequest<EpisodeSolveClientResult>('episodeSolve', validated, {
-        ...(callOpts?.onProgress ? { onProgress: callOpts.onProgress } : {}),
-        ...(callOpts?.timeoutMs !== undefined ? { timeoutMs: callOpts.timeoutMs } : {}),
-      });
-    },
-
-    async cancel(episodeEpoch: number): Promise<EpisodeCancelAck> {
-      if (lifecycle.isClosed) {
-        throw new ProtocolException('E_DISPOSED', 'Episode worker client is disposed');
-      }
-      if (!Number.isSafeInteger(episodeEpoch) || episodeEpoch < 0) {
-        throw new ProtocolException('E_BAD_MESSAGE', 'episodeEpoch must be a non-negative safe integer');
-      }
-      if (lifecycle.isIdle) {
-        return { episodeEpoch, cancelled: false };
-      }
-      await ensureInitialized();
-      return postRequest<EpisodeCancelAck>('episodeCancel', { episodeEpoch });
-    },
-
-    async decodeReplay(
-      request: EpisodeDecodeReplayRequest,
-      timeoutMs?: number,
-    ): Promise<EpisodeDecodeReplayClientResult> {
-      const validated = validateEpisodeDecodeReplayRequest(request);
-      await ensureInitialized();
-      return postRequest<EpisodeDecodeReplayClientResult>('episodeDecodeReplay', validated, {
-        transfer: [validated.data],
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      });
-    },
-
-    async exportReplay(
-      request: EpisodeExportReplayRequest,
-      timeoutMs?: number,
-    ): Promise<ReplayExportResult> {
-      const validated = validateEpisodeExportReplayRequest(request);
-      await ensureInitialized();
-      return postRequest<ReplayExportResult>('episodeExportReplay', validated, {
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      });
-    },
-
-    async runSelfTests(
-      input: PhysicsInputV1,
-      timeoutMs?: number,
-    ): Promise<SelfTestReport> {
-      const validated = validatePhysicsInput(input);
-      await ensureInitialized();
-      return postRequest<SelfTestReport>('selfTests', { input: validated }, {
-        ...(timeoutMs !== undefined ? { timeoutMs } : {}),
-      });
-    },
-
-    dispose(): Promise<void> {
-      const finalize = (): void => {
-        failPending(new ProtocolException('E_DISPOSED', 'Episode worker client disposed'));
-        initPromise = null;
-        const current = endpoint;
-        endpoint = null;
-        if (current) {
-          current.onmessage = null;
-          current.onerror = null;
-          current.onmessageerror = null;
-          if (ownsEndpoint) {
-            try {
-              current.terminate();
-            } catch {
-            }
-          }
-        }
-        ownsEndpoint = false;
-      };
-      const hasSession = lifecycle.isActive && endpoint !== null;
-      return lifecycle.beginDispose(
-        hasSession
-          ? () => {
-              failPending(new ProtocolException('E_DISPOSED', 'Episode worker client disposed'));
-              initPromise = null;
-              return postRequest<null>('dispose', null, {
-                timeoutMs: 3_000,
-                allowDisposing: true,
-              }).then(() => undefined);
-            }
-          : null,
-        finalize,
-      );
-    },
-  };
-}
-
-let sharedEpisodeWorkerClient: EpisodeWorkerClient | null = null;
-
-export async function disposeSharedEpisodeWorker(): Promise<void> {
-  const client = sharedEpisodeWorkerClient;
-  sharedEpisodeWorkerClient = null;
-  if (client) {
-    await client.dispose();
-  }
+function yieldToMessageLoop(): Promise<void> {
+  return new Promise((resolve) => setTimeout(resolve, 0));
 }
 
 export async function evaluateFeasibilityWasm(
@@ -750,7 +126,7 @@ export async function evaluateFeasibilityWasm(
   const wasm = bindings ?? await getProductionBindings();
   try {
     const rawJson = wasm.evaluate_feasibility_and_slices(JSON.stringify(validated));
-    return validateFeasibilityReport(JSON.parse(rawJson));
+    return validateFeasibilityReport(parseWasmJson<FeasibilityReportV1>(rawJson));
   } catch (error) {
     throw toEpisodeProtocolException(error, 'E_INTERNAL');
   }
@@ -760,23 +136,28 @@ export async function evaluateFeasibility(
   request: FeasibilityEvalRequest,
   options: EvaluateFeasibilityOptions = {},
 ): Promise<FeasibilityReportV1> {
-  const prefer = options.preferBackend ?? 'auto';
-  if (
-    prefer === 'auto'
-    && !options.bindings
-    && !options.workerClient
-    && isRuntimeDesktopHost()
-  ) {
-    return evaluateFeasibilityWasm(request, options.bindings);
-  }
-  if (
-    prefer === 'worker'
-    || (prefer === 'auto' && !options.bindings && (options.workerClient !== undefined || typeof Worker !== 'undefined'))
-  ) {
-    const client = options.workerClient ?? (sharedEpisodeWorkerClient ??= createEpisodeWorkerClient());
-    return client.evaluateFeasibility(request, options.timeoutMs);
-  }
   return evaluateFeasibilityWasm(request, options.bindings);
+}
+
+export async function runSelfTestsWasm(
+  input: PhysicsInputV1,
+  bindings?: WasmBindings,
+  stepHz: StepHz = 500,
+  seed = 0,
+): Promise<SelfTestReport> {
+  const validated = validatePhysicsInput(input);
+  const started = performance.now();
+  const wasm = bindings ?? await getProductionBindings();
+  try {
+    const rawJson = wasm.run_self_tests(JSON.stringify(validated), stepHz, seed);
+    const parsed = parseWasmJson<SelfTestReport>(rawJson);
+    return validateSelfTestReport({
+      ...parsed,
+      durationMs: Math.max(0, performance.now() - started),
+    });
+  } catch (error) {
+    throw toEpisodeProtocolException(error, 'E_INTERNAL');
+  }
 }
 
 export async function solveEpisodeBundleDesktop(
@@ -819,9 +200,16 @@ export async function solveEpisodeBundleWasm(
   request: EpisodeSolveRequest,
   bindings?: WasmBindings,
   onProgress?: (chunk: EpisodeProgressChunk) => void,
+  signal?: AbortSignal,
 ): Promise<EpisodeBundleV2> {
   const validated = validateEpisodeSolveRequest(request);
+  if (signal?.aborted) {
+    throw new ProtocolException('E_CANCELLED', 'Episode solve cancelled');
+  }
   const wasm = bindings ?? await getProductionBindings();
+  if (signal?.aborted) {
+    throw new ProtocolException('E_CANCELLED', 'Episode solve cancelled');
+  }
   const isDynamic = hasActiveExcitation(validated.excitation);
   const chunkSamples = validated.chunkSamples ?? 64;
   let jobId: number;
@@ -834,17 +222,18 @@ export async function solveEpisodeBundleWasm(
   try {
     let done = false;
     while (!done) {
+      if (signal?.aborted) {
+        throw new ProtocolException('E_CANCELLED', 'Episode solve cancelled');
+      }
       if (!isDynamic) {
-        const step = JSON.parse(wasm.step_episode_job(jobId, 1, null, null)) as { done: boolean };
+        const step = parseWasmJson<{ done: boolean }>(wasm.step_episode_job(jobId, 1, null, null));
         done = step.done;
       } else {
         const framesOut = onProgress ? new Float64Array(chunkSamples * FRAME_PAIR_WORD_COUNT) : null;
         const telemetryOut = onProgress
           ? new Float64Array(chunkSamples * TELEMETRY_SAMPLE_V6_WORD_COUNT)
           : null;
-        const step = JSON.parse(
-          wasm.step_episode_job(jobId, chunkSamples, framesOut, telemetryOut),
-        ) as {
+        const step = parseWasmJson<{
           episodeEpoch: number;
           trackIndex: number;
           trackId: string;
@@ -854,7 +243,7 @@ export async function solveEpisodeBundleWasm(
           totalSampleCount: number;
           progress: number;
           done: boolean;
-        };
+        }>(wasm.step_episode_job(jobId, chunkSamples, framesOut, telemetryOut));
         done = step.done;
         if (onProgress && step.chunkSampleCount > 0 && framesOut && telemetryOut) {
           const full = step.chunkSampleCount === chunkSamples;
@@ -875,7 +264,13 @@ export async function solveEpisodeBundleWasm(
               : telemetryOut.slice(0, step.chunkSampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT).buffer,
           });
         }
+        if (!done && signal) {
+          await yieldToMessageLoop();
+        }
       }
+    }
+    if (signal?.aborted) {
+      throw new ProtocolException('E_CANCELLED', 'Episode solve cancelled');
     }
     consumed = true;
     const raw = wasm.finish_episode_job(jobId);
@@ -899,7 +294,7 @@ export async function solveEpisodeBundle(
   const prefer = options.preferBackend ?? 'auto';
   if (
     prefer === 'tauri'
-    || (prefer === 'auto' && !options.bindings && !options.workerClient && isRuntimeDesktopHost())
+    || (prefer === 'auto' && !options.bindings && isRuntimeDesktopHost())
   ) {
     const started = performance.now();
     const bundle = await solveEpisodeBundleDesktop(request, options.timeoutMs);
@@ -912,26 +307,31 @@ export async function solveEpisodeBundle(
       solveDurationMs: Math.max(0, performance.now() - started),
     };
   }
-  if (
-    prefer === 'worker'
-    || (prefer === 'auto' && !options.bindings && (options.workerClient !== undefined || typeof Worker !== 'undefined'))
-  ) {
-    const client = options.workerClient ?? (sharedEpisodeWorkerClient ??= createEpisodeWorkerClient());
-    return client.solve(request, {
-      ...(options.onProgress ? { onProgress: options.onProgress } : {}),
-      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
-    });
-  }
   const started = performance.now();
-  const bundle = await solveEpisodeBundleWasm(request, options.bindings, options.onProgress);
-  const anyDiverged = bundle.tracks.some((t) => t.divergedAtSample !== null);
-  return {
-    episodeEpoch: bundle.episodeEpoch,
-    cancelled: false,
-    status: anyDiverged ? 'partial_diverged' : 'ready',
-    bundle,
-    solveDurationMs: Math.max(0, performance.now() - started),
-  };
+  try {
+    const bundle = await solveEpisodeBundleWasm(
+      request,
+      options.bindings,
+      options.onProgress,
+      options.signal,
+    );
+    const anyDiverged = bundle.tracks.some((t) => t.divergedAtSample !== null);
+    return {
+      episodeEpoch: bundle.episodeEpoch,
+      cancelled: false,
+      status: anyDiverged ? 'partial_diverged' : 'ready',
+      bundle,
+      solveDurationMs: Math.max(0, performance.now() - started),
+    };
+  } catch (error) {
+    if (error instanceof ProtocolException && error.code === 'E_CANCELLED') {
+      return {
+        episodeEpoch: request.episodeEpoch,
+        cancelled: true,
+      };
+    }
+    throw error;
+  }
 }
 
 export async function decodeEpisodeReplayWasm(
@@ -1022,13 +422,5 @@ export async function exportEpisodeReplay(
   request: EpisodeExportReplayRequest,
   options: ExportEpisodeReplayOptions = {},
 ): Promise<ReplayExportResult> {
-  const prefer = options.preferBackend ?? 'auto';
-  if (
-    prefer === 'worker'
-    || (prefer === 'auto' && !options.bindings && (options.workerClient !== undefined || typeof Worker !== 'undefined'))
-  ) {
-    const client = options.workerClient ?? (sharedEpisodeWorkerClient ??= createEpisodeWorkerClient());
-    return client.exportReplay(request, options.timeoutMs);
-  }
   return exportEpisodeReplayWasm(request, options.bindings);
 }

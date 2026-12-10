@@ -75,9 +75,6 @@ function createStaticAssetMiddleware(r2Dir: string, basisDir: string) {
       const data = await readFile(filePath);
       res.statusCode = 200;
       res.setHeader('Content-Type', MIME_BY_EXT[extname(filePath)] ?? 'application/octet-stream');
-      res.setHeader('Cross-Origin-Opener-Policy', 'same-origin');
-      res.setHeader('Cross-Origin-Embedder-Policy', 'require-corp');
-      res.setHeader('Cross-Origin-Resource-Policy', 'same-origin');
       res.end(data);
     } catch {
       next();
@@ -111,12 +108,6 @@ function fs01AssetsPlugin(): Plugin {
   };
 }
 
-const crossOriginIsolationHeaders = {
-  'Cross-Origin-Opener-Policy': 'same-origin',
-  'Cross-Origin-Embedder-Policy': 'require-corp',
-  'Cross-Origin-Resource-Policy': 'same-origin',
-};
-
 function resolveManualChunk(rawId: string): string | undefined {
   const id = rawId.replace(/\\/g, '/');
   if (id.includes('/node_modules/solid-js/')) {
@@ -148,8 +139,6 @@ function resolveManualChunk(rawId: string): string | undefined {
 
 export default defineConfig({
   plugins: [solidPlugin(), fs01AssetsPlugin()],
-  server: { headers: crossOriginIsolationHeaders },
-  preview: { headers: crossOriginIsolationHeaders },
   build: {
     target: 'es2022',
     rollupOptions: {
@@ -158,5 +147,4 @@ export default defineConfig({
       },
     },
   },
-  worker: { format: 'es' },
 });

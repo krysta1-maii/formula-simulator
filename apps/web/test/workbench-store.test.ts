@@ -1,12 +1,9 @@
 import { readFileSync } from 'node:fs';
-import { MessageChannel } from 'node:worker_threads';
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { PLAYBACK_RATES, type WorkerEndpoint } from '@fs01/protocol';
+import { PLAYBACK_RATES } from '@fs01/protocol';
 import { createWorkstationStore } from '../src/app/composition/workstation';
 import type { StorageLike } from '../src/domain/persistence/storage';
-import { createEpisodeWorkerClient } from '../src/runtime/episode-client';
-import { createWasmPhysicsAdapter, instantiateWasmBindings } from '../src/runtime/wasm/adapter';
-import { PhysicsWorkerRuntime, type WorkerHost } from '../src/runtime/worker-runtime';
+import { instantiateWasmBindings } from '../src/runtime/wasm/adapter';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm',
@@ -26,52 +23,12 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-function createConnectedEpisodeWorker() {
-  const channel = new MessageChannel();
-  const workerHost: WorkerHost = {
-    onmessage: null,
-    postMessage(message, transfer = []) {
-      channel.port2.postMessage(message, transfer as ArrayBuffer[]);
-    },
-  };
-  const clientEndpoint: WorkerEndpoint = {
-    onmessage: null,
-    onerror: null,
-    onmessageerror: null,
-    postMessage(message, transfer = []) {
-      channel.port1.postMessage(message, transfer as ArrayBuffer[]);
-    },
-    terminate() {},
-  };
-  channel.port1.on('message', (data) => clientEndpoint.onmessage?.({ data } as MessageEvent<unknown>));
-  channel.port2.on('message', (data) => workerHost.onmessage?.({ data } as MessageEvent<unknown>));
-  channel.port1.start();
-  channel.port2.start();
-
-  const adapter = createWasmPhysicsAdapter({ loadBindings: () => bindingsPromise });
-  const runtime = new PhysicsWorkerRuntime(workerHost, adapter);
-  const episodeWorkerClient = createEpisodeWorkerClient({ endpoint: clientEndpoint });
-
-  return {
-    episodeWorkerClient,
-    runtime,
-    async close() {
-      await episodeWorkerClient.dispose();
-      await runtime.dispose();
-      channel.port1.close();
-      channel.port2.close();
-    },
-  };
-}
-
-describe('v0.11.0 WorkstationStore integration with real fs01-wasm Worker', () => {
-  it('boots worker, runs 30-item self-test, sets all 5 playback rates, switches setup/excitation presets, and round-trips FS01RPL6 replay', async () => {
+describe('WorkstationStore integration with direct fs01-wasm bindings', () => {
+  it('boots direct WASM runtime, runs 30-item self-test, sets all 5 playback rates, switches setup/excitation presets, and round-trips FS01RPL6 replay', async () => {
     const storage = new MemoryStorage();
     const bindings = await bindingsPromise;
-    const conn = createConnectedEpisodeWorker();
     const store = createWorkstationStore({
       storage,
-      episodeWorkerClient: conn.episodeWorkerClient,
       episodeBindings: bindings,
       autoStart: false,
     });
@@ -80,6 +37,8 @@ describe('v0.11.0 WorkstationStore integration with real fs01-wasm Worker', () =
       store.markShellMounted();
       const ready = await store.bootWorker();
       expect(ready.protocolVersion).toBe(6);
+      expect(ready.backend).toBe('direct-wasm');
+      expect(store.transportMode()).toBe('direct-wasm');
       expect(store.shellReady()).toBe(true);
       expect(store.appReady()).toBe(true);
       expect(store.staticFeatures()?.levelLoads).toHaveLength(4);
@@ -140,7 +99,6 @@ describe('v0.11.0 WorkstationStore integration with real fs01-wasm Worker', () =
       expect(store.viewport.graphics().shadowResolution).toBe(4096);
     } finally {
       await store.dispose();
-      await conn.close();
     }
   }, 30_000);
 });

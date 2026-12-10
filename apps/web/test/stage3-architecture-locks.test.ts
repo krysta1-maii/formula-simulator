@@ -511,7 +511,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(existsSync(join(REPO_ROOT, 'apps/web/src/ui/hooks/breakpoints.ts'))).toBe(false);
   });
 
-  it('Lock 6: forbids dead Tauri IPC commands, uncancellable HostTaskRegistry solvers, and ad-hoc Worker RPC lifecycles (proven on 3ece231 mistakes)', () => {
+  it('Lock 6: forbids dead Tauri IPC commands and uncancellable HostTaskRegistry solvers (proven on 3ece231 mistakes)', () => {
     const extractProductionBuildCommands = (buildRs: string): string[] => {
       const prodBlock = buildRs.match(
         /#\[cfg\(not\(feature\s*=\s*"desktop-smoke"\)\)\]\s*const\s+APP_COMMANDS:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
@@ -661,18 +661,6 @@ describe('Stage 3 permanent architecture regression locks', () => {
       return errors;
     };
 
-    const auditWorkerSessionLifecycleAdoption = (clientFiles: ReadonlyMap<string, string>): string[] => {
-      const errors: string[] = [];
-      for (const [relFile, tsSrc] of clientFiles.entries()) {
-        if (!/\bnew\s+WorkerSessionLifecycle\s*\(/.test(tsSrc)) {
-          errors.push(
-            `${relFile}: bypasses shared 5-state WorkerSessionLifecycle; import and instantiate new WorkerSessionLifecycle(...) from @fs01/protocol`,
-          );
-        }
-      }
-      return errors;
-    };
-
     const buildRs = readRepoText('apps/desktop/src-tauri/build.rs');
     const libRs = readRepoText('apps/desktop/src-tauri/src/lib.rs');
     const frontendMap = new Map<string, string>();
@@ -689,14 +677,6 @@ describe('Stage 3 permanent architecture regression locks', () => {
     ];
     const hostMap = new Map<string, string>(hostPaths.map((p) => [p, readRepoText(p)]));
     expect(auditDesktopHostCancellationWiring(hostMap)).toEqual([]);
-
-    const workerClientPaths = [
-      'packages/protocol/src/worker-client.ts',
-      'apps/web/src/runtime/episode-client.ts',
-      'apps/web/src/runtime/preset-compare.ts',
-    ];
-    const workerClientMap = new Map<string, string>(workerClientPaths.map((p) => [p, readRepoText(p)]));
-    expect(auditWorkerSessionLifecycleAdoption(workerClientMap)).toEqual([]);
 
     const readGitHistoricalOrFallback = (revPath: string, fallback: string): string => {
       try {
@@ -737,17 +717,6 @@ describe('Stage 3 permanent architecture regression locks', () => {
         (e) =>
           e.includes('apps/desktop/src-tauri/src/preset_compare_host.rs')
           && e.includes('run_preset_comparison_parallel_cancellable'),
-      ),
-    ).toBe(true);
-
-    const regressedWorkerMap = new Map(workerClientMap);
-    regressedWorkerMap.set('apps/web/src/runtime/preset-compare.ts', historicalPresetCompareTs);
-    const workerRegressionErrors = auditWorkerSessionLifecycleAdoption(regressedWorkerMap);
-    expect(
-      workerRegressionErrors.some(
-        (e) =>
-          e.includes('apps/web/src/runtime/preset-compare.ts')
-          && e.includes('WorkerSessionLifecycle'),
       ),
     ).toBe(true);
   });

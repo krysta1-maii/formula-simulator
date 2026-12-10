@@ -10,7 +10,6 @@ import {
   PLAYBACK_RATES,
   PROTOCOL_VERSION,
   SCENE_OVERLAY_FIELDS,
-  WORKER_PROTOCOL,
   createDefaultCameraPoseSnapshot,
   createDefaultDisplayPreferences,
   createDefaultPhysicsInputV1,
@@ -18,8 +17,8 @@ import {
   createDefaultSceneOverlays,
   createEmptyExcitationFunctions,
   createLinearPiecewiseCurve,
-  createTransferableBufferPairs,
   isParameterValueInSlice,
+  validateBackendReady,
   validateBoundaryCondition,
   validateCameraAnchorId,
   validateCameraPose,
@@ -35,7 +34,6 @@ import {
   validateExcitationFunctions,
   validateFeasibilityEvalRequest,
   validateFeasibilityReport,
-  validatePhysicsInit,
   validatePhysicsInput,
   validatePiecewiseCurve,
   validatePlaybackRate,
@@ -48,24 +46,19 @@ import {
   validateStaticFeatures,
   validateSweepRequest,
   validateSweepResult,
-  validateTelemetrySamplesPayload,
-  validateTransportInit,
   validateTrimResult,
   validateVehicleSpec,
-  validateWorkerEnvelope,
 } from '../src';
 import {
-  HASH_A,
   makeFeasibilityReport,
-  makeInit,
   makePhysicsInput,
+  makeReady,
   makeReplayExportResult,
   makeReplayHeader,
   makeSelfTestReport,
   makeStaticFeatures,
   makeSweepRequest,
   makeSweepResult,
-  makeTelemetrySampleWords,
   makeTrimResult,
 } from './fixtures';
 
@@ -333,28 +326,27 @@ describe('L1 mathematical and structural well-posedness validation', () => {
     expect(validateDisplayPreferences(prefs)).toEqual(DEFAULT_DISPLAY_PREFERENCES);
   });
 
-  it('validates init, worker envelope, episode RPC, replay header, sweep, trim, and self-test payloads', () => {
-    const pairs = createTransferableBufferPairs();
-    const init = makeInit({ mode: 'transferable', core: pairs.core, extension: pairs.extension });
-    expect(validatePhysicsInit(init)).toBe(init);
-    expect(validateTransportInit(init.transport!, 1)).toBe(init.transport);
-    expect(() => validatePhysicsInit({ ...init, protocolVersion: 5 })).toThrowError(
+  it('validates backend ready, episode payloads, replay header, sweep, trim, and self-test payloads', () => {
+    const ready = makeReady();
+    expect(validateBackendReady(ready)).toBe(ready);
+    expect(validateBackendReady(ready, { sessionId: 'session-1', epoch: 1 })).toBe(ready);
+    expect(validateBackendReady({
+      ...ready,
+      backend: 'tauri-hybrid',
+      capabilities: { nativeSweep: true },
+    }).backend).toBe('tauri-hybrid');
+    expect(() => validateBackendReady({ ...ready, protocolVersion: 5 })).toThrowError(
       expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
     );
-    expect(() => validateWorkerEnvelope({
-      protocol: 'fs01.worker.v5',
-      sessionId: 's',
-      epoch: 1,
-      seq: 1,
-      requestId: null,
-    })).toThrowError(expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }));
-    expect(validateWorkerEnvelope({
-      protocol: WORKER_PROTOCOL,
-      sessionId: 's',
-      epoch: 1,
-      seq: 1,
-      requestId: null,
-    }).protocol).toBe(WORKER_PROTOCOL);
+    expect(() => validateBackendReady({ ...ready, backend: 'wasm-worker' })).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+    );
+    expect(() => validateBackendReady({ ...ready, capabilities: {} })).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+    );
+    expect(() => validateBackendReady(ready, { sessionId: 'other-session' })).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+    );
     expect(PROTOCOL_VERSION).toBe(6);
 
     const input = makePhysicsInput();
@@ -424,14 +416,6 @@ describe('L1 mathematical and structural well-posedness validation', () => {
       axes: [sweepReq.axes[0], { ...sweepReq.axes[0] }],
     })).toThrowError(expect.objectContaining({ code: 'E_SWEEP_INVALID' }));
     expect(validateSweepResult(makeSweepResult('completed'))).toMatchObject({ status: 'completed' });
-
-    expect(validateTelemetrySamplesPayload({
-      experimentConfigHash: HASH_A,
-      segment: 0,
-      sampleCount: 2,
-      reset: false,
-      words: makeTelemetrySampleWords(2),
-    })).toMatchObject({ sampleCount: 2 });
   });
 
   it('aligns TS piecewise curve L1 bounds with Rust wire.rs (max keyframes, cycles > 0..256, freq 0..100)', () => {

@@ -12,7 +12,6 @@ import type {
   SweepProgressEvent,
   SweepRequest,
   SweepResult,
-  TransportInit,
   TrimResult,
 } from './backend';
 import {
@@ -62,15 +61,8 @@ import type {
   ParameterFeasibilitySliceV1,
 } from './feasibility';
 import {
-  CORE_FRAME_BYTE_LENGTH,
-  F64_BYTES,
-  FRAME_EXTENSION_BYTE_LENGTH,
   FRAME_PAIR_BYTE_LENGTH,
-  TELEMETRY_SAMPLE_V5_BYTE_LENGTH,
-  TELEMETRY_SAMPLE_V5_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_BYTE_LENGTH,
-  TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  type TelemetrySampleStride,
 } from './frame-layout';
 import {
   ANTI_ALIASING_MODES,
@@ -83,13 +75,7 @@ import {
   SHADOW_RESOLUTIONS,
   type GraphicsSettingsV1,
 } from './graphics';
-import {
-  PROTOCOL_VERSION,
-  WORKER_PROTOCOL,
-  type TelemetrySamplesPayload,
-  type WorkerEnvelope,
-  type WorkerInitPayload,
-} from './messages';
+import { PROTOCOL_VERSION } from './messages';
 import {
   DISPLAY_PREFERENCES_FIELDS,
   PLAYBACK_MODES,
@@ -120,7 +106,6 @@ import {
   type VehicleSpecV1,
 } from './schema';
 import { findForbiddenOwnKey } from './prototype-guard';
-import { assertSharedFrameBuffer, SHARED_CONTROL } from './shared';
 import { resolveSweepAxisValues } from './sweep';
 
 const SHA256 = /^[0-9a-f]{64}$/;
@@ -894,76 +879,6 @@ export function validateGraphicsSettings(
   return value as GraphicsSettingsV1;
 }
 
-export function validateTransportInit(value: unknown, expectedEpoch?: number): TransportInit {
-  const record = object(value, 'transport');
-  if (record.mode === 'shared') {
-    const buffer = assertSharedFrameBuffer(record.buffer);
-    const epoch = Atomics.load(new BigInt64Array(buffer, 0, 8), SHARED_CONTROL.EPOCH);
-    if (expectedEpoch !== undefined && epoch !== BigInt(expectedEpoch)) {
-      fail('E_BAD_MESSAGE', 'transport.buffer', 'epoch mismatch');
-    }
-    return value as TransportInit;
-  }
-  if (record.mode === 'transferable') {
-    if (!Array.isArray(record.core) || record.core.length !== 2) {
-      fail('E_BAD_MESSAGE', 'transport.core', 'two ArrayBuffers required');
-    }
-    if (!Array.isArray(record.extension) || record.extension.length !== 2) {
-      fail('E_BAD_MESSAGE', 'transport.extension', 'two ArrayBuffers required');
-    }
-    for (const [index, buffer] of record.core.entries()) {
-      if (!(buffer instanceof ArrayBuffer)) fail('E_BAD_MESSAGE', `transport.core[${index}]`, 'ArrayBuffer required');
-      if (buffer.byteLength !== CORE_FRAME_BYTE_LENGTH) {
-        fail('E_BUFFER_DETACHED', `transport.core[${index}]`, `${CORE_FRAME_BYTE_LENGTH} bytes required`);
-      }
-    }
-    for (const [index, buffer] of record.extension.entries()) {
-      if (!(buffer instanceof ArrayBuffer)) {
-        fail('E_BAD_MESSAGE', `transport.extension[${index}]`, 'ArrayBuffer required');
-      }
-      if (buffer.byteLength !== FRAME_EXTENSION_BYTE_LENGTH) {
-        fail('E_BUFFER_DETACHED', `transport.extension[${index}]`, `${FRAME_EXTENSION_BYTE_LENGTH} bytes required`);
-      }
-    }
-    if (record.core[0] === record.core[1] || record.extension[0] === record.extension[1]) {
-      fail('E_BAD_MESSAGE', 'transport', 'distinct buffer pairs required');
-    }
-    return value as TransportInit;
-  }
-  fail('E_BAD_MESSAGE', 'transport.mode', 'shared or transferable required');
-}
-
-export function validatePhysicsInit(value: unknown): WorkerInitPayload {
-  const record = object(value, 'init');
-  required(record, ['protocolVersion', 'sessionId', 'epoch', 'stepHz', 'seed'], 'init');
-  if (record.protocolVersion !== PROTOCOL_VERSION) {
-    fail('E_PROTOCOL_VERSION', 'init.protocolVersion', `${PROTOCOL_VERSION} required`);
-  }
-  string(record.sessionId, 'init.sessionId');
-  const epoch = integer(record.epoch, 'init.epoch', 1);
-  if (record.stepHz !== 500 && record.stepHz !== 1000 && record.stepHz !== 2000) {
-    fail('E_BAD_CONFIG', 'init.stepHz', '500, 1000, or 2000 required');
-  }
-  integer(record.seed, 'init.seed', 0, 'E_BAD_CONFIG');
-  if (record.transport !== undefined) {
-    validateTransportInit(record.transport, epoch);
-  }
-  return value as WorkerInitPayload;
-}
-
-export function validateWorkerEnvelope(value: unknown): WorkerEnvelope {
-  const record = object(value, 'message');
-  required(record, ['protocol', 'sessionId', 'seq', 'requestId', 'epoch'], 'message');
-  if (record.protocol !== WORKER_PROTOCOL) {
-    fail('E_PROTOCOL_VERSION', 'message.protocol', `${WORKER_PROTOCOL} required`);
-  }
-  string(record.sessionId, 'message.sessionId');
-  integer(record.seq, 'message.seq', 1);
-  if (record.requestId !== null) string(record.requestId, 'message.requestId');
-  integer(record.epoch, 'message.epoch', 1);
-  return value as WorkerEnvelope;
-}
-
 export function validateBackendReady(
   value: unknown,
   expected?: { sessionId?: string; epoch?: number },
@@ -981,17 +896,10 @@ export function validateBackendReady(
   if (expected?.epoch !== undefined && epoch !== expected.epoch) {
     fail('E_BAD_MESSAGE', 'ready.epoch', 'epoch mismatch');
   }
-  enumeration(record.backend, ['wasm-worker', 'tauri-hybrid'], 'ready.backend', 'E_BAD_MESSAGE');
+  enumeration(record.backend, ['direct-wasm', 'tauri-hybrid'], 'ready.backend', 'E_BAD_MESSAGE');
   const cap = object(record.capabilities, 'ready.capabilities');
-  required(
-    cap,
-    ['sharedTransport', 'transferableTransport', 'nativeSweep', 'workerPoolSweep', 'maxSweepWorkers'],
-    'ready.capabilities',
-  );
-  for (const key of ['sharedTransport', 'transferableTransport', 'nativeSweep', 'workerPoolSweep']) {
-    boolean(cap[key], `ready.capabilities.${key}`, 'E_BAD_MESSAGE');
-  }
-  integer(cap.maxSweepWorkers, 'ready.capabilities.maxSweepWorkers', 0);
+  required(cap, ['nativeSweep'], 'ready.capabilities');
+  boolean(cap.nativeSweep, 'ready.capabilities.nativeSweep', 'E_BAD_MESSAGE');
   return value as BackendReady;
 }
 
@@ -1221,50 +1129,6 @@ export function validateSelfTestReport(value: unknown): SelfTestReport {
     fail('E_BAD_MESSAGE', 'selfTestReport.passed', 'mismatch with item ok count');
   }
   return value as SelfTestReport;
-}
-
-export function validateTelemetrySamplesPayload(
-  value: unknown,
-  expectedStride?: TelemetrySampleStride,
-): TelemetrySamplesPayload {
-  const record = object(value, 'telemetrySamples');
-  required(record, ['experimentConfigHash', 'segment', 'sampleCount', 'reset', 'words'], 'telemetrySamples');
-  hash(record.experimentConfigHash, 'telemetrySamples.experimentConfigHash');
-  integer(record.segment, 'telemetrySamples.segment', 0);
-  const sampleCount = integer(record.sampleCount, 'telemetrySamples.sampleCount', 0);
-  const reset = boolean(record.reset, 'telemetrySamples.reset', 'E_BAD_MESSAGE');
-  if (!(record.words instanceof ArrayBuffer)) {
-    fail('E_BAD_MESSAGE', 'telemetrySamples.words', 'ArrayBuffer required');
-  }
-  if ('detached' in record.words && (record.words as ArrayBuffer & { detached?: boolean }).detached) {
-    fail('E_BUFFER_DETACHED', 'telemetrySamples.words', 'buffer is detached');
-  }
-  if (sampleCount === 0) {
-    if (!reset) {
-      fail('E_BAD_MESSAGE', 'telemetrySamples.sampleCount', 'empty non-reset batch is invalid');
-    }
-    if (record.words.byteLength !== 0) {
-      fail('E_BAD_MESSAGE', 'telemetrySamples.words', 'expected 0 bytes for sampleCount 0');
-    }
-    return value as TelemetrySamplesPayload;
-  }
-  const bytesPerSample = record.words.byteLength / sampleCount;
-  if (expectedStride !== undefined) {
-    const expectedBytes = expectedStride * F64_BYTES;
-    if (record.words.byteLength !== sampleCount * expectedBytes) {
-      fail('E_BAD_MESSAGE', 'telemetrySamples.words', `${sampleCount * expectedBytes} bytes required`);
-    }
-  } else if (
-    bytesPerSample !== TELEMETRY_SAMPLE_V6_BYTE_LENGTH
-    && bytesPerSample !== TELEMETRY_SAMPLE_V5_BYTE_LENGTH
-  ) {
-    fail(
-      'E_BAD_MESSAGE',
-      'telemetrySamples.words',
-      `sample stride must be ${TELEMETRY_SAMPLE_V5_WORD_COUNT} or ${TELEMETRY_SAMPLE_V6_WORD_COUNT} f64 words`,
-    );
-  }
-  return value as TelemetrySamplesPayload;
 }
 
 export function validateSweepRequest(value: unknown): SweepRequest {
