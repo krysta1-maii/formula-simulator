@@ -23,10 +23,10 @@ import {
   type RendererBackend,
 } from './perf';
 import {
-  applyCanvasBufferSize,
   resolveCanvasPhysicalViewport,
   resolveCanvasResizeMetrics,
 } from './canvasViewport';
+import { WebGL2ContextFallbackController } from './webglContextFallback';
 
 export {
   FRICTION_CORNER_KEYS,
@@ -394,14 +394,9 @@ export class FrictionCirclesRenderer {
   private readonly bgColor: readonly [number, number, number, number];
   private fRefN: number;
 
-  private gl: WebGL2RenderingContext | null = null;
-  private ctx2d: CanvasRenderingContext2D | null = null;
-  private _backend: RendererBackend = 'webgl2';
+  private readonly contextCtrl: WebGL2ContextFallbackController;
   private _disposed = false;
   private _suspended = false;
-  private contextLost = false;
-  private onContextLostHandler: ((e: Event) => void) | null = null;
-  private onContextRestoredHandler: ((e: Event) => void) | null = null;
   private geometryDirty = true;
   private cachedTriVerts = 0;
   private cachedSuspendedTriVerts = 0;
@@ -489,62 +484,23 @@ export class FrictionCirclesRenderer {
       new CornerTrailRing(this.trailCapacity),
     ];
 
-    this.initContext();
-  }
-
-  private getWebGL2Context(): WebGL2RenderingContext | null {
-    try {
-      return this.canvas.getContext('webgl2', {
-        alpha: false,
-        antialias: true,
-        depth: false,
-        stencil: false,
-        powerPreference: 'high-performance',
-        preserveDrawingBuffer: false,
-      }) as WebGL2RenderingContext | null;
-    } catch {
-      return null;
-    }
-  }
-
-  private attachContextLifecycleListeners(): void {
-    if (typeof this.canvas.addEventListener !== 'function' || this.onContextLostHandler) return;
-    this.onContextLostHandler = (e: Event) => {
-      if (typeof e.preventDefault === 'function') e.preventDefault();
-      this.contextLost = true;
-      this.resetWebGL2RefsAfterLoss();
-    };
-    this.onContextRestoredHandler = () => {
-      if (this._disposed) return;
-      const gl = this.getWebGL2Context();
-      if (!gl) return;
-      try {
-        this.initWebGL2Resources(gl);
-        this.gl = gl;
-        this._backend = 'webgl2';
-        this.contextLost = false;
+    this.contextCtrl = new WebGL2ContextFallbackController({
+      canvas: this.canvas,
+      getPixelSize: () => ({
+        width: Math.max(1, Math.round(this.cssWidth * this.dpr)),
+        height: Math.max(1, Math.round(this.cssHeight * this.dpr)),
+      }),
+      initWebGL2: (gl) => this.initWebGL2Resources(gl),
+      cleanupWebGL2: (gl) => this.cleanupWebGL2(gl),
+      resetWebGL2Refs: () => this.resetWebGL2RefsAfterLoss(),
+      onRestored: () => {
         this.geometryDirty = true;
-        this.render();
-      } catch {
-        this.cleanupWebGL2(gl);
-        this.gl = null;
-        this.contextLost = true;
-      }
-    };
-    this.canvas.addEventListener('webglcontextlost', this.onContextLostHandler);
-    this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredHandler);
-  }
-
-  private detachContextLifecycleListeners(): void {
-    if (typeof this.canvas.removeEventListener !== 'function') return;
-    if (this.onContextLostHandler) {
-      this.canvas.removeEventListener('webglcontextlost', this.onContextLostHandler);
-      this.onContextLostHandler = null;
-    }
-    if (this.onContextRestoredHandler) {
-      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredHandler);
-      this.onContextRestoredHandler = null;
-    }
+      },
+      onRenderRequest: () => {
+        if (!this._disposed) this.render();
+      },
+    });
+    this.contextCtrl.init();
   }
 
   private resetWebGL2RefsAfterLoss(): void {
@@ -567,34 +523,7 @@ export class FrictionCirclesRenderer {
     this.flatDashLoc = null;
     this.dotCanvasSizeLoc = null;
     this.dotPointSizeLoc = null;
-    this.gl = null;
     this.geometryDirty = true;
-  }
-
-  private initContext(): void {
-    const gl = this.getWebGL2Context();
-    if (gl) {
-      try {
-        this.initWebGL2Resources(gl);
-        this.gl = gl;
-        this._backend = 'webgl2';
-        this.attachContextLifecycleListeners();
-        return;
-      } catch {
-        this.cleanupWebGL2(gl);
-        this.gl = null;
-        this.ctx2d = null;
-        this._backend = 'canvas2d-fallback';
-        return;
-      }
-    }
-
-    this._backend = 'canvas2d-fallback';
-    try {
-      this.ctx2d = this.canvas.getContext('2d');
-    } catch {
-      this.ctx2d = null;
-    }
   }
 
   private initWebGL2Resources(gl: WebGL2RenderingContext): void {
@@ -655,7 +584,7 @@ export class FrictionCirclesRenderer {
   }
 
   get backend(): RendererBackend {
-    return this._backend;
+    return this.contextCtrl.backend;
   }
 
   get disposed(): boolean {
@@ -966,7 +895,7 @@ export class FrictionCirclesRenderer {
     this.cssWidth = metrics.cssWidth;
     this.cssHeight = metrics.cssHeight;
     this.dpr = metrics.dpr;
-    applyCanvasBufferSize(this.canvas, metrics.pixelWidth, metrics.pixelHeight);
+    this.contextCtrl.syncBufferSize(metrics.pixelWidth, metrics.pixelHeight);
   }
 
   private renderWebGL2(gl: WebGL2RenderingContext): void {
@@ -1222,7 +1151,7 @@ export class FrictionCirclesRenderer {
   }
 
   private renderCanvas2DFallback(): void {
-    const ctx = this.ctx2d;
+    const ctx = this.contextCtrl.ctx2d;
     if (!ctx) return;
     const cssW = this.cssWidth;
     const cssH = this.cssHeight;
@@ -1231,7 +1160,7 @@ export class FrictionCirclesRenderer {
     const maxR = Math.max(14, Math.min(cellW * 0.36, cellH * 0.38));
     const fRef = Math.max(1000, this.fRefN);
 
-    const physical = resolveCanvasPhysicalViewport(this.canvas, cssW, cssH);
+    const physical = resolveCanvasPhysicalViewport(this.contextCtrl.activeCanvas, cssW, cssH);
     ctx.save();
     ctx.setTransform(physical.scaleX, 0, 0, physical.scaleY, 0, 0);
     ctx.fillStyle = '#070c12';
@@ -1327,13 +1256,16 @@ export class FrictionCirclesRenderer {
   }
 
   render(): void {
-    if (this._disposed || this.contextLost) return;
-    const gl = this.gl;
-    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) return;
+    if (this._disposed) return;
+    const gl = this.contextCtrl.checkContextBeforeRender();
     const t0 = nowMs();
     if (gl) {
       this.renderWebGL2(gl);
     } else {
+      if (this.geometryDirty) {
+        this.geometryDirty = false;
+        this.uploadCount += 1;
+      }
       this.renderCanvas2DFallback();
     }
     this.cpuTiming.record(nowMs() - t0);
@@ -1376,7 +1308,7 @@ export class FrictionCirclesRenderer {
 
   getPerfStats(): OscilloscopePerfStats {
     return {
-      backend: this._backend,
+      backend: this.contextCtrl.backend,
       renderCount: this.renderCount,
       uploadCount: this.uploadCount,
       cpuMs: this.cpuTiming.snapshot(),
@@ -1394,20 +1326,7 @@ export class FrictionCirclesRenderer {
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
-    this.detachContextLifecycleListeners();
-    if (this.gl) {
-      const gl = this.gl;
-      this.gl = null;
-      this.cleanupWebGL2(gl);
-      try {
-        if (!this.contextLost && !(typeof gl.isContextLost === 'function' && gl.isContextLost())) {
-          const loseExt = gl.getExtension('WEBGL_lose_context') as { loseContext?: () => void } | null;
-          loseExt?.loseContext?.();
-        }
-      } catch {
-      }
-    }
-    this.ctx2d = null;
+    this.contextCtrl.dispose();
     this.clearTrails();
   }
 }

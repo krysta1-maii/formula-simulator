@@ -8,7 +8,6 @@ import {
 } from '@fs01/protocol';
 import {
   OSCILLOSCOPE_CHANNEL_GROUPS,
-  OSCILLOSCOPE_SAMPLE_DT,
   type ForceUnit,
   type OscilloscopeChannelGroupId,
   type OscilloscopeSeries,
@@ -290,6 +289,7 @@ export function computeSeriesSummary(
   const head = series.head;
   const stride = series.sampleStride;
   const firstBase = head * stride;
+  const sampleDt = series.sampleDtSec;
 
   const t0 = finiteOrZero(storage[firstBase + O.t]!);
   const heave0 = finiteOrZero(storage[firstBase + O.heave_mm]!);
@@ -382,7 +382,7 @@ export function computeSeriesSummary(
     if (dr > peakRollDeg) peakRollDeg = dr;
 
     const t = storage[base + O.t]!;
-    const tRel = Number.isFinite(t) && t >= t0 ? t - t0 : i * OSCILLOSCOPE_SAMPLE_DT;
+    const tRel = Number.isFinite(t) && t >= t0 ? t - t0 : i * sampleDt;
 
     const spd = finiteOrZero(storage[base + O.speed_kph]!);
     if (spd > maxSpeedKph) maxSpeedKph = spd;
@@ -436,7 +436,7 @@ export function computeSeriesSummary(
       if (Number.isFinite(posX) && Number.isFinite(prevX) && Number.isFinite(posZ) && Number.isFinite(prevZ)) {
         brakingDistM += Math.hypot(posX - prevX, posZ - prevZ);
       } else {
-        brakingDistM += (spd / 3.6) * OSCILLOSCOPE_SAMPLE_DT;
+        brakingDistM += (spd / 3.6) * sampleDt;
       }
     } else {
       brakingActive = false;
@@ -477,7 +477,7 @@ export function computeSeriesSummary(
 
     if (!yawFound && steerStartT !== null) {
       const t = storage[base + O.t]!;
-      const tRel = Number.isFinite(t) && t >= t0 ? t - t0 : i * OSCILLOSCOPE_SAMPLE_DT;
+      const tRel = Number.isFinite(t) && t >= t0 ? t - t0 : i * sampleDt;
       if (tRel >= steerStartT && Math.abs(finiteOrZero(storage[base + O.yaw_rate_deg]!)) >= yawTarget) {
         yawDelayMs = Math.max(0, (tRel - steerStartT) * 1000);
         yawFound = true;
@@ -528,9 +528,9 @@ export function computeSeriesSummary(
     terminationStatus,
     terminationBadge,
     cplvN,
-    bottomMs: bottomCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
-    liftMs: liftCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
-    lockMs: lockCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
+    bottomMs: bottomCount * sampleDt * 1000,
+    liftMs: liftCount * sampleDt * 1000,
+    lockMs: lockCount * sampleDt * 1000,
     minGapMm: Number.isFinite(minGapMm) ? minGapMm : 50,
     minRhFrontMm: safeMinRhF,
     minRhRearMm: safeMinRhR,
@@ -585,6 +585,7 @@ export function computeCaliperIntervalStats(
   const capacity = series.capacity;
   const head = series.head;
   const stride = series.sampleStride;
+  const sampleDt = series.sampleDtSec;
 
   let meanL0 = 0;
   let meanL1 = 0;
@@ -708,9 +709,9 @@ export function computeCaliperIntervalStats(
     peakLoadN,
     peakLongG,
     peakLatG,
-    bottomMs: bottomCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
-    liftMs: liftCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
-    lockMs: lockCount * OSCILLOSCOPE_SAMPLE_DT * 1000,
+    bottomMs: bottomCount * sampleDt * 1000,
+    liftMs: liftCount * sampleDt * 1000,
+    lockMs: lockCount * sampleDt * 1000,
     traces,
   };
 }

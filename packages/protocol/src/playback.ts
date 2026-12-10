@@ -1,6 +1,44 @@
 import { DEFAULT_GRAPHICS_SETTINGS, type GraphicsSettingsV1 } from './graphics';
 import type { LoadUnit } from './schema';
 
+declare const SIM_TIME_SEC_BRAND: unique symbol;
+declare const ALIGNED_VIEW_TIME_SEC_BRAND: unique symbol;
+
+export type SimTimeSec = number & { readonly [SIM_TIME_SEC_BRAND]: 'SimTimeSec' };
+export type AlignedViewTimeSec = number & {
+  readonly [ALIGNED_VIEW_TIME_SEC_BRAND]: 'AlignedViewTimeSec';
+};
+
+export function asSimTimeSec(value: number): SimTimeSec {
+  return value as SimTimeSec;
+}
+
+export function asAlignedViewTimeSec(value: number): AlignedViewTimeSec {
+  return value as AlignedViewTimeSec;
+}
+
+export function toAlignedViewTimeSec(
+  simTimeSec: SimTimeSec,
+  triggerTimeSec: number,
+  aligned = true,
+): AlignedViewTimeSec {
+  if (!aligned || !Number.isFinite(triggerTimeSec)) {
+    return simTimeSec as unknown as AlignedViewTimeSec;
+  }
+  return (simTimeSec - triggerTimeSec) as AlignedViewTimeSec;
+}
+
+export function toSimTimeSec(
+  viewTimeSec: AlignedViewTimeSec,
+  triggerTimeSec: number,
+  aligned = true,
+): SimTimeSec {
+  if (!aligned || !Number.isFinite(triggerTimeSec)) {
+    return viewTimeSec as unknown as SimTimeSec;
+  }
+  return (viewTimeSec + triggerTimeSec) as SimTimeSec;
+}
+
 export type PlaybackRate = 0.1 | 0.25 | 0.5 | 1 | 2;
 export type PlaybackMode = 'paused' | 'playing';
 
@@ -126,7 +164,7 @@ export function isPlaybackRate(value: unknown): value is PlaybackRate {
 
 export function isEventFlagAligned(
   state: Readonly<PlaybackStateV1>,
-  flagTimeS: number,
+  flagTimeS: SimTimeSec,
   toleranceS = 0.005,
 ): boolean {
   if (state.suspended || state.mode !== 'paused' || !Number.isFinite(flagTimeS)) return false;

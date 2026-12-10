@@ -103,8 +103,8 @@ export function normalizeDims(input = REF_DIMS) {
   const wR = Number(source.wR ?? source.tireWidthR ?? REF_DIMS.wR);
   const dims = {
     L, tf, tr, R, wF, wR,
-    xF: Number(source.xF ?? L / 2),
-    xR: Number(source.xR ?? -L / 2),
+    xF: Number(source.xF ?? source.frontAxleX ?? L / 2),
+    xR: Number(source.xR ?? source.rearAxleX ?? -L / 2),
     zF: tf / 2,
     zR: tr / 2
   };

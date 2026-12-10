@@ -575,7 +575,7 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
           >
             <For each={osc.keypoints()}>
               {(flag) => {
-                const aligned = () => !isSuspended() && playback.isFlagAligned(flag.timeSec);
+                const aligned = () => !isSuspended() && playback.isFlagAligned(flag.simTimeSec);
                 return (
                   <button
                     type="button"
@@ -586,9 +586,9 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
                     aria-pressed={aligned()}
                     disabled={isSuspended()}
                     style={{ '--flag-accent': flag.color }}
-                    title={`${flag.detail}（点击纯时间定位并暂停于 t = ${flag.timeSec.toFixed(3)}s，不修改任何 3D 图层）`}
+                    title={`${flag.detail}（点击纯时间定位并暂停于 t = ${flag.simTimeSec.toFixed(3)}s，不修改任何 3D 图层）`}
                     onClick={() => {
-                      if (!isSuspended()) playback.seekAndPause(flag.timeSec);
+                      if (!isSuspended()) playback.seekAndPause(flag.simTimeSec);
                     }}
                   >
                     <span class="osc-flag-dot" style={{ background: flag.color }} aria-hidden="true" />

@@ -40,11 +40,11 @@ import {
   type RendererBackend,
 } from './perf';
 import {
-  applyCanvasBufferSize,
   computeWebGLScissorRect,
   resolveCanvasPhysicalViewport,
   resolveCanvasResizeMetrics,
 } from './canvasViewport';
+import { WebGL2ContextFallbackController } from './webglContextFallback';
 
 export const WAVEFORM_MIN_WINDOW_SEC = 0.5;
 export const WAVEFORM_MAX_WINDOW_SEC = 60.0;
@@ -79,6 +79,14 @@ const MAX_TRACES = WAVEFORM_MAX_TRACES;
 const MAX_EVENT_BANDS = 512;
 const MAX_OVERLAY_VERTS = 512;
 const MAX_DOT_VERTS = 64;
+const FLOAT32_MAX_SAFE = 1e30;
+
+function sanitizeGpuFloat32(value: number): number {
+  if (!Number.isFinite(value)) return Number.NaN;
+  if (value > FLOAT32_MAX_SAFE) return FLOAT32_MAX_SAFE;
+  if (value < -FLOAT32_MAX_SAFE) return -FLOAT32_MAX_SAFE;
+  return value;
+}
 
 const O = TELEMETRY_SAMPLE_V6_OFFSETS;
 
@@ -381,14 +389,25 @@ vec2 toScreenPx(vec2 p) {
 }
 
 void main() {
-  if (isnan(aP0.y) || isnan(aP1.y)) {
+  if (
+    isnan(aP0.x) || isnan(aP0.y) || isnan(aP1.x) || isnan(aP1.y)
+    || isinf(aP0.x) || isinf(aP0.y) || isinf(aP1.x) || isinf(aP1.y)
+  ) {
+    vValid = 0.0;
+    gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
+    return;
+  }
+  vec2 s0 = toScreenPx(aP0);
+  vec2 s1 = toScreenPx(aP1);
+  if (
+    isnan(s0.x) || isnan(s0.y) || isnan(s1.x) || isnan(s1.y)
+    || isinf(s0.x) || isinf(s0.y) || isinf(s1.x) || isinf(s1.y)
+  ) {
     vValid = 0.0;
     gl_Position = vec4(2.0, 2.0, 0.0, 1.0);
     return;
   }
   vValid = 1.0;
-  vec2 s0 = toScreenPx(aP0);
-  vec2 s1 = toScreenPx(aP1);
   vec2 d = s1 - s0;
   float len = length(d);
   vec2 dir = len > 1e-4 ? d / len : vec2(1.0, 0.0);
@@ -605,15 +624,9 @@ export class WaveformRenderer {
   private readonly padding: WaveformPlotPadding;
   private readonly bgColor: readonly [number, number, number, number];
 
-  private gl: WebGL2RenderingContext | null = null;
-  private ctx2d: CanvasRenderingContext2D | null = null;
-  private fallbackCanvas: HTMLCanvasElement | null = null;
-  private _backend: RendererBackend = 'webgl2';
+  private readonly contextCtrl: WebGL2ContextFallbackController;
   private _disposed = false;
   private _suspended = false;
-  private contextLost = false;
-  private onContextLostHandler: ((e: Event) => void) | null = null;
-  private onContextRestoredHandler: ((e: Event) => void) | null = null;
 
   private traceProgram: WebGLProgram | null = null;
   private flatProgram: WebGLProgram | null = null;
@@ -724,7 +737,26 @@ export class WaveformRenderer {
     this.cacheA = this.createEmptySeriesCache();
     this.deltaCache = this.createEmptyDeltaCache();
 
-    this.initContext();
+    this.contextCtrl = new WebGL2ContextFallbackController({
+      canvas: this.canvas,
+      getPixelSize: () => ({
+        width: Math.max(1, Math.round(this.cssWidth * this.dpr)),
+        height: Math.max(1, Math.round(this.cssHeight * this.dpr)),
+      }),
+      initWebGL2: (gl) => this.initWebGL2Resources(gl),
+      cleanupWebGL2: (gl) => this.cleanupWebGL2(gl),
+      resetWebGL2Refs: () => this.resetWebGL2RefsAfterLoss(),
+      onRestored: () => {
+        this.invalidateAllCaches();
+      },
+      onFallbackCanvas: (fb) => {
+        markOscilloscope2DFallbackCanvas(fb);
+      },
+      onRenderRequest: () => {
+        if (!this._disposed) this.render();
+      },
+    });
+    this.contextCtrl.init();
   }
 
   private createEmptySeriesCache(): SeriesGpuCache {
@@ -800,133 +832,11 @@ export class WaveformRenderer {
       this.extraPresetCaches.push(this.createEmptySeriesCache());
     }
     const cache = this.extraPresetCaches[extraIdx]!;
-    if (this.gl) {
-      this.ensureCacheVbos(this.gl, cache);
+    const gl = this.contextCtrl.gl;
+    if (gl) {
+      this.ensureCacheVbos(gl, cache);
     }
     return cache;
-  }
-
-  private getWebGL2Context(): WebGL2RenderingContext | null {
-    try {
-      return this.canvas.getContext('webgl2', {
-        alpha: false,
-        antialias: true,
-        depth: false,
-        stencil: false,
-        powerPreference: 'high-performance',
-        preserveDrawingBuffer: false,
-      }) as WebGL2RenderingContext | null;
-    } catch {
-      return null;
-    }
-  }
-
-  private acquireCanvas2DFallback(): void {
-    this._backend = 'canvas2d-fallback';
-    if (this.ctx2d) return;
-    markOscilloscope2DFallbackCanvas(this.canvas);
-    try {
-      this.ctx2d = this.canvas.getContext('2d');
-    } catch {
-      this.ctx2d = null;
-    }
-    if (this.ctx2d) return;
-
-    const parent = this.canvas.parentElement;
-    if (
-      !this.fallbackCanvas
-      && parent
-      && typeof document !== 'undefined'
-      && typeof document.createElement === 'function'
-    ) {
-      const fb = document.createElement('canvas');
-      fb.width = this.canvas.width || Math.round(this.cssWidth * this.dpr);
-      fb.height = this.canvas.height || Math.round(this.cssHeight * this.dpr);
-      fb.className = this.canvas.className;
-      fb.style.position = 'absolute';
-      fb.style.inset = '0';
-      fb.style.width = '100%';
-      fb.style.height = '100%';
-      fb.style.pointerEvents = 'none';
-      markOscilloscope2DFallbackCanvas(fb);
-      const computedPos = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
-        ? window.getComputedStyle(parent).position
-        : '';
-      if (computedPos === 'static') {
-        parent.style.position = 'relative';
-      }
-      parent.insertBefore(fb, this.canvas.nextSibling);
-      this.fallbackCanvas = fb;
-    }
-    if (this.fallbackCanvas) {
-      markOscilloscope2DFallbackCanvas(this.fallbackCanvas);
-      try {
-        this.ctx2d = this.fallbackCanvas.getContext('2d');
-      } catch {
-        this.ctx2d = null;
-      }
-    }
-  }
-
-  private teardownCanvas2DFallback(): void {
-    if (this.fallbackCanvas) {
-      this.fallbackCanvas.remove();
-      this.fallbackCanvas = null;
-    }
-    this.ctx2d = null;
-  }
-
-  private attachContextLifecycleListeners(): void {
-    if (typeof this.canvas.addEventListener !== 'function' || this.onContextLostHandler) return;
-    this.onContextLostHandler = (e: Event) => {
-      if (typeof e.preventDefault === 'function') e.preventDefault();
-      if (this._disposed) return;
-      this.contextLost = true;
-      this.resetWebGL2RefsAfterLoss();
-      this.acquireCanvas2DFallback();
-      if (this.ctx2d) {
-        this.render();
-      }
-    };
-    this.onContextRestoredHandler = () => {
-      if (this._disposed) return;
-      const gl = this.getWebGL2Context();
-      if (!gl) {
-        this.acquireCanvas2DFallback();
-        return;
-      }
-      try {
-        this.initWebGL2Resources(gl);
-        this.teardownCanvas2DFallback();
-        this.gl = gl;
-        this._backend = 'webgl2';
-        this.contextLost = false;
-        this.invalidateAllCaches();
-        this.render();
-      } catch {
-        this.cleanupWebGL2(gl);
-        this.gl = null;
-        this.contextLost = true;
-        this.acquireCanvas2DFallback();
-        if (this.ctx2d) {
-          this.render();
-        }
-      }
-    };
-    this.canvas.addEventListener('webglcontextlost', this.onContextLostHandler);
-    this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredHandler);
-  }
-
-  private detachContextLifecycleListeners(): void {
-    if (typeof this.canvas.removeEventListener !== 'function') return;
-    if (this.onContextLostHandler) {
-      this.canvas.removeEventListener('webglcontextlost', this.onContextLostHandler);
-      this.onContextLostHandler = null;
-    }
-    if (this.onContextRestoredHandler) {
-      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredHandler);
-      this.onContextRestoredHandler = null;
-    }
   }
 
   private invalidateAllCaches(): void {
@@ -962,27 +872,6 @@ export class WaveformRenderer {
     this.traceLocs = null;
     this.flatLocs = null;
     this.dotLocs = null;
-    this.gl = null;
-  }
-
-  private initContext(): void {
-    const gl = this.getWebGL2Context();
-    if (gl) {
-      try {
-        this.initWebGL2Resources(gl);
-        this.gl = gl;
-        this._backend = 'webgl2';
-        this.attachContextLifecycleListeners();
-        return;
-      } catch {
-        this.cleanupWebGL2(gl);
-        this.gl = null;
-        this.acquireCanvas2DFallback();
-        return;
-      }
-    }
-
-    this.acquireCanvas2DFallback();
   }
 
   private initWebGL2Resources(gl: WebGL2RenderingContext): void {
@@ -1105,7 +994,7 @@ export class WaveformRenderer {
   }
 
   get backend(): RendererBackend {
-    return this._backend;
+    return this.contextCtrl.backend;
   }
 
   get disposed(): boolean {
@@ -1346,6 +1235,7 @@ export class WaveformRenderer {
   setChannelGroup(groupId: OscilloscopeChannelGroupId): void {
     if (this.channelGroupId === groupId) return;
     this.channelGroupId = groupId;
+    this.visibleTraceKeys = null;
     this.invalidateAllCaches();
   }
 
@@ -1410,13 +1300,15 @@ export class WaveformRenderer {
     return null;
   }
 
-  private getActiveTraces(group: ChannelGroupDef): readonly ChannelTraceDef[] {
-    const base = group.traces.length <= MAX_TRACES
-      ? group.traces
-      : group.traces.slice(0, MAX_TRACES);
-    if (!this.visibleTraceKeys) return base;
-    const filtered = base.filter((t) => this.visibleTraceKeys!.has(t.key));
-    return filtered.length > 0 ? filtered : base;
+  private resolveEffectiveVisibleTraceKeys(group: ChannelGroupDef): ReadonlySet<string> | null {
+    if (!this.visibleTraceKeys || this.visibleTraceKeys.size === 0) return null;
+    const traceLimit = Math.min(group.traces.length, MAX_TRACES);
+    for (let i = 0; i < traceLimit; i += 1) {
+      if (this.visibleTraceKeys.has(group.traces[i]!.key)) {
+        return this.visibleTraceKeys;
+      }
+    }
+    return null;
   }
 
   private assignCursor(idx: number, pinned: boolean, series: OscilloscopeSeries): void {
@@ -1528,7 +1420,7 @@ export class WaveformRenderer {
     this.cssWidth = metrics.cssWidth;
     this.cssHeight = metrics.cssHeight;
     this.dpr = metrics.dpr;
-    applyCanvasBufferSize(this.canvas, metrics.pixelWidth, metrics.pixelHeight, this.fallbackCanvas);
+    this.contextCtrl.syncBufferSize(metrics.pixelWidth, metrics.pixelHeight);
   }
 
   getTimeDomain(): { minTimeSec: number; maxTimeSec: number; totalDurationSec: number } {
@@ -1858,7 +1750,8 @@ export class WaveformRenderer {
     let pendingTailEndT: number | null = null;
     if (isProgressive) {
       const tailStartT = solvedEndTimeSec ?? 0;
-      const tailEndT = rawTotalDur ?? Math.max(tailStartT, (totalSampleCount - 1) * OSCILLOSCOPE_SAMPLE_DT);
+      const sampleDt = this.seriesB ? this.seriesB.sampleDtSec : OSCILLOSCOPE_SAMPLE_DT;
+      const tailEndT = rawTotalDur ?? Math.max(tailStartT, (totalSampleCount - 1) * sampleDt);
       const tailStartV = projectTime(tailStartT);
       const tailEndV = projectTime(tailEndT);
       pendingTailStartT = tailStartT;
@@ -2250,7 +2143,7 @@ export class WaveformRenderer {
     if (requiredCapacity <= this.capacity) return;
     this.capacity = requiredCapacity;
     this.uploadScratch = new Float32Array((this.capacity + 2) * 2);
-    const gl = this.gl;
+    const gl = this.contextCtrl.gl;
     if (gl) {
       const traceBufferBytes = (this.capacity + 2) * 2 * 4;
       const resizeList = (vbos: WebGLBuffer[]) => {
@@ -2291,14 +2184,14 @@ export class WaveformRenderer {
       let rMin = Number.POSITIVE_INFINITY;
       let rMax = Number.NEGATIVE_INFINITY;
       for (let i = 0; i < firstChunk; i += 1) {
-        const yVal = storage[(head + i) * stride + wOff]!;
+        const yVal = sanitizeGpuFloat32(storage[(head + i) * stride + wOff]!);
         if (Number.isFinite(yVal)) {
           if (yVal < rMin) rMin = yVal;
           if (yVal > rMax) rMax = yVal;
         }
       }
       for (let i = 0; i < secondChunk; i += 1) {
-        const yVal = storage[i * stride + wOff]!;
+        const yVal = sanitizeGpuFloat32(storage[i * stride + wOff]!);
         if (Number.isFinite(yVal)) {
           if (yVal < rMin) rMin = yVal;
           if (yVal > rMax) rMax = yVal;
@@ -2379,8 +2272,8 @@ export class WaveformRenderer {
           const slot = startSlot + i;
           const base = slot * stride;
           const tVal = storage[base + O.t]!;
-          const yVal = missingWord ? Number.NaN : storage[base + wOff]!;
-          this.uploadScratch[i * 2] = tVal - epochT;
+          const yVal = missingWord ? Number.NaN : sanitizeGpuFloat32(storage[base + wOff]!);
+          this.uploadScratch[i * 2] = sanitizeGpuFloat32(tVal - epochT);
           this.uploadScratch[i * 2 + 1] = yVal;
           if (Number.isFinite(yVal)) {
             if (yVal < rMin) rMin = yVal;
@@ -2396,8 +2289,8 @@ export class WaveformRenderer {
           for (let i = 0; i < secondLen; i += 1) {
             const base = i * stride;
             const tVal = storage[base + O.t]!;
-            const yVal = missingWord ? Number.NaN : storage[base + wOff]!;
-            this.uploadScratch[i * 2] = tVal - epochT;
+            const yVal = missingWord ? Number.NaN : sanitizeGpuFloat32(storage[base + wOff]!);
+            this.uploadScratch[i * 2] = sanitizeGpuFloat32(tVal - epochT);
             this.uploadScratch[i * 2 + 1] = yVal;
             if (Number.isFinite(yVal)) {
               if (yVal < rMin) rMin = yVal;
@@ -2411,10 +2304,10 @@ export class WaveformRenderer {
 
         if (gl && head + count > cap) {
           const lastBase = (cap - 1) * stride;
-          this.uploadScratch[0] = storage[lastBase + O.t]! - epochT;
-          this.uploadScratch[1] = missingWord ? Number.NaN : storage[lastBase + wOff]!;
-          this.uploadScratch[2] = storage[O.t]! - epochT;
-          this.uploadScratch[3] = missingWord ? Number.NaN : storage[wOff]!;
+          this.uploadScratch[0] = sanitizeGpuFloat32(storage[lastBase + O.t]! - epochT);
+          this.uploadScratch[1] = missingWord ? Number.NaN : sanitizeGpuFloat32(storage[lastBase + wOff]!);
+          this.uploadScratch[2] = sanitizeGpuFloat32(storage[O.t]! - epochT);
+          this.uploadScratch[3] = missingWord ? Number.NaN : sanitizeGpuFloat32(storage[wOff]!);
           gl.bufferSubData(gl.ARRAY_BUFFER, this.capacity * 8, this.uploadScratch.subarray(0, 4));
         }
 
@@ -2452,8 +2345,8 @@ export class WaveformRenderer {
       for (let i = 0; i < firstChunk; i += 1) {
         const slot = head + i;
         const base = slot * stride;
-        const yVal = missingWord ? Number.NaN : storage[base + wOff]!;
-        this.uploadScratch[i * 2] = storage[base + O.t]! - epochT;
+        const yVal = missingWord ? Number.NaN : sanitizeGpuFloat32(storage[base + wOff]!);
+        this.uploadScratch[i * 2] = sanitizeGpuFloat32(storage[base + O.t]! - epochT);
         this.uploadScratch[i * 2 + 1] = yVal;
         if (Number.isFinite(yVal)) {
           if (yVal < rMin) rMin = yVal;
@@ -2468,8 +2361,8 @@ export class WaveformRenderer {
       if (secondChunk > 0) {
         for (let i = 0; i < secondChunk; i += 1) {
           const base = i * stride;
-          const yVal = missingWord ? Number.NaN : storage[base + wOff]!;
-          this.uploadScratch[i * 2] = storage[base + O.t]! - epochT;
+          const yVal = missingWord ? Number.NaN : sanitizeGpuFloat32(storage[base + wOff]!);
+          this.uploadScratch[i * 2] = sanitizeGpuFloat32(storage[base + O.t]! - epochT);
           this.uploadScratch[i * 2 + 1] = yVal;
           if (Number.isFinite(yVal)) {
             if (yVal < rMin) rMin = yVal;
@@ -2479,10 +2372,10 @@ export class WaveformRenderer {
         if (gl) {
           gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.uploadScratch.subarray(0, secondChunk * 2));
           const lastBase = (cap - 1) * stride;
-          this.uploadScratch[0] = storage[lastBase + O.t]! - epochT;
-          this.uploadScratch[1] = missingWord ? Number.NaN : storage[lastBase + wOff]!;
-          this.uploadScratch[2] = storage[O.t]! - epochT;
-          this.uploadScratch[3] = missingWord ? Number.NaN : storage[wOff]!;
+          this.uploadScratch[0] = sanitizeGpuFloat32(storage[lastBase + O.t]! - epochT);
+          this.uploadScratch[1] = missingWord ? Number.NaN : sanitizeGpuFloat32(storage[lastBase + wOff]!);
+          this.uploadScratch[2] = sanitizeGpuFloat32(storage[O.t]! - epochT);
+          this.uploadScratch[3] = missingWord ? Number.NaN : sanitizeGpuFloat32(storage[wOff]!);
           gl.bufferSubData(gl.ARRAY_BUFFER, this.capacity * 8, this.uploadScratch.subarray(0, 4));
         }
       }
@@ -2562,8 +2455,8 @@ export class WaveformRenderer {
       }
       if (gl && n > 0) {
         for (let i = 0; i < n; i += 1) {
-          this.uploadScratch[i * 2] = res.times[i]!;
-          this.uploadScratch[i * 2 + 1] = res.values[i]!;
+          this.uploadScratch[i * 2] = sanitizeGpuFloat32(res.times[i]!);
+          this.uploadScratch[i * 2 + 1] = sanitizeGpuFloat32(res.values[i]!);
         }
         gl.bindBuffer(gl.ARRAY_BUFFER, dc.vbos[tIdx]!);
         gl.bufferSubData(gl.ARRAY_BUFFER, 0, this.uploadScratch.subarray(0, n * 2));
@@ -2585,7 +2478,7 @@ export class WaveformRenderer {
   }
 
   private computeYRange(group: ChannelGroupDef): void {
-    const traces = this.getActiveTraces(group);
+    const activeKeys = this.resolveEffectiveVisibleTraceKeys(group);
 
     if (this.deltaConfig.enabled && this.deltaCache.valid && this.deltaCache.sampleCount > 0) {
       let vMin = Number.POSITIVE_INFINITY;
@@ -2593,9 +2486,9 @@ export class WaveformRenderer {
       const traceLimit = Math.min(group.traces.length, MAX_TRACES);
       for (let i = 0; i < traceLimit; i += 1) {
         const trace = group.traces[i]!;
-        if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
-        const lo = this.deltaCache.traceMin[i]!;
-        const hi = this.deltaCache.traceMax[i]!;
+        if (activeKeys && !activeKeys.has(trace.key)) continue;
+        const lo = sanitizeGpuFloat32(this.deltaCache.traceMin[i]!);
+        const hi = sanitizeGpuFloat32(this.deltaCache.traceMax[i]!);
         if (!Number.isFinite(lo) || !Number.isFinite(hi)) continue;
         if (lo < vMin) vMin = lo;
         if (hi > vMax) vMax = hi;
@@ -2608,8 +2501,12 @@ export class WaveformRenderer {
       if (0 > vMax) vMax = 0;
       const minSpan = (group.forceUnits && this.units === 'kg' ? group.minSpanKg : group.minSpan) * 0.25;
       const span = Math.max(vMax - vMin, minSpan, 1e-3);
-      this.yMin = vMin - span * 0.12;
-      this.yMax = vMax + span * 0.12;
+      this.yMin = clamp(vMin - span * 0.12, -FLOAT32_MAX_SAFE, FLOAT32_MAX_SAFE);
+      this.yMax = clamp(vMax + span * 0.12, -FLOAT32_MAX_SAFE, FLOAT32_MAX_SAFE);
+      if (this.yMax <= this.yMin) {
+        this.yMin = -10;
+        this.yMax = 10;
+      }
       return;
     }
 
@@ -2620,14 +2517,15 @@ export class WaveformRenderer {
       if (!series || series.count === 0 || !cache.boundsValid) return;
       for (let i = 0; i < group.traces.length && i < MAX_TRACES; i += 1) {
         const trace = group.traces[i]!;
-        if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
+        if (activeKeys && !activeKeys.has(trace.key)) continue;
         const rMin = cache.rawMin[i]!;
         const rMax = cache.rawMax[i]!;
         if (!Number.isFinite(rMin) || !Number.isFinite(rMax)) continue;
         const offset = series.getTraceBaseOffset(trace);
         const scale = trace.scale * (trace.isForce && this.units === 'kg' ? 1 / GRAVITY_MPS2 : 1);
-        const a = (rMin - offset) * scale;
-        const b = (rMax - offset) * scale;
+        const a = sanitizeGpuFloat32((rMin - offset) * scale);
+        const b = sanitizeGpuFloat32((rMax - offset) * scale);
+        if (!Number.isFinite(a) || !Number.isFinite(b)) continue;
         const lo = a < b ? a : b;
         const hi = a < b ? b : a;
         if (lo < vMin) vMin = lo;
@@ -2654,9 +2552,12 @@ export class WaveformRenderer {
     }
     const minSpan = group.forceUnits && this.units === 'kg' ? group.minSpanKg : group.minSpan;
     const span = Math.max(vMax - vMin, minSpan);
-    this.yMin = vMin - span * 0.1;
-    this.yMax = vMax + span * 0.12;
-    void traces;
+    this.yMin = clamp(vMin - span * 0.1, -FLOAT32_MAX_SAFE, FLOAT32_MAX_SAFE);
+    this.yMax = clamp(vMax + span * 0.12, -FLOAT32_MAX_SAFE, FLOAT32_MAX_SAFE);
+    if (this.yMax <= this.yMin) {
+      this.yMin = -10;
+      this.yMax = 50;
+    }
   }
 
   private drawSeriesTracesWebGL2(
@@ -2698,10 +2599,11 @@ export class WaveformRenderer {
     gl.uniform2f(locs.uValueRange, this.yMin, this.yMax);
 
     const traces = group.traces;
+    const activeKeys = this.resolveEffectiveVisibleTraceKeys(group);
     const traceLimit = Math.min(traces.length, MAX_TRACES);
     for (let tIdx = 0; tIdx < traceLimit; tIdx += 1) {
       const trace = traces[tIdx]!;
-      if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
+      if (activeKeys && !activeKeys.has(trace.key)) continue;
       const offset = series.getTraceBaseOffset(trace);
       const scale = trace.scale * (trace.isForce && this.units === 'kg' ? 1 / GRAVITY_MPS2 : 1);
       gl.uniform2f(locs.uValueTransform, offset, scale);
@@ -2753,10 +2655,11 @@ export class WaveformRenderer {
     gl.uniform1f(locs.uLineWidthPx, 1.8);
     gl.uniform3f(locs.uDashParams, 0, 0, 0);
 
+    const activeKeys = this.resolveEffectiveVisibleTraceKeys(group);
     const traceLimit = Math.min(group.traces.length, MAX_TRACES);
     for (let tIdx = 0; tIdx < traceLimit; tIdx += 1) {
       const trace = group.traces[tIdx]!;
-      if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
+      if (activeKeys && !activeKeys.has(trace.key)) continue;
       gl.uniform4f(locs.uColor, trace.rgba[0], trace.rgba[1], trace.rgba[2], 1.0);
       gl.bindBuffer(gl.ARRAY_BUFFER, dc.vbos[tIdx]!);
       gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 8, 0);
@@ -2784,11 +2687,12 @@ export class WaveformRenderer {
     let liftStart = -1;
     let departStart = -1;
 
+    const sampleDt = series.sampleDtSec;
     const pushRun = (startIdx: number, endIdx: number, kind: number) => {
       if (count >= MAX_EVENT_BANDS) return;
       const o = count * 3;
       runs[o] = this.getSeriesSampleTime(series, startIdx);
-      runs[o + 1] = this.getSeriesSampleTime(series, endIdx) + OSCILLOSCOPE_SAMPLE_DT;
+      runs[o + 1] = this.getSeriesSampleTime(series, endIdx) + sampleDt;
       runs[o + 2] = kind;
       count += 1;
     };
@@ -2943,8 +2847,9 @@ export class WaveformRenderer {
 
     if (markerSnap && markerSnap.isProgressive) {
       const tailStart = markerSnap.solvedEndTimeSec ?? 0;
+      const sampleDt = series ? series.sampleDtSec : (this.seriesB ? this.seriesB.sampleDtSec : OSCILLOSCOPE_SAMPLE_DT);
       const tailEnd = this.episodeMarkers?.totalDurationS
-        ?? Math.max(tailStart, (markerSnap.totalSampleCount - 1) * OSCILLOSCOPE_SAMPLE_DT);
+        ?? Math.max(tailStart, (markerSnap.totalSampleCount - 1) * sampleDt);
       pushBandQuad(tailStart - alignShift, tailEnd - alignShift, 0.39, 0.45, 0.55, 0.14);
     }
 
@@ -3122,7 +3027,8 @@ export class WaveformRenderer {
       gl.drawArrays(gl.LINES, 0, 2);
     };
 
-    const zeroRef = this.deltaConfig.enabled ? 0 : group.zeroLine;
+    const deltaActive = this.deltaConfig.enabled && this.deltaCache.valid;
+    const zeroRef = deltaActive ? 0 : group.zeroLine;
     if (zeroRef !== null && zeroRef >= this.yMin && zeroRef <= this.yMax) {
       const ny = valueToNormY(zeroRef, this.yMin, this.yMax);
       const zy = plot.y + (1 - ny) * plot.height;
@@ -3224,44 +3130,91 @@ export class WaveformRenderer {
       }
     }
 
-    const dotSampleIndex = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
-      ? this.cursorIndex
-      : (this.seriesB && this.seriesB.count === 1 ? 0 : null);
-    let dotScreenX = cursorScreenX;
-    let dotTimeSec = cursorTimeSec;
-    if (dotScreenX === null && dotSampleIndex !== null && this.seriesB) {
-      const t0 = this.getSeriesSampleTime(this.seriesB, dotSampleIndex);
-      const nx0 = timeToNormX(t0, this.viewport.viewStartSec, this.viewport.viewWindowSec);
-      if (nx0 >= 0 && nx0 <= 1) {
-        dotScreenX = plot.x + nx0 * plot.width;
-        dotTimeSec = t0;
-      }
-    }
-    if (dotScreenX !== null && dotTimeSec !== null && dotSampleIndex !== null && this.seriesB && this.dotLocs) {
+    if (this.dotLocs) {
       let dotCount = 0;
       const dBuf = this.dotScratch;
       const traceLimit = Math.min(group.traces.length, MAX_TRACES);
-      const deltaLookup = this.deltaConfig.enabled
-        ? this.resolveDeltaCursorLookup(dotTimeSec)
-        : null;
-      for (let i = 0; i < traceLimit && dotCount < MAX_DOT_VERTS; i += 1) {
-        const trace = group.traces[i]!;
-        if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
-        const val = this.deltaConfig.enabled
-          ? this.sampleDeltaValueAt(i, deltaLookup)
-          : this.seriesB.getTracePlotValueAt(trace, dotSampleIndex, this.units);
-        if (!Number.isFinite(val)) continue;
-        const ny = valueToNormY(val, this.yMin, this.yMax);
-        const sy = plot.y + (1 - ny) * plot.height;
-        if (sy < plot.y - 2 || sy > plot.y + plot.height + 2) continue;
-        let o = dotCount * 6;
-        dBuf[o++] = dotScreenX;
-        dBuf[o++] = sy;
-        dBuf[o++] = trace.rgba[0];
-        dBuf[o++] = trace.rgba[1];
-        dBuf[o++] = trace.rgba[2];
-        dBuf[o++] = 1.0;
-        dotCount += 1;
+      const activeKeys = this.resolveEffectiveVisibleTraceKeys(group);
+      const pushSingleFrameSeriesDots = (
+        series: OscilloscopeSeries,
+        alpha: number,
+        colorOverrideRgba?: readonly [number, number, number, number] | null,
+      ) => {
+        if (series.count !== 1) return;
+        const t0 = this.getSeriesSampleTime(series, 0);
+        const nx0 = timeToNormX(t0, this.viewport.viewStartSec, this.viewport.viewWindowSec);
+        if (nx0 < 0 || nx0 > 1) return;
+        const sx = plot.x + nx0 * plot.width;
+        for (let i = 0; i < traceLimit && dotCount < MAX_DOT_VERTS; i += 1) {
+          const trace = group.traces[i]!;
+          if (activeKeys && !activeKeys.has(trace.key)) continue;
+          const val = series.getTracePlotValueAt(trace, 0, this.units);
+          if (!Number.isFinite(val)) continue;
+          const ny = valueToNormY(val, this.yMin, this.yMax);
+          const sy = plot.y + (1 - ny) * plot.height;
+          if (sy < plot.y - 2 || sy > plot.y + plot.height + 2) continue;
+          const col = colorOverrideRgba ?? trace.rgba;
+          let o = dotCount * 6;
+          dBuf[o++] = sx;
+          dBuf[o++] = sy;
+          dBuf[o++] = col[0];
+          dBuf[o++] = col[1];
+          dBuf[o++] = col[2];
+          dBuf[o++] = alpha;
+          dotCount += 1;
+        }
+      };
+
+      if (!deltaActive) {
+        if (this.presetMode) {
+          for (const p of this.getPresetDrawOrder()) {
+            if (p === this.focusPresetIndex) continue;
+            const entry = this.presetEntries[p]!;
+            if (entry.series.count !== 1) continue;
+            const style = this.resolvePresetDrawStyle(p, group);
+            pushSingleFrameSeriesDots(entry.series, style.alpha, style.colorRgba);
+          }
+        } else if (this.seriesA && this.seriesA.count === 1) {
+          pushSingleFrameSeriesDots(this.seriesA, 0.48, null);
+        }
+      }
+
+      const dotSampleIndex = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
+        ? this.cursorIndex
+        : (this.seriesB && this.seriesB.count === 1 ? 0 : null);
+      let dotScreenX = cursorScreenX;
+      let dotTimeSec = cursorTimeSec;
+      if (dotScreenX === null && dotSampleIndex !== null && this.seriesB) {
+        const t0 = this.getSeriesSampleTime(this.seriesB, dotSampleIndex);
+        const nx0 = timeToNormX(t0, this.viewport.viewStartSec, this.viewport.viewWindowSec);
+        if (nx0 >= 0 && nx0 <= 1) {
+          dotScreenX = plot.x + nx0 * plot.width;
+          dotTimeSec = t0;
+        }
+      }
+      if (dotScreenX !== null && dotTimeSec !== null && dotSampleIndex !== null && this.seriesB) {
+        const deltaLookup = deltaActive
+          ? this.resolveDeltaCursorLookup(dotTimeSec)
+          : null;
+        for (let i = 0; i < traceLimit && dotCount < MAX_DOT_VERTS; i += 1) {
+          const trace = group.traces[i]!;
+          if (activeKeys && !activeKeys.has(trace.key)) continue;
+          const val = deltaActive
+            ? this.sampleDeltaValueAt(i, deltaLookup)
+            : this.seriesB.getTracePlotValueAt(trace, dotSampleIndex, this.units);
+          if (!Number.isFinite(val)) continue;
+          const ny = valueToNormY(val, this.yMin, this.yMax);
+          const sy = plot.y + (1 - ny) * plot.height;
+          if (sy < plot.y - 2 || sy > plot.y + plot.height + 2) continue;
+          let o = dotCount * 6;
+          dBuf[o++] = dotScreenX;
+          dBuf[o++] = sy;
+          dBuf[o++] = trace.rgba[0];
+          dBuf[o++] = trace.rgba[1];
+          dBuf[o++] = trace.rgba[2];
+          dBuf[o++] = 1.0;
+          dotCount += 1;
+        }
       }
       if (dotCount > 0) {
         gl.useProgram(this.dotProgram);
@@ -3276,10 +3229,10 @@ export class WaveformRenderer {
   }
 
   private renderCanvas2DFallback(group: ChannelGroupDef, plot: WaveformPlotRect): void {
-    const ctx = this.ctx2d;
+    const ctx = this.contextCtrl.ctx2d;
     if (!ctx) return;
     const physical = resolveCanvasPhysicalViewport(
-      this.fallbackCanvas ?? this.canvas,
+      this.contextCtrl.activeCanvas,
       this.cssWidth,
       this.cssHeight,
     );
@@ -3358,6 +3311,8 @@ export class WaveformRenderer {
       }
     }
 
+    const activeKeys = this.resolveEffectiveVisibleTraceKeys(group);
+    const deltaActive = this.deltaConfig.enabled && this.deltaCache.valid;
     const drawSeries2D = (
       series: OscilloscopeSeries | null,
       style: { lineStyle: TraceLineStyle; alpha: number; widthPx: number; colorOverride?: string | null },
@@ -3375,7 +3330,7 @@ export class WaveformRenderer {
       const traceLimit = Math.min(group.traces.length, MAX_TRACES);
       for (let tIdx = 0; tIdx < traceLimit; tIdx += 1) {
         const trace = group.traces[tIdx]!;
-        if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
+        if (activeKeys && !activeKeys.has(trace.key)) continue;
         ctx.strokeStyle = style.colorOverride ?? trace.color;
         ctx.beginPath();
         let penDown = false;
@@ -3401,7 +3356,7 @@ export class WaveformRenderer {
       ctx.restore();
     };
 
-    if (this.deltaConfig.enabled && this.deltaCache.valid && this.deltaCache.sampleCount >= 2) {
+    if (deltaActive && this.deltaCache.sampleCount >= 2) {
       const dc = this.deltaCache;
       ctx.save();
       ctx.beginPath();
@@ -3411,7 +3366,7 @@ export class WaveformRenderer {
       const traceLimit = Math.min(group.traces.length, MAX_TRACES);
       for (let tIdx = 0; tIdx < traceLimit; tIdx += 1) {
         const trace = group.traces[tIdx]!;
-        if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
+        if (activeKeys && !activeKeys.has(trace.key)) continue;
         const vals = dc.values[tIdx]!;
         ctx.strokeStyle = trace.color;
         ctx.beginPath();
@@ -3493,7 +3448,7 @@ export class WaveformRenderer {
       }
     }
 
-    const zeroRef = this.deltaConfig.enabled ? 0 : group.zeroLine;
+    const zeroRef = deltaActive ? 0 : group.zeroLine;
     if (zeroRef !== null && zeroRef >= this.yMin && zeroRef <= this.yMax) {
       const ny = valueToNormY(zeroRef, this.yMin, this.yMax);
       const zy = plot.y + (1 - ny) * plot.height;
@@ -3593,6 +3548,49 @@ export class WaveformRenderer {
       ctx.stroke();
     }
 
+    const traceLimit2d = Math.min(group.traces.length, MAX_TRACES);
+    const drawSingleFrameSeriesDots2D = (
+      series: OscilloscopeSeries,
+      alpha: number,
+      colorOverride?: string | null,
+    ) => {
+      if (series.count !== 1) return;
+      const t0 = this.getSeriesSampleTime(series, 0);
+      const nx0 = timeToNormX(t0, viewStart, viewWindow);
+      if (nx0 < 0 || nx0 > 1) return;
+      const cx = plot.x + nx0 * plot.width;
+      ctx.save();
+      ctx.globalAlpha = alpha;
+      for (let i = 0; i < traceLimit2d; i += 1) {
+        const trace = group.traces[i]!;
+        if (activeKeys && !activeKeys.has(trace.key)) continue;
+        const val = series.getTracePlotValueAt(trace, 0, this.units);
+        if (!Number.isFinite(val)) continue;
+        const ny = valueToNormY(val, this.yMin, this.yMax);
+        const sy = plot.y + (1 - ny) * plot.height;
+        if (sy < plot.y - 2 || sy > plot.y + plot.height + 2) continue;
+        ctx.fillStyle = colorOverride ?? trace.color;
+        ctx.beginPath();
+        ctx.arc(cx, sy, 3.0, 0, Math.PI * 2);
+        ctx.fill();
+      }
+      ctx.restore();
+    };
+
+    if (!deltaActive) {
+      if (this.presetMode) {
+        for (const p of this.getPresetDrawOrder()) {
+          if (p === this.focusPresetIndex) continue;
+          const entry = this.presetEntries[p]!;
+          if (entry.series.count !== 1) continue;
+          const style = this.resolvePresetDrawStyle(p, group);
+          drawSingleFrameSeriesDots2D(entry.series, style.alpha, style.colorHex);
+        }
+      } else if (this.seriesA && this.seriesA.count === 1) {
+        drawSingleFrameSeriesDots2D(this.seriesA, 0.48, null);
+      }
+    }
+
     const hasCursor = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count;
     const dotSampleIndex = hasCursor
       ? this.cursorIndex!
@@ -3611,14 +3609,13 @@ export class WaveformRenderer {
           ctx.stroke();
         }
 
-        const traceLimit = Math.min(group.traces.length, MAX_TRACES);
-        const deltaLookup = this.deltaConfig.enabled
+        const deltaLookup = deltaActive
           ? this.resolveDeltaCursorLookup(tCur)
           : null;
-        for (let i = 0; i < traceLimit; i += 1) {
+        for (let i = 0; i < traceLimit2d; i += 1) {
           const trace = group.traces[i]!;
-          if (this.visibleTraceKeys && !this.visibleTraceKeys.has(trace.key)) continue;
-          const val = this.deltaConfig.enabled
+          if (activeKeys && !activeKeys.has(trace.key)) continue;
+          const val = deltaActive
             ? this.sampleDeltaValueAt(i, deltaLookup)
             : this.seriesB.getTracePlotValueAt(trace, dotSampleIndex, this.units);
           if (!Number.isFinite(val)) continue;
@@ -3670,13 +3667,7 @@ export class WaveformRenderer {
 
   render(): void {
     if (this._disposed) return;
-    let gl = this.gl;
-    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) {
-      this.contextLost = true;
-      this.resetWebGL2RefsAfterLoss();
-      this.acquireCanvas2DFallback();
-      gl = null;
-    }
+    const gl = this.contextCtrl.checkContextBeforeRender();
     const t0 = nowMs();
 
     const group = OSCILLOSCOPE_CHANNEL_GROUPS[this.channelGroupId];
@@ -3687,7 +3678,8 @@ export class WaveformRenderer {
     if (this.deltaConfig.enabled) {
       const pair = this.resolveDeltaPair();
       if (pair && pair.seriesB.count > maxCap) maxCap = pair.seriesB.count;
-    } else if (this.presetMode) {
+    }
+    if (this.presetMode) {
       for (let p = 0; p < this.presetEntries.length; p += 1) {
         const cap = this.presetEntries[p]!.series.capacity;
         if (cap > maxCap) maxCap = cap;
@@ -3704,16 +3696,20 @@ export class WaveformRenderer {
     if (this.deltaConfig.enabled) {
       this.reconcileCursorWithSeriesB(this.seriesB);
       anyUploaded = this.syncDeltaCache(gl, group);
-    } else if (this.presetMode) {
-      this.reconcileCursorWithSeriesB(this.seriesB);
-      for (let p = 0; p < this.presetEntries.length; p += 1) {
-        const uploaded = this.syncSeriesCache(gl, this.getPresetCache(p), this.presetEntries[p]!.series, group);
-        if (uploaded) anyUploaded = true;
+    }
+    const deltaActive = this.deltaConfig.enabled && this.deltaCache.valid;
+    if (!deltaActive) {
+      if (this.presetMode) {
+        this.reconcileCursorWithSeriesB(this.seriesB);
+        for (let p = 0; p < this.presetEntries.length; p += 1) {
+          const uploaded = this.syncSeriesCache(gl, this.getPresetCache(p), this.presetEntries[p]!.series, group);
+          if (uploaded) anyUploaded = true;
+        }
+      } else {
+        const uploadedB = this.syncSeriesCache(gl, this.cacheB, this.seriesB, group);
+        const uploadedA = this.syncSeriesCache(gl, this.cacheA, this.seriesA, group);
+        anyUploaded = anyUploaded || uploadedB || uploadedA;
       }
-    } else {
-      const uploadedB = this.syncSeriesCache(gl, this.cacheB, this.seriesB, group);
-      const uploadedA = this.syncSeriesCache(gl, this.cacheA, this.seriesA, group);
-      anyUploaded = uploadedB || uploadedA;
     }
     if (anyUploaded) {
       this.uploadCount += 1;
@@ -3739,7 +3735,7 @@ export class WaveformRenderer {
           this.buildAndDrawEventBandsWebGL2(gl, this.seriesB, plot);
         }
 
-        if (this.deltaConfig.enabled) {
+        if (deltaActive) {
           this.drawDeltaTracesWebGL2(gl, group, plot);
         } else if (this.presetMode) {
           for (const p of this.getPresetDrawOrder()) {
@@ -3791,7 +3787,7 @@ export class WaveformRenderer {
 
   getPerfStats(): OscilloscopePerfStats {
     return {
-      backend: this._backend,
+      backend: this.contextCtrl.backend,
       renderCount: this.renderCount,
       uploadCount: this.uploadCount,
       cpuMs: this.cpuTiming.snapshot(),
@@ -3810,20 +3806,7 @@ export class WaveformRenderer {
     if (this._disposed) return;
     this._disposed = true;
     this.detachInteraction();
-    this.detachContextLifecycleListeners();
-    if (this.gl) {
-      const gl = this.gl;
-      this.gl = null;
-      this.cleanupWebGL2(gl);
-      try {
-        if (!this.contextLost && !(typeof gl.isContextLost === 'function' && gl.isContextLost())) {
-          const loseExt = gl.getExtension('WEBGL_lose_context') as { loseContext?: () => void } | null;
-          loseExt?.loseContext?.();
-        }
-      } catch {
-      }
-    }
-    this.teardownCanvas2DFallback();
+    this.contextCtrl.dispose();
     this.seriesB = null;
     this.seriesA = null;
     this.presetEntries = [];

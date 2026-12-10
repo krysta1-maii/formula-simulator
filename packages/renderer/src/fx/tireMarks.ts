@@ -10,19 +10,19 @@ import {
   Vector3,
 } from 'three/webgpu';
 import type { Group } from 'three/webgpu';
+import * as TSL from 'three/tsl';
 import {
   abs,
   attribute,
-  cameraFar,
-  cameraNear,
   clamp,
   cos,
   dot,
   float,
-  linearDepth,
   normalView,
   normalize,
   positionLocal,
+  positionView,
+  screenUV,
   sin,
   smoothstep,
   vec3,
@@ -31,6 +31,40 @@ import {
 } from 'three/tsl';
 import { isolateTransparentMrtNormal } from '../postprocessing';
 import type { LifecycleTrackerLike } from '../types';
+
+export const TIRE_SMOKE_SOFT_DEPTH_RANGE_M = 0.32;
+
+export function reconstructViewSpaceZFromDepth(
+  screenU: number,
+  screenV: number,
+  rawDepth: number,
+  projectionMatrixInverse: Matrix4,
+  isWebGpuCoordinateSystem: boolean,
+): number {
+  const ndcX = screenU * 2 - 1;
+  const ndcY = (1 - screenV) * 2 - 1;
+  const ndcZ = isWebGpuCoordinateSystem ? rawDepth : rawDepth * 2 - 1;
+  const e = projectionMatrixInverse.elements;
+  const viewZ = e[2]! * ndcX + e[6]! * ndcY + e[10]! * ndcZ + e[14]!;
+  const viewW = e[3]! * ndcX + e[7]! * ndcY + e[11]! * ndcZ + e[15]!;
+  if (!Number.isFinite(viewZ) || !Number.isFinite(viewW) || Math.abs(viewW) < 1e-12) {
+    return Number.NaN;
+  }
+  return viewZ / viewW;
+}
+
+export function computeSmokeSoftDepthFade(
+  fragViewZ: number,
+  sceneViewZ: number,
+  fadeRangeM = TIRE_SMOKE_SOFT_DEPTH_RANGE_M,
+): number {
+  if (!Number.isFinite(fragViewZ) || !Number.isFinite(sceneViewZ) || !Number.isFinite(fadeRangeM) || fadeRangeM <= 0) {
+    return 1;
+  }
+  const deltaM = Math.max(0, Math.min(fadeRangeM, fragViewZ - sceneViewZ));
+  const t = deltaM / fadeRangeM;
+  return t * t * (3 - 2 * t);
+}
 
 export const MAX_TIRE_MARK_SEGMENTS = 512;
 export const MAX_SMOKE_PUFFS = 256;
@@ -179,7 +213,8 @@ export class TireMarksFx {
       return;
     }
 
-    const speed = Math.hypot(input.velRoad[0], input.velRoad[2]);
+    const rawSpeed = Math.hypot(input.velRoad[0], input.velRoad[2]);
+    const speed = Number.isFinite(rawSpeed) ? rawSpeed : 0;
 
     this.extractBodyBasis(input.bodyQuatWxyz);
     this.updateSmoke(input, dt, speed);
@@ -245,11 +280,13 @@ export class TireMarksFx {
   private extractBodyBasis(bodyQuatWxyz?: readonly [number, number, number, number]): void {
     if (bodyQuatWxyz) {
       this.bodyQuat.set(bodyQuatWxyz[1], bodyQuatWxyz[2], bodyQuatWxyz[3], bodyQuatWxyz[0]);
-      if (this.bodyQuat.lengthSq() > 1e-12) {
+      const bqLenSq = this.bodyQuat.lengthSq();
+      if (Number.isFinite(bqLenSq) && bqLenSq > 1e-12) {
         this.bodyQuat.normalize();
         this.bodyFwd.set(1, 0, 0).applyQuaternion(this.bodyQuat);
         this.bodyFwd.y = 0;
-        if (this.bodyFwd.lengthSq() > 1e-8) {
+        const fwdLenSq = this.bodyFwd.lengthSq();
+        if (Number.isFinite(fwdLenSq) && fwdLenSq > 1e-8) {
           this.bodyFwd.normalize();
           this.bodyRight.set(-this.bodyFwd.z, 0, this.bodyFwd.x);
           return;
@@ -267,11 +304,13 @@ export class TireMarksFx {
     const q = wheelQuatWxyz?.[corner];
     if (q) {
       this.wheelQuat.set(q[1], q[2], q[3], q[0]);
-      if (this.wheelQuat.lengthSq() > 1e-12) {
+      const wqLenSq = this.wheelQuat.lengthSq();
+      if (Number.isFinite(wqLenSq) && wqLenSq > 1e-12) {
         this.wheelQuat.normalize();
         this.wheelRight.set(0, 0, 1).applyQuaternion(this.wheelQuat);
         this.wheelRight.y = 0;
-        if (this.wheelRight.lengthSq() > 1e-8) {
+        const rightLenSq = this.wheelRight.lengthSq();
+        if (Number.isFinite(rightLenSq) && rightLenSq > 1e-8) {
           this.wheelRight.normalize();
           if (this.wheelRight.dot(this.bodyRight) < 0) {
             this.wheelRight.negate();
@@ -321,7 +360,8 @@ export class TireMarksFx {
 
     for (let corner = 0; corner < 4; corner += 1) {
       const status = input.tireStatusCode[corner] ?? 0;
-      const omega = Math.abs(input.wheelOmega[corner] ?? 0);
+      const rawOmega = input.wheelOmega[corner];
+      const omega = typeof rawOmega === 'number' && Number.isFinite(rawOmega) ? Math.abs(rawOmega) : 0;
       if (!isSlipTireStatus(status) || (speed <= TIRE_SMOKE_MIN_SPEED_MPS && omega <= TIRE_SMOKE_MIN_OMEGA_RADS)) {
         this.smokeEmitAccum[corner] = 0;
         continue;
@@ -401,7 +441,7 @@ export class TireMarksFx {
       const vy = this.smokeVelPool[base + 1]! * 0.18;
       const vz = this.smokeVelPool[base + 2]!;
       const vLen = Math.hypot(vx, vy, vz);
-      if (vLen > 1e-4) {
+      if (Number.isFinite(vLen) && vLen > 1e-4) {
         this.puffDir.set(vx / vLen, vy / vLen, vz / vLen);
       } else {
         this.puffDir.set(-this.bodyFwd.x, 0, -this.bodyFwd.z);
@@ -506,10 +546,18 @@ export class TireMarksFx {
     const radialSoft = ndotv.mul(ndotv);
     const wispyMask = smoothstep(0.14, 0.88, radialSoft.mul(swirlDensity.mul(0.95).add(0.22)));
 
-    const sceneLinearDepth = linearDepth(viewportDepthTexture());
-    const fragLinearDepth = linearDepth();
-    const depthDeltaMeters = sceneLinearDepth.sub(fragLinearDepth).mul(cameraFar.sub(cameraNear));
-    const softDepthFade = smoothstep(0.0, 0.32, clamp(depthDeltaMeters, 0.0, 0.32));
+    const tslAny = TSL as Record<string, any>;
+    const sceneViewPos = tslAny.getViewPosition(
+      screenUV,
+      viewportDepthTexture(),
+      tslAny.cameraProjectionMatrixInverse,
+    );
+    const depthDeltaMeters = positionView.z.sub(sceneViewPos.z);
+    const softDepthFade = smoothstep(
+      0.0,
+      TIRE_SMOKE_SOFT_DEPTH_RANGE_M,
+      clamp(depthDeltaMeters, 0.0, TIRE_SMOKE_SOFT_DEPTH_RANGE_M),
+    );
 
     const volShade = clamp(normalView.y.mul(0.18).add(0.88), 0.72, 1.05);
     const smokeRgb = attribute('aSmokeColor', 'vec3').mul(volShade);

@@ -1,17 +1,20 @@
 import {
   TELEMETRY_SAMPLE_FLAGS,
   TELEMETRY_SAMPLE_V6_OFFSETS,
+  asAlignedViewTimeSec,
+  asSimTimeSec,
   decodeTelemetrySampleDepartureKind,
   decodeTelemetrySampleLockWheel,
+  type AlignedViewTimeSec,
   type DepartureKind,
   type PlaybackStateV1,
+  type SimTimeSec,
   type TelemetryLockWheel,
 } from '@fs01/protocol';
 import {
   GRAVITY_MPS2,
   OSCILLOSCOPE_CHANNEL_GROUPS,
   OSCILLOSCOPE_CORNER_KEYS,
-  OSCILLOSCOPE_SAMPLE_DT,
   type ChannelTraceDef,
   type ForceUnit,
   type OscilloscopeChannelGroupId,
@@ -75,8 +78,8 @@ export interface KeypointAnchor {
   readonly kind: KeypointAnchorKind;
   readonly priority: number;
   readonly sampleIndex: number;
-  readonly timeSec: number;
-  readonly simTimeSec: number;
+  readonly timeSec: AlignedViewTimeSec;
+  readonly simTimeSec: SimTimeSec;
   readonly value: number;
   readonly unit: string;
   readonly symbol: string;
@@ -154,7 +157,7 @@ function clamp(v: number, lo: number, hi: number): number {
 }
 
 export function isKeypointFlagAligned(
-  flagTimeSec: number,
+  flagTimeSec: SimTimeSec,
   context: KeypointAlignmentInput | null | undefined,
   toleranceOverrideSec?: number,
 ): boolean {
@@ -229,8 +232,14 @@ export function formatDepartureReason(
   }
 }
 
-function getSeriesTime(series: OscilloscopeSeries, index: number, aligned: boolean): number {
-  return aligned ? series.getAlignedTimeAt(index) : series.getRelativeTimeAt(index);
+function getSeriesTime(
+  series: OscilloscopeSeries,
+  index: number,
+  aligned: boolean,
+): AlignedViewTimeSec {
+  return asAlignedViewTimeSec(
+    aligned ? series.getAlignedTimeAt(index) : series.getRelativeTimeAt(index),
+  );
 }
 
 export function analyzeStepResponse(
@@ -443,8 +452,9 @@ export function detectKeypointsAndBands(
     endIdx: number,
     detail: string | null,
   ) => {
+    const sampleDt = series.sampleDtSec;
     const startTimeSec = getSeriesTime(series, startIdx, aligned);
-    const endTimeSec = getSeriesTime(series, endIdx, aligned) + OSCILLOSCOPE_SAMPLE_DT;
+    const endTimeSec = getSeriesTime(series, endIdx, aligned) + sampleDt;
     if (!includeOutOfView && (endTimeSec < viewStartSec || startTimeSec > viewEndSec)) {
       return;
     }
@@ -474,7 +484,7 @@ export function detectKeypointsAndBands(
       endIndex: endIdx,
       startTimeSec,
       endTimeSec,
-      durationMs: Math.max(OSCILLOSCOPE_SAMPLE_DT * 1000, (endTimeSec - startTimeSec) * 1000),
+      durationMs: Math.max(series.sampleDtSec * 1000, (endTimeSec - startTimeSec) * 1000),
       normX0: nx0,
       normX1: nx1,
       screenX0,
@@ -615,7 +625,7 @@ export function detectKeypointsAndBands(
       priority: 100,
       sampleIndex: firstDepartureIdx,
       timeSec: getSeriesTime(series, firstDepartureIdx, aligned),
-      simTimeSec: series.getTimeAt(firstDepartureIdx),
+      simTimeSec: asSimTimeSec(series.getTimeAt(firstDepartureIdx)),
       value: Number.isFinite(spd) ? spd : 0,
       unit: 'km/h',
       symbol: '⚠',
@@ -637,7 +647,7 @@ export function detectKeypointsAndBands(
         priority: 90,
         sampleIndex: firstLockIdx,
         timeSec: getSeriesTime(series, firstLockIdx, aligned),
-        simTimeSec: series.getTimeAt(firstLockIdx),
+        simTimeSec: asSimTimeSec(series.getTimeAt(firstLockIdx)),
         value: firstLockSpeedKph,
         unit: 'km/h',
         symbol: '★',
@@ -657,7 +667,7 @@ export function detectKeypointsAndBands(
       priority: 82,
       sampleIndex: minRhIdx,
       timeSec: getSeriesTime(series, minRhIdx, aligned),
-      simTimeSec: series.getTimeAt(minRhIdx),
+      simTimeSec: asSimTimeSec(series.getTimeAt(minRhIdx)),
       value: minRhVal,
       unit: 'mm',
       symbol: '▼',
@@ -677,7 +687,7 @@ export function detectKeypointsAndBands(
       priority: 78,
       sampleIndex: peakLoadIdx,
       timeSec: getSeriesTime(series, peakLoadIdx, aligned),
-      simTimeSec: series.getTimeAt(peakLoadIdx),
+      simTimeSec: asSimTimeSec(series.getTimeAt(peakLoadIdx)),
       value: displayVal,
       unit: units,
       symbol: '▲',
@@ -696,8 +706,8 @@ export function detectKeypointsAndBands(
       kind: 'step_delay',
       priority: 66,
       sampleIndex: stepResponse.delayIndex,
-      timeSec: stepResponse.delayTimeSec,
-      simTimeSec: series.getTimeAt(stepResponse.delayIndex),
+      timeSec: asAlignedViewTimeSec(stepResponse.delayTimeSec),
+      simTimeSec: asSimTimeSec(series.getTimeAt(stepResponse.delayIndex)),
       value: stepResponse.delayMs,
       unit: 'ms',
       symbol: '↦',
@@ -713,8 +723,8 @@ export function detectKeypointsAndBands(
         kind: 'step_overshoot',
         priority: 63,
         sampleIndex: stepResponse.peakIndex,
-        timeSec: stepResponse.peakTimeSec,
-        simTimeSec: series.getTimeAt(stepResponse.peakIndex),
+        timeSec: asAlignedViewTimeSec(stepResponse.peakTimeSec),
+        simTimeSec: asSimTimeSec(series.getTimeAt(stepResponse.peakIndex)),
         value: stepResponse.overshootPct,
         unit: '%',
         symbol: '▲',
@@ -736,8 +746,8 @@ export function detectKeypointsAndBands(
         kind: 'step_settling',
         priority: 60,
         sampleIndex: stepResponse.settlingIndex,
-        timeSec: stepResponse.settlingTimeSec,
-        simTimeSec: series.getTimeAt(stepResponse.settlingIndex),
+        timeSec: asAlignedViewTimeSec(stepResponse.settlingTimeSec),
+        simTimeSec: asSimTimeSec(series.getTimeAt(stepResponse.settlingIndex)),
         value: stepResponse.settlingMs,
         unit: 'ms',
         symbol: '◎',
@@ -780,7 +790,7 @@ export function detectKeypointsAndBands(
       priority: 50,
       sampleIndex: chanBestIdx,
       timeSec: getSeriesTime(series, chanBestIdx, aligned),
-      simTimeSec: series.getTimeAt(chanBestIdx),
+      simTimeSec: asSimTimeSec(series.getTimeAt(chanBestIdx)),
       value: chanBestVal,
       unit: chanBestUnit,
       symbol: '◆',
@@ -905,8 +915,8 @@ export function normalizeKeypointAnchor(
   const calloutRow = Number.isFinite(anchor.calloutRow) ? Math.max(0, Math.trunc(anchor.calloutRow)) : 0;
   const calloutY = plotRect.y + 8 + (calloutRow % 2) * 18;
 
-  const safeTimeSec = Number.isFinite(timeSec) ? timeSec : 0;
-  const safeSimTimeSec = Number.isFinite(simTimeSec) ? simTimeSec : 0;
+  const safeTimeSec = asAlignedViewTimeSec(Number.isFinite(timeSec) ? timeSec : 0);
+  const safeSimTimeSec = asSimTimeSec(Number.isFinite(simTimeSec) ? simTimeSec : 0);
   const alignmentContext = resolveAlignmentContext(options);
   const active = isKeypointFlagAligned(safeSimTimeSec, alignmentContext);
 

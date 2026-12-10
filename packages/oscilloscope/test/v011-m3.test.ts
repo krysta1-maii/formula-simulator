@@ -3,6 +3,7 @@ import {
   NUMERIC_SETUP_PATHS,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   encodeTelemetrySampleFlags,
   type EpisodeTerminationKind,
   type SweepResult,
@@ -406,19 +407,19 @@ describe('v0.11.0 M3-2: Pure time-aligned event flags (paused && |t - t_flag| < 
   it('enforces strict 5 ms tolerance, pause gate, and suspended gate without sticky flag locking', () => {
     expect(EVENT_FLAG_TIME_TOLERANCE_S).toBe(0.005);
 
-    expect(isKeypointFlagAligned(0.5, { paused: true, cursorTimeSec: 0.5 })).toBe(true);
-    expect(isKeypointFlagAligned(0.5, { paused: true, cursorTimeSec: 0.5049 })).toBe(true);
-    expect(isKeypointFlagAligned(0.5, { paused: true, cursorTimeSec: 0.4951 })).toBe(true);
-    expect(isKeypointFlagAligned(0.5, { paused: true, cursorTimeSec: 0.505 })).toBe(false);
-    expect(isKeypointFlagAligned(0.5, { paused: true, cursorTimeSec: 0.495 })).toBe(false);
-    expect(isKeypointFlagAligned(0.5, { paused: true, cursorTimeSec: 0.506 })).toBe(false);
-    expect(isKeypointFlagAligned(0.5, { paused: false, cursorTimeSec: 0.5 })).toBe(false);
-    expect(isKeypointFlagAligned(0.5, { paused: true, cursorTimeSec: 0.5, suspended: true })).toBe(false);
-    expect(isKeypointFlagAligned(0.5, { paused: true, cursorTimeSec: null })).toBe(false);
+    expect(isKeypointFlagAligned(asSimTimeSec(0.5), { paused: true, cursorTimeSec: 0.5 })).toBe(true);
+    expect(isKeypointFlagAligned(asSimTimeSec(0.5), { paused: true, cursorTimeSec: 0.5049 })).toBe(true);
+    expect(isKeypointFlagAligned(asSimTimeSec(0.5), { paused: true, cursorTimeSec: 0.4951 })).toBe(true);
+    expect(isKeypointFlagAligned(asSimTimeSec(0.5), { paused: true, cursorTimeSec: 0.505 })).toBe(false);
+    expect(isKeypointFlagAligned(asSimTimeSec(0.5), { paused: true, cursorTimeSec: 0.495 })).toBe(false);
+    expect(isKeypointFlagAligned(asSimTimeSec(0.5), { paused: true, cursorTimeSec: 0.506 })).toBe(false);
+    expect(isKeypointFlagAligned(asSimTimeSec(0.5), { paused: false, cursorTimeSec: 0.5 })).toBe(false);
+    expect(isKeypointFlagAligned(asSimTimeSec(0.5), { paused: true, cursorTimeSec: 0.5, suspended: true })).toBe(false);
+    expect(isKeypointFlagAligned(asSimTimeSec(0.5), { paused: true, cursorTimeSec: null })).toBe(false);
 
-    expect(isKeypointFlagAligned(1.2, { mode: 'paused', cursorTimeS: 1.202, suspended: false })).toBe(true);
-    expect(isKeypointFlagAligned(1.2, { mode: 'playing', cursorTimeS: 1.2, suspended: false })).toBe(false);
-    expect(isKeypointFlagAligned(1.2, { mode: 'paused', cursorTimeS: 1.2, suspended: true })).toBe(false);
+    expect(isKeypointFlagAligned(asSimTimeSec(1.2), { mode: 'paused', cursorTimeS: 1.202, suspended: false })).toBe(true);
+    expect(isKeypointFlagAligned(asSimTimeSec(1.2), { mode: 'playing', cursorTimeS: 1.2, suspended: false })).toBe(false);
+    expect(isKeypointFlagAligned(asSimTimeSec(1.2), { mode: 'paused', cursorTimeS: 1.2, suspended: true })).toBe(false);
   });
 
   it('drives KeypointAnchor.active purely from playback alignment and emits pure seek callback without locking state', () => {

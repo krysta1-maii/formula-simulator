@@ -6,6 +6,7 @@ import {
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   compileTrackGeometrySnapshot,
   createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
@@ -498,7 +499,7 @@ describe('VIEW-03: FPS cap frame pacing & forced interactive/end-of-episode rend
 
     const overlaysBeforeJump = store.overlays.overlays();
     store.playback.play();
-    store.oscilloscopeStack.jumpToFlag(0.42);
+    store.oscilloscopeStack.jumpToFlag(asSimTimeSec(0.42));
     expect(store.playback.mode()).toBe('paused');
     expect(store.playback.cursorTimeS()).toBeCloseTo(0.42, 2);
     expect(store.overlays.overlays()).toEqual(overlaysBeforeJump);

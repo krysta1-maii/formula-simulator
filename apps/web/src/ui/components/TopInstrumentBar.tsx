@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
-import type { ReplayExportFormat } from '@fs01/protocol';
+import { asSimTimeSec, type ReplayExportFormat } from '@fs01/protocol';
 import {
   resolveStorePermissions,
   resolveStoreSourceMode,
@@ -149,9 +149,9 @@ export function TopInstrumentBar() {
     }
     const flag = osc.keypoints().find((k) => k.kind === 'departure');
     if (flag) {
-      playback.seekAndPause(flag.timeSec);
+      playback.seekAndPause(flag.simTimeSec);
     } else if (departure().triggerTimeS !== null) {
-      osc.jumpToFlag(departure().triggerTimeS!);
+      osc.jumpToFlag(asSimTimeSec(departure().triggerTimeS!));
     } else {
       store.showToast(`失控诊断：${departure().reason}`);
     }

@@ -7,6 +7,7 @@ import {
   FRAME_PAIR_WORD_COUNT,
   ProtocolException,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   compileTrackGeometrySnapshot,
   createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
@@ -337,11 +338,29 @@ describe('PhysicsMachine: L1/L2/L3 3-layer pruning & real WASM multi-coupled fea
     expect(latLo).toBeLessThan(0);
     expect(latHi).toBeGreaterThan(0);
 
-    const recovery = machine.patchBoundary({
+    const badCornerGripMargin = badRes.report.violations.find(
+      (v) => v.id === 'trim.corner_grip_envelope',
+    )!.margin;
+    const gripApproach = machine.patchBoundary({
       surfaceGrip: gripSlice!.bestApproachValue,
+    });
+    const approachCornerGripMargin =
+      gripApproach.report.violations.find((v) => v.id === 'trim.corner_grip_envelope')?.margin ?? 0;
+    expect(approachCornerGripMargin).toBeLessThan(badCornerGripMargin);
+    expect(
+      gripApproach.report.violations.some(
+        (v) => v.id === 'vehicle.frontSuspension.friction_spragging',
+      ),
+    ).toBe(true);
+    expect(gripApproach.feasible).toBe(false);
+    expect(gripApproach.suspended).toBe(true);
+
+    const recovery = machine.patchBoundary({
+      surfaceGrip: deep.boundary.surfaceGrip,
       targetLatG: (latLo + latHi) * 0.5,
     });
     expect(recovery.feasible).toBe(true);
+    expect(recovery.report.violations).toEqual([]);
     expect(recovery.suspended).toBe(false);
     expect(machine.suspended()).toBe(false);
     expect(suspendedEvents[suspendedEvents.length - 1]).toBe(false);
@@ -789,11 +808,11 @@ describe('PlaybackMachine: T=0 collapse, end-pause, play-from-end restart, pause
     expect(pb.mode()).toBe('playing');
     expect(pb.cursorTimeS()).toBeCloseTo(0.5, 6);
 
-    pb.seekAndPause(1.25);
+    pb.seekAndPause(asSimTimeSec(1.25));
     expect(pb.mode()).toBe('paused');
     expect(pb.cursorTimeS()).toBeCloseTo(1.25, 6);
-    expect(pb.isFlagAligned(1.252)).toBe(true);
-    expect(pb.isFlagAligned(1.26)).toBe(false);
+    expect(pb.isFlagAligned(asSimTimeSec(1.252))).toBe(true);
+    expect(pb.isFlagAligned(asSimTimeSec(1.26))).toBe(false);
 
     pb.bindEpisode({
       durationS: 3.0,
@@ -820,12 +839,12 @@ describe('PlaybackMachine: T=0 collapse, end-pause, play-from-end restart, pause
     expect(pb.mode()).toBe('paused');
     expect(pb.play()).toBe(false);
     const frozenT = pb.cursorTimeS();
-    pb.seekTime(0.4);
-    pb.seekAndPause(0.2);
+    pb.seekTime(asSimTimeSec(0.4));
+    pb.seekAndPause(asSimTimeSec(0.2));
     pb.step(5);
     pb.advanceWallTime(0.5);
     expect(pb.cursorTimeS()).toBe(frozenT);
-    expect(pb.isFlagAligned(frozenT)).toBe(false);
+    expect(pb.isFlagAligned(asSimTimeSec(frozenT))).toBe(false);
 
     pb.setSuspended(false);
     expect(pb.suspended()).toBe(false);
@@ -869,7 +888,7 @@ describe('SceneOverlaysStore & Cross-Machine Zero-Contamination', () => {
     expect(playback.getSnapshot()).toEqual(pbBeforeOverlay);
 
     const overlaysBeforeFlagSeek = overlays.getSnapshot();
-    playback.seekAndPause(1.75);
+    playback.seekAndPause(asSimTimeSec(1.75));
     expect(playback.mode()).toBe('paused');
     expect(playback.cursorTimeS()).toBeCloseTo(1.75, 6);
     expect(overlays.getSnapshot()).toEqual(overlaysBeforeFlagSeek);

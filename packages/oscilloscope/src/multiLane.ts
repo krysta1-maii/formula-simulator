@@ -1,7 +1,11 @@
-import type {
-  EpisodeBundleV2,
-  EpisodeTerminationKind,
-  PlaybackStateV1,
+import {
+  asAlignedViewTimeSec,
+  toSimTimeSec,
+  type AlignedViewTimeSec,
+  type EpisodeBundleV2,
+  type EpisodeTerminationKind,
+  type PlaybackStateV1,
+  type SimTimeSec,
 } from '@fs01/protocol';
 import {
   DEFAULT_WORKSTATION_LANE_GROUPS,
@@ -214,9 +218,9 @@ export interface MultiLaneOscilloscopeOptions {
   readonly onMultiTrackCursorReadout?: (readout: MultiTrackCursorReadout | null, source: CursorChangeSource) => void;
   readonly onFocusTrackChange?: (focusTrackId: string | null) => void;
   readonly onHoverChange?: (sampleIndex: number | null, timeSec: number | null, normX: number | null) => void;
-  readonly onSeekFlag?: (timeSec: number, anchor: KeypointAnchor) => void;
-  readonly onSelectKeypoint?: (anchor: KeypointAnchor, timeSec: number) => void;
-  readonly onJumpToFrame?: (sampleIndex: number, simTimeSec: number, anchor: KeypointAnchor) => void;
+  readonly onSeekFlag?: (timeSec: SimTimeSec, anchor: KeypointAnchor) => void;
+  readonly onSelectKeypoint?: (anchor: KeypointAnchor, timeSec: SimTimeSec) => void;
+  readonly onJumpToFrame?: (sampleIndex: number, simTimeSec: SimTimeSec, anchor: KeypointAnchor) => void;
 }
 
 interface InternalEpisodeTrack {
@@ -412,7 +416,7 @@ export class MultiLaneOscilloscope {
     }
   }
 
-  isAnchorAligned(anchorOrTimeSec: KeypointAnchor | number, toleranceSec?: number): boolean {
+  isAnchorAligned(anchorOrTimeSec: KeypointAnchor | SimTimeSec, toleranceSec?: number): boolean {
     const flagTimeSec = typeof anchorOrTimeSec === 'number' ? anchorOrTimeSec : anchorOrTimeSec.simTimeSec;
     return isKeypointFlagAligned(
       flagTimeSec,
@@ -498,8 +502,11 @@ export class MultiLaneOscilloscope {
   setLaneChannelGroup(laneId: string, groupId: OscilloscopeChannelGroupId): boolean {
     const lane = this.lanes.find((l) => l.id === laneId);
     if (!lane) return false;
-    lane.channelGroup = groupId;
-    lane.renderer?.setChannelGroup(groupId);
+    if (lane.channelGroup !== groupId) {
+      lane.channelGroup = groupId;
+      lane.visibleTraceKeys = null;
+      lane.renderer?.setChannelGroup(groupId);
+    }
     return true;
   }
 
@@ -672,10 +679,48 @@ export class MultiLaneOscilloscope {
     return clamp((t - this.sharedViewport.viewStartSec) / span, 0, 1);
   }
 
-  private getSeriesViewTime(series: OscilloscopeSeries, sampleIndex: number): number {
-    return this.alignToExcitationTrigger
-      ? series.getAlignedTimeAt(sampleIndex)
-      : series.getRelativeTimeAt(sampleIndex);
+  private getSeriesViewTime(series: OscilloscopeSeries, sampleIndex: number): AlignedViewTimeSec {
+    return asAlignedViewTimeSec(
+      this.alignToExcitationTrigger
+        ? series.getAlignedTimeAt(sampleIndex)
+        : series.getRelativeTimeAt(sampleIndex),
+    );
+  }
+
+  private syncCaliperRangeToAllLanes(): void {
+    for (const lane of this.lanes) {
+      if (!lane.renderer) continue;
+      if (this.caliperRange) {
+        lane.renderer.setCaliperRange(this.caliperRange.t1, this.caliperRange.t2);
+      } else {
+        lane.renderer.setCaliperRange(null, null);
+      }
+    }
+  }
+
+  private syncDeltaModeAvailability(): void {
+    if (!this.deltaConfig.enabled) return;
+    let hasPair = false;
+    if (this.episodeMode) {
+      const tracks = this.getActiveEpisodeTracks();
+      hasPair = tracks.length >= 2 || (!this.episodePreview && this.episodeBaselineA !== null);
+    } else if (this.presetMode) {
+      hasPair = this.presetEntries.length >= 2;
+    } else {
+      hasPair = this.seriesA !== null && this.seriesB !== null;
+    }
+    if (!hasPair) {
+      this.deltaConfig = {
+        ...this.deltaConfig,
+        enabled: false,
+      };
+      for (const lane of this.lanes) {
+        lane.renderer?.setDeltaMode(false, {
+          presetAIndex: this.deltaConfig.presetAIndex,
+          presetBIndex: this.deltaConfig.presetBIndex,
+        });
+      }
+    }
   }
 
   private getActiveEpisodeTracks(): readonly InternalEpisodeTrack[] {
@@ -1177,6 +1222,7 @@ export class MultiLaneOscilloscope {
       this.seriesA = this.episodePreview ? null : this.episodeBaselineA;
     }
 
+    this.syncDeltaModeAvailability();
     for (const lane of this.lanes) {
       if (!lane.renderer) continue;
       this.applyEpisodeDisplayToLaneRenderer(lane.renderer);
@@ -1407,10 +1453,23 @@ export class MultiLaneOscilloscope {
   }
 
   discardEpisodePreview(episodeEpoch?: number): boolean {
-    if (!this.episodePreview) return false;
-    if (episodeEpoch !== undefined && Number.isFinite(episodeEpoch)) {
-      const targetEpoch = Math.trunc(episodeEpoch);
+    const hasTargetEpoch = episodeEpoch !== undefined && Number.isFinite(episodeEpoch);
+    const targetEpoch = hasTargetEpoch ? Math.trunc(episodeEpoch) : null;
+    if (!this.episodePreview) {
+      if (targetEpoch !== null) {
+        this.discardedPreviewEpoch = this.discardedPreviewEpoch === null
+          ? targetEpoch
+          : Math.max(this.discardedPreviewEpoch, targetEpoch);
+      }
+      return false;
+    }
+    if (targetEpoch !== null) {
       if (!this.episodePreview.synthetic && this.episodePreview.episodeEpoch !== targetEpoch) {
+        if (targetEpoch < this.episodePreview.episodeEpoch) {
+          this.discardedPreviewEpoch = this.discardedPreviewEpoch === null
+            ? targetEpoch
+            : Math.max(this.discardedPreviewEpoch, targetEpoch);
+        }
         return false;
       }
     }
@@ -1832,6 +1891,7 @@ export class MultiLaneOscilloscope {
         }
 
         if (structureChanged) {
+          this.syncDeltaModeAvailability();
           for (const lane of this.lanes) {
             if (!lane.renderer) continue;
             this.applyEpisodeDisplayToLaneRenderer(lane.renderer);
@@ -1902,6 +1962,7 @@ export class MultiLaneOscilloscope {
             lane.renderer.setSeries(this.seriesB, this.seriesA);
           }
         }
+        this.syncCaliperRangeToAllLanes();
         this.broadcastViewportToAllLanes();
         this.syncGgOverlays();
         this.restoreCursorStateSilent(
@@ -2004,6 +2065,7 @@ export class MultiLaneOscilloscope {
       for (const lane of this.lanes) {
         lane.renderer?.setEpisodeMarkers(this.episodeMarkers);
       }
+      this.syncCaliperRangeToAllLanes();
       this.broadcastViewportToAllLanes();
       this.restoreCursorStateSilent(
         prevCursorIndex,
@@ -2022,6 +2084,10 @@ export class MultiLaneOscilloscope {
       return this.getMultiTrackCursorReadout();
     }
     const prevFocusId = this.focusTrackId;
+    const prevCursorViewTime: AlignedViewTimeSec | null =
+      this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
+        ? this.getSeriesViewTime(this.seriesB, this.cursorIndex)
+        : null;
     const prevCursorSimTime = this.cursorIndex !== null && this.seriesB && this.cursorIndex < this.seriesB.count
       ? this.seriesB.getTimeAt(this.cursorIndex)
       : this.lastCursorSimTimeSec;
@@ -2045,6 +2111,7 @@ export class MultiLaneOscilloscope {
       this.seriesA = this.episodePreview ? null : this.episodeBaselineA;
     }
 
+    this.syncDeltaModeAvailability();
     for (const lane of this.lanes) {
       if (!lane.renderer) continue;
       this.applyEpisodeDisplayToLaneRenderer(lane.renderer);
@@ -2056,7 +2123,14 @@ export class MultiLaneOscilloscope {
     this.syncGgOverlays();
 
     let readout: MultiTrackCursorReadout | null = null;
-    if (hadCursor && prevCursorSimTime !== null && this.seriesB.count > 0) {
+    if (hadCursor && prevCursorViewTime !== null && this.seriesB.count > 0) {
+      const idx = this.resolveSeriesIndexForViewTime(this.seriesB, prevCursorViewTime);
+      const origin = this.alignToExcitationTrigger
+        ? this.seriesB.getExcitationStartTime()
+        : this.seriesB.firstTime;
+      const targetSimTime = toSimTimeSec(prevCursorViewTime, origin, true);
+      readout = this.applyCursorInternal(idx, this.cursorPinned, 'programmatic', true, targetSimTime);
+    } else if (hadCursor && prevCursorSimTime !== null && this.seriesB.count > 0) {
       const idx = this.resolveSeriesIndexForSimTime(this.seriesB, prevCursorSimTime);
       readout = this.applyCursorInternal(idx, this.cursorPinned, 'programmatic', true, prevCursorSimTime);
     } else if (hadCursor && this.seriesB.count === 0) {
@@ -2094,6 +2168,7 @@ export class MultiLaneOscilloscope {
       lane.renderer.setSeries(seriesB, seriesA);
       this.syncLaneAlignment(lane.renderer);
     }
+    this.syncDeltaModeAvailability();
     this.syncSharedAutoFollow();
     this.broadcastViewportToAllLanes();
     this.clampCaliperRangeToCurrentData();
@@ -2134,6 +2209,7 @@ export class MultiLaneOscilloscope {
       lane.renderer.setPresetSeries(visible);
       this.syncLaneAlignment(lane.renderer);
     }
+    this.syncDeltaModeAvailability();
     this.syncSharedAutoFollow();
     this.broadcastViewportToAllLanes();
     this.clampCaliperRangeToCurrentData();
@@ -2313,7 +2389,10 @@ export class MultiLaneOscilloscope {
     return idx >= 0 ? clamp(idx, 0, series.count - 1) : 0;
   }
 
-  private resolveSeriesIndexForViewTime(series: OscilloscopeSeries, tView: number): number {
+  private resolveSeriesIndexForViewTime(
+    series: OscilloscopeSeries,
+    tView: AlignedViewTimeSec,
+  ): number {
     if (series.count === 0) return -1;
     const idx = this.alignToExcitationTrigger
       ? series.findNearestIndexByAlignedTime(tView)
@@ -2616,12 +2695,16 @@ export class MultiLaneOscilloscope {
     );
   }
 
-  setCursorViewTime(tView: number | null, pinned = true, source: CursorChangeSource = 'programmatic'): void {
+  setCursorViewTime(
+    tView: AlignedViewTimeSec | number | null,
+    pinned = true,
+    source: CursorChangeSource = 'programmatic',
+  ): void {
     if (tView === null || Number.isNaN(tView) || !this.seriesB || this.seriesB.count === 0) {
       this.applyCursorInternal(null, false, source, true);
       return;
     }
-    const idx = this.resolveSeriesIndexForViewTime(this.seriesB, tView);
+    const idx = this.resolveSeriesIndexForViewTime(this.seriesB, asAlignedViewTimeSec(tView));
     if (idx >= 0) {
       const origin = this.alignToExcitationTrigger ? this.seriesB.getExcitationStartTime() : this.seriesB.firstTime;
       this.applyCursorInternal(idx, pinned, source, true, origin + tView);

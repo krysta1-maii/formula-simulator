@@ -21,6 +21,7 @@ import {
   MACRO_CAMERA_ANCHOR_IDS,
   STANDARD_CAMERA_ANCHOR_IDS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   compileTrackGeometrySnapshot,
   createDefaultCameraPoseSnapshot,
   createDefaultPlaybackState,
@@ -498,10 +499,10 @@ describe('14-anchor full-sphere camera 3-state alignment and playback helpers', 
       suspended: false,
     };
     expect(isCursorAtStartAligned(state)).toBe(true);
-    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.252 }, 1.25)).toBe(true);
-    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.26 }, 1.25)).toBe(false);
-    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.25, mode: 'playing' }, 1.25)).toBe(false);
-    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.25, suspended: true }, 1.25)).toBe(false);
+    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.252 }, asSimTimeSec(1.25))).toBe(true);
+    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.26 }, asSimTimeSec(1.25))).toBe(false);
+    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.25, mode: 'playing' }, asSimTimeSec(1.25))).toBe(false);
+    expect(isEventFlagAligned({ ...state, cursorTimeS: 1.25, suspended: true }, asSimTimeSec(1.25))).toBe(false);
     expect(isCursorAtStartAligned({ ...state, suspended: true })).toBe(false);
   });
 });

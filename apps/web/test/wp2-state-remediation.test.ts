@@ -4,6 +4,7 @@ import {
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
   createEmptyExcitationFunctions,
@@ -789,9 +790,9 @@ describe('v0.11.1 WP-2 behavioral regressions (SIM-02, STATE-01, STATE-03, RT-06
     expect(store.playback.durationS()).toBeCloseTo(3.0, 6);
     expect(store.playback.focusedTrackDurationS()).toBeCloseTo(1.2, 6);
     expect(store.playback.focusedTrackSampleCount()).toBe(121);
-    store.playback.seekTime(2.0);
+    store.playback.seekTime(asSimTimeSec(2.0));
     expect(store.playback.isCursorPastFocusedTrackEnd()).toBe(true);
-    store.playback.seekTime(0.8);
+    store.playback.seekTime(asSimTimeSec(0.8));
     expect(store.playback.isCursorPastFocusedTrackEnd()).toBe(false);
 
     const callsBeforeInfeasibleCompare = solvedRequests.length;

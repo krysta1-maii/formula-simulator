@@ -7,6 +7,7 @@ import {
   SUBSYSTEM_REGISTRY,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
   hasActiveExcitation,
@@ -424,7 +425,7 @@ describe('v0.11.0 WorkstationStore lightweight contract', () => {
     expect(store.camera.poseSnapshot()).toEqual(poseBeforeOverlay);
 
     const overlaysBeforeSeek = store.overlays.overlays();
-    store.oscilloscopeStack.jumpToFlag(0);
+    store.oscilloscopeStack.jumpToFlag(asSimTimeSec(0));
     expect(store.overlays.overlays()).toEqual(overlaysBeforeSeek);
   });
 });

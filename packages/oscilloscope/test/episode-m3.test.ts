@@ -3,6 +3,8 @@ import {
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asAlignedViewTimeSec,
+  asSimTimeSec,
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
   decodeEpisodeBundle,
@@ -1029,14 +1031,19 @@ describe('M3-4: Defensive duration clamping (T_new < T_old) across viewWindow, c
       includeOutOfView: true,
     });
     const staleAnchor: KeypointAnchor = oldAnnotations.anchors[0]
-      ? { ...oldAnnotations.anchors[0]!, sampleIndex: 460, timeSec: 4.6, simTimeSec: 4.6 }
+      ? {
+          ...oldAnnotations.anchors[0]!,
+          sampleIndex: 460,
+          timeSec: asAlignedViewTimeSec(4.6),
+          simTimeSec: asSimTimeSec(4.6),
+        }
       : {
           id: 'stale-460',
           kind: 'peak_load',
           priority: 78,
           sampleIndex: 460,
-          timeSec: 4.6,
-          simTimeSec: 4.6,
+          timeSec: asAlignedViewTimeSec(4.6),
+          simTimeSec: asSimTimeSec(4.6),
           value: 2500,
           unit: 'N',
           symbol: '▲',

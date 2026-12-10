@@ -299,6 +299,7 @@ interface MockStoreOverrides {
     label: string;
     symbol: string;
     timeSec: number;
+    simTimeSec: number;
     color: string;
     detail: string;
   }>[number][];
@@ -989,6 +990,7 @@ describe('v0.11.1 Web UI interactive contracts, accessibility, and DOM regressio
           label: '最大侧倾',
           symbol: '▲',
           timeSec: 1.25,
+          simTimeSec: 1.25,
           color: '#d99b16',
           detail: '峰值侧倾',
         },
@@ -1012,6 +1014,7 @@ describe('v0.11.1 Web UI interactive contracts, accessibility, and DOM regressio
           label: '最大侧倾',
           symbol: '▲',
           timeSec: 0.9,
+          simTimeSec: 0.9,
           color: '#d99b16',
           detail: '峰值侧倾',
         },
@@ -1021,6 +1024,7 @@ describe('v0.11.1 Web UI interactive contracts, accessibility, and DOM regressio
           label: '失控',
           symbol: '⚠',
           timeSec: 2.1,
+          simTimeSec: 2.1,
           color: '#d93829',
           detail: '抱死',
         },

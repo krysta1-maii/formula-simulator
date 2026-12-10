@@ -8,6 +8,7 @@ import {
   PhysicsWorkerClient,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   compileTrackGeometrySnapshot,
   createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
@@ -435,7 +436,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     expect(renderFrameSpy.mock.calls.length).toBeLessThanOrEqual(7);
 
     const beforeSeek = renderFrameSpy.mock.calls.length;
-    store.playback.seekTime(0.5);
+    store.playback.seekTime(asSimTimeSec(0.5));
     stepRaf(1102);
     expect(renderFrameSpy.mock.calls.length).toBe(beforeSeek + 1);
   });

@@ -40,6 +40,7 @@ import {
   vec2,
   vec3,
   vec4,
+  viewportDepthTexture,
 } from 'three/tsl';
 import { ao } from 'three/addons/tsl/display/GTAONode.js';
 import { bloom } from 'three/addons/tsl/display/BloomNode.js';
@@ -47,6 +48,7 @@ import { denoise } from 'three/addons/tsl/display/DenoiseNode.js';
 import { smaa } from 'three/addons/tsl/display/SMAANode.js';
 import { CORE_FRAME_OFFSETS, FRAME_EXTENSION_OFFSETS } from '@fs01/protocol';
 import type { CompiledChassisDimsV1, GraphicsSettingsV1, QualityPreset } from '@fs01/protocol';
+import { REF_DIMS } from './shaders/bodyDeform';
 import type {
   ContactShadowUpdateOptions,
   LifecycleTrackerLike,
@@ -396,6 +398,22 @@ export interface MutableWheelContactShadowState {
   liftM: number;
 }
 
+export function getSharedViewportDepthTexture(): any {
+  try {
+    const node = viewportDepthTexture() as { value?: any } | null | undefined;
+    return node?.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
+export function refreshSharedViewportDepthTexture(): boolean {
+  const depthTex = getSharedViewportDepthTexture();
+  if (!depthTex || typeof depthTex !== 'object') return false;
+  depthTex.needsUpdate = true;
+  return true;
+}
+
 export interface CreatePostProcessingOptions {
   readonly renderer: any;
   readonly scene: any;
@@ -410,6 +428,8 @@ export interface CreatePostProcessingOptions {
   readonly tireWidthF?: number;
   readonly tireWidthR?: number;
   readonly wheelbaseM?: number;
+  readonly frontAxleX?: number;
+  readonly rearAxleX?: number;
   readonly trackFrontM?: number;
   readonly trackRearM?: number;
 }
@@ -427,29 +447,34 @@ export function computeWheelContactShadow(
   normalLoadN: number,
   wheelY: number,
   contactY: number,
-  wheelRadiusM = 0.36,
-  tireWidthM = 0.35,
+  wheelRadiusM: number = REF_DIMS.R,
+  tireWidthM: number = REF_DIMS.wR,
   out: MutableWheelContactShadowState = { opacity: 0, scaleX: 0, scaleZ: 0, liftM: 0 },
 ): WheelContactShadowState {
-  const radiusScale = wheelRadiusM > 0.05 && Number.isFinite(wheelRadiusM) ? wheelRadiusM / 0.36 : 1.0;
+  const safeRadius = Number.isFinite(wheelRadiusM) && wheelRadiusM > 0.05 ? wheelRadiusM : REF_DIMS.R;
+  const safeTireWidth = Number.isFinite(tireWidthM) && tireWidthM > 0.05 ? tireWidthM : REF_DIMS.wR;
+  const radiusScale = safeRadius / REF_DIMS.R;
   if (!Number.isFinite(normalLoadN) || normalLoadN <= 1e-3) {
     out.opacity = 0;
     out.scaleX = 0.56 * radiusScale;
-    out.scaleZ = Math.max(0.24, tireWidthM * 1.45);
-    out.liftM = Math.max(0, wheelY - contactY - wheelRadiusM);
+    out.scaleZ = Math.max(0.24, safeTireWidth * 1.45);
+    out.liftM =
+      Number.isFinite(wheelY) && Number.isFinite(contactY)
+        ? Math.max(0, wheelY - contactY - safeRadius)
+        : 0;
     return out;
   }
   const loadRatio = Math.min(1, Math.max(0, normalLoadN / 1800));
   const loadFactor = Math.pow(loadRatio, 0.55);
   const rawLift = Number.isFinite(wheelY) && Number.isFinite(contactY)
-    ? Math.max(0, wheelY - (contactY + wheelRadiusM))
+    ? Math.max(0, wheelY - (contactY + safeRadius))
     : 0;
   const liftFactor = Math.exp(-rawLift * 22);
   const opacity = 0.68 * loadFactor * liftFactor;
   const spread = 1 + Math.min(0.35, rawLift * 2.5);
   out.opacity = opacity < 1e-4 ? 0 : opacity;
   out.scaleX = 0.58 * radiusScale * spread;
-  out.scaleZ = Math.max(0.24, tireWidthM * 1.45) * spread;
+  out.scaleZ = Math.max(0.24, safeTireWidth * 1.45) * spread;
   out.liftM = rawLift;
   return out;
 }
@@ -698,11 +723,38 @@ export function createPostProcessingPipeline(
     exposure = 1.0,
   } = options;
 
-  let currentWheelRadiusM = options.wheelRadiusM ?? 0.36;
-  let currentTireWidthF = options.tireWidthF ?? 0.305;
-  let currentTireWidthR = options.tireWidthR ?? 0.405;
-  let currentWheelbaseM = options.wheelbaseM ?? 3.6;
-  let currentTrackMaxM = Math.max(options.trackFrontM ?? 1.6, options.trackRearM ?? 1.55);
+  let currentWheelRadiusM =
+    typeof options.wheelRadiusM === 'number' && Number.isFinite(options.wheelRadiusM) && options.wheelRadiusM > 0.05
+      ? options.wheelRadiusM
+      : REF_DIMS.R;
+  let currentTireWidthF =
+    typeof options.tireWidthF === 'number' && Number.isFinite(options.tireWidthF) && options.tireWidthF > 0.05
+      ? options.tireWidthF
+      : REF_DIMS.wF;
+  let currentTireWidthR =
+    typeof options.tireWidthR === 'number' && Number.isFinite(options.tireWidthR) && options.tireWidthR > 0.05
+      ? options.tireWidthR
+      : REF_DIMS.wR;
+  let currentFrontAxleX =
+    typeof options.frontAxleX === 'number' && Number.isFinite(options.frontAxleX)
+      ? options.frontAxleX
+      : typeof options.wheelbaseM === 'number' && Number.isFinite(options.wheelbaseM) && options.wheelbaseM > 0.5
+        ? options.wheelbaseM * 0.5
+        : REF_DIMS.xF;
+  let currentRearAxleX =
+    typeof options.rearAxleX === 'number' && Number.isFinite(options.rearAxleX)
+      ? options.rearAxleX
+      : typeof options.wheelbaseM === 'number' && Number.isFinite(options.wheelbaseM) && options.wheelbaseM > 0.5
+        ? -options.wheelbaseM * 0.5
+        : REF_DIMS.xR;
+  let currentWheelbaseM =
+    typeof options.wheelbaseM === 'number' && Number.isFinite(options.wheelbaseM) && options.wheelbaseM > 0.5
+      ? options.wheelbaseM
+      : Math.max(0.5, currentFrontAxleX - currentRearAxleX);
+  let currentTrackMaxM = Math.max(
+    typeof options.trackFrontM === 'number' && Number.isFinite(options.trackFrontM) ? options.trackFrontM : REF_DIMS.tf,
+    typeof options.trackRearM === 'number' && Number.isFinite(options.trackRearM) ? options.trackRearM : REF_DIMS.tr,
+  );
 
   let currentScene = options.scene;
   let currentCamera = options.camera;
@@ -818,7 +870,8 @@ export function createPostProcessingPipeline(
   }
   let activePasses: BuiltPasses | null = null;
   let lastBuiltGtaoEnabled: boolean | null = null;
-  let currentMrtKey: 'mrt1' | 'mrt0' = QUALITY_PRESETS[currentPreset].gtaoEnabled ? 'mrt1' : 'mrt0';
+  let lastBuiltMsaaSamples: number | null = null;
+  let currentPassCacheKey: string = QUALITY_PRESETS[currentPreset].gtaoEnabled ? 'mrt1' : 'mrt0';
 
   const materialPatches = new WeakMap<object, SavedMaterialPatch>();
   const patchedMaterials = new Set<any>();
@@ -883,7 +936,7 @@ export function createPostProcessingPipeline(
       const origKeyFn = typeof origCacheKey === 'function' ? origCacheKey : null;
       mat.customProgramCacheKey = function patchedMrtCacheKey(this: any): string {
         const base = origKeyFn ? String(origKeyFn.call(this)) : '';
-        return base ? `${base}|${currentMrtKey}` : currentMrtKey;
+        return base ? `${base}|${currentPassCacheKey}` : currentPassCacheKey;
       };
     }
 
@@ -1133,11 +1186,17 @@ export function createPostProcessingPipeline(
 
     ensureSceneBackdrop(scene);
 
-    currentMrtKey = config.gtaoEnabled ? 'mrt1' : 'mrt0';
+    const mrtTag = config.gtaoEnabled ? 'mrt1' : 'mrt0';
+    currentPassCacheKey = config.msaaSamples > 0 ? `${mrtTag}|msaa${config.msaaSamples}` : mrtTag;
     const mrtChanged = lastBuiltGtaoEnabled !== null && lastBuiltGtaoEnabled !== config.gtaoEnabled;
-    collectAndSyncSceneMaterials(scene, config.gtaoEnabled, mrtChanged);
+    const msaaChanged = lastBuiltMsaaSamples !== null && lastBuiltMsaaSamples !== config.msaaSamples;
+    if (msaaChanged || lastBuiltMsaaSamples === null) {
+      refreshSharedViewportDepthTexture();
+    }
+    collectAndSyncSceneMaterials(scene, config.gtaoEnabled, mrtChanged || msaaChanged);
     materialsDirty = false;
     lastBuiltGtaoEnabled = config.gtaoEnabled;
+    lastBuiltMsaaSamples = config.msaaSamples;
 
     const trackedTargets: any[] = [];
     const trackedMaterials: any[] = [];
@@ -1350,8 +1409,26 @@ export function createPostProcessingPipeline(
     if (typeof dims.tireWidthR === 'number' && Number.isFinite(dims.tireWidthR) && dims.tireWidthR > 0.05) {
       currentTireWidthR = dims.tireWidthR;
     }
+    const hasFrontAxle = typeof dims.frontAxleX === 'number' && Number.isFinite(dims.frontAxleX);
+    const hasRearAxle = typeof dims.rearAxleX === 'number' && Number.isFinite(dims.rearAxleX);
+    if (hasFrontAxle) {
+      currentFrontAxleX = dims.frontAxleX as number;
+    }
+    if (hasRearAxle) {
+      currentRearAxleX = dims.rearAxleX as number;
+    }
     if (typeof dims.wheelbase === 'number' && Number.isFinite(dims.wheelbase) && dims.wheelbase > 0.5) {
       currentWheelbaseM = dims.wheelbase;
+      if (!hasFrontAxle && !hasRearAxle) {
+        const mid = 0.5 * (currentFrontAxleX + currentRearAxleX);
+        currentFrontAxleX = mid + dims.wheelbase * 0.5;
+        currentRearAxleX = mid - dims.wheelbase * 0.5;
+      }
+    } else if (hasFrontAxle || hasRearAxle) {
+      const span = currentFrontAxleX - currentRearAxleX;
+      if (Number.isFinite(span) && span > 0.5) {
+        currentWheelbaseM = span;
+      }
     }
     const tf = typeof dims.trackFront === 'number' && Number.isFinite(dims.trackFront) ? dims.trackFront : currentTrackMaxM;
     const tr = typeof dims.trackRear === 'number' && Number.isFinite(dims.trackRear) ? dims.trackRear : currentTrackMaxM;
@@ -1475,7 +1552,8 @@ export function createPostProcessingPipeline(
         core[bqOff + 3] ?? 0,
         core[bqOff] ?? 1,
       );
-      if (bodyQuat.lengthSq() < 1e-12) {
+      const bqLenSq = bodyQuat.lengthSq();
+      if (!Number.isFinite(bqLenSq) || bqLenSq < 1e-12) {
         bodyQuat.identity();
       } else {
         bodyQuat.normalize();
@@ -1540,11 +1618,12 @@ export function createPostProcessingPipeline(
             core[wqOff + i * 4 + 3] ?? 0,
             core[wqOff + i * 4] ?? 0,
           );
-          if (wheelQuat.lengthSq() > 1e-12) {
+          const wqLenSq = wheelQuat.lengthSq();
+          if (Number.isFinite(wqLenSq) && wqLenSq > 1e-12) {
             wheelQuat.normalize();
             wheelAxle.set(0, 0, 1).applyQuaternion(wheelQuat);
             const horizLenSq = wheelAxle.x * wheelAxle.x + wheelAxle.z * wheelAxle.z;
-            if (horizLenSq > 1e-8) {
+            if (Number.isFinite(horizLenSq) && horizLenSq > 1e-8) {
               const extractedYaw = Math.atan2(wheelAxle.x, wheelAxle.z);
               wheelYawRad =
                 Math.abs(extractedYaw - bodyYawRad) < 1e-4 && Math.abs(fallbackSteerRad) > 1e-6
@@ -1577,10 +1656,19 @@ export function createPostProcessingPipeline(
       const underbodyY = RIG_DATUM_Y + 0.002;
 
       contactShadowRig.alphaArray[4] = 0.42 + 0.24 * closeness;
-      dummyPos.set(core[bOff] ?? 0, underbodyY, core[bOff + 2] ?? 0);
+      const rawBx = core[bOff];
+      const rawBz = core[bOff + 2];
+      const bx = typeof rawBx === 'number' && Number.isFinite(rawBx) ? rawBx : 0;
+      const bz = typeof rawBz === 'number' && Number.isFinite(rawBz) ? rawBz : 0;
+      const axleMidX = 0.5 * (currentFrontAxleX + currentRearAxleX);
+      const safeAxleMidX = Number.isFinite(axleMidX) ? axleMidX : 0;
+      const fwdLen = Math.hypot(yawForward.x, yawForward.z);
+      const fwdX = Number.isFinite(fwdLen) && fwdLen > 1e-8 ? yawForward.x / fwdLen : 1;
+      const fwdZ = Number.isFinite(fwdLen) && fwdLen > 1e-8 ? yawForward.z / fwdLen : 0;
+      dummyPos.set(bx + fwdX * safeAxleMidX, underbodyY, bz + fwdZ * safeAxleMidX);
       dummyQuat.copy(yawQuat);
       const bodySpread = 1.04 - 0.06 * closeness;
-      const bodyLen = Math.max(3.6, currentWheelbaseM + 1.2) * bodySpread;
+      const bodyLen = Math.max(REF_DIMS.L, currentWheelbaseM + 1.2) * bodySpread;
       const bodyWid = Math.max(1.4, currentTrackMaxM + 0.25) * bodySpread;
       dummyScale.set(bodyLen, 1, bodyWid);
       dummyMat.compose(dummyPos, dummyQuat, dummyScale);

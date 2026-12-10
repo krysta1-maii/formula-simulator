@@ -1,4 +1,5 @@
 import type {
+  AlignedViewTimeSec,
   AntiAliasingMode,
   DepartureKind,
   FpsCapMode,
@@ -7,6 +8,7 @@ import type {
   LoadUnit,
   RenderBackend,
   ShadowResolution,
+  SimTimeSec,
   SweepMetric,
 } from '@fs01/protocol';
 
@@ -118,8 +120,8 @@ export interface KeypointFlagSnapshot {
     | 'channel_peak';
   readonly priority: number;
   readonly sampleIndex: number;
-  readonly timeSec: number;
-  readonly simTimeSec: number;
+  readonly timeSec: AlignedViewTimeSec;
+  readonly simTimeSec: SimTimeSec;
   readonly value: number;
   readonly unit: string;
   readonly symbol: string;

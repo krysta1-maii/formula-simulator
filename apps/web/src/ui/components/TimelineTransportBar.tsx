@@ -1,5 +1,10 @@
 import { For, Show, createMemo, createSignal } from 'solid-js';
-import { PLAYBACK_RATES, type EpisodeTerminationKind, type PlaybackRate } from '@fs01/protocol';
+import {
+  PLAYBACK_RATES,
+  asSimTimeSec,
+  type EpisodeTerminationKind,
+  type PlaybackRate,
+} from '@fs01/protocol';
 import {
   formatTerminationLabel,
   resolveStorePermissions,
@@ -482,7 +487,7 @@ export function TimelineTransportBar() {
     pause: () => playback.pause(),
     getDurationS: durationS,
     getCursorTimeS: () => playback.cursorTimeS(),
-    seekTime: (tSec, opts) => playback.seekTime(tSec, opts),
+    seekTime: (tSec, opts) => playback.seekTime(asSimTimeSec(tSec), opts),
     getTrackEl: () => scrubberTrackRef,
     getScrubbing: scrubbing,
     setScrubbing,
@@ -506,7 +511,7 @@ export function TimelineTransportBar() {
       playback.resetToStart();
     } else if (e.key === 'End') {
       e.preventDefault();
-      playback.seekTime(durationS(), { snap: true });
+      playback.seekTime(asSimTimeSec(durationS()), { snap: true });
     }
   };
 

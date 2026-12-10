@@ -282,7 +282,7 @@ const Z_CORE = 0.22;
 
 function floorParamsG(d: DeformDimsN, k: Const = jsConst): FloorParams {
   const xDiffOut = memo(d.dRear.add(X_DIFF_REF), k);
-  const xCutOut = memo(d.L.mul(-0.5).add(d.R.add(0.042).max(0.355)), k);
+  const xCutOut = memo(d.dRear.add(REF_DIMS.xR).add(d.R.add(0.042).max(0.355)), k);
   const xFrontOut = memo(d.dFront.add(X_FRONT_REF), k);
   const fss = d.frontSpanScale;
   const sFront = memo(fss.mul(0.9).sub(Z_CORE).div(0.9 - Z_CORE).clamp(0.45, 1.35), k);

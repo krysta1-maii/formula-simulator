@@ -110,6 +110,7 @@ const E_ROAD_U = EXT('road_u_mm');
 const E_COP = EXT('aero_cop_road');
 
 function clampNum(v: number, lo: number, hi: number): number {
+  if (!Number.isFinite(v)) return lo;
   return v < lo ? lo : v > hi ? hi : v;
 }
 
@@ -710,11 +711,34 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
 
     applyFrame(core, extension, dims) {
       if (disposed) return;
-      const qw = core[O_BODY_QUAT]!;
-      const qx = core[O_BODY_QUAT + 1]!;
-      const qy = core[O_BODY_QUAT + 2]!;
-      const qz = core[O_BODY_QUAT + 3]!;
-      const yaw = Math.atan2(2 * (qw * qy - qx * qz), 1 - 2 * (qy * qy + qz * qz)) || 0;
+      const rawQw = core[O_BODY_QUAT];
+      const rawQx = core[O_BODY_QUAT + 1];
+      const rawQy = core[O_BODY_QUAT + 2];
+      const rawQz = core[O_BODY_QUAT + 3];
+      let yaw = 0;
+      if (
+        typeof rawQw === 'number' &&
+        Number.isFinite(rawQw) &&
+        typeof rawQx === 'number' &&
+        Number.isFinite(rawQx) &&
+        typeof rawQy === 'number' &&
+        Number.isFinite(rawQy) &&
+        typeof rawQz === 'number' &&
+        Number.isFinite(rawQz)
+      ) {
+        const bqLenSq = rawQw * rawQw + rawQx * rawQx + rawQy * rawQy + rawQz * rawQz;
+        if (Number.isFinite(bqLenSq) && bqLenSq > 1e-12) {
+          const invBq = 1 / Math.sqrt(bqLenSq);
+          const qw = rawQw * invBq;
+          const qx = rawQx * invBq;
+          const qy = rawQy * invBq;
+          const qz = rawQz * invBq;
+          const rawYaw = Math.atan2(2 * (qw * qy - qx * qz), 1 - 2 * (qy * qy + qz * qz));
+          if (Number.isFinite(rawYaw)) {
+            yaw = rawYaw;
+          }
+        }
+      }
       const sy = Math.sin(yaw);
       const cy = Math.cos(yaw);
 
@@ -725,18 +749,14 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
       const xR = dims && typeof dims.rearAxleX === 'number' && Number.isFinite(dims.rearAxleX) ? dims.rearAxleX : -wb * 0.5;
 
       let sumLoad = 0;
+      let maxLoad = 1;
       for (let i = 0; i < 4; i += 1) {
-        const l = core[O_LOAD + i]!;
-        sumLoad += l > 0 ? l : 0;
+        const rawL = core[O_LOAD + i];
+        const l = typeof rawL === 'number' && Number.isFinite(rawL) && rawL > 0 ? rawL : 0;
+        sumLoad += l;
+        if (l > maxLoad) maxLoad = l;
       }
       const avgCorner = Math.max(sumLoad / 4, 1);
-      const maxLoad = Math.max(
-        core[O_LOAD]! > 0 ? core[O_LOAD]! : 0,
-        core[O_LOAD + 1]! > 0 ? core[O_LOAD + 1]! : 0,
-        core[O_LOAD + 2]! > 0 ? core[O_LOAD + 2]! : 0,
-        core[O_LOAD + 3]! > 0 ? core[O_LOAD + 3]! : 0,
-        1,
-      );
 
       for (let i = 0; i < 4; i += 1) {
         const rawCx = core[O_CONTACT + 3 * i]!;
@@ -807,7 +827,7 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
           const dx = ax - cx;
           const dz = az - cz;
           const len = Math.hypot(dx, dz);
-          if (len > 1e-5) {
+          if (Number.isFinite(len) && len > 1e-5) {
             const th = Math.atan2(-dz, dx) * 0.5;
             writeTRS(m, 12 + i, cx, 0.005 + roadY, cz, 0, Math.sin(th), 0, Math.cos(th), len, 1, 1);
           } else {
@@ -833,32 +853,43 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
           let wRightX = sy;
           let wRightZ = cy;
           const wqOff = O_WHEEL_QUAT + i * 4;
-          const wqw = core[wqOff]!;
-          const wqx = core[wqOff + 1]!;
-          const wqy = core[wqOff + 2]!;
-          const wqz = core[wqOff + 3]!;
-          const wqLenSq = wqw * wqw + wqx * wqx + wqy * wqy + wqz * wqz;
-          if (Number.isFinite(wqLenSq) && wqLenSq > 1e-12) {
-            const invLen = 1 / Math.sqrt(wqLenSq);
-            const nw = wqw * invLen;
-            const nx = wqx * invLen;
-            const ny = wqy * invLen;
-            const nz = wqz * invLen;
-            let rx = 2 * (nx * nz + nw * ny);
-            let rz = 1 - 2 * (nx * nx + ny * ny);
-            const rLenSq = rx * rx + rz * rz;
-            if (rLenSq > 1e-8) {
-              const invRLen = 1 / Math.sqrt(rLenSq);
-              rx *= invRLen;
-              rz *= invRLen;
-              if (rx * sy + rz * cy < 0) {
-                rx = -rx;
-                rz = -rz;
+          const wqw = core[wqOff];
+          const wqx = core[wqOff + 1];
+          const wqy = core[wqOff + 2];
+          const wqz = core[wqOff + 3];
+          if (
+            typeof wqw === 'number' &&
+            Number.isFinite(wqw) &&
+            typeof wqx === 'number' &&
+            Number.isFinite(wqx) &&
+            typeof wqy === 'number' &&
+            Number.isFinite(wqy) &&
+            typeof wqz === 'number' &&
+            Number.isFinite(wqz)
+          ) {
+            const wqLenSq = wqw * wqw + wqx * wqx + wqy * wqy + wqz * wqz;
+            if (Number.isFinite(wqLenSq) && wqLenSq > 1e-12) {
+              const invLen = 1 / Math.sqrt(wqLenSq);
+              const nw = wqw * invLen;
+              const nx = wqx * invLen;
+              const ny = wqy * invLen;
+              const nz = wqz * invLen;
+              let rx = 2 * (nx * nz + nw * ny);
+              let rz = 1 - 2 * (nx * nx + ny * ny);
+              const rLenSq = rx * rx + rz * rz;
+              if (Number.isFinite(rLenSq) && rLenSq > 1e-8) {
+                const invRLen = 1 / Math.sqrt(rLenSq);
+                rx *= invRLen;
+                rz *= invRLen;
+                if (rx * sy + rz * cy < 0) {
+                  rx = -rx;
+                  rz = -rz;
+                }
+                wRightX = rx;
+                wRightZ = rz;
+                wFwdX = rz;
+                wFwdZ = -rx;
               }
-              wRightX = rx;
-              wRightZ = rz;
-              wFwdX = rz;
-              wFwdZ = -rx;
             }
           }
           const vx = fx * wFwdX + fy * wRightX;
@@ -866,7 +897,7 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
           const mag = Math.hypot(fx, fy);
           const rawLoad = core[O_LOAD + i];
           const load = typeof rawLoad === 'number' && Number.isFinite(rawLoad) ? rawLoad : 0;
-          if (Number.isFinite(mag) && mag > 25 && load > 0.5) {
+          if (Number.isFinite(mag) && Number.isFinite(vx) && Number.isFinite(vz) && mag > 25 && load > 0.5) {
             const len = clampNum((mag / avgCorner) * 0.52, 0.14, 1.45);
             const shaftLen = Math.max(0.03, len - TIRE_HEAD);
             const dx = vx / mag;
@@ -878,8 +909,11 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
             const qzz = -dx * SQRT_HALF;
             writeTRS(m, i, cx, 0.016 + roadY, cz, qxx, 0, qzz, SQRT_HALF, 1, shaftLen, 1);
             writeTRS(m, 4 + i, cx + dx * shaftLen, 0.016 + roadY, cz + dz * shaftLen, qxx, 0, qzz, SQRT_HALF, 1, 1, 1);
-            const status = core[O_STATUS + i]!;
-            const sat = core[O_USAGE + i]! >= 0.85 || status === 2 || status === 3 || status === 4;
+            const rawStatus = core[O_STATUS + i];
+            const status = typeof rawStatus === 'number' && Number.isFinite(rawStatus) ? rawStatus : 0;
+            const rawUsage = core[O_USAGE + i];
+            const usage = typeof rawUsage === 'number' && Number.isFinite(rawUsage) ? rawUsage : 0;
+            const sat = usage >= 0.85 || status === 2 || status === 3 || status === 4;
             for (let k = 0; k < 2; k += 1) {
               const idx = i + 4 * k;
               if (sat) {
@@ -906,59 +940,109 @@ export function createVenue(opts: CreateVenueOptions = {}): VenueHandle {
 
       if (showCG) {
         const m = cg.matrices;
-        const gx = extension[E_CG]!;
-        const gy = extension[E_CG + 1]!;
-        const gz = extension[E_CG + 2]!;
-        const px = extension[E_PROJ]!;
-        const py = extension[E_PROJ + 1]!;
-        const pz = extension[E_PROJ + 2]!;
-        writeTRS(m, 0, gx, gy, gz, 0, 0, 0, 1, 1, 1, 1);
-        writeTRS(m, 1, gx, gy, gz, 0, 0, 0, 1, 1, 1, 1);
-        const lx = px - gx;
-        const ly = py - gy;
-        const lz = pz - gz;
-        const ll = Math.hypot(lx, ly, lz);
-        if (ll > 1e-5) {
-          const ux = lx / ll;
-          const uy = ly / ll;
-          const uz = lz / ll;
-          let qx2 = uz;
-          let qz2 = -ux;
-          let qw2 = 1 + uy;
-          if (qw2 < 1e-6) {
-            qx2 = 1;
-            qz2 = 0;
-            qw2 = 0;
+        const gx = extension[E_CG];
+        const gy = extension[E_CG + 1];
+        const gz = extension[E_CG + 2];
+        const px = extension[E_PROJ];
+        const py = extension[E_PROJ + 1];
+        const pz = extension[E_PROJ + 2];
+        const cgFinite =
+          typeof gx === 'number' &&
+          Number.isFinite(gx) &&
+          typeof gy === 'number' &&
+          Number.isFinite(gy) &&
+          typeof gz === 'number' &&
+          Number.isFinite(gz);
+        const projFinite =
+          typeof px === 'number' &&
+          Number.isFinite(px) &&
+          typeof py === 'number' &&
+          Number.isFinite(py) &&
+          typeof pz === 'number' &&
+          Number.isFinite(pz);
+        if (cgFinite) {
+          writeTRS(m, 0, gx, gy, gz, 0, 0, 0, 1, 1, 1, 1);
+          writeTRS(m, 1, gx, gy, gz, 0, 0, 0, 1, 1, 1, 1);
+        } else {
+          writeHidden(m, 0);
+          writeHidden(m, 1);
+        }
+        if (cgFinite && projFinite) {
+          const lx = px - gx;
+          const ly = py - gy;
+          const lz = pz - gz;
+          const ll = Math.hypot(lx, ly, lz);
+          if (Number.isFinite(ll) && ll > 1e-5) {
+            const ux = lx / ll;
+            const uy = ly / ll;
+            const uz = lz / ll;
+            let qx2 = uz;
+            let qz2 = -ux;
+            let qw2 = 1 + uy;
+            if (qw2 < 1e-6) {
+              qx2 = 1;
+              qz2 = 0;
+              qw2 = 0;
+            } else {
+              const n = Math.hypot(qx2, qz2, qw2);
+              if (Number.isFinite(n) && n > 1e-12) {
+                qx2 /= n;
+                qz2 /= n;
+                qw2 /= n;
+              } else {
+                qx2 = 0;
+                qz2 = 0;
+                qw2 = 1;
+              }
+            }
+            writeTRS(m, 2, gx, gy, gz, qx2, 0, qz2, qw2, 1, ll, 1);
           } else {
-            const n = Math.hypot(qx2, qz2, qw2);
-            qx2 /= n;
-            qz2 /= n;
-            qw2 /= n;
+            writeHidden(m, 2);
           }
-          writeTRS(m, 2, gx, gy, gz, qx2, 0, qz2, qw2, 1, ll, 1);
         } else {
           writeHidden(m, 2);
         }
-        writeTRS(m, 3, px, py + 0.004, pz, 0, 0, 0, 1, 1, 1, 1);
-        writeTRS(m, 4, px, py + 0.004, pz, 0, 0, 0, 1, 1, 1, 1);
+        if (projFinite) {
+          writeTRS(m, 3, px, py + 0.004, pz, 0, 0, 0, 1, 1, 1, 1);
+          writeTRS(m, 4, px, py + 0.004, pz, 0, 0, 0, 1, 1, 1, 1);
+        } else {
+          writeHidden(m, 3);
+          writeHidden(m, 4);
+        }
         cg.mesh.instanceMatrix.needsUpdate = true;
       }
 
       if (showAeroCoP) {
         const m = aero.matrices;
-        const ax = extension[E_COP]!;
-        const ay = extension[E_COP + 1]!;
-        const az = extension[E_COP + 2]!;
-        writeTRS(m, 0, ax, ay, az, 0, 0, 0, 1, 1, 1, 1);
-        writeTRS(m, 1, ax, ay, az, 0, 0, 0, 1, 1, 1, 1);
-        const downforce = core[O_DOWNFORCE]!;
-        if (downforce > 15) {
-          const len = clampNum((downforce / Math.max(sumLoad, 1)) * 0.72, 0.22, 1.55);
-          const shaftLen = Math.max(0.04, len - AERO_HEAD);
-          const topY = ay + len + 0.62;
-          writeTRS(m, 2, ax, topY, az, 1, 0, 0, 0, 1, shaftLen, 1);
-          writeTRS(m, 3, ax, topY - shaftLen, az, 1, 0, 0, 0, 1, 1, 1);
+        const ax = extension[E_COP];
+        const ay = extension[E_COP + 1];
+        const az = extension[E_COP + 2];
+        const copFinite =
+          typeof ax === 'number' &&
+          Number.isFinite(ax) &&
+          typeof ay === 'number' &&
+          Number.isFinite(ay) &&
+          typeof az === 'number' &&
+          Number.isFinite(az);
+        if (copFinite) {
+          writeTRS(m, 0, ax, ay, az, 0, 0, 0, 1, 1, 1, 1);
+          writeTRS(m, 1, ax, ay, az, 0, 0, 0, 1, 1, 1, 1);
+          const rawDownforce = core[O_DOWNFORCE];
+          const downforce =
+            typeof rawDownforce === 'number' && Number.isFinite(rawDownforce) ? rawDownforce : 0;
+          if (downforce > 15) {
+            const len = clampNum((downforce / Math.max(sumLoad, 1)) * 0.72, 0.22, 1.55);
+            const shaftLen = Math.max(0.04, len - AERO_HEAD);
+            const topY = ay + len + 0.62;
+            writeTRS(m, 2, ax, topY, az, 1, 0, 0, 0, 1, shaftLen, 1);
+            writeTRS(m, 3, ax, topY - shaftLen, az, 1, 0, 0, 0, 1, 1, 1);
+          } else {
+            writeHidden(m, 2);
+            writeHidden(m, 3);
+          }
         } else {
+          writeHidden(m, 0);
+          writeHidden(m, 1);
           writeHidden(m, 2);
           writeHidden(m, 3);
         }

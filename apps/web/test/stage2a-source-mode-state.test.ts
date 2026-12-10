@@ -11,6 +11,7 @@ import {
   FS01_REPLAY_FORMAT_MINOR,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   compileTrackGeometrySnapshot,
   compressDeterministicGzip,
   createDefaultCameraPoseSnapshot,
@@ -840,7 +841,7 @@ describe('Stage 2A ReplayIoController, PlaybackMachine, CurveSegment, and Condit
   it('WB-P2-06: PlaybackMachine.bindEpisode honors autoPlay: true when resetCursor: false', () => {
     const pb = createPlaybackMachine();
     pb.bindEpisode({ durationS: 2.0, activeExcitationDurationS: 1.5, sampleCount: 201 });
-    pb.seekAndPause(0.75);
+    pb.seekAndPause(asSimTimeSec(0.75));
     expect(pb.mode()).toBe('paused');
     expect(pb.cursorTimeS()).toBeCloseTo(0.75, 6);
 
@@ -851,7 +852,7 @@ describe('Stage 2A ReplayIoController, PlaybackMachine, CurveSegment, and Condit
     expect(pb.mode()).toBe('playing');
     expect(pb.cursorTimeS()).toBeCloseTo(0.75, 6);
 
-    pb.seekAndPause(2.5);
+    pb.seekAndPause(asSimTimeSec(2.5));
     pb.bindEpisode(
       { durationS: 2.5, activeExcitationDurationS: 2.0, sampleCount: 251 },
       { resetCursor: false, autoPlay: true },

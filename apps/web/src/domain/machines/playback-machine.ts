@@ -9,6 +9,7 @@ import {
   type PlaybackMode,
   type PlaybackRate,
   type PlaybackStateV1,
+  type SimTimeSec,
 } from '@fs01/protocol';
 
 export interface PlaybackTrackMeta {
@@ -61,16 +62,16 @@ export interface PlaybackMachine {
 
   getSnapshot(): PlaybackStateV1;
   isStartAligned(): boolean;
-  isFlagAligned(flagTimeS: number, toleranceS?: number): boolean;
+  isFlagAligned(flagTimeS: SimTimeSec, toleranceS?: number): boolean;
 
   play(): boolean;
   pause(): void;
   togglePlay(): void;
   resetToStart(): void;
   step(deltaSamples: number): void;
-  seekTime(tSec: number, options?: { readonly snap?: boolean }): void;
+  seekTime(tSec: SimTimeSec, options?: { readonly snap?: boolean }): void;
   seekSample(sampleIndex: number): void;
-  seekAndPause(flagTimeS: number): void;
+  seekAndPause(flagTimeS: SimTimeSec): void;
   advanceWallTime(dtWallS: number): boolean;
   setLoop(enabled: boolean): void;
   setRate(rate: PlaybackRate): void;
@@ -442,7 +443,7 @@ export function createPlaybackMachine(
       return isCursorAtStartAligned(state());
     },
 
-    isFlagAligned(flagTimeS: number, toleranceS = 0.005): boolean {
+    isFlagAligned(flagTimeS: SimTimeSec, toleranceS = 0.005): boolean {
       return isEventFlagAligned(state(), flagTimeS, toleranceS);
     },
 
@@ -486,7 +487,7 @@ export function createPlaybackMachine(
       });
     },
 
-    seekTime(tSec: number, seekOptions?: { readonly snap?: boolean }): void {
+    seekTime(tSec: SimTimeSec, seekOptions?: { readonly snap?: boolean }): void {
       const cur = state();
       if (!canInteractWithTimeline(cur)) return;
       if (!Number.isFinite(tSec)) return;
@@ -517,7 +518,7 @@ export function createPlaybackMachine(
       });
     },
 
-    seekAndPause(flagTimeS: number): void {
+    seekAndPause(flagTimeS: SimTimeSec): void {
       const cur = state();
       if (!canInteractWithTimeline(cur)) return;
       if (!Number.isFinite(flagTimeS)) return;

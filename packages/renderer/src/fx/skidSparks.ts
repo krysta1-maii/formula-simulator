@@ -51,6 +51,8 @@ export interface SkidSparksUpdateInput {
   dtS: number;
   seekDiscontinuity?: boolean | undefined;
   wheelbase: number;
+  frontAxleX?: number | undefined;
+  rearAxleX?: number | undefined;
   bodyPos: readonly [number, number, number];
   bodyQuatWxyz: readonly [number, number, number, number];
   velRoad: readonly [number, number, number];
@@ -211,7 +213,8 @@ export class SkidSparksFx {
         input.bodyQuatWxyz[3],
         input.bodyQuatWxyz[0],
       );
-      if (this.bodyQuat.lengthSq() > 1e-12) {
+      const bqLenSq = this.bodyQuat.lengthSq();
+      if (Number.isFinite(bqLenSq) && bqLenSq > 1e-12) {
         this.bodyQuat.normalize();
       } else {
         this.bodyQuat.identity();
@@ -219,7 +222,8 @@ export class SkidSparksFx {
 
       this.bodyFwd.set(1, 0, 0).applyQuaternion(this.bodyQuat);
       this.bodyFwd.y = 0;
-      if (this.bodyFwd.lengthSq() > 1e-8) {
+      const fwdLenSq = this.bodyFwd.lengthSq();
+      if (Number.isFinite(fwdLenSq) && fwdLenSq > 1e-8) {
         this.bodyFwd.normalize();
       } else {
         this.bodyFwd.set(1, 0, 0);
@@ -228,15 +232,34 @@ export class SkidSparksFx {
 
       const latSpeed = input.velRoad[0] * this.bodyRight.x + input.velRoad[2] * this.bodyRight.z;
 
-      const xF = input.wheelbase * 0.5;
-      const xR = -xF;
+      const L = Number.isFinite(input.wheelbase) && input.wheelbase > 0 ? input.wheelbase : 3.4;
       const skidBlocks = input.anchors?.skidBlocks;
-      const keelX = skidBlocks && skidBlocks.length > 0 ? skidBlocks[0]![0] : xF - 0.56;
-      const keelY = skidBlocks && skidBlocks.length > 0 ? skidBlocks[0]![1] : 0.025;
-      const frontFloorX = skidBlocks && skidBlocks.length > 1 ? skidBlocks[1]![0] : xF - 1.38;
-      const frontFloorY = skidBlocks && skidBlocks.length > 1 ? skidBlocks[1]![1] : 0.028;
-      const rearDiffX = skidBlocks && skidBlocks.length > 3 ? skidBlocks[3]![0] : xR + 0.50;
-      const rearDiffY = skidBlocks && skidBlocks.length > 3 ? skidBlocks[3]![1] : 0.032;
+      const anchorFrontX =
+        skidBlocks && skidBlocks.length > 0 && Number.isFinite(skidBlocks[0]![0])
+          ? skidBlocks[0]![0] + 0.56
+          : undefined;
+      const anchorRearX =
+        anchorFrontX === undefined
+        && input.anchors?.diffuserPos
+        && Number.isFinite(input.anchors.diffuserPos[0])
+          ? input.anchors.diffuserPos[0] - 0.32
+          : undefined;
+      const explicitFrontX =
+        typeof input.frontAxleX === 'number' && Number.isFinite(input.frontAxleX)
+          ? input.frontAxleX
+          : anchorFrontX;
+      const explicitRearX =
+        typeof input.rearAxleX === 'number' && Number.isFinite(input.rearAxleX)
+          ? input.rearAxleX
+          : anchorRearX;
+      const xF = explicitFrontX ?? (explicitRearX !== undefined ? explicitRearX + L : L * 0.5);
+      const xR = explicitRearX ?? (explicitFrontX !== undefined ? explicitFrontX - L : -L * 0.5);
+      const keelX = skidBlocks && skidBlocks.length > 0 && Number.isFinite(skidBlocks[0]![0]) ? skidBlocks[0]![0] : xF - 0.56;
+      const keelY = skidBlocks && skidBlocks.length > 0 && Number.isFinite(skidBlocks[0]![1]) ? skidBlocks[0]![1] : 0.025;
+      const frontFloorX = skidBlocks && skidBlocks.length > 1 && Number.isFinite(skidBlocks[1]![0]) ? skidBlocks[1]![0] : xF - 1.38;
+      const frontFloorY = skidBlocks && skidBlocks.length > 1 && Number.isFinite(skidBlocks[1]![1]) ? skidBlocks[1]![1] : 0.028;
+      const rearDiffX = skidBlocks && skidBlocks.length > 3 && Number.isFinite(skidBlocks[3]![0]) ? skidBlocks[3]![0] : xR + 0.50;
+      const rearDiffY = skidBlocks && skidBlocks.length > 3 && Number.isFinite(skidBlocks[3]![1]) ? skidBlocks[3]![1] : 0.032;
 
       const speedRatio = Math.min(1.5, Math.max(0.25, speed / 60));
 

@@ -10,6 +10,7 @@ import {
   SUBSYSTEM_METADATA_LIST,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   createDefaultDisplayPreferences,
   createDefaultPhysicsInputV1,
   createEmptyExcitationFunctions,
@@ -37,6 +38,7 @@ import {
   type RenderBackend,
   type SelfTestReport,
   type SetupV1,
+  type SimTimeSec,
   type SubsystemId,
   type SweepMetric,
   type TransportMode,
@@ -870,7 +872,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         && timeSec !== null
         && Number.isFinite(timeSec)
       ) {
-        playbackMachine.seekTime(timeSec);
+        playbackMachine.seekTime(asSimTimeSec(timeSec));
       }
     },
     onSeekFlag: (timeSec) => {
@@ -909,6 +911,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       statsMap[lane.id] = adaptCaliperStats(oscilloscope.getLaneCaliperStats(lane.id));
     }
     setCaliperStatsByLane(statsMap);
+    const oscDelta = oscilloscope.getDeltaModeConfig();
+    if (oscDelta.enabled !== deltaMode().enabled) {
+      setDeltaModeSignal({
+        enabled: oscDelta.enabled,
+        presetAIndex: oscDelta.presetAIndex,
+        presetBIndex: oscDelta.presetBIndex,
+      });
+    }
     const firstAnnotations = snaps[0]?.annotations;
     const rawFlags: KeypointFlagSnapshot[] = firstAnnotations
       ? firstAnnotations.anchors.map((a) => ({
@@ -926,7 +936,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           color: a.color,
           departureKind: a.departureKind,
           wheel: a.wheel,
-          active: playbackMachine.isFlagAligned(a.timeSec),
+          active: playbackMachine.isFlagAligned(a.simTimeSec),
         }))
       : [];
     const activeBundle = physicsMachine.bundle();
@@ -939,8 +949,21 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       focusedTrack,
       sampleHz,
     });
+    const oscTracks = oscilloscope.getEpisodeTracks();
+    const focusedOscTrack = oscTracks.find(
+      (t) => t.id === (focusedTrack?.id ?? playbackMachine.focusTrackId()),
+    ) ?? oscTracks[0] ?? null;
+    const excitationStartTimeS = focusedOscTrack
+      ? focusedOscTrack.series.getExcitationStartTime()
+      : 0;
     setDepartureDiagnosis(diag);
-    setKeypoints(reconcileDepartureKeypoints(rawFlags, diag, focusedTrack?.sampleCount ?? 0, sampleHz));
+    setKeypoints(
+      reconcileDepartureKeypoints(rawFlags, diag, focusedTrack?.sampleCount ?? 0, sampleHz, {
+        alignToExcitationTrigger: alignToTrigger(),
+        excitationStartTimeS,
+        isFlagAligned: (simTime) => playbackMachine.isFlagAligned(simTime),
+      }),
+    );
     setFrictionState(frictionRenderer ? (frictionRenderer.getStateSnapshot() as FrictionCirclesStateSnapshot) : null);
     setGgSnapshot(adaptGgSnapshot(ggRenderer ? ggRenderer.getSnapshot() : null));
   };
@@ -1045,6 +1068,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       );
     } else {
       setCompareResults([]);
+      if (deltaMode().enabled && !pinned) {
+        const nextDelta: DeltaModeConfig = {
+          ...deltaMode(),
+          enabled: false,
+        };
+        setDeltaModeSignal(nextDelta);
+        oscilloscope.setDeltaMode(false, {
+          presetAIndex: nextDelta.presetAIndex,
+          presetBIndex: nextDelta.presetBIndex,
+        });
+      }
     }
     syncRendererTrackGeometry(bundle, playbackMachine.focusTrackId());
     sampleCurrentFrameIntoBuffers();
@@ -1167,7 +1201,15 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   playbackMachine.subscribe((pState) => {
     oscilloscope.syncPlaybackState(pState);
     if (pState.focusTrackId && oscilloscope.getFocusTrackId() !== pState.focusTrackId) {
-      oscilloscope.setFocusTrack(pState.focusTrackId);
+      const nextReadout = oscilloscope.setFocusTrack(pState.focusTrackId);
+      if (
+        alignToTrigger()
+        && nextReadout
+        && Number.isFinite(nextReadout.simTimeSec)
+        && Math.abs(nextReadout.simTimeSec - pState.cursorTimeS) > 1e-6
+      ) {
+        playbackMachine.seekTime(asSimTimeSec(nextReadout.simTimeSec));
+      }
     }
     syncRendererTrackGeometry(physicsMachine.bundle(), pState.focusTrackId);
     sampleCurrentFrameIntoBuffers();
@@ -1350,6 +1392,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       setCompareResults([]);
       setCompareError(null);
       setCompareBusy(false);
+      if (deltaMode().enabled && replayIo.baselineA() === null) {
+        const nextDelta: DeltaModeConfig = {
+          ...deltaMode(),
+          enabled: false,
+        };
+        setDeltaModeSignal(nextDelta);
+        oscilloscope.setDeltaMode(false, {
+          presetAIndex: nextDelta.presetAIndex,
+          presetBIndex: nextDelta.presetBIndex,
+        });
+      }
       physicsMachine.setCompareTracks(extraTracks);
       return;
     }
@@ -2090,7 +2143,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       playbackMachine.seekSample(sampleIndex);
     },
 
-    jumpToFlag(flagTimeS: number): void {
+    jumpToFlag(flagTimeS: SimTimeSec): void {
       playbackMachine.seekAndPause(flagTimeS);
     },
 
@@ -2129,6 +2182,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     clearBaselineA(): void {
       replayIo.clearBaselineA();
       const bundle = physicsMachine.bundle();
+      if (deltaMode().enabled && (bundle ? bundle.tracks.length < 2 : physicsMachine.tracks().length < 2)) {
+        const nextDelta: DeltaModeConfig = {
+          ...deltaMode(),
+          enabled: false,
+        };
+        setDeltaModeSignal(nextDelta);
+        oscilloscope.setDeltaMode(false, {
+          presetAIndex: nextDelta.presetAIndex,
+          presetBIndex: nextDelta.presetBIndex,
+        });
+      }
       if (bundle) {
         oscilloscope.setEpisodeBundle(bundle, {
           focusTrackId: playbackMachine.focusTrackId(),

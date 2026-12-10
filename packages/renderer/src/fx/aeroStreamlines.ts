@@ -41,6 +41,8 @@ export interface AeroStreamlinesUpdateInput {
   wallDtS?: number | undefined;
   steadyTrimFlowPreview?: boolean | undefined;
   wheelbase: number;
+  frontAxleX?: number | undefined;
+  rearAxleX?: number | undefined;
   trackFront: number;
   trackRear: number;
   bodyPos: readonly [number, number, number];
@@ -138,6 +140,12 @@ export class AeroStreamlinesFx {
       input.bodyQuatWxyz[3],
       input.bodyQuatWxyz[0],
     );
+    const bqLenSq = this.bodyQuat.lengthSq();
+    if (Number.isFinite(bqLenSq) && bqLenSq > 1e-12) {
+      this.bodyQuat.normalize();
+    } else {
+      this.bodyQuat.identity();
+    }
     this.invBodyQuat.copy(this.bodyQuat).invert();
 
     this.copLocal.set(
@@ -146,15 +154,37 @@ export class AeroStreamlinesFx {
       input.aeroCopRoad[2] - this.bodyPosVec.z,
     ).applyQuaternion(this.invBodyQuat);
 
-    const L = input.wheelbase;
-    const xF = L * 0.5;
-    const xR = -xF;
+    const L = Number.isFinite(input.wheelbase) && input.wheelbase > 0 ? input.wheelbase : 3.4;
+    const skidBlocks = input.anchors?.skidBlocks;
+    const anchorFrontX =
+      skidBlocks && skidBlocks.length > 0 && Number.isFinite(skidBlocks[0]![0])
+        ? skidBlocks[0]![0] + 0.56
+        : undefined;
+    const anchorRearX =
+      anchorFrontX === undefined
+      && input.anchors?.diffuserPos
+      && Number.isFinite(input.anchors.diffuserPos[0])
+        ? input.anchors.diffuserPos[0] - 0.32
+        : undefined;
+    const explicitFrontX =
+      typeof input.frontAxleX === 'number' && Number.isFinite(input.frontAxleX)
+        ? input.frontAxleX
+        : anchorFrontX;
+    const explicitRearX =
+      typeof input.rearAxleX === 'number' && Number.isFinite(input.rearAxleX)
+        ? input.rearAxleX
+        : anchorRearX;
+    const xF = explicitFrontX ?? (explicitRearX !== undefined ? explicitRearX + L : L * 0.5);
+    const xR = explicitRearX ?? (explicitFrontX !== undefined ? explicitFrontX - L : -L * 0.5);
     const frontSpanScale = Math.min(1.06, Math.max(0.84, (input.trackFront * 0.5) / REF_HALF_TRACK_F));
     const rearSpanScale = Math.min(1.08, Math.max(0.82, (input.trackRear * 0.5 - 0.22) / (REF_HALF_TRACK_R - 0.22)));
 
     const frontWingY = input.anchors?.frontWingY ?? 0.14;
     const rearWingY = input.anchors?.rearWingY ?? 0.82;
-    const diffuserX = input.anchors?.diffuserPos?.[0] ?? (xR - 0.10);
+    const diffuserX =
+      input.anchors?.diffuserPos && Number.isFinite(input.anchors.diffuserPos[0])
+        ? input.anchors.diffuserPos[0]
+        : xR + 0.32;
     const diffuserY = input.anchors?.diffuserPos?.[1] ?? 0.10;
 
     const dfRatio = Math.min(1.5, Math.max(0.05, downforceN / 10000));
@@ -162,7 +192,8 @@ export class AeroStreamlinesFx {
     const speedRatio = Math.min(1.3, Math.max(0.1, speed / 80));
     const frontFlap = Number.isFinite(input.aeroFlapRad[0]) ? input.aeroFlapRad[0] : -0.26;
     const rearFlap = Number.isFinite(input.aeroFlapRad[1]) ? input.aeroFlapRad[1] : -0.22;
-    const copFrontBalance = Math.min(0.65, Math.max(0.35, this.copLocal.x / Math.max(1, L) + 0.5));
+    const axleSpan = Math.max(1, xF - xR);
+    const copFrontBalance = Math.min(0.65, Math.max(0.35, (this.copLocal.x - xR) / axleSpan));
 
     const simTime = Number.isFinite(input.simTime) ? input.simTime : 0;
     const simDt = Number.isFinite(input.dtS) && input.dtS > 0 ? input.dtS : 0;

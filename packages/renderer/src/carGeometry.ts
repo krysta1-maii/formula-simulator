@@ -931,34 +931,76 @@ export function buildRotorGeometry(tier: GeometryTier = 'standard'): BufferGeome
   return mergeParts(parts, [], true);
 }
 
+export const ROTOR_CENTER_Z_WIDTH_FACTOR = 0.2;
+
+export function computeRotorCenterZ(sideZ: -1 | 1, tireWidth: number): number {
+  const safeWidth = Number.isFinite(tireWidth) && tireWidth > 0 ? tireWidth : REF_WHEEL.halfWFront * 2;
+  return -sideZ * safeWidth * ROTOR_CENTER_Z_WIDTH_FACTOR;
+}
+
+export interface UprightKitDims {
+  readonly wheelRadius?: number | undefined;
+  readonly tireWidth?: number | undefined;
+  readonly rotorCenterZ?: number | undefined;
+}
+
 export function buildUprightKitGeometry(
   sideZ: -1 | 1,
   wheelLocalHardpoints: { lower: Vector3; upper: Vector3; push: Vector3; track: Vector3 },
   tier: GeometryTier = 'standard',
+  dims?: UprightKitDims,
 ): BufferGeometry {
   const hi = tier === 'highPoly';
   const zSign = sideZ;
-  const R = REF_WHEEL.R;
+  const R =
+    typeof dims?.wheelRadius === 'number' && Number.isFinite(dims.wheelRadius) && dims.wheelRadius > 0
+      ? dims.wheelRadius
+      : REF_WHEEL.R;
   const rotorR = R * 0.465;
-  const width = 0.3;
+  const width =
+    typeof dims?.tireWidth === 'number' && Number.isFinite(dims.tireWidth) && dims.tireWidth > 0
+      ? dims.tireWidth
+      : REF_WHEEL.halfWFront * 2;
+  const plateZ = -zSign * width * 0.1;
+  const hardpoints = [
+    wheelLocalHardpoints.lower,
+    wheelLocalHardpoints.upper,
+    wheelLocalHardpoints.push,
+    wheelLocalHardpoints.track,
+  ];
+  let minY = Infinity;
+  let maxY = -Infinity;
+  for (const p of hardpoints) {
+    if (Number.isFinite(p.y)) {
+      if (p.y < minY) minY = p.y;
+      if (p.y > maxY) maxY = p.y;
+    }
+  }
+  const plateH = Number.isFinite(minY) && Number.isFinite(maxY) ? Math.max(0.18, maxY - minY) : 0.43;
+  const plateY = Number.isFinite(minY) && Number.isFinite(maxY) ? 0.5 * (minY + maxY) : 0;
   const parts: PartSpec[] = [];
   const plate = hi
-    ? buildChamferedBoxGeometry(0.095, 0.43, 0.052, 0.005, 2)
-    : new BoxGeometry(0.095, 0.43, 0.052);
-  plate.translate(-0.005, 0, -zSign * width * 0.1);
+    ? buildChamferedBoxGeometry(0.095, plateH, 0.052, 0.005, 2)
+    : new BoxGeometry(0.095, plateH, 0.052);
+  plate.translate(-0.005, plateY, plateZ);
   parts.push({ geometry: plate, color: 0x343b44 });
-  for (const p of [wheelLocalHardpoints.lower, wheelLocalHardpoints.upper, wheelLocalHardpoints.push, wheelLocalHardpoints.track]) {
+  const zFrom = plateZ - zSign * 0.026;
+  for (const p of hardpoints) {
     const zTo = p.z;
-    const zFrom = -zSign * width * 0.1 - zSign * 0.026;
-    const len = Math.abs(zTo - zFrom);
-    const boss = new CylinderGeometry(0.02, 0.026, Math.max(len, 0.01), hi ? 48 : 14);
+    const rawLen = Math.abs(zTo - zFrom);
+    const bossLen = Math.max(rawLen, 0.01);
+    const bossCenterZ = rawLen >= 0.01 ? (zTo + zFrom) * 0.5 : zTo + zSign * 0.5 * bossLen;
+    const boss = new CylinderGeometry(0.02, 0.026, bossLen, hi ? 48 : 14);
     boss.rotateX(Math.PI / 2);
-    boss.translate(p.x, p.y, (zTo + zFrom) / 2);
+    boss.translate(p.x, p.y, bossCenterZ);
     parts.push({ geometry: boss, color: 0x9ca7b3 });
   }
   const calAng = -0.26 * Math.PI;
   const calSpan = 0.145 * Math.PI;
-  const discZ = -zSign * width * 0.2;
+  const discZ =
+    typeof dims?.rotorCenterZ === 'number' && Number.isFinite(dims.rotorCenterZ)
+      ? dims.rotorCenterZ
+      : computeRotorCenterZ(zSign, width);
   for (const off of [-0.66, 0, 0.66]) {
     const a = calAng + off * calSpan;
     const jaw = hi

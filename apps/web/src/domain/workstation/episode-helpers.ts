@@ -1,10 +1,12 @@
 import {
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   createNoDepartureDiagnosis,
   decodeTelemetrySampleDepartureKind,
   decodeTelemetrySampleLockWheel,
   hasActiveExcitation,
+  toAlignedViewTimeSec,
   type BoundaryConditionV1,
   type DepartureDiagnosisV1,
   type DepartureKind,
@@ -15,6 +17,7 @@ import {
   type EpisodeTrackSpec,
   type ExcitationFunctionsV1,
   type PlaybackMode,
+  type SimTimeSec,
   type StepHz,
 } from '@fs01/protocol';
 import type {
@@ -276,27 +279,43 @@ export function resolveTrackDepartureDiagnosis(params: {
   return extractDepartureFromTelemetryWords(words, count, params.sampleHz);
 }
 
+export interface ReconcileDepartureKeypointsOptions {
+  readonly alignToExcitationTrigger?: boolean;
+  readonly excitationStartTimeS?: number;
+  readonly isFlagAligned?: (simTimeSec: SimTimeSec) => boolean;
+}
+
 export function reconcileDepartureKeypoints(
   anchors: readonly KeypointFlagSnapshot[],
   departure: DepartureDiagnosisV1,
   sampleCount: number,
   sampleHz = 100,
+  options?: ReconcileDepartureKeypointsOptions,
 ): readonly KeypointFlagSnapshot[] {
   const nonDeparture = anchors.filter((a) => a.kind !== 'departure');
   if (departure.kind === 'none' || sampleCount <= 0) {
     return nonDeparture;
   }
 
-  const timeSec =
+  const rawSimTime =
     departure.triggerTimeS !== null && Number.isFinite(departure.triggerTimeS)
       ? Math.max(0, departure.triggerTimeS)
       : 0;
-  const sampleIndex = clamp(Math.round(timeSec * sampleHz), 0, Math.max(0, sampleCount - 1));
+  const simTimeSec = asSimTimeSec(rawSimTime);
+  const aligned = options?.alignToExcitationTrigger === true;
+  const triggerOffsetS =
+    aligned && options?.excitationStartTimeS !== undefined && Number.isFinite(options.excitationStartTimeS)
+      ? options.excitationStartTimeS
+      : 0;
+  const timeSec = toAlignedViewTimeSec(simTimeSec, triggerOffsetS, aligned);
+  const safeSampleHz = Number.isFinite(sampleHz) && sampleHz > 0 ? sampleHz : 100;
+  const sampleIndex = clamp(Math.round(simTimeSec * safeSampleHz), 0, Math.max(0, sampleCount - 1));
   const label = formatDepartureReasonText(departure.kind, departure.wheel);
   const distText =
     departure.triggerDistanceM !== null && Number.isFinite(departure.triggerDistanceM)
       ? ` · d=${departure.triggerDistanceM.toFixed(1)}m`
       : '';
+  const active = options?.isFlagAligned ? options.isFlagAligned(simTimeSec) : undefined;
 
   const departureAnchor: KeypointFlagSnapshot = {
     id: `departure-auth-${sampleIndex}`,
@@ -304,15 +323,16 @@ export function reconcileDepartureKeypoints(
     priority: 100,
     sampleIndex,
     timeSec,
-    simTimeSec: timeSec,
+    simTimeSec,
     value: 0,
     unit: '',
     symbol: '⚠',
     label,
-    detail: `t=${timeSec.toFixed(2)}s${distText}`,
+    detail: `t=${simTimeSec.toFixed(2)}s${distText}`,
     color: DEPARTURE_FLAG_COLOR,
     departureKind: departure.kind,
     wheel: departure.wheel,
+    ...(active !== undefined ? { active } : {}),
   };
 
   return [departureAnchor, ...nonDeparture].slice(0, MAX_KEYPOINT_FLAGS);

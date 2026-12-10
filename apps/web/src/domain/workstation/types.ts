@@ -35,6 +35,7 @@ import type {
   SceneOverlaysV1,
   SelfTestReport,
   SetupV1,
+  SimTimeSec,
   StaticFeatures,
   SubsystemId,
   SubsystemMetadata,
@@ -190,15 +191,15 @@ export interface PlaybackController {
   readonly suspended: Accessor<boolean>;
 
   isStartAligned(): boolean;
-  isFlagAligned(flagTimeS: number, toleranceS?: number): boolean;
+  isFlagAligned(flagTimeS: SimTimeSec, toleranceS?: number): boolean;
   play(): boolean;
   pause(): void;
   togglePlay(): void;
   resetToStart(): void;
   step(deltaSamples: number): void;
-  seekTime(tSec: number, options?: { readonly snap?: boolean }): void;
+  seekTime(tSec: SimTimeSec, options?: { readonly snap?: boolean }): void;
   seekSample(sampleIndex: number): void;
-  seekAndPause(flagTimeS: number): void;
+  seekAndPause(flagTimeS: SimTimeSec): void;
   setLoop(enabled: boolean): void;
   setRate(rate: PlaybackRate): void;
   setFocusTrack(trackId: string | null): void;
@@ -407,7 +408,7 @@ export interface OscilloscopeStackController {
   setCaliperRange(t1: number | null, t2: number | null): void;
   clearCaliper(): void;
   scrubToIndex(sampleIndex: number): void;
-  jumpToFlag(flagTimeS: number): void;
+  jumpToFlag(flagTimeS: SimTimeSec): void;
 
   toggleComparePreset(presetId: string): void;
   setComparePresetIds(presetIds: readonly string[]): void;

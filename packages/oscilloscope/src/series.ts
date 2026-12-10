@@ -974,6 +974,10 @@ export class OscilloscopeSeries {
     return this._sampleHz;
   }
 
+  get sampleDtSec(): number {
+    return this._sampleHz > 0 ? 1 / this._sampleHz : OSCILLOSCOPE_SAMPLE_DT;
+  }
+
   get activeExcitationDurationSec(): number | null {
     return this._activeExcitationDurationS;
   }
@@ -1076,7 +1080,7 @@ export class OscilloscopeSeries {
       if ((flags & TELEMETRY_SAMPLE_FLAGS.EXCITATION_ACTIVE) !== 0) {
         this._excitationStartIndex = i;
         const t = s[base + O.t]!;
-        this._excitationStartTime = Number.isFinite(t) ? t : this.firstTime + i * OSCILLOSCOPE_SAMPLE_DT;
+        this._excitationStartTime = Number.isFinite(t) ? t : this.firstTime + i * this.sampleDtSec;
         this._excitationFound = true;
         return;
       }
@@ -1119,6 +1123,10 @@ export class OscilloscopeSeries {
     this._activeExcitationDurationS = null;
     this._terminationKind = null;
     this._settlingTimeS = null;
+    this._excitationCacheVersion = -1;
+    this._excitationStartIndex = 0;
+    this._excitationStartTime = 0;
+    this._excitationFound = false;
     this._epochGeneration += 1;
     this._version += 1;
   }
@@ -1190,7 +1198,10 @@ export class OscilloscopeSeries {
     this._activeExcitationDurationS = snap.activeExcitationDurationS;
     this._terminationKind = snap.terminationKind;
     this._settlingTimeS = snap.settlingTimeS;
-    this._excitationCacheVersion = snap.excitationCacheVersion;
+    this._excitationCacheVersion = -1;
+    this._excitationStartIndex = 0;
+    this._excitationStartTime = 0;
+    this._excitationFound = false;
     if (snap.overwrittenWords !== null) {
       this.storage.set(snap.overwrittenWords, snap.overwrittenStartWord);
     }
@@ -1441,8 +1452,17 @@ export class OscilloscopeSeries {
     if (reset) {
       this._head = 0;
       this._count = 0;
+      this._totalSampleCount = 0;
       this._totalAppended = 0;
       this._droppedCount = 0;
+      this._explicitTotalDurationS = null;
+      this._activeExcitationDurationS = null;
+      this._terminationKind = null;
+      this._settlingTimeS = null;
+      this._excitationCacheVersion = -1;
+      this._excitationStartIndex = 0;
+      this._excitationStartTime = 0;
+      this._excitationFound = false;
       this._epochGeneration += 1;
       if (incomingStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE && this._sampleStride !== OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
         this._sampleStride = OSCILLOSCOPE_SAMPLE_V6_STRIDE;
@@ -1658,7 +1678,7 @@ export class OscilloscopeSeries {
     out.index = index;
     out.sampleSeq = s[base + O.sample_seq]!;
     out.t = t;
-    out.tRel = Number.isFinite(t - t0) && t >= t0 ? t - t0 : index * OSCILLOSCOPE_SAMPLE_DT;
+    out.tRel = Number.isFinite(t - t0) && t >= t0 ? t - t0 : index * this.sampleDtSec;
     out.stepCount = s[base + O.step_count]!;
     out.segment = s[base + O.segment]!;
     out.flags = flags;
@@ -1923,7 +1943,7 @@ export class OscilloscopeSeries {
     const target = origin + tQuery;
     const tFirst = this.getTimeAt(0);
     const tLast = this.getTimeAt(n - 1);
-    const eps = OSCILLOSCOPE_SAMPLE_DT * 0.5;
+    const eps = this.sampleDtSec * 0.5;
     if (target < tFirst - eps || target > tLast + eps) return Number.NaN;
 
     const evalAt = (idx: number) => (useRaw
@@ -1973,15 +1993,16 @@ export class OscilloscopeSeries {
 
     let baselineIdx = -1;
     if (baseline && baseline.count > 0) {
+      const halfStep = baseline.sampleDtSec * 0.5;
       if (aligned) {
         const minA = baseline.alignedFirstTime;
         const maxA = baseline.alignedLastTime;
-        if (tAligned >= minA - OSCILLOSCOPE_SAMPLE_DT * 0.5 && tAligned <= maxA + OSCILLOSCOPE_SAMPLE_DT * 0.5) {
+        if (tAligned >= minA - halfStep && tAligned <= maxA + halfStep) {
           baselineIdx = baseline.findNearestIndexByAlignedTime(tAligned);
         }
       } else {
         const bDur = baseline.durationSec;
-        if (tRel >= -OSCILLOSCOPE_SAMPLE_DT * 0.5 && tRel <= bDur + OSCILLOSCOPE_SAMPLE_DT * 0.5) {
+        if (tRel >= -halfStep && tRel <= bDur + halfStep) {
           baselineIdx = baseline.findNearestIndexByRelTime(tRel);
         }
       }

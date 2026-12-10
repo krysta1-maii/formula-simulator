@@ -9,6 +9,7 @@ import {
   PLAYBACK_RATES,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  asSimTimeSec,
   compileTrackGeometrySnapshot,
   createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
@@ -289,7 +290,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     await waitUntil(() => store.physics.mode() === 'dynamic' && store.physics.status() === 'ready');
 
     store.playback.pause();
-    store.playback.seekTime(0.35);
+    store.playback.seekTime(asSimTimeSec(0.35));
     const savedT = store.playback.cursorTimeS();
     expect(savedT).toBeCloseTo(0.35, 2);
 
@@ -411,7 +412,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     await store.oscilloscopeStack.importReplayFile(exported.data, 'clip.fs01replay');
     expect(store.physics.sourceKind()).toBe('imported-file');
     expect(store.physics.importedFileName()).toBe('clip.fs01replay');
-    store.playback.seekTime(0.2);
+    store.playback.seekTime(asSimTimeSec(0.2));
     expect(store.playback.cursorTimeS()).toBeCloseTo(0.2, 2);
 
     store.physics.exitImportedFile();
@@ -532,7 +533,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     expect(store.playback.durationS()).toBeCloseTo(0.5, 5);
 
     store.playback.setLoop(false);
-    store.playback.seekTime(0.5);
+    store.playback.seekTime(asSimTimeSec(0.5));
     expect(store.playback.play()).toBe(true);
     expect(store.playback.cursorTimeS()).toBe(0);
     expect(store.playback.mode()).toBe('playing');

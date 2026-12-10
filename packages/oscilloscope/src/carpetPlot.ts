@@ -13,7 +13,12 @@ import {
   type OscilloscopePerfStats,
   type RendererBackend,
 } from './perf';
+import {
+  resolveCanvasPhysicalViewport,
+  resolveCanvasResizeMetrics,
+} from './canvasViewport';
 import { computeAxisTicks, type AxisTick } from './waveform';
+import { WebGL2ContextFallbackController } from './webglContextFallback';
 
 export type CarpetMetricId = SweepMetric;
 export type CarpetColormapId = 'viridis' | 'turbo';
@@ -673,8 +678,12 @@ export function computeGridCenterAxisTicks(
   cellCount: number,
   divisions = 4,
 ): AxisTick[] {
+  const rawCount = Number.isFinite(cellCount) ? Math.trunc(cellCount) : 0;
+  if (rawCount <= 1) {
+    return [{ value: Number.isFinite(min) ? min : 0, normPos: 0.5 }];
+  }
   const divs = Math.max(1, Math.trunc(divisions));
-  const n = Math.max(2, Math.trunc(cellCount));
+  const n = rawCount;
   const ticks: AxisTick[] = [];
   const span = max - min;
   for (let i = 0; i <= divs; i += 1) {
@@ -1000,13 +1009,21 @@ void main() {
   vec2 cellFrac = fract(cellPos);
   float border = (cellFrac.x < 0.04 || cellFrac.y < 0.04) ? 1.0 : 0.0;
 
-  if (cellState < 0.25) {
+  if (cellState < 0.20) {
     vec3 pendingCol = vec3(0.075, 0.102, 0.141) + vec3(0.03) * border;
     fragColor = vec4(pendingCol, 1.0);
     return;
   }
 
-  if (cellState < 0.75) {
+  if (cellState < 0.45) {
+    vec2 px = vUv * uPlotRect.zw;
+    float hatch = step(0.5, fract((px.x - px.y) / 8.0));
+    vec3 nanCol = mix(vec3(0.14, 0.19, 0.26), vec3(0.20, 0.26, 0.34), hatch) + vec3(0.02) * border;
+    fragColor = vec4(nanCol, 1.0);
+    return;
+  }
+
+  if (cellState < 0.85) {
     vec2 px = vUv * uPlotRect.zw;
     float stripe = step(0.5, fract((px.x + px.y) / 9.0));
     vec3 badCol = mix(vec3(0.16, 0.10, 0.13), vec3(0.26, 0.13, 0.16), stripe);
@@ -1089,13 +1106,8 @@ export class CarpetPlotRenderer {
   private contourCount: number;
   private showContours: boolean;
 
-  private gl: WebGL2RenderingContext | null = null;
-  private ctx2d: CanvasRenderingContext2D | null = null;
-  private _backend: RendererBackend = 'webgl2';
+  private readonly contextCtrl: WebGL2ContextFallbackController;
   private _disposed = false;
-  private contextLost = false;
-  private onContextLostHandler: ((e: Event) => void) | null = null;
-  private onContextRestoredHandler: ((e: Event) => void) | null = null;
 
   private heatmapProgram: WebGLProgram | null = null;
   private contourProgram: WebGLProgram | null = null;
@@ -1210,64 +1222,25 @@ export class CarpetPlotRenderer {
     this.contourSegScratch = new Float32Array(this.contourSegCapacity * 4);
     this.overlayScratch = new Float32Array(MAX_OVERLAY_VERTS * 6);
 
-    this.initContext();
-  }
-
-  private getWebGL2Context(): WebGL2RenderingContext | null {
-    try {
-      return this.canvas.getContext('webgl2', {
-        alpha: false,
-        antialias: true,
-        depth: false,
-        stencil: false,
-        powerPreference: 'high-performance',
-        preserveDrawingBuffer: false,
-      }) as WebGL2RenderingContext | null;
-    } catch {
-      return null;
-    }
-  }
-
-  private attachContextLifecycleListeners(): void {
-    if (typeof this.canvas.addEventListener !== 'function' || this.onContextLostHandler) return;
-    this.onContextLostHandler = (e: Event) => {
-      if (typeof e.preventDefault === 'function') e.preventDefault();
-      this.contextLost = true;
-      this.resetWebGL2RefsAfterLoss();
-    };
-    this.onContextRestoredHandler = () => {
-      if (this._disposed) return;
-      const gl = this.getWebGL2Context();
-      if (!gl) return;
-      try {
-        this.initWebGL2Resources(gl);
-        this.gl = gl;
-        this._backend = 'webgl2';
-        this.contextLost = false;
+    this.contextCtrl = new WebGL2ContextFallbackController({
+      canvas: this.canvas,
+      getPixelSize: () => ({
+        width: Math.max(1, Math.round(this.cssWidth * this.dpr)),
+        height: Math.max(1, Math.round(this.cssHeight * this.dpr)),
+      }),
+      initWebGL2: (gl) => this.initWebGL2Resources(gl),
+      cleanupWebGL2: (gl) => this.cleanupWebGL2(gl),
+      resetWebGL2Refs: () => this.resetWebGL2RefsAfterLoss(),
+      onRestored: () => {
         this.texAllocatedW = 0;
         this.texAllocatedH = 0;
         this.dataDirty = true;
-        this.render();
-      } catch {
-        this.cleanupWebGL2(gl);
-        this.gl = null;
-        this.contextLost = true;
-      }
-    };
-    this.canvas.addEventListener('webglcontextlost', this.onContextLostHandler);
-    this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredHandler);
-  }
-
-  private detachContextLifecycleListeners(): void {
-    if (typeof this.canvas.removeEventListener !== 'function') return;
-    if (this.onContextLostHandler) {
-      this.canvas.removeEventListener('webglcontextlost', this.onContextLostHandler);
-      this.onContextLostHandler = null;
-    }
-    if (this.onContextRestoredHandler) {
-      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredHandler);
-      this.onContextRestoredHandler = null;
-    }
+      },
+      onRenderRequest: () => {
+        if (!this._disposed) this.render();
+      },
+    });
+    this.contextCtrl.init();
   }
 
   private resetWebGL2RefsAfterLoss(): void {
@@ -1292,33 +1265,6 @@ export class CarpetPlotRenderer {
     this.texAllocatedH = 0;
     this.contourVboCapacity = 0;
     this.dataDirty = true;
-    this.gl = null;
-  }
-
-  private initContext(): void {
-    const gl = this.getWebGL2Context();
-    if (gl) {
-      try {
-        this.initWebGL2Resources(gl);
-        this.gl = gl;
-        this._backend = 'webgl2';
-        this.attachContextLifecycleListeners();
-        return;
-      } catch {
-        this.cleanupWebGL2(gl);
-        this.gl = null;
-        this.ctx2d = null;
-        this._backend = 'canvas2d-fallback';
-        return;
-      }
-    }
-
-    this._backend = 'canvas2d-fallback';
-    try {
-      this.ctx2d = this.canvas.getContext('2d');
-    } catch {
-      this.ctx2d = null;
-    }
   }
 
   private initWebGL2Resources(gl: WebGL2RenderingContext): void {
@@ -1413,7 +1359,7 @@ export class CarpetPlotRenderer {
   }
 
   get backend(): RendererBackend {
-    return this._backend;
+    return this.contextCtrl.backend;
   }
 
   get disposed(): boolean {
@@ -1447,8 +1393,8 @@ export class CarpetPlotRenderer {
   }
 
   private configureGridInternal(config: CarpetGridConfig): void {
-    const nx = clamp(Math.trunc(config.xValues.length), 2, MAX_GRID_DIM);
-    const ny = clamp(Math.trunc(config.yValues.length), 2, MAX_GRID_DIM);
+    const nx = clamp(Math.trunc(config.xValues.length), 1, MAX_GRID_DIM);
+    const ny = clamp(Math.trunc(config.yValues.length), 1, MAX_GRID_DIM);
     this.nx = nx;
     this.ny = ny;
     const resolvedX = resolveCarpetAxisDescriptor(config.xAxis);
@@ -1636,16 +1582,23 @@ export class CarpetPlotRenderer {
       metricId: nextMetric,
       metricOrder: order,
     });
-    const total = this.nx * this.ny;
-    for (let i = 0; i < total; i += 1) {
-      const rawCode = result.cellStatus[i];
-      this.statusCodes[i] =
-        typeof rawCode === 'number' && Number.isFinite(rawCode) ? Math.trunc(rawCode) : -1;
-      const base = i * NUM_METRICS;
-      for (let s = 0; s < result.metrics.length; s += 1) {
-        const series = result.metrics[s]!;
-        const mIdx = METRIC_INDEX_BY_ID[series.metric];
-        this.metricStore[base + mIdx] = series.values[i] ?? Number.NaN;
+    const rawNx = Math.max(0, Math.trunc(axX.values.length));
+    const rawNy = Math.max(0, Math.trunc(axY.values.length));
+    const copyNx = Math.min(this.nx, rawNx);
+    const copyNy = Math.min(this.ny, rawNy);
+    for (let ix = 0; ix < copyNx; ix += 1) {
+      for (let iy = 0; iy < copyNy; iy += 1) {
+        const srcIdx = ix * rawNy + iy;
+        const dstIdx = ix * this.ny + iy;
+        const rawCode = result.cellStatus[srcIdx];
+        this.statusCodes[dstIdx] =
+          typeof rawCode === 'number' && Number.isFinite(rawCode) ? Math.trunc(rawCode) : -1;
+        const base = dstIdx * NUM_METRICS;
+        for (let s = 0; s < result.metrics.length; s += 1) {
+          const series = result.metrics[s]!;
+          const mIdx = METRIC_INDEX_BY_ID[series.metric];
+          this.metricStore[base + mIdx] = series.values[srcIdx] ?? Number.NaN;
+        }
       }
     }
     this.syncDerivedCountsAndRange();
@@ -1685,18 +1638,12 @@ export class CarpetPlotRenderer {
 
   resize(width: number, height: number, dpr = 1): void {
     if (this._disposed) return;
-    const w = Math.max(160, Math.round(width));
-    const h = Math.max(140, Math.round(height));
-    const safeDpr = clamp(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 1, 3);
-    this.cssWidth = w;
-    this.cssHeight = h;
-    this.dpr = safeDpr;
-    const pixelW = Math.round(w * safeDpr);
-    const pixelH = Math.round(h * safeDpr);
-    if (this.canvas.width !== pixelW || this.canvas.height !== pixelH) {
-      this.canvas.width = pixelW;
-      this.canvas.height = pixelH;
-    }
+    const metrics = resolveCanvasResizeMetrics(width, height, dpr, 160, 140);
+    if (!metrics) return;
+    this.cssWidth = metrics.cssWidth;
+    this.cssHeight = metrics.cssHeight;
+    this.dpr = metrics.dpr;
+    this.contextCtrl.syncBufferSize(metrics.pixelWidth, metrics.pixelHeight);
   }
 
   getPlotRect(): CarpetPlotRect {
@@ -1856,7 +1803,7 @@ export class CarpetPlotRenderer {
           colorTexBuf[texIdx + 2] = 0;
           colorTexBuf[texIdx + 3] = 0;
 
-          maskTexBuf[texIdx] = code >= 1 ? 128 : 0;
+          maskTexBuf[texIdx] = code >= 1 ? 170 : (code === 0 ? 85 : 0);
           maskTexBuf[texIdx + 1] = 0;
           maskTexBuf[texIdx + 2] = 0;
           maskTexBuf[texIdx + 3] = 255;
@@ -1915,7 +1862,10 @@ export class CarpetPlotRenderer {
 
   private mapValueToNormGrid(val: number, values: readonly number[]): number | null {
     const n = values.length;
-    if (n < 2) return null;
+    if (n === 0) return null;
+    if (n === 1) {
+      return Math.abs(val - values[0]!) <= 1e-9 ? 0.5 : null;
+    }
     const v0 = values[0]!;
     const v1 = values[n - 1]!;
     const span = v1 - v0;
@@ -1988,7 +1938,8 @@ export class CarpetPlotRenderer {
   private renderWebGL2(gl: WebGL2RenderingContext, plot: CarpetPlotRect): void {
     this.gpuTimer?.beginFrame();
     try {
-      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      const physical = resolveCanvasPhysicalViewport(this.canvas, this.cssWidth, this.cssHeight, gl);
+      gl.viewport(0, 0, physical.bufferWidth, physical.bufferHeight);
       gl.disable(gl.SCISSOR_TEST);
       gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -2038,11 +1989,16 @@ export class CarpetPlotRenderer {
   }
 
   private renderCanvas2DFallback(plot: CarpetPlotRect): void {
-    const ctx = this.ctx2d;
+    const ctx = this.contextCtrl.ctx2d;
     if (!ctx) return;
 
+    const physical = resolveCanvasPhysicalViewport(
+      this.contextCtrl.activeCanvas,
+      this.cssWidth,
+      this.cssHeight,
+    );
     ctx.save();
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.setTransform(physical.scaleX, 0, 0, physical.scaleY, 0, 0);
     ctx.fillStyle = '#070c12';
     ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
 
@@ -2061,7 +2017,8 @@ export class CarpetPlotRenderer {
           const off = Math.round(norm * 255) * 4;
           ctx.fillStyle = `rgb(${lut[off]},${lut[off + 1]},${lut[off + 2]})`;
         } else {
-          ctx.fillStyle = this.statusCodes[idx]! >= 1 ? '#361b22' : '#131a24';
+          const code = this.statusCodes[idx]!;
+          ctx.fillStyle = code >= 1 ? '#361b22' : (code === 0 ? '#243244' : '#131a24');
         }
         ctx.fillRect(x, y, Math.ceil(cellW), Math.ceil(cellH));
       }
@@ -2109,9 +2066,8 @@ export class CarpetPlotRenderer {
   }
 
   render(): void {
-    if (this._disposed || this.contextLost) return;
-    const gl = this.gl;
-    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) return;
+    if (this._disposed) return;
+    const gl = this.contextCtrl.checkContextBeforeRender();
     const t0 = nowMs();
     const plot = this.getPlotRect();
     this.rebuildDerivedData(gl);
@@ -2127,6 +2083,9 @@ export class CarpetPlotRenderer {
   }
 
   getViewportSnapshot(): CarpetViewportSnapshot {
+    if (this.dataDirty) {
+      this.syncDerivedCountsAndRange();
+    }
     const x0 = this.xValues[0] ?? 0;
     const x1 = this.xValues[this.nx - 1] ?? 1;
     const y0 = this.yValues[0] ?? 0;
@@ -2159,7 +2118,7 @@ export class CarpetPlotRenderer {
 
   getPerfStats(): OscilloscopePerfStats {
     return {
-      backend: this._backend,
+      backend: this.contextCtrl.backend,
       renderCount: this.renderCount,
       uploadCount: this.uploadCount,
       cpuMs: this.cpuTiming.snapshot(),
@@ -2178,19 +2137,6 @@ export class CarpetPlotRenderer {
     if (this._disposed) return;
     this._disposed = true;
     this.detachInteraction();
-    this.detachContextLifecycleListeners();
-    if (this.gl) {
-      const gl = this.gl;
-      this.gl = null;
-      this.cleanupWebGL2(gl);
-      try {
-        if (!this.contextLost && !(typeof gl.isContextLost === 'function' && gl.isContextLost())) {
-          const loseExt = gl.getExtension('WEBGL_lose_context') as { loseContext?: () => void } | null;
-          loseExt?.loseContext?.();
-        }
-      } catch {
-      }
-    }
-    this.ctx2d = null;
+    this.contextCtrl.dispose();
   }
 }

@@ -468,13 +468,15 @@ describe('VIEW-07 WebGPU in-flight timestamp draining on dispose & backend switc
 
     engine.dispose();
     expect(mock.backend.trackTimestamp).toBe(false);
-    expect(engine.lifecycle.getStats().leakCount).toBe(0);
+    expect(engine.lifecycle.getStats().leakCount).toBeGreaterThan(0);
     expect(mock.renderer.dispose).not.toHaveBeenCalled();
     expect(mock.gpuDevice.destroy).not.toHaveBeenCalled();
 
     renderDeferred.resolve();
     await framePromise;
     await engine.getPendingDisposePromise();
+
+    expect(engine.lifecycle.getStats().leakCount).toBe(0);
 
     expect(mock.renderer.resolveTimestampsAsync).not.toHaveBeenCalled();
     expect(mock.renderer.dispose).toHaveBeenCalledTimes(1);

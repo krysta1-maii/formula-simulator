@@ -195,11 +195,20 @@ function clampShadowResolutionToHardware(
   requested: ShadowResolution,
   maxTextureDimension2D: number,
 ): ShadowResolution {
-  const limit = Math.max(1024, maxTextureDimension2D);
-  if (requested <= limit) return requested;
+  const safeRequested =
+    typeof requested === 'number' && Number.isFinite(requested) ? requested : 2048;
+  const safeMax = Number.isFinite(maxTextureDimension2D) ? maxTextureDimension2D : 8192;
+  const limit = Math.max(1024, safeMax);
+  if (safeRequested <= limit) return safeRequested as ShadowResolution;
   if (limit >= 4096) return 4096;
   if (limit >= 2048) return 2048;
   return 1024;
+}
+
+function graphicsSettingsForQualityPreset(preset: QualityPreset): GraphicsSettingsV1 {
+  const tier =
+    preset === 'performance' ? 'performance' : preset === 'balanced' ? 'balanced' : 'high';
+  return resolveGraphicsSettings(GRAPHICS_SETTINGS_PRESETS[tier]);
 }
 
 function readGpuAdapterInfo(
@@ -382,9 +391,22 @@ export function createSceneLights(lifecycle?: LifecycleTrackerLike): SceneLights
 }
 
 export function extractBodyYawRad(qw: number, qx: number, qy: number, qz: number): number {
-  const sinyCosp = 2 * (qw * qy - qz * qx);
-  const cosyCosp = 1 - 2 * (qy * qy + qz * qz);
-  return Math.atan2(sinyCosp, cosyCosp);
+  if (!Number.isFinite(qw) || !Number.isFinite(qx) || !Number.isFinite(qy) || !Number.isFinite(qz)) {
+    return 0;
+  }
+  const lenSq = qw * qw + qx * qx + qy * qy + qz * qz;
+  if (!Number.isFinite(lenSq) || lenSq < 1e-12) {
+    return 0;
+  }
+  const inv = 1 / Math.sqrt(lenSq);
+  const nw = qw * inv;
+  const nx = qx * inv;
+  const ny = qy * inv;
+  const nz = qz * inv;
+  const sinyCosp = 2 * (nw * ny - nz * nx);
+  const cosyCosp = 1 - 2 * (ny * ny + nz * nz);
+  const yaw = Math.atan2(sinyCosp, cosyCosp);
+  return Number.isFinite(yaw) ? yaw : 0;
 }
 
 export function isFramePoseFinite(core: Float64Array): boolean {
@@ -401,13 +423,34 @@ export function isFramePoseFinite(core: Float64Array): boolean {
   }
 
   const bqOff = CORE_FRAME_OFFSETS.body_quat;
-  for (let i = 0; i < 4; i += 1) {
-    if (!Number.isFinite(core[bqOff + i])) return false;
+  const bqw = core[bqOff];
+  const bqx = core[bqOff + 1];
+  const bqy = core[bqOff + 2];
+  const bqz = core[bqOff + 3];
+  if (
+    !Number.isFinite(bqw) ||
+    !Number.isFinite(bqx) ||
+    !Number.isFinite(bqy) ||
+    !Number.isFinite(bqz)
+  ) {
+    return false;
   }
+  const bqLenSq = bqw! * bqw! + bqx! * bqx! + bqy! * bqy! + bqz! * bqz!;
+  if (!Number.isFinite(bqLenSq)) return false;
 
   const wpOff = CORE_FRAME_OFFSETS.wheel_pos;
   for (let i = 0; i < 12; i += 1) {
     if (!Number.isFinite(core[wpOff + i])) return false;
+  }
+
+  const wqOff = CORE_FRAME_OFFSETS.wheel_quat;
+  for (let i = 0; i < 16; i += 1) {
+    if (!Number.isFinite(core[wqOff + i])) return false;
+  }
+
+  const crOff = CORE_FRAME_OFFSETS.contact_road;
+  for (let i = 0; i < 12; i += 1) {
+    if (!Number.isFinite(core[crOff + i])) return false;
   }
 
   return true;
@@ -858,9 +901,15 @@ export class RendererEngine {
       ...createDefaultSceneOverlays(),
       ...options.initialSceneOverlays,
     };
-    const initialGraphics = resolveGraphicsSettings(
-      options.graphicsSettings ?? options.initialDisplayPreferences?.graphics ?? DEFAULT_GRAPHICS_SETTINGS,
+    const qualityPreset: QualityPreset = options.qualityPreset ?? 'balanced';
+    const hasExplicitGraphics = Boolean(
+      options.graphicsSettings ?? options.initialDisplayPreferences?.graphics,
     );
+    const initialGraphics = hasExplicitGraphics
+      ? resolveGraphicsSettings(
+          options.graphicsSettings ?? options.initialDisplayPreferences?.graphics ?? DEFAULT_GRAPHICS_SETTINGS,
+        )
+      : graphicsSettingsForQualityPreset(qualityPreset);
     const defaultPrefs = createDefaultDisplayPreferences();
     const initialDisplayPreferences: DisplayPreferencesV1 = {
       showBrakeGlow: options.initialDisplayPreferences?.showBrakeGlow ?? defaultPrefs.showBrakeGlow,
@@ -876,13 +925,13 @@ export class RendererEngine {
     const rawHeight = options.height ?? (containerH > 0 ? containerH : 720);
     const width = Number.isFinite(rawWidth) && rawWidth > 0 ? Math.round(rawWidth) : 1280;
     const height = Number.isFinite(rawHeight) && rawHeight > 0 ? Math.round(rawHeight) : 720;
-    const qualityPreset: QualityPreset = options.qualityPreset ?? 'balanced';
     const requestedBackend: RenderBackend = options.renderBackend ?? 'auto';
-    const baseDpr =
+    const rawBaseDpr =
       options.devicePixelRatio ??
       (typeof window !== 'undefined' && typeof window.devicePixelRatio === 'number'
         ? window.devicePixelRatio
         : 1);
+    const baseDpr = Number.isFinite(rawBaseDpr) && rawBaseDpr > 0 ? rawBaseDpr : 1;
     const rendererFactory = options.rendererFactory ?? defaultRendererFactory;
     const ownsAssets = !options.assets;
 
@@ -1068,6 +1117,8 @@ export class RendererEngine {
               tireWidthF: initialTrackGeometry.dims.tireWidthF,
               tireWidthR: initialTrackGeometry.dims.tireWidthR,
               wheelbaseM: initialTrackGeometry.dims.wheelbase,
+              frontAxleX: initialTrackGeometry.dims.frontAxleX,
+              rearAxleX: initialTrackGeometry.dims.rearAxleX,
               trackFrontM: initialTrackGeometry.dims.trackFront,
               trackRearM: initialTrackGeometry.dims.trackRear,
             })
@@ -1086,14 +1137,20 @@ export class RendererEngine {
           engine.applyTrackGeometryInternal(initialTrackGeometry);
         }
         engine.syncVisualStateToModules();
-        if (options.graphicsSettings || options.initialDisplayPreferences?.graphics) {
+        if (hasExplicitGraphics) {
           engine.applyGraphicsSettings(initialGraphics);
+        } else {
+          engine.car?.setGeometryTier?.(initialGraphics.geometryTier);
+          engine.applyShadowResolution(initialGraphics.shadowResolution);
+          engine.syncKeyLightShadow();
         }
       } else {
         engine.syncRoadSlopeBank(initialTrackGeometry.slopeDeg, initialTrackGeometry.bankDeg);
-        engine.syncKeyLightShadow();
-        if (options.graphicsSettings || options.initialDisplayPreferences?.graphics) {
+        if (hasExplicitGraphics) {
           engine.applyGraphicsSettings(initialGraphics);
+        } else {
+          engine.applyShadowResolution(initialGraphics.shadowResolution);
+          engine.syncKeyLightShadow();
         }
       }
 
@@ -1998,6 +2055,8 @@ export class RendererEngine {
             tireWidthF: this.trackGeometry.dims.tireWidthF,
             tireWidthR: this.trackGeometry.dims.tireWidthR,
             wheelbaseM: this.trackGeometry.dims.wheelbase,
+            frontAxleX: this.trackGeometry.dims.frontAxleX,
+            rearAxleX: this.trackGeometry.dims.rearAxleX,
             trackFrontM: this.trackGeometry.dims.trackFront,
             trackRearM: this.trackGeometry.dims.trackRear,
           });
@@ -2011,9 +2070,11 @@ export class RendererEngine {
         this.adapterInfo = readGpuAdapterInfo(nextRenderer, nextBackend);
         this.contextLost = false;
         this.attachRendererRecoveryHandlers(nextRenderer, nextBackend);
-        this.syncKeyLightShadow();
         if (this.graphicsOverrideActive) {
           this.applyGraphicsSettings(this.graphicsSettings);
+        } else {
+          this.applyShadowResolution(this.graphicsSettings.shadowResolution);
+          this.syncKeyLightShadow();
         }
         this.markSceneStructureDirty(true);
         this.markVisualDirty();
@@ -2489,8 +2550,14 @@ export class RendererEngine {
 
   setQualityPreset(preset: QualityPreset): void {
     if (this.disposed) return;
+    const syncedGraphics = graphicsSettingsForQualityPreset(preset);
     this.qualityPreset = preset;
     this.graphicsOverrideActive = false;
+    this.graphicsSettings = syncedGraphics;
+    this.displayPreferences = {
+      ...this.displayPreferences,
+      graphics: { ...syncedGraphics },
+    };
     this.markSceneStructureDirty(true);
     this.maxTextureDimension2D = detectMaxTextureDimension2D(this.renderer);
     const dpr = Math.min(this.baseDpr, getQualityDprCap(preset));
@@ -2502,6 +2569,9 @@ export class RendererEngine {
       this.maxTextureDimension2D,
     );
     this.renderer?.setPixelRatio?.(this.clampedRenderState.effectivePixelRatio);
+    this.car?.setGeometryTier?.(syncedGraphics.geometryTier);
+    this.applyShadowResolution(syncedGraphics.shadowResolution);
+    this.syncKeyLightShadow();
     if (this.postProcessing) {
       this.postProcessing.setSize(this.width, this.height, this.baseDpr, {
         skipRendererResize: true,
@@ -2794,7 +2864,7 @@ export class RendererEngine {
       : 0;
     if (fxActiveDraws !== this.lastFxActiveDrawCalls) {
       this.lastFxActiveDrawCalls = fxActiveDraws;
-      this.drawCallsDirty = true;
+      this.markSceneStructureDirty(true);
     }
 
     this.syncKeyLightShadow();
@@ -2968,8 +3038,10 @@ export class RendererEngine {
     const effectiveDpr = Math.min(this.baseDpr, getQualityDprCap(this.qualityPreset));
     const srcW = Math.max(1, Number(activeSource.width) || Math.round(this.width * effectiveDpr));
     const srcH = Math.max(1, Number(activeSource.height) || Math.round(this.height * effectiveDpr));
-    const dstW = Math.max(1, Math.round(options?.width ?? srcW));
-    const dstH = Math.max(1, Math.round(options?.height ?? srcH));
+    const rawDstW = options?.width ?? srcW;
+    const rawDstH = options?.height ?? srcH;
+    const dstW = Math.max(1, Math.round(Number.isFinite(rawDstW) && rawDstW > 0 ? rawDstW : srcW));
+    const dstH = Math.max(1, Math.round(Number.isFinite(rawDstH) && rawDstH > 0 ? rawDstH : srcH));
 
     const target = document.createElement('canvas');
     target.width = dstW;
@@ -3031,7 +3103,8 @@ export class RendererEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
-    this.detachRendererRecoveryHandlers(this.renderer);
+    const renderer = this.renderer;
+    this.detachRendererRecoveryHandlers(renderer);
     if (this.sceneStructureListenerCleanup) {
       this.sceneStructureListenerCleanup();
       this.sceneStructureListenerCleanup = null;
@@ -3043,50 +3116,100 @@ export class RendererEngine {
     this.recoveringFromRenderer = null;
     this.pendingRecovery = null;
 
-    const pendingTimestamp = this.postProcessing?.getPendingTimestampPromise?.() ?? null;
-    this.fx?.dispose();
-    this.fx = null;
-    this.postProcessing?.dispose();
-    this.postProcessing = null;
-    this.venue?.dispose();
-    this.venue = null;
-    this.car?.dispose();
-    this.car = null;
-    this.materials?.dispose();
-    this.materials = null;
-    this.cameraController.dispose();
-    if (this.sceneLights) {
-      this.sceneLights.unmount(this.scene);
-      this.sceneLights.dispose(this.lifecycle);
-      this.sceneLights = null;
-    }
-    if (this.sceneBackdrop) {
-      if (this.scene.backgroundNode === this.sceneBackdrop.backgroundNode) {
-        this.scene.backgroundNode = null;
+    if (renderer) {
+      try {
+        if ('onDeviceLost' in renderer) {
+          renderer.onDeviceLost = NOOP_DEVICE_LOST;
+        }
+        if (renderer.backend && 'trackTimestamp' in renderer.backend) {
+          renderer.backend.trackTimestamp = false;
+        }
+        const pools = renderer.backend?.timestampQueryPool;
+        if (pools && typeof pools === 'object') {
+          for (const pool of Object.values(pools) as Array<{ trackTimestamp?: boolean } | null>) {
+            if (pool && typeof pool === 'object' && 'trackTimestamp' in pool) {
+              pool.trackTimestamp = false;
+            }
+          }
+        }
+      } catch {
       }
-      this.sceneBackdrop.dispose();
-      this.sceneBackdrop = null;
     }
-    this.scene.environmentNode = null;
-    this.scene.background = null;
-    this.scene.fog = null;
-    this.roadGroup?.clear?.();
-    this.scene.clear?.();
-    this.studioEnv.dispose();
-    if (this.ownsAssets) {
-      this.assets.dispose();
-    }
-    this.lifecycle.dispose();
 
-    const dom = this.renderer?.domElement;
-    if (dom && dom.parentNode === this.container) {
-      this.container.removeChild(dom);
-    }
-    this.pendingDisposePromise = RendererEngine.disposeRendererGracefully(
-      this.renderer,
-      [pendingRender, pendingTimestamp],
-    );
+    const fx = this.fx;
+    this.fx = null;
+    const postProcessing = this.postProcessing;
+    this.postProcessing = null;
+    const venue = this.venue;
+    this.venue = null;
+    const car = this.car;
+    this.car = null;
+    const materials = this.materials;
+    this.materials = null;
+    const sceneLights = this.sceneLights;
+    this.sceneLights = null;
+    const sceneBackdrop = this.sceneBackdrop;
+    this.sceneBackdrop = null;
     this.renderer = null;
+
+    const finalizeModulesAndRenderer = (): Promise<void> => {
+      const pendingTimestamp = postProcessing?.getPendingTimestampPromise?.() ?? null;
+      fx?.dispose();
+      postProcessing?.dispose();
+      venue?.dispose();
+      car?.dispose();
+      materials?.dispose();
+      this.cameraController.dispose();
+      if (sceneLights) {
+        sceneLights.unmount(this.scene);
+        sceneLights.dispose(this.lifecycle);
+      }
+      if (sceneBackdrop) {
+        if (this.scene.backgroundNode === sceneBackdrop.backgroundNode) {
+          this.scene.backgroundNode = null;
+        }
+        sceneBackdrop.dispose();
+      }
+      this.scene.environmentNode = null;
+      this.scene.background = null;
+      this.scene.fog = null;
+      this.roadGroup?.clear?.();
+      this.scene.clear?.();
+      this.studioEnv.dispose();
+      if (this.ownsAssets) {
+        this.assets.dispose();
+      }
+      this.lifecycle.dispose();
+
+      const dom = renderer?.domElement;
+      if (dom && dom.parentNode === this.container) {
+        this.container.removeChild(dom);
+      }
+      return RendererEngine.disposeRendererGracefully(renderer, [pendingTimestamp]);
+    };
+
+    if (!pendingRender) {
+      this.pendingDisposePromise = finalizeModulesAndRenderer();
+      return;
+    }
+
+    let timerId: ReturnType<typeof setTimeout> | null = null;
+    const renderDrain = Promise.resolve(pendingRender).then(
+      () => undefined,
+      () => undefined,
+    );
+    const timeoutDrain = new Promise<void>((resolve) => {
+      timerId = setTimeout(resolve, RendererEngine.TIMESTAMP_DRAIN_TIMEOUT_MS);
+    });
+    this.pendingDisposePromise = Promise.race([renderDrain, timeoutDrain])
+      .catch(() => undefined)
+      .then(() => {
+        if (timerId !== null) {
+          clearTimeout(timerId);
+          timerId = null;
+        }
+        return finalizeModulesAndRenderer();
+      });
   }
 }
 

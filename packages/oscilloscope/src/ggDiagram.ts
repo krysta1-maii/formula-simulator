@@ -17,10 +17,10 @@ import {
   type RendererBackend,
 } from './perf';
 import {
-  applyCanvasBufferSize,
   resolveCanvasPhysicalViewport,
   resolveCanvasResizeMetrics,
 } from './canvasViewport';
+import { WebGL2ContextFallbackController } from './webglContextFallback';
 
 export const GG_MAX_PRESETS = 4 as const;
 
@@ -319,7 +319,7 @@ export function extractGgEnvelope(
     if (!Number.isFinite(axG) || !Number.isFinite(ayG)) continue;
     const rawSpd = storage[base + O.speed_kph]!;
     const rawT = storage[base + O.t]!;
-    const tRel = Number.isFinite(rawT) && rawT >= t0 ? rawT - t0 : i * 0.01;
+    const tRel = Number.isFinite(rawT) && rawT >= t0 ? rawT - t0 : i * series.sampleDtSec;
     points.push({
       ayG,
       axG,
@@ -442,15 +442,9 @@ export class GgDiagramRenderer {
   private maxGSetting: number | 'auto';
   private readonly bgColor: readonly [number, number, number, number];
 
-  private gl: WebGL2RenderingContext | null = null;
-  private ctx2d: CanvasRenderingContext2D | null = null;
-  private fallbackCanvas: HTMLCanvasElement | null = null;
-  private _backend: RendererBackend = 'webgl2';
+  private readonly contextCtrl: WebGL2ContextFallbackController;
   private _disposed = false;
   private _suspended = false;
-  private contextLost = false;
-  private onContextLostHandler: ((e: Event) => void) | null = null;
-  private onContextRestoredHandler: ((e: Event) => void) | null = null;
 
   private flatProgram: WebGLProgram | null = null;
   private dotProgram: WebGLProgram | null = null;
@@ -504,8 +498,13 @@ export class GgDiagramRenderer {
 
   constructor(canvas: HTMLCanvasElement, options: GgDiagramOptions = {}) {
     this.canvas = canvas;
-    this.minScaleG = Math.max(1.0, options.minScaleG ?? DEFAULT_MIN_SCALE_G);
-    this.maxGSetting = options.maxG ?? 'auto';
+    this.minScaleG = options.minScaleG !== undefined && Number.isFinite(options.minScaleG)
+      ? Math.max(1.0, options.minScaleG)
+      : DEFAULT_MIN_SCALE_G;
+    this.maxGSetting = options.maxG === 'auto'
+      || (typeof options.maxG === 'number' && Number.isFinite(options.maxG) && options.maxG > 0)
+      ? options.maxG
+      : 'auto';
     this.bgColor = options.backgroundColor ?? DEFAULT_BG;
     this.resolvedMaxG = typeof this.maxGSetting === 'number' && Number.isFinite(this.maxGSetting)
       ? Math.max(1.0, this.maxGSetting)
@@ -515,132 +514,27 @@ export class GgDiagramRenderer {
       this.cosTable[i] = Math.cos(a);
       this.sinTable[i] = Math.sin(a);
     }
-    this.initContext();
-  }
-
-  private getWebGL2Context(): WebGL2RenderingContext | null {
-    try {
-      return this.canvas.getContext('webgl2', {
-        alpha: false,
-        antialias: true,
-        depth: false,
-        stencil: false,
-        powerPreference: 'high-performance',
-        preserveDrawingBuffer: false,
-      }) as WebGL2RenderingContext | null;
-    } catch {
-      return null;
-    }
-  }
-
-  private acquireCanvas2DFallback(): void {
-    this._backend = 'canvas2d-fallback';
-    if (this.ctx2d) return;
-    try {
-      this.ctx2d = this.canvas.getContext('2d');
-    } catch {
-      this.ctx2d = null;
-    }
-    if (this.ctx2d) return;
-
-    const parent = this.canvas.parentElement;
-    if (
-      !this.fallbackCanvas
-      && parent
-      && typeof document !== 'undefined'
-      && typeof document.createElement === 'function'
-    ) {
-      const fb = document.createElement('canvas');
-      fb.width = this.canvas.width || Math.round(this.cssWidth * this.dpr);
-      fb.height = this.canvas.height || Math.round(this.cssHeight * this.dpr);
-      fb.className = this.canvas.className;
-      fb.style.position = 'absolute';
-      fb.style.inset = '0';
-      fb.style.width = '100%';
-      fb.style.height = '100%';
-      fb.style.pointerEvents = 'none';
-      fb.setAttribute('data-fallback-2d', 'true');
-      const computedPos = typeof window !== 'undefined' && typeof window.getComputedStyle === 'function'
-        ? window.getComputedStyle(parent).position
-        : '';
-      if (computedPos === 'static') {
-        parent.style.position = 'relative';
-      }
-      parent.insertBefore(fb, this.canvas.nextSibling);
-      this.fallbackCanvas = fb;
-    }
-    if (this.fallbackCanvas) {
-      try {
-        this.ctx2d = this.fallbackCanvas.getContext('2d');
-      } catch {
-        this.ctx2d = null;
-      }
-    }
-  }
-
-  private teardownCanvas2DFallback(): void {
-    if (this.fallbackCanvas) {
-      this.fallbackCanvas.remove();
-      this.fallbackCanvas = null;
-    }
-    this.ctx2d = null;
-  }
-
-  private attachContextLifecycleListeners(): void {
-    if (typeof this.canvas.addEventListener !== 'function' || this.onContextLostHandler) return;
-    this.onContextLostHandler = (e: Event) => {
-      if (typeof e.preventDefault === 'function') e.preventDefault();
-      if (this._disposed) return;
-      this.contextLost = true;
-      this.resetWebGL2RefsAfterLoss();
-      this.acquireCanvas2DFallback();
-      if (this.ctx2d) {
-        this.render();
-      }
-    };
-    this.onContextRestoredHandler = () => {
-      if (this._disposed) return;
-      const gl = this.getWebGL2Context();
-      if (!gl) {
-        this.acquireCanvas2DFallback();
-        return;
-      }
-      try {
-        this.initWebGL2Resources(gl);
-        this.teardownCanvas2DFallback();
-        this.gl = gl;
-        this._backend = 'webgl2';
-        this.contextLost = false;
+    this.contextCtrl = new WebGL2ContextFallbackController({
+      canvas: this.canvas,
+      getPixelSize: () => ({
+        width: Math.max(1, Math.round(this.cssWidth * this.dpr)),
+        height: Math.max(1, Math.round(this.cssHeight * this.dpr)),
+      }),
+      initWebGL2: (gl) => this.initWebGL2Resources(gl),
+      cleanupWebGL2: (gl) => this.cleanupWebGL2(gl),
+      resetWebGL2Refs: () => this.resetWebGL2RefsAfterLoss(),
+      onRestored: () => {
         this.geometryDirty = true;
         this.cursorDirty = true;
         this.cachedHasCursorDot = false;
         this.lastCursorScreenX = Number.NaN;
         this.lastCursorScreenY = Number.NaN;
-        this.render();
-      } catch {
-        this.cleanupWebGL2(gl);
-        this.gl = null;
-        this.contextLost = true;
-        this.acquireCanvas2DFallback();
-        if (this.ctx2d) {
-          this.render();
-        }
-      }
-    };
-    this.canvas.addEventListener('webglcontextlost', this.onContextLostHandler);
-    this.canvas.addEventListener('webglcontextrestored', this.onContextRestoredHandler);
-  }
-
-  private detachContextLifecycleListeners(): void {
-    if (typeof this.canvas.removeEventListener !== 'function') return;
-    if (this.onContextLostHandler) {
-      this.canvas.removeEventListener('webglcontextlost', this.onContextLostHandler);
-      this.onContextLostHandler = null;
-    }
-    if (this.onContextRestoredHandler) {
-      this.canvas.removeEventListener('webglcontextrestored', this.onContextRestoredHandler);
-      this.onContextRestoredHandler = null;
-    }
+      },
+      onRenderRequest: () => {
+        if (!this._disposed) this.render();
+      },
+    });
+    this.contextCtrl.init();
   }
 
   private resetWebGL2RefsAfterLoss(): void {
@@ -663,31 +557,11 @@ export class GgDiagramRenderer {
     this.flatLocDash = null;
     this.dotLocCanvas = null;
     this.dotLocSize = null;
-    this.gl = null;
     this.geometryDirty = true;
     this.cursorDirty = true;
     this.cachedHasCursorDot = false;
     this.lastCursorScreenX = Number.NaN;
     this.lastCursorScreenY = Number.NaN;
-  }
-
-  private initContext(): void {
-    const gl = this.getWebGL2Context();
-    if (gl) {
-      try {
-        this.initWebGL2Resources(gl);
-        this.gl = gl;
-        this._backend = 'webgl2';
-        this.attachContextLifecycleListeners();
-        return;
-      } catch {
-        this.cleanupWebGL2(gl);
-        this.gl = null;
-        this.acquireCanvas2DFallback();
-        return;
-      }
-    }
-    this.acquireCanvas2DFallback();
   }
 
   private initWebGL2Resources(gl: WebGL2RenderingContext): void {
@@ -754,7 +628,7 @@ export class GgDiagramRenderer {
   }
 
   get backend(): RendererBackend {
-    return this._backend;
+    return this.contextCtrl.backend;
   }
 
   get disposed(): boolean {
@@ -962,7 +836,7 @@ export class GgDiagramRenderer {
     this.cssWidth = metrics.cssWidth;
     this.cssHeight = metrics.cssHeight;
     this.dpr = metrics.dpr;
-    applyCanvasBufferSize(this.canvas, metrics.pixelWidth, metrics.pixelHeight, this.fallbackCanvas);
+    this.contextCtrl.syncBufferSize(metrics.pixelWidth, metrics.pixelHeight);
   }
 
   private syncEnvelopes(): boolean {
@@ -1424,13 +1298,13 @@ export class GgDiagramRenderer {
   }
 
   private renderCanvas2DFallback(): void {
-    const ctx = this.ctx2d;
+    const ctx = this.contextCtrl.ctx2d;
     if (!ctx) return;
     const geom = this.getGeometry();
     const { cx, cy, radius, ringValuesG } = geom;
     const scale = radius / Math.max(0.5, this.resolvedMaxG);
     const physical = resolveCanvasPhysicalViewport(
-      this.fallbackCanvas ?? this.canvas,
+      this.contextCtrl.activeCanvas,
       this.cssWidth,
       this.cssHeight,
     );
@@ -1535,13 +1409,7 @@ export class GgDiagramRenderer {
 
   render(): void {
     if (this._disposed) return;
-    let gl = this.gl;
-    if (gl && typeof gl.isContextLost === 'function' && gl.isContextLost()) {
-      this.contextLost = true;
-      this.resetWebGL2RefsAfterLoss();
-      this.acquireCanvas2DFallback();
-      gl = null;
-    }
+    const gl = this.contextCtrl.checkContextBeforeRender();
     const t0 = nowMs();
 
     const envelopesUpdated = this.syncEnvelopes();
@@ -1568,7 +1436,7 @@ export class GgDiagramRenderer {
 
   getPerfStats(): OscilloscopePerfStats {
     return {
-      backend: this._backend,
+      backend: this.contextCtrl.backend,
       renderCount: this.renderCount,
       uploadCount: this.uploadCount,
       cpuMs: this.cpuTiming.snapshot(),
@@ -1586,20 +1454,7 @@ export class GgDiagramRenderer {
   dispose(): void {
     if (this._disposed) return;
     this._disposed = true;
-    this.detachContextLifecycleListeners();
-    if (this.gl) {
-      const gl = this.gl;
-      this.gl = null;
-      this.cleanupWebGL2(gl);
-      try {
-        if (!this.contextLost && !(typeof gl.isContextLost === 'function' && gl.isContextLost())) {
-          const loseExt = gl.getExtension('WEBGL_lose_context') as { loseContext?: () => void } | null;
-          loseExt?.loseContext?.();
-        }
-      } catch {
-      }
-    }
-    this.teardownCanvas2DFallback();
+    this.contextCtrl.dispose();
     this.overlays = [];
   }
 }
