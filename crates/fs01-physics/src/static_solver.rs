@@ -1898,8 +1898,8 @@ mod tests {
         let (without_arb, with_arb) = bank_arb_roll_cases(&PhysicsInputV1::default());
         let roll_drop = without_arb.pose_deg.rear.abs() - with_arb.pose_deg.rear.abs();
         assert!(
-            (roll_drop - 0.005261106451788759).abs() < 1e-4,
-            "drop={roll_drop}"
+            (roll_drop - 0.00526110805627554).abs() < 1e-10,
+            "drop={roll_drop:.17}"
         );
         assert!(without_arb.arb_moment.abs() < 1e-9);
         assert!(with_arb.arb_moment.abs() > 1.0);

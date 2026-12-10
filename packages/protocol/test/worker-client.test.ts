@@ -21,6 +21,7 @@ import {
   type PhysicsWorkerClientOptions,
   type WorkerEndpoint,
 } from '../src/worker-client';
+import { WorkerSessionLifecycle } from '../src/worker-lifecycle';
 import {
   HASH_A,
   makeFeasibilityReport,
@@ -474,6 +475,55 @@ describe('PhysicsWorkerClient v6 RPC protocol', () => {
       requestId: req3.requestId,
     });
     expect(client.isReady).toBe(false);
+    expect(client.lifecycleState).toBe('disposed');
     expect(worker.terminated).toBe(true);
+  });
+
+  it('WorkerSessionLifecycle enforces 5-state transitions, dispose dedup, and disposing ACK filtering', async () => {
+    const lifecycle = new WorkerSessionLifecycle('Test worker');
+    expect(lifecycle.state).toBe('idle');
+    expect(() => lifecycle.assertCanSend()).toThrowError(ProtocolException);
+
+    lifecycle.beginInit();
+    expect(lifecycle.state).toBe('initializing');
+    expect(() => lifecycle.beginInit()).toThrowError(/already initialized/);
+    expect(lifecycle.markReady()).toBe(true);
+    expect(lifecycle.state).toBe('ready');
+    expect(lifecycle.allowsIncomingMessage('episodeComplete')).toBe(true);
+
+    let releaseDispose!: () => void;
+    let disposeRuns = 0;
+    let finalizeRuns = 0;
+    const d1 = lifecycle.beginDispose(
+      () => {
+        disposeRuns += 1;
+        return new Promise<void>((resolve) => {
+          releaseDispose = resolve;
+        });
+      },
+      () => {
+        finalizeRuns += 1;
+      },
+    );
+    const d2 = lifecycle.beginDispose();
+    expect(d1).toBe(d2);
+    expect(lifecycle.state).toBe('disposing');
+    expect(lifecycle.allowsIncomingMessage('disposed')).toBe(true);
+    expect(lifecycle.allowsIncomingMessage('error')).toBe(true);
+    expect(lifecycle.allowsIncomingMessage('episodeProgress')).toBe(false);
+    expect(() => lifecycle.assertCanSend()).toThrowError(/disposing/);
+    expect(() => lifecycle.assertCanSend({ allowDisposing: true })).not.toThrow();
+
+    expect(lifecycle.markDisposed(() => {
+      finalizeRuns += 1;
+    })).toBe(true);
+    expect(finalizeRuns).toBe(1);
+    releaseDispose();
+    await d1;
+    expect(lifecycle.state).toBe('disposed');
+    expect(disposeRuns).toBe(1);
+    expect(finalizeRuns).toBe(1);
+    expect(lifecycle.allowsIncomingMessage('disposed')).toBe(false);
+    expect(lifecycle.resetToIdle()).toBe(false);
   });
 });

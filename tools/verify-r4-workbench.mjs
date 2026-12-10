@@ -6,6 +6,7 @@ import {
   buildCanvas2dUploadProbeScript,
   launchCdpSession,
   probeGpuDiagnostics,
+  quiesceGpuQueue,
   waitForBootMilestones,
 } from './lib/cdp.mjs';
 import {
@@ -33,14 +34,16 @@ const gate = createGateRecorder({ logDetailOnPass: true });
 const checks = gate.checks;
 const recordCheck = gate.record;
 
-async function navigateAndWait(cdp, url, waitForAppReady = false, { clearCache = true, timeoutMs = 60000 } = {}) {
+async function navigateAndWait(cdp, url, waitForAppReady = false, { clearCache = true, quiesceGpu = false, timeoutMs = 60000 } = {}) {
   if (clearCache) {
     await cdp.send('Network.clearBrowserCache');
   }
   await cdp.send('Page.navigate', { url: 'about:blank' });
   await sleep(120);
+  const gpuDrain = quiesceGpu ? await quiesceGpuQueue(cdp) : null;
   await cdp.send('Page.navigate', { url });
-  return waitForBootMilestones(cdp, { waitForAppReady, timeoutMs, pollMs: 30 });
+  const boot = await waitForBootMilestones(cdp, { waitForAppReady, timeoutMs, pollMs: 30 });
+  return gpuDrain ? { ...boot, gpuDrain } : boot;
 }
 
 async function main() {
@@ -163,20 +166,30 @@ async function main() {
     server.state.cacheEnabled = true;
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: false });
     await navigateAndWait(cdp, server.origin + '/', true, { clearCache: false });
-    const warmBoot = await navigateAndWait(cdp, server.origin + '/', true, { clearCache: false });
+    const warmBoot = await navigateAndWait(cdp, server.origin + '/', true, { clearCache: false, quiesceGpu: true });
+    const warmShellBudgetMs = 1500;
+    const warmAppBudgetMs = warmBoot.deferredNoHwGpu ? 3000 : 1500;
     report.warmReload = {
       shellReadyMs: Number(warmBoot.shellReadyMs.toFixed(2)),
       appReadyMs: Number(warmBoot.appReadyMs.toFixed(2)),
-      telemetryReportOnly: true,
+      warmupGpuDrainMs: warmBoot.gpuDrain?.drainedMs ?? 0,
+      shellBudgetMs: warmShellBudgetMs,
+      appBudgetMs: warmAppBudgetMs,
+      telemetryReportOnly: false,
       deferredNoHwGpu: Boolean(warmBoot.deferredNoHwGpu),
       backend: warmBoot.backend,
     };
     console.log(
-      `[telemetry] boot warm-reload: shell=${report.warmReload.shellReadyMs}ms, app=${report.warmReload.appReadyMs}ms`,
+      `[telemetry] boot warm-reload: shell=${report.warmReload.shellReadyMs}ms (<${warmShellBudgetMs}ms), app=${report.warmReload.appReadyMs}ms (<${warmAppBudgetMs}ms), warmupGpuDrain=${report.warmReload.warmupGpuDrainMs}ms`,
     );
     recordCheck(
       'boot/fs01-warm-reload-observed',
-      Number.isFinite(warmBoot.shellReadyMs) && Number.isFinite(warmBoot.appReadyMs),
+      Number.isFinite(warmBoot.shellReadyMs)
+        && warmBoot.shellReadyMs > 0
+        && warmBoot.shellReadyMs < warmShellBudgetMs
+        && Number.isFinite(warmBoot.appReadyMs)
+        && warmBoot.appReadyMs > 0
+        && warmBoot.appReadyMs < warmAppBudgetMs,
       report.warmReload,
     );
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });

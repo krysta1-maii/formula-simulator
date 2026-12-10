@@ -19,6 +19,7 @@ import type {
   EpisodeSolveRequest,
 } from './episode-bundle';
 import { ProtocolException, asProtocolException } from './errors';
+import { WorkerSessionLifecycle, type WorkerLifecycleState } from './worker-lifecycle';
 import type { FeasibilityEvalRequest, FeasibilityReportV1 } from './feasibility';
 import { F64_BYTES } from './frame-layout';
 import {
@@ -137,11 +138,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   private seq = 0;
   private workerSeq = 0;
   private requestCounter = 0;
-  private ready = false;
-  private initializing = false;
-  private disposed = false;
-  private disposing = false;
-  private disposePromise: Promise<void> | null = null;
+  private readonly lifecycle = new WorkerSessionLifecycle('Physics backend');
   private activeSweepRunId: string | null = null;
 
   constructor(worker: WorkerEndpoint, options: PhysicsWorkerClientOptions = {}) {
@@ -162,18 +159,22 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   }
 
   get isReady(): boolean {
-    return this.ready && !this.disposed && !this.disposing;
+    return this.lifecycle.isReady;
+  }
+
+  get lifecycleState(): WorkerLifecycleState {
+    return this.lifecycle.state;
   }
 
   async init(options: PhysicsInit): Promise<BackendReady> {
-    if (this.disposed || this.disposing) {
-      throw new ProtocolException('E_DISPOSED', 'Physics backend is disposed');
+    this.lifecycle.beginInit();
+    let validated: WorkerInitPayload;
+    try {
+      validated = validatePhysicsInit(options);
+    } catch (error) {
+      this.lifecycle.resetToIdle();
+      throw error;
     }
-    if (this.initializing || this.ready) {
-      throw new ProtocolException('E_BUSY', 'Physics backend is already initialized');
-    }
-    const validated: WorkerInitPayload = validatePhysicsInit(options);
-    this.initializing = true;
     this.sessionId = validated.sessionId;
     this.epoch = validated.epoch;
     const transfer: Transferable[] = validated.transport?.mode === 'transferable'
@@ -189,7 +190,9 @@ export class PhysicsWorkerClient implements PhysicsBackend {
         sessionId: this.sessionId,
         requestId: null,
       });
-      this.initializing = false;
+      if (this.lifecycle.isInitializing) {
+        this.lifecycle.resetToIdle();
+      }
       if (protocolError.fatal) this.fault(protocolError);
       throw protocolError;
     }
@@ -307,40 +310,30 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   }
 
   request<T>(type: ClientRequestType, payload: unknown, options: ClientRequestOptions = {}): Promise<T> {
-    if (this.disposed || this.disposing) {
-      return Promise.reject(new ProtocolException('E_DISPOSED', 'Physics backend is disposed'));
-    }
-    if (!this.ready) {
-      return Promise.reject(new ProtocolException('E_NOT_READY', 'Physics backend is not initialized'));
-    }
     return this.sendRequest<T>(type, payload, options);
   }
 
   dispose(): Promise<void> {
-    if (this.disposePromise) return this.disposePromise;
-    if (this.disposed) return Promise.resolve();
-    if (!this.sessionId || (!this.ready && !this.initializing)) {
-      this.finalize();
-      return Promise.resolve();
+    if (!this.sessionId || !this.lifecycle.isActive) {
+      return this.lifecycle.beginDispose(null, () => this.finalizeResources());
     }
-    this.disposing = true;
-    for (const [requestId, pending] of this.pending) {
-      if (pending.type !== 'dispose') {
-        this.pending.delete(requestId);
-        this.clearTimeout(pending);
-        this.cleanupRequestIndices(pending);
-        pending.reject(new ProtocolException('E_DISPOSED', 'Physics backend is disposing'));
-      }
-    }
-    const request = this.sendRequest<null>('dispose', null, {
-      timeoutMs: this.options.disposeTimeoutMs ?? 5000,
-      allowNotReady: true,
-    }).then(
-      () => undefined,
-      () => undefined,
-    ).finally(() => this.finalize());
-    this.disposePromise = request;
-    return request;
+    return this.lifecycle.beginDispose(
+      () => {
+        for (const [requestId, pending] of this.pending) {
+          if (pending.type !== 'dispose') {
+            this.pending.delete(requestId);
+            this.clearTimeout(pending);
+            this.cleanupRequestIndices(pending);
+            pending.reject(new ProtocolException('E_DISPOSED', 'Physics backend is disposing'));
+          }
+        }
+        return this.sendRequest<null>('dispose', null, {
+          timeoutMs: this.options.disposeTimeoutMs ?? 5000,
+          allowDisposing: true,
+        }).then(() => undefined);
+      },
+      () => this.finalizeResources(),
+    );
   }
 
   private sendRequest<T>(
@@ -352,16 +345,16 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       sweepSink?: SweepEventSink;
       episodeSink?: EpisodeEventSink;
       allowNotReady?: boolean;
+      allowDisposing?: boolean;
     } = {},
   ): Promise<T> {
-    if (this.disposed) {
-      return Promise.reject(new ProtocolException('E_DISPOSED', 'Physics backend is disposed'));
-    }
-    if ((!this.ready || this.disposing) && !internal.allowNotReady) {
-      return Promise.reject(new ProtocolException(
-        this.disposing ? 'E_DISPOSED' : 'E_NOT_READY',
-        this.disposing ? 'Physics backend is disposing' : 'Physics backend is not initialized',
-      ));
+    try {
+      this.lifecycle.assertCanSend({
+        ...(internal.allowNotReady !== undefined ? { allowNotReady: internal.allowNotReady } : {}),
+        ...(internal.allowDisposing !== undefined ? { allowDisposing: internal.allowDisposing } : {}),
+      });
+    } catch (error) {
+      return Promise.reject(error);
     }
     if (!this.sessionId) {
       return Promise.reject(new ProtocolException('E_NOT_READY', 'Missing physics session'));
@@ -436,7 +429,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   }
 
   private onMessage(value: unknown): void {
-    if (this.disposed) return;
+    if (this.lifecycle.isDisposed) return;
     try {
       if (typeof value === 'object' && value !== null) {
         const candidate = value as { sessionId?: unknown; epoch?: unknown };
@@ -461,12 +454,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
       if (!RESPONSE_TYPES.has(message.type)) {
         throw new ProtocolException('E_BAD_MESSAGE', 'Unknown Worker response type', { fatal: true });
       }
-      if (this.disposing) {
-        if (message.type === 'disposed') {
-          this.onRequestResponse(message);
-        } else if (message.type === 'error') {
-          this.onError(message);
-        }
+      if (!this.lifecycle.allowsIncomingMessage(message.type)) {
         return;
       }
       switch (message.type) {
@@ -561,8 +549,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
           sessionId: this.sessionId ?? '',
           epoch: this.epoch,
         });
-        this.ready = true;
-        this.initializing = false;
+        this.lifecycle.markReady();
         break;
       case 'feasibilityResult':
         if (pending.type !== 'evaluateFeasibility') {
@@ -788,7 +775,7 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   }
 
   private fault(error: ProtocolException): void {
-    if (this.disposed) return;
+    if (this.lifecycle.isDisposed) return;
     for (const pending of this.pending.values()) {
       this.clearTimeout(pending);
       pending.reject(error);
@@ -803,11 +790,10 @@ export class PhysicsWorkerClient implements PhysicsBackend {
   }
 
   private finalize(): void {
-    if (this.disposed) return;
-    this.disposed = true;
-    this.disposing = false;
-    this.ready = false;
-    this.initializing = false;
+    this.lifecycle.markDisposed(() => this.finalizeResources());
+  }
+
+  private finalizeResources(): void {
     for (const pending of this.pending.values()) {
       this.clearTimeout(pending);
       pending.reject(new ProtocolException('E_DISPOSED', 'Physics backend is disposed'));

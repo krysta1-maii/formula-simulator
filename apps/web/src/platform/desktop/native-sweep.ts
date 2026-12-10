@@ -11,7 +11,7 @@ import {
   type SweepResult,
   type SweepTrimCell,
 } from '@fs01/protocol';
-import { TauriBinaryChannel, tauriInvoke, mapDesktopError } from './tauri-ipc';
+import { TauriBinaryChannel, getDesktopSessionToken, tauriInvoke, mapDesktopError } from './tauri-ipc';
 import { saveNativeSweepParquet, type FileSaveResponse } from './file-dialogs';
 
 export const SWEEP_FRAME_CELL_BATCH = 0x01;
@@ -419,6 +419,7 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
       void tauriInvoke('fs01_sweep_start', {
         request,
         onEvent: channel,
+        sessionToken: getDesktopSessionToken(),
       }).catch((err) => {
         finish(() => reject(mapDesktopError(err)));
       });
@@ -434,7 +435,10 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
     if (!runId) return;
     const targetToken = this.currentRunId === runId ? this.activeRunToken : null;
     const pending = targetToken ? this.activePromise : null;
-    await tauriInvoke<boolean>('fs01_sweep_cancel', { runId }).catch(() => false);
+    await tauriInvoke<boolean>('fs01_sweep_cancel', {
+      runId,
+      sessionToken: getDesktopSessionToken(),
+    }).catch(() => false);
     if (!targetToken || !pending || this.activeRunToken !== targetToken) {
       return;
     }
@@ -493,7 +497,10 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
       this.activeRunToken = null;
     }
     if (run) {
-      await tauriInvoke<boolean>('fs01_sweep_cancel', { runId: run }).catch(() => false);
+      await tauriInvoke<boolean>('fs01_sweep_cancel', {
+        runId: run,
+        sessionToken: getDesktopSessionToken(),
+      }).catch(() => false);
     }
   }
 }

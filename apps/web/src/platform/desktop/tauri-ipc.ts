@@ -99,6 +99,7 @@ function withInvokeTimeout<T>(
         new ProtocolException(
           'E_INTERNAL',
           `Tauri IPC command ${cmd} timed out after ${timeoutMs}ms`,
+          { details: { timedOut: true, command: cmd, timeoutMs } },
         ),
       );
     }, timeoutMs);
@@ -331,7 +332,29 @@ export async function finishDesktopSmoke(report: unknown, exitCode = 0): Promise
   });
 }
 
+let desktopSessionTokenCounter = 0;
+let activeDesktopSessionToken: string | null = null;
+
+function createDesktopSessionToken(): string {
+  if (typeof crypto !== 'undefined' && typeof crypto.randomUUID === 'function') {
+    return `fs01-desktop-${crypto.randomUUID()}`;
+  }
+  return `fs01-desktop-${Date.now().toString(36)}-${(++desktopSessionTokenCounter).toString(36)}`;
+}
+
+export function getDesktopSessionToken(): string {
+  if (!activeDesktopSessionToken) {
+    activeDesktopSessionToken = createDesktopSessionToken();
+  }
+  return activeDesktopSessionToken;
+}
+
+export function resetDesktopSessionTokenForTests(): void {
+  activeDesktopSessionToken = null;
+}
+
 registerRuntimeDesktopHostBridge({
   isDesktopHost: () => getTauriInternals() !== null,
+  getSessionToken: () => getDesktopSessionToken(),
   invoke: (cmd, args, options) => tauriInvoke(cmd, args, options),
 });

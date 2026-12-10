@@ -3,6 +3,7 @@ import {
   PROTOCOL_ERROR_CODES,
   ProtocolException,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  WorkerSessionLifecycle,
   asProtocolException,
   type BoundaryConditionV1,
   type EpisodeTerminationKind,
@@ -12,6 +13,7 @@ import {
   type ProtocolErrorCode,
   type StepHz,
   type TelemetrySampleStride,
+  type WorkerLifecycleState,
 } from '@fs01/protocol';
 import {
   getRuntimeDesktopHostBridge,
@@ -26,6 +28,7 @@ import {
 
 const DEFAULT_WORKER_COMPARE_TIMEOUT_MS = 30_000;
 let presetCompareRequestSeq = 0;
+let presetCompareDesktopSeq = 0;
 
 function toCompareProtocolException(
   error: unknown,
@@ -81,6 +84,7 @@ export interface PresetCompareWorkerClientOptions {
 }
 
 export interface PresetCompareWorkerClient {
+  readonly lifecycleState: WorkerLifecycleState;
   run(request: PresetCompareRequest, timeoutMs?: number): Promise<PresetCompareResult>;
   dispose(): void;
 }
@@ -139,12 +143,20 @@ export interface PresetCompareResult {
   items: PresetCompareItemResult[];
 }
 
+export interface PresetCompareDesktopOptions {
+  readonly timeoutMs?: number;
+  readonly runId?: string;
+  readonly signal?: AbortSignal;
+}
+
 export interface PresetCompareOptions {
   preferBackend?: 'auto' | 'tauri' | 'worker' | 'wasm';
   bindings?: WasmBindings;
   worker?: PresetCompareWorkerLike;
   workerFactory?: () => PresetCompareWorkerLike;
   timeoutMs?: number;
+  runId?: string;
+  signal?: AbortSignal;
 }
 
 export function isTauriDesktopRuntime(): boolean {
@@ -281,10 +293,9 @@ export function createPresetCompareWorkerClient(
 ): PresetCompareWorkerClient {
   const defaultTimeoutMs = options.timeoutMs ?? DEFAULT_WORKER_COMPARE_TIMEOUT_MS;
   const externalWorker = options.worker ?? null;
+  const lifecycle = new WorkerSessionLifecycle('Preset compare worker client');
   let worker: PresetCompareWorkerLike | null = null;
   let ownsWorker = false;
-  let disposed = false;
-  let moduleSettled = false;
   let queuedMessages: unknown[] | null = null;
   const pending = new Map<string, PendingCompareEntry>();
 
@@ -352,6 +363,7 @@ export function createPresetCompareWorkerClient(
     const err = new ProtocolException('E_INTERNAL', message, { cause: errEvent?.error ?? errEvent });
     if (ownsWorker) {
       teardownWorker(true);
+      lifecycle.resetToIdle();
     }
     failAllPending(err);
     if (!attachedViaEvents && prevOnError) {
@@ -363,6 +375,7 @@ export function createPresetCompareWorkerClient(
     const err = new ProtocolException('E_BAD_MESSAGE', 'Physics worker preset comparison message deserialization failed');
     if (ownsWorker) {
       teardownWorker(true);
+      lifecycle.resetToIdle();
     }
     failAllPending(err);
     if (!attachedViaEvents && prevOnMessageError) {
@@ -390,7 +403,6 @@ export function createPresetCompareWorkerClient(
     const current = worker;
     worker = null;
     queuedMessages = null;
-    moduleSettled = false;
     if (!current) return;
     detachListeners(current);
     if (terminateOwned && ownsWorker) {
@@ -438,15 +450,17 @@ export function createPresetCompareWorkerClient(
     }
 
     if (shouldPrecompile) {
-      moduleSettled = false;
+      if (lifecycle.isIdle) {
+        lifecycle.beginInit();
+      }
       queuedMessages = [];
       void compileProductionWasmModule().then(
         (module) => {
-          moduleSettled = true;
-          if (disposed || worker !== target) {
+          if (lifecycle.isClosed || worker !== target) {
             queuedMessages = null;
             return;
           }
+          lifecycle.markReady();
           try {
             target.postMessage({ __fs01WasmModule: module });
           } catch {
@@ -460,10 +474,10 @@ export function createPresetCompareWorkerClient(
           }
         },
         () => {
-          moduleSettled = true;
           const pendingMsgs = queuedMessages;
           queuedMessages = null;
-          if (pendingMsgs && !disposed && worker === target) {
+          if (pendingMsgs && !lifecycle.isClosed && worker === target) {
+            lifecycle.markReady();
             for (const msg of pendingMsgs) {
               target.postMessage(msg);
             }
@@ -471,7 +485,7 @@ export function createPresetCompareWorkerClient(
         },
       );
     } else {
-      moduleSettled = true;
+      lifecycle.markReady();
       queuedMessages = null;
     }
 
@@ -479,9 +493,15 @@ export function createPresetCompareWorkerClient(
   };
 
   return {
+    get lifecycleState(): WorkerLifecycleState {
+      return lifecycle.state;
+    },
+
     run(request: PresetCompareRequest, timeoutMs = defaultTimeoutMs): Promise<PresetCompareResult> {
-      if (disposed) {
-        return Promise.reject(new ProtocolException('E_DISPOSED', 'Preset compare worker client is disposed'));
+      try {
+        lifecycle.assertCanSend({ allowNotReady: true });
+      } catch (error) {
+        return Promise.reject(error);
       }
       let target: PresetCompareWorkerLike;
       let requestJson: string;
@@ -503,7 +523,7 @@ export function createPresetCompareWorkerClient(
         pending.set(id, { resolve, reject, timer });
         const payload = { __fs01PresetCompareId: id, requestJson };
         try {
-          if (!moduleSettled && queuedMessages) {
+          if (lifecycle.isInitializing && queuedMessages) {
             queuedMessages.push(payload);
           } else {
             target.postMessage(payload);
@@ -516,10 +536,10 @@ export function createPresetCompareWorkerClient(
     },
 
     dispose(): void {
-      if (disposed) return;
-      disposed = true;
-      failAllPending(new ProtocolException('E_DISPOSED', 'Preset compare worker client was disposed'));
-      teardownWorker(true);
+      void lifecycle.beginDispose(null, () => {
+        failAllPending(new ProtocolException('E_DISPOSED', 'Preset compare worker client was disposed'));
+        teardownWorker(true);
+      });
     },
   };
 }
@@ -567,23 +587,85 @@ export async function runPresetComparisonWasm(
   }
 }
 
+export async function cancelPresetComparisonDesktop(runId: string): Promise<boolean> {
+  const trimmed = typeof runId === 'string' ? runId.trim() : '';
+  if (!trimmed) {
+    throw new ProtocolException('E_BAD_MESSAGE', 'runId must be a non-empty string');
+  }
+  const bridge = getRuntimeDesktopHostBridge();
+  if (!bridge || !bridge.isDesktopHost()) {
+    throw new ProtocolException('E_UNSUPPORTED', 'Tauri desktop IPC is unavailable');
+  }
+  const sessionToken = bridge.getSessionToken?.();
+  try {
+    const cancelled = await bridge.invoke<boolean>('fs01_cancel_preset_comparison', {
+      runId: trimmed,
+      ...(sessionToken ? { sessionToken } : {}),
+    });
+    return Boolean(cancelled);
+  } catch (error) {
+    throw toCompareProtocolException(error, 'E_IO');
+  }
+}
+
 export async function runPresetComparisonDesktop(
   request: PresetCompareRequest,
-  timeoutMs?: number,
+  timeoutMsOrOptions?: number | PresetCompareDesktopOptions,
 ): Promise<PresetCompareResult> {
   const bridge = getRuntimeDesktopHostBridge();
   if (!bridge || !bridge.isDesktopHost()) {
     throw new ProtocolException('E_UNSUPPORTED', 'Tauri desktop IPC is unavailable');
   }
+  const desktopOpts: PresetCompareDesktopOptions = typeof timeoutMsOrOptions === 'number'
+    ? { timeoutMs: timeoutMsOrOptions }
+    : (timeoutMsOrOptions ?? {});
+  const timeoutMs = desktopOpts.timeoutMs;
+  const signal = desktopOpts.signal;
+  if (signal?.aborted) {
+    throw new ProtocolException('E_CANCELLED', 'Preset comparison cancelled');
+  }
+  const trimmedRunId = typeof desktopOpts.runId === 'string' ? desktopOpts.runId.trim() : '';
+  const runId = trimmedRunId.length > 0 ? trimmedRunId : `fs01-cmp-desktop-${++presetCompareDesktopSeq}`;
+  const sessionToken = bridge.getSessionToken?.();
+
+  let cancelSent = false;
+  const triggerHostCancel = (): void => {
+    if (cancelSent) return;
+    cancelSent = true;
+    void cancelPresetComparisonDesktop(runId).catch(() => undefined);
+  };
+  if (signal) {
+    signal.addEventListener('abort', triggerHostCancel, { once: true });
+  }
+
   let raw: unknown;
   try {
     raw = await bridge.invoke(
       'fs01_run_preset_comparison',
-      { requestJson: JSON.stringify(request) },
+      {
+        requestJson: JSON.stringify(request),
+        runId,
+        ...(sessionToken ? { sessionToken } : {}),
+      },
       timeoutMs !== undefined ? { timeoutMs } : undefined,
     );
   } catch (error) {
-    throw toCompareProtocolException(error, 'E_IO');
+    const mapped = toCompareProtocolException(error, 'E_IO');
+    if (signal?.aborted) {
+      triggerHostCancel();
+      throw new ProtocolException('E_CANCELLED', 'Preset comparison cancelled', { cause: error });
+    }
+    if (mapped.details?.timedOut === true) {
+      triggerHostCancel();
+    }
+    throw mapped;
+  } finally {
+    if (signal) {
+      signal.removeEventListener('abort', triggerHostCancel);
+    }
+  }
+  if (signal?.aborted) {
+    throw new ProtocolException('E_CANCELLED', 'Preset comparison cancelled');
   }
   if (raw instanceof ArrayBuffer || raw instanceof Uint8Array) {
     return decodePresetComparisonBinary(raw);
@@ -603,7 +685,11 @@ export async function runPresetComparison(
     prefer === 'tauri'
     || (prefer === 'auto' && !options.bindings && !options.worker && !options.workerFactory && isTauriDesktopRuntime())
   ) {
-    return runPresetComparisonDesktop(request, options.timeoutMs);
+    return runPresetComparisonDesktop(request, {
+      ...(options.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : {}),
+      ...(options.runId !== undefined ? { runId: options.runId } : {}),
+      ...(options.signal !== undefined ? { signal: options.signal } : {}),
+    });
   }
   if (
     prefer === 'worker'

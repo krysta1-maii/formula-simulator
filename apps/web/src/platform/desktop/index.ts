@@ -2,6 +2,7 @@ export {
   TauriBinaryChannel,
   finishDesktopSmoke,
   getDesktopHostInfo,
+  getDesktopSessionToken,
   getTauriInternals,
   hasTauriInternals,
   isTauriDesktop,

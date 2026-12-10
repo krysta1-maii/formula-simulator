@@ -4,6 +4,7 @@ export interface RuntimeDesktopHostInvokeOptions {
 
 export interface RuntimeDesktopHostBridge {
   readonly isDesktopHost: () => boolean;
+  readonly getSessionToken?: () => string;
   readonly invoke: <T = unknown>(
     cmd: string,
     args?: Record<string, unknown>,

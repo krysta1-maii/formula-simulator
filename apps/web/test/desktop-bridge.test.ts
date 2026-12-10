@@ -24,6 +24,7 @@ import {
   decodeSweepFinalResultFrame,
   evaluateFeasibilityTauri,
   exportEpisodeReplayTauri,
+  getDesktopSessionToken,
   isTauriDesktop,
   mapDesktopError,
   openNativeReplayFile,
@@ -32,6 +33,7 @@ import {
   tauriListen,
   type NativeSweepRunner,
 } from '../src/platform/desktop';
+import { resetDesktopSessionTokenForTests } from '../src/platform/desktop/tauri-ipc';
 import { createSweepController } from '../src/domain/sweep/controller';
 
 function installMockTauriInternals() {
@@ -465,6 +467,19 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     });
     expect(decoded.version).toBe(2);
     expect(decoded.episodeEpoch).toBe(7);
+
+    const token = getDesktopSessionToken();
+    expect(token.length).toBeGreaterThan(8);
+    const solveCall = mock.invokeSpy.mock.calls.find(([cmd]) => cmd === 'fs01_solve_episode_bundle');
+    expect((solveCall?.[1] as Record<string, unknown>)?.sessionToken).toBe(token);
+    const cancelCall = mock.invokeSpy.mock.calls.find(([cmd]) => cmd === 'fs01_cancel_episode_bundle');
+    expect((cancelCall?.[1] as Record<string, unknown>)?.sessionToken).toBe(token);
+    const decodeCall = mock.invokeSpy.mock.calls.find(([cmd]) => cmd === 'fs01_decode_episode_replay');
+    expect(((decodeCall?.[2] as { headers?: Record<string, string> })?.headers ?? {})['x-fs01-session-token']).toBe(token);
+
+    resetDesktopSessionTokenForTests();
+    const rotated = getDesktopSessionToken();
+    expect(rotated).not.toBe(token);
   });
 
   it('TauriNativeSweepRunner streams cell batches and resolves final v2 result over binary channel', async () => {

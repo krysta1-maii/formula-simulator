@@ -57,8 +57,6 @@ jobs:
           npm run ci:wasm
       - name: Run workspace typecheck, unit tests & production build
         run: npm run ci:r3:unit
-      - name: Run @fs01/asset-pipeline unit tests on Node 24
-        run: pnpm --dir packages/asset-pipeline test
       - name: Set up stable Chrome
         id: chrome
         uses: browser-actions/setup-chrome@c785b87e244131f27c9f19c1a33e2ead956ab7ce

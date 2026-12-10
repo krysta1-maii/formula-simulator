@@ -35,6 +35,7 @@ import {
   solveEpisodeBundleWasm,
 } from '../src/runtime/episode-client';
 import {
+  cancelPresetComparisonDesktop,
   createPresetCompareWorkerClient,
   runPresetComparisonDesktop,
   runPresetComparisonWasm,
@@ -567,6 +568,84 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
     ]);
   });
 
+  it('DH-P2-09 wires runId, sessionToken, and AbortSignal cancellation for desktop preset comparison', async () => {
+    const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
+    let rejectRun!: (err: unknown) => void;
+    registerRuntimeDesktopHostBridge({
+      isDesktopHost: () => true,
+      getSessionToken: () => 'desktop-sess-42',
+      invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
+        calls.push({ cmd, args });
+        if (cmd === 'fs01_run_preset_comparison') {
+          return new Promise<T>((_resolve, reject) => {
+            rejectRun = reject;
+          });
+        }
+        if (cmd === 'fs01_cancel_preset_comparison') {
+          rejectRun?.(new ProtocolException('E_CANCELLED', 'preset comparison cancelled'));
+          return Promise.resolve(true as unknown as T);
+        }
+        return Promise.resolve(null as unknown as T);
+      },
+    });
+
+    const preAborted = new AbortController();
+    preAborted.abort();
+    await expect(runPresetComparisonDesktop(
+      { presets: [{ id: 'a', label: 'A', input: makePhysicsInput() }] },
+      { runId: 'cmp-preaborted', signal: preAborted.signal },
+    )).rejects.toMatchObject({ code: 'E_CANCELLED' });
+    expect(calls).toHaveLength(0);
+
+    const controller = new AbortController();
+    const pending = runPresetComparisonDesktop(
+      { presets: [{ id: 'a', label: 'A', input: makePhysicsInput() }] },
+      { runId: 'cmp-mid-abort', signal: controller.signal },
+    );
+    controller.abort();
+    await expect(pending).rejects.toMatchObject({ code: 'E_CANCELLED' });
+    expect(calls).toHaveLength(2);
+    expect(calls[0]!.cmd).toBe('fs01_run_preset_comparison');
+    expect(calls[0]!.args).toMatchObject({
+      runId: 'cmp-mid-abort',
+      sessionToken: 'desktop-sess-42',
+    });
+    expect(calls[1]).toEqual({
+      cmd: 'fs01_cancel_preset_comparison',
+      args: {
+        runId: 'cmp-mid-abort',
+        sessionToken: 'desktop-sess-42',
+      },
+    });
+
+    const explicitCancelled = await cancelPresetComparisonDesktop('cmp-explicit');
+    expect(explicitCancelled).toBe(true);
+    expect(calls[2]).toEqual({
+      cmd: 'fs01_cancel_preset_comparison',
+      args: {
+        runId: 'cmp-explicit',
+        sessionToken: 'desktop-sess-42',
+      },
+    });
+    await expect(cancelPresetComparisonDesktop('   ')).rejects.toMatchObject({ code: 'E_BAD_MESSAGE' });
+
+    const timeoutPending = runPresetComparisonDesktop(
+      { presets: [{ id: 'a', label: 'A', input: makePhysicsInput() }] },
+      { runId: 'cmp-timeout', timeoutMs: 1200 },
+    );
+    rejectRun(new ProtocolException('E_INTERNAL', 'host invoke stalled', {
+      details: { timedOut: true, command: 'fs01_run_preset_comparison', timeoutMs: 1200 },
+    }));
+    await expect(timeoutPending).rejects.toMatchObject({ code: 'E_INTERNAL' });
+    expect(calls.at(-1)).toEqual({
+      cmd: 'fs01_cancel_preset_comparison',
+      args: {
+        runId: 'cmp-timeout',
+        sessionToken: 'desktop-sess-42',
+      },
+    });
+  });
+
   it('WR-P2-08 & WR-P2-12 harden setRenderBackend unmount, canvas closure identity, dispose dedup, and runSelfTests locking', async () => {
     expect(workstationComputeFpsCapIntervalMs).toBe(protocolComputeFpsCapIntervalMs);
 
@@ -709,9 +788,9 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
     const cleanupFrictionB = store.oscilloscopeStack.mountFrictionCanvas(makeFakeCanvas());
     const frictionB = oscDebug.getFrictionRenderer();
     expect(frictionB).not.toBeNull();
-    expect(frictionB).not.toBe(frictionA);
+    expect(Object.is(frictionB, frictionA)).toBe(false);
     cleanupFrictionA();
-    expect(oscDebug.getFrictionRenderer()).toBe(frictionB);
+    expect(Object.is(oscDebug.getFrictionRenderer(), frictionB)).toBe(true);
     cleanupFrictionB();
     expect(oscDebug.getFrictionRenderer()).toBeNull();
 
@@ -720,9 +799,9 @@ describe('Stage 3 runtime & workstation remediation (WR-P1-06, WR-P2-07/08/11/12
     const cleanupGgB = store.oscilloscopeStack.mountGgCanvas(makeFakeCanvas());
     const ggB = oscDebug.getGgRenderer();
     expect(ggB).not.toBeNull();
-    expect(ggB).not.toBe(ggA);
+    expect(Object.is(ggB, ggA)).toBe(false);
     cleanupGgA();
-    expect(oscDebug.getGgRenderer()).toBe(ggB);
+    expect(Object.is(oscDebug.getGgRenderer(), ggB)).toBe(true);
     cleanupGgB();
     expect(oscDebug.getGgRenderer()).toBeNull();
 

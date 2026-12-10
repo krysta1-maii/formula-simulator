@@ -724,3 +724,28 @@ export async function probeGpuDiagnostics(cdp, { includeWebGpu = false } = {}) {
     return { webglVendor, webglRenderer, webgpuAdapter };
   })()`);
 }
+
+export async function quiesceGpuQueue(cdp, { settleFrames = 0 } = {}) {
+  const startedAt = performance.now();
+  let captured = false;
+  const syncSurface = async () => {
+    try {
+      await cdp.send('Page.captureScreenshot', { format: 'png', fromSurface: true });
+      captured = true;
+    } catch {}
+  };
+  await syncSurface();
+  const frames = Math.max(0, Math.floor(settleFrames));
+  if (frames > 0) {
+    await cdp.evaluate(`(async () => {
+      for (let i = 0; i < ${frames}; i += 1) {
+        await new Promise((resolve) => requestAnimationFrame(() => resolve()));
+      }
+    })()`).catch(() => {});
+    await syncSurface();
+  }
+  return {
+    drainedMs: Number((performance.now() - startedAt).toFixed(2)),
+    captured,
+  };
+}

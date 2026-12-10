@@ -5,7 +5,7 @@ import { readdir, readFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { launchCdpSession, waitForBootMilestones } from './lib/cdp.mjs';
+import { launchCdpSession, quiesceGpuQueue, waitForBootMilestones } from './lib/cdp.mjs';
 import { browserGate, createWatchdog, getChromeCliVersion, sleep } from './lib/chrome.mjs';
 import { assert, createGateRecorder, errorInfo, finalizeGateReport } from './lib/gate-report.mjs';
 import { allocateFreePort, startStaticServer as startLocalStaticServer } from './lib/static-server.mjs';
@@ -335,6 +335,7 @@ async function runIsolatedOfflineSuite(chromePath) {
     });
     await server.close();
 
+    const preOfflineGpuDrain = await quiesceGpuQueue(cdp, { settleFrames: 2 });
     await cdp.send('Page.reload', { ignoreCache: false });
     const offlineBoot = await waitForAppReady(cdp);
 
@@ -382,6 +383,7 @@ async function runIsolatedOfflineSuite(chromePath) {
       {
         offlineShellReadyMs: Number(offlineBoot.shellReadyMs.toFixed(2)),
         offlineAppReadyMs: Number(offlineBoot.appReadyMs.toFixed(2)),
+        preOfflineGpuDrainMs: preOfflineGpuDrain.drainedMs,
         controlledBySw: offlineDiag.controlledBySw,
         crossOriginIsolated: offlineDiag.crossOriginIsolated,
         sabOk: offlineDiag.sabOk,

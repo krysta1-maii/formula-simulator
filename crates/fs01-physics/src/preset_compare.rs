@@ -1,6 +1,7 @@
 extern crate alloc;
 
 use alloc::{string::String, vec::Vec};
+use core::sync::atomic::{AtomicBool, Ordering};
 use fs01_math::{scalar, Scalar};
 
 #[cfg(feature = "rayon")]
@@ -144,16 +145,30 @@ struct PresetRunState {
 
 impl PresetRunState {
     fn extend_to_aligned_samples(&mut self, target_samples: usize) {
+        let _ = self.extend_to_aligned_samples_cancellable(target_samples, None);
+    }
+
+    fn extend_to_aligned_samples_cancellable(
+        &mut self,
+        target_samples: usize,
+        cancel: Option<&AtomicBool>,
+    ) -> bool {
+        if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+            return false;
+        }
         let capped = target_samples.min(PRESET_COMPARE_MAX_SAMPLES);
         if !self.active
             || self.termination_kind == EpisodeTerminationKind::Diverged
             || self.termination_kind == EpisodeTerminationKind::DepartedCutoff
             || self.sample_count >= capped
         {
-            return;
+            return true;
         }
         let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
         for sample_idx in self.sample_count..capped {
+            if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                return false;
+            }
             let mut diverged = false;
             for _ in 0..self.substeps_per_sample {
                 self.sim.step_into(self.dt, &mut self.eval);
@@ -199,6 +214,7 @@ impl PresetRunState {
                 break;
             }
         }
+        !cancel.is_some_and(|c| c.load(Ordering::Acquire))
     }
 
     fn finish(self) -> PresetCompareItem {
@@ -232,18 +248,35 @@ impl PresetRunState {
 
 fn run_single_preset_state(
     entry: &PresetCompareEntry,
-    boundary_override: Option<BoundaryConditionV1>,
-    excitation_override: Option<&ExcitationFunctionsV1>,
-    duration_override: Option<Scalar>,
+    request: &PresetCompareRequest,
     step_hz: u32,
 ) -> PresetRunState {
+    run_single_preset_state_cancellable(entry, request, step_hz, None, 0, &|_, _| {})
+        .expect("uncancellable preset run")
+}
+
+fn run_single_preset_state_cancellable<F>(
+    entry: &PresetCompareEntry,
+    request: &PresetCompareRequest,
+    step_hz: u32,
+    cancel: Option<&AtomicBool>,
+    preset_idx: usize,
+    on_sample: &F,
+) -> Option<PresetRunState>
+where
+    F: Fn(usize, usize),
+{
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
     let mut input = entry.input.clone();
-    if let Some(b) = boundary_override {
+    if let Some(b) = request.boundary {
         input.boundary = b;
     }
-    if let Some(exc) = excitation_override {
+    if let Some(exc) = request.excitation.as_ref() {
         input.excitation = Some(exc.clone());
     }
+    let duration_override = request.duration_s;
     let active = has_active_excitation(input.excitation.as_ref());
     let mut sim = Sim::new(input);
     let dt = 1.0 / f64::from(step_hz);
@@ -326,6 +359,9 @@ fn run_single_preset_state(
                     && termination_kind != EpisodeTerminationKind::DepartedCutoff)
             {
                 for sample_idx in 1..max_samples {
+                    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+                        return None;
+                    }
                     let mut diverged = false;
                     for _ in 0..substeps_per_sample {
                         sim.step_into(dt, &mut eval);
@@ -348,6 +384,7 @@ fn run_single_preset_state(
                     write_telemetry_sample_into(&sim, &eval, (sample_idx + 1) as u64, 0, &mut rec);
                     words.extend_from_slice(&rec);
                     sample_count += 1;
+                    on_sample(preset_idx, sample_count);
 
                     if sim.state.position.x.is_finite() && sim.state.position.z.is_finite() {
                         traj_dist += scalar::js_hypot2(
@@ -377,7 +414,11 @@ fn run_single_preset_state(
         }
     }
 
-    PresetRunState {
+    if cancel.is_some_and(|c| c.load(Ordering::Acquire)) {
+        return None;
+    }
+
+    Some(PresetRunState {
         id: entry.id.clone(),
         label: entry.label.clone(),
         sim,
@@ -397,7 +438,7 @@ fn run_single_preset_state(
         map_distance,
         dt,
         substeps_per_sample,
-    }
+    })
 }
 
 pub fn run_preset_comparison(
@@ -407,15 +448,7 @@ pub fn run_preset_comparison(
     let mut states: Vec<PresetRunState> = request
         .presets
         .iter()
-        .map(|entry| {
-            run_single_preset_state(
-                entry,
-                request.boundary,
-                request.excitation.as_ref(),
-                request.duration_s,
-                step_hz,
-            )
-        })
+        .map(|entry| run_single_preset_state(entry, request, step_hz))
         .collect();
     if request.duration_s.is_none() && states.len() >= 2 {
         let max_samples = states
@@ -443,20 +476,57 @@ pub fn run_preset_comparison(
 pub fn run_preset_comparison_parallel(
     request: &PresetCompareRequest,
 ) -> Result<PresetCompareResult, PresetCompareError> {
+    let never = AtomicBool::new(false);
+    run_preset_comparison_parallel_cancellable(request, &never)?
+        .ok_or_else(|| PresetCompareError::bad_config("preset comparison unexpectedly cancelled"))
+}
+
+#[cfg(feature = "rayon")]
+pub fn run_preset_comparison_parallel_cancellable(
+    request: &PresetCompareRequest,
+    cancel: &AtomicBool,
+) -> Result<Option<PresetCompareResult>, PresetCompareError> {
+    run_preset_comparison_parallel_cancellable_with_hook(request, cancel, |_, _| {})
+}
+
+#[cfg(feature = "rayon")]
+pub fn run_preset_comparison_parallel_cancellable_with_hook<F>(
+    request: &PresetCompareRequest,
+    cancel: &AtomicBool,
+    on_sample: F,
+) -> Result<Option<PresetCompareResult>, PresetCompareError>
+where
+    F: Fn(usize, usize) + Sync,
+{
     let step_hz = validate_request(request)?;
-    let mut states: Vec<PresetRunState> = request
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
+    let maybe_states: Vec<Option<PresetRunState>> = request
         .presets
         .par_iter()
-        .map(|entry| {
-            run_single_preset_state(
+        .enumerate()
+        .map(|(preset_idx, entry)| {
+            run_single_preset_state_cancellable(
                 entry,
-                request.boundary,
-                request.excitation.as_ref(),
-                request.duration_s,
+                request,
                 step_hz,
+                Some(cancel),
+                preset_idx,
+                &on_sample,
             )
         })
         .collect();
+    let mut states = Vec::with_capacity(request.presets.len());
+    for opt in maybe_states {
+        let Some(state) = opt else {
+            return Ok(None);
+        };
+        states.push(state);
+    }
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
     if request.duration_s.is_none() && states.len() >= 2 {
         let max_samples = states
             .iter()
@@ -466,17 +536,20 @@ pub fn run_preset_comparison_parallel(
             .unwrap_or(0);
         if max_samples > 1 {
             states.par_iter_mut().for_each(|s| {
-                s.extend_to_aligned_samples(max_samples);
+                let _ = s.extend_to_aligned_samples_cancellable(max_samples, Some(cancel));
             });
         }
     }
+    if cancel.load(Ordering::Acquire) {
+        return Ok(None);
+    }
     let items = states.into_iter().map(PresetRunState::finish).collect();
-    Ok(PresetCompareResult {
+    Ok(Some(PresetCompareResult {
         stride: TELEMETRY_SAMPLE_SCALAR_COUNT,
         sample_hz: 100,
         step_hz,
         items,
-    })
+    }))
 }
 
 #[cfg(feature = "wire")]
@@ -769,5 +842,75 @@ mod tests {
                 "expected rejection for {bad}"
             );
         }
+    }
+
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn preset_comparison_parallel_cancellable_aborts_mid_solve() {
+        use core::sync::atomic::AtomicUsize;
+
+        let bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.1, y: 0.0 },
+                CurveKeyframeV1 { x: 2.0, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(20.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let exc = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 4.0,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump),
+                ],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        };
+        let req = PresetCompareRequest {
+            presets: vec![
+                PresetCompareEntry {
+                    id: "p1".to_string(),
+                    label: "P1".to_string(),
+                    input: PhysicsInputV1::default(),
+                },
+                PresetCompareEntry {
+                    id: "p2".to_string(),
+                    label: "P2".to_string(),
+                    input: PhysicsInputV1::default(),
+                },
+            ],
+            boundary: Some(BoundaryConditionV1::default()),
+            excitation: Some(exc),
+            duration_s: Some(4.0),
+            step_hz: 500,
+            seed: 0,
+        };
+        let cancel = AtomicBool::new(false);
+        let samples_seen = AtomicUsize::new(0);
+        let res = run_preset_comparison_parallel_cancellable_with_hook(
+            &req,
+            &cancel,
+            |_preset_idx, _sample_count| {
+                if samples_seen.fetch_add(1, Ordering::AcqRel) >= 4 {
+                    cancel.store(true, Ordering::Release);
+                }
+            },
+        )
+        .unwrap();
+        assert!(res.is_none());
+        assert!(samples_seen.load(Ordering::Acquire) < 200);
     }
 }

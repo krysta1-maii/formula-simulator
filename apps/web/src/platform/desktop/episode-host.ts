@@ -20,7 +20,7 @@ import {
   type FeasibilityReportV1,
   type ReplayExportResult,
 } from '@fs01/protocol';
-import { tauriInvoke, tauriInvokeRaw } from './tauri-ipc';
+import { getDesktopSessionToken, tauriInvoke, tauriInvokeRaw } from './tauri-ipc';
 
 function decodeRawBinaryResponse(raw: unknown, cmd: string): ArrayBuffer {
   if (raw instanceof ArrayBuffer) {
@@ -43,7 +43,10 @@ export async function solveEpisodeBundleTauri(
   const validated = validateEpisodeSolveRequest(request);
   const raw = await tauriInvoke<ArrayBuffer | Uint8Array | number[]>(
     'fs01_solve_episode_bundle',
-    { requestJson: JSON.stringify(validated) },
+    {
+      requestJson: JSON.stringify(validated),
+      sessionToken: getDesktopSessionToken(),
+    },
   );
   return decodeEpisodeBundle(decodeRawBinaryResponse(raw, 'fs01_solve_episode_bundle'));
 }
@@ -52,7 +55,10 @@ export async function cancelEpisodeBundleTauri(episodeEpoch: number): Promise<bo
   if (!Number.isSafeInteger(episodeEpoch) || episodeEpoch < 0) {
     throw new ProtocolException('E_BAD_MESSAGE', 'episodeEpoch must be a non-negative safe integer');
   }
-  return tauriInvoke<boolean>('fs01_cancel_episode_bundle', { episodeEpoch });
+  return tauriInvoke<boolean>('fs01_cancel_episode_bundle', {
+    episodeEpoch,
+    sessionToken: getDesktopSessionToken(),
+  });
 }
 
 export async function evaluateFeasibilityTauri(
@@ -126,6 +132,7 @@ export async function decodeEpisodeReplayTauri(
   const rawBytes = await decodeReplayContainerBytes(validated.data);
   const headers: Record<string, string> = {
     'x-fs01-episode-epoch': String(validated.episodeEpoch),
+    'x-fs01-session-token': getDesktopSessionToken(),
   };
   const label = validated.fileName?.trim();
   if (label) {

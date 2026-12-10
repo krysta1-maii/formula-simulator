@@ -110,13 +110,36 @@ impl RetainedSweepStore {
 }
 
 impl SweepHostState {
+    fn prune_stale_tokens(
+        tokens: &mut HashMap<String, (u64, CancellationToken)>,
+        current_gen: u64,
+    ) {
+        tokens.retain(|_, (gen_id, token)| {
+            if *gen_id != current_gen {
+                token.cancel();
+                false
+            } else {
+                true
+            }
+        });
+    }
+
     pub fn begin_sweep(&self, run_id: &str) -> Result<SweepBeginOutcome<'_>, DesktopError> {
-        match self.registry.begin_task(run_id.to_owned(), None) {
+        self.begin_sweep_for_session(run_id, None)
+    }
+
+    pub fn begin_sweep_for_session(
+        &self,
+        run_id: &str,
+        session_token: Option<&str>,
+    ) -> Result<SweepBeginOutcome<'_>, DesktopError> {
+        match self.registry.begin_task(run_id.to_owned(), session_token) {
             RegisterTaskOutcome::Acquired(guard) => {
                 let cancel_token = CancellationToken::new();
                 let generation = guard.generation();
                 {
                     let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+                    Self::prune_stale_tokens(&mut tokens, generation);
                     tokens.insert(run_id.to_owned(), (generation, cancel_token.clone()));
                 }
                 if guard.is_cancelled() {
@@ -137,10 +160,18 @@ impl SweepHostState {
     }
 
     pub fn cancel(&self, run_id: &str) -> bool {
-        let was_active = self.registry.cancel_task(run_id.to_owned(), None);
-        let tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some((_, token)) = tokens.get(run_id) {
-            token.cancel();
+        self.cancel_for_session(run_id, None)
+    }
+
+    pub fn cancel_for_session(&self, run_id: &str, session_token: Option<&str>) -> bool {
+        let was_active = self.registry.cancel_task(run_id.to_owned(), session_token);
+        let current_gen = self.registry.generation();
+        let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
+        Self::prune_stale_tokens(&mut tokens, current_gen);
+        if was_active {
+            if let Some((_, token)) = tokens.get(run_id) {
+                token.cancel();
+            }
         }
         was_active
     }
@@ -548,6 +579,7 @@ pub fn parse_sweep_request_value(
 pub fn fs01_sweep_start(
     request: serde_json::Value,
     on_event: Channel<InvokeResponseBody>,
+    session_token: Option<String>,
     state: State<'_, Arc<SweepHostState>>,
 ) -> Result<SweepStartAck, DesktopError> {
     let request = parse_sweep_request_value(&request)?;
@@ -567,7 +599,7 @@ pub fn fs01_sweep_start(
     let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), DesktopError>>(1);
     let state_clone = Arc::clone(state.inner());
     tauri::async_runtime::spawn_blocking(move || {
-        let task_guard = match state_clone.begin_sweep(&run_id) {
+        let task_guard = match state_clone.begin_sweep_for_session(&run_id, session_token.as_deref()) {
             Ok(SweepBeginOutcome::Acquired(guard)) => {
                 let _ = ready_tx.send(Ok(()));
                 guard
@@ -640,8 +672,12 @@ pub fn fs01_sweep_start(
 }
 
 #[tauri::command]
-pub fn fs01_sweep_cancel(run_id: String, state: State<'_, Arc<SweepHostState>>) -> bool {
-    state.cancel(&run_id)
+pub fn fs01_sweep_cancel(
+    run_id: String,
+    session_token: Option<String>,
+    state: State<'_, Arc<SweepHostState>>,
+) -> bool {
+    state.cancel_for_session(&run_id, session_token.as_deref())
 }
 
 #[tauri::command]
@@ -1093,5 +1129,34 @@ mod tests {
             parse_sweep_request_value(&bad_curve).unwrap_err().code,
             "E_SWEEP_INVALID"
         );
+    }
+
+    #[test]
+    fn cancel_for_session_ignores_retired_session_token_with_same_run_id() {
+        let state = SweepHostState::default();
+        let guard_a = match state
+            .begin_sweep_for_session("shared-run", Some("sess-a"))
+            .expect("sess-a begin")
+        {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+        };
+        let guard_b = match state
+            .begin_sweep_for_session("shared-run", Some("sess-b"))
+            .expect("sess-b rotate")
+        {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+        };
+        assert!(guard_a.is_cancelled());
+        assert!(!guard_b.is_cancelled());
+
+        assert!(!state.cancel_for_session("shared-run", Some("sess-a")));
+        assert!(!guard_b.is_cancelled());
+        assert!(!guard_b.cancel_token().is_cancelled());
+
+        assert!(state.cancel_for_session("shared-run", Some("sess-b")));
+        assert!(guard_b.is_cancelled());
+        assert!(guard_b.cancel_token().is_cancelled());
     }
 }

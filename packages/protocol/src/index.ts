@@ -20,5 +20,6 @@ export * from './frame-view';
 export * from './shared';
 export * from './transferable';
 export * from './telemetry-ring';
+export * from './worker-lifecycle';
 export * from './worker-client';
 export * from './replay-codec';
