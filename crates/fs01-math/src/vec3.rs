@@ -45,15 +45,35 @@ impl Vec3 {
     }
     #[inline]
     pub fn length(self) -> Scalar {
-        scalar::sqrt(self.x * self.x + self.y * self.y + self.z * self.z)
+        scalar::js_hypot3(self.x, self.y, self.z)
     }
     #[inline]
     pub fn normalized(self) -> Self {
-        let length = self.length();
-        if length == 0.0 {
+        if !self.is_finite() {
+            return Self::new(Scalar::NAN, Scalar::NAN, Scalar::NAN);
+        }
+        let ax = self.x.abs();
+        let ay = self.y.abs();
+        let az = self.z.abs();
+        let max = if ax > ay {
+            if ax > az {
+                ax
+            } else {
+                az
+            }
+        } else if ay > az {
+            ay
+        } else {
+            az
+        };
+        if max == 0.0 {
             Self::zero()
         } else {
-            self.scale(1.0 / length)
+            let sx = self.x / max;
+            let sy = self.y / max;
+            let sz = self.z / max;
+            let inv = 1.0 / scalar::sqrt(sx * sx + sy * sy + sz * sz);
+            Self::new(sx * inv, sy * inv, sz * inv)
         }
     }
     #[inline]

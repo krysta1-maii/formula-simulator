@@ -518,20 +518,36 @@ impl PiecewiseCurveV1 {
 
     #[must_use]
     pub fn evaluate(&self, x: Scalar) -> CurveEval {
+        self.evaluate_with_default(x, 0.0)
+    }
+
+    #[must_use]
+    pub fn evaluate_with_default(&self, x: Scalar, outside_default: Scalar) -> CurveEval {
         if !x.is_finite() || self.keyframes.is_empty() {
-            return CurveEval::default();
+            return CurveEval {
+                y: outside_default,
+                dy: 0.0,
+            };
         }
         let clamp_outside = self.clamp_outside.unwrap_or(true);
         let first = self.keyframes[0];
         if self.keyframes.len() == 1 || self.segments.is_empty() {
             return CurveEval {
-                y: if clamp_outside { first.y } else { 0.0 },
+                y: if clamp_outside {
+                    first.y
+                } else {
+                    outside_default
+                },
                 dy: 0.0,
             };
         }
         if x < first.x {
             return CurveEval {
-                y: if clamp_outside { first.y } else { 0.0 },
+                y: if clamp_outside {
+                    first.y
+                } else {
+                    outside_default
+                },
                 dy: 0.0,
             };
         }
@@ -539,7 +555,11 @@ impl PiecewiseCurveV1 {
         let last = self.keyframes[last_idx];
         if x > last.x {
             return CurveEval {
-                y: if clamp_outside { last.y } else { 0.0 },
+                y: if clamp_outside {
+                    last.y
+                } else {
+                    outside_default
+                },
                 dy: 0.0,
             };
         }
@@ -568,7 +588,18 @@ impl PiecewiseCurveV1 {
 
     #[must_use]
     pub fn evaluate_clamped(&self, x: Scalar, min_y: Scalar, max_y: Scalar) -> CurveEval {
-        let raw = self.evaluate(x);
+        self.evaluate_clamped_with_default(x, min_y, max_y, 0.0)
+    }
+
+    #[must_use]
+    pub fn evaluate_clamped_with_default(
+        &self,
+        x: Scalar,
+        min_y: Scalar,
+        max_y: Scalar,
+        outside_default: Scalar,
+    ) -> CurveEval {
+        let raw = self.evaluate_with_default(x, outside_default);
         if raw.y <= min_y {
             CurveEval { y: min_y, dy: 0.0 }
         } else if raw.y >= max_y {
@@ -702,5 +733,42 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn unclamped_outside_domain_uses_channel_neutral_default() {
+        let curve = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 1.0, y: 0.6 },
+                CurveKeyframeV1 { x: 2.0, y: 0.8 },
+            ],
+            segments: vec![CurveSegmentV1::new(CurveSegmentKind::Linear)],
+            clamp_outside: Some(false),
+        };
+        assert_eq!(
+            curve
+                .evaluate_clamped_with_default(0.5, GRIP_SCALE_MIN, GRIP_SCALE_MAX, 1.0)
+                .y,
+            1.0
+        );
+        assert_eq!(
+            curve
+                .evaluate_clamped_with_default(2.5, CL_SCALE_MIN, CL_SCALE_MAX, 1.0)
+                .y,
+            1.0
+        );
+        assert_eq!(
+            curve
+                .evaluate_clamped_with_default(1.5, GRIP_SCALE_MIN, GRIP_SCALE_MAX, 1.0)
+                .y,
+            0.7
+        );
+        assert_eq!(
+            curve
+                .evaluate_clamped_with_default(0.5, ROAD_MM_MIN, ROAD_MM_MAX, 0.0)
+                .y,
+            0.0
+        );
+        assert_eq!(curve.evaluate(0.5).y, 0.0);
     }
 }

@@ -5,14 +5,17 @@ import {
   CORE_FRAME_LAYOUT,
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
+  DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS,
   type FrameLayout,
   F64_BYTES,
   FRAME_ALIGNMENT_BYTES,
   FRAME_EXTENSION_BYTE_LENGTH,
+  FRAME_EXTENSION_FIELDS,
   FRAME_EXTENSION_LAYOUT,
   FRAME_EXTENSION_WORD_COUNT,
   FRAME_PAIR_BYTE_LENGTH,
   FRAME_PAIR_WORD_COUNT,
+  isDegradedNaNAllowedFramePairSlot,
 } from '../src/frame-layout';
 
 function expectContiguous<Name extends string>(layout: FrameLayout<Name>): void {
@@ -90,5 +93,21 @@ describe('frozen f64 frame layout', () => {
     expect(Object.isFrozen(CORE_FRAME_LAYOUT.fields)).toBe(true);
     expect(Object.isFrozen(CORE_FRAME_LAYOUT.offsets)).toBe(true);
     expect(Object.isFrozen(FRAME_EXTENSION_LAYOUT)).toBe(true);
+    expect(Object.isFrozen(DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS)).toBe(true);
+  });
+
+  it('derives degraded-NaN allowed paired-frame slots exclusively from allowDegradedNaN field specs', () => {
+    expect(CORE_FRAME_FIELDS.motion_ratio.allowDegradedNaN).toBe(true);
+    expect(CORE_FRAME_FIELDS.normal_load.allowDegradedNaN).toBe(false);
+    expect(FRAME_EXTENSION_FIELDS.rocker_residual_mm.allowDegradedNaN).toBe(true);
+    expect(FRAME_EXTENSION_FIELDS.cg_world.allowDegradedNaN).toBe(false);
+    expect([...DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS]).toEqual([86, 87, 88, 89, 157, 158, 159, 160]);
+    for (let slot = 0; slot < FRAME_PAIR_WORD_COUNT; slot += 1) {
+      const expected = (slot >= 86 && slot < 90) || (slot >= 157 && slot < 161);
+      expect(isDegradedNaNAllowedFramePairSlot(slot)).toBe(expected);
+    }
+    expect(isDegradedNaNAllowedFramePairSlot(-1)).toBe(false);
+    expect(isDegradedNaNAllowedFramePairSlot(174)).toBe(false);
+    expect(isDegradedNaNAllowedFramePairSlot(Number.NaN)).toBe(false);
   });
 });

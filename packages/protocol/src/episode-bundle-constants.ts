@@ -173,6 +173,7 @@ export function assertTrackGeometrySnapshotFields(value: unknown, path: string):
     assertEpisodeFinite(c.rockerBaseAngleRad, `${cPath}.rockerBaseAngleRad`);
     assertEpisodeFinite(c.rockerGainRadPerM, `${cPath}.rockerGainRadPerM`);
     assertEpisodeFinite(c.staticCamberRad, `${cPath}.staticCamberRad`);
+    assertEpisodeFinite(c.camberShimRad, `${cPath}.camberShimRad`);
     assertEpisodeFinite(c.staticToeRad, `${cPath}.staticToeRad`);
     assertPositiveFinite(c.rodLength, `${cPath}.rodLength`);
     assertPositiveFinite(c.tieRodLength, `${cPath}.tieRodLength`);

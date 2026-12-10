@@ -863,14 +863,85 @@ pub fn compute_maneuver_summary_with_brake_states(
     };
     let mut yaw_delay_ms = 0.0_f64;
     let mut yaw_found = false;
-    let settle_cfg = excitation_duration.filter(|d| d.is_finite()).map(|end_t| {
-        (
-            end_t,
-            scalar::js_max(0.25, peak_heave_mm * 0.1),
-            scalar::js_max(0.03, peak_roll_deg * 0.1),
-        )
-    });
-    let mut last_exceed = settle_cfg.map_or(0.0, |(end_t, _, _)| end_t);
+    struct SettleConfig {
+        end_t: f64,
+        heave_ref: f64,
+        pitch_ref: f64,
+        roll_ref: f64,
+        tol_h: f64,
+        tol_p: f64,
+        tol_r: f64,
+    }
+    let settle_cfg = excitation_duration
+        .filter(|d| d.is_finite())
+        .map(|d| scalar::js_max(0.0, d))
+        .and_then(|end_t| {
+            let tail_start = (0..n).find(|&i| i as f64 * 0.01 >= end_t)?;
+            let tail_len = n - tail_start;
+            let ref_count = tail_len.min(10);
+            let ref_start = n - ref_count;
+            let mut sum_h = 0.0_f64;
+            let mut sum_p = 0.0_f64;
+            let mut sum_r = 0.0_f64;
+            let mut cnt_h = 0_usize;
+            let mut cnt_p = 0_usize;
+            let mut cnt_r = 0_usize;
+            for idx in ref_start..n {
+                let base = idx * TELEMETRY_SAMPLE_SCALAR_COUNT;
+                if packed[base + 5].is_finite() {
+                    sum_h += packed[base + 5];
+                    cnt_h += 1;
+                }
+                if packed[base + 6].is_finite() {
+                    sum_p += packed[base + 6];
+                    cnt_p += 1;
+                }
+                if packed[base + 7].is_finite() {
+                    sum_r += packed[base + 7];
+                    cnt_r += 1;
+                }
+            }
+            let heave_ref = if cnt_h > 0 {
+                sum_h / cnt_h as f64
+            } else {
+                heave0
+            };
+            let pitch_ref = if cnt_p > 0 {
+                sum_p / cnt_p as f64
+            } else {
+                pitch0
+            };
+            let roll_ref = if cnt_r > 0 {
+                sum_r / cnt_r as f64
+            } else {
+                roll0
+            };
+            let mut post_peak_h = 0.0_f64;
+            let mut post_peak_p = 0.0_f64;
+            let mut post_peak_r = 0.0_f64;
+            for idx in tail_start..n {
+                let base = idx * TELEMETRY_SAMPLE_SCALAR_COUNT;
+                if packed[base + 5].is_finite() {
+                    post_peak_h = scalar::js_max(post_peak_h, (packed[base + 5] - heave_ref).abs());
+                }
+                if packed[base + 6].is_finite() {
+                    post_peak_p = scalar::js_max(post_peak_p, (packed[base + 6] - pitch_ref).abs());
+                }
+                if packed[base + 7].is_finite() {
+                    post_peak_r = scalar::js_max(post_peak_r, (packed[base + 7] - roll_ref).abs());
+                }
+            }
+            Some(SettleConfig {
+                end_t,
+                heave_ref,
+                pitch_ref,
+                roll_ref,
+                tol_h: scalar::js_max(0.25, post_peak_h * 0.1),
+                tol_p: scalar::js_max(0.03, post_peak_p * 0.1),
+                tol_r: scalar::js_max(0.03, post_peak_r * 0.1),
+            })
+        });
+    let mut last_exceed = settle_cfg.as_ref().map_or(0.0, |cfg| cfg.end_t);
 
     for (i, chunk) in chunks.enumerate() {
         let Ok(s): Result<&[f64; TELEMETRY_SAMPLE_SCALAR_COUNT], _> = chunk.try_into() else {
@@ -889,9 +960,11 @@ pub fn compute_maneuver_summary_with_brake_states(
                 }
             }
         }
-        if let Some((end_t, tol_h, tol_r)) = settle_cfg {
-            if t_rel >= end_t
-                && ((s[5] - heave0).abs() > tol_h || (s[7] - roll0).abs() > tol_r)
+        if let Some(cfg) = &settle_cfg {
+            if t_rel >= cfg.end_t
+                && ((s[5] - cfg.heave_ref).abs() > cfg.tol_h
+                    || (s[6] - cfg.pitch_ref).abs() > cfg.tol_p
+                    || (s[7] - cfg.roll_ref).abs() > cfg.tol_r)
             {
                 last_exceed = t_rel;
             }
@@ -903,8 +976,9 @@ pub fn compute_maneuver_summary_with_brake_states(
     } else {
         0.0
     };
-    let settle_s =
-        settle_cfg.map_or(0.0, |(end_t, _, _)| scalar::js_max(0.0, last_exceed - end_t));
+    let settle_s = settle_cfg
+        .as_ref()
+        .map_or(0.0, |cfg| scalar::js_max(0.0, last_exceed - cfg.end_t));
     let departure = diagnose_departure(packed);
 
     Some(ManeuverSummary {
@@ -1436,6 +1510,38 @@ mod tests {
             "coasting tail must not change packed summary brake_dist_m: {} vs {}",
             s0.brake_dist_m,
             s1.brake_dist_m
+        );
+    }
+
+    #[test]
+    fn maneuver_summary_settle_s_measures_against_post_excitation_equilibrium() {
+        let mut packed = vec![];
+        for i in 0..200 {
+            let t = i as f64 * 0.01;
+            let mut s = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+            s[1] = t;
+            s[12] = 2000.0;
+            s[13] = 2000.0;
+            s[14] = 2000.0;
+            s[15] = 2000.0;
+            if t < 0.30 {
+                s[5] = -10.0 + (t / 0.30) * 12.0;
+                s[7] = (t / 0.30) * 1.8;
+            } else if t <= 0.70 {
+                let rem = (0.70 - t) / 0.40;
+                s[5] = 2.0 + 3.0 * rem;
+                s[7] = 1.8 + 0.5 * rem;
+            } else {
+                s[5] = 2.0;
+                s[7] = 1.8;
+            }
+            packed.extend_from_slice(&s);
+        }
+        let summary = compute_maneuver_summary(&packed, Some(0.30)).expect("summary");
+        assert!(
+            summary.settle_s > 0.25 && summary.settle_s < 0.50,
+            "expected settling relative to post-excitation equilibrium near 0.36 s, got {}",
+            summary.settle_s
         );
     }
 }

@@ -2,16 +2,16 @@
   "schemaVersion": "fs01.l3_canonical_manifest.v1",
   "blessedVersion": "0.12.0",
   "l1TruthPassed": true,
-  "l1ChecksPassed": 17,
+  "l1ChecksPassed": 20,
   "l2ConsistencyPassed": true,
-  "l2ChecksPassed": 31,
-  "casesSha256": "ecb0fe825070e6102ec17c58ea1aada59b54b93c482f0f784bcb39003aca0701",
+  "l2ChecksPassed": 33,
+  "casesSha256": "e5466b5937e30d070ba3d75f92aa6aa01b6140f8b6712ee37baf34e4e7cf99e6",
   "episodeCases": [
     {
       "id": "level_static",
       "core": true,
-      "fs02Sha256": "50ef878aba45d91da355cc9147f7dda0854d76e5dafd0df66c9e5b3ff5a49445",
-      "fs02ByteLength": 12312,
+      "fs02Sha256": "2c02748cb699ae27a794547047ae2207832eacb2bcc3658bb3b8a56069629877",
+      "fs02ByteLength": 12352,
       "mode": "steady_trim",
       "trackCount": 1,
       "sampleHz": 100,
@@ -24,15 +24,15 @@
           "settlingTimeS": null,
           "totalDurationS": 0.0,
           "keyScalars": {
-            "t0HeaveMm": 5.170863737191667e-10,
-            "t0PitchDeg": 2.620623666825644e-10,
+            "t0HeaveMm": 5.171973960216292e-10,
+            "t0PitchDeg": 2.620657921512688e-10,
             "t0RollDeg": -0.0,
-            "t0SumNormalN": 7825.706700000143,
+            "t0SumNormalN": 7825.706699999879,
             "tEndSpeedKph": 0.0,
             "peakLatG": 0.0,
             "peakLongG": 0.0,
             "peakRollDeg": 0.0,
-            "peakPitchDeg": 2.620623666825644e-10,
+            "peakPitchDeg": 2.620657921512688e-10,
             "maxDownforceN": 0.0
           }
         }
@@ -41,8 +41,8 @@
     {
       "id": "slope_bank_parking",
       "core": true,
-      "fs02Sha256": "ceecd1e0c45cc4f411a527d817d5f7fc0675cb37630914bc4075ec5647382608",
-      "fs02ByteLength": 12312,
+      "fs02Sha256": "9bcd5e12c22e92daac268137891a1201751ce9a71ab7f3692e33c9c120daf4a3",
+      "fs02ByteLength": 12352,
       "mode": "steady_trim",
       "trackCount": 1,
       "sampleHz": 100,
@@ -55,15 +55,15 @@
           "settlingTimeS": null,
           "totalDurationS": 0.0,
           "keyScalars": {
-            "t0HeaveMm": 0.23221895626596156,
-            "t0PitchDeg": 0.013674767488457085,
-            "t0RollDeg": 0.006376075485368787,
-            "t0SumNormalN": 7691.783508729946,
+            "t0HeaveMm": 0.14212576674826893,
+            "t0PitchDeg": 0.012039226914113462,
+            "t0RollDeg": 0.006579421770086439,
+            "t0SumNormalN": 7691.783508729342,
             "tEndSpeedKph": 0.0,
             "peakLatG": 0.0,
             "peakLongG": 0.0,
-            "peakRollDeg": 0.006376075485368787,
-            "peakPitchDeg": 0.013674767488457085,
+            "peakRollDeg": 0.006579421770086439,
+            "peakPitchDeg": 0.012039226914113462,
             "maxDownforceN": 0.0
           }
         }
@@ -72,8 +72,8 @@
     {
       "id": "high_speed_cruise_260",
       "core": true,
-      "fs02Sha256": "4f72bf4e6ef0b3678feb43b213a088f5ef637aed8263fa209ac4a248d5fe1a80",
-      "fs02ByteLength": 12344,
+      "fs02Sha256": "1d9e50bff2de7b9c31a5be39dbaa3118f08759ea2bb2e2905785a2de2e61d0af",
+      "fs02ByteLength": 12368,
       "mode": "steady_trim",
       "trackCount": 1,
       "sampleHz": 100,
@@ -86,15 +86,15 @@
           "settlingTimeS": null,
           "totalDurationS": 0.0,
           "keyScalars": {
-            "t0HeaveMm": -12.189853760310287,
-            "t0PitchDeg": 0.08105876872638768,
-            "t0RollDeg": -1.1089425456878054e-14,
-            "t0SumNormalN": 15301.609477568709,
+            "t0HeaveMm": -12.20383501128125,
+            "t0PitchDeg": 0.08091142833657403,
+            "t0RollDeg": -0.0,
+            "t0SumNormalN": 15301.609477440852,
             "tEndSpeedKph": 260.0,
-            "peakLatG": 2.066516582572649e-15,
-            "peakLongG": 1.0447494309475896e-12,
-            "peakRollDeg": 1.1089425456878054e-14,
-            "peakPitchDeg": 0.08105876872638768,
+            "peakLatG": 0.0,
+            "peakLongG": 1.7068482693822541e-12,
+            "peakRollDeg": 0.0,
+            "peakPitchDeg": 0.08091142833657403,
             "maxDownforceN": 7475.902777777777
           }
         }
@@ -103,8 +103,8 @@
     {
       "id": "corner_curb_impact_3p5g",
       "core": true,
-      "fs02Sha256": "93b6401631d1205dc1af84c0915037699d368be7a4fbfced02a4986f77db8d74",
-      "fs02ByteLength": 1116608,
+      "fs02Sha256": "6ea0c9b6d9113a4cbed2694dffb6ce9732ea06dfd0d55eb307032344251d5d63",
+      "fs02ByteLength": 169352,
       "mode": "dynamic",
       "trackCount": 1,
       "sampleHz": 100,
@@ -112,21 +112,21 @@
       "tracks": [
         {
           "id": "base",
-          "sampleCount": 536,
-          "terminationKind": "unsettled_tail_cap",
-          "settlingTimeS": null,
-          "totalDurationS": 5.35,
+          "sampleCount": 77,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.41000000000000003,
+          "totalDurationS": 0.76,
           "keyScalars": {
-            "t0HeaveMm": -19.775331563846756,
-            "t0PitchDeg": 0.20462336197483746,
-            "t0RollDeg": -0.16359696189670156,
-            "t0SumNormalN": 22134.387248937564,
-            "tEndSpeedKph": 290.1453873858628,
-            "peakLatG": 3.7653327161448904,
-            "peakLongG": 0.283489534780087,
-            "peakRollDeg": 0.4051525055757965,
-            "peakPitchDeg": 0.21476911002437443,
-            "maxDownforceN": 14323.031059872665
+            "t0HeaveMm": -22.665322490020902,
+            "t0PitchDeg": 0.2272060295429588,
+            "t0RollDeg": -0.16365593540446272,
+            "t0SumNormalN": 23652.876838888278,
+            "tEndSpeedKph": 305.028028149034,
+            "peakLatG": 3.6400662651302853,
+            "peakLongG": 0.21741568056380436,
+            "peakRollDeg": 0.1998043868482415,
+            "peakPitchDeg": 0.23304726157814384,
+            "maxDownforceN": 15830.079166208005
           }
         }
       ]
@@ -134,8 +134,8 @@
     {
       "id": "heavy_braking_to_stop",
       "core": true,
-      "fs02Sha256": "25265535c2db7f4cf4545362152ec21f521649a23950f96d0872607e33d593e0",
-      "fs02ByteLength": 722664,
+      "fs02Sha256": "e67b2b603006d6a0c6813e217d291259d83b8fd40226d0aa9eccf88916fd6c52",
+      "fs02ByteLength": 732984,
       "mode": "dynamic",
       "trackCount": 1,
       "sampleHz": 100,
@@ -143,20 +143,20 @@
       "tracks": [
         {
           "id": "base",
-          "sampleCount": 345,
+          "sampleCount": 350,
           "terminationKind": "stopped_and_settled",
-          "settlingTimeS": 0.6400000000000001,
-          "totalDurationS": 3.44,
+          "settlingTimeS": 0.6900000000000004,
+          "totalDurationS": 3.49,
           "keyScalars": {
-            "t0HeaveMm": -4.510671475639382,
-            "t0PitchDeg": 0.028376206327112165,
-            "t0RollDeg": 9.503070457078715e-16,
-            "t0SumNormalN": 10656.817811114566,
+            "t0HeaveMm": -4.5138321030707695,
+            "t0PitchDeg": 0.028331399180936887,
+            "t0RollDeg": -0.0,
+            "t0SumNormalN": 10656.817811114975,
             "tEndSpeedKph": 0.0,
-            "peakLatG": 1.2566002916095292e-15,
-            "peakLongG": 1.9822867805544446,
-            "peakRollDeg": 5.373359303176344e-15,
-            "peakPitchDeg": 0.13680618443531767,
+            "peakLatG": 0.0,
+            "peakLongG": 1.982311412161578,
+            "peakRollDeg": 0.0,
+            "peakPitchDeg": 0.1366597938109501,
             "maxDownforceN": 2831.1111111111118
           }
         }
@@ -165,8 +165,8 @@
     {
       "id": "continuous_s_curve_steer",
       "core": true,
-      "fs02Sha256": "2cf087a0635958bf10d8869590e6a3ecea8ed9c062558dd4fec9de4bc30d41d6",
-      "fs02ByteLength": 536704,
+      "fs02Sha256": "e9d44158fd21465afa3ad5e6713e77c590a682eb33d75c412ec6f84a4dd954e3",
+      "fs02ByteLength": 536744,
       "mode": "dynamic",
       "trackCount": 1,
       "sampleHz": 100,
@@ -179,15 +179,15 @@
           "settlingTimeS": 0.94,
           "totalDurationS": 2.54,
           "keyScalars": {
-            "t0HeaveMm": -3.4090192096424277,
-            "t0PitchDeg": 0.02182727622246517,
-            "t0RollDeg": 5.2600037471715546e-15,
-            "t0SumNormalN": 9993.276144445494,
-            "tEndSpeedKph": 139.71371243908928,
-            "peakLatG": 1.5975449192769857,
-            "peakLongG": 0.1326287188124308,
-            "peakRollDeg": 0.08768010275416244,
-            "peakPitchDeg": 0.060236044578878836,
+            "t0HeaveMm": -3.41122043350095,
+            "t0PitchDeg": 0.021795067384403496,
+            "t0RollDeg": -0.0,
+            "t0SumNormalN": 9993.276144446894,
+            "tEndSpeedKph": 139.71365487159855,
+            "peakLatG": 1.596055010098441,
+            "peakLongG": 0.13263482499584106,
+            "peakRollDeg": 0.08767593791461555,
+            "peakPitchDeg": 0.06023836158918505,
             "maxDownforceN": 2167.569444444445
           }
         }
@@ -196,8 +196,8 @@
     {
       "id": "dual_preset_stiff_vs_soft",
       "core": true,
-      "fs02Sha256": "e95582e915b2e0158196b4be26ce6e9e9c90b007272106384efb0a32e561e719",
-      "fs02ByteLength": 676944,
+      "fs02Sha256": "5050cf8327dedd052f487097c25b12a0659b9b2a731b31b83b7bb27d0a90a44c",
+      "fs02ByteLength": 676968,
       "mode": "dynamic",
       "trackCount": 2,
       "sampleHz": 100,
@@ -210,16 +210,16 @@
           "settlingTimeS": 0.51,
           "totalDurationS": 1.58,
           "keyScalars": {
-            "t0HeaveMm": -3.1545192371285613,
-            "t0PitchDeg": 0.019092131216233654,
-            "t0RollDeg": -1.2866819433813519e-14,
-            "t0SumNormalN": 10313.987950001421,
-            "tEndSpeedKph": 150.00506762559664,
-            "peakLatG": 1.0740519664174256e-14,
-            "peakLongG": 0.03399246685656197,
-            "peakRollDeg": 1.2866819433813519e-14,
-            "peakPitchDeg": 0.026941284483706134,
-            "maxDownforceN": 2489.064852778639
+            "t0HeaveMm": -3.1561416308924506,
+            "t0PitchDeg": 0.01906741099904412,
+            "t0RollDeg": -0.0,
+            "t0SumNormalN": 10313.987950002396,
+            "tEndSpeedKph": 150.0050714811512,
+            "peakLatG": 0.0,
+            "peakLongG": 0.033985533043575884,
+            "peakRollDeg": 0.0,
+            "peakPitchDeg": 0.026882073966609944,
+            "maxDownforceN": 2489.0647893706723
           }
         },
         {
@@ -229,16 +229,16 @@
           "settlingTimeS": 1.23,
           "totalDurationS": 1.58,
           "keyScalars": {
-            "t0HeaveMm": -4.923728595196353,
-            "t0PitchDeg": 0.032896742543506954,
-            "t0RollDeg": 7.89981898251403e-15,
-            "t0SumNormalN": 10313.987950003433,
-            "tEndSpeedKph": 150.00811439487725,
-            "peakLatG": 2.0488293169552573e-14,
-            "peakLongG": 0.05899254946005964,
-            "peakRollDeg": 8.811779846586366e-15,
-            "peakPitchDeg": 0.08903267521498977,
-            "maxDownforceN": 2489.304902128248
+            "t0HeaveMm": -4.928080042094496,
+            "t0PitchDeg": 0.032838453587656344,
+            "t0RollDeg": -0.0,
+            "t0SumNormalN": 10313.987950003484,
+            "tEndSpeedKph": 150.0081433525793,
+            "peakLatG": 0.0,
+            "peakLongG": 0.05893442144903496,
+            "peakRollDeg": 0.0,
+            "peakPitchDeg": 0.08854731211788781,
+            "maxDownforceN": 2489.3047765021183
           }
         }
       ]
@@ -246,8 +246,8 @@
     {
       "id": "camber_shim_comparison",
       "core": true,
-      "fs02Sha256": "ddc8a26a40bad7b8f2e749d98f6d1ae701ffdc9f9d4cd5c953bfd8e12500b5ac",
-      "fs02ByteLength": 416848,
+      "fs02Sha256": "c76dc3f0e7527a04171485aafd1845a7b38a9c3ef94aaf025ea8df7e052a5bc5",
+      "fs02ByteLength": 421136,
       "mode": "dynamic",
       "trackCount": 2,
       "sampleHz": 100,
@@ -255,40 +255,183 @@
       "tracks": [
         {
           "id": "neutral",
-          "sampleCount": 96,
+          "sampleCount": 97,
           "terminationKind": "settled",
-          "settlingTimeS": 0.6400000000000001,
-          "totalDurationS": 0.95,
+          "settlingTimeS": 0.6500000000000001,
+          "totalDurationS": 0.96,
           "keyScalars": {
-            "t0HeaveMm": -3.8086290211898355,
-            "t0PitchDeg": 0.07260651391220128,
-            "t0RollDeg": -0.06891826814978748,
-            "t0SumNormalN": 11408.831699896376,
-            "tEndSpeedKph": 180.00350887078812,
-            "peakLatG": 2.1335270175063537,
-            "peakLongG": 0.17103554417440295,
-            "peakRollDeg": 0.10296107365912253,
-            "peakPitchDeg": 0.08592076273311886,
-            "maxDownforceN": 3586.1764360059033
+            "t0HeaveMm": -3.809790141213021,
+            "t0PitchDeg": 0.07261121279339149,
+            "t0RollDeg": -0.06892308976645765,
+            "t0SumNormalN": 11408.83169300581,
+            "tEndSpeedKph": 180.00383460627805,
+            "peakLatG": 2.1334203382311254,
+            "peakLongG": 0.17103002630365072,
+            "peakRollDeg": 0.10295827115918676,
+            "peakPitchDeg": 0.08591154076608654,
+            "maxDownforceN": 3586.175492999467
           }
         },
         {
           "id": "cambered",
-          "sampleCount": 96,
+          "sampleCount": 97,
           "terminationKind": "settled",
-          "settlingTimeS": 0.6500000000000001,
-          "totalDurationS": 0.95,
+          "settlingTimeS": 0.6599999999999999,
+          "totalDurationS": 0.96,
           "keyScalars": {
-            "t0HeaveMm": -3.8519792715731027,
-            "t0PitchDeg": 0.07191973459212421,
-            "t0RollDeg": -0.06926929896214967,
-            "t0SumNormalN": 11408.831699902252,
-            "tEndSpeedKph": 180.0040478982147,
-            "peakLatG": 2.1224972600213134,
-            "peakLongG": 0.17001128829587578,
-            "peakRollDeg": 0.10281352062516776,
-            "peakPitchDeg": 0.08458090099594104,
-            "maxDownforceN": 3586.1683972669166
+            "t0HeaveMm": -3.854740168894144,
+            "t0PitchDeg": 0.07191716846229933,
+            "t0RollDeg": -0.06928126098461647,
+            "t0SumNormalN": 11408.8317000001,
+            "tEndSpeedKph": 180.00437363642425,
+            "peakLatG": 2.122286783667026,
+            "peakLongG": 0.16998192956646677,
+            "peakRollDeg": 0.10281193980105341,
+            "peakPitchDeg": 0.08454641747288356,
+            "maxDownforceN": 3586.165801314108
+          }
+        }
+      ]
+    },
+    {
+      "id": "distance_x_curb_crossing",
+      "core": true,
+      "fs02Sha256": "d22da1a0e7a147979c386a330037a39185fad3b794a4009905942aa2de4e101b",
+      "fs02ByteLength": 287000,
+      "mode": "dynamic",
+      "trackCount": 1,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "base",
+          "sampleCount": 134,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.2449998996948517,
+          "totalDurationS": 1.33,
+          "keyScalars": {
+            "t0HeaveMm": -3.6199857189639917,
+            "t0PitchDeg": 0.023012983528813705,
+            "t0RollDeg": -0.0,
+            "t0SumNormalN": 10118.90670000224,
+            "tEndSpeedKph": 143.9998926894771,
+            "peakLatG": 0.03310631813746499,
+            "peakLongG": 0.0010347766971545438,
+            "peakRollDeg": 0.41162619426262753,
+            "peakPitchDeg": 0.09538859429638906,
+            "maxDownforceN": 2293.2376023021448
+          }
+        }
+      ]
+    },
+    {
+      "id": "asymmetric_grip_patch_corner",
+      "core": true,
+      "fs02Sha256": "350614f4fa32cf423b303965ebf31627e043d1390cd37ecc821ccb84b6e9e47a",
+      "fs02ByteLength": 189976,
+      "mode": "dynamic",
+      "trackCount": 1,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "base",
+          "sampleCount": 87,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.45999999999999996,
+          "totalDurationS": 0.86,
+          "keyScalars": {
+            "t0HeaveMm": -2.6180592489110643,
+            "t0PitchDeg": 0.035602999104890565,
+            "t0RollDeg": -0.041474775458474895,
+            "t0SumNormalN": 9993.27614411155,
+            "tEndSpeedKph": 139.9937918730002,
+            "peakLatG": 1.1026421067115884,
+            "peakLongG": 0.02780590608352178,
+            "peakRollDeg": 0.04795554348881707,
+            "peakPitchDeg": 0.03931038225856642,
+            "maxDownforceN": 2167.8282783367426
+          }
+        }
+      ]
+    },
+    {
+      "id": "aero_gust_and_cop_shift",
+      "core": true,
+      "fs02Sha256": "8bea2410c6e3cbcd4f55a0de296c5bb47dca2b66685623f8e9ac2bd48ca057fc",
+      "fs02ByteLength": 177544,
+      "mode": "dynamic",
+      "trackCount": 1,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "base",
+          "sampleCount": 81,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.4,
+          "totalDurationS": 0.8,
+          "keyScalars": {
+            "t0HeaveMm": -11.37322610747149,
+            "t0PitchDeg": 0.06961488398450613,
+            "t0RollDeg": -0.0,
+            "t0SumNormalN": 14825.220588728058,
+            "tEndSpeedKph": 219.9973084578356,
+            "peakLatG": 0.0,
+            "peakLongG": 0.0037074323865522213,
+            "peakRollDeg": 0.0,
+            "peakPitchDeg": 0.07903014448523304,
+            "maxDownforceN": 8742.6295719088
+          }
+        }
+      ]
+    },
+    {
+      "id": "pullrod_front_pushrod_rear_template",
+      "core": true,
+      "fs02Sha256": "cd0dd0731e740413da4b132ebfda54256767219366c5adbb43cbf6ce14e28000",
+      "fs02ByteLength": 557360,
+      "mode": "dynamic",
+      "trackCount": 2,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "default",
+          "sampleCount": 130,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.65,
+          "totalDurationS": 1.29,
+          "keyScalars": {
+            "t0HeaveMm": -3.430035887711569,
+            "t0PitchDeg": 0.047401094985596394,
+            "t0RollDeg": -0.051937886025782205,
+            "t0SumNormalN": 10656.817811068493,
+            "tEndSpeedKph": 160.01292951050982,
+            "peakLatG": 1.6513340579087654,
+            "peakLongG": 0.07472624734430988,
+            "peakRollDeg": 0.07684456294981003,
+            "peakPitchDeg": 0.05943112054937962,
+            "maxDownforceN": 2832.7492265275587
+          }
+        },
+        {
+          "id": "swapped",
+          "sampleCount": 130,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.9400000000000001,
+          "totalDurationS": 1.29,
+          "keyScalars": {
+            "t0HeaveMm": -5.009751873087831,
+            "t0PitchDeg": 0.10222627379162201,
+            "t0RollDeg": -0.0657360808910483,
+            "t0SumNormalN": 10656.81781106165,
+            "tEndSpeedKph": 160.04227546089024,
+            "peakLatG": 1.6613953444165375,
+            "peakLongG": 0.0702645575835729,
+            "peakRollDeg": 0.1060845801475334,
+            "peakPitchDeg": 0.25880544222927593,
+            "maxDownforceN": 2833.022108349997
           }
         }
       ]
@@ -299,10 +442,10 @@
     "appVersion": "0.12.0",
     "inputHash": "74d26438b5a13b20bcd60cd5fe0a7dfb60b6e8b02668442644451afe73a4f34f",
     "sampleCount": 98,
-    "replayByteLength": 224424,
-    "replaySha256": "40bc9327e1beca686cfb044766ddeb25dca69049ac6ab721b0c31837909052ff",
-    "decodedFs02ByteLength": 215368,
-    "decodedFs02Sha256": "4a4e9740a0cd0f7dda145ab3a5482a6592f67a83c839850389c4325ed2e538b4"
+    "replayByteLength": 224344,
+    "replaySha256": "a2761796e1207a589ad54ebbf9999789fe8634d5e7e12df76b8152682b0da614",
+    "decodedFs02ByteLength": 215360,
+    "decodedFs02Sha256": "87bdfba1ec0ad782e98b11885da9633df7d19c76580ddd150e6e9e2d0a6fb1a9"
   },
   "feasibilitySummary": {
     "id": "feasibility_1d_slices",
@@ -335,15 +478,15 @@
         "path": "vehicle.frontSuspension.lowerFrontInner.y",
         "intervals": [
           [
-            0.0546875,
-            0.35
+            0.13203125,
+            0.33945312499999997
           ]
         ],
         "bestApproachValue": 0.266,
         "minViolationMargin": 0.0
       }
     ],
-    "reportSha256": "9d7014877af6f19e9b65cd3c243c9ff21a30324b99ac7e5bbaa8027dc5332b5b"
+    "reportSha256": "2073aac8663a36c9bd3c3ce8c9133b3012c05413e17ba6aa5d9bc5d43c9679b4"
   },
   "sweepSummary": {
     "id": "sweep_16x16_summary",
@@ -352,6 +495,6 @@
     "requestHash": "9b07fd65abca9549b58ccbe62f236b7ede3527486a7f98e9230ee3a3bf856a3c",
     "parquetRows": 256,
     "parquetColumns": 22,
-    "metricsSha256": "c91882315507783573ca5573696329f7f930e0823c6964c1d0f936a91ca11aa6"
+    "metricsSha256": "864bab2f090b0e5af655f4b2268c657cd71766ba8f4fb716452a2125b5640658"
   }
 }

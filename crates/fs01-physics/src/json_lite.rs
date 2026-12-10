@@ -6,6 +6,8 @@ pub const MAX_JSON_INPUT_BYTES: usize = 64 * 1024 * 1024;
 pub enum JVal {
     Null,
     Bool(bool),
+    Int(i64),
+    Uint(u64),
     Num(f64),
     Str(String),
     Arr(Vec<JVal>),
@@ -40,7 +42,7 @@ impl JVal {
 
     #[must_use]
     pub const fn is_number(&self) -> bool {
-        matches!(self, Self::Num(_))
+        matches!(self, Self::Int(_) | Self::Uint(_) | Self::Num(_))
     }
 
     #[must_use]
@@ -59,20 +61,48 @@ impl JVal {
     #[must_use]
     pub const fn as_f64(&self) -> Option<f64> {
         match *self {
+            Self::Int(v) => Some(v as f64),
+            Self::Uint(v) => Some(v as f64),
             Self::Num(v) => Some(v),
             _ => None,
         }
     }
 
     #[must_use]
+    pub fn as_i64(&self) -> Option<i64> {
+        match *self {
+            Self::Int(v) => Some(v),
+            Self::Uint(v) => i64::try_from(v).ok(),
+            Self::Num(v) => {
+                if v.is_finite()
+                    && v.fract() == 0.0
+                    && (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&v)
+                {
+                    Some(v as i64)
+                } else {
+                    None
+                }
+            }
+            _ => None,
+        }
+    }
+
+    #[must_use]
     pub fn as_u64(&self) -> Option<u64> {
-        let Self::Num(v) = *self else {
-            return None;
-        };
-        if v.is_finite() && v >= 0.0 && v.fract() == 0.0 && v < 18_446_744_073_709_551_616.0 {
-            Some(v as u64)
-        } else {
-            None
+        match *self {
+            Self::Uint(v) => Some(v),
+            Self::Int(v) => u64::try_from(v).ok(),
+            Self::Num(v) => {
+                if v.is_finite()
+                    && v.fract() == 0.0
+                    && (0.0..18_446_744_073_709_551_616.0).contains(&v)
+                {
+                    Some(v as u64)
+                } else {
+                    None
+                }
+            }
+            _ => None,
         }
     }
 
@@ -159,6 +189,22 @@ pub fn obj_remove(obj: &mut Vec<(String, JVal)>, key: &str) -> Option<JVal> {
         .map(|idx| obj.remove(idx).1)
 }
 
+#[must_use]
+pub fn is_forbidden_key(key: &str) -> bool {
+    matches!(key, "__proto__" | "constructor" | "prototype")
+}
+
+#[must_use]
+pub fn contains_forbidden_key(val: &JVal) -> bool {
+    match val {
+        JVal::Arr(items) => items.iter().any(contains_forbidden_key),
+        JVal::Obj(entries) => entries
+            .iter()
+            .any(|(k, v)| is_forbidden_key(k) || contains_forbidden_key(v)),
+        _ => false,
+    }
+}
+
 pub fn parse(input: &str) -> Result<JVal, JsonError> {
     parse_with_limit(input, MAX_JSON_INPUT_BYTES)
 }
@@ -237,7 +283,7 @@ impl Parser<'_> {
             b'"' => self.parse_string().map(JVal::Str),
             b'[' => self.parse_array(),
             b'{' => self.parse_object(),
-            b'-' | b'0'..=b'9' => self.parse_number().map(JVal::Num),
+            b'-' | b'0'..=b'9' => self.parse_number(),
             _ => Err(JsonError::new("unexpected character in JSON")),
         }
     }
@@ -415,9 +461,13 @@ impl Parser<'_> {
         }
     }
 
-    fn parse_number(&mut self) -> Result<f64, JsonError> {
+    fn parse_number(&mut self) -> Result<JVal, JsonError> {
         let start = self.pos;
+        let mut is_neg = false;
+        let mut has_frac = false;
+        let mut has_exp = false;
         if self.peek() == Some(b'-') {
+            is_neg = true;
             self.pos += 1;
         }
         match self.peek() {
@@ -433,6 +483,7 @@ impl Parser<'_> {
             _ => return Err(JsonError::new("invalid JSON number")),
         }
         if self.peek() == Some(b'.') {
+            has_frac = true;
             self.pos += 1;
             if !matches!(self.peek(), Some(b'0'..=b'9')) {
                 return Err(JsonError::new("invalid fraction in JSON number"));
@@ -442,6 +493,7 @@ impl Parser<'_> {
             }
         }
         if matches!(self.peek(), Some(b'e' | b'E')) {
+            has_exp = true;
             self.pos += 1;
             if matches!(self.peek(), Some(b'+' | b'-')) {
                 self.pos += 1;
@@ -455,13 +507,23 @@ impl Parser<'_> {
         }
         let s = core::str::from_utf8(&self.bytes[start..self.pos])
             .map_err(|_| JsonError::new("invalid UTF-8 in number"))?;
+        if !has_frac && !has_exp {
+            let parsed_int = if is_neg {
+                s.parse::<i64>().ok().map(JVal::Int)
+            } else {
+                s.parse::<u64>().ok().map(JVal::Uint)
+            };
+            if let Some(int_val) = parsed_int {
+                return Ok(int_val);
+            }
+        }
         let val: f64 = s
             .parse()
             .map_err(|_| JsonError::new("failed to parse JSON number"))?;
         if !val.is_finite() {
             return Err(JsonError::new("non-finite number overflow in JSON"));
         }
-        Ok(val)
+        Ok(JVal::Num(val))
     }
 }
 
@@ -479,6 +541,16 @@ pub fn push_u64_into(out: &mut Vec<u8>, mut v: u64) {
         v /= 10;
     }
     out.extend_from_slice(&tmp[i..]);
+}
+
+#[inline(never)]
+pub fn push_i64_into(out: &mut Vec<u8>, v: i64) {
+    if v < 0 {
+        out.push(b'-');
+        push_u64_into(out, v.unsigned_abs());
+    } else {
+        push_u64_into(out, v as u64);
+    }
 }
 
 #[inline(never)]
@@ -629,6 +701,12 @@ impl JsonWriter {
         push_u64_into(&mut self.buf, v);
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn i64(&mut self, v: i64) {
+        self.comma_if_needed();
+        push_i64_into(&mut self.buf, v);
+    }
+
     pub fn u32(&mut self, v: u32) {
         self.u64(u64::from(v));
     }
@@ -753,6 +831,12 @@ impl JsonWriter {
         self.u64(v);
     }
 
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn field_i64(&mut self, k: &str, v: i64) {
+        self.key(k);
+        self.i64(v);
+    }
+
     pub fn field_u32(&mut self, k: &str, v: u32) {
         self.field_u64(k, u64::from(v));
     }
@@ -770,6 +854,8 @@ impl JsonWriter {
         match v {
             JVal::Null => self.null(),
             JVal::Bool(b) => self.bool(*b),
+            JVal::Int(i) => self.i64(*i),
+            JVal::Uint(u) => self.u64(*u),
             JVal::Num(n) => self.f64(*n),
             JVal::Str(s) => self.str(s),
             JVal::Arr(arr) => {
@@ -842,7 +928,15 @@ pub fn from_serde_value(value: &serde_json::Value) -> JVal {
     match value {
         serde_json::Value::Null => JVal::Null,
         serde_json::Value::Bool(b) => JVal::Bool(*b),
-        serde_json::Value::Number(n) => n.as_f64().map_or(JVal::Null, JVal::Num),
+        serde_json::Value::Number(n) => {
+            if let Some(u) = n.as_u64() {
+                JVal::Uint(u)
+            } else if let Some(i) = n.as_i64() {
+                JVal::Int(i)
+            } else {
+                n.as_f64().map_or(JVal::Null, JVal::Num)
+            }
+        }
         serde_json::Value::String(s) => JVal::Str(s.clone()),
         serde_json::Value::Array(a) => JVal::Arr(a.iter().map(from_serde_value).collect()),
         serde_json::Value::Object(o) => JVal::Obj(
@@ -859,6 +953,8 @@ pub fn to_serde_value(value: &JVal) -> serde_json::Value {
     match value {
         JVal::Null => serde_json::Value::Null,
         JVal::Bool(b) => serde_json::Value::Bool(*b),
+        JVal::Int(i) => serde_json::Value::Number(serde_json::Number::from(*i)),
+        JVal::Uint(u) => serde_json::Value::Number(serde_json::Number::from(*u)),
         JVal::Num(n) => serde_json::Number::from_f64(*n)
             .map_or(serde_json::Value::Null, serde_json::Value::Number),
         JVal::Str(s) => serde_json::Value::String(s.clone()),
@@ -921,17 +1017,17 @@ mod tests {
         let parsed = parse(&text).expect("deep nested json must remain valid");
         let root = parsed.as_array().expect("root array");
         assert_eq!(root.len(), 2);
-        assert_eq!(root[1], JVal::Num(4.0));
+        assert_eq!(root[1], JVal::Uint(4));
         let mut cur = &root[0];
         for _ in 0..69 {
             cur = &cur.as_array().expect("nested array")[0];
         }
         let leaf = cur.as_array().expect("innermost array");
         assert_eq!(leaf.len(), 2);
-        assert_eq!(leaf[1], JVal::Num(3.0));
+        assert_eq!(leaf[1], JVal::Uint(3));
         let obj = leaf[0].as_object().expect("innermost object");
-        assert_eq!(obj_get(obj, "a\"b\\c\n\x01"), Some(&JVal::Num(1.0)));
-        assert_eq!(obj_get(obj, "second"), Some(&JVal::Num(2.0)));
+        assert_eq!(obj_get(obj, "a\"b\\c\n\x01"), Some(&JVal::Uint(1)));
+        assert_eq!(obj_get(obj, "second"), Some(&JVal::Uint(2)));
     }
 
     #[test]
@@ -939,9 +1035,9 @@ mod tests {
         let dup = parse(r#"{"x":1,"y":2,"x":3,"z":4}"#).expect("duplicate key json");
         let entries = dup.as_object().expect("object");
         assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0], (String::from("x"), JVal::Num(3.0)));
-        assert_eq!(entries[1], (String::from("y"), JVal::Num(2.0)));
-        assert_eq!(entries[2], (String::from("z"), JVal::Num(4.0)));
+        assert_eq!(entries[0], (String::from("x"), JVal::Uint(3)));
+        assert_eq!(entries[1], (String::from("y"), JVal::Uint(2)));
+        assert_eq!(entries[2], (String::from("z"), JVal::Uint(4)));
 
         assert!(parse_with_limit(r#"{"key":"value"}"#, 8).is_err());
         assert!(parse_with_limit(r#"{"key":"value"}"#, 15).is_ok());
@@ -975,5 +1071,31 @@ mod tests {
         out.clear();
         push_f64_into(&mut out, f64::NEG_INFINITY);
         assert_eq!(out, b"null");
+    }
+
+    #[test]
+    fn preserves_integers_and_floats_separately_without_float_drift() {
+        let raw = r#"{"stepHz":500,"seed":9007199254740991,"zSign":-1,"zero":0,"minI64":-9223372036854775808,"maxU64":18446744073709551615,"ratio":1.5,"fzero":0.0}"#;
+        let parsed = parse(raw).expect("valid numeric json");
+        assert_eq!(parsed.get("stepHz"), Some(&JVal::Uint(500)));
+        assert_eq!(parsed.get("seed"), Some(&JVal::Uint(9_007_199_254_740_991)));
+        assert_eq!(parsed.get("zSign"), Some(&JVal::Int(-1)));
+        assert_eq!(parsed.get("zero"), Some(&JVal::Uint(0)));
+        assert_eq!(parsed.get("minI64"), Some(&JVal::Int(i64::MIN)));
+        assert_eq!(parsed.get("maxU64"), Some(&JVal::Uint(u64::MAX)));
+        assert_eq!(parsed.get("ratio"), Some(&JVal::Num(1.5)));
+        assert_eq!(parsed.get("fzero"), Some(&JVal::Num(0.0)));
+        assert_eq!(parsed.get("stepHz").and_then(JVal::as_u64), Some(500));
+        assert_eq!(parsed.get("zSign").and_then(JVal::as_i64), Some(-1));
+        assert_eq!(parsed.get("zSign").and_then(JVal::as_u64), None);
+        assert_eq!(parsed.get("ratio").and_then(JVal::as_u64), None);
+
+        let mut w = JsonWriter::new();
+        w.val(&parsed);
+        assert_eq!(w.finish(), raw);
+
+        let polluted = parse(r#"{"a":[{"__proto__":1}]}"#).expect("parse polluted");
+        assert!(contains_forbidden_key(&polluted));
+        assert!(!contains_forbidden_key(&parsed));
     }
 }

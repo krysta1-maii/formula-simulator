@@ -5,7 +5,10 @@ use fs01_math::{scalar, Scalar};
 
 use crate::{
     aero::{self, AeroConfig},
-    config::{BoundaryConditionV1, PhysicsInputV1, TireCompound, DEG, GRAVITY},
+    config::{
+        BoundaryConditionV1, PhysicsInputV1, TireCompound, AERO_BALANCE_PCT_CLAMP, DEG,
+        EFFECTIVE_ZERO_SPEED_KPH, GRAVITY, MIN_SURFACE_GRIP,
+    },
     curve::{
         AeroDisturbanceChannelV1, DecoupledGripChannelV1, DriverInputChannelV1,
         ExcitationFunctionsV1, RoadHeightChannelV1, CL_SCALE_MAX, CL_SCALE_MIN, COP_DELTA_PCT_MAX,
@@ -23,7 +26,7 @@ pub const PREMAPPER_MAX_DURATION_S: Scalar = 60.0;
 #[inline]
 #[must_use]
 pub fn effective_initial_speed_kph_parts(speed_kph: Scalar) -> Scalar {
-    if !speed_kph.is_finite() || speed_kph <= 0.1 {
+    if !speed_kph.is_finite() || speed_kph <= EFFECTIVE_ZERO_SPEED_KPH {
         0.0
     } else {
         speed_kph
@@ -39,7 +42,7 @@ pub fn effective_initial_speed_kph(boundary: &BoundaryConditionV1) -> Scalar {
 #[inline]
 #[must_use]
 pub fn effective_speed_hold_parts(speed_kph: Scalar, speed_hold: bool) -> bool {
-    speed_hold && effective_initial_speed_kph_parts(speed_kph) > 0.1
+    speed_hold && effective_initial_speed_kph_parts(speed_kph) > EFFECTIVE_ZERO_SPEED_KPH
 }
 
 #[inline]
@@ -59,6 +62,7 @@ pub enum DistanceMapTermination {
 pub struct PremapperVehicleParams {
     pub mass: Scalar,
     pub wheelbase: Scalar,
+    pub cg_height: Scalar,
     pub wheel_radius: Scalar,
     pub tire_width_f: Scalar,
     pub tire_width_r: Scalar,
@@ -79,6 +83,12 @@ impl PremapperVehicleParams {
             input.total_mass()
         } else {
             798.0
+        };
+        let eff_cg_h = input.effective_cg_height();
+        let cg_height = if eff_cg_h.is_finite() && eff_cg_h > 0.02 {
+            eff_cg_h
+        } else {
+            0.30
         };
         let wheel_radius =
             if input.vehicle.wheel_radius.is_finite() && input.vehicle.wheel_radius > 0.05 {
@@ -121,6 +131,7 @@ impl PremapperVehicleParams {
         Self {
             mass,
             wheelbase,
+            cg_height,
             wheel_radius,
             tire_width_f,
             tire_width_r,
@@ -263,7 +274,7 @@ impl DistanceTimeMap {
                 continue;
             }
             *slot = curve
-                .evaluate_clamped(coord, GRIP_SCALE_MIN, GRIP_SCALE_MAX)
+                .evaluate_clamped_with_default(coord, GRIP_SCALE_MIN, GRIP_SCALE_MAX, 1.0)
                 .y;
         }
         out
@@ -289,7 +300,7 @@ fn eval_grip_at_x(
             continue;
         }
         *slot = curve
-            .evaluate_clamped(coord, GRIP_SCALE_MIN, GRIP_SCALE_MAX)
+            .evaluate_clamped_with_default(coord, GRIP_SCALE_MIN, GRIP_SCALE_MAX, 1.0)
             .y;
     }
     scales
@@ -354,18 +365,60 @@ fn build_distance_time_map_inner(
     } else {
         0.0
     };
+    let bank_rad = if boundary.bank_deg.is_finite() {
+        boundary.bank_deg * DEG
+    } else {
+        0.0
+    };
     let surface_grip = if boundary.surface_grip.is_finite() {
-        scalar::js_max(0.05, boundary.surface_grip)
+        scalar::js_max(MIN_SURFACE_GRIP, boundary.surface_grip)
     } else {
         1.4
     };
     let (sin_slope, cos_slope) = scalar::sin_cos(slope_rad);
+    let cos_bank = scalar::cos(bank_rad);
     let f_grav_x = -vehicle.mass * GRAVITY * sin_slope;
-    let static_normal_total = scalar::js_max(0.0, vehicle.mass * GRAVITY * cos_slope);
+    let static_normal_total = scalar::js_max(0.0, vehicle.mass * GRAVITY * cos_slope * cos_bank);
     let front_weight_share = vehicle.front_weight_pct / 100.0;
     let rear_weight_share = 1.0 - front_weight_share;
     let front_brake_share = scalar::clamp(vehicle.brake_bias, 0.0, 100.0) / 100.0;
     let rear_brake_share = 1.0 - front_brake_share;
+    let wheelbase_eff = scalar::js_max(0.5, vehicle.wheelbase);
+    let cg_h_eff = if vehicle.cg_height.is_finite() && vehicle.cg_height > 0.02 {
+        vehicle.cg_height
+    } else {
+        0.30
+    };
+
+    let has_driver_throttle = driver.and_then(|d| d.throttle.as_ref()).is_some();
+    let has_driver_brake = driver.and_then(|d| d.brake.as_ref()).is_some();
+    let trim_throttle = if v0 > EFFECTIVE_ZERO_SPEED_KPH / 3.6
+        && slope_rad.abs() <= 1e-6
+        && bank_rad.abs() <= 1e-6
+    {
+        let q_bar0 = 0.5 * vehicle.aero.rho * v0 * v0;
+        let downforce0 = q_bar0 * vehicle.aero.cl_a;
+        let drag0 = q_bar0 * vehicle.aero.cd_a;
+        let f_roll0 = if v0 > 0.05 {
+            DRIVELINE_ROLL_RESIST * (static_normal_total + downforce0)
+        } else {
+            0.0
+        };
+        let omega0 = v0 / vehicle.wheel_radius;
+        let power_factor0 = if omega0 > DRIVELINE_POWER_KNEE_RAD {
+            DRIVELINE_POWER_KNEE_RAD / omega0
+        } else {
+            1.0
+        };
+        let max_drive_force0 = (vehicle.max_drive_torque * power_factor0) / vehicle.wheel_radius;
+        if max_drive_force0 > 1.0 {
+            scalar::clamp((drag0 + f_roll0) / max_drive_force0, 0.0, 1.0)
+        } else {
+            0.0
+        }
+    } else {
+        0.0
+    };
 
     let mut times = Vec::with_capacity(512);
     let mut positions = Vec::with_capacity(512);
@@ -377,6 +430,7 @@ fn build_distance_time_map_inner(
     let mut t = 0.0_f64;
     let mut x = 0.0_f64;
     let mut v = v0;
+    let mut prev_accel = 0.0_f64;
     let mut reached_target = false;
     let mut truncated_by_stop = false;
     let max_steps = (max_t / PREMAPPER_DT + 0.5) as usize;
@@ -391,7 +445,10 @@ fn build_distance_time_map_inner(
         let grip_scales = eval_grip_at_x(grip, x, vehicle.wheelbase);
         let cl_scale = aero_dist
             .and_then(|a| a.cl_scale.as_ref())
-            .map_or(1.0, |c| c.evaluate_clamped(x, CL_SCALE_MIN, CL_SCALE_MAX).y);
+            .map_or(1.0, |c| {
+                c.evaluate_clamped_with_default(x, CL_SCALE_MIN, CL_SCALE_MAX, 1.0)
+                    .y
+            });
         let cop_delta_pct = aero_dist
             .and_then(|a| a.cop_delta_pct.as_ref())
             .map_or(0.0, |c| {
@@ -401,35 +458,17 @@ fn build_distance_time_map_inner(
         let q_bar = 0.5 * vehicle.aero.rho * v * v;
         let downforce = q_bar * vehicle.aero.cl_a * cl_scale;
         let drag = q_bar * vehicle.aero.cd_a;
-        let aero_front_share =
-            scalar::clamp((vehicle.aero.aero_balance_pct + cop_delta_pct) / 100.0, 0.15, 0.85);
+        let aero_front_share = scalar::clamp(
+            vehicle.aero.aero_balance_pct + cop_delta_pct,
+            AERO_BALANCE_PCT_CLAMP.0,
+            AERO_BALANCE_PCT_CLAMP.1,
+        ) / 100.0;
         let aero_rear_share = 1.0 - aero_front_share;
 
-        let n_front_each = scalar::js_max(
-            0.0,
-            0.5 * (static_normal_total * front_weight_share + downforce * aero_front_share),
-        );
-        let n_rear_each = scalar::js_max(
-            0.0,
-            0.5 * (static_normal_total * rear_weight_share + downforce * aero_rear_share),
-        );
-        let normals = [n_front_each, n_front_each, n_rear_each, n_rear_each];
-
-        let mut peak = [0.0_f64; 4];
-        for i in 0..4 {
-            let width = if i < 2 {
-                vehicle.tire_width_f
-            } else {
-                vehicle.tire_width_r
-            };
-            peak[i] = tire::peak_force(
-                normals[i],
-                surface_grip * grip_scales[i],
-                vehicle.tire_compound,
-                width,
-            );
-        }
-        let f_peak_rear = peak[2] + peak[3];
+        let n_front_base =
+            scalar::js_max(0.0, static_normal_total * front_weight_share + downforce * aero_front_share);
+        let n_rear_base =
+            scalar::js_max(0.0, static_normal_total * rear_weight_share + downforce * aero_rear_share);
 
         let f_norm_total = static_normal_total + downforce;
         let f_roll = if v > 0.05 {
@@ -446,7 +485,17 @@ fn build_distance_time_map_inner(
         };
         let max_drive_force = (vehicle.max_drive_torque * power_factor) / vehicle.wheel_radius;
 
-        let mut throttle_eff = throttle_cmd;
+        let use_trim = !has_driver_throttle
+            && !has_driver_brake
+            && trim_throttle > 0.0
+            && brake_cmd <= 1e-3;
+        let mut throttle_eff = if has_driver_throttle {
+            throttle_cmd
+        } else if use_trim {
+            trim_throttle
+        } else {
+            0.0
+        };
         if speed_hold_enabled && brake_cmd <= 1e-3 && v0 > 1.0 && max_drive_force > 1.0 {
             let f_trim = scalar::js_max(0.0, drag + f_roll - f_grav_x);
             let f_corr = vehicle.mass * 2.0 * (v0 - v);
@@ -455,19 +504,47 @@ fn build_distance_time_map_inner(
         }
 
         let f_drive_req = throttle_eff * max_drive_force;
-        let f_drive = scalar::js_min(f_drive_req, f_peak_rear);
-
         let f_brake_req_total = (brake_cmd * vehicle.max_brake_torque) / vehicle.wheel_radius;
         let f_req_f = f_brake_req_total * front_brake_share;
         let f_req_r = f_brake_req_total * rear_brake_share;
-        let f_brake_f =
-            scalar::js_min(0.5 * f_req_f, peak[0]) + scalar::js_min(0.5 * f_req_f, peak[1]);
-        let f_brake_r =
-            scalar::js_min(0.5 * f_req_r, peak[2]) + scalar::js_min(0.5 * f_req_r, peak[3]);
-        let f_brake = f_brake_f + f_brake_r;
 
-        let f_net = f_drive + f_grav_x - drag - f_brake - f_roll;
-        let accel = f_net / vehicle.mass;
+        let mut accel = prev_accel;
+        for _ in 0..2 {
+            let delta_n_rear = scalar::clamp(
+                ((vehicle.mass * accel - f_grav_x) * cg_h_eff) / wheelbase_eff,
+                -n_rear_base,
+                n_front_base,
+            );
+            let n_front_each = scalar::js_max(0.0, 0.5 * (n_front_base - delta_n_rear));
+            let n_rear_each = scalar::js_max(0.0, 0.5 * (n_rear_base + delta_n_rear));
+            let normals = [n_front_each, n_front_each, n_rear_each, n_rear_each];
+
+            let mut peak = [0.0_f64; 4];
+            for i in 0..4 {
+                let width = if i < 2 {
+                    vehicle.tire_width_f
+                } else {
+                    vehicle.tire_width_r
+                };
+                peak[i] = tire::peak_force(
+                    normals[i],
+                    surface_grip * grip_scales[i],
+                    vehicle.tire_compound,
+                    width,
+                );
+            }
+            let f_peak_rear = peak[2] + peak[3];
+            let f_drive = scalar::js_min(f_drive_req, f_peak_rear);
+            let f_brake_f =
+                scalar::js_min(0.5 * f_req_f, peak[0]) + scalar::js_min(0.5 * f_req_f, peak[1]);
+            let f_brake_r =
+                scalar::js_min(0.5 * f_req_r, peak[2]) + scalar::js_min(0.5 * f_req_r, peak[3]);
+            let f_brake = f_brake_f + f_brake_r;
+
+            let f_net = f_drive + f_grav_x - drag - f_brake - f_roll;
+            accel = f_net / vehicle.mass;
+        }
+        prev_accel = accel;
 
         if v <= 1e-4 && accel <= 1e-4 {
             truncated_by_stop = true;
@@ -860,5 +937,65 @@ mod tests {
         assert!((fast_map.total_distance_m - 300.0).abs() < 1e-6);
         assert!(fast_map.time_at_distance(300.0).is_some());
         assert!(fast_map.time_at_distance(300.1).is_none());
+    }
+
+    #[test]
+    fn high_speed_cruise_without_speed_hold_uses_trim_throttle_and_bank_cos_reduces_braking() {
+        let cruise_cond = BoundaryConditionV1 {
+            speed_kph: 260.0,
+            speed_hold: false,
+            ..BoundaryConditionV1::default()
+        };
+        let vehicle = default_vehicle();
+        let cruise_map =
+            build_distance_time_map(&cruise_cond, &vehicle, None, None, None, 200.0, 20.0);
+        assert_eq!(cruise_map.termination, DistanceMapTermination::ReachedTarget);
+        let v0 = 260.0 / 3.6;
+        let (_, v_mid) = cruise_map.sample_at_time(cruise_map.total_time_s * 0.5);
+        assert!(
+            (v_mid - v0).abs() < 0.5,
+            "expected cruise trim_throttle to hold ~{v0:.2} m/s, got {v_mid:.2} m/s"
+        );
+
+        let brake_driver = DriverInputChannelV1 {
+            steer_deg: None,
+            throttle: None,
+            brake: Some(PiecewiseCurveV1::linear(0.0, 1.0, 300.0, 1.0)),
+        };
+        let flat_cond = BoundaryConditionV1 {
+            speed_kph: 144.0,
+            bank_deg: 0.0,
+            ..BoundaryConditionV1::default()
+        };
+        let banked_cond = BoundaryConditionV1 {
+            speed_kph: 144.0,
+            bank_deg: 35.0,
+            ..BoundaryConditionV1::default()
+        };
+        let flat_map = build_distance_time_map(
+            &flat_cond,
+            &vehicle,
+            Some(&brake_driver),
+            None,
+            None,
+            300.0,
+            30.0,
+        );
+        let banked_map = build_distance_time_map(
+            &banked_cond,
+            &vehicle,
+            Some(&brake_driver),
+            None,
+            None,
+            300.0,
+            30.0,
+        );
+        assert!(flat_map.truncated_by_stop && banked_map.truncated_by_stop);
+        assert!(
+            banked_map.total_distance_m > flat_map.total_distance_m + 3.0,
+            "banked cos(bank) must reduce braking normal load: flat={} banked={}",
+            flat_map.total_distance_m,
+            banked_map.total_distance_m
+        );
     }
 }

@@ -33,6 +33,9 @@ function assertWords(layout: FrameLayout, words: Float64Array): void {
 }
 
 function field(layout: FrameLayout, name: string) {
+  if (!Object.prototype.hasOwnProperty.call(layout.fields, name)) {
+    throw new ProtocolException('E_BAD_MESSAGE', `Unknown frame field: ${name}`);
+  }
   const entry = layout.fields[name];
   if (!entry) throw new ProtocolException('E_BAD_MESSAGE', `Unknown frame field: ${name}`);
   return entry;
@@ -59,7 +62,9 @@ export function writeFrameScalar(
 ): void {
   assertWords(layout, words);
   const entry = field(layout, name);
-  if (entry.length !== 1 || !Number.isFinite(value)) {
+  const finiteOrAllowedNaN = Number.isFinite(value)
+    || (entry.allowDegradedNaN && Number.isNaN(value));
+  if (entry.length !== 1 || !finiteOrAllowedNaN) {
     throw new ProtocolException('E_BAD_MESSAGE', `Invalid scalar write for ${name}`);
   }
   words[entry.index] = value;
@@ -81,8 +86,7 @@ export function writeFrameArray(
     throw new ProtocolException('E_BAD_MESSAGE',
       `Field ${name} requires ${entry.length} values, received ${values.length}`);
   }
-  const allowNaN = (layout === CORE_FRAME_LAYOUT && name === 'motion_ratio')
-    || (layout === FRAME_EXTENSION_LAYOUT && name === 'rocker_residual_mm');
+  const allowNaN = entry.allowDegradedNaN;
   for (let index = 0; index < values.length; index += 1) {
     const value = values[index];
     if (typeof value !== 'number'

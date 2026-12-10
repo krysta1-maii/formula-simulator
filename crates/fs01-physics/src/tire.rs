@@ -1,6 +1,6 @@
 use fs01_math::{scalar, Quat, Scalar};
 
-use crate::config::{TireCompound, RAD};
+use crate::config::{TireCompound, MIN_SURFACE_GRIP, RAD};
 
 pub const TIRE_N_REF: Scalar = 2000.0;
 pub const TIRE_WIDTH_REF: Scalar = 0.305;
@@ -239,7 +239,7 @@ pub fn effective_mu(
 ) -> Scalar {
     let spec = compound_spec(compound);
     let mu_base = if surface_grip.is_finite() {
-        scalar::js_max(0.05, surface_grip)
+        scalar::js_max(MIN_SURFACE_GRIP, surface_grip)
     } else {
         1.4
     };
@@ -252,7 +252,7 @@ pub fn effective_mu(
     let n_ratio = scalar::js_max(normal_n, TIRE_MIN_LOAD_RATIO * n_ref) / n_ref;
     scalar::clamp(
         mu_base * spec.grip_scale * scalar::pow(n_ratio, -spec.k_load),
-        0.15,
+        MIN_SURFACE_GRIP,
         2.80,
     )
 }
@@ -310,6 +310,31 @@ pub fn camber_slip_offset(sin_gamma: Scalar) -> Scalar {
 }
 
 #[must_use]
+#[inline]
+pub fn camber_slip_offset_at_speed(
+    sin_gamma: Scalar,
+    v_long: Scalar,
+    v_wheel: Scalar,
+) -> Scalar {
+    let base = camber_slip_offset(sin_gamma);
+    if base == 0.0 {
+        return 0.0;
+    }
+    let abs_long = if v_long.is_finite() { v_long.abs() } else { 0.0 };
+    let abs_wheel = if v_wheel.is_finite() {
+        v_wheel.abs()
+    } else {
+        0.0
+    };
+    let v_roll = scalar::js_max(abs_long, abs_wheel);
+    if v_roll <= 0.0 {
+        return 0.0;
+    }
+    let r = scalar::clamp(v_roll / TIRE_V_EPS, 0.0, 1.0);
+    base * (r * r * (3.0 - 2.0 * r))
+}
+
+#[must_use]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn peak_force(
     normal_n: Scalar,
@@ -342,10 +367,10 @@ pub fn peak_force_with_camber(
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn wheel_heading(q_body: Quat, q_wheel: Option<Quat>) -> WheelHeading {
     let q = q_wheel.map_or(q_body, |wheel| q_body.multiply(wheel));
-    let mut fx = 1.0 - 2.0 * (q.y * q.y + q.z * q.z);
-    let mut fz = 2.0 * (q.x * q.z - q.w * q.y);
+    let mut fx = 1.0 - 2.0 * (q.x * q.x + q.y * q.y);
+    let mut fz = -2.0 * (q.x * q.z + q.w * q.y);
     let length = scalar::js_hypot2(fx, fz);
-    if length > 1e-9 {
+    if length.is_finite() && length > 1e-9 {
         fx /= length;
         fz /= length;
     } else {
@@ -467,7 +492,7 @@ pub fn evaluate_corner_into(params: &TireParams, out: &mut TireResult) {
     );
     let f_max = mu_eff * normal_n;
     let cy_eff = effective_cy(normal_n, params.compound, params.tire_width);
-    let sigma_y_eff = next_sigma_y + camber_slip_offset(params.sin_gamma);
+    let sigma_y_eff = next_sigma_y + camber_slip_offset_at_speed(params.sin_gamma, v_long, v_wheel);
     let sx = spec.cx * next_kappa;
     let sy = cy_eff * sigma_y_eff;
     let s = scalar::js_hypot2(sx, sy);

@@ -121,6 +121,7 @@ function cloneCorner(c: CompiledCornerHardpointsV1): CompiledCornerHardpointsV1 
     rockerGainRadPerM: c.rockerGainRadPerM,
     restHubCenter: cloneVec3(c.restHubCenter),
     staticCamberRad: c.staticCamberRad,
+    camberShimRad: c.camberShimRad,
     staticToeRad: c.staticToeRad,
     rodLength: c.rodLength,
     tieRodLength: c.tieRodLength,

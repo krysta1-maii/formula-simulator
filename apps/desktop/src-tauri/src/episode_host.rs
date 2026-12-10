@@ -4,8 +4,8 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use fs01_physics::episode::{
-    decode_replay_v6_to_episode_bundle, encode_episode_bundle_binary, export_episode_replay_v6,
-    parse_episode_solve_request_lite, solve_episode_bundle_parallel,
+    decode_replay_v6_to_episode_bundle_with_label, encode_episode_bundle_binary,
+    export_episode_replay_v6, parse_episode_solve_request_lite, solve_episode_bundle_parallel,
     solve_episode_bundle_parallel_cancellable,
 };
 #[cfg(test)]
@@ -629,12 +629,60 @@ pub fn validate_replay_decode_args(
     Ok(())
 }
 
+fn decode_percent_utf8(raw: &str) -> Result<String, DesktopError> {
+    let bytes = raw.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(DesktopError::bad_message(
+                    "invalid percent-encoding in x-fs01-file-name header",
+                ));
+            }
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            let hi = hex(bytes[i + 1]).ok_or_else(|| {
+                DesktopError::bad_message("invalid hex digit in x-fs01-file-name header")
+            })?;
+            let lo = hex(bytes[i + 2]).ok_or_else(|| {
+                DesktopError::bad_message("invalid hex digit in x-fs01-file-name header")
+            })?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out)
+        .map_err(|_| DesktopError::bad_message("x-fs01-file-name header is not valid UTF-8"))
+}
+
 pub fn decode_episode_replay_v6_raw_bytes(
     bytes: &[u8],
     episode_epoch: u64,
 ) -> Result<Vec<u8>, DesktopError> {
+    decode_episode_replay_v6_raw_bytes_with_label(bytes, episode_epoch, None)
+}
+
+pub fn decode_episode_replay_v6_raw_bytes_with_label(
+    bytes: &[u8],
+    episode_epoch: u64,
+    file_name: Option<&str>,
+) -> Result<Vec<u8>, DesktopError> {
     validate_replay_decode_args(bytes.len(), episode_epoch)?;
-    Ok(decode_replay_v6_to_episode_bundle(bytes, episode_epoch)?)
+    Ok(decode_replay_v6_to_episode_bundle_with_label(
+        bytes,
+        episode_epoch,
+        file_name,
+    )?)
 }
 
 pub fn decode_episode_replay_v6_raw_bytes_with_state(
@@ -653,7 +701,11 @@ pub fn decode_episode_replay_v6_raw_bytes_with_session(
 ) -> Result<Vec<u8>, DesktopError> {
     validate_replay_decode_args(bytes.len(), episode_epoch)?;
     state.preempt_for_replay_for_session(session_token);
-    Ok(decode_replay_v6_to_episode_bundle(bytes, episode_epoch)?)
+    Ok(decode_replay_v6_to_episode_bundle_with_label(
+        bytes,
+        episode_epoch,
+        None,
+    )?)
 }
 
 #[tauri::command]
@@ -675,6 +727,21 @@ pub async fn fs01_decode_episode_replay(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let file_name = match request.headers().get("x-fs01-file-name") {
+        None => None,
+        Some(header_val) => {
+            let raw = header_val
+                .to_str()
+                .map_err(|_| DesktopError::bad_message("invalid x-fs01-file-name header"))?;
+            let decoded = decode_percent_utf8(raw.trim())?;
+            let trimmed = decoded.trim().to_string();
+            if trimmed.is_empty() {
+                None
+            } else {
+                Some(trimmed)
+            }
+        }
+    };
     let payload = match request.body() {
         InvokeBody::Raw(bytes) => {
             validate_replay_decode_args(bytes.len(), episode_epoch)?;
@@ -688,7 +755,7 @@ pub async fn fs01_decode_episode_replay(
     };
     state.preempt_for_replay_for_session(session_token.as_deref());
     let bundle_bytes = tauri::async_runtime::spawn_blocking(move || {
-        decode_episode_replay_v6_raw_bytes(&payload, episode_epoch)
+        decode_episode_replay_v6_raw_bytes_with_label(&payload, episode_epoch, file_name.as_deref())
     })
     .await
     .map_err(|e| DesktopError::internal(format!("replay decoder panicked: {e}")))??;
@@ -981,8 +1048,34 @@ mod tests {
             &decoded_bundle[EPISODE_BUNDLE_HEADER_BYTES..EPISODE_BUNDLE_HEADER_BYTES + meta_len],
         )
         .expect("decoded bundle meta");
-        assert_eq!(meta["episodeEpoch"].as_f64(), Some(77.0));
+        assert_eq!(meta["episodeEpoch"], 77);
         assert_eq!(meta["sourceKind"], "imported-file");
+
+        let labeled_bundle = decode_episode_replay_v6_raw_bytes_with_label(
+            &container,
+            77,
+            Some("  desktop-clip-高速.fs01replay  "),
+        )
+        .expect("decode with label override");
+        let labeled_meta_len =
+            u32::from_le_bytes(labeled_bundle[32..36].try_into().unwrap()) as usize;
+        let labeled_meta: serde_json::Value = serde_json::from_slice(
+            &labeled_bundle
+                [EPISODE_BUNDLE_HEADER_BYTES..EPISODE_BUNDLE_HEADER_BYTES + labeled_meta_len],
+        )
+        .expect("labeled bundle meta");
+        assert_eq!(
+            labeled_meta["tracks"][0]["label"],
+            "desktop-clip-高速.fs01replay"
+        );
+        assert_eq!(
+            decode_percent_utf8("desktop-clip-%E9%AB%98%E9%80%9F.fs01replay").unwrap(),
+            "desktop-clip-高速.fs01replay"
+        );
+        assert_eq!(
+            decode_percent_utf8("bad%ZZ").unwrap_err().code,
+            "E_BAD_MESSAGE"
+        );
 
         let mut legacy = container.clone();
         legacy[7] = b'5';

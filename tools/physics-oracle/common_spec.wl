@@ -634,7 +634,7 @@ fsSolveCornerExact[cm_, bodyPos_, bodyR_, rackShift_, roadY_, seedX_, seedRocker
     ],
     drSlopes = <|"pBear" -> {0, 0, 0}, "kPhi" -> 0, "dTheta" -> 0, "dL" -> 0, "skewErr" -> 0|>
   ];
-  fwdB = Ru.{1, 0, 0};
+  fwdB = Cross[{0, 1, 0}, ab];
   steerRad = ArcTan[fwdB[[1]], -fwdB[[3]]];
   <|
     "x" -> x,

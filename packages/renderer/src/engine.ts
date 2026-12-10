@@ -465,6 +465,7 @@ function cornerHardpointsEqual(
     Object.is(a.rockerGainRadPerM, b.rockerGainRadPerM) &&
     vec3Equal(a.restHubCenter, b.restHubCenter) &&
     Object.is(a.staticCamberRad, b.staticCamberRad) &&
+    Object.is(a.camberShimRad, b.camberShimRad) &&
     Object.is(a.staticToeRad, b.staticToeRad) &&
     Object.is(a.rodLength, b.rodLength) &&
     Object.is(a.tieRodLength, b.tieRodLength)

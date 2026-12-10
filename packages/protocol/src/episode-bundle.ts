@@ -39,6 +39,7 @@ import {
   F64_BYTES,
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  isDegradedNaNAllowedFramePairSlot,
 } from './frame-layout';
 import { FS01_REPLAY_MAGIC_BYTES } from './messages';
 import {
@@ -131,6 +132,7 @@ export interface CompiledCornerHardpointsV1 {
   rockerGainRadPerM: number;
   restHubCenter: Vec3Tuple;
   staticCamberRad: number;
+  camberShimRad: number;
   staticToeRad: number;
   rodLength: number;
   tieRodLength: number;
@@ -447,6 +449,13 @@ export function compileTrackGeometrySnapshot(
       );
     }
 
+    const camberShimDeg = front ? input.setup.camberShimDegF : input.setup.camberShimDegR;
+    if (!Number.isFinite(camberShimDeg)) {
+      throw new ProtocolException('E_INFEASIBLE', 'camberShimDeg must be finite');
+    }
+    const rawCamberShimRad = zSign * camberShimDeg * DEG_TO_RAD;
+    const camberShimRad = rawCamberShimRad === 0 ? 0 : rawCamberShimRad;
+
     return {
       key,
       front,
@@ -475,6 +484,7 @@ export function compileTrackGeometrySnapshot(
       rockerGainRadPerM: tmpl.nominalRockerGainRadPerM,
       restHubCenter: restCenter,
       staticCamberRad: zSign * pose.staticCamberDeg * DEG_TO_RAD,
+      camberShimRad,
       staticToeRad: zSign * pose.staticToeDeg * DEG_TO_RAD,
       rodLength,
       tieRodLength,
@@ -1137,6 +1147,20 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
 
     const frameByteOffset = baseOffset + payloadByteOffset + frameWordOffset * F64_BYTES;
     const telemetryByteOffset = baseOffset + payloadByteOffset + telemetryWordOffset * F64_BYTES;
+    const payloadEndByteOffset = baseOffset + byteLength;
+    const frameByteEnd = frameByteOffset + frameWordLen * F64_BYTES;
+    const telemetryByteEnd = telemetryByteOffset + telemetryWordLen * F64_BYTES;
+    if (
+      !Number.isSafeInteger(frameByteEnd)
+      || !Number.isSafeInteger(telemetryByteEnd)
+      || frameByteEnd > payloadEndByteOffset
+      || telemetryByteEnd > payloadEndByteOffset
+    ) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        `${trackPath} binary payload exceeds EpisodeBundle byteLength`,
+      );
+    }
 
     let framesF64: Float64Array;
     let telemetryF64: Float64Array;
@@ -1150,6 +1174,25 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
       telemetryF64 = new Float64Array(telemetryWordLen);
       const tdv = new DataView(buffer, telemetryByteOffset, telemetryWordLen * F64_BYTES);
       for (let w = 0; w < telemetryWordLen; w += 1) telemetryF64[w] = tdv.getFloat64(w * F64_BYTES, true);
+    }
+
+    for (let w = 0; w < frameWordLen; w += 1) {
+      const value = framesF64[w]!;
+      const slot = w % FRAME_PAIR_WORD_COUNT;
+      if (!Number.isFinite(value) && !(Number.isNaN(value) && isDegradedNaNAllowedFramePairSlot(slot))) {
+        throw new ProtocolException(
+          'E_BAD_MESSAGE',
+          `${trackPath}.framesF64 contains non-finite float at word ${w} (slot ${slot})`,
+        );
+      }
+    }
+    for (let w = 0; w < telemetryWordLen; w += 1) {
+      if (!Number.isFinite(telemetryF64[w]!)) {
+        throw new ProtocolException(
+          'E_BAD_MESSAGE',
+          `${trackPath}.telemetryF64 contains non-finite float at word ${w}`,
+        );
+      }
     }
 
     cursorWords += frameWordLen + telemetryWordLen;
@@ -1368,7 +1411,18 @@ export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedR
   }
 
   const bundleSlice = new Uint8Array(buffer, baseOffset + payloadByteOffset, byteLength - payloadByteOffset);
-  const bundle = decodeEpisodeBundle(bundleSlice);
+  let bundle: EpisodeBundleV2;
+  try {
+    bundle = decodeEpisodeBundle(bundleSlice);
+  } catch (error) {
+    if (error instanceof ProtocolException && error.code === 'E_BAD_MESSAGE') {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', error.message, {
+        details: error.details,
+        cause: error,
+      });
+    }
+    throw error;
+  }
   if (bundle.tracks.length !== 1) {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container must embed a single-track FS02 bundle');
   }

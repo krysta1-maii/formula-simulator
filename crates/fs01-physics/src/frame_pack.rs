@@ -18,6 +18,31 @@ pub const EXTENSION_FRAME_SCALAR_COUNT: usize = 30;
 pub const EXTENSION_FRAME_BYTES: usize = 240;
 pub const FRAME_PAIR_SCALAR_COUNT: usize = CORE_FRAME_SCALAR_COUNT + EXTENSION_FRAME_SCALAR_COUNT;
 pub const FRAME_PAIR_BYTES: usize = CORE_FRAME_BYTES + EXTENSION_FRAME_BYTES;
+pub const CORE_MOTION_RATIO_OFFSET: usize = 86;
+pub const EXTENSION_ROCKER_RESIDUAL_MM_OFFSET: usize = 13;
+pub const DEGRADED_NAN_ALLOWED_FRAME_PAIR_RANGES: [(usize, usize); 2] = [
+    (
+        CORE_MOTION_RATIO_OFFSET,
+        CORE_MOTION_RATIO_OFFSET + CORNER_COUNT,
+    ),
+    (
+        CORE_FRAME_SCALAR_COUNT + EXTENSION_ROCKER_RESIDUAL_MM_OFFSET,
+        CORE_FRAME_SCALAR_COUNT + EXTENSION_ROCKER_RESIDUAL_MM_OFFSET + CORNER_COUNT,
+    ),
+];
+
+#[must_use]
+pub const fn is_degraded_nan_allowed_frame_pair_slot(slot: usize) -> bool {
+    let mut idx = 0;
+    while idx < DEGRADED_NAN_ALLOWED_FRAME_PAIR_RANGES.len() {
+        let (start, end) = DEGRADED_NAN_ALLOWED_FRAME_PAIR_RANGES[idx];
+        if slot >= start && slot < end {
+            return true;
+        }
+        idx += 1;
+    }
+    false
+}
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -183,7 +208,8 @@ impl FrameTransportBuffer {
         words[74..78].copy_from_slice(&self.torsion_twist_deg);
         words[78..82].copy_from_slice(&self.torsion_torque_nm);
         words[82..86].copy_from_slice(&self.damper_len_m);
-        words[86..90].copy_from_slice(&self.motion_ratio);
+        words[CORE_MOTION_RATIO_OFFSET..CORE_MOTION_RATIO_OFFSET + CORNER_COUNT]
+            .copy_from_slice(&self.motion_ratio);
         words[90..94].copy_from_slice(&self.spring_f);
         words[94..98].copy_from_slice(&self.damp_f);
         words[98..102].copy_from_slice(&self.bump_f);
@@ -213,7 +239,9 @@ impl FrameExtensionBuffer {
         words[3..6].copy_from_slice(&self.proj_world);
         words[6..9].copy_from_slice(&self.euler_deg);
         words[9..13].copy_from_slice(&self.road_u_mm);
-        words[13..17].copy_from_slice(&self.rocker_residual_mm);
+        words
+            [EXTENSION_ROCKER_RESIDUAL_MM_OFFSET..EXTENSION_ROCKER_RESIDUAL_MM_OFFSET + CORNER_COUNT]
+            .copy_from_slice(&self.rocker_residual_mm);
         words[17..21].copy_from_slice(&self.tire_alpha_deg);
         words[21..25].copy_from_slice(&self.tire_kappa);
         words[25..28].copy_from_slice(&self.aero_cop_road);
@@ -246,8 +274,8 @@ pub fn write_frame_words_into(
     extension: &mut [Scalar; EXTENSION_FRAME_SCALAR_COUNT],
 ) {
     fn integer_word(value: u64) -> Scalar {
-        const MAX_SAFE_INTEGER: u64 = 1_u64 << 53;
-        assert!(value <= MAX_SAFE_INTEGER, "frame integer exceeds 2^53");
+        const MAX_SAFE_INTEGER: u64 = (1_u64 << 53) - 1;
+        assert!(value <= MAX_SAFE_INTEGER, "frame integer exceeds 2^53 - 1");
         value as Scalar
     }
 
@@ -368,7 +396,7 @@ pub fn write_frame_words_into(
         )
         .total;
         core[82 + index] = corner.coil_length;
-        core[86 + index] = solved
+        core[CORE_MOTION_RATIO_OFFSET + index] = solved
             .and_then(|solution| solution.motion_ratio)
             .unwrap_or(Scalar::NAN);
         core[90 + index] = corner.spring_force;
@@ -389,7 +417,7 @@ pub fn write_frame_words_into(
         core[138 + index] = sim.thermal.temperature_c[index];
 
         extension[9 + index] = corner.road_y * 1000.0;
-        extension[13 + index] =
+        extension[EXTENSION_ROCKER_RESIDUAL_MM_OFFSET + index] =
             solved.map_or(Scalar::NAN, |solution| solution.rocker.residual * 1000.0);
         extension[17 + index] = corner.tire.alpha_deg;
         extension[21 + index] = sim.tire_state.kappa[index];
@@ -529,7 +557,8 @@ pub fn write_frame_into(
     core.torsion_twist_deg.copy_from_slice(&cw[74..78]);
     core.torsion_torque_nm.copy_from_slice(&cw[78..82]);
     core.damper_len_m.copy_from_slice(&cw[82..86]);
-    core.motion_ratio.copy_from_slice(&cw[86..90]);
+    core.motion_ratio
+        .copy_from_slice(&cw[CORE_MOTION_RATIO_OFFSET..CORE_MOTION_RATIO_OFFSET + CORNER_COUNT]);
     core.spring_f.copy_from_slice(&cw[90..94]);
     core.damp_f.copy_from_slice(&cw[94..98]);
     core.bump_f.copy_from_slice(&cw[98..102]);
@@ -552,7 +581,9 @@ pub fn write_frame_into(
     ext.proj_world.copy_from_slice(&ew[3..6]);
     ext.euler_deg.copy_from_slice(&ew[6..9]);
     ext.road_u_mm.copy_from_slice(&ew[9..13]);
-    ext.rocker_residual_mm.copy_from_slice(&ew[13..17]);
+    ext.rocker_residual_mm.copy_from_slice(
+        &ew[EXTENSION_ROCKER_RESIDUAL_MM_OFFSET..EXTENSION_ROCKER_RESIDUAL_MM_OFFSET + CORNER_COUNT],
+    );
     ext.tire_alpha_deg.copy_from_slice(&ew[17..21]);
     ext.tire_kappa.copy_from_slice(&ew[21..25]);
     ext.aero_cop_road.copy_from_slice(&ew[25..28]);
@@ -567,16 +598,24 @@ const _: () = assert!(size_of::<Scalar>() == 8);
 const _: () = assert!(FRAME_PAIR_SCALAR_COUNT == 174);
 const _: () = assert!(FRAME_PAIR_BYTES == 1392);
 const _: () = assert!(size_of::<FramePair>() == FRAME_PAIR_BYTES);
+const _: () =
+    assert!(core::mem::offset_of!(FrameTransportBuffer, motion_ratio) == CORE_MOTION_RATIO_OFFSET * 8);
+const _: () = assert!(
+    core::mem::offset_of!(FrameExtensionBuffer, rocker_residual_mm)
+        == EXTENSION_ROCKER_RESIDUAL_MM_OFFSET * 8
+);
 
 #[cfg(test)]
 mod tests {
     use core::mem::offset_of;
 
     use super::{
-        write_frame, write_frame_into, write_frame_pair_words_into, write_frame_words_into,
-        FrameExtensionBuffer, FramePair, FrameTransportBuffer, CORE_FRAME_BYTES,
-        CORE_FRAME_SCALAR_COUNT, EXTENSION_FRAME_BYTES, EXTENSION_FRAME_SCALAR_COUNT,
-        FRAME_PAIR_BYTES, FRAME_PAIR_SCALAR_COUNT,
+        is_degraded_nan_allowed_frame_pair_slot, write_frame, write_frame_into,
+        write_frame_pair_words_into, write_frame_words_into, FrameExtensionBuffer, FramePair,
+        FrameTransportBuffer, CORE_FRAME_BYTES, CORE_FRAME_SCALAR_COUNT, CORE_MOTION_RATIO_OFFSET,
+        DEGRADED_NAN_ALLOWED_FRAME_PAIR_RANGES, EXTENSION_FRAME_BYTES,
+        EXTENSION_FRAME_SCALAR_COUNT, EXTENSION_ROCKER_RESIDUAL_MM_OFFSET, FRAME_PAIR_BYTES,
+        FRAME_PAIR_SCALAR_COUNT,
     };
     use crate::{
         dynamics::{Sim, SIM_DT},
@@ -955,6 +994,28 @@ mod tests {
         }
         for (a, b) in combined[CORE_FRAME_SCALAR_COUNT..].iter().zip(ew.iter()) {
             assert_eq!(a.to_bits(), b.to_bits());
+        }
+    }
+
+    #[test]
+    fn degraded_nan_allowed_slots_match_frame_offset_constants() {
+        assert_eq!(
+            DEGRADED_NAN_ALLOWED_FRAME_PAIR_RANGES,
+            [
+                (CORE_MOTION_RATIO_OFFSET, CORE_MOTION_RATIO_OFFSET + 4),
+                (
+                    CORE_FRAME_SCALAR_COUNT + EXTENSION_ROCKER_RESIDUAL_MM_OFFSET,
+                    CORE_FRAME_SCALAR_COUNT + EXTENSION_ROCKER_RESIDUAL_MM_OFFSET + 4,
+                ),
+            ]
+        );
+        for slot in 0..FRAME_PAIR_SCALAR_COUNT + 8 {
+            let expected = (86..90).contains(&slot) || (157..161).contains(&slot);
+            assert_eq!(
+                is_degraded_nan_allowed_frame_pair_slot(slot),
+                expected,
+                "unexpected degraded-NaN allowance at slot {slot}"
+            );
         }
     }
 }

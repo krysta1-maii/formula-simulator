@@ -600,8 +600,8 @@ fn check_episodes_replay_and_determinism() -> Result<(f64, usize, usize, usize, 
             setup: SetupV1::f1_2026_default(),
         }],
         boundary: BoundaryConditionV1 {
-            speed_kph: 200.0,
-            target_lat_g: 3.5,
+            speed_kph: 220.0,
+            target_lat_g: 1.8,
             speed_hold: true,
             ..BoundaryConditionV1::default()
         },

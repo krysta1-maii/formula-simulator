@@ -1,23 +1,23 @@
 use crate::{
     aero,
     config::{
-        MotionClassification, PhysicsInputV1, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R, GRAVITY,
-        RAD,
+        MotionClassification, PhysicsInputV1, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R,
+        EFFECTIVE_ZERO_SPEED_KPH, GRAVITY, RAD, STRAIGHT_LINE_LAT_G_EPS,
     },
     driveline::{
         compute_torques, TorqueParams, DRIVELINE_LSD_DEADBAND_RAD, DRIVELINE_LSD_MAX_SHARE,
         DRIVELINE_LSD_VISCOUS, DRIVELINE_POWER_KNEE_RAD, DRIVELINE_ROLL_RESIST,
-        DRIVELINE_SPIN_DAMP,
+        DRIVELINE_SPIN_DAMP, WHEEL_INERTIA,
     },
     dynamics::{solve_coupled_corner_contact, CoupledContactInput},
     static_solver::{compute_static, Pair, StaticReference},
     suspension::{
         body_normal, rocker_angle_for_coil, wheel_steer, CornerSeed,
-        CornerSolution as SuspensionSolution, InstantRatioFilter,
+        CornerSolution as SuspensionSolution, SUSP_INSTANT_RATIO_MIN, SUSP_RATIO_MAX,
     },
     tire::{
-        camber_slip_offset, compound_spec, effective_cy, peak_force_with_camber, wheel_heading,
-        TireResult, TIRE_V_EPS,
+        camber_slip_offset_at_speed, compound_spec, effective_cy, peak_force_with_camber,
+        wheel_heading, TireResult, TIRE_V_EPS,
     },
     Axle,
 };
@@ -761,7 +761,6 @@ struct Scratch<'a> {
     kappa: [Scalar; 4],
     sigma_y: [Scalar; 4],
     seeds: [Option<CornerSeed>; 4],
-    ratios: InstantRatioFilter,
     aero: aero::AeroConfig,
     latest_aero: aero::AeroResult,
     ev: Evaluation,
@@ -790,7 +789,6 @@ impl<'a> Scratch<'a> {
             kappa: [0.0; 4],
             sigma_y: [0.0; 4],
             seeds: [None; 4],
-            ratios: InstantRatioFilter::new(),
             aero,
             latest_aero: aero::AeroResult::default(),
             ev: Evaluation::empty(),
@@ -807,6 +805,28 @@ fn apply_force(point: Vec3, force: Vec3, cg: Vec3, total_force: &mut Vec3, bucke
     bucket.x += arm.y * force.z - arm.z * force.y;
     bucket.y += arm.z * force.x - arm.x * force.z;
     bucket.z += arm.x * force.y - arm.y * force.x;
+}
+
+fn apply_corners_symmetric(
+    points: [Vec3; 4],
+    forces: [Vec3; 4],
+    cg: Vec3,
+    total_force: &mut Vec3,
+    bucket: &mut Vec3,
+) {
+    let m: [Vec3; 4] = core::array::from_fn(|i| {
+        let arm = points[i].sub(cg);
+        let f = forces[i];
+        Vec3::new(
+            arm.y * f.z - arm.z * f.y,
+            arm.z * f.x - arm.x * f.z,
+            arm.x * f.y - arm.y * f.x,
+        )
+    });
+    let f_tot = forces[0].add(forces[1]).add(forces[2].add(forces[3]));
+    let m_tot = m[0].add(m[1]).add(m[2].add(m[3]));
+    *total_force = total_force.add(f_tot);
+    *bucket = bucket.add(m_tot);
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -884,9 +904,17 @@ fn evaluate_dynamic_into(
         } else {
             0.5
         };
-        let ratio = scratch
-            .ratios
-            .evaluate(index, slot.solved.motion_ratio, design_ratio);
+        let instant_ratio = slot.solved.motion_ratio.unwrap_or(Scalar::NAN);
+        let ratio_ok = instant_ratio.is_finite()
+            && instant_ratio > SUSP_INSTANT_RATIO_MIN
+            && instant_ratio < SUSP_RATIO_MAX
+            && instant_ratio / design_ratio > 0.3
+            && instant_ratio / design_ratio < 3.0;
+        let ratio_value = if ratio_ok {
+            instant_ratio
+        } else {
+            design_ratio
+        };
         let local = slot.solved.contact_body;
         let tx = 2.0 * (q.y * local.z - q.z * local.y);
         let ty = 2.0 * (q.z * local.x - q.x * local.z);
@@ -907,59 +935,67 @@ fn evaluate_dynamic_into(
         );
         let yc_dot = -contact_velocity.y;
         let corner_rel_vel_y = -yc_dot;
-        let (spring_force, damping_force) = if slot.solved.ok && ratio.ok {
-            let d_ld_delta = -ratio.ratio;
-            let slope = slot
-                .solved
-                .d_theta_dy
-                .filter(|value| value.is_finite())
-                .unwrap_or(row.d_theta_dy);
-            thetas[index] = slot.solved.rocker_angle;
-            s_thetas[index] = slope;
-            k_xs[index] = slot.solved.k_x;
-            k_zs[index] = slot.solved.k_z;
-            k_phis[index] = slot.solved.k_phi;
-            (
-                -row.torsion_rate * (slot.solved.rocker_angle - row.ref_angle) * slope,
-                row.coil_damping * (d_ld_delta * yc_dot) * d_ld_delta,
-            )
-        } else {
-            let d_ld_delta = row.d_ld_delta;
-            let design_y = if row.design_corner_y.is_finite() && row.design_corner_y != 0.0 {
-                row.design_corner_y
+        let (spring_force, damping_force, coil_length, length_dot, mr_inst) =
+            if slot.solved.ok && ratio_ok {
+                let d_ld_delta = -ratio_value;
+                let l_dot = d_ld_delta * yc_dot;
+                let slope = slot
+                    .solved
+                    .d_theta_dy
+                    .filter(|value| value.is_finite())
+                    .unwrap_or(row.d_theta_dy);
+                thetas[index] = slot.solved.rocker_angle;
+                s_thetas[index] = slope;
+                k_xs[index] = slot.solved.k_x;
+                k_zs[index] = slot.solved.k_z;
+                k_phis[index] = slot.solved.k_phi;
+                (
+                    -row.torsion_rate * (slot.solved.rocker_angle - row.ref_angle) * slope,
+                    row.coil_damping * l_dot * d_ld_delta,
+                    slot.solved.coil_length,
+                    l_dot,
+                    ratio_value,
+                )
             } else {
-                0.0
+                let d_ld_delta = row.d_ld_delta;
+                let design_y = if row.design_corner_y.is_finite() && row.design_corner_y != 0.0 {
+                    row.design_corner_y
+                } else {
+                    0.0
+                };
+                let travel = scalar::clamp(corner_rel_y - design_y, -0.08, 0.08);
+                let speed = scalar::clamp(corner_rel_vel_y, -2.0, 2.0);
+                let l_dot = -d_ld_delta * speed;
+                slot.solved.ok = false;
+                let fallback = rocker_angle_for_coil(
+                    &reference.suspension.corners[index],
+                    row.length0 - d_ld_delta * travel,
+                    Some(slot.solved.rocker.angle),
+                );
+                slot.solved.rocker_angle = fallback.angle;
+                slot.solved.seed.rocker_angle = fallback.angle;
+                scratch.seeds[index] = Some(slot.solved.seed);
+                thetas[index] = fallback.angle;
+                s_thetas[index] = row.d_theta_dy;
+                k_xs[index] = 0.0;
+                k_zs[index] = 0.0;
+                k_phis[index] = 0.0;
+                (
+                    scalar::clamp(
+                        -row.torsion_rate * (fallback.angle - row.ref_angle) * row.d_theta_dy,
+                        -20000.0,
+                        20000.0,
+                    ),
+                    scalar::clamp(
+                        row.coil_damping * l_dot * d_ld_delta,
+                        -20000.0,
+                        20000.0,
+                    ),
+                    fallback.length,
+                    l_dot,
+                    design_ratio,
+                )
             };
-            let travel = scalar::clamp(corner_rel_y - design_y, -0.08, 0.08);
-            let speed = scalar::clamp(corner_rel_vel_y, -2.0, 2.0);
-            let length_dot = -d_ld_delta * speed;
-            slot.solved.ok = false;
-            let fallback = rocker_angle_for_coil(
-                &reference.suspension.corners[index],
-                row.length0 - d_ld_delta * travel,
-                Some(slot.solved.rocker.angle),
-            );
-            slot.solved.rocker_angle = fallback.angle;
-            slot.solved.seed.rocker_angle = fallback.angle;
-            scratch.seeds[index] = Some(slot.solved.seed);
-            thetas[index] = fallback.angle;
-            s_thetas[index] = row.d_theta_dy;
-            k_xs[index] = 0.0;
-            k_zs[index] = 0.0;
-            k_phis[index] = 0.0;
-            (
-                scalar::clamp(
-                    -row.torsion_rate * (fallback.angle - row.ref_angle) * row.d_theta_dy,
-                    -20000.0,
-                    20000.0,
-                ),
-                scalar::clamp(
-                    row.coil_damping * length_dot * d_ld_delta,
-                    -20000.0,
-                    20000.0,
-                ),
-            )
-        };
         let design_y = if row.design_corner_y.is_finite() && row.design_corner_y != 0.0 {
             row.design_corner_y
         } else {
@@ -970,15 +1006,25 @@ fn evaluate_dynamic_into(
         } else {
             0.05
         };
-        let compression = scalar::js_max(0.0, design_y - corner_rel_y);
+        let mr0 = if row.motion_ratio.is_finite() && row.motion_ratio.abs() > 1e-6 {
+            row.motion_ratio.abs()
+        } else {
+            design_ratio
+        };
+        let compression = if coil_length.is_finite() {
+            scalar::js_max(0.0, (row.length0 - coil_length) / mr0)
+        } else {
+            scalar::js_max(0.0, design_y - corner_rel_y)
+        };
         let remaining_gap = gap - compression;
         let mut bump_force = 0.0;
         if remaining_gap < 0.0 {
             let penetration = -remaining_gap;
+            let pen_dot = -length_dot / mr0;
             let penetration_ratio = penetration / (penetration + SIM_BUMP_REF);
             let elastic = SIM_BUMP_STIFFNESS * penetration * penetration_ratio;
-            let viscous = SIM_BUMP_DAMPING * penetration_ratio * yc_dot;
-            bump_force = scalar::js_max(0.0, elastic + viscous);
+            let viscous = SIM_BUMP_DAMPING * penetration_ratio * pen_dot;
+            bump_force = scalar::js_max(0.0, elastic + viscous) * (mr_inst / mr0);
         }
         slot.corner_rel_y = corner_rel_y;
         slot.remaining_gap_mm = remaining_gap * 1000.0;
@@ -1047,6 +1093,9 @@ fn evaluate_dynamic_into(
         wheel_radius,
         wheel_omega: scratch.wheel_omega,
     });
+    let mut corner_points = [Vec3::zero(); 4];
+    let mut corner_normals = [Vec3::zero(); 4];
+    let mut corner_frictions = [Vec3::zero(); 4];
     for (index, corner) in scratch.ev.corners.iter_mut().enumerate() {
         let heading = wheel_heading(q, Some(corner.solved.wheel_quat));
         let (coupled_n, tire_result) = solve_coupled_corner_contact(&CoupledContactInput {
@@ -1067,6 +1116,7 @@ fn evaluate_dynamic_into(
             right_z: heading.right_z,
             wheel_omega: scratch.wheel_omega[index],
             wheel_radius,
+            wheel_inertia: WHEEL_INERTIA[index],
             prev_kappa: scratch.kappa[index],
             prev_sigma_y: scratch.sigma_y[index],
             dt: SIM_DT,
@@ -1076,21 +1126,24 @@ fn evaluate_dynamic_into(
         });
         corner.force = coupled_n;
         corner.tire = tire_result;
-        apply_force(
-            corner.contact,
-            Vec3::new(0.0, corner.force, 0.0),
-            cg,
-            &mut force,
-            &mut normal_moment,
-        );
-        apply_force(
-            corner.contact,
-            Vec3::new(corner.tire.force_road_x, 0.0, corner.tire.force_road_z),
-            cg,
-            &mut force,
-            &mut friction_moment,
-        );
+        corner_points[index] = corner.contact;
+        corner_normals[index] = Vec3::new(0.0, corner.force, 0.0);
+        corner_frictions[index] = Vec3::new(corner.tire.force_road_x, 0.0, corner.tire.force_road_z);
     }
+    apply_corners_symmetric(
+        corner_points,
+        corner_normals,
+        cg,
+        &mut force,
+        &mut normal_moment,
+    );
+    apply_corners_symmetric(
+        corner_points,
+        corner_frictions,
+        cg,
+        &mut force,
+        &mut friction_moment,
+    );
     let moment = Vec3::new(
         normal_moment.x + friction_moment.x + aero_moment.x,
         normal_moment.y + friction_moment.y + aero_moment.y,
@@ -1222,8 +1275,16 @@ fn evaluate_candidate_into(
                 v_longs[index] = v_long;
                 sigma_ys[index] =
                     scalar::clamp(-v_lat / scalar::js_max(v_long.abs(), TIRE_V_EPS), -2.5, 2.5);
-                sigma_y_effs[index] = sigma_ys[index] + camber_slip_offset(sin_gamma);
+                sigma_y_effs[index] = sigma_ys[index]
+                    + camber_slip_offset_at_speed(sin_gamma, v_long, v_long);
                 omegas[index] = v_long / wheel_radius;
+            } else {
+                sigma_y_effs[index] = sigma_ys[index]
+                    + camber_slip_offset_at_speed(
+                        sin_gamma,
+                        v_longs[index],
+                        omegas[index] * wheel_radius,
+                    );
             }
         }
         for index in 0..2 {
@@ -1430,22 +1491,46 @@ fn damped_newton_trim(
         for row in 0..n {
             right[row] = -residual[row];
         }
-        for column in 0..n {
-            let mut perturbed_z = z;
-            perturbed_z[spec.active[column]] += spec.eps[column];
+        let base_seeds = scratch.seeds;
+        let mut candidate_minus = EvalPack::empty();
+        for (column, (&active_idx, &eps)) in spec.active.iter().zip(&spec.eps).enumerate().take(n) {
+            let is_odd = matches!(active_idx, 2..=4);
+            let mut perturbed_plus = z;
+            perturbed_plus[active_idx] += eps;
+            scratch.seeds = base_seeds;
             evaluate_candidate_into(
                 scratch,
                 v0,
                 spec.r0,
-                perturbed_z,
+                perturbed_plus,
                 spec.solve_beta,
                 &mut candidate,
             );
-            for row in 0..n {
-                augmented[row][column] =
-                    (candidate.res6[spec.res_idx[row]] - residual[row]) / spec.eps[column];
+            if is_odd {
+                let mut perturbed_minus = z;
+                perturbed_minus[active_idx] -= eps;
+                scratch.seeds = base_seeds;
+                evaluate_candidate_into(
+                    scratch,
+                    v0,
+                    spec.r0,
+                    perturbed_minus,
+                    spec.solve_beta,
+                    &mut candidate_minus,
+                );
+                let denom = 2.0 * eps;
+                for (aug_row, &ri) in augmented.iter_mut().zip(&spec.res_idx).take(n) {
+                    aug_row[column] = (candidate.res6[ri] - candidate_minus.res6[ri]) / denom;
+                }
+            } else {
+                for ((aug_row, &ri), &res_val) in
+                    augmented.iter_mut().zip(&spec.res_idx).zip(&residual).take(n)
+                {
+                    aug_row[column] = (candidate.res6[ri] - res_val) / eps;
+                }
             }
         }
+        scratch.seeds = base_seeds;
         if !solve_linear_n(n, &mut augmented, &mut right) {
             break;
         }
@@ -1790,7 +1875,7 @@ fn pack_result(
     } else {
         0.0
     };
-    let corner_radius_m = if achieved_lat_g.abs() > 1e-4 && v0 > 0.1 {
+    let corner_radius_m = if achieved_lat_g.abs() > STRAIGHT_LINE_LAT_G_EPS && v0 > 0.1 {
         (v0 * v0) / (achieved_lat_g * GRAVITY).abs()
     } else {
         0.0
@@ -1968,15 +2053,17 @@ pub fn evaluate_trim_envelope_warm(
         0.0
     };
     let v0 = speed_kph / 3.6;
-    if speed_kph <= 0.1 {
+    if speed_kph <= EFFECTIVE_ZERO_SPEED_KPH {
         return (static_result(reference), None);
     }
-    let target_lat_g = if boundary.target_lat_g.is_finite() && boundary.target_lat_g.abs() > 1e-4 {
+    let target_lat_g = if boundary.target_lat_g.is_finite()
+        && boundary.target_lat_g.abs() > STRAIGHT_LINE_LAT_G_EPS
+    {
         boundary.target_lat_g
     } else {
         0.0
     };
-    let is_straight = target_lat_g.abs() <= 1e-4;
+    let is_straight = target_lat_g.abs() <= STRAIGHT_LINE_LAT_G_EPS;
     let unsupported = (boundary.slope_deg.is_finite() && boundary.slope_deg.abs() > 1e-9)
         || (boundary.bank_deg.is_finite() && boundary.bank_deg.abs() > 1e-9)
         || (is_straight
@@ -2087,7 +2174,7 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
         0.0
     };
     let v0 = speed_kph / 3.6;
-    if speed_kph <= 0.1 {
+    if speed_kph <= EFFECTIVE_ZERO_SPEED_KPH {
         return static_result(reference);
     }
     let max_iter = if input.max_iter == 0 {
@@ -2097,12 +2184,14 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
     };
     let mut scratch = Scratch::new(reference);
     let cruise = solve_cruise(&mut scratch, v0, None, max_iter);
-    let target_lat_g = if boundary.target_lat_g.is_finite() && boundary.target_lat_g.abs() > 1e-4 {
+    let target_lat_g = if boundary.target_lat_g.is_finite()
+        && boundary.target_lat_g.abs() > STRAIGHT_LINE_LAT_G_EPS
+    {
         boundary.target_lat_g
     } else {
         0.0
     };
-    let is_straight = target_lat_g.abs() <= 1e-4;
+    let is_straight = target_lat_g.abs() <= STRAIGHT_LINE_LAT_G_EPS;
     let unsupported = (boundary.slope_deg.is_finite() && boundary.slope_deg.abs() > 1e-9)
         || (boundary.bank_deg.is_finite() && boundary.bank_deg.abs() > 1e-9)
         || (is_straight && setup.cg_lateral.is_finite() && setup.cg_lateral.abs() > 1e-9);
@@ -2274,7 +2363,7 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
     let mut high = failed_g;
     let mut best = last_ok;
     let mut limit = failed;
-    for _ in 0..6 {
+    for _ in 0..10 {
         let middle = 0.5 * (low + high);
         let solution = solve_corner_point(&mut scratch, v0, direction * middle, best.z, 14);
         total_iterations += solution.iterations;

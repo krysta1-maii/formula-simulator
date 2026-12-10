@@ -284,7 +284,7 @@ pub fn derive_axle_assembly_pose(
     tie_rod_delta_mm: Scalar,
     camber_shim_deg: Scalar,
 ) -> Option<DerivedAxleAssemblyPose> {
-    if !wheel_radius.is_finite() || wheel_radius <= 0.0 {
+    if !wheel_radius.is_finite() || wheel_radius <= 0.0 || !camber_shim_deg.is_finite() {
         return None;
     }
     let tie_len_eff = axle.tie_rod_len + tie_rod_delta_mm * 0.001;
@@ -336,11 +336,7 @@ pub fn derive_axle_assembly_pose(
     let p_c1 = vec3_dot(p_rel_local, u2);
     let p_c2 = vec3_dot(p_rel_local, u3);
 
-    let shim_rad = if camber_shim_deg.is_finite() {
-        camber_shim_deg * DEG
-    } else {
-        0.0
-    };
+    let shim_rad = camber_shim_deg * DEG;
     let (sin_shim, cos_shim) = scalar::sin_cos(shim_rad);
     let a_loc = Vec3::new(0.0, -sin_shim, cos_shim);
     let a_c0 = vec3_dot(a_loc, u1);
@@ -452,7 +448,7 @@ pub fn derive_axle_assembly_pose(
             ],
         ];
         let base_quat = quat_from_rotation_matrix(r_mat);
-        let wheel_quat = if camber_shim_deg.is_finite() && camber_shim_deg != 0.0 {
+        let wheel_quat = if camber_shim_deg != 0.0 {
             base_quat.multiply(Quat::from_axis_angle(
                 Vec3::new(1.0, 0.0, 0.0),
                 camber_shim_deg * DEG,
@@ -463,6 +459,8 @@ pub fn derive_axle_assembly_pose(
         let base_wheel_axis = Vec3::new(0.0, 0.0, 1.0).apply_quat(base_quat);
         let wheel_axis = Vec3::new(0.0, 0.0, 1.0).apply_quat(wheel_quat);
         if scalar::js_hypot3(f[0], f[1], f[2]) < 1e-9
+            && r_mat[0][0] > 0.5
+            && r_mat[1][1] > 0.5
             && base_wheel_axis.z > 0.5
             && wheel_axis.z > 0.5
             && hub.z > circle_l.center.z
@@ -1483,9 +1481,9 @@ fn solve_raw_into(
     kinematics: &mut JacobianKinematics,
 ) -> RawScalars {
     let start = if cold { None } else { seed };
-    let mut th_l = start.map_or(0.0, |s| if s.th_l.is_nan() { 0.0 } else { s.th_l });
-    let mut th_u = start.map_or(0.0, |s| if s.th_u.is_nan() { 0.0 } else { s.th_u });
-    let mut spin = start.map_or(0.0, |s| if s.spin.is_nan() { 0.0 } else { s.spin });
+    let mut th_l = start.map_or(0.0, |s| if s.th_l.is_finite() { s.th_l } else { 0.0 });
+    let mut th_u = start.map_or(0.0, |s| if s.th_u.is_finite() { s.th_u } else { 0.0 });
+    let mut spin = start.map_or(0.0, |s| if s.spin.is_finite() { s.spin } else { 0.0 });
     let mut last_j = Mat3::new([[0.0; 3]; 3]);
     let mut last_kinematics = JacobianKinematics::default();
     let mut has_last_j = false;
@@ -1592,7 +1590,7 @@ fn solve_raw_cold_retry(
         &mut cold_j,
         &mut cold_kin,
     );
-    if cold_raw.error < raw.error {
+    if cold_raw.error.is_finite() && (!raw.error.is_finite() || cold_raw.error < raw.error) {
         *raw = cold_raw;
         *eval = cold_eval;
         *jacobian = cold_j;
@@ -1730,25 +1728,25 @@ fn rocker_residual(d: &CornerDesign, p: Vec3, angle: Scalar) -> Scalar {
     let (sin, cos) = scalar::sin_cos(angle);
     rocker_residual_sc(d, p, sin, cos)
 }
+fn wrap_signed_pi(diff: Scalar) -> Scalar {
+    if !diff.is_finite() {
+        return Scalar::NAN;
+    }
+    if diff > -scalar::PI && diff <= scalar::PI {
+        return diff;
+    }
+    let two_pi = 2.0 * scalar::PI;
+    let mut r = scalar::rem_euclid(diff, two_pi);
+    if r > scalar::PI {
+        r -= two_pi;
+    }
+    r
+}
 fn unwrap_near(angle: Scalar, reference: Scalar) -> Scalar {
-    let mut diff = angle - reference;
-    while diff > scalar::PI {
-        diff -= 2.0 * scalar::PI;
-    }
-    while diff <= -scalar::PI {
-        diff += 2.0 * scalar::PI;
-    }
-    reference + diff
+    reference + wrap_signed_pi(angle - reference)
 }
 fn wrapped_angle_diff(a: Scalar, b: Scalar) -> Scalar {
-    let mut diff = a - b;
-    while diff > scalar::PI {
-        diff -= 2.0 * scalar::PI;
-    }
-    while diff <= -scalar::PI {
-        diff += 2.0 * scalar::PI;
-    }
-    diff.abs()
+    wrap_signed_pi(a - b).abs()
 }
 #[cfg(test)]
 fn rocker_angle_scalar(corner: &CornerGeometry, p: Vec3, seed: Option<Scalar>) -> RockerSolution {
@@ -1851,8 +1849,8 @@ fn coil_length(d: &CornerDesign, angle: Scalar) -> Scalar {
 
 #[derive(Clone, Copy, Debug, Default)]
 struct CornerSlopes {
-    motion_ratio: Scalar,
-    d_theta_dy: Scalar,
+    motion_ratio: Option<Scalar>,
+    d_theta_dy: Option<Scalar>,
     k_x: Scalar,
     k_z: Scalar,
     k_phi: Scalar,
@@ -1873,6 +1871,7 @@ fn compute_corner_slopes(
     r_cp: Vec3,
     j: &Mat3,
     kinematics: Option<&JacobianKinematics>,
+    rocker_feasible: bool,
     sin_r: Scalar,
     cos_r: Scalar,
     dmp_v: Vec3,
@@ -1965,37 +1964,6 @@ fn compute_corner_slopes(
     let e2 = -dspin;
     let phi_b = om_l.scale(e0).add(om_u.scale(e1)).add(line.scale(e2));
     let pu_b = dbl.scale(e0).add(phi_b.cross(p_rel));
-    let tip = Vec3::new(
-        d.pivot.x + d.push_arm.x * cos_r - d.push_arm.y * sin_r,
-        d.pivot.y + d.push_arm.x * sin_r + d.push_arm.y * cos_r,
-        d.pivot.z + d.push_arm.z,
-    );
-    let dtip = Vec3::new(
-        -d.push_arm.x * sin_r - d.push_arm.y * cos_r,
-        d.push_arm.x * cos_r - d.push_arm.y * sin_r,
-        0.0,
-    );
-    let w = tip.sub(e.p);
-    let (den_hi, den_lo) = dd_dot3([w.x, w.y, 0.0], [dtip.x, dtip.y, 0.0]);
-    let denom = den_hi + den_lo;
-    if !denom.is_finite() || denom.abs() < 1e-12 {
-        return None;
-    }
-    let (num_hi, num_lo) = dd_dot3([w.x, w.y, w.z], [pu_b.x, pu_b.y, pu_b.z]);
-    let dtheta = -(num_hi + num_lo) / denom;
-    let ddmp = Vec3::new(
-        -d.damper_arm.x * sin_r - d.damper_arm.y * cos_r,
-        d.damper_arm.x * cos_r - d.damper_arm.y * sin_r,
-        0.0,
-    );
-    if coil_len < 1e-12 {
-        return None;
-    }
-    let dl_dtheta = (dmp_v.x * ddmp.x + dmp_v.y * ddmp.y) / coil_len;
-    let ratio = dl_dtheta * dtheta;
-    if !dtheta.is_finite() || !ratio.is_finite() {
-        return None;
-    }
 
     let c_b = dbl.scale(e0).add(phi_b.cross(c_rel));
     let k_phi = phi_b.dot(e.axle);
@@ -2003,7 +1971,7 @@ fn compute_corner_slopes(
     let p_bear_b = c_b.add(phi_perp_b.cross(r_cp));
     let p_bear_r = rotate_vec_like_js(body_quat, p_bear_b);
 
-    let (k_rack_x, k_rack_z, k_rack_phi, d_theta_d_rack, d_l_d_rack) = if corner.front {
+    let (k_rack_x, k_rack_z, k_rack_phi, dp_r_opt) = if corner.front {
         if let Some(dq_r) = solve_cramer_refined(j, [0.0, f1v_z, 0.0]) {
             let phi_rb = om_l
                 .scale(dq_r[0])
@@ -2015,15 +1983,12 @@ fn compute_corner_slopes(
             let p_rack_b = c_rb.add(phi_r_perp_b.cross(r_cp));
             let p_rack_r = rotate_vec_like_js(body_quat, p_rack_b);
             let dp_r = dbl.scale(dq_r[0]).add(phi_rb.cross(p_rel));
-            let (nr_hi, nr_lo) = dd_dot3([w.x, w.y, w.z], [dp_r.x, dp_r.y, dp_r.z]);
-            let dth_dr = (nr_hi + nr_lo) / denom;
-            let dl_dr = dl_dtheta * dth_dr;
-            (p_rack_r.x, p_rack_r.z, kr_phi, dth_dr, dl_dr)
+            (p_rack_r.x, p_rack_r.z, kr_phi, Some(dp_r))
         } else {
-            (0.0, 0.0, 0.0, 0.0, 0.0)
+            (0.0, 0.0, 0.0, None)
         }
     } else {
-        (0.0, 0.0, 0.0, 0.0, 0.0)
+        (0.0, 0.0, 0.0, None)
     };
 
     if !p_bear_r.x.is_finite()
@@ -2032,15 +1997,60 @@ fn compute_corner_slopes(
         || !k_rack_x.is_finite()
         || !k_rack_z.is_finite()
         || !k_rack_phi.is_finite()
-        || !d_theta_d_rack.is_finite()
-        || !d_l_d_rack.is_finite()
     {
         return None;
     }
 
+    let mut motion_ratio = None;
+    let mut d_theta_dy = None;
+    let mut d_theta_d_rack = 0.0;
+    let mut d_l_d_rack = 0.0;
+    if rocker_feasible && coil_len >= 1e-12 {
+        let tip = Vec3::new(
+            d.pivot.x + d.push_arm.x * cos_r - d.push_arm.y * sin_r,
+            d.pivot.y + d.push_arm.x * sin_r + d.push_arm.y * cos_r,
+            d.pivot.z + d.push_arm.z,
+        );
+        let dtip = Vec3::new(
+            -d.push_arm.x * sin_r - d.push_arm.y * cos_r,
+            d.push_arm.x * cos_r - d.push_arm.y * sin_r,
+            0.0,
+        );
+        let w = tip.sub(e.p);
+        let (den_hi, den_lo) = dd_dot3([w.x, w.y, 0.0], [dtip.x, dtip.y, 0.0]);
+        let denom = den_hi + den_lo;
+        if denom.is_finite() && denom.abs() >= 1e-12 {
+            let (num_hi, num_lo) = dd_dot3([w.x, w.y, w.z], [pu_b.x, pu_b.y, pu_b.z]);
+            let dtheta = -(num_hi + num_lo) / denom;
+            let ddmp = Vec3::new(
+                -d.damper_arm.x * sin_r - d.damper_arm.y * cos_r,
+                d.damper_arm.x * cos_r - d.damper_arm.y * sin_r,
+                0.0,
+            );
+            let dl_dtheta = (dmp_v.x * ddmp.x + dmp_v.y * ddmp.y) / coil_len;
+            let ratio = dl_dtheta * dtheta;
+            if dtheta.is_finite() && ratio.is_finite() {
+                if let Some(dp_r) = dp_r_opt {
+                    let (nr_hi, nr_lo) = dd_dot3([w.x, w.y, w.z], [dp_r.x, dp_r.y, dp_r.z]);
+                    let dth_dr = (nr_hi + nr_lo) / denom;
+                    let dl_dr = dl_dtheta * dth_dr;
+                    if dth_dr.is_finite() && dl_dr.is_finite() {
+                        d_theta_d_rack = dth_dr;
+                        d_l_d_rack = dl_dr;
+                        motion_ratio = Some(ratio);
+                        d_theta_dy = Some(dtheta);
+                    }
+                } else {
+                    motion_ratio = Some(ratio);
+                    d_theta_dy = Some(dtheta);
+                }
+            }
+        }
+    }
+
     Some(CornerSlopes {
-        motion_ratio: ratio,
-        d_theta_dy: dtheta,
+        motion_ratio,
+        d_theta_dy,
         k_x: p_bear_r.x,
         k_z: p_bear_r.z,
         k_phi,
@@ -2270,14 +2280,16 @@ pub(crate) fn solve_corner_into(
             r_cp,
             &jacobian,
             kin_opt,
+            rocker.feasible,
             sin_r,
             cos_r,
             dmp_v,
             coil,
         ) {
-            ratio = Some(s.motion_ratio);
-            dtheta = Some(s.d_theta_dy);
-            ratio_ok = s.motion_ratio > SUSP_RATIO_MIN && s.motion_ratio < SUSP_RATIO_MAX;
+            ratio = s.motion_ratio;
+            dtheta = s.d_theta_dy;
+            ratio_ok = rocker.feasible
+                && ratio.is_some_and(|r| r > SUSP_RATIO_MIN && r < SUSP_RATIO_MAX);
             slopes = s;
         }
     }
@@ -2287,20 +2299,22 @@ pub(crate) fn solve_corner_into(
     let mut pb = e.p;
     let mut wr = rotate_and_translate_like_js(body_pos, body_quat, wb);
     let mut cr = rotate_and_translate_like_js(body_pos, body_quat, cb);
-    if !ok && cr.y.is_finite() {
-        solve_corner_fallback(
-            corner,
-            seed_angle,
-            road_y,
-            e.nb,
-            &mut wb,
-            &mut cb,
-            &mut pb,
-            &mut wr,
-            &mut cr,
-            &mut rocker,
-            &mut coil,
-        );
+    if !raw.converged {
+        if cr.y.is_finite() {
+            solve_corner_fallback(
+                corner,
+                seed_angle,
+                road_y,
+                e.nb,
+                &mut wb,
+                &mut cb,
+                &mut pb,
+                &mut wr,
+                &mut cr,
+                &mut rocker,
+                &mut coil,
+            );
+        }
         ratio = None;
         dtheta = None;
         ratio_ok = false;
@@ -2368,9 +2382,48 @@ pub fn solve_corner(
 }
 
 pub fn wheel_steer(quat: Quat) -> Scalar {
-    let dir_x = 1.0 - 2.0 * (quat.y * quat.y + quat.z * quat.z);
-    let dir_z = 2.0 * (quat.x * quat.z - quat.w * quat.y);
-    scalar::atan2(-dir_z, dir_x)
+    let axle_x = 2.0 * (quat.x * quat.z + quat.w * quat.y);
+    let axle_z = 1.0 - 2.0 * (quat.x * quat.x + quat.y * quat.y);
+    scalar::atan2(axle_x, axle_z)
+}
+
+#[must_use]
+pub fn nominal_rack_slope(corners: &[CornerGeometry; 4]) -> Scalar {
+    const DEFAULT_SLOPE: Scalar = 0.1035;
+    let mut sum = 0.0;
+    let mut count = 0_usize;
+    for corner in corners {
+        if !corner.front {
+            continue;
+        }
+        let lo = corner.local.lower;
+        let up = corner.local.upper;
+        let tr = corner.local.track;
+        let dy = up.y - lo.y;
+        let kp_x = if dy.abs() > 1e-9 {
+            lo.x + ((tr.y - lo.y) / dy) * (up.x - lo.x)
+        } else {
+            0.5 * (lo.x + up.x)
+        };
+        let arm_x = tr.x - kp_x;
+        if arm_x.is_finite() {
+            sum += -arm_x;
+            count += 1;
+        }
+    }
+    if count == 0 {
+        return DEFAULT_SLOPE;
+    }
+    let avg = sum / count as Scalar;
+    if !avg.is_finite() || avg.abs() < 1e-4 {
+        return DEFAULT_SLOPE;
+    }
+    let mag = scalar::clamp(avg.abs(), 0.03, 0.35);
+    if avg < 0.0 {
+        -mag
+    } else {
+        mag
+    }
 }
 
 pub const SUSP_RACK_SCAN_RANGE: Scalar = 0.060;
@@ -2482,7 +2535,7 @@ pub fn rack_for_steer_on_road(
     if let Some(hint) =
         hint_shift.filter(|value| value.is_finite() && value.abs() <= SUSP_RACK_SCAN_RANGE)
     {
-        const NOMINAL_SLOPE: Scalar = 0.1035;
+        let nominal_slope = nominal_rack_slope(corners);
         const WARM_TOL_RAD: Scalar = 5e-15;
         const WARM_MAX_JUMP: Scalar = 0.015;
         let mut s0 = hint;
@@ -2496,13 +2549,18 @@ pub fn rack_for_steer_on_road(
                 };
             }
             let mut s1 = scalar::clamp(
-                s0 + (target - a0) * NOMINAL_SLOPE,
+                s0 + (target - a0) * nominal_slope,
                 -SUSP_RACK_SCAN_RANGE,
                 SUSP_RACK_SCAN_RANGE,
             );
             if (s1 - s0).abs() < 1e-12 {
+                let step_sign = if (target > a0) == (nominal_slope >= 0.0) {
+                    1.0
+                } else {
+                    -1.0
+                };
                 s1 = scalar::clamp(
-                    s0 + if target > a0 { 1e-5 } else { -1e-5 },
+                    s0 + step_sign * 1e-5,
                     -SUSP_RACK_SCAN_RANGE,
                     SUSP_RACK_SCAN_RANGE,
                 );
@@ -2524,9 +2582,15 @@ pub fn rack_for_steer_on_road(
                     let da = a1 - a0;
                     let ds = s1 - s0;
                     let inv_slope = if da.abs() > 1e-14 {
-                        scalar::clamp(ds / da, 0.03, 0.35)
+                        let raw_slope = ds / da;
+                        let mag = scalar::clamp(raw_slope.abs(), 0.03, 0.35);
+                        if raw_slope < 0.0 {
+                            -mag
+                        } else {
+                            mag
+                        }
                     } else {
-                        NOMINAL_SLOPE
+                        nominal_slope
                     };
                     let s2 = scalar::clamp(
                         s1 + (target - a1) * inv_slope,
@@ -2806,6 +2870,7 @@ pub fn arb_virtual_work_torque(
     right: TorsionSlopeInput,
     default_s_th: Scalar,
 ) -> Scalar {
+    let _ = left;
     let force = if right_force.is_finite() {
         right_force
     } else {
@@ -2816,8 +2881,8 @@ pub fn arb_virtual_work_torque(
         return 0.0;
     }
     let r_arb = arm.map_or(default_r_arm, |value| scalar::js_hypot2(value.x, value.y));
-    let s_th_axle = 0.5 * (left.select(default_s_th) + right.select(default_s_th));
-    let link_ratio = scalar::js_max(s_th_axle * r_arb, 1e-4);
+    let s_th_right = right.select(default_s_th);
+    let link_ratio = scalar::js_max(s_th_right * r_arb, 1e-4);
     clean_torque((force * lever_m) / link_ratio)
 }
 
@@ -2869,7 +2934,7 @@ impl Iterator for KinematicsSweep<'_> {
             camber_delta_deg: (scalar::asin(scalar::clamp(axle_y, -1.0, 1.0)) - rest_camber)
                 * RAD
                 * -corner.z_sign,
-            bump_steer_deg: (wheel_steer(q) - rest_steer) * RAD,
+            bump_steer_deg: (wheel_steer(q) - rest_steer) * RAD * corner.z_sign,
             ok: solution.ok,
             solution,
         };
@@ -3010,8 +3075,8 @@ pub fn rocker_angle_for_coil(
     let uy = d.damper.y - d.pivot.y;
     let uz = d.damper.z - (d.pivot.z + d.damper_arm.z);
     let a = scalar::js_hypot2(ux, uy);
-    let min_length = scalar::sqrt(uz * uz + scalar::pow(scalar::js_max(0.0, a - rho), 2.0));
-    let max_length = scalar::sqrt(uz * uz + scalar::pow(a + rho, 2.0));
+    let min_length = scalar::js_hypot2(uz, (a - rho).abs());
+    let max_length = scalar::js_hypot2(uz, a + rho);
     let target = scalar::clamp(
         if requested_length.is_finite() {
             requested_length
@@ -3545,6 +3610,37 @@ pub(crate) struct FastCornerOutput {
 
 #[inline(always)]
 fn solve_cramer_4(j: &[[F64x4; 3]; 3], b: [F64x4; 3]) -> Option<[F64x4; 3]> {
+    let mut scales = [0.0_f64; 4];
+    for (lane, scale_out) in scales.iter_mut().enumerate() {
+        let mut s = 0.0_f64;
+        for row in j {
+            for cell in row {
+                let v = cell.0[lane];
+                if !v.is_finite() {
+                    return None;
+                }
+                let av = v.abs();
+                if av > s {
+                    s = av;
+                }
+            }
+        }
+        let mut bs = 0.0_f64;
+        for bv in &b {
+            let v = bv.0[lane];
+            if !v.is_finite() {
+                return None;
+            }
+            let av = v.abs();
+            if av > bs {
+                bs = av;
+            }
+        }
+        if !(1e-50..=1e50).contains(&s) || (bs > 0.0 && !(1e-50..=1e50).contains(&bs)) {
+            return None;
+        }
+        *scale_out = s;
+    }
     let (j00, j01, j02) = (j[0][0], j[0][1], j[0][2]);
     let (j10, j11, j12) = (j[1][0], j[1][1], j[1][2]);
     let (j20, j21, j22) = (j[2][0], j[2][1], j[2][2]);
@@ -3552,8 +3648,9 @@ fn solve_cramer_4(j: &[[F64x4; 3]; 3], b: [F64x4; 3]) -> Option<[F64x4; 3]> {
     let c01 = j10 * j22 - j12 * j20;
     let c02 = j10 * j21 - j11 * j20;
     let det = j00 * c00 - j01 * c01 + j02 * c02;
-    for d in det.0 {
-        if !d.is_finite() || d.abs() < 1e-14 {
+    for (lane, &d) in det.0.iter().enumerate() {
+        let s = scales[lane];
+        if !d.is_finite() || d.abs() < 1e-14 * s * s * s {
             return None;
         }
     }
@@ -3886,18 +3983,18 @@ pub(crate) fn solve_four_corners_fast(
     if d.front_mask != [true, true, false, false] {
         return false;
     }
-    if s0.th_l.is_nan()
-        || s0.th_u.is_nan()
-        || s0.spin.is_nan()
-        || s1.th_l.is_nan()
-        || s1.th_u.is_nan()
-        || s1.spin.is_nan()
-        || s2.th_l.is_nan()
-        || s2.th_u.is_nan()
-        || s2.spin.is_nan()
-        || s3.th_l.is_nan()
-        || s3.th_u.is_nan()
-        || s3.spin.is_nan()
+    if !s0.th_l.is_finite()
+        || !s0.th_u.is_finite()
+        || !s0.spin.is_finite()
+        || !s1.th_l.is_finite()
+        || !s1.th_u.is_finite()
+        || !s1.spin.is_finite()
+        || !s2.th_l.is_finite()
+        || !s2.th_u.is_finite()
+        || !s2.spin.is_finite()
+        || !s3.th_l.is_finite()
+        || !s3.th_u.is_finite()
+        || !s3.spin.is_finite()
         || !s0.rocker_angle.is_finite()
         || !s1.rocker_angle.is_finite()
         || !s2.rocker_angle.is_finite()
@@ -4245,9 +4342,9 @@ mod r1_2_tests {
         let corners = &model.suspension.corners;
         let cases: [(Scalar, Scalar, Scalar); 5] = [
             (0.0, 0.0, 0.0),
-            (18.0, 0.032504244260489944, 0.032504244260489944),
-            (-18.0, -0.032504244260489944, -0.032504244260489944),
-            (5.0, 0.009168364964425572, 0.009168364966619413),
+            (18.0, 0.03248845893124905, 0.03248845893124905),
+            (-18.0, -0.03248845893124905, -0.03248845893124905),
+            (5.0, 0.0091643812637608, 0.0091643812637608),
             (40.0, 0.060, 0.060),
         ];
         for (degrees, expected_cold, expected_warm) in cases {
@@ -4447,8 +4544,40 @@ mod r1_2_tests {
             right,
             9.6961,
         );
+        let expected = (500.0 * 0.105) / (9.7 * scalar::js_hypot2(-0.034, 0.020));
         assert!(torque.is_finite() && torque > 0.0);
-        assert_eq!(torque.to_bits(), 136.5054186901445_f64.to_bits());
+        assert_eq!(torque.to_bits(), expected.to_bits());
+        let asym_l = TorsionSlopeInput {
+            solved_ok: true,
+            solved: Some(10.5),
+            design: Some(9.7),
+        };
+        let asym_r = TorsionSlopeInput {
+            solved_ok: true,
+            solved: Some(8.8),
+            design: Some(9.7),
+        };
+        let t_a = arb_virtual_work_torque(
+            50_000.0,
+            500.0 * 8.8,
+            0.105,
+            Some(Vec3::new(-0.034, 0.020, 0.0)),
+            0.039446,
+            asym_l,
+            asym_r,
+            9.6961,
+        );
+        let t_b = arb_virtual_work_torque(
+            50_000.0,
+            -500.0 * 10.5,
+            0.105,
+            Some(Vec3::new(-0.034, 0.020, 0.0)),
+            0.039446,
+            asym_r,
+            asym_l,
+            9.6961,
+        );
+        assert!((t_a + t_b).abs() < 1e-12);
         assert_eq!(
             arb_virtual_work_torque(0.0, 500.0, 0.105, None, 0.039446, left, right, 9.6961),
             0.0
@@ -4749,5 +4878,98 @@ mod r1_2_tests {
         );
         assert!(sat.saturated);
         assert!(sat.achieved_rad.abs() < 0.9);
+    }
+
+    #[test]
+    fn stage2b_kinematics_robustness_and_tilted_disc_heading() {
+        let q_camber = Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), -3.5 * DEG);
+        let q_pitch = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), 10.0 * DEG);
+        let q_yaw = Quat::from_axis_angle(Vec3::new(0.0, 1.0, 0.0), 7.5 * DEG);
+        let q_disc = q_yaw.multiply(q_camber).multiply(q_pitch);
+        assert!((wheel_steer(q_disc) - 7.5 * DEG).abs() < 1e-14);
+
+        let wrapped = unwrap_near(1e18, 0.0);
+        assert!(wrapped.is_finite() && wrapped.abs() <= scalar::PI + 1e-12);
+        let wdiff = wrapped_angle_diff(1e18, -1e18);
+        assert!(wdiff.is_finite() && wdiff <= scalar::PI + 1e-12);
+        assert!(unwrap_near(Scalar::INFINITY, 0.0).is_nan());
+
+        let v = VehicleSpecV1::f1_2026_default();
+        assert!(derive_axle_assembly_pose(&v.front_suspension, v.wheel_radius, 0.0, Scalar::NAN).is_none());
+        assert!(derive_axle_assembly_pose(&v.front_suspension, v.wheel_radius, 0.0, Scalar::INFINITY).is_none());
+
+        let model = reference();
+        let corner = &model.suspension.corners[0];
+        let inf_seed = CornerSeed {
+            th_l: Scalar::INFINITY,
+            th_u: Scalar::NEG_INFINITY,
+            spin: Scalar::INFINITY,
+            rocker_angle: Scalar::NAN,
+        };
+        let sol = solve_corner(
+            corner,
+            Vec3::new(0.0, model.design_pose.heave, 0.0),
+            Quat::identity(),
+            0.0,
+            Some(inf_seed),
+            true,
+            0.0,
+        );
+        assert!(sol.ok && sol.motion_ratio.is_some());
+
+        let mut short_damper = *corner;
+        short_damper.design.damper = Vec3::new(
+            short_damper.design.pivot.x + 0.02,
+            short_damper.design.pivot.y,
+            short_damper.design.pivot.z + short_damper.design.damper_arm.z + 0.03,
+        );
+        let expected_min = scalar::js_hypot2(0.03, (0.02 - short_damper.design.damper_arm_rho).abs());
+        let coil_sol = rocker_angle_for_coil(&short_damper, 0.0, None);
+        assert!((coil_sol.target - expected_min).abs() < 1e-12);
+        assert!((coil_sol.length - expected_min).abs() < 1e-12);
+
+        let mut low_ratio_corner = *corner;
+        low_ratio_corner.design.damper_arm = low_ratio_corner.design.damper_arm.scale(0.05);
+        low_ratio_corner.design.damper_arm_rho *= 0.05;
+        let low_mr_sol = solve_corner(
+            &low_ratio_corner,
+            Vec3::new(0.0, model.design_pose.heave, 0.0),
+            Quat::identity(),
+            0.0,
+            None,
+            true,
+            0.0,
+        );
+        assert!(low_mr_sol.converged && low_mr_sol.rocker.feasible);
+        assert!(!low_mr_sol.motion_ratio_ok && !low_mr_sol.ok);
+        assert!(low_mr_sol.motion_ratio.is_some_and(|mr| mr > 0.0 && mr < SUSP_RATIO_MIN));
+        assert!(low_mr_sol.k_z.abs() > 1e-4);
+
+        let sweep_sample = kinematics_sweep(&model.suspension.corners, 30.0, 2)
+            .next()
+            .expect("sweep sample");
+        let fl = &model.suspension.corners[0];
+        let expected_bump_steer =
+            (wheel_steer(sweep_sample.solution.wheel_quat) - wheel_steer(fl.design.rest_quat))
+                * RAD
+                * fl.z_sign;
+        assert!((sweep_sample.bump_steer_deg - expected_bump_steer).abs() < 1e-15);
+
+        let mut front_steer_v = v;
+        front_steer_v.front_suspension.tie_rod_inner[0] = 1.82;
+        front_steer_v.front_suspension.tie_rod_ball_joint[0] = 0.102;
+        let (fs_susp, _) =
+            suspension_build_from_spec(&front_steer_v, &SetupV1::f1_2026_default()).expect("front steer");
+        assert!(nominal_rack_slope(&fs_susp.corners) < 0.0);
+        let r0 = rack_for_steer_on_road(
+            &fs_susp.corners,
+            Vec3::zero(),
+            Quat::identity(),
+            0.08,
+            Some(0.0),
+            None,
+            [0.0, 0.0],
+        );
+        assert!(!r0.saturated && r0.shift < 0.0 && (r0.achieved_rad - 0.08).abs() < 1e-12);
     }
 }

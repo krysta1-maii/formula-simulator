@@ -1,7 +1,13 @@
 export const F64_BYTES = 8 as const;
 export const FRAME_ALIGNMENT_BYTES = F64_BYTES;
 
-export type FrameFieldSpec = readonly [name: string, length: number];
+export interface FrameFieldOptions {
+  readonly allowDegradedNaN?: boolean;
+}
+
+export type FrameFieldSpec =
+  | readonly [name: string, length: number]
+  | readonly [name: string, length: number, options: FrameFieldOptions];
 
 export interface FrameField<Name extends string = string> {
   readonly name: Name;
@@ -9,6 +15,7 @@ export interface FrameField<Name extends string = string> {
   readonly length: number;
   readonly byteOffset: number;
   readonly byteEnd: number;
+  readonly allowDegradedNaN: boolean;
 }
 
 export interface FrameLayout<Name extends string = string> {
@@ -29,7 +36,7 @@ function defineFrameLayout<const Specs extends readonly FrameFieldSpec[]>(
 
   let index = 0;
   const names = new Set<string>();
-  const entries = specs.map(([name, length]) => {
+  const entries = specs.map(([name, length, options]) => {
     if (!Number.isSafeInteger(length) || length < 1) {
       throw new Error(`Invalid f64 field length for ${name}: ${length}`);
     }
@@ -45,6 +52,7 @@ function defineFrameLayout<const Specs extends readonly FrameFieldSpec[]>(
       length,
       byteOffset,
       byteEnd: byteOffset + length * F64_BYTES - 1,
+      allowDegradedNaN: options?.allowDegradedNaN === true,
     });
     index += length;
     return entry;
@@ -90,7 +98,7 @@ export const CORE_FRAME_LAYOUT = defineFrameLayout([
   ['torsion_twist_deg', 4],
   ['torsion_torque_nm', 4],
   ['damper_len_m', 4],
-  ['motion_ratio', 4],
+  ['motion_ratio', 4, { allowDegradedNaN: true }],
   ['spring_f', 4],
   ['damp_f', 4],
   ['bump_f', 4],
@@ -114,7 +122,7 @@ export const FRAME_EXTENSION_LAYOUT = defineFrameLayout([
   ['proj_world', 3],
   ['euler_deg', 3],
   ['road_u_mm', 4],
-  ['rocker_residual_mm', 4],
+  ['rocker_residual_mm', 4, { allowDegradedNaN: true }],
   ['tire_alpha_deg', 4],
   ['tire_kappa', 4],
   ['aero_cop_road', 3],
@@ -138,6 +146,38 @@ export const FRAME_EXTENSION_BYTE_LENGTH = FRAME_EXTENSION_LAYOUT.byteLength;
 
 export const FRAME_PAIR_WORD_COUNT = CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_WORD_COUNT;
 export const FRAME_PAIR_BYTE_LENGTH = CORE_FRAME_BYTE_LENGTH + FRAME_EXTENSION_BYTE_LENGTH;
+
+const DEGRADED_NAN_ALLOWED_SLOT_LIST: number[] = [];
+const DEGRADED_NAN_ALLOWED_SLOT_MASK = new Uint8Array(FRAME_PAIR_WORD_COUNT);
+for (const entry of CORE_FRAME_LAYOUT.entries) {
+  if (entry.allowDegradedNaN) {
+    for (let offset = 0; offset < entry.length; offset += 1) {
+      const slot = entry.index + offset;
+      DEGRADED_NAN_ALLOWED_SLOT_LIST.push(slot);
+      DEGRADED_NAN_ALLOWED_SLOT_MASK[slot] = 1;
+    }
+  }
+}
+for (const entry of FRAME_EXTENSION_LAYOUT.entries) {
+  if (entry.allowDegradedNaN) {
+    for (let offset = 0; offset < entry.length; offset += 1) {
+      const slot = CORE_FRAME_WORD_COUNT + entry.index + offset;
+      DEGRADED_NAN_ALLOWED_SLOT_LIST.push(slot);
+      DEGRADED_NAN_ALLOWED_SLOT_MASK[slot] = 1;
+    }
+  }
+}
+
+export const DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS: readonly number[] = Object.freeze(
+  DEGRADED_NAN_ALLOWED_SLOT_LIST,
+);
+
+export function isDegradedNaNAllowedFramePairSlot(slot: number): boolean {
+  return Number.isInteger(slot)
+    && slot >= 0
+    && slot < FRAME_PAIR_WORD_COUNT
+    && DEGRADED_NAN_ALLOWED_SLOT_MASK[slot] === 1;
+}
 
 const TELEMETRY_SAMPLE_V5_SPECS = [
   ['sample_seq', 1],

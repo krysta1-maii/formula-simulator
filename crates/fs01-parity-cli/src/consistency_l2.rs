@@ -704,7 +704,7 @@ fn check_bicycle_asymptotic() -> L2CheckResult {
     make_check(
         "bicycle_asymptotic_understeer_and_sideslip",
         "asymptotic",
-        max_e < 0.03,
+        cruise_sim.flags.finite && corner_sim.flags.finite && max_e < 0.03,
         max_e,
         "K_US and beta relative error < 3.0% vs M3 tire tangent bicycle closed form",
         0.03,
@@ -781,6 +781,9 @@ fn eval_steady_corner(input: &PhysicsInputV1) -> Option<(fs01_physics::trim::Tri
     let mut sim = Sim::new(input.clone());
     let mut eval = Evaluation::default();
     sim.capture_committed_into(&mut eval);
+    if !sim.flags.finite {
+        return None;
+    }
     Some((trim, eval))
 }
 
@@ -999,9 +1002,10 @@ fn check_front_antidive_pair() -> [L2CheckResult; 2] {
         base_ref.arb_rate.rear,
     );
 
-    let run_brake = |inp: &PhysicsInputV1| -> (f64, f64, f64, f64) {
+    let run_brake = |inp: &PhysicsInputV1| -> (f64, f64, f64, f64, bool) {
         let mut sim = Sim::new(inp.clone());
         let mut eval = Evaluation::default();
+        let mut finite = sim.flags.finite;
         let ov = StepOverride {
             brake: Some(0.55),
             throttle: Some(0.0),
@@ -1014,6 +1018,7 @@ fn check_front_antidive_pair() -> [L2CheckResult; 2] {
         let mut mid_fx = 0.0_f64;
         for step in 0..160 {
             sim.step_with_override_into(SIM_DT, Some(ov), &mut eval);
+            finite &= sim.flags.finite;
             let p_deg = euler_from_quat(sim.state.quaternion).y * RAD;
             min_pitch_deg = min_finite(min_pitch_deg, p_deg);
             if step == 80 {
@@ -1023,21 +1028,21 @@ fn check_front_antidive_pair() -> [L2CheckResult; 2] {
                 mid_fx = c0.tire.force_road_x;
             }
         }
-        (min_pitch_deg, mid_n_diff, mid_fx, sim.reference_point().y)
+        (min_pitch_deg, mid_n_diff, mid_fx, sim.reference_point().y, finite)
     };
 
-    let (pitch_lo, _, _, _) = run_brake(&low_ad);
-    let (pitch_hi, n_diff_hi, fx_hi, _) = run_brake(&high_ad);
+    let (pitch_lo, _, _, _, finite_lo) = run_brake(&low_ad);
+    let (pitch_hi, n_diff_hi, fx_hi, _, finite_hi) = run_brake(&high_ad);
     let dive_reduction_deg = pitch_lo.abs() - pitch_hi.abs();
     let c1 = make_check(
         "causal_front_antidive_reduces_braking_dive",
         "causal",
-        dive_reduction_deg > 0.04,
+        finite_lo && finite_hi && dive_reduction_deg > 0.04,
         dive_reduction_deg,
         "higher front anti-dive reduces nose-down braking pitch (> 0.04 deg reduction)",
         0.04,
         format!(
-            "pitch_low_ad={pitch_lo:.4}deg pitch_high_ad={pitch_hi:.4}deg reduction={dive_reduction_deg:.4}deg"
+            "pitch_low_ad={pitch_lo:.4}deg pitch_high_ad={pitch_hi:.4}deg reduction={dive_reduction_deg:.4}deg finite=({finite_lo},{finite_hi})"
         ),
     );
 
@@ -1051,7 +1056,7 @@ fn check_front_antidive_pair() -> [L2CheckResult; 2] {
         make_check(
             "causal_outboard_brake_uses_contact_patch_line",
             "causal",
-            fx_hi < -500.0 && n_diff_hi > 200.0 && err_cp < err_hub * 0.35,
+            finite_hi && fx_hi < -500.0 && n_diff_hi > 200.0 && err_cp < err_hub * 0.35,
             n_diff_hi,
             "outboard front brake normal load shift follows contact-patch anti-dive line (not hub line)",
             200.0,
@@ -1126,9 +1131,10 @@ fn check_rear_antisquat_pair() -> [L2CheckResult; 2] {
         );
     }
 
-    let run_launch = |inp: &PhysicsInputV1| -> (f64, f64, f64) {
+    let run_launch = |inp: &PhysicsInputV1| -> (f64, f64, f64, bool) {
         let mut sim = Sim::new(inp.clone());
         let mut eval = Evaluation::default();
+        let mut finite = sim.flags.finite;
         let ov = StepOverride {
             throttle: Some(0.95),
             brake: Some(0.0),
@@ -1141,6 +1147,7 @@ fn check_rear_antisquat_pair() -> [L2CheckResult; 2] {
         let mut mid_fx = 0.0_f64;
         for step in 0..160 {
             sim.step_with_override_into(SIM_DT, Some(ov), &mut eval);
+            finite &= sim.flags.finite;
             let p_deg = euler_from_quat(sim.state.quaternion).y * RAD;
             max_pitch_deg = max_finite(max_pitch_deg, p_deg);
             if step == 80 {
@@ -1150,22 +1157,22 @@ fn check_rear_antisquat_pair() -> [L2CheckResult; 2] {
                 mid_fx = c2.tire.force_road_x;
             }
         }
-        (max_pitch_deg, mid_n_diff, mid_fx)
+        (max_pitch_deg, mid_n_diff, mid_fx, finite)
     };
 
-    let (pitch_lo, _, _) = run_launch(&low_as);
-    let (pitch_hi, _, _) = run_launch(&high_as);
-    let (_, n_diff_sp, fx_sp) = run_launch(&split_svic);
+    let (pitch_lo, _, _, finite_lo) = run_launch(&low_as);
+    let (pitch_hi, _, _, finite_hi) = run_launch(&high_as);
+    let (_, n_diff_sp, fx_sp, finite_sp) = run_launch(&split_svic);
     let squat_reduction_deg = pitch_lo - pitch_hi;
     let c1 = make_check(
         "causal_rear_antisquat_reduces_launch_squat",
         "causal",
-        squat_reduction_deg > 0.03,
+        finite_lo && finite_hi && squat_reduction_deg > 0.03,
         squat_reduction_deg,
         "higher rear anti-squat at matched wheel rate reduces WOT nose-up squat pitch (> 0.03 deg reduction)",
         0.03,
         format!(
-            "pitch_low_as={pitch_lo:.4}deg pitch_high_as={pitch_hi:.4}deg reduction={squat_reduction_deg:.4}deg"
+            "pitch_low_as={pitch_lo:.4}deg pitch_high_as={pitch_hi:.4}deg reduction={squat_reduction_deg:.4}deg finite=({finite_lo},{finite_hi})"
         ),
     );
 
@@ -1179,7 +1186,7 @@ fn check_rear_antisquat_pair() -> [L2CheckResult; 2] {
         make_check(
             "causal_inboard_drive_uses_hub_line",
             "causal",
-            fx_sp > 500.0 && (hub_pred - cp_pred).abs() > 300.0 && err_hub < err_cp * 0.35 && err_hub < 120.0,
+            finite_sp && fx_sp > 500.0 && (hub_pred - cp_pred).abs() > 300.0 && err_hub < err_cp * 0.35 && err_hub < 120.0,
             err_hub,
             "inboard half-shaft rear drive normal load shift follows hub line (not contact-patch line)",
             120.0,
@@ -1213,10 +1220,12 @@ fn check_caster_kpi_steering_jacking() -> L2CheckResult {
         high_ck.vehicle.front_suspension = f;
     }
 
-    let measure_steer_jacking = |inp: &PhysicsInputV1| -> (f64, f64, f64) {
+    let measure_steer_jacking = |inp: &PhysicsInputV1| -> (f64, f64, f64, bool) {
         let mut sim = Sim::new(inp.clone());
+        let mut finite = sim.flags.finite;
         let mut eval0 = Evaluation::default();
         sim.run_for(0.4, SIM_DT);
+        finite &= sim.flags.finite;
         sim.capture_committed_into(&mut eval0);
         let cw0 = (eval0.corners[0].force + eval0.corners[3].force)
             - (eval0.corners[1].force + eval0.corners[2].force);
@@ -1224,18 +1233,27 @@ fn check_caster_kpi_steering_jacking() -> L2CheckResult {
         sim.manual_steer_deg = 14.0;
         sim.calibrate_rack();
         sim.run_for(0.6, SIM_DT);
+        finite &= sim.flags.finite;
         let mut eval1 = Evaluation::default();
         sim.capture_committed_into(&mut eval1);
         let cw1 = (eval1.corners[0].force + eval1.corners[3].force)
             - (eval1.corners[1].force + eval1.corners[2].force);
         let h1 = sim.reference_point().y;
-        ((cw1 - cw0).abs(), (h1 - h0) * 1000.0, eval1.corners[0].force - eval1.corners[1].force)
+        (
+            (cw1 - cw0).abs(),
+            (h1 - h0) * 1000.0,
+            eval1.corners[0].force - eval1.corners[1].force,
+            finite,
+        )
     };
 
-    let (cw_base, jack_base_mm, _) = measure_steer_jacking(&base);
-    let (cw_high, jack_high_mm, fl_minus_fr) = measure_steer_jacking(&high_ck);
+    let (cw_base, jack_base_mm, _, finite_base) = measure_steer_jacking(&base);
+    let (cw_high, jack_high_mm, fl_minus_fr, finite_high) = measure_steer_jacking(&high_ck);
     let cw_gain = cw_high - cw_base;
-    let passed = cw_high > cw_base + 80.0 && jack_high_mm > jack_base_mm + 0.1;
+    let passed = finite_base
+        && finite_high
+        && cw_high > cw_base + 80.0
+        && jack_high_mm > jack_base_mm + 0.1;
     make_check(
         "causal_caster_kpi_steering_jacking_and_cross_weight",
         "causal",
@@ -1376,7 +1394,7 @@ fn check_camber_shim_cornering_and_braking() -> [L2CheckResult; 2] {
         ),
     );
 
-    let braking_dist = |shim_deg: f64| -> (f64, f64) {
+    let braking_dist = |shim_deg: f64| -> (f64, f64, bool) {
         let mut inp = PhysicsInputV1::default();
         inp.boundary.speed_kph = 180.0;
         inp.setup.aero_level = 0.0;
@@ -1384,6 +1402,7 @@ fn check_camber_shim_cornering_and_braking() -> [L2CheckResult; 2] {
         inp.setup.camber_shim_deg_r = shim_deg;
         let mut sim = Sim::new(inp);
         let mut eval = Evaluation::default();
+        let mut finite = sim.flags.finite;
         let x0 = sim.state.position.x;
         let ov = StepOverride {
             brake: Some(0.95),
@@ -1395,21 +1414,24 @@ fn check_camber_shim_cornering_and_braking() -> [L2CheckResult; 2] {
         let mut peak_decel = 0.0_f64;
         for _ in 0..2500 {
             sim.step_with_override_into(SIM_DT, Some(ov), &mut eval);
+            finite &= sim.flags.finite;
             peak_decel = max_finite(peak_decel, -eval.accel_long_g);
             if sim.state.velocity.x <= 10.0 {
                 break;
             }
         }
-        (sim.state.position.x - x0, peak_decel)
+        (sim.state.position.x - x0, peak_decel, finite)
     };
 
-    let (dist_neutral, decel_neutral) = braking_dist(0.0);
-    let (dist_excessive, decel_excessive) = braking_dist(-6.0);
+    let (dist_neutral, decel_neutral, finite_neutral) = braking_dist(0.0);
+    let (dist_excessive, decel_excessive, finite_excessive) = braking_dist(-6.0);
     let dist_penalty_m = dist_excessive - dist_neutral;
     let c2 = make_check(
         "causal_excessive_camber_straight_braking_penalty",
         "causal",
-        dist_neutral.is_finite()
+        finite_neutral
+            && finite_excessive
+            && dist_neutral.is_finite()
             && dist_excessive.is_finite()
             && decel_neutral.is_finite()
             && decel_excessive.is_finite()
@@ -1493,13 +1515,14 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
         ];
     };
 
-    let low_speed_scrub = |inp: &PhysicsInputV1| -> f64 {
+    let low_speed_scrub = |inp: &PhysicsInputV1| -> (f64, bool) {
         let mut cfg = inp.clone();
         cfg.boundary.speed_kph = 45.0;
         cfg.boundary.speed_hold = false;
         cfg.setup.aero_level = 0.0;
         let mut sim = Sim::new(cfg);
         let mut eval = Evaluation::default();
+        let mut finite = sim.flags.finite;
         let ov = StepOverride {
             steer_deg: Some(12.0),
             throttle: Some(0.0),
@@ -1511,6 +1534,7 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
         let mut scrub_power_sum = 0.0;
         for step in 0..180 {
             sim.step_with_override_into(SIM_DT, Some(ov), &mut eval);
+            finite &= sim.flags.finite;
             if step >= 80 {
                 for i in 0..2 {
                     let c = &eval.corners[i];
@@ -1519,15 +1543,15 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
                 }
             }
         }
-        scrub_power_sum / 100.0
+        (scrub_power_sum / 100.0, finite)
     };
-    let scrub_pos = low_speed_scrub(&pos_ack);
-    let scrub_anti = low_speed_scrub(&anti_ack);
+    let (scrub_pos, finite_scrub_pos) = low_speed_scrub(&pos_ack);
+    let (scrub_anti, finite_scrub_anti) = low_speed_scrub(&anti_ack);
     let scrub_saved = scrub_anti - scrub_pos;
     let c1 = make_check(
         "causal_ackermann_low_speed_scrub_advantage",
         "causal",
-        split_pos > 0.3 && split_anti < -0.3 && scrub_saved > 50.0,
+        finite_scrub_pos && finite_scrub_anti && split_pos > 0.3 && split_anti < -0.3 && scrub_saved > 50.0,
         scrub_saved,
         "positive Ackermann reduces low-speed tight-corner front tire scrub dissipation vs anti-Ackermann",
         50.0,
@@ -1536,7 +1560,7 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
         ),
     );
 
-    let high_speed_front_peak_ay = |inp: &PhysicsInputV1| -> f64 {
+    let high_speed_front_peak_ay = |inp: &PhysicsInputV1| -> (f64, bool) {
         let mut cfg = inp.clone();
         cfg.boundary.speed_kph = 200.0;
         cfg.boundary.speed_hold = true;
@@ -1545,6 +1569,7 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
         cfg.setup.arb_rate_r = 150.0;
         let mut sim = Sim::new(cfg);
         let mut eval = Evaluation::default();
+        let mut finite = sim.flags.finite;
         let ov = StepOverride {
             steer_deg: Some(2.6),
             speed_hold: Some(true),
@@ -1554,19 +1579,20 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
         let mut sum_lat = 0.0;
         for step in 0..320 {
             sim.step_with_override_into(SIM_DT, Some(ov), &mut eval);
+            finite &= sim.flags.finite;
             if step >= 220 {
                 sum_lat += eval.accel_lat_g.abs();
             }
         }
-        sum_lat / 100.0
+        (sum_lat / 100.0, finite)
     };
-    let ay_pos = high_speed_front_peak_ay(&pos_ack);
-    let ay_anti = high_speed_front_peak_ay(&anti_ack);
+    let (ay_pos, finite_ay_pos) = high_speed_front_peak_ay(&pos_ack);
+    let (ay_anti, finite_ay_anti) = high_speed_front_peak_ay(&anti_ack);
     let ay_gain = ay_anti - ay_pos;
     let c2 = make_check(
         "causal_ackermann_high_speed_load_transfer_tradeoff",
         "causal",
-        split_pos > 0.3 && split_anti < -0.3 && ay_gain > 0.003,
+        finite_ay_pos && finite_ay_anti && split_pos > 0.3 && split_anti < -0.3 && ay_gain > 0.003,
         ay_gain,
         "anti-Ackermann increases high-speed high-load-transfer front cornering lateral acceleration vs positive Ackermann",
         0.003,
@@ -1577,7 +1603,7 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
     [c1, c2]
 }
 
-fn check_arb_suite() -> [L2CheckResult; 3] {
+fn check_arb_suite() -> [L2CheckResult; 4] {
     let mut soft = PhysicsInputV1::default();
     soft.setup.cg_height = 0.40;
     soft.boundary.speed_kph = 180.0;
@@ -1636,71 +1662,106 @@ fn check_arb_suite() -> [L2CheckResult; 3] {
                 1e-6,
                 "skipped",
             ),
+            make_check(
+                "causal_nonlinear_rear_rocker_arb_law",
+                "causal",
+                false,
+                f64::MAX,
+                "|arb_force_RL + K_arb_r*(theta_RL - theta_RR)*dtheta_dy_RL| < 1e-6 N",
+                1e-6,
+                "skipped",
+            ),
         ];
     };
     let flt_front = ef.corners[0].force - ef.corners[1].force;
     let flt_rear = er.corners[0].force - er.corners[1].force;
+    let rlt_front = ef.corners[2].force - ef.corners[3].force;
+    let rlt_rear = er.corners[2].force - er.corners[3].force;
     let steer_inc_deg = tf.u0.steer_deg.abs() - tr.u0.steer_deg.abs();
     let c2 = make_check(
         "causal_arb_balance_shifts_lt_and_understeer",
         "causal",
-        flt_front > flt_rear + 400.0 && steer_inc_deg > 0.02,
+        flt_front > flt_rear + 400.0 && rlt_rear > rlt_front + 300.0 && steer_inc_deg > 0.02,
         steer_inc_deg,
-        "front-biased ARB increases front lateral LT (> +400 N) and understeer steer angle (> +0.02 deg)",
+        "front-biased ARB increases front lateral LT (> +400 N), rear-biased ARB increases rear LT (> +300 N), and increases understeer steer angle (> +0.02 deg)",
         0.02,
         format!(
-            "front_LT(front_arb)={flt_front:.1}N vs (rear_arb)={flt_rear:.1}N steer_inc={steer_inc_deg:.4}deg"
+            "front_LT(front_arb)={flt_front:.1}N vs (rear_arb)={flt_rear:.1}N rear_LT(rear_arb)={rlt_rear:.1}N vs (front_arb)={rlt_front:.1}N steer_inc={steer_inc_deg:.4}deg"
         ),
     );
 
     let mut arb_inp = PhysicsInputV1::default();
     arb_inp.setup.arb_rate_f = 900.0;
     arb_inp.setup.arb_rate_r = 900.0;
-    let mut arb_sim = Sim::new(arb_inp.clone());
-    let mut arb_eval = Evaluation::default();
-    let ov = StepOverride {
-        road_y: [0.028, -0.028, 0.0, 0.0],
-        ..StepOverride::default()
-    };
-    arb_sim.set_step_override(Some(ov));
-    arb_sim.capture_committed_into(&mut arb_eval);
-    let (s_l, s_r) = (arb_eval.corners[0].solved, arb_eval.corners[1].solved);
-    let c3 = if let (Some(sl), Some(sr)) = (s_l.filter(|s| s.ok), s_r.filter(|s| s.ok)) {
-        let expected_l = match sl.d_theta_dy {
-            Some(d) => -arb_inp.setup.arb_rate_f * (sl.rocker_angle - sr.rocker_angle) * d,
-            None => f64::INFINITY,
+    let check_axle_arb_law = |id: &str,
+                              road_y: [f64; 4],
+                              left_idx: usize,
+                              right_idx: usize,
+                              k_arb: f64|
+     -> L2CheckResult {
+        let mut arb_sim = Sim::new(arb_inp.clone());
+        let mut arb_eval = Evaluation::default();
+        let ov = StepOverride {
+            road_y,
+            ..StepOverride::default()
         };
-        let expected_r = match sr.d_theta_dy {
-            Some(d) => arb_inp.setup.arb_rate_f * (sl.rocker_angle - sr.rocker_angle) * d,
-            None => f64::INFINITY,
-        };
-        let err_l = (arb_eval.corners[0].arb_force - expected_l).abs();
-        let err_r = (arb_eval.corners[1].arb_force - expected_r).abs();
-        let err = max_err(err_l, err_r);
-        make_check(
-            "causal_nonlinear_rocker_arb_law",
-            "causal",
-            err < 1e-6,
-            err,
-            "ARB force equals nonlinear rocker torque law +-K_arb*(theta_L - theta_R)*dtheta_dy (< 1e-6 N)",
-            1e-6,
-            format!(
-                "actual=({:.2}, {:.2})N expected_nonlinear=({expected_l:.2}, {expected_r:.2})N max_err={err:.4}N",
-                arb_eval.corners[0].arb_force, arb_eval.corners[1].arb_force
-            ),
-        )
-    } else {
-        make_check(
-            "causal_nonlinear_rocker_arb_law",
-            "causal",
-            false,
-            f64::MAX,
-            "ARB force equals nonlinear rocker torque law",
-            1e-6,
-            "missing corner solution",
-        )
+        arb_sim.set_step_override(Some(ov));
+        arb_sim.capture_committed_into(&mut arb_eval);
+        let (s_l, s_r) = (arb_eval.corners[left_idx].solved, arb_eval.corners[right_idx].solved);
+        if let (Some(sl), Some(sr)) = (s_l.filter(|s| s.ok), s_r.filter(|s| s.ok)) {
+            let expected_l = match sl.d_theta_dy {
+                Some(d) => -k_arb * (sl.rocker_angle - sr.rocker_angle) * d,
+                None => f64::INFINITY,
+            };
+            let expected_r = match sr.d_theta_dy {
+                Some(d) => k_arb * (sl.rocker_angle - sr.rocker_angle) * d,
+                None => f64::INFINITY,
+            };
+            let err_l = (arb_eval.corners[left_idx].arb_force - expected_l).abs();
+            let err_r = (arb_eval.corners[right_idx].arb_force - expected_r).abs();
+            let err = max_err(err_l, err_r);
+            let non_trivial = expected_l.abs() > 100.0 && expected_r.abs() > 100.0;
+            make_check(
+                id,
+                "causal",
+                arb_sim.flags.finite && non_trivial && err < 1e-6,
+                err,
+                "ARB force equals nonlinear rocker torque law +-K_arb*(theta_L - theta_R)*dtheta_dy (< 1e-6 N)",
+                1e-6,
+                format!(
+                    "actual=({:.2}, {:.2})N expected_nonlinear=({expected_l:.2}, {expected_r:.2})N max_err={err:.4}N finite={}",
+                    arb_eval.corners[left_idx].arb_force,
+                    arb_eval.corners[right_idx].arb_force,
+                    arb_sim.flags.finite
+                ),
+            )
+        } else {
+            make_check(
+                id,
+                "causal",
+                false,
+                f64::MAX,
+                "ARB force equals nonlinear rocker torque law",
+                1e-6,
+                "missing corner solution",
+            )
+        }
     };
-    [c1, c2, c3]
+    let c3 = check_axle_arb_law(
+        "causal_nonlinear_rocker_arb_law",
+        [0.028, -0.028, 0.0, 0.0],
+        0,
+        1,
+        arb_inp.setup.arb_rate_f,
+    );
+    let c4 = check_axle_arb_law(
+        "causal_nonlinear_rear_rocker_arb_law",
+        [0.0, 0.0, 0.015, -0.015],
+        2,
+        3,
+        arb_inp.setup.arb_rate_r,
+    );
+    [c1, c2, c3, c4]
 }
 
 fn check_coilover_and_toe() -> [L2CheckResult; 2] {
@@ -1779,9 +1840,15 @@ fn check_brake_bias_lockup_order() -> L2CheckResult {
             }),
         });
         let mut sim = Sim::new(inp);
+        if !sim.flags.finite {
+            return None;
+        }
         let mut eval = Evaluation::default();
         for _ in 0..450 {
             sim.step_into(SIM_DT, &mut eval);
+            if !sim.flags.finite {
+                return None;
+            }
             for i in 0..4 {
                 if eval.corners[i].tire.status == TireStatus::Lock {
                     return Some(i);
@@ -1948,53 +2015,85 @@ fn check_spring_stiffness_and_cg_height() -> [L2CheckResult; 2] {
     [c1, c2]
 }
 
-fn check_friction_spragging_rejection() -> L2CheckResult {
-    let mut extreme = PhysicsInputV1::default();
-    extreme.boundary.surface_grip = 2.0;
-    extreme.setup.tire_compound = TireCompound::C5;
-    let rw = extreme.vehicle.wheel_radius;
-    if let Some(f) = retarget_axle_inner_pivots(
-        &extreme.vehicle.front_suspension,
-        rw,
-        [0.0, 0.075, 0.0],
-        [0.0, 0.075, 0.0],
-        [0.0, 0.075, 0.0],
-        [0.0, 0.075, 0.0],
-        [0.0, 0.075, 0.0],
-    ) {
-        extreme.vehicle.front_suspension = f;
-    }
-    let assembled = suspension_build_from_spec(&extreme.vehicle, &extreme.setup).is_some();
-    let Some((_, kz_est, _, _)) =
-        estimate_kinematic_slopes_l2(&extreme.vehicle, &extreme.setup, 0)
-    else {
-        return make_check(
-            "causal_friction_spragging_feasibility_rejection",
+fn check_friction_spragging_rejection_pair() -> [L2CheckResult; 2] {
+    let check_axle = |is_front: bool,
+                      check_id: &str,
+                      expected_violation_id: &str,
+                      corner_idx: usize|
+     -> L2CheckResult {
+        let mut extreme = PhysicsInputV1::default();
+        extreme.boundary.surface_grip = 2.0;
+        extreme.setup.tire_compound = TireCompound::C5;
+        let rw = extreme.vehicle.wheel_radius;
+        if is_front {
+            if let Some(f) = retarget_axle_inner_pivots(
+                &extreme.vehicle.front_suspension,
+                rw,
+                [0.0, 0.075, 0.0],
+                [0.0, 0.075, 0.0],
+                [0.0, 0.075, 0.0],
+                [0.0, 0.075, 0.0],
+                [0.0, 0.075, 0.0],
+            ) {
+                extreme.vehicle.front_suspension = f;
+            }
+        } else if let Some(r) = retarget_axle_inner_pivots(
+            &extreme.vehicle.rear_suspension,
+            rw,
+            [0.0, 0.075, 0.0],
+            [0.0, 0.075, 0.0],
+            [0.0, 0.075, 0.0],
+            [0.0, 0.075, 0.0],
+            [0.0, 0.075, 0.0],
+        ) {
+            extreme.vehicle.rear_suspension = r;
+        }
+        let assembled = suspension_build_from_spec(&extreme.vehicle, &extreme.setup).is_some();
+        let Some((_, kz_est, _, _)) =
+            estimate_kinematic_slopes_l2(&extreme.vehicle, &extreme.setup, corner_idx)
+        else {
+            return make_check(
+                check_id,
+                "causal",
+                false,
+                f64::INFINITY,
+                "extreme wishbone inclination triggers friction_spragging feasibility rejection (margin > 0.0)",
+                0.0,
+                "estimate_kinematic_slopes_l2 failed",
+            );
+        };
+        let (feasible, violations) = evaluate_feasibility_only(&extreme);
+        let sprag_violation = violations.iter().find(|v| v.id == expected_violation_id);
+        let sprag_margin = sprag_violation.map_or(0.0, |v| v.margin);
+        let has_sprag = sprag_violation.is_some_and(|v| v.margin.is_finite() && v.margin > 0.0);
+        let ids: Vec<String> = violations.iter().map(|v| v.id.clone()).collect();
+        make_check(
+            check_id,
             "causal",
-            false,
-            f64::INFINITY,
-            "extreme wishbone inclination triggers friction_spragging feasibility rejection",
-            0.10,
-            "estimate_kinematic_slopes_l2 failed",
-        );
+            assembled && !feasible && has_sprag,
+            sprag_margin,
+            "extreme wishbone inclination triggers friction_spragging feasibility rejection (margin > 0.0)",
+            0.0,
+            format!(
+                "assembled={assembled} feasible={feasible} sprag_margin={sprag_margin:.4} |k_z|={:.4} violations={ids:?}",
+                kz_est.abs()
+            ),
+        )
     };
-    let (feasible, violations) = evaluate_feasibility_only(&extreme);
-    let has_sprag = violations
-        .iter()
-        .any(|v| v.id.contains("friction_spragging"));
-    let ids: Vec<String> = violations.iter().map(|v| v.id.clone()).collect();
-    make_check(
-        "causal_friction_spragging_feasibility_rejection",
-        "causal",
-        assembled && !feasible && has_sprag,
-        kz_est.abs(),
-        "extreme wishbone inclination triggers friction_spragging feasibility rejection",
-        0.10,
-        format!(
-            "assembled={assembled} feasible={feasible} |k_z|={:.4} violations={ids:?}",
-            kz_est.abs()
+    [
+        check_axle(
+            true,
+            "causal_friction_spragging_feasibility_rejection",
+            "vehicle.frontSuspension.friction_spragging",
+            0,
         ),
-    )
+        check_axle(
+            false,
+            "causal_rear_friction_spragging_feasibility_rejection",
+            "vehicle.rearSuspension.friction_spragging",
+            2,
+        ),
+    ]
 }
 
 pub fn verify() -> L2ConsistencyReport {
@@ -2015,7 +2114,7 @@ pub fn verify() -> L2ConsistencyReport {
     asymptotic.push(check_bicycle_asymptotic());
     asymptotic.push(check_trim_to_sim_initial_consistency());
 
-    let mut causal = Vec::with_capacity(20);
+    let mut causal = Vec::with_capacity(26);
     causal.extend(check_rc_height_trio());
     causal.extend(check_front_antidive_pair());
     causal.extend(check_rear_antisquat_pair());
@@ -2028,7 +2127,7 @@ pub fn verify() -> L2ConsistencyReport {
     causal.push(check_brake_bias_lockup_order());
     causal.extend(check_aero_level_and_cop());
     causal.extend(check_spring_stiffness_and_cg_height());
-    causal.push(check_friction_spragging_rejection());
+    causal.extend(check_friction_spragging_rejection_pair());
 
     let asymptotic_passed = asymptotic.iter().filter(|c| c.passed).count();
     let causal_passed = causal.iter().filter(|c| c.passed).count();

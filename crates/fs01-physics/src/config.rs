@@ -12,6 +12,11 @@ pub const F1_2026_DEFAULT_FRONT_BOX_X: Scalar = 1.425;
 pub const F1_2026_DEFAULT_REAR_BOX_X: Scalar = -1.46;
 pub const F1_2026_DEFAULT_FRONT_BOX_Y: Scalar = 0.425;
 pub const F1_2026_DEFAULT_REAR_BOX_Y: Scalar = 0.22;
+pub const MIN_SURFACE_GRIP: Scalar = 0.05;
+pub const AERO_BALANCE_PCT_CLAMP: (Scalar, Scalar) = (5.0, 95.0);
+pub const STATIC_SPEED_KPH_EPS: Scalar = 1e-9;
+pub const EFFECTIVE_ZERO_SPEED_KPH: Scalar = 0.1;
+pub const STRAIGHT_LINE_LAT_G_EPS: Scalar = 1e-4;
 
 macro_rules! string_enum {
     ($name:ident { $($variant:ident => $text:literal),+ $(,)? }) => {
@@ -90,7 +95,7 @@ pub const fn inboard_cartridge_template(
             arb_bar_offset_xy: [0.09, 0.016],
             arb_arm_length: 0.105,
             arb_arm_inset: 0.036,
-            nominal_rocker_gain_rad_per_m: 9.696_061_088_773_147,
+            nominal_rocker_gain_rad_per_m: 9.630_034_051_598_227,
         },
         (false, ActuationMode::Pullrod) => InboardCartridgeTemplateV1 {
             damper_inner_offset: [0.28, 0.14, -0.03],
@@ -110,7 +115,7 @@ pub const fn inboard_cartridge_template(
             arb_bar_offset_xy: [0.185, -0.006],
             arb_arm_length: 0.135,
             arb_arm_inset: 0.022,
-            nominal_rocker_gain_rad_per_m: 9.762_066_502_439_653,
+            nominal_rocker_gain_rad_per_m: 7.831_397_168_646_962,
         },
     }
 }
@@ -338,7 +343,7 @@ impl BoundaryConditionV1 {
 
     #[must_use]
     pub const fn normalized(self) -> Self {
-        if self.speed_kph == 0.0 {
+        if self.speed_kph >= 0.0 && self.speed_kph <= STATIC_SPEED_KPH_EPS {
             Self {
                 speed_kph: 0.0,
                 target_lat_g: 0.0,
@@ -354,9 +359,11 @@ impl BoundaryConditionV1 {
 
     #[must_use]
     pub fn classification(&self) -> MotionClassification {
-        if !self.speed_kph.is_finite() || self.speed_kph <= 1e-9 {
+        if !self.speed_kph.is_finite() || self.speed_kph <= STATIC_SPEED_KPH_EPS {
             MotionClassification::Static
-        } else if !self.target_lat_g.is_finite() || self.target_lat_g.abs() <= 1e-6 {
+        } else if !self.target_lat_g.is_finite()
+            || self.target_lat_g.abs() <= STRAIGHT_LINE_LAT_G_EPS
+        {
             MotionClassification::Cruise
         } else {
             MotionClassification::Corner

@@ -9,13 +9,19 @@ use core::sync::atomic::{AtomicBool, Ordering};
 use fs01_math::scalar;
 
 use crate::{
-    config::{PhysicsInputV1, SetupV1, DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R},
+    config::{
+        PhysicsInputV1, SetupV1, AERO_BALANCE_PCT_CLAMP, DESIGN_RIDE_HEIGHT_F,
+        DESIGN_RIDE_HEIGHT_R,
+    },
     dynamics::{Evaluation, Sim, SweepStepScratch},
     episode::{
         has_active_excitation, EndogenousDetector, EpisodeTerminationKind,
         EPISODE_BUNDLE_MAX_SAMPLES, MAX_DECAY_TAIL_S,
     },
-    feasibility::{evaluate_feasibility_only, evaluate_non_geometry_feasibility},
+    feasibility::{
+        evaluate_base_geometry_cache, evaluate_feasibility_only,
+        evaluate_non_geometry_feasibility, BaseGeometryCache,
+    },
     replay::{cbor_len, cbor_text, domain_hash, hash_hex, physics_input_hash_hex},
     static_solver::build_base_suspension,
     suspension::SuspensionGeometry,
@@ -510,6 +516,7 @@ pub struct SweepGrid {
     pub has_active_excitation: bool,
     pub rebuilds_geometry: bool,
     pub base_suspension: SuspensionGeometry,
+    pub(crate) base_geometry: BaseGeometryCache,
     pub input_hash: String,
     pub sweep_request_hash: String,
 }
@@ -703,6 +710,7 @@ fn validate_request(
         axes[0].path.affects_suspension_geometry() || axes[1].path.affects_suspension_geometry();
     let base_suspension = build_base_suspension(&request.base)
         .ok_or_else(|| invalid("base suspension mechanism cannot assemble"))?;
+    let base_geometry = evaluate_base_geometry_cache(&request.base, &base_suspension);
     let mut grid = SweepGrid {
         axes,
         sample_stride,
@@ -710,6 +718,7 @@ fn validate_request(
         has_active_excitation: active,
         rebuilds_geometry,
         base_suspension,
+        base_geometry,
         input_hash,
         sweep_request_hash: String::new(),
     };
@@ -854,9 +863,7 @@ fn setup_parameters_positive(setup: &SetupV1) -> bool {
         && setup.aero_level.is_finite()
         && setup.aero_level >= 0.0
         && setup.aero_level <= 100.0
-        && setup.aero_balance.is_finite()
-        && setup.aero_balance >= 5.0
-        && setup.aero_balance <= 95.0
+        && (AERO_BALANCE_PCT_CLAMP.0..=AERO_BALANCE_PCT_CLAMP.1).contains(&setup.aero_balance)
 }
 
 #[must_use]
@@ -909,7 +916,12 @@ pub fn execute_cell_into_slice(
     if !trim.feasible
         || !sim_is_finite(&sim)
         || (!grid.rebuilds_geometry
-            && !evaluate_non_geometry_feasibility(&sim.reference.input, &sim.reference, &trim))
+            && !evaluate_non_geometry_feasibility(
+                &sim.reference.input,
+                &sim.reference,
+                &trim,
+                &grid.base_geometry,
+            ))
     {
         metrics_out.fill(Scalar::NAN);
         return (CellStatus::Trim, trim_cell);
@@ -1128,6 +1140,8 @@ impl CellStatistics {
                 speed_kph,
                 evaluation.accel_long_g,
                 evaluation.accel_lat_g,
+                evaluation.euler.y,
+                evaluation.euler.z,
                 yaw_rate_deg,
                 position[0],
                 position[1],
@@ -1818,5 +1832,68 @@ mod tests {
         assert_eq!(hyper_res.cell_status[1], CellStatus::Ok as u16);
         assert_eq!(hyper_res.cell_status[2], CellStatus::Trim as u16);
         assert_eq!(hyper_res.cell_status[3], CellStatus::Trim as u16);
+    }
+
+    #[test]
+    fn non_geometry_sweep_rejects_friction_spragging_matching_feasibility() {
+        let mut extreme = PhysicsInputV1::f1_2026_default();
+        extreme.boundary.surface_grip = 2.0;
+        extreme.setup.tire_compound = crate::config::TireCompound::C5;
+        let pose = crate::suspension::derive_axle_assembly_pose(
+            &extreme.vehicle.front_suspension,
+            extreme.vehicle.wheel_radius,
+            0.0,
+            0.0,
+        )
+        .expect("default pose");
+        let f = &mut extreme.vehicle.front_suspension;
+        f.lower_front_inner[1] += 0.075;
+        f.lower_rear_inner[1] += 0.075;
+        f.upper_front_inner[1] += 0.075;
+        f.upper_rear_inner[1] += 0.075;
+        f.tie_rod_inner[1] += 0.075;
+        let dist = |a: fs01_math::Vec3, b: [Scalar; 3]| {
+            scalar::js_hypot3(a.x - b[0], a.y - b[1], a.z - b[2])
+        };
+        f.lower_front_len = dist(pose.lower_ball_joint_chassis, f.lower_front_inner);
+        f.lower_rear_len = dist(pose.lower_ball_joint_chassis, f.lower_rear_inner);
+        f.upper_front_len = dist(pose.upper_ball_joint_chassis, f.upper_front_inner);
+        f.upper_rear_len = dist(pose.upper_ball_joint_chassis, f.upper_rear_inner);
+        f.tie_rod_len = dist(pose.tie_rod_ball_joint_chassis, f.tie_rod_inner);
+
+        let (base_ok, _) = evaluate_feasibility_only(&extreme);
+        assert!(!base_ok);
+
+        let req = SweepRequest {
+            run_id: "sprag-parity-test".into(),
+            base: extreme,
+            axes: [
+                SweepAxis {
+                    path: NumericSetupPath::FuelMass,
+                    start: 0.0,
+                    end: 100.0,
+                    count: 2,
+                },
+                SweepAxis {
+                    path: NumericSetupPath::FrontWeightPct,
+                    start: 44.0,
+                    end: 47.0,
+                    count: 2,
+                },
+            ],
+            metrics: vec![SweepMetric::ALL[0]],
+            step_hz: 500,
+            seed: 1,
+        };
+        let grid = SweepGrid::new(&req).expect("grid builds");
+        assert!(!grid.rebuilds_geometry);
+        let res = run_sequential(&req, &CancellationToken::new()).expect("sweep completes");
+        assert!(
+            res.cell_status
+                .iter()
+                .all(|&st| st == CellStatus::Trim as u16),
+            "non-geometry sweep must reject spragging cells: {:?}",
+            res.cell_status
+        );
     }
 }

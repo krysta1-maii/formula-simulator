@@ -4,13 +4,13 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use fs01_physics::{
     config::PhysicsInputV1,
     episode::{
-        decode_replay_v6_to_episode_bundle, encode_episode_bundle_binary,
+        decode_replay_v6_to_episode_bundle_with_label, encode_episode_bundle_binary,
         export_episode_replay_v6, parse_episode_solve_request_lite, write_episode_job_step_json,
-        EpisodeJob, EPISODE_BUNDLE_ALIGNMENT_BYTES, EPISODE_BUNDLE_HEADER_BYTES,
+        EpisodeJob,
     },
     feasibility,
     frame_pack::FRAME_PAIR_SCALAR_COUNT,
-    json_lite::{self, obj_get, obj_get_mut, obj_insert, JVal, JsonWriter},
+    json_lite::{self, obj_get, JVal, JsonWriter},
     preset_compare,
     replay::{physics_input_hash_hex, MAX_SAFE_SEED},
     selftest,
@@ -195,8 +195,8 @@ fn check_allowed_keys(obj: &[(String, JVal)], allowed: &[&str], scope: &str) -> 
 fn parse_opt_step_hz(obj: &[(String, JVal)], default: u32) -> ApiResult<u32> {
     match obj_get(obj, "stepHz") {
         None | Some(JVal::Null) => Ok(default),
-        Some(v) => match v.as_f64() {
-            Some(hz) if hz == 500.0 || hz == 1000.0 || hz == 2000.0 => Ok(hz as u32),
+        Some(v) => match v.as_u64() {
+            Some(hz) if matches!(hz, 500 | 1000 | 2000) => Ok(hz as u32),
             _ => Err(ApiError::bad_config("stepHz must be 500, 1000, or 2000")),
         },
     }
@@ -205,12 +205,10 @@ fn parse_opt_step_hz(obj: &[(String, JVal)], default: u32) -> ApiResult<u32> {
 fn parse_opt_seed(obj: &[(String, JVal)], default: u64) -> ApiResult<u64> {
     match obj_get(obj, "seed") {
         None | Some(JVal::Null) => Ok(default),
-        Some(JVal::Num(n))
-            if n.is_finite() && *n >= 0.0 && n.fract() == 0.0 && *n <= MAX_SAFE_SEED as f64 =>
-        {
-            Ok(*n as u64)
-        }
-        _ => Err(ApiError::bad_config("seed must be an integer in [0, 2^53-1]")),
+        Some(v) => v
+            .as_u64()
+            .filter(|&s| s <= MAX_SAFE_SEED)
+            .ok_or_else(|| ApiError::bad_config("seed must be an integer in [0, 2^53-1]")),
     }
 }
 
@@ -282,102 +280,6 @@ pub fn export_episode_replay(request_json: &str) -> ApiResult<Vec<u8>> {
     Ok(exported.bytes)
 }
 
-fn write_jval(w: &mut JsonWriter, v: &JVal) {
-    match v {
-        JVal::Null => w.null(),
-        JVal::Bool(b) => w.bool(*b),
-        JVal::Num(n) => {
-            if n.is_finite()
-                && n.fract() == 0.0
-                && *n >= 0.0
-                && *n <= MAX_SAFE_SEED as f64
-                && !(*n == 0.0 && n.is_sign_negative())
-            {
-                w.u64(*n as u64);
-            } else if *n == -1.0 {
-                w.raw_json("-1");
-            } else {
-                w.f64(*n);
-            }
-        }
-        JVal::Str(s) => w.str(s),
-        JVal::Arr(arr) => {
-            w.begin_arr();
-            for item in arr {
-                write_jval(w, item);
-            }
-            w.end_arr();
-        }
-        JVal::Obj(obj) => {
-            w.begin_obj();
-            for (k, val) in obj {
-                w.key_escaped(k);
-                write_jval(w, val);
-            }
-            w.end_obj();
-        }
-    }
-}
-
-fn patch_fs02_first_track_label(fs02: Vec<u8>, label: &str) -> ApiResult<Vec<u8>> {
-    if fs02.len() < EPISODE_BUNDLE_HEADER_BYTES {
-        return Err(ApiError::msg(
-            "E_REPLAY_INCOMPATIBLE",
-            "decoded FS02 bundle truncated",
-        ));
-    }
-    let meta_len = u32::from_le_bytes([fs02[32], fs02[33], fs02[34], fs02[35]]) as usize;
-    let payload_off = u32::from_le_bytes([fs02[36], fs02[37], fs02[38], fs02[39]]) as usize;
-    let meta_end = EPISODE_BUNDLE_HEADER_BYTES
-        .checked_add(meta_len)
-        .ok_or_else(|| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 metadata length overflow"))?;
-    if meta_end > payload_off || payload_off > fs02.len() {
-        return Err(ApiError::msg(
-            "E_REPLAY_INCOMPATIBLE",
-            "decoded FS02 metadata bounds invalid",
-        ));
-    }
-    let meta_str = core::str::from_utf8(&fs02[EPISODE_BUNDLE_HEADER_BYTES..meta_end])
-        .map_err(|_| ApiError::msg("E_REPLAY_INCOMPATIBLE", "decoded FS02 metadata invalid UTF-8"))?;
-    let mut meta_val = json_lite::parse(meta_str)
-        .map_err(|_| ApiError::msg("E_REPLAY_INCOMPATIBLE", "decoded FS02 metadata invalid JSON"))?;
-    if let Some(meta_obj) = meta_val.as_object_mut() {
-        if let Some(tracks_arr) = obj_get_mut(meta_obj, "tracks").and_then(JVal::as_array_mut) {
-            if let Some(first_obj) = tracks_arr.first_mut().and_then(JVal::as_object_mut) {
-                obj_insert(first_obj, "label", JVal::Str(label.to_owned()));
-            }
-        }
-    }
-    let mut w = JsonWriter::with_capacity(meta_len + label.len() + 64);
-    write_jval(&mut w, &meta_val);
-    let patched_meta = w.finish();
-    let patched_bytes = patched_meta.as_bytes();
-    let new_header_and_meta = EPISODE_BUNDLE_HEADER_BYTES
-        .checked_add(patched_bytes.len())
-        .ok_or_else(|| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 metadata size overflow"))?;
-    let new_payload_off = new_header_and_meta
-        .checked_add(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1)
-        .map(|n| n & !(EPISODE_BUNDLE_ALIGNMENT_BYTES - 1))
-        .ok_or_else(|| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 payload offset overflow"))?;
-    let patched_len_u32 = u32::try_from(patched_bytes.len())
-        .map_err(|_| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 metadata exceeds u32"))?;
-    let new_payload_off_u32 = u32::try_from(new_payload_off)
-        .map_err(|_| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 payload offset exceeds u32"))?;
-    let payload = &fs02[payload_off..];
-    let total_out_len = new_payload_off
-        .checked_add(payload.len())
-        .ok_or_else(|| ApiError::msg("E_REPLAY_INCOMPATIBLE", "FS02 total size overflow"))?;
-    let mut out = Vec::with_capacity(total_out_len);
-    out.extend_from_slice(&fs02[0..32]);
-    out.extend_from_slice(&patched_len_u32.to_le_bytes());
-    out.extend_from_slice(&new_payload_off_u32.to_le_bytes());
-    out.extend_from_slice(&fs02[40..48]);
-    out.extend_from_slice(patched_bytes);
-    out.resize(new_payload_off, 0);
-    out.extend_from_slice(payload);
-    Ok(out)
-}
-
 #[inline(never)]
 pub fn decode_replay_to_episode_bundle(
     bytes: &[u8],
@@ -385,11 +287,11 @@ pub fn decode_replay_to_episode_bundle(
     file_name: Option<&str>,
 ) -> ApiResult<Vec<u8>> {
     validate_seed(episode_epoch)?;
-    let fs02 = decode_replay_v6_to_episode_bundle(bytes, episode_epoch)?;
-    match file_name.map(str::trim).filter(|s| !s.is_empty()) {
-        Some(label) => patch_fs02_first_track_label(fs02, label),
-        None => Ok(fs02),
-    }
+    Ok(decode_replay_v6_to_episode_bundle_with_label(
+        bytes,
+        episode_epoch,
+        file_name,
+    )?)
 }
 
 #[inline(never)]
@@ -707,9 +609,9 @@ mod tests {
             assert!(cancel_episode_job(id));
         }
 
-        let tricky = JVal::Obj(vec![("k\"1\\2\n".to_owned(), JVal::Num(7.0))]);
+        let tricky = JVal::Obj(vec![("k\"1\\2\n".to_owned(), JVal::Uint(7))]);
         let mut w = JsonWriter::new();
-        write_jval(&mut w, &tricky);
+        w.val(&tricky);
         let parsed = json_lite::parse(&w.finish()).unwrap();
         assert_eq!(parsed, tricky);
     }

@@ -1,6 +1,6 @@
 use fs01_math::{scalar, Quat, Scalar, Vec3};
 
-use crate::config::PhysicsInputV1;
+use crate::config::{PhysicsInputV1, AERO_BALANCE_PCT_CLAMP};
 
 pub const AERO_RHO: Scalar = 1.225;
 pub const AERO_BASE_DRAG_SHARE: Scalar = 0.55;
@@ -130,8 +130,8 @@ pub fn config_from_axles(
         } else {
             44.0
         },
-        5.0,
-        95.0,
+        AERO_BALANCE_PCT_CLAMP.0,
+        AERO_BALANCE_PCT_CLAMP.1,
     );
     let h_cg = if input.effective_cg_height().is_finite() {
         input.effective_cg_height()
@@ -250,7 +250,11 @@ pub fn evaluate_with_disturbance_into(
     } else {
         3.40
     };
-    let balance_eff = scalar::clamp(base.aero_balance_pct + cop_delta_pct, 15.0, 85.0);
+    let balance_eff = scalar::clamp(
+        base.aero_balance_pct + cop_delta_pct,
+        AERO_BALANCE_PCT_CLAMP.0,
+        AERO_BALANCE_PCT_CLAMP.1,
+    );
     let front_share = balance_eff / 100.0;
     let rear_axle_x = base.x_cop - base.front_share * wheelbase;
     let x_cop = if rear_axle_x.is_finite() && (rear_axle_x + 0.5 * wheelbase).abs() > 1e-12 {

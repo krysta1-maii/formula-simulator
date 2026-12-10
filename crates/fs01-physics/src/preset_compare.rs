@@ -22,7 +22,7 @@ use crate::{
 
 #[cfg(feature = "wire")]
 use crate::{
-    json_lite::{JVal, JsonWriter},
+    json_lite::{obj_get, JVal, JsonWriter},
     telemetry::write_maneuver_summary_json,
     wire,
 };
@@ -31,6 +31,7 @@ pub const PRESET_COMPARE_MAGIC: [u8; 4] = *b"FS01";
 pub const PRESET_COMPARE_VERSION: u32 = 2;
 pub const PRESET_COMPARE_MAX_PRESETS: usize = 4;
 pub const PRESET_COMPARE_MAX_SAMPLES: usize = EPISODE_BUNDLE_MAX_SAMPLES;
+const MAX_SAFE_SEED: u64 = (1_u64 << 53) - 1;
 
 #[derive(Clone, Debug)]
 pub struct PresetCompareEntry {
@@ -97,6 +98,11 @@ fn validate_request(req: &PresetCompareRequest) -> Result<u32, PresetCompareErro
             "stepHz must be 500, 1000, or 2000",
         ));
     }
+    if req.seed > MAX_SAFE_SEED {
+        return Err(PresetCompareError::bad_config(
+            "seed must be an integer in [0, 2^53-1]",
+        ));
+    }
     if let Some(d) = req.duration_s {
         if !d.is_finite() || !(0.05..=60.0).contains(&d) {
             return Err(PresetCompareError::bad_config(
@@ -148,15 +154,25 @@ impl PresetRunState {
         }
         let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
         for sample_idx in self.sample_count..capped {
+            let mut diverged = false;
             for _ in 0..self.substeps_per_sample {
                 self.sim.step_into(self.dt, &mut self.eval);
+                if !self.sim.flags.finite || self.sim.solver_failed {
+                    diverged = true;
+                    break;
+                }
             }
-            if !self.sim.flags.finite || self.sim.solver_failed {
+            if diverged {
                 self.termination_kind = EpisodeTerminationKind::Diverged;
                 self.settling_time_s = None;
                 break;
             }
             self.sim.capture_committed_with_dt_into(self.dt, &mut self.eval);
+            if !self.sim.flags.finite || self.sim.solver_failed {
+                self.termination_kind = EpisodeTerminationKind::Diverged;
+                self.settling_time_s = None;
+                break;
+            }
             write_telemetry_sample_into(&self.sim, &self.eval, (sample_idx + 1) as u64, 0, &mut rec);
             self.words.extend_from_slice(&rec);
             self.sample_count += 1;
@@ -263,14 +279,10 @@ fn run_single_preset_state(
     let mut eval = Evaluation::default();
     let mut rec = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
 
-    sim.capture_committed_with_dt_into(dt, &mut eval);
-    write_telemetry_sample_into(&sim, &eval, 1, 0, &mut rec);
-    words.extend_from_slice(&rec);
-
     let mut prev_x = sim.state.position.x;
     let mut prev_z = sim.state.position.z;
     let mut traj_dist = 0.0_f64;
-    let mut sample_count = 1_usize;
+    let mut sample_count = 0_usize;
     let mut termination_kind = if active {
         EpisodeTerminationKind::GlobalTimeCap
     } else {
@@ -279,60 +291,86 @@ fn run_single_preset_state(
     let mut settling_time_s: Option<Scalar> = None;
     let mut detector = EndogenousDetector::default();
 
-    if active || fixed_sample_cap.is_some() {
-        let max_samples = fixed_sample_cap.unwrap_or(PRESET_COMPARE_MAX_SAMPLES);
-        let use_endogenous = fixed_sample_cap.is_none() && active;
-        if use_endogenous {
-            if let Some((term, settle)) = detector.check_sample(
-                0,
-                &sim,
-                &eval,
-                active_duration,
-                initial_speed_kph,
-                truncated_by_stop,
-            ) {
-                termination_kind = term;
-                settling_time_s = settle;
+    let init_diverged = if !sim.flags.finite || sim.solver_failed || !sim.reference.assembly_ok {
+        true
+    } else {
+        sim.capture_committed_with_dt_into(dt, &mut eval);
+        !sim.flags.finite || sim.solver_failed
+    };
+
+    if init_diverged {
+        termination_kind = EpisodeTerminationKind::Diverged;
+    } else {
+        write_telemetry_sample_into(&sim, &eval, 1, 0, &mut rec);
+        words.extend_from_slice(&rec);
+        sample_count = 1;
+
+        if active || fixed_sample_cap.is_some() {
+            let max_samples = fixed_sample_cap.unwrap_or(PRESET_COMPARE_MAX_SAMPLES);
+            let use_endogenous = fixed_sample_cap.is_none() && active;
+            if use_endogenous {
+                if let Some((term, settle)) = detector.check_sample(
+                    0,
+                    &sim,
+                    &eval,
+                    active_duration,
+                    initial_speed_kph,
+                    truncated_by_stop,
+                ) {
+                    termination_kind = term;
+                    settling_time_s = settle;
+                }
             }
-        }
-        if !use_endogenous
-            || (settling_time_s.is_none()
-                && termination_kind != EpisodeTerminationKind::DepartedCutoff)
-        {
-            for sample_idx in 1..max_samples {
-                for _ in 0..substeps_per_sample {
-                    sim.step_into(dt, &mut eval);
-                }
-                if !sim.flags.finite || sim.solver_failed {
-                    termination_kind = EpisodeTerminationKind::Diverged;
-                    break;
-                }
-                sim.capture_committed_with_dt_into(dt, &mut eval);
-                write_telemetry_sample_into(&sim, &eval, (sample_idx + 1) as u64, 0, &mut rec);
-                words.extend_from_slice(&rec);
-                sample_count += 1;
-
-                if sim.state.position.x.is_finite() && sim.state.position.z.is_finite() {
-                    traj_dist += scalar::js_hypot2(
-                        sim.state.position.x - prev_x,
-                        sim.state.position.z - prev_z,
-                    );
-                    prev_x = sim.state.position.x;
-                    prev_z = sim.state.position.z;
-                }
-
-                if use_endogenous {
-                    if let Some((term, settle)) = detector.check_sample(
-                        sample_idx,
-                        &sim,
-                        &eval,
-                        active_duration,
-                        initial_speed_kph,
-                        truncated_by_stop,
-                    ) {
-                        termination_kind = term;
-                        settling_time_s = settle;
+            if !use_endogenous
+                || (settling_time_s.is_none()
+                    && termination_kind != EpisodeTerminationKind::DepartedCutoff)
+            {
+                for sample_idx in 1..max_samples {
+                    let mut diverged = false;
+                    for _ in 0..substeps_per_sample {
+                        sim.step_into(dt, &mut eval);
+                        if !sim.flags.finite || sim.solver_failed {
+                            diverged = true;
+                            break;
+                        }
+                    }
+                    if diverged {
+                        termination_kind = EpisodeTerminationKind::Diverged;
+                        settling_time_s = None;
                         break;
+                    }
+                    sim.capture_committed_with_dt_into(dt, &mut eval);
+                    if !sim.flags.finite || sim.solver_failed {
+                        termination_kind = EpisodeTerminationKind::Diverged;
+                        settling_time_s = None;
+                        break;
+                    }
+                    write_telemetry_sample_into(&sim, &eval, (sample_idx + 1) as u64, 0, &mut rec);
+                    words.extend_from_slice(&rec);
+                    sample_count += 1;
+
+                    if sim.state.position.x.is_finite() && sim.state.position.z.is_finite() {
+                        traj_dist += scalar::js_hypot2(
+                            sim.state.position.x - prev_x,
+                            sim.state.position.z - prev_z,
+                        );
+                        prev_x = sim.state.position.x;
+                        prev_z = sim.state.position.z;
+                    }
+
+                    if use_endogenous {
+                        if let Some((term, settle)) = detector.check_sample(
+                            sample_idx,
+                            &sim,
+                            &eval,
+                            active_duration,
+                            initial_speed_kph,
+                            truncated_by_stop,
+                        ) {
+                            termination_kind = term;
+                            settling_time_s = settle;
+                            break;
+                        }
                     }
                 }
             }
@@ -442,10 +480,27 @@ pub fn run_preset_comparison_parallel(
 }
 
 #[cfg(feature = "wire")]
+fn require_object_no_proto<'a>(
+    val: &'a JVal,
+    msg: &str,
+) -> Result<&'a [(String, JVal)], PresetCompareError> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| PresetCompareError::bad_config(msg))?;
+    for (k, _) in obj {
+        if matches!(k.as_str(), "__proto__" | "constructor" | "prototype") {
+            return Err(PresetCompareError::bad_config("forbidden key"));
+        }
+    }
+    Ok(obj)
+}
+
+#[cfg(feature = "wire")]
 pub fn parse_preset_comparison_request_lite(
     root: &JVal,
 ) -> Result<PresetCompareRequest, PresetCompareError> {
-    let Some(presets_val) = root.get("presets").and_then(JVal::as_array) else {
+    let root_obj = require_object_no_proto(root, "preset comparison request must be a JSON object")?;
+    let Some(presets_val) = obj_get(root_obj, "presets").and_then(JVal::as_array) else {
         return Err(PresetCompareError::bad_config(
             "presets must be an array of 1..4 preset objects",
         ));
@@ -458,23 +513,29 @@ pub fn parse_preset_comparison_request_lite(
 
     let mut presets = Vec::with_capacity(presets_val.len());
     for (idx, item) in presets_val.iter().enumerate() {
-        let id = item
-            .get("id")
-            .and_then(JVal::as_str)
-            .map(String::from)
-            .unwrap_or_else(|| alloc::format!("preset-{}", idx + 1));
-        let label = item
-            .get("label")
-            .and_then(JVal::as_str)
-            .map(String::from)
-            .unwrap_or_else(|| id.clone());
-        let input_val = item.get("input").unwrap_or(item);
+        let item_obj = require_object_no_proto(item, "each preset entry must be a JSON object")?;
+        let id = match obj_get(item_obj, "id") {
+            None | Some(JVal::Null) => alloc::format!("preset-{}", idx + 1),
+            Some(v) => v
+                .as_str()
+                .filter(|s| !s.is_empty())
+                .map(String::from)
+                .ok_or_else(|| PresetCompareError::bad_config("preset.id must be a non-empty string"))?,
+        };
+        let label = match obj_get(item_obj, "label") {
+            None | Some(JVal::Null) => id.clone(),
+            Some(v) => v
+                .as_str()
+                .map(String::from)
+                .ok_or_else(|| PresetCompareError::bad_config("preset.label must be a string"))?,
+        };
+        let input_val = obj_get(item_obj, "input").unwrap_or(item);
         let input = wire::parse_physics_input_lite(input_val, "presets.input")
             .map_err(|e| PresetCompareError::bad_config(e.message))?;
         presets.push(PresetCompareEntry { id, label, input });
     }
 
-    let boundary = match root.get("boundary") {
+    let boundary = match obj_get(root_obj, "boundary") {
         None | Some(JVal::Null) => None,
         Some(v) => Some(
             wire::parse_boundary_lite(v, "boundary")
@@ -482,7 +543,7 @@ pub fn parse_preset_comparison_request_lite(
         ),
     };
 
-    let excitation = match root.get("excitation") {
+    let excitation = match obj_get(root_obj, "excitation") {
         None | Some(JVal::Null) => None,
         Some(v) => Some(
             wire::parse_excitation_lite(v, "excitation")
@@ -490,9 +551,9 @@ pub fn parse_preset_comparison_request_lite(
         ),
     };
 
-    let duration_s = match root.get("durationS") {
+    let duration_s = match obj_get(root_obj, "durationS") {
         None | Some(JVal::Null) => None,
-        Some(v) => match v.as_f64() {
+        Some(v) => match v.as_f64().filter(|d| d.is_finite()) {
             Some(d) => Some(d),
             None => {
                 return Err(PresetCompareError::bad_config(
@@ -502,10 +563,10 @@ pub fn parse_preset_comparison_request_lite(
         },
     };
 
-    let step_hz = match root.get("stepHz") {
+    let step_hz = match obj_get(root_obj, "stepHz") {
         None | Some(JVal::Null) => 500,
-        Some(v) => match v.as_f64() {
-            Some(hz) if hz == 500.0 || hz == 1000.0 || hz == 2000.0 => hz as u32,
+        Some(v) => match v.as_u64() {
+            Some(hz) if matches!(hz, 500 | 1000 | 2000) => hz as u32,
             _ => {
                 return Err(PresetCompareError::bad_config(
                     "stepHz must be 500, 1000, or 2000",
@@ -514,20 +575,24 @@ pub fn parse_preset_comparison_request_lite(
         },
     };
 
-    let seed = root
-        .get("seed")
-        .and_then(JVal::as_f64)
-        .filter(|v| v.is_finite() && *v >= 0.0)
-        .map_or(1_u64, |v| v as u64);
+    let seed = match obj_get(root_obj, "seed") {
+        None | Some(JVal::Null) => 1_u64,
+        Some(v) => v
+            .as_u64()
+            .filter(|&s| s <= MAX_SAFE_SEED)
+            .ok_or_else(|| PresetCompareError::bad_config("seed must be an integer in [0, 2^53-1]"))?,
+    };
 
-    Ok(PresetCompareRequest {
+    let req = PresetCompareRequest {
         presets,
         boundary,
         excitation,
         duration_s,
         step_hz,
         seed,
-    })
+    };
+    validate_request(&req)?;
+    Ok(req)
 }
 
 #[cfg(feature = "wire")]
@@ -661,6 +726,48 @@ mod tests {
             let par = run_preset_comparison_parallel(&req).unwrap();
             assert_eq!(seq.items[0].sample_count, par.items[0].sample_count);
             assert_eq!(seq.items[1].sample_count, par.items[1].sample_count);
+        }
+    }
+
+    #[test]
+    fn preset_comparison_detects_zero_frame_divergence_on_unassembled_input() {
+        let mut broken = PhysicsInputV1::default();
+        broken.vehicle.front_suspension.lower_front_len = 0.05;
+        let req = PresetCompareRequest {
+            presets: vec![PresetCompareEntry {
+                id: "broken".to_string(),
+                label: "Broken".to_string(),
+                input: broken,
+            }],
+            boundary: None,
+            excitation: None,
+            duration_s: None,
+            step_hz: 500,
+            seed: 0,
+        };
+        let res = run_preset_comparison(&req).unwrap();
+        assert_eq!(res.items.len(), 1);
+        assert_eq!(res.items[0].termination_kind, EpisodeTerminationKind::Diverged);
+        assert_eq!(res.items[0].sample_count, 0);
+        assert!(res.items[0].words.is_empty());
+    }
+
+    #[cfg(feature = "wire")]
+    #[test]
+    fn preset_comparison_parser_rejects_invalid_seed_step_hz_and_proto_keys() {
+        for bad in [
+            r#"{"presets":[{"id":"a","input":{}}],"seed":-1}"#,
+            r#"{"presets":[{"id":"a","input":{}}],"seed":1.5}"#,
+            r#"{"presets":[{"id":"a","input":{}}],"seed":"abc"}"#,
+            r#"{"presets":[{"id":"a","input":{}}],"stepHz":750}"#,
+            r#"{"presets":[{"id":"a","input":{}}],"__proto__":{}}"#,
+            r#"{"presets":[{"id":"","input":{}}]}"#,
+        ] {
+            let val = crate::json_lite::parse(bad).unwrap();
+            assert!(
+                parse_preset_comparison_request_lite(&val).is_err(),
+                "expected rejection for {bad}"
+            );
         }
     }
 }

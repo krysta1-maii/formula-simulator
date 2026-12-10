@@ -67,6 +67,26 @@ pub fn pow(x: Scalar, y: Scalar) -> Scalar {
     libm::pow(x, y)
 }
 
+#[inline]
+pub fn floor(value: Scalar) -> Scalar {
+    libm::floor(value)
+}
+
+#[inline]
+pub fn fmod(x: Scalar, y: Scalar) -> Scalar {
+    libm::fmod(x, y)
+}
+
+#[inline]
+pub fn rem_euclid(value: Scalar, rhs: Scalar) -> Scalar {
+    let r = libm::fmod(value, rhs);
+    if r < 0.0 {
+        r + rhs.abs()
+    } else {
+        r
+    }
+}
+
 #[inline(always)]
 pub fn js_max(a: Scalar, b: Scalar) -> Scalar {
     if a > b {

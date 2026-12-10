@@ -81,7 +81,7 @@ makeCornerEvaluator[m_, needDamp_, needTan_, needDiag_] := With[
        w3, n3, e3, e2, dw3, de3, de2, cb, ab, pmb, dcb, dab, dpm, nba, cosg,
        f9, df9, ux, uy, uz, a2, a, d2, cc, sc, tx, ty, tipx, tipy, dTipx, dTipy,
        cThR, sThR, cDel, sDel, th, wx, wy, dThDy, sTh, dLdy,
-       dmpV, Lval, dDmp, pb, pr, phiUb, kPhi, cpr, ar, phiUr, phiUperp, relR, pBear, kx, kz},
+       dmpV, Lval, dDmp, pb, pr, phiUb, cpr, phiUr, relR, pLocked, kx, kz},
       bl = cLcen + cLr*(cAl*cLe1 + sAl*cLe2);
       d1 = bl - cUcen;
       A = 2*cUr*(cUe1.d1); B = 2*cUr*(cUe2.d1);
@@ -168,18 +168,15 @@ makeCornerEvaluator[m_, needDamp_, needTan_, needDiag_] := With[
           e1[[3]]*de1[[1]] - e1[[1]]*de1[[3]] + e2[[3]]*de2[[1]] - e2[[1]]*de2[[3]] + e3[[3]]*de3[[1]] - e3[[1]]*de3[[3]],
           e1[[1]]*de1[[2]] - e1[[2]]*de1[[1]] + e2[[1]]*de2[[2]] - e2[[2]]*de2[[1]] + e3[[1]]*de3[[2]] - e3[[2]]*de3[[1]]
         }/(2*df9);
-        kPhi = phiUb.ab;
         cpr = bodyR.(dcb/df9);
-        ar = bodyR.ab;
         phiUr = bodyR.phiUb;
-        phiUperp = phiUr - kPhi*ar;
         relR = bodyR.(pb - cb);
-        pBear = cpr + {
-          phiUperp[[2]]*relR[[3]] - phiUperp[[3]]*relR[[2]],
-          phiUperp[[3]]*relR[[1]] - phiUperp[[1]]*relR[[3]],
-          phiUperp[[1]]*relR[[2]] - phiUperp[[2]]*relR[[1]]
+        pLocked = cpr + {
+          phiUr[[2]]*relR[[3]] - phiUr[[3]]*relR[[2]],
+          phiUr[[3]]*relR[[1]] - phiUr[[1]]*relR[[3]],
+          phiUr[[1]]*relR[[2]] - phiUr[[2]]*relR[[1]]
         };
-        kx = pBear[[1]]; kz = pBear[[3]],
+        kx = pLocked[[1]]; kz = pLocked[[3]],
         kx = 0; kz = 0;
       ];
       If[needDiag,

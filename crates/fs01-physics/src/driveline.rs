@@ -275,7 +275,7 @@ fn jacobian(
     let non_brake = drive - tire_fx * radius - rolling - spin_damp;
     let denom = inertia + (jacobian * radius + DRIVELINE_SPIN_DAMP) * input.dt;
     let mut trial = omega0 + (non_brake * input.dt) / denom;
-    if drive.abs() < 1e-9 && input.v_long.abs() < 0.05 && omega0 * trial < 0.0 {
+    if brake_cap <= 0.0 && drive.abs() < 1e-9 && input.v_long.abs() < 0.05 && omega0 * trial < 0.0 {
         trial = 0.0;
     }
     let max_brake_delta = (brake_cap * input.dt) / denom;

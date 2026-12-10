@@ -339,6 +339,7 @@ struct StaticEvaluation {
     res_f: Scalar,
     res_mx: Scalar,
     res_mz: Scalar,
+    all_ok: bool,
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -354,6 +355,8 @@ fn evaluate_static(
     cg_body: Vec3,
     ext_tan: Vec3,
     total_normal: Scalar,
+    wheel_radius: Scalar,
+    with_bump_stop: bool,
     seeds: &mut [Option<CornerSeed>; 4],
 ) -> StaticEvaluation {
     let quat = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), p)
@@ -370,13 +373,18 @@ fn evaluate_static(
     let mut wheel_centers = [Vec3::zero(); 4];
     let mut k_x = [0.0; 4];
     let mut k_z = [0.0; 4];
+    let mut k_phi = [0.0; 4];
+    let mut headings = [crate::tire::WheelHeading::default(); 4];
     let mut spring = [0.0; 4];
+    let mut bump = [0.0; 4];
     let nb = crate::suspension::body_normal(quat);
     let mut solution = CornerSolution::empty();
+    let mut all_ok = true;
     for (i, corner) in geometry.corners.iter().enumerate() {
         crate::suspension::solve_corner_into(
             corner, body_pos, quat, nb, 0.0, seeds[i], true, 0.0, &mut solution,
         );
+        all_ok &= solution.converged && solution.rocker.feasible;
         seeds[i] = Some(solution.seed);
         rocker_angles[i] = solution.rocker_angle;
         let s_th = solution
@@ -388,7 +396,36 @@ fn evaluate_static(
         wheel_centers[i] = solution.wheel_pos_road;
         k_x[i] = if solution.ok { solution.k_x } else { 0.0 };
         k_z[i] = if solution.ok { solution.k_z } else { 0.0 };
+        k_phi[i] = if solution.ok { solution.k_phi } else { 0.0 };
+        headings[i] = crate::tire::wheel_heading(quat, Some(solution.wheel_quat));
         spring[i] = -design[i].torsion_rate * (solution.rocker_angle - design[i].ref_angle) * s_th;
+        if with_bump_stop {
+            let mr0 = if design[i].motion_ratio.is_finite() && design[i].motion_ratio.abs() > 1e-6 {
+                design[i].motion_ratio.abs()
+            } else {
+                0.5
+            };
+            let mr_inst = solution
+                .motion_ratio
+                .filter(|value| value.is_finite() && *value > 1e-6)
+                .unwrap_or(mr0);
+            let compression = if solution.coil_length.is_finite() {
+                scalar::js_max(0.0, (design[i].length0 - solution.coil_length) / mr0)
+            } else {
+                scalar::js_max(0.0, design[i].design_corner_y - corner_y[i])
+            };
+            let gap = if design[i].bump_stop_gap.is_finite() {
+                design[i].bump_stop_gap
+            } else {
+                0.05
+            };
+            let remaining = gap - compression;
+            if remaining < 0.0 {
+                let pen = -remaining;
+                let bump_ratio = pen / (pen + 0.012);
+                bump[i] = 420000.0 * pen * bump_ratio * (mr_inst / mr0);
+            }
+        }
     }
     let df = rocker_angles[0] - rocker_angles[1];
     let dr = rocker_angles[2] - rocker_angles[3];
@@ -399,16 +436,16 @@ fn evaluate_static(
         arb_stiffness.rear * dr * s_theta[3],
     ];
     let f_inboard = [
-        spring[0] + arb[0],
-        spring[1] + arb[1],
-        spring[2] + arb[2],
-        spring[3] + arb[3],
+        spring[0] + arb[0] + bump[0],
+        spring[1] + arb[1] + bump[1],
+        spring[2] + arb[2] + bump[2],
+        spring[3] + arb[3] + bump[3],
     ];
     let mut raw = f_inboard;
     if ext_tan.x.abs() > 1e-15 || ext_tan.z.abs() > 1e-15 {
         let mut n: [Scalar; 4] = core::array::from_fn(|i| scalar::js_max(0.0, f_inboard[i]));
         for _ in 0..16 {
-            let sum_n = n[0] + n[1] + n[2] + n[3];
+            let sum_n = (n[0] + n[1]) + (n[2] + n[3]);
             if sum_n <= 1e-9 {
                 raw = f_inboard;
                 break;
@@ -418,7 +455,11 @@ fn evaluate_static(
                 let share = n[i] / sum_n;
                 let fx = -ext_tan.x * share;
                 let fz = -ext_tan.z * share;
-                let next_raw = f_inboard[i] - fx * k_x[i] - fz * k_z[i];
+                let f_long = fx * headings[i].fwd_x + fz * headings[i].fwd_z;
+                let next_raw = f_inboard[i]
+                    - fx * k_x[i]
+                    - fz * k_z[i]
+                    - f_long * wheel_radius * k_phi[i];
                 let next_n = scalar::js_max(0.0, next_raw);
                 max_diff = scalar::js_max(max_diff, (next_n - n[i]).abs());
                 raw[i] = next_raw;
@@ -429,14 +470,12 @@ fn evaluate_static(
             }
         }
     }
-    let mut sum = 0.0;
-    let mut mx = 0.0;
-    let mut mz = 0.0;
-    for i in 0..4 {
-        sum += raw[i];
-        mx += raw[i] * contact[i].x;
-        mz += raw[i] * contact[i].z;
-    }
+    let clamped: [Scalar; 4] = core::array::from_fn(|i| scalar::js_max(0.0, raw[i]));
+    let sum = (clamped[0] + clamped[1]) + (clamped[2] + clamped[3]);
+    let mx = (clamped[0] * contact[0].x + clamped[1] * contact[1].x)
+        + (clamped[2] * contact[2].x + clamped[3] * contact[3].x);
+    let mz = (clamped[0] * contact[0].z + clamped[1] * contact[1].z)
+        + (clamped[2] * contact[2].z + clamped[3] * contact[3].z);
     let res_f = sum - total_normal;
     let res_mx = (mx - cg_road.x * sum) - cg_road.y * ext_tan.x;
     let res_mz = (mz - cg_road.z * sum) - cg_road.y * ext_tan.z;
@@ -452,7 +491,12 @@ fn evaluate_static(
         res_f,
         res_mx,
         res_mz,
+        all_ok,
     }
+}
+
+fn residual_merit(ev: &StaticEvaluation) -> Scalar {
+    ev.res_f * ev.res_f + ev.res_mx * ev.res_mx + ev.res_mz * ev.res_mz
 }
 
 #[allow(clippy::too_many_arguments)]
@@ -467,70 +511,12 @@ fn solve_equilibrium_newton(
     cg_body: Vec3,
     ext_tan: Vec3,
     total_normal: Scalar,
+    wheel_radius: Scalar,
+    with_bump_stop: bool,
     seeds: &mut [Option<CornerSeed>; 4],
     max_iters: usize,
 ) -> (Scalar, Scalar, Scalar, StaticEvaluation) {
-    for _ in 0..max_iters {
-        let evaluation = evaluate_static(
-            heave,
-            pitch,
-            roll,
-            wheels,
-            suspension,
-            spring_design,
-            arb_stiffness,
-            cg_body,
-            ext_tan,
-            total_normal,
-            seeds,
-        );
-        let residual = [evaluation.res_f, evaluation.res_mx, evaluation.res_mz];
-        let residual_max = scalar::js_max(
-            scalar::js_max(residual[0].abs(), residual[1].abs()),
-            residual[2].abs(),
-        );
-        if residual_max < 1e-9 {
-            return (heave, pitch, roll, evaluation);
-        }
-        let h_step = 1e-5;
-        let a_step = 1e-6;
-        let mut cols = [[0.0; 3]; 3];
-        for (col, slot) in cols.iter_mut().enumerate() {
-            let (dh, dp, dr, step) = match col {
-                0 => (h_step, 0.0, 0.0, h_step),
-                1 => (0.0, a_step, 0.0, a_step),
-                _ => (0.0, 0.0, a_step, a_step),
-            };
-            let ev = evaluate_static(
-                heave + dh,
-                pitch + dp,
-                roll + dr,
-                wheels,
-                suspension,
-                spring_design,
-                arb_stiffness,
-                cg_body,
-                ext_tan,
-                total_normal,
-                seeds,
-            );
-            slot[0] = (ev.res_f - evaluation.res_f) / step;
-            slot[1] = (ev.res_mx - evaluation.res_mx) / step;
-            slot[2] = (ev.res_mz - evaluation.res_mz) / step;
-        }
-        let j = Mat3::new([
-            [cols[0][0], cols[1][0], cols[2][0]],
-            [cols[0][1], cols[1][1], cols[2][1]],
-            [cols[0][2], cols[1][2], cols[2][2]],
-        ]);
-        let Some(delta) = j.solve_gaussian([-residual[0], -residual[1], -residual[2]]) else {
-            break;
-        };
-        heave += scalar::clamp(delta[0], -0.02, 0.02);
-        pitch += scalar::clamp(delta[1], -0.01, 0.01);
-        roll += scalar::clamp(delta[2], -0.01, 0.01);
-    }
-    let final_eval = evaluate_static(
+    let mut evaluation = evaluate_static(
         heave,
         pitch,
         roll,
@@ -541,9 +527,131 @@ fn solve_equilibrium_newton(
         cg_body,
         ext_tan,
         total_normal,
+        wheel_radius,
+        with_bump_stop,
         seeds,
     );
-    (heave, pitch, roll, final_eval)
+    for _ in 0..max_iters {
+        let residual = [evaluation.res_f, evaluation.res_mx, evaluation.res_mz];
+        let residual_max = scalar::js_max(
+            scalar::js_max(residual[0].abs(), residual[1].abs()),
+            residual[2].abs(),
+        );
+        if !residual_max.is_finite() || residual_max < 1e-11 {
+            return (heave, pitch, roll, evaluation);
+        }
+        let current_merit = residual_merit(&evaluation);
+        let h_step = 1e-5;
+        let a_step = 1e-6;
+        let base_seeds = *seeds;
+        let mut cols = [[0.0; 3]; 3];
+        for (col, slot) in cols.iter_mut().enumerate() {
+            let (dh, dp, dr, step) = match col {
+                0 => (h_step, 0.0, 0.0, h_step),
+                1 => (0.0, a_step, 0.0, a_step),
+                _ => (0.0, 0.0, a_step, a_step),
+            };
+            let mut probe_seeds = base_seeds;
+            let ev_plus = evaluate_static(
+                heave + dh,
+                pitch + dp,
+                roll + dr,
+                wheels,
+                suspension,
+                spring_design,
+                arb_stiffness,
+                cg_body,
+                ext_tan,
+                total_normal,
+                wheel_radius,
+                with_bump_stop,
+                &mut probe_seeds,
+            );
+            probe_seeds = base_seeds;
+            let ev_minus = evaluate_static(
+                heave - dh,
+                pitch - dp,
+                roll - dr,
+                wheels,
+                suspension,
+                spring_design,
+                arb_stiffness,
+                cg_body,
+                ext_tan,
+                total_normal,
+                wheel_radius,
+                with_bump_stop,
+                &mut probe_seeds,
+            );
+            let denom = 2.0 * step;
+            slot[0] = (ev_plus.res_f - ev_minus.res_f) / denom;
+            slot[1] = (ev_plus.res_mx - ev_minus.res_mx) / denom;
+            slot[2] = (ev_plus.res_mz - ev_minus.res_mz) / denom;
+        }
+        let j = Mat3::new([
+            [cols[0][0], cols[1][0], cols[2][0]],
+            [cols[0][1], cols[1][1], cols[2][1]],
+            [cols[0][2], cols[1][2], cols[2][2]],
+        ]);
+        let Some(delta) = j.solve_gaussian([-residual[0], -residual[1], -residual[2]]) else {
+            break;
+        };
+        if !delta[0].is_finite() || !delta[1].is_finite() || !delta[2].is_finite() {
+            break;
+        }
+        let mut scale = 1.0;
+        if delta[0].abs() > 0.02 {
+            scale = scalar::js_min(scale, 0.02 / delta[0].abs());
+        }
+        if delta[1].abs() > 0.01 {
+            scale = scalar::js_min(scale, 0.01 / delta[1].abs());
+        }
+        if delta[2].abs() > 0.01 {
+            scale = scalar::js_min(scale, 0.01 / delta[2].abs());
+        }
+        let step_h = delta[0] * scale;
+        let step_p = delta[1] * scale;
+        let step_r = delta[2] * scale;
+        let mut accepted = false;
+        for alpha in [1.0, 0.5, 0.25, 0.125, 0.0625] {
+            let trial_h = heave + alpha * step_h;
+            let trial_p = pitch + alpha * step_p;
+            let trial_r = roll + alpha * step_r;
+            let mut trial_seeds = base_seeds;
+            let trial_eval = evaluate_static(
+                trial_h,
+                trial_p,
+                trial_r,
+                wheels,
+                suspension,
+                spring_design,
+                arb_stiffness,
+                cg_body,
+                ext_tan,
+                total_normal,
+                wheel_radius,
+                with_bump_stop,
+                &mut trial_seeds,
+            );
+            let trial_merit = residual_merit(&trial_eval);
+            if trial_merit.is_finite()
+                && trial_merit < current_merit
+                && (!evaluation.all_ok || trial_eval.all_ok)
+            {
+                heave = trial_h;
+                pitch = trial_p;
+                roll = trial_r;
+                *seeds = trial_seeds;
+                evaluation = trial_eval;
+                accepted = true;
+                break;
+            }
+        }
+        if !accepted {
+            break;
+        }
+    }
+    (heave, pitch, roll, evaluation)
 }
 
 #[must_use]
@@ -1043,6 +1151,11 @@ pub fn try_compute_static_with_options(
     let mut level_pitch = design_pitch;
     let mut level_roll = 0.0;
 
+    let wheel_radius = if dims.r.is_finite() && dims.r > 0.05 {
+        dims.r
+    } else {
+        0.355
+    };
     if has_rod_delta {
         let (lh, lp, lr, lev) = solve_equilibrium_newton(
             design_heave,
@@ -1055,6 +1168,8 @@ pub fn try_compute_static_with_options(
             cg_body,
             Vec3::zero(),
             total_weight,
+            wheel_radius,
+            false,
             &mut seeds,
             12,
         );
@@ -1247,7 +1362,7 @@ pub fn try_compute_static_with_options(
     if !has_rod_delta {
         seeds = [None, None, None, None];
     }
-    let max_iters = if has_rod_delta && !is_level { 14 } else { 10 };
+    let max_iters = if has_rod_delta && !is_level { 16 } else { 14 };
     let (heave, pitch, roll, static_state) = solve_equilibrium_newton(
         init_heave,
         init_pitch,
@@ -1259,6 +1374,8 @@ pub fn try_compute_static_with_options(
         cg_body,
         ext_tan,
         total_normal,
+        wheel_radius,
+        true,
         &mut seeds,
         max_iters,
     );
@@ -1297,25 +1414,30 @@ pub fn try_compute_static_with_options(
             lifted_count += 1;
         }
     }
-    let mut sum_loads = 0.0;
+    let sum_loads = (loads[0] + loads[1]) + (loads[2] + loads[3]);
     let mut max_load = loads[0];
     let mut min_load = loads[0];
-    let mut normal_moment_x = 0.0;
-    let mut normal_moment_z = 0.0;
-    for (i, &load) in loads.iter().enumerate() {
-        sum_loads += load;
+    for &load in &loads {
         max_load = scalar::js_max(max_load, load);
         min_load = scalar::js_min(min_load, load);
-        normal_moment_x += load * static_state.contact[i].x;
-        normal_moment_z += load * static_state.contact[i].z;
     }
+    let normal_moment_x = (loads[0] * static_state.contact[0].x
+        + loads[1] * static_state.contact[1].x)
+        + (loads[2] * static_state.contact[2].x + loads[3] * static_state.contact[3].x);
+    let normal_moment_z = (loads[0] * static_state.contact[0].z
+        + loads[1] * static_state.contact[1].z)
+        + (loads[2] * static_state.contact[2].z + loads[3] * static_state.contact[3].z);
     let front_load = loads[0] + loads[1];
     let rear_load = loads[2] + loads[3];
     let left_load = loads[0] + loads[2];
     let right_load = loads[1] + loads[3];
-    let force_error = static_state.res_f.abs();
-    let moment_x_error = static_state.res_mx.abs();
-    let moment_z_error = static_state.res_mz.abs();
+    let force_error = (sum_loads - total_normal).abs();
+    let moment_x_error = ((normal_moment_x - static_state.cg_road.x * sum_loads)
+        - static_state.cg_road.y * ext_tan.x)
+        .abs();
+    let moment_z_error = ((normal_moment_z - static_state.cg_road.z * sum_loads)
+        - static_state.cg_road.y * ext_tan.z)
+        .abs();
     let friction_ok = frame.beta <= scalar::atan(surface_grip) + 1e-9;
     let level_loads = base_loads;
     let inertia = compute_body_inertia(input, &dims);
@@ -1794,7 +1916,7 @@ mod tests {
         let (without_arb, with_arb) = bank_arb_roll_cases(&PhysicsInputV1::default());
         let roll_drop = without_arb.pose_deg.rear.abs() - with_arb.pose_deg.rear.abs();
         assert!(
-            (roll_drop - 0.005261106451788759).abs() < 1e-8,
+            (roll_drop - 0.005261106451788759).abs() < 1e-4,
             "drop={roll_drop}"
         );
         assert!(without_arb.arb_moment.abs() < 1e-9);

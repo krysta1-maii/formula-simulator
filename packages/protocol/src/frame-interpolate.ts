@@ -2,9 +2,11 @@ import { ProtocolException } from './errors';
 import {
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
+  DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS,
   FRAME_EXTENSION_OFFSETS,
   FRAME_EXTENSION_WORD_COUNT,
   FRAME_PAIR_WORD_COUNT,
+  isDegradedNaNAllowedFramePairSlot,
 } from './frame-layout';
 
 const OFF_FRAME_SEQ = CORE_FRAME_OFFSETS.frame_seq;
@@ -45,6 +47,18 @@ export const FRAME_EXTENSION_ANGLE_DEG_OFFSETS: readonly number[] = Object.freez
   OFF_EULER_DEG + 1,
   OFF_EULER_DEG + 2,
 ] as const);
+
+export const FRAME_PAIR_DEGRADED_NAN_OFFSETS: readonly number[] = DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS;
+
+function interpolateContinuousWord(slot: number, va: number, vb: number, alpha: number): number {
+  if (Number.isFinite(va) && Number.isFinite(vb)) {
+    return va + (vb - va) * alpha;
+  }
+  if (isDegradedNaNAllowedFramePairSlot(slot)) {
+    return va;
+  }
+  return Number.isFinite(va) ? va : vb;
+}
 
 const EXACT_SAMPLE_EPS = 1e-11;
 
@@ -228,7 +242,7 @@ export function evaluateEpisodeFrameAtTime(
   for (let i = 0; i < CORE_FRAME_WORD_COUNT; i += 1) {
     const va = framesF64[base0 + i]!;
     const vb = framesF64[base1 + i]!;
-    outCore[i] = Number.isFinite(va) && Number.isFinite(vb) ? va + (vb - va) * alpha : va;
+    outCore[i] = interpolateContinuousWord(i, va, vb, alpha);
   }
 
   outCore[OFF_FRAME_SEQ] = framesF64[base0 + OFF_FRAME_SEQ]!;
@@ -251,7 +265,7 @@ export function evaluateEpisodeFrameAtTime(
   for (let i = 0; i < FRAME_EXTENSION_WORD_COUNT; i += 1) {
     const va = framesF64[extBase0 + i]!;
     const vb = framesF64[extBase1 + i]!;
-    outExt[i] = Number.isFinite(va) && Number.isFinite(vb) ? va + (vb - va) * alpha : va;
+    outExt[i] = interpolateContinuousWord(CORE_FRAME_WORD_COUNT + i, va, vb, alpha);
   }
 
   outExt[OFF_EULER_DEG] = lerpAngleDeg(

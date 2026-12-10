@@ -124,15 +124,17 @@ export async function decodeEpisodeReplayTauri(
 ): Promise<EpisodeBundleV2> {
   const validated = validateEpisodeDecodeReplayRequest(request);
   const rawBytes = await decodeReplayContainerBytes(validated.data);
+  const headers: Record<string, string> = {
+    'x-fs01-episode-epoch': String(validated.episodeEpoch),
+  };
+  const label = validated.fileName?.trim();
+  if (label) {
+    headers['x-fs01-file-name'] = encodeURIComponent(label);
+  }
   const raw = await tauriInvokeRaw<ArrayBuffer | Uint8Array | number[]>(
     'fs01_decode_episode_replay',
     rawBytes,
-    { 'x-fs01-episode-epoch': String(validated.episodeEpoch) },
+    headers,
   );
-  const bundle = decodeEpisodeBundle(decodeRawBinaryResponse(raw, 'fs01_decode_episode_replay'));
-  const label = validated.fileName?.trim();
-  if (label && bundle.tracks[0]) {
-    bundle.tracks[0].label = label;
-  }
-  return bundle;
+  return decodeEpisodeBundle(decodeRawBinaryResponse(raw, 'fs01_decode_episode_replay'));
 }

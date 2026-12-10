@@ -359,7 +359,7 @@ byte offset 均相对本核心 buffer 的第 0 字节，含首尾字节。数组
 | `torsion_twist_deg[4]` | 74..77 | 592..623 | 4 | f64[4] | deg |
 | `torsion_torque_nm[4]` | 78..81 | 624..655 | 4 | f64[4] | N·m |
 | `damper_len_m[4]` | 82..85 | 656..687 | 4 | f64[4] | m |
-| `motion_ratio[4]` | 86..89 | 688..719 | 4 | f64[4] | 1 |
+| `motion_ratio[4]` | 86..89 | 688..719 | 4 | f64[4] | 1，不可用时 quiet NaN |
 | `spring_f[4]` | 90..93 | 720..751 | 4 | f64[4] | N |
 | `damp_f[4]` | 94..97 | 752..783 | 4 | f64[4] | N |
 | `bump_f[4]` | 98..101 | 784..815 | 4 | f64[4] | N |
@@ -387,7 +387,7 @@ byte offset 均相对本核心 buffer 的第 0 字节，含首尾字节。数组
 4. `accel_g=[long,lat]`，除以 `9.80665 m/s²`。HOLD 分支沿用 v0.8 的零值语义，不能把静止约束伪报成惯性加速度。
 5. `ride_height_mm=[front,rear]` 使用当前 `DESIGN_RIDE_HEIGHT_F=30`、`DESIGN_RIDE_HEIGHT_R=45` 加四角 `cornerRelY` 的动态公式。
 6. `wheel_pos` 和 `contact_road` 都是路面系。外倾、悬架失败投影和回退分支下，接地点不能简单由轮心沿路面 Y 减一个轮径得到，所以两者必须分别保留。
-7. `motion_ratio` 是 `i=-dL/dδ`，与 v0.8 同号。只有该字段和扩展的 `rocker_residual_mm` 允许 quiet NaN 表示“不可用”；不得用 Infinity、null 或任意负数代替。其他字段必须为有限值。
+7. `motion_ratio` 是 `i=-dL/dδ`，与 v0.8 同号。只有该字段（Core `[86..89]`）和扩展的 `rocker_residual_mm`（Extension `[13..16]`，成对帧 `[157..160]`）允许 quiet NaN 表示“不可用”；不得用 Infinity、null 或任意负数代替。其他字段必须为有限值。
 8. `spring_f/damp_f/bump_f/arb_f` 保留 v0.8 各自符号；`normal_load` 是用于轮胎和显示的非负接触法向力，不得用四个分力之和替代负载荷截断语义。`bump_f>=0`。
 9. `tire_fx` 沿轮局部前向，`tire_fy` 沿轮局部右向；`tire_fmax>=0`，`tire_usage=hypot(fx,fy)/fmax`，当 `fmax<=1e-6` 时 usage 为 0。
 10. `aero_downforce_n` 和 `aero_drag_n` 为非负标量幅值。静止时二者严格为 0；`aeroLevel=0` 时下压力为 0，但基础风阻按 v4 保留。
@@ -1723,7 +1723,7 @@ export interface GraphicsSettingsV1 {
    - Core `[46..49]` `wheel_quat[3]`（RR）
 4. **跨 `±180°` 最短角插值与 `NaN` 容忍字段**：
    - Extension `[6..8]` `euler_deg[0..2]`（`[roll, pitch, yaw]`）按 `(-180, 180]` 最短角差插值并规约回 `(-180, 180]`；`wheel_angle[4]` 为累计连续转角，保持普通线性 `lerp`。
-   - 其余连续物理量执行 `va + (vb - va) * alpha`；对允许 quiet `NaN` 的诊断槽（Core `motion_ratio[4]` `[86..89]` 与 Extension `rocker_residual_mm[4]` `[13..16]`）及任意非有限端点，任一端非有限时保持左端 `va` 不传播污染。
+   - 其余连续物理量执行 `va + (vb - va) * alpha`；对允许 quiet `NaN` 的诊断槽（Core `motion_ratio[4]` `[86..89]` 与 Extension `rocker_residual_mm[4]` `[13..16]`，成对帧 `[86..89]` 与 `[157..160]`）及任意非有限端点，任一端非有限时保持左端 `va` 不传播污染。
 
 ### 16.3 双状态机、激励激活判定与 Worker 分片求解共享契约
 
@@ -2324,6 +2324,7 @@ export interface CompiledCornerHardpointsV1 {
   rockerGainRadPerM: number;
   restHubCenter: Vec3Tuple;
   staticCamberRad: number;
+  camberShimRad: number;
   staticToeRad: number;
   rodLength: number;
   tieRodLength: number;

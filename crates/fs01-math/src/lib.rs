@@ -234,4 +234,53 @@ mod tests {
         assert_eq!(scalar::js_hypot(&[0.0, 0.0]), 0.0);
         assert!((scalar::js_hypot3(3.0, 4.0, 12.0) - 13.0).abs() < 1e-15);
     }
+
+    #[test]
+    fn mat3_and_vec3_handle_nonfinite_and_extreme_scales() {
+        let inf_pivot = Mat3::new([
+            [Scalar::INFINITY, 0.0, 0.0],
+            [0.0, 1.0, 0.0],
+            [0.0, 0.0, 1.0],
+        ]);
+        assert!(inf_pivot.solve_gaussian([1.0, 1.0, 1.0]).is_none());
+        assert!(inf_pivot.solve_cramer([1.0, 1.0, 1.0]).is_none());
+        let nan_rhs = Mat3::new([[1.0, 0.0, 0.0], [0.0, 1.0, 0.0], [0.0, 0.0, 1.0]]);
+        assert!(nan_rhs.solve_gaussian([Scalar::NAN, 1.0, 1.0]).is_none());
+        assert!(nan_rhs.solve_cramer([Scalar::INFINITY, 1.0, 1.0]).is_none());
+
+        let tiny = Mat3::new([[1e-12, 0.0, 0.0], [0.0, 1e-12, 0.0], [0.0, 0.0, 1e-12]]);
+        let g_tiny = tiny
+            .solve_gaussian([2e-12, 3e-12, 4e-12])
+            .expect("scaled gaussian tiny");
+        assert!((g_tiny[0] - 2.0).abs() < 1e-12);
+        assert!((g_tiny[1] - 3.0).abs() < 1e-12);
+        assert!((g_tiny[2] - 4.0).abs() < 1e-12);
+        let c_tiny = tiny
+            .solve_cramer([2e-12, 3e-12, 4e-12])
+            .expect("scaled cramer tiny");
+        assert!((c_tiny[0] - 2.0).abs() < 1e-12);
+
+        let huge = Mat3::new([[1e200, 0.0, 0.0], [0.0, 1e200, 0.0], [0.0, 0.0, 1e200]]);
+        let g_huge = huge
+            .solve_gaussian([2e200, 3e200, 4e200])
+            .expect("scaled gaussian huge");
+        assert!((g_huge[0] - 2.0).abs() < 1e-12);
+        let c_huge = huge
+            .solve_cramer([2e200, 3e200, 4e200])
+            .expect("scaled cramer huge");
+        assert!((c_huge[0] - 2.0).abs() < 1e-12);
+
+        let big_v = Vec3::new(3e200, 4e200, 0.0);
+        assert!((big_v.length() - 5e200).abs() < 1e186);
+        let unit_big = big_v.normalized();
+        assert!((unit_big.x - 0.6).abs() < 1e-15);
+        assert!((unit_big.y - 0.8).abs() < 1e-15);
+        let max_v = Vec3::new(1e308, 1e308, 1e308);
+        let unit_max = max_v.normalized();
+        assert!(unit_max.is_finite());
+        assert!((unit_max.length() - 1.0).abs() < 1e-15);
+        let sub_v = Vec3::new(1e-315, 0.0, 0.0);
+        assert_eq!(sub_v.normalized(), Vec3::new(1.0, 0.0, 0.0));
+        assert!(!Vec3::new(Scalar::INFINITY, 0.0, 0.0).normalized().is_finite());
+    }
 }

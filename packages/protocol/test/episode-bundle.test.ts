@@ -139,6 +139,11 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
       baseSnap.corners[0].staticCamberRad + 0.75 * (Math.PI / 180),
       3,
     );
+    expect(baseSnap.corners.every((c) => Object.is(c.camberShimRad, 0))).toBe(true);
+    expect(snap.corners[0].camberShimRad).toBeCloseTo(0.75 * (Math.PI / 180), 12);
+    expect(snap.corners[1].camberShimRad).toBeCloseTo(-0.75 * (Math.PI / 180), 12);
+    expect(Object.is(snap.corners[2].camberShimRad, 0)).toBe(true);
+    expect(Object.is(snap.corners[3].camberShimRad, 0)).toBe(true);
     expect(snap.corners.map((c) => c.key)).toEqual(['FL', 'FR', 'RL', 'RR']);
     expect(snap.corners[0].zSign).toBe(-1);
     expect(snap.corners[1].zSign).toBe(1);
@@ -413,6 +418,22 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     const mismatchedSettling = { ...header, settlingTimeS: 0.02 } as unknown as Record<string, unknown>;
     expect(() => decodeReplayContainer(buildTamperedReplay(mismatchedSettling))).toThrowError(
       expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    const payloadOffset = new DataView(bundleBuffer).getUint32(36, true);
+    const badNaNBundle = bundleBuffer.slice(0);
+    new DataView(badNaNBundle).setFloat64(payloadOffset, Number.NaN, true);
+    expect(() => decodeEpisodeBundle(badNaNBundle)).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+    );
+    const infAllowedBundle = bundleBuffer.slice(0);
+    new DataView(infAllowedBundle).setFloat64(
+      payloadOffset + (CORE_FRAME_WORD_COUNT + FRAME_EXTENSION_OFFSETS.rocker_residual_mm) * 8,
+      Number.POSITIVE_INFINITY,
+      true,
+    );
+    expect(() => decodeEpisodeBundle(infAllowedBundle)).toThrowError(
+      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
   });
 });

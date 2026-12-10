@@ -1,20 +1,25 @@
 use fs01_physics::{
-    config::{BoundaryConditionV1, PhysicsInputV1, SetupV1, TireCompound, VehicleSpecV1},
+    config::{
+        ActuationMode, BoundaryConditionV1, PhysicsInputV1, SetupV1, TireCompound, VehicleSpecV1,
+    },
     curve::{
-        CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1, ExcitationDomain,
-        ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
+        AeroDisturbanceChannelV1, CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1,
+        DecoupledGripChannelV1, DriverInputChannelV1, ExcitationDomain, ExcitationFunctionsV1,
+        PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
     },
     episode::{
         decode_replay_v6_to_episode_bundle, encode_episode_bundle_binary,
         export_episode_replay_v6, parse_episode_solve_request_lite, solve_episode_bundle,
-        solve_episode_bundle_parallel, EpisodeBundle, EpisodeTerminationKind,
-        EPISODE_BUNDLE_FLAG_IMPORTED_FILE, EPISODE_BUNDLE_MAGIC, EPISODE_BUNDLE_VERSION,
+        solve_episode_bundle_parallel, EpisodeBundle, EpisodeSolveRequest, EpisodeTerminationKind,
+        EpisodeTrackSpec, EPISODE_BUNDLE_FLAG_IMPORTED_FILE, EPISODE_BUNDLE_HEADER_BYTES,
+        EPISODE_BUNDLE_MAGIC, EPISODE_BUNDLE_VERSION,
     },
     feasibility::{
         evaluate_feasibility_and_slices, FeasibilityEvalRequest, ParameterRangeSpecV1,
     },
+    frame_pack::FRAME_PAIR_SCALAR_COUNT,
     json_lite::{self, JsonWriter},
-    replay::FS01_REPLAY_MAGIC,
+    replay::{unwrap_fs01_replay_v6, FS01_REPLAY_MAGIC},
     sweep::{
         self, CancellationToken, NumericSetupPath, SweepAxis, SweepMetric, SweepRequest,
         SweepResult, SweepRunStatus,
@@ -411,13 +416,13 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
 
     let mut high_df_setup = base_setup;
     high_df_setup.aero_level = 100.0;
-    high_df_setup.aero_balance = 45.8;
+    high_df_setup.aero_balance = 45.0;
     high_df_setup.tire_compound = TireCompound::C5;
     high_df_setup.camber_shim_deg_f = -2.0;
     high_df_setup.camber_shim_deg_r = -1.2;
     let c4_corner_curb = CanonicalEpisodeCaseSpec {
         id: "corner_curb_impact_3p5g".to_owned(),
-        description: "290 km/h 3.5G high-downforce steady corner with left curb impact".to_owned(),
+        description: "305 km/h 3.5G high-downforce steady corner with left curb impact".to_owned(),
         core: true,
         request: CanonicalEpisodeRequestJson {
             episode_epoch: 4,
@@ -428,14 +433,14 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 setup: high_df_setup,
             }],
             boundary: BoundaryConditionV1 {
-                speed_kph: 290.0,
+                speed_kph: 305.0,
                 target_lat_g: 3.5,
                 slope_deg: 0.0,
                 bank_deg: 0.0,
                 surface_grip: 1.4,
                 speed_hold: true,
             },
-            excitation: Some(left_curb_excitation(0.35, 0.05, 0.30, 14.0)),
+            excitation: Some(left_curb_excitation(0.35, 0.05, 0.30, 8.0)),
             step_hz: 500,
             seed: 11,
             chunk_samples: 64,
@@ -629,6 +634,186 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
         },
     };
 
+    let dist_curb = bump_curve(8.0, 24.0, 12.0);
+    let c9_distance_x = CanonicalEpisodeCaseSpec {
+        id: "distance_x_curb_crossing".to_owned(),
+        description: "144 km/h DistanceX spatial curb crossing with cruise trim throttle".to_owned(),
+        core: true,
+        request: CanonicalEpisodeRequestJson {
+            episode_epoch: 9,
+            tracks: vec![CanonicalEpisodeTrackSpecJson {
+                id: "base".to_owned(),
+                label: "Base".to_owned(),
+                vehicle: base_vehicle,
+                setup: base_setup,
+            }],
+            boundary: BoundaryConditionV1 {
+                speed_kph: 144.0,
+                target_lat_g: 0.0,
+                slope_deg: 0.0,
+                bank_deg: 0.0,
+                surface_grip: 1.4,
+                speed_hold: false,
+            },
+            excitation: Some(ExcitationFunctionsV1 {
+                domain: ExcitationDomain::DistanceX,
+                span: 40.0,
+                road: Some(RoadHeightChannelV1 {
+                    dispatch_mode: Some(WheelDispatchMode::Left),
+                    corners: [Some(dist_curb.clone()), None, Some(dist_curb), None],
+                }),
+                grip: None,
+                aero: None,
+                driver: None,
+            }),
+            step_hz: 500,
+            seed: 16,
+            chunk_samples: 64,
+        },
+    };
+
+    let grip_dip = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.05, y: 1.0 },
+            CurveKeyframeV1 { x: 0.10, y: 0.72 },
+            CurveKeyframeV1 { x: 0.28, y: 0.72 },
+            CurveKeyframeV1 { x: 0.35, y: 1.0 },
+        ],
+        segments: vec![
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+            CurveSegmentV1::new(CurveSegmentKind::Linear),
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+        ],
+        clamp_outside: Some(true),
+    };
+    let c10_grip_patch = CanonicalEpisodeCaseSpec {
+        id: "asymmetric_grip_patch_corner".to_owned(),
+        description: "140 km/h 1.0G steady corner crossing left asymmetric low-grip patch"
+            .to_owned(),
+        core: true,
+        request: CanonicalEpisodeRequestJson {
+            episode_epoch: 10,
+            tracks: vec![CanonicalEpisodeTrackSpecJson {
+                id: "base".to_owned(),
+                label: "Base".to_owned(),
+                vehicle: base_vehicle,
+                setup: base_setup,
+            }],
+            boundary: BoundaryConditionV1 {
+                speed_kph: 140.0,
+                target_lat_g: 1.0,
+                slope_deg: 0.0,
+                bank_deg: 0.0,
+                surface_grip: 1.4,
+                speed_hold: true,
+            },
+            excitation: Some(ExcitationFunctionsV1 {
+                domain: ExcitationDomain::TimeT,
+                span: 0.40,
+                road: None,
+                grip: Some(DecoupledGripChannelV1 {
+                    dispatch_mode: Some(WheelDispatchMode::Left),
+                    corners: [Some(grip_dip.clone()), None, Some(grip_dip), None],
+                }),
+                aero: None,
+                driver: None,
+            }),
+            step_hz: 500,
+            seed: 17,
+            chunk_samples: 64,
+        },
+    };
+
+    let mut aero_setup = base_setup;
+    aero_setup.aero_level = 85.0;
+    let mut cl_seg = CurveSegmentV1::new(CurveSegmentKind::Bump);
+    cl_seg.amplitude = Some(0.25);
+    let cl_gust = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.05, y: 1.0 },
+            CurveKeyframeV1 { x: 0.30, y: 1.0 },
+        ],
+        segments: vec![cl_seg],
+        clamp_outside: Some(false),
+    };
+    let cop_gust = bump_curve(0.05, 0.30, 4.0);
+    let c11_aero_gust = CanonicalEpisodeCaseSpec {
+        id: "aero_gust_and_cop_shift".to_owned(),
+        description: "220 km/h straight cruise with downforce clScale gust and aero CoP shift"
+            .to_owned(),
+        core: true,
+        request: CanonicalEpisodeRequestJson {
+            episode_epoch: 11,
+            tracks: vec![CanonicalEpisodeTrackSpecJson {
+                id: "base".to_owned(),
+                label: "Base".to_owned(),
+                vehicle: base_vehicle,
+                setup: aero_setup,
+            }],
+            boundary: BoundaryConditionV1 {
+                speed_kph: 220.0,
+                target_lat_g: 0.0,
+                slope_deg: 0.0,
+                bank_deg: 0.0,
+                surface_grip: 1.4,
+                speed_hold: true,
+            },
+            excitation: Some(ExcitationFunctionsV1 {
+                domain: ExcitationDomain::TimeT,
+                span: 0.40,
+                road: None,
+                grip: None,
+                aero: Some(AeroDisturbanceChannelV1 {
+                    cl_scale: Some(cl_gust),
+                    cop_delta_pct: Some(cop_gust),
+                }),
+                driver: None,
+            }),
+            step_hz: 500,
+            seed: 18,
+            chunk_samples: 64,
+        },
+    };
+
+    let mut swapped_vehicle = base_vehicle;
+    swapped_vehicle.front_suspension.cartridge.actuation_mode = ActuationMode::Pullrod;
+    swapped_vehicle.rear_suspension.cartridge.actuation_mode = ActuationMode::Pushrod;
+    let c12_pull_push_template = CanonicalEpisodeCaseSpec {
+        id: "pullrod_front_pushrod_rear_template".to_owned(),
+        description: "Dual-track Pushrod-F/Pullrod-R vs Pullrod-F/Pushrod-R template comparison in 160 km/h 1.2G corner"
+            .to_owned(),
+        core: true,
+        request: CanonicalEpisodeRequestJson {
+            episode_epoch: 12,
+            tracks: vec![
+                CanonicalEpisodeTrackSpecJson {
+                    id: "default".to_owned(),
+                    label: "Pushrod-F / Pullrod-R".to_owned(),
+                    vehicle: base_vehicle,
+                    setup: base_setup,
+                },
+                CanonicalEpisodeTrackSpecJson {
+                    id: "swapped".to_owned(),
+                    label: "Pullrod-F / Pushrod-R".to_owned(),
+                    vehicle: swapped_vehicle,
+                    setup: base_setup,
+                },
+            ],
+            boundary: BoundaryConditionV1 {
+                speed_kph: 160.0,
+                target_lat_g: 1.2,
+                slope_deg: 0.0,
+                bank_deg: 0.0,
+                surface_grip: 1.4,
+                speed_hold: true,
+            },
+            excitation: Some(all_wheel_bump_excitation(0.35, 0.05, 0.30, 14.0)),
+            step_hz: 500,
+            seed: 19,
+            chunk_samples: 64,
+        },
+    };
+
     let mut replay_input = PhysicsInputV1::f1_2026_default();
     replay_input.boundary.speed_kph = 160.0;
     replay_input.boundary.speed_hold = true;
@@ -698,6 +883,10 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
             c6_s_curve,
             c7_dual_preset,
             c8_camber,
+            c9_distance_x,
+            c10_grip_patch,
+            c11_aero_gust,
+            c12_pull_push_template,
         ],
         replay_case,
         feasibility_case,
@@ -780,7 +969,10 @@ fn solve_episode_case(
     for tr in &seq.tracks {
         if matches!(
             tr.termination_kind,
-            EpisodeTerminationKind::Diverged | EpisodeTerminationKind::DepartedCutoff
+            EpisodeTerminationKind::Diverged
+                | EpisodeTerminationKind::DepartedCutoff
+                | EpisodeTerminationKind::UnsettledTailCap
+                | EpisodeTerminationKind::GlobalTimeCap
         ) {
             return Err(format!(
                 "{}/{}: unexpected termination kind {:?}",
@@ -821,6 +1013,74 @@ fn build_episode_manifest_entry(
     }
 }
 
+struct Fs02SingleTrackPayload<'a> {
+    payload: &'a [u8],
+    frame_words: usize,
+    telemetry_words: usize,
+    sample_hz: u32,
+    step_hz: u32,
+}
+
+fn extract_fs02_single_track_payload(
+    bytes: &[u8],
+    require_imported_flag: bool,
+) -> Result<Fs02SingleTrackPayload<'_>, String> {
+    if bytes.len() < EPISODE_BUNDLE_HEADER_BYTES {
+        return Err("FS02 bundle shorter than 48-byte header".to_owned());
+    }
+    if bytes[0..4] != EPISODE_BUNDLE_MAGIC {
+        return Err("FS02 magic mismatch".to_owned());
+    }
+    let version = u32::from_le_bytes(bytes[4..8].try_into().unwrap());
+    if version != EPISODE_BUNDLE_VERSION {
+        return Err(format!("unexpected FS02 version {version}"));
+    }
+    let track_count = u32::from_le_bytes(bytes[8..12].try_into().unwrap()) as usize;
+    let frame_words_per_sample = u32::from_le_bytes(bytes[12..16].try_into().unwrap()) as usize;
+    let telemetry_words_per_sample = u32::from_le_bytes(bytes[16..20].try_into().unwrap()) as usize;
+    let sample_hz = u32::from_le_bytes(bytes[20..24].try_into().unwrap());
+    let step_hz = u32::from_le_bytes(bytes[24..28].try_into().unwrap());
+    let flags = u32::from_le_bytes(bytes[28..32].try_into().unwrap());
+    let payload_byte_offset = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
+    let total_frame_words = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
+    let total_telemetry_words = u32::from_le_bytes(bytes[44..48].try_into().unwrap()) as usize;
+    if track_count != 1 {
+        return Err(format!("expected single-track FS02, got {track_count}"));
+    }
+    if frame_words_per_sample != FRAME_PAIR_SCALAR_COUNT
+        || telemetry_words_per_sample != TELEMETRY_SAMPLE_SCALAR_COUNT
+    {
+        return Err("FS02 frame/telemetry scalar count mismatch".to_owned());
+    }
+    if require_imported_flag && (flags & EPISODE_BUNDLE_FLAG_IMPORTED_FILE) == 0 {
+        return Err("decoded FS02 missing imported-file flag".to_owned());
+    }
+    if payload_byte_offset < EPISODE_BUNDLE_HEADER_BYTES || (payload_byte_offset & 7) != 0 {
+        return Err("FS02 invalid payload byte offset".to_owned());
+    }
+    let expected_len = payload_byte_offset
+        .checked_add(
+            total_frame_words
+                .checked_add(total_telemetry_words)
+                .and_then(|w| w.checked_mul(8))
+                .ok_or_else(|| "FS02 payload size overflow".to_owned())?,
+        )
+        .ok_or_else(|| "FS02 total byte length overflow".to_owned())?;
+    if bytes.len() != expected_len {
+        return Err(format!(
+            "FS02 byte length mismatch: expected {expected_len}, actual {}",
+            bytes.len()
+        ));
+    }
+    Ok(Fs02SingleTrackPayload {
+        payload: &bytes[payload_byte_offset..],
+        frame_words: total_frame_words,
+        telemetry_words: total_telemetry_words,
+        sample_hz,
+        step_hz,
+    })
+}
+
 fn evaluate_replay_case(
     case: &CanonicalReplayCaseSpec,
     app_version: &str,
@@ -836,16 +1096,90 @@ fn evaluate_replay_case(
     if !exported.bytes.starts_with(&FS01_REPLAY_MAGIC) || exported.sample_count <= 1 {
         return Err(format!("{}: invalid exported FS01RPL6 container", case.id));
     }
+    let (_hdr, embedded_fs02) = unwrap_fs01_replay_v6(&exported.bytes)
+        .map_err(|e| format!("{}: unwrap_fs01_replay_v6 failed: {}", case.id, e.message()))?;
     let decoded = decode_replay_v6_to_episode_bundle(&exported.bytes, 99)
         .map_err(|e| format!("{}: decode_replay_v6 failed: {}", case.id, e.message))?;
-    if decoded.len() < 48
-        || decoded[0..4] != EPISODE_BUNDLE_MAGIC
-        || u32::from_le_bytes(decoded[4..8].try_into().unwrap()) != EPISODE_BUNDLE_VERSION
-        || (u32::from_le_bytes(decoded[28..32].try_into().unwrap())
-            & EPISODE_BUNDLE_FLAG_IMPORTED_FILE)
-            == 0
+    let raw = extract_fs02_single_track_payload(embedded_fs02, false)
+        .map_err(|e| format!("{}: embedded FS02 invalid: {e}", case.id))?;
+    let dec = extract_fs02_single_track_payload(&decoded, true)
+        .map_err(|e| format!("{}: decoded FS02 invalid: {e}", case.id))?;
+    if raw.frame_words != dec.frame_words
+        || raw.telemetry_words != dec.telemetry_words
+        || raw.sample_hz != dec.sample_hz
+        || raw.step_hz != dec.step_hz
+        || raw.payload != dec.payload
     {
-        return Err(format!("{}: invalid decoded FS02 v2 bundle", case.id));
+        return Err(format!(
+            "{}: embedded vs decoded FS02 payload mismatch",
+            case.id
+        ));
+    }
+
+    let direct_req = EpisodeSolveRequest {
+        episode_epoch: 0,
+        tracks: vec![EpisodeTrackSpec {
+            id: "main".to_owned(),
+            label: "Main".to_owned(),
+            vehicle: case.input.vehicle,
+            setup: case.input.setup,
+        }],
+        boundary: case.input.boundary.normalized(),
+        excitation: case.input.excitation.clone(),
+        step_hz: case.step_hz,
+        seed: case.seed,
+        chunk_samples: 64,
+    };
+    let direct = solve_episode_bundle(&direct_req)
+        .map_err(|e| format!("{}: reference solve_episode_bundle failed: {}", case.id, e.message))?;
+    let direct_track = direct
+        .tracks
+        .first()
+        .ok_or_else(|| format!("{}: missing reference track", case.id))?;
+    if direct_track.sample_count != exported.sample_count {
+        return Err(format!(
+            "{}: replay sample count {} != reference {}",
+            case.id, exported.sample_count, direct_track.sample_count
+        ));
+    }
+    let expected_f_words = direct_track.sample_count * FRAME_PAIR_SCALAR_COUNT;
+    let expected_t_words = direct_track.sample_count * TELEMETRY_SAMPLE_SCALAR_COUNT;
+    if dec.frame_words != expected_f_words || dec.telemetry_words != expected_t_words {
+        return Err(format!(
+            "{}: decoded word counts ({}, {}) != reference ({expected_f_words}, {expected_t_words})",
+            case.id, dec.frame_words, dec.telemetry_words
+        ));
+    }
+    for sample_idx in 0..direct_track.sample_count {
+        let base_word = sample_idx * FRAME_PAIR_SCALAR_COUNT;
+        for slot in 0..FRAME_PAIR_SCALAR_COUNT {
+            let word_idx = base_word + slot;
+            let byte_off = word_idx * 8;
+            let actual = f64::from_le_bytes(dec.payload[byte_off..byte_off + 8].try_into().unwrap());
+            let expected = direct_track.frames_f64[word_idx];
+            if actual.to_bits() != expected.to_bits() {
+                return Err(format!(
+                    "{}: frame payload mismatch at sample {sample_idx} slot {slot}: actual={actual:?} expected={expected:?}",
+                    case.id
+                ));
+            }
+        }
+    }
+    let tel_byte_base = expected_f_words * 8;
+    for sample_idx in 0..direct_track.sample_count {
+        let base_word = sample_idx * TELEMETRY_SAMPLE_SCALAR_COUNT;
+        for slot in 0..TELEMETRY_SAMPLE_SCALAR_COUNT {
+            let word_idx = base_word + slot;
+            let byte_off = tel_byte_base + word_idx * 8;
+            let actual = f64::from_le_bytes(dec.payload[byte_off..byte_off + 8].try_into().unwrap());
+            let expected = direct_track.telemetry_f64[word_idx];
+            if actual.to_bits() != expected.to_bits() {
+                return Err(format!(
+                    "{}: telemetry payload mismatch at sample {sample_idx} slot {slot}: actual={actual:?} expected={expected:?}",
+                    case.id
+                ));
+            }
+        }
     }
     Ok(CanonicalReplaySummary {
         id: case.id.clone(),
@@ -966,6 +1300,54 @@ fn evaluate_sweep_case(case: &CanonicalSweepCaseSpec) -> Result<CanonicalSweepSu
     })
 }
 
+fn parse_semver_part(part: &str) -> Option<u64> {
+    if part.is_empty() || !part.bytes().all(|b| b.is_ascii_digit()) {
+        return None;
+    }
+    if part.len() > 1 && part.starts_with('0') {
+        return None;
+    }
+    part.parse::<u64>().ok()
+}
+
+fn parse_semver_triple(version: &str) -> Option<(u64, u64, u64)> {
+    let mut parts = version.split('.');
+    let major = parse_semver_part(parts.next()?)?;
+    let minor = parse_semver_part(parts.next()?)?;
+    let patch = parse_semver_part(parts.next()?)?;
+    if parts.next().is_some() {
+        return None;
+    }
+    Some((major, minor, patch))
+}
+
+pub fn validate_blessed_version_compatibility(
+    blessed_version: &str,
+    replay_app_version: &str,
+    current_version: &str,
+) -> Result<(), String> {
+    let blessed = parse_semver_triple(blessed_version)
+        .ok_or_else(|| format!("invalid manifest.blessedVersion semver: {blessed_version}"))?;
+    let current = parse_semver_triple(current_version)
+        .ok_or_else(|| format!("invalid current package semver: {current_version}"))?;
+    if blessed_version != replay_app_version {
+        return Err(format!(
+            "manifest.blessedVersion ({blessed_version}) must equal manifest.replaySummary.appVersion ({replay_app_version})"
+        ));
+    }
+    if blessed.0 != current.0 || blessed.1 != current.1 {
+        return Err(format!(
+            "manifest.blessedVersion ({blessed_version}) contract generation differs from current ({current_version})"
+        ));
+    }
+    if blessed > current {
+        return Err(format!(
+            "manifest.blessedVersion ({blessed_version}) exceeds current ({current_version})"
+        ));
+    }
+    Ok(())
+}
+
 pub fn verify_canonical_sha256sums(canonical_dir: &Path) -> Result<BTreeMap<String, Vec<u8>>, String> {
     let sums_path = canonical_dir.join("SHA256SUMS");
     let sums_text = fs::read_to_string(&sums_path)
@@ -1027,26 +1409,14 @@ where
         ));
     }
 
-    let dir = PathBuf::from(&options.canonical_dir);
-    fs::create_dir_all(&dir)
-        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
-
-    let cases_path = dir.join("cases.json");
-    let cases_bytes = if cases_path.exists() {
-        fs::read(&cases_path)
-            .map_err(|e| format!("cannot read {}: {e}", cases_path.display()))?
-    } else {
-        let default_cases = default_canonical_cases_file();
-        let mut text = serde_json::to_string_pretty(&default_cases)
-            .map_err(|e| format!("cannot encode default cases.json: {e}"))?;
-        text.push('\n');
-        fs::write(&cases_path, text.as_bytes())
-            .map_err(|e| format!("cannot write {}: {e}", cases_path.display()))?;
-        text.into_bytes()
-    };
+    let default_cases = default_canonical_cases_file();
+    let mut text = serde_json::to_string_pretty(&default_cases)
+        .map_err(|e| format!("cannot encode default cases.json: {e}"))?;
+    text.push('\n');
+    let cases_bytes = text.into_bytes();
 
     let cases: CanonicalCasesFile = serde_json::from_slice(&cases_bytes)
-        .map_err(|e| format!("invalid {}: {e}", cases_path.display()))?;
+        .map_err(|e| format!("invalid default cases.json: {e}"))?;
     if cases.schema_version != CASES_SCHEMA_VERSION {
         return Err(format!(
             "unexpected cases.json schemaVersion {}, expected {CASES_SCHEMA_VERSION}",
@@ -1092,11 +1462,20 @@ where
     let manifest_bytes = manifest_text.as_bytes();
     let manifest_sha256 = sha256_hex(manifest_bytes);
 
+    let sums_text = format!("{cases_sha256}  cases.json\n{manifest_sha256}  manifest.json\n");
+
+    let dir = PathBuf::from(&options.canonical_dir);
+    fs::create_dir_all(&dir)
+        .map_err(|e| format!("cannot create {}: {e}", dir.display()))?;
+
+    let cases_path = dir.join("cases.json");
+    fs::write(&cases_path, &cases_bytes)
+        .map_err(|e| format!("cannot write {}: {e}", cases_path.display()))?;
+
     let manifest_path = dir.join("manifest.json");
     fs::write(&manifest_path, manifest_bytes)
         .map_err(|e| format!("cannot write {}: {e}", manifest_path.display()))?;
 
-    let sums_text = format!("{cases_sha256}  cases.json\n{manifest_sha256}  manifest.json\n");
     let sums_path = dir.join("SHA256SUMS");
     fs::write(&sums_path, sums_text.as_bytes())
         .map_err(|e| format!("cannot write {}: {e}", sums_path.display()))?;
@@ -1155,6 +1534,11 @@ pub fn verify(options: &L3CanonicalOptions) -> Result<L3VerifyReport, String> {
     if !manifest.l1_truth_passed || !manifest.l2_consistency_passed {
         return Err("manifest.json was not blessed with passing L1 and L2 gates".to_owned());
     }
+    validate_blessed_version_compatibility(
+        &manifest.blessed_version,
+        &manifest.replay_summary.app_version,
+        env!("CARGO_PKG_VERSION"),
+    )?;
     let actual_cases_sha = sha256_hex(cases_bytes);
     if actual_cases_sha != manifest.cases_sha256 {
         return Err(format!(
@@ -1325,12 +1709,14 @@ mod tests {
         let err_l1 = bless_with_gate(&opts, || mock_l1(false), || mock_l2(true))
             .expect_err("failing L1 must block bless");
         assert!(err_l1.contains("L1 truth check failed"));
+        assert!(!base.join("cases.json").exists());
         assert!(!base.join("manifest.json").exists());
         assert!(!base.join("SHA256SUMS").exists());
 
         let err_l2 = bless_with_gate(&opts, || mock_l1(true), || mock_l2(false))
             .expect_err("failing L2 must block bless");
         assert!(err_l2.contains("L2 consistency check failed"));
+        assert!(!base.join("cases.json").exists());
         assert!(!base.join("manifest.json").exists());
         assert!(!base.join("SHA256SUMS").exists());
 
@@ -1341,7 +1727,25 @@ mod tests {
     fn default_canonical_cases_parse_strictly_through_json_lite_and_increasing_epochs() {
         let cases = default_canonical_cases_file();
         assert_eq!(cases.schema_version, CASES_SCHEMA_VERSION);
-        assert_eq!(cases.episode_cases.len(), 8);
+        assert_eq!(cases.episode_cases.len(), 12);
+        assert!(cases
+            .episode_cases
+            .iter()
+            .any(|c| c.request.excitation.as_ref().is_some_and(|e| e.domain == ExcitationDomain::DistanceX)));
+        assert!(cases
+            .episode_cases
+            .iter()
+            .any(|c| c.request.excitation.as_ref().is_some_and(|e| e.grip.is_some())));
+        assert!(cases
+            .episode_cases
+            .iter()
+            .any(|c| c.request.excitation.as_ref().is_some_and(|e| e.aero.is_some())));
+        assert!(cases.episode_cases.iter().any(|c| {
+            c.request.tracks.iter().any(|t| {
+                t.vehicle.front_suspension.cartridge.actuation_mode == ActuationMode::Pullrod
+                    && t.vehicle.rear_suspension.cartridge.actuation_mode == ActuationMode::Pushrod
+            })
+        }));
         let mut prev_epoch = 0_u64;
         for case in &cases.episode_cases {
             assert!(case.request.episode_epoch > prev_epoch);
@@ -1414,5 +1818,51 @@ mod tests {
         assert!(manifest.l1_truth_passed && manifest.l2_consistency_passed);
         assert_eq!(cases.episode_cases.len(), manifest.episode_cases.len());
         assert!(cases.episode_cases.len() >= 8);
+        validate_blessed_version_compatibility(
+            &manifest.blessed_version,
+            &manifest.replay_summary.app_version,
+            env!("CARGO_PKG_VERSION"),
+        )
+        .expect("canonical-v1 blessedVersion must be compatible with current package version");
+    }
+
+    #[test]
+    fn blessed_version_compatibility_enforces_contract_generation_and_patch_upgrade() {
+        assert!(validate_blessed_version_compatibility("0.12.0", "0.12.0", "0.12.0").is_ok());
+        assert!(validate_blessed_version_compatibility("0.12.0", "0.12.0", "0.12.1").is_ok());
+        assert!(validate_blessed_version_compatibility("0.12.0", "0.12.0", "0.12.9").is_ok());
+        assert!(validate_blessed_version_compatibility("0.12.1", "0.12.1", "0.12.0").is_err());
+        assert!(validate_blessed_version_compatibility("0.11.0", "0.11.0", "0.12.0").is_err());
+        assert!(validate_blessed_version_compatibility("1.12.0", "1.12.0", "0.12.0").is_err());
+        assert!(validate_blessed_version_compatibility("0.12.0", "0.12.1", "0.12.1").is_err());
+        assert!(validate_blessed_version_compatibility("0.12", "0.12", "0.12.0").is_err());
+        assert!(
+            validate_blessed_version_compatibility("0.12.0-rc1", "0.12.0-rc1", "0.12.0").is_err()
+        );
+        assert!(validate_blessed_version_compatibility("0.012.0", "0.012.0", "0.12.0").is_err());
+    }
+
+    #[test]
+    fn default_canonical_cases_all_settle_cleanly() {
+        let cases = default_canonical_cases_file();
+        for case in &cases.episode_cases {
+            let (bundle, _, seq_eq_par) = solve_episode_case(case)
+                .unwrap_or_else(|err| panic!("canonical case {} failed: {err}", case.id));
+            assert!(seq_eq_par, "canonical case {} seq != par", case.id);
+            for tr in &bundle.tracks {
+                assert!(
+                    matches!(
+                        tr.termination_kind,
+                        EpisodeTerminationKind::SteadyPoint
+                            | EpisodeTerminationKind::Settled
+                            | EpisodeTerminationKind::StoppedAndSettled
+                    ),
+                    "canonical case {}/{} ended with {:?}",
+                    case.id,
+                    tr.id,
+                    tr.termination_kind
+                );
+            }
+        }
     }
 }

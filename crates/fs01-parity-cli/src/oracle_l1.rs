@@ -8,8 +8,8 @@ use fs01_physics::{
     },
     driveline::{DRIVELINE_ROLL_RESIST, DRIVELINE_SPIN_DAMP, WHEEL_INERTIA},
     dynamics::{
-        cg_from_body_point, euler_from_quat, quat_from_euler, rotate, rotate_inverse, Evaluation,
-        ExternalImpulse, Sim, StepOverride, SIM_DT,
+        cg_from_body_point, euler_from_quat, outboard_brake_torque, quat_from_euler, rotate,
+        rotate_inverse, Evaluation, ExternalImpulse, Sim, StepOverride, SIM_DT,
     },
     suspension::{
         derive_axle_assembly_pose, solve_corner, suspension_build_from_spec, wheel_steer,
@@ -395,6 +395,7 @@ pub struct PowerBalanceSample {
     pub p_aero: f64,
     pub p_drive: f64,
     pub p_impulse: f64,
+    pub p_steer: f64,
     pub d_damper: f64,
     pub d_bump: f64,
     pub d_tire: f64,
@@ -2279,6 +2280,14 @@ pub fn evaluate_instantaneous_power_balance(
     sim: &mut Sim,
     eval: &Evaluation,
 ) -> Option<PowerBalanceSample> {
+    evaluate_instantaneous_power_balance_with_dt(sim, eval, SIM_DT)
+}
+
+pub fn evaluate_instantaneous_power_balance_with_dt(
+    sim: &mut Sim,
+    eval: &Evaluation,
+    dt: f64,
+) -> Option<PowerBalanceSample> {
     let mass = sim.reference.mass;
     let g = sim.reference.frame.gravity_local;
     let cg = sim.state.position;
@@ -2286,13 +2295,19 @@ pub fn evaluate_instantaneous_power_balance(
     let q = sim.state.quaternion;
     let omega_road = rotate(q, sim.state.omega_body);
     let body_point = eval.body_point;
+    let rack_vel = if sim.rack_vel.is_finite() {
+        sim.rack_vel
+    } else {
+        return None;
+    };
 
-    let dt_body_plus_v_grav = (eval.force.x - mass * g.x) * v.x
-        + (eval.force.y - mass * g.y) * v.y
-        + (eval.force.z - mass * g.z) * v.z
-        + eval.moment.x * omega_road.x
-        + eval.moment.y * omega_road.y
-        + eval.moment.z * omega_road.z;
+    let mut dt_body_dd = two_prod(eval.force.x - mass * g.x, v.x);
+    dt_body_dd = dd_add(dt_body_dd, two_prod(eval.force.y - mass * g.y, v.y));
+    dt_body_dd = dd_add(dt_body_dd, two_prod(eval.force.z - mass * g.z, v.z));
+    dt_body_dd = dd_add(dt_body_dd, two_prod(eval.moment.x, omega_road.x));
+    dt_body_dd = dd_add(dt_body_dd, two_prod(eval.moment.y, omega_road.y));
+    dt_body_dd = dd_add(dt_body_dd, two_prod(eval.moment.z, omega_road.z));
+    let dt_body_plus_v_grav = dt_body_dd.0 + dt_body_dd.1;
 
     let mut slopes = [None; 4];
     for (i, slot) in slopes.iter_mut().enumerate() {
@@ -2333,11 +2348,12 @@ pub fn evaluate_instantaneous_power_balance(
     let mut l_dot = [0.0; 4];
     let mut yc_dot = [0.0; 4];
     let mut v_rigid_p = [Vec3::zero(); 4];
-    let mut dv_tb = 0.0;
-    let mut dv_bump = 0.0;
-    let mut d_damper = 0.0;
-    let mut d_bump = 0.0;
-    let mut p_road = 0.0;
+    let mut dv_tb_dd = (0.0, 0.0);
+    let mut dv_bump_dd = (0.0, 0.0);
+    let mut d_damper_dd = (0.0, 0.0);
+    let mut d_bump_dd = (0.0, 0.0);
+    let mut p_road_dd = (0.0, 0.0);
+    let mut p_steer_dd = (0.0, 0.0);
 
     for i in 0..4 {
         let row = &sim.reference.spring_design[i];
@@ -2346,39 +2362,76 @@ pub fn evaluate_instantaneous_power_balance(
         v_rigid_p[i] = v.add(omega_road.cross(arm));
         yc_dot[i] = c.road_vel_y - v_rigid_p[i].y;
         theta[i] = c.solved.map_or(row.rocker_angle0, |s| s.rocker_angle);
-        theta_dot[i] = -sl[i].d_theta_dy * yc_dot[i];
-        l_dot[i] = -sl[i].motion_ratio * yc_dot[i];
-        dv_tb += row.torsion_rate * (theta[i] - row.ref_angle) * theta_dot[i];
-        d_damper += row.coil_damping * l_dot[i] * l_dot[i];
-        p_road += c.force * c.road_vel_y;
+        theta_dot[i] = -sl[i].d_theta_dy * yc_dot[i] + sl[i].d_theta_drack * rack_vel;
+        l_dot[i] = -sl[i].motion_ratio * yc_dot[i] + sl[i].dl_drack * rack_vel;
+        let tb_torque = row.torsion_rate * (theta[i] - row.ref_angle);
+        dv_tb_dd = dd_add(dv_tb_dd, two_prod(tb_torque, theta_dot[i]));
+        d_damper_dd = dd_add(d_damper_dd, two_prod(row.coil_damping * l_dot[i], l_dot[i]));
+        p_steer_dd = dd_add(p_steer_dd, two_prod(tb_torque, sl[i].d_theta_drack * rack_vel));
+        p_steer_dd = dd_add(
+            p_steer_dd,
+            two_prod(row.coil_damping * l_dot[i], sl[i].dl_drack * rack_vel),
+        );
+        p_road_dd = dd_add(p_road_dd, two_prod(c.force, c.road_vel_y));
         let rem_m = c.remaining_gap_mm * 0.001;
         if rem_m < 0.0 {
             let pen = -rem_m;
+            let mr0 = if row.motion_ratio.is_finite() && row.motion_ratio.abs() > 1e-6 {
+                row.motion_ratio.abs()
+            } else if row.d_ld_delta.abs() > 1e-6 {
+                row.d_ld_delta.abs()
+            } else {
+                0.5
+            };
+            let pen_dot = -l_dot[i] / mr0;
             let ratio = pen / (pen + BUMP_STOP_REF);
-            let f_el = BUMP_STOP_STIFFNESS * pen * ratio;
-            let f_visc = BUMP_STOP_DAMPING * ratio * yc_dot[i];
-            if f_el + f_visc > 0.0 {
-                dv_bump += f_el * yc_dot[i];
-                d_bump += BUMP_STOP_DAMPING * ratio * yc_dot[i] * yc_dot[i];
-            }
+            let f_el_eq = BUMP_STOP_STIFFNESS * pen * ratio;
+            let f_visc_eq = BUMP_STOP_DAMPING * ratio * pen_dot;
+            let f_bump_eq = (f_el_eq + f_visc_eq).max(0.0);
+            dv_bump_dd = dd_add(dv_bump_dd, two_prod(f_el_eq, pen_dot));
+            d_bump_dd = dd_add(d_bump_dd, two_prod(f_bump_eq - f_el_eq, pen_dot));
+            p_steer_dd = dd_add(
+                p_steer_dd,
+                two_prod(-f_bump_eq, (sl[i].dl_drack / mr0) * rack_vel),
+            );
         }
     }
 
     let k_arb_f = sim.reference.input.setup.arb_rate_f.max(0.0);
     let k_arb_r = sim.reference.input.setup.arb_rate_r.max(0.0);
-    let dv_arb = k_arb_f * (theta[0] - theta[1]) * (theta_dot[0] - theta_dot[1])
-        + k_arb_r * (theta[2] - theta[3]) * (theta_dot[2] - theta_dot[3]);
+    let dv_arb_dd = dd_add(
+        two_prod(k_arb_f * (theta[0] - theta[1]), theta_dot[0] - theta_dot[1]),
+        two_prod(k_arb_r * (theta[2] - theta[3]), theta_dot[2] - theta_dot[3]),
+    );
+    p_steer_dd = dd_add(
+        p_steer_dd,
+        two_prod(
+            k_arb_f * (theta[0] - theta[1]),
+            (sl[0].d_theta_drack - sl[1].d_theta_drack) * rack_vel,
+        ),
+    );
+    p_steer_dd = dd_add(
+        p_steer_dd,
+        two_prod(
+            k_arb_r * (theta[2] - theta[3]),
+            (sl[2].d_theta_drack - sl[3].d_theta_drack) * rack_vel,
+        ),
+    );
 
-    let mut p_aero = 0.0;
+    let mut p_aero_dd = (0.0, 0.0);
     if eval.aero.downforce_n > 0.0 {
         let v_cop = v.add(omega_road.cross(eval.aero.cop_road.sub(cg)));
-        p_aero += eval.aero.downforce_road.dot(v_cop);
+        p_aero_dd = dd_add(p_aero_dd, two_prod(eval.aero.downforce_road.x, v_cop.x));
+        p_aero_dd = dd_add(p_aero_dd, two_prod(eval.aero.downforce_road.y, v_cop.y));
+        p_aero_dd = dd_add(p_aero_dd, two_prod(eval.aero.downforce_road.z, v_cop.z));
     }
     if eval.aero.drag_n > 0.0 {
-        p_aero += eval.aero.drag_road.dot(v);
+        p_aero_dd = dd_add(p_aero_dd, two_prod(eval.aero.drag_road.x, v.x));
+        p_aero_dd = dd_add(p_aero_dd, two_prod(eval.aero.drag_road.y, v.y));
+        p_aero_dd = dd_add(p_aero_dd, two_prod(eval.aero.drag_road.z, v.z));
     }
 
-    let mut p_impulse = 0.0;
+    let mut p_impulse_dd = (0.0, 0.0);
     if let Some(imp) = eval.impulse {
         let v_imp = if imp.at_cg {
             v
@@ -2386,7 +2439,9 @@ pub fn evaluate_instantaneous_power_balance(
             let lever = rotate(q, imp.point_body.sub(sim.reference.cg_body));
             v.add(omega_road.cross(lever))
         };
-        p_impulse = imp.force_road.dot(v_imp);
+        p_impulse_dd = dd_add(p_impulse_dd, two_prod(imp.force_road.x, v_imp.x));
+        p_impulse_dd = dd_add(p_impulse_dd, two_prod(imp.force_road.y, v_imp.y));
+        p_impulse_dd = dd_add(p_impulse_dd, two_prod(imp.force_road.z, v_imp.z));
     }
 
     let mut dt_wheels_dd = (0.0, 0.0);
@@ -2401,17 +2456,23 @@ pub fn evaluate_instantaneous_power_balance(
             let c = &eval.corners[i];
             let om = sim.state.wheel_omega[i];
             let heading = tire::wheel_heading(q, c.solved.map(|s| s.wheel_quat));
-            let v_patch_x = v_rigid_p[i].x + sl[i].k_x * yc_dot[i];
-            let v_patch_z = v_rigid_p[i].z + sl[i].k_z * yc_dot[i];
+            let v_patch_x = v_rigid_p[i].x + sl[i].k_x * yc_dot[i] + sl[i].k_rack_x * rack_vel;
+            let v_patch_z = v_rigid_p[i].z + sl[i].k_z * yc_dot[i] + sl[i].k_rack_z * rack_vel;
             let v_long_true = v_patch_x * heading.fwd_x + v_patch_z * heading.fwd_z;
             let v_lat_true = v_patch_x * heading.right_x + v_patch_z * heading.right_z;
             let rolling = DRIVELINE_ROLL_RESIST * c.force * radius * scalar::tanh(om / 0.5);
             let spin_damp = DRIVELINE_SPIN_DAMP * om;
-            let brake_signed = if om.abs() > 1e-9 {
-                torques.brake_cap[i].copysign(om)
-            } else {
-                0.0
-            };
+            let brake_signed = outboard_brake_torque(
+                om,
+                torques.drive[i],
+                torques.brake_cap[i],
+                c.tire.fx,
+                c.force,
+                radius,
+                WHEEL_INERTIA[i],
+                c.tire.d_fx_domega,
+                dt,
+            );
             let tau_outboard = brake_signed + rolling + spin_damp;
             let tau_net = torques.drive[i] - c.tire.fx * radius - tau_outboard;
             dt_wheels_dd = dd_add(dt_wheels_dd, two_prod(om, tau_net));
@@ -2420,42 +2481,76 @@ pub fn evaluate_instantaneous_power_balance(
             d_tire_dd = dd_add(d_tire_dd, two_prod(-c.tire.fy, v_lat_true));
             d_outboard_dd = dd_add(
                 d_outboard_dd,
-                two_prod(tau_outboard, om + sl[i].k_phi * yc_dot[i]),
+                two_prod(
+                    tau_outboard,
+                    om + sl[i].k_phi * yc_dot[i] + sl[i].k_rack_phi * rack_vel,
+                ),
+            );
+            p_steer_dd = dd_add(
+                p_steer_dd,
+                two_prod(-c.tire.force_road_x, sl[i].k_rack_x * rack_vel),
+            );
+            p_steer_dd = dd_add(
+                p_steer_dd,
+                two_prod(-c.tire.force_road_z, sl[i].k_rack_z * rack_vel),
+            );
+            p_steer_dd = dd_add(
+                p_steer_dd,
+                two_prod(tau_outboard, sl[i].k_rack_phi * rack_vel),
             );
         }
     } else {
         for i in 0..4 {
+            let c = &eval.corners[i];
             let f_fric = eval.friction_forces[i];
-            let v_patch_x = v_rigid_p[i].x + sl[i].k_x * yc_dot[i];
-            let v_patch_z = v_rigid_p[i].z + sl[i].k_z * yc_dot[i];
+            let heading = tire::wheel_heading(q, c.solved.map(|s| s.wheel_quat));
+            let v_patch_x = v_rigid_p[i].x + sl[i].k_x * yc_dot[i] + sl[i].k_rack_x * rack_vel;
+            let v_patch_z = v_rigid_p[i].z + sl[i].k_z * yc_dot[i] + sl[i].k_rack_z * rack_vel;
+            let f_long = f_fric.x * heading.fwd_x + f_fric.z * heading.fwd_z;
             d_tire_dd = dd_add(d_tire_dd, two_prod(-f_fric.x, v_patch_x));
             d_tire_dd = dd_add(d_tire_dd, two_prod(-f_fric.z, v_patch_z));
+            d_tire_dd = dd_add(
+                d_tire_dd,
+                two_prod(-f_long * radius, sl[i].k_phi * yc_dot[i]),
+            );
+            p_steer_dd = dd_add(p_steer_dd, two_prod(-f_fric.x, sl[i].k_rack_x * rack_vel));
+            p_steer_dd = dd_add(p_steer_dd, two_prod(-f_fric.z, sl[i].k_rack_z * rack_vel));
         }
     }
 
+    let dv_tb = dv_tb_dd.0 + dv_tb_dd.1;
+    let dv_arb = dv_arb_dd.0 + dv_arb_dd.1;
+    let dv_bump = dv_bump_dd.0 + dv_bump_dd.1;
+    let d_damper = d_damper_dd.0 + d_damper_dd.1;
+    let d_bump = d_bump_dd.0 + d_bump_dd.1;
+    let p_road = p_road_dd.0 + p_road_dd.1;
+    let p_aero = p_aero_dd.0 + p_aero_dd.1;
+    let p_impulse = p_impulse_dd.0 + p_impulse_dd.1;
     let dt_wheels = dt_wheels_dd.0 + dt_wheels_dd.1;
     let p_drive = p_drive_dd.0 + p_drive_dd.1;
+    let p_steer = p_steer_dd.0 + p_steer_dd.1;
     let d_tire = d_tire_dd.0 + d_tire_dd.1;
     let d_outboard = d_outboard_dd.0 + d_outboard_dd.1;
 
     let de_dt_analytic = dt_body_plus_v_grav + dt_wheels + dv_tb + dv_arb + dv_bump;
-    let p_ext = p_road + p_aero + p_drive + p_impulse;
+    let p_ext = p_road + p_aero + p_drive + p_impulse + p_steer;
     let d_diss = d_damper + d_bump + d_tire + d_outboard;
-    let mut res_dd = (dt_body_plus_v_grav, 0.0);
+    let mut res_dd = dt_body_dd;
     res_dd = dd_add(res_dd, dt_wheels_dd);
-    res_dd = dd_add(res_dd, (dv_tb, 0.0));
-    res_dd = dd_add(res_dd, (dv_arb, 0.0));
-    res_dd = dd_add(res_dd, (dv_bump, 0.0));
-    res_dd = dd_add(res_dd, (-p_road, 0.0));
-    res_dd = dd_add(res_dd, (-p_aero, 0.0));
+    res_dd = dd_add(res_dd, dv_tb_dd);
+    res_dd = dd_add(res_dd, dv_arb_dd);
+    res_dd = dd_add(res_dd, dv_bump_dd);
+    res_dd = dd_add(res_dd, (-p_road_dd.0, -p_road_dd.1));
+    res_dd = dd_add(res_dd, (-p_aero_dd.0, -p_aero_dd.1));
     res_dd = dd_add(res_dd, (-p_drive_dd.0, -p_drive_dd.1));
-    res_dd = dd_add(res_dd, (-p_impulse, 0.0));
-    res_dd = dd_add(res_dd, (d_damper, 0.0));
-    res_dd = dd_add(res_dd, (d_bump, 0.0));
+    res_dd = dd_add(res_dd, (-p_impulse_dd.0, -p_impulse_dd.1));
+    res_dd = dd_add(res_dd, (-p_steer_dd.0, -p_steer_dd.1));
+    res_dd = dd_add(res_dd, d_damper_dd);
+    res_dd = dd_add(res_dd, d_bump_dd);
     res_dd = dd_add(res_dd, d_tire_dd);
     res_dd = dd_add(res_dd, d_outboard_dd);
     let residual_w = (res_dd.0 + res_dd.1).abs();
-    if !residual_w.is_finite() || !p_ext.is_finite() || !d_diss.is_finite() {
+    if !residual_w.is_finite() || !p_ext.is_finite() || !d_diss.is_finite() || !p_steer.is_finite() {
         return None;
     }
 
@@ -2468,6 +2563,7 @@ pub fn evaluate_instantaneous_power_balance(
         p_aero,
         p_drive,
         p_impulse,
+        p_steer,
         d_damper,
         d_bump,
         d_tire,
@@ -2475,7 +2571,7 @@ pub fn evaluate_instantaneous_power_balance(
     })
 }
 
-fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 2] {
+fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 3] {
     let mut cons_in = PhysicsInputV1::default();
     cons_in.boundary.surface_grip = 0.0;
     cons_in.setup.damper_rate_f = 0.0;
@@ -2549,6 +2645,7 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 2] {
     let mut full_sim = Sim::new(full_in);
     full_sim.state.velocity = full_sim.state.velocity.add(Vec3::new(0.0, -0.18, 0.4));
     full_sim.state.omega_body = full_sim.state.omega_body.add(Vec3::new(0.25, -0.05, -0.18));
+    full_sim.rack_vel = 0.08;
     full_sim.set_step_override(Some(StepOverride {
         road_y: [0.006, -0.004, 0.004, -0.004],
         road_vel_y: [0.15, -0.12, 0.09, -0.11],
@@ -2564,14 +2661,20 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 2] {
         .iter()
         .all(|c| c.force > 0.0 && c.solved.is_some_and(|s| s.ok));
     let c2 = if let Some(sample) = evaluate_instantaneous_power_balance(&mut full_sim, &eval) {
+        let scale = sample
+            .de_dt_analytic
+            .abs()
+            .max(sample.p_ext.abs())
+            .max(sample.d_diss.abs());
+        let tol = 1e-11_f64.max(1e-15 * scale);
         make_check(
             "instantaneous_power_conjugacy_full_dissipation_3d",
             "power_conjugacy",
-            full_grounded && sample.residual_w <= 1e-11,
+            full_grounded && sample.p_steer.abs() > 1.0 && sample.residual_w <= tol,
             sample.residual_w,
-            1e-11,
+            tol,
             format!(
-                "grounded={full_grounded} dE/dt={:.4}W P_ext={:.4}W D_diss={:.4}W res={:.3e}W (P_road={:.1} P_aero={:.1} P_drv={:.1} D_dmp={:.1} D_tire={:.1} D_out={:.1})",
+                "grounded={full_grounded} dE/dt={:.4}W P_ext={:.4}W D_diss={:.4}W res={:.3e}W (P_road={:.1} P_aero={:.1} P_drv={:.1} P_steer={:.1} D_dmp={:.1} D_tire={:.1} D_out={:.1})",
                 sample.de_dt_analytic,
                 sample.p_ext,
                 sample.d_diss,
@@ -2579,6 +2682,7 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 2] {
                 sample.p_road,
                 sample.p_aero,
                 sample.p_drive,
+                sample.p_steer,
                 sample.d_damper,
                 sample.d_tire,
                 sample.d_outboard
@@ -2594,7 +2698,110 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 2] {
             "slope extraction failed at composite 3D state",
         )
     };
-    [c1, c2]
+
+    let mut bs_in = PhysicsInputV1::default();
+    bs_in.boundary.speed_kph = 110.0;
+    bs_in.boundary.target_lat_g = 1.1;
+    bs_in.setup.camber_shim_deg_f = -2.0;
+    bs_in.setup.camber_shim_deg_r = -1.2;
+    bs_in.setup.bump_stop_gap_f = 12.0;
+    bs_in.setup.bump_stop_gap_r = 12.0;
+    bs_in.setup.damper_rate_f = 1200.0;
+    bs_in.setup.damper_rate_r = 2500.0;
+    let mut bs_sim = Sim::new(bs_in);
+    bs_sim.capture_committed_with_dt_into(SIM_DT, &mut eval);
+    let rem0: [f64; 4] = core::array::from_fn(|i| eval.corners[i].remaining_gap_mm * 0.001);
+    let v_base = bs_sim.state.velocity;
+    let w_base = bs_sim.state.omega_body;
+
+    bs_sim.state.velocity = v_base.add(Vec3::new(0.0, -0.25, 0.3));
+    bs_sim.state.omega_body = w_base.add(Vec3::new(0.30, -0.05, -0.22));
+    bs_sim.rack_vel = 0.09;
+    bs_sim.set_step_override(Some(StepOverride {
+        road_y: core::array::from_fn(|i| rem0[i] + 0.006),
+        road_vel_y: [0.22, 0.14, 0.18, 0.12],
+        throttle: Some(0.18),
+        brake: Some(0.06),
+        speed_hold: Some(false),
+        maneuver_active: true,
+        ..StepOverride::default()
+    }));
+    bs_sim.capture_committed_with_dt_into(SIM_DT, &mut eval);
+    let comp_grounded = eval
+        .corners
+        .iter()
+        .all(|c| c.force > 0.0 && c.solved.is_some_and(|s| s.ok));
+    let comp_engaged = eval
+        .corners
+        .iter()
+        .any(|c| c.remaining_gap_mm < 0.0 && c.bump_stop_force > 100.0);
+    let comp_sample = evaluate_instantaneous_power_balance(&mut bs_sim, &eval);
+
+    bs_sim.state.velocity = v_base;
+    bs_sim.state.omega_body = w_base.add(Vec3::new(0.05, -0.04, -0.05));
+    bs_sim.rack_vel = -0.06;
+    bs_sim.set_step_override(Some(StepOverride {
+        road_y: core::array::from_fn(|i| rem0[i] + 0.002),
+        road_vel_y: [-0.35, -0.35, -0.35, -0.35],
+        throttle: Some(0.10),
+        brake: Some(0.04),
+        speed_hold: Some(false),
+        maneuver_active: true,
+        ..StepOverride::default()
+    }));
+    bs_sim.capture_committed_with_dt_into(SIM_DT, &mut eval);
+    let reb_grounded = eval
+        .corners
+        .iter()
+        .all(|c| c.force > 0.0 && c.solved.is_some_and(|s| s.ok));
+    let reb_truncated = eval
+        .corners
+        .iter()
+        .any(|c| c.remaining_gap_mm < 0.0 && c.bump_stop_force == 0.0);
+    let reb_sample = evaluate_instantaneous_power_balance(&mut bs_sim, &eval);
+
+    let c3 = match (comp_sample, reb_sample) {
+        (Some(sc), Some(sr)) => {
+            let max_res = max_err(sc.residual_w, sr.residual_w);
+            let scale = sc
+                .de_dt_analytic
+                .abs()
+                .max(sc.p_ext.abs())
+                .max(sc.d_diss.abs())
+                .max(sr.de_dt_analytic.abs())
+                .max(sr.p_ext.abs())
+                .max(sr.d_diss.abs());
+            let tol = 1e-11_f64.max(1e-15 * scale);
+            let ok = comp_grounded
+                && reb_grounded
+                && comp_engaged
+                && reb_truncated
+                && sc.p_steer.abs() > 1.0
+                && sc.d_bump > 1.0
+                && sr.d_bump > 1.0
+                && max_res <= tol;
+            make_check(
+                "instantaneous_power_conjugacy_bump_stop_12mm_3d",
+                "power_conjugacy",
+                ok,
+                max_res,
+                tol,
+                format!(
+                    "comp(engaged={comp_engaged} P_steer={:.1}W D_bump={:.1}W res={:.3e}W) reb(truncated={reb_truncated} P_steer={:.1}W D_bump={:.1}W res={:.3e}W)",
+                    sc.p_steer, sc.d_bump, sc.residual_w, sr.p_steer, sr.d_bump, sr.residual_w
+                ),
+            )
+        }
+        _ => make_check(
+            "instantaneous_power_conjugacy_bump_stop_12mm_3d",
+            "power_conjugacy",
+            false,
+            f64::MAX,
+            1e-11,
+            "slope extraction failed at 12 mm bump-stop 3D state",
+        ),
+    };
+    [c1, c2, c3]
 }
 
 fn check_runtime_plucker_coupling() -> L1CheckResult {
@@ -2619,7 +2826,7 @@ fn check_runtime_plucker_coupling() -> L1CheckResult {
     let mut max_duality_err = 0.0_f64;
     let mut max_runtime_err = 0.0_f64;
 
-    for i in 0..4 {
+    for (i, &wheel_inertia) in WHEEL_INERTIA.iter().enumerate() {
         let c = &eval.corners[i];
         let Some(sol) = c.solved.filter(|s| s.ok) else {
             max_runtime_err = f64::INFINITY;
@@ -2649,11 +2856,17 @@ fn check_runtime_plucker_coupling() -> L1CheckResult {
         let om = sim.state.wheel_omega[i];
         let rolling = DRIVELINE_ROLL_RESIST * c.force * radius * scalar::tanh(om / 0.5);
         let spin_damp = DRIVELINE_SPIN_DAMP * om;
-        let brake_signed = if om.abs() > 1e-9 {
-            torques.brake_cap[i].copysign(om)
-        } else {
-            0.0
-        };
+        let brake_signed = outboard_brake_torque(
+            om,
+            torques.drive[i],
+            torques.brake_cap[i],
+            c.tire.fx,
+            c.force,
+            radius,
+            wheel_inertia,
+            c.tire.d_fx_domega,
+            SIM_DT,
+        );
         let tau_upright = -(brake_signed + rolling + spin_damp);
         let f_inboard = c.spring_force + c.damping_force + c.bump_stop_force + c.arb_force;
         let n_virtual_work_raw = f_inboard
@@ -2798,7 +3011,7 @@ fn check_full_dissipation_tire_ledger() -> L1CheckResult {
         sim.capture_committed_with_dt_into(dt, &mut eval);
         let e_start = compute_mechanical_energy(&sim, &eval).total;
         let mut power_balance_ok = true;
-        let mut prev_net_power = match evaluate_instantaneous_power_balance(&mut sim, &eval) {
+        let mut prev_net_power = match evaluate_instantaneous_power_balance_with_dt(&mut sim, &eval, dt) {
             Some(pb) if (pb.p_ext - pb.d_diss).is_finite() => pb.p_ext - pb.d_diss,
             _ => {
                 power_balance_ok = false;
@@ -2809,7 +3022,7 @@ fn check_full_dissipation_tire_ledger() -> L1CheckResult {
         for _ in 0..n_steps {
             sim.step_into(dt, &mut eval);
             sim.capture_committed_with_dt_into(dt, &mut eval);
-            let next_net_power = match evaluate_instantaneous_power_balance(&mut sim, &eval) {
+            let next_net_power = match evaluate_instantaneous_power_balance_with_dt(&mut sim, &eval, dt) {
                 Some(pb) if (pb.p_ext - pb.d_diss).is_finite() => pb.p_ext - pb.d_diss,
                 _ => {
                     power_balance_ok = false;
@@ -2853,8 +3066,396 @@ fn check_full_dissipation_tire_ledger() -> L1CheckResult {
     )
 }
 
-fn check_left_right_mirror_parity() -> L1CheckResult {
-    let build_mirrored = |sign: f64| -> PhysicsInputV1 {
+fn check_bump_stop_12mm_and_steer_ledger() -> L1CheckResult {
+    let mut bs_in = PhysicsInputV1::default();
+    bs_in.boundary.speed_kph = 200.0;
+    bs_in.boundary.target_lat_g = 1.0;
+    bs_in.setup.aero_level = 85.0;
+    bs_in.setup.camber_shim_deg_f = -1.5;
+    bs_in.setup.arb_rate_f = 600.0;
+    bs_in.setup.arb_rate_r = 600.0;
+    bs_in.setup.bump_stop_gap_f = 12.0;
+    bs_in.setup.bump_stop_gap_r = 12.0;
+    let bump_hi = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.02, y: 0.0 },
+            CurveKeyframeV1 { x: 0.22, y: 0.0 },
+        ],
+        segments: vec![CurveSegmentV1 {
+            kind: CurveSegmentKind::Bump,
+            amplitude: Some(15.0),
+            cycles: None,
+            freq_start: None,
+            freq_end: None,
+        }],
+        clamp_outside: Some(false),
+    };
+    let bump_lo = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.02, y: 0.0 },
+            CurveKeyframeV1 { x: 0.22, y: 0.0 },
+        ],
+        segments: vec![CurveSegmentV1 {
+            kind: CurveSegmentKind::Bump,
+            amplitude: Some(12.0),
+            cycles: None,
+            freq_start: None,
+            freq_end: None,
+        }],
+        clamp_outside: Some(false),
+    };
+    let steer_pulse = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.02, y: 0.0 },
+            CurveKeyframeV1 { x: 0.22, y: 0.0 },
+        ],
+        segments: vec![CurveSegmentV1 {
+            kind: CurveSegmentKind::Bump,
+            amplitude: Some(2.0),
+            cycles: None,
+            freq_start: None,
+            freq_end: None,
+        }],
+        clamp_outside: Some(false),
+    };
+    bs_in.excitation = Some(ExcitationFunctionsV1 {
+        domain: ExcitationDomain::TimeT,
+        span: 0.28,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::Independent),
+            corners: [
+                Some(bump_hi.clone()),
+                Some(bump_lo.clone()),
+                Some(bump_hi),
+                Some(bump_lo),
+            ],
+        }),
+        grip: None,
+        aero: None,
+        driver: Some(DriverInputChannelV1 {
+            steer_deg: Some(steer_pulse),
+            throttle: None,
+            brake: None,
+        }),
+    });
+
+    let dts = [2.0e-3_f64, 1.0e-3, 0.5e-3, 0.25e-3];
+    let horizon = 0.25_f64;
+    let mut ledger_res = [0.0; 4];
+    let mut max_bump_force = 0.0_f64;
+    let mut min_rem_gap_mm = f64::INFINITY;
+    let mut min_normal_n = f64::INFINITY;
+    let mut max_abs_p_steer = 0.0_f64;
+    let mut eval = Evaluation::default();
+    for (idx, &dt) in dts.iter().enumerate() {
+        let n_steps = (horizon / dt).round() as usize;
+        let mut sim = Sim::new(bs_in.clone());
+        sim.capture_committed_with_dt_into(dt, &mut eval);
+        let e_start = compute_mechanical_energy(&sim, &eval).total;
+        let mut power_balance_ok = true;
+        let mut prev_net_power = match evaluate_instantaneous_power_balance_with_dt(&mut sim, &eval, dt) {
+            Some(pb) if (pb.p_ext - pb.d_diss).is_finite() => {
+                max_abs_p_steer = max_err(max_abs_p_steer, pb.p_steer.abs());
+                pb.p_ext - pb.d_diss
+            }
+            _ => {
+                power_balance_ok = false;
+                f64::INFINITY
+            }
+        };
+        let mut integrated_net_power = 0.0;
+        for _ in 0..n_steps {
+            sim.step_into(dt, &mut eval);
+            sim.capture_committed_with_dt_into(dt, &mut eval);
+            for c in &eval.corners {
+                max_bump_force = max_err(max_bump_force, c.bump_stop_force);
+                if c.remaining_gap_mm.is_finite() {
+                    min_rem_gap_mm = min_rem_gap_mm.min(c.remaining_gap_mm);
+                }
+                if c.force.is_finite() {
+                    min_normal_n = min_normal_n.min(c.force);
+                }
+            }
+            let next_net_power =
+                match evaluate_instantaneous_power_balance_with_dt(&mut sim, &eval, dt) {
+                    Some(pb) if (pb.p_ext - pb.d_diss).is_finite() => {
+                        max_abs_p_steer = max_err(max_abs_p_steer, pb.p_steer.abs());
+                        pb.p_ext - pb.d_diss
+                    }
+                    _ => {
+                        power_balance_ok = false;
+                        f64::INFINITY
+                    }
+                };
+            if power_balance_ok {
+                integrated_net_power += 0.5 * (prev_net_power + next_net_power) * dt;
+            }
+            prev_net_power = next_net_power;
+        }
+        let e_end = compute_mechanical_energy(&sim, &eval).total;
+        ledger_res[idx] = if power_balance_ok
+            && sim.flags.finite
+            && e_start.is_finite()
+            && e_end.is_finite()
+            && integrated_net_power.is_finite()
+        {
+            ((e_end - e_start) - integrated_net_power).abs()
+        } else {
+            f64::INFINITY
+        };
+    }
+    let mono = ledger_res.iter().all(|v| v.is_finite())
+        && ledger_res[1] < ledger_res[0]
+        && ledger_res[2] < ledger_res[1]
+        && ledger_res[3] < ledger_res[2];
+    let q0 = convergence_order(ledger_res[0], ledger_res[1]);
+    let q1 = convergence_order(ledger_res[1], ledger_res[2]);
+    let q2 = convergence_order(ledger_res[2], ledger_res[3]);
+    let min_order_val = min_order(min_order(q0, q1), q2);
+    let engaged =
+        max_bump_force > 100.0 && min_rem_gap_mm < 0.0 && min_normal_n > 100.0 && max_abs_p_steer > 1.0;
+    make_check(
+        "symplectic_bump_stop_12mm_and_steer_ledger",
+        "energy_ledger",
+        engaged && mono && min_order_val >= 0.90,
+        min_order_val,
+        0.90,
+        format!(
+            "residuals=[{:.3}, {:.3}, {:.3}, {:.3}]J monotonic={mono} orders=[{q0:.3}, {q1:.3}, {q2:.3}] max_bs={max_bump_force:.1}N min_gap={min_rem_gap_mm:.2}mm min_N={min_normal_n:.1}N max_|P_steer|={max_abs_p_steer:.1}W",
+            ledger_res[0], ledger_res[1], ledger_res[2], ledger_res[3]
+        ),
+    )
+}
+
+fn measure_sim_mirror_init_residual(sim_a: &Sim, sim_b: &Sim) -> (f64, &'static str) {
+    let rel_parity = |a: f64, b: f64, odd: bool| -> f64 {
+        if !a.is_finite() || !b.is_finite() {
+            return f64::INFINITY;
+        }
+        let diff = if odd { (a + b).abs() } else { (a - b).abs() };
+        let scale = (0.5 * (a.abs() + b.abs())).max(1.0);
+        diff / scale
+    };
+    let ea = euler_from_quat(sim_a.state.quaternion);
+    let eb = euler_from_quat(sim_b.state.quaternion);
+    let mut fields = vec![
+        ("init.pos.x", rel_parity(sim_a.state.position.x, sim_b.state.position.x, false)),
+        ("init.pos.y", rel_parity(sim_a.state.position.y, sim_b.state.position.y, false)),
+        ("init.pos.z", rel_parity(sim_a.state.position.z, sim_b.state.position.z, true)),
+        ("init.vel.x", rel_parity(sim_a.state.velocity.x, sim_b.state.velocity.x, false)),
+        ("init.vel.y", rel_parity(sim_a.state.velocity.y, sim_b.state.velocity.y, false)),
+        ("init.vel.z", rel_parity(sim_a.state.velocity.z, sim_b.state.velocity.z, true)),
+        ("init.yaw", rel_parity(ea.x, eb.x, true)),
+        ("init.pitch", rel_parity(ea.y, eb.y, false)),
+        ("init.roll", rel_parity(ea.z, eb.z, true)),
+        ("init.wx", rel_parity(sim_a.state.omega_body.x, sim_b.state.omega_body.x, true)),
+        ("init.wy", rel_parity(sim_a.state.omega_body.y, sim_b.state.omega_body.y, true)),
+        ("init.wz", rel_parity(sim_a.state.omega_body.z, sim_b.state.omega_body.z, false)),
+        ("init.rack", rel_parity(sim_a.rack_shift, sim_b.rack_shift, true)),
+        ("init.steer", rel_parity(sim_a.steer_applied, sim_b.steer_applied, true)),
+        ("init.ref.heave", rel_parity(sim_a.reference.heave, sim_b.reference.heave, false)),
+        ("init.ref.pitch", rel_parity(sim_a.reference.pitch, sim_b.reference.pitch, false)),
+        ("init.ref.roll", rel_parity(sim_a.reference.roll, sim_b.reference.roll, true)),
+    ];
+    for (i, j) in [(0, 1), (1, 0), (2, 3), (3, 2)] {
+        fields.push((
+            "init.wheel_omega",
+            rel_parity(sim_a.state.wheel_omega[i], sim_b.state.wheel_omega[j], false),
+        ));
+        fields.push((
+            "init.kappa",
+            rel_parity(sim_a.tire_state.kappa[i], sim_b.tire_state.kappa[j], false),
+        ));
+        fields.push((
+            "init.sigma_y",
+            rel_parity(sim_a.tire_state.sigma_y[i], sim_b.tire_state.sigma_y[j], true),
+        ));
+    }
+    match (sim_a.trim.as_ref(), sim_b.trim.as_ref()) {
+        (Some(ta), Some(tb)) => {
+            fields.push((
+                "init.trim.steer",
+                rel_parity(ta.base_steer_deg, tb.base_steer_deg, true),
+            ));
+            fields.push((
+                "init.trim.throttle",
+                rel_parity(ta.throttle, tb.throttle, false),
+            ));
+            fields.push((
+                "init.trim.speed",
+                rel_parity(ta.target_speed_ms, tb.target_speed_ms, false),
+            ));
+        }
+        (None, None) => {}
+        _ => {
+            fields.push(("init.trim.presence", f64::INFINITY));
+        }
+    }
+    let mut max_init = 0.0_f64;
+    let mut worst = "none";
+    for (name, err) in fields {
+        if err > max_init || (!err.is_finite() && max_init.is_finite()) {
+            max_init = max_err(max_init, err);
+            worst = name;
+        }
+    }
+    (max_init, worst)
+}
+
+fn run_mirror_parity_case(
+    check_id: &str,
+    inp_a: PhysicsInputV1,
+    inp_b: PhysicsInputV1,
+    require_trim_feasible: bool,
+) -> L1CheckResult {
+    let mut sim_a = Sim::new(inp_a);
+    let mut sim_b = Sim::new(inp_b);
+    let trim_ok = !require_trim_feasible
+        || (sim_a.trim_result.is_some_and(|t| t.feasible)
+            && sim_b.trim_result.is_some_and(|t| t.feasible));
+    let (raw_init_err, worst_init) = measure_sim_mirror_init_residual(&sim_a, &sim_b);
+    let init_finite = sim_a.flags.finite && sim_b.flags.finite;
+
+    sim_a.corner_seed = [None; 4];
+    sim_a.corner_ratio = [None; 4];
+    sim_a.rack_slope = None;
+    sim_b.state.position = Vec3::new(
+        sim_a.state.position.x,
+        sim_a.state.position.y,
+        -sim_a.state.position.z,
+    );
+    sim_b.state.velocity = Vec3::new(
+        sim_a.state.velocity.x,
+        sim_a.state.velocity.y,
+        -sim_a.state.velocity.z,
+    );
+    sim_b.state.quaternion = Quat::new(
+        sim_a.state.quaternion.w,
+        -sim_a.state.quaternion.x,
+        -sim_a.state.quaternion.y,
+        sim_a.state.quaternion.z,
+    );
+    sim_b.state.omega_body = Vec3::new(
+        -sim_a.state.omega_body.x,
+        -sim_a.state.omega_body.y,
+        sim_a.state.omega_body.z,
+    );
+    sim_b.state.wheel_omega = [
+        sim_a.state.wheel_omega[1],
+        sim_a.state.wheel_omega[0],
+        sim_a.state.wheel_omega[3],
+        sim_a.state.wheel_omega[2],
+    ];
+    sim_b.tire_state.kappa = [
+        sim_a.tire_state.kappa[1],
+        sim_a.tire_state.kappa[0],
+        sim_a.tire_state.kappa[3],
+        sim_a.tire_state.kappa[2],
+    ];
+    sim_b.tire_state.sigma_y = [
+        -sim_a.tire_state.sigma_y[1],
+        -sim_a.tire_state.sigma_y[0],
+        -sim_a.tire_state.sigma_y[3],
+        -sim_a.tire_state.sigma_y[2],
+    ];
+    sim_b.rack_shift = -sim_a.rack_shift;
+    sim_b.steer_applied = -sim_a.steer_applied;
+    sim_b.corner_seed = [None; 4];
+    sim_b.corner_ratio = [None; 4];
+    sim_b.rack_slope = None;
+    if let (Some(ta), Some(tb)) = (sim_a.trim.as_ref(), sim_b.trim.as_mut()) {
+        tb.base_steer_deg = -ta.base_steer_deg;
+        tb.throttle = ta.throttle;
+        tb.target_speed_ms = ta.target_speed_ms;
+    }
+
+    let mut eval_a = Evaluation::default();
+    let mut eval_b = Evaluation::default();
+    let mut max_dyn_err = 0.0_f64;
+    let mut worst_dyn = "none";
+
+    let rel_parity = |a: f64, b: f64, odd: bool| -> f64 {
+        if !a.is_finite() || !b.is_finite() {
+            return f64::INFINITY;
+        }
+        let diff = if odd { (a + b).abs() } else { (a - b).abs() };
+        let scale = (0.5 * (a.abs() + b.abs())).max(1.0);
+        diff / scale
+    };
+
+    for _ in 0..250 {
+        sim_a.step_into(SIM_DT, &mut eval_a);
+        sim_b.step_into(SIM_DT, &mut eval_b);
+        let ea = euler_from_quat(sim_a.state.quaternion);
+        let eb = euler_from_quat(sim_b.state.quaternion);
+        let body_fields = [
+            ("pos.x", rel_parity(sim_a.state.position.x, sim_b.state.position.x, false)),
+            ("pos.y", rel_parity(sim_a.state.position.y, sim_b.state.position.y, false)),
+            ("pos.z", rel_parity(sim_a.state.position.z, sim_b.state.position.z, true)),
+            ("vel.x", rel_parity(sim_a.state.velocity.x, sim_b.state.velocity.x, false)),
+            ("vel.y", rel_parity(sim_a.state.velocity.y, sim_b.state.velocity.y, false)),
+            ("vel.z", rel_parity(sim_a.state.velocity.z, sim_b.state.velocity.z, true)),
+            ("yaw", rel_parity(ea.x, eb.x, true)),
+            ("pitch", rel_parity(ea.y, eb.y, false)),
+            ("roll", rel_parity(ea.z, eb.z, true)),
+            ("wx", rel_parity(sim_a.state.omega_body.x, sim_b.state.omega_body.x, true)),
+            ("wy", rel_parity(sim_a.state.omega_body.y, sim_b.state.omega_body.y, true)),
+            ("wz", rel_parity(sim_a.state.omega_body.z, sim_b.state.omega_body.z, false)),
+            ("ax_g", rel_parity(eval_a.accel_long_g, eval_b.accel_long_g, false)),
+            ("az_g", rel_parity(eval_a.accel_lat_g, eval_b.accel_lat_g, true)),
+            ("rack", rel_parity(sim_a.rack_shift, sim_b.rack_shift, true)),
+        ];
+        for (name, err) in body_fields {
+            if err > max_dyn_err || (!err.is_finite() && max_dyn_err.is_finite()) {
+                max_dyn_err = max_err(max_dyn_err, err);
+                worst_dyn = name;
+            }
+        }
+        for (i, j) in [(0, 1), (1, 0), (2, 3), (3, 2)] {
+            let ca = &eval_a.corners[i];
+            let cb = &eval_b.corners[j];
+            let corner_fields = [
+                ("force", rel_parity(ca.force, cb.force, false)),
+                ("contact.x", rel_parity(ca.contact.x, cb.contact.x, false)),
+                ("contact.y", rel_parity(ca.contact.y, cb.contact.y, false)),
+                ("contact.z", rel_parity(ca.contact.z, cb.contact.z, true)),
+                ("tire.fx", rel_parity(ca.tire.fx, cb.tire.fx, false)),
+                ("tire.fy", rel_parity(ca.tire.fy, cb.tire.fy, true)),
+                ("arb_force", rel_parity(ca.arb_force, cb.arb_force, false)),
+                (
+                    "wheel_omega",
+                    rel_parity(sim_a.state.wheel_omega[i], sim_b.state.wheel_omega[j], false),
+                ),
+            ];
+            for (name, err) in corner_fields {
+                if err > max_dyn_err || (!err.is_finite() && max_dyn_err.is_finite()) {
+                    max_dyn_err = max_err(max_dyn_err, err);
+                    worst_dyn = name;
+                }
+            }
+        }
+    }
+
+    let overall_err = max_err(raw_init_err, max_dyn_err);
+    make_check(
+        check_id,
+        "symmetry",
+        trim_ok
+            && init_finite
+            && raw_init_err <= 1e-12
+            && max_dyn_err <= 1e-12
+            && sim_a.flags.finite
+            && sim_b.flags.finite,
+        overall_err,
+        1e-12,
+        format!(
+            "raw_init={raw_init_err:.3e} (worst={worst_init}) dyn_250={max_dyn_err:.3e} (worst={worst_dyn}) trim_ok={trim_ok}"
+        ),
+    )
+}
+
+fn check_left_right_mirror_parity() -> [L1CheckResult; 2] {
+    let build_mirrored_banked = |sign: f64| -> PhysicsInputV1 {
         let mut inp = PhysicsInputV1::default();
         inp.setup.cg_lateral = 0.035 * sign;
         inp.boundary.bank_deg = 4.0 * sign;
@@ -2921,139 +3522,91 @@ fn check_left_right_mirror_parity() -> L1CheckResult {
         inp
     };
 
-    let inp_a = build_mirrored(1.0);
-    let inp_b = build_mirrored(-1.0);
-    let mut sim_a = Sim::new(inp_a);
-    let mut sim_b = Sim::new(inp_b);
-
-    sim_a.corner_seed = [None; 4];
-    sim_a.corner_ratio = [None; 4];
-    sim_a.rack_slope = None;
-    sim_b.state.position = Vec3::new(
-        sim_a.state.position.x,
-        sim_a.state.position.y,
-        -sim_a.state.position.z,
-    );
-    sim_b.state.velocity = Vec3::new(
-        sim_a.state.velocity.x,
-        sim_a.state.velocity.y,
-        -sim_a.state.velocity.z,
-    );
-    sim_b.state.quaternion = Quat::new(
-        sim_a.state.quaternion.w,
-        -sim_a.state.quaternion.x,
-        -sim_a.state.quaternion.y,
-        sim_a.state.quaternion.z,
-    );
-    sim_b.state.omega_body = Vec3::new(
-        -sim_a.state.omega_body.x,
-        -sim_a.state.omega_body.y,
-        sim_a.state.omega_body.z,
-    );
-    sim_b.state.wheel_omega = [
-        sim_a.state.wheel_omega[1],
-        sim_a.state.wheel_omega[0],
-        sim_a.state.wheel_omega[3],
-        sim_a.state.wheel_omega[2],
-    ];
-    sim_b.tire_state.kappa = [
-        sim_a.tire_state.kappa[1],
-        sim_a.tire_state.kappa[0],
-        sim_a.tire_state.kappa[3],
-        sim_a.tire_state.kappa[2],
-    ];
-    sim_b.tire_state.sigma_y = [
-        -sim_a.tire_state.sigma_y[1],
-        -sim_a.tire_state.sigma_y[0],
-        -sim_a.tire_state.sigma_y[3],
-        -sim_a.tire_state.sigma_y[2],
-    ];
-    sim_b.rack_shift = -sim_a.rack_shift;
-    sim_b.steer_applied = -sim_a.steer_applied;
-    sim_b.corner_seed = [None; 4];
-    sim_b.corner_ratio = [None; 4];
-    sim_b.rack_slope = None;
-    if let (Some(ta), Some(tb)) = (sim_a.trim.as_ref(), sim_b.trim.as_mut()) {
-        tb.base_steer_deg = -ta.base_steer_deg;
-        tb.throttle = ta.throttle;
-        tb.target_speed_ms = ta.target_speed_ms;
-    }
-
-    let mut eval_a = Evaluation::default();
-    let mut eval_b = Evaluation::default();
-    let mut max_parity_err = 0.0_f64;
-    let mut worst_field = "none";
-
-    let rel_parity = |a: f64, b: f64, odd: bool| -> f64 {
-        if !a.is_finite() || !b.is_finite() {
-            return f64::INFINITY;
-        }
-        let diff = if odd { (a + b).abs() } else { (a - b).abs() };
-        let scale = (0.5 * (a.abs() + b.abs())).max(1.0);
-        diff / scale
+    let build_mirrored_flat_camber_tie = |sign: f64| -> PhysicsInputV1 {
+        let mut inp = PhysicsInputV1::default();
+        inp.setup.camber_shim_deg_f = -2.5;
+        inp.setup.camber_shim_deg_r = -1.5;
+        inp.setup.tie_rod_delta_mm_f = 1.5;
+        inp.setup.tie_rod_delta_mm_r = -1.0;
+        inp.boundary.speed_kph = 140.0;
+        inp.boundary.target_lat_g = 0.0;
+        inp.boundary.bank_deg = 0.0;
+        inp.boundary.slope_deg = 0.0;
+        inp.boundary.speed_hold = true;
+        let bump_f = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.05, y: 0.0 },
+                CurveKeyframeV1 { x: 0.25, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(15.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let bump_r = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.15, y: 0.0 },
+                CurveKeyframeV1 { x: 0.35, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(10.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let grip_low = PiecewiseCurveV1::linear(0.0, 0.90, 0.6, 0.90);
+        let (road_corners, grip_corners) = if sign > 0.0 {
+            (
+                [Some(bump_f), None, Some(bump_r), None],
+                [Some(grip_low), None, None, None],
+            )
+        } else {
+            (
+                [None, Some(bump_f), None, Some(bump_r)],
+                [None, Some(grip_low), None, None],
+            )
+        };
+        inp.excitation = Some(ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 0.6,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::Independent),
+                corners: road_corners,
+            }),
+            grip: Some(DecoupledGripChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::Independent),
+                corners: grip_corners,
+            }),
+            aero: None,
+            driver: Some(DriverInputChannelV1 {
+                steer_deg: Some(PiecewiseCurveV1::linear(0.0, 0.0, 0.3, 4.5 * sign)),
+                throttle: None,
+                brake: None,
+            }),
+        });
+        inp
     };
 
-    for _ in 0..250 {
-        sim_a.step_into(SIM_DT, &mut eval_a);
-        sim_b.step_into(SIM_DT, &mut eval_b);
-        let ea = euler_from_quat(sim_a.state.quaternion);
-        let eb = euler_from_quat(sim_b.state.quaternion);
-        let body_fields = [
-            ("pos.x", rel_parity(sim_a.state.position.x, sim_b.state.position.x, false)),
-            ("pos.y", rel_parity(sim_a.state.position.y, sim_b.state.position.y, false)),
-            ("pos.z", rel_parity(sim_a.state.position.z, sim_b.state.position.z, true)),
-            ("vel.x", rel_parity(sim_a.state.velocity.x, sim_b.state.velocity.x, false)),
-            ("vel.y", rel_parity(sim_a.state.velocity.y, sim_b.state.velocity.y, false)),
-            ("vel.z", rel_parity(sim_a.state.velocity.z, sim_b.state.velocity.z, true)),
-            ("yaw", rel_parity(ea.x, eb.x, true)),
-            ("pitch", rel_parity(ea.y, eb.y, false)),
-            ("roll", rel_parity(ea.z, eb.z, true)),
-            ("wx", rel_parity(sim_a.state.omega_body.x, sim_b.state.omega_body.x, true)),
-            ("wy", rel_parity(sim_a.state.omega_body.y, sim_b.state.omega_body.y, true)),
-            ("wz", rel_parity(sim_a.state.omega_body.z, sim_b.state.omega_body.z, false)),
-            ("ax_g", rel_parity(eval_a.accel_long_g, eval_b.accel_long_g, false)),
-            ("az_g", rel_parity(eval_a.accel_lat_g, eval_b.accel_lat_g, true)),
-            ("rack", rel_parity(sim_a.rack_shift, sim_b.rack_shift, true)),
-        ];
-        for (name, err) in body_fields {
-            if err > max_parity_err || (!err.is_finite() && max_parity_err.is_finite()) {
-                max_parity_err = max_err(max_parity_err, err);
-                worst_field = name;
-            }
-        }
-        for (i, j) in [(0, 1), (1, 0), (2, 3), (3, 2)] {
-            let ca = &eval_a.corners[i];
-            let cb = &eval_b.corners[j];
-            let corner_fields = [
-                ("force", rel_parity(ca.force, cb.force, false)),
-                ("contact.x", rel_parity(ca.contact.x, cb.contact.x, false)),
-                ("contact.y", rel_parity(ca.contact.y, cb.contact.y, false)),
-                ("contact.z", rel_parity(ca.contact.z, cb.contact.z, true)),
-                ("tire.fx", rel_parity(ca.tire.fx, cb.tire.fx, false)),
-                ("tire.fy", rel_parity(ca.tire.fy, cb.tire.fy, true)),
-                ("arb_force", rel_parity(ca.arb_force, cb.arb_force, false)),
-                (
-                    "wheel_omega",
-                    rel_parity(sim_a.state.wheel_omega[i], sim_b.state.wheel_omega[j], false),
-                ),
-            ];
-            for (name, err) in corner_fields {
-                if err > max_parity_err || (!err.is_finite() && max_parity_err.is_finite()) {
-                    max_parity_err = max_err(max_parity_err, err);
-                    worst_field = name;
-                }
-            }
-        }
-    }
-
-    make_check(
+    let c1 = run_mirror_parity_case(
         "left_right_mirror_parity_symmetry",
-        "symmetry",
-        max_parity_err <= 1e-12 && sim_a.flags.finite && sim_b.flags.finite,
-        max_parity_err,
-        1e-12,
-        format!("max even/odd parity residual across 250 steps = {max_parity_err:.3e} (worst={worst_field})"),
-    )
+        build_mirrored_banked(1.0),
+        build_mirrored_banked(-1.0),
+        false,
+    );
+    let c2 = run_mirror_parity_case(
+        "left_right_mirror_parity_flat_camber_tie_rod",
+        build_mirrored_flat_camber_tie(1.0),
+        build_mirrored_flat_camber_tie(-1.0),
+        true,
+    );
+    [c1, c2]
 }
 
 fn check_tilted_disk_assembly_closure() -> L1CheckResult {
@@ -3194,7 +3747,8 @@ pub fn verify(options: &L1VerifyOptions) -> L1TruthReport {
     checks.push(check_runtime_plucker_coupling());
     checks.extend(check_instantaneous_power_conjugacy());
     checks.push(check_full_dissipation_tire_ledger());
-    checks.push(check_left_right_mirror_parity());
+    checks.push(check_bump_stop_12mm_and_steer_ledger());
+    checks.extend(check_left_right_mirror_parity());
 
     let total_checks = checks.len();
     let passed_checks = checks.iter().filter(|c| c.passed).count();

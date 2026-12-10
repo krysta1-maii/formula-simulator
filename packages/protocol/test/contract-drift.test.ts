@@ -10,13 +10,18 @@ import {
   CORE_FRAME_DISCRETE_OFFSETS,
   CORE_FRAME_QUAT_OFFSETS,
   FRAME_EXTENSION_ANGLE_DEG_OFFSETS,
+  FRAME_PAIR_DEGRADED_NAN_OFFSETS,
 } from '../src/frame-interpolate';
 import {
   CORE_FRAME_LAYOUT,
+  CORE_FRAME_WORD_COUNT,
+  DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS,
   FRAME_EXTENSION_LAYOUT,
+  FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_LAYOUT,
   TELEMETRY_SAMPLE_V5_LAYOUT,
   TELEMETRY_SAMPLE_V6_LAYOUT,
+  isDegradedNaNAllowedFramePairSlot,
   type FrameLayout,
 } from '../src/frame-layout';
 import { EXCITATION_FUNCTIONS_V1_FIELDS } from '../src/excitation';
@@ -151,6 +156,92 @@ function expectTypesMatchFrozenBlock(startMarker: string, endMarker?: string): v
   }
 }
 
+function expandInclusiveRange(start: number, end: number, baseOffset = 0): number[] {
+  const slots: number[] = [];
+  for (let idx = start; idx <= end; idx += 1) {
+    slots.push(baseOffset + idx);
+  }
+  return slots;
+}
+
+function parseQuietNaNSlotsFromLayoutTable(
+  startMarker: string,
+  endMarker: string,
+  baseOffset: number,
+): number[] {
+  const slots: number[] = [];
+  const rows = section(startMarker, endMarker).matchAll(
+    /^\| `([^`]+)` \| ([^|]+?) \| ([^|]+?) \| (\d+) \|(.+)$/gm,
+  );
+  for (const match of rows) {
+    const rawIndex = match[2];
+    const trailing = match[5] ?? '';
+    if (!rawIndex || !/quiet\s+`?NaN`?/i.test(trailing)) continue;
+    const parts = rawIndex.trim().split('..').map(Number);
+    const start = parts[0];
+    const end = parts.length === 1 ? start : parts[1];
+    if (start === undefined || end === undefined || !Number.isInteger(start) || !Number.isInteger(end)) {
+      throw new Error(`Malformed quiet-NaN index range: ${rawIndex}`);
+    }
+    slots.push(...expandInclusiveRange(start, end, baseOffset));
+  }
+  return slots;
+}
+
+function parseRustDegradedNaNSlots(): number[] {
+  const rustLibSrc = readFileSync(
+    new URL('../../../crates/fs01-physics/src/lib.rs', import.meta.url),
+    'utf8',
+  );
+  const rustFramePackSrc = readFileSync(
+    new URL('../../../crates/fs01-physics/src/frame_pack.rs', import.meta.url),
+    'utf8',
+  );
+  const consts = new Map<string, number>();
+  for (const src of [rustLibSrc, rustFramePackSrc]) {
+    for (const m of src.matchAll(/pub const ([A-Z0-9_]+):\s*usize\s*=\s*(\d+)\s*;/g)) {
+      consts.set(m[1]!, Number(m[2]!));
+    }
+  }
+  const evalAdditiveExpr = (expr: string): number => {
+    const terms = expr.split('+').map((t) => t.trim()).filter(Boolean);
+    expect(terms.length, `Empty Rust constant expression: ${expr}`).toBeGreaterThan(0);
+    let total = 0;
+    for (const term of terms) {
+      if (/^\d+$/.test(term)) {
+        total += Number(term);
+      } else {
+        const val = consts.get(term);
+        if (val === undefined) {
+          throw new Error(`Unknown Rust usize constant in DEGRADED_NAN_ALLOWED_FRAME_PAIR_RANGES: ${term}`);
+        }
+        total += val;
+      }
+    }
+    return total;
+  };
+  const rangesMatch = rustFramePackSrc.match(
+    /pub const DEGRADED_NAN_ALLOWED_FRAME_PAIR_RANGES:\s*\[\(usize,\s*usize\);\s*(\d+)\]\s*=\s*\[([\s\S]*?)\];/,
+  );
+  expect(rangesMatch, 'Rust frame_pack.rs must define DEGRADED_NAN_ALLOWED_FRAME_PAIR_RANGES').not.toBeNull();
+  const expectedCount = Number(rangesMatch![1]!);
+  const rangeTuples = [...rangesMatch![2]!.matchAll(/\(([^,()]+),([^,()]+)(?:,\s*)?\)/g)];
+  expect(rangeTuples.length).toBe(expectedCount);
+  const slots: number[] = [];
+  for (const tuple of rangeTuples) {
+    const start = evalAdditiveExpr(tuple[1]!);
+    const end = evalAdditiveExpr(tuple[2]!);
+    expect(end).toBeGreaterThan(start);
+    for (let slot = start; slot < end; slot += 1) {
+      slots.push(slot);
+    }
+  }
+  expect(rustFramePackSrc).toMatch(
+    /pub const fn is_degraded_nan_allowed_frame_pair_slot\(slot:\s*usize\)\s*->\s*bool[\s\S]*DEGRADED_NAN_ALLOWED_FRAME_PAIR_RANGES/,
+  );
+  return slots;
+}
+
 describe('contracts.v5-nextgen drift guards (174 + 84 binary layout and v0.11.0 M0 freeze)', () => {
   it('preserves 100% of the frozen 144+30 render frame and 84-word 100 Hz telemetry offsets', () => {
     expect(comparableEntries(CORE_FRAME_LAYOUT)).toEqual(
@@ -243,5 +334,99 @@ describe('contracts.v5-nextgen drift guards (174 + 84 binary layout and v0.11.0 
 
   it('preserves frozen departure and graphics settings declarations from section 15.3-15.4', () => {
     expectTypesMatchFrozenBlock('### 15.3 失控包线诊断', '## 16. `v0.10.0`');
+  });
+
+  it('enforces 3-way bidirectional parity of degraded-NaN allowed frame-pair slots across contracts, TS, and Rust', () => {
+    const tsDerivedSlots: number[] = [];
+    for (const entry of CORE_FRAME_LAYOUT.entries) {
+      if (entry.allowDegradedNaN) {
+        for (let i = 0; i < entry.length; i += 1) {
+          tsDerivedSlots.push(entry.index + i);
+        }
+      }
+    }
+    for (const entry of FRAME_EXTENSION_LAYOUT.entries) {
+      if (entry.allowDegradedNaN) {
+        for (let i = 0; i < entry.length; i += 1) {
+          tsDerivedSlots.push(CORE_FRAME_WORD_COUNT + entry.index + i);
+        }
+      }
+    }
+    expect([...DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS]).toEqual(tsDerivedSlots);
+    expect([...FRAME_PAIR_DEGRADED_NAN_OFFSETS]).toEqual(tsDerivedSlots);
+
+    const tsPredicateSlots: number[] = [];
+    for (let slot = 0; slot < FRAME_PAIR_WORD_COUNT; slot += 1) {
+      if (isDegradedNaNAllowedFramePairSlot(slot)) {
+        tsPredicateSlots.push(slot);
+      }
+    }
+    expect(tsPredicateSlots).toEqual(tsDerivedSlots);
+    expect(isDegradedNaNAllowedFramePairSlot(-1)).toBe(false);
+    expect(isDegradedNaNAllowedFramePairSlot(FRAME_PAIR_WORD_COUNT)).toBe(false);
+    expect(isDegradedNaNAllowedFramePairSlot(Number.NaN)).toBe(false);
+    expect(isDegradedNaNAllowedFramePairSlot(86.5)).toBe(false);
+
+    const contractTableSlots = [
+      ...parseQuietNaNSlotsFromLayoutTable('## 4. 核心 FrameTransportBuffer', '### 4.1', 0),
+      ...parseQuietNaNSlotsFromLayoutTable('## 5. 扩展 FrameExtensionBuffer', '## 6. SharedArrayBuffer', CORE_FRAME_WORD_COUNT),
+    ];
+    expect(contractTableSlots).toEqual(tsDerivedSlots);
+
+    const sec41 = section('### 4.1 刚体与角点语义', '### 4.2');
+    const sec41Item7 = sec41.match(/^7\.\s+.*$/m)?.[0] ?? '';
+    const sec41Core = sec41Item7.match(/Core `\[(\d+)\.\.(\d+)\]`/);
+    const sec41Ext = sec41Item7.match(/Extension `\[(\d+)\.\.(\d+)\]`/);
+    const sec41Pair = sec41Item7.match(/成对帧 `\[(\d+)\.\.(\d+)\]`/);
+    expect(sec41Item7).toContain('`motion_ratio`');
+    expect(sec41Item7).toContain('`rocker_residual_mm`');
+    expect(sec41Core).not.toBeNull();
+    expect(sec41Ext).not.toBeNull();
+    expect(sec41Pair).not.toBeNull();
+    const sec41Slots = [
+      ...expandInclusiveRange(Number(sec41Core![1]), Number(sec41Core![2]), 0),
+      ...expandInclusiveRange(Number(sec41Ext![1]), Number(sec41Ext![2]), CORE_FRAME_WORD_COUNT),
+    ];
+    expect(expandInclusiveRange(Number(sec41Pair![1]), Number(sec41Pair![2]), 0)).toEqual(
+      expandInclusiveRange(Number(sec41Ext![1]), Number(sec41Ext![2]), CORE_FRAME_WORD_COUNT),
+    );
+    expect(sec41Slots).toEqual(tsDerivedSlots);
+
+    const sec162 = section('### 16.2 零分配帧间姿态插值规范', '### 16.3');
+    const sec162Match = sec162.match(
+      /Core `motion_ratio\[4\]` `\[(\d+)\.\.(\d+)\]` 与 Extension `rocker_residual_mm\[4\]` `\[(\d+)\.\.(\d+)\]`，成对帧 `\[(\d+)\.\.(\d+)\]` 与 `\[(\d+)\.\.(\d+)\]`/,
+    );
+    expect(sec162Match, 'Section 16.2 must declare Core, Extension, and paired degraded-NaN slot ranges').not.toBeNull();
+    const sec162Slots = [
+      ...expandInclusiveRange(Number(sec162Match![1]), Number(sec162Match![2]), 0),
+      ...expandInclusiveRange(Number(sec162Match![3]), Number(sec162Match![4]), CORE_FRAME_WORD_COUNT),
+    ];
+    const sec162PairedSlots = [
+      ...expandInclusiveRange(Number(sec162Match![5]), Number(sec162Match![6]), 0),
+      ...expandInclusiveRange(Number(sec162Match![7]), Number(sec162Match![8]), 0),
+    ];
+    expect(sec162Slots).toEqual(tsDerivedSlots);
+    expect(sec162PairedSlots).toEqual(tsDerivedSlots);
+
+    const rustSlots = parseRustDegradedNaNSlots();
+    expect(rustSlots).toEqual(tsDerivedSlots);
+
+    const rustEpisodeSrc = readFileSync(
+      new URL('../../../crates/fs01-physics/src/episode.rs', import.meta.url),
+      'utf8',
+    );
+    expect(rustEpisodeSrc).toContain('is_degraded_nan_allowed_frame_pair_slot(slot)');
+    expect(rustEpisodeSrc).not.toMatch(/!\(86\.\.90\)/);
+    expect(rustEpisodeSrc).not.toMatch(/!\(157\.\.161\)/);
+
+    const tsFrameIoSrc = readFileSync(new URL('../src/frame-io.ts', import.meta.url), 'utf8');
+    expect(tsFrameIoSrc).toContain('entry.allowDegradedNaN');
+    expect(tsFrameIoSrc).not.toMatch(/name === 'motion_ratio'|name === 'rocker_residual_mm'/);
+
+    const tsEpisodeBundleSrc = readFileSync(new URL('../src/episode-bundle.ts', import.meta.url), 'utf8');
+    expect(tsEpisodeBundleSrc).toContain('isDegradedNaNAllowedFramePairSlot');
+
+    const tsInterpolateSrc = readFileSync(new URL('../src/frame-interpolate.ts', import.meta.url), 'utf8');
+    expect(tsInterpolateSrc).toContain('isDegradedNaNAllowedFramePairSlot');
   });
 });

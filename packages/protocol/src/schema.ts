@@ -123,7 +123,7 @@ export const INBOARD_CARTRIDGE_TEMPLATES: Readonly<
       arbBarOffsetXY: Object.freeze([0.09, 0.016] as const),
       arbArmLength: 0.105,
       arbArmInset: 0.036,
-      nominalRockerGainRadPerM: 9.696061088773147,
+      nominalRockerGainRadPerM: 9.630034051598227,
     }),
   }),
   rear: Object.freeze({
@@ -145,7 +145,7 @@ export const INBOARD_CARTRIDGE_TEMPLATES: Readonly<
       arbBarOffsetXY: Object.freeze([0.185, -0.006] as const),
       arbArmLength: 0.135,
       arbArmInset: 0.022,
-      nominalRockerGainRadPerM: 9.762066502439653,
+      nominalRockerGainRadPerM: 7.831397168646962,
     }),
   }),
 });
