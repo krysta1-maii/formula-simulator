@@ -129,7 +129,7 @@ async function emitDeterministicServiceWorker(outDir: string): Promise<void> {
     }),
   );
   const manifest = buildPrecacheManifest(manifestInputs, {
-    versionPrefix: 'v0.12.1',
+    versionPrefix: 'v0.12.2',
     hashManifest: (canonicalPayload) => createHash('sha256').update(canonicalPayload).digest('hex'),
   });
   const requiredExact = [

@@ -63,7 +63,7 @@ describe('v0.11.0 structural DOM, fixed-target capsules, & component anchor cont
   it('TopInstrumentBar exposes aligned presets, departure/infeasible lamp, replay I/O, workspace switch, and zero legacy transport buttons', () => {
     expectAnchorsInFile('ui/components/TopInstrumentBar.tsx', [
       'id="topInstrumentBar"',
-      'v0.12.1',
+      'v0.12.2',
       'id="tuningPresetSelect"',
       'id="excitationPresetSelect"',
       'alignedPresetId()',

@@ -40,7 +40,7 @@ class MemoryStorage implements StorageLike {
 
 describe('v0.11.0 Clean-Cut persistence storage & JSON setup sheets', () => {
   it('persists and restores PhysicsInputV1, SceneOverlaysV1, DisplayPreferencesV1, and UiLayout with zero legacy keys', () => {
-    expect(APP_VERSION).toBe('0.12.1');
+    expect(APP_VERSION).toBe('0.12.2');
     expect(STORAGE_SCHEMA_VERSION).toBe(4);
     expect(Object.values(STORAGE_KEYS).every((k) => k.startsWith('fs01.v011.'))).toBe(true);
 
@@ -149,7 +149,7 @@ describe('v0.11.0 Clean-Cut persistence storage & JSON setup sheets', () => {
     const raw = exportSetupSheetJson(input, '2026-12-09T00:00:00.000Z');
     const parsed = JSON.parse(raw) as Record<string, unknown>;
     expect(parsed.schemaVersion).toBe(4);
-    expect(parsed.appVersion).toBe('0.12.1');
+    expect(parsed.appVersion).toBe('0.12.2');
     expect('view' in parsed).toBe(false);
 
     const imported = importSetupSheetJson(raw);
