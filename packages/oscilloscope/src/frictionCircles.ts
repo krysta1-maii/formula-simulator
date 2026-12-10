@@ -15,6 +15,11 @@ import {
   type OscilloscopePerfStats,
   type RendererBackend,
 } from './perf';
+import {
+  applyCanvasBufferSize,
+  resolveCanvasPhysicalViewport,
+  resolveCanvasResizeMetrics,
+} from './canvasViewport';
 
 export type FrictionTireState = 'NORMAL' | 'SLIDE' | 'LOCK' | 'SPIN' | 'AIR';
 export type FrictionCornerKey = 'FL' | 'FR' | 'RL' | 'RR';
@@ -112,6 +117,10 @@ const MAX_DOT_VERTS = 16;
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function computeBreatheRadiusRatio(fMax: number, fRef: number): number {
+  return fMax > 1 ? clamp(fMax / fRef, 0.16, 1.0) : 0.12;
 }
 
 export function tireStatusCodeToFrictionState(code: number): FrictionTireState | null {
@@ -714,17 +723,24 @@ export class FrictionCirclesRenderer {
     fMax: number,
     state: FrictionTireState,
     simTime: number,
+    usage?: number,
   ): void {
+    const safeFx = Number.isFinite(fx) ? fx : 0;
+    const safeFy = Number.isFinite(fy) ? fy : 0;
+    const safeFmax = Number.isFinite(fMax) ? Math.max(0, fMax) : 0;
     const fRef = Math.max(1000, this.fRefN);
-    const fxNorm = (Number.isFinite(fx) ? fx : 0) / fRef;
-    const fyNorm = (Number.isFinite(fy) ? fy : 0) / fRef;
-    const capRatio = fMax > 1 ? clamp(fMax / fRef, 0.16, 1.0) : 0.12;
-    const mag = Math.hypot(fyNorm, fxNorm);
-    const scale = mag > capRatio && mag > 1e-6 ? capRatio / mag : 1;
+    const fMag = Math.hypot(safeFy, safeFx);
+    const resolvedUsage = usage !== undefined && Number.isFinite(usage)
+      ? clamp(usage, 0, 1.5)
+      : (safeFmax > 1e-6 ? clamp(fMag / safeFmax, 0, 1.5) : 0);
+    const breatheRatio = computeBreatheRadiusRatio(safeFmax, fRef);
+    const tipNormLen = Math.min(Math.max(0, resolvedUsage), 1.0) * breatheRatio;
+    const xNorm = fMag > 1e-6 ? (safeFy / fMag) * tipNormLen : 0;
+    const yNorm = fMag > 1e-6 ? (-safeFx / fMag) * tipNormLen : 0;
     const rgba = STATE_RGBA[state];
     this.trails[cornerIndex].push(
-      fyNorm * scale,
-      -fxNorm * scale,
+      xNorm,
+      yNorm,
       rgba[0],
       rgba[1],
       rgba[2],
@@ -755,7 +771,7 @@ export class FrictionCirclesRenderer {
       const fy = Number.isFinite(inp.fy) ? inp.fy : 0;
       const usage = inp.usage !== undefined && Number.isFinite(inp.usage)
         ? clamp(inp.usage, 0, 1.5)
-        : (fMax > 1e-6 ? Math.hypot(fx, fy) / fMax : 0);
+        : (fMax > 1e-6 ? clamp(Math.hypot(fx, fy) / fMax, 0, 1.5) : 0);
       const state = inferFrictionTireStateScalar(
         inp.state,
         inp.statusCode,
@@ -776,7 +792,7 @@ export class FrictionCirclesRenderer {
       target.wheelSpeedKph = Number.isFinite(inp.wheelSpeedKph) ? inp.wheelSpeedKph! : 0;
 
       if (recordTrail) {
-        this.pushTrailPoint(i as 0 | 1 | 2 | 3, fx, fy, fMax, state, safeT);
+        this.pushTrailPoint(i as 0 | 1 | 2 | 3, fx, fy, fMax, state, safeT, usage);
       }
     }
     if (recordTrail) {
@@ -837,7 +853,7 @@ export class FrictionCirclesRenderer {
       target.wheelSpeedKph = wSpd;
 
       if (recordTrail) {
-        this.pushTrailPoint(i as 0 | 1 | 2 | 3, fx, fy, fMax, state, safeT);
+        this.pushTrailPoint(i as 0 | 1 | 2 | 3, fx, fy, fMax, state, safeT, usage);
       }
     }
     if (recordTrail) {
@@ -904,7 +920,7 @@ export class FrictionCirclesRenderer {
           carSpd,
         );
 
-        this.pushTrailPoint(c as 0 | 1 | 2 | 3, fx, fy, fMax, state, t);
+        this.pushTrailPoint(c as 0 | 1 | 2 | 3, fx, fy, fMax, state, t, usage);
         if (isLast) {
           const target = this.corners[c]!;
           target.fx = fx;
@@ -945,21 +961,19 @@ export class FrictionCirclesRenderer {
 
   resize(width: number, height: number, dpr = 1): void {
     if (this._disposed) return;
-    const w = Math.max(120, Math.round(width));
-    const h = Math.max(100, Math.round(height));
-    const safeDpr = clamp(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 1, 3);
-    if (this.cssWidth !== w || this.cssHeight !== h || this.dpr !== safeDpr) {
+    const metrics = resolveCanvasResizeMetrics(width, height, dpr, 120, 100);
+    if (!metrics) return;
+    if (
+      this.cssWidth !== metrics.cssWidth
+      || this.cssHeight !== metrics.cssHeight
+      || this.dpr !== metrics.dpr
+    ) {
       this.geometryDirty = true;
     }
-    this.cssWidth = w;
-    this.cssHeight = h;
-    this.dpr = safeDpr;
-    const pixelW = Math.round(w * safeDpr);
-    const pixelH = Math.round(h * safeDpr);
-    if (this.canvas.width !== pixelW || this.canvas.height !== pixelH) {
-      this.canvas.width = pixelW;
-      this.canvas.height = pixelH;
-    }
+    this.cssWidth = metrics.cssWidth;
+    this.cssHeight = metrics.cssHeight;
+    this.dpr = metrics.dpr;
+    applyCanvasBufferSize(this.canvas, metrics.pixelWidth, metrics.pixelHeight);
   }
 
   private renderWebGL2(gl: WebGL2RenderingContext): void {
@@ -1035,7 +1049,7 @@ export class FrictionCirclesRenderer {
       const row = i < 2 ? 0 : 1;
       const cx = col * cellW + cellW * 0.5;
       const cy = row * cellH + cellH * 0.54;
-      const breatheR = c.fMax > 1 ? clamp(c.fMax / fRef, 0.16, 1.0) * maxR : maxR * 0.12;
+      const breatheR = computeBreatheRadiusRatio(c.fMax, fRef) * maxR;
       const halfR = breatheR * 0.5;
       const tone = STATE_RGBA[c.state];
       const fill = STATE_FILL_RGBA[c.state];
@@ -1098,13 +1112,13 @@ export class FrictionCirclesRenderer {
         }
       }
 
-      const vx = (c.fy / fRef) * maxR;
-      const vy = -(c.fx / fRef) * maxR;
-      const vLen = Math.hypot(vx, vy);
+      const fMag = Math.hypot(c.fy, c.fx);
+      const clampedUsage = clamp(Number.isFinite(c.usage) ? c.usage : 0, 0, 1.0);
+      const vLen = fMag > 1e-6 ? clampedUsage * breatheR : 0;
       if (vLen > 1.2) {
-        const clampedLen = Math.min(vLen, breatheR);
-        const ex = cx + (vx / vLen) * clampedLen;
-        const ey = cy + (vy / vLen) * clampedLen;
+        const invMag = 1 / fMag;
+        const ex = cx + c.fy * invMag * vLen;
+        const ey = cy - c.fx * invMag * vLen;
         pushThickLineTri(cx, cy, ex, ey, 1.25, tone[0], tone[1], tone[2], 0.95);
         let o = dotVerts * 6;
         dotBuf[o++] = ex; dotBuf[o++] = ey;
@@ -1141,7 +1155,8 @@ export class FrictionCirclesRenderer {
 
     this.gpuTimer?.beginFrame();
     try {
-      gl.viewport(0, 0, this.canvas.width, this.canvas.height);
+      const physical = resolveCanvasPhysicalViewport(this.canvas, cssW, cssH, gl);
+      gl.viewport(0, 0, physical.bufferWidth, physical.bufferHeight);
       gl.disable(gl.SCISSOR_TEST);
       gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
       gl.clear(gl.COLOR_BUFFER_BIT);
@@ -1223,8 +1238,9 @@ export class FrictionCirclesRenderer {
     const maxR = Math.max(14, Math.min(cellW * 0.36, cellH * 0.38));
     const fRef = Math.max(1000, this.fRefN);
 
+    const physical = resolveCanvasPhysicalViewport(this.canvas, cssW, cssH);
     ctx.save();
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.setTransform(physical.scaleX, 0, 0, physical.scaleY, 0, 0);
     ctx.fillStyle = '#070c12';
     ctx.fillRect(0, 0, cssW, cssH);
 
@@ -1241,7 +1257,7 @@ export class FrictionCirclesRenderer {
       const row = i < 2 ? 0 : 1;
       const cx = col * cellW + cellW * 0.5;
       const cy = row * cellH + cellH * 0.54;
-      const breatheR = c.fMax > 1 ? clamp(c.fMax / fRef, 0.16, 1.0) * maxR : maxR * 0.12;
+      const breatheR = computeBreatheRadiusRatio(c.fMax, fRef) * maxR;
       const color = FRICTION_STATE_COLORS[c.state];
 
       ctx.save();
@@ -1265,13 +1281,34 @@ export class FrictionCirclesRenderer {
       ctx.arc(cx, cy, breatheR, 0, Math.PI * 2);
       ctx.stroke();
 
-      const vx = (c.fy / fRef) * maxR;
-      const vy = -(c.fx / fRef) * maxR;
-      const vLen = Math.hypot(vx, vy);
+      const trail = this.trails[i]!;
+      const tCount = trail.count;
+      if (tCount > 1) {
+        const tData = trail.data;
+        const denom = Math.max(1, tCount - 1);
+        ctx.save();
+        ctx.lineWidth = 1.0;
+        for (let k = 1; k < tCount; k += 1) {
+          const oPrev = trail.getSlot(k - 1) * 6;
+          const oCurr = trail.getSlot(k) * 6;
+          const ageFrac = k / denom;
+          const alpha = 0.06 + ageFrac * 0.56;
+          ctx.strokeStyle = `rgba(${Math.round(tData[oCurr + 2]! * 255)}, ${Math.round(tData[oCurr + 3]! * 255)}, ${Math.round(tData[oCurr + 4]! * 255)}, ${alpha.toFixed(3)})`;
+          ctx.beginPath();
+          ctx.moveTo(cx + tData[oPrev]! * maxR, cy + tData[oPrev + 1]! * maxR);
+          ctx.lineTo(cx + tData[oCurr]! * maxR, cy + tData[oCurr + 1]! * maxR);
+          ctx.stroke();
+        }
+        ctx.restore();
+      }
+
+      const fMag = Math.hypot(c.fy, c.fx);
+      const clampedUsage = clamp(Number.isFinite(c.usage) ? c.usage : 0, 0, 1.0);
+      const vLen = fMag > 1e-6 ? clampedUsage * breatheR : 0;
       if (vLen > 1.2) {
-        const clampedLen = Math.min(vLen, breatheR);
-        const ex = cx + (vx / vLen) * clampedLen;
-        const ey = cy + (vy / vLen) * clampedLen;
+        const invMag = 1 / fMag;
+        const ex = cx + c.fy * invMag * vLen;
+        const ey = cy - c.fx * invMag * vLen;
         ctx.strokeStyle = color;
         ctx.lineWidth = 2.0;
         ctx.beginPath();

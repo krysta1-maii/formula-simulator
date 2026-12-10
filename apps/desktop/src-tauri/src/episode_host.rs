@@ -1,4 +1,5 @@
 use std::collections::{HashMap, VecDeque};
+use std::hash::Hash;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
@@ -19,54 +20,188 @@ use tauri::State;
 use crate::error::DesktopError;
 
 const MAX_PRE_CANCELLED_EPOCHS: usize = 64;
+const MAX_RETIRED_SESSION_TOKENS: usize = 16;
 
-#[derive(Default)]
-struct EpisodeRegistry {
-    latest_epoch: u64,
-    active: HashMap<u64, Arc<AtomicBool>>,
-    pre_cancelled: VecDeque<u64>,
+struct HostTaskRegistryInner<K, S> {
+    generation: u64,
+    session_token: Option<String>,
+    retired_tokens: VecDeque<String>,
+    active: HashMap<K, Arc<AtomicBool>>,
+    pre_cancelled: VecDeque<K>,
+    state: S,
 }
 
-#[derive(Default)]
-pub struct EpisodeHostState {
-    inner: Mutex<EpisodeRegistry>,
+impl<K, S: Default> Default for HostTaskRegistryInner<K, S> {
+    fn default() -> Self {
+        Self {
+            generation: 0,
+            session_token: None,
+            retired_tokens: VecDeque::new(),
+            active: HashMap::new(),
+            pre_cancelled: VecDeque::new(),
+            state: S::default(),
+        }
+    }
 }
 
-impl EpisodeHostState {
-    pub fn begin_epoch(&self, episode_epoch: u64) -> Option<Arc<AtomicBool>> {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if episode_epoch < guard.latest_epoch {
-            return None;
+impl<K: Eq + Hash, S: Default> HostTaskRegistryInner<K, S> {
+    fn reset_generation(&mut self, retire_active_token: bool) -> usize {
+        let mut cancelled = 0;
+        for flag in self.active.values() {
+            flag.store(true, Ordering::Release);
+            cancelled += 1;
         }
-        if let Some(pos) = guard.pre_cancelled.iter().position(|&e| e == episode_epoch) {
-            guard.pre_cancelled.remove(pos);
-            return None;
+        self.active.clear();
+        self.pre_cancelled.clear();
+        self.state = S::default();
+        self.generation = self.generation.wrapping_add(1);
+        let retired = if retire_active_token {
+            self.session_token.take()
+        } else {
+            None
+        };
+        if let Some(prev) = retired {
+            self.push_retired_token(prev);
         }
-        if episode_epoch > guard.latest_epoch {
-            guard.latest_epoch = episode_epoch;
-        }
-        for (&active_epoch, flag) in &guard.active {
-            if active_epoch <= episode_epoch {
-                flag.store(true, Ordering::Release);
-            }
-        }
-        let token = Arc::new(AtomicBool::new(false));
-        guard.active.insert(episode_epoch, Arc::clone(&token));
-        Some(token)
+        cancelled
     }
 
-    pub fn cancel_epoch(&self, episode_epoch: u64) -> bool {
+    fn push_retired_token(&mut self, token: String) {
+        if self.retired_tokens.iter().any(|existing| existing == &token) {
+            return;
+        }
+        if self.retired_tokens.len() >= MAX_RETIRED_SESSION_TOKENS {
+            self.retired_tokens.pop_front();
+        }
+        self.retired_tokens.push_back(token);
+    }
+
+    fn sync_session_token(&mut self, token: Option<&str>) -> bool {
+        let Some(next) = token.map(str::trim).filter(|s| !s.is_empty()) else {
+            return true;
+        };
+        if self.session_token.as_deref() == Some(next) {
+            return true;
+        }
+        if self.retired_tokens.iter().any(|old| old == next) {
+            return false;
+        }
+        if let Some(prev) = self.session_token.replace(next.to_string()) {
+            self.push_retired_token(prev);
+            self.reset_generation(false);
+        }
+        true
+    }
+
+    fn push_pre_cancelled(&mut self, key: K, limit: usize) {
+        if limit == 0 || self.pre_cancelled.contains(&key) {
+            return;
+        }
+        if self.pre_cancelled.len() >= limit {
+            self.pre_cancelled.pop_front();
+        }
+        self.pre_cancelled.push_back(key);
+    }
+}
+
+pub enum RegisterTaskOutcome<'a, K: Eq + Hash + Clone, S: Default = ()> {
+    Acquired(HostTaskGuard<'a, K, S>),
+    Cancelled,
+    CapacityExceeded,
+}
+
+pub struct HostTaskGuard<'a, K: Eq + Hash + Clone, S: Default = ()> {
+    registry: &'a HostTaskRegistry<K, S>,
+    generation: u64,
+    key: K,
+    token: Arc<AtomicBool>,
+}
+
+impl<K: Eq + Hash + Clone, S: Default> HostTaskGuard<'_, K, S> {
+    pub fn token(&self) -> &Arc<AtomicBool> {
+        &self.token
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.token.load(Ordering::Acquire)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+impl<K: Eq + Hash + Clone, S: Default> Drop for HostTaskGuard<'_, K, S> {
+    fn drop(&mut self) {
+        self.registry
+            .finish_task_for_generation(self.generation, &self.key, &self.token);
+    }
+}
+
+pub struct HostTaskRegistry<K: Eq + Hash + Clone, S: Default = ()> {
+    max_pre_cancelled: usize,
+    max_active: Option<usize>,
+    inner: Mutex<HostTaskRegistryInner<K, S>>,
+}
+
+impl<K: Eq + Hash + Clone, S: Default> Default for HostTaskRegistry<K, S> {
+    fn default() -> Self {
+        Self::new(MAX_PRE_CANCELLED_EPOCHS, None)
+    }
+}
+
+impl<K: Eq + Hash + Clone, S: Default> HostTaskRegistry<K, S> {
+    pub fn new(max_pre_cancelled: usize, max_active: Option<usize>) -> Self {
+        Self {
+            max_pre_cancelled,
+            max_active,
+            inner: Mutex::new(HostTaskRegistryInner::default()),
+        }
+    }
+
+    pub fn begin_task(
+        &self,
+        key: K,
+        session_token: Option<&str>,
+    ) -> RegisterTaskOutcome<'_, K, S> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(flag) = guard.active.get(&episode_epoch) {
+        if !guard.sync_session_token(session_token) {
+            return RegisterTaskOutcome::Cancelled;
+        }
+        if let Some(pos) = guard.pre_cancelled.iter().position(|existing| existing == &key) {
+            guard.pre_cancelled.remove(pos);
+            return RegisterTaskOutcome::Cancelled;
+        }
+        if guard.active.contains_key(&key) {
+            return RegisterTaskOutcome::CapacityExceeded;
+        }
+        if self
+            .max_active
+            .is_some_and(|limit| guard.active.len() >= limit)
+        {
+            return RegisterTaskOutcome::CapacityExceeded;
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        let generation = guard.generation;
+        guard.active.insert(key.clone(), Arc::clone(&token));
+        RegisterTaskOutcome::Acquired(HostTaskGuard {
+            registry: self,
+            generation,
+            key,
+            token,
+        })
+    }
+
+    pub fn cancel_task(&self, key: K, session_token: Option<&str>) -> bool {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if !guard.sync_session_token(session_token) {
+            return false;
+        }
+        if let Some(flag) = guard.active.get(&key) {
             flag.store(true, Ordering::Release);
             return true;
         }
-        if episode_epoch >= guard.latest_epoch && !guard.pre_cancelled.contains(&episode_epoch) {
-            if guard.pre_cancelled.len() >= MAX_PRE_CANCELLED_EPOCHS {
-                guard.pre_cancelled.pop_front();
-            }
-            guard.pre_cancelled.push_back(episode_epoch);
-        }
+        guard.push_pre_cancelled(key, self.max_pre_cancelled);
         false
     }
 
@@ -80,23 +215,166 @@ impl EpisodeHostState {
         count
     }
 
-    pub fn preempt_for_replay(&self, episode_epoch: u64) -> usize {
+    pub fn reset_session(&self) -> usize {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if episode_epoch > guard.latest_epoch {
-            guard.latest_epoch = episode_epoch;
+        guard.reset_generation(true)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .generation
+    }
+
+    pub fn active_count(&self) -> usize {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .active
+            .len()
+    }
+
+    fn finish_task_for_generation(&self, generation: u64, key: &K, token: &Arc<AtomicBool>) {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.generation != generation {
+            return;
+        }
+        if guard
+            .active
+            .get(key)
+            .is_some_and(|current| Arc::ptr_eq(current, token))
+        {
+            guard.active.remove(key);
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct EpisodeHostState {
+    registry: HostTaskRegistry<u64, u64>,
+}
+
+impl EpisodeHostState {
+    fn acquire_epoch_entry(
+        &self,
+        episode_epoch: u64,
+        session_token: Option<&str>,
+    ) -> Option<(u64, Arc<AtomicBool>)> {
+        let mut guard = self
+            .registry
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !guard.sync_session_token(session_token) {
+            return None;
+        }
+        if episode_epoch < guard.state {
+            return None;
+        }
+        if let Some(pos) = guard.pre_cancelled.iter().position(|&e| e == episode_epoch) {
+            guard.pre_cancelled.remove(pos);
+            return None;
+        }
+        if episode_epoch > guard.state {
+            guard.state = episode_epoch;
+        }
+        for (&active_epoch, flag) in &guard.active {
+            if active_epoch <= episode_epoch {
+                flag.store(true, Ordering::Release);
+            }
+        }
+        let token = Arc::new(AtomicBool::new(false));
+        let generation = guard.generation;
+        guard.active.insert(episode_epoch, Arc::clone(&token));
+        Some((generation, token))
+    }
+
+    pub fn begin_epoch(&self, episode_epoch: u64) -> Option<Arc<AtomicBool>> {
+        self.acquire_epoch_entry(episode_epoch, None)
+            .map(|(_, token)| token)
+    }
+
+    pub fn begin_epoch_guarded(
+        &self,
+        episode_epoch: u64,
+        session_token: Option<&str>,
+    ) -> Option<HostTaskGuard<'_, u64, u64>> {
+        let (generation, token) = self.acquire_epoch_entry(episode_epoch, session_token)?;
+        Some(HostTaskGuard {
+            registry: &self.registry,
+            generation,
+            key: episode_epoch,
+            token,
+        })
+    }
+
+    pub fn cancel_epoch(&self, episode_epoch: u64) -> bool {
+        self.cancel_epoch_for_session(episode_epoch, None)
+    }
+
+    pub fn cancel_epoch_for_session(
+        &self,
+        episode_epoch: u64,
+        session_token: Option<&str>,
+    ) -> bool {
+        let mut guard = self
+            .registry
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !guard.sync_session_token(session_token) {
+            return false;
+        }
+        if let Some(flag) = guard.active.get(&episode_epoch) {
+            flag.store(true, Ordering::Release);
+            return true;
+        }
+        if episode_epoch >= guard.state {
+            guard.push_pre_cancelled(episode_epoch, self.registry.max_pre_cancelled);
+        }
+        false
+    }
+
+    pub fn cancel_all(&self) -> usize {
+        self.registry.cancel_all()
+    }
+
+    pub fn reset_session(&self) -> usize {
+        self.registry.reset_session()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.registry.generation()
+    }
+
+    pub fn preempt_for_replay(&self, _episode_epoch: u64) -> usize {
+        self.preempt_for_replay_for_session(None)
+    }
+
+    pub fn preempt_for_replay_for_session(&self, session_token: Option<&str>) -> usize {
+        let mut guard = self
+            .registry
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        if !guard.sync_session_token(session_token) {
+            return 0;
         }
         let mut count = 0;
-        for (&active_epoch, flag) in &guard.active {
-            if episode_epoch == 0 || active_epoch <= episode_epoch {
-                flag.store(true, Ordering::Release);
-                count += 1;
-            }
+        for flag in guard.active.values() {
+            flag.store(true, Ordering::Release);
+            count += 1;
         }
         count
     }
 
     pub fn finish_epoch(&self, episode_epoch: u64, token: &Arc<AtomicBool>) {
-        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let mut guard = self
+            .registry
+            .inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
         if guard
             .active
             .get(&episode_epoch)
@@ -106,21 +384,8 @@ impl EpisodeHostState {
         }
     }
 
-    #[cfg(test)]
     pub fn active_count(&self) -> usize {
-        self.inner.lock().unwrap_or_else(|e| e.into_inner()).active.len()
-    }
-}
-
-struct ActiveEpochGuard<'a> {
-    state: &'a EpisodeHostState,
-    episode_epoch: u64,
-    token: Arc<AtomicBool>,
-}
-
-impl Drop for ActiveEpochGuard<'_> {
-    fn drop(&mut self) {
-        self.state.finish_epoch(self.episode_epoch, &self.token);
+        self.registry.active_count()
     }
 }
 
@@ -138,24 +403,27 @@ pub fn solve_episode_bundle_raw_bytes_with_state(
     request_json: &str,
     state: &EpisodeHostState,
 ) -> Result<Option<Vec<u8>>, DesktopError> {
+    solve_episode_bundle_raw_bytes_with_session(request_json, state, None)
+}
+
+pub fn solve_episode_bundle_raw_bytes_with_session(
+    request_json: &str,
+    state: &EpisodeHostState,
+    session_token: Option<&str>,
+) -> Result<Option<Vec<u8>>, DesktopError> {
     let val = json_lite::parse(request_json)
         .map_err(|e| DesktopError::new("E_BAD_MESSAGE", e.message))?;
     let req = parse_episode_solve_request_lite(&val)
         .map_err(|e| DesktopError::new(e.code, e.message))?;
-    let Some(cancel_token) = state.begin_epoch(req.episode_epoch) else {
+    let Some(task_guard) = state.begin_epoch_guarded(req.episode_epoch, session_token) else {
         return Ok(None);
     };
-    let _guard = ActiveEpochGuard {
-        state,
-        episode_epoch: req.episode_epoch,
-        token: Arc::clone(&cancel_token),
-    };
-    let Some(bundle) = solve_episode_bundle_parallel_cancellable(&req, &cancel_token)
+    let Some(bundle) = solve_episode_bundle_parallel_cancellable(&req, task_guard.token())
         .map_err(|e| DesktopError::new(e.code, e.message))?
     else {
         return Ok(None);
     };
-    if cancel_token.load(Ordering::Acquire) {
+    if task_guard.is_cancelled() {
         return Ok(None);
     }
     Ok(Some(encode_episode_bundle_binary(&bundle)))
@@ -170,25 +438,33 @@ fn solve_episode_bundle_raw_bytes_with_state_and_hook<F>(
 where
     F: Fn(usize, usize) + Sync,
 {
+    solve_episode_bundle_raw_bytes_with_session_and_hook(request_json, state, None, on_chunk)
+}
+
+#[cfg(test)]
+fn solve_episode_bundle_raw_bytes_with_session_and_hook<F>(
+    request_json: &str,
+    state: &EpisodeHostState,
+    session_token: Option<&str>,
+    on_chunk: F,
+) -> Result<Option<Vec<u8>>, DesktopError>
+where
+    F: Fn(usize, usize) + Sync,
+{
     let val = json_lite::parse(request_json)
         .map_err(|e| DesktopError::new("E_BAD_MESSAGE", e.message))?;
     let req = parse_episode_solve_request_lite(&val)
         .map_err(|e| DesktopError::new(e.code, e.message))?;
-    let Some(cancel_token) = state.begin_epoch(req.episode_epoch) else {
+    let Some(task_guard) = state.begin_epoch_guarded(req.episode_epoch, session_token) else {
         return Ok(None);
     };
-    let _guard = ActiveEpochGuard {
-        state,
-        episode_epoch: req.episode_epoch,
-        token: Arc::clone(&cancel_token),
-    };
     let Some(bundle) =
-        solve_episode_bundle_parallel_cancellable_with_hook(&req, &cancel_token, on_chunk)
+        solve_episode_bundle_parallel_cancellable_with_hook(&req, task_guard.token(), on_chunk)
             .map_err(|e| DesktopError::new(e.code, e.message))?
     else {
         return Ok(None);
     };
-    if cancel_token.load(Ordering::Acquire) {
+    if task_guard.is_cancelled() {
         return Ok(None);
     }
     Ok(Some(encode_episode_bundle_binary(&bundle)))
@@ -197,11 +473,16 @@ where
 #[tauri::command]
 pub async fn fs01_solve_episode_bundle(
     request_json: String,
+    session_token: Option<String>,
     state: State<'_, Arc<EpisodeHostState>>,
 ) -> Result<Response, DesktopError> {
     let state_clone = Arc::clone(state.inner());
     let maybe_bytes = tauri::async_runtime::spawn_blocking(move || {
-        solve_episode_bundle_raw_bytes_with_state(&request_json, &state_clone)
+        solve_episode_bundle_raw_bytes_with_session(
+            &request_json,
+            &state_clone,
+            session_token.as_deref(),
+        )
     })
     .await
     .map_err(|e| DesktopError::internal(format!("episode bundle solver panicked: {e}")))??;
@@ -361,8 +642,17 @@ pub fn decode_episode_replay_v6_raw_bytes_with_state(
     episode_epoch: u64,
     state: &EpisodeHostState,
 ) -> Result<Vec<u8>, DesktopError> {
+    decode_episode_replay_v6_raw_bytes_with_session(bytes, episode_epoch, state, None)
+}
+
+pub fn decode_episode_replay_v6_raw_bytes_with_session(
+    bytes: &[u8],
+    episode_epoch: u64,
+    state: &EpisodeHostState,
+    session_token: Option<&str>,
+) -> Result<Vec<u8>, DesktopError> {
     validate_replay_decode_args(bytes.len(), episode_epoch)?;
-    state.preempt_for_replay(episode_epoch);
+    state.preempt_for_replay_for_session(session_token);
     Ok(decode_replay_v6_to_episode_bundle(bytes, episode_epoch)?)
 }
 
@@ -379,6 +669,12 @@ pub async fn fs01_decode_episode_replay(
             .and_then(|s| s.trim().parse::<u64>().ok())
             .ok_or_else(|| DesktopError::bad_message("invalid x-fs01-episode-epoch header"))?,
     };
+    let session_token = request
+        .headers()
+        .get("x-fs01-session-token")
+        .and_then(|v| v.to_str().ok())
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let payload = match request.body() {
         InvokeBody::Raw(bytes) => {
             validate_replay_decode_args(bytes.len(), episode_epoch)?;
@@ -390,7 +686,7 @@ pub async fn fs01_decode_episode_replay(
             ));
         }
     };
-    state.preempt_for_replay(episode_epoch);
+    state.preempt_for_replay_for_session(session_token.as_deref());
     let bundle_bytes = tauri::async_runtime::spawn_blocking(move || {
         decode_episode_replay_v6_raw_bytes(&payload, episode_epoch)
     })
@@ -402,9 +698,10 @@ pub async fn fs01_decode_episode_replay(
 #[tauri::command]
 pub fn fs01_cancel_episode_bundle(
     episode_epoch: u64,
+    session_token: Option<String>,
     state: State<'_, Arc<EpisodeHostState>>,
 ) -> bool {
-    state.cancel_epoch(episode_epoch)
+    state.cancel_epoch_for_session(episode_epoch, session_token.as_deref())
 }
 
 #[cfg(test)]
@@ -870,6 +1167,108 @@ mod tests {
         assert_eq!(state.active_count(), 0);
     }
 
+    #[test]
+    fn host_task_registry_enforces_capacity_pre_cancel_and_generation_isolation() {
+        let registry: HostTaskRegistry<String> = HostTaskRegistry::new(4, Some(1));
+        assert!(!registry.cancel_task(String::from("pre-1"), Some("page-a")));
+        assert!(matches!(
+            registry.begin_task(String::from("pre-1"), Some("page-a")),
+            RegisterTaskOutcome::Cancelled
+        ));
+
+        let guard_a = match registry.begin_task(String::from("run-1"), Some("page-a")) {
+            RegisterTaskOutcome::Acquired(g) => g,
+            _ => panic!("expected first task acquisition to succeed"),
+        };
+        assert_eq!(guard_a.generation(), 0);
+        assert_eq!(registry.active_count(), 1);
+        assert!(matches!(
+            registry.begin_task(String::from("run-2"), Some("page-a")),
+            RegisterTaskOutcome::CapacityExceeded
+        ));
+
+        assert_eq!(registry.reset_session(), 1);
+        assert!(guard_a.is_cancelled());
+        assert_eq!(registry.generation(), 1);
+        assert_eq!(registry.active_count(), 0);
+
+        assert!(matches!(
+            registry.begin_task(String::from("run-1"), Some("page-a")),
+            RegisterTaskOutcome::Cancelled
+        ));
+
+        let guard_b = match registry.begin_task(String::from("run-1"), Some("page-b")) {
+            RegisterTaskOutcome::Acquired(g) => g,
+            _ => panic!("expected new session task to succeed"),
+        };
+        assert_eq!(guard_b.generation(), 1);
+        assert_eq!(registry.active_count(), 1);
+
+        drop(guard_a);
+        assert_eq!(registry.active_count(), 1);
+        drop(guard_b);
+        assert_eq!(registry.active_count(), 0);
+    }
+
+    #[test]
+    fn dh_p1_01_page_load_reset_and_session_token_unblock_epoch_one_and_replay_preempts_without_polluting_epoch() {
+        let state = Arc::new(EpisodeHostState::default());
+
+        let old_guard = state
+            .begin_epoch_guarded(20, Some("page-1"))
+            .expect("page-1 epoch 20 starts");
+        assert!(
+            state.begin_epoch_guarded(1, Some("page-1")).is_none(),
+            "stale epoch 1 within same page must be rejected"
+        );
+
+        assert_eq!(state.reset_session(), 1);
+        assert!(old_guard.is_cancelled());
+        assert_eq!(state.generation(), 1);
+
+        assert!(
+            state.begin_epoch_guarded(21, Some("page-1")).is_none(),
+            "retired page-1 session token must be rejected after reload"
+        );
+
+        let new_guard = state
+            .begin_epoch_guarded(1, Some("page-2"))
+            .expect("reloaded page-2 epoch 1 must succeed after reset_session");
+        assert_eq!(state.active_count(), 1);
+        drop(old_guard);
+        assert_eq!(state.active_count(), 1);
+
+        let preempted = state.preempt_for_replay(0);
+        assert_eq!(preempted, 1);
+        assert!(new_guard.is_cancelled());
+        drop(new_guard);
+
+        let active_high = state
+            .begin_epoch_guarded(50, Some("page-2"))
+            .expect("epoch 50 starts");
+        assert_eq!(
+            state.preempt_for_replay(2),
+            1,
+            "replay preempts active epoch 50 regardless of replay epoch value"
+        );
+        assert!(active_high.is_cancelled());
+        drop(active_high);
+
+        assert_eq!(state.preempt_for_replay(999), 0);
+        let next_live = state
+            .begin_epoch_guarded(51, Some("page-2"))
+            .expect("replay preempt must not pollute latest_epoch above 50");
+        drop(next_live);
+
+        let token_rotated_guard = state
+            .begin_epoch_guarded(1, Some("page-3"))
+            .expect("new session token rotates generation and accepts epoch 1");
+        assert_eq!(state.generation(), 2);
+        assert!(state.begin_epoch_guarded(52, Some("page-2")).is_none());
+        drop(token_rotated_guard);
+        assert_eq!(state.active_count(), 0);
+    }
+
     fn sha256_hex(data: &[u8]) -> String {
         #[rustfmt::skip]
         const K: [u32; 64] = [
@@ -884,8 +1283,8 @@ mod tests {
         ];
         fn compress(state: &mut [u32; 8], block: &[u8; 64]) {
             let mut w = [0_u32; 64];
-            for (word, chunk) in w.iter_mut().take(16).zip(block.chunks_exact(4)) {
-                *word = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            for (word, &chunk) in w.iter_mut().take(16).zip(block.as_chunks::<4>().0) {
+                *word = u32::from_be_bytes(chunk);
             }
             for i in 16..64 {
                 let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);

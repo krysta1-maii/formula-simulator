@@ -574,6 +574,384 @@ async function main(chromePath) {
     excitationProbe,
   );
 
+  const dispatchTrustedClick = async (x, y) => {
+    await browser.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    await browser.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+    await sleep(30);
+  };
+
+  const dispatchTrustedDoubleClick = async (x, y) => {
+    await browser.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 1,
+    });
+    await browser.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 1,
+    });
+    await browser.send('Input.dispatchMouseEvent', {
+      type: 'mousePressed',
+      x,
+      y,
+      button: 'left',
+      buttons: 1,
+      clickCount: 2,
+    });
+    await browser.send('Input.dispatchMouseEvent', {
+      type: 'mouseReleased',
+      x,
+      y,
+      button: 'left',
+      buttons: 0,
+      clickCount: 2,
+    });
+    await sleep(40);
+  };
+
+  const driverSubSetup = await browser.evaluateJson(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    document.getElementById('btnAddTab')?.click();
+    document.querySelector('#addTabMenu [data-add-exc="driver"]')?.click();
+    await sleep(30);
+    const hammerOnDriver = Boolean(document.getElementById('roadModalHammerRow'));
+    const throttleBtn = document.querySelector('[data-channel="throttle"]');
+    throttleBtn?.click();
+    await sleep(20);
+    const throttleActive = throttleBtn?.classList.contains('active') ?? false;
+    const svg = document.getElementById('fanCurveSvg');
+    const rect = svg?.getBoundingClientRect();
+    return {
+      hammerOnDriver,
+      throttleActive,
+      clickX: rect ? rect.left + rect.width * 0.52 : 0,
+      clickY: rect ? rect.top + rect.height * 0.35 : 0,
+      rectValid: Boolean(rect && rect.width > 100 && rect.height > 60),
+    };
+  })()`);
+  await dispatchTrustedClick(driverSubSetup.clickX, driverSubSetup.clickY);
+
+  const brakeSubSetup = await browser.evaluateJson(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const store = window.__FS01_UI_HARNESS__.store;
+    const throttleCurve = store.excitationTabs.excitation()?.driver?.throttle ?? null;
+    const brakeBtn = document.querySelector('[data-channel="brake"]');
+    brakeBtn?.click();
+    await sleep(20);
+    const brakeActive = brakeBtn?.classList.contains('active') ?? false;
+    const svg = document.getElementById('fanCurveSvg');
+    const rect = svg?.getBoundingClientRect();
+    return {
+      throttleKfCount: throttleCurve?.keyframes.length ?? 0,
+      throttleAllInRange: Boolean(
+        throttleCurve && throttleCurve.keyframes.every((k) => k.y >= 0 && k.y <= 1),
+      ),
+      throttleHasPositiveMid: Boolean(
+        throttleCurve && throttleCurve.keyframes.some((k) => k.y > 0.05 && k.y <= 1),
+      ),
+      brakeActive,
+      clickX: rect ? rect.left + rect.width * 0.56 : 0,
+      clickY: rect ? rect.top + rect.height * 0.35 : 0,
+    };
+  })()`);
+  await dispatchTrustedClick(brakeSubSetup.clickX, brakeSubSetup.clickY);
+
+  const aeroSubSetup = await browser.evaluateJson(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const store = window.__FS01_UI_HARNESS__.store;
+    const brakeCurve = store.excitationTabs.excitation()?.driver?.brake ?? null;
+    document.getElementById('btnAddTab')?.click();
+    document.querySelector('#addTabMenu [data-add-exc="aero"]')?.click();
+    await sleep(30);
+    const hammerOnAero = Boolean(document.getElementById('roadModalHammerRow'));
+    const copBtn = document.querySelector('[data-channel="copDeltaPct"]');
+    copBtn?.click();
+    await sleep(20);
+    const copActive = copBtn?.classList.contains('active') ?? false;
+    const svg = document.getElementById('fanCurveSvg');
+    const rect = svg?.getBoundingClientRect();
+    return {
+      brakeKfCount: brakeCurve?.keyframes.length ?? 0,
+      brakeAllInRange: Boolean(
+        brakeCurve && brakeCurve.keyframes.every((k) => k.y >= 0 && k.y <= 1),
+      ),
+      hammerOnAero,
+      copActive,
+      clickX: rect ? rect.left + rect.width * 0.54 : 0,
+      clickY: rect ? rect.top + rect.height * 0.35 : 0,
+    };
+  })()`);
+  await dispatchTrustedClick(aeroSubSetup.clickX, aeroSubSetup.clickY);
+
+  const roadPtrSetup = await browser.evaluateJson(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const store = window.__FS01_UI_HARNESS__.store;
+    const copCurve = store.excitationTabs.excitation()?.aero?.copDeltaPct ?? null;
+    store.excitationTabs.activateDimension('road');
+    await sleep(40);
+    const hammerOnRoad = Boolean(document.getElementById('roadModalHammerRow'));
+    const svg = document.getElementById('fanCurveSvg');
+    const counters = { got: 0, lost: 0 };
+    window.__FS01_CURVE_CAPTURE__ = counters;
+    svg?.addEventListener('gotpointercapture', () => { counters.got += 1; });
+    svg?.addEventListener('lostpointercapture', () => { counters.lost += 1; });
+    const handleCircle = document.querySelector('#fanCurveSvg [data-kf-index="1"] circle');
+    const hr = handleCircle?.getBoundingClientRect();
+    const sr = svg?.getBoundingClientRect();
+    const roadCurve = store.excitationTabs.excitation()?.road?.corners[0] ?? null;
+    return {
+      copKfCount: copCurve?.keyframes.length ?? 0,
+      copBaselineZero: Boolean(copCurve && copCurve.keyframes[0]?.y === 0),
+      copAllInRange: Boolean(
+        copCurve && copCurve.keyframes.every((k) => k.y >= -25 && k.y <= 25),
+      ),
+      hammerOnRoad,
+      kfCountBefore: roadCurve?.keyframes.length ?? 0,
+      p1Before: roadCurve?.keyframes[1] ?? null,
+      hx: hr ? hr.left + hr.width * 0.5 : 0,
+      hy: hr ? hr.top + hr.height * 0.5 : 0,
+      outX: sr ? Math.min(window.innerWidth - 10, sr.right + 40) : 0,
+      outY: sr ? Math.max(10, sr.top - 40) : 0,
+      hasHandle: Boolean(hr && hr.width > 0),
+    };
+  })()`);
+
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: roadPtrSetup.hx,
+    y: roadPtrSetup.hy,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  });
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: roadPtrSetup.hx + 1,
+    y: roadPtrSetup.hy + 1,
+    button: 'left',
+    buttons: 1,
+  });
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: roadPtrSetup.hx + 1,
+    y: roadPtrSetup.hy + 1,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  });
+  await sleep(40);
+
+  const afterSmallClick = await browser.evaluateJson(`(() => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const roadCurve = store.excitationTabs.excitation()?.road?.corners[0] ?? null;
+    return {
+      kfCount: roadCurve?.keyframes.length ?? 0,
+      p1: roadCurve?.keyframes[1] ?? null,
+      gotCapture: window.__FS01_CURVE_CAPTURE__?.got ?? -1,
+    };
+  })()`);
+
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mousePressed',
+    x: roadPtrSetup.hx,
+    y: roadPtrSetup.hy,
+    button: 'left',
+    buttons: 1,
+    clickCount: 1,
+  });
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: roadPtrSetup.hx + 8,
+    y: roadPtrSetup.hy - 8,
+    button: 'left',
+    buttons: 1,
+  });
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mouseMoved',
+    x: roadPtrSetup.outX,
+    y: roadPtrSetup.outY,
+    button: 'left',
+    buttons: 1,
+  });
+  await browser.send('Input.dispatchMouseEvent', {
+    type: 'mouseReleased',
+    x: roadPtrSetup.outX,
+    y: roadPtrSetup.outY,
+    button: 'left',
+    buttons: 0,
+    clickCount: 1,
+  });
+  await sleep(40);
+
+  const afterOutOfBoundsDrag = await browser.evaluateJson(`(() => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const roadCurve = store.excitationTabs.excitation()?.road?.corners[0] ?? null;
+    const handleCircle = document.querySelector('#fanCurveSvg [data-kf-index="1"] circle');
+    const hr = handleCircle?.getBoundingClientRect();
+    return {
+      kfCount: roadCurve?.keyframes.length ?? 0,
+      p1: roadCurve?.keyframes[1] ?? null,
+      gotCapture: window.__FS01_CURVE_CAPTURE__?.got ?? 0,
+      lostCapture: window.__FS01_CURVE_CAPTURE__?.lost ?? 0,
+      p1Hx: hr ? hr.left + hr.width * 0.5 : 0,
+      p1Hy: hr ? hr.top + hr.height * 0.5 : 0,
+    };
+  })()`);
+
+  await dispatchTrustedDoubleClick(afterOutOfBoundsDrag.p1Hx, afterOutOfBoundsDrag.p1Hy);
+  const afterDblClick = await browser.evaluateJson(`(() => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const roadCurve = store.excitationTabs.excitation()?.road?.corners[0] ?? null;
+    const handleCircle = document.querySelector('#fanCurveSvg [data-kf-index="1"] circle');
+    const hr = handleCircle?.getBoundingClientRect();
+    return {
+      kfCount: roadCurve?.keyframes.length ?? 0,
+      hx: hr ? hr.left + hr.width * 0.5 : 0,
+      hy: hr ? hr.top + hr.height * 0.5 : 0,
+    };
+  })()`);
+
+  await dispatchTrustedClick(afterDblClick.hx, afterDblClick.hy);
+  const afterDeleteAndEnvelope = await browser.evaluateJson(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const store = window.__FS01_UI_HARNESS__.store;
+    const delBtn = document.getElementById('btnDeleteKeyframe');
+    const delEnabledBefore = Boolean(delBtn && !delBtn.disabled);
+    delBtn?.click();
+    await sleep(30);
+    const roadAfterDelete = store.excitationTabs.excitation()?.road?.corners[0] ?? null;
+    const delDisabledAtTwo = Boolean(document.getElementById('btnDeleteKeyframe')?.disabled);
+
+    const timeSpanMax = Number(
+      document.querySelector('#scrubberProgramSpan [role="slider"]')?.getAttribute('aria-valuemax') ?? 0,
+    );
+    store.excitationTabs.setSpan(25);
+    await sleep(20);
+    const domainBtns = Array.from(document.querySelectorAll('#condBaselineBar .seg-btn'));
+    const timeBtn = domainBtns.find((b) => b.textContent?.includes('时间域'));
+    const distBtn = domainBtns.find((b) => b.textContent?.includes('位置域'));
+    timeBtn?.click();
+    await sleep(20);
+    const excBeforeDist = store.excitationTabs.excitation();
+    const spanAfterSameDomainClick = excBeforeDist?.span ?? 0;
+    const throttleLastXBeforeDist = excBeforeDist?.driver?.throttle?.keyframes.at(-1)?.x ?? 0;
+
+    distBtn?.click();
+    await sleep(30);
+    const distSpanMax = Number(
+      document.querySelector('#scrubberProgramSpan [role="slider"]')?.getAttribute('aria-valuemax') ?? 0,
+    );
+    const distExc = store.excitationTabs.excitation();
+    const distSpan = distExc?.span ?? 0;
+    const throttleLastXInDist = distExc?.driver?.throttle?.keyframes.at(-1)?.x ?? 0;
+    const expectedThrottleLastX =
+      spanAfterSameDomainClick > 0 ? throttleLastXBeforeDist * (distSpan / spanAfterSameDomainClick) : 0;
+    timeBtn?.click();
+    await sleep(30);
+
+    const throttleBeforeHammer = JSON.stringify(store.excitationTabs.excitation()?.driver?.throttle ?? null);
+    const brakeBeforeHammer = JSON.stringify(store.excitationTabs.excitation()?.driver?.brake ?? null);
+    const copBeforeHammer = JSON.stringify(store.excitationTabs.excitation()?.aero?.copDeltaPct ?? null);
+    const hammerRollBtn = Array.from(document.querySelectorAll('#roadModalHammerRow .seg-btn')).find((b) =>
+      b.textContent?.includes('侧倾'),
+    );
+    hammerRollBtn?.click();
+    await sleep(30);
+    const afterHammer = store.excitationTabs.excitation();
+    return {
+      delEnabledBefore,
+      kfCountAfterBtnDelete: roadAfterDelete?.keyframes.length ?? 0,
+      delDisabledAtTwo,
+      timeSpanMax,
+      spanAfterSameDomainClick,
+      distSpanMax,
+      distSpan,
+      throttleRescaledToDistSpan:
+        distSpan > 0 && Math.abs(throttleLastXInDist - expectedThrottleLastX) < 1e-3,
+      hammerRewroteRoadRoll:
+        afterHammer?.road?.dispatchMode === 'antiPhase'
+        && afterHammer?.road?.corners[0]?.segments[0]?.amplitude === 20
+        && afterHammer?.road?.corners[1]?.segments[0]?.amplitude === -20,
+      hammerPreservedThrottle: JSON.stringify(afterHammer?.driver?.throttle ?? null) === throttleBeforeHammer,
+      hammerPreservedBrake: JSON.stringify(afterHammer?.driver?.brake ?? null) === brakeBeforeHammer,
+      hammerPreservedCop: JSON.stringify(afterHammer?.aero?.copDeltaPct ?? null) === copBeforeHammer,
+    };
+  })()`);
+
+  const fanCurveRemediationDetail = {
+    driverSubSetup,
+    brakeSubSetup,
+    aeroSubSetup,
+    roadPtrSetup,
+    afterSmallClick,
+    afterOutOfBoundsDrag,
+    afterDblClick,
+    afterDeleteAndEnvelope,
+  };
+  check(
+    'v0121-fancurve-subchannels-delayed-pointer-capture-delete-and-envelope',
+    driverSubSetup.rectValid
+      && !driverSubSetup.hammerOnDriver
+      && driverSubSetup.throttleActive
+      && brakeSubSetup.throttleKfCount === 3
+      && brakeSubSetup.throttleAllInRange
+      && brakeSubSetup.throttleHasPositiveMid
+      && brakeSubSetup.brakeActive
+      && aeroSubSetup.brakeKfCount === 3
+      && aeroSubSetup.brakeAllInRange
+      && !aeroSubSetup.hammerOnAero
+      && aeroSubSetup.copActive
+      && roadPtrSetup.copKfCount === 3
+      && roadPtrSetup.copBaselineZero
+      && roadPtrSetup.copAllInRange
+      && roadPtrSetup.hammerOnRoad
+      && roadPtrSetup.hasHandle
+      && roadPtrSetup.kfCountBefore === 4
+      && afterSmallClick.kfCount === 4
+      && afterSmallClick.gotCapture === 0
+      && afterSmallClick.p1?.x === roadPtrSetup.p1Before?.x
+      && afterSmallClick.p1?.y === roadPtrSetup.p1Before?.y
+      && afterOutOfBoundsDrag.kfCount === 4
+      && afterOutOfBoundsDrag.gotCapture >= 1
+      && afterOutOfBoundsDrag.lostCapture >= 1
+      && afterOutOfBoundsDrag.p1?.y === 100
+      && afterOutOfBoundsDrag.p1?.x > (roadPtrSetup.p1Before?.x ?? 0)
+      && afterDblClick.kfCount === 3
+      && afterDeleteAndEnvelope.delEnabledBefore
+      && afterDeleteAndEnvelope.kfCountAfterBtnDelete === 2
+      && afterDeleteAndEnvelope.delDisabledAtTwo
+      && afterDeleteAndEnvelope.timeSpanMax === 60
+      && afterDeleteAndEnvelope.spanAfterSameDomainClick === 25
+      && afterDeleteAndEnvelope.distSpanMax === 2000
+      && afterDeleteAndEnvelope.throttleRescaledToDistSpan
+      && afterDeleteAndEnvelope.hammerRewroteRoadRoll
+      && afterDeleteAndEnvelope.hammerPreservedThrottle
+      && afterDeleteAndEnvelope.hammerPreservedBrake
+      && afterDeleteAndEnvelope.hammerPreservedCop,
+    fanCurveRemediationDetail,
+  );
+
   const oscProbe = await browser.evaluateJson(`(async () => {
     const store = window.__FS01_UI_HARNESS__.store;
     const lanesBefore = document.querySelectorAll('#oscLanesWrap .osc-lane').length;

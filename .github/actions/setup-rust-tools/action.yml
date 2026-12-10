@@ -1,6 +1,10 @@
 name: Setup Rust toolchain and CLIs
-description: Install Rust stable with clippy and wasm32 target, restore Swatinem/rust-cache for Cargo workspaces, and install pinned wasm-bindgen-cli / tauri-cli outside target/.
+description: Install Rust toolchain (root MSRV >= 1.85, desktop MSRV >= 1.94; defaults to stable) with clippy and wasm32 target, verify MSRV and Cargo.lock wasm-bindgen alignment, restore Swatinem/rust-cache for Cargo workspaces, and install pinned wasm-bindgen-cli / tauri-cli outside target/.
 inputs:
+  toolchain:
+    description: Rust toolchain channel or version to install (must satisfy Cargo.toml rust-version).
+    required: false
+    default: 'stable'
   wasm-bindgen-version:
     description: Locked wasm-bindgen-cli version matching Cargo.lock.
     required: false
@@ -28,16 +32,63 @@ inputs:
 runs:
   using: composite
   steps:
-    - name: Set up Rust stable, clippy & wasm32 target
+    - name: Set up Rust toolchain, clippy, wasm32 target & verify MSRV
       shell: bash
+      env:
+        INPUT_TOOLCHAIN: ${{ inputs.toolchain }}
+        INPUT_INSTALL_TAURI_CLI: ${{ inputs.install-tauri-cli }}
+        INPUT_INSTALL_WASM_BINDGEN: ${{ inputs.install-wasm-bindgen }}
+        INPUT_WASM_BINDGEN_VERSION: ${{ inputs.wasm-bindgen-version }}
+        INPUT_RUST_CACHE_WORKSPACES: ${{ inputs.rust-cache-workspaces }}
       run: |
-        rustup toolchain install stable --profile minimal --no-self-update
-        rustup default stable
+        set -euo pipefail
+        rustup toolchain install "${INPUT_TOOLCHAIN}" --profile minimal --no-self-update
+        rustup default "${INPUT_TOOLCHAIN}"
         rustup component add clippy
         rustup target add wasm32-unknown-unknown
         rustc --version
         cargo --version
         cargo clippy --version
+        check_msrv() {
+          local manifest="$1"
+          local min_ver cur_ver
+          min_ver="$(awk -F'"' '/^rust-version[[:space:]]*=[[:space:]]*"/ { print $2; exit }' "${manifest}" | tr -d '\r')"
+          cur_ver="$(rustc --version | awk '{ print $2 }' | tr -d '\r')"
+          if [[ -z "${min_ver}" || -z "${cur_ver}" ]]; then
+            echo "Failed to resolve rustc (${cur_ver:-empty}) or rust-version (${min_ver:-empty}) from ${manifest}" >&2
+            exit 1
+          fi
+          awk -v cur="${cur_ver}" -v req="${min_ver}" 'BEGIN {
+            split(cur, c, /[^0-9]+/); split(req, r, /[^0-9]+/);
+            cm = c[1] + 0; cn = c[2] + 0; cp = c[3] + 0;
+            rm = r[1] + 0; rn = r[2] + 0; rp = r[3] + 0;
+            if (cm > rm || (cm == rm && cn > rn) || (cm == rm && cn == rn && cp >= rp)) exit 0;
+            exit 1;
+          }' || {
+            echo "rustc ${cur_ver} does not satisfy ${manifest} rust-version ${min_ver}" >&2
+            exit 1
+          }
+        }
+        check_msrv Cargo.toml
+        if [[ "${INPUT_TOOLCHAIN}" == "stable" || "${INPUT_INSTALL_TAURI_CLI}" == "true" || "${INPUT_RUST_CACHE_WORKSPACES}" == *"apps/desktop/src-tauri"* ]]; then
+          check_msrv apps/desktop/src-tauri/Cargo.toml
+        fi
+        if [[ "${INPUT_INSTALL_WASM_BINDGEN}" == "true" ]]; then
+          locked_wbg="$(awk '
+            /^\[\[package\]\]$/ { in_pkg = 1; matched = 0; next }
+            in_pkg && /^name = "wasm-bindgen"$/ { matched = 1; next }
+            matched && /^version = "/ {
+              sub(/^version = "/, "")
+              sub(/"$/, "")
+              print
+              exit
+            }
+          ' Cargo.lock | tr -d '\r')"
+          if [[ -z "${locked_wbg}" || "${locked_wbg}" != "${INPUT_WASM_BINDGEN_VERSION}" ]]; then
+            echo "setup-rust-tools wasm-bindgen-version (${INPUT_WASM_BINDGEN_VERSION}) != Cargo.lock (${locked_wbg:-missing})" >&2
+            exit 1
+          fi
+        fi
     - name: Cache Rust dependencies and target artifacts
       uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0
       with:

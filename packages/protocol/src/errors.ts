@@ -64,11 +64,24 @@ export function asProtocolException(
   fallbackCode: ProtocolErrorCode = 'E_INTERNAL',
   options: ProtocolExceptionOptions = {},
 ): ProtocolException {
-  if (error instanceof ProtocolException) return error;
+  if (error instanceof ProtocolException) {
+    const sessionId = error.sessionId ?? options.sessionId ?? null;
+    const requestId = error.requestId ?? options.requestId ?? null;
+    if (sessionId === error.sessionId && requestId === error.requestId) {
+      return error;
+    }
+    return new ProtocolException(error.code, error.message, {
+      sessionId,
+      requestId,
+      fatal: error.fatal,
+      details: error.details,
+      cause: error,
+    });
+  }
   if (isProtocolError(error)) {
     return new ProtocolException(error.code as ProtocolErrorCode, error.message, {
-      sessionId: error.sessionId,
-      requestId: error.requestId,
+      sessionId: error.sessionId ?? options.sessionId ?? null,
+      requestId: error.requestId ?? options.requestId ?? null,
       fatal: error.fatal,
       details: error.details,
       cause: error,

@@ -109,6 +109,7 @@ async function main() {
         && initEnv.transport === 'shared'
         && initEnv.probe.canvas2dTextureUploads === 0
         && initEnv.probe.nonExemptCanvas2dContexts === 0
+        && initEnv.probe.oscilloscope2dFallbackContexts === 0
         && initEnv.probe.offscreen2dContexts === 0
         && initEnv.probe.canvas2dImageBitmaps === 0,
       initEnv,
@@ -125,10 +126,16 @@ async function main() {
       while (Date.now() < deadline && store.physics.status() === 'solving') {
         await new Promise((r) => setTimeout(r, 25));
       }
+      if (store.physics.status() === 'solving') {
+        throw new Error('liveStream waitSolved timed out after 20000ms');
+      }
       osc.renderFrame();
       const series = window.__FS01_OSC__.getActiveSeries();
       const laneCanvases = document.querySelectorAll('#oscLanesWrap [data-lane-canvas]').length;
       const perf = window.__FS01_OSC__.getPerfStats();
+      const perLaneStats = Object.values(perf.multiLane.perLane || {});
+      const allLanesWebgl2 = perLaneStats.length === laneCanvases
+        && perLaneStats.every((s) => s && s.backend === 'webgl2');
       const termText = document.getElementById('oscTerminationStatus')?.textContent?.trim() ?? '';
       return {
         ok: laneCanvases >= 2
@@ -136,6 +143,7 @@ async function main() {
           && Boolean(series && series.sampleStride === 84 && series.sampleCount >= 20)
           && osc.sampleCount() >= 20
           && perf.multiLane.laneCount === laneCanvases
+          && allLanesWebgl2
           && perf.friction?.backend === 'webgl2'
           && termText.length > 0,
         laneCanvases,
@@ -146,6 +154,7 @@ async function main() {
         settlingTimeS: series?.settlingTimeS ?? null,
         termText,
         laneCount: perf.multiLane.laneCount,
+        allLanesWebgl2,
         frictionBackend: perf.friction?.backend ?? null,
       };
     })()`);
@@ -153,6 +162,18 @@ async function main() {
 
     const lanesAndStateSpace = await cdp.evaluate(`(async () => {
       const osc = window.__FS01_OSC__.controller;
+      const countCanvasNonBgPixels = (canvasEl) => {
+        if (!canvasEl || canvasEl.width <= 0 || canvasEl.height <= 0) return 0;
+        const gl = canvasEl.getContext('webgl2');
+        if (!gl) return 0;
+        const pixels = new Uint8Array(canvasEl.width * canvasEl.height * 4);
+        gl.readPixels(0, 0, canvasEl.width, canvasEl.height, gl.RGBA, gl.UNSIGNED_BYTE, pixels);
+        let nonBg = 0;
+        for (let i = 0; i < pixels.length; i += 4) {
+          if (pixels[i] > 24 || pixels[i + 1] > 28 || pixels[i + 2] > 34) nonBg += 1;
+        }
+        return nonBg;
+      };
       const initialCount = osc.lanes().length;
       while (osc.lanes().length < 6) {
         document.getElementById('btnAddOscLane')?.click();
@@ -164,13 +185,18 @@ async function main() {
       document.getElementById('btnViewGG')?.click();
       await new Promise((r) => setTimeout(r, 80));
       osc.renderFrame();
-      const ggCanvas = Boolean(document.getElementById('oscGgCanvas'));
+      const ggCanvasEl = document.getElementById('oscGgCanvas');
+      const ggNonBgPixels = countCanvasNonBgPixels(ggCanvasEl);
       const ggPerf = window.__FS01_OSC__.getPerfStats().gg;
+      const ggRenderCount = ggPerf?.renderCount ?? 0;
 
       document.getElementById('btnViewFriction')?.click();
       await new Promise((r) => setTimeout(r, 80));
       osc.renderFrame();
-      const fricCanvas = Boolean(document.getElementById('oscFrictionCanvas'));
+      const fricCanvasEl = document.getElementById('oscFrictionCanvas');
+      const fricNonBgPixels = countCanvasNonBgPixels(fricCanvasEl);
+      const fricPerf = window.__FS01_OSC__.getPerfStats().friction;
+      const fricRenderCount = fricPerf?.renderCount ?? 0;
       const fricState = osc.frictionState();
 
       while (osc.lanes().length > 3) {
@@ -182,14 +208,28 @@ async function main() {
         ok: initialCount >= 2
           && maxCount === 6
           && addDisabledAt6
-          && ggCanvas
+          && Boolean(ggCanvasEl)
           && ggPerf?.backend === 'webgl2'
-          && fricCanvas
+          && ggRenderCount > 0
+          && ggNonBgPixels > 0
+          && Boolean(fricCanvasEl)
+          && fricPerf?.backend === 'webgl2'
+          && fricRenderCount > 0
+          && fricNonBgPixels > 0
           && Boolean(fricState && fricState.corners.length === 4),
         initialCount,
         maxCount,
         addDisabledAt6,
         ggBackend: ggPerf?.backend ?? null,
+        ggRenderCount,
+        ggNonBgPixels,
+        ggCpuP95Ms: ggPerf ? Number(ggPerf.cpuMs.p95.toFixed(3)) : null,
+        ggSize: ggCanvasEl ? { w: ggCanvasEl.width, h: ggCanvasEl.height } : null,
+        frictionBackend: fricPerf?.backend ?? null,
+        frictionRenderCount: fricRenderCount,
+        frictionNonBgPixels: fricNonBgPixels,
+        frictionCpuP95Ms: fricPerf ? Number(fricPerf.cpuMs.p95.toFixed(3)) : null,
+        frictionSize: fricCanvasEl ? { w: fricCanvasEl.width, h: fricCanvasEl.height } : null,
         fricCorners: fricState?.corners?.length ?? 0,
       };
     })()`);
@@ -198,10 +238,13 @@ async function main() {
     const compareCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
       const osc = window.__FS01_OSC__.controller;
-      const waitSolved = async () => {
+      const waitSolved = async (label = 'compare') => {
         const deadline = Date.now() + 25000;
         while (Date.now() < deadline && store.physics.status() === 'solving') {
           await new Promise((r) => setTimeout(r, 25));
+        }
+        if (store.physics.status() === 'solving') {
+          throw new Error('waitSolved timed out after 25000ms (' + label + ')');
         }
       };
       const presets = store.setupTabs.presets().slice(0, 3).map((p) => p.id);
@@ -290,6 +333,9 @@ async function main() {
       while (Date.now() < dl && store.physics.status() === 'solving') {
         await new Promise((r) => setTimeout(r, 25));
       }
+      if (store.physics.status() === 'solving') {
+        throw new Error('suspendedCheck recovery waitSolved timed out after 20000ms');
+      }
       const recovered = !osc.suspended() && !document.getElementById('oscSuspendedOverlay');
       return {
         ok: suspended && overlayVisible && playbackPaused && recovered,
@@ -345,6 +391,9 @@ async function main() {
       while (Date.now() < dl && store.physics.status() === 'solving') {
         await new Promise((r) => setTimeout(r, 25));
       }
+      if (store.physics.status() === 'solving') {
+        throw new Error('replayIo waitSolved timed out after 15000ms');
+      }
       const afterInputJson = JSON.stringify(store.physics.input());
       const liveZeroPollution = afterInputJson === beforeInputJson;
 
@@ -392,6 +441,7 @@ async function main() {
       }
 
       window.__FS01_OSC__.resetPerfStats();
+      window.__FS01_R42_PROBE__.clearLongTasks();
       const beforeRenderCount = window.__FS01_OSC__.getPerfStats().multiLane.totalRenderCount;
       const frames = 45;
       const rafDeltas = [];
@@ -412,33 +462,49 @@ async function main() {
       const probe = window.__FS01_R42_PROBE__.snapshot();
 
       const ml = stats.multiLane;
+      const perLaneStats = Object.values(ml.perLane || {});
+      const allLanesWebgl2 = perLaneStats.length === 6 && perLaneStats.every((s) => s && s.backend === 'webgl2');
       const renderDelta = ml.totalRenderCount - beforeRenderCount;
+      const longTasks = Array.isArray(probe.longTasks) ? probe.longTasks : null;
+      const frictionRenderCount = stats.friction?.renderCount ?? 0;
       return {
         ok: loaded === 6000
           && ml.laneCount === 6
           && ml.mountedCount === 6
+          && allLanesWebgl2
           && renderDelta >= frames * 6
+          && frictionRenderCount > 0
           && probe.canvas2dTextureUploads === 0
-          && probe.nonExemptCanvas2dContexts === 0,
+          && probe.nonExemptCanvas2dContexts === 0
+          && probe.oscilloscope2dFallbackContexts === 0
+          && probe.longTaskObserverSupported === true
+          && longTasks !== null
+          && longTasks.length === 0,
         loaded,
         laneCount: ml.laneCount,
         mountedCount: ml.mountedCount,
+        allLanesWebgl2,
         renderDelta,
         maxLaneCpuP95Ms: Number(ml.maxLaneCpuP95Ms.toFixed(3)),
         sumLaneCpuLastMs: Number(ml.sumLaneCpuLastMs.toFixed(3)),
         rafP95Ms: Number(rafP95.toFixed(2)),
+        frictionRenderCount,
         frictionCpuP95Ms: stats.friction ? Number(stats.friction.cpuMs.p95.toFixed(3)) : null,
         canvas2dTextureUploads: probe.canvas2dTextureUploads,
         nonExemptCanvas2dContexts: probe.nonExemptCanvas2dContexts,
         oscilloscope2dFallbackContexts: probe.oscilloscope2dFallbackContexts,
+        longTaskObserverSupported: probe.longTaskObserverSupported,
+        longTaskCount: longTasks ? longTasks.length : null,
+        longTasks,
       };
     })()`);
     report.stressPerf = stressPerf;
     console.log(
-      `[telemetry] osc 6-lane 6000-frame A/B stress: lanes=${stressPerf.laneCount}, maxLaneCpuP95=${stressPerf.maxLaneCpuP95Ms}ms, sumLaneLast=${stressPerf.sumLaneCpuLastMs}ms, raf p95=${stressPerf.rafP95Ms}ms`,
+      `[telemetry] osc 6-lane 6000-frame A/B stress: lanes=${stressPerf.laneCount}, maxLaneCpuP95=${stressPerf.maxLaneCpuP95Ms}ms, sumLaneLast=${stressPerf.sumLaneCpuLastMs}ms, raf p95=${stressPerf.rafP95Ms}ms, longTasks=${stressPerf.longTaskCount}`,
     );
     recordCheck('perf/osc-6lane-6000-frames-ab-functional', stressPerf.ok, stressPerf);
 
+    const allServerErrors = [...cdp.serverErrors, ...server.serverErrors];
     recordCheck(
       'runtime/zero-page-worker-log-network-errors',
       cdp.pageErrors.length === 0
@@ -447,7 +513,7 @@ async function main() {
         && cdp.logErrors.length === 0
         && cdp.networkErrors.length === 0
         && cdp.httpErrors.length === 0
-        && server.serverErrors.length === 0,
+        && allServerErrors.length === 0,
       {
         pageErrors: cdp.pageErrors,
         consoleErrors: cdp.consoleErrors,
@@ -455,7 +521,7 @@ async function main() {
         logErrors: cdp.logErrors,
         networkErrors: cdp.networkErrors,
         httpErrors: cdp.httpErrors,
-        serverErrors: server.serverErrors,
+        serverErrors: allServerErrors,
       },
     );
 
@@ -466,7 +532,7 @@ async function main() {
     report.logErrors = cdp.logErrors;
     report.networkErrors = cdp.networkErrors;
     report.httpErrors = cdp.httpErrors;
-    report.serverErrors = server.serverErrors;
+    report.serverErrors = allServerErrors;
     report.ok = checks.every((c) => c.ok);
   } finally {
     watchdog.cancel();

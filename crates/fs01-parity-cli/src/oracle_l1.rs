@@ -410,12 +410,58 @@ fn arr4_to_quat(q: [f64; 4]) -> Quat {
 }
 
 fn vec3_err(a: Vec3, b: [f64; 3]) -> f64 {
-    scalar::js_hypot3(a.x - b[0], a.y - b[1], a.z - b[2])
+    if !a.x.is_finite()
+        || !a.y.is_finite()
+        || !a.z.is_finite()
+        || !b[0].is_finite()
+        || !b[1].is_finite()
+        || !b[2].is_finite()
+    {
+        return f64::INFINITY;
+    }
+    let err = scalar::js_hypot3(a.x - b[0], a.y - b[1], a.z - b[2]);
+    if err.is_finite() {
+        err
+    } else {
+        f64::INFINITY
+    }
 }
 
 fn quat_angle_err(a: Quat, b: Quat) -> f64 {
-    let dot = (a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z).abs().min(1.0);
+    let raw = a.w * b.w + a.x * b.x + a.y * b.y + a.z * b.z;
+    if !raw.is_finite() {
+        return f64::INFINITY;
+    }
+    let dot = raw.abs().min(1.0);
     2.0 * dot.acos()
+}
+
+fn max_err(a: f64, b: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() {
+        f64::INFINITY
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+fn min_order(a: f64, b: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() {
+        f64::NEG_INFINITY
+    } else if a <= b {
+        a
+    } else {
+        b
+    }
+}
+
+fn convergence_order(coarse: f64, fine: f64) -> f64 {
+    if !coarse.is_finite() || !fine.is_finite() {
+        f64::NEG_INFINITY
+    } else {
+        (coarse / fine.max(1e-18)).log2()
+    }
 }
 
 fn make_check(
@@ -648,7 +694,10 @@ fn solve_linear_6x6_dd(a: [[Dd; 6]; 6], b: [Dd; 6]) -> Option<[Dd; 6]> {
         let mut max_dx = 0.0_f64;
         for i in 0..6 {
             x[i] = dd_add(x[i], (dx[i], 0.0));
-            max_dx = max_dx.max(dx[i].abs());
+            max_dx = max_err(max_dx, dx[i].abs());
+        }
+        if !max_dx.is_finite() {
+            return None;
         }
         if max_dx == 0.0 {
             break;
@@ -711,6 +760,9 @@ pub fn solve_plucker_6x6(input: &PluckerInput) -> Option<PluckerSolution> {
         (input.spin_axis_body.z, 0.0),
     ];
     let spin_len = dd_sqrt(dd_vec3_dot(spin_v, spin_v));
+    if !spin_len.0.is_finite() {
+        return None;
+    }
     let spin_unit = if spin_len.0 > 1e-12 {
         [
             dd_div(spin_v[0], spin_len),
@@ -752,7 +804,10 @@ pub fn solve_plucker_6x6(input: &PluckerInput) -> Option<PluckerSolution> {
         for col in 0..6 {
             diff = dd_sub(diff, dd_mul(mat[row][col], axial_dd[col]));
         }
-        residual_inf = residual_inf.max((diff.0 + diff.1).abs());
+        residual_inf = max_err(residual_inf, (diff.0 + diff.1).abs());
+    }
+    if !residual_inf.is_finite() || axial_forces.iter().any(|v| !v.is_finite()) {
+        return None;
     }
     Some(PluckerSolution {
         axial_forces,
@@ -1460,28 +1515,41 @@ fn check_oracle_kinematics(
         let mirror_axis = |v: Vec3| Vec3::new(zs * v.x, zs * v.y, v.z);
         let corner = &geom.corners[ap.corner_index];
         let zero_sol = solve_corner(corner, Vec3::zero(), Quat::identity(), 0.0, None, true, 0.0);
-        let rig_asm_err = [
-            vec3_err(mirror_z(asm_pose.hub_center), ap.hub_center),
-            vec3_err(mirror_axis(asm_pose.wheel_axis), ap.wheel_axis),
-            vec3_err(mirror_z(asm_pose.lower_ball_joint_chassis), ap.lower_ball_joint),
-            vec3_err(mirror_z(asm_pose.upper_ball_joint_chassis), ap.upper_ball_joint),
-            vec3_err(
-                mirror_z(asm_pose.tie_rod_ball_joint_chassis),
-                ap.tie_rod_ball_joint,
-            ),
-            vec3_err(mirror_z(asm_pose.rod_outer_mount_chassis), ap.rod_outer_mount),
-            vec3_err(zero_sol.contact_body, ap.contact_body),
-            (zero_sol.rocker_angle - ap.rocker_angle_rad).abs(),
-            (zero_sol.coil_length - ap.damper_length_m).abs(),
-            (asm_pose.static_camber_deg - ap.static_camber_deg).abs() * DEG,
-            (asm_pose.static_toe_deg - ap.static_toe_deg).abs() * DEG,
-            zero_sol.th_l.abs().max(zero_sol.th_u.abs()).max(zero_sol.spin.abs()),
-        ]
-        .into_iter()
-        .fold(0.0_f64, f64::max);
-        if rig_asm_err > max_assembly_err {
-            max_assembly_err = rig_asm_err;
-            worst_assembly_rig = format!("{} (err={rig_asm_err:.3e})", rig.id);
+        let rig_asm_err = if !zero_sol.ok {
+            f64::INFINITY
+        } else {
+            [
+                vec3_err(mirror_z(asm_pose.hub_center), ap.hub_center),
+                vec3_err(mirror_axis(asm_pose.wheel_axis), ap.wheel_axis),
+                vec3_err(mirror_z(asm_pose.lower_ball_joint_chassis), ap.lower_ball_joint),
+                vec3_err(mirror_z(asm_pose.upper_ball_joint_chassis), ap.upper_ball_joint),
+                vec3_err(
+                    mirror_z(asm_pose.tie_rod_ball_joint_chassis),
+                    ap.tie_rod_ball_joint,
+                ),
+                vec3_err(mirror_z(asm_pose.rod_outer_mount_chassis), ap.rod_outer_mount),
+                vec3_err(zero_sol.contact_body, ap.contact_body),
+                (zero_sol.rocker_angle - ap.rocker_angle_rad).abs(),
+                (zero_sol.coil_length - ap.damper_length_m).abs(),
+                (asm_pose.static_camber_deg - ap.static_camber_deg).abs() * DEG,
+                (asm_pose.static_toe_deg - ap.static_toe_deg).abs() * DEG,
+                max_err(
+                    max_err(zero_sol.th_l.abs(), zero_sol.th_u.abs()),
+                    zero_sol.spin.abs(),
+                ),
+            ]
+            .into_iter()
+            .fold(0.0_f64, max_err)
+        };
+        if rig_asm_err > max_assembly_err
+            || (!rig_asm_err.is_finite() && max_assembly_err.is_finite())
+        {
+            max_assembly_err = max_err(max_assembly_err, rig_asm_err);
+            worst_assembly_rig = if !zero_sol.ok {
+                format!("{}: zero_sol solve_corner not ok", rig.id)
+            } else {
+                format!("{} (err={rig_asm_err:.3e})", rig.id)
+            };
         }
 
         for pose in &rig.poses {
@@ -1522,9 +1590,9 @@ fn check_oracle_kinematics(
                 (sin_gamma + axis_road.y).abs(),
             ]
             .into_iter()
-            .fold(0.0_f64, f64::max);
-            if p_err > max_pose_err {
-                max_pose_err = p_err;
+            .fold(0.0_f64, max_err);
+            if p_err > max_pose_err || (!p_err.is_finite() && max_pose_err.is_finite()) {
+                max_pose_err = max_err(max_pose_err, p_err);
                 worst_pose_desc = format!("{}/{} (err={p_err:.3e})", rig.id, pose.pose_id);
             }
 
@@ -1540,8 +1608,8 @@ fn check_oracle_kinematics(
                 worst_slope_desc = format!("{}/{}: analytic slope failed", rig.id, pose.pose_id);
                 continue;
             };
-            let s_th_analytic = sol.d_theta_dy.unwrap_or(f64::NAN);
-            let mr_analytic = sol.motion_ratio.unwrap_or(f64::NAN);
+            let s_th_analytic = sol.d_theta_dy.unwrap_or(f64::INFINITY);
+            let mr_analytic = sol.motion_ratio.unwrap_or(f64::INFINITY);
             let mut an_self = [
                 (s_th_analytic - an.d_theta_dy).abs(),
                 (mr_analytic - an.motion_ratio).abs(),
@@ -1552,16 +1620,20 @@ fn check_oracle_kinematics(
                 an.envelope_y_err,
             ]
             .into_iter()
-            .fold(0.0_f64, f64::max);
+            .fold(0.0_f64, max_err);
             if rig.front {
-                an_self = an_self
-                    .max((sol.k_rack_x - an.k_rack_x).abs())
-                    .max((sol.k_rack_z - an.k_rack_z).abs())
-                    .max((sol.k_rack_phi - an.k_rack_phi).abs())
-                    .max((sol.d_theta_d_rack - an.d_theta_drack).abs())
-                    .max((sol.d_l_d_rack - an.dl_drack).abs());
+                an_self = [
+                    an_self,
+                    (sol.k_rack_x - an.k_rack_x).abs(),
+                    (sol.k_rack_z - an.k_rack_z).abs(),
+                    (sol.k_rack_phi - an.k_rack_phi).abs(),
+                    (sol.d_theta_d_rack - an.d_theta_drack).abs(),
+                    (sol.d_l_d_rack - an.dl_drack).abs(),
+                ]
+                .into_iter()
+                .fold(0.0_f64, max_err);
             }
-            max_analytic_self_err = max_analytic_self_err.max(an_self);
+            max_analytic_self_err = max_err(max_analytic_self_err, an_self);
 
             if let Some(fd) = extract_kinematic_slopes_fd4(
                 c_geom,
@@ -1579,16 +1651,20 @@ fn check_oracle_kinematics(
                     fd.envelope_y_err,
                 ]
                 .into_iter()
-                .fold(0.0_f64, f64::max);
+                .fold(0.0_f64, max_err);
                 if rig.front {
-                    fd_err = fd_err
-                        .max((sol.k_rack_x - fd.k_rack_x).abs())
-                        .max((sol.k_rack_z - fd.k_rack_z).abs())
-                        .max((sol.k_rack_phi - fd.k_rack_phi).abs())
-                        .max((sol.d_theta_d_rack - fd.d_theta_drack).abs())
-                        .max((sol.d_l_d_rack - fd.dl_drack).abs());
+                    fd_err = [
+                        fd_err,
+                        (sol.k_rack_x - fd.k_rack_x).abs(),
+                        (sol.k_rack_z - fd.k_rack_z).abs(),
+                        (sol.k_rack_phi - fd.k_rack_phi).abs(),
+                        (sol.d_theta_d_rack - fd.d_theta_drack).abs(),
+                        (sol.d_l_d_rack - fd.dl_drack).abs(),
+                    ]
+                    .into_iter()
+                    .fold(0.0_f64, max_err);
                 }
-                max_fd4_self_err = max_fd4_self_err.max(fd_err);
+                max_fd4_self_err = max_err(max_fd4_self_err, fd_err);
             } else {
                 max_fd4_self_err = f64::INFINITY;
             }
@@ -1604,17 +1680,21 @@ fn check_oracle_kinematics(
                 (sol.sin_gamma - pose.sin_gamma).abs(),
             ]
             .into_iter()
-            .fold(0.0_f64, f64::max);
+            .fold(0.0_f64, max_err);
             if rig.front {
-                sl_err = sl_err
-                    .max((sol.k_rack_x - pose.k_rack_x).abs())
-                    .max((sol.k_rack_z - pose.k_rack_z).abs())
-                    .max((sol.k_rack_phi - pose.k_rack_phi).abs())
-                    .max((sol.d_theta_d_rack - pose.d_theta_d_rack).abs())
-                    .max((sol.d_l_d_rack - pose.d_l_d_rack).abs());
+                sl_err = [
+                    sl_err,
+                    (sol.k_rack_x - pose.k_rack_x).abs(),
+                    (sol.k_rack_z - pose.k_rack_z).abs(),
+                    (sol.k_rack_phi - pose.k_rack_phi).abs(),
+                    (sol.d_theta_d_rack - pose.d_theta_d_rack).abs(),
+                    (sol.d_l_d_rack - pose.d_l_d_rack).abs(),
+                ]
+                .into_iter()
+                .fold(0.0_f64, max_err);
             }
-            if sl_err > max_slope_err {
-                max_slope_err = sl_err;
+            if sl_err > max_slope_err || (!sl_err.is_finite() && max_slope_err.is_finite()) {
+                max_slope_err = max_err(max_slope_err, sl_err);
                 worst_slope_desc = format!("{}/{} (err={sl_err:.3e})", rig.id, pose.pose_id);
             }
         }
@@ -1640,7 +1720,7 @@ fn check_oracle_kinematics(
         "oracle_kinematics_5rig_jacobian_slopes",
         "kinematics",
         max_slope_err <= 1e-10 && max_analytic_self_err <= 1e-10 && max_fd4_self_err <= 1e-10,
-        max_slope_err.max(max_analytic_self_err).max(max_fd4_self_err),
+        max_err(max_err(max_slope_err, max_analytic_self_err), max_fd4_self_err),
         1e-10,
         format!(
             "points={total_points} max_vs_wolfram={max_slope_err:.3e} max_analytic_self={max_analytic_self_err:.3e} max_fd4_self={max_fd4_self_err:.3e} worst={worst_slope_desc}"
@@ -1679,12 +1759,19 @@ fn check_oracle_kinematics(
                     ack_checked += 1;
                     let left_s = wheel_steer(s_l.wheel_quat);
                     let right_s = wheel_steer(s_r.wheel_quat);
-                    let err = (left_s - chk.left_steer_rad)
-                        .abs()
-                        .max((right_s - chk.right_steer_rad).abs());
-                    max_ack_err = max_ack_err.max(err);
+                    let err = max_err(
+                        (left_s - chk.left_steer_rad).abs(),
+                        (right_s - chk.right_steer_rad).abs(),
+                    );
+                    max_ack_err = max_err(max_ack_err, err);
+                } else {
+                    max_ack_err = f64::INFINITY;
                 }
+            } else {
+                max_ack_err = f64::INFINITY;
             }
+        } else {
+            max_ack_err = f64::INFINITY;
         }
     }
     checks.push(make_check(
@@ -1722,9 +1809,10 @@ fn check_oracle_plucker_120(kin: &KinematicsOracleFile) -> (Vec<L1CheckResult>, 
 
     for case in &kin.plucker_cases {
         checked += 1;
-        max_oracle_duality_err = max_oracle_duality_err
-            .max(case.duality_residual_n.abs())
-            .max(case.plucker_equilibrium_residual.abs());
+        max_oracle_duality_err = max_err(
+            max_err(max_oracle_duality_err, case.duality_residual_n.abs()),
+            case.plucker_equilibrium_residual.abs(),
+        );
 
         let body_quat = arr4_to_quat(case.body_quat_wxyz);
         let f_road = Vec3::new(case.fx_road_n, case.normal_virtual_work_n, case.fz_road_n);
@@ -1739,17 +1827,26 @@ fn check_oracle_plucker_120(kin: &KinematicsOracleFile) -> (Vec<L1CheckResult>, 
             tau_upright: case.tau_upright_nm,
         };
         if let Some(sol) = solve_plucker_6x6(&p_in) {
-            let wrench_scale = case
-                .normal_virtual_work_n
-                .abs()
-                .max(case.fx_road_n.abs())
-                .max(case.fz_road_n.abs())
-                .max(case.tau_upright_nm.abs())
-                .max(1.0);
-            let mut axial_rel = sol.residual_inf / wrench_scale;
+            let wrench_scale = max_err(
+                max_err(
+                    max_err(case.normal_virtual_work_n.abs(), case.fx_road_n.abs()),
+                    max_err(case.fz_road_n.abs(), case.tau_upright_nm.abs()),
+                ),
+                1.0,
+            );
+            let mut axial_rel = if wrench_scale.is_finite() {
+                sol.residual_inf / wrench_scale
+            } else {
+                f64::INFINITY
+            };
             for k in 0..6 {
-                let scale = case.axial_forces_n[k].abs().max(1.0);
-                axial_rel = axial_rel.max((sol.axial_forces[k] - case.axial_forces_n[k]).abs() / scale);
+                let scale = max_err(case.axial_forces_n[k].abs(), 1.0);
+                let rel_k = if scale.is_finite() {
+                    (sol.axial_forces[k] - case.axial_forces_n[k]).abs() / scale
+                } else {
+                    f64::INFINITY
+                };
+                axial_rel = max_err(axial_rel, rel_k);
             }
             let dtip = arr3_to_vec3(case.d_rocker_tip_d_theta);
             let tau_rod_to_rocker = -sol.axial_forces[5] * sol.rod_unit_dir.dot(dtip);
@@ -1758,13 +1855,14 @@ fn check_oracle_plucker_120(kin: &KinematicsOracleFile) -> (Vec<L1CheckResult>, 
                 + case.fx_road_n * case.kx
                 + case.fz_road_n * case.kz
                 + case.tau_upright_nm * case.k_phi;
-            let dual_err = (f_inb - vw)
-                .abs()
-                .max((f_inb - case.f_inboard_from_plucker_n).abs());
+            let dual_err = max_err(
+                (f_inb - vw).abs(),
+                (f_inb - case.f_inboard_from_plucker_n).abs(),
+            );
             let tau_err = (tau_rod_to_rocker - case.tau_rod_to_rocker_nm).abs();
-            max_rust_duality_err = max_rust_duality_err.max(dual_err);
-            max_rust_tau_err = max_rust_tau_err.max(tau_err);
-            max_rust_axial_rel_err = max_rust_axial_rel_err.max(axial_rel);
+            max_rust_duality_err = max_err(max_rust_duality_err, dual_err);
+            max_rust_tau_err = max_err(max_rust_tau_err, tau_err);
+            max_rust_axial_rel_err = max_err(max_rust_axial_rel_err, axial_rel);
         } else {
             max_rust_duality_err = f64::INFINITY;
             max_rust_tau_err = f64::INFINITY;
@@ -1800,7 +1898,7 @@ fn check_oracle_plucker_120(kin: &KinematicsOracleFile) -> (Vec<L1CheckResult>, 
                     force_body: f_body,
                     tau_upright: case.tau_upright_nm,
                 }) {
-                    let s_th = c_sol.d_theta_dy.unwrap_or(f64::NAN);
+                    let s_th = c_sol.d_theta_dy.unwrap_or(f64::INFINITY);
                     let dtip_dd = [(dtip.x, 0.0), (dtip.y, 0.0), (dtip.z, 0.0)];
                     let u_dot_dtip = dd_vec3_dot(p_sol.rod_unit_dir_dd, dtip_dd);
                     let f_inb_dd = dd_mul(dd_mul(p_sol.axial_force_5_dd, u_dot_dtip), (s_th, 0.0));
@@ -1809,20 +1907,36 @@ fn check_oracle_plucker_120(kin: &KinematicsOracleFile) -> (Vec<L1CheckResult>, 
                         + case.fx_road_n * c_sol.k_x
                         + case.fz_road_n * c_sol.k_z
                         + case.tau_upright_nm * c_sol.k_phi;
-                    let g_err = (f_inb_rust - case.f_inboard_n)
-                        .abs()
-                        .max((vw_rust - case.f_inboard_n).abs())
-                        .max((f_inb_rust - vw_rust).abs());
-                    if g_err > max_rust_geom_duality_err {
-                        max_rust_geom_duality_err = g_err;
+                    let g_err = max_err(
+                        max_err(
+                            (f_inb_rust - case.f_inboard_n).abs(),
+                            (vw_rust - case.f_inboard_n).abs(),
+                        ),
+                        (f_inb_rust - vw_rust).abs(),
+                    );
+                    if g_err > max_rust_geom_duality_err
+                        || (!g_err.is_finite() && max_rust_geom_duality_err.is_finite())
+                    {
+                        max_rust_geom_duality_err = max_err(max_rust_geom_duality_err, g_err);
                         worst_case = format!("{} ({}) err={g_err:.3e}N", case.case_id, case.rig_id);
                     }
                 } else {
+                    if max_rust_geom_duality_err.is_finite() {
+                        worst_case = format!("{} ({}) solve_plucker_6x6 returned None", case.case_id, case.rig_id);
+                    }
                     max_rust_geom_duality_err = f64::INFINITY;
                 }
             } else {
+                if max_rust_geom_duality_err.is_finite() {
+                    worst_case = format!("{} ({}) solve_corner not ok", case.case_id, case.rig_id);
+                }
                 max_rust_geom_duality_err = f64::INFINITY;
             }
+        } else {
+            if max_rust_geom_duality_err.is_finite() {
+                worst_case = format!("{} ({}) rig missing from rig_map", case.case_id, case.rig_id);
+            }
+            max_rust_geom_duality_err = f64::INFINITY;
         }
     }
 
@@ -1834,10 +1948,10 @@ fn check_oracle_plucker_120(kin: &KinematicsOracleFile) -> (Vec<L1CheckResult>, 
             && max_rust_duality_err <= 1e-11
             && max_rust_tau_err <= 1e-11
             && max_rust_axial_rel_err <= 1e-11,
-        max_oracle_duality_err
-            .max(max_rust_duality_err)
-            .max(max_rust_tau_err)
-            .max(max_rust_axial_rel_err),
+        max_err(
+            max_err(max_oracle_duality_err, max_rust_duality_err),
+            max_err(max_rust_tau_err, max_rust_axial_rel_err),
+        ),
         1e-11,
         format!(
             "cases={checked} max_oracle_dual={max_oracle_duality_err:.3e}N max_rust_dual={max_rust_duality_err:.3e}N max_tau={max_rust_tau_err:.3e}Nm max_axial_rel={max_rust_axial_rel_err:.3e}"
@@ -1902,8 +2016,14 @@ fn run_trajectory_at_dt(
     let mut max_state_err = 0.0_f64;
     let mut max_energy_osc = 0.0_f64;
     let mut integrated_net_power = 0.0_f64;
-    let mut prev_net_power = evaluate_instantaneous_power_balance(&mut sim, &eval)
-        .map_or(0.0, |pb| pb.p_ext - pb.d_diss);
+    let mut power_balance_ok = true;
+    let mut prev_net_power = match evaluate_instantaneous_power_balance(&mut sim, &eval) {
+        Some(pb) if (pb.p_ext - pb.d_diss).is_finite() => pb.p_ext - pb.d_diss,
+        _ => {
+            power_balance_ok = false;
+            f64::INFINITY
+        }
+    };
 
     for step in 0..total_steps {
         let t_now = step as f64 * dt;
@@ -1920,13 +2040,20 @@ fn run_trajectory_at_dt(
         });
         sim.set_step_override(ov_next);
         sim.capture_committed_with_dt_into(dt, &mut eval);
-        let next_net_power = evaluate_instantaneous_power_balance(&mut sim, &eval)
-            .map_or(0.0, |pb| pb.p_ext - pb.d_diss);
-        integrated_net_power += 0.5 * (prev_net_power + next_net_power) * dt;
+        let next_net_power = match evaluate_instantaneous_power_balance(&mut sim, &eval) {
+            Some(pb) if (pb.p_ext - pb.d_diss).is_finite() => pb.p_ext - pb.d_diss,
+            _ => {
+                power_balance_ok = false;
+                f64::INFINITY
+            }
+        };
+        if power_balance_ok {
+            integrated_net_power += 0.5 * (prev_net_power + next_net_power) * dt;
+        }
         prev_net_power = next_net_power;
 
         let e_now = compute_mechanical_energy(&sim, &eval).total;
-        max_energy_osc = max_energy_osc.max((e_now - e0).abs());
+        max_energy_osc = max_err(max_energy_osc, (e_now - e0).abs());
 
         if (step + 1) % steps_per_sample == 0 {
             let sample_idx = (step + 1) / steps_per_sample;
@@ -1935,13 +2062,21 @@ fn run_trajectory_at_dt(
                 let err_vel = vec3_err(sim.state.velocity, s_ref.cg_vel);
                 let err_q = quat_angle_err(sim.state.quaternion, arr4_to_quat(s_ref.quat_wxyz));
                 let err_w = vec3_err(sim.state.omega_body, s_ref.omega_body);
-                max_state_err = max_state_err.max(err_pos + err_vel + err_q + err_w);
+                max_state_err = max_err(max_state_err, err_pos + err_vel + err_q + err_w);
             }
         }
     }
 
     let e_end = compute_mechanical_energy(&sim, &eval).total;
-    let ledger_residual = ((e_end - e0) - integrated_net_power).abs();
+    let ledger_residual = if power_balance_ok
+        && e0.is_finite()
+        && e_end.is_finite()
+        && integrated_net_power.is_finite()
+    {
+        ((e_end - e0) - integrated_net_power).abs()
+    } else {
+        f64::INFINITY
+    };
 
     (max_state_err, max_energy_osc, ledger_residual)
 }
@@ -1990,15 +2125,15 @@ fn check_oracle_lagrangian_trajectories(
             errs[i] = e_state;
             oscs[i] = e_osc;
         }
-        let pe0 = (errs[0] / errs[1].max(1e-18)).log2();
-        let pe1 = (errs[1] / errs[2].max(1e-18)).log2();
-        let pe2 = (errs[2] / errs[3].max(1e-18)).log2();
-        let min_traj_order = pe0.min(pe1).min(pe2);
+        let pe0 = convergence_order(errs[0], errs[1]);
+        let pe1 = convergence_order(errs[1], errs[2]);
+        let pe2 = convergence_order(errs[2], errs[3]);
+        let min_traj_order = min_order(min_order(pe0, pe1), pe2);
 
-        let po0 = (oscs[0] / oscs[1].max(1e-18)).log2();
-        let po1 = (oscs[1] / oscs[2].max(1e-18)).log2();
-        let po2 = (oscs[2] / oscs[3].max(1e-18)).log2();
-        let min_osc_order = po0.min(po1).min(po2);
+        let po0 = convergence_order(oscs[0], oscs[1]);
+        let po1 = convergence_order(oscs[1], oscs[2]);
+        let po2 = convergence_order(oscs[2], oscs[3]);
+        let min_osc_order = min_order(min_order(po0, po1), po2);
 
         let mut sim_10s = init_sim_from_trajectory(traj_a);
         let mut eval = Evaluation::default();
@@ -2011,12 +2146,15 @@ fn check_oracle_lagrangian_trajectories(
             sim_10s.capture_committed_with_dt_into(0.002, &mut eval);
             let de = (compute_mechanical_energy(&sim_10s, &eval).total - e0_10s).abs();
             if step <= 2500 {
-                peak_h1 = peak_h1.max(de);
+                peak_h1 = max_err(peak_h1, de);
             } else {
-                peak_h2 = peak_h2.max(de);
+                peak_h2 = max_err(peak_h2, de);
             }
         }
-        let bounded_10s = peak_h2 <= peak_h1 * 1.15 + 1e-6 && peak_h1 < 50.0;
+        let bounded_10s = peak_h1.is_finite()
+            && peak_h2.is_finite()
+            && peak_h2 <= peak_h1 * 1.15 + 1e-6
+            && peak_h1 < 50.0;
         let passed = wolfram_cons_ok
             && bounded_10s
             && min_traj_order >= 0.92
@@ -2026,7 +2164,7 @@ fn check_oracle_lagrangian_trajectories(
             "oracle_trajectory_a_symplectic_convergence_and_10s_bound",
             "energy_ledger",
             passed,
-            min_traj_order.min(min_osc_order),
+            min_order(min_traj_order, min_osc_order),
             0.92,
             format!(
                 "wolfram_drift={:.2e}J 10s_peaks=({peak_h1:.4}, {peak_h2:.4})J state_errs=[{:.3e}, {:.3e}, {:.3e}, {:.3e}] orders=[{pe0:.3}, {pe1:.3}, {pe2:.3}] osc_orders=[{po0:.3}, {po1:.3}, {po2:.3}]",
@@ -2048,24 +2186,26 @@ fn check_oracle_lagrangian_trajectories(
             errs[i] = e_state;
             ledgers[i] = ledger_res;
         }
-        let pe0 = (errs[0] / errs[1].max(1e-18)).log2();
-        let pe1 = (errs[1] / errs[2].max(1e-18)).log2();
-        let pe2 = (errs[2] / errs[3].max(1e-18)).log2();
-        let min_traj_order = pe0.min(pe1).min(pe2);
+        let pe0 = convergence_order(errs[0], errs[1]);
+        let pe1 = convergence_order(errs[1], errs[2]);
+        let pe2 = convergence_order(errs[2], errs[3]);
+        let min_traj_order = min_order(min_order(pe0, pe1), pe2);
 
-        let pl0 = (ledgers[0] / ledgers[1].max(1e-18)).log2();
-        let pl1 = (ledgers[1] / ledgers[2].max(1e-18)).log2();
-        let pl2 = (ledgers[2] / ledgers[3].max(1e-18)).log2();
-        let min_ledger_order = pl0.min(pl1).min(pl2);
-        let mono_ledger =
-            ledgers[1] < ledgers[0] && ledgers[2] < ledgers[1] && ledgers[3] < ledgers[2];
+        let pl0 = convergence_order(ledgers[0], ledgers[1]);
+        let pl1 = convergence_order(ledgers[1], ledgers[2]);
+        let pl2 = convergence_order(ledgers[2], ledgers[3]);
+        let min_ledger_order = min_order(min_order(pl0, pl1), pl2);
+        let mono_ledger = ledgers.iter().all(|v| v.is_finite())
+            && ledgers[1] < ledgers[0]
+            && ledgers[2] < ledgers[1]
+            && ledgers[3] < ledgers[2];
         let passed =
             mono_ledger && min_traj_order >= 0.90 && min_ledger_order >= 0.90 && errs[3] < 5e-3;
         checks.push(make_check(
             "oracle_trajectory_b_dissipative_convergence_and_ledger",
             "energy_ledger",
             passed,
-            min_traj_order.min(min_ledger_order),
+            min_order(min_traj_order, min_ledger_order),
             0.90,
             format!(
                 "state_errs=[{:.3e}, {:.3e}, {:.3e}, {:.3e}] orders=[{pe0:.3}, {pe1:.3}, {pe2:.3}] ledgers=[{:.3e}, {:.3e}, {:.3e}, {:.3e}]J orders=[{pl0:.3}, {pl1:.3}, {pl2:.3}]",
@@ -2315,6 +2455,9 @@ pub fn evaluate_instantaneous_power_balance(
     res_dd = dd_add(res_dd, d_tire_dd);
     res_dd = dd_add(res_dd, d_outboard_dd);
     let residual_w = (res_dd.0 + res_dd.1).abs();
+    if !residual_w.is_finite() || !p_ext.is_finite() || !d_diss.is_finite() {
+        return None;
+    }
 
     Some(PowerBalanceSample {
         de_dt_analytic,
@@ -2384,7 +2527,7 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 2] {
             .iter()
             .all(|c| c.force > 0.0 && c.solved.is_some_and(|s| s.ok));
         if let Some(sample) = evaluate_instantaneous_power_balance(&mut cons_sim, &eval) {
-            max_cons_res = max_cons_res.max(sample.residual_w);
+            max_cons_res = max_err(max_cons_res, sample.residual_w);
         } else {
             max_cons_res = f64::INFINITY;
         }
@@ -2478,7 +2621,7 @@ fn check_runtime_plucker_coupling() -> L1CheckResult {
 
     for i in 0..4 {
         let c = &eval.corners[i];
-        let Some(sol) = c.solved else {
+        let Some(sol) = c.solved.filter(|s| s.ok) else {
             max_runtime_err = f64::INFINITY;
             continue;
         };
@@ -2513,12 +2656,16 @@ fn check_runtime_plucker_coupling() -> L1CheckResult {
         };
         let tau_upright = -(brake_signed + rolling + spin_damp);
         let f_inboard = c.spring_force + c.damping_force + c.bump_stop_force + c.arb_force;
-        let n_virtual_work = (f_inboard
+        let n_virtual_work_raw = f_inboard
             - c.tire.force_road_x * sl.k_x
             - c.tire.force_road_z * sl.k_z
-            - tau_upright * sl.k_phi)
-            .max(0.0);
-        max_runtime_err = max_runtime_err.max((c.force - n_virtual_work).abs());
+            - tau_upright * sl.k_phi;
+        let n_virtual_work = if n_virtual_work_raw.is_finite() {
+            n_virtual_work_raw.max(0.0)
+        } else {
+            f64::INFINITY
+        };
+        max_runtime_err = max_err(max_runtime_err, (c.force - n_virtual_work).abs());
 
         let (body_pts, up_pts, spin_axis_b, dtip) = corner_six_rod_endpoints(
             axle,
@@ -2539,7 +2686,9 @@ fn check_runtime_plucker_coupling() -> L1CheckResult {
             tau_upright,
         }) {
             let f_inb_plucker = p_sol.axial_forces[5] * p_sol.rod_unit_dir.dot(dtip) * sl.d_theta_dy;
-            max_duality_err = max_duality_err.max((f_inb_plucker - f_inboard).abs());
+            max_duality_err = max_err(max_duality_err, (f_inb_plucker - f_inboard).abs());
+        } else {
+            max_duality_err = f64::INFINITY;
         }
     }
 
@@ -2547,7 +2696,7 @@ fn check_runtime_plucker_coupling() -> L1CheckResult {
         "runtime_virtual_work_plucker_duality",
         "plucker_duality",
         max_runtime_err <= 1e-11 && max_duality_err <= 1e-11,
-        max_runtime_err.max(max_duality_err),
+        max_err(max_runtime_err, max_duality_err),
         1e-11,
         format!(
             "max |N_runtime - N_virtual_work| = {max_runtime_err:.3e} N, max |F_inboard_plucker - F_inboard| = {max_duality_err:.3e} N"
@@ -2648,27 +2797,49 @@ fn check_full_dissipation_tire_ledger() -> L1CheckResult {
         let mut sim = Sim::new(diss_in.clone());
         sim.capture_committed_with_dt_into(dt, &mut eval);
         let e_start = compute_mechanical_energy(&sim, &eval).total;
-        let mut prev_net_power = evaluate_instantaneous_power_balance(&mut sim, &eval)
-            .map_or(0.0, |pb| pb.p_ext - pb.d_diss);
+        let mut power_balance_ok = true;
+        let mut prev_net_power = match evaluate_instantaneous_power_balance(&mut sim, &eval) {
+            Some(pb) if (pb.p_ext - pb.d_diss).is_finite() => pb.p_ext - pb.d_diss,
+            _ => {
+                power_balance_ok = false;
+                f64::INFINITY
+            }
+        };
         let mut integrated_net_power = 0.0;
         for _ in 0..n_steps {
             sim.step_into(dt, &mut eval);
             sim.capture_committed_with_dt_into(dt, &mut eval);
-            let next_net_power = evaluate_instantaneous_power_balance(&mut sim, &eval)
-                .map_or(0.0, |pb| pb.p_ext - pb.d_diss);
-            integrated_net_power += 0.5 * (prev_net_power + next_net_power) * dt;
+            let next_net_power = match evaluate_instantaneous_power_balance(&mut sim, &eval) {
+                Some(pb) if (pb.p_ext - pb.d_diss).is_finite() => pb.p_ext - pb.d_diss,
+                _ => {
+                    power_balance_ok = false;
+                    f64::INFINITY
+                }
+            };
+            if power_balance_ok {
+                integrated_net_power += 0.5 * (prev_net_power + next_net_power) * dt;
+            }
             prev_net_power = next_net_power;
         }
         let e_end = compute_mechanical_energy(&sim, &eval).total;
-        ledger_res[idx] = ((e_end - e_start) - integrated_net_power).abs();
+        ledger_res[idx] = if power_balance_ok
+            && e_start.is_finite()
+            && e_end.is_finite()
+            && integrated_net_power.is_finite()
+        {
+            ((e_end - e_start) - integrated_net_power).abs()
+        } else {
+            f64::INFINITY
+        };
     }
-    let mono = ledger_res[1] < ledger_res[0]
+    let mono = ledger_res.iter().all(|v| v.is_finite())
+        && ledger_res[1] < ledger_res[0]
         && ledger_res[2] < ledger_res[1]
         && ledger_res[3] < ledger_res[2];
-    let q0 = (ledger_res[0] / ledger_res[1].max(1e-18)).log2();
-    let q1 = (ledger_res[1] / ledger_res[2].max(1e-18)).log2();
-    let q2 = (ledger_res[2] / ledger_res[3].max(1e-18)).log2();
-    let min_diss_order = q0.min(q1).min(q2);
+    let q0 = convergence_order(ledger_res[0], ledger_res[1]);
+    let q1 = convergence_order(ledger_res[1], ledger_res[2]);
+    let q2 = convergence_order(ledger_res[2], ledger_res[3]);
+    let min_diss_order = min_order(min_order(q0, q1), q2);
     make_check(
         "symplectic_full_dissipation_tire_aero_drive_brake_ledger",
         "energy_ledger",
@@ -2810,10 +2981,13 @@ fn check_left_right_mirror_parity() -> L1CheckResult {
 
     let mut eval_a = Evaluation::default();
     let mut eval_b = Evaluation::default();
-    let mut max_err = 0.0_f64;
+    let mut max_parity_err = 0.0_f64;
     let mut worst_field = "none";
 
     let rel_parity = |a: f64, b: f64, odd: bool| -> f64 {
+        if !a.is_finite() || !b.is_finite() {
+            return f64::INFINITY;
+        }
         let diff = if odd { (a + b).abs() } else { (a - b).abs() };
         let scale = (0.5 * (a.abs() + b.abs())).max(1.0);
         diff / scale
@@ -2842,8 +3016,8 @@ fn check_left_right_mirror_parity() -> L1CheckResult {
             ("rack", rel_parity(sim_a.rack_shift, sim_b.rack_shift, true)),
         ];
         for (name, err) in body_fields {
-            if err > max_err {
-                max_err = err;
+            if err > max_parity_err || (!err.is_finite() && max_parity_err.is_finite()) {
+                max_parity_err = max_err(max_parity_err, err);
                 worst_field = name;
             }
         }
@@ -2864,8 +3038,8 @@ fn check_left_right_mirror_parity() -> L1CheckResult {
                 ),
             ];
             for (name, err) in corner_fields {
-                if err > max_err {
-                    max_err = err;
+                if err > max_parity_err || (!err.is_finite() && max_parity_err.is_finite()) {
+                    max_parity_err = max_err(max_parity_err, err);
                     worst_field = name;
                 }
             }
@@ -2875,10 +3049,10 @@ fn check_left_right_mirror_parity() -> L1CheckResult {
     make_check(
         "left_right_mirror_parity_symmetry",
         "symmetry",
-        max_err <= 1e-12 && sim_a.flags.finite && sim_b.flags.finite,
-        max_err,
+        max_parity_err <= 1e-12 && sim_a.flags.finite && sim_b.flags.finite,
+        max_parity_err,
         1e-12,
-        format!("max even/odd parity residual across 250 steps = {max_err:.3e} (worst={worst_field})"),
+        format!("max even/odd parity residual across 250 steps = {max_parity_err:.3e} (worst={worst_field})"),
     )
 }
 
@@ -2899,9 +3073,12 @@ fn check_tilted_disk_assembly_closure() -> L1CheckResult {
             "derive_axle_assembly_pose failed",
         );
     };
-    let cos_gamma0 = (1.0 - pose_f.wheel_axis.y * pose_f.wheel_axis.y)
-        .max(0.0)
-        .sqrt();
+    let cos_gamma0_sq = 1.0 - pose_f.wheel_axis.y * pose_f.wheel_axis.y;
+    let cos_gamma0 = if cos_gamma0_sq.is_finite() {
+        cos_gamma0_sq.max(0.0).sqrt()
+    } else {
+        f64::INFINITY
+    };
     let hub_y_err = (pose_f.hub_center.y - vehicle.wheel_radius * cos_gamma0).abs();
 
     let Some((geom, _)) = suspension_build_from_spec(&vehicle, &setup) else {
@@ -2923,14 +3100,14 @@ fn check_tilted_disk_assembly_closure() -> L1CheckResult {
         true,
         0.0,
     );
-    let zero_travel_angle_err = sol.th_l.abs().max(sol.th_u.abs()).max(sol.spin.abs());
+    let zero_travel_angle_err = max_err(max_err(sol.th_l.abs(), sol.th_u.abs()), sol.spin.abs());
     let contact_y_err = sol.contact_road.y.abs();
-    let max_err = hub_y_err.max(zero_travel_angle_err).max(contact_y_err);
+    let closure_err = max_err(max_err(hub_y_err, zero_travel_angle_err), contact_y_err);
     make_check(
         "tilted_disk_assembly_zero_closure",
         "kinematics",
-        sol.ok && max_err <= 1e-11,
-        max_err,
+        sol.ok && closure_err <= 1e-11,
+        closure_err,
         1e-11,
         format!(
             "camber_shim=-3.5deg hub_y_vs_Rw_cos_gamma0={hub_y_err:.3e}m zero_travel_angles={zero_travel_angle_err:.3e}rad contact_y={contact_y_err:.3e}m"
@@ -3362,5 +3539,30 @@ mod tests {
             .trajectories
             .iter()
             .any(|t| t.id == "trajectory_b_forced_dissipative"));
+    }
+
+    #[test]
+    fn error_accumulators_propagate_non_finite_values_to_hard_fail() {
+        assert_eq!(max_err(0.0, f64::NAN), f64::INFINITY);
+        assert_eq!(max_err(f64::NAN, 0.0), f64::INFINITY);
+        assert_eq!(max_err(0.25, f64::INFINITY), f64::INFINITY);
+        assert_eq!(max_err(0.25, f64::NEG_INFINITY), f64::INFINITY);
+        assert_eq!(max_err(0.25, 0.75), 0.75);
+
+        assert_eq!(min_order(1.0, f64::NAN), f64::NEG_INFINITY);
+        assert_eq!(min_order(f64::NAN, 1.0), f64::NEG_INFINITY);
+        assert_eq!(min_order(1.0, f64::INFINITY), f64::NEG_INFINITY);
+        assert_eq!(min_order(1.2, 0.95), 0.95);
+
+        assert_eq!(convergence_order(1.0, f64::NAN), f64::NEG_INFINITY);
+        assert_eq!(convergence_order(f64::INFINITY, 1.0), f64::NEG_INFINITY);
+        assert!((convergence_order(2.0, 1.0) - 1.0).abs() < 1e-12);
+
+        let q_nan = Quat::new(f64::NAN, 0.0, 0.0, 0.0);
+        assert_eq!(quat_angle_err(q_nan, Quat::identity()), f64::INFINITY);
+        assert_eq!(
+            vec3_err(Vec3::new(f64::NAN, 0.0, 0.0), [0.0, 0.0, 0.0]),
+            f64::INFINITY
+        );
     }
 }

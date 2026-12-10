@@ -9,6 +9,7 @@ import {
   type CurveSegmentV1,
   type DecoupledGripChannelV1,
   type DriverInputChannelV1,
+  type ExcitationDomain,
   type ExcitationFunctionsV1,
   type ParameterRangeSpecV1,
   type PhysicsInputV1,
@@ -39,6 +40,7 @@ export const EXCITATION_ENVELOPE_LIMITS = Object.freeze({
   maxDecayTailS: 5.0,
   minCycles: 0.5,
   maxCycles: 256,
+  minFreq: 0,
   maxFreq: 100,
   roadMm: Object.freeze([-100, 100] as const),
   gripScale: Object.freeze([0.05, 2.0] as const),
@@ -48,6 +50,163 @@ export const EXCITATION_ENVELOPE_LIMITS = Object.freeze({
   throttle: Object.freeze([0, 1] as const),
   brake: Object.freeze([0, 1] as const),
 } as const);
+
+export type ExcitationCurveTargetRef =
+  | { readonly dimension: 'road'; readonly corner: 0 | 1 | 2 | 3 }
+  | { readonly dimension: 'grip'; readonly corner: 0 | 1 | 2 | 3 }
+  | { readonly dimension: 'aero'; readonly channel: 'clScale' | 'copDeltaPct' }
+  | { readonly dimension: 'driver'; readonly channel: 'steerDeg' | 'throttle' | 'brake' };
+
+const EXCITATION_DISTANCE_SPAN_RANGE: NumericRangeTuple = Object.freeze([
+  EXCITATION_ENVELOPE_LIMITS.minSpan,
+  EXCITATION_ENVELOPE_LIMITS.maxDistanceSpanM,
+] as const);
+
+const EXCITATION_TIME_SPAN_RANGE: NumericRangeTuple = Object.freeze([
+  EXCITATION_ENVELOPE_LIMITS.minSpan,
+  EXCITATION_ENVELOPE_LIMITS.maxTimeSpanS,
+] as const);
+
+export function getExcitationSpanRange(domain: ExcitationDomain): NumericRangeTuple {
+  return domain === 'distance_x' ? EXCITATION_DISTANCE_SPAN_RANGE : EXCITATION_TIME_SPAN_RANGE;
+}
+
+export function getExcitationSegmentAmplitudeRange(yRange: NumericRangeTuple): NumericRangeTuple {
+  const maxAmplitude = Math.max(Math.abs(yRange[0]), Math.abs(yRange[1]));
+  return [-maxAmplitude, maxAmplitude];
+}
+
+export function getExcitationTargetYRange(target: ExcitationCurveTargetRef): NumericRangeTuple {
+  switch (target.dimension) {
+    case 'road':
+      return EXCITATION_ENVELOPE_LIMITS.roadMm;
+    case 'grip':
+      return EXCITATION_ENVELOPE_LIMITS.gripScale;
+    case 'aero':
+      return target.channel === 'clScale'
+        ? EXCITATION_ENVELOPE_LIMITS.clScale
+        : EXCITATION_ENVELOPE_LIMITS.copDeltaPct;
+    case 'driver':
+      if (target.channel === 'steerDeg') return EXCITATION_ENVELOPE_LIMITS.steerDeg;
+      if (target.channel === 'throttle') return EXCITATION_ENVELOPE_LIMITS.throttle;
+      return EXCITATION_ENVELOPE_LIMITS.brake;
+  }
+}
+
+export function getExcitationTargetBaseline(target: ExcitationCurveTargetRef): number {
+  if (target.dimension === 'grip') return 1.0;
+  if (target.dimension === 'aero' && target.channel === 'clScale') return 1.0;
+  return 0;
+}
+
+export function createNeutralExcitationCurve(
+  target: ExcitationCurveTargetRef,
+  span: number,
+): PiecewiseCurveV1 {
+  const s = Math.max(
+    EXCITATION_ENVELOPE_LIMITS.minSpan,
+    Number.isFinite(span) ? span : EXCITATION_ENVELOPE_LIMITS.minSpan,
+  );
+  const baseline = getExcitationTargetBaseline(target);
+  return {
+    keyframes: [
+      { x: 0, y: baseline },
+      { x: s, y: baseline },
+    ],
+    segments: [{ kind: 'smooth' }],
+    clampOutside: true,
+  };
+}
+
+export function createDefaultExcitationCurve(
+  target: ExcitationCurveTargetRef,
+  span: number,
+): PiecewiseCurveV1 {
+  const s = Math.max(
+    EXCITATION_ENVELOPE_LIMITS.minSpan,
+    Number.isFinite(span) ? span : EXCITATION_ENVELOPE_LIMITS.minSpan,
+  );
+  switch (target.dimension) {
+    case 'road':
+      return {
+        keyframes: [
+          { x: 0, y: 0 },
+          { x: s * 0.2, y: 0 },
+          { x: s * 0.4, y: 0 },
+          { x: s, y: 0 },
+        ],
+        segments: [
+          { kind: 'linear' },
+          { kind: 'bump', amplitude: 25 },
+          { kind: 'linear' },
+        ],
+        clampOutside: true,
+      };
+    case 'grip':
+      return {
+        keyframes: [
+          { x: 0, y: 1.0 },
+          { x: s * 0.25, y: 1.0 },
+          { x: s * 0.35, y: 0.45 },
+          { x: s * 0.75, y: 0.45 },
+          { x: s * 0.85, y: 1.0 },
+          { x: s, y: 1.0 },
+        ],
+        segments: [
+          { kind: 'linear' },
+          { kind: 'smooth' },
+          { kind: 'linear' },
+          { kind: 'smooth' },
+          { kind: 'linear' },
+        ],
+        clampOutside: true,
+      };
+    case 'aero':
+      if (target.channel === 'clScale') {
+        return {
+          keyframes: [
+            { x: 0, y: 1.0 },
+            { x: s * 0.2, y: 1.0 },
+            { x: s * 0.3, y: 0.82 },
+            { x: s * 0.7, y: 0.82 },
+            { x: s * 0.8, y: 1.0 },
+            { x: s, y: 1.0 },
+          ],
+          segments: [
+            { kind: 'linear' },
+            { kind: 'smooth' },
+            { kind: 'linear' },
+            { kind: 'smooth' },
+            { kind: 'linear' },
+          ],
+          clampOutside: true,
+        };
+      }
+      return createNeutralExcitationCurve(target, s);
+    case 'driver':
+      if (target.channel === 'steerDeg') {
+        return {
+          keyframes: [
+            { x: 0, y: 0 },
+            { x: s * 0.2, y: 0 },
+            { x: s * 0.35, y: 4.5 },
+            { x: s * 0.75, y: 4.5 },
+            { x: s * 0.9, y: 0 },
+            { x: s, y: 0 },
+          ],
+          segments: [
+            { kind: 'linear' },
+            { kind: 'smooth' },
+            { kind: 'linear' },
+            { kind: 'smooth' },
+            { kind: 'linear' },
+          ],
+          clampOutside: true,
+        };
+      }
+      return createNeutralExcitationCurve(target, s);
+  }
+}
 
 export const VEHICLE_NUMERIC_RANGES: Readonly<Record<VehicleNumericKey, NumericRangeTuple>> =
   Object.freeze({
@@ -248,8 +407,7 @@ function clampPiecewiseCurveToEnvelope(
   span: number,
   yRange: NumericRangeTuple,
 ): PiecewiseCurveV1 {
-  const maxAmplitude = Math.max(Math.abs(yRange[0]), Math.abs(yRange[1]));
-  const ampRange: NumericRangeTuple = [-maxAmplitude, maxAmplitude];
+  const ampRange = getExcitationSegmentAmplitudeRange(yRange);
   const rawKeyframes = curve.keyframes.slice(0, EXCITATION_ENVELOPE_LIMITS.maxKeyframes);
   let keyframes: CurveKeyframeV1[];
   if (rawKeyframes.length >= 2) {
@@ -329,10 +487,10 @@ function clampPiecewiseCurveToEnvelope(
           }
         : {}),
       ...(seg.freqStart !== undefined
-        ? { freqStart: clampFinite(seg.freqStart, [0, EXCITATION_ENVELOPE_LIMITS.maxFreq]) }
+        ? { freqStart: clampFinite(seg.freqStart, [EXCITATION_ENVELOPE_LIMITS.minFreq, EXCITATION_ENVELOPE_LIMITS.maxFreq]) }
         : {}),
       ...(seg.freqEnd !== undefined
-        ? { freqEnd: clampFinite(seg.freqEnd, [0, EXCITATION_ENVELOPE_LIMITS.maxFreq]) }
+        ? { freqEnd: clampFinite(seg.freqEnd, [EXCITATION_ENVELOPE_LIMITS.minFreq, EXCITATION_ENVELOPE_LIMITS.maxFreq]) }
         : {}),
     }));
   return {
@@ -476,6 +634,246 @@ function clampExcitationToEnvelope(
     aero,
     driver,
   };
+}
+
+function rescalePiecewiseCurveDomainX(
+  curve: Readonly<PiecewiseCurveV1>,
+  prevSpan: number,
+  nextSpan: number,
+): PiecewiseCurveV1 {
+  const cloned = clonePiecewiseCurveValue(curve);
+  const kfs = cloned.keyframes;
+  if (kfs.length === 0) return cloned;
+  const lastX = kfs[kfs.length - 1]!.x;
+  const effectivePrevSpan = Math.max(EXCITATION_ENVELOPE_LIMITS.minSpan, prevSpan, Number.isFinite(lastX) ? lastX : 0);
+  const factor = nextSpan / effectivePrevSpan;
+  const roundCoord = (v: number): number => {
+    const scaled = Math.round(v * 1e6) / 1e6;
+    const clamped = Math.max(0, Math.min(nextSpan, scaled));
+    return clamped === 0 ? 0 : clamped;
+  };
+  let nextKeyframes = kfs.map((kf): CurveKeyframeV1 => ({
+    x: Number.isFinite(kf.x) ? roundCoord(kf.x * factor) : kf.x,
+    y: kf.y,
+  }));
+  if (nextKeyframes.length >= 2) {
+    const minGap = Math.min(1e-6, nextSpan / Math.max(2, nextKeyframes.length * 4));
+    let strictlyIncreasing = true;
+    for (let i = 1; i < nextKeyframes.length; i += 1) {
+      if (nextKeyframes[i]!.x <= nextKeyframes[i - 1]!.x) {
+        strictlyIncreasing = false;
+        break;
+      }
+    }
+    if (!strictlyIncreasing) {
+      const n = nextKeyframes.length;
+      for (let i = 1; i < n; i += 1) {
+        const maxAllowed = nextSpan - (n - 1 - i) * minGap;
+        if (nextKeyframes[i]!.x <= nextKeyframes[i - 1]!.x) {
+          nextKeyframes[i] = {
+            x: Math.min(maxAllowed, nextKeyframes[i - 1]!.x + minGap),
+            y: nextKeyframes[i]!.y,
+          };
+        }
+      }
+      let stillNonIncreasing = false;
+      for (let i = 1; i < n; i += 1) {
+        if (nextKeyframes[i]!.x <= nextKeyframes[i - 1]!.x) {
+          stillNonIncreasing = true;
+          break;
+        }
+      }
+      if (stillNonIncreasing) {
+        nextKeyframes = nextKeyframes.map((kf, idx): CurveKeyframeV1 => ({
+          x: idx === 0 ? 0 : (nextSpan * idx) / (n - 1),
+          y: kf.y,
+        }));
+      }
+    }
+  }
+  return {
+    ...cloned,
+    keyframes: nextKeyframes,
+  };
+}
+
+export function switchExcitationDomain(
+  excitation: Readonly<ExcitationFunctionsV1>,
+  nextDomain: ExcitationDomain,
+  speedKph?: number,
+): ExcitationFunctionsV1 {
+  if (excitation.domain === nextDomain) {
+    return cloneExcitationFunctions(excitation)!;
+  }
+  const prevRange = getExcitationSpanRange(excitation.domain);
+  const nextRange = getExcitationSpanRange(nextDomain);
+  const prevSpan = clampFinite(excitation.span, prevRange);
+  const refSpeedMps =
+    typeof speedKph === 'number' && Number.isFinite(speedKph) && speedKph > 0.5
+      ? speedKph / 3.6
+      : 40;
+  const rawNextSpan = nextDomain === 'distance_x' ? prevSpan * refSpeedMps : prevSpan / refSpeedMps;
+  const roundedNextSpan = Math.round(rawNextSpan * 100) / 100;
+  const nextSpan = clampFinite(roundedNextSpan, nextRange);
+
+  const mapCurve = (curve: Readonly<PiecewiseCurveV1> | null): PiecewiseCurveV1 | null =>
+    curve ? rescalePiecewiseCurveDomainX(curve, prevSpan, nextSpan) : null;
+
+  const mapCorners = (
+    corners: readonly [
+      PiecewiseCurveV1 | null,
+      PiecewiseCurveV1 | null,
+      PiecewiseCurveV1 | null,
+      PiecewiseCurveV1 | null,
+    ],
+  ): [
+    PiecewiseCurveV1 | null,
+    PiecewiseCurveV1 | null,
+    PiecewiseCurveV1 | null,
+    PiecewiseCurveV1 | null,
+  ] => [
+    mapCurve(corners[0]),
+    mapCurve(corners[1]),
+    mapCurve(corners[2]),
+    mapCurve(corners[3]),
+  ];
+
+  return {
+    domain: nextDomain,
+    span: nextSpan,
+    road: excitation.road
+      ? {
+          ...(excitation.road.dispatchMode !== undefined
+            ? { dispatchMode: excitation.road.dispatchMode }
+            : {}),
+          corners: mapCorners(excitation.road.corners),
+        }
+      : null,
+    grip: excitation.grip
+      ? {
+          ...(excitation.grip.dispatchMode !== undefined
+            ? { dispatchMode: excitation.grip.dispatchMode }
+            : {}),
+          corners: mapCorners(excitation.grip.corners),
+        }
+      : null,
+    aero: excitation.aero
+      ? {
+          clScale: mapCurve(excitation.aero.clScale),
+          copDeltaPct: mapCurve(excitation.aero.copDeltaPct),
+        }
+      : null,
+    driver: excitation.driver
+      ? {
+          steerDeg: mapCurve(excitation.driver.steerDeg),
+          throttle: mapCurve(excitation.driver.throttle),
+          brake: mapCurve(excitation.driver.brake),
+        }
+      : null,
+  };
+}
+
+function hasNonRoadExcitationCurves(excitation: Readonly<ExcitationFunctionsV1> | null): boolean {
+  if (!excitation) return false;
+  if (excitation.grip && excitation.grip.corners.some((c) => c !== null)) return true;
+  if (excitation.aero && (excitation.aero.clScale !== null || excitation.aero.copDeltaPct !== null)) return true;
+  if (
+    excitation.driver
+    && (excitation.driver.steerDeg !== null
+      || excitation.driver.throttle !== null
+      || excitation.driver.brake !== null)
+  ) {
+    return true;
+  }
+  return false;
+}
+
+export function applyRoadOnlyModalHammerPulse(
+  existing: Readonly<ExcitationFunctionsV1> | null,
+  axis: 'heave' | 'roll' | 'pitch' = 'heave',
+  amplitudeMm = 20,
+): ExcitationFunctionsV1 {
+  const preserveProgramFrame = hasNonRoadExcitationCurves(existing);
+  const base: ExcitationFunctionsV1 =
+    preserveProgramFrame && existing
+      ? cloneExcitationFunctions(existing)!
+      : {
+          domain: 'time_t',
+          span: 0.6,
+          road: null,
+          grip: null,
+          aero: null,
+          driver: null,
+        };
+
+  const clampedAmp = clampFinite(
+    amplitudeMm,
+    getExcitationSegmentAmplitudeRange(EXCITATION_ENVELOPE_LIMITS.roadMm),
+  );
+  const safeSpan = clampFinite(base.span, getExcitationSpanRange(base.domain));
+  let x0: number;
+  let x1: number;
+  if (base.domain === 'time_t' && safeSpan >= 0.2) {
+    x0 = 0.05;
+    x1 = 0.15;
+  } else if (base.domain === 'distance_x' && safeSpan >= 2.0) {
+    x0 = Math.min(safeSpan * 0.08, 2.0);
+    x1 = Math.min(safeSpan * 0.95, x0 + Math.max(0.5, Math.min(safeSpan * 0.12, 4.0)));
+  } else {
+    x0 = safeSpan * 0.1;
+    x1 = safeSpan * 0.35;
+  }
+
+  const pos: PiecewiseCurveV1 = {
+    keyframes: [
+      { x: x0, y: 0 },
+      { x: x1, y: 0 },
+    ],
+    segments: [{ kind: 'bump', amplitude: clampedAmp }],
+    clampOutside: false,
+  };
+  const neg: PiecewiseCurveV1 = {
+    keyframes: [
+      { x: x0, y: 0 },
+      { x: x1, y: 0 },
+    ],
+    segments: [{ kind: 'bump', amplitude: -clampedAmp }],
+    clampOutside: false,
+  };
+
+  if (axis === 'heave') {
+    base.road = {
+      dispatchMode: 'all',
+      corners: [
+        pos,
+        clonePiecewiseCurveValue(pos),
+        clonePiecewiseCurveValue(pos),
+        clonePiecewiseCurveValue(pos),
+      ],
+    };
+  } else if (axis === 'roll') {
+    base.road = {
+      dispatchMode: 'antiPhase',
+      corners: [
+        pos,
+        neg,
+        clonePiecewiseCurveValue(pos),
+        clonePiecewiseCurveValue(neg),
+      ],
+    };
+  } else {
+    base.road = {
+      dispatchMode: 'independent',
+      corners: [
+        pos,
+        clonePiecewiseCurveValue(pos),
+        neg,
+        clonePiecewiseCurveValue(neg),
+      ],
+    };
+  }
+
+  return base;
 }
 
 export interface ProductEnvelopeClampOptions {

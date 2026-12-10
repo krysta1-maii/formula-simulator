@@ -20,6 +20,7 @@ import {
   type EpisodeCancelAck,
   type EpisodeProgressChunk,
   type EpisodeSolveComplete,
+  type ProtocolError,
   type ReplayExportResult,
   type SweepCellEvent,
   type SweepEventSink,
@@ -145,7 +146,9 @@ export class PhysicsWorkerRuntime {
         });
     this.stopped = true;
     this.ready = false;
-    if (this.sessionId) this.post('error', null, protocolError.toProtocolError());
+    if (this.sessionId) {
+      this.post('error', null, serializeProtocolErrorPayload(protocolError, this.sessionId, null));
+    }
     void Promise.resolve(this.adapter.dispose?.()).catch(() => undefined);
   }
 
@@ -351,11 +354,15 @@ export class PhysicsWorkerRuntime {
       const responseType = this.validateResponse(request, payload);
       this.respond(request.type, responseType, requestId, payload);
     } catch (error) {
+      const responseSession = this.sessionId ?? request.sessionId;
       const protocolError = asProtocolException(error, 'E_INTERNAL', {
-        sessionId: this.sessionId,
+        sessionId: responseSession,
         requestId,
       });
-      const response: CachedResponse = { type: 'error', payload: protocolError.toProtocolError() };
+      const response: CachedResponse = {
+        type: 'error',
+        payload: serializeProtocolErrorPayload(protocolError, responseSession, requestId),
+      };
       if (!CACHE_BYPASS_REQUEST_TYPES.has(request.type)) {
         this.rememberResponse(requestId, response);
       }
@@ -477,8 +484,11 @@ export class PhysicsWorkerRuntime {
     requestId: string | null,
     suppliedEpoch = this.epoch || 1,
   ): Promise<void> {
-    const protocolError = asProtocolException(error, 'E_BAD_MESSAGE', { sessionId, requestId });
     const responseSession = this.sessionId ?? sessionId;
+    const protocolError = asProtocolException(error, 'E_BAD_MESSAGE', {
+      sessionId: responseSession,
+      requestId,
+    });
     if (!responseSession) return;
     const message: WorkerResponse = {
       protocol: WORKER_PROTOCOL,
@@ -487,7 +497,7 @@ export class PhysicsWorkerRuntime {
       requestId,
       epoch: this.sessionId ? this.epoch : suppliedEpoch,
       type: 'error',
-      payload: protocolError.toProtocolError(),
+      payload: serializeProtocolErrorPayload(protocolError, responseSession, requestId),
     };
     this.host.postMessage(message);
     this.badMessages += 1;
@@ -512,6 +522,19 @@ export class PhysicsWorkerRuntime {
         : this.epoch || 1,
     };
   }
+}
+
+function serializeProtocolErrorPayload(
+  protocolError: ProtocolException,
+  sessionId: string | null,
+  requestId: string | null,
+): ProtocolError {
+  const base = protocolError.toProtocolError();
+  return {
+    ...base,
+    sessionId: base.sessionId ?? sessionId,
+    requestId: base.requestId ?? requestId,
+  };
 }
 
 function isEpisodeCancelAck(value: unknown): value is EpisodeCancelAck {

@@ -283,7 +283,6 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
   const [busyIo, setBusyIo] = createSignal(false);
   let ioInFlight = false;
   let ioEpoch = 0;
-  let importEpoch = 1;
   let disposed = false;
   let importedContainer: ImportedContainerRecord | null = null;
 
@@ -358,17 +357,13 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
     const preservedBytes = normalized.bytes.slice();
     const rawHash = format === 'raw' ? tryReadRawReplayInputHash(preservedBytes) : null;
 
-    importEpoch += 1;
-    const myImportEpoch = importEpoch;
+    const targetEpisodeEpoch = preHostEpoch !== undefined ? preHostEpoch + 1 : opIoEpoch;
     const decoded = await solver.decodeReplay({
-      episodeEpoch: myImportEpoch,
+      episodeEpoch: targetEpisodeEpoch,
       data: normalized.bytes.buffer as ArrayBuffer,
       fileName: normalized.fileName,
     });
     assertActiveOperation(opIoEpoch, preHostEpoch);
-    if (myImportEpoch !== importEpoch) {
-      throw new ProtocolException('E_CANCELLED', 'Replay import was superseded');
-    }
 
     const inputSnapshot = decoded.bundle.tracks[0]?.geometrySnapshot.inputSnapshot ?? null;
     importedContainer = {
@@ -673,7 +668,6 @@ export function createReplayIoController(host: ReplayIoHost): ReplayIoController
     dispose(): void {
       disposed = true;
       ioEpoch += 1;
-      importEpoch += 1;
       importedContainer = null;
     },
   };

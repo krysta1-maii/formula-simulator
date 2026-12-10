@@ -10,9 +10,9 @@ import { build } from 'vite';
 import { launchCdpSession } from './lib/cdp.mjs';
 import {
   SWIFTSHADER_WEBGL_FLAGS,
-  WEBGPU_SWIFTSHADER_FLAGS,
   browserGate,
   getChromeCliVersion,
+  getGpuFlags,
   sleep,
 } from './lib/chrome.mjs';
 import {
@@ -708,7 +708,6 @@ async function launchChromeSession({ chromePath, flags, width = 1280, height = 7
     width,
     height,
     flags,
-    extraFlags: ['--js-flags=--max-opt=1'],
     stderrLimit: 8000,
     devToolsPortAttempts: 100,
     targetAttempts: 80,
@@ -856,6 +855,19 @@ async function main() {
     report.telemetry.push(entry);
     console.log(`[telemetry] ${name} withinRef=${entry.withinRef} ${JSON.stringify(detail)}`);
   };
+  const SOFTWARE_ADAPTER_PATTERN = /swiftshader|llvmpipe|softpipe|lavapipe|microsoft basic render|warp|subzero|cpu/i;
+  const isSoftwareRasterAdapter = (gpuInfo) => {
+    const info = gpuInfo?.adapter?.info;
+    if (info?.isFallbackAdapter === true) return true;
+    const fields = [
+      info?.vendor,
+      info?.architecture,
+      info?.device,
+      info?.description,
+      gpuInfo?.webgl2?.unmaskedRenderer,
+    ].filter((v) => typeof v === 'string' && v.length > 0).join(' ');
+    return SOFTWARE_ADAPTER_PATTERN.test(fields);
+  };
   const isSoftwareRasterTimingOnlyError = (detail) => {
     const msg = typeof detail === 'string'
       ? detail
@@ -913,7 +925,7 @@ async function main() {
     if (!fallbackOnly) {
       chrome = await launchChromeSession({
         chromePath,
-        flags: [...WEBGPU_SWIFTSHADER_FLAGS],
+        flags: getGpuFlags('webgpu-auto'),
         width: 1280,
         height: 720,
       });
@@ -925,10 +937,27 @@ async function main() {
       const primary = await chrome.evaluateJson('window.__r3BrowserTest.runAll()');
       report.metadata.gpuInfo = primary.gpuInfo || null;
       report.metadata.throttling = detectEnvironmentThrottling(primary.gpuInfo || null);
+      const primaryIsSoftwareRaster = isSoftwareRasterAdapter(primary.gpuInfo);
+      const primaryChecks = Array.isArray(primary?.checks) ? primary.checks : [];
 
-      for (const c of primary.checks || []) {
+      check(
+        'r3/primary-run-ok-and-nonempty',
+        primary?.ok === true && primaryChecks.length > 0,
+        {
+          ok: primary?.ok ?? null,
+          checkCount: primaryChecks.length,
+          softwareRaster: primaryIsSoftwareRaster,
+        },
+      );
+
+      for (const c of primaryChecks) {
         const ms = typeof c.ms === 'number' ? c.ms : null;
-        if (!c.ok && c.name === 'r3-3/quality-presets-and-timing' && isSoftwareRasterTimingOnlyError(c.detail)) {
+        if (
+          primaryIsSoftwareRaster
+          && !c.ok
+          && c.name === 'r3-3/quality-presets-and-timing'
+          && isSoftwareRasterTimingOnlyError(c.detail)
+        ) {
           recordTelemetry(c.name, false, c.detail, ms);
         } else if (c.name === 'r3-2/dynamic-dimension-sweep-zero-cpu-rebuild') {
           check(c.name, isSweepHardCorrectnessOk(c), c.detail, ms);
@@ -1066,10 +1095,17 @@ async function main() {
         (u) => !u.startsWith(http.origin) && !u.startsWith('blob:' + http.origin) && !u.startsWith('data:') && !u.startsWith('about:'),
       );
       check('network/zero-external-requests', externalUrls.length === 0, externalUrls);
-      check('browser/zero-page-errors-primary', chrome.pageErrors.length === 0 && (primary.windowErrors || []).length === 0, {
-        cdp: chrome.pageErrors,
-        window: primary.windowErrors,
-      });
+      check(
+        'browser/zero-page-errors-primary',
+        chrome.pageErrors.length === 0
+          && chrome.serverErrors.length === 0
+          && (primary.windowErrors || []).length === 0,
+        {
+          cdp: chrome.pageErrors,
+          server: chrome.serverErrors,
+          window: primary.windowErrors,
+        },
+      );
       check('webgpu/zero-dawn-validation-errors', chrome.gpuValidationErrors.length === 0, {
         count: chrome.gpuValidationErrors.length,
         samples: chrome.gpuValidationErrors,
@@ -1093,8 +1129,19 @@ async function main() {
     const fallback = await chrome.evaluateJson('window.__r3BrowserTest.runFallbackSmoke()');
     const fallbackCdp = await chrome.evaluateJson('window.__r3CdpInstrumentation');
     report.fallbackRun = { result: fallback, cdpInstrumentation: fallbackCdp };
-    for (const c of fallback.checks || []) {
-      if (!c.ok && isSoftwareRasterTimingOnlyError(c.detail)) {
+    const fallbackIsSoftwareRaster = isSoftwareRasterAdapter(fallback.gpuInfo);
+    const fallbackChecks = Array.isArray(fallback?.checks) ? fallback.checks : [];
+    check(
+      'fallback/run-ok-and-nonempty',
+      fallback?.ok === true && fallbackChecks.length > 0,
+      {
+        ok: fallback?.ok ?? null,
+        checkCount: fallbackChecks.length,
+        softwareRaster: fallbackIsSoftwareRaster,
+      },
+    );
+    for (const c of fallbackChecks) {
+      if (fallbackIsSoftwareRaster && !c.ok && isSoftwareRasterTimingOnlyError(c.detail)) {
         recordTelemetry(`fallback/${c.name}`, false, c.detail);
       } else {
         check(`fallback/${c.name}`, c.ok, c.detail);
@@ -1108,16 +1155,24 @@ async function main() {
         fallbackCdp.webgl2Attributes.every((a) => a && a.alpha === false && a.preserveDrawingBuffer === false),
       { count: fallbackCdp.webgl2Attributes?.length ?? 0, webgl2: fallbackCdp.webgl2Attributes },
     );
-    check('fallback/zero-page-errors', chrome.pageErrors.length === 0 && (fallback.windowErrors || []).length === 0, {
-      cdp: chrome.pageErrors,
-      window: fallback.windowErrors,
-    });
+    check(
+      'fallback/zero-page-errors',
+      chrome.pageErrors.length === 0
+        && chrome.serverErrors.length === 0
+        && (fallback.windowErrors || []).length === 0,
+      {
+        cdp: chrome.pageErrors,
+        server: chrome.serverErrors,
+        window: fallback.windowErrors,
+      },
+    );
 
     const http404Requests = http.serverRequests.filter((r) => r.status === 404);
     report.http404Count = http404Requests.length;
-    check('network/zero-http-404', http404Requests.length === 0, {
+    check('network/zero-http-404', http404Requests.length === 0 && http.serverErrors.length === 0, {
       count: http404Requests.length,
       requests: http404Requests,
+      serverErrors: http.serverErrors,
     });
 
     await chrome.close();

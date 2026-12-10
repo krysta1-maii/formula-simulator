@@ -114,6 +114,7 @@ async function main() {
         && runtimeInfo.transport === 'shared'
         && runtimeInfo.probe?.canvas2dTextureUploads === 0
         && runtimeInfo.probe?.nonExemptCanvas2dContexts === 0
+        && runtimeInfo.probe?.oscilloscope2dFallbackContexts === 0
         && runtimeInfo.probe?.offscreen2dContexts === 0
         && runtimeInfo.probe?.canvas2dImageBitmaps === 0
         && runtimeInfo.hasSweepGlobal,
@@ -175,36 +176,74 @@ async function main() {
 
     const cancelCheck = await cdp.evaluate(`(async () => {
       const sweep = window.__FS01_SWEEP__.controller;
+      sweep.setXAxis('setup.torsionRateF');
+      sweep.setYAxis('setup.torsionRateR');
+      sweep.setXRange(1100, 1900);
+      sweep.setYRange(1300, 2100);
       sweep.setGridSize('32x32');
       sweep.setManeuver('benchmark6s');
       await new Promise((r) => setTimeout(r, 40));
 
-      document.getElementById('btnSweepStart')?.click();
+      const startBtn = document.getElementById('btnSweepStart');
+      if (!startBtn || startBtn.disabled) {
+        return { ok: false, reason: 'missing-or-disabled-start-button', status: sweep.status() };
+      }
+      startBtn.click();
 
+      let cancelBtn = null;
       const startDeadline = Date.now() + 15000;
       while (Date.now() < startDeadline) {
-        if (sweep.status() === 'running' && sweep.completedCells() > 0) break;
-        if (sweep.status() === 'completed' || sweep.status() === 'error') break;
-        await new Promise((r) => setTimeout(r, 15));
+        const st = sweep.status();
+        const btn = document.getElementById('btnSweepCancel');
+        if (st === 'running' && sweep.completedCells() > 0 && btn && !btn.disabled) {
+          cancelBtn = btn;
+          break;
+        }
+        if (st === 'completed' || st === 'error') break;
+        await new Promise((r) => setTimeout(r, 4));
       }
-      document.getElementById('btnSweepCancel')?.click();
+      if (!cancelBtn || sweep.status() !== 'running') {
+        return {
+          ok: false,
+          reason: 'failed-to-observe-running-before-cancel',
+          status: sweep.status(),
+          completedCells: sweep.completedCells(),
+          totalCells: sweep.totalCells(),
+        };
+      }
+      const completedAtCancel = sweep.completedCells();
+      cancelBtn.click();
 
       const endDeadline = Date.now() + 15000;
       while (Date.now() < endDeadline) {
         if (sweep.status() !== 'running') break;
-        await new Promise((r) => setTimeout(r, 30));
+        await new Promise((r) => setTimeout(r, 15));
+      }
+      if (sweep.status() === 'running') {
+        return {
+          ok: false,
+          reason: 'cancel-timeout',
+          status: sweep.status(),
+          completedAtCancel,
+          completedCells: sweep.completedCells(),
+          totalCells: sweep.totalCells(),
+        };
       }
       await new Promise((r) => setTimeout(r, 120));
       const completed = sweep.completedCells();
       const total = sweep.totalCells();
+      const startRestored = Boolean(document.getElementById('btnSweepStart'));
       return {
         ok: sweep.status() === 'cancelled'
           && sweep.errorMessage() === null
+          && startRestored
           && total === 1024
           && completed > 0
           && completed < total,
         status: sweep.status(),
         errorMessage: sweep.errorMessage(),
+        startRestored,
+        completedAtCancel,
         completedCells: completed,
         totalCells: total,
       };
@@ -223,6 +262,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, 40));
 
       sweep.getRenderer()?.resetPerfStats?.();
+      window.__FS01_R43_PROBE__?.clearLongTasks?.();
       const startedAt = performance.now();
       document.getElementById('btnSweepStart')?.click();
 
@@ -235,6 +275,8 @@ async function main() {
         await new Promise((r) => setTimeout(r, 20));
       }
       const totalSweepMs = performance.now() - startedAt;
+      const sweepProbe = window.__FS01_R43_PROBE__?.snapshot?.() ?? null;
+      const longTasks = Array.isArray(sweepProbe?.longTasks) ? sweepProbe.longTasks : null;
       const completedReq = window.__FS01_SWEEP__.getCompletedRequest();
       const completedRes = window.__FS01_SWEEP__.getCompletedResult();
       const perf = window.__FS01_SWEEP__.getPerfStats();
@@ -263,7 +305,11 @@ async function main() {
           && contractWorkloadOk
           && perf?.backend === 'webgl2'
           && (perf?.renderCount ?? 0) > 0
-          && nonBgPixels > 500,
+          && nonBgPixels > 500
+          && sweepProbe?.oscilloscope2dFallbackContexts === 0
+          && sweepProbe?.longTaskObserverSupported === true
+          && longTasks !== null
+          && longTasks.length === 0,
         status: sweep.status(),
         completedCells: sweep.completedCells(),
         totalCells: sweep.totalCells(),
@@ -272,11 +318,15 @@ async function main() {
         carpetCpuP95Ms: perf ? Number(perf.cpuMs.p95.toFixed(4)) : null,
         renderCount: perf?.renderCount ?? 0,
         nonBgPixels,
+        oscilloscope2dFallbackContexts: sweepProbe?.oscilloscope2dFallbackContexts ?? null,
+        longTaskObserverSupported: sweepProbe?.longTaskObserverSupported ?? null,
+        longTaskCount: longTasks ? longTasks.length : null,
+        longTasks,
       };
     })()`);
     report.sweep32x32 = sweep32;
     console.log(
-      `[telemetry] sweep 32x32 benchmark6s: wall=${sweep32.totalSweepMs}ms, carpet cpu p95=${sweep32.carpetCpuP95Ms}ms`,
+      `[telemetry] sweep 32x32 benchmark6s: wall=${sweep32.totalSweepMs}ms, carpet cpu p95=${sweep32.carpetCpuP95Ms}ms, longTasks=${sweep32.longTaskCount}`,
     );
     recordCheck('sweep/concurrent-32x32-endogenous-functional', sweep32.ok, sweep32);
 
@@ -302,6 +352,9 @@ async function main() {
       const deadline = Date.now() + 15000;
       while (Date.now() < deadline && store.physics.status() === 'solving') {
         await new Promise((r) => setTimeout(r, 25));
+      }
+      if (store.physics.status() === 'solving') {
+        throw new Error('applyCheck waitSolved timed out after 15000ms');
       }
       const curSetup = store.setupTabs.setup();
       const heaveFreqAfter = store.staticFeatures()?.frequencies?.heave ?? null;
@@ -402,12 +455,14 @@ async function main() {
           && badBlur.length === 0
           && probe?.canvas2dTextureUploads === 0
           && probe?.nonExemptCanvas2dContexts === 0
+          && probe?.oscilloscope2dFallbackContexts === 0
           && probe?.offscreen2dContexts === 0,
         modeBeforeEsc, modeAfterEsc, modeAfterC1, modeAfterC2, badBlur, probe,
       };
     })()`);
     recordCheck('ui/workspace-shortcuts-zero-backdrop-blur-and-zero-canvas2d', uiHygiene.ok, uiHygiene);
 
+    const allServerErrors = [...cdp.serverErrors, ...server.serverErrors];
     recordCheck(
       'runtime/zero-page-worker-log-network-errors',
       cdp.pageErrors.length === 0
@@ -416,7 +471,7 @@ async function main() {
         && cdp.logErrors.length === 0
         && cdp.networkErrors.length === 0
         && cdp.httpErrors.length === 0
-        && server.serverErrors.length === 0,
+        && allServerErrors.length === 0,
       {
         pageErrors: cdp.pageErrors,
         consoleErrors: cdp.consoleErrors,
@@ -424,7 +479,7 @@ async function main() {
         logErrors: cdp.logErrors,
         networkErrors: cdp.networkErrors,
         httpErrors: cdp.httpErrors,
-        serverErrors: server.serverErrors,
+        serverErrors: allServerErrors,
       },
     );
 
@@ -435,7 +490,7 @@ async function main() {
     report.logErrors = cdp.logErrors;
     report.networkErrors = cdp.networkErrors;
     report.httpErrors = cdp.httpErrors;
-    report.serverErrors = server.serverErrors;
+    report.serverErrors = allServerErrors;
     report.ok = checks.every((c) => c.ok);
   } finally {
     watchdog.cancel();

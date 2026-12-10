@@ -453,13 +453,13 @@ export class PhysicsWorkerClient implements PhysicsBackend {
         if (message.type === 'disposed') {
           this.onRequestResponse(message);
         } else if (message.type === 'error') {
-          this.onError(message.payload);
+          this.onError(message);
         }
         return;
       }
       switch (message.type) {
         case 'error':
-          this.onError(message.payload);
+          this.onError(message);
           break;
         case 'episodeProgress':
           this.onEpisodeProgress(message.payload);
@@ -485,16 +485,37 @@ export class PhysicsWorkerClient implements PhysicsBackend {
     }
   }
 
-  private onError(value: unknown): void {
-    const data = validateProtocolError(value);
-    const error = asProtocolException(data, 'E_INTERNAL');
-    const pending = data.requestId ? this.pending.get(data.requestId) : undefined;
-    if (pending) this.rejectPending(pending, error, true);
-    if (!pending) {
-      const timedOut = data.requestId ? this.timedOutRequestIds.delete(data.requestId) : false;
-      if (!error.fatal && (timedOut || this.disposing)) return;
+  private onError(message: WorkerResponse): void {
+    let resolvedRequestId: string | null = message.requestId;
+    let error: ProtocolException;
+    try {
+      const data = validateProtocolError(message.payload);
+      resolvedRequestId = data.requestId ?? message.requestId;
+      error = asProtocolException(data, 'E_INTERNAL', {
+        sessionId: this.sessionId,
+        requestId: resolvedRequestId,
+      });
+    } catch (validationError) {
+      const base = asProtocolException(validationError, 'E_BAD_MESSAGE', {
+        sessionId: this.sessionId,
+        requestId: resolvedRequestId,
+      });
+      error = resolvedRequestId === null
+        ? new ProtocolException(base.code, base.message, {
+            sessionId: this.sessionId,
+            requestId: null,
+            fatal: true,
+            details: base.details,
+            cause: validationError,
+          })
+        : base;
     }
-    if (error.fatal || !pending) this.fault(error);
+    const pending = resolvedRequestId ? this.pending.get(resolvedRequestId) : undefined;
+    if (pending) this.rejectPending(pending, error, true);
+    if (!pending && resolvedRequestId) {
+      this.timedOutRequestIds.delete(resolvedRequestId);
+    }
+    if (error.fatal) this.fault(error);
   }
 
   private onEpisodeProgress(value: unknown): void {

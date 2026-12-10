@@ -15,6 +15,13 @@ import {
 } from '../../domain/workstation';
 import { jumpToParameterPath } from './param-metadata';
 import { resolveViolationJumpTargets, type ViolationJumpTarget } from './viewport-labels';
+import { observeCanvasResize } from '../hooks/canvas-resize';
+
+interface ResizableOscilloscopeStackBridge {
+  readonly resizeLane?: (laneId: string, width: number, height: number, dpr?: number) => void;
+  readonly resizeFrictionCanvas?: (width: number, height: number, dpr?: number) => void;
+  readonly resizeGgCanvas?: (width: number, height: number, dpr?: number) => void;
+}
 
 const MULTI_LANE_MAX_LANES = 6 as const;
 const LANE_DEFAULT_PAD_LEFT = 44;
@@ -117,8 +124,15 @@ function LanePlotView(props: LanePlotViewProps) {
 
   onMount(() => {
     if (!canvasRef) return;
-    const dispose = osc.mountLaneCanvas(props.laneId, canvasRef, { attachInteraction: true });
-    onCleanup(dispose);
+    const disposeMount = osc.mountLaneCanvas(props.laneId, canvasRef, { attachInteraction: true });
+    const resizable = osc as unknown as ResizableOscilloscopeStackBridge;
+    const disposeResize = observeCanvasResize(canvasRef, ({ width, height, dpr }) => {
+      resizable.resizeLane?.(props.laneId, width, height, dpr);
+    });
+    onCleanup(() => {
+      disposeResize();
+      disposeMount();
+    });
   });
 
   const channelGroup = (): OscilloscopeChannelGroupId => props.lane()?.channelGroup ?? 'loads';
@@ -196,8 +210,15 @@ function FrictionCanvasHost() {
 
   onMount(() => {
     if (!canvasRef) return;
-    const dispose = osc.mountFrictionCanvas(canvasRef);
-    onCleanup(dispose);
+    const disposeMount = osc.mountFrictionCanvas(canvasRef);
+    const resizable = osc as unknown as ResizableOscilloscopeStackBridge;
+    const disposeResize = observeCanvasResize(canvasRef, ({ width, height, dpr }) => {
+      resizable.resizeFrictionCanvas?.(width, height, dpr);
+    });
+    onCleanup(() => {
+      disposeResize();
+      disposeMount();
+    });
   });
 
   return <canvas ref={canvasRef} id="oscFrictionCanvas" class="ss-canvas" />;
@@ -209,8 +230,15 @@ function GgCanvasHost() {
 
   onMount(() => {
     if (!canvasRef) return;
-    const dispose = osc.mountGgCanvas(canvasRef);
-    onCleanup(dispose);
+    const disposeMount = osc.mountGgCanvas(canvasRef);
+    const resizable = osc as unknown as ResizableOscilloscopeStackBridge;
+    const disposeResize = observeCanvasResize(canvasRef, ({ width, height, dpr }) => {
+      resizable.resizeGgCanvas?.(width, height, dpr);
+    });
+    onCleanup(() => {
+      disposeResize();
+      disposeMount();
+    });
   });
 
   return <canvas ref={canvasRef} id="oscGgCanvas" class="ss-canvas" />;

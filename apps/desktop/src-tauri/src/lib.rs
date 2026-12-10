@@ -8,6 +8,7 @@ use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
+use tauri::webview::PageLoadEvent;
 use tauri::{AppHandle, State, WindowEvent};
 
 use crate::episode_host::EpisodeHostState;
@@ -179,12 +180,20 @@ pub fn run_with_start_time(started_at: Instant) {
 
     let sweep_for_events = Arc::clone(&sweep_state);
     let episode_for_events = Arc::clone(&episode_state);
+    let sweep_for_page_load = Arc::clone(&sweep_state);
+    let episode_for_page_load = Arc::clone(&episode_state);
 
     tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(sweep_state)
         .manage(episode_state)
         .manage(metrics)
+        .on_page_load(move |webview, payload| {
+            if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started) {
+                sweep_for_page_load.cancel_all();
+                episode_for_page_load.reset_session();
+            }
+        })
         .on_window_event(move |window, event| match event {
             WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
                 if window.label() == "main" =>

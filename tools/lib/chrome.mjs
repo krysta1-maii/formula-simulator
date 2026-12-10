@@ -50,11 +50,12 @@ export function findChrome() {
   return CANDIDATES.find((candidate) => existsSync(candidate)) || null;
 }
 
-export function requiredChrome() {
+export function requiredChrome(argv = process.argv) {
   return process.env.FS_REQUIRE_CHROME === '1'
     || process.env.FS_REQUIRE_CHROME === 'true'
     || process.env.CI === '1'
-    || process.env.CI === 'true';
+    || process.env.CI === 'true'
+    || (Array.isArray(argv) && argv.includes('--require-chrome'));
 }
 
 export function isHwGpuEnabled() {
@@ -75,7 +76,7 @@ export function getGpuFlags(mode = 'webgpu-auto') {
 export function browserGate(label, { required = requiredChrome() } = {}) {
   const explicitSkip = process.env.FS_SKIP_BROWSER === '1' || process.env.FS_SKIP_BROWSER === 'true';
   if (explicitSkip && required) {
-    console.error('FAIL ' + label + ': FS_SKIP_BROWSER=1 conflicts with FS_REQUIRE_CHROME=1');
+    console.error('FAIL ' + label + ': FS_SKIP_BROWSER=1 conflicts with --require-chrome / FS_REQUIRE_CHROME=1');
     process.exit(1);
   }
   if (explicitSkip) {

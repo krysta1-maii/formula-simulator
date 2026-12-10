@@ -193,6 +193,8 @@ export async function launchCdpSession({
     const networkErrors = [];
     const networkFailures = [];
     const httpErrors = [];
+    const serverErrors = [];
+    const eventErrors = [];
     const requestUrls = [];
     const externalRequests = [];
     const requestUrlById = new Map();
@@ -235,7 +237,14 @@ export async function launchCdpSession({
       }
 
       if (onEvent) {
-        try { onEvent(msg); } catch {}
+        try {
+          onEvent(msg);
+        } catch (error) {
+          const errMsg = `CDP onEvent error (${msg.method || 'unknown'}): ${error?.message || String(error)}`;
+          console.error(errMsg);
+          eventErrors.push(errMsg);
+          pageErrors.push(errMsg);
+        }
       }
 
       const isWorker = Boolean(msg.sessionId);
@@ -264,7 +273,11 @@ export async function launchCdpSession({
         networkFailures.push({ url: failedUrl, type, errorText });
       } else if (msg.method === 'Network.responseReceived' && (msg.params?.response?.status ?? 0) >= 400) {
         const r = msg.params.response;
-        httpErrors.push(`${r.status} ${r.url}`);
+        const entry = `${r.status} ${r.url}`;
+        httpErrors.push(entry);
+        if (r.status >= 500) {
+          serverErrors.push(entry);
+        }
       } else if (msg.method === 'Runtime.exceptionThrown') {
         const d = msg.params?.exceptionDetails;
         const txt = mergeConsoleIntoPageErrors
@@ -378,6 +391,8 @@ export async function launchCdpSession({
       networkErrors,
       networkFailures,
       httpErrors,
+      serverErrors,
+      eventErrors,
       requestUrls,
       networkRequests: requestUrls,
       externalRequests,
@@ -402,28 +417,59 @@ export function buildCanvas2dUploadProbeScript({
   const longTaskFields = trackLongTasks
     ? `
     longTasks: [],
-    clearLongTasks() { this.longTasks.length = 0; },`
+    longTaskObserverSupported: false,
+    longTaskObserverError: null,
+    clearLongTasks() {
+      drainLongTasks(false);
+      this.longTasks.length = 0;
+    },`
     : '';
+
+  const longTaskSnapshotFields = trackLongTasks
+    ? `
+        longTasks: this.longTasks.slice(),
+        longTaskCount: this.longTasks.length,
+        longTaskObserverSupported: this.longTaskObserverSupported,
+        longTaskObserverError: this.longTaskObserverError,`
+    : '';
+
+  const longTaskSetup = trackLongTasks
+    ? `
+  let longTaskObs = null;
+  const recordLongTaskEntry = (entry) => {
+    if (entry && entry.duration > 50) {
+      probe.longTasks.push({
+        startTime: Number(entry.startTime.toFixed(2)),
+        duration: Number(entry.duration.toFixed(2)),
+      });
+    }
+  };
+  const drainLongTasks = (record) => {
+    if (!longTaskObs || typeof longTaskObs.takeRecords !== 'function') return;
+    for (const entry of longTaskObs.takeRecords()) {
+      if (record) recordLongTaskEntry(entry);
+    }
+  };`
+    : `
+  const drainLongTasks = () => {};`;
 
   const longTaskObserver = trackLongTasks
     ? `
   try {
-    const obs = new PerformanceObserver((list) => {
+    longTaskObs = new PerformanceObserver((list) => {
       for (const entry of list.getEntries()) {
-        if (entry.duration > 50) {
-          probe.longTasks.push({
-            startTime: Number(entry.startTime.toFixed(2)),
-            duration: Number(entry.duration.toFixed(2)),
-          });
-        }
+        recordLongTaskEntry(entry);
       }
     });
-    obs.observe({ entryTypes: ['longtask'] });
-  } catch {
+    longTaskObs.observe({ entryTypes: ['longtask'] });
+    probe.longTaskObserverSupported = true;
+  } catch (error) {
+    probe.longTaskObserverSupported = false;
+    probe.longTaskObserverError = String(error?.message || error);
   }`
     : '';
 
-  return `(() => {
+  return `(() => {${longTaskSetup}
   const probe = {
     canvas2dContexts: 0,
     oscilloscope2dFallbackContexts: 0,
@@ -434,6 +480,7 @@ export function buildCanvas2dUploadProbeScript({
     sources: [],
     nonExempt2dStacks: [],${longTaskFields}
     snapshot() {
+      drainLongTasks(true);
       return {
         canvas2dContexts: this.canvas2dContexts,
         oscilloscope2dFallbackContexts: this.oscilloscope2dFallbackContexts,
@@ -442,7 +489,7 @@ export function buildCanvas2dUploadProbeScript({
         canvas2dImageBitmaps: this.canvas2dImageBitmaps,
         canvas2dTextureUploads: this.canvas2dTextureUploads,
         sources: this.sources.slice(0, 10),
-        nonExempt2dStacks: this.nonExempt2dStacks.slice(0, 5),
+        nonExempt2dStacks: this.nonExempt2dStacks.slice(0, 5),${longTaskSnapshotFields}
       };
     },
   };

@@ -615,6 +615,14 @@ export class MultiLaneOscilloscope {
           }
         }
         this.syncCompanionRenderersToCursor();
+        if (!this.renderingAll) {
+          if (this.frictionCirclesRenderer && !this.frictionCirclesRenderer.disposed) {
+            this.frictionCirclesRenderer.render();
+          }
+          if (this.ggDiagramRenderer && !this.ggDiagramRenderer.disposed) {
+            this.ggDiagramRenderer.render();
+          }
+        }
         this.onCursorChangeCb?.(sampleIndex, timeSec, source);
         this.emitMultiTrackCursorReadout(source);
       },
@@ -2701,6 +2709,16 @@ export class MultiLaneOscilloscope {
     lane?.renderer?.resize(width, height, dpr);
   }
 
+  resizeFrictionCircles(width: number, height: number, dpr = 1): void {
+    if (this._disposed) return;
+    this.frictionCirclesRenderer?.resize(width, height, dpr);
+  }
+
+  resizeGgDiagram(width: number, height: number, dpr = 1): void {
+    if (this._disposed) return;
+    this.ggDiagramRenderer?.resize(width, height, dpr);
+  }
+
   resizeAll(width: number, totalHeight: number, dpr = 1): void {
     if (this.lanes.length === 0) return;
     let totalWeight = 0;
@@ -2721,6 +2739,12 @@ export class MultiLaneOscilloscope {
         if (!lane.renderer) continue;
         lane.renderer.applySynchronizedViewport(this.sharedViewport, false);
         lane.renderer.render();
+      }
+      if (this.frictionCirclesRenderer && !this.frictionCirclesRenderer.disposed) {
+        this.frictionCirclesRenderer.render();
+      }
+      if (this.ggDiagramRenderer && !this.ggDiagramRenderer.disposed) {
+        this.ggDiagramRenderer.render();
       }
     } finally {
       this.syncingViewport = false;

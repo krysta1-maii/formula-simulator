@@ -4,7 +4,7 @@ import {
   compileTrackGeometrySnapshot,
   encodeEpisodeBundle,
 } from '../src/episode-bundle';
-import { ProtocolException } from '../src/errors';
+import { ProtocolException, asProtocolException } from '../src/errors';
 import {
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
@@ -362,5 +362,118 @@ describe('PhysicsWorkerClient v6 RPC protocol', () => {
 
     const err = new ProtocolException('E_INFEASIBLE', 'Constraint violated');
     expect(err.fatal).toBe(false);
+  });
+
+  it('backfills null sessionId and requestId in asProtocolException without overriding existing ids', () => {
+    const bare = new ProtocolException('E_BAD_CONFIG', 'bad config');
+    const backfilled = asProtocolException(bare, 'E_INTERNAL', {
+      sessionId: 'sess-a',
+      requestId: 'req-a',
+    });
+    expect(backfilled).toBeInstanceOf(ProtocolException);
+    expect(backfilled).not.toBe(bare);
+    expect(backfilled.code).toBe('E_BAD_CONFIG');
+    expect(backfilled.fatal).toBe(false);
+    expect(backfilled.sessionId).toBe('sess-a');
+    expect(backfilled.requestId).toBe('req-a');
+
+    const alreadyPopulated = new ProtocolException('E_BAD_CONFIG', 'populated', {
+      sessionId: 'orig-sess',
+      requestId: 'orig-req',
+    });
+    const unchanged = asProtocolException(alreadyPopulated, 'E_INTERNAL', {
+      sessionId: 'other-sess',
+      requestId: 'other-req',
+    });
+    expect(unchanged).toBe(alreadyPopulated);
+    expect(unchanged.sessionId).toBe('orig-sess');
+    expect(unchanged.requestId).toBe('orig-req');
+
+    const plainBackfilled = asProtocolException(
+      {
+        code: 'E_INFEASIBLE',
+        sessionId: null,
+        requestId: null,
+        fatal: false,
+        message: 'infeasible',
+        details: null,
+      },
+      'E_INTERNAL',
+      { sessionId: 'sess-b', requestId: 'req-b' },
+    );
+    expect(plainBackfilled.code).toBe('E_INFEASIBLE');
+    expect(plainBackfilled.fatal).toBe(false);
+    expect(plainBackfilled.sessionId).toBe('sess-b');
+    expect(plainBackfilled.requestId).toBe('req-b');
+  });
+
+  it('routes non-fatal worker errors via envelope requestId fallback without killing the worker', async () => {
+    const { worker, client } = await initialized();
+    worker.holdTypes.add('selfTests');
+
+    const p1 = client.runSelfTests(makePhysicsInput());
+    const req1 = worker.requests.at(-1)!;
+    worker.emit('error', req1.requestId, {
+      code: 'E_BAD_CONFIG',
+      sessionId: null,
+      requestId: null,
+      fatal: false,
+      message: 'non-fatal config error',
+      details: null,
+    });
+
+    await expect(p1).rejects.toMatchObject({
+      code: 'E_BAD_CONFIG',
+      fatal: false,
+      sessionId: 'session-1',
+      requestId: req1.requestId,
+    });
+    expect(client.isReady).toBe(true);
+    expect(worker.terminated).toBe(false);
+
+    const p2 = client.runSelfTests(makePhysicsInput());
+    const req2 = worker.requests.at(-1)!;
+    worker.emit('error', req2.requestId, { malformed: true });
+    await expect(p2).rejects.toMatchObject({
+      code: 'E_BAD_MESSAGE',
+      fatal: false,
+      requestId: req2.requestId,
+    });
+    expect(client.isReady).toBe(true);
+    expect(worker.terminated).toBe(false);
+
+    worker.emit('error', 'unknown-req-id', {
+      code: 'E_CANCELLED',
+      sessionId: 'session-1',
+      requestId: 'unknown-req-id',
+      fatal: false,
+      message: 'late cancellation',
+      details: null,
+    });
+    expect(client.isReady).toBe(true);
+    expect(worker.terminated).toBe(false);
+
+    worker.holdTypes.delete('selfTests');
+    const report = await client.runSelfTests(makePhysicsInput());
+    expect(report.allPass).toBe(true);
+
+    worker.holdTypes.add('selfTests');
+    const p3 = client.runSelfTests(makePhysicsInput());
+    const req3 = worker.requests.at(-1)!;
+    worker.emit('error', req3.requestId, {
+      code: 'E_NUMERICS',
+      sessionId: null,
+      requestId: null,
+      fatal: true,
+      message: 'fatal numerics failure',
+      details: null,
+    });
+    await expect(p3).rejects.toMatchObject({
+      code: 'E_NUMERICS',
+      fatal: true,
+      requestId: req3.requestId,
+    });
+    expect(client.isReady).toBe(false);
+    expect(worker.terminated).toBe(true);
   });
 });

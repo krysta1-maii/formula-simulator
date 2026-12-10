@@ -61,12 +61,17 @@ import type {
   RendererInitOptions,
 } from '@fs01/renderer';
 import {
+  applyRoadOnlyModalHammerPulse,
   createCameraMachine,
+  createDefaultExcitationCurve,
+  createNeutralExcitationCurve,
   createPhysicsMachine,
   createPlaybackMachine,
   createSceneOverlaysStore,
   EXCITATION_ENVELOPE_LIMITS,
   clonePhysicsInput,
+  getExcitationTargetYRange,
+  switchExcitationDomain,
   type CameraExecutorPort,
   type SynchronousFeasibilityEvaluator,
   type SynchronousInputHashEvaluator,
@@ -266,101 +271,6 @@ function makeDefaultGraphicsTelemetry(settings: GraphicsSettingsV1): GraphicsTel
   };
 }
 
-function getTargetYRange(target: CurveTargetRef): readonly [number, number] {
-  switch (target.dimension) {
-    case 'road':
-      return EXCITATION_ENVELOPE_LIMITS.roadMm;
-    case 'grip':
-      return EXCITATION_ENVELOPE_LIMITS.gripScale;
-    case 'aero':
-      return target.channel === 'clScale'
-        ? EXCITATION_ENVELOPE_LIMITS.clScale
-        : EXCITATION_ENVELOPE_LIMITS.copDeltaPct;
-    case 'driver':
-      if (target.channel === 'steerDeg') return EXCITATION_ENVELOPE_LIMITS.steerDeg;
-      if (target.channel === 'throttle') return EXCITATION_ENVELOPE_LIMITS.throttle;
-      return EXCITATION_ENVELOPE_LIMITS.brake;
-  }
-}
-
-function defaultCurveForDimension(dimension: ExcitationDimensionId, span: number): PiecewiseCurveV1 {
-  const s = Math.max(EXCITATION_ENVELOPE_LIMITS.minSpan, span);
-  switch (dimension) {
-    case 'road':
-      return {
-        keyframes: [
-          { x: 0, y: 0 },
-          { x: s * 0.2, y: 0 },
-          { x: s * 0.4, y: 0 },
-          { x: s, y: 0 },
-        ],
-        segments: [
-          { kind: 'linear' },
-          { kind: 'bump', amplitude: 25 },
-          { kind: 'linear' },
-        ],
-        clampOutside: true,
-      };
-    case 'grip':
-      return {
-        keyframes: [
-          { x: 0, y: 1.0 },
-          { x: s * 0.25, y: 1.0 },
-          { x: s * 0.35, y: 0.45 },
-          { x: s * 0.75, y: 0.45 },
-          { x: s * 0.85, y: 1.0 },
-          { x: s, y: 1.0 },
-        ],
-        segments: [
-          { kind: 'linear' },
-          { kind: 'smooth' },
-          { kind: 'linear' },
-          { kind: 'smooth' },
-          { kind: 'linear' },
-        ],
-        clampOutside: true,
-      };
-    case 'aero':
-      return {
-        keyframes: [
-          { x: 0, y: 1.0 },
-          { x: s * 0.2, y: 1.0 },
-          { x: s * 0.3, y: 0.82 },
-          { x: s * 0.7, y: 0.82 },
-          { x: s * 0.8, y: 1.0 },
-          { x: s, y: 1.0 },
-        ],
-        segments: [
-          { kind: 'linear' },
-          { kind: 'smooth' },
-          { kind: 'linear' },
-          { kind: 'smooth' },
-          { kind: 'linear' },
-        ],
-        clampOutside: true,
-      };
-    case 'driver':
-      return {
-        keyframes: [
-          { x: 0, y: 0 },
-          { x: s * 0.2, y: 0 },
-          { x: s * 0.35, y: 4.5 },
-          { x: s * 0.75, y: 4.5 },
-          { x: s * 0.9, y: 0 },
-          { x: s, y: 0 },
-        ],
-        segments: [
-          { kind: 'linear' },
-          { kind: 'smooth' },
-          { kind: 'linear' },
-          { kind: 'smooth' },
-          { kind: 'linear' },
-        ],
-        clampOutside: true,
-      };
-  }
-}
-
 function adaptCursorReadout(ro: OscChannelCursorReadout | null): ChannelCursorReadout | null {
   if (!ro) return null;
   return {
@@ -515,7 +425,7 @@ function adaptCarpetPlotRenderer(canvas: HTMLCanvasElement): CarpetRendererPort 
 }
 
 function defaultCurveLimitsFor(target: CurveTargetRef, span: number): CurveEditLimits {
-  const [minY, maxY] = getTargetYRange(target);
+  const [minY, maxY] = getExcitationTargetYRange(target);
   return {
     minX: 0,
     maxX: Math.max(EXCITATION_ENVELOPE_LIMITS.minSpan, span),
@@ -806,6 +716,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   let appReadyMs: number | null = null;
   let firstEpisodeReady = false;
   let viewportMountStarted = false;
+  let viewportBootError: string | null = null;
   let bootPromise: Promise<BackendReady> | null = null;
   let bootFallbackEligible = persisted.sources.physicsInput === 'storage';
   let lastFeasibleInput: PhysicsInputV1 = createDefaultPhysicsInputV1();
@@ -849,7 +760,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       }
     }
     syncBootGlobal();
-    if (options.attachGlobals && typeof window !== 'undefined' && typeof CustomEvent === 'function') {
+    if (
+      options.attachGlobals
+      && typeof window !== 'undefined'
+      && typeof window.dispatchEvent === 'function'
+      && typeof CustomEvent === 'function'
+    ) {
       window.dispatchEvent(new CustomEvent(milestone, { detail: getBootMilestonesSnapshot() }));
     }
     const snap = getBootMilestonesSnapshot();
@@ -1658,10 +1574,16 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     setDomain(domain: ExcitationDomain): void {
       if (physicsMachine.sourceKind() === 'imported-file') return;
-      const cur = ensureEditableExcitation();
-      cur.domain = domain;
-      cur.span = domain === 'distance_x' ? Math.max(cur.span, 40) : Math.min(cur.span, 10);
-      physicsMachine.patchExcitation(cur);
+      const existing = physicsMachine.excitation();
+      if (!existing) {
+        if (domain === 'time_t') return;
+        physicsMachine.patchExcitation(createEmptyExcitationFunctions('distance_x', 100));
+        return;
+      }
+      if (existing.domain === domain) return;
+      physicsMachine.patchExcitation(
+        switchExcitationDomain(existing, domain, physicsMachine.boundary().speedKph),
+      );
     },
 
     setSpan(span: number): void {
@@ -1678,18 +1600,25 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (physicsMachine.sourceKind() !== 'imported-file') {
         const cur = ensureEditableExcitation();
         if (dimension === 'road' && !cur.road) {
-          const c = defaultCurveForDimension('road', cur.span);
+          const c = createDefaultExcitationCurve({ dimension: 'road', corner: 0 }, cur.span);
           cur.road = { dispatchMode: 'all', corners: [c, clonePiecewiseCurve(c), clonePiecewiseCurve(c), clonePiecewiseCurve(c)] };
           physicsMachine.patchExcitation(cur);
         } else if (dimension === 'grip' && !cur.grip) {
-          const c = defaultCurveForDimension('grip', cur.span);
+          const c = createDefaultExcitationCurve({ dimension: 'grip', corner: 0 }, cur.span);
           cur.grip = { dispatchMode: 'all', corners: [c, clonePiecewiseCurve(c), clonePiecewiseCurve(c), clonePiecewiseCurve(c)] };
           physicsMachine.patchExcitation(cur);
         } else if (dimension === 'aero' && !cur.aero) {
-          cur.aero = { clScale: defaultCurveForDimension('aero', cur.span), copDeltaPct: null };
+          cur.aero = {
+            clScale: createDefaultExcitationCurve({ dimension: 'aero', channel: 'clScale' }, cur.span),
+            copDeltaPct: null,
+          };
           physicsMachine.patchExcitation(cur);
         } else if (dimension === 'driver' && !cur.driver) {
-          cur.driver = { steerDeg: defaultCurveForDimension('driver', cur.span), throttle: null, brake: null };
+          cur.driver = {
+            steerDeg: createDefaultExcitationCurve({ dimension: 'driver', channel: 'steerDeg' }, cur.span),
+            throttle: null,
+            brake: null,
+          };
           physicsMachine.patchExcitation(cur);
         }
       }
@@ -1781,7 +1710,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     addKeyframe(target: CurveTargetRef, x: number, y: number): void {
       if (physicsMachine.sourceKind() === 'imported-file') return;
       const base = ensureEditableExcitation();
-      const existing = getCurveFromExcitation(base, target) ?? defaultCurveForDimension(target.dimension, base.span);
+      const existing = getCurveFromExcitation(base, target) ?? createNeutralExcitationCurve(target, base.span);
       const updated = addCurveKeyframe(existing, x, y, defaultCurveLimitsFor(target, base.span));
       physicsMachine.patchExcitation(setCurveInExcitation(base, target, updated));
     },
@@ -1815,25 +1744,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
     applyModalHammerPulse(axis: 'heave' | 'roll' | 'pitch' = 'heave', amplitudeMm = 20): void {
       if (physicsMachine.sourceKind() === 'imported-file') return;
-      const base = createEmptyExcitationFunctions('time_t', 0.6);
-      const pos: PiecewiseCurveV1 = {
-        keyframes: [{ x: 0.05, y: 0 }, { x: 0.15, y: 0 }],
-        segments: [{ kind: 'bump', amplitude: amplitudeMm }],
-        clampOutside: false,
-      };
-      const neg: PiecewiseCurveV1 = {
-        keyframes: [{ x: 0.05, y: 0 }, { x: 0.15, y: 0 }],
-        segments: [{ kind: 'bump', amplitude: -amplitudeMm }],
-        clampOutside: false,
-      };
-      if (axis === 'heave') {
-        base.road = { dispatchMode: 'all', corners: [pos, clonePiecewiseCurve(pos), clonePiecewiseCurve(pos), clonePiecewiseCurve(pos)] };
-      } else if (axis === 'roll') {
-        base.road = { dispatchMode: 'antiPhase', corners: [pos, neg, clonePiecewiseCurve(pos), clonePiecewiseCurve(neg)] };
-      } else {
-        base.road = { dispatchMode: 'independent', corners: [pos, clonePiecewiseCurve(pos), neg, clonePiecewiseCurve(neg)] };
-      }
-      physicsMachine.patchExcitation(base, { resetCursor: true, autoPlay: true });
+      const next = applyRoadOnlyModalHammerPulse(physicsMachine.excitation(), axis, amplitudeMm);
+      physicsMachine.patchExcitation(next, { resetCursor: true, autoPlay: true });
     },
 
     clearExcitation(): void {
@@ -1993,6 +1905,21 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         ggRenderer = null;
         setGgSnapshot(null);
       };
+    },
+
+    resizeLane(laneId: string, width: number, height: number, dpr?: number): void {
+      oscilloscope.resizeLane(laneId, width, height, dpr);
+      oscilloscope.getLaneRenderer(laneId)?.render();
+    },
+
+    resizeFrictionCanvas(width: number, height: number, dpr?: number): void {
+      oscilloscope.resizeFrictionCircles(width, height, dpr);
+      frictionRenderer?.render();
+    },
+
+    resizeGgCanvas(width: number, height: number, dpr?: number): void {
+      oscilloscope.resizeGgDiagram(width, height, dpr);
+      ggRenderer?.render();
     },
 
     setBottomWidgetMode(mode: OscilloscopeBottomWidgetMode): void {
@@ -2157,6 +2084,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       renderer = null;
     }
     viewportContainer = null;
+    viewportMountStarted = false;
+    viewportBootError = null;
     activeGeometryTrackId = null;
     activeGeometryEpoch = -1;
     setViewportMounted(false);
@@ -2201,16 +2130,30 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       };
 
       let engine: RendererEngine;
-      if (options.rendererFactory) {
-        engine = await options.rendererFactory(initOpts);
-      } else {
-        const mod = await import('@fs01/renderer');
-        engine = await mod.createRendererEngine(initOpts);
+      try {
+        if (options.rendererFactory) {
+          engine = await options.rendererFactory(initOpts);
+        } else {
+          const mod = await import('@fs01/renderer');
+          engine = await mod.createRendererEngine(initOpts);
+        }
+      } catch (error) {
+        if (!disposed && viewportMountGen === myGen && viewportContainer === container) {
+          const message = error instanceof Error ? error.message : String(error);
+          viewportMountStarted = false;
+          viewportContainer = null;
+          viewportBootError = message;
+          setViewportMounted(false);
+          setBootError(message);
+          syncBootGlobal();
+        }
+        return;
       }
       if (disposed || viewportMountGen !== myGen || viewportContainer !== container) {
         engine.dispose();
         return;
       }
+      viewportBootError = null;
 
       renderer = engine;
       setActiveBackend(engine.getActiveBackend());
@@ -2482,9 +2425,25 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
             throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during boot');
           }
         }
+        if (physicsMachine.status() === 'error') {
+          throw new ProtocolException(
+            'E_INTERNAL',
+            physicsMachine.failureReason() ?? 'Initial episode solve failed',
+          );
+        }
+        const isLegalInfeasibleSuspend =
+          physicsMachine.suspended() && !physicsMachine.feasibilityReport().feasible;
+        if (physicsMachine.bundle() === null && !isLegalInfeasibleSuspend) {
+          throw new ProtocolException(
+            'E_CANCELLED',
+            physicsMachine.failureReason() ?? 'Initial episode solve did not produce a ready bundle',
+          );
+        }
         firstEpisodeReady = true;
         maybeFireAppReady();
-        setBootError(null);
+        if (viewportBootError === null) {
+          setBootError(null);
+        }
         return {
           protocolVersion: PROTOCOL_VERSION,
           sessionId: 'workstation-main',
@@ -2705,6 +2664,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       }),
       resetPerfStats: () => {
         frictionRenderer?.resetPerfStats();
+        ggRenderer?.resetPerfStats();
       },
       getActiveSeries: () => {
         const bundle = physicsMachine.bundle();

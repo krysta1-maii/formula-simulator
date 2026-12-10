@@ -1,6 +1,7 @@
 export const OSCILLOSCOPE_PACKAGE_VERSION = '0.12.0' as const;
 
 export * from './perf';
+export * from './canvasViewport';
 export * from './series';
 export * from './summary';
 export * from './waveform';

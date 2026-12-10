@@ -31,6 +31,8 @@ export async function launchBrowser({
   height = 900,
   timeoutMs = 90000,
   readyExpression = 'Boolean(window.FSApp && window.FSApp.ready)',
+  enableLog = true,
+  autoAttachWorkers = true,
 } = {}) {
   if (!chromePath) throw new BrowserEnvError('no Chrome/Chromium path');
   let pageUrl = explicitUrl || null;
@@ -66,10 +68,10 @@ export async function launchBrowser({
       timeoutMessage: 'FAIL browser environment: timed out after ' + timeoutMs + ' ms',
       enablePage: true,
       enableRuntime: true,
-      enableLog: false,
+      enableLog,
       enableNetwork: true,
       bringToFront: true,
-      autoAttachWorkers: false,
+      autoAttachWorkers,
       mergeConsoleIntoPageErrors: true,
       errorClass: BrowserEnvError,
     });
@@ -92,6 +94,13 @@ export async function launchBrowser({
       evaluate: session.evaluate,
       evaluateJson: session.evaluateJson,
       pageErrors: session.pageErrors,
+      consoleErrors: session.consoleErrors,
+      workerErrors: session.workerErrors,
+      logErrors: session.logErrors,
+      networkErrors: session.networkErrors,
+      httpErrors: session.httpErrors,
+      serverErrors: session.serverErrors,
+      eventErrors: session.eventErrors,
       networkRequests: session.networkRequests,
       close: session.close,
       port: session.port,

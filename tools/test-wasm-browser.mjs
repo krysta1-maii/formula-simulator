@@ -55,6 +55,10 @@ async function waitForFixture() {
   throw new Error('browser fixture did not become ready');
 }
 
+function isFiniteNumber(value) {
+  return typeof value === 'number' && Number.isFinite(value);
+}
+
 function metricMap(result) {
   return Object.fromEntries(result.metrics.map((entry) => [entry.name, entry.value]));
 }
@@ -147,6 +151,7 @@ async function main(chromePath) {
   await mkdir(resolve(SITE_ROOT, 'wasm'), { recursive: true });
   await copyFile(WASM_PATH, resolve(SITE_ROOT, 'wasm/fs01_wasm_bg.wasm'));
   await copyFile(WASM_PATH, resolve(SITE_ROOT, 'fs01_wasm_bg.wasm'));
+  await writeFile(resolve(SITE_ROOT, 'favicon.ico'), Buffer.alloc(0));
   await writeFile(BOOTSTRAP_PATH, '<!doctype html><script>window.FSApp={ready:true}</script>');
 
   httpServer = await startStaticServer(SITE_ROOT, {
@@ -160,6 +165,8 @@ async function main(chromePath) {
     chromePath,
     pagePath: BOOTSTRAP_PATH,
     timeoutMs: 300000,
+    enableLog: true,
+    autoAttachWorkers: true,
   });
   Object.assign(report.browser, await browser.send('Browser.getVersion'));
   await browser.send('Performance.enable');
@@ -227,44 +234,97 @@ async function main(chromePath) {
   await sleep(500);
   const after = await memorySnapshot('M60-after-40-cycles-and-gc');
   const measuredCycles = lifecycle.cycles || 40;
+  const requiredNumericKeys = [
+    'jsHeapUsedSize',
+    'jsHeapTotalSize',
+    'runtimeUsedSize',
+    'runtimeTotalSize',
+    'documents',
+    'nodes',
+    'jsEventListeners',
+    'workerObjects',
+    'clientObjects',
+  ];
+  const coreSamplesNumeric = requiredNumericKeys.every(
+    (key) => isFiniteNumber(before[key]) && isFiniteNumber(after[key]),
+  );
+  const uaMemoryNumeric = before.userAgentMemory?.supported === true
+    && after.userAgentMemory?.supported === true
+    && isFiniteNumber(before.userAgentMemory?.bytes)
+    && isFiniteNumber(after.userAgentMemory?.bytes);
+  const allMemorySamplesNumeric = coreSamplesNumeric && uaMemoryNumeric;
+  const safeDiff = (a, b) => (isFiniteNumber(a) && isFiniteNumber(b) ? a - b : null);
   const delta = {
-    jsHeapUsedSize: after.jsHeapUsedSize - before.jsHeapUsedSize,
-    runtimeUsedSize: after.runtimeUsedSize - before.runtimeUsedSize,
-    documents: after.documents - before.documents,
-    nodes: after.nodes - before.nodes,
-    jsEventListeners: after.jsEventListeners - before.jsEventListeners,
-    workerObjects: after.workerObjects - before.workerObjects,
-    clientObjects: after.clientObjects - before.clientObjects,
-    userAgentMemoryBytes: before.userAgentMemory.supported && after.userAgentMemory.supported
+    jsHeapUsedSize: safeDiff(after.jsHeapUsedSize, before.jsHeapUsedSize),
+    runtimeUsedSize: safeDiff(after.runtimeUsedSize, before.runtimeUsedSize),
+    documents: safeDiff(after.documents, before.documents),
+    nodes: safeDiff(after.nodes, before.nodes),
+    jsEventListeners: safeDiff(after.jsEventListeners, before.jsEventListeners),
+    workerObjects: safeDiff(after.workerObjects, before.workerObjects),
+    clientObjects: safeDiff(after.clientObjects, before.clientObjects),
+    userAgentMemoryBytes: uaMemoryNumeric
       ? after.userAgentMemory.bytes - before.userAgentMemory.bytes : null,
   };
   const slopes = {
-    jsHeapBytesPerCycle: delta.jsHeapUsedSize / measuredCycles,
-    runtimeBytesPerCycle: delta.runtimeUsedSize / measuredCycles,
-    userAgentBytesPerCycle: delta.userAgentMemoryBytes !== null
+    jsHeapBytesPerCycle: isFiniteNumber(delta.jsHeapUsedSize) ? delta.jsHeapUsedSize / measuredCycles : null,
+    runtimeBytesPerCycle: isFiniteNumber(delta.runtimeUsedSize) ? delta.runtimeUsedSize / measuredCycles : null,
+    userAgentBytesPerCycle: isFiniteNumber(delta.userAgentMemoryBytes)
       ? delta.userAgentMemoryBytes / measuredCycles : null,
   };
   const workers = lifecycle.workers || {};
   const zeroResourceGrowth = workers.active === 0 && workers.created === workers.terminated;
   const zeroWorkerObjectGrowth = before.workerObjects === 0 && after.workerObjects === 0
     && before.clientObjects === 0 && after.clientObjects === 0;
-  const boundedHeapGrowth = slopes.jsHeapBytesPerCycle < 512 && delta.jsHeapUsedSize <= 65536
+  const boundedHeapGrowth = isFiniteNumber(delta.jsHeapUsedSize)
+    && isFiniteNumber(delta.runtimeUsedSize)
+    && isFiniteNumber(slopes.jsHeapBytesPerCycle)
+    && isFiniteNumber(slopes.runtimeBytesPerCycle)
+    && slopes.jsHeapBytesPerCycle < 512 && delta.jsHeapUsedSize <= 65536
     && slopes.runtimeBytesPerCycle < 512 && delta.runtimeUsedSize <= 65536;
-  const zeroDomGrowth = delta.documents <= 0 && delta.nodes <= 0 && delta.jsEventListeners <= 0;
-  const boundedUaGrowth = slopes.userAgentBytesPerCycle === null
-    || (slopes.userAgentBytesPerCycle < 512 && delta.userAgentMemoryBytes <= 65536);
+  const zeroDomGrowth = isFiniteNumber(delta.documents)
+    && isFiniteNumber(delta.nodes)
+    && isFiniteNumber(delta.jsEventListeners)
+    && delta.documents <= 0 && delta.nodes <= 0 && delta.jsEventListeners <= 0;
+  const boundedUaGrowth = uaMemoryNumeric
+    && isFiniteNumber(delta.userAgentMemoryBytes)
+    && isFiniteNumber(slopes.userAgentBytesPerCycle)
+    && slopes.userAgentBytesPerCycle < 512 && delta.userAgentMemoryBytes <= 65536;
   report.lifecycle = {
-    warmup, measured: lifecycle, zeroResourceGrowth, zeroWorkerObjectGrowth, zeroDomGrowth,
+    warmup, measured: lifecycle, allMemorySamplesNumeric, zeroResourceGrowth, zeroWorkerObjectGrowth, zeroDomGrowth,
     boundedSlopeGate: { jsHeap: boundedHeapGrowth, userAgentMemory: boundedUaGrowth, slopes },
   };
   report.memory = {
     instrumentationWarmup, before, after, delta, slopes,
     method: '20 warmup cycles + two CDP HeapProfiler.collectGarbage calls (M20), then 40 cycles + two GC calls (M60); ResourceTiming cleared.',
-    lifecycleGate: 'Zero live Workers/wrappers/DOM/listeners; M20->M60 slope < 512 B/cycle and <= 65536 B total delta.',
+    lifecycleGate: 'Zero live Workers/wrappers/DOM/listeners; numeric heap/DOM/UA samples required; M20->M60 slope < 512 B/cycle and <= 65536 B total delta.',
   };
   check('lifecycle/20-warmup-40-measured-cycles',
     warmup.cycles === 20 && lifecycle.cycles === 40 && lifecycle.exportedFrames === 40,
     { warmupCycles: warmup.cycles, cycles: lifecycle.cycles, exportedFrames: lifecycle.exportedFrames });
+  check('lifecycle/memory-samples-numeric', allMemorySamplesNumeric, {
+    before: {
+      jsHeapUsedSize: typeof before.jsHeapUsedSize,
+      runtimeUsedSize: typeof before.runtimeUsedSize,
+      documents: typeof before.documents,
+      nodes: typeof before.nodes,
+      jsEventListeners: typeof before.jsEventListeners,
+      workerObjects: typeof before.workerObjects,
+      clientObjects: typeof before.clientObjects,
+      uaSupported: before.userAgentMemory?.supported ?? false,
+      uaBytes: typeof before.userAgentMemory?.bytes,
+    },
+    after: {
+      jsHeapUsedSize: typeof after.jsHeapUsedSize,
+      runtimeUsedSize: typeof after.runtimeUsedSize,
+      documents: typeof after.documents,
+      nodes: typeof after.nodes,
+      jsEventListeners: typeof after.jsEventListeners,
+      workerObjects: typeof after.workerObjects,
+      clientObjects: typeof after.clientObjects,
+      uaSupported: after.userAgentMemory?.supported ?? false,
+      uaBytes: typeof after.userAgentMemory?.bytes,
+    },
+  });
   check('lifecycle/zero-retained-workers', zeroResourceGrowth, workers);
   check('lifecycle/zero-worker-wrapper-growth', zeroWorkerObjectGrowth, {
     beforeWorker: before.workerObjects, afterWorker: after.workerObjects,
@@ -273,7 +333,7 @@ async function main(chromePath) {
   check('lifecycle/zero-dom-listener-growth', zeroDomGrowth, delta);
   check('lifecycle/bounded-js-heap-slope', boundedHeapGrowth, { delta, slopes });
   check('lifecycle/bounded-ua-memory-when-supported', boundedUaGrowth, {
-    supported: before.userAgentMemory.supported && after.userAgentMemory.supported,
+    supported: uaMemoryNumeric,
     deltaBytes: delta.userAgentMemoryBytes,
     slopeBytesPerCycle: slopes.userAgentBytesPerCycle,
   });
@@ -289,15 +349,34 @@ async function main(chromePath) {
     external,
     pageRequests: urls,
     serverRequests: httpServer.serverRequests,
+    serverErrors: httpServer.serverErrors,
   };
   check('network/shared-wasm-module-no-refetch', wasmRequests.length >= 1 && wasmRequests.length <= 2, wasmRequests);
   check('network/no-external-assets', external.length === 0, external);
   check('browser/no-page-or-worker-errors', browser.pageErrors.length === 0
+    && browser.consoleErrors.length === 0
+    && browser.workerErrors.length === 0
+    && browser.logErrors.length === 0
+    && browser.networkErrors.length === 0
+    && browser.httpErrors.length === 0
+    && browser.serverErrors.length === 0
+    && httpServer.serverErrors.length === 0
     && (report.browserResult.windowErrors || []).length === 0
-    && (report.browserResult.workers?.errors || []).length === 0, {
-    cdp: browser.pageErrors,
-    window: report.browserResult.windowErrors,
-    worker: report.browserResult.workers?.errors,
+    && (report.browserResult.workers?.errors || []).length === 0
+    && (warmup.workers?.errors || []).length === 0
+    && (lifecycle.workers?.errors || []).length === 0, {
+    cdpPageErrors: browser.pageErrors,
+    cdpConsoleErrors: browser.consoleErrors,
+    cdpWorkerErrors: browser.workerErrors,
+    cdpLogErrors: browser.logErrors,
+    cdpNetworkErrors: browser.networkErrors,
+    cdpHttpErrors: browser.httpErrors,
+    cdpServerErrors: browser.serverErrors,
+    httpServerErrors: httpServer.serverErrors,
+    runWindowErrors: report.browserResult.windowErrors,
+    runWorkerErrors: report.browserResult.workers?.errors,
+    warmupWorkerErrors: warmup.workers?.errors,
+    lifecycleWorkerErrors: lifecycle.workers?.errors,
   });
   check('browser/all-protocol-sections', report.browserResult.ok === true, null);
 }

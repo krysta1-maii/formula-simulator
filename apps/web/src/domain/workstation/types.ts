@@ -385,6 +385,9 @@ export interface OscilloscopeStackController {
   ): () => void;
   mountFrictionCanvas(canvas: HTMLCanvasElement): () => void;
   mountGgCanvas(canvas: HTMLCanvasElement): () => void;
+  resizeLane?(laneId: string, width: number, height: number, dpr?: number): void;
+  resizeFrictionCanvas?(width: number, height: number, dpr?: number): void;
+  resizeGgCanvas?(width: number, height: number, dpr?: number): void;
 
   setBottomWidgetMode(mode: OscilloscopeBottomWidgetMode): void;
   toggleBottomWidgetMode(): void;

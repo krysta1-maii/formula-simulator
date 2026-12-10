@@ -39,6 +39,12 @@ import {
   type OscilloscopePerfStats,
   type RendererBackend,
 } from './perf';
+import {
+  applyCanvasBufferSize,
+  computeWebGLScissorRect,
+  resolveCanvasPhysicalViewport,
+  resolveCanvasResizeMetrics,
+} from './canvasViewport';
 
 export const WAVEFORM_MIN_WINDOW_SEC = 0.5;
 export const WAVEFORM_MAX_WINDOW_SEC = 60.0;
@@ -1517,22 +1523,12 @@ export class WaveformRenderer {
 
   resize(width: number, height: number, dpr = 1): void {
     if (this._disposed) return;
-    const w = Math.max(120, Math.round(width));
-    const h = Math.max(64, Math.round(height));
-    const safeDpr = clamp(Number.isFinite(dpr) && dpr > 0 ? dpr : 1, 1, 3);
-    this.cssWidth = w;
-    this.cssHeight = h;
-    this.dpr = safeDpr;
-    const pixelW = Math.round(w * safeDpr);
-    const pixelH = Math.round(h * safeDpr);
-    if (this.canvas.width !== pixelW || this.canvas.height !== pixelH) {
-      this.canvas.width = pixelW;
-      this.canvas.height = pixelH;
-    }
-    if (this.fallbackCanvas && (this.fallbackCanvas.width !== pixelW || this.fallbackCanvas.height !== pixelH)) {
-      this.fallbackCanvas.width = pixelW;
-      this.fallbackCanvas.height = pixelH;
-    }
+    const metrics = resolveCanvasResizeMetrics(width, height, dpr, 120, 64);
+    if (!metrics) return;
+    this.cssWidth = metrics.cssWidth;
+    this.cssHeight = metrics.cssHeight;
+    this.dpr = metrics.dpr;
+    applyCanvasBufferSize(this.canvas, metrics.pixelWidth, metrics.pixelHeight, this.fallbackCanvas);
   }
 
   getTimeDomain(): { minTimeSec: number; maxTimeSec: number; totalDurationSec: number } {
@@ -3282,8 +3278,13 @@ export class WaveformRenderer {
   private renderCanvas2DFallback(group: ChannelGroupDef, plot: WaveformPlotRect): void {
     const ctx = this.ctx2d;
     if (!ctx) return;
+    const physical = resolveCanvasPhysicalViewport(
+      this.fallbackCanvas ?? this.canvas,
+      this.cssWidth,
+      this.cssHeight,
+    );
     ctx.save();
-    ctx.setTransform(this.dpr, 0, 0, this.dpr, 0, 0);
+    ctx.setTransform(physical.scaleX, 0, 0, physical.scaleY, 0, 0);
     ctx.fillStyle = this.formatBgColorCss();
     ctx.fillRect(0, 0, this.cssWidth, this.cssHeight);
 
@@ -3724,19 +3725,15 @@ export class WaveformRenderer {
     if (gl) {
       this.gpuTimer?.beginFrame();
       try {
-        const pixelW = this.canvas.width;
-        const pixelH = this.canvas.height;
-        gl.viewport(0, 0, pixelW, pixelH);
+        const physical = resolveCanvasPhysicalViewport(this.canvas, this.cssWidth, this.cssHeight, gl);
+        gl.viewport(0, 0, physical.bufferWidth, physical.bufferHeight);
         gl.disable(gl.SCISSOR_TEST);
         gl.clearColor(this.bgColor[0], this.bgColor[1], this.bgColor[2], this.bgColor[3]);
         gl.clear(gl.COLOR_BUFFER_BIT);
 
-        const scX = Math.max(0, Math.floor(plot.x * this.dpr));
-        const scY = Math.max(0, Math.floor((this.cssHeight - (plot.y + plot.height)) * this.dpr));
-        const scW = Math.max(1, Math.ceil(plot.width * this.dpr));
-        const scH = Math.max(1, Math.ceil(plot.height * this.dpr));
+        const scissor = computeWebGLScissorRect(physical, plot);
         gl.enable(gl.SCISSOR_TEST);
-        gl.scissor(scX, scY, scW, scH);
+        gl.scissor(scissor.x, scissor.y, scissor.width, scissor.height);
 
         if ((this.seriesB && this.seriesB.count >= 2) || this.caliperRange !== null || this.episodeMarkers !== null) {
           this.buildAndDrawEventBandsWebGL2(gl, this.seriesB, plot);

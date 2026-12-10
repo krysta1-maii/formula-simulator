@@ -3,7 +3,9 @@ const fs = require('node:fs');
 const path = require('node:path');
 
 const repoRoot = path.resolve(__dirname, '../..');
-const packageDir = path.resolve(process.argv[2] || 'crates/fs01-wasm/pkg-node');
+const packageDir = process.argv[2]
+  ? path.resolve(process.argv[2])
+  : path.join(repoRoot, 'target/fs01-wasm-node');
 process.chdir(packageDir);
 const wasm = require(path.join(packageDir, 'fs01_wasm.js'));
 

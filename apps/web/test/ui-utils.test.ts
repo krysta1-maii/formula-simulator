@@ -1,6 +1,7 @@
 import { existsSync, readFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { createRoot } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   deltaClass,
@@ -396,20 +397,26 @@ describe('W1-1 useFocusTrap & createFocusTrapController', () => {
     const a = makeEl('a');
     const b = makeEl('b');
     const modalContainer = makeContainer([a, b]);
-    const handle = useFocusTrap({
-      isOpen: () => open,
-      getContainer: () => modalContainer,
+    createRoot((dispose) => {
+      try {
+        const handle = useFocusTrap({
+          isOpen: () => open,
+          getContainer: () => modalContainer,
+        });
+
+        state.activeElement = b;
+        const evClosed = makeTabEvent();
+        handle.handleKeyDown(evClosed.event);
+        expect(evClosed.prevented).toBe(false);
+
+        open = true;
+        const evOpen = makeTabEvent();
+        handle.handleKeyDown(evOpen.event);
+        expect(evOpen.prevented).toBe(true);
+        expect(state.activeElement).toBe(a);
+      } finally {
+        dispose();
+      }
     });
-
-    state.activeElement = b;
-    const evClosed = makeTabEvent();
-    handle.handleKeyDown(evClosed.event);
-    expect(evClosed.prevented).toBe(false);
-
-    open = true;
-    const evOpen = makeTabEvent();
-    handle.handleKeyDown(evOpen.event);
-    expect(evOpen.prevented).toBe(true);
-    expect(state.activeElement).toBe(a);
   });
 });

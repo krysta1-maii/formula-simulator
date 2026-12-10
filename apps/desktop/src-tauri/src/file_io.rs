@@ -829,10 +829,10 @@ mod tests {
             padded.push(0);
         }
         padded.extend_from_slice(&((data.len() as u64) * 8).to_be_bytes());
-        for block in padded.chunks_exact(64) {
+        for block in padded.as_chunks::<64>().0 {
             let mut w = [0_u32; 64];
-            for (slot, chunk) in w.iter_mut().take(16).zip(block.chunks_exact(4)) {
-                *slot = u32::from_be_bytes([chunk[0], chunk[1], chunk[2], chunk[3]]);
+            for (slot, &chunk) in w.iter_mut().take(16).zip(block.as_chunks::<4>().0) {
+                *slot = u32::from_be_bytes(chunk);
             }
             for i in 16..64 {
                 let s0 = w[i - 15].rotate_right(7) ^ w[i - 15].rotate_right(18) ^ (w[i - 15] >> 3);
@@ -862,8 +862,8 @@ mod tests {
             }
         }
         let mut out = [0_u8; 32];
-        for (chunk, word) in out.chunks_exact_mut(4).zip(h) {
-            chunk.copy_from_slice(&word.to_be_bytes());
+        for (chunk, word) in out.as_chunks_mut::<4>().0.iter_mut().zip(h) {
+            *chunk = word.to_be_bytes();
         }
         out
     }

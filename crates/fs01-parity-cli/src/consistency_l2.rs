@@ -87,6 +87,36 @@ fn make_check(
     }
 }
 
+fn max_err(a: f64, b: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() {
+        f64::INFINITY
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+fn max_finite(a: f64, b: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() {
+        f64::NAN
+    } else if a >= b {
+        a
+    } else {
+        b
+    }
+}
+
+fn min_finite(a: f64, b: f64) -> f64 {
+    if !a.is_finite() || !b.is_finite() {
+        f64::NAN
+    } else if a <= b {
+        a
+    } else {
+        b
+    }
+}
+
 fn rel_err(actual: f64, expected: f64) -> f64 {
     if !actual.is_finite() || !expected.is_finite() {
         return f64::INFINITY;
@@ -239,7 +269,7 @@ fn wheel_sin_gamma_road(q_body: Quat, q_wheel: Quat) -> f64 {
 }
 
 pub fn extract_modal_omega_zeta(samples: &[(f64, f64)]) -> Option<(f64, f64)> {
-    if samples.len() < 20 {
+    if samples.len() < 20 || samples.iter().any(|&(t, y)| !t.is_finite() || !y.is_finite()) {
         return None;
     }
     let mut zero_crossings: Vec<(usize, f64)> = Vec::new();
@@ -338,10 +368,16 @@ pub fn extract_modal_omega_zeta(samples: &[(f64, f64)]) -> Option<(f64, f64)> {
     }
     let omega_n = (omega_d * omega_d + sigma * sigma).sqrt();
     let zeta = sigma / omega_n;
+    if !omega_n.is_finite() || !zeta.is_finite() {
+        return None;
+    }
     Some((omega_n, zeta))
 }
 
 pub fn m3_effective_cy(normal_n: f64, compound: TireCompound, tire_width: f64) -> f64 {
+    if !normal_n.is_finite() || !tire_width.is_finite() {
+        return f64::NAN;
+    }
     let spec = compound_spec(compound);
     let width_ratio = (tire_width / TIRE_WIDTH_REF).clamp(0.70, 1.65);
     let n_ref = TIRE_N_REF * width_ratio;
@@ -356,6 +392,13 @@ pub fn m3_effective_mu_with_camber(
     tire_width: f64,
     sin_gamma: f64,
 ) -> f64 {
+    if !normal_n.is_finite()
+        || !surface_grip.is_finite()
+        || !tire_width.is_finite()
+        || !sin_gamma.is_finite()
+    {
+        return f64::NAN;
+    }
     let mu0 = tire::effective_mu(normal_n, surface_grip, compound, tire_width);
     let eta = (1.0 - L2_TARGET_K_GAMMA_LOSS * sin_gamma * sin_gamma).max(0.0);
     mu0 * eta
@@ -405,16 +448,16 @@ fn check_static_equilibrium(
 
     let mut max_load_diff = 0.0_f64;
     for i in 0..4 {
-        max_load_diff = max_load_diff.max((eval.corners[i].force - stat.loads[i]).abs());
+        max_load_diff = max_err(max_load_diff, (eval.corners[i].force - stat.loads[i]).abs());
     }
     let pitch_diff_deg = ((eval.euler.y - stat.pitch) * RAD).abs();
     let roll_diff_deg = ((eval.euler.z - stat.roll) * RAD).abs();
-    let max_att_diff_deg = pitch_diff_deg.max(roll_diff_deg);
+    let max_att_diff_deg = max_err(pitch_diff_deg, roll_diff_deg);
     let passed = stat.assembly_ok
         && sim.flags.finite
         && max_load_diff < 0.5
         && max_att_diff_deg < 0.01;
-    let metric = (max_load_diff / 0.5).max(max_att_diff_deg / 0.01);
+    let metric = max_err(max_load_diff / 0.5, max_att_diff_deg / 0.01);
     make_check(
         id,
         "asymptotic",
@@ -447,11 +490,19 @@ fn check_free_vibration_modes() -> [L2CheckResult; 3] {
     let expected_omega_heave = 2.0 * core::f64::consts::PI * stat.frequencies.heave;
     let expected_zeta_heave = stat.heave_damping_ratio;
     let expected_omega_roll = 2.0 * core::f64::consts::PI * stat.frequencies.roll;
-    let expected_zeta_roll =
-        c_roll / (2.0 * (stat.stiffness.roll * stat.inertia.ixx).max(1e-9).sqrt());
+    let roll_prod = stat.stiffness.roll * stat.inertia.ixx;
+    let expected_zeta_roll = if roll_prod.is_finite() {
+        c_roll / (2.0 * roll_prod.max(1e-9).sqrt())
+    } else {
+        f64::NAN
+    };
     let expected_omega_pitch = 2.0 * core::f64::consts::PI * stat.frequencies.pitch;
-    let expected_zeta_pitch =
-        c_pitch / (2.0 * (stat.stiffness.pitch * stat.inertia.izz).max(1e-9).sqrt());
+    let pitch_prod = stat.stiffness.pitch * stat.inertia.izz;
+    let expected_zeta_pitch = if pitch_prod.is_finite() {
+        c_pitch / (2.0 * pitch_prod.max(1e-9).sqrt())
+    } else {
+        f64::NAN
+    };
 
     let run_mode = |mode: usize| -> Option<(f64, f64)> {
         let mut sim = Sim::new(base.clone());
@@ -472,8 +523,14 @@ fn check_free_vibration_modes() -> [L2CheckResult; 3] {
                 1 => euler_from_quat(sim.state.quaternion).z - e0.z,
                 _ => euler_from_quat(sim.state.quaternion).y - e0.y,
             };
+            if !sim.flags.finite || !val.is_finite() {
+                return None;
+            }
             samples.push((sim.time - t_start, val));
             sim.step_into(dt, &mut eval);
+        }
+        if !sim.flags.finite {
+            return None;
         }
         extract_modal_omega_zeta(&samples)
     };
@@ -482,7 +539,7 @@ fn check_free_vibration_modes() -> [L2CheckResult; 3] {
         if let Some((w, z)) = measured {
             let ew = rel_err(w, exp_w);
             let ez = rel_err(z, exp_z);
-            let max_e = ew.max(ez);
+            let max_e = max_err(ew, ez);
             make_check(
                 id,
                 "asymptotic",
@@ -577,12 +634,22 @@ fn check_bicycle_asymptotic() -> L2CheckResult {
     for i in 0..4 {
         let n0 = cruise_eval.corners[i].force;
         let n1 = corner_eval.corners[i].force;
-        let sg0 = cruise_eval.corners[i]
-            .solved
-            .map_or(0.0, |s| wheel_sin_gamma_road(q0, s.wheel_quat));
-        let sg1 = corner_eval.corners[i]
-            .solved
-            .map_or(0.0, |s| wheel_sin_gamma_road(q1, s.wheel_quat));
+        let (Some(s0), Some(s1)) = (
+            cruise_eval.corners[i].solved.filter(|s| s.ok),
+            corner_eval.corners[i].solved.filter(|s| s.ok),
+        ) else {
+            return make_check(
+                "bicycle_asymptotic_understeer_and_sideslip",
+                "asymptotic",
+                false,
+                f64::INFINITY,
+                "K_US and beta relative error < 3.0%",
+                0.03,
+                format!("corner {i} solve failed"),
+            );
+        };
+        let sg0 = wheel_sin_gamma_road(q0, s0.wheel_quat);
+        let sg1 = wheel_sin_gamma_road(q1, s1.wheel_quat);
         let cy0 = m3_effective_cy(n0, input.setup.tire_compound, widths[i]);
         let mu0 = m3_effective_mu_with_camber(
             n0,
@@ -633,7 +700,7 @@ fn check_bicycle_asymptotic() -> L2CheckResult {
 
     let err_k = rel_err(k_us_actual, k_us_theory);
     let err_b = rel_err(beta_actual, beta_theory);
-    let max_e = err_k.max(err_b);
+    let max_e = max_err(err_k, err_b);
     make_check(
         "bicycle_asymptotic_understeer_and_sideslip",
         "asymptotic",
@@ -660,22 +727,45 @@ fn check_trim_to_sim_initial_consistency() -> L2CheckResult {
     input.boundary.speed_kph = 220.0;
     input.boundary.target_lat_g = 2.0;
     let mut sim = Sim::new(input);
+    let Some(trim_res) = sim.trim_result.filter(|t| t.feasible) else {
+        return make_check(
+            "trim_to_sim_cambered_corner_drift",
+            "asymptotic",
+            false,
+            f64::INFINITY,
+            "0.5 s steady cambered corner drift < 1e-4",
+            1e-4,
+            "trim_result missing or infeasible",
+        );
+    };
     let v0 = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z);
     let h0 = sim.reference_point().y;
-    let yaw_rate0 = sim.trim_result.map_or(0.0, |t| t.x0.yaw_rate);
+    let yaw_rate0 = trim_res.x0.yaw_rate;
     sim.run_for(0.5, SIM_DT);
     let v1 = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z);
     let h1 = sim.reference_point().y;
     let mut eval = Evaluation::default();
     sim.capture_committed_into(&mut eval);
-    let dv_rel = (v1 - v0).abs() / v0.max(1.0);
-    let dh = (h1 - h0).abs();
-    let dr_rel = (eval.omega_road.y - yaw_rate0).abs() / yaw_rate0.abs().max(1e-6);
-    let metric = dv_rel.max(dh).max(dr_rel);
+    let dv_rel = if v0.is_finite() && v1.is_finite() {
+        (v1 - v0).abs() / v0.max(1.0)
+    } else {
+        f64::INFINITY
+    };
+    let dh = if h0.is_finite() && h1.is_finite() {
+        (h1 - h0).abs()
+    } else {
+        f64::INFINITY
+    };
+    let dr_rel = if yaw_rate0.is_finite() && eval.omega_road.y.is_finite() {
+        (eval.omega_road.y - yaw_rate0).abs() / yaw_rate0.abs().max(1e-6)
+    } else {
+        f64::INFINITY
+    };
+    let metric = max_err(max_err(dv_rel, dh), dr_rel);
     make_check(
         "trim_to_sim_cambered_corner_drift",
         "asymptotic",
-        sim.flags.finite && sim.trim_result.is_some_and(|t| t.feasible) && metric < 1e-4,
+        sim.flags.finite && metric < 1e-4,
         metric,
         "0.5 s steady cambered corner drift < 1e-4",
         1e-4,
@@ -925,7 +1015,7 @@ fn check_front_antidive_pair() -> [L2CheckResult; 2] {
         for step in 0..160 {
             sim.step_with_override_into(SIM_DT, Some(ov), &mut eval);
             let p_deg = euler_from_quat(sim.state.quaternion).y * RAD;
-            min_pitch_deg = min_pitch_deg.min(p_deg);
+            min_pitch_deg = min_finite(min_pitch_deg, p_deg);
             if step == 80 {
                 let c0 = &eval.corners[0];
                 let inboard = c0.spring_force + c0.damping_force + c0.bump_stop_force + c0.arb_force;
@@ -951,24 +1041,35 @@ fn check_front_antidive_pair() -> [L2CheckResult; 2] {
         ),
     );
 
-    let (hub_kx, _, cp_kx, k_phi) =
+    let c2 = if let Some((hub_kx, _, cp_kx, k_phi)) =
         estimate_kinematic_slopes_l2(&high_ad.vehicle, &high_ad.setup, 0)
-            .unwrap_or((0.0, 0.0, 0.0, 0.0));
-    let expected_cp_shift = -fx_hi * cp_kx;
-    let hub_only_shift = -fx_hi * hub_kx;
-    let err_cp = (n_diff_hi - expected_cp_shift).abs();
-    let err_hub = (n_diff_hi - hub_only_shift).abs();
-    let c2 = make_check(
-        "causal_outboard_brake_uses_contact_patch_line",
-        "causal",
-        fx_hi < -500.0 && n_diff_hi > 200.0 && err_cp < err_hub * 0.35,
-        n_diff_hi,
-        "outboard front brake normal load shift follows contact-patch anti-dive line (not hub line)",
-        200.0,
-        format!(
-            "fx={fx_hi:.1}N n_minus_inboard={n_diff_hi:.1}N cp_pred={expected_cp_shift:.1}N hub_pred={hub_only_shift:.1}N (kx={hub_kx:.3} cp_kx={cp_kx:.3} k_phi={k_phi:.3})"
-        ),
-    );
+    {
+        let expected_cp_shift = -fx_hi * cp_kx;
+        let hub_only_shift = -fx_hi * hub_kx;
+        let err_cp = (n_diff_hi - expected_cp_shift).abs();
+        let err_hub = (n_diff_hi - hub_only_shift).abs();
+        make_check(
+            "causal_outboard_brake_uses_contact_patch_line",
+            "causal",
+            fx_hi < -500.0 && n_diff_hi > 200.0 && err_cp < err_hub * 0.35,
+            n_diff_hi,
+            "outboard front brake normal load shift follows contact-patch anti-dive line (not hub line)",
+            200.0,
+            format!(
+                "fx={fx_hi:.1}N n_minus_inboard={n_diff_hi:.1}N cp_pred={expected_cp_shift:.1}N hub_pred={hub_only_shift:.1}N (kx={hub_kx:.3} cp_kx={cp_kx:.3} k_phi={k_phi:.3})"
+            ),
+        )
+    } else {
+        make_check(
+            "causal_outboard_brake_uses_contact_patch_line",
+            "causal",
+            false,
+            f64::INFINITY,
+            "outboard front brake normal load shift follows contact-patch anti-dive line (not hub line)",
+            200.0,
+            "estimate_kinematic_slopes_l2 failed",
+        )
+    };
     [c1, c2]
 }
 
@@ -1041,7 +1142,7 @@ fn check_rear_antisquat_pair() -> [L2CheckResult; 2] {
         for step in 0..160 {
             sim.step_with_override_into(SIM_DT, Some(ov), &mut eval);
             let p_deg = euler_from_quat(sim.state.quaternion).y * RAD;
-            max_pitch_deg = max_pitch_deg.max(p_deg);
+            max_pitch_deg = max_finite(max_pitch_deg, p_deg);
             if step == 80 {
                 let c2 = &eval.corners[2];
                 let inboard = c2.spring_force + c2.damping_force + c2.bump_stop_force + c2.arb_force;
@@ -1068,24 +1169,35 @@ fn check_rear_antisquat_pair() -> [L2CheckResult; 2] {
         ),
     );
 
-    let (hub_kx_sp, _, cp_kx_sp, k_phi_sp) =
+    let c2 = if let Some((hub_kx_sp, _, cp_kx_sp, k_phi_sp)) =
         estimate_kinematic_slopes_l2(&split_svic.vehicle, &split_svic.setup, 2)
-            .unwrap_or((0.0, 0.0, 0.0, 0.0));
-    let hub_pred = -fx_sp * hub_kx_sp;
-    let cp_pred = -fx_sp * cp_kx_sp;
-    let err_hub = (n_diff_sp - hub_pred).abs();
-    let err_cp = (n_diff_sp - cp_pred).abs();
-    let c2 = make_check(
-        "causal_inboard_drive_uses_hub_line",
-        "causal",
-        fx_sp > 500.0 && (hub_pred - cp_pred).abs() > 300.0 && err_hub < err_cp * 0.35 && err_hub < 120.0,
-        err_hub,
-        "inboard half-shaft rear drive normal load shift follows hub line (not contact-patch line)",
-        120.0,
-        format!(
-            "fx={fx_sp:.1}N n_minus_inboard={n_diff_sp:.1}N hub_pred={hub_pred:.1}N cp_pred={cp_pred:.1}N (kx={hub_kx_sp:.3} cp_kx={cp_kx_sp:.3} k_phi={k_phi_sp:.3})"
-        ),
-    );
+    {
+        let hub_pred = -fx_sp * hub_kx_sp;
+        let cp_pred = -fx_sp * cp_kx_sp;
+        let err_hub = (n_diff_sp - hub_pred).abs();
+        let err_cp = (n_diff_sp - cp_pred).abs();
+        make_check(
+            "causal_inboard_drive_uses_hub_line",
+            "causal",
+            fx_sp > 500.0 && (hub_pred - cp_pred).abs() > 300.0 && err_hub < err_cp * 0.35 && err_hub < 120.0,
+            err_hub,
+            "inboard half-shaft rear drive normal load shift follows hub line (not contact-patch line)",
+            120.0,
+            format!(
+                "fx={fx_sp:.1}N n_minus_inboard={n_diff_sp:.1}N hub_pred={hub_pred:.1}N cp_pred={cp_pred:.1}N (kx={hub_kx_sp:.3} cp_kx={cp_kx_sp:.3} k_phi={k_phi_sp:.3})"
+            ),
+        )
+    } else {
+        make_check(
+            "causal_inboard_drive_uses_hub_line",
+            "causal",
+            false,
+            f64::INFINITY,
+            "inboard half-shaft rear drive normal load shift follows hub line (not contact-patch line)",
+            120.0,
+            "estimate_kinematic_slopes_l2 failed",
+        )
+    };
     [c1, c2]
 }
 
@@ -1283,7 +1395,7 @@ fn check_camber_shim_cornering_and_braking() -> [L2CheckResult; 2] {
         let mut peak_decel = 0.0_f64;
         for _ in 0..2500 {
             sim.step_with_override_into(SIM_DT, Some(ov), &mut eval);
-            peak_decel = peak_decel.max(-eval.accel_long_g);
+            peak_decel = max_finite(peak_decel, -eval.accel_long_g);
             if sim.state.velocity.x <= 10.0 {
                 break;
             }
@@ -1297,7 +1409,12 @@ fn check_camber_shim_cornering_and_braking() -> [L2CheckResult; 2] {
     let c2 = make_check(
         "causal_excessive_camber_straight_braking_penalty",
         "causal",
-        dist_penalty_m > 0.3 && decel_excessive < decel_neutral - 0.01,
+        dist_neutral.is_finite()
+            && dist_excessive.is_finite()
+            && decel_neutral.is_finite()
+            && decel_excessive.is_finite()
+            && dist_penalty_m > 0.3
+            && decel_excessive < decel_neutral - 0.01,
         dist_penalty_m,
         "excessive negative camber (-6 deg) lengthens straight braking distance (> +0.3 m)",
         0.3,
@@ -1351,8 +1468,30 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
         Some(inner - outer)
     };
 
-    let split_pos = ackermann_split_deg(&pos_ack).unwrap_or(0.0);
-    let split_anti = ackermann_split_deg(&anti_ack).unwrap_or(0.0);
+    let (Some(split_pos), Some(split_anti)) =
+        (ackermann_split_deg(&pos_ack), ackermann_split_deg(&anti_ack))
+    else {
+        return [
+            make_check(
+                "causal_ackermann_low_speed_scrub_advantage",
+                "causal",
+                false,
+                f64::INFINITY,
+                "positive Ackermann reduces low-speed tight-corner front tire scrub dissipation vs anti-Ackermann",
+                50.0,
+                "ackermann_split_deg failed",
+            ),
+            make_check(
+                "causal_ackermann_high_speed_load_transfer_tradeoff",
+                "causal",
+                false,
+                f64::INFINITY,
+                "anti-Ackermann increases high-speed high-load-transfer front cornering lateral acceleration vs positive Ackermann",
+                0.003,
+                "ackermann_split_deg failed",
+            ),
+        ];
+    };
 
     let low_speed_scrub = |inp: &PhysicsInputV1| -> f64 {
         let mut cfg = inp.clone();
@@ -1526,16 +1665,18 @@ fn check_arb_suite() -> [L2CheckResult; 3] {
     arb_sim.set_step_override(Some(ov));
     arb_sim.capture_committed_into(&mut arb_eval);
     let (s_l, s_r) = (arb_eval.corners[0].solved, arb_eval.corners[1].solved);
-    let c3 = if let (Some(sl), Some(sr)) = (s_l, s_r) {
-        let expected_l = -arb_inp.setup.arb_rate_f
-            * (sl.rocker_angle - sr.rocker_angle)
-            * sl.d_theta_dy.unwrap_or(arb_sim.reference.spring_design[0].d_theta_dy);
-        let expected_r = arb_inp.setup.arb_rate_f
-            * (sl.rocker_angle - sr.rocker_angle)
-            * sr.d_theta_dy.unwrap_or(arb_sim.reference.spring_design[1].d_theta_dy);
+    let c3 = if let (Some(sl), Some(sr)) = (s_l.filter(|s| s.ok), s_r.filter(|s| s.ok)) {
+        let expected_l = match sl.d_theta_dy {
+            Some(d) => -arb_inp.setup.arb_rate_f * (sl.rocker_angle - sr.rocker_angle) * d,
+            None => f64::INFINITY,
+        };
+        let expected_r = match sr.d_theta_dy {
+            Some(d) => arb_inp.setup.arb_rate_f * (sl.rocker_angle - sr.rocker_angle) * d,
+            None => f64::INFINITY,
+        };
         let err_l = (arb_eval.corners[0].arb_force - expected_l).abs();
         let err_r = (arb_eval.corners[1].arb_force - expected_r).abs();
-        let err = err_l.max(err_r);
+        let err = max_err(err_l, err_r);
         make_check(
             "causal_nonlinear_rocker_arb_law",
             "causal",
@@ -1824,9 +1965,19 @@ fn check_friction_spragging_rejection() -> L2CheckResult {
         extreme.vehicle.front_suspension = f;
     }
     let assembled = suspension_build_from_spec(&extreme.vehicle, &extreme.setup).is_some();
-    let (_, kz_est, _, _) =
+    let Some((_, kz_est, _, _)) =
         estimate_kinematic_slopes_l2(&extreme.vehicle, &extreme.setup, 0)
-            .unwrap_or((0.0, 0.0, 0.0, 0.0));
+    else {
+        return make_check(
+            "causal_friction_spragging_feasibility_rejection",
+            "causal",
+            false,
+            f64::INFINITY,
+            "extreme wishbone inclination triggers friction_spragging feasibility rejection",
+            0.10,
+            "estimate_kinematic_slopes_l2 failed",
+        );
+    };
     let (feasible, violations) = evaluate_feasibility_only(&extreme);
     let has_sprag = violations
         .iter()
@@ -2015,5 +2166,17 @@ mod tests {
         assert!(vec3_dist(base_pose.hub_center, raised_pose.hub_center) < 1e-11);
         assert!((base_pose.static_camber_deg - raised_pose.static_camber_deg).abs() < 1e-9);
         assert!((base_pose.static_toe_deg - raised_pose.static_toe_deg).abs() < 1e-9);
+    }
+
+    #[test]
+    fn non_finite_error_accumulators_never_swallow_nan() {
+        assert_eq!(max_err(0.0, f64::NAN), f64::INFINITY);
+        assert_eq!(max_err(f64::NAN, 0.0), f64::INFINITY);
+        assert_eq!(max_err(0.1, f64::INFINITY), f64::INFINITY);
+        assert_eq!(max_err(0.1, 0.4), 0.4);
+        assert!(max_finite(1.0, f64::NAN).is_nan());
+        assert!(min_finite(-1.0, f64::NAN).is_nan());
+        assert!(m3_effective_cy(f64::NAN, TireCompound::C3, 0.305).is_nan());
+        assert!(m3_effective_mu_with_camber(2000.0, 1.4, TireCompound::C3, 0.305, f64::NAN).is_nan());
     }
 }

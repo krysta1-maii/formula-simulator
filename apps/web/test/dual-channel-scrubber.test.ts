@@ -24,10 +24,12 @@ import {
   resolveParameterNavigationTarget,
 } from '../src/ui/components/param-metadata';
 
+type TestDomChild = TestDomNode | string | (() => unknown);
+
 interface TestDomNode {
   readonly tag: string;
   readonly props: Record<string, unknown>;
-  readonly children: Array<TestDomNode | string>;
+  readonly children: Array<TestDomChild>;
   value: string;
   disabled: boolean;
   inert: boolean;
@@ -54,7 +56,7 @@ function createDomRuntime() {
   const createNode = (
     tag: string,
     props: Record<string, unknown>,
-    children: Array<TestDomNode | string>,
+    children: Array<TestDomChild>,
   ): TestDomNode => {
     const node: TestDomNode = {
       tag,
@@ -111,11 +113,13 @@ function createDomRuntime() {
     return node;
   };
 
-  const flatten = (raw: unknown[], out: Array<TestDomNode | string> = []): Array<TestDomNode | string> => {
+  const flatten = (raw: unknown[], out: Array<TestDomChild> = []): Array<TestDomChild> => {
     for (const item of raw) {
       if (item === null || item === undefined || item === false || item === true) continue;
       if (Array.isArray(item)) {
         flatten(item, out);
+      } else if (typeof item === 'function') {
+        out.push(item as () => unknown);
       } else if (typeof item === 'object' && 'tag' in (item as Record<string, unknown>)) {
         out.push(item as TestDomNode);
       } else {
@@ -153,11 +157,34 @@ function createDomRuntime() {
       get activeElement() {
         return activeElement;
       },
+      addEventListener() {},
+      removeEventListener() {},
+      getElementById() {
+        return null;
+      },
     });
+    vi.stubGlobal('window', {
+      addEventListener() {},
+      removeEventListener() {},
+      innerWidth: 1440,
+      innerHeight: 900,
+      devicePixelRatio: 1,
+    });
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
   };
 
   const findAll = (root: unknown, pred: (n: TestDomNode) => boolean, out: TestDomNode[] = []): TestDomNode[] => {
     if (!root) return out;
+    if (typeof root === 'function') {
+      return findAll((root as () => unknown)(), pred, out);
+    }
     if (Array.isArray(root)) {
       for (const item of root) findAll(item, pred, out);
       return out;

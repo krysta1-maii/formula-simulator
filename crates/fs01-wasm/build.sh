@@ -8,17 +8,30 @@ mode="${1:-build}"
 find_wasm_bindgen() {
   if [[ -n "${WASM_BINDGEN_BIN:-}" && -x "${WASM_BINDGEN_BIN}" ]]; then
     printf '%s\n' "${WASM_BINDGEN_BIN}"
-  elif command -v wasm-bindgen >/dev/null 2>&1; then
-    command -v wasm-bindgen
   elif [[ -x "${repo_root}/target/wasm-tools/bin/wasm-bindgen" ]]; then
     printf '%s\n' "${repo_root}/target/wasm-tools/bin/wasm-bindgen"
   elif git_common="$(git -C "${repo_root}" rev-parse --git-common-dir 2>/dev/null)" && \
        common_root="$(cd "${git_common}/.." 2>/dev/null && pwd)" && \
        [[ -x "${common_root}/target/wasm-tools/bin/wasm-bindgen" ]]; then
     printf '%s\n' "${common_root}/target/wasm-tools/bin/wasm-bindgen"
+  elif command -v wasm-bindgen >/dev/null 2>&1; then
+    command -v wasm-bindgen
   else
     return 127
   fi
+}
+
+locked_wasm_bindgen_version() {
+  awk '
+    /^\[\[package\]\]$/ { in_pkg = 1; matched = 0; next }
+    in_pkg && /^name = "wasm-bindgen"$/ { matched = 1; next }
+    matched && /^version = "/ {
+      sub(/^version = "/, "")
+      sub(/"$/, "")
+      print
+      exit
+    }
+  ' "${repo_root}/Cargo.lock" | tr -d '\r'
 }
 
 run_wasm_opt() {
@@ -35,26 +48,53 @@ run_wasm_opt() {
   fi
 }
 
-build_wasm_rustflags() {
-  local cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
-  local registry_src="${cargo_home}/registry/src"
-  local flags="-C target-feature=+simd128 -C passes=mergefunc"
+append_remap_prefix() {
+  local current="$1"
+  local prefix="$2"
+  local target="$3"
+  if [[ -z "${prefix}" ]]; then
+    printf '%s\n' "${current}"
+    return
+  fi
   case "$(uname -s 2>/dev/null || true)" in
     MINGW*|MSYS*|CYGWIN*)
       if command -v cygpath >/dev/null 2>&1; then
-        local win_src mix_src
-        win_src="$(cygpath -w "${registry_src}")\\"
-        mix_src="$(cygpath -m "${registry_src}")/"
-        flags+=" --remap-path-prefix=${win_src}=/ --remap-path-prefix=${mix_src}=/"
+        local win_p mix_p
+        win_p="$(cygpath -w "${prefix}")\\"
+        mix_p="$(cygpath -m "${prefix}")/"
+        current+=" --remap-path-prefix=${win_p}=${target} --remap-path-prefix=${mix_p}=${target}"
       else
-        local norm_src="${registry_src//\\//}"
-        flags+=" --remap-path-prefix=${norm_src%/}/=/"
+        local norm_p="${prefix//\\//}"
+        current+=" --remap-path-prefix=${norm_p%/}/=${target}"
       fi
       ;;
     *)
-      flags+=" --remap-path-prefix=${registry_src%/}/=/"
+      current+=" --remap-path-prefix=${prefix%/}/=${target}"
       ;;
   esac
+  printf '%s\n' "${current}"
+}
+
+build_wasm_rustflags() {
+  local cargo_home="${CARGO_HOME:-${HOME}/.cargo}"
+  local rustup_home="${RUSTUP_HOME:-${HOME}/.rustup}"
+  local registry_src="${cargo_home}/registry/src"
+  local sysroot=""
+  if command -v rustc >/dev/null 2>&1; then
+    sysroot="$(rustc --print sysroot 2>/dev/null | tr -d '\r' || true)"
+  fi
+  local flags="-C target-feature=+simd128 -C passes=mergefunc"
+  if [[ -n "${HOME:-}" ]]; then
+    flags="$(append_remap_prefix "${flags}" "${HOME}" "/")"
+  fi
+  flags="$(append_remap_prefix "${flags}" "${repo_root}" "/")"
+  flags="$(append_remap_prefix "${flags}" "${rustup_home}" "/")"
+  if [[ -n "${sysroot}" ]]; then
+    flags="$(append_remap_prefix "${flags}" "${sysroot}" "/")"
+    flags="$(append_remap_prefix "${flags}" "${sysroot}/lib/rustlib/src/rust" "/")"
+  fi
+  flags="$(append_remap_prefix "${flags}" "${cargo_home}" "/")"
+  flags="$(append_remap_prefix "${flags}" "${registry_src}" "/")"
   flags+=" --remap-path-prefix=/rustc/=/"
   printf '%s\n' "${flags}"
 }
@@ -95,11 +135,26 @@ case "${mode}" in
     fi
     node "${crate_dir}/verify-exports.mjs" "${wasm}" raw
 
+    expected_wbg_version="$(locked_wasm_bindgen_version)"
+    if [[ -z "${expected_wbg_version}" ]]; then
+      printf '%s\n' '错误：无法从 Cargo.lock 解析 wasm-bindgen 锁定版本。' >&2
+      exit 2
+    fi
+
     if ! wasm_bindgen="$(find_wasm_bindgen)"; then
       printf '%s\n' \
         '缺少 wasm-bindgen CLI，原始 .wasm 已构建但 JS 包未生成。' \
-        '请安装与 Cargo.lock 相同版本的 wasm-bindgen-cli（当前锁定 0.2.130）：' \
-        'cargo install wasm-bindgen-cli --version 0.2.130 --locked' >&2
+        "请安装与 Cargo.lock 相同版本的 wasm-bindgen-cli（当前锁定 ${expected_wbg_version}）：" \
+        "cargo install wasm-bindgen-cli --version ${expected_wbg_version} --locked --root target/wasm-tools" >&2
+      exit 2
+    fi
+
+    actual_wbg_version="$("${wasm_bindgen}" --version | awk '{ print $2 }' | tr -d '\r')"
+    if [[ "${actual_wbg_version}" != "${expected_wbg_version}" ]]; then
+      printf '错误：wasm-bindgen CLI 版本不匹配（检测到 %s，Cargo.lock 锁定 %s）。\n' \
+        "${actual_wbg_version:-unknown}" "${expected_wbg_version}" >&2
+      printf '请安装匹配版本：cargo install wasm-bindgen-cli --version %s --locked --root target/wasm-tools\n' \
+        "${expected_wbg_version}" >&2
       exit 2
     fi
 
@@ -125,12 +180,16 @@ case "${mode}" in
 
     out_dir="${FS01_WASM_OUT_DIR:-${crate_dir}/pkg}"
     bindgen_target="${FS01_WASM_BINDGEN_TARGET:-bundler}"
+    if [[ "${out_dir}" == "${crate_dir}/pkg" ]]; then
+      rm -rf "${out_dir}"
+    fi
     "${wasm_bindgen}" --target "${bindgen_target}" --out-name fs01_wasm --out-dir "${out_dir}" "${wasm}"
     run_wasm_opt "${wasm_opt_flags[@]}" "${out_dir}/fs01_wasm_bg.wasm" -o "${out_dir}/fs01_wasm_bg.wasm.opt"
     mv "${out_dir}/fs01_wasm_bg.wasm.opt" "${out_dir}/fs01_wasm_bg.wasm"
     node "${crate_dir}/verify-exports.mjs" "${out_dir}/fs01_wasm_bg.wasm" bound
 
     smoke_dir="${target_dir}/fs01-wasm-node"
+    rm -rf "${smoke_dir}"
     "${wasm_bindgen}" --target nodejs --out-name fs01_wasm --out-dir "${smoke_dir}" "${wasm}"
     run_wasm_opt "${wasm_opt_flags[@]}" "${smoke_dir}/fs01_wasm_bg.wasm" -o "${smoke_dir}/fs01_wasm_bg.wasm.opt"
     mv "${smoke_dir}/fs01_wasm_bg.wasm.opt" "${smoke_dir}/fs01_wasm_bg.wasm"

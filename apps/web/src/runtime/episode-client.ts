@@ -83,6 +83,7 @@ export interface EpisodeSolveCallOptions {
 
 export interface EpisodeWorkerClientOptions {
   readonly endpoint?: WorkerEndpoint;
+  readonly endpointFactory?: () => WorkerEndpoint;
   readonly timeoutMs?: number;
 }
 
@@ -256,6 +257,8 @@ function createBrowserWorkerEndpoint(): WorkerEndpoint {
   };
 }
 
+type EpisodeWorkerClientState = 'idle' | 'initializing' | 'ready' | 'disposing' | 'disposed';
+
 let episodeSessionCounter = 0;
 
 export function createEpisodeWorkerClient(
@@ -263,36 +266,114 @@ export function createEpisodeWorkerClient(
 ): EpisodeWorkerClient {
   const defaultTimeoutMs = options.timeoutMs ?? DEFAULT_EPISODE_TIMEOUT_MS;
   const externalEndpoint = options.endpoint ?? null;
+  const endpointFactory = options.endpointFactory ?? null;
   let endpoint: WorkerEndpoint | null = null;
   let ownsEndpoint = false;
-  let disposed = false;
-  let initialized = false;
+  let state: EpisodeWorkerClientState = 'idle';
   let initPromise: Promise<void> | null = null;
-  const sessionId = `episode:${++episodeSessionCounter}`;
+  let disposePromise: Promise<void> | null = null;
+  let sessionId = `episode:${++episodeSessionCounter}`;
   const epoch = 1;
   let seq = 0;
   let requestCounter = 0;
   const pending = new Map<string, PendingEpisodeRequest>();
 
-  const failAll = (error: ProtocolException): void => {
+  const failPending = (error: ProtocolException): void => {
     const entries = [...pending.values()];
     pending.clear();
     for (const entry of entries) {
       if (entry.timer !== null) clearTimeout(entry.timer);
       entry.reject(error);
     }
-    initialized = false;
+  };
+
+  const recycleOwnedEndpoint = (): void => {
+    if (!ownsEndpoint || endpoint === null) return;
+    const current = endpoint;
+    endpoint = null;
+    ownsEndpoint = false;
+    current.onmessage = null;
+    current.onerror = null;
+    current.onmessageerror = null;
+    try {
+      current.terminate();
+    } catch {
+    }
+    seq = 0;
+    sessionId = `episode:${++episodeSessionCounter}`;
+  };
+
+  const resetOnFatal = (error: ProtocolException): void => {
+    failPending(error);
     initPromise = null;
+    if (state !== 'disposing' && state !== 'disposed') {
+      state = 'idle';
+    }
+    recycleOwnedEndpoint();
+  };
+
+  const handleErrorResponse = (message: WorkerResponse): void => {
+    let resolvedRequestId: string | null = message.requestId;
+    let err: ProtocolException;
+    try {
+      const errData = validateProtocolError(message.payload);
+      resolvedRequestId = errData.requestId ?? message.requestId;
+      err = asProtocolException(errData, 'E_INTERNAL', {
+        sessionId,
+        requestId: resolvedRequestId,
+      });
+    } catch (validationError) {
+      const base = asProtocolException(validationError, 'E_BAD_MESSAGE', {
+        sessionId,
+        requestId: resolvedRequestId,
+      });
+      err = resolvedRequestId === null
+        ? new ProtocolException(base.code, base.message, {
+            sessionId,
+            requestId: null,
+            fatal: true,
+            details: base.details,
+            cause: validationError,
+          })
+        : base;
+    }
+    if (resolvedRequestId) {
+      const entry = pending.get(resolvedRequestId);
+      if (entry) {
+        pending.delete(resolvedRequestId);
+        if (entry.timer !== null) clearTimeout(entry.timer);
+        entry.reject(err);
+      }
+    }
+    if (err.fatal) {
+      resetOnFatal(err);
+    }
   };
 
   const handleMessage = (raw: unknown): void => {
-    if (disposed) return;
+    if (state === 'disposed') return;
     let message: WorkerResponse;
     try {
       const envelope = validateWorkerEnvelope(raw);
       if (envelope.sessionId !== sessionId || envelope.epoch !== epoch) return;
       message = raw as WorkerResponse;
     } catch {
+      return;
+    }
+
+    if (state === 'disposing') {
+      if (message.type === 'error') {
+        handleErrorResponse(message);
+        return;
+      }
+      if (message.type === 'disposed' && message.requestId) {
+        const entry = pending.get(message.requestId);
+        if (entry && entry.type === 'dispose') {
+          pending.delete(message.requestId);
+          if (entry.timer !== null) clearTimeout(entry.timer);
+          entry.resolve(null);
+        }
+      }
       return;
     }
 
@@ -308,19 +389,7 @@ export function createEpisodeWorkerClient(
     }
 
     if (message.type === 'error') {
-      const errData = validateProtocolError(message.payload);
-      const err = asProtocolException(errData, 'E_INTERNAL');
-      if (errData.requestId) {
-        const entry = pending.get(errData.requestId);
-        if (entry) {
-          pending.delete(errData.requestId);
-          if (entry.timer !== null) clearTimeout(entry.timer);
-          entry.reject(err);
-        }
-      }
-      if (err.fatal) {
-        failAll(err);
-      }
+      handleErrorResponse(message);
       return;
     }
 
@@ -408,17 +477,21 @@ export function createEpisodeWorkerClient(
 
   const ensureEndpoint = (): WorkerEndpoint => {
     if (endpoint) return endpoint;
-    const target = externalEndpoint ?? createBrowserWorkerEndpoint();
+    const target = externalEndpoint ?? (endpointFactory ? endpointFactory() : createBrowserWorkerEndpoint());
     ownsEndpoint = externalEndpoint === null;
     endpoint = target;
-    target.onmessage = (event) => handleMessage(event.data);
+    target.onmessage = (event) => {
+      if (endpoint !== target) return;
+      handleMessage(event.data);
+    };
     target.onerror = (event) => {
+      if (endpoint !== target) return;
       const rawMsg = event?.message || '';
-      const isColdLoadError = !initialized && (
+      const isColdLoadError = (state === 'idle' || state === 'initializing') && (
         rawMsg.length === 0
         || /\b404\b|not\s+found|failed\s+to\s+fetch|failed\s+to\s+load|importing\s+a\s+module|script\s+error|networkerror/i.test(rawMsg)
       );
-      failAll(
+      resetOnFatal(
         isColdLoadError
           ? new ProtocolException(
               'E_WASM_INIT',
@@ -438,7 +511,10 @@ export function createEpisodeWorkerClient(
       );
     };
     target.onmessageerror = () => {
-      failAll(new ProtocolException('E_BAD_MESSAGE', 'Episode worker message deserialization failed'));
+      if (endpoint !== target) return;
+      resetOnFatal(new ProtocolException('E_BAD_MESSAGE', 'Episode worker message deserialization failed', {
+        fatal: true,
+      }));
     };
     return target;
   };
@@ -453,12 +529,18 @@ export function createEpisodeWorkerClient(
       allowDisposing?: boolean;
     } = {},
   ): Promise<T> => {
-    if (disposed && !opts.allowDisposing) {
+    if (state === 'disposed' || (state === 'disposing' && !opts.allowDisposing)) {
       return Promise.reject(new ProtocolException('E_DISPOSED', 'Episode worker client is disposed'));
     }
-    const target = ensureEndpoint();
+    let target: WorkerEndpoint;
+    try {
+      target = ensureEndpoint();
+    } catch (error) {
+      return Promise.reject(toEpisodeProtocolException(error, 'E_INTERNAL'));
+    }
+    const activeSessionId = sessionId;
     const nextSeq = ++seq;
-    const requestId = `${sessionId}:${nextSeq}:${++requestCounter}`;
+    const requestId = `${activeSessionId}:${nextSeq}:${++requestCounter}`;
     const timeoutMs = opts.timeoutMs ?? defaultTimeoutMs;
 
     return new Promise<T>((resolve, reject) => {
@@ -467,7 +549,7 @@ export function createEpisodeWorkerClient(
             if (!pending.delete(requestId)) return;
             reject(
               new ProtocolException('E_IO', `Episode worker request timed out: ${type}`, {
-                sessionId,
+                sessionId: activeSessionId,
                 requestId,
               }),
             );
@@ -483,7 +565,7 @@ export function createEpisodeWorkerClient(
       });
       const req: WorkerRequest = {
         protocol: WORKER_PROTOCOL,
-        sessionId,
+        sessionId: activeSessionId,
         seq: nextSeq,
         requestId,
         epoch,
@@ -499,9 +581,15 @@ export function createEpisodeWorkerClient(
     });
   };
 
+  const isDisposingOrDisposed = (): boolean => state === 'disposing' || state === 'disposed';
+
   const ensureInitialized = async (): Promise<void> => {
-    if (initialized) return;
+    if (isDisposingOrDisposed()) {
+      throw new ProtocolException('E_DISPOSED', 'Episode worker client is disposed');
+    }
+    if (state === 'ready') return;
     if (!initPromise) {
+      state = 'initializing';
       const initPayload: WorkerInitPayload = {
         protocolVersion: PROTOCOL_VERSION,
         sessionId,
@@ -509,16 +597,31 @@ export function createEpisodeWorkerClient(
         stepHz: 500,
         seed: 0,
       };
-      initPromise = postRequest<unknown>('init', initPayload)
+      const promise = postRequest<unknown>('init', initPayload)
         .then(() => {
-          initialized = true;
+          if (initPromise === promise && state === 'initializing') {
+            state = 'ready';
+          }
         })
         .catch((error) => {
-          initPromise = null;
+          if (initPromise === promise) {
+            initPromise = null;
+          }
+          if (state === 'initializing') {
+            state = 'idle';
+            recycleOwnedEndpoint();
+          }
           throw error;
         });
+      initPromise = promise;
     }
     await initPromise;
+    if (isDisposingOrDisposed()) {
+      throw new ProtocolException('E_DISPOSED', 'Episode worker client is disposed');
+    }
+    if ((state as EpisodeWorkerClientState) !== 'ready') {
+      throw new ProtocolException('E_NOT_READY', 'Episode worker client failed to reach ready state');
+    }
   };
 
   return {
@@ -546,13 +649,13 @@ export function createEpisodeWorkerClient(
     },
 
     async cancel(episodeEpoch: number): Promise<EpisodeCancelAck> {
-      if (disposed) {
+      if (state === 'disposing' || state === 'disposed') {
         throw new ProtocolException('E_DISPOSED', 'Episode worker client is disposed');
       }
       if (!Number.isSafeInteger(episodeEpoch) || episodeEpoch < 0) {
         throw new ProtocolException('E_BAD_MESSAGE', 'episodeEpoch must be a non-negative safe integer');
       }
-      if (!initialized && !initPromise) {
+      if (state === 'idle') {
         return { episodeEpoch, cancelled: false };
       }
       await ensureInitialized();
@@ -593,29 +696,50 @@ export function createEpisodeWorkerClient(
       });
     },
 
-    async dispose(): Promise<void> {
-      if (disposed) return;
-      disposed = true;
-      const hadSession = initialized && endpoint !== null;
-      failAll(new ProtocolException('E_DISPOSED', 'Episode worker client disposed'));
-      if (hadSession && endpoint !== null) {
-        await postRequest<null>('dispose', null, {
-          timeoutMs: 3_000,
-          allowDisposing: true,
-        }).catch(() => undefined);
-      }
-      failAll(new ProtocolException('E_DISPOSED', 'Episode worker client disposed'));
-      const current = endpoint;
-      endpoint = null;
-      if (current) {
-        current.onmessage = null;
-        current.onerror = null;
-        current.onmessageerror = null;
-        if (ownsEndpoint) {
-          current.terminate();
+    dispose(): Promise<void> {
+      if (disposePromise) return disposePromise;
+      if (state === 'disposed') return Promise.resolve();
+      const hadSession = (state === 'ready' || state === 'initializing') && endpoint !== null;
+      const finalize = (): void => {
+        failPending(new ProtocolException('E_DISPOSED', 'Episode worker client disposed'));
+        initPromise = null;
+        state = 'disposed';
+        const current = endpoint;
+        endpoint = null;
+        if (current) {
+          current.onmessage = null;
+          current.onerror = null;
+          current.onmessageerror = null;
+          if (ownsEndpoint) {
+            try {
+              current.terminate();
+            } catch {
+            }
+          }
         }
+        ownsEndpoint = false;
+      };
+      if (!hadSession) {
+        finalize();
+        disposePromise = Promise.resolve();
+        return disposePromise;
       }
-      ownsEndpoint = false;
+      state = 'disposing';
+      failPending(new ProtocolException('E_DISPOSED', 'Episode worker client disposed'));
+      initPromise = null;
+      const task = postRequest<null>('dispose', null, {
+        timeoutMs: 3_000,
+        allowDisposing: true,
+      })
+        .then(
+          () => undefined,
+          () => undefined,
+        )
+        .finally(() => {
+          finalize();
+        });
+      disposePromise = task;
+      return task;
     },
   };
 }

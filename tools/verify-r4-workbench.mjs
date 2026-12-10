@@ -599,10 +599,13 @@ async function main() {
 
     const benchAndFeasCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
-      const waitSolved = async () => {
+      const waitSolved = async (label = 'bench') => {
         const dl = Date.now() + 20000;
         while (Date.now() < dl && store.physics.status() === 'solving') {
           await new Promise((r) => setTimeout(r, 25));
+        }
+        if (store.physics.status() === 'solving') {
+          throw new Error('waitSolved timed out after 20000ms (' + label + ')');
         }
       };
 
@@ -709,10 +712,13 @@ async function main() {
     const transportCheck = await cdp.evaluate(`(async () => {
       const ws = window.__FS01_WORKSTATION__;
       const store = ws.store;
-      const waitSolved = async () => {
+      const waitSolved = async (label = 'transport') => {
         const deadline = Date.now() + 20000;
         while (Date.now() < deadline && store.physics.status() === 'solving') {
           await new Promise((r) => setTimeout(r, 25));
+        }
+        if (store.physics.status() === 'solving') {
+          throw new Error('waitSolved timed out after 20000ms (' + label + ')');
         }
       };
 
@@ -846,12 +852,18 @@ async function main() {
       while (Date.now() < dl0 && store.physics.status() === 'solving') {
         await new Promise((r) => setTimeout(r, 25));
       }
+      if (store.physics.status() === 'solving') {
+        throw new Error('selfTestCheck reset waitSolved timed out after 15000ms');
+      }
       document.getElementById('btnSelfTest')?.click();
       const deadline = Date.now() + 15000;
       while (Date.now() < deadline) {
         const rep = store.selfTestReport();
         if (rep && !store.selfTestLoading()) break;
         await new Promise((r) => setTimeout(r, 30));
+      }
+      if (!store.selfTestReport() || store.selfTestLoading()) {
+        throw new Error('selfTestCheck report timed out after 15000ms');
       }
       const rep = store.selfTestReport();
       const modalOpen = Boolean(document.getElementById('selfTestModal'));
@@ -883,13 +895,25 @@ async function main() {
     })()`);
     recordCheck('e2e/export-poster-png-valid', posterCheck.ok, posterCheck);
 
-    await cdp.evaluate(`(async () => {
-      const store = window.__FS01_WORKSTATION__.store;
+    await cdp.evaluate(`(() => {
       localStorage.clear();
       localStorage.setItem('fs01.rig.setup.v2', JSON.stringify({
         schemaVersion: 2, appVersion: '0.8.0',
         setup: { wheelRateF: 999, tireCompound: 'C1' },
       }));
+    })()`);
+    await navigateAndWait(cdp, server.origin + '/', true, { clearCache: true });
+    const legacyIsolation = await cdp.evaluate(`(() => {
+      const store = window.__FS01_WORKSTATION__.store;
+      return {
+        torsionRateF: store.setupTabs.setup().torsionRateF,
+        tireCompound: store.setupTabs.setup().tireCompound,
+        localStorageKeys: Object.keys(localStorage),
+      };
+    })()`);
+
+    await cdp.evaluate(`(async () => {
+      const store = window.__FS01_WORKSTATION__.store;
       store.setupTabs.updateSetupField('torsionRateF', 1720);
       store.setupTabs.updateSetupField('tireCompound', 'C5');
       store.excitationTabs.updateBoundary({ speedKph: 190, surfaceGrip: 1.25, speedHold: true });
@@ -898,6 +922,9 @@ async function main() {
       const dl = Date.now() + 15000;
       while (Date.now() < dl && store.physics.status() === 'solving') {
         await new Promise((r) => setTimeout(r, 25));
+      }
+      if (store.physics.status() === 'solving') {
+        throw new Error('persistenceCheck waitSolved timed out after 15000ms');
       }
       await new Promise((r) => setTimeout(r, 60));
     })()`);
@@ -914,18 +941,22 @@ async function main() {
         probe: window.__FS01_R4_PROBE__.snapshot(),
       };
     })()`);
+    const legacyIgnoredOk = legacyIsolation.tireCompound === 'C3'
+      && Math.abs(legacyIsolation.torsionRateF - 999) > 1;
     recordCheck(
       'e2e/v0110-clean-cut-persistence-roundtrip-and-legacy-ignored',
-      persistenceCheck.torsionRateF === 1720
+      legacyIgnoredOk
+        && persistenceCheck.torsionRateF === 1720
         && persistenceCheck.tireCompound === 'C5'
         && persistenceCheck.surfaceGrip === 1.25
         && persistenceCheck.speedKph === 190
         && persistenceCheck.units === 'kg'
         && persistenceCheck.opaqueBody === false
         && persistenceCheck.probe.canvas2dTextureUploads === 0,
-      persistenceCheck,
+      { legacyIsolation, legacyIgnoredOk, ...persistenceCheck },
     );
 
+    const allServerErrors = [...cdp.serverErrors, ...server.serverErrors];
     recordCheck(
       'runtime/zero-page-worker-log-network-errors',
       cdp.pageErrors.length === 0
@@ -934,7 +965,7 @@ async function main() {
         && cdp.logErrors.length === 0
         && cdp.networkErrors.length === 0
         && cdp.httpErrors.length === 0
-        && server.serverErrors.length === 0,
+        && allServerErrors.length === 0,
       {
         pageErrors: cdp.pageErrors,
         consoleErrors: cdp.consoleErrors,
@@ -942,7 +973,7 @@ async function main() {
         logErrors: cdp.logErrors,
         networkErrors: cdp.networkErrors,
         httpErrors: cdp.httpErrors,
-        serverErrors: server.serverErrors,
+        serverErrors: allServerErrors,
       },
     );
 
@@ -953,7 +984,7 @@ async function main() {
     report.logErrors = cdp.logErrors;
     report.networkErrors = cdp.networkErrors;
     report.httpErrors = cdp.httpErrors;
-    report.serverErrors = server.serverErrors;
+    report.serverErrors = allServerErrors;
     report.ok = checks.every((c) => c.ok);
   } finally {
     watchdog.cancel();

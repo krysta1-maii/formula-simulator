@@ -57,10 +57,12 @@ import { createAxisResizeDrag } from '../src/ui/hooks/resize-drag';
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WORKSTATION_CSS_PATH = resolve(HERE, '../src/ui/styles/workstation.css');
 
+type TestDomChild = TestDomNode | string | (() => unknown);
+
 interface TestDomNode {
   readonly tag: string;
   readonly props: Record<string, unknown>;
-  readonly children: Array<TestDomNode | string>;
+  readonly children: Array<TestDomChild>;
   value: string;
   disabled: boolean;
   inert: boolean;
@@ -68,17 +70,22 @@ interface TestDomNode {
   capturedPointers: number[];
   releasedPointers: number[];
   rect: { left: number; top: number; width: number; height: number };
+  readonly clientWidth: number;
+  readonly clientHeight: number;
+  contains: (target: unknown) => boolean;
   setPointerCapture: (id: number) => void;
   releasePointerCapture: (id: number) => void;
   hasPointerCapture: (id: number) => boolean;
   getBoundingClientRect: () => { left: number; top: number; width: number; height: number };
 }
 
+const pendingDisposers: Array<() => void> = [];
+
 function createDomRuntime() {
   const createNode = (
     tag: string,
     props: Record<string, unknown>,
-    children: Array<TestDomNode | string>,
+    children: Array<TestDomChild>,
   ): TestDomNode => {
     const node: TestDomNode = {
       tag,
@@ -91,6 +98,15 @@ function createDomRuntime() {
       capturedPointers: [],
       releasedPointers: [],
       rect: { left: 0, top: 0, width: 540, height: 196 },
+      get clientWidth() {
+        return node.rect.width;
+      },
+      get clientHeight() {
+        return node.rect.height;
+      },
+      contains(target: unknown) {
+        return target === node;
+      },
       setPointerCapture(id: number) {
         if (!node.capturedPointers.includes(id)) {
           node.capturedPointers.push(id);
@@ -114,11 +130,13 @@ function createDomRuntime() {
     return node;
   };
 
-  const flatten = (raw: unknown[], out: Array<TestDomNode | string> = []): Array<TestDomNode | string> => {
+  const flatten = (raw: unknown[], out: Array<TestDomChild> = []): Array<TestDomChild> => {
     for (const item of raw) {
       if (item === null || item === undefined || item === false || item === true) continue;
       if (Array.isArray(item)) {
         flatten(item, out);
+      } else if (typeof item === 'function') {
+        out.push(item as () => unknown);
       } else if (typeof item === 'object' && 'tag' in (item as Record<string, unknown>)) {
         out.push(item as TestDomNode);
       } else {
@@ -152,6 +170,29 @@ function createDomRuntime() {
 
   const install = () => {
     vi.stubGlobal('React', { createElement, Fragment });
+    vi.stubGlobal('document', {
+      activeElement: null,
+      addEventListener() {},
+      removeEventListener() {},
+      getElementById() {
+        return null;
+      },
+    });
+    vi.stubGlobal('window', {
+      addEventListener() {},
+      removeEventListener() {},
+      innerWidth: 1440,
+      innerHeight: 900,
+      devicePixelRatio: 1,
+    });
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe() {}
+        unobserve() {}
+        disconnect() {}
+      },
+    );
   };
 
   const findAll = (
@@ -203,13 +244,13 @@ function createDomRuntime() {
     renderWithStore: (store: WorkstationStore, renderFn: () => unknown): unknown => {
       let result: unknown = null;
       createRoot((dispose) => {
+        pendingDisposers.push(dispose);
         result = WorkstationContext.Provider({
           value: store,
           get children() {
             return renderFn() as JSX.Element;
           },
         });
-        dispose();
       });
       return result;
     },
@@ -624,6 +665,9 @@ function createMockWorkstationStore(overrides: MockStoreOverrides = {}) {
 
 describe('v0.11.1 Web UI interactive contracts, accessibility, and DOM regressions', () => {
   afterEach(() => {
+    while (pendingDisposers.length > 0) {
+      pendingDisposers.pop()?.();
+    }
     clearHighlightedParamPath();
     vi.unstubAllGlobals();
   });
@@ -717,11 +761,31 @@ describe('v0.11.1 Web UI interactive contracts, accessibility, and DOM regressio
     (handleNode.props.onPointerDown as (e: unknown) => void)({
       button: 0,
       pointerId: 42,
+      clientX: 100,
+      clientY: 80,
       stopPropagation: vi.fn(),
       currentTarget: handleNode,
     });
+    expect(svgNode.capturedPointers).toEqual([]);
+    expect(handleNode.capturedPointers).toEqual([]);
+
+    (svgNode.props.onPointerMove as (e: unknown) => void)({
+      pointerId: 42,
+      clientX: 101,
+      clientY: 81,
+    });
+    expect(svgNode.capturedPointers).toEqual([]);
+
+    (svgNode.props.onPointerMove as (e: unknown) => void)({
+      pointerId: 42,
+      clientX: 105,
+      clientY: 80,
+    });
     expect(svgNode.capturedPointers).toEqual([42]);
     expect(handleNode.capturedPointers).toEqual([]);
+
+    (svgNode.props.onPointerCancel as (e: unknown) => void)({ pointerId: 42 });
+    expect(svgNode.capturedPointers).toEqual([]);
 
     const [draggingIdx, setDraggingIdx] = createSignal<number | null>(null);
     const [dragPreview, setDragPreview] = createSignal<KeyframeDragPreview | null>(null);
@@ -769,14 +833,18 @@ describe('v0.11.1 Web UI interactive contracts, accessibility, and DOM regressio
     ctrl.handleHandlePointerDown(1, {
       button: 0,
       pointerId: 11,
+      clientX: 100,
+      clientY: 80,
       stopPropagation: vi.fn(),
     } as unknown as PointerEvent);
-    expect(svgEl.captured.has(11)).toBe(true);
-    expect(draggingIdx()).toBe(1);
+    expect(svgEl.captured.has(11)).toBe(false);
+    expect(draggingIdx()).toBeNull();
     expect(selectedKf()).toBe(1);
     expect(selectedSeg()).toBe(1);
 
     ctrl.handleSvgPointerMove({ pointerId: 11, clientX: 600, clientY: -50 } as unknown as PointerEvent);
+    expect(svgEl.captured.has(11)).toBe(true);
+    expect(draggingIdx()).toBe(1);
     expect(dragPreview()).toEqual({ index: 1, x: 2, y: 100 });
     expect(committed).not.toHaveBeenCalled();
 
@@ -789,9 +857,14 @@ describe('v0.11.1 Web UI interactive contracts, accessibility, and DOM regressio
     ctrl.handleHandlePointerDown(1, {
       button: 0,
       pointerId: 12,
+      clientX: 50,
+      clientY: 50,
       stopPropagation: vi.fn(),
     } as unknown as PointerEvent);
+    expect(svgEl.captured.has(12)).toBe(false);
     ctrl.handleSvgPointerMove({ pointerId: 12, clientX: 100, clientY: 50 } as unknown as PointerEvent);
+    expect(svgEl.captured.has(12)).toBe(true);
+    expect(draggingIdx()).toBe(1);
     ctrl.handleSvgPointerCancel({ pointerId: 12 } as unknown as PointerEvent);
     expect(committed).toHaveBeenCalledTimes(1);
     expect(draggingIdx()).toBeNull();

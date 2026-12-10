@@ -241,26 +241,29 @@ function inspectLinuxDeb(debPath, fallbackBinaryPath, source) {
 
   let binaryBytes = existsSync(fallbackBinaryPath) ? statSync(fallbackBinaryPath).size : 0;
   let strippedVerified = false;
-  let fileProbeRan = false;
 
   const extractDir = mkdtempSync(join(tmpdir(), 'fs01-deb-inspect-'));
   try {
     runSyncChecked('dpkg-deb', ['-x', debPath, extractDir], { capture: true });
     const packagedBin = findPackagedBinaryInDir(extractDir) || fallbackBinaryPath;
-    if (packagedBin && existsSync(packagedBin)) {
-      binaryBytes = statSync(packagedBin).size;
-      const fileProbe = spawnSync('file', [packagedBin], { encoding: 'utf8' });
-      if (fileProbe.status === 0) {
-        fileProbeRan = true;
-        strippedVerified = /\bstripped\b/.test(fileProbe.stdout) && !/not stripped/.test(fileProbe.stdout);
-      }
+    if (!packagedBin || !existsSync(packagedBin)) {
+      throw new Error(`R5-G02 FAIL: packaged binary not found inside ${debPath}`);
+    }
+    binaryBytes = statSync(packagedBin).size;
+    const fileProbe = spawnSync('file', [packagedBin], { env: buildEnv(), encoding: 'utf8' });
+    if (fileProbe.error || fileProbe.status !== 0) {
+      throw new Error(
+        `R5-G02 FAIL: failed to inspect ${packagedBin} with "file": ${fileProbe.error?.message || fileProbe.stderr || `exit ${fileProbe.status}`}`,
+      );
+    }
+    strippedVerified = /\bstripped\b/.test(fileProbe.stdout) && !/not stripped/.test(fileProbe.stdout);
+    if (!strippedVerified) {
+      throw new Error(
+        `R5-G02 FAIL: binary inside ${debPath} is not stripped (expected strip = "symbols"): ${fileProbe.stdout.trim()}`,
+      );
     }
   } finally {
     rmSync(extractDir, { recursive: true, force: true });
-  }
-
-  if (fileProbeRan && !strippedVerified) {
-    throw new Error(`R5-G02 FAIL: binary inside ${debPath} is not stripped (expected strip = "symbols")`);
   }
 
   return {
@@ -545,6 +548,7 @@ async function main() {
   const forceSoftwareGl = args.forceSoftwareGpu || useXvfb;
 
   assertCommandAvailable('dpkg-deb', 'Install dpkg (e.g. `sudo apt-get install dpkg`).');
+  assertCommandAvailable('file', 'Install file utility (e.g. `sudo apt-get install file`).');
   if (args.debPath && !existsSync(args.debPath)) {
     throw new Error(`--deb artifact not found at ${args.debPath}`);
   }
@@ -660,10 +664,15 @@ async function main() {
   const ttiWithinRef = shellSummary.p95Ms <= SHELL_READY_P95_LIMIT_MS && appSummary.p95Ms <= APP_READY_P95_LIMIT_MS;
   const ttiGateStatus = anySoftwareGpu
     ? 'DEFERRED_NO_HW_GPU'
-    : (ttiWithinRef ? 'TELEMETRY_PASS' : 'TELEMETRY_REPORT_ONLY');
+    : (ttiWithinRef ? 'PASS' : (args.requireHwGpu ? 'FAIL' : 'TELEMETRY_REPORT_ONLY'));
   console.log(
-    `[telemetry] Tauri TTI (non-blocking in v0.9.0): status=${ttiGateStatus}, shell p95=${shellSummary.p95Ms}ms (ref ${SHELL_READY_P95_LIMIT_MS}ms), app p95=${appSummary.p95Ms}ms (ref ${APP_READY_P95_LIMIT_MS}ms)`,
+    `[telemetry] Tauri TTI (${args.requireHwGpu ? 'hard-gate --require-hw-gpu' : 'telemetry'}): status=${ttiGateStatus}, shell p95=${shellSummary.p95Ms}ms (limit ${SHELL_READY_P95_LIMIT_MS}ms), app p95=${appSummary.p95Ms}ms (limit ${APP_READY_P95_LIMIT_MS}ms)`,
   );
+  if (args.requireHwGpu && !ttiWithinRef) {
+    throw new Error(
+      `R5-G01 FAIL: Tauri hardware-GPU TTI exceeded threshold (shell p95=${shellSummary.p95Ms}ms > ${SHELL_READY_P95_LIMIT_MS}ms or app p95=${appSummary.p95Ms}ms > ${APP_READY_P95_LIMIT_MS}ms)`,
+    );
+  }
 
   console.log(`[verify-r5-desktop] Running full real-host E2E verification via ${launchModeLabel}...`);
   const e2eRun = await spawnDesktopRun(binaryPath, 'e2e', {
