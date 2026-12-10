@@ -3,6 +3,7 @@ pub mod error;
 pub mod file_io;
 pub mod preset_compare_host;
 pub mod sweep_host;
+pub mod webview_recovery;
 
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
@@ -11,13 +12,14 @@ use serde::{Deserialize, Serialize};
 use tauri::webview::PageLoadEvent;
 #[cfg(feature = "desktop-smoke")]
 use tauri::AppHandle;
-use tauri::{State, WindowEvent};
+use tauri::{Manager, RunEvent, State, WindowEvent};
 
 use crate::episode_host::EpisodeHostState;
 #[cfg(feature = "desktop-smoke")]
 use crate::error::DesktopError;
 use crate::preset_compare_host::PresetCompareHostState;
 use crate::sweep_host::SweepHostState;
+use crate::webview_recovery::WebviewRecoveryState;
 
 pub struct ProcessMetrics {
     pub started_at: Instant,
@@ -190,6 +192,7 @@ pub fn run_with_start_time(started_at: Instant) {
     let sweep_state = Arc::new(SweepHostState::default());
     let episode_state = Arc::new(EpisodeHostState::default());
     let preset_compare_state = Arc::new(PresetCompareHostState::default());
+    let recovery_state = Arc::new(WebviewRecoveryState::default());
     let metrics = Arc::new(ProcessMetrics {
         started_at,
         milestones: Mutex::new(MilestoneRecord::default()),
@@ -207,7 +210,14 @@ pub fn run_with_start_time(started_at: Instant) {
         .manage(sweep_state)
         .manage(episode_state)
         .manage(preset_compare_state)
+        .manage(recovery_state)
         .manage(metrics)
+        .setup(|app| {
+            if let Some(window) = app.get_webview_window("main") {
+                webview_recovery::install(app.handle(), &window);
+            }
+            Ok(())
+        })
         .on_page_load(move |webview, payload| {
             if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started) {
                 sweep_for_page_load.reset_session();
@@ -267,9 +277,17 @@ pub fn run_with_start_time(started_at: Instant) {
         file_io::fs01_save_binary_file,
     ]);
 
-    builder
-        .run(tauri::generate_context!())
-        .expect("error while running FS-01 desktop application");
+    let app = builder
+        .build(tauri::generate_context!())
+        .expect("error while building FS-01 desktop application");
+
+    app.run(|app_handle, event| {
+        if let RunEvent::ExitRequested { api, code, .. } = event {
+            if code.is_none() && webview_recovery::is_preventing_exit(app_handle) {
+                api.prevent_exit();
+            }
+        }
+    });
 }
 
 #[cfg(test)]

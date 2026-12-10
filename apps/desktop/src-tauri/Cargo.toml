@@ -17,7 +17,7 @@ name = "fs01-desktop"
 path = "src/main.rs"
 
 [lints.rust]
-unsafe_code = "forbid"
+unsafe_code = "deny"
 unused_lifetimes = "warn"
 
 [build-dependencies]
@@ -29,6 +29,10 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["float_roundtrip"] }
 tauri = { version = "2", features = [] }
 tauri-plugin-dialog = "2"
+
+[target.'cfg(windows)'.dependencies]
+webview2-com = "=0.39.1"
+windows-core = "=0.62.2"
 
 [dev-dependencies]
 parquet = { version = "53.4.0", default-features = false, features = ["arrow"] }
