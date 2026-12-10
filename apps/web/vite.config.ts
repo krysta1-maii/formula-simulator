@@ -129,7 +129,7 @@ async function emitDeterministicServiceWorker(outDir: string): Promise<void> {
     }),
   );
   const manifest = buildPrecacheManifest(manifestInputs, {
-    versionPrefix: 'v0.12.0',
+    versionPrefix: 'v0.12.1',
     hashManifest: (canonicalPayload) => createHash('sha256').update(canonicalPayload).digest('hex'),
   });
   const requiredExact = [
@@ -144,6 +144,25 @@ async function emitDeterministicServiceWorker(outDir: string): Promise<void> {
   for (const reqPath of requiredExact) {
     if (!manifest.assets.includes(reqPath)) {
       throw new Error(`PWA precache manifest missing required asset: ${reqPath}`);
+    }
+  }
+  const emittedBundleAssets = manifestInputs
+    .map((entry) => `/${entry.path}`)
+    .filter((assetPath) => assetPath !== '/sw.js' && /\.(?:js|css)$/i.test(assetPath));
+  for (const bundleAsset of emittedBundleAssets) {
+    if (!manifest.assets.includes(bundleAsset)) {
+      throw new Error(`PWA precache manifest missing emitted chunk: ${bundleAsset}`);
+    }
+  }
+  const requiredLazyChunkPrefixes = [
+    '/assets/CarpetSweepWorkspace-',
+    '/assets/GraphicsSettingsModal-',
+    '/assets/SelfTestModal-',
+    '/assets/SketchPlateViewer-',
+  ];
+  for (const prefix of requiredLazyChunkPrefixes) {
+    if (!manifest.assets.some((assetPath) => assetPath.startsWith(prefix) && assetPath.endsWith('.js'))) {
+      throw new Error(`PWA precache manifest missing lazy chunk matching: ${prefix}*.js`);
     }
   }
   const swSource = injectPrecacheManifest(template, manifest);
@@ -185,10 +204,46 @@ const crossOriginIsolationHeaders = {
   'Cross-Origin-Resource-Policy': 'same-origin',
 };
 
+function resolveManualChunk(rawId: string): string | undefined {
+  const id = rawId.replace(/\\/g, '/');
+  if (id.includes('/node_modules/solid-js/')) {
+    return 'vendor-solid';
+  }
+  if (id.includes('/node_modules/three/')) {
+    if (id.includes('/node_modules/three/examples/')) {
+      return 'vendor-three-addons';
+    }
+    if (
+      id.includes('/node_modules/three/build/three.webgpu')
+      || id.includes('/node_modules/three/build/three.tsl')
+    ) {
+      return 'vendor-three-webgpu';
+    }
+    return 'vendor-three-core';
+  }
+  if (id.includes('/packages/protocol/src/') || id.includes('/@fs01/protocol/src/')) {
+    return 'fs01-protocol';
+  }
+  if (id.includes('/packages/oscilloscope/src/') || id.includes('/@fs01/oscilloscope/src/')) {
+    return 'fs01-oscilloscope';
+  }
+  if (id.includes('/packages/renderer/src/') || id.includes('/@fs01/renderer/src/')) {
+    return 'fs01-renderer';
+  }
+  return undefined;
+}
+
 export default defineConfig({
   plugins: [solidPlugin(), fs01AssetsPlugin()],
   server: { headers: crossOriginIsolationHeaders },
   preview: { headers: crossOriginIsolationHeaders },
-  build: { target: 'es2022' },
+  build: {
+    target: 'es2022',
+    rollupOptions: {
+      output: {
+        manualChunks: resolveManualChunk,
+      },
+    },
+  },
   worker: { format: 'es' },
 });

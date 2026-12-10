@@ -1,10 +1,11 @@
 # Formula Simulator · FS-01 桌面动态实验台
 
-`v0.12.0`（承接 `v0.11.1` 三状态机正交化与第一性原理外侧五杆导向 + 中轴面可移车内弹减黑盒物理底座，彻底退役 `v0.8.0` HTML 遗产对拍锁与 V8 `fdlibm` 模拟层，全面打通「三维悬挂几何 ↔ 六自由度刚体车身 ↔ 理想化轮胎接地」U 型五步因果传导回路与摩擦自锁预检，并确立基于 Wolfram Engine 离线裁判的 **L1/L2/L3 新三层物理校准基线** 与纯 Rust `libm`/`ryu` 四平台跨宿主 `FS02` `SHA-256` 逐字节全等闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先、跨平台车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 四边界激励编排 + 固定目标过程播控栏 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **纯 Rust（`libm`/`ryu`）WASM + Tauri v2 `rayon` 多核双宿同构单源物理核（`FS02` `EpisodeBundleV2` 容器 + `FS01RPL6` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台 + PWA 两代哈希离线缓存**，以 Windows / Linux / macOS 原生桌面软件为旗舰形态，同时保留本地浏览器直连与无头 CDP 自动化验收通道。
+`v0.12.1`（承接 `v0.12.0` 新三层物理校准基线与三维 U 型五步因果传导，100% 闭环深度代码审阅确证的 **166 项缺陷** 与 **23 处零调用死代码**，落地六大底层共享抽象、生产包测试后门剥离、`WorkstationSourceMode` 唯一总档位锁、`workstation.ts` 纯依赖注入组合根解耦与次级重视图 `lazy()` 按需分包，并持续守住纯 Rust `libm`/`ryu` 四平台跨宿主 `FS02` `SHA-256` 逐字节全等闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先、跨平台车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 四边界激励编排 + 固定目标过程播控栏 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **纯 Rust（`libm`/`ryu`）WASM + Tauri v2 `rayon` 多核双宿同构单源物理核（`FS02` `EpisodeBundleV2` 容器 + `FS01RPL6` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台 + PWA 两代哈希离线缓存**，以 Windows / Linux / macOS 原生桌面软件为旗舰形态，同时保留本地浏览器直连与无头 CDP 自动化验收通道。
 
-![FS-01 v0.12.0 桌面工作站总览](docs/assets/01-overview.png)
+![FS-01 v0.12.1 桌面工作站总览](docs/assets/01-overview.png)
 
 - **权威架构与施工文档**：
+  - **`v0.12.1` 代码审阅整改、治病型解耦与工程治理施工计划（`Stage 1`–`Stage 4` 全部已交付 ✓，166/166 缺陷闭环）**：[`v0.12.1-remediation-plan.md`](docs/plan/v0.12.1-remediation-plan.md) · [`v0.12.0` 全面深度代码与工程审阅报告](docs/review/v0.12.0-code-review-2026-12-10.md)
   - **`v0.12.0` 新三层物理校准基线与三维机构-车体-轮胎 U 型传导施工计划（`M1`–`M4` 全部已交付 ✓）**：[`v0.12.0-execution-plan.md`](docs/plan/v0.12.0-execution-plan.md) · [物理真值新校准基线与三维传导补齐设计共识](docs/plan/physics-truth-and-coupling-design.md)
   - **`v0.11.0` 三状态机正交化、第一性原理物理底座与 UI 状态对齐施工计划（`M0`–`M6` 全部已交付 ✓）**：[`v0.11.0-execution-plan.md`](docs/plan/v0.11.0-execution-plan.md) · [物理状态机泛函与悬挂底座设计共识](docs/plan/physics-functional-and-suspension-foundation.md) · [镜头/播控状态机与 UI 状态对齐设计共识](docs/plan/camera-playback-and-ui-alignment-design.md)
   - **`v0.10.1` 代码审查整改与工程真值加固施工计划（`WP-1`–`WP-6` 全部已交付 ✓，35/35 闭环）**：[`v0.10.1-remediation-plan.md`](docs/plan/v0.10.1-remediation-plan.md) · [`v0.10.0` 独立代码审查报告](docs/review/v0.10.0-code-review-2026-12-07.md)
@@ -12,7 +13,7 @@
   - `v0.9.0` 产品设计总纲与工作站重塑主册（`M0`–`M6` 已交付 ✓）：[下一代工作台设计方向](docs/plan/v2-workbench-and-sketch-direction.md) · [`v0.9.0-execution-plan.md`](docs/plan/v0.9.0-execution-plan.md)
   - **`v0.9.0` 实测产物体积与运行时基线表**：[**`docs/review/v0.9.0-performance-baseline.md`**](docs/review/v0.9.0-performance-baseline.md)
   - 跨语言二进制布局与协议（`v0.11` 规范契约 + `v6` 84-`f64` 扩展 + `FS02` `EpisodeBundleV2`）：[下一代跨语言施工契约 v5](docs/plan/contracts.v5-nextgen.md)
-  - 总体物理与软件架构基线（含 **`§24` `v0.9.0`**、**`§25` `v0.10.0`**、**`§26` `v0.10.1` / `v0.10.2`**、**`§27` `v0.11.0`** 与 **`§28` `v0.12.0` 交付记录**）：[DESIGN.md](DESIGN.md)
+  - 总体物理与软件架构基线（含 **`§24` `v0.9.0`**、**`§25` `v0.10.0`**、**`§26` `v0.10.1` / `v0.10.2`**、**`§27` `v0.11.0`**、**`§28` `v0.12.0`** 与 **`§29` `v0.12.1` 交付记录**）：[DESIGN.md](DESIGN.md)
   - **CI 流水线、本地门禁与发版校验手册**：[docs/ci.md](docs/ci.md)
   - 全仓文档索引：[docs/README.md](docs/README.md)
 
@@ -20,7 +21,7 @@
 
 ---
 
-## 核心特性（`v0.12.0` 新三层物理校准基线、三维 U 型因果传导与三状态机正交工作站）
+## 核心特性（`v0.12.1` 深度审阅全闭环、三维 U 型因果传导与三状态机正交工作站）
 
 - **三大严格正交的状态机 + 平级可视分析图层（`apps/web/src/domain/machines/`）**：
   - **物理状态机（`PhysicsFunctionalMachine`）**：纯确定性泛函 $\mathcal{F}: \mathcal{U} \to \mathcal{Y} \cup \mathcal{E}_{\text{infeasible}}$，唯一持有规范四块正交输入 $u = (u_{\text{vehicle}}, u_{\text{setup}}, u_{\text{boundary}}, u_{\text{excitation}})$（Clean Cut 清除 `FlatStateV08`、`Venue`、`Regime`、`turnRadiusM`、旧 17 枚举激励、`tailDurationS` 与 v1–v3 迁移链）；实行 **L1 协议结构/数学良定 $\to$ L2 2026 F1 产品包络盒 $\mathcal{B}$ $\to$ L3 物理原子约束超图 $\Omega$** 三层剪枝，配套**三级前缀单槽缓存（Stage 1 静力几何 $\to$ Stage 2 初态配平与滑块可行色带 $\to$ Stage 3 动态轨迹）**与 **`<= 64 MB / 6 轨` 精确哈希轨迹缓存**；取消 `autoSolve / isDirty / solveNow`，可行输入提交即按 `episodeEpoch` 抢占求值，不可行暂态（$u \in \mathcal{B} \setminus \Omega$）挂起 3D 视口与示波器并实时指引可行退路；
@@ -29,17 +30,17 @@
 
 - **三维机构-车体-轮胎 U 型因果传导、新三层物理校准基线与内生收敛周期 `T(u)`（`crates/fs01-math`、`fs01-physics`、`fs01-wasm`、`fs01-parity-cli`）**：
   - **倾斜圆盘五杆导向 + 虚功共轭 U 型五步传导**：`suspension.rs` 在倾斜圆盘触地闭合（$y_{\text{hub}} = R_w \cos\gamma_0$）下以纯 `f64` Dekker 双精度精修同步导出路面系轴承解耦切向刮擦斜率 $(k_x, k_z)$、立柱绕轴承轴俯仰斜率 $k_\phi$、对地外倾正弦 $\sin\gamma$ 与转向齿条速度斜率（Native `CornersSoa4` 与标量路径逐 bit 全等）；`static_solver.rs`、`trim.rs`、`dynamics.rs` 统一采用真实接地点刚体速度 + 轮跳/转向刮擦速度、真实摇臂角差非线性防倾杆（$\mp K_{\text{arb}}(\theta_L - \theta_R)s_\theta$）、外倾推力与载荷敏感侧向刚度 $c_{y,\text{eff}}(N)$，以及带外置卡钳（抗点头走接地点线）vs 内置半轴（抗后蹲走轮心线）分流的单角虚功共轭法向力耦合求解器，并与前端 `6×6 Plücker` 杆力层精确对偶；
-  - **基于 Wolfram Engine 离线裁判的 L1 / L2 / L3 新三层校准基线**：**L1（`verify-l1-truth`，17 项）** 对标本机 Wolfram Engine 50 位几何/解析雅可比与 35 位拉格朗日参考轨，核验瞬时功率恒等式（`< 1e-11 W`）、四级辛欧拉步长加密收敛、120 组六杆 Plücker 虚功对偶（`< 1e-11 N`）与左右镜像奇偶对称（`0` 残差）；**L2（`verify-l2-consistency`，31 项）** 覆盖水平/坡道静平衡、三模态固有频率/阻尼比、微转角线性自行车不足转向闭式解与 24 项三维悬挂几何/调校因果单调性矩阵；**L3（`verify-l3-canonical`）** 由强前置 L1+L2 的 `bless-l3-canonical` 签发 `golden/canonical-v1/` 11 项规范场景（8 组 `FS02` 周期 + `FS01RPL6` 往返 + 可行域截面 + `16×16` 扫掠，并内嵌 27 项协议/畸形回放负例核验），叠加 **30/30 在线物理自检全通**；
-  - **原子约束超图（含摩擦自锁预检）与离散一维局部可行截面（`feasibility.rs`）**：在满行程几何与高速配平约束之外新增机构摩擦自锁裕度扫描（`frontSuspension.friction_spragging` / `rearSuspension.friction_spragging`，$\varepsilon_{\text{sprag}} = 0.10$），通过依赖掩码剪枝与 `17` 点粗扫 + `4` 步二分精修实时输出一维局部可行色带 $I_k^{\text{local}}$ 与深水区最佳减压落点 $x_k^*$；
+  - **基于 Wolfram Engine 离线裁判的 L1 / L2 / L3 新三层校准基线**：**L1（`verify-l1-truth`，20 项）** 对标本机 Wolfram Engine 50 位几何/解析雅可比与 35 位拉格朗日参考轨，核验瞬时功率恒等式（`< 1e-11 W`）、四级辛欧拉步长加密收敛、120 组六杆 Plücker 虚功对偶（`< 1e-11 N`）、12 mm 限位块虚功共轭与左右镜像奇偶对称；**L2（`verify-l2-consistency`，33 项）** 覆盖水平/坡道静平衡、三模态固有频率/阻尼比、微转角线性自行车不足转向闭式解与三维悬挂几何/调校因果单调性矩阵（含后防倾杆与后自锁核验）；**L3（`verify-l3-canonical`）** 由强前置 L1+L2 的 `bless-l3-canonical` 签发 `golden/canonical-v1/` 15 项规范场景（12 组 `FS02` 周期 + `FS01RPL6` 往返 + 可行域截面 + `16×16` 扫掠，并内嵌 27 项协议/畸形回放负例核验，同 `0.12.x` 代数下向后兼容 `blessed_version = 0.12.0`），叠加 **30/30 在线物理自检全通**；
+  - **原子约束超图（含摩擦自锁预检）与离散一维局部可行截面（`feasibility.rs`）**：在满行程几何与高速配平约束之外新增机构摩擦自锁裕度扫描（`vehicle.frontSuspension.friction_spragging` / `vehicle.rearSuspension.friction_spragging`，$\varepsilon_{\text{sprag}} = 0.10$，关联路径优先索引可调 `setup.*`/`boundary.*` 参数），通过依赖掩码剪枝与 `17` 点粗扫 + `4` 步二分精修实时输出一维局部可行色带 $I_k^{\text{local}}$ 与深水区最佳减压落点 $x_k^*$；
   - **动力学内生周期时长 `T(u)`（`episode.rs`）**：无激活激励走 `SteadyPoint`（$T = 0, N = 1$）；动态激励跨过 $T_{\text{exc}}$（或距离域刹停时刻 $t_{\text{stop}}$）后自动进入准稳态监测，连续驻留满 `0.25 s` 即收敛定格并记录 `settlingTimeS`；触发不可逆失控保留 `0.5 s` 观察窗后标记 `departed_cutoff`，未收敛至衰减上限 `5.0 s`（全局兜底 `60.0 s`）标记 `unsettled_tail_cap`；多预设对比自动对齐至 $\max_k T_k$；
-  - **纯 Rust 跨宿主逐字节同构与容器协议**：`fs01-math` 与 `fs01-physics` 彻底移除 `js-sys` 与手写 V8 `fdlibm` 分支，全目标统一采用纯 Rust `libm` + `ryu`（零 `mul_add` 收缩差异），确保 Native CLI、Node WASM、Chromium Web Worker WASM 与 Tauri v2 桌面端（Linux / macOS / Windows）产出的 8/8 规范 `FS02` `EpisodeBundleV2` 二进制流 **`SHA-256` 逐字节全等**，并严守 `144+30`（`174 × f64`）渲染帧、`84 × f64` 100 Hz 遥测与 `fs01_wasm_bg.wasm <= 512 KiB` gzip 体积红线（实测 `462,719 B` raw / **`211,840 B`（`206.9 KiB`）`gzip -9`**）。
+  - **纯 Rust 跨宿主逐字节同构与容器协议**：`fs01-math` 与 `fs01-physics` 彻底移除 `js-sys` 与手写 V8 `fdlibm` 分支，全目标统一采用纯 Rust `libm` + `ryu`（零 `mul_add` 收缩差异），确保 Native CLI、Node WASM、Chromium Web Worker WASM 与 Tauri v2 桌面端（Linux / macOS / Windows）产出的 12/12 规范 `FS02` `EpisodeBundleV2` 二进制流 **`SHA-256` 逐字节全等**，并严守 `144+30`（`174 × f64`）渲染帧、`84 × f64` 100 Hz 遥测与 `fs01_wasm_bg.wasm <= 512 KiB` gzip 体积红线（`v0.12.1` 实测 `~216 KiB` `gzip -9`）。
 
 - **全天球精密坐标网格实验台与 WebGPU/TSL 单源渲染引擎（`packages/renderer`、`packages/asset-pipeline`）**：
   - 彻底移除不透明厚重混凝土地台，升级为 TSL 程序化**精密工程坐标方格基准面**（上半球承接柔和接触阴影，下半球 $y_{\text{eye}} < 0$ 完全通透零遮挡）+ **四轮薄型半透/线框激振靶盘**；全面解锁全天球极角 $\phi \in [0.002, \pi - 0.002]$ 车底文丘里底板与扩散器仰视（`near = 0.025 m, far = 60 m` 防微距削穿）；
   - 删除前端重复硬编码坐标表，外露叉臂/推拉杆/横拉杆、车内弹减黑盒 `internalKit`、`6×6 Plücker` 拉压杆力层与 **零 `THREE.Raycaster` 17-OBB 解析拾取** 全部统一绑定单源 `TrackGeometrySnapshot`；保留 ① 弹性储能层（外悬不淡化、`thermalMix` 严格门控）与 ② 六杆静定拉压层，以及 `GraphicsSettingsModal` 五档画质预设与 `17/17` 受控文件（14 张 `.ktx2` + `.glb` + `studio-env.bin` + `manifest.v1.json`）`SHA-256` 确定性离线资产。
 
 - **双通道可行域调参器与全界面「固定目标 · 激活即对齐」桌面工作站（`apps/web`，五层单向依赖零违规）**：
-  - **顶栏（`TopInstrumentBar`，`v0.12.0`）**：呈现品牌版本（`v0.12.0`）、全字段对齐的车辆调校/激励编排预设选择器、失控/不可行告警灯、数据存取下拉（`.fs01replay`/`.csv`/桌面端 `.parquet`/海报 PNG）、30 项物理自检、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
+  - **顶栏（`TopInstrumentBar`，`v0.12.1`）**：呈现品牌版本（`v0.12.1`）、全字段对齐的车辆调校/激励编排预设选择器、失控/不可行告警灯、数据存取下拉（`.fs01replay`/`.csv`/桌面端 `.parquet`/海报 PNG）、30 项物理自检、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
   - **左上 3D 台架与固定目标播控栏（`RigStagePane` + `TimelineTransportBar`）**：镜头栏提供 **整车 6 标准视角（含 `底视`）+ 8 锚点微距检视器（呈现 `idle / transitioning / aligned` 三态）+ `[透视 / 正交]` 双态分段胶囊**；底沿 `TimelineTransportBar` 取消 `[↻ 重算] / [⚡ 自动]`，统一为 **`[⏸ 暂停 / ▶ 播放]` 分段胶囊**、对齐高亮 **`[⏮ t=0]`**、**`0.1x / 0.25x / 0.5x / 1x / 2x` 固定目标倍速胶囊组**、区分激励段与内生收敛尾段的进度条及 `t_settle / 余振未收敛 / 失控终止 / 物理未闭合挂起` 状态徽章；
   - **左下双通道离散调参台（`BottomLeftBench` + `NumericScrubber` + `FanCurveEditor`）**：每个参数提供**显式可直输数值输入框**（`Enter` / `blur` 提交、方向键步进）与**独立松手提交滑块轨道**（拖拽全程 `0` 物理调用、左键 `pointerup` 提交），轨底实时渲染一维局部可行色带、斜纹禁区与深水区最佳减压落点 $x_k^*$，并支持一键定位关联冲突参数子系统；物理不可行暂态下，左上 3D 视口与右侧示波器同步呈现半透置灰挂起遮罩与违规诊断条。
 
@@ -49,9 +50,9 @@
 
 - **PWA 延迟离线与 Tauri v2 混合桌面端（`apps/web/src/platform/`、`apps/desktop`）**：
   - Web 端在 `fs01-app-ready` 后空闲延迟注册 Service Worker，确定性预缓存全部本地产物（含 14 张 `.ktx2` 纹理与两代不可变哈希 chunk 平滑升级缓冲）并保持 `COOP/COEP/CORP` 跨源隔离与 `SharedArrayBuffer`；
-  - Tauri v2 桌面端提供原生 `rayon` 多核后台扫掠与多预设周期求解（`InvokeResponseBody::Raw` + 按 `episodeEpoch` 取消令牌）、原生系统文件对话框与原子写盘（`.fs01replay`/`.csv`/`.json`/`.parquet`）及最小 `1280×800` 桌面窗口配置。
+  - Tauri v2 桌面端提供原生 `rayon` 多核后台扫掠与多预设周期求解（`InvokeResponseBody::Raw` + 按 `episodeEpoch` 取消令牌与 `on_page_load` 会话复位）、原生系统文件对话框与原子写盘（`.fs01replay`/`.csv`/`.json`/`.parquet`）及最小 `1280×800` 桌面窗口配置；默认正式生产包通过可选 Cargo feature `desktop-smoke` 与构建宏 `VITE_FS01_DESKTOP_SMOKE` 彻底剥离内部测试烟雾后门（零 `fs01_finish_smoke` 符号残留）。
 
-![v0.12.0 桌面工作站、固定目标过程播控栏与图形画质弹窗](docs/assets/15-nextgen-workbench.png)
+![v0.12.1 桌面工作站、固定目标过程播控栏与图形画质弹窗](docs/assets/15-nextgen-workbench.png)
 
 ![右侧全高多栏示波器、跨调校预设二进制对比与 G-G 包络](docs/assets/16-nextgen-oscilloscope.png)
 
@@ -106,7 +107,7 @@ npm run ci:rust
 cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
 cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
 
-# Rust 物理核新三层校准基线：L1（17 项 Wolfram 真值卷与守恒律）+ L2（31 项渐近自洽与因果单调性）+ L3（golden/canonical-v1 FS02 SHA-256 规范锁）+ verify-sweep
+# Rust 物理核新三层校准基线：L1（20 项 Wolfram 真值卷与守恒律）+ L2（33 项渐近自洽与因果单调性）+ L3（golden/canonical-v1 12 组 FS02 SHA-256 规范锁）+ verify-sweep
 npm run ci:parity
 
 # WASM 确定性单包构建、512 KiB 体积守卫与 Node WASM ↔ Native FS02 SHA-256 逐字节全等冒烟
@@ -143,7 +144,7 @@ npm run sketches:bake -- --list
 
 | 宿主平台 | 本地可执行验证入口 | 实际证明边界 |
 | :--- | :--- | :--- |
-| **Linux** (`x86_64`) | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`<br>`cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings`<br>`npm run ci:r5:pwa`<br>`npm run ci:r5:desktop`（或 `npm run ci:r5`） | 原生 Rust/Rayon/Parquet/原子文件 I/O 与 `golden/canonical-v1` `FS02` `SHA-256` 全等单测 + `.deb` 单架构打包体积（`<= 80 MB`）与 strip 校验 + `xvfb-run` 10 轮冷启动遥测 + Linux 真宿主 WebKitGTK E2E（含二进制通道扫掠、周期求解、文件读写与 0 Service Worker 隔离）。 |
+| **Linux** (`x86_64`) | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`<br>`cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings`<br>`npm run ci:r5:pwa`<br>`npm run ci:r5:desktop`（或 `npm run ci:r5`） | 原生 Rust/Rayon/Parquet/原子文件 I/O 与 `golden/canonical-v1` 12/12 `FS02` `SHA-256` 全等单测 + 默认生产 `.deb` 单架构打包体积（`<= 80 MB`）、strip 与零 `fs01_finish_smoke` 后门符号校验 + `desktop-smoke` 专用构建 `xvfb-run` 10 轮冷启动遥测与 Linux 真宿主 WebKitGTK E2E（含二进制通道扫掠、周期求解、文件读写与 0 Service Worker 隔离）。 |
 | **Windows** (`x64`) | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`<br>`cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings`<br>`npm run ci:r5:pwa`<br>`pnpm -r build && cd apps/desktop && cargo tauri build` | 原生 Rust/Rayon/Parquet/原子文件 I/O 与 `golden/canonical-v1` `FS02` `SHA-256` 全等单测 + Windows PWA/Vite 预览与离线门禁 + NSIS 单架构安装包（`*.exe`，`<= 80 MB`）打包验证；不含 Linux 专用的 `xvfb-run` / `.deb` 自动化真机门禁（需在真实 Windows 桌面交互复核安装与启动）。 |
 | **macOS** (`arm64` / `x64`) | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`<br>`cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings`<br>`npm run ci:r5:pwa`<br>`pnpm -r build && cd apps/desktop && cargo tauri build` | 原生 Rust/Rayon/Parquet/原子文件 I/O 与 `golden/canonical-v1` `FS02` `SHA-256` 全等单测 + macOS PWA/Vite 预览与离线门禁 + `.dmg` 单架构安装包（`<= 80 MB`）打包验证；不含 Linux 专用的 `xvfb-run` / `.deb` 自动化真机门禁（需在真实 macOS 桌面交互复核安装与启动）。 |
 
@@ -166,11 +167,11 @@ npm run sketches:bake -- --list
 
 ## 动力学模型与物理内核
 
-物理核位于 `crates/fs01-physics` 与纯 Rust 确定性数学库 `crates/fs01-math`（全目标统一 `libm` + `ryu`，零 `js-sys` 与 FMA 收缩分叉）。`npm run ci:parity` 执行 **L1 / L2 / L3 新三层物理校准基线 + `verify-sweep`**：先由 `verify-l1-truth`（17 项）校验 `crates/fs01-parity-cli/oracle/`（由本机 Wolfram Engine `tools/physics-oracle/*.wls` 离线生成的 50 位几何/解析雅可比与 35 位拉格朗日参考轨）及连续/离散能量功率账本、120 组六杆 Plücker 虚功对偶与左右镜像奇偶对称；再由 `verify-l2-consistency`（31 项）验证静/坡道平衡、三模态固有频率/阻尼比、微转角线性自行车不足转向闭式解与 24 项三维几何/调校因果单调性矩阵；随后由 `verify-l3-canonical` 核验 `golden/canonical-v1/` 规范快照的 `FS02` `SHA-256` 逐字节全等与协议负例，并分别由 `smoke-node.cjs`（Node WASM）、`test-wasm-browser.mjs`（Chromium Web Worker WASM）与 `apps/desktop/src-tauri`（Linux / macOS / Windows Native）共享同一 `manifest.json` 闭环验证跨宿主逐字节同构：
+物理核位于 `crates/fs01-physics` 与纯 Rust 确定性数学库 `crates/fs01-math`（全目标统一 `libm` + `ryu`，零 `js-sys` 与 FMA 收缩分叉）。`npm run ci:parity` 执行 **L1 / L2 / L3 新三层物理校准基线 + `verify-sweep`**：先由 `verify-l1-truth`（20 项）校验 `crates/fs01-parity-cli/oracle/`（由本机 Wolfram Engine `tools/physics-oracle/*.wls` 离线生成的 50 位几何/解析雅可比与 35 位拉格朗日参考轨）及连续/离散能量功率账本、120 组六杆 Plücker 虚功对偶、12 mm 限位块介入与左右镜像奇偶对称；再由 `verify-l2-consistency`（33 项）验证静/坡道平衡、三模态固有频率/阻尼比、微转角线性自行车不足转向闭式解与三维几何/调校因果单调性矩阵；随后由 `verify-l3-canonical` 核验 `golden/canonical-v1/` 12 组规范快照的 `FS02` `SHA-256` 逐字节全等与协议负例，并分别由 `smoke-node.cjs`（Node WASM）、`test-wasm-browser.mjs`（Chromium Web Worker WASM）与 `apps/desktop/src-tauri`（Linux / macOS / Windows Native）共享同一 `manifest.json` 闭环验证跨宿主逐字节同构：
 
 - **六自由度刚体与积分**：路面局部坐标取 `x` 向前、`y` 沿法向、`z` 向右；单位四元数积分与 `2 ms`（`500 Hz`）半隐式辛欧拉固定步长，2026 F1 默认整备质量 `798 kg`、轴距 `3.40 m`、前/后轮距 `1.60 / 1.51 m`、惯量 `I_xx = 259.9 / I_yy = 1328.6 / I_zz = 1167.0 kg·m²`。
-- **三维 U 型五步因果传导与倾斜圆盘五杆导向**：`suspension.rs` 在倾斜圆盘触地闭合（$y_{\text{hub}} = R_w \cos\gamma_0$）下从车体系 5 内硬点 + 5 杆长 + 立柱系 3 球头与中轴面弹减黑盒编译单源 `TrackGeometrySnapshot`，并同步导出轴承解耦切向刮擦斜率 $(k_x, k_z)$、立柱俯仰斜率 $k_\phi$、对地外倾 $\sin\gamma$ 与齿条耦合斜率；`static_solver.rs`、`trim.rs`、`dynamics.rs` 以真实接地点刚体+刮擦速度驱动阻尼与轮胎滑移，以真实摇臂角差计算非线性防倾杆，并以单角虚功共轭求解器（区分外置卡钳抗点头与内置半轴抗后蹲）回传法向力，与前端 `6×6 Plücker` 六杆静定拉压层严格对偶。
-- **极简外倾/阿克曼接地、摩擦自锁预检与内生收敛 `T(u)`**：载荷敏感轮胎配方（`C1/C3/C5/Inter` + 一阶松弛长度摩擦椭圆）接入对地外倾推力/效率因子与载荷敏感侧向刚度 $c_{y,\text{eff}}(N)$ 并与高速定弯同伦阻尼牛顿配平器共用纯函数；原子约束超图扫描器（`feasibility.rs`）新增机构摩擦自锁约束（`friction_spragging`，$\varepsilon_{\text{sprag}} = 0.10$），结合准稳态 `0.25 s` 驻留内生收敛时长求解器（`episode.rs`）、四大边界分段激励与 1D 直线 `x → t` 距离预反解，并保持 **30/30** 在线物理自检全通。
+- **三维 U 型五步因果传导与倾斜圆盘五杆导向**：`suspension.rs` 在倾斜圆盘触地闭合（$y_{\text{hub}} = R_w \cos\gamma_0$）下从车体系 5 内硬点 + 5 杆长 + 立柱系 3 球头与中轴面弹减黑盒编译单源 `TrackGeometrySnapshot`（含 `camberShimRad` 垫片角协议透传），并同步导出轴承解耦切向刮擦斜率 $(k_x, k_z)$、立柱俯仰斜率 $k_\phi$、对地外倾 $\sin\gamma$ 与齿条耦合斜率；`static_solver.rs`、`trim.rs`、`dynamics.rs` 以真实接地点刚体+刮擦速度驱动阻尼与轮胎滑移，以真实摇臂角差计算非线性防倾杆，并以单角虚功共轭求解器（区分外置卡钳抗点头与内置半轴抗后蹲）回传法向力，与前端 `6×6 Plücker` 六杆静定拉压层严格对偶。
+- **极简外倾/阿克曼接地、摩擦自锁预检与内生收敛 `T(u)`**：载荷敏感轮胎配方（`C1/C3/C5/Inter` + 一阶松弛长度摩擦椭圆）接入对地外倾推力/效率因子与载荷敏感侧向刚度 $c_{y,\text{eff}}(N)$ 并与高速定弯同伦阻尼牛顿配平器共用纯函数；原子约束超图扫描器（`feasibility.rs`）实施机构摩擦自锁约束预检（`vehicle.frontSuspension.friction_spragging` / `vehicle.rearSuspension.friction_spragging`，$\varepsilon_{\text{sprag}} = 0.10$），结合准稳态 `0.25 s` 驻留内生收敛时长求解器（`episode.rs`）、四大边界分段激励与 1D 直线 `x → t` 距离预反解，并保持 **30/30** 在线物理自检全通。
 
 ![七柱台路肩冲击与多栏示波对比](docs/assets/09-dynamics.png)
 
@@ -198,11 +199,11 @@ npm run sketches:bake -- --list
 
 ```text
 formula-simulator/
-├── Cargo.toml                        # Rust Workspace（v0.12.0，含 exclude = ["apps/desktop/src-tauri"]）
+├── Cargo.toml                        # Rust Workspace（v0.12.1，含 exclude = ["apps/desktop/src-tauri"]）
 ├── pnpm-workspace.yaml               # 前端多包 Workspace 配置
 ├── package.json                      # 根脚本与 Node LTS 约束（>=24.0.0 <27，pnpm@12.5.1）
 ├── .nvmrc                            # CI / 参考环境锁定 Node 24.22.1
-├── DESIGN.md                         # 总体设计基线、v0.8.0（§22）、扩展口（§23）、v0.9.0（§24）、v0.10.0（§25）、v0.10.1/v0.10.2（§26）、v0.11.0（§27）与 v0.12.0（§28）
+├── DESIGN.md                         # 总体设计基线、v0.8.0（§22）、扩展口（§23）、v0.9.0（§24）、v0.10.0（§25）、v0.10.1/v0.10.2（§26）、v0.11.0（§27）、v0.12.0（§28）与 v0.12.1（§29）
 ├── crates/
 │   ├── fs01-math/                    # 纯 Rust（libm）确定性 f64 向量/四元数/标量数学与小规模线性求解器（零 js-sys 与 FMA 差异）
 │   ├── fs01-physics/                 # 2026 F1 6+4 自由度 U 型因果传导物理核、倾斜圆盘五杆+弹减黑盒、摩擦自锁与可行截面、纯 Rust ryu 与内生 T(u) 周期求解（FS02 v2 / FS01RPL6）
@@ -216,7 +217,7 @@ formula-simulator/
 ├── apps/
 │   ├── web/                          # SolidJS 桌面工作站（单向四域 + app/ 组合根 + 三大正交状态机与平级图层 Store）
 │   │   └── src/
-│   │       ├── app/                  # 唯一组合根（composition/workstation.ts）与依赖注入装配
+│   │       ├── app/                  # 唯一纯依赖注入组合根（composition/workstation.ts）及同层专职协调模块
 │   │       ├── runtime/              # WASM 适配器、分片抢占 PhysicsWorker、SweepWorkerPool 与 episode-client
 │   │       ├── domain/               # machines/（物理/镜头/播控三状态机 + 图层 + 包络盒）、replay/、sweep/、预设库与纯业务规则
 │   │       ├── platform/             # Tauri 桌面 IPC/扫掠/周期求解/文件桥接与 PWA 延迟离线预缓存

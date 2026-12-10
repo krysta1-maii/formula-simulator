@@ -508,6 +508,20 @@ let savedBrakeGeometry: TrackGeometrySnapshot | null = null;
 let savedKerbFrames: FrameTelemetryInput[] = [];
 let savedKerbGeometry: TrackGeometrySnapshot | null = null;
 
+function formatSectionError(error: unknown, includeStack = false): string {
+  if (error instanceof Error) {
+    return includeStack ? `${error.message}\n${error.stack || ''}` : error.message;
+  }
+  if (error !== null && typeof error === 'object') {
+    try {
+      return JSON.stringify(error);
+    } catch {
+      return String(error);
+    }
+  }
+  return String(error);
+}
+
 async function runAll() {
   const checks: CheckEntry[] = [];
   const gpuInfo = await collectGpuInfo();
@@ -524,12 +538,12 @@ async function runAll() {
       checks.push({ name, ok: true, ms, detail });
     } catch (error) {
       const ms = Number((performance.now() - t0).toFixed(2));
-      console.log(`[R3] FAIL  ${name} (${ms} ms): ${error instanceof Error ? error.message : String(error)}`);
+      console.log(`[R3] FAIL  ${name} (${ms} ms): ${formatSectionError(error)}`);
       checks.push({
         name,
         ok: false,
         ms,
-        detail: { error: error instanceof Error ? `${error.message}\n${error.stack || ''}` : String(error) },
+        detail: { error: formatSectionError(error, true) },
       });
     }
   }
@@ -1349,9 +1363,11 @@ async function runAll() {
     };
     const kerbSetup = {
       ...createDefaultSetupV1(),
-      bumpStopGapF: 10,
-      bumpStopGapR: 14,
-      aeroLevel: 95,
+      bumpStopGapF: 16,
+      bumpStopGapR: 20,
+      aeroLevel: 85,
+      torsionRateF: 2400,
+      torsionRateR: 2400,
     };
     const kerbReq: EpisodeSolveRequest = {
       episodeEpoch: 3,
@@ -1766,7 +1782,7 @@ async function runFallbackSmoke() {
         name,
         ok: false,
         ms: Number((performance.now() - t0).toFixed(2)),
-        detail: { error: error instanceof Error ? error.message : String(error) },
+        detail: { error: formatSectionError(error) },
       });
     }
   }

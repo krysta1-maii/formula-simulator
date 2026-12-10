@@ -180,6 +180,16 @@ async function verifyStaticDistPwaBundle() {
 
   const ktx2Count = precacheAssets.filter((f) => f.endsWith('.ktx2')).length;
   const wasmCount = precacheAssets.filter((f) => f.endsWith('.wasm')).length;
+  const jsChunkAssets = precacheAssets.filter((f) => f.startsWith('/assets/') && !f.startsWith('/assets/basis/') && f.endsWith('.js'));
+  const requiredLazyChunkPrefixes = [
+    '/assets/CarpetSweepWorkspace-',
+    '/assets/GraphicsSettingsModal-',
+    '/assets/SelfTestModal-',
+    '/assets/SketchPlateViewer-',
+  ];
+  const missingLazyChunks = requiredLazyChunkPrefixes.filter(
+    (prefix) => !jsChunkAssets.some((assetPath) => assetPath.startsWith(prefix)),
+  );
   const hasGlb = precacheAssets.includes('/assets/fs01-2026-car.glb');
   const hasEnv = precacheAssets.includes('/assets/studio-env.bin');
   const hasR2Manifest = precacheAssets.includes('/assets/manifest.v1.json');
@@ -195,6 +205,7 @@ async function verifyStaticDistPwaBundle() {
     && missingFromPrecache.length === 0
     && extraInPrecache.length === 0
     && remoteInPrecache.length === 0
+    && missingLazyChunks.length === 0
     && ktx2Count >= 14
     && wasmCount >= 2
     && hasGlb
@@ -210,6 +221,8 @@ async function verifyStaticDistPwaBundle() {
     version,
     precacheAssetCount: precacheAssets.length,
     diskAssetCount: diskFiles.length,
+    jsChunkCount: jsChunkAssets.length,
+    missingLazyChunks,
     ktx2Count,
     wasmCount,
     missingFromPrecache,
@@ -474,6 +487,73 @@ async function runIsolatedOfflineSuite(chromePath) {
       && offlineFunctional.importedSourceKind === 'imported-file'
       && offlineFunctional.exitedImported;
     recordCheck('pwa/offline-sim-replay-oscilloscope-functional', functionalOk, offlineFunctional);
+
+    const offlineLazyViews = await cdp.evaluate(`(async () => {
+      const waitForEl = async (selector, timeoutMs = 5000) => {
+        const dl = Date.now() + timeoutMs;
+        while (Date.now() < dl) {
+          const el = document.querySelector(selector);
+          if (el) return el;
+          await new Promise((r) => setTimeout(r, 20));
+        }
+        return null;
+      };
+      const store = window.__FS01_WORKSTATION__.store;
+
+      document.getElementById('btnGfxModal')?.click();
+      const gfxMounted = Boolean(await waitForEl('#graphicsSettingsModal'));
+      document.getElementById('btnApplyGfx')?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      const gfxClosed = !document.getElementById('graphicsSettingsModal');
+
+      document.getElementById('btnSelfTest')?.click();
+      const selfTestMounted = Boolean(await waitForEl('#selfTestModal'));
+      const dlSelfTest = Date.now() + 15000;
+      while (Date.now() < dlSelfTest && store.selfTestLoading()) {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      document.getElementById('btnCloseSelfTestModal')?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      const selfTestClosed = !document.getElementById('selfTestModal');
+
+      document.getElementById('wsHeatmapBtn')?.click();
+      const sweepMounted = Boolean(await waitForEl('#carpetSweepWorkspace'));
+      document.getElementById('btnBackToRig')?.click();
+      await new Promise((r) => setTimeout(r, 20));
+      const backToRig = store.workspaceMode() === 'rig' && !document.getElementById('carpetSweepWorkspace');
+
+      store.setLeftBenchMode('setup');
+      store.setupTabs.openTab('frontTorsion');
+      const sketchMounted = Boolean(await waitForEl('#sketchPlateCard'));
+      const hasSketchPlaceholder = Boolean(await waitForEl('[data-sketch-placeholder="frontTorsion"]'));
+      store.setupTabs.closeTab('frontTorsion');
+
+      return {
+        gfxMounted,
+        gfxClosed,
+        selfTestMounted,
+        selfTestClosed,
+        sweepMounted,
+        backToRig,
+        sketchMounted,
+        hasSketchPlaceholder,
+      };
+    })()`);
+
+    const lazyViewsOfflineOk =
+      offlineLazyViews.gfxMounted
+      && offlineLazyViews.gfxClosed
+      && offlineLazyViews.selfTestMounted
+      && offlineLazyViews.selfTestClosed
+      && offlineLazyViews.sweepMounted
+      && offlineLazyViews.backToRig
+      && offlineLazyViews.sketchMounted
+      && offlineLazyViews.hasSketchPlaceholder
+      && server.getRequestCount() === requestsBeforeOffline;
+    recordCheck('pwa/offline-lazy-secondary-views-zero-network', lazyViewsOfflineOk, {
+      ...offlineLazyViews,
+      upstreamRequestsDuringOffline: server.getRequestCount() - requestsBeforeOffline,
+    });
 
     const unexpectedNetFailures = cdp.networkFailures.filter((f) => !f.url.endsWith('/sw.js'));
     const errorsOk =

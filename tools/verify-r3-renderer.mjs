@@ -36,6 +36,7 @@ const ASSETS_DIR = resolve(ROOT, 'packages/asset-pipeline/assets');
 const FIXTURE_DIR = resolve(ROOT, 'packages/renderer/test/browser');
 const FIXTURE_HTML = resolve(FIXTURE_DIR, 'index.html');
 const DEFAULT_SCREENSHOT_DIR = resolve(ROOT, 'target/.tmp-review/r3-screenshots');
+const LIFECYCLE_SESSION_JS_FLAGS = '--max-opt=1';
 
 function resolveBasisDir() {
   let transcoderJs;
@@ -700,7 +701,14 @@ async function startStaticServer() {
   });
 }
 
-async function launchChromeSession({ chromePath, flags, width = 1280, height = 720, timeoutMs = 1500000 }) {
+async function launchChromeSession({
+  chromePath,
+  flags,
+  extraFlags = [],
+  width = 1280,
+  height = 720,
+  timeoutMs = 1500000,
+}) {
   const gpuValidationErrors = [];
   const session = await launchCdpSession({
     chromePath,
@@ -708,6 +716,7 @@ async function launchChromeSession({ chromePath, flags, width = 1280, height = 7
     width,
     height,
     flags,
+    extraFlags,
     stderrLimit: 8000,
     devToolsPortAttempts: 100,
     targetAttempts: 80,
@@ -1028,7 +1037,34 @@ async function main() {
         uniqueDigests: Array.from(shotDigests),
       });
 
-      console.log('[R3] start r3-1/lifecycle-balanced-60x-dual-gc');
+      const backendSwitch = await chrome.evaluateJson('window.__r3BrowserTest.runBackendSwitchCheck()');
+      check('r3-1/backend-switch-webgpu-webgl2-webgpu', backendSwitch?.ok === true, backendSwitch);
+
+      const cdpInst = await chrome.evaluateJson('window.__r3CdpInstrumentation');
+      const primaryExternalUrls = chrome.networkRequests.filter(
+        (u) => !u.startsWith(http.origin) && !u.startsWith('blob:' + http.origin) && !u.startsWith('data:') && !u.startsWith('about:'),
+      );
+      const primaryPageErrors = [...chrome.pageErrors];
+      const primaryServerErrors = [...chrome.serverErrors];
+      const primaryGpuValidationErrors = [...chrome.gpuValidationErrors];
+
+      await chrome.close();
+      chrome = null;
+
+      report.metadata.lifecycleSessionJsFlags = LIFECYCLE_SESSION_JS_FLAGS;
+      chrome = await launchChromeSession({
+        chromePath,
+        flags: getGpuFlags('webgpu-auto'),
+        extraFlags: [`--js-flags=${LIFECYCLE_SESSION_JS_FLAGS}`],
+        width: 1280,
+        height: 720,
+        timeoutMs: 900000,
+      });
+      await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: CDP_INIT_SCRIPT });
+      await chrome.send('Page.navigate', { url: `${http.origin}/?lifecycle` });
+      await waitForR3Fixture(chrome);
+
+      console.log(`[R3] start r3-1/lifecycle-balanced-60x-dual-gc (dedicated session --js-flags=${LIFECYCLE_SESSION_JS_FLAGS})`);
       await chrome.evaluateJson('window.__r3BrowserTest.prepareLifecycleAudit()');
       await readJsHeapAfterDualGc(chrome);
       await chrome.evaluateJson('window.__r3BrowserTest.runLifecycleCycles(20)');
@@ -1037,6 +1073,17 @@ async function main() {
       await chrome.evaluateJson('window.__r3BrowserTest.runLifecycleCycles(40)');
       const heapAt60 = await readJsHeapAfterDualGc(chrome);
       const lifecycleAudit = await chrome.evaluateJson('window.__r3BrowserTest.finishLifecycleAudit()');
+      const lifecycleCdpInst = await chrome.evaluateJson('window.__r3CdpInstrumentation');
+      const lifecycleExternalUrls = chrome.networkRequests.filter(
+        (u) => !u.startsWith(http.origin) && !u.startsWith('blob:' + http.origin) && !u.startsWith('data:') && !u.startsWith('about:'),
+      );
+      const lifecyclePageErrors = [...chrome.pageErrors];
+      const lifecycleServerErrors = [...chrome.serverErrors];
+      const lifecycleGpuValidationErrors = [...chrome.gpuValidationErrors];
+
+      await chrome.close();
+      chrome = null;
+
       const heapDeltaBytes = heapAt60 - heapAt20;
       const heapSlopeBytesPerCycle = Number((heapDeltaBytes / 40).toFixed(2));
       console.log(
@@ -1044,6 +1091,7 @@ async function main() {
       );
       const lifecycleFull = {
         ...lifecycleAudit,
+        lifecycleSessionJsFlags: LIFECYCLE_SESSION_JS_FLAGS,
         heapAt20Bytes: heapAt20,
         heapAt60Bytes: heapAt60,
         heapDeltaBytes,
@@ -1061,58 +1109,69 @@ async function main() {
       check(
         'r3-1/lifecycle-20-to-60-dual-gc-heap-slope-lt-512',
         Number.isFinite(heapSlopeBytesPerCycle) && heapSlopeBytesPerCycle < 512,
-        { heapAt20Bytes: heapAt20, heapAt60Bytes: heapAt60, heapDeltaBytes, heapSlopeBytesPerCycle },
+        {
+          lifecycleSessionJsFlags: LIFECYCLE_SESSION_JS_FLAGS,
+          heapAt20Bytes: heapAt20,
+          heapAt60Bytes: heapAt60,
+          heapDeltaBytes,
+          heapSlopeBytesPerCycle,
+        },
       );
 
-      const backendSwitch = await chrome.evaluateJson('window.__r3BrowserTest.runBackendSwitchCheck()');
-      check('r3-1/backend-switch-webgpu-webgl2-webgpu', backendSwitch?.ok === true, backendSwitch);
-
-      const cdpInst = await chrome.evaluateJson('window.__r3CdpInstrumentation');
       report.primaryRun = {
         result: primary,
         backendSwitch,
         lifecycle60x: lifecycleFull,
         cdpInstrumentation: cdpInst,
+        lifecycleCdpInstrumentation: lifecycleCdpInst,
       };
 
-      check('cdp/canvas2d-zero', checkCanvas2dClean(cdpInst), cdpInst);
+      const allWebgpuCanvasConfigs = [
+        ...(Array.isArray(cdpInst.webgpuCanvasConfigs) ? cdpInst.webgpuCanvasConfigs : []),
+        ...(Array.isArray(lifecycleCdpInst.webgpuCanvasConfigs) ? lifecycleCdpInst.webgpuCanvasConfigs : []),
+      ];
+      const allWebgl2Attributes = [
+        ...(Array.isArray(cdpInst.webgl2Attributes) ? cdpInst.webgl2Attributes : []),
+        ...(Array.isArray(lifecycleCdpInst.webgl2Attributes) ? lifecycleCdpInst.webgl2Attributes : []),
+      ];
+      const externalUrls = [...primaryExternalUrls, ...lifecycleExternalUrls];
+      const allPageErrors = [...primaryPageErrors, ...lifecyclePageErrors];
+      const allServerErrors = [...primaryServerErrors, ...lifecycleServerErrors];
+      const allGpuValidationErrors = [...primaryGpuValidationErrors, ...lifecycleGpuValidationErrors];
+
+      check('cdp/canvas2d-zero', checkCanvas2dClean(cdpInst) && checkCanvas2dClean(lifecycleCdpInst), {
+        primary: cdpInst,
+        lifecycle: lifecycleCdpInst,
+      });
       check(
         'cdp/webgpu-canvas-configs-compliant',
-        Array.isArray(cdpInst.webgpuCanvasConfigs) &&
-          cdpInst.webgpuCanvasConfigs.length > 0 &&
-          cdpInst.webgpuCanvasConfigs.every((c) => c && c.alphaMode === 'opaque'),
-        { count: cdpInst.webgpuCanvasConfigs?.length ?? 0, configs: cdpInst.webgpuCanvasConfigs },
+        allWebgpuCanvasConfigs.length > 0 &&
+          allWebgpuCanvasConfigs.every((c) => c && c.alphaMode === 'opaque'),
+        { count: allWebgpuCanvasConfigs.length, configs: allWebgpuCanvasConfigs },
       );
       check(
         'cdp/webgl2-attributes-compliant',
-        Array.isArray(cdpInst.webgl2Attributes) &&
-          cdpInst.webgl2Attributes.length > 0 &&
-          cdpInst.webgl2Attributes.every((a) => a && a.alpha === false && a.preserveDrawingBuffer === false),
-        { count: cdpInst.webgl2Attributes?.length ?? 0, webgl2: cdpInst.webgl2Attributes },
+        allWebgl2Attributes.length > 0 &&
+          allWebgl2Attributes.every((a) => a && a.alpha === false && a.preserveDrawingBuffer === false),
+        { count: allWebgl2Attributes.length, webgl2: allWebgl2Attributes },
       );
 
-      const externalUrls = chrome.networkRequests.filter(
-        (u) => !u.startsWith(http.origin) && !u.startsWith('blob:' + http.origin) && !u.startsWith('data:') && !u.startsWith('about:'),
-      );
       check('network/zero-external-requests', externalUrls.length === 0, externalUrls);
       check(
         'browser/zero-page-errors-primary',
-        chrome.pageErrors.length === 0
-          && chrome.serverErrors.length === 0
+        allPageErrors.length === 0
+          && allServerErrors.length === 0
           && (primary.windowErrors || []).length === 0,
         {
-          cdp: chrome.pageErrors,
-          server: chrome.serverErrors,
+          cdp: allPageErrors,
+          server: allServerErrors,
           window: primary.windowErrors,
         },
       );
-      check('webgpu/zero-dawn-validation-errors', chrome.gpuValidationErrors.length === 0, {
-        count: chrome.gpuValidationErrors.length,
-        samples: chrome.gpuValidationErrors,
+      check('webgpu/zero-dawn-validation-errors', allGpuValidationErrors.length === 0, {
+        count: allGpuValidationErrors.length,
+        samples: allGpuValidationErrors,
       });
-
-      await chrome.close();
-      chrome = null;
     }
 
     chrome = await launchChromeSession({

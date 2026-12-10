@@ -1,9 +1,9 @@
 # 方程式赛车动力学模拟器：设计基线、动力学实现与实验台演进架构
 
-- 文档版本：v0.12.0（退役 `v0.8.0` HTML 遗产对拍锁与 V8 `fdlibm` 模拟层，确立基于 Wolfram Engine 离线裁判的 L1/L2/L3 新三层物理校准基线，全面打通三维悬挂几何 ↔ 六自由度刚体车身 ↔ 理想化轮胎接地 U 型五步因果传导与四平台纯 Rust `FS02` `SHA-256` 逐字节全等闭环）
+- 文档版本：v0.12.1（承接 `v0.12.0` 新三层物理校准基线与三维 U 型五步因果传导，100% 闭环深度代码审阅确证的 166 项缺陷与 23 处死代码，落地六大底层共享抽象、`WorkstationSourceMode` 唯一总档位锁、`workstation.ts` 纯依赖注入组合根解耦与次级重视图 `lazy()` 按需分包）
 - 文档日期：2026-12-10
 - 项目性质：个人兴趣向 F1 车辆动力学交互实验台项目
-- 设计状态：**`v0.12.0`（新三层物理校准基线与三维 U 型因果传导架构）已正式交付**（详见 **第 28 节**；`v0.11.0`/`v0.11.1` 三状态机正交化与第一性原理底座记录见 **第 27 节**，`v0.10.1`/`v0.10.2` 审查整改与图层隔离修复见 **第 26 节**，`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，`v0.8.0` 黄金对拍包已于 `v0.12.0` 正式退役并升级为 L1/L2/L3 新三层校准基线）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）质量加固与 `v0.10.2` 渲染图层修复交付状态，第 27 节记录 `v0.11.0`（`M0`–`M6`）三状态机正交化、第一性原理五杆+弹减黑盒物理底座、全天球网格台架与固定目标胶囊 UI 交付状态，**第 28 节记录 `v0.12.0`（`M1`–`M4`）新三层物理校准基线、纯 Rust 跨宿主确定性底座与三维机构-车体-轮胎 U 型五步因果传导交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
+- 设计状态：**`v0.12.1`（深度代码审阅 166 项缺陷全闭环、治病型解耦与组合根瘦身）已正式交付**（详见 **第 29 节**；`v0.12.0` 新三层物理校准基线与三维 U 型因果传导交付记录见 **第 28 节**，`v0.11.0`/`v0.11.1` 三状态机正交化与第一性原理底座记录见 **第 27 节**，`v0.10.1`/`v0.10.2` 审查整改与图层隔离修复见 **第 26 节**，`v0.10.0` 双状态机架构交付见 **第 25 节**，`v0.9.0` 工作站重塑记录见 **第 24 节**，基线档案见 [`docs/review/v0.9.0-performance-baseline.md`](docs/review/v0.9.0-performance-baseline.md)；旧版单文件实现封存于只读 Git 标签 `archive/v0.8.0-legacy`，`v0.8.0` 黄金对拍包已于 `v0.12.0` 正式退役并升级为 L1/L2/L3 新三层校准基线）。第 1–19 节保留初版设计基线，第 20 节记录核心刚体/同轴扭杆动力学实现，第 21 节确立 `0.5.0+` 实验台五层参数体系与 `v0.8.0` 物理交付基准，第 22 节记录 `v0.8.0` 次世代重构落地架构，第 23 节冻结 `0.9.0+` 扩展口与向后兼容边界，第 24 节记录 `v0.9.0`（`M0`–`M6`）交付状态，第 25 节记录 `v0.10.0`（`M0`–`M5`）双状态机与统一过程播控架构，第 26 节记录 `v0.10.1`（`WP-1`–`WP-6`）质量加固与 `v0.10.2` 渲染图层修复交付状态，第 27 节记录 `v0.11.0`（`M0`–`M6`）三状态机正交化、第一性原理五杆+弹减黑盒物理底座、全天球网格台架与固定目标胶囊 UI 交付状态，第 28 节记录 `v0.12.0`（`M1`–`M4`）新三层物理校准基线、纯 Rust 跨宿主确定性底座与三维机构-车体-轮胎 U 型五步因果传导交付状态，**第 29 节记录 `v0.12.1`（`Stage 1`–`Stage 4`）深度代码审阅 166 项缺陷全闭环、六大底层共享抽象、组合根解耦与次级重视图 `lazy()` 分包交付状态**；跨语言二进制布局与定量门禁以 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md) 为唯一权威来源。
 
 ## 1. 项目定位
 
@@ -992,7 +992,7 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
   2. **`camera-machine.ts`**：绑定 `CameraPoseSnapshotV1`，纯函数派生投影对齐态与 14 锚点的 `'idle' | 'transitioning' | 'aligned'` 三态；
   3. **`playback-machine.ts`**：唯一持有 $p = (t, m, \text{loop}, r, \text{focusTrack})$，封装 $T = 0$ 坍缩、暂停态 `min(t_prev, T_new)` 保持、暂态强制 `Paused` 挂起与事件旗标 `seekAndPause(t_flag)`；
   4. **`scene-overlays.ts`**：平级管理 9 项布尔可视图层及 `fs01.v011.scene-overlays` 纯净持久化（移除 v1–v3 存储迁移链）。
-- 抽离 `apps/web/src/domain/replay/controller.ts`，将 `apps/web/src/app/composition/workstation.ts` 收敛为纯依赖注入组合根，持续守住 `layer-boundary-contract.test.ts` 五层单向依赖零违规。
+- 抽离 `apps/web/src/domain/replay/controller.ts`，将 `apps/web/src/app/composition/workstation.ts` 初步确立为唯一依赖注入入口并持续守住 `layer-boundary-contract.test.ts` 五层单向依赖零违规（当时文件内部仍保留大量信号编排与测试桥接，后于 `v0.12.1` Stage 4 彻底物理拆解为纯组合根 + 5 个同层专职协调模块，详见 **第 29 节**）。
 
 ### 27.6 `M5` · 双通道可行域调参器与全界面固定目标胶囊重构（`65c83f0`）
 
@@ -1028,13 +1028,50 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 - **倾斜圆盘闭合与三维解析雅可比双轨同构（`crates/fs01-physics/src/suspension.rs`）**：修正 `derive_axle_assembly_pose` 计入外倾角垂向因子 $R_w\cos\gamma_0$ 并显式将 `CornerDesign.tire_radius` 绑定真实 `vehicle.wheel_radius`（消除双重 $\cos\gamma$ 折减风险）；引入纯 `f64` Dekker 双精度精修（`two_prod`/`two_sum`/`solve_cramer_refined`），同步在标量 `solve_corner_into` 与 Native `CornersSoa4` 中导出路面系轴承解耦切向刮擦斜率 $(k_x, k_z)$、立柱绕轴承轴俯仰斜率 $k_\phi$、对地外倾正弦 $\sin\gamma$ 及转向齿条速度斜率，并由逐位 `.to_bits()` 单测锁死双轨全等。
 - **极简外倾推力与载荷敏感阿克曼接地（`tire.rs` + `trim.rs`）**：在 `TireParams` 接入 $\sin\gamma_i$，导出 `effective_mu_with_camber`（$\eta_\gamma = 1 - \sin^2\gamma$）、`effective_cy`（$n_{\text{ratio}}^{-0.16}$ 限幅 `[0.65, 1.35]`）与 `camber_slip_offset`（$\Delta\sigma_y = 0.10\sin\gamma$）供 `tire.rs` 与 `trim.rs::invert_tire_kappa` 共享，同时消除 `trim.rs::evaluate_candidate_into` 历史态污染并收敛耦合迭代，保证 `220 kph / 2.0 G` 带外倾定弯初态进入 `Sim` 后 `0.5 s` 漂移 `< 1e-4`。
 - **速度-虚功共轭闭合与非线性防倾杆（`static_solver.rs`、`dynamics.rs`、`trim.rs`、`packages/renderer/src/linkageForces.ts`）**：统一使用真实接地点 $\mathbf{P}_{r,i}$ 的三维刚体速度与轮跳/转向刮擦速度驱动减震与轮胎滑移；全链路废除静态冻结线性防倾杆，改为真实摇臂角差 $\mp K_{\text{arb}}(\theta_L - \theta_R)s_{\theta,L/R}$；实装单角虚功共轭法向力耦合求解器 $N_i = \max(0, F_{\text{inboard},i} - F_{x,i}k_{x,i} - F_{z,i}k_{z,i} - \tau_{\text{upright},i}k_{\phi,i})$，严格区分外置卡钳抗点头（走接地点线）与内置半轴抗后蹲（走轮心线），并同步对齐前端只读 `linkageForces.ts` 的 `6×6 Plücker` 反力矩投影。
-- **摩擦自锁预检与 30 项自检原地升级（`feasibility.rs`、`selftest.rs`）**：在满行程扫描新增机构摩擦自锁约束（`frontSuspension.friction_spragging` / `rearSuspension.friction_spragging`，$\varepsilon_{\text{sprag}} = 0.10$，扩展 `path_dependency_mask` 第 35/36 位）；原地精炼 `14 + 16 = 30` 项在线自检。实测 `verify-l1-truth` **17/17 PASS**（Plücker 对偶 `8.19e-12 N <= 1e-11 N`、瞬时功率残差 `<= 1.24e-12 W`、镜像残差 `0`）、`verify-l2-consistency` **31/31 PASS**。
+- **摩擦自锁预检与 30 项自检原地升级（`feasibility.rs`、`selftest.rs`）**：在满行程扫描新增机构摩擦自锁约束（`v0.12.0` 初版 ID 为 `frontSuspension.friction_spragging` / `rearSuspension.friction_spragging`，已于 `v0.12.1` 按裁决四规范化为 `vehicle.frontSuspension.friction_spragging` / `vehicle.rearSuspension.friction_spragging`，$\varepsilon_{\text{sprag}} = 0.10$，扩展 `path_dependency_mask` 第 35/36 位）；原地精炼 `14 + 16 = 30` 项在线自检。实测 `verify-l1-truth` **17/17 PASS**（Plücker 对偶 `8.19e-12 N <= 1e-11 N`、瞬时功率残差 `<= 1.24e-12 W`、镜像残差 `0`）、`verify-l2-consistency` **31/31 PASS**。
 
 ### 28.4 `M4` · `canonical-v1` 规范快照签发、四平台 `FS02` 逐字节全等与全仓收口
 
 - **硬前置门控规范快照（`crates/fs01-parity-cli/src/canonical_l3.rs` + `golden/canonical-v1/`）**：实现 `bless-l3-canonical`（代码内强制先执行 `verify_l1_truth()` 17/17 与 `verify_l2_consistency()` 31/31，任一失败即拒绝签发）与 `verify-l3-canonical`，在 exact `v0.12.0` 下签发覆盖 11 项规范场景的 `cases.json`、`manifest.json` 与 `SHA256SUMS`（8 组 `core: true` 规范 `FS02` 周期：`level_static`、`slope_bank_parking`、`high_speed_cruise_260`、`corner_curb_impact_3p5g`、`heavy_braking_to_stop`、`continuous_s_curve_steer`、`dual_preset_stiff_vs_soft`、`camber_shim_comparison`，加 `FS01RPL6` 往返、1D 可行域截面与 `16×16` 扫掠摘要，并内嵌 27 项协议与畸形回放负例核验，`seq == par` 零分歧）。
 - **四平台跨宿主 `FS02` `SHA-256` 逐字节闭环**：Native `verify-l3-canonical`、Node WASM（`crates/fs01-wasm/smoke-node.cjs`，8/8 `FS02` + `FS01RPL6` 全等，`fs01_wasm_bg.wasm` 实测 `462,719 B` raw / **`211,840 B` (`206.9 KiB`) `gzip -9` <= `512 KiB`**）、Chromium Web Worker WASM（`tools/test-wasm-browser.mjs`，18/18 门禁含 8/8 `FS02` 全等）与 Tauri v2 Native（`apps/desktop/src-tauri` 23/23 单测含 8/8 `FS02` + `FS01RPL6` 全等，`fs01-desktop_0.12.0_amd64.deb` 实测 `5,108,260 B <= 80 MB`，覆盖 Linux / macOS / Windows CI 矩阵）共同消费 `golden/canonical-v1/manifest.json`，硬断言同一规范输入在四平台产出逐字节全等的 `FS02` 容器；同步将 `packages/protocol/src/schema.ts` 装配闭合对齐至倾斜圆盘模型。
 - **全仓发版与门禁终验**：全仓清单、双向 `--locked` `Cargo.lock`、`packages/asset-pipeline/assets/manifest.v1.json`（`17/17` 确定性复建全等）及前端版本锚点同步跃迁至 **`0.12.0`**；`package.json#ci:parity` 切换为 `verify-l1-truth && verify-l2-consistency && verify-l3-canonical && verify-sweep` 终态门禁，更新 `.github/workflows/ci.yml` 与权威文档（`docs/ci.md`、`README.md`、`DESIGN.md`、`docs/README.md`），重新采集 13 张 `1440×900` 官方预览图，并串行通过全量 `npm run ci` 与桌面端 Rust Clippy/单测终验。
+
+---
+
+## 29. `v0.12.1` 深度审阅 166 项缺陷全闭环、治病型解耦与组合根瘦身交付记录（`Stage 1`–`Stage 4`）
+
+承接 [`docs/review/v0.12.0-code-review-2026-12-10.md`](docs/review/v0.12.0-code-review-2026-12-10.md)（16 路 Wave-1 并行审阅 + 5 路 Wave-2 Live 源码交叉核验去重净计 **2 P0 + 60 P1 + 104 P2 = 166 项确证缺陷** 及 **23 处零调用死代码**）与 [`docs/plan/v0.12.1-remediation-plan.md`](docs/plan/v0.12.1-remediation-plan.md)，`v0.12.1` 冻结七项跨阶段架构裁决与六大底层共享工程抽象底座（帧布局降级 `NaN` 单源元数据、`SimTimeSec` / `AlignedViewTimeSec` 编译期品牌时间基、共享画布裁剪与 WebGL2 降级底座、延迟阈值指针拖拽与双通道受控数值输入原语、Worker RPC 与 Tauri 宿主代次状态机、跨端物理硬边界常量表），分 4 个顺序阶段实现零遗漏收口并在不创建 `AGENTS.md`/`GEMINI.md`/`always_on` 规则的前提下将防回归约束全部焊死于自动化门禁与类型系统：
+
+### 29.1 `Stage 1` · 质检底座通电归真、门禁去假绿与三大急诊闭环（`17cab0a`，2 P0 + 17 P1 + 6 P2）
+
+- **前端响应式测试底座归真与裁判去假绿（`WP-1.1`）**：为 `apps/web/vitest.config.ts` 同时配置 `resolve.conditions` 与 `ssr.resolve.{conditions,externalConditions}: ['development', 'browser']` 加载客户端真实 SolidJS 响应式运行时（附 `isServer === false` 与 `createMemo`/`createEffect` 重算金丝雀断言）；清理旧 `crates/fs01-wasm/pkg-node/` 并在 `build.sh` 加入 `--remap-path-prefix` 剥离宿主机绝对路径；改造 `oracle_l1.rs`、`consistency_l2.rs` 禁止吞噬 `NaN` 与 fail-open；为全部 7 个叶子浏览器门禁脚本统一支持 `--require-chrome`，硬断言长任务清零、零违规 2D 降级、摩擦圆与 G-G 非空渲染像素及数值采样有限性，并将桌面端 `cargo clippy --all-targets --locked -- -D warnings` 纳入 `ci:rust`。
+- **三大默认路径急诊全闭环（`WP-1.2`–`WP-1.4`）**：在 `FanCurveEditor.tsx` 以 `untrack()` 消除子通道回弹死锁（`WB-P0-01`），落地 `>= 3 px` 延迟阈值指针捕获与双击/按钮双路径删点并接入 `ci:ui:harness` 真浏览器组件门禁；在 `MultiLaneOscilloscope.renderAll()` 统一驱动呼吸摩擦圆与 G-G 包络图渲染（`G-P0-01`）、引入 `geometryDirty` 缓存与基于物理绘图缓冲比 `drawingBuffer / cssSize` 的裁剪换算并统一摩擦圆力矢量 1:1 标尺；落地 `idle -> initializing -> ready -> disposing -> disposed` Worker RPC 会话状态机（根除 3,000 ms 销毁超时与崩溃变砖）及 Tauri `on_page_load` 宿主会话代次复位。
+
+### 29.2 `Stage 2A` · `WorkstationSourceMode` 唯一总档位锁与跨层合账（`6ff625f`，12 P1 + 18 P2）
+
+- **唯一互斥实验源总档位锁**：保持 `WorkspaceSurface = 'rig' | 'sweep'` 正交独立，在领域层建立唯一互斥状态 `WorkstationSourceMode = 'live-single' | 'live-compare' | 'live-suspended' | 'imported-readonly'`，集中派生编辑、对比、导出与快捷键五项纯函数权限；挂入 `'imported-readonly'` 时自动投影导入快照并清空对比轨、退出时释放最高 64 MiB 缓冲；挂入 `'live-suspended'` 时统一断电拦截导出与台架快捷键。
+- **单调 `epoch`、视口保活与无环整理**：废除独立 `importEpoch`，`physics-machine.ts` 维护 `lastCommittedInput` 实现取消原子回滚；切换热力图室时对 `RigStagePane` 执行 CSS 隐藏保活（`hidden`/`inert` + 暂停 3D RAF + `ResizeObserver` 忽略 `0×0`）并显式禁用海报按钮；`移至 x*` 走精确直写通道 `commitDirectValue`、`NumericScrubber` 与扫掠范围框统一失焦/`Enter` 强制格式化回写、领域层单源导出唯一零速谓词 `isEffectivelyZeroSpeedKph`；彻底破除 `@fs01/protocol` 与 `@fs01/oscilloscope` 值级循环导入及双份 gzip 回放编解码器。
+
+### 29.3 `Stage 2B` · 物理单流水线并轨与一次性重签四宿主黄金锁（`931b344`，18 P1 + 31 P2）
+
+- **单条物理真值流水线合账**：`suspension.rs` 保留收敛但杠杆比越界时的真实雅可比、`wheel_steer`/`tire::wheel_heading`/`common_spec.wl` 统一倾斜圆盘路面交线 `n × a` 并刷新确定性 Wolfram L1 真值卷；`dynamics.rs::initialize_reference` 升级中心差分以保证原生 `Sim::new` 左右镜像对称，`Hold <-> Slip` 统一滑移速度判据、外置卡钳采用物理限幅力矩并补齐驻车分支 `-F_long * R * k_phi`、`trim.rs` 彻底解绑有状态 `InstantRatioFilter`、三维限位块穿透量与 `contact_road` 严格共轭、`config.rs` 建立共享物理硬边界权威常量表；`feasibility.rs` 将摩擦自锁违规 ID 统一规范化为 **`vehicle.frontSuspension.friction_spragging` / `vehicle.rearSuspension.friction_spragging`** 并将可编辑 `setup.*`/`boundary.*` 置前于只读硬点，非几何 2D 扫掠快路径共享完整自锁与满行程校验；`premapper.rs` 补齐巡航 `trim_throttle`、准静纵向载荷转移与 `cos(bank)`。
+- **单源 `FS02` 降级帧元数据与唯一一次四宿主封签**：在 `CompiledCornerHardpointsV1` 新增 `camber_shim_rad` / `camberShimRad` 协议透传字段；在 `packages/protocol/src/frame-layout.ts` 与 `crates/fs01-physics/src/frame_pack.rs` 单源声明 `allowDegradedNaN` 槽位谓词并由 `contract-drift.test.ts` 与 `contracts.v5-nextgen.md` 三方双向锁死；`json_lite` 严格区分整数与浮点序列化，`fs01-physics::episode` 单源提供带可选 `label` 覆写的 `FS01RPL6 -> FS02` 解码并打通桌面与 WASM；在 `verify-l1-truth` **20/20** 与 `verify-l2-consistency` **33/33** 全绿前提下执行全周期唯一一次 `bless-l3-canonical`，扩充至 **12 组 `FS02` 规范场景** 与 27 项协议负例，完成四宿主 `SHA-256` 逐字节全等闭环；`canonical_l3.rs` 按裁决一校验同 `0.12.x` 代数下 `blessed_version (0.12.0) <= CARGO_PKG_VERSION`，避免 `v0.12.1` 工程升版二次重签黄金锁。
+
+### 29.4 `Stage 2C` · 全车唯一尺寸源贯通 3D 视口、品牌时间基与示波器加固（`cd39b4c`，10 P1 + 15 P2）
+
+- **3D 机构与特效尺寸唯一化**：`suspension.rs` 与 `linkageForces.ts` 消费 `corner.camberShimRad` 逆旋垫片还原真实 `uprightQuat` 驱动球头/卡钳/齿条 Z 与 `6×6 Plücker` 杆力；`carGeometry.ts` 基于单源硬点与真实前后胎宽生成立柱支架消除宽胎偏置；`bodyDeform.ts` 后轮切口 `xCutOut` 对齐非对称 `(frontAxleX, rearAxleX)` 并清退特效模块中残留的对称 `±wheelbase/2` 常量；`tireMarks.ts` 改为投影无关视图深度重建兼容正交视角烟雾，`postprocessing.ts` 在 `msaaSamples` 切换时同步刷新共享深度采样配置。
+- **品牌时间基与示波器鲁棒性**：在 `packages/protocol/src/playback.ts` 引入零运行时开销品牌类型 `SimTimeSec` 与 `AlignedViewTimeSec`，从类型层根除事件旗标与多轨焦点切换的绝对/对齐时间混传；修复 `waveform.ts` WebGL2 `Δ` 差值解锁、将共享 WebGL2 上下文丢失与 2D 叠加降级控制器推广至摩擦圆与热力图，并统一按真实 `sampleHz` 换算时间步长。
+
+### 29.5 `Stage 3` · 宿主/PWA 安全收窄、死代码清扫与零故障安全钢钉（`de654ff` / `checkpoint/v0.12.1-zero-defect`，3 P1 + 34 P2 + 23 处死代码）
+
+- **PWA 平滑更新与生产包剥离测试后门（`HOST-01`）**：`sw.js` 移除 `install` 无条件 `skipWaiting()` 与响应头重包（保护 V8/WASM `CodeCache`），改由 `register.ts` `updatefound` 握手切换并按显式代次元数据保留紧邻上一代不可变哈希资源；桌面端引入可选 Cargo feature `desktop-smoke` 与 `VITE_FS01_DESKTOP_SMOKE=1`，默认生产构建彻底剔除 `fs01_finish_smoke`、`FS01_TEST_ALLOW_DIRECT_IO` 直写分支与前端烟雾轮询，并将 RAII 取消守卫推广至 `sweep_host.rs` 与 `preset_compare_host.rs`。
+- **协议/资产/无障碍收口、死代码全清与架构钢钉**：补齐 `decodeEpisodeBundle`/`decodeReplayContainer` 偏移与 `64 MiB` 防呆校验、WASM `EPISODE_JOBS` `RefCell` 借用释放与跨架构确定性资产烘焙（量化 SH9、`decalAtlas.ktx2` 移除零消费 `padPlate` 收敛为 7 子区、恢复 `tools/bake-sketch-plates` 与 `v0.12` 契约对齐）；补全 `prefers-reduced-motion`、`1280×800` 防裁切、`useFocusTrap` 与 `excitation.*` 跳转；全量清退审阅第七节确证的 **23 处零调用死代码**，关闭 `tsconfig.json` `skipLibCheck`（`RA-02`），登记外部签名治理边界 `HOST-02` 于 [`docs/ci.md`](docs/ci.md)，并新增 `apps/web/test/stage3-architecture-locks.test.ts` 将零循环导入、无烟雾后门、`WorkstationSourceMode` 守卫与品牌时间基互斥永久焊死在自动化门禁中，打下本地零故障里程碑标签 `checkpoint/v0.12.1-zero-defect`。
+
+### 29.6 `Stage 4` · `workstation.ts` 物理瘦身、次级视图 `lazy()` 分包与 `v0.12.1` 全仓发版收口
+
+- **100% 行为等价的组合根物理拆解（`WP-4.1`）**：在零行为改动前提下，将近三千行的 `apps/web/src/app/composition/workstation.ts` 拆解收敛为纯依赖注入组合根（`~400` 行）与 5 个同层专职协调模块——`curve-orchestration.ts`（激励曲线编排与四轮分发）、`oscilloscope-bridge.ts`（多栏示波/摩擦圆/G-G/热力图适配同步）、`viewport-lifecycle.ts`（3D `RendererEngine` 生命周期、保活与海报导出）、`compare-preset-coordinator.ts`（多预设对比、预设库 CRUD 与手稿播放状态）及 `workstation-debug-bridges.ts`（同步挂载 `__FS01_*` 调试对象且将桌面烟雾桥接严格限定于 `VITE_FS01_DESKTOP_SMOKE === '1'` 摇树边界内），完整保持 `createWorkstationStore(options)` 对外契约与五层单向依赖零违规。
+- **次级重视图 `lazy()` 按需分包与离线预缓存全覆盖**：在 `App.tsx` 与 `BottomLeftBench.tsx` 将 `CarpetSweepWorkspace`、`SketchPlateViewer`、`SelfTestModal`、`GraphicsSettingsModal` 切换为同名 SolidJS `lazy()` + 无闪烁 `<Suspense>` 占位，配套 `vite.config.ts` 合理分包及 PWA 预缓存清单全量纳入异步 chunk（断网首次打开任一次级弹窗 0 网络请求），并升级 `tools/verify-ui-harness.mjs` 异步等待分包挂载。
+- **全仓原子跃迁 `v0.12.1`、防漏网版本守卫与唯一全量终验（`WP-4.2`）**：全仓 JSON 清单、双向 `--locked` `Cargo.lock`、HTML/PWA/Vite `versionPrefix`、源码 `APP_VERSION` / `OSCILLOSCOPE_PACKAGE_VERSION` 统一升至 **`0.12.1`**，将此前遗漏的 `apps/web/src/platform/desktop/episode-host.ts`、`crates/fs01-wasm/src/episode.rs`（改读 `env!("CARGO_PKG_VERSION")`）与 3 份核心 Web 版本单测全部纳入 `tools/verify-docs-and-versions.mjs` 防漂移守卫；同步更新 `README.md`、`DESIGN.md`、`docs/README.md` 与 `docs/ci.md`，基于 `v0.12.1` 生产构建重新采集并核验 13 张 `1440×900` 官方高清截图，并一次性串行通过全量 `FS_REQUIRE_CHROME=1 npm run ci` 正式签发 `v0.12.1`。
 
 
 

@@ -962,7 +962,7 @@ describe('Stage 2A UI Remediation', () => {
     expect(spies.activateSetupTab).toHaveBeenCalledWith('aeroWings');
   });
 
-  it('WB-P1-13 & Operator Decision A2: App keeps #mainWorkspace mounted hidden/inert in sweep mode and disables #btnPoster with exact tooltip', () => {
+  it('WB-P1-13 & Operator Decision A2: App keeps #mainWorkspace mounted hidden/inert in sweep mode and disables #btnPoster with exact tooltip', async () => {
     const dom = createDomRuntime();
     dom.install();
 
@@ -979,7 +979,9 @@ describe('Stage 2A UI Remediation', () => {
     expect(mainInSweep.props.hidden).toBe(true);
     expect(mainInSweep.props.inert).toBe(true);
     expect((mainInSweep.props.style as Record<string, string>)?.display).toBe('none');
-    expect(dom.findAll(sweepAppTree, (n) => n.props.id === 'carpetSweepWorkspace')).toHaveLength(1);
+    await vi.waitFor(() => {
+      expect(dom.findAll(sweepAppTree, (n) => n.props.id === 'carpetSweepWorkspace')).toHaveLength(1);
+    });
 
     const posterBtn = dom.findOne(sweepAppTree, (n) => n.props.id === 'btnPoster');
     expect(posterBtn.props.disabled).toBe(true);

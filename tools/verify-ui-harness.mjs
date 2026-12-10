@@ -445,10 +445,22 @@ async function main(chromePath) {
   const tuningAndSuspensionProbe = await browser.evaluateJson(`(async () => {
     const store = window.__FS01_UI_HARNESS__.store;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitForCondition = async (predicate, timeoutMs = 4000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return true;
+        await sleep(15);
+      }
+      return Boolean(predicate());
+    };
     document.getElementById('btnAddTab')?.click();
     const menuItems = document.querySelectorAll('#addTabMenu .add-menu-item').length;
     document.querySelector('#addTabMenu [data-add-subsystem="frontTorsion"]')?.click();
-    await sleep(30);
+    await waitForCondition(
+      () =>
+        Boolean(document.getElementById('sketchPlateCard'))
+        && Boolean(document.querySelector('[data-sketch-placeholder="frontTorsion"]')),
+    );
 
     const plateCard = document.getElementById('sketchPlateCard');
     const plateBg = plateCard ? getComputedStyle(plateCard).backgroundColor : '';
@@ -1174,24 +1186,48 @@ async function main(chromePath) {
   );
 
   const modalAndWorkspaceProbe = await browser.evaluateJson(`(async () => {
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitForCondition = async (predicate, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return true;
+        await sleep(15);
+      }
+      return Boolean(predicate());
+    };
+
     document.getElementById('wsHeatmapBtn')?.click();
-    const sweepVisible = Boolean(document.getElementById('carpetSweepWorkspace'));
+    const sweepVisible = await waitForCondition(
+      () => Boolean(document.getElementById('carpetSweepWorkspace')) && Boolean(document.getElementById('btnBackToRig')),
+    );
     document.getElementById('btnBackToRig')?.click();
-    const rigRestored = Boolean(document.getElementById('mainWorkspace'));
+    const rigRestored = await waitForCondition(
+      () => !document.getElementById('carpetSweepWorkspace') && Boolean(document.getElementById('mainWorkspace')),
+    );
 
     document.getElementById('btnGfxModal')?.click();
-    const gfxOpen = Boolean(document.getElementById('graphicsSettingsModal'));
+    const gfxOpen = await waitForCondition(
+      () =>
+        Boolean(document.getElementById('graphicsSettingsModal'))
+        && Boolean(document.querySelector('#gfxPresetsBar [data-gfx-preset="extreme"]'))
+        && Boolean(document.getElementById('btnApplyGfx')),
+    );
     document.querySelector('#gfxPresetsBar [data-gfx-preset="extreme"]')?.click();
     const shadow8kActive = document.querySelector('[data-gfx-shadow="8192"]')?.classList.contains('active') ?? false;
     const telemetryText = document.getElementById('gfxTelemetryStrip')?.textContent ?? '';
     document.getElementById('btnApplyGfx')?.click();
-    const gfxClosed = !document.getElementById('graphicsSettingsModal');
+    const gfxClosed = await waitForCondition(() => !document.getElementById('graphicsSettingsModal'));
 
     document.getElementById('btnSelfTest')?.click();
-    await new Promise((r) => setTimeout(r, 80));
-    const selfTestOpen = Boolean(document.getElementById('selfTestModal'));
+    const selfTestOpen = await waitForCondition(
+      () =>
+        Boolean(document.getElementById('selfTestModal'))
+        && Boolean(document.getElementById('btnCloseSelfTestModal'))
+        && (document.getElementById('selfTestSummary')?.textContent ?? '').includes('30 / 30'),
+    );
     const selfTestSummary = document.getElementById('selfTestSummary')?.textContent ?? '';
     document.getElementById('btnCloseSelfTestModal')?.click();
+    await waitForCondition(() => !document.getElementById('selfTestModal'));
 
     return {
       sweepVisible,
@@ -1301,9 +1337,21 @@ async function main(chromePath) {
     const rigBeforeSweep = document.getElementById('rigStagePane');
     const canvasBeforeSweep = document.querySelector('#viewport canvas');
 
+    const waitForCondition = async (predicate, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return true;
+        await sleep(15);
+      }
+      return Boolean(predicate());
+    };
     document.getElementById('wsHeatmapBtn')?.click();
-    await sleep(50);
-    const sweepWorkspaceMounted = Boolean(document.getElementById('carpetSweepWorkspace'));
+    const sweepWorkspaceMounted = await waitForCondition(
+      () =>
+        Boolean(document.getElementById('carpetSweepWorkspace'))
+        && Boolean(document.getElementById('sweepXMax'))
+        && Boolean(document.getElementById('btnBackToRig')),
+    );
     const mainKeptAlive = document.getElementById('mainWorkspace') === mainBeforeSweep;
     const mainHiddenInSweep = Boolean(mainBeforeSweep?.hidden);
     const mainInertInSweep = Boolean(mainBeforeSweep?.inert);

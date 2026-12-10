@@ -1,4 +1,4 @@
-import { For, Show, createEffect, createMemo, createSignal, onCleanup } from 'solid-js';
+import { For, Show, Suspense, createEffect, createMemo, createSignal, lazy, onCleanup } from 'solid-js';
 import {
   SUBSYSTEM_REGISTRY,
   TIRE_COMPOUNDS,
@@ -43,7 +43,6 @@ import {
   NumericScrubber,
   extractConflictInfo,
 } from './NumericScrubber';
-import { SketchPlateViewer } from './SketchPlateViewer';
 import { resolveStaticParamReadout } from './panel-readouts';
 import {
   PARAM_SLIDER_BY_ID,
@@ -52,6 +51,12 @@ import {
   jumpToParameterPath,
 } from './param-metadata';
 import { resolveConflictJumpPaths } from './viewport-labels';
+
+const SketchPlateViewer = lazy(() =>
+  import('./SketchPlateViewer').then((mod) => ({
+    default: mod.SketchPlateViewer,
+  })),
+);
 
 const VEHICLE_NUMERIC_KEY_SET: ReadonlySet<string> = new Set(Object.keys(VEHICLE_NUMERIC_RANGES));
 const SETUP_NUMERIC_KEY_SET: ReadonlySet<string> = new Set(Object.keys(SETUP_NUMERIC_RANGES));
@@ -970,11 +975,13 @@ export function BottomLeftBench() {
             const state = () => setupTabs.getSketchState(meta().id);
             return (
               <div id="tuningBody" class="bench-body">
-                <SketchPlateViewer
-                  plate={plate()}
-                  playbackState={state()}
-                  onVideoError={(reason) => setupTabs.reportSketchVideoError(meta().id, reason)}
-                />
+                <Suspense fallback={<div class="sketch-well" aria-busy="true" />}>
+                  <SketchPlateViewer
+                    plate={plate()}
+                    playbackState={state()}
+                    onVideoError={(reason) => setupTabs.reportSketchVideoError(meta().id, reason)}
+                  />
+                </Suspense>
 
                 <div class="scrubber-pane">
                   <div class="scrubber-pane-head">

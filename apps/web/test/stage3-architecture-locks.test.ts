@@ -49,6 +49,12 @@ function readRepoText(relPath: string): string {
   return readFileSync(join(REPO_ROOT, relPath), 'utf8');
 }
 
+function readCompositionSources(): string {
+  return walkTsFiles(join(REPO_ROOT, 'apps/web/src/app/composition'))
+    .map((file) => readFileSync(file, 'utf8'))
+    .join('\n');
+}
+
 function walkTsFiles(dir: string, out: string[] = []): string[] {
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const full = join(dir, entry.name);
@@ -227,6 +233,9 @@ describe('Stage 3 permanent architecture regression locks', () => {
 
     const workstationTs = readRepoText('apps/web/src/app/composition/workstation.ts');
     expect(workstationTs).toMatch(/import\.meta\.env\.VITE_FS01_DESKTOP_SMOKE\s*===\s*'1'/);
+
+    const debugBridgesTs = readRepoText('apps/web/src/app/composition/workstation-debug-bridges.ts');
+    expect(debugBridgesTs).toMatch(/import\.meta\.env\.VITE_FS01_DESKTOP_SMOKE\s*===\s*'1'/);
   });
 
   it('Lock 3: proves workstation exports and rig shortcuts strictly enforce WorkstationSourceMode permissions', () => {
@@ -330,10 +339,10 @@ describe('Stage 3 permanent architecture regression locks', () => {
       deriveWorkstationSourceMode({ sourceKind: 'live-experiment', suspended: true, compareTrackCount: 3 }),
     ).toBe('live-suspended');
 
-    const workstationTs = readRepoText('apps/web/src/app/composition/workstation.ts');
-    expect(workstationTs).toMatch(/exportReplayFile[\s\S]{0,200}canExportTrajectory/);
-    expect(workstationTs).toMatch(/exportPoster[\s\S]{0,200}canExportPoster/);
-    expect(workstationTs).toMatch(/setFocusTrack[\s\S]{0,160}live-suspended/);
+    const compositionSrc = readCompositionSources();
+    expect(compositionSrc).toMatch(/exportReplayFile[\s\S]{0,200}canExportTrajectory/);
+    expect(compositionSrc).toMatch(/exportPoster[\s\S]{0,200}canExportPoster/);
+    expect(compositionSrc).toMatch(/setFocusTrack[\s\S]{0,160}live-suspended/);
 
     const appTsx = readRepoText('apps/web/src/App.tsx');
     expect(appTsx).toContain('resolveStorePermissions');

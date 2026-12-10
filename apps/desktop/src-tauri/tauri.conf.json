@@ -1,6 +1,6 @@
 {
   "productName": "FS-01 Formula Simulator",
-  "version": "0.12.0",
+  "version": "0.12.1",
   "identifier": "com.fs01.simulator",
   "mainBinaryName": "fs01-desktop",
   "build": {

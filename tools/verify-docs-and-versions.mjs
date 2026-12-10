@@ -193,9 +193,16 @@ export function runDocsAndVersionVerification() {
     ['apps/web/src/ui/components/TopInstrumentBar.tsx', `v${version}`],
     ['apps/web/src/ui/components/SelfTestModal.tsx', 'FS-01 v{APP_VERSION}'],
     ['apps/web/src/domain/replay/controller.ts', 'appVersion: APP_VERSION'],
+    ['apps/web/src/platform/desktop/episode-host.ts', `?? '${version}'`],
     ['apps/web/src/runtime/episode-client.ts', `?? '${version}'`],
     ['apps/web/src/runtime/wasm/adapter.ts', `?? '${version}'`],
     ['packages/oscilloscope/src/index.ts', `OSCILLOSCOPE_PACKAGE_VERSION = '${version}'`],
+    ['crates/fs01-wasm/src/episode.rs', 'None | Some(JVal::Null) => env!("CARGO_PKG_VERSION"),'],
+    ['apps/desktop/src-tauri/src/episode_host.rs', 'None | Some(JVal::Null) => env!("CARGO_PKG_VERSION"),'],
+    ['apps/web/test/dom-contract.test.ts', `'v${version}'`],
+    ['apps/web/test/persistence-storage.test.ts', `expect(APP_VERSION).toBe('${version}')`],
+    ['apps/web/test/persistence-storage.test.ts', `expect(parsed.appVersion).toBe('${version}')`],
+    ['apps/web/test/poster.test.ts', `'v${version}'`],
   ];
   const codeMismatches = [];
   for (const [rel, needle] of codeVersionChecks) {

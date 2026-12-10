@@ -1,4 +1,4 @@
-import { Show, createEffect, onCleanup, onMount } from 'solid-js';
+import { Show, Suspense, createEffect, lazy, onCleanup, onMount } from 'solid-js';
 import { STANDARD_CAMERA_ANCHOR_IDS } from '@fs01/protocol';
 import {
   WorkstationContext,
@@ -11,9 +11,6 @@ import { RigStagePane } from './ui/components/RigStagePane';
 import { BottomLeftBench } from './ui/components/BottomLeftBench';
 import { RightOscilloscopeColumn } from './ui/components/RightOscilloscopeColumn';
 import { PaneSplitter } from './ui/components/PaneSplitter';
-import { CarpetSweepWorkspace } from './ui/components/CarpetSweepWorkspace';
-import { GraphicsSettingsModal } from './ui/components/GraphicsSettingsModal';
-import { SelfTestModal } from './ui/components/SelfTestModal';
 import {
   PANE_SPLIT_LEFT_COLUMN_DEFAULT,
   PANE_SPLIT_LEFT_COLUMN_RANGE,
@@ -21,6 +18,22 @@ import {
   PANE_SPLIT_STAGE_ROW_RANGE,
   createPaneSplitController,
 } from './ui/hooks/pane-split';
+
+const CarpetSweepWorkspace = lazy(() =>
+  import('./ui/components/CarpetSweepWorkspace').then((mod) => ({
+    default: mod.CarpetSweepWorkspace,
+  })),
+);
+const GraphicsSettingsModal = lazy(() =>
+  import('./ui/components/GraphicsSettingsModal').then((mod) => ({
+    default: mod.GraphicsSettingsModal,
+  })),
+);
+const SelfTestModal = lazy(() =>
+  import('./ui/components/SelfTestModal').then((mod) => ({
+    default: mod.SelfTestModal,
+  })),
+);
 
 function isEditableTarget(target: EventTarget | null): boolean {
   if (!target || !(target instanceof HTMLElement)) return false;
@@ -263,11 +276,22 @@ export default function App(props: AppProps = {}) {
         </main>
 
         <Show when={store.workspaceMode() === 'sweep'}>
-          <CarpetSweepWorkspace />
+          <Suspense fallback={<div class="heatmap-workspace" aria-busy="true" />}>
+            <CarpetSweepWorkspace />
+          </Suspense>
         </Show>
 
-        <GraphicsSettingsModal />
-        <SelfTestModal />
+        <Show when={store.viewport.graphicsPanelOpen()}>
+          <Suspense>
+            <GraphicsSettingsModal />
+          </Suspense>
+        </Show>
+
+        <Show when={store.selfTestOpen()}>
+          <Suspense>
+            <SelfTestModal />
+          </Suspense>
+        </Show>
 
         <div
           id="toast"

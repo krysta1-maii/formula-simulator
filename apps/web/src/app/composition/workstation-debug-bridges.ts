@@ -1,0 +1,781 @@
+import { createSignal, type Accessor } from 'solid-js';
+import {
+  PROTOCOL_VERSION,
+  ProtocolException,
+  TELEMETRY_SAMPLE_V6_OFFSETS,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  createDefaultPhysicsInputV1,
+  validateFeasibilityReport,
+  type BackendReady,
+  type BuiltinGraphicsPresetTier,
+  type FeasibilityEvalRequest,
+  type GraphicsSettingsV1,
+  type PhysicsInputV1,
+  type SelfTestReport,
+  type TransportMode,
+} from '@fs01/protocol';
+import {
+  OscilloscopeSeries,
+  type FrictionCirclesRenderer,
+  type GgDiagramRenderer,
+  type MultiLaneOscilloscope,
+} from '@fs01/oscilloscope';
+import type { RendererEngine } from '@fs01/renderer';
+import {
+  clonePhysicsInput,
+  type PhysicsMachine,
+  type PlaybackMachine,
+  type SynchronousFeasibilityEvaluator,
+  type SynchronousInputHashEvaluator,
+} from '../../domain/machines';
+import {
+  exportSetupSheetJson,
+  importSetupSheetJson,
+  persistPhysicsInput,
+  type StorageLike,
+} from '../../domain/persistence/storage';
+import type { EpisodeSolverHost } from '../../domain/ports/episode-solver';
+import type {
+  GraphicsTelemetrySnapshot,
+  ViewportPickingStats,
+} from '../../domain/ports/viewport';
+import type { ReplayIoController } from '../../domain/replay/controller';
+import type { SweepController } from '../../domain/sweep/controller';
+import type {
+  VehicleTuningPreset,
+  WorkstationStore,
+} from '../../domain/workstation';
+import {
+  reportDesktopMilestone,
+  startDesktopSmokeDriverIfConfigured,
+  type WorkbenchSmokeHost,
+} from '../../platform/desktop';
+import {
+  formatWasmErrorMessage,
+  getProductionBindings,
+  type WasmBindings,
+} from '../../runtime/wasm/adapter';
+
+const SOFTWARE_GPU_RE = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
+
+export interface BootMilestonesSnapshot {
+  readonly shellReadyMs: number | null;
+  readonly appReadyMs: number | null;
+  readonly transport: TransportMode | null;
+  readonly backend: 'webgpu' | 'webgl2' | null;
+  readonly deferredNoHwGpu: boolean;
+  readonly gpuAdapterInfo: string | null;
+}
+
+export interface BootMilestoneTrackerDeps {
+  readonly attachGlobals: boolean;
+  readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
+  readonly graphicsTelemetry: Accessor<GraphicsTelemetrySnapshot>;
+  readonly transportMode: Accessor<TransportMode | null>;
+  readonly isViewportMounted: Accessor<boolean>;
+  readonly hasViewportMountStarted: () => boolean;
+}
+
+export interface BootMilestoneTracker {
+  readonly shellReady: Accessor<boolean>;
+  readonly appReady: Accessor<boolean>;
+  getSnapshot(): BootMilestonesSnapshot;
+  syncBootGlobal(): void;
+  markShellMounted(): void;
+  markFirstEpisodeReady(): void;
+  maybeFireAppReady(): void;
+}
+
+export function createBootMilestoneTracker(
+  deps: BootMilestoneTrackerDeps,
+): BootMilestoneTracker {
+  const [shellReady, setShellReady] = createSignal(false);
+  const [appReady, setAppReady] = createSignal(false);
+
+  let shellReadyMs: number | null = null;
+  let appReadyMs: number | null = null;
+  let firstEpisodeReady = false;
+
+  const getSnapshot = (): BootMilestonesSnapshot => {
+    const backend = deps.activeBackend();
+    const adapter = deps.graphicsTelemetry().adapterName || null;
+    const isRealAdapter = adapter !== null && adapter !== 'Initializing GPU Adapter';
+    const resolvedAdapter = isRealAdapter ? adapter : null;
+    return {
+      shellReadyMs,
+      appReadyMs,
+      transport: deps.transportMode(),
+      backend: backend === 'initializing' ? null : backend,
+      deferredNoHwGpu: Boolean(resolvedAdapter && SOFTWARE_GPU_RE.test(resolvedAdapter)),
+      gpuAdapterInfo: resolvedAdapter,
+    };
+  };
+
+  const syncBootGlobal = (): void => {
+    if (!deps.attachGlobals || typeof window === 'undefined') return;
+    (window as unknown as Record<string, unknown>).__FS01_BOOT__ = getSnapshot();
+  };
+
+  const emitBootMilestone = (
+    milestone: 'fs01-shell-ready' | 'fs01-app-ready',
+    elapsedMs: number,
+  ): void => {
+    if (typeof performance !== 'undefined' && typeof performance.mark === 'function') {
+      try {
+        performance.mark(milestone);
+      } catch {
+      }
+    }
+    syncBootGlobal();
+    if (
+      deps.attachGlobals
+      && typeof window !== 'undefined'
+      && typeof window.dispatchEvent === 'function'
+      && typeof CustomEvent === 'function'
+    ) {
+      window.dispatchEvent(new CustomEvent(milestone, { detail: getSnapshot() }));
+    }
+    const snap = getSnapshot();
+    void reportDesktopMilestone({
+      milestone,
+      webElapsedMs: elapsedMs,
+      transport: snap.transport,
+      backend: snap.backend,
+      deferredNoHwGpu: snap.deferredNoHwGpu,
+      gpuAdapterInfo: snap.gpuAdapterInfo,
+    });
+  };
+
+  const maybeFireAppReady = (): void => {
+    if (appReady() || !firstEpisodeReady) return;
+    if (deps.hasViewportMountStarted() && !deps.isViewportMounted()) return;
+    setAppReady(true);
+    appReadyMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    emitBootMilestone('fs01-app-ready', appReadyMs);
+  };
+
+  return {
+    shellReady,
+    appReady,
+    getSnapshot,
+    syncBootGlobal,
+    markShellMounted(): void {
+      if (shellReady()) return;
+      setShellReady(true);
+      shellReadyMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      emitBootMilestone('fs01-shell-ready', shellReadyMs);
+    },
+    markFirstEpisodeReady(): void {
+      firstEpisodeReady = true;
+      maybeFireAppReady();
+    },
+    maybeFireAppReady,
+  };
+}
+
+export function resolveInitialPhysicsInput(args: {
+  readonly persistedInput: PhysicsInputV1;
+  readonly fromStorage: boolean;
+  readonly storage: StorageLike | null;
+  readonly evaluator: SynchronousFeasibilityEvaluator | null;
+}): { readonly initialInput: PhysicsInputV1; readonly bootFallbackEligible: boolean } {
+  let initialInput = args.persistedInput;
+  let bootFallbackEligible = args.fromStorage;
+  if (args.evaluator && args.fromStorage) {
+    try {
+      const check = args.evaluator({
+        input: args.persistedInput,
+        parameterRanges: [],
+      });
+      if (!check.feasible) {
+        initialInput = createDefaultPhysicsInputV1();
+        persistPhysicsInput(initialInput, args.storage);
+        bootFallbackEligible = false;
+      }
+    } catch {
+      initialInput = createDefaultPhysicsInputV1();
+      persistPhysicsInput(initialInput, args.storage);
+      bootFallbackEligible = false;
+    }
+  }
+  return { initialInput, bootFallbackEligible };
+}
+
+export interface WorkstationBootRunnerDeps {
+  readonly storage: StorageLike | null;
+  readonly episodeHost: EpisodeSolverHost;
+  readonly physicsMachine: PhysicsMachine;
+  readonly nativeSweep: boolean;
+  readonly hasEvaluateFeasibility: boolean;
+  readonly episodeBindings?: WasmBindings;
+  readonly loadEpisodeBindings?: () => Promise<WasmBindings>;
+  readonly initialBootFallbackEligible: boolean;
+  readonly isDisposed: () => boolean;
+  readonly getLastFeasibleInput: () => PhysicsInputV1;
+  readonly getLastAborted: () => {
+    readonly epoch: number;
+    readonly reason: 'cancelled' | 'error' | 'infeasible' | 'preempted' | null;
+  };
+  readonly getViewportBootError: () => string | null;
+  readonly setBootError: (message: string | null) => void;
+  readonly setTransportMode: (mode: TransportMode) => void;
+  readonly onSyncInputHashUpdate: (fn: SynchronousInputHashEvaluator) => void;
+  readonly markFirstEpisodeReady: () => void;
+  readonly showToast: (message: string, durationMs?: number) => void;
+}
+
+export function createWorkstationBootRunner(
+  deps: WorkstationBootRunnerDeps,
+): () => Promise<BackendReady> {
+  let bootPromise: Promise<BackendReady> | null = null;
+  let bootFallbackEligible = deps.initialBootFallbackEligible;
+
+  return async (): Promise<BackendReady> => {
+    if (bootPromise) return bootPromise;
+    bootPromise = (async (): Promise<BackendReady> => {
+      try {
+        if (deps.isDisposed()) {
+          throw new ProtocolException('E_DISPOSED', 'Workstation store has been disposed');
+        }
+        const needsSyncFeasibility = !deps.hasEvaluateFeasibility;
+        const shouldLoadBindings =
+          needsSyncFeasibility
+          && (
+            deps.episodeBindings !== undefined
+            || deps.loadEpisodeBindings !== undefined
+            || deps.episodeHost.backendKind !== 'custom'
+          );
+        if (shouldLoadBindings) {
+          let bindings: WasmBindings;
+          try {
+            bindings = deps.episodeBindings
+              ? deps.episodeBindings
+              : await (deps.loadEpisodeBindings ? deps.loadEpisodeBindings() : getProductionBindings());
+          } catch (loadError) {
+            const loadMsg = formatWasmErrorMessage(loadError);
+            if (!deps.isDisposed()) {
+              deps.physicsMachine.setFeasibilityEvaluator(() => ({
+                feasible: false,
+                violations: [
+                  {
+                    id: 'runtime.feasibility_evaluator_unavailable',
+                    margin: 1,
+                    unit: '',
+                    message: `可行域评估器加载失败：${loadMsg}`,
+                    involvedPaths: [],
+                  },
+                ],
+                slices: [],
+                evalDurationMs: 0,
+              }), { reevaluate: false });
+            }
+            throw loadError;
+          }
+          if (deps.isDisposed()) {
+            throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during boot');
+          }
+          const hashFn: SynchronousInputHashEvaluator = (u: PhysicsInputV1) =>
+            bindings.compute_input_hash(JSON.stringify(u), 500, 0);
+          deps.onSyncInputHashUpdate(hashFn);
+          deps.physicsMachine.setFeasibilityEvaluator((req: FeasibilityEvalRequest) => {
+            const raw = bindings.evaluate_feasibility_and_slices(JSON.stringify(req));
+            return validateFeasibilityReport(JSON.parse(raw));
+          }, { reevaluate: false });
+          deps.physicsMachine.setInputHashEvaluator(hashFn);
+        }
+        if (deps.isDisposed()) {
+          throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during boot');
+        }
+        const transport: TransportMode =
+          typeof SharedArrayBuffer !== 'undefined' && globalThis.crossOriginIsolated === true
+            ? 'shared'
+            : 'transferable';
+        deps.setTransportMode(transport);
+        let bootCommitEpoch: number | null = null;
+        if (deps.physicsMachine.sourceKind() !== 'imported-file') {
+          const preBootEpoch = deps.physicsMachine.episodeEpoch();
+          let commit = deps.physicsMachine.commitInput(deps.physicsMachine.input(), {
+            forceSolve: true,
+            forceFeasibilityReeval: true,
+          });
+          if (
+            !commit.feasible
+            && bootFallbackEligible
+            && preBootEpoch === 0
+            && !deps.isDisposed()
+            && deps.physicsMachine.sourceKind() !== 'imported-file'
+          ) {
+            bootFallbackEligible = false;
+            const fallbackCandidate = clonePhysicsInput(deps.getLastFeasibleInput());
+            commit = deps.physicsMachine.commitInput(fallbackCandidate, {
+              forceSolve: true,
+              forceFeasibilityReeval: true,
+            });
+            if (!commit.feasible) {
+              const canonicalBaseline = createDefaultPhysicsInputV1();
+              commit = deps.physicsMachine.commitInput(canonicalBaseline, {
+                forceSolve: true,
+                forceFeasibilityReeval: true,
+              });
+            }
+            if (commit.feasible) {
+              persistPhysicsInput(commit.input, deps.storage);
+              deps.showToast('检测到不可行缓存参数，已自动回退至可行基准配置', 3600);
+            }
+          }
+          bootCommitEpoch = commit.episodeEpoch;
+          bootFallbackEligible = false;
+          if (commit.solvePromise) {
+            await commit.solvePromise;
+          }
+          if (deps.isDisposed()) {
+            throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during boot');
+          }
+        }
+        if (deps.physicsMachine.status() === 'error') {
+          const lastAborted = deps.getLastAborted();
+          const code =
+            bootCommitEpoch !== null
+            && lastAborted.epoch === bootCommitEpoch
+            && lastAborted.reason === 'cancelled'
+              ? 'E_CANCELLED'
+              : 'E_INTERNAL';
+          throw new ProtocolException(
+            code,
+            deps.physicsMachine.failureReason() ?? 'Initial episode solve failed',
+          );
+        }
+        const isLegalInfeasibleSuspend =
+          deps.physicsMachine.suspended() && !deps.physicsMachine.feasibilityReport().feasible;
+        if (deps.physicsMachine.bundle() === null && !isLegalInfeasibleSuspend) {
+          throw new ProtocolException(
+            'E_CANCELLED',
+            deps.physicsMachine.failureReason() ?? 'Initial episode solve did not produce a ready bundle',
+          );
+        }
+        deps.markFirstEpisodeReady();
+        if (deps.getViewportBootError() === null) {
+          deps.setBootError(null);
+        }
+        return {
+          protocolVersion: PROTOCOL_VERSION,
+          sessionId: 'workstation-main',
+          epoch: 1,
+          backend: deps.episodeHost.backendKind === 'tauri' ? 'tauri-hybrid' : 'wasm-worker',
+          capabilities: {
+            sharedTransport: transport === 'shared',
+            transferableTransport: true,
+            nativeSweep: deps.nativeSweep,
+            workerPoolSweep: true,
+            maxSweepWorkers: 4,
+          },
+        };
+      } catch (error) {
+        const message = error instanceof Error ? error.message : String(error);
+        if (!deps.isDisposed()) {
+          deps.setBootError(message);
+        }
+        bootPromise = null;
+        throw error;
+      }
+    })();
+    return bootPromise;
+  };
+}
+
+export interface SelfTestRunner {
+  readonly open: Accessor<boolean>;
+  readonly loading: Accessor<boolean>;
+  readonly report: Accessor<SelfTestReport | null>;
+  readonly error: Accessor<string | null>;
+  run(): Promise<SelfTestReport | null>;
+  setOpen(open: boolean): void;
+}
+
+export function createSelfTestRunner(deps: {
+  readonly episodeHost: EpisodeSolverHost;
+  readonly getPhysicsInput: () => PhysicsInputV1;
+  readonly isDisposed: () => boolean;
+}): SelfTestRunner {
+  const [open, setOpenSignal] = createSignal(false);
+  const [loading, setLoading] = createSignal(false);
+  const [report, setReport] = createSignal<SelfTestReport | null>(null);
+  const [error, setError] = createSignal<string | null>(null);
+  let selfTestPromise: Promise<SelfTestReport | null> | null = null;
+  let selfTestRunSeq = 0;
+
+  return {
+    open,
+    loading,
+    report,
+    error,
+    run(): Promise<SelfTestReport | null> {
+      if (deps.isDisposed()) return Promise.resolve(null);
+      if (selfTestPromise) {
+        setOpenSignal(true);
+        return selfTestPromise;
+      }
+      if (!deps.episodeHost.runSelfTests) {
+        setError('Active solver host does not support self-tests');
+        return Promise.resolve(null);
+      }
+      const runner = deps.episodeHost.runSelfTests;
+      const runSeq = ++selfTestRunSeq;
+      setLoading(true);
+      setError(null);
+      setOpenSignal(true);
+      const task = (async (): Promise<SelfTestReport | null> => {
+        try {
+          const result = await runner(deps.getPhysicsInput());
+          if (deps.isDisposed()) return null;
+          setReport(result);
+          return result;
+        } catch (err) {
+          if (deps.isDisposed()) return null;
+          setError(formatWasmErrorMessage(err));
+          return null;
+        } finally {
+          if (!deps.isDisposed()) {
+            setLoading(false);
+          }
+          if (selfTestRunSeq === runSeq) {
+            selfTestPromise = null;
+          }
+        }
+      })();
+      selfTestPromise = task;
+      return task;
+    },
+    setOpen(nextOpen: boolean): void {
+      setOpenSignal(Boolean(nextOpen));
+    },
+  };
+}
+
+export interface ToastChannel {
+  readonly message: Accessor<string | null>;
+  show(message: string, durationMs?: number): void;
+  dismiss(): void;
+}
+
+export function createToastChannel(): ToastChannel {
+  const [message, setMessage] = createSignal<string | null>(null);
+  let timer: ReturnType<typeof setTimeout> | null = null;
+
+  const dismiss = (): void => {
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    setMessage(null);
+  };
+
+  const show = (nextMessage: string, durationMs = 3200): void => {
+    setMessage(nextMessage);
+    if (timer !== null) {
+      clearTimeout(timer);
+      timer = null;
+    }
+    if (durationMs > 0) {
+      timer = setTimeout(() => {
+        timer = null;
+        setMessage(null);
+      }, durationMs);
+    }
+  };
+
+  return { message, show, dismiss };
+}
+
+export interface WorkstationRuntimeOrchestratorDeps {
+  readonly attachGlobals: boolean;
+  readonly storage: StorageLike | null;
+  readonly episodeHost: EpisodeSolverHost;
+  readonly physicsMachine: PhysicsMachine;
+  readonly nativeSweep: boolean;
+  readonly hasEvaluateFeasibility: boolean;
+  readonly episodeBindings?: WasmBindings;
+  readonly loadEpisodeBindings?: () => Promise<WasmBindings>;
+  readonly initialBootFallbackEligible: boolean;
+  readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
+  readonly graphicsTelemetry: Accessor<GraphicsTelemetrySnapshot>;
+  readonly isViewportMounted: Accessor<boolean>;
+  readonly hasViewportMountStarted: () => boolean;
+  readonly getViewportBootError: () => string | null;
+  readonly isDisposed: () => boolean;
+  readonly getLastFeasibleInput: () => PhysicsInputV1;
+  readonly getLastAborted: () => {
+    readonly epoch: number;
+    readonly reason: 'cancelled' | 'error' | 'infeasible' | 'preempted' | null;
+  };
+  readonly onSyncInputHashUpdate: (fn: SynchronousInputHashEvaluator) => void;
+  readonly showToast: (message: string, durationMs?: number) => void;
+}
+
+export interface WorkstationRuntimeOrchestrator {
+  readonly bootError: Accessor<string | null>;
+  readonly transportMode: Accessor<TransportMode | null>;
+  readonly bootTracker: BootMilestoneTracker;
+  readonly selfTests: SelfTestRunner;
+  readonly bootWorker: () => Promise<BackendReady>;
+  setBootError(message: string | null): void;
+}
+
+export function createWorkstationRuntimeOrchestrator(
+  deps: WorkstationRuntimeOrchestratorDeps,
+): WorkstationRuntimeOrchestrator {
+  const [bootError, setBootError] = createSignal<string | null>(null);
+  const [transportMode, setTransportMode] = createSignal<TransportMode | null>(null);
+
+  const bootTracker = createBootMilestoneTracker({
+    attachGlobals: deps.attachGlobals,
+    activeBackend: deps.activeBackend,
+    graphicsTelemetry: deps.graphicsTelemetry,
+    transportMode,
+    isViewportMounted: deps.isViewportMounted,
+    hasViewportMountStarted: deps.hasViewportMountStarted,
+  });
+
+  const bootWorker = createWorkstationBootRunner({
+    storage: deps.storage,
+    episodeHost: deps.episodeHost,
+    physicsMachine: deps.physicsMachine,
+    nativeSweep: deps.nativeSweep,
+    hasEvaluateFeasibility: deps.hasEvaluateFeasibility,
+    ...(deps.episodeBindings ? { episodeBindings: deps.episodeBindings } : {}),
+    ...(deps.loadEpisodeBindings ? { loadEpisodeBindings: deps.loadEpisodeBindings } : {}),
+    initialBootFallbackEligible: deps.initialBootFallbackEligible,
+    isDisposed: deps.isDisposed,
+    getLastFeasibleInput: deps.getLastFeasibleInput,
+    getLastAborted: deps.getLastAborted,
+    getViewportBootError: deps.getViewportBootError,
+    setBootError,
+    setTransportMode,
+    onSyncInputHashUpdate: deps.onSyncInputHashUpdate,
+    markFirstEpisodeReady: bootTracker.markFirstEpisodeReady,
+    showToast: deps.showToast,
+  });
+
+  const selfTests = createSelfTestRunner({
+    episodeHost: deps.episodeHost,
+    getPhysicsInput: () => deps.physicsMachine.input(),
+    isDisposed: deps.isDisposed,
+  });
+
+  return {
+    bootError,
+    transportMode,
+    bootTracker,
+    selfTests,
+    bootWorker,
+    setBootError,
+  };
+}
+
+export function createSyntheticTelemetryWords(count: number, scale: number): Float64Array {
+  const words = new Float64Array(count * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+  const O = TELEMETRY_SAMPLE_V6_OFFSETS;
+  for (let i = 0; i < count; i += 1) {
+    const base = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
+    const t = i * 0.01;
+    words[base + O.sample_seq] = i + 1;
+    words[base + O.t] = t;
+    words[base + O.step_count] = i * 5;
+    words[base + O.speed_kph] = 220;
+    words[base + O.heave_mm] = -4 * Math.sin(t * 4.5) * scale;
+    words[base + O.pitch_deg] = -0.8 * Math.sin(t * 3.0);
+    words[base + O.roll_deg] = 1.1 * Math.sin(t * 2.5) * scale;
+    words[base + O.rh_f_mm] = 26 + 4 * Math.sin(t * 3.5);
+    words[base + O.rh_r_mm] = 44 + 5 * Math.cos(t * 2.8);
+    words[base + O.accel_long_g] = 0.8 * Math.sin(t * 1.4);
+    words[base + O.accel_lat_g] = 1.6 * Math.cos(t * 1.7) * scale;
+    for (let c = 0; c < 4; c += 1) {
+      words[base + O.loads + c] = (3800 + 600 * Math.sin(t * 3 + c)) * scale;
+      words[base + O.rem_gap_mm + c] = 16 + 4 * Math.cos(t * 2.5 + c);
+      words[base + O.tire_fmax + c] = 4400;
+      words[base + O.tire_fx + c] = -900 * Math.sin(t * 2 + c);
+      words[base + O.tire_fy + c] = 1400 * Math.cos(t * 2 + c);
+      words[base + O.tire_usage + c] = 0.55;
+    }
+  }
+  return words;
+}
+
+export interface WorkstationDebugGlobalsDeps {
+  readonly attachGlobals: boolean;
+  readonly store: WorkstationStore;
+  readonly physicsMachine: PhysicsMachine;
+  readonly playbackMachine: PlaybackMachine;
+  readonly oscilloscope: MultiLaneOscilloscope;
+  readonly getFrictionRenderer: () => FrictionCirclesRenderer | null;
+  readonly getGgRenderer: () => GgDiagramRenderer | null;
+  readonly getBootMilestones: () => BootMilestonesSnapshot;
+  readonly syncBootGlobal: () => void;
+  readonly getLatestFrameBuffers: () => { readonly core: Float64Array; readonly extension: Float64Array };
+  readonly getRendererStats: () => ReturnType<RendererEngine['getStats']> | null;
+  readonly getGraphicsTelemetry: () => GraphicsTelemetrySnapshot;
+  readonly getPickingStats: () => ViewportPickingStats;
+}
+
+export function attachWorkstationDebugGlobals(deps: WorkstationDebugGlobalsDeps): () => void {
+  if (!deps.attachGlobals || typeof window === 'undefined') {
+    return () => {};
+  }
+  const win = window as unknown as Record<string, unknown>;
+  deps.syncBootGlobal();
+  win.__FS01_WORKSTATION__ = {
+    store: deps.store,
+    getBootMilestones: deps.getBootMilestones,
+    getLatestFrameBuffers: deps.getLatestFrameBuffers,
+    getRendererStats: deps.getRendererStats,
+    getGraphicsTelemetry: deps.getGraphicsTelemetry,
+    getPickingStats: deps.getPickingStats,
+    exportPoster: (download = false) => deps.store.exportPoster({ download }),
+  };
+  win.__FS01_OSC__ = {
+    controller: deps.store.oscilloscopeStack,
+    getMultiLane: () => deps.oscilloscope,
+    getFrictionRenderer: deps.getFrictionRenderer,
+    getGgRenderer: deps.getGgRenderer,
+    getPerfStats: () => {
+      const frictionRenderer = deps.getFrictionRenderer();
+      const ggRenderer = deps.getGgRenderer();
+      return {
+        multiLane: deps.oscilloscope.getPerfStats(),
+        friction: frictionRenderer ? frictionRenderer.getPerfStats() : null,
+        gg: ggRenderer ? ggRenderer.getPerfStats() : null,
+      };
+    },
+    resetPerfStats: () => {
+      deps.getFrictionRenderer()?.resetPerfStats();
+      deps.getGgRenderer()?.resetPerfStats();
+    },
+    getActiveSeries: () => {
+      const bundle = deps.physicsMachine.bundle();
+      if (!bundle || bundle.tracks.length === 0) return null;
+      const focusId = deps.playbackMachine.focusTrackId();
+      const tr = bundle.tracks.find((t) => t.id === focusId) ?? bundle.tracks[0]!;
+      return {
+        sampleCount: tr.sampleCount,
+        sampleStride: bundle.telemetryStride,
+        sampleHz: bundle.sampleHz,
+        durationS: tr.totalDurationS,
+        settlingTimeS: tr.settlingTimeS,
+        terminationKind: tr.terminationKind,
+      };
+    },
+    loadSyntheticSeries: (count: number, withBaselineA = false) => {
+      const n = Math.max(10, Math.min(6000, Math.trunc(count)));
+      const seriesB = OscilloscopeSeries.fromFlatWords(createSyntheticTelemetryWords(n, 1.0), n, {
+        sampleHz: 100,
+      });
+      const seriesA = withBaselineA
+        ? OscilloscopeSeries.fromFlatWords(createSyntheticTelemetryWords(n, 0.92), n, { sampleHz: 100 })
+        : null;
+      deps.oscilloscope.setSeries(seriesB, seriesA);
+      deps.oscilloscope.renderAll();
+      return n;
+    },
+    exportReplayFile: (
+      format: 'fs01replay' | 'csv' = 'fs01replay',
+      compression: 'gzip' | 'none' = 'none',
+      download = false,
+    ) => deps.store.oscilloscopeStack.exportReplayFile(format, compression, download),
+    importReplayFile: (data: File | ArrayBuffer | Uint8Array, fileName?: string) =>
+      deps.store.oscilloscopeStack.importReplayFile(data, fileName),
+  };
+  win.__FS01_SWEEP__ = {
+    controller: deps.store.sweep,
+    getPerfStats: () => deps.store.sweep.getPerfStats(),
+    getCompletedResult: () => deps.store.sweep.getCompletedResult(),
+    getCompletedRequest: () => deps.store.sweep.getCompletedRequest(),
+  };
+
+  return () => {
+    if (typeof window === 'undefined') return;
+    const currentWin = window as unknown as Record<string, unknown>;
+    const ws = currentWin.__FS01_WORKSTATION__ as { store?: unknown } | undefined;
+    if (ws?.store === deps.store) {
+      delete currentWin.__FS01_WORKSTATION__;
+      delete currentWin.__FS01_OSC__;
+      delete currentWin.__FS01_SWEEP__;
+    }
+  };
+}
+
+export interface WorkstationDesktopSmokeDriverDeps {
+  readonly shellReady: Accessor<boolean>;
+  readonly appReady: Accessor<boolean>;
+  readonly bootError: Accessor<string | null>;
+  readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
+  readonly getBootMilestones: () => BootMilestonesSnapshot;
+  readonly physicsMachine: PhysicsMachine;
+  readonly vehiclePresets: Accessor<readonly VehicleTuningPreset[]>;
+  readonly syncCompareTracksToPhysics: (presetIds: readonly string[]) => void;
+  readonly setGraphicsPreset: (tier: BuiltinGraphicsPresetTier) => GraphicsSettingsV1;
+  readonly sweep: SweepController;
+  readonly replayIo: Pick<
+    ReplayIoController<unknown, unknown>,
+    'exportReplayFile' | 'importReplayFile' | 'returnToLive'
+  >;
+}
+
+export function startWorkstationDesktopSmokeDriver(
+  deps: WorkstationDesktopSmokeDriverDeps,
+): void {
+  if (import.meta.env.VITE_FS01_DESKTOP_SMOKE === '1') {
+    const smokeHost: WorkbenchSmokeHost = {
+      shellReady: deps.shellReady,
+      appReady: deps.appReady,
+      bootError: deps.bootError,
+      activeBackend: deps.activeBackend,
+      getBootMilestones: deps.getBootMilestones,
+      exportSetupJson: () => exportSetupSheetJson(deps.physicsMachine.input()),
+      importSetupJson: async (jsonText: string) => {
+        const parsed = importSetupSheetJson(jsonText);
+        const res = deps.physicsMachine.commitInput(parsed.input, { forceSolve: true });
+        if (res.solvePromise) await res.solvePromise;
+      },
+      runPresetCompare: async () => {
+        const ids = deps.vehiclePresets().slice(0, 3).map((p) => p.id);
+        deps.syncCompareTracksToPhysics(ids);
+        const deadline = Date.now() + 20_000;
+        while (Date.now() < deadline && deps.physicsMachine.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        const tracks = deps.physicsMachine.tracks().map((t) => ({
+          presetId: t.id,
+          sampleCount: t.sampleCount,
+        }));
+        deps.syncCompareTracksToPhysics([]);
+        const exitDeadline = Date.now() + 15_000;
+        while (Date.now() < exitDeadline && deps.physicsMachine.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        return tracks;
+      },
+      applyGraphicsPreset: (tier) => {
+        const next = deps.setGraphicsPreset(tier);
+        return { preset: next.preset, shadowResolution: next.shadowResolution };
+      },
+      sweep: {
+        setGridSize: (id) => deps.sweep.setGridSize(id),
+        startSweep: () => deps.sweep.startSweep(),
+        applyCell: async (ix, iy) => Boolean(await deps.sweep.applyCell(ix, iy)),
+        isNativeBackend: () => deps.sweep.hasNativeSweep,
+      },
+      replay: {
+        exportReplayFile: (format = 'fs01replay', compression = 'gzip', download = false) =>
+          deps.replayIo.exportReplayFile(format, compression, download),
+        importReplayFile: async (input, fileName) => {
+          const res = await deps.replayIo.importReplayFile(input, fileName ?? undefined);
+          return { sampleCount: res.bundle.tracks[0]?.sampleCount ?? 0 };
+        },
+        exitImportedReplay: async () => {
+          deps.replayIo.returnToLive();
+        },
+      },
+    };
+    startDesktopSmokeDriverIfConfigured(smokeHost);
+  }
+}

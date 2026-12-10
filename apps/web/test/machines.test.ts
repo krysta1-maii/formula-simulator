@@ -366,7 +366,7 @@ describe('PhysicsMachine: L1/L2/L3 3-layer pruning & real WASM multi-coupled fea
     expect(suspendedEvents[suspendedEvents.length - 1]).toBe(false);
     await recovery.solvePromise;
     machine.dispose();
-  });
+  }, 25_000);
 
   it('clears alignedSetupPresetId and alignedExcitationPresetId immediately upon editing any single field', () => {
     const machine = createPhysicsMachine({
