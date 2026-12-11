@@ -237,6 +237,8 @@ export interface ViewportController {
   readonly graphics: Accessor<GraphicsSettingsV1>;
   readonly graphicsTelemetry: Accessor<GraphicsTelemetrySnapshot>;
   readonly graphicsPanelOpen: Accessor<boolean>;
+  readonly graphicsBusy?: Accessor<boolean>;
+  readonly exportingPoster?: Accessor<boolean>;
   readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
   readonly mounted: Accessor<boolean>;
   readonly suspended: Accessor<boolean>;
@@ -263,6 +265,8 @@ export interface ViewportController {
   updateDisplayPreferences(patch: Partial<DisplayPreferencesV1>): DisplayPreferencesV1;
   setGraphicsPreset(tier: BuiltinGraphicsPresetTier): GraphicsSettingsV1;
   updateGraphicsSettings(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1;
+  transitionGraphicsPreset?(tier: BuiltinGraphicsPresetTier): GraphicsSettingsV1;
+  transitionGraphicsSettings?(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1;
   resetGraphicsDefaults(): GraphicsSettingsV1;
   setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'>;
   refreshTelemetry(): GraphicsTelemetrySnapshot;
@@ -445,6 +449,7 @@ export interface WorkstationStore {
   readonly sweep: SweepController;
 
   readonly workspaceMode: Accessor<WorkstationWorkspaceMode>;
+  readonly workspaceTransitioning?: Accessor<boolean>;
   readonly sourceMode?: Accessor<WorkstationSourceMode>;
   readonly permissions?: Accessor<WorkstationPermissions>;
   readonly leftBenchMode: Accessor<BenchLeftMode>;
@@ -462,6 +467,7 @@ export interface WorkstationStore {
   readonly toastMessage: Accessor<string | null>;
 
   setWorkspaceMode(mode: WorkstationWorkspaceMode): void;
+  transitionWorkspaceMode?(mode: WorkstationWorkspaceMode): void;
   setLeftBenchMode(mode: BenchLeftMode): void;
   markShellMounted(): void;
   boot(): Promise<void>;

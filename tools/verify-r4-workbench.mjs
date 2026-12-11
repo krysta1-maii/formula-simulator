@@ -975,6 +975,11 @@ async function main() {
     })()`);
     recordCheck('e2e/self-test-modal-30-of-30', selfTestCheck.ok, selfTestCheck);
     const longTaskAfterSelfTest = await sampleLongTaskTimeline(cdp, 50);
+    const swGpu = Boolean(warmBoot.deferredNoHwGpu);
+    if (swGpu) {
+      await quiesceGpuQueue(cdp);
+    }
+    const longTaskBeforePoster = swGpu ? await sampleLongTaskTimeline(cdp, 50) : longTaskAfterSelfTest;
 
     const posterCheck = await cdp.evaluate(`(async () => {
       const uploadsBefore = window.__FS01_R4_PROBE__.canvas2dTextureUploads;
@@ -994,7 +999,6 @@ async function main() {
     })()`);
     recordCheck('e2e/export-poster-png-valid', posterCheck.ok, posterCheck);
     const longTaskAfterPoster = await sampleLongTaskTimeline(cdp, 60);
-    const swGpu = Boolean(warmBoot.deferredNoHwGpu);
     const scrubber0KphEndIdx = typeof benchAndFeasCheck.longTaskAfterScrubber0Kph === 'number'
       ? benchAndFeasCheck.longTaskAfterScrubber0Kph
       : longTaskAfterTuning.count;
@@ -1062,7 +1066,7 @@ async function main() {
       ),
       posterExport: summarizeLongTaskSegment(
         longTaskAfterPoster.tasks,
-        longTaskAfterSelfTest.count,
+        longTaskBeforePoster.count,
         longTaskAfterPoster.count,
         swGpu
           ? { maxCount: 4, maxSingleMs: 900, maxTotalMs: 1500 }

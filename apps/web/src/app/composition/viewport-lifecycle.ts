@@ -51,6 +51,100 @@ import {
   type ViewportCameraControllerLike,
 } from '../../ui/stores/viewport-input';
 
+function scheduleAfterNextPaint(task: () => void, maxWaitMs = 20): () => void {
+  let finished = false;
+  let rafId: number | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  const clearHandles = (): void => {
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+    timeoutId = null;
+  };
+
+  const invoke = (): void => {
+    if (finished) return;
+    finished = true;
+    clearHandles();
+    task();
+  };
+
+  if (typeof requestAnimationFrame === 'function') {
+    rafId = requestAnimationFrame(() => {
+      invoke();
+    });
+  }
+  timeoutId = setTimeout(invoke, Math.max(0, maxWaitMs));
+
+  return (): void => {
+    if (finished) return;
+    finished = true;
+    clearHandles();
+  };
+}
+
+function scheduleAfterPaintCommit(task: () => void, maxWaitMs = 20): () => void {
+  let finished = false;
+  let rafId: number | null = null;
+  let postRafTimerId: ReturnType<typeof setTimeout> | null = null;
+  let fallbackTimerId: ReturnType<typeof setTimeout> | null = null;
+
+  const clearHandles = (): void => {
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+    if (postRafTimerId !== null) {
+      clearTimeout(postRafTimerId);
+    }
+    postRafTimerId = null;
+    if (fallbackTimerId !== null) {
+      clearTimeout(fallbackTimerId);
+    }
+    fallbackTimerId = null;
+  };
+
+  const invoke = (): void => {
+    if (finished) return;
+    finished = true;
+    clearHandles();
+    task();
+  };
+
+  if (typeof requestAnimationFrame === 'function') {
+    rafId = requestAnimationFrame(() => {
+      rafId = null;
+      if (finished) return;
+      postRafTimerId = setTimeout(invoke, 0);
+    });
+  }
+  fallbackTimerId = setTimeout(invoke, Math.max(0, maxWaitMs));
+
+  return (): void => {
+    if (finished) return;
+    finished = true;
+    clearHandles();
+  };
+}
+
+function isHeavyGraphicsPatch(
+  cur: GraphicsSettingsV1,
+  next: GraphicsSettingsV1,
+  patch: Partial<GraphicsSettingsV1>,
+): boolean {
+  if (patch.preset !== undefined && patch.preset !== cur.preset) return true;
+  if (patch.geometryTier !== undefined && next.geometryTier !== cur.geometryTier) return true;
+  if (patch.shadowResolution !== undefined && next.shadowResolution !== cur.shadowResolution) return true;
+  if (patch.antiAliasing !== undefined && next.antiAliasing !== cur.antiAliasing) return true;
+  if (patch.gtaoTier !== undefined && next.gtaoTier !== cur.gtaoTier) return true;
+  return false;
+}
+
 export function createPosterPalette(palette: OscilloscopePalette = OSCILLOSCOPE_PALETTE): PosterPalette {
   return Object.freeze({
     backdropTop: palette.surface.backdropTop,
@@ -172,6 +266,8 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     makeDefaultGraphicsTelemetry(deps.initialDisplayPreferences.graphics),
   );
   const [graphicsPanelOpen, setGraphicsPanelOpenSignal] = createSignal(false);
+  const [graphicsBusy, setGraphicsBusy] = createSignal(false);
+  const [exportingPoster, setExportingPoster] = createSignal(false);
   const [activeBackend, setActiveBackend] = createSignal<'webgpu' | 'webgl2' | 'initializing'>('initializing');
   const [viewportMounted, setViewportMounted] = createSignal(false);
   const [hoveredSubsystem, setHoveredSubsystem] = createSignal<SubsystemId | null>(null);
@@ -195,12 +291,19 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   let lastRigRenderMs = Number.NaN;
   let forceRigRender = true;
   let rigRenderInFlight = false;
+  let rigRenderInFlightPromise: Promise<void> | null = null;
   let rigRenderPending = false;
   let isAdvancingPlayback = false;
   let viewportMountStarted = false;
   let viewportBootError: string | null = null;
   let activeGeometryTrackId: string | null = null;
   let activeGeometryEpoch = -1;
+  let pendingDisplayPreferences: DisplayPreferencesV1 | null = null;
+  let cancelPendingGraphicsFlush: (() => void) | null = null;
+  let flushingGraphics = false;
+  let backendSwitchCount = 0;
+  let posterExportPromise: Promise<PosterExportResult | null> | null = null;
+  let cancelPendingPosterWait: (() => void) | null = null;
 
   const evalCore = new Float64Array(CORE_FRAME_WORD_COUNT);
   const evalExt = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
@@ -267,6 +370,10 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
 
   const renderRigNow = (wallDtS: number, nowMs: number): void => {
     if (!renderer || isDisposed()) return;
+    if (posterExportPromise !== null || exportingPoster()) {
+      rigRenderPending = true;
+      return;
+    }
     const targetInterval = computeFpsCapIntervalMs(displayPreferences().graphics.fpsCap);
     if (!shouldRenderRigFrame(nowMs, lastRigRenderMs, targetInterval, forceRigRender || rigRenderPending)) {
       return;
@@ -298,7 +405,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       && typeof (renderResult as PromiseLike<unknown>).then === 'function'
     ) {
       rigRenderInFlight = true;
-      Promise.resolve(renderResult)
+      const inFlight = Promise.resolve(renderResult)
         .then(() => {
           if (!isDisposed() && viewportMountGen === myGen && renderer === activeRenderer) {
             setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
@@ -308,8 +415,12 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
         .finally(() => {
           if (viewportMountGen === myGen) {
             rigRenderInFlight = false;
+            if (rigRenderInFlightPromise === inFlight) {
+              rigRenderInFlightPromise = null;
+            }
           }
         });
+      rigRenderInFlightPromise = inFlight;
     } else if (!isDisposed() && viewportMountGen === myGen && renderer === activeRenderer) {
       setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
     }
@@ -373,7 +484,62 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     return [clientX - rect.left, clientY - rect.top];
   };
 
+  const syncGraphicsBusy = (): void => {
+    setGraphicsBusy(
+      pendingDisplayPreferences !== null || flushingGraphics || backendSwitchCount > 0,
+    );
+  };
+
+  const cancelDeferredGraphicsFlush = (): void => {
+    const cancel = cancelPendingGraphicsFlush;
+    cancelPendingGraphicsFlush = null;
+    pendingDisplayPreferences = null;
+    cancel?.();
+    syncGraphicsBusy();
+  };
+
+  const flushPendingGraphicsPreferences = (): void => {
+    const cancel = cancelPendingGraphicsFlush;
+    cancelPendingGraphicsFlush = null;
+    cancel?.();
+    const pending = pendingDisplayPreferences;
+    pendingDisplayPreferences = null;
+    if (!pending || !renderer || isDisposed()) {
+      syncGraphicsBusy();
+      return;
+    }
+    flushingGraphics = true;
+    syncGraphicsBusy();
+    try {
+      renderer.setDisplayPreferences(pending);
+      setGraphicsTelemetry(renderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+      forceRigRender = true;
+    } finally {
+      flushingGraphics = false;
+      syncGraphicsBusy();
+    }
+  };
+
+  const waitForNextPaint = (maxWaitMs = 20): Promise<boolean> =>
+    new Promise<boolean>((resolve) => {
+      let settled = false;
+      const cancel = scheduleAfterPaintCommit(() => {
+        if (settled) return;
+        settled = true;
+        cancelPendingPosterWait = null;
+        resolve(true);
+      }, maxWaitMs);
+      cancelPendingPosterWait = () => {
+        cancel();
+        if (settled) return;
+        settled = true;
+        cancelPendingPosterWait = null;
+        resolve(false);
+      };
+    });
+
   const applyDisplayPreferences = (next: DisplayPreferencesV1): DisplayPreferencesV1 => {
+    cancelDeferredGraphicsFlush();
     setDisplayPreferencesSignal(next);
     renderer?.setDisplayPreferences(next);
     onUnitsChange(next.units);
@@ -385,10 +551,38 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     return next;
   };
 
+  const scheduleDeferredDisplayPreferences = (next: DisplayPreferencesV1): DisplayPreferencesV1 => {
+    setDisplayPreferencesSignal(next);
+    onUnitsChange(next.units);
+    forceRigRender = true;
+    persistUiState();
+    if (!renderer || isDisposed()) {
+      return next;
+    }
+    pendingDisplayPreferences = next;
+    syncGraphicsBusy();
+    if (!cancelPendingGraphicsFlush) {
+      cancelPendingGraphicsFlush = scheduleAfterNextPaint(() => {
+        flushPendingGraphicsPreferences();
+      }, 20);
+    }
+    return next;
+  };
+
   const unmountViewport = (): void => {
     viewportMountGen += 1;
     rigRenderInFlight = false;
+    rigRenderInFlightPromise = null;
     rigRenderPending = false;
+    cancelDeferredGraphicsFlush();
+    const cancelPosterWait = cancelPendingPosterWait;
+    cancelPendingPosterWait = null;
+    cancelPosterWait?.();
+    backendSwitchCount = 0;
+    flushingGraphics = false;
+    setGraphicsBusy(false);
+    posterExportPromise = null;
+    setExportingPoster(false);
     stopRafLoop();
     detachViewportInputs?.();
     detachViewportInputs = null;
@@ -416,6 +610,8 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     graphics: () => displayPreferences().graphics,
     graphicsTelemetry,
     graphicsPanelOpen,
+    graphicsBusy,
+    exportingPoster,
     activeBackend,
     mounted: viewportMounted,
     suspended: physicsMachine.suspended,
@@ -617,6 +813,24 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       return nextGraphics;
     },
 
+    transitionGraphicsPreset(tier: BuiltinGraphicsPresetTier): GraphicsSettingsV1 {
+      const nextGraphics = resolveGraphicsSettings({ preset: tier });
+      scheduleDeferredDisplayPreferences({ ...displayPreferences(), graphics: nextGraphics });
+      return nextGraphics;
+    },
+
+    transitionGraphicsSettings(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1 {
+      const cur = displayPreferences();
+      const nextGraphics = resolveGraphicsSettings({ ...cur.graphics, ...patch });
+      const nextPrefs: DisplayPreferencesV1 = { ...cur, graphics: nextGraphics };
+      if (isHeavyGraphicsPatch(cur.graphics, nextGraphics, patch) || pendingDisplayPreferences !== null) {
+        scheduleDeferredDisplayPreferences(nextPrefs);
+      } else {
+        applyDisplayPreferences(nextPrefs);
+      }
+      return nextGraphics;
+    },
+
     resetGraphicsDefaults(): GraphicsSettingsV1 {
       const defaults = createDefaultDisplayPreferences().graphics;
       applyDisplayPreferences({ ...displayPreferences(), graphics: { ...defaults } });
@@ -628,13 +842,29 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       if (!currentRenderer) {
         return backend === 'webgl2' ? 'webgl2' : 'webgpu';
       }
-      const next = await currentRenderer.setRenderBackend(backend);
-      if (isDisposed() || renderer !== currentRenderer) {
+      const hadPendingPrefs = pendingDisplayPreferences !== null;
+      cancelDeferredGraphicsFlush();
+      const myGen = viewportMountGen;
+      backendSwitchCount += 1;
+      syncGraphicsBusy();
+      try {
+        const next = await currentRenderer.setRenderBackend(backend);
+        if (isDisposed() || viewportMountGen !== myGen || renderer !== currentRenderer) {
+          return next;
+        }
+        if (hadPendingPrefs && pendingDisplayPreferences === null) {
+          currentRenderer.setDisplayPreferences(displayPreferences());
+          forceRigRender = true;
+        }
+        setActiveBackend(next);
+        setGraphicsTelemetry(currentRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
         return next;
+      } finally {
+        if (viewportMountGen === myGen) {
+          backendSwitchCount = Math.max(0, backendSwitchCount - 1);
+          syncGraphicsBusy();
+        }
       }
-      setActiveBackend(next);
-      setGraphicsTelemetry(currentRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
-      return next;
     },
 
     refreshTelemetry(): GraphicsTelemetrySnapshot {
@@ -689,65 +919,109 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
         stopRafLoop();
       }
     },
-    async exportPoster(opts?: { readonly download?: boolean }): Promise<PosterExportResult | null> {
-      if (!sourceModeMachine.permissions().canExportPoster || !renderer) return null;
-      const captured = await renderer.captureFrameCanvas();
-      const sourceWidth = Math.max(320, captured.width || 1280);
-      const sourceHeight = Math.max(240, captured.height || 720);
-      const bundle = physicsMachine.bundle();
-      const focusTrack = bundle
-        ? (bundle.tracks.find((t) => t.id === playbackMachine.focusTrackId()) ?? bundle.tracks[0] ?? null)
-        : null;
-      const sampleIdx = focusTrack
-        ? Math.min(Math.max(0, playbackMachine.cursorSampleIndex()), Math.max(0, focusTrack.sampleCount - 1))
-        : 0;
-      const base = sampleIdx * TELEMETRY_SAMPLE_V6_WORD_COUNT;
-      const words = focusTrack?.telemetryF64 ?? null;
-      const readWord = (off: number): number => (words && base + off < words.length ? words[base + off]! : 0);
-      const committedInput =
-        focusTrack?.geometrySnapshot.inputSnapshot
-        ?? physicsMachine.getCommittedInputForTrack(focusTrack?.id)
-        ?? physicsMachine.input();
-      const committedStaticFeatures = focusTrack
-        ? focusTrack.staticFeatures
-        : physicsMachine.staticFeatures();
-      const rawSimTime = readWord(TELEMETRY_SAMPLE_V6_OFFSETS.t);
-      const posterSimTime =
-        words && base + TELEMETRY_SAMPLE_V6_OFFSETS.t < words.length && Number.isFinite(rawSimTime)
-          ? rawSimTime
-          : playbackMachine.cursorTimeS();
-      try {
-        return await exportEngineeringPoster({
-          source: captured,
-          sourceWidth,
-          sourceHeight,
-          input: committedInput,
-          units: displayPreferences().units,
-          staticFeatures: committedStaticFeatures,
-          telemetry: {
-            simTime: posterSimTime,
-            speedKph: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.speed_kph),
-            rideHeightFrontMm: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.rh_f_mm),
-            rideHeightRearMm: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.rh_r_mm),
-            downforceN: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.downforce_n),
-            dragN: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.drag_n),
-            normalLoads: [
-              readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads),
-              readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 1),
-              readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 2),
-              readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 3),
-            ],
-            accelLongG: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.accel_long_g),
-            accelLatG: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.accel_lat_g),
-          },
-          palette: deps.posterPalette ?? createPosterPalette(),
-          fileSink,
-          triggerDownload: opts?.download !== false,
-        });
-      } finally {
-        captured.width = 0;
-        captured.height = 0;
+    exportPoster(opts?: { readonly download?: boolean }): Promise<PosterExportResult | null> {
+      if (!sourceModeMachine.permissions().canExportPoster || !renderer) {
+        return Promise.resolve(null);
       }
+      if (posterExportPromise) return posterExportPromise;
+      const myGen = viewportMountGen;
+      setExportingPoster(true);
+      const task = (async (): Promise<PosterExportResult | null> => {
+        try {
+          const painted = await waitForNextPaint(20);
+          if (!painted || isDisposed() || viewportMountGen !== myGen || !renderer) {
+            return null;
+          }
+          if (rigRenderInFlightPromise) {
+            await rigRenderInFlightPromise;
+          }
+          if (isDisposed() || viewportMountGen !== myGen || !renderer) {
+            return null;
+          }
+          if (!sourceModeMachine.permissions().canExportPoster) {
+            return null;
+          }
+          if (pendingDisplayPreferences !== null) {
+            flushPendingGraphicsPreferences();
+          }
+          if (isDisposed() || viewportMountGen !== myGen || !renderer) {
+            return null;
+          }
+          const activeRenderer = renderer;
+          const captured = await activeRenderer.captureFrameCanvas();
+          if (isDisposed() || viewportMountGen !== myGen || renderer !== activeRenderer) {
+            captured.width = 0;
+            captured.height = 0;
+            return null;
+          }
+          const sourceWidth = Math.max(320, captured.width || 1280);
+          const sourceHeight = Math.max(240, captured.height || 720);
+          const bundle = physicsMachine.bundle();
+          const focusTrack = bundle
+            ? (bundle.tracks.find((t) => t.id === playbackMachine.focusTrackId()) ?? bundle.tracks[0] ?? null)
+            : null;
+          const sampleIdx = focusTrack
+            ? Math.min(Math.max(0, playbackMachine.cursorSampleIndex()), Math.max(0, focusTrack.sampleCount - 1))
+            : 0;
+          const base = sampleIdx * TELEMETRY_SAMPLE_V6_WORD_COUNT;
+          const words = focusTrack?.telemetryF64 ?? null;
+          const readWord = (off: number): number => (words && base + off < words.length ? words[base + off]! : 0);
+          const committedInput =
+            focusTrack?.geometrySnapshot.inputSnapshot
+            ?? physicsMachine.getCommittedInputForTrack(focusTrack?.id)
+            ?? physicsMachine.input();
+          const committedStaticFeatures = focusTrack
+            ? focusTrack.staticFeatures
+            : physicsMachine.staticFeatures();
+          const rawSimTime = readWord(TELEMETRY_SAMPLE_V6_OFFSETS.t);
+          const posterSimTime =
+            words && base + TELEMETRY_SAMPLE_V6_OFFSETS.t < words.length && Number.isFinite(rawSimTime)
+              ? rawSimTime
+              : playbackMachine.cursorTimeS();
+          try {
+            return await exportEngineeringPoster({
+              source: captured,
+              sourceWidth,
+              sourceHeight,
+              input: committedInput,
+              units: displayPreferences().units,
+              staticFeatures: committedStaticFeatures,
+              telemetry: {
+                simTime: posterSimTime,
+                speedKph: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.speed_kph),
+                rideHeightFrontMm: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.rh_f_mm),
+                rideHeightRearMm: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.rh_r_mm),
+                downforceN: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.downforce_n),
+                dragN: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.drag_n),
+                normalLoads: [
+                  readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads),
+                  readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 1),
+                  readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 2),
+                  readWord(TELEMETRY_SAMPLE_V6_OFFSETS.loads + 3),
+                ],
+                accelLongG: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.accel_long_g),
+                accelLatG: readWord(TELEMETRY_SAMPLE_V6_OFFSETS.accel_lat_g),
+              },
+              palette: deps.posterPalette ?? createPosterPalette(),
+              fileSink,
+              triggerDownload: opts?.download !== false,
+            });
+          } finally {
+            captured.width = 0;
+            captured.height = 0;
+          }
+        } finally {
+          if (viewportMountGen === myGen) {
+            posterExportPromise = null;
+            setExportingPoster(false);
+            if (rigRenderPending) {
+              forceRigRender = true;
+            }
+          }
+        }
+      })();
+      posterExportPromise = task;
+      return task;
     },
     getLatestFrameBuffers: () => {
       sampleCurrentFrameIntoBuffers();

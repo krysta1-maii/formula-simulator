@@ -66,6 +66,43 @@ const HARNESS_ENABLED =
   || import.meta.env.VITE_FS01_HARNESS === '1'
   || import.meta.env.VITE_FS01_DESKTOP_SMOKE === '1';
 
+function scheduleAfterNextPaint(task: () => void, maxWaitMs = 20): () => void {
+  let finished = false;
+  let rafId: number | null = null;
+  let timeoutId: ReturnType<typeof setTimeout> | null = null;
+
+  const clearHandles = (): void => {
+    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
+      cancelAnimationFrame(rafId);
+    }
+    rafId = null;
+    if (timeoutId !== null) {
+      clearTimeout(timeoutId);
+    }
+    timeoutId = null;
+  };
+
+  const invoke = (): void => {
+    if (finished) return;
+    finished = true;
+    clearHandles();
+    task();
+  };
+
+  if (typeof requestAnimationFrame === 'function') {
+    rafId = requestAnimationFrame(() => {
+      invoke();
+    });
+  }
+  timeoutId = setTimeout(invoke, Math.max(0, maxWaitMs));
+
+  return (): void => {
+    if (finished) return;
+    finished = true;
+    clearHandles();
+  };
+}
+
 export interface WorkstationSweepOptions extends SweepControllerOptions {}
 
 export interface WorkstationStoreOptions {
@@ -117,6 +154,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [workspaceMode, setWorkspaceModeSignal] = createSignal<WorkstationWorkspaceMode>(
     persisted.state.uiLayout.workspaceMode,
   );
+  const [workspaceTransitioning, setWorkspaceTransitioning] = createSignal(false);
   const [leftBenchMode, setLeftBenchModeSignal] = createSignal<BenchLeftMode>(
     persisted.state.uiLayout.leftBenchMode,
   );
@@ -125,12 +163,22 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   let disposed = false;
   let disposePromise: Promise<void> | null = null;
+  let cancelWorkspaceTransition: (() => void) | null = null;
+  let workspaceTransitionGen = 0;
   let lastFeasibleInput: PhysicsInputV1 = createDefaultPhysicsInputV1();
   let syncInputHashFn: SynchronousInputHashEvaluator | null =
     options.computeInputHash ?? episodeHost.computeInputHashSync ?? null;
   let lastAbortedEpoch = -1;
   let lastAbortedReason: 'cancelled' | 'error' | 'infeasible' | 'preempted' | null = null;
   let detachDebugGlobals = (): void => {};
+
+  const clearWorkspaceTransition = (): void => {
+    workspaceTransitionGen += 1;
+    const cancel = cancelWorkspaceTransition;
+    cancelWorkspaceTransition = null;
+    cancel?.();
+    setWorkspaceTransitioning(false);
+  };
 
   const persistUiState = (): void => {
     const status = physicsMachine.status();
@@ -385,6 +433,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     oscilloscopeStack: oscilloscopeBridge.controller,
     sweep,
     workspaceMode,
+    workspaceTransitioning,
     sourceMode: sourceModeMachine.sourceMode,
     permissions: sourceModeMachine.permissions,
     leftBenchMode,
@@ -400,9 +449,51 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     selfTestError: runtime.selfTests.error,
     toastMessage: toast.message,
     setWorkspaceMode(mode: WorkstationWorkspaceMode): void {
+      clearWorkspaceTransition();
       setWorkspaceModeSignal(mode);
       viewportLifecycle.handleWorkspaceModeChange(mode);
       persistUiState();
+    },
+    transitionWorkspaceMode(mode: WorkstationWorkspaceMode): void {
+      if (disposed) return;
+      const prevMode = workspaceMode();
+      if (prevMode === mode && workspaceTransitioning()) {
+        return;
+      }
+      clearWorkspaceTransition();
+      setWorkspaceModeSignal(mode);
+      persistUiState();
+      if (prevMode === 'sweep' && mode === 'rig') {
+        const myGen = workspaceTransitionGen;
+        setWorkspaceTransitioning(true);
+        cancelWorkspaceTransition = scheduleAfterNextPaint(() => {
+          if (disposed || workspaceTransitionGen !== myGen || workspaceMode() !== 'rig') {
+            return;
+          }
+          cancelWorkspaceTransition = null;
+          let handled = false;
+          try {
+            viewportLifecycle.handleWorkspaceModeChange('rig');
+            handled = true;
+          } finally {
+            if (!handled && !disposed && workspaceTransitionGen === myGen) {
+              setWorkspaceTransitioning(false);
+            }
+          }
+          if (disposed || workspaceTransitionGen !== myGen || workspaceMode() !== 'rig') {
+            return;
+          }
+          cancelWorkspaceTransition = scheduleAfterNextPaint(() => {
+            if (disposed || workspaceTransitionGen !== myGen) {
+              return;
+            }
+            cancelWorkspaceTransition = null;
+            setWorkspaceTransitioning(false);
+          }, 20);
+        }, 20);
+        return;
+      }
+      viewportLifecycle.handleWorkspaceModeChange(mode);
     },
     setLeftBenchMode(mode: BenchLeftMode): void {
       setLeftBenchModeSignal(mode);
@@ -418,6 +509,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     dispose(): Promise<void> {
       if (disposePromise) return disposePromise;
       disposed = true;
+      clearWorkspaceTransition();
       disposePromise = (async (): Promise<void> => {
         disposeSourceModeRoot?.();
         disposeSourceModeRoot = null;
