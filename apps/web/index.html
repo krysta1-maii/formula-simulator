@@ -7,19 +7,18 @@
   <link rel="icon" type="image/svg+xml" href="/icons/fs01-icon.svg" />
   <title>FS-01 v%FS01_APP_VERSION% · 桌面动力学实验工作站</title>
   <style>
-    html, body, #app {
-      margin: 0;
-      padding: 0;
-      width: 100%;
-      height: 100%;
-      overflow: hidden;
-      background: #111214;
-      color: #E6E7EA;
-    }
+html,body,#app{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:#111214;color:#E6E7EA}
+#fs01BootSplash{width:100%;height:100%;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:14px;background:#111214;backdrop-filter:none;-webkit-backdrop-filter:none;font-family:ui-monospace,"JetBrains Mono",Consolas,monospace;user-select:none}
+.fs01-boot-brand{font-size:14px;font-weight:700;letter-spacing:.18em;border:1px solid rgba(217,155,22,.55);background:#17191C;padding:3px 10px;border-radius:2px}
+.fs01-boot-ring{width:36px;height:36px;display:block;animation:fs01Spin .9s linear infinite;will-change:transform}
+.fs01-boot-label{font-size:11px;letter-spacing:.14em;color:#9EA3AC}
+@keyframes fs01Spin{to{transform:rotate(360deg)}}
+@keyframes fs01Pulse{0%,100%{opacity:1}50%{opacity:.35}}
+@media (prefers-reduced-motion:reduce){.fs01-boot-ring{animation:fs01Pulse 1.6s ease-in-out infinite;will-change:opacity}}
   </style>
 </head>
 <body>
-  <div id="app"></div>
+  <div id="app"><div id="fs01BootSplash" role="status" aria-live="polite"><div class="fs01-boot-brand">FS-01</div><svg class="fs01-boot-ring" viewBox="0 0 36 36" width="36" height="36" fill="none" aria-hidden="true"><circle cx="18" cy="18" r="14" stroke="rgba(217,155,22,.16)" stroke-width="2"/><g stroke="#D99B16" stroke-width="2.2" stroke-linecap="round"><circle cx="18" cy="18" r="14" stroke-dasharray="28 60"/><circle cx="18" cy="18" r="14" stroke-opacity=".42" stroke-dasharray="16 72" stroke-dashoffset="-48"/></g></svg><div class="fs01-boot-label">INITIALIZING WORKSTATION…</div></div></div>
   <script type="module" src="/src/main.tsx"></script>
 </body>
 </html>

@@ -684,15 +684,23 @@ body.is-pane-resizing-row * {
 .rig-stage-fallback {
   position: absolute;
   inset: 0;
+  z-index: 5;
   display: flex;
   flex-direction: column;
   align-items: center;
   justify-content: center;
-  gap: 8px;
+  gap: 10px;
   pointer-events: none;
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
   background:
     linear-gradient(90deg, rgba(42, 45, 51, 0.25) 1px, transparent 1px) 0 0 / 36px 36px,
     linear-gradient(rgba(42, 45, 51, 0.25) 1px, transparent 1px) 0 0 / 36px 36px;
+}
+
+.rig-stage-fallback.is-error .rig-stage-fallback-code,
+.rig-stage-fallback.is-error .rig-stage-fallback-sub {
+  opacity: 0.35;
 }
 
 .rig-stage-fallback-code {
@@ -700,14 +708,15 @@ body.is-pane-resizing-row * {
   font-size: 11px;
   color: var(--amber);
   border: 1px solid var(--amber-border);
-  background: rgba(17, 18, 20, 0.85);
+  background: rgba(17, 18, 20, 0.88);
   padding: 2px 8px;
+  border-radius: var(--radius);
 }
 
 .rig-stage-fallback-sub {
   font-family: var(--font-mono);
   font-size: 10.5px;
-  color: var(--text-muted);
+  color: var(--text-secondary);
 }
 
 .rig-boot-error {
@@ -3245,6 +3254,28 @@ body.is-pane-resizing-row * {
   position: relative;
   background: var(--bg-void);
   overflow: hidden;
+}
+
+.osc-boot-loading {
+  position: absolute;
+  inset: 0;
+  z-index: 10;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  pointer-events: none;
+  background: rgba(13, 14, 16, 0.86);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+}
+
+.osc-boot-loading-text {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  letter-spacing: 0.04em;
+  color: var(--text-secondary);
 }
 
 .osc-lane {

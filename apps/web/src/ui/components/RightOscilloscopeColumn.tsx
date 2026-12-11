@@ -14,6 +14,7 @@ import {
   useSetupTabs,
   useWorkstation,
 } from '../../domain/workstation';
+import { LoadingSpinner } from './LoadingSpinner';
 import { jumpToParameterPath } from './param-metadata';
 import { formatViolationUnit, resolveViolationJumpTargets, type ViolationJumpTarget } from './viewport-labels';
 import { observeCanvasResize } from '../hooks/canvas-resize';
@@ -367,6 +368,12 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
 
   const isFriction = () => osc.bottomWidgetMode() === 'frictionCircles';
   const violations = () => physics.feasibilityReport().violations;
+  const isBootLoading = () => {
+    const appReady = typeof store.appReady === 'function' ? store.appReady() : true;
+    const bundle = typeof physics.bundle === 'function' ? physics.bundle() : null;
+    const bootError = typeof store.bootError === 'function' ? store.bootError() : null;
+    return !appReady && bundle === null && !bootError;
+  };
 
   return (
     <aside
@@ -626,6 +633,12 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
               />
             )}
           </For>
+          <Show when={isBootLoading()}>
+            <div class="osc-boot-loading" data-osc-boot-loading="true" role="status">
+              <LoadingSpinner size="md" tone="neutral" />
+              <span class="osc-boot-loading-text">正在求解初态周期轨迹…</span>
+            </div>
+          </Show>
         </div>
 
         <div class="osc-time-axis">

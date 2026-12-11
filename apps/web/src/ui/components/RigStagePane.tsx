@@ -19,6 +19,7 @@ import {
   useViewport,
   useWorkstation,
 } from '../../domain/workstation';
+import { LoadingSpinner } from './LoadingSpinner';
 import { TimelineTransportBar } from './TimelineTransportBar';
 import { createEscapeDismissHandler } from './TopInstrumentBar';
 import { jumpToParameterPath } from './param-metadata';
@@ -491,7 +492,10 @@ export function RigStagePane() {
         />
 
         <Show when={!viewport.mounted()}>
-          <div class="rig-stage-fallback">
+          <div class={store.bootError() ? 'rig-stage-fallback is-error' : 'rig-stage-fallback'}>
+            <Show when={!store.bootError()}>
+              <LoadingSpinner size="md" tone="amber" label="正在初始化 3D 台架视口" />
+            </Show>
             <span class="rig-stage-fallback-code">FS-01 · 3D FULL-SPHERE GRID & 7-POST RIG STAGE</span>
             <span class="rig-stage-fallback-sub">
               {viewport.activeBackend().toUpperCase()} · 17-OBB PICKING READY

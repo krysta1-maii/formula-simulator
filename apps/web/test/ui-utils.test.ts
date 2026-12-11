@@ -120,7 +120,7 @@ describe('W1-1 CSS architecture invariants', () => {
 
     const indexCss = stripCssComments(readFileSync(join(STYLES_DIR, 'index.css'), 'utf8'));
     const imports = Array.from(indexCss.matchAll(/@import\s+['"]([^'"]+)['"]\s*;/g), (m) => m[1]);
-    expect(imports).toEqual(['./workstation.css', './controls.css']);
+    expect(imports).toEqual(['./workstation.css', './controls.css', './transitions.css']);
 
     const wsCss = stripCssComments(readFileSync(join(STYLES_DIR, 'workstation.css'), 'utf8'));
     const ctrlCss = stripCssComments(readFileSync(join(STYLES_DIR, 'controls.css'), 'utf8'));

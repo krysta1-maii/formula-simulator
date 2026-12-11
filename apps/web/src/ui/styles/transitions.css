@@ -1,0 +1,129 @@
+@keyframes fs01-spinner-rotate {
+  from {
+    transform: rotate(0deg);
+  }
+  to {
+    transform: rotate(360deg);
+  }
+}
+
+@keyframes fs01-spinner-pulse {
+  0%,
+  100% {
+    opacity: 0.35;
+  }
+  50% {
+    opacity: 1;
+  }
+}
+
+@keyframes fs01-transition-fade-in {
+  from {
+    opacity: 0;
+  }
+  to {
+    opacity: 1;
+  }
+}
+
+.fs01-spinner {
+  display: inline-block;
+  flex-shrink: 0;
+  vertical-align: middle;
+  width: 16px;
+  height: 16px;
+  color: var(--amber, #D99B16);
+  transform-origin: center;
+  will-change: transform;
+  animation: fs01-spinner-rotate 0.85s linear infinite;
+}
+
+.fs01-spinner--xs {
+  width: 12px;
+  height: 12px;
+}
+
+.fs01-spinner--sm {
+  width: 16px;
+  height: 16px;
+}
+
+.fs01-spinner--md {
+  width: 28px;
+  height: 28px;
+}
+
+.fs01-spinner--amber {
+  color: var(--amber, #D99B16);
+}
+
+.fs01-spinner--neutral {
+  color: var(--text-muted, #6C717B);
+}
+
+.fs01-spinner--ink {
+  color: var(--plate-ink, #1A1D21);
+}
+
+.fs01-spinner .spinner-track {
+  opacity: 0.22;
+}
+
+.fs01-spinner .spinner-arc-primary {
+  opacity: 1;
+}
+
+.fs01-spinner .spinner-arc-secondary {
+  opacity: 0.5;
+}
+
+.fs01-busy-overlay {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 10px;
+  background: rgba(17, 18, 20, 0.88);
+  color: var(--text-secondary, #9EA3AC);
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+  animation: fs01-transition-fade-in 120ms ease-out;
+}
+
+.fs01-busy-pill {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 3px 8px;
+  background: rgba(23, 25, 28, 0.92);
+  border: 1px solid var(--border-strong, #3C4049);
+  border-radius: var(--radius, 2px);
+  color: var(--text-primary, #E6E7EA);
+  font-family: var(--font-mono);
+  font-variant-numeric: tabular-nums;
+  font-size: 10.5px;
+  line-height: 1.2;
+  white-space: nowrap;
+  pointer-events: none;
+  backdrop-filter:none;
+  -webkit-backdrop-filter:none;
+  animation: fs01-transition-fade-in 120ms ease-out;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .fs01-spinner {
+    transform: none;
+    will-change: opacity;
+    animation-name: fs01-spinner-pulse;
+    animation-duration: 1.6s !important;
+    animation-timing-function: ease-in-out;
+    animation-iteration-count: infinite !important;
+  }
+
+  .fs01-busy-overlay,
+  .fs01-busy-pill {
+    animation: none !important;
+  }
+}

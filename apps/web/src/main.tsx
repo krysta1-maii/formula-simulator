@@ -23,6 +23,7 @@ void store.boot().catch((error: unknown) => {
 });
 
 if (root) {
+  root.replaceChildren();
   render(() => <App store={store} />, root);
   store.markShellMounted();
 }
