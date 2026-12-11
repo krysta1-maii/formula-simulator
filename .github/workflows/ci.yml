@@ -51,6 +51,8 @@ jobs:
             libsoup-3.0-dev \
             librsvg2-dev \
             libayatana-appindicator3-dev \
+            libvulkan1 \
+            mesa-vulkan-drivers \
             pkg-config
       - name: Set up Rust toolchain, cache & wasm-bindgen-cli
         uses: ./.github/actions/setup-rust-tools
