@@ -15,6 +15,7 @@ import {
 } from '../../domain/workstation';
 import { jumpToParameterPath } from './param-metadata';
 import { collectAllViolationJumpTargets } from './viewport-labels';
+import { LoadingSpinner } from './LoadingSpinner';
 
 export function createEscapeDismissHandler(onDismiss: () => void): (e: KeyboardEvent) => void {
   return (e: KeyboardEvent) => {
@@ -62,6 +63,17 @@ export function TopInstrumentBar() {
   const isSuspended = () => sourceMode() === 'live-suspended' || physics.suspended();
   const canExportTrajectory = () => permissions().canExportTrajectory;
   const canExportPoster = () => permissions().canExportPoster;
+  const isExportingPoster = () => Boolean(viewport.exportingPoster?.());
+  const ioBusy = () => osc.busyIo() || isExportingPoster();
+  const posterDisabled = () => !canExportPoster() || ioBusy();
+
+  const switchWorkspaceMode = (mode: 'rig' | 'sweep') => {
+    if (store.transitionWorkspaceMode) {
+      store.transitionWorkspaceMode(mode);
+    } else {
+      store.setWorkspaceMode(mode);
+    }
+  };
 
   const handleExport = async (format: ReplayExportFormat) => {
     setExportOpen(false);
@@ -291,11 +303,18 @@ export function TopInstrumentBar() {
           class="act-btn ghost"
           aria-haspopup="menu"
           aria-expanded={exportOpen()}
-          disabled={osc.busyIo()}
+          disabled={ioBusy()}
+          aria-busy={ioBusy() ? 'true' : undefined}
           title="回放与遥测数据导出、载入，以及工程海报截图"
-          onClick={() => setExportOpen((v) => !v)}
+          onClick={() => {
+            if (ioBusy()) return;
+            setExportOpen((v) => !v);
+          }}
         >
-          数据存取 ▾
+          <Show when={ioBusy()}>
+            <LoadingSpinner size="xs" tone="amber" />
+          </Show>
+          <span>{ioBusy() ? '数据存取' : '数据存取 ▾'}</span>
         </button>
         <div id="exportPop" class={exportOpen() ? 'export-pop open' : 'export-pop'} role="menu">
           <div class="menu-cap">导出</div>
@@ -355,23 +374,31 @@ export function TopInstrumentBar() {
             type="button"
             role="menuitem"
             class="export-item"
-            disabled={!canExportPoster()}
-            aria-disabled={!canExportPoster() ? 'true' : undefined}
+            disabled={posterDisabled()}
+            aria-disabled={posterDisabled() ? 'true' : undefined}
+            aria-busy={isExportingPoster() ? 'true' : undefined}
             title={
               store.workspaceMode() !== 'rig'
                 ? '切回 3D 实验台即可导出工程海报'
                 : isSuspended()
                   ? '物理未闭合挂起态不可导出工程海报，请先修复冲突参数'
-                  : '输出高分辨率无UI工程海报截图'
+                  : isExportingPoster()
+                    ? '正在渲染并导出工程海报…'
+                    : '输出高分辨率无UI工程海报截图'
             }
             onClick={() => {
-              if (!canExportPoster()) return;
+              if (posterDisabled()) return;
               setExportOpen(false);
               void store.exportPoster({ download: true });
             }}
           >
-            <span>工程海报截图</span>
-            <span class="mono">.png</span>
+            <span class={isExportingPoster() ? 'fs01-inline-busy' : undefined}>
+              <Show when={isExportingPoster()}>
+                <LoadingSpinner size="xs" tone="amber" />
+              </Show>
+              <span>工程海报截图</span>
+            </span>
+            <span class="mono">{isExportingPoster() ? '导出中…' : '.png'}</span>
           </button>
           <div class="menu-cap">载入</div>
           <button
@@ -419,6 +446,9 @@ export function TopInstrumentBar() {
           }
         }}
       >
+        <Show when={store.selfTestLoading()}>
+          <LoadingSpinner size="xs" tone="amber" />
+        </Show>
         <Show when={!store.selfTestLoading() ? store.selfTestReport() : null}>
           {(r) => <span class={r().allPass ? 'pass-dot' : 'fail-dot'} />}
         </Show>
@@ -442,7 +472,7 @@ export function TopInstrumentBar() {
           role="tab"
           aria-selected={store.workspaceMode() === 'rig'}
           class={store.workspaceMode() === 'rig' ? 'ws-tab active' : 'ws-tab'}
-          onClick={() => store.setWorkspaceMode('rig')}
+          onClick={() => switchWorkspaceMode('rig')}
         >
           台架<span class="ws-long">主工作区</span>
         </button>
@@ -452,7 +482,7 @@ export function TopInstrumentBar() {
           role="tab"
           aria-selected={store.workspaceMode() === 'sweep'}
           class={store.workspaceMode() === 'sweep' ? 'ws-tab active' : 'ws-tab'}
-          onClick={() => store.setWorkspaceMode('sweep')}
+          onClick={() => switchWorkspaceMode('sweep')}
         >
           <span class="ws-long">双参</span>热力图<span class="ws-long">室</span>
         </button>

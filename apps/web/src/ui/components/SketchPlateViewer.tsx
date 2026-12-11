@@ -5,6 +5,7 @@ import {
   type SketchPlateDescriptor,
   type SketchPlatePlaybackState,
 } from '../../domain/workstation';
+import { LoadingSpinner } from './LoadingSpinner';
 
 export interface SketchPlatePlaceholderProps {
   readonly plate: SketchPlateDescriptor;
@@ -234,6 +235,37 @@ export function SketchPlateViewer(props: SketchPlateViewerProps) {
     && Boolean(props.playbackState.videoSrc)
     && !props.playbackState.videoFailed;
 
+  const activeVideoSrc = () =>
+    showVideo() ? (props.playbackState.videoSrc ?? null) : null;
+  const [mediaLoading, setMediaLoading] = createSignal(Boolean(activeVideoSrc()));
+  let trackedVideoSrc: string | null = activeVideoSrc();
+  let trackedVideoEl: HTMLVideoElement | null = null;
+
+  createEffect(() => {
+    const src = activeVideoSrc();
+    const el = videoEl();
+    if (!src) {
+      trackedVideoSrc = null;
+      trackedVideoEl = null;
+      setMediaLoading(false);
+      if (el !== null) {
+        setVideoEl(null);
+      }
+      return;
+    }
+    const srcChanged = src !== trackedVideoSrc;
+    const elChanged = el !== trackedVideoEl;
+    trackedVideoSrc = src;
+    trackedVideoEl = el;
+    if (srcChanged) {
+      setMediaLoading(!(el !== null && elChanged && el.readyState >= 2));
+      return;
+    }
+    if (el !== null && el.readyState >= 2) {
+      setMediaLoading(false);
+    }
+  });
+
   createEffect(() => {
     const active = showVideo();
     const reduced = prefersReducedMotion();
@@ -286,6 +318,9 @@ export function SketchPlateViewer(props: SketchPlateViewerProps) {
             <video
               ref={(el) => {
                 setVideoEl(el);
+                if (el && el.readyState >= 2) {
+                  setMediaLoading(false);
+                }
               }}
               src={props.playbackState.videoSrc ?? undefined}
               poster={props.plate.posterSrc}
@@ -297,12 +332,29 @@ export function SketchPlateViewer(props: SketchPlateViewerProps) {
               preload={prefersReducedMotion() ? 'metadata' : 'auto'}
               data-reduced-motion-paused={prefersReducedMotion() ? 'true' : 'false'}
               onLoadedData={(event) => {
+                setMediaLoading(false);
                 if (prefersReducedMotion()) {
-                  event.currentTarget.pause();
+                  event?.currentTarget?.pause();
                 }
               }}
-              onError={() => props.onVideoError('video-decode-failed')}
+              onCanPlay={() => {
+                setMediaLoading(false);
+              }}
+              onError={() => {
+                setMediaLoading(false);
+                props.onVideoError('video-decode-failed');
+              }}
             />
+          </Show>
+          <Show when={showVideo() && mediaLoading()}>
+            <div
+              class="fs01-sketch-loading"
+              data-sketch-media-loading="true"
+              role="status"
+            >
+              <LoadingSpinner size="sm" tone="ink" />
+              <span>正在加载工程手稿…</span>
+            </div>
           </Show>
         </div>
 

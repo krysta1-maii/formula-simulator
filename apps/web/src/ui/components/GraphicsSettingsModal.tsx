@@ -10,11 +10,13 @@ import {
   type BuiltinGraphicsPresetTier,
   type FpsCapMode,
   type GeometryTier,
+  type GraphicsSettingsV1,
   type GtaoTier,
   type ShadowResolution,
 } from '@fs01/protocol';
 import { useViewport } from '../../domain/workstation';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { LoadingSpinner } from './LoadingSpinner';
 
 const PRESET_TABS: readonly { id: BuiltinGraphicsPresetTier | 'custom'; label: string }[] = [
   { id: 'performance', label: '性能' },
@@ -77,6 +79,23 @@ export function GraphicsSettingsModal() {
 
   const s = () => viewport.graphics();
   const tel = () => viewport.graphicsTelemetry();
+  const isGraphicsBusy = () => Boolean(viewport.graphicsBusy?.());
+
+  const applyGraphicsPreset = (tier: BuiltinGraphicsPresetTier) => {
+    if (viewport.transitionGraphicsPreset) {
+      viewport.transitionGraphicsPreset(tier);
+    } else {
+      viewport.setGraphicsPreset(tier);
+    }
+  };
+
+  const applyGraphicsTransition = (patch: Partial<GraphicsSettingsV1>) => {
+    if (viewport.transitionGraphicsSettings) {
+      viewport.transitionGraphicsSettings(patch);
+    } else {
+      viewport.updateGraphicsSettings(patch);
+    }
+  };
 
   const backendBadgeText = () => {
     const b = viewport.activeBackend();
@@ -124,6 +143,12 @@ export function GraphicsSettingsModal() {
               <span class="hw-badge">{backendBadgeText()}</span>
             </div>
             <div class="hw-metrics">
+              <Show when={isGraphicsBusy()}>
+                <span class="fs01-inline-busy" data-gfx-busy-indicator="true" role="status">
+                  <LoadingSpinner size="xs" tone="amber" />
+                  <span>管线更新中…</span>
+                </span>
+              </Show>
               <span>
                 <b id="hwFps">{tel().fps > 0 ? Math.round(tel().fps) : '—'}</b> FPS
               </span>
@@ -152,7 +177,7 @@ export function GraphicsSettingsModal() {
                       disabled={tab.id === 'custom' && s().preset !== 'custom'}
                       onClick={() => {
                         if (tab.id !== 'custom') {
-                          viewport.setGraphicsPreset(tab.id);
+                          applyGraphicsPreset(tab.id);
                         }
                       }}
                     >
@@ -205,7 +230,7 @@ export function GraphicsSettingsModal() {
                         data-gfx-aa={mode}
                         aria-pressed={s().antiAliasing === mode}
                         class={s().antiAliasing === mode ? 'gfx-opt active' : 'gfx-opt'}
-                        onClick={() => viewport.updateGraphicsSettings({ antiAliasing: mode })}
+                        onClick={() => applyGraphicsTransition({ antiAliasing: mode })}
                       >
                         {AA_LABELS[mode]}
                       </button>
@@ -227,7 +252,7 @@ export function GraphicsSettingsModal() {
                         data-gfx-geo={tier}
                         aria-pressed={s().geometryTier === tier}
                         class={s().geometryTier === tier ? 'gfx-opt active' : 'gfx-opt'}
-                        onClick={() => viewport.updateGraphicsSettings({ geometryTier: tier })}
+                        onClick={() => applyGraphicsTransition({ geometryTier: tier })}
                       >
                         {GEO_LABELS[tier]}
                       </button>
@@ -249,7 +274,7 @@ export function GraphicsSettingsModal() {
                         data-gfx-shadow={res}
                         aria-pressed={s().shadowResolution === res}
                         class={s().shadowResolution === res ? 'gfx-opt active' : 'gfx-opt'}
-                        onClick={() => viewport.updateGraphicsSettings({ shadowResolution: res })}
+                        onClick={() => applyGraphicsTransition({ shadowResolution: res })}
                       >
                         {SHADOW_LABELS[res]}
                       </button>
@@ -271,7 +296,7 @@ export function GraphicsSettingsModal() {
                         data-gfx-gtao={tier}
                         aria-pressed={s().gtaoTier === tier}
                         class={s().gtaoTier === tier ? 'gfx-opt active' : 'gfx-opt'}
-                        onClick={() => viewport.updateGraphicsSettings({ gtaoTier: tier })}
+                        onClick={() => applyGraphicsTransition({ gtaoTier: tier })}
                       >
                         {GTAO_LABELS[tier]}
                       </button>

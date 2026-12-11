@@ -12,14 +12,9 @@
     - **多维图文信息表达**：结合手稿/场景配图、调校或工况意图说明、相对基线的子系统改动摘要（刚度/配重/气动平衡等）、3D 模型姿态/受力高亮或四轮激振演示，以及示波器输入激励曲线与关键响应波形预览。
     - **自定义预设管理能力**：完善用户自定义预设的新建、重命名、备注编辑、复制派生、分组筛选及 JSON 导入导出的图形化闭环。
 
-- [ ] **2. 全界面 UI 加载态与切换过渡遮掩体系（启动引导 & 转圈动效）**
-  - **施工计划已就绪**：详见 [`docs/plan/ui-transitions-execution-plan.md`](plan/ui-transitions-execution-plan.md)（拆分为 `PR-1` 首屏冷启与合成器 Spinner 原语、`PR-2` 目标信号先行加单帧让步刷入调度、`PR-3` 全工作台过渡接线与 E2E 门禁）。
-  - **核心设想**：补齐从应用冷启动到运行期各类视图切换、懒加载与重计算过程中的过渡视觉反馈，通过统一、自然的加载圆圈（Spinner）与过渡遮罩平滑承接卡顿或等待间隙。
-  - **现状锚点**：首屏入口 [`apps/web/index.html`](../apps/web/index.html) 目前仅为空深色节点；[`App.tsx`](../apps/web/src/App.tsx) 中 `CarpetSweepWorkspace` 等 `lazy()` 视图的 `Suspense` 占位尚无显式加载动效；重计算与资产初始化分布在 WebGPU 视口生命周期与原生/WASM 求解链路中。
-  - **待打磨要点**：
-    - **冷启动加载引导（Boot Loading）**：在 HTML 首屏挂载阶段提供即时可见的品牌化旋转加载圆圈与初始化阶段提示（宿主就绪 / WASM 微核 / WebGPU 与离线 3D 资产解码），待首帧就绪后平滑淡出揭幕。
-    - **切换与重负载过渡遮掩**：梳理工作区模式切换（台架 ↔ 热力图室 ↔ 未来预设界面）、预设应用与多轨对比求解、画质档位重建/着色器编译、大回放文件导入导出等可能出现短暂停顿的节点，按需植入全屏/面板级半透加载遮罩或控件内联转圈指示。
-    - **防闪烁与动画流畅度**：引入短延迟显示阈值与最短驻留时间避免极快操作“闪屏”；在触发同步重负载前先让出渲染帧确保 Spinner 先上屏，并优先采用合成器线程友好的动画实现以降低主线程繁忙时的掉帧感。
+- [x] **2. 全界面 UI 加载态与切换过渡遮掩体系（启动引导 & 转圈动效）**（已全量交付 ✓：`PR-1` `24edc67`、`PR-2` `4a425c4`、`PR-3` 收口闭环，详见 [`docs/plan/ui-transitions-execution-plan.md`](plan/ui-transitions-execution-plan.md)）
+  - **交付成果**：建立覆盖应用冷启动/WebView2 崩溃重载、懒加载分包挂载、重型画质重建、工作区往返切换、动力学长求解、回放存取、海报导出与 30 项物理自检的三级纯合成器加载与过渡反馈体系（`LoadingSpinner` 纯 SVG 零模糊、`createDelayedBusy` `150/220 ms` 防闪烁滞回、`scheduleAfterNextPaint` 单帧让步刷入）。
+  - **实测收口**：`pnpm --filter @fs01/web test` **47/47 文件、286/286 用例全通**（含 `Lock 1`–`Lock 10`、`ui-delayed-busy-and-boot.test.ts`、`transition-lifecycle.test.ts`、`ui-transitions-wiring.test.ts`）；无头 Chrome **6/6 浏览器门禁全绿**（`r4:workbench` 14/14 含 8/8 `interactiveSegments` 达标、`ui:harness` 16/16 验证 `1280×800` 与 `1440×900` 顶栏忙碌态零溢出、`badBlur = []`、`canvas2dTextureUploads = 0`）；生产包增量 `assets/*.js` `+10,479 B`（`<= +12,000 B`）、`assets/*.css` `+4,034 B`（`<= +6,000 B`）；`docs:capture` 13/13 官方截图零遮罩残影。
 
 - [ ] **3. 引入 Antigravity 生图子模型打造全套工程手稿风格插画**
   - **核心设想**：探索引入 Antigravity 内置生图子代理（`image-generator`）制作项目中全部手稿风格插画（覆盖 11 个车辆调校子系统说明图，并可延伸至四大激励维度与预设管理界面的图文卡片配图），在慢雕细琢中统一工程手绘美学。
@@ -46,3 +41,4 @@
 - [x] **三大正交状态机**：落地物理状态机（`physics-machine.ts`）、镜头状态机（`camera-machine.ts`）与播放控制状态机（`playback-machine.ts` + `WorkstationSourceMode` 唯一总档位锁）。
 - [x] **工程手稿视窗底座与离线三维烘焙链路**：落地受控手稿视窗组件与离线烘焙工具 [`tools/bake-sketch-plates/bake.mjs`](../tools/bake-sketch-plates/bake.mjs)。
 - [x] **桌面单宿主双核收敛与五包架构加固（`v0.12.1` – `v0.13.1`）**：完成 166 项审阅缺陷闭环、Tauri v2 原生 Rust 单宿主 + 精简 10 导出纯 Rust WASM 微核收敛、生产包无后门摇树剥离及 `Lock 1`–`Lock 10` 门禁固化（详见 [`docs/plan/v0.12.1-remediation-plan.md`](plan/v0.12.1-remediation-plan.md)、[`docs/plan/tauri-slim-wasm-execution-plan.md`](plan/tauri-slim-wasm-execution-plan.md) 与 [`docs/plan/v0.13.1-remediation-plan.md`](plan/v0.13.1-remediation-plan.md)）。
+- [x] **全界面加载态与切换过渡反馈体系（`PR-1` – `PR-3`）**：落地冷启动双段式零遮挡揭幕、纯合成器 `LoadingSpinner` 与 `150/220 ms` 防闪烁滞回、目标信号即时提交加单帧让步刷入调度及全工作台 `Suspense` / 异步操作内联转圈与 6/6 无头 Chrome 门禁收口（详见 [`docs/plan/ui-transitions-execution-plan.md`](plan/ui-transitions-execution-plan.md)）。

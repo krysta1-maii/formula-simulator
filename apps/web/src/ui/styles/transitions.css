@@ -112,6 +112,41 @@
   animation: fs01-transition-fade-in 120ms ease-out;
 }
 
+#mainWorkspace { position: relative; }
+
+.fs01-suspense-workspace, .fs01-suspense-modal, .fs01-sketch-suspense, .fs01-sketch-loading {
+  backdrop-filter:none; -webkit-backdrop-filter:none; animation: fs01-transition-fade-in 120ms ease-out;
+}
+
+.fs01-suspense-workspace {
+  display: flex; flex-direction: column; align-items: center; justify-content: center;
+  gap: 10px; min-height: 100%; font-size: 12px;
+  background: var(--bg-base,#111214); color: var(--text-secondary,#9EA3AC);
+}
+
+.fs01-suspense-modal {
+  display: inline-flex; align-items: center; gap: 8px; padding: 12px 18px; font-size: 12px;
+  background: var(--bg-panel,#17191C); color: var(--text-primary,#E6E7EA);
+  border: 1px solid var(--border-strong,#3C4049); border-radius: var(--radius,2px);
+}
+
+.fs01-workspace-transition-pill, .fs01-osc-solving-pill {
+  position: absolute; top: 8px; right: 10px; z-index: 12; pointer-events: none;
+}
+.fs01-workspace-transition-pill { z-index: 40; }
+
+.fs01-inline-busy, #btnSweepApplyCell { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+#sweepStatusText { display: flex; align-items: center; gap: 5px; }
+.btn-primary-sq .fs01-spinner { color: currentColor; }
+
+.fs01-sketch-suspense, .fs01-sketch-loading {
+  display: flex; align-items: center; justify-content: center; gap: 8px;
+  background: var(--plate-bg,#FAF8F2); color: var(--plate-ink,#1A1D21); font-family: var(--font-mono); font-size: 11px;
+}
+.fs01-sketch-suspense { flex: 1; min-height: 0; border: 1px solid var(--plate-border,#CFC8B8); border-radius: 1px; }
+.fs01-sketch-loading { position: absolute; inset: 0; z-index: 2; pointer-events: none; }
+.fs01-sketch-loading .fs01-spinner { width: 16px; height: 16px; }
+
 @media (prefers-reduced-motion: reduce) {
   .fs01-spinner {
     transform: none;
@@ -122,8 +157,8 @@
     animation-iteration-count: infinite !important;
   }
 
-  .fs01-busy-overlay,
-  .fs01-busy-pill {
+  .fs01-busy-overlay, .fs01-busy-pill, .fs01-suspense-workspace,
+  .fs01-suspense-modal, .fs01-sketch-suspense, .fs01-sketch-loading {
     animation: none !important;
   }
 }

@@ -39,6 +39,7 @@ import {
   syncInputElementValue,
 } from '../hooks/numeric-input-sync';
 import { FanCurveEditor } from './FanCurveEditor';
+import { LoadingSpinner } from './LoadingSpinner';
 import {
   NumericScrubber,
   extractConflictInfo,
@@ -975,7 +976,20 @@ export function BottomLeftBench() {
             const state = () => setupTabs.getSketchState(meta().id);
             return (
               <div id="tuningBody" class="bench-body">
-                <Suspense fallback={<div class="sketch-well" aria-busy="true" />}>
+                <Suspense
+                  fallback={
+                    <div class="sketch-well" aria-busy="true">
+                      <div
+                        class="fs01-sketch-suspense"
+                        data-sketch-suspense="true"
+                        role="status"
+                      >
+                        <LoadingSpinner size="sm" tone="ink" />
+                        <span>正在装载工程手稿…</span>
+                      </div>
+                    </div>
+                  }
+                >
                   <SketchPlateViewer
                     plate={plate()}
                     playbackState={state()}

@@ -14,6 +14,7 @@ import {
   usePlayback,
   useWorkstation,
 } from '../../domain/workstation';
+import { LoadingSpinner } from './LoadingSpinner';
 
 type StatusBadgeKind =
   | 'solving'
@@ -422,8 +423,11 @@ export function TimelineTransportBar() {
       const pct = Math.round(clamp(physics.progress(), 0, 1) * 100);
       return {
         kind: 'solving',
-        label: `求解中 ${pct}%`,
-        title: `正在分片求解物理周期轨迹（已解 ${physics.solvedSampleCount()} / ${physics.totalSampleCount()} 帧）`,
+        label: pct > 0 ? `求解中 ${pct}%` : '求解中…',
+        title:
+          pct > 0
+            ? `正在分片求解物理周期轨迹（已解 ${physics.solvedSampleCount()} / ${physics.totalSampleCount()} 帧）`
+            : '正在求解物理周期轨迹…',
       };
     }
     if (isImported()) {
@@ -622,7 +626,12 @@ export function TimelineTransportBar() {
             data-badge-kind={statusBadge().kind}
             title={statusBadge().title}
           >
-            <span class="ttb-badge-dot" aria-hidden="true" />
+            <Show
+              when={statusBadge().kind === 'solving'}
+              fallback={<span class="ttb-badge-dot" aria-hidden="true" />}
+            >
+              <LoadingSpinner size="xs" tone="amber" />
+            </Show>
             <span>{statusBadge().label}</span>
           </span>
           <Show when={importedTerminationBadge()}>

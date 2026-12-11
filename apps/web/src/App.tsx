@@ -11,6 +11,7 @@ import { RigStagePane } from './ui/components/RigStagePane';
 import { BottomLeftBench } from './ui/components/BottomLeftBench';
 import { RightOscilloscopeColumn } from './ui/components/RightOscilloscopeColumn';
 import { PaneSplitter } from './ui/components/PaneSplitter';
+import { LoadingSpinner } from './ui/components/LoadingSpinner';
 import {
   PANE_SPLIT_LEFT_COLUMN_DEFAULT,
   PANE_SPLIT_LEFT_COLUMN_RANGE,
@@ -65,6 +66,14 @@ export default function App(props: AppProps = {}) {
   let mainWorkspaceEl: HTMLElement | undefined;
   let leftColumnEl: HTMLElement | undefined;
 
+  const switchWorkspaceMode = (mode: 'rig' | 'sweep') => {
+    if (store.transitionWorkspaceMode) {
+      store.transitionWorkspaceMode(mode);
+    } else {
+      store.setWorkspaceMode(mode);
+    }
+  };
+
   createEffect(() => {
     if (store.workspaceMode() !== 'rig') {
       if (store.viewport.vehicleSummaryOpen()) {
@@ -103,7 +112,7 @@ export default function App(props: AppProps = {}) {
           return;
         }
         if (store.workspaceMode() === 'sweep') {
-          store.setWorkspaceMode('rig');
+          switchWorkspaceMode('rig');
           event.preventDefault();
           return;
         }
@@ -130,7 +139,7 @@ export default function App(props: AppProps = {}) {
       const lower = event.key.toLowerCase();
       if (lower === 'c') {
         if (event.repeat) return;
-        store.setWorkspaceMode(store.workspaceMode() === 'sweep' ? 'rig' : 'sweep');
+        switchWorkspaceMode(store.workspaceMode() === 'sweep' ? 'rig' : 'sweep');
         event.preventDefault();
         return;
       }
@@ -278,22 +287,61 @@ export default function App(props: AppProps = {}) {
             stateSpaceCollapsed={split.stateSpaceCollapsed()}
             onStateSpaceCollapsedChange={split.setStateSpaceCollapsed}
           />
+          <Show when={store.workspaceMode() === 'rig' && Boolean(store.workspaceTransitioning?.())}>
+            <div
+              class="fs01-busy-pill fs01-workspace-transition-pill"
+              data-workspace-transition-pill="true"
+              role="status"
+            >
+              <LoadingSpinner size="xs" tone="amber" />
+              <span>正在同步台架视口…</span>
+            </div>
+          </Show>
         </main>
 
         <Show when={store.workspaceMode() === 'sweep'}>
-          <Suspense fallback={<div class="heatmap-workspace" aria-busy="true" />}>
+          <Suspense
+            fallback={
+              <div
+                class="heatmap-workspace fs01-suspense-workspace"
+                data-suspense-fallback="heatmap"
+                role="status"
+              >
+                <LoadingSpinner size="md" tone="amber" />
+                <span>正在装载双参热力图室…</span>
+              </div>
+            }
+          >
             <CarpetSweepWorkspace />
           </Suspense>
         </Show>
 
         <Show when={store.viewport.graphicsPanelOpen()}>
-          <Suspense>
+          <Suspense
+            fallback={
+              <div class="modal-backdrop" data-suspense-fallback="graphics-modal">
+                <div class="fs01-suspense-modal" role="status">
+                  <LoadingSpinner size="sm" tone="amber" />
+                  <span>正在装载画质设置…</span>
+                </div>
+              </div>
+            }
+          >
             <GraphicsSettingsModal />
           </Suspense>
         </Show>
 
         <Show when={store.selfTestOpen()}>
-          <Suspense>
+          <Suspense
+            fallback={
+              <div class="modal-backdrop" data-suspense-fallback="selftest-modal">
+                <div class="fs01-suspense-modal" role="status">
+                  <LoadingSpinner size="sm" tone="amber" />
+                  <span>正在装载物理自检…</span>
+                </div>
+              </div>
+            }
+          >
             <SelfTestModal />
           </Suspense>
         </Show>

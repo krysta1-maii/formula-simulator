@@ -961,16 +961,18 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
 
       setBootError('WASM init failed');
       const errorTree = dom.renderWithStore(store, () => RigStagePane());
-      const errBanner = dom.findOne(errorTree, (n) => hasClass(n, 'rig-boot-error'));
+      const errorCanvasArea = dom.findOne(errorTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
+      const errBanner = dom.findOne(errorCanvasArea, (n) => hasClass(n, 'rig-boot-error'));
       expect(dom.collectText(errBanner)).toContain('WASM init failed');
-      expect(dom.findAll(errorTree, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(0);
+      expect(dom.findAll(errorCanvasArea, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(0);
 
       setBootError(null);
       setMounted(true);
       expect(store.appReady()).toBe(false);
       const mountedTree = dom.renderWithStore(store, () => RigStagePane());
-      expect(dom.findAll(mountedTree, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(0);
-      expect(dom.findAll(mountedTree, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(0);
+      const mountedCanvasArea = dom.findOne(mountedTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
+      expect(dom.findAll(mountedCanvasArea, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(0);
+      expect(dom.findAll(mountedCanvasArea, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(0);
     });
 
     it('RightOscilloscopeColumn shows [data-osc-boot-loading] before first bundle, hides on bootError, and unmounts on first bundle or appReady', () => {

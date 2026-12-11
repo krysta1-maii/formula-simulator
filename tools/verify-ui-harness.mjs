@@ -5,6 +5,7 @@ import { resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { build } from 'vite';
 import { browserGate, launchBrowser, sleep } from './browser-runner.mjs';
+import { buildCanvas2dUploadProbeScript } from './lib/cdp.mjs';
 import { getChromeCliVersion } from './lib/chrome.mjs';
 import { assert, createGateRecorder, errorInfo, writeJsonReport } from './lib/gate-report.mjs';
 import { startStaticServer } from './lib/static-server.mjs';
@@ -146,6 +147,9 @@ async function main(chromePath) {
       'Boolean(window.__FS01_UI_HARNESS__ && window.__FS01_UI_HARNESS__.ready && window.__FS01_UI_HARNESS__.mode === "workstation")',
   });
   Object.assign(report.browser, await browser.send('Browser.getVersion'));
+  await browser.send('Page.addScriptToEvaluateOnNewDocument', {
+    source: buildCanvas2dUploadProbeScript({ globalName: '__FS01_UI_PROBE__' }),
+  });
 
   const layoutProbe = await browser.evaluateJson(`(() => {
     const requiredIds = ${JSON.stringify(CORE_WORKSTATION_IDS)};
@@ -1637,6 +1641,199 @@ async function main(chromePath) {
       && splitterRestoreProbe.rigW < splitterProbe.before.rigW
       && splitterRestoreProbe.rigH > splitterProbe.before.rigH,
     splitterRestoreProbe,
+  );
+
+  const transitions1280Probe = await browser.evaluateJson(`(async () => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitForCondition = async (predicate, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return true;
+        await sleep(15);
+      }
+      return Boolean(predicate());
+    };
+    const scanBadBlur = () => {
+      const out = [];
+      for (const el of document.querySelectorAll('*')) {
+        for (const pseudo of [null, '::before', '::after']) {
+          const cs = getComputedStyle(el, pseudo);
+          const bf = cs.backdropFilter || cs.webkitBackdropFilter || 'none';
+          if (bf && bf !== 'none') {
+            out.push({ tag: el.tagName, id: el.id, pseudo, bf });
+          }
+        }
+      }
+      return out;
+    };
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const topBarEl = document.getElementById('topInstrumentBar');
+    const idleOverflow = Boolean(topBarEl && topBarEl.scrollWidth > topBarEl.clientWidth + 2);
+    const posterP = store.exportPoster({ download: false });
+    const selfTestP = store.runSelfTests();
+    const replayBtn = document.getElementById('btnReplayIo');
+    const posterBtn = document.getElementById('btnPoster');
+    const selfTestBtn = document.getElementById('btnSelfTest');
+    const replayBusyDisabled = Boolean(replayBtn?.disabled);
+    const posterBusyDisabled = Boolean(posterBtn?.disabled);
+    const selfTestBusyDisabled = Boolean(selfTestBtn?.disabled);
+    const replayBusySpinner = (replayBtn?.querySelectorAll('.fs01-spinner').length ?? 0) >= 1;
+    const selfTestBusySpinner = (selfTestBtn?.querySelectorAll('.fs01-spinner').length ?? 0) >= 1;
+    const spinnerCanvasCount = document.querySelectorAll('.fs01-spinner canvas').length;
+    const busyScrollW = topBarEl?.scrollWidth ?? 0;
+    const busyClientW = topBarEl?.clientWidth ?? 0;
+    const busyOverflow = Boolean(topBarEl && busyScrollW > busyClientW + 2);
+    const badBlurBusy = scanBadBlur();
+    await Promise.allSettled([posterP, selfTestP]);
+    store.setSelfTestOpen(false);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const settledOverflow = Boolean(topBarEl && topBarEl.scrollWidth > topBarEl.clientWidth + 2);
+    const busyCleared = !replayBtn?.disabled
+      && !selfTestBtn?.disabled
+      && (replayBtn?.querySelectorAll('.fs01-spinner').length ?? 0) === 0
+      && (selfTestBtn?.querySelectorAll('.fs01-spinner').length ?? 0) === 0;
+
+    document.getElementById('btnGfxModal')?.click();
+    const gfxModalOpen = await waitForCondition(
+      () => Boolean(document.getElementById('graphicsSettingsModal'))
+        && Boolean(document.querySelector('#gfxPresetsBar [data-gfx-preset="high"]')),
+    );
+    const highBtn = document.querySelector('#gfxPresetsBar [data-gfx-preset="high"]');
+    highBtn?.click();
+    const gfxHighSyncActive = Boolean(highBtn?.classList.contains('active'))
+      && highBtn?.getAttribute('aria-pressed') === 'true'
+      && store.viewport.graphics().preset === 'high'
+      && store.viewport.graphics().shadowResolution === 4096;
+    const gfxBusyIndicatorShown = Boolean(
+      document.querySelector('#gfxTelemetryStrip [data-gfx-busy-indicator="true"]'),
+    );
+    const badBlurGfxModal = scanBadBlur();
+    const gfxSettled = await waitForCondition(
+      () => !store.viewport.graphicsBusy?.()
+        && !document.querySelector('#gfxTelemetryStrip [data-gfx-busy-indicator="true"]'),
+    );
+    const gfxTelemetryAligned = store.viewport.graphicsTelemetry().shadowResolution === 4096;
+    store.viewport.setGraphicsPanelOpen(false);
+    await waitForCondition(() => !document.getElementById('graphicsSettingsModal'));
+
+    return {
+      viewport: '1280x800',
+      idleOverflow,
+      busyOverflow,
+      settledOverflow,
+      busyScrollW,
+      busyClientW,
+      replayBusyDisabled,
+      posterBusyDisabled,
+      selfTestBusyDisabled,
+      replayBusySpinner,
+      selfTestBusySpinner,
+      spinnerCanvasCount,
+      busyCleared,
+      gfxModalOpen,
+      gfxHighSyncActive,
+      gfxBusyIndicatorShown,
+      gfxSettled,
+      gfxTelemetryAligned,
+      badBlurBusy,
+      badBlurGfxModal,
+    };
+  })()`);
+
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const transitions1440Probe = await browser.evaluateJson(`(async () => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const scanBadBlur = () => {
+      const out = [];
+      for (const el of document.querySelectorAll('*')) {
+        for (const pseudo of [null, '::before', '::after']) {
+          const cs = getComputedStyle(el, pseudo);
+          const bf = cs.backdropFilter || cs.webkitBackdropFilter || 'none';
+          if (bf && bf !== 'none') {
+            out.push({ tag: el.tagName, id: el.id, pseudo, bf });
+          }
+        }
+      }
+      return out;
+    };
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const topBarEl = document.getElementById('topInstrumentBar');
+    const idleOverflow = Boolean(topBarEl && topBarEl.scrollWidth > topBarEl.clientWidth + 2);
+    const posterP = store.exportPoster({ download: false });
+    const selfTestP = store.runSelfTests();
+    const replayBtn = document.getElementById('btnReplayIo');
+    const posterBtn = document.getElementById('btnPoster');
+    const selfTestBtn = document.getElementById('btnSelfTest');
+    const replayBusyDisabled = Boolean(replayBtn?.disabled);
+    const posterBusyDisabled = Boolean(posterBtn?.disabled);
+    const selfTestBusyDisabled = Boolean(selfTestBtn?.disabled);
+    const replayBusySpinner = (replayBtn?.querySelectorAll('.fs01-spinner').length ?? 0) >= 1;
+    const selfTestBusySpinner = (selfTestBtn?.querySelectorAll('.fs01-spinner').length ?? 0) >= 1;
+    const busyScrollW = topBarEl?.scrollWidth ?? 0;
+    const busyClientW = topBarEl?.clientWidth ?? 0;
+    const busyOverflow = Boolean(topBarEl && busyScrollW > busyClientW + 2);
+    const badBlurBusy = scanBadBlur();
+    await Promise.allSettled([posterP, selfTestP]);
+    store.setSelfTestOpen(false);
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const settledOverflow = Boolean(topBarEl && topBarEl.scrollWidth > topBarEl.clientWidth + 2);
+    const uploadProbe = window.__FS01_UI_PROBE__?.snapshot?.() ?? null;
+    return {
+      viewport: '1440x900',
+      idleOverflow,
+      busyOverflow,
+      settledOverflow,
+      busyScrollW,
+      busyClientW,
+      replayBusyDisabled,
+      posterBusyDisabled,
+      selfTestBusyDisabled,
+      replayBusySpinner,
+      selfTestBusySpinner,
+      badBlurBusy,
+      uploadProbe,
+    };
+  })()`);
+  check(
+    'v0132-pr3-busy-topbar-fit-graphics-sync-zero-blur-and-zero-canvas2d-uploads',
+    !transitions1280Probe.idleOverflow
+      && !transitions1280Probe.busyOverflow
+      && !transitions1280Probe.settledOverflow
+      && transitions1280Probe.replayBusyDisabled
+      && transitions1280Probe.posterBusyDisabled
+      && transitions1280Probe.selfTestBusyDisabled
+      && transitions1280Probe.replayBusySpinner
+      && transitions1280Probe.selfTestBusySpinner
+      && transitions1280Probe.spinnerCanvasCount === 0
+      && transitions1280Probe.busyCleared
+      && transitions1280Probe.gfxModalOpen
+      && transitions1280Probe.gfxHighSyncActive
+      && transitions1280Probe.gfxBusyIndicatorShown
+      && transitions1280Probe.gfxSettled
+      && transitions1280Probe.gfxTelemetryAligned
+      && transitions1280Probe.badBlurBusy.length === 0
+      && transitions1280Probe.badBlurGfxModal.length === 0
+      && !transitions1440Probe.idleOverflow
+      && !transitions1440Probe.busyOverflow
+      && !transitions1440Probe.settledOverflow
+      && transitions1440Probe.replayBusyDisabled
+      && transitions1440Probe.posterBusyDisabled
+      && transitions1440Probe.selfTestBusyDisabled
+      && transitions1440Probe.replayBusySpinner
+      && transitions1440Probe.selfTestBusySpinner
+      && transitions1440Probe.badBlurBusy.length === 0
+      && transitions1440Probe.uploadProbe !== null
+      && transitions1440Probe.uploadProbe.canvas2dTextureUploads === 0,
+    {
+      at1280: transitions1280Probe,
+      at1440: transitions1440Probe,
+    },
   );
 
   const pageUrls = [...(browser.networkRequests ?? [])];

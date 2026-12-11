@@ -921,23 +921,130 @@ async function main() {
 
     const gfxCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
+      const waitForCondition = async (pred, timeoutMs = 5000) => {
+        const deadline = Date.now() + timeoutMs;
+        while (Date.now() < deadline) {
+          if (pred()) return true;
+          await new Promise((r) => setTimeout(r, 15));
+        }
+        return Boolean(pred());
+      };
+      const uploadsBefore = window.__FS01_R4_PROBE__.snapshot().canvas2dTextureUploads;
       document.getElementById('btnGfxModal')?.click();
-      await new Promise((r) => setTimeout(r, 60));
-      const modalOpen = Boolean(document.getElementById('graphicsSettingsModal'));
+      const modalOpen = await waitForCondition(
+        () => Boolean(document.getElementById('graphicsSettingsModal'))
+          && Boolean(document.querySelector('#gfxPresetsBar [data-gfx-preset="high"]'))
+          && Boolean(document.querySelector('#gfxPresetsBar [data-gfx-preset="balanced"]')),
+      );
       const highBtn = document.querySelector('#gfxPresetsBar [data-gfx-preset="high"]');
-      highBtn?.click();
-      await new Promise((r) => setTimeout(r, 60));
-      const highShadow = store.viewport.graphics().shadowResolution;
       const balBtn = document.querySelector('#gfxPresetsBar [data-gfx-preset="balanced"]');
+      highBtn?.click();
+      const highSyncActive = Boolean(highBtn?.classList.contains('active'))
+        && highBtn?.getAttribute('aria-pressed') === 'true'
+        && !balBtn?.classList.contains('active');
+      const highSyncPreset = store.viewport.graphics().preset;
+      const highSyncShadow = store.viewport.graphics().shadowResolution;
+      const highSyncShadowBtnActive = Boolean(
+        document.querySelector('[data-gfx-shadow="4096"]')?.classList.contains('active'),
+      );
+      const highSyncBusy = Boolean(store.viewport.graphicsBusy?.());
+      const highSyncBusyIndicator = Boolean(
+        document.querySelector('#gfxTelemetryStrip [data-gfx-busy-indicator="true"]'),
+      );
+      const highBusySettled = await waitForCondition(
+        () => !store.viewport.graphicsBusy?.()
+          && !document.querySelector('#gfxTelemetryStrip [data-gfx-busy-indicator="true"]'),
+      );
+      await new Promise((r) => requestAnimationFrame(r));
+      const highShadow = store.viewport.graphics().shadowResolution;
+      const highTelemetry = store.viewport.graphicsTelemetry();
+      const expectedHighTelemetryShadow = Math.min(
+        4096,
+        highTelemetry.maxTextureDimension2D > 0 ? highTelemetry.maxTextureDimension2D : 4096,
+      );
       balBtn?.click();
-      await new Promise((r) => setTimeout(r, 60));
+      const balSyncActive = Boolean(balBtn?.classList.contains('active'))
+        && balBtn?.getAttribute('aria-pressed') === 'true'
+        && !highBtn?.classList.contains('active');
+      const balSyncPreset = store.viewport.graphics().preset;
+      const balSyncShadow = store.viewport.graphics().shadowResolution;
+      const balSyncBusy = Boolean(store.viewport.graphicsBusy?.());
+      const balSyncBusyIndicator = Boolean(
+        document.querySelector('#gfxTelemetryStrip [data-gfx-busy-indicator="true"]'),
+      );
+      const modalEl = document.getElementById('graphicsSettingsModal');
+      const modalBadBlur = [];
+      if (modalEl) {
+        const nodes = [modalEl, ...modalEl.querySelectorAll('*')];
+        for (const el of nodes) {
+          for (const pseudo of [null, '::before', '::after']) {
+            const cs = getComputedStyle(el, pseudo);
+            const bf = cs.backdropFilter || cs.webkitBackdropFilter || 'none';
+            if (bf && bf !== 'none') {
+              modalBadBlur.push({ tag: el.tagName, id: el.id, pseudo, bf });
+            }
+          }
+        }
+      }
+      const balBusySettled = await waitForCondition(
+        () => !store.viewport.graphicsBusy?.()
+          && !document.querySelector('#gfxTelemetryStrip [data-gfx-busy-indicator="true"]'),
+      );
+      await new Promise((r) => requestAnimationFrame(r));
+      const balTelemetry = store.viewport.graphicsTelemetry();
       const telemetryText = document.getElementById('gfxTelemetryStrip')?.textContent?.trim() ?? '';
+      const uploadsAfter = window.__FS01_R4_PROBE__.snapshot().canvas2dTextureUploads;
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
-      await new Promise((r) => setTimeout(r, 50));
-      const modalClosed = !document.getElementById('graphicsSettingsModal');
+      const modalClosed = await waitForCondition(() => !document.getElementById('graphicsSettingsModal'));
       return {
-        ok: modalOpen && highShadow >= 4096 && telemetryText.length > 0 && modalClosed,
-        modalOpen, highShadow, telemetryText: telemetryText.slice(0, 80), modalClosed,
+        ok: modalOpen
+          && highSyncActive
+          && highSyncPreset === 'high'
+          && highSyncShadow >= 4096
+          && highSyncShadowBtnActive
+          && highSyncBusy
+          && highSyncBusyIndicator
+          && highBusySettled
+          && highShadow >= 4096
+          && highTelemetry.shadowResolution === expectedHighTelemetryShadow
+          && highTelemetry.geometryTier === 'highPoly'
+          && balSyncActive
+          && balSyncPreset === 'balanced'
+          && balSyncShadow === 2048
+          && balSyncBusy
+          && balSyncBusyIndicator
+          && balBusySettled
+          && balTelemetry.shadowResolution === 2048
+          && balTelemetry.geometryTier === 'standard'
+          && modalBadBlur.length === 0
+          && uploadsBefore === 0
+          && uploadsAfter === 0
+          && telemetryText.length > 0
+          && modalClosed,
+        modalOpen,
+        highSyncActive,
+        highSyncPreset,
+        highSyncShadow,
+        highSyncShadowBtnActive,
+        highSyncBusy,
+        highSyncBusyIndicator,
+        highBusySettled,
+        highShadow,
+        highTelemetryShadow: highTelemetry.shadowResolution,
+        highTelemetryGeometry: highTelemetry.geometryTier,
+        balSyncActive,
+        balSyncPreset,
+        balSyncShadow,
+        balSyncBusy,
+        balSyncBusyIndicator,
+        balBusySettled,
+        balTelemetryShadow: balTelemetry.shadowResolution,
+        balTelemetryGeometry: balTelemetry.geometryTier,
+        modalBadBlur,
+        uploadsBefore,
+        uploadsAfter,
+        telemetryText: telemetryText.slice(0, 80),
+        modalClosed,
       };
     })()`);
     recordCheck('e2e/graphics-settings-modal-presets-and-telemetry', gfxCheck.ok, gfxCheck);

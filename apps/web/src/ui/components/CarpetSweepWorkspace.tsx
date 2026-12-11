@@ -14,6 +14,7 @@ import {
   handleNumericInputElementKeyDown,
   type NumericInputElementLike,
 } from '../hooks/numeric-input-sync';
+import { LoadingSpinner } from './LoadingSpinner';
 
 const VIRIDIS_STOPS: readonly (readonly [number, number, number])[] = Object.freeze([
   [68, 1, 84],
@@ -133,12 +134,32 @@ export function CarpetSweepWorkspace() {
   const physics = usePhysics();
   const sw = useSweep();
   let canvasRef: HTMLCanvasElement | undefined;
+  let unmounted = false;
+
+  onCleanup(() => {
+    unmounted = true;
+  });
 
   onMount(() => {
     if (!canvasRef) return;
     const dispose = sw.mountCanvas(canvasRef);
     onCleanup(dispose);
   });
+
+  const returnToRig = () => {
+    if (store.transitionWorkspaceMode) {
+      store.transitionWorkspaceMode('rig');
+    } else {
+      store.setWorkspaceMode('rig');
+    }
+  };
+
+  const handleApplyCell = async (ix: number, iy: number) => {
+    const applied = await sw.applyCell(ix, iy);
+    if (applied && !unmounted) {
+      returnToRig();
+    }
+  };
 
   const xAxisMeta = createMemo(
     () => sw.axesCatalog.find((a) => a.path === sw.xAxisPath()) ?? sw.axesCatalog[0]!,
@@ -446,7 +467,14 @@ export function CarpetSweepWorkspace() {
 
         <div class="kv-cell" style={{ border: '1px solid var(--border)' }}>
           <div class="kv-k">状态 · Epoch #{physics.episodeEpoch()}</div>
-          <div class="kv-v" id="sweepStatusText">{statusText()}</div>
+          <div class="kv-v" id="sweepStatusText">
+            <Show when={isRunning()}>
+              <span class="fs01-inline-busy" data-sweep-running-spinner="true">
+                <LoadingSpinner size="xs" tone="amber" />
+              </span>
+            </Show>
+            <span>{statusText()}</span>
+          </div>
           <div class="hm-progress" style={{ 'margin-top': '5px' }}>
             <div class="hm-progress-fill" style={{ width: `${progressPct().toFixed(1)}%` }} />
           </div>
@@ -520,7 +548,7 @@ export function CarpetSweepWorkspace() {
           type="button"
           class="act-btn"
           style={{ 'margin-top': 'auto', 'justify-content': 'center' }}
-          onClick={() => store.setWorkspaceMode('rig')}
+          onClick={() => returnToRig()}
         >
           ← 返回台架主工作区
         </button>
@@ -556,9 +584,14 @@ export function CarpetSweepWorkspace() {
                   aria-disabled={isDisabled() ? 'true' : undefined}
                   title={applyTitle()}
                   onClick={() => {
-                    if (!isDisabled()) void sw.applyCell(cell().ix, cell().iy);
+                    if (!isDisabled()) void handleApplyCell(cell().ix, cell().iy);
                   }}
                 >
+                  <Show when={sw.applyingCell()}>
+                    <span class="fs01-inline-busy" data-sweep-applying-spinner="true">
+                      <LoadingSpinner size="xs" tone="amber" />
+                    </span>
+                  </Show>
                   {sw.applyingCell()
                     ? '应用中…'
                     : isFailed()

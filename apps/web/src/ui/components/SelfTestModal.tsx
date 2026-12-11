@@ -2,6 +2,7 @@ import { For, Show } from 'solid-js';
 import { APP_VERSION } from '../../domain/persistence/defaults';
 import { useWorkstation } from '../../domain/workstation';
 import { useFocusTrap } from '../hooks/useFocusTrap';
+import { LoadingSpinner } from './LoadingSpinner';
 
 export function SelfTestModal() {
   const store = useWorkstation();
@@ -50,7 +51,10 @@ export function SelfTestModal() {
                   }
                 }}
               >
-                {store.selfTestLoading() ? '运行中…' : '重新运行'}
+                <Show when={store.selfTestLoading()}>
+                  <LoadingSpinner size="xs" tone="amber" />
+                </Show>
+                <span>{store.selfTestLoading() ? '运行中…' : '重新运行'}</span>
               </button>
               <button
                 ref={closeBtnRef}
@@ -68,7 +72,12 @@ export function SelfTestModal() {
           <div class="selftest-summary-bar" id="selfTestSummary">
             <Show
               when={!store.selfTestLoading()}
-              fallback={<span>正在 WASM 物理内核执行静态与动态物理校验…</span>}
+              fallback={
+                <span class="fs01-inline-busy" role="status">
+                  <LoadingSpinner size="xs" tone="amber" />
+                  <span>正在 WASM 物理内核执行静态与动态物理校验…</span>
+                </span>
+              }
             >
               <Show
                 when={store.selfTestReport()}

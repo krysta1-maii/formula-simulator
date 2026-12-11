@@ -1,4 +1,4 @@
-import { For, Index, Show, createMemo, onCleanup, onMount } from 'solid-js';
+import { For, Index, Show, createMemo, onCleanup, onMount, type JSX } from 'solid-js';
 import type {
   KeypointFlagSnapshot,
   OscilloscopeChannelGroupId,
@@ -18,6 +18,7 @@ import { LoadingSpinner } from './LoadingSpinner';
 import { jumpToParameterPath } from './param-metadata';
 import { formatViolationUnit, resolveViolationJumpTargets, type ViolationJumpTarget } from './viewport-labels';
 import { observeCanvasResize } from '../hooks/canvas-resize';
+import { createDelayedBusy } from '../hooks/delayed-busy';
 
 interface ResizableOscilloscopeStackBridge {
   readonly resizeLane?: (laneId: string, width: number, height: number, dpr?: number) => void;
@@ -374,6 +375,26 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
     const bootError = typeof store.bootError === 'function' ? store.bootError() : null;
     return !appReady && bundle === null && !bootError;
   };
+  const delayedSolving = createDelayedBusy(
+    () =>
+      !isSuspended()
+      && !isBootLoading()
+      && (physics.status?.() === 'solving' || Boolean(osc.compareBusy?.())),
+    { showDelayMs: 150, minVisibleMs: 220 },
+  );
+  const showSolvingPill = createMemo(() => !isSuspended() && !isBootLoading() && delayedSolving());
+  const solvingPillNode = createMemo(() =>
+    showSolvingPill() ? (
+      <div
+        class="fs01-busy-pill fs01-osc-solving-pill"
+        data-osc-solving-pill="true"
+        role="status"
+      >
+        <LoadingSpinner size="xs" tone="amber" />
+        <span>轨迹求解中…</span>
+      </div>
+    ) : null,
+  );
 
   return (
     <aside
@@ -639,6 +660,7 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
               <span class="osc-boot-loading-text">正在求解初态周期轨迹…</span>
             </div>
           </Show>
+          {solvingPillNode as unknown as JSX.Element}
         </div>
 
         <div class="osc-time-axis">
