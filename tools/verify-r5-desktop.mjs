@@ -13,8 +13,8 @@ import {
   statSync,
   writeFileSync,
 } from 'node:fs';
-import { tmpdir } from 'node:os';
-import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { homedir, tmpdir } from 'node:os';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { summarizeTimings, writeJsonReport } from './lib/gate-report.mjs';
 
@@ -35,6 +35,7 @@ const APP_READY_P95_LIMIT_MS = 950;
 const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
 const FORBIDDEN_PRODUCTION_MARKERS = ['fs01_finish_smoke', 'FS01_TEST_ALLOW_DIRECT_IO'];
 const WEB_DIST_DIR = join(REPO_ROOT, 'apps/web/dist');
+const EXE_SUFFIX = process.platform === 'win32' ? '.exe' : '';
 
 function formatNonLinuxPlatformNotice(platform) {
   const nativeSection = platform === 'win32'
@@ -83,6 +84,7 @@ function parseArgs(argv) {
     hwGpu: envHwGpu,
     requireHwGpu: false,
     forceSoftwareGpu: false,
+    windowsSmoke: false,
     reportPath: DEFAULT_REPORT_PATH,
   };
   for (let i = 0; i < argv.length; i += 1) {
@@ -106,6 +108,8 @@ function parseArgs(argv) {
       args.hwGpu = false;
       args.requireHwGpu = false;
       args.forceSoftwareGpu = true;
+    } else if (a === '--windows-smoke') {
+      args.windowsSmoke = true;
     } else if (a === '--report' && argv[i + 1]) {
       args.reportPath = resolve(argv[++i]);
     }
@@ -114,16 +118,20 @@ function parseArgs(argv) {
 }
 
 function buildEnv(extra = {}, stripKeys = []) {
-  const home = process.env.HOME || '';
+  const home = process.env.HOME || process.env.USERPROFILE || homedir() || '';
   const prepend = [
     join(home, '.cargo/bin'),
     join(home, '.local/share/pnpm/bin'),
     join(home, '.local/share/pnpm'),
     join(home, '.local/bin'),
   ].filter(Boolean);
+  const pathKey = Object.keys(process.env).find((k) => k.toUpperCase() === 'PATH') || 'PATH';
+  const existingPath = process.env[pathKey] || '';
+  const mergedPath = [...prepend, existingPath].filter(Boolean).join(delimiter);
   const env = {
     ...process.env,
-    PATH: `${prepend.join(':')}:${process.env.PATH || ''}`,
+    [pathKey]: mergedPath,
+    PATH: mergedPath,
     ...extra,
   };
   for (const key of stripKeys) {
@@ -133,10 +141,12 @@ function buildEnv(extra = {}, stripKeys = []) {
 }
 
 function runSyncChecked(cmd, args, opts = {}) {
+  const useShell = process.platform === 'win32' && (cmd === 'pnpm' || cmd === 'npm');
   const res = spawnSync(cmd, args, {
     cwd: opts.cwd || REPO_ROOT,
     env: buildEnv(opts.env, opts.stripEnvKeys),
     encoding: 'utf8',
+    shell: useShell,
     stdio: opts.capture ? ['ignore', 'pipe', 'pipe'] : 'inherit',
   });
   if (res.error) throw res.error;
@@ -205,6 +215,12 @@ function assertStaticConfig() {
   if (!csp.includes("'wasm-unsafe-eval'") || !csp.includes("'unsafe-eval'")) {
     throw new Error(
       `tauri.conf.json CSP must include 'wasm-unsafe-eval' and 'unsafe-eval' (required by Three.js basis_transcoder.js Embind in WebView2 blob workers): ${csp}`,
+    );
+  }
+  const disableAssetCspMod = tauriConf?.app?.security?.dangerousDisableAssetCspModification;
+  if (!Array.isArray(disableAssetCspMod) || !disableAssetCspMod.includes('style-src')) {
+    throw new Error(
+      `tauri.conf.json app.security.dangerousDisableAssetCspModification must include "style-src", got ${JSON.stringify(disableAssetCspMod)}`,
     );
   }
   return {
@@ -455,7 +471,7 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
     const child = spawn(cmd, cmdArgs, {
       cwd: REPO_ROOT,
       env,
-      detached: true,
+      detached: process.platform !== 'win32',
       stdio: ['ignore', 'pipe', 'pipe'],
     });
 
@@ -465,8 +481,23 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
     child.stdout.on('data', (d) => { stdout += d.toString(); });
     child.stderr.on('data', (d) => { stderr += d.toString(); });
 
+    const cleanupTempDir = () => {
+      try {
+        rmSync(tempDir, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+      } catch {
+      }
+    };
+
     const killProcessGroup = (signal = 'SIGKILL') => {
-      if (child.pid) {
+      if (process.platform === 'win32') {
+        if (child.pid) {
+          try {
+            spawnSync('taskkill', ['/PID', String(child.pid), '/T', '/F'], { stdio: 'ignore' });
+            return;
+          } catch {
+          }
+        }
+      } else if (child.pid) {
         try {
           process.kill(-child.pid, signal);
           return;
@@ -481,12 +512,12 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
 
     const onSigInt = () => {
       killProcessGroup('SIGKILL');
-      try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+      cleanupTempDir();
       process.exit(130);
     };
     const onSigTerm = () => {
       killProcessGroup('SIGKILL');
-      try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+      cleanupTempDir();
       process.exit(143);
     };
     const removeSignalHandlers = () => {
@@ -501,7 +532,7 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
       settled = true;
       removeSignalHandlers();
       killProcessGroup('SIGKILL');
-      try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+      cleanupTempDir();
       rejectPromise(
         new Error(
           `Timed out (${timeoutMs} ms) waiting for fs01-desktop (${mode}).\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`,
@@ -515,7 +546,7 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
       clearTimeout(timer);
       removeSignalHandlers();
       killProcessGroup('SIGKILL');
-      try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+      cleanupTempDir();
       rejectPromise(err);
     });
 
@@ -524,7 +555,7 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
       removeSignalHandlers();
       killProcessGroup('SIGKILL');
       if (settled) {
-        try { rmSync(tempDir, { recursive: true, force: true }); } catch {}
+        cleanupTempDir();
         return;
       }
       settled = true;
@@ -556,7 +587,7 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
           parquetDiskCheck = { exists: false, validParquetMagic: false };
         }
       }
-      rmSync(tempDir, { recursive: true, force: true });
+      cleanupTempDir();
       resolvePromise({
         exitCode: code,
         signal,
@@ -572,8 +603,11 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
 
 function buildSmokeVerificationBinary(smokeRoot, releaseBinaryPath) {
   const smokeWebDist = join(smokeRoot, 'web-dist');
-  const prodBackupPath = join(smokeRoot, 'fs01-desktop-prod.bak');
-  const smokeBinaryPath = join(smokeRoot, 'fs01-desktop-smoke');
+  const prodBackupPath = join(smokeRoot, `fs01-desktop-prod.bak${EXE_SUFFIX}`);
+  const smokeBinaryPath = join(smokeRoot, `fs01-desktop-smoke${EXE_SUFFIX}`);
+  const defaultPermsPath = join(TAURI_DIR, 'permissions/autogenerated/default.toml');
+  const smokePermPath = join(TAURI_DIR, 'permissions/autogenerated/fs01_finish_smoke.toml');
+  const savedDefaultPerms = existsSync(defaultPermsPath) ? readFileSync(defaultPermsPath, 'utf8') : null;
 
   console.log('[verify-r5-desktop] Building isolated smoke frontend (`VITE_FS01_DESKTOP_SMOKE=1`)...');
   runSyncChecked(
@@ -608,7 +642,7 @@ function buildSmokeVerificationBinary(smokeRoot, releaseBinaryPath) {
         env: {
           TAURI_CONFIG: JSON.stringify({
             build: {
-              frontendDist: smokeWebDist,
+              frontendDist: smokeWebDist.split(sep).join('/'),
             },
           }),
         },
@@ -618,20 +652,113 @@ function buildSmokeVerificationBinary(smokeRoot, releaseBinaryPath) {
       throw new Error(`Expected smoke verification binary at ${releaseBinaryPath}`);
     }
     copyFileSync(releaseBinaryPath, smokeBinaryPath);
-    chmodSync(smokeBinaryPath, 0o755);
+    if (process.platform !== 'win32') {
+      chmodSync(smokeBinaryPath, 0o755);
+    }
   } finally {
     if (hadProdBinary && existsSync(prodBackupPath)) {
       copyFileSync(prodBackupPath, releaseBinaryPath);
-      chmodSync(releaseBinaryPath, 0o755);
+      if (process.platform !== 'win32') {
+        chmodSync(releaseBinaryPath, 0o755);
+      }
     }
+    if (savedDefaultPerms !== null) {
+      writeFileSync(defaultPermsPath, savedDefaultPerms);
+    }
+    rmSync(smokePermPath, { force: true });
   }
 
   return smokeBinaryPath;
 }
 
+async function runWindowsSmokeGate(args) {
+  if (process.platform !== 'win32') {
+    throw new Error(`--windows-smoke requires a Windows (win32) host, detected "${process.platform}"`);
+  }
+  console.log('[verify-r5-desktop] Checking static Tauri & Cargo configuration...');
+  const staticConfig = assertStaticConfig();
+
+  if (!args.skipWebBuild) {
+    console.log('[verify-r5-desktop] Building production frontend dist (`pnpm --dir apps/web build`)...');
+    runSyncChecked('pnpm', ['--dir', 'apps/web', 'build'], {
+      stripEnvKeys: ['VITE_FS01_DESKTOP_SMOKE'],
+    });
+  }
+  assertProductionWebDistClean(WEB_DIST_DIR);
+
+  const binaryPath = join(CARGO_TARGET_ROOT, `release/fs01-desktop${EXE_SUFFIX}`);
+  if (!existsSync(binaryPath)) {
+    console.log('[verify-r5-desktop] Building production Windows release binary (`--release --locked`)...');
+    runSyncChecked('cargo', [
+      'build',
+      '--manifest-path',
+      join(TAURI_DIR, 'Cargo.toml'),
+      '--release',
+      '--locked',
+    ]);
+  }
+  if (!existsSync(binaryPath)) {
+    throw new Error(`Expected Windows release binary not found at ${binaryPath}`);
+  }
+  const rawBinary = readFileSync(binaryPath);
+  const leakedMarkers = FORBIDDEN_PRODUCTION_MARKERS.filter((marker) =>
+    rawBinary.includes(Buffer.from(marker, 'utf8')),
+  );
+  if (leakedMarkers.length > 0) {
+    throw new Error(
+      `R5-G02 FAIL: Windows production binary ${binaryPath} contains forbidden smoke backdoor residue: ${leakedMarkers.join(', ')}`,
+    );
+  }
+
+  mkdirSync(CARGO_TARGET_ROOT, { recursive: true });
+  const smokeRoot = mkdtempSync(join(CARGO_TARGET_ROOT, 'fs01-win-smoke-'));
+  let e2eRun;
+  try {
+    const smokeBinaryPath = buildSmokeVerificationBinary(smokeRoot, binaryPath);
+    console.log('[verify-r5-desktop] Running single-round Windows WebView2 desktop-smoke E2E verification...');
+    e2eRun = await spawnDesktopRun(smokeBinaryPath, 'e2e', {
+      useXvfb: false,
+      forceSoftwareGl: false,
+      extraEnv: { FS01_TEST_ALLOW_DIRECT_IO: '1' },
+      timeoutMs: 120_000,
+    });
+    if (e2eRun.exitCode !== 0 || !e2eRun.report || !e2eRun.report.ok) {
+      throw new Error(
+        `Windows desktop-smoke E2E failed (exit=${e2eRun.exitCode}): ${JSON.stringify(e2eRun.report, null, 2)}\nSTDERR:\n${e2eRun.stderr}`,
+      );
+    }
+    assertCleanDesktopRunReport(e2eRun.report, 'Windows Desktop Smoke E2E');
+    if (!e2eRun.parquetDiskCheck?.validParquetMagic) {
+      throw new Error(
+        `Windows Parquet file on disk failed PAR1 magic validation: ${JSON.stringify(e2eRun.parquetDiskCheck)}`,
+      );
+    }
+  } finally {
+    rmSync(smokeRoot, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+  }
+
+  const finalReport = {
+    schemaVersion: 1,
+    timestampIso: new Date().toISOString(),
+    ok: true,
+    platform: 'win32',
+    staticConfig,
+    e2e: {
+      ...e2eRun.report,
+      parquetDiskCheck: e2eRun.parquetDiskCheck,
+    },
+  };
+  await writeJsonReport(args.reportPath, finalReport);
+  console.log(`[verify-r5-desktop] WINDOWS DESKTOP-SMOKE E2E GATE PASSED! Report written to ${args.reportPath}`);
+}
+
 async function main() {
-  assertLinuxHost();
   const args = parseArgs(process.argv.slice(2));
+  if (args.windowsSmoke) {
+    await runWindowsSmokeGate(args);
+    return;
+  }
+  assertLinuxHost();
 
   const useXvfb = !args.hwGpu;
   const forceSoftwareGl = args.forceSoftwareGpu || useXvfb;

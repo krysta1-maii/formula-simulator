@@ -1,6 +1,32 @@
-use std::collections::VecDeque;
-use std::sync::Mutex;
+use std::collections::{BTreeMap, VecDeque};
+use std::sync::{Arc, Condvar, Mutex};
 use std::time::{Duration, Instant};
+
+use tauri::Manager;
+
+pub type BrowserExitedSignal = Arc<(Mutex<bool>, Condvar)>;
+
+pub fn new_browser_exited_signal() -> BrowserExitedSignal {
+    Arc::new((Mutex::new(false), Condvar::new()))
+}
+
+pub fn signal_browser_exited(signal: &BrowserExitedSignal) {
+    let (lock, cvar) = &**signal;
+    let mut exited = lock.lock().unwrap_or_else(|e| e.into_inner());
+    *exited = true;
+    cvar.notify_all();
+}
+
+pub fn is_browser_exited_signaled(signal: &BrowserExitedSignal) -> bool {
+    let (lock, _) = &**signal;
+    *lock.lock().unwrap_or_else(|e| e.into_inner())
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct ComHandlerTokens {
+    pub process_failed_token: i64,
+    pub browser_process_exited_token: i64,
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum ProcessFailureKind {
@@ -56,6 +82,8 @@ pub struct RecoveryPolicy {
     pub max_browser_rebuilds: usize,
     pub max_render_reloads: usize,
     pub window: Duration,
+    pub render_reload_debounce: Duration,
+    pub unresponsive_threshold: usize,
 }
 
 impl Default for RecoveryPolicy {
@@ -64,6 +92,8 @@ impl Default for RecoveryPolicy {
             max_browser_rebuilds: 3,
             max_render_reloads: 3,
             window: Duration::from_secs(60),
+            render_reload_debounce: Duration::from_millis(500),
+            unresponsive_threshold: 2,
         }
     }
 }
@@ -71,8 +101,10 @@ impl Default for RecoveryPolicy {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum RecoveryPhase {
     Idle,
+    AttachingHandlers { generation: u64 },
     Recovering { generation: u64 },
     PromptingUser,
+    ShuttingDown,
 }
 
 #[derive(Debug)]
@@ -82,8 +114,13 @@ pub struct RecoveryTracker {
     generation: u64,
     browser_failures: VecDeque<Instant>,
     render_failures: VecDeque<Instant>,
+    unresponsive_events: VecDeque<Instant>,
+    last_render_reload_at: Option<Instant>,
     last_browser_failure: Option<ProcessFailureDetails>,
+    clear_diagnostics_on_next_attach: bool,
     browser_failure_recorded_for_generation: Option<u64>,
+    browser_signals: BTreeMap<u64, BrowserExitedSignal>,
+    com_tokens: BTreeMap<u64, ComHandlerTokens>,
 }
 
 impl Default for RecoveryTracker {
@@ -100,16 +137,80 @@ impl RecoveryTracker {
             generation: 0,
             browser_failures: VecDeque::new(),
             render_failures: VecDeque::new(),
+            unresponsive_events: VecDeque::new(),
+            last_render_reload_at: None,
             last_browser_failure: None,
+            clear_diagnostics_on_next_attach: false,
             browser_failure_recorded_for_generation: None,
+            browser_signals: BTreeMap::new(),
+            com_tokens: BTreeMap::new(),
         }
     }
 
-    pub fn register_window(&mut self) -> u64 {
+    pub fn begin_window_attach(&mut self) -> Option<(u64, BrowserExitedSignal)> {
+        if matches!(self.phase, RecoveryPhase::ShuttingDown) {
+            return None;
+        }
         self.generation = self.generation.saturating_add(1);
-        self.phase = RecoveryPhase::Idle;
+        let generation = self.generation;
+        self.phase = RecoveryPhase::AttachingHandlers { generation };
         self.browser_failure_recorded_for_generation = None;
-        self.generation
+        self.last_render_reload_at = None;
+        self.unresponsive_events.clear();
+        let signal = new_browser_exited_signal();
+        self.browser_signals.insert(generation, Arc::clone(&signal));
+        Some((generation, signal))
+    }
+
+    pub fn confirm_handlers_attached(
+        &mut self,
+        generation: u64,
+        tokens: ComHandlerTokens,
+    ) -> Result<Vec<(u64, ComHandlerTokens)>, ComHandlerTokens> {
+        if matches!(self.phase, RecoveryPhase::ShuttingDown)
+            || generation != self.generation
+            || !matches!(self.phase, RecoveryPhase::AttachingHandlers { generation: g } if g == generation)
+        {
+            return Err(tokens);
+        }
+        let retired = self.take_com_tokens_up_to(generation.saturating_sub(1));
+        self.com_tokens.insert(generation, tokens);
+        self.browser_signals.retain(|&gen_id, _| gen_id >= generation);
+        if self.clear_diagnostics_on_next_attach {
+            self.last_browser_failure = None;
+            self.clear_diagnostics_on_next_attach = false;
+        }
+        self.phase = RecoveryPhase::Idle;
+        Ok(retired)
+    }
+
+    pub fn take_com_tokens_up_to(&mut self, max_generation: u64) -> Vec<(u64, ComHandlerTokens)> {
+        let keys: Vec<u64> = self
+            .com_tokens
+            .range(..=max_generation)
+            .map(|(&gen_id, _)| gen_id)
+            .collect();
+        let mut out = Vec::with_capacity(keys.len());
+        for key in keys {
+            if let Some(tokens) = self.com_tokens.remove(&key) {
+                out.push((key, tokens));
+            }
+        }
+        out
+    }
+
+    pub fn active_com_tokens(&self, generation: u64) -> Option<ComHandlerTokens> {
+        self.com_tokens.get(&generation).copied()
+    }
+
+    pub fn browser_exited_signal(&self, generation: u64) -> Option<BrowserExitedSignal> {
+        self.browser_signals.get(&generation).cloned()
+    }
+
+    pub fn mark_browser_exited(&mut self, generation: u64) {
+        if let Some(signal) = self.browser_signals.get(&generation) {
+            signal_browser_exited(signal);
+        }
     }
 
     pub fn current_generation(&self) -> u64 {
@@ -124,26 +225,70 @@ impl RecoveryTracker {
         self.last_browser_failure.as_ref()
     }
 
+    pub fn can_execute_reload(&self, generation: u64) -> bool {
+        generation == self.generation && matches!(self.phase, RecoveryPhase::Idle)
+    }
+
+    pub fn on_reload_failed(&mut self, generation: u64, now: Instant) -> RecoveryAction {
+        if generation != self.generation || !matches!(self.phase, RecoveryPhase::Idle) {
+            return RecoveryAction::LogOnly;
+        }
+        self.unresponsive_events.clear();
+        let details = self
+            .last_browser_failure
+            .clone()
+            .unwrap_or(ProcessFailureDetails {
+                kind: ProcessFailureKind::RenderProcessExited,
+                reason_code: None,
+                exit_code: None,
+                browser_pid: None,
+            });
+        self.record_browser_failure(generation, details, now)
+    }
+
     pub fn on_process_failed(
         &mut self,
         generation: u64,
         details: ProcessFailureDetails,
         now: Instant,
     ) -> RecoveryAction {
-        if generation != self.generation {
+        if matches!(self.phase, RecoveryPhase::ShuttingDown) || generation != self.generation {
             return RecoveryAction::LogOnly;
         }
         match details.kind {
             ProcessFailureKind::BrowserProcessExited => {
+                self.unresponsive_events.clear();
                 self.record_browser_failure(generation, details, now)
             }
             ProcessFailureKind::RenderProcessExited
             | ProcessFailureKind::FrameRenderProcessExited => {
+                if !matches!(self.phase, RecoveryPhase::Idle) {
+                    self.update_last_browser_failure(details);
+                    return RecoveryAction::LogOnly;
+                }
+                self.unresponsive_events.clear();
+                self.update_last_browser_failure(details.clone());
+                if self.is_within_render_debounce(now) {
+                    return RecoveryAction::LogOnly;
+                }
                 self.record_render_failure(details, now)
             }
-            ProcessFailureKind::GpuProcessExited
-            | ProcessFailureKind::Unresponsive
-            | ProcessFailureKind::Other(_) => RecoveryAction::LogOnly,
+            ProcessFailureKind::Unresponsive => {
+                if !matches!(self.phase, RecoveryPhase::Idle) || self.is_within_render_debounce(now) {
+                    return RecoveryAction::LogOnly;
+                }
+                prune_old(&mut self.unresponsive_events, now, self.policy.window);
+                self.unresponsive_events.push_back(now);
+                if self.unresponsive_events.len() < self.policy.unresponsive_threshold.max(1) {
+                    return RecoveryAction::LogOnly;
+                }
+                self.unresponsive_events.clear();
+                self.update_last_browser_failure(details.clone());
+                self.record_render_failure(details, now)
+            }
+            ProcessFailureKind::GpuProcessExited | ProcessFailureKind::Other(_) => {
+                RecoveryAction::LogOnly
+            }
         }
     }
 
@@ -153,6 +298,11 @@ impl RecoveryTracker {
         browser_pid: u32,
         now: Instant,
     ) -> RecoveryAction {
+        self.mark_browser_exited(generation);
+        if matches!(self.phase, RecoveryPhase::ShuttingDown) {
+            return RecoveryAction::LogOnly;
+        }
+        self.unresponsive_events.clear();
         let details = ProcessFailureDetails {
             kind: ProcessFailureKind::BrowserProcessExited,
             reason_code: None,
@@ -163,11 +313,15 @@ impl RecoveryTracker {
     }
 
     pub fn on_recovery_failed(&mut self, generation: u64) -> RecoveryAction {
-        if generation != self.generation {
+        if matches!(self.phase, RecoveryPhase::ShuttingDown) || generation != self.generation {
             return RecoveryAction::LogOnly;
         }
         self.phase = RecoveryPhase::PromptingUser;
-        let attempts = self.browser_failures.len().max(1);
+        let attempts = self
+            .browser_failures
+            .len()
+            .max(self.render_failures.len())
+            .max(1);
         let exit_code = self.last_browser_failure.as_ref().and_then(|d| d.exit_code);
         let reason_code = self
             .last_browser_failure
@@ -180,22 +334,56 @@ impl RecoveryTracker {
         }
     }
 
-    pub fn on_user_retry(&mut self) {
+    pub fn on_user_retry(&mut self) -> Option<(u64, BrowserExitedSignal)> {
+        if matches!(self.phase, RecoveryPhase::ShuttingDown) {
+            return None;
+        }
         self.browser_failures.clear();
         self.render_failures.clear();
-        self.last_browser_failure = None;
+        self.unresponsive_events.clear();
+        self.last_render_reload_at = None;
         self.browser_failure_recorded_for_generation = None;
-        self.phase = RecoveryPhase::Recovering {
-            generation: self.generation,
-        };
+        self.clear_diagnostics_on_next_attach = true;
+        let generation = self.generation;
+        self.phase = RecoveryPhase::Recovering { generation };
+        let signal = self
+            .browser_signals
+            .entry(generation)
+            .or_insert_with(new_browser_exited_signal)
+            .clone();
+        Some((generation, signal))
+    }
+
+    pub fn begin_shutdown(&mut self) -> Vec<(u64, ComHandlerTokens)> {
+        self.phase = RecoveryPhase::ShuttingDown;
+        for signal in self.browser_signals.values() {
+            signal_browser_exited(signal);
+        }
+        let max_gen = self.generation;
+        self.take_com_tokens_up_to(max_gen)
     }
 
     pub fn finish_exit(&mut self) {
-        self.phase = RecoveryPhase::Idle;
+        let _ = self.begin_shutdown();
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        matches!(self.phase, RecoveryPhase::ShuttingDown)
     }
 
     pub fn is_preventing_exit(&self) -> bool {
-        !matches!(self.phase, RecoveryPhase::Idle)
+        matches!(
+            self.phase,
+            RecoveryPhase::AttachingHandlers { .. }
+                | RecoveryPhase::Recovering { .. }
+                | RecoveryPhase::PromptingUser
+        )
+    }
+
+    fn is_within_render_debounce(&self, now: Instant) -> bool {
+        self.last_render_reload_at.is_some_and(|prev| {
+            now.saturating_duration_since(prev) < self.policy.render_reload_debounce
+        })
     }
 
     fn record_browser_failure(
@@ -204,7 +392,7 @@ impl RecoveryTracker {
         details: ProcessFailureDetails,
         now: Instant,
     ) -> RecoveryAction {
-        if generation != self.generation {
+        if matches!(self.phase, RecoveryPhase::ShuttingDown) || generation != self.generation {
             return RecoveryAction::LogOnly;
         }
         if self.browser_failure_recorded_for_generation == Some(generation) {
@@ -254,16 +442,23 @@ impl RecoveryTracker {
         self.render_failures.push_back(now);
         let attempts = self.render_failures.len();
         if attempts <= self.policy.max_render_reloads {
+            self.last_render_reload_at = Some(now);
             RecoveryAction::ReloadWebview {
                 attempt: attempts,
                 max_attempts: self.policy.max_render_reloads,
             }
         } else {
             self.phase = RecoveryPhase::PromptingUser;
+            let exit_code = details
+                .exit_code
+                .or_else(|| self.last_browser_failure.as_ref().and_then(|d| d.exit_code));
+            let reason_code = details
+                .reason_code
+                .or_else(|| self.last_browser_failure.as_ref().and_then(|d| d.reason_code));
             RecoveryAction::PromptUserAfterExhaustion {
                 attempts,
-                exit_code: details.exit_code,
-                reason_code: details.reason_code,
+                exit_code,
+                reason_code,
             }
         }
     }
@@ -355,14 +550,48 @@ pub struct WebviewRecoveryState {
 }
 
 impl WebviewRecoveryState {
-    pub fn register_window(&self) -> u64 {
+    pub fn begin_window_attach(&self) -> Option<(u64, BrowserExitedSignal)> {
         let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        guard.register_window()
+        guard.begin_window_attach()
+    }
+
+    pub fn confirm_handlers_attached(
+        &self,
+        generation: u64,
+        tokens: ComHandlerTokens,
+    ) -> Result<Vec<(u64, ComHandlerTokens)>, ComHandlerTokens> {
+        let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        guard.confirm_handlers_attached(generation, tokens)
+    }
+
+    pub fn take_com_tokens_up_to(&self, max_generation: u64) -> Vec<(u64, ComHandlerTokens)> {
+        let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        guard.take_com_tokens_up_to(max_generation)
+    }
+
+    pub fn browser_exited_signal(&self, generation: u64) -> Option<BrowserExitedSignal> {
+        let guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        guard.browser_exited_signal(generation)
+    }
+
+    pub fn mark_browser_exited(&self, generation: u64) {
+        let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        guard.mark_browser_exited(generation);
     }
 
     pub fn current_generation(&self) -> u64 {
         let guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
         guard.current_generation()
+    }
+
+    pub fn can_execute_reload(&self, generation: u64) -> bool {
+        let guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        guard.can_execute_reload(generation)
+    }
+
+    pub fn on_reload_failed(&self, generation: u64, now: Instant) -> RecoveryAction {
+        let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        guard.on_reload_failed(generation, now)
     }
 
     pub fn on_process_failed(
@@ -390,14 +619,24 @@ impl WebviewRecoveryState {
         guard.on_recovery_failed(generation)
     }
 
-    pub fn on_user_retry(&self) {
+    pub fn on_user_retry(&self) -> Option<(u64, BrowserExitedSignal)> {
         let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
-        guard.on_user_retry();
+        guard.on_user_retry()
+    }
+
+    pub fn begin_shutdown(&self) -> Vec<(u64, ComHandlerTokens)> {
+        let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        guard.begin_shutdown()
     }
 
     pub fn finish_exit(&self) {
         let mut guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
         guard.finish_exit();
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        let guard = self.tracker.lock().unwrap_or_else(|e| e.into_inner());
+        guard.is_shutting_down()
     }
 
     pub fn is_preventing_exit(&self) -> bool {
@@ -408,7 +647,8 @@ impl WebviewRecoveryState {
 
 #[cfg(windows)]
 mod windows_impl {
-    use std::sync::{Arc, Condvar, Mutex};
+    use std::cell::RefCell;
+    use std::sync::Arc;
     use std::time::{Duration, Instant};
 
     use tauri::{AppHandle, Manager, PhysicalPosition, PhysicalSize, WebviewWindow, WebviewWindowBuilder};
@@ -420,15 +660,17 @@ mod windows_impl {
         COREWEBVIEW2_PROCESS_FAILED_KIND_GPU_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_EXITED,
         COREWEBVIEW2_PROCESS_FAILED_KIND_RENDER_PROCESS_UNRESPONSIVE,
-        COREWEBVIEW2_PROCESS_FAILED_REASON, ICoreWebView2BrowserProcessExitedEventArgs,
-        ICoreWebView2Controller, ICoreWebView2Environment, ICoreWebView2Environment5,
-        ICoreWebView2ProcessFailedEventArgs, ICoreWebView2ProcessFailedEventArgs2,
+        COREWEBVIEW2_PROCESS_FAILED_REASON, ICoreWebView2,
+        ICoreWebView2BrowserProcessExitedEventArgs, ICoreWebView2Controller,
+        ICoreWebView2Environment, ICoreWebView2Environment5, ICoreWebView2ProcessFailedEventArgs,
+        ICoreWebView2ProcessFailedEventArgs2,
     };
     use webview2_com::{BrowserProcessExitedEventHandler, ProcessFailedEventHandler};
     use windows_core::Interface;
 
     use super::{
-        format_exhausted_dialog, format_failure_log, ProcessFailureDetails, ProcessFailureKind,
+        format_exhausted_dialog, format_failure_log, new_browser_exited_signal,
+        BrowserExitedSignal, ComHandlerTokens, ProcessFailureDetails, ProcessFailureKind,
         RecoveryAction, WebviewRecoveryState,
     };
 
@@ -437,6 +679,28 @@ mod windows_impl {
     const DESTROY_WAIT_TIMEOUT: Duration = Duration::from_secs(3);
     const BROWSER_EXIT_WAIT_TIMEOUT: Duration = Duration::from_millis(500);
     const REBUILD_RETRY_DELAY: Duration = Duration::from_millis(300);
+
+    struct MainThreadComBinding {
+        generation: u64,
+        webview: ICoreWebView2,
+        env5: ICoreWebView2Environment5,
+    }
+
+    thread_local! {
+        static MAIN_THREAD_COM_BINDINGS: RefCell<Vec<MainThreadComBinding>> = const { RefCell::new(Vec::new()) };
+    }
+
+    enum RecoveryStep {
+        Rebuild {
+            generation: u64,
+            browser_exited_signal: BrowserExitedSignal,
+        },
+        Prompt {
+            attempts: usize,
+            exit_code: Option<i32>,
+            reason_code: Option<i32>,
+        },
+    }
 
     struct WindowSnapshot {
         visible: bool,
@@ -495,6 +759,44 @@ mod windows_impl {
         } else if snapshot.visible {
             let _ = window.set_focus();
         }
+    }
+
+    #[allow(unsafe_code)]
+    fn remove_com_tokens_direct(
+        webview: &ICoreWebView2,
+        env5: &ICoreWebView2Environment5,
+        tokens: ComHandlerTokens,
+    ) {
+        let _ = unsafe { webview.remove_ProcessFailed(tokens.process_failed_token) };
+        let _ = unsafe { env5.remove_BrowserProcessExited(tokens.browser_process_exited_token) };
+    }
+
+    fn unregister_com_tokens_on_main_thread(retired: &[(u64, ComHandlerTokens)]) {
+        if retired.is_empty() {
+            return;
+        }
+        MAIN_THREAD_COM_BINDINGS.with(|cell| {
+            let mut bindings = cell.borrow_mut();
+            for &(gen_id, tokens) in retired {
+                if let Some(idx) = bindings.iter().position(|b| b.generation == gen_id) {
+                    let binding = bindings.swap_remove(idx);
+                    remove_com_tokens_direct(&binding.webview, &binding.env5, tokens);
+                }
+            }
+        });
+    }
+
+    fn unregister_retired_generations(app: &AppHandle, max_generation: u64) {
+        let retired = {
+            let state = app.state::<Arc<WebviewRecoveryState>>();
+            state.take_com_tokens_up_to(max_generation)
+        };
+        if retired.is_empty() {
+            return;
+        }
+        let _ = app.run_on_main_thread(move || {
+            unregister_com_tokens_on_main_thread(&retired);
+        });
     }
 
     fn map_process_failed_kind(kind: COREWEBVIEW2_PROCESS_FAILED_KIND) -> ProcessFailureKind {
@@ -559,14 +861,7 @@ mod windows_impl {
         (exit_kind, pid)
     }
 
-    fn signal_browser_exited(signal: &Arc<(Mutex<bool>, Condvar)>) {
-        let (lock, cvar) = &**signal;
-        let mut exited = lock.lock().unwrap_or_else(|e| e.into_inner());
-        *exited = true;
-        cvar.notify_all();
-    }
-
-    fn wait_for_browser_exited(signal: &Arc<(Mutex<bool>, Condvar)>, timeout: Duration) {
+    fn wait_for_browser_exited(signal: &BrowserExitedSignal, timeout: Duration) {
         let (lock, cvar) = &**signal;
         let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
         if !*guard {
@@ -580,12 +875,11 @@ mod windows_impl {
         generation: u64,
         controller: ICoreWebView2Controller,
         environment: ICoreWebView2Environment,
-        browser_exited_signal: Arc<(Mutex<bool>, Condvar)>,
-    ) -> windows_core::Result<()> {
+    ) -> windows_core::Result<(ICoreWebView2, ICoreWebView2Environment5, ComHandlerTokens)> {
         let webview = unsafe { controller.CoreWebView2()? };
+        let env5 = environment.cast::<ICoreWebView2Environment5>()?;
 
         let app_for_pf = app.clone();
-        let signal_for_pf = Arc::clone(&browser_exited_signal);
         let pf_handler = ProcessFailedEventHandler::create(Box::new(move |_sender, args| {
             let details = extract_process_failed_details(args.as_ref());
             eprintln!("{}", format_failure_log(&details));
@@ -593,58 +887,51 @@ mod windows_impl {
                 let state = app_for_pf.state::<Arc<WebviewRecoveryState>>();
                 state.on_process_failed(generation, details, Instant::now())
             };
-            dispatch_recovery_action(
-                app_for_pf.clone(),
-                generation,
-                action,
-                Arc::clone(&signal_for_pf),
-            );
+            dispatch_recovery_action(app_for_pf.clone(), generation, action);
             Ok(())
         }));
         let mut pf_token = 0i64;
         unsafe { webview.add_ProcessFailed(&pf_handler, &mut pf_token)? };
 
-        if let Ok(env5) = environment.cast::<ICoreWebView2Environment5>() {
-            let app_for_bpe = app;
-            let signal_for_bpe = browser_exited_signal;
-            let bpe_handler =
-                BrowserProcessExitedEventHandler::create(Box::new(move |_env, args| {
-                    signal_browser_exited(&signal_for_bpe);
-                    let (exit_kind, browser_pid) = extract_browser_exit_info(args.as_ref());
-                    if exit_kind == COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED {
-                        let details = ProcessFailureDetails {
-                            kind: ProcessFailureKind::BrowserProcessExited,
-                            reason_code: None,
-                            exit_code: None,
-                            browser_pid: Some(browser_pid),
-                        };
-                        eprintln!("{}", format_failure_log(&details));
-                        let action = {
-                            let state = app_for_bpe.state::<Arc<WebviewRecoveryState>>();
-                            state.on_browser_process_exited(generation, browser_pid, Instant::now())
-                        };
-                        dispatch_recovery_action(
-                            app_for_bpe.clone(),
-                            generation,
-                            action,
-                            Arc::clone(&signal_for_bpe),
-                        );
-                    }
-                    Ok(())
-                }));
-            let mut bpe_token = 0i64;
-            let _ = unsafe { env5.add_BrowserProcessExited(&bpe_handler, &mut bpe_token) };
+        let app_for_bpe = app;
+        let bpe_handler = BrowserProcessExitedEventHandler::create(Box::new(move |_env, args| {
+            let (exit_kind, browser_pid) = extract_browser_exit_info(args.as_ref());
+            if exit_kind == COREWEBVIEW2_BROWSER_PROCESS_EXIT_KIND_FAILED {
+                let details = ProcessFailureDetails {
+                    kind: ProcessFailureKind::BrowserProcessExited,
+                    reason_code: None,
+                    exit_code: None,
+                    browser_pid: Some(browser_pid),
+                };
+                eprintln!("{}", format_failure_log(&details));
+                let action = {
+                    let state = app_for_bpe.state::<Arc<WebviewRecoveryState>>();
+                    state.on_browser_process_exited(generation, browser_pid, Instant::now())
+                };
+                dispatch_recovery_action(app_for_bpe.clone(), generation, action);
+            } else {
+                let state = app_for_bpe.state::<Arc<WebviewRecoveryState>>();
+                state.mark_browser_exited(generation);
+            }
+            Ok(())
+        }));
+        let mut bpe_token = 0i64;
+        if let Err(err) = unsafe { env5.add_BrowserProcessExited(&bpe_handler, &mut bpe_token) } {
+            let _ = unsafe { webview.remove_ProcessFailed(pf_token) };
+            return Err(err);
         }
 
-        Ok(())
+        Ok((
+            webview,
+            env5,
+            ComHandlerTokens {
+                process_failed_token: pf_token,
+                browser_process_exited_token: bpe_token,
+            },
+        ))
     }
 
-    fn dispatch_recovery_action(
-        app: AppHandle,
-        generation: u64,
-        action: RecoveryAction,
-        browser_exited_signal: Arc<(Mutex<bool>, Condvar)>,
-    ) {
+    fn dispatch_recovery_action(app: AppHandle, generation: u64, action: RecoveryAction) {
         match action {
             RecoveryAction::LogOnly => {}
             RecoveryAction::ReloadWebview {
@@ -655,10 +942,26 @@ mod windows_impl {
                     "[FS-01] WebView2 reload scheduled ({attempt}/{max_attempts}) for generation={generation}"
                 );
                 std::thread::spawn(move || {
-                    if let Some(window) = app.get_webview_window(MAIN_WINDOW_LABEL) {
-                        if let Err(err) = window.reload() {
-                            eprintln!("[FS-01] WebView2 reload failed: {err}");
-                        }
+                    let can_reload = {
+                        let state = app.state::<Arc<WebviewRecoveryState>>();
+                        state.can_execute_reload(generation)
+                    };
+                    if !can_reload {
+                        return;
+                    }
+                    let reload_err = match app.get_webview_window(MAIN_WINDOW_LABEL) {
+                        Some(window) => window.reload().err().map(|e| e.to_string()),
+                        None => Some(String::from("main window handle missing during reload")),
+                    };
+                    if let Some(err) = reload_err {
+                        eprintln!(
+                            "[FS-01] WebView2 reload failed for generation={generation} ({err}); escalating recovery"
+                        );
+                        let escalated = {
+                            let state = app.state::<Arc<WebviewRecoveryState>>();
+                            state.on_reload_failed(generation, Instant::now())
+                        };
+                        dispatch_recovery_action(app, generation, escalated);
                     }
                 });
             }
@@ -669,8 +972,20 @@ mod windows_impl {
                 eprintln!(
                     "[FS-01] WebView2 main window rebuild scheduled ({attempt}/{max_attempts}) for generation={generation}"
                 );
+                let signal = {
+                    let state = app.state::<Arc<WebviewRecoveryState>>();
+                    state
+                        .browser_exited_signal(generation)
+                        .unwrap_or_else(new_browser_exited_signal)
+                };
                 std::thread::spawn(move || {
-                    rebuild_main_window(app, generation, browser_exited_signal);
+                    run_recovery_workflow(
+                        app,
+                        RecoveryStep::Rebuild {
+                            generation,
+                            browser_exited_signal: signal,
+                        },
+                    );
                 });
             }
             RecoveryAction::PromptUserAfterExhaustion {
@@ -679,7 +994,14 @@ mod windows_impl {
                 reason_code,
             } => {
                 std::thread::spawn(move || {
-                    show_exhausted_dialog(app, attempts, exit_code, reason_code);
+                    run_recovery_workflow(
+                        app,
+                        RecoveryStep::Prompt {
+                            attempts,
+                            exit_code,
+                            reason_code,
+                        },
+                    );
                 });
             }
         }
@@ -703,11 +1025,19 @@ mod windows_impl {
             .map_err(|e| e.to_string())
     }
 
-    fn rebuild_main_window(
-        app: AppHandle,
+    fn is_shutting_down(app: &AppHandle) -> bool {
+        app.state::<Arc<WebviewRecoveryState>>().is_shutting_down()
+    }
+
+    fn try_rebuild_main_window_once(
+        app: &AppHandle,
         generation: u64,
-        browser_exited_signal: Arc<(Mutex<bool>, Condvar)>,
-    ) {
+        browser_exited_signal: &BrowserExitedSignal,
+    ) -> Result<(), Option<RecoveryStep>> {
+        if is_shutting_down(app) {
+            return Err(None);
+        }
+
         let snapshot = app
             .get_webview_window(MAIN_WINDOW_LABEL)
             .map(|win| capture_snapshot(&win))
@@ -721,53 +1051,85 @@ mod windows_impl {
         while app.get_webview_window(MAIN_WINDOW_LABEL).is_some()
             && Instant::now() < wait_deadline
         {
+            if is_shutting_down(app) {
+                return Err(None);
+            }
             std::thread::sleep(DESTROY_POLL_INTERVAL);
         }
 
-        wait_for_browser_exited(&browser_exited_signal, BROWSER_EXIT_WAIT_TIMEOUT);
+        wait_for_browser_exited(browser_exited_signal, BROWSER_EXIT_WAIT_TIMEOUT);
+        unregister_retired_generations(app, generation);
 
-        let build_result = match build_replacement_window(&app) {
+        if is_shutting_down(app) {
+            return Err(None);
+        }
+
+        let build_result = match build_replacement_window(app) {
             Ok(window) => Ok(window),
             Err(first_err) => {
+                if is_shutting_down(app) {
+                    return Err(None);
+                }
                 eprintln!(
                     "[FS-01] WebView2 rebuild attempt 1 failed ({first_err}); retrying once"
                 );
                 std::thread::sleep(REBUILD_RETRY_DELAY);
-                build_replacement_window(&app)
+                if is_shutting_down(app) {
+                    return Err(None);
+                }
+                build_replacement_window(app)
             }
         };
 
         match build_result {
             Ok(new_window) => {
-                install(&app, &new_window);
+                if is_shutting_down(app) {
+                    let _ = new_window.destroy();
+                    return Err(None);
+                }
+                install(app, &new_window);
+                if is_shutting_down(app) {
+                    let _ = new_window.destroy();
+                    return Err(None);
+                }
                 apply_snapshot(&new_window, &snapshot);
+                Ok(())
             }
             Err(err) => {
+                if is_shutting_down(app) {
+                    return Err(None);
+                }
                 eprintln!("[FS-01] WebView2 window rebuild failed: {err}");
                 let fallback = {
                     let state = app.state::<Arc<WebviewRecoveryState>>();
                     state.on_recovery_failed(generation)
                 };
-                if let RecoveryAction::PromptUserAfterExhaustion {
-                    attempts,
-                    exit_code,
-                    reason_code,
-                } = fallback
-                {
-                    show_exhausted_dialog(app, attempts, exit_code, reason_code);
+                match fallback {
+                    RecoveryAction::PromptUserAfterExhaustion {
+                        attempts,
+                        exit_code,
+                        reason_code,
+                    } => Err(Some(RecoveryStep::Prompt {
+                        attempts,
+                        exit_code,
+                        reason_code,
+                    })),
+                    _ => Err(None),
                 }
             }
         }
     }
 
-    fn show_exhausted_dialog(
-        app: AppHandle,
+    fn prompt_user_exhausted_once(
+        app: &AppHandle,
         attempts: usize,
         exit_code: Option<i32>,
         reason_code: Option<i32>,
-    ) {
-        let retry = app
-            .dialog()
+    ) -> bool {
+        if is_shutting_down(app) {
+            return false;
+        }
+        app.dialog()
             .message(format_exhausted_dialog(attempts, exit_code, reason_code))
             .title("FS-01 · 视图进程异常退出")
             .kind(MessageDialogKind::Error)
@@ -775,69 +1137,180 @@ mod windows_impl {
                 String::from("重新加载窗口"),
                 String::from("退出程序"),
             ))
-            .blocking_show();
+            .blocking_show()
+    }
 
-        if retry {
-            let next_generation = {
-                let state = app.state::<Arc<WebviewRecoveryState>>();
-                state.on_user_retry();
-                state.current_generation()
-            };
-            let already_exited = Arc::new((Mutex::new(true), Condvar::new()));
-            rebuild_main_window(app, next_generation, already_exited);
-        } else {
-            {
-                let state = app.state::<Arc<WebviewRecoveryState>>();
-                state.finish_exit();
+    fn run_recovery_workflow(app: AppHandle, initial: RecoveryStep) {
+        let mut step = initial;
+        loop {
+            if is_shutting_down(&app) {
+                return;
             }
-            app.exit(1);
+            match step {
+                RecoveryStep::Rebuild {
+                    generation,
+                    browser_exited_signal,
+                } => match try_rebuild_main_window_once(&app, generation, &browser_exited_signal) {
+                    Ok(()) => return,
+                    Err(Some(next_prompt)) => {
+                        step = next_prompt;
+                    }
+                    Err(None) => return,
+                },
+                RecoveryStep::Prompt {
+                    attempts,
+                    exit_code,
+                    reason_code,
+                } => {
+                    let retry = prompt_user_exhausted_once(&app, attempts, exit_code, reason_code);
+                    if is_shutting_down(&app) {
+                        return;
+                    }
+                    if retry {
+                        let retry_target = {
+                            let state = app.state::<Arc<WebviewRecoveryState>>();
+                            state.on_user_retry()
+                        };
+                        let Some((next_generation, signal)) = retry_target else {
+                            return;
+                        };
+                        step = RecoveryStep::Rebuild {
+                            generation: next_generation,
+                            browser_exited_signal: signal,
+                        };
+                    } else {
+                        begin_shutdown(&app);
+                        app.exit(1);
+                        return;
+                    }
+                }
+            }
         }
     }
 
     pub fn install(app: &AppHandle, window: &WebviewWindow) {
-        let generation = {
+        let attach_ticket = {
             let state = app.state::<Arc<WebviewRecoveryState>>();
-            state.register_window()
+            state.begin_window_attach()
         };
-        let browser_exited_signal = Arc::new((Mutex::new(false), Condvar::new()));
+        let Some((generation, _signal)) = attach_ticket else {
+            let _ = window.destroy();
+            return;
+        };
+
         let app_handle = app.clone();
+        let window_for_cb = window.clone();
         if let Err(err) = window.with_webview(move |platform_webview| {
             let controller = platform_webview.controller();
             let environment = platform_webview.environment();
-            if let Err(com_err) = attach_webview2_handlers(
-                app_handle,
+            match attach_webview2_handlers(
+                app_handle.clone(),
                 generation,
                 controller,
                 environment,
-                browser_exited_signal,
             ) {
-                eprintln!("[FS-01] Failed to attach WebView2 recovery handlers: {com_err}");
+                Ok((webview, env5, tokens)) => {
+                    let confirm_res = {
+                        let state = app_handle.state::<Arc<WebviewRecoveryState>>();
+                        state.confirm_handlers_attached(generation, tokens)
+                    };
+                    match confirm_res {
+                        Ok(retired) => {
+                            unregister_com_tokens_on_main_thread(&retired);
+                            MAIN_THREAD_COM_BINDINGS.with(|cell| {
+                                cell.borrow_mut().push(MainThreadComBinding {
+                                    generation,
+                                    webview,
+                                    env5,
+                                });
+                            });
+                        }
+                        Err(rejected_tokens) => {
+                            remove_com_tokens_direct(&webview, &env5, rejected_tokens);
+                            if is_shutting_down(&app_handle) {
+                                let _ = window_for_cb.destroy();
+                            }
+                        }
+                    }
+                }
+                Err(com_err) => {
+                    eprintln!("[FS-01] Failed to attach WebView2 recovery handlers: {com_err}");
+                    let fallback = {
+                        let state = app_handle.state::<Arc<WebviewRecoveryState>>();
+                        state.on_recovery_failed(generation)
+                    };
+                    dispatch_recovery_action(app_handle, generation, fallback);
+                }
             }
         }) {
             eprintln!("[FS-01] Failed to schedule WebView2 recovery install: {err}");
+            let fallback = {
+                let state = app.state::<Arc<WebviewRecoveryState>>();
+                state.on_recovery_failed(generation)
+            };
+            dispatch_recovery_action(app.clone(), generation, fallback);
         }
     }
 
-    pub fn is_preventing_exit(app: &AppHandle) -> bool {
-        app.try_state::<Arc<WebviewRecoveryState>>()
-            .is_some_and(|state| state.is_preventing_exit())
+    pub fn begin_shutdown(app: &AppHandle) {
+        let retired = app
+            .try_state::<Arc<WebviewRecoveryState>>()
+            .map(|state| state.begin_shutdown())
+            .unwrap_or_default();
+        if !retired.is_empty() {
+            let _ = app.run_on_main_thread(move || {
+                unregister_com_tokens_on_main_thread(&retired);
+            });
+        }
     }
 }
 
 #[cfg(windows)]
-pub use windows_impl::{install, is_preventing_exit};
+pub use windows_impl::{begin_shutdown, install};
 
 #[cfg(not(windows))]
 pub fn install(_app: &tauri::AppHandle, _window: &tauri::WebviewWindow) {}
 
 #[cfg(not(windows))]
-pub fn is_preventing_exit(_app: &tauri::AppHandle) -> bool {
-    false
+pub fn begin_shutdown(app: &tauri::AppHandle) {
+    if let Some(state) = app.try_state::<Arc<WebviewRecoveryState>>() {
+        let _ = state.begin_shutdown();
+    }
+}
+
+pub fn is_preventing_exit(app: &tauri::AppHandle) -> bool {
+    app.try_state::<Arc<WebviewRecoveryState>>()
+        .is_some_and(|state| state.is_preventing_exit())
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn dummy_tokens(generation: u64) -> ComHandlerTokens {
+        let base = (generation as i64).saturating_mul(100);
+        ComHandlerTokens {
+            process_failed_token: base + 1,
+            browser_process_exited_token: base + 2,
+        }
+    }
+
+    fn attach_and_confirm(tracker: &mut RecoveryTracker) -> u64 {
+        let (generation, _) = tracker
+            .begin_window_attach()
+            .expect("attach allowed outside shutdown");
+        assert_eq!(
+            tracker.phase(),
+            RecoveryPhase::AttachingHandlers { generation }
+        );
+        assert!(tracker.is_preventing_exit());
+        let _ = tracker
+            .confirm_handlers_attached(generation, dummy_tokens(generation))
+            .expect("confirm handlers attached");
+        assert_eq!(tracker.phase(), RecoveryPhase::Idle);
+        assert!(!tracker.is_preventing_exit());
+        generation
+    }
 
     fn browser_failure(exit_code: Option<i32>, reason_code: Option<i32>) -> ProcessFailureDetails {
         ProcessFailureDetails {
@@ -863,7 +1336,7 @@ mod tests {
         let t0 = Instant::now();
 
         for expected in 1..=3 {
-            let g = tracker.register_window();
+            let g = attach_and_confirm(&mut tracker);
             assert!(!tracker.is_preventing_exit());
             let action = tracker.on_process_failed(
                 g,
@@ -881,7 +1354,7 @@ mod tests {
             assert_eq!(tracker.phase(), RecoveryPhase::Recovering { generation: g });
         }
 
-        let g4 = tracker.register_window();
+        let g4 = attach_and_confirm(&mut tracker);
         let action4 = tracker.on_process_failed(
             g4,
             browser_failure(Some(-1073741819), Some(1)),
@@ -903,7 +1376,7 @@ mod tests {
     fn deduplicates_process_failed_then_browser_process_exited() {
         let mut tracker = RecoveryTracker::default();
         let t0 = Instant::now();
-        let g = tracker.register_window();
+        let g = attach_and_confirm(&mut tracker);
 
         let first = tracker.on_process_failed(g, browser_failure(Some(-1073741819), Some(1)), t0);
         assert_eq!(
@@ -930,7 +1403,7 @@ mod tests {
     fn deduplicates_browser_process_exited_then_process_failed() {
         let mut tracker = RecoveryTracker::default();
         let t0 = Instant::now();
-        let g = tracker.register_window();
+        let g = attach_and_confirm(&mut tracker);
 
         let first = tracker.on_browser_process_exited(g, 42468, t0);
         assert_eq!(
@@ -957,8 +1430,8 @@ mod tests {
     fn stale_generation_events_are_ignored() {
         let mut tracker = RecoveryTracker::default();
         let t0 = Instant::now();
-        let g1 = tracker.register_window();
-        let g2 = tracker.register_window();
+        let g1 = attach_and_confirm(&mut tracker);
+        let g2 = attach_and_confirm(&mut tracker);
         assert_ne!(g1, g2);
 
         assert_eq!(
@@ -970,6 +1443,8 @@ mod tests {
             RecoveryAction::LogOnly
         );
         assert_eq!(tracker.on_recovery_failed(g1), RecoveryAction::LogOnly);
+        assert!(!tracker.can_execute_reload(g1));
+        assert!(tracker.can_execute_reload(g2));
         assert!(!tracker.is_preventing_exit());
     }
 
@@ -979,7 +1454,7 @@ mod tests {
         let t0 = Instant::now();
 
         for idx in 0..3 {
-            let g = tracker.register_window();
+            let g = attach_and_confirm(&mut tracker);
             let action = tracker.on_process_failed(
                 g,
                 browser_failure(Some(-1073741819), None),
@@ -988,7 +1463,7 @@ mod tests {
             assert!(matches!(action, RecoveryAction::RebuildWindow { .. }));
         }
 
-        let g4 = tracker.register_window();
+        let g4 = attach_and_confirm(&mut tracker);
         let expired = tracker.on_process_failed(
             g4,
             browser_failure(Some(-1073741819), None),
@@ -1007,7 +1482,7 @@ mod tests {
     fn render_and_frame_render_failures_reload_up_to_cap_then_prompt() {
         let mut tracker = RecoveryTracker::default();
         let t0 = Instant::now();
-        let g = tracker.register_window();
+        let g = attach_and_confirm(&mut tracker);
 
         assert_eq!(
             tracker.on_process_failed(
@@ -1060,10 +1535,10 @@ mod tests {
     }
 
     #[test]
-    fn gpu_unresponsive_and_other_failures_are_log_only() {
+    fn gpu_single_unresponsive_and_other_failures_are_log_only() {
         let mut tracker = RecoveryTracker::default();
         let t0 = Instant::now();
-        let g = tracker.register_window();
+        let g = attach_and_confirm(&mut tracker);
 
         for kind in [
             ProcessFailureKind::GpuProcessExited,
@@ -1091,7 +1566,7 @@ mod tests {
         let t0 = Instant::now();
 
         for idx in 0..4 {
-            let g = tracker.register_window();
+            let g = attach_and_confirm(&mut tracker);
             let _ = tracker.on_process_failed(
                 g,
                 browser_failure(Some(-1073741819), Some(1)),
@@ -1101,11 +1576,11 @@ mod tests {
         assert_eq!(tracker.phase(), RecoveryPhase::PromptingUser);
         assert!(tracker.is_preventing_exit());
 
-        tracker.on_user_retry();
+        assert!(tracker.on_user_retry().is_some());
         assert!(matches!(tracker.phase(), RecoveryPhase::Recovering { .. }));
         assert!(tracker.is_preventing_exit());
 
-        let g_fresh = tracker.register_window();
+        let g_fresh = attach_and_confirm(&mut tracker);
         assert!(!tracker.is_preventing_exit());
         assert_eq!(
             tracker.on_process_failed(
@@ -1120,7 +1595,8 @@ mod tests {
         );
 
         tracker.finish_exit();
-        assert_eq!(tracker.phase(), RecoveryPhase::Idle);
+        assert_eq!(tracker.phase(), RecoveryPhase::ShuttingDown);
+        assert!(tracker.is_shutting_down());
         assert!(!tracker.is_preventing_exit());
     }
 
@@ -1128,7 +1604,7 @@ mod tests {
     fn recovery_failure_transitions_to_prompting_user_without_wedging() {
         let mut tracker = RecoveryTracker::default();
         let t0 = Instant::now();
-        let g = tracker.register_window();
+        let g = attach_and_confirm(&mut tracker);
 
         let _ = tracker.on_process_failed(g, browser_failure(Some(-1073741819), Some(5)), t0);
         assert_eq!(tracker.phase(), RecoveryPhase::Recovering { generation: g });
@@ -1147,28 +1623,28 @@ mod tests {
     }
 
     #[test]
-    fn exhaustion_via_browser_process_exited_preserves_prior_diagnostics_until_retry() {
+    fn exhaustion_via_browser_process_exited_preserves_diagnostics_until_rebuild_succeeds() {
         let mut tracker = RecoveryTracker::default();
         let t0 = Instant::now();
 
-        let g1 = tracker.register_window();
+        let g1 = attach_and_confirm(&mut tracker);
         let _ = tracker.on_process_failed(g1, browser_failure(Some(-1073741819), Some(1)), t0);
 
-        let g2 = tracker.register_window();
+        let g2 = attach_and_confirm(&mut tracker);
         let _ = tracker.on_process_failed(
             g2,
             browser_failure(Some(-1073741819), Some(2)),
             t0 + Duration::from_secs(1),
         );
 
-        let g3 = tracker.register_window();
+        let g3 = attach_and_confirm(&mut tracker);
         let _ = tracker.on_process_failed(
             g3,
             browser_failure(Some(-1073741795), Some(3)),
             t0 + Duration::from_secs(2),
         );
 
-        let g4 = tracker.register_window();
+        let g4 = attach_and_confirm(&mut tracker);
         let exhausted = tracker.on_browser_process_exited(g4, 51234, t0 + Duration::from_secs(3));
         assert_eq!(
             exhausted,
@@ -1183,11 +1659,17 @@ mod tests {
         assert_eq!(recorded.exit_code, Some(-1073741795));
         assert_eq!(recorded.reason_code, Some(3));
 
-        tracker.on_user_retry();
-        assert!(tracker.last_browser_failure().is_none());
+        assert!(tracker.on_user_retry().is_some());
+        assert_eq!(
+            tracker.last_browser_failure().and_then(|d| d.exit_code),
+            Some(-1073741795)
+        );
 
         for idx in 0..3 {
-            let g = tracker.register_window();
+            let g = attach_and_confirm(&mut tracker);
+            if idx == 0 {
+                assert!(tracker.last_browser_failure().is_none());
+            }
             let action = tracker.on_browser_process_exited(
                 g,
                 60000 + idx as u32,
@@ -1195,7 +1677,7 @@ mod tests {
             );
             assert!(matches!(action, RecoveryAction::RebuildWindow { .. }));
         }
-        let g_fresh_exhaust = tracker.register_window();
+        let g_fresh_exhaust = attach_and_confirm(&mut tracker);
         let fresh_exhausted = tracker.on_browser_process_exited(
             g_fresh_exhaust,
             60003,
@@ -1232,5 +1714,149 @@ mod tests {
         assert!(dialog.contains("msedgewebview2.exe"));
         assert!(dialog.contains("Application detection level"));
         assert!(dialog.contains("None"));
+    }
+
+    #[test]
+    fn commit3_lifecycle_debounces_render_bursts_recovers_consecutive_unresponsive_and_preserves_retry_diagnostics() {
+        let mut tracker = RecoveryTracker::default();
+        let t0 = Instant::now();
+        let g = attach_and_confirm(&mut tracker);
+
+        let first_burst = tracker.on_process_failed(
+            g,
+            render_failure(ProcessFailureKind::RenderProcessExited),
+            t0,
+        );
+        assert!(matches!(first_burst, RecoveryAction::ReloadWebview { attempt: 1, .. }));
+        let sub_100ms_dup = tracker.on_process_failed(
+            g,
+            render_failure(ProcessFailureKind::FrameRenderProcessExited),
+            t0 + Duration::from_millis(40),
+        );
+        assert_eq!(sub_100ms_dup, RecoveryAction::LogOnly);
+
+        let hang_details = ProcessFailureDetails {
+            kind: ProcessFailureKind::Unresponsive,
+            reason_code: None,
+            exit_code: None,
+            browser_pid: None,
+        };
+        assert_eq!(
+            tracker.on_process_failed(g, hang_details.clone(), t0 + Duration::from_secs(2)),
+            RecoveryAction::LogOnly
+        );
+        assert!(matches!(
+            tracker.on_process_failed(g, hang_details, t0 + Duration::from_secs(4)),
+            RecoveryAction::ReloadWebview { .. }
+        ));
+
+        let mut diag_tracker = RecoveryTracker::default();
+        for idx in 0..4 {
+            let gen_i = attach_and_confirm(&mut diag_tracker);
+            let _ = diag_tracker.on_process_failed(
+                gen_i,
+                browser_failure(Some(-1073741819), Some(7)),
+                t0 + Duration::from_secs(10 + idx),
+            );
+        }
+        assert!(diag_tracker.on_user_retry().is_some());
+        let retry_gen = diag_tracker.current_generation();
+        assert_eq!(
+            diag_tracker.on_recovery_failed(retry_gen),
+            RecoveryAction::PromptUserAfterExhaustion {
+                attempts: 1,
+                exit_code: Some(-1073741819),
+                reason_code: Some(7),
+            }
+        );
+    }
+
+    #[test]
+    fn attaching_handlers_shutdown_reload_escalation_and_com_tokens_are_enforced() {
+        let mut tracker = RecoveryTracker::default();
+        let t0 = Instant::now();
+
+        let (g1, sig1) = tracker.begin_window_attach().expect("g1 attach");
+        assert_eq!(g1, 1);
+        assert_eq!(
+            tracker.phase(),
+            RecoveryPhase::AttachingHandlers { generation: 1 }
+        );
+        assert!(tracker.is_preventing_exit());
+        assert!(!is_browser_exited_signaled(&sig1));
+
+        let attach_fail = tracker.on_recovery_failed(g1);
+        assert_eq!(
+            attach_fail,
+            RecoveryAction::PromptUserAfterExhaustion {
+                attempts: 1,
+                exit_code: None,
+                reason_code: None,
+            }
+        );
+        assert_eq!(tracker.phase(), RecoveryPhase::PromptingUser);
+
+        let (_, retry_sig1) = tracker.on_user_retry().expect("retry g1");
+        assert!(!is_browser_exited_signaled(&retry_sig1));
+        tracker.mark_browser_exited(g1);
+        assert!(is_browser_exited_signaled(&retry_sig1));
+
+        let (g2, sig2) = tracker.begin_window_attach().expect("g2 attach");
+        let tokens2 = dummy_tokens(g2);
+        assert_eq!(
+            tracker.confirm_handlers_attached(g2, tokens2),
+            Ok(Vec::new())
+        );
+        assert_eq!(tracker.active_com_tokens(g2), Some(tokens2));
+
+        for step in 0..4 {
+            let _ = tracker.on_process_failed(
+                g2,
+                render_failure(ProcessFailureKind::RenderProcessExited),
+                t0 + Duration::from_secs(step),
+            );
+        }
+        assert_eq!(tracker.phase(), RecoveryPhase::PromptingUser);
+        let (retry_gen, render_retry_sig) = tracker.on_user_retry().expect("retry after render exhaustion");
+        assert_eq!(retry_gen, g2);
+        assert!(Arc::ptr_eq(&sig2, &render_retry_sig));
+        assert!(!is_browser_exited_signaled(&render_retry_sig));
+
+        let (g3, sig3) = tracker.begin_window_attach().expect("g3 attach");
+        let tokens3 = dummy_tokens(g3);
+        let retired = tracker
+            .confirm_handlers_attached(g3, tokens3)
+            .expect("confirm g3");
+        assert_eq!(retired, vec![(g2, tokens2)]);
+        assert_eq!(tracker.active_com_tokens(g2), None);
+        assert_eq!(tracker.active_com_tokens(g3), Some(tokens3));
+
+        assert!(tracker.can_execute_reload(g3));
+        assert_eq!(
+            tracker.on_reload_failed(g3, t0 + Duration::from_secs(20)),
+            RecoveryAction::RebuildWindow {
+                attempt: 1,
+                max_attempts: 3,
+            }
+        );
+        assert_eq!(tracker.phase(), RecoveryPhase::Recovering { generation: g3 });
+        assert!(!tracker.can_execute_reload(g3));
+
+        let shutdown_retired = tracker.begin_shutdown();
+        assert_eq!(shutdown_retired, vec![(g3, tokens3)]);
+        assert_eq!(tracker.phase(), RecoveryPhase::ShuttingDown);
+        assert!(tracker.is_shutting_down());
+        assert!(!tracker.is_preventing_exit());
+        assert!(is_browser_exited_signaled(&sig3));
+        assert!(tracker.begin_window_attach().is_none());
+        assert!(tracker.on_user_retry().is_none());
+        assert_eq!(
+            tracker.on_process_failed(
+                g3,
+                browser_failure(Some(-1073741819), Some(1)),
+                t0 + Duration::from_secs(25),
+            ),
+            RecoveryAction::LogOnly
+        );
     }
 }

@@ -219,9 +219,12 @@ pub fn run_with_start_time(started_at: Instant) {
             }
         })
         .on_window_event(move |window, event| match event {
-            WindowEvent::CloseRequested { .. } | WindowEvent::Destroyed
-                if window.label() == "main" =>
-            {
+            WindowEvent::CloseRequested { .. } if window.label() == "main" => {
+                webview_recovery::begin_shutdown(window.app_handle());
+                sweep_for_events.cancel_all();
+                episode_for_events.cancel_all();
+            }
+            WindowEvent::Destroyed if window.label() == "main" => {
                 sweep_for_events.cancel_all();
                 episode_for_events.cancel_all();
             }

@@ -13,7 +13,7 @@
     "typecheck": "pnpm -r typecheck && pnpm exec tsc -p tools/bake-sketch-plates/tsconfig.json --noEmit",
     "test": "pnpm -r test",
     "ci:docs": "node tools/verify-docs-and-versions.mjs",
-    "ci:rust": "cargo clippy --workspace --all-targets --locked -- -D warnings && cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings && cargo test --workspace --locked",
+    "ci:rust": "cargo clippy --workspace --all-targets --locked -- -D warnings && cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --features desktop-smoke --locked -- -D warnings && cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings && cargo test --workspace --locked && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --features desktop-smoke --locked && cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked",
     "ci:parity": "cargo run --release --locked -p fs01-parity-cli -- verify-l1-truth && cargo run --release --locked -p fs01-parity-cli -- verify-l2-consistency && cargo run --release --locked -p fs01-parity-cli -- verify-l3-canonical && cargo run --release --locked -p fs01-parity-cli -- verify-sweep",
     "ci:wasm": "bash crates/fs01-wasm/build.sh build",
     "ci:wasm:browser": "node tools/test-wasm-browser.mjs --require-chrome",

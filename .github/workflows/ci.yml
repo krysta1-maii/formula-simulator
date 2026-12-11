@@ -42,13 +42,25 @@ jobs:
         uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262
         with:
           persist-credentials: false
+      - name: Install Linux Tauri system libraries
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            libwebkit2gtk-4.1-dev \
+            libgtk-3-dev \
+            libsoup-3.0-dev \
+            librsvg2-dev \
+            libayatana-appindicator3-dev \
+            pkg-config
       - name: Set up Rust toolchain, cache & wasm-bindgen-cli
         uses: ./.github/actions/setup-rust-tools
         with:
           install-wasm-bindgen: 'true'
           install-tauri-cli: 'false'
           rust-cache-key: toolchain
-          rust-cache-workspaces: '.'
+          rust-cache-workspaces: |
+            . -> target
+            apps/desktop/src-tauri -> target
       - name: Set up Node.js and pnpm dependencies
         uses: ./.github/actions/setup-node-pnpm
       - name: Run Rust workspace clippy, tests, L1/L2/L3 + sweep parity & WASM gate
@@ -153,12 +165,13 @@ jobs:
         run: |
           bash crates/fs01-wasm/build.sh build
           pnpm -r build
-      - name: Run Tauri desktop Rust clippy & unit tests (production & desktop-smoke)
+      - name: Run Tauri desktop Rust clippy & unit tests on Windows (production & desktop-smoke)
+        if: matrix.platform == 'windows'
         run: |
-          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
           cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --features desktop-smoke --locked -- -D warnings
-          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
+          cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
           cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --features desktop-smoke --locked
+          cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
       - name: Build single-arch native installer (${{ matrix.bundle }})
         working-directory: apps/desktop
         run: cargo tauri build --config '{"build":{"beforeBuildCommand":""}}' --bundles "${{ matrix.bundle }}" -- --locked
@@ -178,3 +191,6 @@ jobs:
             exit 1
           fi
           node tools/verify-r5-desktop.mjs --skip-web-build --skip-rust-tests --deb "${debs[0]}" --runs 10
+      - name: Run single-round Windows WebView2 desktop-smoke gate
+        if: matrix.platform == 'windows'
+        run: node tools/verify-r5-desktop.mjs --windows-smoke --skip-web-build --skip-rust-tests --runs 1

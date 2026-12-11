@@ -1561,7 +1561,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
       const errors: string[] = [];
       const parsed = JSON.parse(tauriConfText) as {
         bundle?: { targets?: unknown };
-        app?: { security?: { csp?: unknown } };
+        app?: { security?: { csp?: unknown; dangerousDisableAssetCspModification?: unknown } };
       };
       const targets = parsed.bundle?.targets;
       if (
@@ -1584,6 +1584,63 @@ describe('Stage 3 permanent architecture regression locks', () => {
         errors.push(
           `apps/desktop/src-tauri/tauri.conf.json: app.security.csp must retain child-src 'self' blob: for Three.js KTX2Loader`,
         );
+      }
+      const disableAssetCspMod = parsed.app?.security?.dangerousDisableAssetCspModification;
+      if (!Array.isArray(disableAssetCspMod) || !disableAssetCspMod.includes('style-src')) {
+        errors.push(
+          `apps/desktop/src-tauri/tauri.conf.json: app.security.dangerousDisableAssetCspModification must include "style-src"`,
+        );
+      }
+      return errors;
+    };
+
+    const auditDesktopRustCiAndLints = (
+      desktopCargoToml: string,
+      rootPkgText: string,
+      ciYmlText: string,
+    ): string[] => {
+      const errors: string[] = [];
+      if (!/^\s*rust_2018_idioms\s*=/m.test(desktopCargoToml)) {
+        errors.push('apps/desktop/src-tauri/Cargo.toml: [lints.rust] missing rust_2018_idioms');
+      }
+      if (!/^\s*unused_qualifications\s*=\s*"warn"/m.test(desktopCargoToml)) {
+        errors.push('apps/desktop/src-tauri/Cargo.toml: [lints.rust] missing unused_qualifications = "warn"');
+      }
+      if (!/\[lints\.clippy\][\s\S]*?^\s*all\s*=\s*"warn"/m.test(desktopCargoToml)) {
+        errors.push('apps/desktop/src-tauri/Cargo.toml: [lints.clippy] missing all = "warn"');
+      }
+      const pkg = JSON.parse(rootPkgText) as { scripts?: Record<string, string> };
+      const ciRust = pkg.scripts?.['ci:rust'] ?? '';
+      if (
+        !/cargo\s+clippy\s+--manifest-path\s+apps\/desktop\/src-tauri\/Cargo\.toml\s+--all-targets\s+--locked\s+--\s+-D\s+warnings/.test(
+          ciRust,
+        )
+      ) {
+        errors.push('package.json#scripts.ci:rust missing src-tauri default-feature clippy -D warnings');
+      }
+      if (
+        !/cargo\s+clippy\s+--manifest-path\s+apps\/desktop\/src-tauri\/Cargo\.toml\s+--all-targets\s+--features\s+desktop-smoke\s+--locked\s+--\s+-D\s+warnings/.test(
+          ciRust,
+        )
+      ) {
+        errors.push('package.json#scripts.ci:rust missing src-tauri clippy --features desktop-smoke -D warnings');
+      }
+      if (
+        !/cargo\s+test\s+--manifest-path\s+apps\/desktop\/src-tauri\/Cargo\.toml\s+--locked(?!\s+--features)/.test(
+          ciRust,
+        )
+      ) {
+        errors.push('package.json#scripts.ci:rust missing src-tauri default-feature cargo test --locked');
+      }
+      if (
+        !/cargo\s+test\s+--manifest-path\s+apps\/desktop\/src-tauri\/Cargo\.toml\s+--features\s+desktop-smoke\s+--locked/.test(
+          ciRust,
+        )
+      ) {
+        errors.push('package.json#scripts.ci:rust missing src-tauri --features desktop-smoke cargo test --locked');
+      }
+      if (!/if:\s*matrix\.platform\s*==\s*'windows'[\s\S]{0,200}(?:--windows-smoke|desktop-smoke)/.test(ciYmlText)) {
+        errors.push('.github/workflows/ci.yml missing windows-latest single-round desktop-smoke execution step');
       }
       return errors;
     };
@@ -1617,6 +1674,13 @@ describe('Stage 3 permanent architecture regression locks', () => {
 
     const tauriConfJson = readRepoText('apps/desktop/src-tauri/tauri.conf.json');
     expect(auditTauriDesktopConfig(tauriConfJson)).toEqual([]);
+    expect(
+      auditDesktopRustCiAndLints(
+        readRepoText('apps/desktop/src-tauri/Cargo.toml'),
+        readRepoText('package.json'),
+        readRepoText('.github/workflows/ci.yml'),
+      ),
+    ).toEqual([]);
 
     const workerRegressed = new Map([
       [
@@ -1740,6 +1804,13 @@ describe('Stage 3 permanent architecture regression locks', () => {
     const strippedWorkerCspConf = tauriConfJson.replace(" worker-src 'self' blob:;", '');
     expect(
       auditTauriDesktopConfig(strippedWorkerCspConf).some((e) => e.includes("worker-src 'self' blob:")),
+    ).toBe(true);
+
+    const strippedStyleSrcDisableConf = tauriConfJson.replace('["style-src"]', '[]');
+    expect(
+      auditTauriDesktopConfig(strippedStyleSrcDisableConf).some((e) =>
+        e.includes('dangerousDisableAssetCspModification'),
+      ),
     ).toBe(true);
 
     const macosTargetConf = tauriConfJson.replace('["deb", "nsis"]', '["deb", "nsis", "dmg"]');
