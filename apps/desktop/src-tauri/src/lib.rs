@@ -6,14 +6,15 @@ pub mod webview_recovery;
 
 #[cfg(feature = "desktop-smoke")]
 use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::webview::PageLoadEvent;
 #[cfg(feature = "desktop-smoke")]
-use tauri::{App, AppHandle, WebviewWindowBuilder};
-use tauri::{Manager, RunEvent, State, WindowEvent};
+use tauri::{App, WebviewWindowBuilder};
+use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 
 use crate::episode_host::EpisodeHostState;
 #[cfg(feature = "desktop-smoke")]
@@ -24,6 +25,49 @@ use crate::webview_recovery::WebviewRecoveryState;
 pub struct ProcessMetrics {
     pub started_at: Instant,
     pub milestones: Mutex<MilestoneRecord>,
+}
+
+#[derive(Default)]
+pub struct StartupWindowReveal {
+    revealed: AtomicBool,
+}
+
+impl StartupWindowReveal {
+    pub fn try_claim(&self, shutting_down: bool) -> bool {
+        if shutting_down {
+            return false;
+        }
+        self.revealed
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .is_ok()
+    }
+}
+
+fn reveal_main_window_once(app: &AppHandle) {
+    let shutting_down = app
+        .try_state::<Arc<WebviewRecoveryState>>()
+        .is_some_and(|state| state.is_shutting_down());
+    let claimed = app
+        .try_state::<Arc<StartupWindowReveal>>()
+        .is_some_and(|reveal| reveal.try_claim(shutting_down));
+    if !claimed {
+        return;
+    }
+    let app_handle = app.clone();
+    let _ = app.run_on_main_thread(move || {
+        let still_shutting_down = app_handle
+            .try_state::<Arc<WebviewRecoveryState>>()
+            .is_some_and(|state| state.is_shutting_down());
+        if still_shutting_down {
+            return;
+        }
+        if let Some(window) = app_handle.get_webview_window("main") {
+            let _ = window.show();
+            let _ = window.set_focus();
+            #[cfg(feature = "desktop-smoke")]
+            smoke_log("startup reveal main window shown");
+        }
+    });
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -223,49 +267,60 @@ fn fs01_host_info() -> DesktopHostInfo {
 
 #[tauri::command]
 fn fs01_report_milestone(
+    app: AppHandle,
     payload: MilestonePayload,
     metrics: State<'_, Arc<ProcessMetrics>>,
 ) -> MilestoneRecord {
     let wall_ms = metrics.started_at.elapsed().as_secs_f64() * 1000.0;
-    let mut guard = metrics.milestones.lock().unwrap_or_else(|e| e.into_inner());
-    match payload.milestone.as_str() {
-        "fs01-shell-ready" => {
-            if guard.spawn_to_shell_ready_ms.is_none() {
-                guard.spawn_to_shell_ready_ms = Some(wall_ms);
+    let should_reveal = matches!(
+        payload.milestone.as_str(),
+        "fs01-shell-ready" | "fs01-app-ready"
+    );
+    let record = {
+        let mut guard = metrics.milestones.lock().unwrap_or_else(|e| e.into_inner());
+        match payload.milestone.as_str() {
+            "fs01-shell-ready" => {
+                if guard.spawn_to_shell_ready_ms.is_none() {
+                    guard.spawn_to_shell_ready_ms = Some(wall_ms);
+                }
+                guard.web_shell_ready_ms = payload.web_elapsed_ms;
             }
-            guard.web_shell_ready_ms = payload.web_elapsed_ms;
-        }
-        "fs01-app-ready" => {
-            if guard.spawn_to_app_ready_ms.is_none() {
-                guard.spawn_to_app_ready_ms = Some(wall_ms);
+            "fs01-app-ready" => {
+                if guard.spawn_to_app_ready_ms.is_none() {
+                    guard.spawn_to_app_ready_ms = Some(wall_ms);
+                }
+                guard.web_app_ready_ms = payload.web_elapsed_ms;
             }
-            guard.web_app_ready_ms = payload.web_elapsed_ms;
+            _ => {}
         }
-        _ => {}
+        if payload.transport.is_some() {
+            guard.transport = payload.transport;
+        }
+        if payload.backend.is_some() {
+            guard.backend = payload.backend;
+        }
+        if let Some(deferred) = payload.deferred_no_hw_gpu {
+            guard.deferred_no_hw_gpu = deferred;
+        }
+        if std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1")
+            || std::env::var("FS01_HEADLESS_XVFB").as_deref() == Ok("1")
+        {
+            guard.deferred_no_hw_gpu = true;
+        }
+        if payload.gpu_adapter_info.is_some() {
+            guard.gpu_adapter_info = payload.gpu_adapter_info;
+        }
+        #[cfg(feature = "desktop-smoke")]
+        smoke_log(&format!(
+            "milestone {} wall_ms={wall_ms:.1} backend={:?} transport={:?}",
+            payload.milestone, guard.backend, guard.transport
+        ));
+        guard.clone()
+    };
+    if should_reveal {
+        reveal_main_window_once(&app);
     }
-    if payload.transport.is_some() {
-        guard.transport = payload.transport;
-    }
-    if payload.backend.is_some() {
-        guard.backend = payload.backend;
-    }
-    if let Some(deferred) = payload.deferred_no_hw_gpu {
-        guard.deferred_no_hw_gpu = deferred;
-    }
-    if std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1")
-        || std::env::var("FS01_HEADLESS_XVFB").as_deref() == Ok("1")
-    {
-        guard.deferred_no_hw_gpu = true;
-    }
-    if payload.gpu_adapter_info.is_some() {
-        guard.gpu_adapter_info = payload.gpu_adapter_info;
-    }
-    #[cfg(feature = "desktop-smoke")]
-    smoke_log(&format!(
-        "milestone {} wall_ms={wall_ms:.1} backend={:?} transport={:?}",
-        payload.milestone, guard.backend, guard.transport
-    ));
-    guard.clone()
+    record
 }
 
 #[cfg(feature = "desktop-smoke")]
@@ -329,6 +384,7 @@ pub fn run_with_start_time(started_at: Instant) {
     let sweep_state = Arc::new(SweepHostState::default());
     let episode_state = Arc::new(EpisodeHostState::default());
     let recovery_state = Arc::new(WebviewRecoveryState::default());
+    let startup_reveal_state = Arc::new(StartupWindowReveal::default());
     let metrics = Arc::new(ProcessMetrics {
         started_at,
         milestones: Mutex::new(MilestoneRecord::default()),
@@ -344,6 +400,7 @@ pub fn run_with_start_time(started_at: Instant) {
         .manage(sweep_state)
         .manage(episode_state)
         .manage(recovery_state)
+        .manage(startup_reveal_state)
         .manage(metrics)
         .setup(|app| {
             #[cfg(feature = "desktop-smoke")]
@@ -374,6 +431,8 @@ pub fn run_with_start_time(started_at: Instant) {
                 if matches!(payload.event(), PageLoadEvent::Started) {
                     sweep_for_page_load.reset_session();
                     episode_for_page_load.reset_session();
+                } else if matches!(payload.event(), PageLoadEvent::Finished) {
+                    reveal_main_window_once(webview.app_handle());
                 }
             }
         })
@@ -479,5 +538,36 @@ mod tests {
         let already_has = format!("{WRY_DEFAULT_WINDOWS_ARGS} --no-first-run");
         assert_eq!(merge_smoke_browser_args(&already_has), already_has);
         assert_eq!(merge_smoke_browser_args("   "), WRY_DEFAULT_WINDOWS_ARGS);
+    }
+
+    #[test]
+    fn startup_window_reveal_claims_once_and_is_idempotent() {
+        let reveal = StartupWindowReveal::default();
+        assert!(reveal.try_claim(false));
+        assert!(!reveal.try_claim(false));
+        assert!(!reveal.try_claim(false));
+    }
+
+    #[test]
+    fn startup_window_reveal_skips_while_shutting_down() {
+        let reveal = StartupWindowReveal::default();
+        assert!(!reveal.try_claim(true));
+        assert!(!reveal.try_claim(true));
+        assert!(reveal.try_claim(false));
+        assert!(!reveal.try_claim(true));
+    }
+
+    #[test]
+    fn tauri_conf_main_window_starts_hidden_for_clean_reveal() {
+        let conf: serde_json::Value = serde_json::from_str(include_str!("../tauri.conf.json"))
+            .expect("tauri.conf.json must be valid JSON");
+        let main_window = conf["app"]["windows"]
+            .as_array()
+            .expect("tauri.conf.json must define app.windows")
+            .iter()
+            .find(|win| win["label"].as_str() == Some("main"))
+            .expect("tauri.conf.json must define the main window");
+        assert_eq!(main_window["visible"].as_bool(), Some(false));
+        assert_eq!(main_window["backgroundColor"].as_str(), Some("#111214"));
     }
 }
