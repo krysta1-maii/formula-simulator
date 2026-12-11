@@ -8,7 +8,6 @@ import {
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
   createEmptyExcitationFunctions,
-  encodeTelemetrySampleFlags,
   validatePhysicsInput,
   type EpisodeBundleV2,
   type EpisodeProgressChunk,
@@ -17,6 +16,7 @@ import {
   type FeasibilityReportV1,
   type PiecewiseCurveV1,
 } from '@fs01/protocol';
+import { encodeTelemetrySampleFlags } from '../../../packages/protocol/src/telemetry-ring';
 import { createWorkstationStore } from '../src/app/composition/workstation';
 import {
   clampToProductEnvelope,

@@ -50,11 +50,6 @@ export const PLAYBACK_RATES = Object.freeze([
   2,
 ] as const satisfies readonly PlaybackRate[]);
 
-export const PLAYBACK_MODES = Object.freeze([
-  'paused',
-  'playing',
-] as const satisfies readonly PlaybackMode[]);
-
 export interface PlaybackStateV1 {
   mode: PlaybackMode;
   cursorTimeS: number;

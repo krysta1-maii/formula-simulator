@@ -2,29 +2,37 @@ import { describe, expect, it } from 'vitest';
 import {
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  encodeTelemetrySampleFlags,
   type DepartureKind,
   type TelemetryLockWheel,
 } from '@fs01/protocol';
+import { encodeTelemetrySampleFlags } from '../../protocol/src/telemetry-ring';
+import {
+  MultiLaneOscilloscope,
+  OscilloscopeSeries,
+} from '../src/index';
+import {
+  MULTI_LANE_MAX_LANES,
+  MULTI_LANE_MIN_LANES,
+} from '../src/multiLane';
 import {
   DEFAULT_WORKSTATION_LANE_GROUPS,
   GRAVITY_MPS2,
-  MULTI_LANE_MAX_LANES,
-  MULTI_LANE_MIN_LANES,
-  MultiLaneOscilloscope,
   OSCILLOSCOPE_CHANNEL_GROUPS,
   OSCILLOSCOPE_CHANNEL_GROUP_IDS,
   OSCILLOSCOPE_SAMPLE_DT,
-  OscilloscopeSeries,
+  computeDeltaTraceSamples,
+  createEmptySampleView,
+  getCornerForcesGroupId,
+} from '../src/series';
+import {
+  computeCaliperIntervalStats,
+  computeSeriesSummary,
+} from '../src/summary';
+import {
   WAVEFORM_MAX_PRESETS,
   WAVEFORM_MAX_TRACES,
   WaveformRenderer,
-  computeCaliperIntervalStats,
-  computeDeltaTraceSamples,
-  computeSeriesSummary,
-  createEmptySampleView,
-  getCornerForcesGroupId,
-} from '../src/index';
+} from '../src/waveform';
 
 const O6 = TELEMETRY_SAMPLE_V6_OFFSETS;
 

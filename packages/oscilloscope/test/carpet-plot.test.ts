@@ -1,15 +1,15 @@
 import { describe, expect, it, vi } from 'vitest';
 import type { SweepResult } from '@fs01/protocol';
+import { CarpetPlotRenderer } from '../src/index';
 import {
   CARPET_METRIC_CATALOG,
   CARPET_METRIC_IDS,
-  CarpetPlotRenderer,
   buildColormapCssGradient,
   computeContourLevels,
   extractMarchingSquaresContours,
   sweepStatusCodeToCarpetStatus,
   type CarpetCellHover,
-} from '../src/index';
+} from '../src/carpetPlot';
 
 interface MockCarpetGLTracker {
   readonly gl: WebGL2RenderingContext;

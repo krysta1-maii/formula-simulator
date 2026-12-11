@@ -1,11 +1,11 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  FS01_REPLAY_MAGIC_BYTES,
   ProtocolException,
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
   type EpisodeBundleV2,
 } from '@fs01/protocol';
+import { FS01_REPLAY_MAGIC_BYTES } from '../../../packages/protocol/src/messages';
 import {
   makeFeasibilityReport,
   makePhysicsInput,

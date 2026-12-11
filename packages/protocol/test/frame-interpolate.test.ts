@@ -1,15 +1,17 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CORE_FRAME_DISCRETE_OFFSETS,
   CORE_FRAME_OFFSETS,
-  CORE_FRAME_QUAT_OFFSETS,
   CORE_FRAME_WORD_COUNT,
-  FRAME_EXTENSION_ANGLE_DEG_OFFSETS,
   FRAME_EXTENSION_OFFSETS,
   FRAME_EXTENSION_WORD_COUNT,
   FRAME_PAIR_WORD_COUNT,
   evaluateEpisodeFrameAtTime,
 } from '../src';
+import {
+  CORE_FRAME_DISCRETE_OFFSETS,
+  CORE_FRAME_QUAT_OFFSETS,
+  FRAME_EXTENSION_ANGLE_DEG_OFFSETS,
+} from '../src/frame-interpolate';
 
 function axisAngleQuat(ax: number, ay: number, az: number, angleRad: number): [number, number, number, number] {
   const len = Math.hypot(ax, ay, az);

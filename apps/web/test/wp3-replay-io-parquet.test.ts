@@ -3,14 +3,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CAMERA_ANCHOR_SPECS,
   CORE_FRAME_OFFSETS,
-  EPISODE_REPLAY_MAX_SAMPLES,
   FRAME_PAIR_WORD_COUNT,
   FS01_REPLAY_CONTRACT_ID,
   FS01_REPLAY_FORMAT_MAJOR,
   FS01_REPLAY_FORMAT_MINOR,
-  FS01_REPLAY_MAGIC_BYTES,
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
-  GZIP_MAGIC_BYTES,
   ProtocolException,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
@@ -19,7 +16,6 @@ import {
   createDefaultPhysicsInputV1,
   createEmptyExcitationFunctions,
   detectReplayContainerFormat,
-  encodeEpisodeBundle,
   encodeReplayContainer,
   validateEpisodeExportReplayRequest,
   type CameraAnchorId,
@@ -31,6 +27,12 @@ import {
   type StaticFeatures,
   type StepHz,
 } from '@fs01/protocol';
+import { encodeEpisodeBundle } from '../../../packages/protocol/src/episode-bundle';
+import {
+  EPISODE_REPLAY_MAX_SAMPLES,
+  FS01_REPLAY_MAGIC_BYTES,
+  GZIP_MAGIC_BYTES,
+} from '../../../packages/protocol/src/messages';
 import { makeStaticFeatures } from '../../../packages/protocol/test/fixtures';
 import type { RendererEngine } from '@fs01/renderer';
 import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';

@@ -11,7 +11,6 @@ import {
   compileTrackGeometrySnapshot,
   createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
-  createLinearPiecewiseCurve,
   type CameraAnchorId,
   type CameraPoseSnapshotV1,
   type CameraPoseV1,
@@ -22,6 +21,7 @@ import {
   type FeasibilityReportV1,
   type PhysicsInputV1,
 } from '@fs01/protocol';
+import { createLinearPiecewiseCurve } from '../../../packages/protocol/src/excitation';
 import {
   EPISODE_BYTES_PER_SAMPLE,
   EPISODE_CACHE_MAX_BYTES,

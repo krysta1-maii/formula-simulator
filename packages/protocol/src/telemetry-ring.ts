@@ -1,6 +1,5 @@
 import {
   DEPARTURE_CODE_TO_KIND,
-  DEPARTURE_KIND_TO_CODE,
   type DepartureKind,
 } from './departure';
 
@@ -36,7 +35,7 @@ export function encodeTelemetrySampleFlags(options: {
     if (code > 0) mask |= code << TELEMETRY_SAMPLE_FLAGS.LOCK_WHEEL_SHIFT;
   }
   if (options.departureKind && options.departureKind !== 'none') {
-    const code = DEPARTURE_KIND_TO_CODE[options.departureKind];
+    const code = DEPARTURE_CODE_TO_KIND.indexOf(options.departureKind);
     if (code > 0) mask |= code << TELEMETRY_SAMPLE_FLAGS.DEPARTURE_SHIFT;
   }
   return mask;

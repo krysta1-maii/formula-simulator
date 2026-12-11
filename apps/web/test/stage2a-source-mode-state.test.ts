@@ -16,7 +16,6 @@ import {
   compressDeterministicGzip,
   createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
-  encodeEpisodeBundle,
   encodeReplayContainer,
   type CameraAnchorId,
   type EpisodeBundleV2,
@@ -29,6 +28,7 @@ import {
   type ReplayExportResult,
   type StaticFeatures,
 } from '@fs01/protocol';
+import { encodeEpisodeBundle } from '../../../packages/protocol/src/episode-bundle';
 import type { RendererEngine } from '@fs01/renderer';
 import { makeStaticFeatures } from '../../../packages/protocol/test/fixtures';
 import { createWorkstationStore } from '../src/app/composition/workstation';

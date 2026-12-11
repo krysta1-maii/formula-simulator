@@ -1,18 +1,22 @@
 import { readFileSync } from 'node:fs';
 import { describe, expect, it } from 'vitest';
 import {
-  FS01_REPLAY_MAGIC_BYTES,
-  GZIP_MAGIC_BYTES,
   PROTOCOL_VERSION,
   compressDeterministicGzip,
   createEmptyExcitationFunctions,
   decompressGzipBounded,
   detectReplayContainerFormat,
   validateFeasibilityReport,
-  validateReplayExportResult,
   validateSelfTestReport,
-  validateStaticFeatures,
 } from '@fs01/protocol';
+import {
+  FS01_REPLAY_MAGIC_BYTES,
+  GZIP_MAGIC_BYTES,
+} from '../../../packages/protocol/src/messages';
+import {
+  validateReplayExportResult,
+  validateStaticFeatures,
+} from '../../../packages/protocol/src/validation';
 import { makePhysicsInput } from '../../../packages/protocol/test/fixtures';
 import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import { instantiateWasmBindings } from '../src/runtime/wasm/adapter';

@@ -2,19 +2,21 @@ import { describe, expect, it } from 'vitest';
 import {
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  encodeTelemetrySampleFlags,
   type DepartureKind,
   type TelemetryLockWheel,
 } from '@fs01/protocol';
+import { encodeTelemetrySampleFlags } from '../../protocol/src/telemetry-ring';
+import { OscilloscopeSeries } from '../src/index';
 import {
   MAX_KEYPOINT_ANCHORS,
-  OSCILLOSCOPE_CHANNEL_GROUPS,
-  OSCILLOSCOPE_SAMPLE_DT,
-  OscilloscopeSeries,
   analyzeStepResponse,
   detectKeypointsAndBands,
   formatDepartureReason,
-} from '../src/index';
+} from '../src/keypoints';
+import {
+  OSCILLOSCOPE_CHANNEL_GROUPS,
+  OSCILLOSCOPE_SAMPLE_DT,
+} from '../src/series';
 
 const O = TELEMETRY_SAMPLE_V6_OFFSETS;
 

@@ -11,12 +11,14 @@ import {
   decodeReplayContainerBytes,
   evaluateEpisodeFrameAtTime,
   validateFeasibilityReport,
-  validateReplayExportResult,
   validateSelfTestReport,
-  validateStaticFeatures,
   type EpisodeProgressChunk,
   type EpisodeSolveRequest,
 } from '@fs01/protocol';
+import {
+  validateReplayExportResult,
+  validateStaticFeatures,
+} from '../../../packages/protocol/src/validation';
 import { makePhysicsInput } from '../../../packages/protocol/test/fixtures';
 import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import {

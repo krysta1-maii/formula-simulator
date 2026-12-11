@@ -1,16 +1,12 @@
-import { FS01_APP_VERSION } from '@fs01/protocol';
-
-export const OSCILLOSCOPE_PACKAGE_VERSION = FS01_APP_VERSION;
-
-export * from './perf';
-export * from './canvasViewport';
-export * from './webglContextFallback';
-export * from './series';
-export * from './summary';
-export * from './waveform';
-export * from './multiLane';
-export * from './keypoints';
-export * from './frictionCircles';
-export * from './ggDiagram';
-export * from './carpetPlot';
-export * from './palette';
+export { OscilloscopeSeries, type ChannelCursorReadout } from './series';
+export type { CaliperIntervalStats } from './summary';
+export type { TimeViewportState } from './waveform';
+export { MultiLaneOscilloscope } from './multiLane';
+export { FrictionCirclesRenderer } from './frictionCircles';
+export { GgDiagramRenderer, type GgDiagramSnapshot } from './ggDiagram';
+export { CarpetPlotRenderer } from './carpetPlot';
+export {
+  OSCILLOSCOPE_PALETTE,
+  PRESET_OVERLAY_PALETTE,
+  type OscilloscopePalette,
+} from './palette';

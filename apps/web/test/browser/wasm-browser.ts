@@ -9,12 +9,12 @@ import {
   decodeReplayContainerBytes,
   readReplayHeaderMeta,
   validateFeasibilityReport,
-  validateReplayExportResult,
   validateSelfTestReport,
   type EpisodeSolveRequest,
   type PhysicsInputV1,
   type ReplayExportResult,
 } from '@fs01/protocol';
+import { validateReplayExportResult } from '../../../../packages/protocol/src/validation';
 import { makePhysicsInput } from '../../../../packages/protocol/test/fixtures';
 import {
   getProductionBindings,

@@ -10,23 +10,27 @@ import {
   FRAME_EXTENSION_WORD_COUNT,
   type CameraPoseSnapshotV1,
 } from '@fs01/protocol';
+import { RendererEngine } from '../src/index';
 import {
-  AnalyticSubsystemPicker,
   CAMERA_MIN_ZOOM,
-  RIG_SHAKER_MAX_ROAD_Y,
-  RIG_SHAKER_MIN_ROAD_Y,
-  RendererEngine,
+  createCameraController,
+} from '../src/camera';
+import { AnalyticSubsystemPicker } from '../src/picking';
+import { createDeformUniforms } from '../src/shaders/bodyDeform';
+import { computeBarReferenceParams } from '../src/shaders/torsionBar';
+import {
   buildInternalKitGeometry,
   cloneTrackGeometrySnapshot,
-  computeBarReferenceParams,
   cornersFromTrackGeometry,
   arbsFromTrackGeometry,
   createDefaultTrackGeometrySnapshot,
-  createDeformUniforms,
-  createCameraController,
   createSuspensionAssembly,
+} from '../src/suspension';
+import {
+  RIG_SHAKER_MAX_ROAD_Y,
+  RIG_SHAKER_MIN_ROAD_Y,
   createVenue,
-} from '../src/index';
+} from '../src/venue';
 
 function makeTestFrame(overrides?: {
   roadUMm?: readonly [number, number, number, number];

@@ -1,18 +1,19 @@
 import { describe, expect, it } from 'vitest';
 import {
-  FS01_REPLAY_MAGIC_BYTES,
-  GZIP_MAGIC_BYTES,
   TELEMETRY_RING_CAPACITY,
-  TELEMETRY_SAMPLE_BYTE_LENGTH,
   TELEMETRY_SAMPLE_FLAGS,
   TELEMETRY_SAMPLE_LAYOUT,
-  TELEMETRY_SAMPLE_OFFSETS,
   TELEMETRY_SAMPLE_WORD_COUNT,
   decodeTelemetrySampleDepartureKind,
   decodeTelemetrySampleLockWheel,
   detectReplayContainerFormat,
-  encodeTelemetrySampleFlags,
 } from '../src';
+import {
+  TELEMETRY_SAMPLE_BYTE_LENGTH,
+  TELEMETRY_SAMPLE_OFFSETS,
+} from '../src/frame-layout';
+import { FS01_REPLAY_MAGIC_BYTES, GZIP_MAGIC_BYTES } from '../src/messages';
+import { encodeTelemetrySampleFlags } from '../src/telemetry-ring';
 
 describe('100 Hz telemetry v6 sample layout and flag codecs', () => {
   it('freezes the 84-word (672 B) v6 record geometry without gaps', () => {

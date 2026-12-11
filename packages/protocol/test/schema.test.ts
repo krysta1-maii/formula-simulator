@@ -15,8 +15,6 @@ import {
   createDefaultPhysicsInputV1,
   createDefaultVehicleSpecV1,
   deriveAxleAssemblyPose,
-  deriveTrackFront,
-  deriveTrackRear,
   deriveVehicleDimensions,
   deriveWheelbase,
   normalizeBoundaryCondition,
@@ -69,8 +67,6 @@ describe('public protocol type coverage and first-principles derivation', () => 
     expect(dims!.trackFront).toBeCloseTo(1.6, 4);
     expect(dims!.trackRear).toBeCloseTo(1.51, 4);
     expect(deriveWheelbase(spec)).toBeCloseTo(dims!.wheelbase, 12);
-    expect(deriveTrackFront(spec)).toBeCloseTo(dims!.trackFront, 12);
-    expect(deriveTrackRear(spec)).toBeCloseTo(dims!.trackRear, 12);
     expect(spec.frontSuspension.cartridge.actuationMode).toBe('pushrod');
     expect(spec.rearSuspension.cartridge.actuationMode).toBe('pullrod');
   });

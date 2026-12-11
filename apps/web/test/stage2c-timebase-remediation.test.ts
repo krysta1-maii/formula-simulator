@@ -16,12 +16,12 @@ import {
   createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
   createDefaultSceneOverlays,
-  encodeTelemetrySampleFlags,
   type AlignedViewTimeSec,
   type EpisodeBundleV2,
   type EpisodeSolveRequest,
   type SimTimeSec,
 } from '@fs01/protocol';
+import { encodeTelemetrySampleFlags } from '../../../packages/protocol/src/telemetry-ring';
 import type { RendererEngine } from '@fs01/renderer';
 import { createWorkstationStore } from '../src/app/composition/workstation';
 import type { PlaybackMachine } from '../src/domain/machines/playback-machine';

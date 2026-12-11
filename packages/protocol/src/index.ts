@@ -1,20 +1,250 @@
-export * from './prototype-guard';
-export * from './version';
-export * from './schema';
-export * from './excitation';
-export * from './feasibility';
-export * from './camera';
-export * from './playback';
-export * from './subsystems';
-export * from './departure';
-export * from './graphics';
-export * from './backend';
-export * from './episode-bundle';
-export * from './sweep';
-export * from './frame-layout';
-export * from './frame-interpolate';
-export * from './errors';
-export * from './messages';
-export * from './validation';
-export * from './telemetry-ring';
-export * from './replay-codec';
+export { hasForbiddenKeys } from './prototype-guard';
+export { FS01_APP_VERSION } from './version';
+export {
+  DEFAULT_BOUNDARY_CONDITION_V1,
+  DEFAULT_SETUP_V1,
+  DEFAULT_VEHICLE_SPEC_V1,
+  F1_2026_DEFAULT_MECHANISM,
+  LOAD_UNITS,
+  QUALITY_PRESETS,
+  RENDER_BACKENDS,
+  TIRE_COMPOUNDS,
+  classifyBoundaryCondition,
+  cloneAxleMechanismSpec,
+  createDefaultBoundaryConditionV1,
+  createDefaultPhysicsInputV1,
+  createDefaultSetupV1,
+  createDefaultVehicleSpecV1,
+  deriveVehicleDimensions,
+  deriveWheelbase,
+  normalizeBoundaryCondition,
+  type AxleMechanismSpecV1,
+  type BoundaryConditionV1,
+  type LoadUnit,
+  type MotionClassification,
+  type PhysicsInputV1,
+  type QualityPreset,
+  type RenderBackend,
+  type SetupV1,
+  type TireCompound,
+  type Vec3Tuple,
+  type VehicleSpecV1,
+} from './schema';
+export {
+  CURVE_SEGMENT_KINDS,
+  WHEEL_DISPATCH_MODES,
+  createEmptyExcitationFunctions,
+  hasActiveExcitation,
+  type AeroDisturbanceChannelV1,
+  type CurveKeyframeV1,
+  type CurveSegmentKind,
+  type CurveSegmentV1,
+  type DecoupledGripChannelV1,
+  type DriverInputChannelV1,
+  type ExcitationDomain,
+  type ExcitationFunctionsV1,
+  type PiecewiseCurveV1,
+  type RoadHeightChannelV1,
+  type WheelDispatchMode,
+} from './excitation';
+export {
+  createFeasibleReport,
+  isParameterValueInSlice,
+  type ConstraintViolationV1,
+  type FeasibilityEvalRequest,
+  type FeasibilityReportV1,
+  type ParameterFeasibilitySliceV1,
+  type ParameterRangeSpecV1,
+} from './feasibility';
+export {
+  CAMERA_ALIGNMENT_TOLERANCE,
+  CAMERA_ANCHOR_IDS,
+  CAMERA_ANCHOR_SPECS,
+  CAMERA_BOUNDS,
+  CAMERA_POLAR_EPS_RAD,
+  MACRO_CAMERA_ANCHOR_IDS,
+  STANDARD_CAMERA_ANCHOR_IDS,
+  createDefaultCameraPoseSnapshot,
+  evaluateCameraAnchorAlignment,
+  isCameraAnchorId,
+  normalizeAzimuthRad,
+  shortestAngleDeltaRad,
+  type CameraAnchorAlignmentState,
+  type CameraAnchorId,
+  type CameraAnchorSpecV1,
+  type CameraPoseSnapshotV1,
+  type CameraPoseV1,
+  type CameraProjectionMode,
+} from './camera';
+export {
+  DEFAULT_DISPLAY_PREFERENCES,
+  DEFAULT_PLAYBACK_STATE,
+  DEFAULT_SCENE_OVERLAYS,
+  PLAYBACK_RATES,
+  SCENE_OVERLAY_FIELDS,
+  asAlignedViewTimeSec,
+  asSimTimeSec,
+  createDefaultDisplayPreferences,
+  createDefaultPlaybackState,
+  createDefaultSceneOverlays,
+  isCursorAtStartAligned,
+  isEventFlagAligned,
+  isPlaybackRate,
+  toAlignedViewTimeSec,
+  toSimTimeSec,
+  type AlignedViewTimeSec,
+  type DisplayPreferencesV1,
+  type PlaybackMode,
+  type PlaybackRate,
+  type PlaybackStateV1,
+  type SceneOverlaysV1,
+  type SimTimeSec,
+} from './playback';
+export {
+  FIELD_PATH_TO_SUBSYSTEM,
+  SUBSYSTEM_IDS,
+  SUBSYSTEM_METADATA_LIST,
+  SUBSYSTEM_REGISTRY,
+  type SubsystemFieldPath,
+  type SubsystemId,
+  type SubsystemMetadata,
+} from './subsystems';
+export {
+  createNoDepartureDiagnosis,
+  type DepartureDiagnosisV1,
+  type DepartureKind,
+} from './departure';
+export {
+  ANTI_ALIASING_MODES,
+  DEFAULT_GRAPHICS_SETTINGS,
+  FPS_CAP_MODES,
+  GEOMETRY_TIERS,
+  GRAPHICS_SETTINGS_PRESETS,
+  GRAPHICS_SETTINGS_RANGES,
+  GTAO_TIERS,
+  SHADOW_RESOLUTIONS,
+  computeFpsCapIntervalMs,
+  resolveGraphicsSettings,
+  type AntiAliasingMode,
+  type BuiltinGraphicsPresetTier,
+  type FpsCapMode,
+  type GeometryTier,
+  type GraphicsSettingsV1,
+  type GtaoTier,
+  type ShadowResolution,
+} from './graphics';
+export type {
+  ManeuverSummaryV1,
+  NumericSetupPath,
+  ProtocolError,
+  ProtocolErrorCode,
+  ReplayCompression,
+  ReplayExportFormat,
+  ReplayExportResult,
+  SelfTestReport,
+  StaticFeatures,
+  StepHz,
+  SweepCellEvent,
+  SweepEventSink,
+  SweepMetric,
+  SweepRequest,
+  SweepResult,
+  SweepTrimCell,
+  TransportMode,
+  TrimResult,
+} from './backend';
+export {
+  EPISODE_BUNDLE_MAGIC_BYTES,
+  EPISODE_BUNDLE_SAMPLE_HZ,
+  FS01_REPLAY_CONTRACT_ID,
+  FS01_REPLAY_FORMAT_MAJOR,
+  FS01_REPLAY_FORMAT_MINOR,
+  compileTrackGeometrySnapshot,
+  decodeEpisodeBundle,
+  type CompiledChassisDimsV1,
+  type CompiledCornerHardpointsV1,
+  type CompiledInboardCartridgeV1,
+  type EpisodeBundleV2,
+  type EpisodeCancelAck,
+  type EpisodeDecodeReplayRequest,
+  type EpisodeExportReplayRequest,
+  type EpisodeMode,
+  type EpisodeProgressChunk,
+  type EpisodeSolveRequest,
+  type EpisodeSourceKind,
+  type EpisodeStatus,
+  type EpisodeTerminationKind,
+  type EpisodeTrackDataV2,
+  type EpisodeTrackSpec,
+  type ReplayHeaderV2,
+  type TrackGeometrySnapshot,
+  type TrackSetupRenderSnapshot,
+} from './episode-bundle';
+export {
+  NUMERIC_SETUP_PATHS,
+  SWEEP_METRIC_CATALOG,
+  SWEEP_METRIC_IDS,
+  isNumericSetupPath,
+  resolveSweepAxisValues,
+  type SweepMetricDef,
+  type SweepMetricValues,
+} from './sweep';
+export {
+  CORE_FRAME_OFFSETS,
+  CORE_FRAME_WORD_COUNT,
+  F64_BYTES,
+  FRAME_EXTENSION_OFFSETS,
+  FRAME_EXTENSION_WORD_COUNT,
+  FRAME_PAIR_WORD_COUNT,
+  TELEMETRY_SAMPLE_LAYOUT,
+  TELEMETRY_SAMPLE_V6_OFFSETS,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  TELEMETRY_SAMPLE_WORD_COUNT,
+  type TelemetrySampleStride,
+} from './frame-layout';
+export { evaluateEpisodeFrameAtTime } from './frame-interpolate';
+export {
+  PROTOCOL_ERROR_CODES,
+  ProtocolException,
+  asProtocolException,
+} from './errors';
+export {
+  FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
+  PROTOCOL_VERSION,
+  detectReplayContainerFormat,
+} from './messages';
+export {
+  validateBoundaryCondition,
+  validateDisplayPreferences,
+  validateEpisodeDecodeReplayRequest,
+  validateEpisodeExportReplayRequest,
+  validateEpisodeSolveRequest,
+  validateExcitationFunctions,
+  validateFeasibilityEvalRequest,
+  validateFeasibilityReport,
+  validateGraphicsSettings,
+  validatePhysicsInput,
+  validateSceneOverlays,
+  validateSelfTestReport,
+  validateSetup,
+  validateSweepRequest,
+  validateSweepResult,
+  validateVehicleSpec,
+} from './validation';
+export {
+  TELEMETRY_RING_CAPACITY,
+  TELEMETRY_SAMPLE_FLAGS,
+  decodeTelemetrySampleDepartureKind,
+  decodeTelemetrySampleLockWheel,
+  type TelemetryLockWheel,
+} from './telemetry-ring';
+export {
+  assertReplayWithinUncompressedLimit,
+  compressDeterministicGzip,
+  decodeReplayContainer,
+  decodeReplayContainerBytes,
+  decompressGzipBounded,
+  encodeReplayContainer,
+  formatTelemetrySeriesCsv,
+  readReplayHeaderMeta,
+} from './replay-codec';

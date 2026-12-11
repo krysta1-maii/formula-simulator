@@ -5,24 +5,32 @@ import * as THREE from 'three/webgpu';
 import { CORE_FRAME_OFFSETS } from '@fs01/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import {
-  DYNAMIC_ZONE_ID,
   RendererEngine,
-  TORSION_REF_RATIO_FRONT,
   ZONE,
-  computeBarReferenceParams,
-  computeWheelContactShadow,
-  createDefaultTrackGeometrySnapshot,
-  createDeformHooks,
-  createDeformUniforms,
-  createLifecycleTracker,
-  createPostProcessingPipeline,
+} from '../src/index';
+import {
   createStudioEnvDataTexture,
-  createVenue,
   decompressGzipBytes,
-  deformVertexCPU,
   disposeSharedKtx2Loaders,
   parseStudioEnvBinary,
-} from '../src/index';
+} from '../src/assets';
+import { createLifecycleTracker } from '../src/lifecycle';
+import {
+  computeWheelContactShadow,
+  createPostProcessingPipeline,
+} from '../src/postprocessing';
+import {
+  DYNAMIC_ZONE_ID,
+  createDeformHooks,
+  createDeformUniforms,
+  deformVertexCPU,
+} from '../src/shaders/bodyDeform';
+import {
+  TORSION_REF_RATIO_FRONT,
+  computeBarReferenceParams,
+} from '../src/shaders/torsionBar';
+import { createDefaultTrackGeometrySnapshot } from '../src/suspension';
+import { createVenue } from '../src/venue';
 import type { LoadedR2Assets, ManifestNode, ManifestV1 } from '../src/types';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));

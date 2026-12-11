@@ -6,18 +6,18 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   validatePhysicsInput,
   validateReplayHeader,
-  validateTrackGeometrySnapshot,
 } from '../src/validation';
 import {
   EPISODE_BUNDLE_VERSION,
   compileTrackGeometrySnapshot,
-  decodeReplayContainer,
   encodeEpisodeBundle,
-  encodeReplayContainer,
 } from '../src/episode-bundle';
+import { assertTrackGeometrySnapshotFields } from '../src/episode-bundle-constants';
 import {
   compressDeterministicGzip,
+  decodeReplayContainer,
   decodeReplayContainerBytes,
+  encodeReplayContainer,
   formatTelemetrySeriesCsv,
   readReplayHeaderMeta,
 } from '../src/replay-codec';
@@ -93,14 +93,15 @@ describe('GA-P2-04 protocol zero circular value imports and canonical replay cod
     const input = createDefaultPhysicsInputV1();
     validatePhysicsInput(input);
     const geometrySnapshot = compileTrackGeometrySnapshot(input);
-    expect(validateTrackGeometrySnapshot(geometrySnapshot).dims.wheelbase).toBeGreaterThan(0);
+    expect(() => assertTrackGeometrySnapshotFields(geometrySnapshot, 'geometrySnapshot')).not.toThrow();
+    expect(geometrySnapshot.dims.wheelbase).toBeGreaterThan(0);
     expect(EPISODE_BUNDLE_VERSION).toBe(2);
 
     vi.resetModules();
     const validationFirst = await import('../src/validation');
     const bundleSecond = await import('../src/episode-bundle');
     expect(typeof validationFirst.validatePhysicsInput).toBe('function');
-    expect(typeof bundleSecond.decodeReplayContainer).toBe('function');
+    expect(typeof bundleSecond.decodeEpisodeBundle).toBe('function');
 
     vi.resetModules();
     const bundleFirst = await import('../src/episode-bundle');

@@ -7,13 +7,15 @@ import {
   FrictionCirclesRenderer,
   GgDiagramRenderer,
   MultiLaneOscilloscope,
-  OSCILLOSCOPE_SAMPLE_DT,
   OscilloscopeSeries,
-  WaveformRenderer,
+} from '../src/index';
+import {
   computeWebGLScissorRect,
   resolveCanvasPhysicalViewport,
   resolveCanvasResizeMetrics,
-} from '../src/index';
+} from '../src/canvasViewport';
+import { OSCILLOSCOPE_SAMPLE_DT } from '../src/series';
+import { WaveformRenderer } from '../src/waveform';
 
 const O = TELEMETRY_SAMPLE_V6_OFFSETS;
 

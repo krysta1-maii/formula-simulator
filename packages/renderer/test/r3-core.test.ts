@@ -13,12 +13,27 @@ import {
   createDefaultDisplayPreferences,
   createDefaultPhysicsInputV1,
   createDefaultSceneOverlays,
-  validateCameraPoseSnapshot,
   validateDisplayPreferences,
   validatePhysicsInput,
   validateSceneOverlays,
-  validateTrackGeometrySnapshot,
 } from '@fs01/protocol';
+import {
+  assertTrackGeometrySnapshotFields,
+} from '../../protocol/src/episode-bundle-constants';
+import {
+  loadR2Assets,
+  RendererEngine,
+} from '../src/index';
+import {
+  EXPECTED_TEXTURE_NAMES,
+  applyManifestTextureMetadata,
+  createStudioEnvDataTexture,
+  decompressGzipBytes,
+  normalizeKtx2WorkerConfig,
+  parseStudioEnvBinary,
+  resolveLocalAssetUrl,
+  validateManifestV1,
+} from '../src/assets';
 import {
   CAMERA_FAR,
   CAMERA_MAX_ZOOM,
@@ -26,33 +41,31 @@ import {
   CAMERA_NEAR,
   CAMERA_PHI_MAX,
   CAMERA_PHI_MIN,
-  EXPECTED_TEXTURE_NAMES,
-  SOLVER_FLAG_FINITE,
-  applyManifestTextureMetadata,
-  computeBackgroundSphereScale,
   createCameraController,
-  createDefaultTrackGeometrySnapshot,
-  createLifecycleTracker,
-  createPostProcessingPipeline,
+} from '../src/camera';
+import {
+  SOLVER_FLAG_FINITE,
   createSceneLights,
-  createStudioEnvDataTexture,
-  createStudioEnvironmentHook,
-  decompressGzipBytes,
   extractBodyYawRad,
-  installOrthoBackgroundHook,
   isFramePoseFinite,
-  loadR2Assets,
-  normalizeKtx2WorkerConfig,
-  parseStudioEnvBinary,
-  rec709Luminance,
   resolveBackendSelection,
-  resolveLocalAssetUrl,
+} from '../src/engine';
+import {
+  createStudioEnvironmentHook,
+  rec709Luminance,
   sampleStudioEnvCpu,
-  translateTrackGeometrySnapshotForDims,
-  validateManifestV1,
   verifyStudioEnvLuminance,
-  RendererEngine,
-} from '../src/index';
+} from '../src/environment';
+import { createLifecycleTracker } from '../src/lifecycle';
+import {
+  computeBackgroundSphereScale,
+  createPostProcessingPipeline,
+  installOrthoBackgroundHook,
+} from '../src/postprocessing';
+import {
+  createDefaultTrackGeometrySnapshot,
+  translateTrackGeometrySnapshotForDims,
+} from '../src/suspension';
 import type { LoadedR2Assets, ManifestV1 } from '../src/types';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
@@ -613,7 +626,7 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const input = createDefaultPhysicsInputV1();
     expect(validatePhysicsInput(input)).toBe(input);
     const snap = createDefaultTrackGeometrySnapshot();
-    expect(validateTrackGeometrySnapshot(snap)).toBe(snap);
+    expect(() => assertTrackGeometrySnapshotFields(snap, 'snap')).not.toThrow();
     expect(snap.dims.wheelbase).toBeCloseTo(3.4, 4);
     expect(snap.dims.trackFront).toBeCloseTo(1.6, 4);
     expect(snap.dims.trackRear).toBeCloseTo(1.51, 4);
@@ -628,7 +641,12 @@ describe('R3-1 core engine, asset loader, studio-env, camera & lifecycle', () =>
     const prefs = createDefaultDisplayPreferences();
     expect(validateDisplayPreferences(prefs)).toBe(prefs);
     const cam = createCameraController({ width: 1280, height: 720 });
-    expect(validateCameraPoseSnapshot(cam.getSnapshot())).toBeTruthy();
+    const camSnap = cam.getSnapshot();
+    expect(Number.isFinite(camSnap.current.theta)).toBe(true);
+    expect(camSnap.current.phi).toBeGreaterThan(0);
+    expect(camSnap.current.phi).toBeLessThan(Math.PI);
+    expect(camSnap.current.zoom).toBeGreaterThan(0);
+    expect(camSnap.poseRevision).toBeGreaterThanOrEqual(0);
     cam.dispose();
   });
 

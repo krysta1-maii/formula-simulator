@@ -8,23 +8,25 @@ import {
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
   decodeEpisodeBundle,
-  encodeEpisodeBundle,
-  encodeTelemetrySampleFlags,
   type TrackGeometrySnapshot,
 } from '@fs01/protocol';
+import { encodeEpisodeBundle } from '../../protocol/src/episode-bundle';
+import { encodeTelemetrySampleFlags } from '../../protocol/src/telemetry-ring';
 import {
   FrictionCirclesRenderer,
   GgDiagramRenderer,
   MultiLaneOscilloscope,
-  OSCILLOSCOPE_SAMPLE_DT,
   OscilloscopeSeries,
-  WAVEFORM_MIN_WINDOW_SEC,
+} from '../src/index';
+import {
   clampKeypointAnchors,
   detectKeypointsAndBands,
   normalizeKeypointAnchor,
   type KeypointAnchor,
-  type MultiTrackCursorReadout,
-} from '../src/index';
+} from '../src/keypoints';
+import type { MultiTrackCursorReadout } from '../src/multiLane';
+import { OSCILLOSCOPE_SAMPLE_DT } from '../src/series';
+import { WAVEFORM_MIN_WINDOW_SEC } from '../src/waveform';
 
 const O6 = TELEMETRY_SAMPLE_V6_OFFSETS;
 const STRIDE = TELEMETRY_SAMPLE_V6_WORD_COUNT;

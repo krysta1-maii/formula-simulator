@@ -18,34 +18,48 @@ import {
   type SubsystemId,
 } from '@fs01/protocol';
 import {
-  AnalyticSubsystemPicker,
   FrameCanonicalizer,
-  LinkageForceSolver,
+  createCar,
+  createRendererEngine,
+} from '../src/index';
+import {
+  createStudioEnvDataTexture,
+  decompressGzipBytes,
+  parseStudioEnvBinary,
+} from '../src/assets';
+import {
+  canonicalizeFramePair,
+  extractHeadingYawRad,
+} from '../src/canonicalize';
+import {
   RIG_SHADOW_FRUSTUM_HALF_EXTENT,
   SOLVER_FLAG_FINITE,
-  SUBSYSTEM_OBB_COUNT,
-  TRANSPARENT_MRT_NORMAL_NODE,
-  buildSubsystemObbs,
-  canonicalizeFramePair,
-  cloneTrackGeometrySnapshot,
-  computeClampedRenderResolution,
-  cornersFromTrackGeometry,
-  createCar,
-  createDefaultTrackGeometrySnapshot,
-  createLifecycleTracker,
-  createPbrMaterialLibrary,
-  createPostProcessingPipeline,
-  createRendererEngine,
-  createStudioEnvDataTexture,
-  createStudioEnvironmentHook,
-  decompressGzipBytes,
-  encodeLinkageForceColor,
-  extractHeadingYawRad,
   fpsCapToIntervalMs,
-  parseStudioEnvBinary,
-  translateTrackGeometrySnapshotForDims,
+} from '../src/engine';
+import { createStudioEnvironmentHook } from '../src/environment';
+import { createLifecycleTracker } from '../src/lifecycle';
+import {
+  LinkageForceSolver,
+  encodeLinkageForceColor,
   type CornerLinkageForces,
-} from '../src/index';
+} from '../src/linkageForces';
+import { createPbrMaterialLibrary } from '../src/materials';
+import {
+  AnalyticSubsystemPicker,
+  SUBSYSTEM_OBB_COUNT,
+  buildSubsystemObbs,
+} from '../src/picking';
+import {
+  TRANSPARENT_MRT_NORMAL_NODE,
+  computeClampedRenderResolution,
+  createPostProcessingPipeline,
+} from '../src/postprocessing';
+import {
+  cloneTrackGeometrySnapshot,
+  cornersFromTrackGeometry,
+  createDefaultTrackGeometrySnapshot,
+  translateTrackGeometrySnapshotForDims,
+} from '../src/suspension';
 import type { LoadedR2Assets, ManifestV1 } from '../src/types';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));

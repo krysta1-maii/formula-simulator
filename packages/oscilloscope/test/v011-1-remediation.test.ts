@@ -2,16 +2,16 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  encodeTelemetrySampleFlags,
   type TelemetryLockWheel,
 } from '@fs01/protocol';
+import { encodeTelemetrySampleFlags } from '../../protocol/src/telemetry-ring';
 import {
   MultiLaneOscilloscope,
-  OSCILLOSCOPE_SAMPLE_DT,
   OscilloscopeSeries,
-  WaveformRenderer,
-  evaluateKeypointFlagHighlights,
 } from '../src/index';
+import { evaluateKeypointFlagHighlights } from '../src/keypoints';
+import { OSCILLOSCOPE_SAMPLE_DT } from '../src/series';
+import { WaveformRenderer } from '../src/waveform';
 
 const O = TELEMETRY_SAMPLE_V6_OFFSETS;
 const STRIDE = TELEMETRY_SAMPLE_V6_WORD_COUNT;

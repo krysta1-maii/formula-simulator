@@ -9,25 +9,33 @@ import {
   GRAPHICS_SETTINGS_PRESETS,
 } from '@fs01/protocol';
 import {
-  createCameraController,
-  createLifecycleTracker,
-  createPostProcessingPipeline,
   createRendererEngine,
-  createVenue,
+  type LoadedR2Assets,
+} from '../src/index';
+import { createCameraController } from '../src/camera';
+import {
   extractBodyYawRad,
-  getSharedViewportDepthTexture,
   isFramePoseFinite,
-  REF_DIMS,
   SOLVER_FLAG_FINITE,
+} from '../src/engine';
+import {
   TireMarksFx,
   TIRE_STATUS_LOCK,
   reconstructViewSpaceZFromDepth,
   computeSmokeSoftDepthFade,
-  type CarAssemblyHandle,
-  type FxControllerHandle,
-  type LoadedR2Assets,
-  type PbrMaterialLibrary,
-} from '../src/index';
+} from '../src/fx/tireMarks';
+import { createLifecycleTracker } from '../src/lifecycle';
+import {
+  createPostProcessingPipeline,
+  getSharedViewportDepthTexture,
+} from '../src/postprocessing';
+import { REF_DIMS } from '../src/shaders/bodyDeform';
+import type {
+  CarAssemblyHandle,
+  FxControllerHandle,
+  PbrMaterialLibrary,
+} from '../src/types';
+import { createVenue } from '../src/venue';
 
 function createDeferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;

@@ -24,18 +24,24 @@ import {
 } from '@fs01/protocol';
 import * as wasmBg from '@fs01/wasm-bg';
 import {
+  RendererEngine,
+  createRendererEngine,
+} from '../../src/index';
+import {
   CAMERA_FAR,
   CAMERA_NEAR,
   CAMERA_PHI_MAX,
-  QUALITY_PRESETS,
-  RendererEngine,
+} from '../../src/camera';
+import { QUALITY_PRESETS } from '../../src/postprocessing';
+import {
   createDefaultTrackGeometrySnapshot,
-  createRendererEngine,
   translateTrackGeometrySnapshotForDims,
-  type FrameTelemetryInput,
-  type LifecycleStats,
-  type RenderFrameStats,
-} from '../../src/index';
+} from '../../src/suspension';
+import type {
+  FrameTelemetryInput,
+  LifecycleStats,
+  RenderFrameStats,
+} from '../../src/types';
 
 type CheckEntry = { name: string; ok: boolean; ms: number; detail?: unknown };
 

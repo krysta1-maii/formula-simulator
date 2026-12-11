@@ -6,10 +6,10 @@ import {
   computeFpsCapIntervalMs as protocolComputeFpsCapIntervalMs,
   createDefaultPhysicsInputV1,
   createEmptyExcitationFunctions,
-  encodeEpisodeBundle,
   type RenderBackend,
   type SelfTestReport,
 } from '@fs01/protocol';
+import { encodeEpisodeBundle } from '../../../packages/protocol/src/episode-bundle';
 import type { RendererEngine } from '@fs01/renderer';
 import {
   makeFeasibilityReport,

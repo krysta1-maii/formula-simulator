@@ -22,12 +22,11 @@ import {
   type EpisodeSolveRequest,
   type TrackGeometrySnapshot,
 } from '@fs01/protocol';
-import type {
-  CameraPoseChangeListener,
-  GraphicsTelemetryStats,
-  PickingStats,
-  RendererEngine,
-} from '@fs01/renderer';
+import type { RendererEngine } from '@fs01/renderer';
+
+type CameraPoseChangeListener = Parameters<RendererEngine['onCameraPoseChange']>[0];
+type GraphicsTelemetryStats = ReturnType<RendererEngine['getGraphicsTelemetry']>;
+type PickingStats = ReturnType<RendererEngine['getPickingStats']>;
 import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import {
   computeFpsCapIntervalMs,

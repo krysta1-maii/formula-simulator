@@ -20,32 +20,48 @@ import {
   type TrackGeometrySnapshot,
 } from '@fs01/protocol';
 import {
-  AERO_STREAMLINE_PHASE_FREQ_HZ,
-  AeroStreamlinesFx,
-  CAMERA_SETTLE_ANGLE_EPS,
-  STEERING_WHEEL_RATIO,
-  TIRE_STATUS_GRIP,
-  TIRE_STATUS_LOCK,
-  canonicalizeFramePair,
-  cloneTrackGeometrySnapshot,
-  computeAnalyticStreamlinePhase,
-  computeBrakeGlowIntensity,
-  createCameraController,
-  createDefaultTrackGeometrySnapshot,
-  createFxController,
-  createLifecycleTracker,
   createRendererEngine,
+  type LoadedR2Assets,
+} from '../src/index';
+import {
   createStudioEnvDataTexture,
   decompressGzipBytes,
+  parseStudioEnvBinary,
+} from '../src/assets';
+import {
+  CAMERA_SETTLE_ANGLE_EPS,
+  createCameraController,
+} from '../src/camera';
+import {
+  canonicalizeFramePair,
   extractFrontSteerRadFromFrame,
   extractWheelSteerRadFromFrame,
-  parseStudioEnvBinary,
-  translateTrackGeometrySnapshotForDims,
+} from '../src/canonicalize';
+import {
+  STEERING_WHEEL_RATIO,
   type CarAssembly,
-  type FrameTelemetryInput,
-  type LoadedR2Assets,
-  type TextureName,
-} from '../src/index';
+} from '../src/car';
+import {
+  AERO_STREAMLINE_PHASE_FREQ_HZ,
+  AeroStreamlinesFx,
+  computeAnalyticStreamlinePhase,
+} from '../src/fx/aeroStreamlines';
+import { computeBrakeGlowIntensity } from '../src/fx/brakeGlow';
+import { createFxController } from '../src/fx/index';
+import {
+  TIRE_STATUS_GRIP,
+  TIRE_STATUS_LOCK,
+} from '../src/fx/tireMarks';
+import { createLifecycleTracker } from '../src/lifecycle';
+import {
+  cloneTrackGeometrySnapshot,
+  createDefaultTrackGeometrySnapshot,
+  translateTrackGeometrySnapshotForDims,
+} from '../src/suspension';
+import type {
+  FrameTelemetryInput,
+  TextureName,
+} from '../src/types';
 
 const ASSETS_DIR = path.resolve(
   fileURLToPath(new URL('.', import.meta.url)),

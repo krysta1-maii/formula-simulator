@@ -195,13 +195,3 @@ for (const meta of SUBSYSTEM_METADATA_LIST) {
 export const FIELD_PATH_TO_SUBSYSTEM: Readonly<Record<SubsystemFieldPath, SubsystemId>> = Object.freeze(
   Object.fromEntries(fieldToSubsystemEntries) as Record<SubsystemFieldPath, SubsystemId>,
 );
-
-const SUBSYSTEM_ID_SET: ReadonlySet<string> = new Set(SUBSYSTEM_IDS);
-
-export function isSubsystemId(value: unknown): value is SubsystemId {
-  return typeof value === 'string' && SUBSYSTEM_ID_SET.has(value);
-}
-
-export function getSubsystemForField(path: SubsystemFieldPath): SubsystemId {
-  return FIELD_PATH_TO_SUBSYSTEM[path];
-}

@@ -15,8 +15,8 @@ import {
   type AlignedViewTimeSec,
   type SimTimeSec,
 } from '@fs01/protocol';
-import { CARPET_METRIC_CATALOG } from '@fs01/oscilloscope';
-import { fpsCapToIntervalMs } from '@fs01/renderer';
+import { CARPET_METRIC_CATALOG } from '../../../packages/oscilloscope/src/carpetPlot';
+import { fpsCapToIntervalMs } from '../../../packages/renderer/src/engine';
 import {
   BOUNDARY_NUMERIC_RANGES,
   EXCITATION_ENVELOPE_LIMITS,
@@ -74,72 +74,260 @@ function walkTsFiles(dir: string, out: string[] = []): string[] {
   return out.sort();
 }
 
-function resolveRelativeTsTarget(
-  fromFile: string,
-  specifier: string,
+const LOCK1_WORKSPACE_SOURCE_ROOTS = [
+  'packages/protocol/src',
+  'packages/oscilloscope/src',
+  'packages/renderer/src',
+  'packages/asset-pipeline/src',
+  'apps/web/src',
+] as const;
+
+const WORKSPACE_PACKAGE_ENTRIES: Readonly<Record<string, string>> = {
+  '@fs01/protocol': 'packages/protocol/src/index.ts',
+  '@fs01/oscilloscope': 'packages/oscilloscope/src/index.ts',
+  '@fs01/renderer': 'packages/renderer/src/index.ts',
+  '@fs01/web': 'apps/web/src/index.ts',
+};
+
+const WORKSPACE_PACKAGE_SRC_ROOTS: Readonly<Record<string, string>> = {
+  '@fs01/protocol': 'packages/protocol/src',
+  '@fs01/oscilloscope': 'packages/oscilloscope/src',
+  '@fs01/renderer': 'packages/renderer/src',
+  '@fs01/asset-pipeline': 'packages/asset-pipeline/src',
+  '@fs01/web': 'apps/web/src',
+};
+
+const LOCK10_PUBLIC_PACKAGES = [
+  {
+    name: '@fs01/protocol',
+    srcRoot: 'packages/protocol/src',
+    entryRelPath: 'packages/protocol/src/index.ts',
+  },
+  {
+    name: '@fs01/oscilloscope',
+    srcRoot: 'packages/oscilloscope/src',
+    entryRelPath: 'packages/oscilloscope/src/index.ts',
+  },
+  {
+    name: '@fs01/renderer',
+    srcRoot: 'packages/renderer/src',
+    entryRelPath: 'packages/renderer/src/index.ts',
+  },
+] as const;
+
+const LOCK10_ACTIVE_CONSUMER_ROOTS = [
+  'apps/web/src',
+  'packages/protocol/src',
+  'packages/oscilloscope/src',
+  'packages/renderer/src',
+  'packages/asset-pipeline/src',
+  'tools',
+] as const;
+
+const PARSED_SOURCE_CACHE = new Map<string, { readonly text: string; readonly sf: ts.SourceFile }>();
+const FILE_PKG_REFS_CACHE = new Map<
+  string,
+  { readonly text: string; readonly refs: Map<string, Set<string>> }
+>();
+
+function scriptKindForRelPath(relPath: string): ts.ScriptKind {
+  if (relPath.endsWith('.tsx')) return ts.ScriptKind.TSX;
+  if (relPath.endsWith('.jsx')) return ts.ScriptKind.JSX;
+  if (/\.[cm]?ts$/.test(relPath)) return ts.ScriptKind.TS;
+  return ts.ScriptKind.JS;
+}
+
+function getParsedSourceFile(relPath: string, text: string): ts.SourceFile {
+  const cached = PARSED_SOURCE_CACHE.get(relPath);
+  if (cached && cached.text === text) {
+    return cached.sf;
+  }
+  const sf = ts.createSourceFile(
+    relPath,
+    text,
+    ts.ScriptTarget.ESNext,
+    false,
+    scriptKindForRelPath(relPath),
+  );
+  PARSED_SOURCE_CACHE.set(relPath, { text, sf });
+  return sf;
+}
+
+function walkModuleSourceFiles(dir: string, out: string[] = []): string[] {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'target' || entry.name === 'node_modules' || entry.name === 'dist') {
+        continue;
+      }
+      walkModuleSourceFiles(full, out);
+    } else if (
+      /\.(?:[cm]?tsx?|[cm]?jsx?)$/.test(entry.name)
+      && !/\.d\.[cm]?ts$/.test(entry.name)
+    ) {
+      out.push(full);
+    }
+  }
+  return out.sort();
+}
+
+function readWorkspaceSourceMap(rootRelDirs: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const rootRel of rootRelDirs) {
+    for (const absPath of walkModuleSourceFiles(join(REPO_ROOT, rootRel))) {
+      const rel = relative(REPO_ROOT, absPath).split(sep).join('/');
+      out.set(rel, readFileSync(absPath, 'utf8'));
+    }
+  }
+  return out;
+}
+
+function resolveCandidateInFileSet(
+  baseRelPosix: string,
   fileSet: ReadonlySet<string>,
 ): string | null {
-  if (!specifier.startsWith('.')) return null;
-  const base = resolve(dirname(fromFile), specifier);
+  const noJsExt = baseRelPosix.replace(/\.(?:[cm]?jsx?)$/, '');
   const candidates = [
-    base,
-    `${base}.ts`,
-    `${base}.tsx`,
-    join(base, 'index.ts'),
-    join(base, 'index.tsx'),
+    baseRelPosix,
+    `${baseRelPosix}.ts`,
+    `${baseRelPosix}.tsx`,
+    `${baseRelPosix}.mts`,
+    `${baseRelPosix}.cts`,
+    `${baseRelPosix}.mjs`,
+    `${baseRelPosix}.cjs`,
+    `${baseRelPosix}.js`,
+    `${baseRelPosix}.jsx`,
+    `${baseRelPosix}/index.ts`,
+    `${baseRelPosix}/index.tsx`,
+    `${baseRelPosix}/index.mts`,
+    `${baseRelPosix}/index.mjs`,
+    `${baseRelPosix}/index.js`,
   ];
+  if (noJsExt !== baseRelPosix) {
+    candidates.push(
+      `${noJsExt}.ts`,
+      `${noJsExt}.tsx`,
+      `${noJsExt}.mts`,
+      `${noJsExt}.cts`,
+    );
+  }
   for (const candidate of candidates) {
     if (fileSet.has(candidate)) return candidate;
   }
   return null;
 }
 
-function findImportCycles(rootRelDir: string, includeTypeOnly: boolean): string[] {
-  const rootDir = join(REPO_ROOT, rootRelDir);
-  const files = walkTsFiles(rootDir);
+function resolveWorkspaceModuleTarget(
+  fromRelPath: string,
+  specifier: string,
+  fileSet: ReadonlySet<string>,
+): string | null {
+  const clean = specifier.split(/[?#]/)[0]!;
+  const directEntry = WORKSPACE_PACKAGE_ENTRIES[clean];
+  if (directEntry) {
+    return fileSet.has(directEntry) ? directEntry : null;
+  }
+  for (const [pkgName, srcRoot] of Object.entries(WORKSPACE_PACKAGE_SRC_ROOTS)) {
+    const prefix = `${pkgName}/`;
+    if (clean.startsWith(prefix)) {
+      const subPath = posix.normalize(posix.join(srcRoot, clean.slice(prefix.length)));
+      return resolveCandidateInFileSet(subPath, fileSet);
+    }
+  }
+  if (!clean.startsWith('.')) return null;
+  const joined = posix.normalize(posix.join(posix.dirname(fromRelPath), clean));
+  return resolveCandidateInFileSet(joined, fileSet);
+}
+
+function findWorkspaceImportCycles(
+  filesByRelPath: ReadonlyMap<string, string>,
+  options: { readonly includeTypeOnly?: boolean; readonly includeDynamicImports?: boolean } = {},
+): string[] {
+  const includeTypeOnly = options.includeTypeOnly ?? true;
+  const includeDynamicImports = options.includeDynamicImports ?? true;
+  const files = [...filesByRelPath.keys()].sort();
   const fileSet = new Set(files);
   const adjacency = new Map<string, string[]>();
 
-  for (const file of files) {
-    const raw = readFileSync(file, 'utf8');
-    const source = ts.createSourceFile(
-      file,
-      raw,
-      ts.ScriptTarget.ESNext,
-      true,
-      file.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
-    );
-    const deps: string[] = [];
+  for (const relFile of files) {
+    const raw = filesByRelPath.get(relFile)!;
+    const source = getParsedSourceFile(relFile, raw);
+    const deps = new Set<string>();
 
-    for (const stmt of source.statements) {
-      if (ts.isImportDeclaration(stmt) && ts.isStringLiteral(stmt.moduleSpecifier)) {
-        const clause = stmt.importClause;
+    const recordSpecifier = (spec: string): void => {
+      const target = resolveWorkspaceModuleTarget(relFile, spec, fileSet);
+      if (target) deps.add(target);
+    };
+
+    const inspectTopLevelImportOrExport = (node: ts.Node): void => {
+      if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+        const clause = node.importClause;
         if (!includeTypeOnly) {
-          if (!clause || clause.isTypeOnly) continue;
-          let hasValueBinding = Boolean(clause.name);
-          if (clause.namedBindings) {
-            if (ts.isNamespaceImport(clause.namedBindings)) {
-              hasValueBinding = true;
-            } else if (ts.isNamedImports(clause.namedBindings)) {
-              hasValueBinding = clause.namedBindings.elements.some((el) => !el.isTypeOnly);
+          if (clause?.isTypeOnly) return;
+          if (clause) {
+            let hasValueBinding = Boolean(clause.name);
+            if (clause.namedBindings) {
+              if (ts.isNamespaceImport(clause.namedBindings)) {
+                hasValueBinding = true;
+              } else if (ts.isNamedImports(clause.namedBindings)) {
+                hasValueBinding = clause.namedBindings.elements.some((el) => !el.isTypeOnly);
+              }
             }
+            if (!hasValueBinding) return;
           }
-          if (!hasValueBinding) continue;
         }
-        const target = resolveRelativeTsTarget(file, stmt.moduleSpecifier.text, fileSet);
-        if (target) deps.push(target);
+        recordSpecifier(node.moduleSpecifier.text);
       } else if (
-        ts.isExportDeclaration(stmt)
-        && stmt.moduleSpecifier
-        && ts.isStringLiteral(stmt.moduleSpecifier)
+        ts.isExportDeclaration(node)
+        && node.moduleSpecifier
+        && ts.isStringLiteralLike(node.moduleSpecifier)
       ) {
-        if (!includeTypeOnly && stmt.isTypeOnly) continue;
-        const target = resolveRelativeTsTarget(file, stmt.moduleSpecifier.text, fileSet);
-        if (target) deps.push(target);
+        if (!includeTypeOnly && node.isTypeOnly) return;
+        recordSpecifier(node.moduleSpecifier.text);
+      } else if (
+        ts.isImportEqualsDeclaration(node)
+        && ts.isExternalModuleReference(node.moduleReference)
+        && ts.isStringLiteralLike(node.moduleReference.expression)
+      ) {
+        if (!includeTypeOnly && node.isTypeOnly) return;
+        recordSpecifier(node.moduleReference.expression.text);
+      }
+    };
+
+    const needsDeepScan =
+      (includeDynamicImports || includeTypeOnly) && /\b(?:import|require)\s*\(/.test(raw);
+
+    if (needsDeepScan) {
+      const visit = (node: ts.Node): void => {
+        inspectTopLevelImportOrExport(node);
+        if (
+          includeDynamicImports
+          && ts.isCallExpression(node)
+          && node.expression.kind === ts.SyntaxKind.ImportKeyword
+        ) {
+          const arg = node.arguments[0];
+          if (arg && ts.isStringLiteralLike(arg)) {
+            recordSpecifier(arg.text);
+          }
+        } else if (
+          includeTypeOnly
+          && ts.isImportTypeNode(node)
+          && ts.isLiteralTypeNode(node.argument)
+          && ts.isStringLiteralLike(node.argument.literal)
+        ) {
+          recordSpecifier(node.argument.literal.text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(source);
+    } else {
+      for (const stmt of source.statements) {
+        inspectTopLevelImportOrExport(stmt);
       }
     }
 
-    adjacency.set(file, [...new Set(deps)].sort());
+    adjacency.set(relFile, [...deps].sort());
   }
 
   const cycles: string[] = [];
@@ -153,9 +341,7 @@ function findImportCycles(rootRelDir: string, includeTypeOnly: boolean): string[
       const state = visitState.get(next) ?? 0;
       if (state === 1) {
         const cycleStart = pathStack.indexOf(next);
-        const chain = [...pathStack.slice(cycleStart), next].map((p) =>
-          relative(rootDir, p).split(sep).join('/'),
-        );
+        const chain = [...pathStack.slice(cycleStart), next];
         cycles.push(chain.join(' -> '));
       } else if (state === 0) {
         dfs(next);
@@ -171,6 +357,378 @@ function findImportCycles(rootRelDir: string, includeTypeOnly: boolean): string[
     }
   }
   return cycles;
+}
+
+function collectBindingIdentifiers(nameNode: ts.BindingName, out: Set<string>): void {
+  if (ts.isIdentifier(nameNode)) {
+    out.add(nameNode.text);
+  } else if (ts.isObjectBindingPattern(nameNode) || ts.isArrayBindingPattern(nameNode)) {
+    for (const el of nameNode.elements) {
+      if (ts.isBindingElement(el)) {
+        collectBindingIdentifiers(el.name, out);
+      }
+    }
+  }
+}
+
+function collectModulePublicExports(
+  entryRelPath: string,
+  filesByRelPath: ReadonlyMap<string, string>,
+  fileSet: ReadonlySet<string>,
+  visited: Set<string> = new Set(),
+): Set<string> {
+  if (visited.has(entryRelPath)) return new Set();
+  visited.add(entryRelPath);
+  const raw = filesByRelPath.get(entryRelPath);
+  if (raw === undefined) return new Set();
+
+  const source = getParsedSourceFile(entryRelPath, raw);
+  const exported = new Set<string>();
+
+  for (const stmt of source.statements) {
+    const mods = ts.canHaveModifiers(stmt) ? ts.getModifiers(stmt) : undefined;
+    const hasExport = Boolean(mods?.some((m) => m.kind === ts.SyntaxKind.ExportKeyword));
+    const hasDefault = Boolean(mods?.some((m) => m.kind === ts.SyntaxKind.DefaultKeyword));
+
+    if (ts.isExportDeclaration(stmt)) {
+      if (stmt.exportClause) {
+        if (ts.isNamedExports(stmt.exportClause)) {
+          for (const el of stmt.exportClause.elements) {
+            exported.add(el.name.text);
+          }
+        } else if (ts.isNamespaceExport(stmt.exportClause)) {
+          exported.add(stmt.exportClause.name.text);
+        }
+      } else if (stmt.moduleSpecifier && ts.isStringLiteralLike(stmt.moduleSpecifier)) {
+        const target = resolveWorkspaceModuleTarget(entryRelPath, stmt.moduleSpecifier.text, fileSet);
+        if (target) {
+          for (const sym of collectModulePublicExports(target, filesByRelPath, fileSet, visited)) {
+            if (sym !== 'default') {
+              exported.add(sym);
+            }
+          }
+        }
+      }
+    } else if (ts.isExportAssignment(stmt) && !stmt.isExportEquals) {
+      exported.add('default');
+    } else if (hasExport) {
+      if (hasDefault) {
+        exported.add('default');
+      } else if (ts.isVariableStatement(stmt)) {
+        for (const decl of stmt.declarationList.declarations) {
+          collectBindingIdentifiers(decl.name, exported);
+        }
+      } else if (
+        ts.isFunctionDeclaration(stmt)
+        || ts.isClassDeclaration(stmt)
+        || ts.isInterfaceDeclaration(stmt)
+        || ts.isTypeAliasDeclaration(stmt)
+        || ts.isEnumDeclaration(stmt)
+        || ts.isModuleDeclaration(stmt)
+      ) {
+        if (stmt.name && ts.isIdentifier(stmt.name)) {
+          exported.add(stmt.name.text);
+        }
+      }
+    }
+  }
+  return exported;
+}
+
+function resolveReferencedPublicPackage(fromRelPath: string, specifier: string): string | null {
+  const clean = specifier.split(/[?#]/)[0]!;
+  for (const pkg of LOCK10_PUBLIC_PACKAGES) {
+    if (clean === pkg.name) return pkg.name;
+  }
+  if (!clean.startsWith('.')) return null;
+  const joined = posix.normalize(posix.join(posix.dirname(fromRelPath), clean));
+  const noJsExt = joined.replace(/\.(?:[cm]?jsx?)$/, '');
+  for (const pkg of LOCK10_PUBLIC_PACKAGES) {
+    const entryNoExt = pkg.entryRelPath.replace(/\.ts$/, '');
+    if (
+      joined === pkg.entryRelPath
+      || joined === entryNoExt
+      || joined === pkg.srcRoot
+      || noJsExt === entryNoExt
+    ) {
+      return pkg.name;
+    }
+  }
+  return null;
+}
+
+function unwrapModuleExpression(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  while (
+    ts.isParenthesizedExpression(cur)
+    || ts.isAsExpression(cur)
+    || ts.isNonNullExpression(cur)
+    || ts.isTypeAssertionExpression(cur)
+    || ts.isAwaitExpression(cur)
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function extractObjectBindingPropertyNames(
+  pattern: ts.ObjectBindingPattern,
+  record: (symbolName: string) => void,
+): void {
+  for (const el of pattern.elements) {
+    if (el.dotDotDotToken) continue;
+    const prop = el.propertyName ?? el.name;
+    if (ts.isIdentifier(prop) || ts.isStringLiteralLike(prop)) {
+      record(prop.text);
+    }
+  }
+}
+
+function getDynamicImportTargetPackage(
+  relPath: string,
+  expr: ts.Expression,
+): string | null {
+  const inner = unwrapModuleExpression(expr);
+  if (!ts.isCallExpression(inner)) return null;
+  const isDynamicImport = inner.expression.kind === ts.SyntaxKind.ImportKeyword;
+  const isRequireCall = ts.isIdentifier(inner.expression) && inner.expression.text === 'require';
+  if (!isDynamicImport && !isRequireCall) return null;
+  const firstArg = inner.arguments[0];
+  if (!firstArg || !ts.isStringLiteralLike(firstArg)) return null;
+  return resolveReferencedPublicPackage(relPath, firstArg.text);
+}
+
+function collectPackageReferencesInFile(
+  relPath: string,
+  sourceText: string,
+): Map<string, Set<string>> {
+  const cached = FILE_PKG_REFS_CACHE.get(relPath);
+  if (cached && cached.text === sourceText) {
+    return cached.refs;
+  }
+  const refsByPkg = new Map<string, Set<string>>();
+  const mayRefPublicPkg =
+    sourceText.includes('@fs01/')
+    || sourceText.includes('protocol/src')
+    || sourceText.includes('oscilloscope/src')
+    || sourceText.includes('renderer/src');
+  if (!mayRefPublicPkg) {
+    FILE_PKG_REFS_CACHE.set(relPath, { text: sourceText, refs: refsByPkg });
+    return refsByPkg;
+  }
+
+  const sf = getParsedSourceFile(relPath, sourceText);
+  const nsBindings = new Map<string, Set<string>>();
+
+  const recordRef = (pkgName: string, symbolName: string): void => {
+    let set = refsByPkg.get(pkgName);
+    if (!set) {
+      set = new Set<string>();
+      refsByPkg.set(pkgName, set);
+    }
+    set.add(symbolName);
+  };
+
+  const recordNsBinding = (localName: string, pkgName: string): void => {
+    let set = nsBindings.get(localName);
+    if (!set) {
+      set = new Set<string>();
+      nsBindings.set(localName, set);
+    }
+    set.add(pkgName);
+  };
+
+  const visit = (node: ts.Node): void => {
+    if (ts.isImportDeclaration(node) && ts.isStringLiteralLike(node.moduleSpecifier)) {
+      const pkg = resolveReferencedPublicPackage(relPath, node.moduleSpecifier.text);
+      if (pkg && node.importClause) {
+        if (node.importClause.name) {
+          recordRef(pkg, 'default');
+        }
+        const bindings = node.importClause.namedBindings;
+        if (bindings) {
+          if (ts.isNamedImports(bindings)) {
+            for (const el of bindings.elements) {
+              recordRef(pkg, (el.propertyName ?? el.name).text);
+            }
+          } else if (ts.isNamespaceImport(bindings)) {
+            recordNsBinding(bindings.name.text, pkg);
+          }
+        }
+      }
+    } else if (
+      ts.isExportDeclaration(node)
+      && node.moduleSpecifier
+      && ts.isStringLiteralLike(node.moduleSpecifier)
+    ) {
+      const pkg = resolveReferencedPublicPackage(relPath, node.moduleSpecifier.text);
+      if (pkg && node.exportClause && ts.isNamedExports(node.exportClause)) {
+        for (const el of node.exportClause.elements) {
+          recordRef(pkg, (el.propertyName ?? el.name).text);
+        }
+      }
+    } else if (
+      ts.isImportTypeNode(node)
+      && ts.isLiteralTypeNode(node.argument)
+      && ts.isStringLiteralLike(node.argument.literal)
+    ) {
+      const pkg = resolveReferencedPublicPackage(relPath, node.argument.literal.text);
+      if (pkg && node.qualifier) {
+        let q: ts.EntityName = node.qualifier;
+        while (ts.isQualifiedName(q)) {
+          q = q.left;
+        }
+        recordRef(pkg, q.text);
+      }
+    } else if (ts.isVariableDeclaration(node) && node.initializer) {
+      const pkg = getDynamicImportTargetPackage(relPath, node.initializer);
+      if (pkg) {
+        if (ts.isIdentifier(node.name)) {
+          recordNsBinding(node.name.text, pkg);
+        } else if (ts.isObjectBindingPattern(node.name)) {
+          extractObjectBindingPropertyNames(node.name, (sym) => recordRef(pkg, sym));
+        }
+      }
+    } else if (ts.isPropertyAccessExpression(node)) {
+      const pkg = getDynamicImportTargetPackage(relPath, node.expression);
+      if (pkg) {
+        recordRef(pkg, node.name.text);
+      }
+    } else if (
+      ts.isElementAccessExpression(node)
+      && node.argumentExpression
+      && ts.isStringLiteralLike(node.argumentExpression)
+    ) {
+      const pkg = getDynamicImportTargetPackage(relPath, node.expression);
+      if (pkg) {
+        recordRef(pkg, node.argumentExpression.text);
+      }
+    } else if (
+      ts.isCallExpression(node)
+      && ts.isPropertyAccessExpression(node.expression)
+      && node.expression.name.text === 'then'
+      && node.arguments.length >= 1
+    ) {
+      const pkg = getDynamicImportTargetPackage(relPath, node.expression.expression);
+      const cb = node.arguments[0];
+      if (pkg && cb && (ts.isArrowFunction(cb) || ts.isFunctionExpression(cb))) {
+        const param0 = cb.parameters[0];
+        if (param0) {
+          if (ts.isIdentifier(param0.name)) {
+            recordNsBinding(param0.name.text, pkg);
+          } else if (ts.isObjectBindingPattern(param0.name)) {
+            extractObjectBindingPropertyNames(param0.name, (sym) => recordRef(pkg, sym));
+          }
+        }
+      }
+    }
+
+    ts.forEachChild(node, visit);
+  };
+
+  visit(sf);
+
+  if (nsBindings.size > 0) {
+    const visitNs = (node: ts.Node): void => {
+      if (ts.isPropertyAccessExpression(node)) {
+        const base = unwrapModuleExpression(node.expression);
+        if (ts.isIdentifier(base)) {
+          const pkgs = nsBindings.get(base.text);
+          if (pkgs) {
+            for (const pkg of pkgs) recordRef(pkg, node.name.text);
+          }
+        }
+      } else if (
+        ts.isElementAccessExpression(node)
+        && node.argumentExpression
+        && ts.isStringLiteralLike(node.argumentExpression)
+      ) {
+        const base = unwrapModuleExpression(node.expression);
+        if (ts.isIdentifier(base)) {
+          const pkgs = nsBindings.get(base.text);
+          if (pkgs) {
+            for (const pkg of pkgs) recordRef(pkg, node.argumentExpression.text);
+          }
+        }
+      } else if (ts.isQualifiedName(node) && ts.isIdentifier(node.left)) {
+        const pkgs = nsBindings.get(node.left.text);
+        if (pkgs) {
+          for (const pkg of pkgs) recordRef(pkg, node.right.text);
+        }
+      } else if (
+        ts.isVariableDeclaration(node)
+        && ts.isObjectBindingPattern(node.name)
+        && node.initializer
+      ) {
+        const base = unwrapModuleExpression(node.initializer);
+        if (ts.isIdentifier(base)) {
+          const pkgs = nsBindings.get(base.text);
+          if (pkgs) {
+            extractObjectBindingPropertyNames(node.name, (sym) => {
+              for (const pkg of pkgs) recordRef(pkg, sym);
+            });
+          }
+        }
+      }
+      ts.forEachChild(node, visitNs);
+    };
+    visitNs(sf);
+  }
+
+  FILE_PKG_REFS_CACHE.set(relPath, { text: sourceText, refs: refsByPkg });
+  return refsByPkg;
+}
+
+function isActiveConsumerForPackage(relPath: string, pkgSrcRoot: string): boolean {
+  if (relPath.startsWith('apps/web/src/')) return true;
+  if (relPath.startsWith('tools/')) return true;
+  if (/^packages\/[^/]+\/src\//.test(relPath) && !relPath.startsWith(`${pkgSrcRoot}/`)) {
+    return true;
+  }
+  return false;
+}
+
+function auditCrossPackagePublicExportReachability(
+  filesByRelPath: ReadonlyMap<string, string>,
+): string[] {
+  const fileSet = new Set(filesByRelPath.keys());
+  const activeRefsByPkg = new Map<string, Set<string>>();
+  for (const pkg of LOCK10_PUBLIC_PACKAGES) {
+    activeRefsByPkg.set(pkg.name, new Set<string>());
+  }
+
+  for (const [relPath, sourceText] of filesByRelPath.entries()) {
+    const isCandidateConsumer =
+      relPath.startsWith('apps/web/src/')
+      || relPath.startsWith('tools/')
+      || /^packages\/[^/]+\/src\//.test(relPath);
+    if (!isCandidateConsumer) continue;
+
+    const fileRefs = collectPackageReferencesInFile(relPath, sourceText);
+    for (const pkg of LOCK10_PUBLIC_PACKAGES) {
+      if (!isActiveConsumerForPackage(relPath, pkg.srcRoot)) continue;
+      const refs = fileRefs.get(pkg.name);
+      if (!refs) continue;
+      const target = activeRefsByPkg.get(pkg.name)!;
+      for (const sym of refs) target.add(sym);
+    }
+  }
+
+  const orphans: string[] = [];
+  for (const pkg of LOCK10_PUBLIC_PACKAGES) {
+    const publicExports = collectModulePublicExports(pkg.entryRelPath, filesByRelPath, fileSet);
+    if (publicExports.size === 0) {
+      orphans.push(`${pkg.name}: <no public exports found in ${pkg.entryRelPath}>`);
+      continue;
+    }
+    const activeRefs = activeRefsByPkg.get(pkg.name)!;
+    for (const sym of [...publicExports].sort()) {
+      if (!activeRefs.has(sym)) {
+        orphans.push(`${pkg.name}: ${sym}`);
+      }
+    }
+  }
+  return orphans;
 }
 
 function compileVirtualSnippet(snippet: string): readonly ts.Diagnostic[] {
@@ -207,12 +765,52 @@ function compileVirtualSnippet(snippet: string): readonly ts.Diagnostic[] {
 }
 
 describe('Stage 3 permanent architecture regression locks', () => {
-  it('Lock 1: proves ZERO circular imports across @fs01/oscilloscope, @fs01/protocol, and @fs01/web src', () => {
-    expect(findImportCycles('packages/protocol/src', false)).toEqual([]);
-    expect(findImportCycles('packages/oscilloscope/src', false)).toEqual([]);
-    expect(findImportCycles('packages/oscilloscope/src', true)).toEqual([]);
-    expect(findImportCycles('apps/web/src', false)).toEqual([]);
-    expect(findImportCycles('apps/web/src', true)).toEqual([]);
+  it('Lock 1: proves ZERO circular imports (incl. type-only & dynamic import()) across all 5 workspace packages', () => {
+    const workspaceSources = readWorkspaceSourceMap(LOCK1_WORKSPACE_SOURCE_ROOTS);
+    for (const rootRel of LOCK1_WORKSPACE_SOURCE_ROOTS) {
+      const count = [...workspaceSources.keys()].filter((rel) => rel.startsWith(`${rootRel}/`)).length;
+      expect(count, `expected source files under ${rootRel}`).toBeGreaterThan(0);
+    }
+
+    expect(
+      findWorkspaceImportCycles(workspaceSources, {
+        includeTypeOnly: true,
+        includeDynamicImports: true,
+      }),
+    ).toEqual([]);
+
+    const typeOnlyCycleMap = new Map<string, string>([
+      ['packages/protocol/src/a.ts', "import { b } from './b';\nexport const a = b;"],
+      ['packages/protocol/src/b.ts', "import type { a } from './a';\nexport const b = 1; export type B = typeof a;"],
+    ]);
+    expect(
+      findWorkspaceImportCycles(typeOnlyCycleMap, {
+        includeTypeOnly: true,
+        includeDynamicImports: true,
+      }).some((c) => c.includes('packages/protocol/src/a.ts') && c.includes('packages/protocol/src/b.ts')),
+    ).toBe(true);
+
+    const dynamicCycleMap = new Map<string, string>([
+      ['packages/asset-pipeline/src/x.mjs', "export async function loadY() { return import('./y.mjs'); }"],
+      ['packages/asset-pipeline/src/y.mjs', "import { loadY } from './x.mjs';\nexport const y = loadY;"],
+    ]);
+    expect(
+      findWorkspaceImportCycles(dynamicCycleMap, {
+        includeTypeOnly: true,
+        includeDynamicImports: true,
+      }).some((c) => c.includes('packages/asset-pipeline/src/x.mjs') && c.includes('packages/asset-pipeline/src/y.mjs')),
+    ).toBe(true);
+
+    const crossPkgCycleMap = new Map<string, string>([
+      ['packages/protocol/src/index.ts', "export const p = 1;\nexport async function bad() { return import('@fs01/renderer'); }"],
+      ['packages/renderer/src/index.ts', "import { p } from '@fs01/protocol';\nexport const r = p;"],
+    ]);
+    expect(
+      findWorkspaceImportCycles(crossPkgCycleMap, {
+        includeTypeOnly: true,
+        includeDynamicImports: true,
+      }).some((c) => c.includes('packages/protocol/src/index.ts') && c.includes('packages/renderer/src/index.ts')),
+    ).toBe(true);
   });
 
   it('Lock 2: proves desktop smoke backdoor (fs01_finish_smoke / smoke-driver) is gated behind desktop-smoke and VITE_FS01_DESKTOP_SMOKE', () => {
@@ -1935,5 +2533,44 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(
       auditTauriDesktopConfig(macosTargetConf).some((e) => e.includes('bundle.targets')),
     ).toBe(true);
+  });
+
+  it('Lock 10: enforces zero dead public exports across @fs01/protocol, @fs01/oscilloscope, and @fs01/renderer via active consumer reachability', () => {
+    const repoSources = readWorkspaceSourceMap(LOCK10_ACTIVE_CONSUMER_ROOTS);
+    expect(auditCrossPackagePublicExportReachability(repoSources)).toEqual([]);
+
+    const deadValueName = '__LOCK10_SYNTHETIC_DEAD_EXPORT__';
+    const deadTypeName = '__LOCK10_SYNTHETIC_DEAD_TYPE__';
+    const protocolIndexPath = 'packages/protocol/src/index.ts';
+    const protocolIndexOriginal = repoSources.get(protocolIndexPath) ?? '';
+    const injectedProtocolIndex = `${protocolIndexOriginal}\nexport const ${deadValueName} = 42;\nexport type ${deadTypeName} = { readonly orphan: true };\n`;
+
+    const deadInjectedSources = new Map(repoSources);
+    deadInjectedSources.set(protocolIndexPath, injectedProtocolIndex);
+    deadInjectedSources.set(
+      'packages/protocol/test/synthetic-self-ref.test.ts',
+      `import { ${deadValueName}, type ${deadTypeName} } from '@fs01/protocol';\nexport const v: ${deadTypeName} = { orphan: ${deadValueName} > 0 };`,
+    );
+    deadInjectedSources.set(
+      'apps/web/test/synthetic-web-test-ref.test.ts',
+      `import { ${deadValueName}, type ${deadTypeName} } from '@fs01/protocol';\nexport const v: ${deadTypeName} = { orphan: ${deadValueName} > 0 };`,
+    );
+    deadInjectedSources.set(
+      'packages/protocol/src/__synthetic_internal_ref__.ts',
+      `import { ${deadValueName}, type ${deadTypeName} } from '@fs01/protocol';\nexport const v: ${deadTypeName} = { orphan: ${deadValueName} > 0 };`,
+    );
+
+    const deadOrphans = auditCrossPackagePublicExportReachability(deadInjectedSources);
+    expect(deadOrphans).toContain(`@fs01/protocol: ${deadValueName}`);
+    expect(deadOrphans).toContain(`@fs01/protocol: ${deadTypeName}`);
+
+    const partiallyConsumedSources = new Map(deadInjectedSources);
+    partiallyConsumedSources.set(
+      'apps/web/src/__synthetic_active_consumer__.ts',
+      `import { ${deadValueName} } from '@fs01/protocol';\nexport const used = ${deadValueName};`,
+    );
+    const remainingOrphans = auditCrossPackagePublicExportReachability(partiallyConsumedSources);
+    expect(remainingOrphans).not.toContain(`@fs01/protocol: ${deadValueName}`);
+    expect(remainingOrphans).toContain(`@fs01/protocol: ${deadTypeName}`);
   });
 });

@@ -1,9 +1,8 @@
 import { describe, expect, it } from 'vitest';
-import {
-  TELEMETRY_SAMPLE_OFFSETS,
-  encodeTelemetrySampleFlags,
-  type TelemetryLockWheel,
-} from '@fs01/protocol';
+import { type TelemetryLockWheel } from '@fs01/protocol';
+import { TELEMETRY_SAMPLE_OFFSETS } from '../../protocol/src/frame-layout';
+import { encodeTelemetrySampleFlags } from '../../protocol/src/telemetry-ring';
+import { OscilloscopeSeries } from '../src/index';
 import {
   GRAVITY_MPS2,
   OSCILLOSCOPE_CAPACITY,
@@ -11,12 +10,13 @@ import {
   OSCILLOSCOPE_CHANNEL_GROUPS,
   OSCILLOSCOPE_SAMPLE_DT,
   OSCILLOSCOPE_SAMPLE_STRIDE,
-  OscilloscopeSeries,
+  createEmptySampleView,
+} from '../src/series';
+import {
   computeSeriesSummary,
   computeSummaryDelta,
-  createEmptySampleView,
   isSummaryDeltaBetter,
-} from '../src/index';
+} from '../src/summary';
 
 const O = TELEMETRY_SAMPLE_OFFSETS;
 

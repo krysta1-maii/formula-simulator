@@ -1,19 +1,7 @@
 /// <reference path="./three-webgpu.d.ts" />
-export * from './types';
-export * from './lifecycle';
-export * from './assets';
-export * from './environment';
-export * from './camera';
-export * from './canonicalize';
-export * from './linkageForces';
-export * from './picking';
-export * from './engine';
-export * from './shaders/bodyDeform';
-export * from './shaders/torsionBar';
-export * from './car';
-export * from './suspension';
-export * from './venue';
-export * from './probes';
-export * from './materials';
-export * from './postprocessing';
-export * from './fx/index';
+export type { LoadedR2Assets, RendererInitOptions } from './types';
+export { loadR2Assets } from './assets';
+export { FrameCanonicalizer } from './canonicalize';
+export { RendererEngine, createRendererEngine } from './engine';
+export { ZONE } from './shaders/bodyDeform';
+export { createCar, type SourcePart } from './car';

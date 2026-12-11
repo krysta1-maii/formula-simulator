@@ -5,17 +5,21 @@ import * as THREE from 'three/webgpu';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  EXPECTED_TEXTURE_NAMES,
-  FS01Renderer,
   RendererEngine,
-  createDefaultTrackGeometrySnapshot,
-  createLifecycleTracker,
+  loadR2Assets,
+} from '../src/index';
+import {
+  EXPECTED_TEXTURE_NAMES,
   createStudioEnvDataTexture,
   decompressGzipBytes,
-  loadR2Assets,
   parseStudioEnvBinary,
+} from '../src/assets';
+import {
+  FS01Renderer,
   projectWorldPointToScreen,
-} from '../src/index';
+} from '../src/engine';
+import { createLifecycleTracker } from '../src/lifecycle';
+import { createDefaultTrackGeometrySnapshot } from '../src/suspension';
 import type { LoadedR2Assets, ManifestV1, ProjectedScreenPoint } from '../src/types';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));

@@ -4,38 +4,44 @@ import {
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   asSimTimeSec,
-  encodeTelemetrySampleFlags,
   type EpisodeTerminationKind,
   type SweepResult,
 } from '@fs01/protocol';
+import { encodeTelemetrySampleFlags } from '../../protocol/src/telemetry-ring';
+import {
+  CarpetPlotRenderer,
+  FrictionCirclesRenderer,
+  GgDiagramRenderer,
+  MultiLaneOscilloscope,
+  OscilloscopeSeries,
+} from '../src/index';
 import {
   CARPET_METRIC_CATALOG,
   CARPET_METRIC_IDS,
   CARPET_SWEEP_AXES,
   CARPET_SWEEP_AXIS_CATALOG,
   CARPET_SWEEP_AXIS_PATHS,
-  CarpetPlotRenderer,
+  formatCarpetAxisValue,
+  getCarpetSweepAxisDef,
+} from '../src/carpetPlot';
+import {
   EVENT_FLAG_TIME_TOLERANCE_S,
-  FrictionCirclesRenderer,
-  GgDiagramRenderer,
-  MultiLaneOscilloscope,
-  OSCILLOSCOPE_SAMPLE_DT,
-  OscilloscopeSeries,
-  SUSPENDED_OVERLAY_STYLE,
-  TERMINATION_STATUS_CATALOG,
-  WaveformRenderer,
-  computeSeriesSummary,
-  computeSummaryDelta,
   detectKeypointsAndBands,
   evaluateKeypointFlagHighlights,
-  formatCarpetAxisValue,
-  formatTerminationStatusBadge,
-  getCarpetSweepAxisDef,
-  getTerminationStatusDisplay,
   isKeypointFlagAligned,
-  isSummaryDeltaBetter,
   type KeypointAnchor,
-} from '../src/index';
+} from '../src/keypoints';
+import { SUSPENDED_OVERLAY_STYLE } from '../src/palette';
+import { OSCILLOSCOPE_SAMPLE_DT } from '../src/series';
+import {
+  TERMINATION_STATUS_CATALOG,
+  computeSeriesSummary,
+  computeSummaryDelta,
+  formatTerminationStatusBadge,
+  getTerminationStatusDisplay,
+  isSummaryDeltaBetter,
+} from '../src/summary';
+import { WaveformRenderer } from '../src/waveform';
 
 const O = TELEMETRY_SAMPLE_V6_OFFSETS;
 const STRIDE = TELEMETRY_SAMPLE_V6_WORD_COUNT;

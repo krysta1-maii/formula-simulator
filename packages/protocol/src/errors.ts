@@ -50,7 +50,7 @@ export class ProtocolException extends Error implements ProtocolError {
   }
 }
 
-export function isProtocolError(value: unknown): value is ProtocolError {
+function isProtocolError(value: unknown): value is ProtocolError {
   if (typeof value !== 'object' || value === null) return false;
   const candidate = value as Partial<ProtocolError>;
   return typeof candidate.code === 'string'

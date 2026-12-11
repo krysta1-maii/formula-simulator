@@ -39,20 +39,6 @@ export const QUALITY_PRESETS = Object.freeze([
   'performance',
 ] as const satisfies readonly QualityPreset[]);
 
-export const CONTACT_BRANCHES = Object.freeze([
-  'HOLD',
-  'SLIP',
-  'TIRE_DYNAMIC',
-] as const satisfies readonly ContactBranch[]);
-
-export const TIRE_STATUSES = Object.freeze([
-  'GRIP',
-  'LIFT',
-  'LOCK',
-  'SPIN',
-  'SLIDE',
-] as const satisfies readonly TireStatus[]);
-
 export const MOTION_CLASSIFICATIONS = Object.freeze([
   'static',
   'cruise',
@@ -949,12 +935,4 @@ export function deriveVehicleDimensions(spec: Readonly<VehicleSpecV1>): DerivedV
 
 export function deriveWheelbase(spec: Readonly<VehicleSpecV1>): number | null {
   return deriveVehicleDimensions(spec)?.wheelbase ?? null;
-}
-
-export function deriveTrackFront(spec: Readonly<VehicleSpecV1>): number | null {
-  return deriveVehicleDimensions(spec)?.trackFront ?? null;
-}
-
-export function deriveTrackRear(spec: Readonly<VehicleSpecV1>): number | null {
-  return deriveVehicleDimensions(spec)?.trackRear ?? null;
 }

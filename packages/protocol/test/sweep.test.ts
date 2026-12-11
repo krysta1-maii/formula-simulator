@@ -2,15 +2,12 @@ import { describe, expect, it } from 'vitest';
 import type { SweepAxis, SweepResult } from '../src/backend';
 import {
   NUMERIC_SETUP_PATHS,
-  SETUP_V1_FIELDS,
-  SWEEP_MAX_AXIS_COUNT,
-  SWEEP_MIN_AXIS_COUNT,
   isNumericSetupPath,
-  resolveSweepAxis,
   resolveSweepAxisValues,
-  sweepAxisValues,
   validateSweepResult,
 } from '../src';
+import { SETUP_V1_FIELDS } from '../src/schema';
+import { SWEEP_MAX_AXIS_COUNT, SWEEP_MIN_AXIS_COUNT } from '../src/sweep';
 import { makeSweepResult } from './fixtures';
 
 function markNaNCell(result: SweepResult, cellIndex: number, status: number): void {
@@ -48,8 +45,6 @@ describe('unified SweepAxis values over SetupV1 numeric axes', () => {
     for (let index = 1; index < 15; index += 1) {
       expect(values[index]).toBe(axis.start + (axis.end - axis.start) * index / 15);
     }
-    expect(sweepAxisValues(axis)).toEqual(values);
-    expect(resolveSweepAxis(axis)).toEqual({ ...axis, values });
 
     const descending = resolveSweepAxisValues({
       path: 'setup.camberShimDegF',

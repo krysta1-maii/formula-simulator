@@ -3,10 +3,10 @@ import { describe, expect, it } from 'vitest';
 import {
   PROTOCOL_VERSION,
   validateFeasibilityReport,
-  validateReplayExportResult,
   validateSelfTestReport,
   type EpisodeSolveRequest,
 } from '@fs01/protocol';
+import { validateReplayExportResult } from '../../../packages/protocol/src/validation';
 import { makePhysicsInput } from '../../../packages/protocol/test/fixtures';
 import {
   decodeEpisodeReplayWasm,

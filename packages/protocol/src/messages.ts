@@ -1,6 +1,5 @@
 export const PROTOCOL_VERSION = 6 as const;
 
-export const FS01_REPLAY_MAGIC = 'FS01RPL6' as const;
 export const FS01_REPLAY_MAGIC_BYTES = Object.freeze([
   0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x36,
 ] as const);

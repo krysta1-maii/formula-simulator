@@ -14,9 +14,9 @@ import {
   FRAME_EXTENSION_WORD_COUNT,
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
-  deriveAxleAssemblyPose,
   type CompiledChassisDimsV1,
 } from '@fs01/protocol';
+import { deriveAxleAssemblyPose } from '../../protocol/src/schema';
 import * as refDeform from '../../asset-pipeline/src/deformation.mjs';
 import { LifecycleTracker } from '../src/lifecycle';
 import {

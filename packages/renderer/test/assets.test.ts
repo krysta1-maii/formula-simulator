@@ -4,12 +4,12 @@ import { fileURLToPath } from 'node:url';
 import * as THREE from 'three/webgpu';
 import { KTX2Loader } from 'three/addons/loaders/KTX2Loader.js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { loadR2Assets } from '../src/index';
 import {
-  createLifecycleTracker,
   detectKtx2WorkerConfig,
   disposeSharedKtx2Loaders,
-  loadR2Assets,
-} from '../src/index';
+} from '../src/assets';
+import { createLifecycleTracker } from '../src/lifecycle';
 
 const TEST_DIR = path.dirname(fileURLToPath(import.meta.url));
 const ASSETS_DIR = path.resolve(TEST_DIR, '../../asset-pipeline/assets');

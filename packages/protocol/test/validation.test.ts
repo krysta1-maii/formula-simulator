@@ -3,7 +3,6 @@ import {
   CAMERA_ANCHOR_IDS,
   CAMERA_ANCHOR_SPECS,
   CAMERA_BOUNDS,
-  CAMERA_PROJECTION_MODES,
   DEFAULT_DISPLAY_PREFERENCES,
   DEFAULT_PLAYBACK_STATE,
   DEFAULT_SCENE_OVERLAYS,
@@ -16,12 +15,10 @@ import {
   createDefaultPlaybackState,
   createDefaultSceneOverlays,
   createEmptyExcitationFunctions,
-  createLinearPiecewiseCurve,
+  isCameraAnchorId,
   isParameterValueInSlice,
+  isPlaybackRate,
   validateBoundaryCondition,
-  validateCameraAnchorId,
-  validateCameraPose,
-  validateCameraPoseSnapshot,
   validateDisplayPreferences,
   validateEpisodeDecodeReplayRequest,
   validateEpisodeExportReplayRequest,
@@ -30,20 +27,20 @@ import {
   validateFeasibilityEvalRequest,
   validateFeasibilityReport,
   validatePhysicsInput,
-  validatePiecewiseCurve,
-  validatePlaybackRate,
-  validatePlaybackState,
-  validateReplayExportResult,
-  validateReplayHeader,
   validateSceneOverlays,
   validateSelfTestReport,
   validateSetup,
-  validateStaticFeatures,
   validateSweepRequest,
   validateSweepResult,
-  validateTrimResult,
   validateVehicleSpec,
 } from '../src';
+import { createLinearPiecewiseCurve } from '../src/excitation';
+import {
+  validatePiecewiseCurve,
+  validateReplayExportResult,
+  validateReplayHeader,
+  validateStaticFeatures,
+} from '../src/validation';
 import {
   makeFeasibilityReport,
   makePhysicsInput,
@@ -255,55 +252,29 @@ describe('L1 mathematical and structural well-posedness validation', () => {
     })).toThrowError(expect.objectContaining({ code: 'E_BAD_CONFIG' }));
   });
 
-  it('validates camera pose snapshots, 14 anchor IDs, playback state, and 9 boolean scene overlays', () => {
-    expect(CAMERA_PROJECTION_MODES).toEqual(['perspective', 'orthographic']);
+  it('validates camera anchors, playback rates, and 10 boolean scene overlays', () => {
     expect(CAMERA_ANCHOR_IDS).toHaveLength(14);
     for (const id of CAMERA_ANCHOR_IDS) {
-      expect(validateCameraAnchorId(id)).toBe(id);
+      expect(isCameraAnchorId(id)).toBe(true);
       const spec = CAMERA_ANCHOR_SPECS[id];
       expect(spec.phi).toBeGreaterThanOrEqual(CAMERA_BOUNDS.phiMinRad);
       expect(spec.phi).toBeLessThanOrEqual(CAMERA_BOUNDS.phiMaxRad);
     }
-    expect(() => validateCameraAnchorId('portrait')).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_CONFIG' }),
-    );
+    expect(isCameraAnchorId('portrait')).toBe(false);
 
     const snapshot = createDefaultCameraPoseSnapshot();
-    expect(validateCameraPoseSnapshot(snapshot)).toBe(snapshot);
-    const bottomPose = {
-      theta: Math.PI / 2,
-      phi: Math.PI - 0.002,
-      zoom: 6,
-      target: [0, 0.55, 0] as [number, number, number],
-      projection: 'orthographic' as const,
-    };
-    expect(validateCameraPose(bottomPose)).toBe(bottomPose);
-    expect(() => validateCameraPose({ ...bottomPose, phi: 0 })).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_CONFIG' }),
-    );
-    expect(() => validateCameraPose({ ...bottomPose, phi: Math.PI })).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_CONFIG' }),
-    );
-    expect(() => validateCameraPose({ ...bottomPose, zoom: 0 })).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_CONFIG' }),
-    );
+    expect(snapshot.current.projection).toBe('perspective');
+    expect(snapshot.poseRevision).toBe(0);
 
     expect(PLAYBACK_RATES).toEqual([0.1, 0.25, 0.5, 1, 2]);
     for (const rate of PLAYBACK_RATES) {
-      expect(validatePlaybackRate(rate)).toBe(rate);
+      expect(isPlaybackRate(rate)).toBe(true);
     }
-    expect(() => validatePlaybackRate(0.05)).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_CONFIG' }),
-    );
-    expect(() => validatePlaybackRate(1.5)).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_CONFIG' }),
-    );
+    expect(isPlaybackRate(0.05)).toBe(false);
+    expect(isPlaybackRate(1.5)).toBe(false);
 
     const playback = createDefaultPlaybackState();
-    expect(validatePlaybackState(playback)).toEqual(DEFAULT_PLAYBACK_STATE);
-    expect(() => validatePlaybackState({ ...playback, rate: 0.05 })).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
+    expect(playback).toEqual(DEFAULT_PLAYBACK_STATE);
 
     expect(SCENE_OVERLAY_FIELDS).toHaveLength(10);
     const overlays = createDefaultSceneOverlays();
@@ -355,11 +326,10 @@ describe('L1 mathematical and structural well-posedness validation', () => {
       compression: 'gzip',
     })).toThrowError(expect.objectContaining({ code: 'E_BAD_CONFIG' }));
 
-    const header = makeReplayHeader(15);
+    const header = { ...makeReplayHeader(15), initialTrim: makeTrimResult() };
     expect(validateReplayHeader(header)).toBe(header);
     expect(validateReplayExportResult(makeReplayExportResult())).toMatchObject({ format: 'fs01replay' });
     expect(validateStaticFeatures(makeStaticFeatures())).toMatchObject({ frontWeightPct: 45.5 });
-    expect(validateTrimResult(makeTrimResult())).toMatchObject({ classification: 'static' });
     expect(validateSelfTestReport(makeSelfTestReport(30))).toMatchObject({ allPass: true });
 
     const sweepReq = makeSweepRequest();

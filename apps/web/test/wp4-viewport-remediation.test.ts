@@ -23,15 +23,14 @@ import {
   type SubsystemId,
   type TrackGeometrySnapshot,
 } from '@fs01/protocol';
-import {
-  AnalyticSubsystemPicker,
-  createCameraController,
-  projectWorldPointToScreen,
-  type CameraPoseChangeListener,
-  type GraphicsTelemetryStats,
-  type PickingStats,
-  type RendererEngine,
-} from '@fs01/renderer';
+import type { RendererEngine } from '@fs01/renderer';
+import { createCameraController } from '../../../packages/renderer/src/camera';
+import { projectWorldPointToScreen } from '../../../packages/renderer/src/engine';
+import { AnalyticSubsystemPicker } from '../../../packages/renderer/src/picking';
+
+type CameraPoseChangeListener = Parameters<RendererEngine['onCameraPoseChange']>[0];
+type GraphicsTelemetryStats = ReturnType<RendererEngine['getGraphicsTelemetry']>;
+type PickingStats = ReturnType<RendererEngine['getPickingStats']>;
 import {
   computeFpsCapIntervalMs,
   createWorkstationStore,

@@ -4,7 +4,6 @@ import {
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   asAlignedViewTimeSec,
   asSimTimeSec,
-  encodeTelemetrySampleFlags,
   isEventFlagAligned,
   toAlignedViewTimeSec,
   toSimTimeSec,
@@ -12,22 +11,27 @@ import {
   type SimTimeSec,
   type SweepResult,
 } from '@fs01/protocol';
+import { encodeTelemetrySampleFlags } from '../../protocol/src/telemetry-ring';
 import {
   CarpetPlotRenderer,
   FrictionCirclesRenderer,
   GgDiagramRenderer,
   MultiLaneOscilloscope,
-  OSCILLOSCOPE_CHANNEL_GROUPS,
   OscilloscopeSeries,
-  WaveformRenderer,
-  computeCaliperIntervalStats,
-  computeGridCenterAxisTicks,
-  computeSeriesSummary,
+} from '../src/index';
+import { computeGridCenterAxisTicks } from '../src/carpetPlot';
+import { extractGgEnvelope } from '../src/ggDiagram';
+import {
   detectKeypointsAndBands,
-  extractGgEnvelope,
   isKeypointFlagAligned,
   type KeypointAnchor,
-} from '../src/index';
+} from '../src/keypoints';
+import { OSCILLOSCOPE_CHANNEL_GROUPS } from '../src/series';
+import {
+  computeCaliperIntervalStats,
+  computeSeriesSummary,
+} from '../src/summary';
+import { WaveformRenderer } from '../src/waveform';
 
 type IsAssignable<From, To> = [From] extends [To] ? true : false;
 type AssertTrue<T extends true> = T;

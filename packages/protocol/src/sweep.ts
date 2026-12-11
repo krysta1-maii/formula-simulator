@@ -1,4 +1,4 @@
-import type { NumericSetupPath, ResolvedSweepAxis, SweepAxis, SweepMetric } from './backend';
+import type { NumericSetupPath, SweepAxis, SweepMetric } from './backend';
 import { ProtocolException } from './errors';
 import { findForbiddenOwnKey } from './prototype-guard';
 
@@ -218,10 +218,4 @@ export function resolveSweepAxisValues(axis: SweepAxis): number[] {
   values[0] = axis.start;
   values[axis.count - 1] = axis.end;
   return values;
-}
-
-export const sweepAxisValues = resolveSweepAxisValues;
-
-export function resolveSweepAxis(axis: SweepAxis): ResolvedSweepAxis {
-  return { ...axis, values: resolveSweepAxisValues(axis) };
 }

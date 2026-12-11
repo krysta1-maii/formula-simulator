@@ -1,14 +1,16 @@
 import { describe, expect, it, vi } from 'vitest';
 import {
-  FS01_REPLAY_MAGIC_BYTES,
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
-  GZIP_MAGIC_BYTES,
   ProtocolException,
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
   type EpisodeBundleV2,
   type ReplayExportResult,
 } from '@fs01/protocol';
+import {
+  FS01_REPLAY_MAGIC_BYTES,
+  GZIP_MAGIC_BYTES,
+} from '../../../packages/protocol/src/messages';
 import {
   createReplayIoController,
   type ReplayImportResult,

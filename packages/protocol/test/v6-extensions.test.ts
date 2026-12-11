@@ -1,48 +1,46 @@
 import { describe, expect, it } from 'vitest';
 import {
   CURVE_SEGMENT_KINDS,
-  DEFAULT_DEPARTURE_DIAGNOSIS,
   DEFAULT_GRAPHICS_SETTINGS,
-  DEPARTURE_CODE_TO_KIND,
-  DEPARTURE_KINDS,
-  DEPARTURE_KIND_TO_CODE,
-  EXCITATION_DOMAINS,
   FIELD_PATH_TO_SUBSYSTEM,
-  GRAPHICS_SETTINGS_FIELDS,
   GRAPHICS_SETTINGS_PRESETS,
-  SETUP_V1_FIELDS,
   SUBSYSTEM_IDS,
   SUBSYSTEM_METADATA_LIST,
   SUBSYSTEM_REGISTRY,
   TELEMETRY_SAMPLE_FLAGS,
-  TELEMETRY_SAMPLE_V6_BYTE_LENGTH,
-  TELEMETRY_SAMPLE_V6_FIELDS,
-  TELEMETRY_SAMPLE_V6_LAYOUT,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  VEHICLE_SPEC_V1_FIELDS,
   createEmptyExcitationFunctions,
-  createLinearPiecewiseCurve,
   createNoDepartureDiagnosis,
   decodeTelemetrySampleDepartureKind,
   decodeTelemetrySampleLockWheel,
-  detectGraphicsPresetTier,
-  encodeTelemetrySampleFlags,
-  getSubsystemForField,
   hasActiveExcitation,
-  isDepartureKind,
-  isSubsystemId,
   resolveGraphicsSettings,
-  validateDepartureDiagnosis,
   validateExcitationFunctions,
   validateGraphicsSettings,
-  validatePiecewiseCurve,
-  type DepartureDiagnosisV1,
+  type DepartureKind,
   type ExcitationFunctionsV1,
   type GraphicsSettingsV1,
   type PiecewiseCurveV1,
   type SubsystemFieldPath,
 } from '../src';
+import { DEPARTURE_CODE_TO_KIND } from '../src/departure';
+import {
+  EXCITATION_DOMAINS,
+  createLinearPiecewiseCurve,
+} from '../src/excitation';
+import {
+  TELEMETRY_SAMPLE_V6_BYTE_LENGTH,
+  TELEMETRY_SAMPLE_V6_FIELDS,
+  TELEMETRY_SAMPLE_V6_LAYOUT,
+} from '../src/frame-layout';
+import {
+  GRAPHICS_SETTINGS_FIELDS,
+  detectGraphicsPresetTier,
+} from '../src/graphics';
+import { SETUP_V1_FIELDS, VEHICLE_SPEC_V1_FIELDS } from '../src/schema';
+import { encodeTelemetrySampleFlags } from '../src/telemetry-ring';
+import { validatePiecewiseCurve } from '../src/validation';
 
 describe('subsystem partition, piecewise excitations, departure diagnosis, telemetry v6, and graphics', () => {
   describe('11-subsystem registry over 100% of VehicleSpecV1 + SetupV1', () => {
@@ -55,7 +53,6 @@ describe('subsystem partition, piecewise excitations, departure diagnosis, telem
       const seenCodes = new Set<string>();
 
       for (const id of SUBSYSTEM_IDS) {
-        expect(isSubsystemId(id)).toBe(true);
         const meta = SUBSYSTEM_REGISTRY[id];
         expect(meta.id).toBe(id);
         expect(seenCodes.has(meta.code)).toBe(false);
@@ -65,11 +62,11 @@ describe('subsystem partition, piecewise excitations, departure diagnosis, telem
 
         for (const f of meta.vehicleFields) {
           seenVehicle.push(f);
-          expect(getSubsystemForField(`vehicle.${f}`)).toBe(id);
+          expect(FIELD_PATH_TO_SUBSYSTEM[`vehicle.${f}` as SubsystemFieldPath]).toBe(id);
         }
         for (const f of meta.setupFields) {
           seenSetup.push(f);
-          expect(getSubsystemForField(`setup.${f}`)).toBe(id);
+          expect(FIELD_PATH_TO_SUBSYSTEM[`setup.${f}` as SubsystemFieldPath]).toBe(id);
         }
       }
 
@@ -87,8 +84,6 @@ describe('subsystem partition, piecewise excitations, departure diagnosis, telem
       for (const f of SETUP_V1_FIELDS) {
         expect(FIELD_PATH_TO_SUBSYSTEM[`setup.${f}` as SubsystemFieldPath]).toBeTruthy();
       }
-      expect(isSubsystemId('unknownSubsystem')).toBe(false);
-      expect(isSubsystemId(null)).toBe(false);
     });
   });
 
@@ -191,17 +186,15 @@ describe('subsystem partition, piecewise excitations, departure diagnosis, telem
 
   describe('DepartureDiagnosisV1 and telemetry sample v6 84-word layout', () => {
     it('encodes and decodes all 5 departure kinds in telemetry flags bits 6..8', () => {
-      expect(DEPARTURE_KINDS).toEqual([
+      const expectedKinds: readonly DepartureKind[] = [
         'none',
         'wheel_lockup',
         'rear_oversteer_spin',
         'front_understeer_plough',
         'bottoming_instability',
-      ]);
-      for (const kind of DEPARTURE_KINDS) {
-        expect(isDepartureKind(kind)).toBe(true);
-        const code = DEPARTURE_KIND_TO_CODE[kind];
-        expect(DEPARTURE_CODE_TO_KIND[code]).toBe(kind);
+      ];
+      expect(DEPARTURE_CODE_TO_KIND).toEqual(expectedKinds);
+      for (const kind of expectedKinds) {
         const flags = encodeTelemetrySampleFlags({
           bottomed: true,
           lifted: true,
@@ -214,19 +207,14 @@ describe('subsystem partition, piecewise excitations, departure diagnosis, telem
         expect(decodeTelemetrySampleDepartureKind(flags)).toBe(kind);
       }
 
-      expect(validateDepartureDiagnosis(createNoDepartureDiagnosis())).toEqual(DEFAULT_DEPARTURE_DIAGNOSIS);
-      const spin: DepartureDiagnosisV1 = {
-        kind: 'rear_oversteer_spin',
-        triggerTimeS: 1.42,
-        triggerDistanceM: 48.5,
-        wheel: 'RR',
-        reason: 'Rear axle exceeded lateral slip envelope',
-        detail: 'beta > 18 deg',
-      };
-      expect(validateDepartureDiagnosis(spin)).toBe(spin);
-      expect(() => validateDepartureDiagnosis({ ...spin, reason: '' })).toThrowError(
-        expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-      );
+      expect(createNoDepartureDiagnosis()).toEqual({
+        kind: 'none',
+        triggerTimeS: null,
+        triggerDistanceM: null,
+        wheel: null,
+        reason: '',
+        detail: null,
+      });
     });
 
     it('preserves 84-word (672 B) v6 telemetry layout offsets', () => {

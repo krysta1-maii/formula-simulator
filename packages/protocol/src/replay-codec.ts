@@ -1,15 +1,32 @@
-import type { ReplayHeaderV2 } from './episode-bundle';
+import {
+  decodeEpisodeBundle,
+  type DecodedReplayContainerV2,
+  type EpisodeBundleV2,
+  type ReplayHeaderV2,
+} from './episode-bundle';
 import {
   EPISODE_BUNDLE_ALIGNMENT_BYTES,
+  EPISODE_BUNDLE_MAX_SAMPLES,
+  EPISODE_BUNDLE_SAMPLE_HZ,
+  FS01_REPLAY_CONTRACT_ID,
+  FS01_REPLAY_FORMAT_MAJOR,
+  FS01_REPLAY_FORMAT_MINOR,
   FS01_REPLAY_HEADER_PREFIX_BYTES,
+  alignUp8,
+  assertEpisodeRecord,
+  assertSafeNonNegInt,
+  assertStepHz,
+  assertTerminationKind,
+  isDetachedBuffer,
 } from './episode-bundle-constants';
 import { ProtocolException } from './errors';
 import { TELEMETRY_SAMPLE_LAYOUT } from './frame-layout';
 import {
+  FS01_REPLAY_MAGIC_BYTES,
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
   detectReplayContainerFormat,
 } from './messages';
-import { validateReplayHeader } from './validation';
+import { validatePhysicsInput, validateReplayHeader } from './validation';
 
 const CORNER_SUFFIXES = ['FL', 'FR', 'RL', 'RR'] as const;
 const TEXT_ENCODER = new TextEncoder();
@@ -47,7 +64,7 @@ export function readReplayHeaderMeta(rawBytes: Uint8Array): ReplayHeaderV2 {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'FS01RPL6 header JSON length must be > 0');
   }
   const prefixAndHeader = FS01_REPLAY_HEADER_PREFIX_BYTES + headerJsonByteLength;
-  const expectedPayloadOffset = Math.ceil(prefixAndHeader / EPISODE_BUNDLE_ALIGNMENT_BYTES) * EPISODE_BUNDLE_ALIGNMENT_BYTES;
+  const expectedPayloadOffset = alignUp8(prefixAndHeader);
   if (
     prefixAndHeader > rawBytes.byteLength
     || payloadByteOffset !== expectedPayloadOffset
@@ -263,4 +280,248 @@ export function formatTelemetrySeriesCsv(words: Float64Array, sampleCount: numbe
   }
   const encoded = TEXT_ENCODER.encode(`${lines.join('\n')}\n`);
   return toOwnedArrayBuffer(encoded);
+}
+
+function assertReplayFinite(value: unknown, path: string, min?: number): number {
+  if (typeof value !== 'number' || !Number.isFinite(value)) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', `Invalid ${path}: finite number required`, {
+      details: { path },
+    });
+  }
+  if (min !== undefined && value < min) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', `Invalid ${path}: value must be >= ${min}`, {
+      details: { path },
+    });
+  }
+  return value;
+}
+
+export function encodeReplayContainer(
+  header: ReplayHeaderV2,
+  bundleBuffer: ArrayBuffer,
+): ArrayBuffer {
+  if (isDetachedBuffer(bundleBuffer)) {
+    throw new ProtocolException('E_BUFFER_DETACHED', 'Replay bundleBuffer is detached');
+  }
+  const bundle = decodeEpisodeBundle(bundleBuffer);
+  if (bundle.tracks.length !== 1) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container requires exactly 1 track');
+  }
+  const track = bundle.tracks[0]!;
+  if (
+    header.formatMajor !== FS01_REPLAY_FORMAT_MAJOR
+    || header.formatMinor !== FS01_REPLAY_FORMAT_MINOR
+    || header.contract !== FS01_REPLAY_CONTRACT_ID
+  ) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Invalid ReplayHeaderV2 format metadata');
+  }
+  if (
+    header.stepHz !== bundle.stepHz
+    || header.sampleHz !== bundle.sampleHz
+    || header.sampleCount !== track.sampleCount
+    || header.terminationKind !== track.terminationKind
+    || header.activeExcitationDurationS !== track.activeExcitationDurationS
+    || header.totalDurationS !== track.totalDurationS
+    || header.settlingTimeS !== track.settlingTimeS
+  ) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      'ReplayHeaderV2 metadata does not match embedded FS02 bundle',
+    );
+  }
+
+  const headerBytes = TEXT_ENCODER.encode(JSON.stringify(header));
+  const prefixAndHeader = FS01_REPLAY_HEADER_PREFIX_BYTES + headerBytes.byteLength;
+  const payloadByteOffset = alignUp8(prefixAndHeader);
+  const totalBytes = payloadByteOffset + bundleBuffer.byteLength;
+  const out = new ArrayBuffer(totalBytes);
+  const outBytes = new Uint8Array(out);
+  outBytes.set(FS01_REPLAY_MAGIC_BYTES, 0);
+  const dv = new DataView(out, 0, FS01_REPLAY_HEADER_PREFIX_BYTES);
+  dv.setUint32(8, headerBytes.byteLength, true);
+  dv.setUint32(12, payloadByteOffset, true);
+  outBytes.set(headerBytes, FS01_REPLAY_HEADER_PREFIX_BYTES);
+  outBytes.set(new Uint8Array(bundleBuffer), payloadByteOffset);
+  return out;
+}
+
+export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedReplayContainerV2 {
+  let buffer: ArrayBufferLike;
+  let baseOffset: number;
+  let byteLength: number;
+
+  if (input instanceof ArrayBuffer) {
+    if (isDetachedBuffer(input)) {
+      throw new ProtocolException('E_BUFFER_DETACHED', 'Replay container ArrayBuffer is detached');
+    }
+    buffer = input;
+    baseOffset = 0;
+    byteLength = input.byteLength;
+  } else if (input instanceof Uint8Array) {
+    if (isDetachedBuffer(input.buffer)) {
+      throw new ProtocolException('E_BUFFER_DETACHED', 'Replay container Uint8Array backing buffer is detached');
+    }
+    if (input.byteOffset % EPISODE_BUNDLE_ALIGNMENT_BYTES !== 0) {
+      throw new ProtocolException(
+        'E_REPLAY_INCOMPATIBLE',
+        'Replay container Uint8Array byteOffset must be 8-byte aligned',
+      );
+    }
+    buffer = input.buffer;
+    baseOffset = input.byteOffset;
+    byteLength = input.byteLength;
+  } else {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container must be ArrayBuffer or Uint8Array');
+  }
+
+  if (byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `Replay container exceeds maximum limit (${byteLength} B > ${FS01_REPLAY_MAX_UNCOMPRESSED_BYTES} B)`,
+    );
+  }
+
+  if (byteLength < FS01_REPLAY_HEADER_PREFIX_BYTES) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container truncated');
+  }
+
+  const allBytes = new Uint8Array(buffer, baseOffset, byteLength);
+  for (let i = 0; i < FS01_REPLAY_MAGIC_BYTES.length; i += 1) {
+    if (allBytes[i] !== FS01_REPLAY_MAGIC_BYTES[i]) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Invalid replay magic; expected FS01RPL6');
+    }
+  }
+
+  const dv = new DataView(buffer, baseOffset, FS01_REPLAY_HEADER_PREFIX_BYTES);
+  const headerJsonByteLength = dv.getUint32(8, true);
+  const payloadByteOffset = dv.getUint32(12, true);
+  if (headerJsonByteLength === 0) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay headerJsonByteLength must be > 0');
+  }
+  const prefixAndHeader = FS01_REPLAY_HEADER_PREFIX_BYTES + headerJsonByteLength;
+  const expectedPayloadOffset = alignUp8(prefixAndHeader);
+  if (
+    prefixAndHeader > byteLength
+    || payloadByteOffset !== expectedPayloadOffset
+    || payloadByteOffset >= byteLength
+  ) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Invalid replay payloadByteOffset');
+  }
+
+  for (let p = prefixAndHeader; p < payloadByteOffset; p += 1) {
+    if (allBytes[p] !== 0) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header padding bytes must be 0x00');
+    }
+  }
+
+  let headerRaw: unknown;
+  try {
+    const headerJson = TEXT_DECODER.decode(
+      allBytes.subarray(FS01_REPLAY_HEADER_PREFIX_BYTES, prefixAndHeader),
+    );
+    headerRaw = JSON.parse(headerJson);
+  } catch (error) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header UTF-8/JSON decode failed', {
+      cause: error,
+    });
+  }
+
+  const rec = assertEpisodeRecord(headerRaw, 'replayHeader', 'E_REPLAY_INCOMPATIBLE');
+  if (rec.formatMajor !== FS01_REPLAY_FORMAT_MAJOR || rec.formatMinor !== FS01_REPLAY_FORMAT_MINOR) {
+    throw new ProtocolException('E_PROTOCOL_VERSION', 'Unsupported replay format version');
+  }
+  if (rec.contract !== FS01_REPLAY_CONTRACT_ID) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Incompatible replay contract identifier');
+  }
+  if (typeof rec.appVersion !== 'string' || rec.appVersion.length === 0) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header appVersion required');
+  }
+  if (typeof rec.createdAt !== 'string' || rec.createdAt.length === 0) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header createdAt required');
+  }
+  const stepHz = assertStepHz(rec.stepHz, 'replayHeader.stepHz', 'E_REPLAY_INCOMPATIBLE');
+  if (rec.sampleHz !== EPISODE_BUNDLE_SAMPLE_HZ) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header sampleHz must be 100');
+  }
+  assertSafeNonNegInt(rec.seed, 'replayHeader.seed', undefined, 'E_REPLAY_INCOMPATIBLE');
+  validatePhysicsInput(rec.input, 'replayHeader.input', 'E_REPLAY_INCOMPATIBLE');
+  if (typeof rec.inputHash !== 'string' || !/^[0-9a-f]{64}$/.test(rec.inputHash)) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header inputHash must be SHA-256 hex');
+  }
+  const terminationKind = assertTerminationKind(
+    rec.terminationKind,
+    'replayHeader.terminationKind',
+    'E_REPLAY_INCOMPATIBLE',
+  );
+  const activeExcitationDurationS = assertReplayFinite(
+    rec.activeExcitationDurationS,
+    'replayHeader.activeExcitationDurationS',
+    0,
+  );
+  const totalDurationS = assertReplayFinite(rec.totalDurationS, 'replayHeader.totalDurationS', 0);
+  const settlingTimeS = rec.settlingTimeS === null
+    ? null
+    : assertReplayFinite(rec.settlingTimeS, 'replayHeader.settlingTimeS', 0);
+  const sampleCount = assertSafeNonNegInt(
+    rec.sampleCount,
+    'replayHeader.sampleCount',
+    EPISODE_BUNDLE_MAX_SAMPLES,
+    'E_REPLAY_INCOMPATIBLE',
+  );
+  if (rec.thermalModel !== 'brake-disc-v1') {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Unsupported replay thermalModel');
+  }
+  for (const nullableRecField of ['initialTrim', 'staticFeatures', 'summary'] as const) {
+    if (!Object.prototype.hasOwnProperty.call(rec, nullableRecField)) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', `Replay header missing ${nullableRecField}`);
+    }
+    const fieldVal = rec[nullableRecField];
+    if (fieldVal !== null) {
+      assertEpisodeRecord(fieldVal, `replayHeader.${nullableRecField}`, 'E_REPLAY_INCOMPATIBLE');
+    }
+  }
+
+  const bundleSlice = new Uint8Array(buffer, baseOffset + payloadByteOffset, byteLength - payloadByteOffset);
+  let bundle: EpisodeBundleV2;
+  try {
+    bundle = decodeEpisodeBundle(bundleSlice);
+  } catch (error) {
+    if (error instanceof ProtocolException) {
+      if (
+        error.code === 'E_PROTOCOL_VERSION'
+        || error.code === 'E_BUFFER_DETACHED'
+        || error.code === 'E_REPLAY_INCOMPATIBLE'
+      ) {
+        throw error;
+      }
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', error.message, {
+        details: error.details,
+        cause: error,
+      });
+    }
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
+    );
+  }
+  if (bundle.tracks.length !== 1) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay container must embed a single-track FS02 bundle');
+  }
+  const track = bundle.tracks[0]!;
+  if (
+    bundle.stepHz !== stepHz
+    || track.sampleCount !== sampleCount
+    || track.terminationKind !== terminationKind
+    || track.activeExcitationDurationS !== activeExcitationDurationS
+    || track.totalDurationS !== totalDurationS
+    || track.settlingTimeS !== settlingTimeS
+  ) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header and embedded FS02 track disagree');
+  }
+
+  return {
+    header: rec as unknown as ReplayHeaderV2,
+    bundle,
+  };
 }

@@ -23,16 +23,12 @@ import {
   type FeasibilityReportV1,
   type GraphicsSettingsV1,
   type SceneOverlaysV1,
-  type SelfTestItem,
   type SelfTestReport,
   type StaticFeatures,
   type SubsystemId,
   type TrackGeometrySnapshot,
 } from '@fs01/protocol';
 import type {
-  CameraPoseChangeListener,
-  GraphicsTelemetryStats,
-  PickingStats,
   RendererEngine,
   RendererInitOptions,
 } from '@fs01/renderer';
@@ -45,6 +41,10 @@ import {
 import type { EpisodeSolverHost } from '../../src/domain/ports/episode-solver';
 
 const MOCK_HASH = '0'.repeat(64);
+type SelfTestItem = SelfTestReport['tests'][number];
+type CameraPoseChangeListener = Parameters<RendererEngine['onCameraPoseChange']>[0];
+type GraphicsTelemetryStats = ReturnType<RendererEngine['getGraphicsTelemetry']>;
+type PickingStats = ReturnType<RendererEngine['getPickingStats']>;
 
 function createSyntheticStaticFeatures(): StaticFeatures {
   const buildSweep = (mrBase: number, mrSlope: number, camberSlope: number, bumpSlope: number) => {

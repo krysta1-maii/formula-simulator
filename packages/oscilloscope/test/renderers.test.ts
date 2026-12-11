@@ -1,27 +1,31 @@
 import { describe, expect, it } from 'vitest';
-import {
-  TELEMETRY_SAMPLE_OFFSETS,
-  encodeTelemetrySampleFlags,
-} from '@fs01/protocol';
+import { TELEMETRY_SAMPLE_OFFSETS } from '../../protocol/src/frame-layout';
+import { encodeTelemetrySampleFlags } from '../../protocol/src/telemetry-ring';
 import {
   FrictionCirclesRenderer,
+  OscilloscopeSeries,
+} from '../src/index';
+import {
+  inferFrictionTireState,
+  tireStatusCodeToFrictionState,
+} from '../src/frictionCircles';
+import {
   OSCILLOSCOPE_CAPACITY,
   OSCILLOSCOPE_SAMPLE_DT,
   OSCILLOSCOPE_SAMPLE_STRIDE,
-  OscilloscopeSeries,
+} from '../src/series';
+import {
   WAVEFORM_MAX_WINDOW_SEC,
   WAVEFORM_MIN_WINDOW_SEC,
   WaveformRenderer,
   computeAxisTicks,
-  inferFrictionTireState,
   normXToTime,
   normYToValue,
   panTimeWindow,
   timeToNormX,
-  tireStatusCodeToFrictionState,
   valueToNormY,
   zoomTimeWindow,
-} from '../src/index';
+} from '../src/waveform';
 
 const O = TELEMETRY_SAMPLE_OFFSETS;
 

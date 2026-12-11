@@ -24,11 +24,6 @@ export type CameraAnchorId = StandardCameraAnchorId | MacroCameraAnchorId;
 
 export type CameraAnchorAlignmentState = 'idle' | 'transitioning' | 'aligned';
 
-export const CAMERA_PROJECTION_MODES = Object.freeze([
-  'perspective',
-  'orthographic',
-] as const satisfies readonly CameraProjectionMode[]);
-
 export const STANDARD_CAMERA_ANCHOR_IDS = Object.freeze([
   'threeQuarter',
   'front',
@@ -53,12 +48,6 @@ export const CAMERA_ANCHOR_IDS = Object.freeze([
   ...STANDARD_CAMERA_ANCHOR_IDS,
   ...MACRO_CAMERA_ANCHOR_IDS,
 ] as const satisfies readonly CameraAnchorId[]);
-
-export const CAMERA_ANCHOR_ALIGNMENT_STATES = Object.freeze([
-  'idle',
-  'transitioning',
-  'aligned',
-] as const satisfies readonly CameraAnchorAlignmentState[]);
 
 export interface CameraPoseV1 {
   theta: number;
@@ -316,7 +305,7 @@ export function shortestAngleDeltaRad(from: number, to: number): number {
   return (((to - from + Math.PI) % twoPi) + twoPi) % twoPi - Math.PI;
 }
 
-export function createDefaultCameraPose(): CameraPoseV1 {
+function createDefaultCameraPose(): CameraPoseV1 {
   const spec = CAMERA_ANCHOR_SPECS.threeQuarter;
   return {
     theta: spec.theta,

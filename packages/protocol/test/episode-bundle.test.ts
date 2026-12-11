@@ -5,19 +5,10 @@ import {
   CAMERA_ANCHOR_SPECS,
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
-  EPISODE_BUNDLE_ALIGNMENT_BYTES,
-  EPISODE_BUNDLE_FLAG_DYNAMIC,
-  EPISODE_BUNDLE_FLAG_IMPORTED_FILE,
-  EPISODE_BUNDLE_HEADER_BYTES,
   EPISODE_BUNDLE_MAGIC_BYTES,
-  EPISODE_BUNDLE_MAGIC_U32,
   EPISODE_BUNDLE_SAMPLE_HZ,
-  EPISODE_BUNDLE_VERSION,
-  EPISODE_TERMINATION_KINDS,
   FRAME_EXTENSION_OFFSETS,
   FRAME_PAIR_WORD_COUNT,
-  FS01_REPLAY_MAGIC_BYTES,
-  INBOARD_CARTRIDGE_TEMPLATES,
   MACRO_CAMERA_ANCHOR_IDS,
   STANDARD_CAMERA_ANCHOR_IDS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
@@ -27,18 +18,31 @@ import {
   createDefaultPlaybackState,
   decodeEpisodeBundle,
   decodeReplayContainer,
-  encodeEpisodeBundle,
   encodeReplayContainer,
   evaluateCameraAnchorAlignment,
   isCursorAtStartAligned,
   isEventFlagAligned,
   normalizeAzimuthRad,
-  validateTrackGeometrySnapshot,
   type CameraPoseV1,
-  type EpisodeBundleEncodeInput,
   type EpisodeTerminationKind,
-  type EpisodeTrackEncodeInput,
 } from '../src';
+import {
+  encodeEpisodeBundle,
+  type EpisodeBundleEncodeInput,
+  type EpisodeTrackEncodeInput,
+} from '../src/episode-bundle';
+import {
+  EPISODE_BUNDLE_ALIGNMENT_BYTES,
+  EPISODE_BUNDLE_FLAG_DYNAMIC,
+  EPISODE_BUNDLE_FLAG_IMPORTED_FILE,
+  EPISODE_BUNDLE_HEADER_BYTES,
+  EPISODE_BUNDLE_MAGIC_U32,
+  EPISODE_BUNDLE_VERSION,
+  EPISODE_TERMINATION_KINDS,
+  assertTrackGeometrySnapshotFields,
+} from '../src/episode-bundle-constants';
+import { FS01_REPLAY_MAGIC_BYTES } from '../src/messages';
+import { INBOARD_CARTRIDGE_TEMPLATES } from '../src/schema';
 import {
   makePhysicsInput,
   makeReplayHeader,
@@ -114,7 +118,7 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
   it('compiles single-source 3D hardpoints, link lengths, and inboard cartridges accurately', () => {
     const baseline = makePhysicsInput();
     const baseSnap = compileTrackGeometrySnapshot(baseline);
-    expect(validateTrackGeometrySnapshot(baseSnap)).toBe(baseSnap);
+    expect(() => assertTrackGeometrySnapshotFields(baseSnap, 'baseSnap')).not.toThrow();
     expect(baseSnap.dims.wheelbase).toBeCloseTo(3.4, 4);
     expect(baseSnap.dims.trackFront).toBeCloseTo(1.6, 4);
     expect(baseSnap.dims.trackRear).toBeCloseTo(1.51, 4);
@@ -128,7 +132,7 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     input.setup.tieRodDeltaMmR = -1.5;
     input.setup.camberShimDegF = -0.75;
     const snap = compileTrackGeometrySnapshot(input, { includeInputSnapshot: true });
-    expect(validateTrackGeometrySnapshot(snap)).toBe(snap);
+    expect(() => assertTrackGeometrySnapshotFields(snap, 'snap')).not.toThrow();
 
     expect(snap.dims.trackFront).toBeCloseTo(1.6, 3);
     expect(snap.corners[0].restHubCenter[1]).toBeCloseTo(
@@ -175,7 +179,7 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     const narrowSnap = compileTrackGeometrySnapshot(narrowCartridge);
     expect(narrowSnap.cartridges[0].arbArmZ).toBe(0.02);
     expect(narrowSnap.cartridges[0].arbLinkZSpan).toBe(0);
-    expect(validateTrackGeometrySnapshot(narrowSnap)).toBe(narrowSnap);
+    expect(() => assertTrackGeometrySnapshotFields(narrowSnap, 'narrowSnap')).not.toThrow();
 
     const badRod = makePhysicsInput();
     badRod.setup.rodLengthDeltaMmF = -1000;

@@ -2,16 +2,20 @@ import type { FpsCapMode } from '@fs01/protocol';
 import * as THREE from 'three/webgpu';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
-  AnalyticSubsystemPicker,
-  CAMERA_ANCHOR_SPECS,
-  createCameraController,
-  createDefaultTrackGeometrySnapshot,
-  createPostProcessingPipeline,
   createRendererEngine,
-  fpsCapToIntervalMs,
-  projectWorldPointToScreen,
   type LoadedR2Assets,
 } from '../src/index';
+import {
+  CAMERA_ANCHOR_SPECS,
+  createCameraController,
+} from '../src/camera';
+import {
+  fpsCapToIntervalMs,
+  projectWorldPointToScreen,
+} from '../src/engine';
+import { AnalyticSubsystemPicker } from '../src/picking';
+import { createPostProcessingPipeline } from '../src/postprocessing';
+import { createDefaultTrackGeometrySnapshot } from '../src/suspension';
 
 function createDeferred<T = void>() {
   let resolve!: (value: T | PromiseLike<T>) => void;

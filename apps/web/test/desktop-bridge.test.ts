@@ -9,13 +9,13 @@ import {
   ProtocolException,
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
-  encodeEpisodeBundle,
   encodeReplayContainer,
   type EpisodeBundleV2,
   type EpisodeSolveRequest,
   type SweepRequest,
   type SweepResult,
 } from '@fs01/protocol';
+import { encodeEpisodeBundle } from '../../../packages/protocol/src/episode-bundle';
 import {
   HttpDevNativeSweepRunner,
   SWEEP_FINAL_FRAME_VERSION,

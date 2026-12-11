@@ -1,3 +1,4 @@
+import type { StepHz } from './backend';
 import { ProtocolException } from './errors';
 import { F64_BYTES } from './frame-layout';
 import { ACTUATION_MODES, TIRE_COMPOUNDS, type Vec3Tuple } from './schema';
@@ -21,24 +22,6 @@ export const FS01_REPLAY_FORMAT_MINOR = 0 as const;
 export const FS01_REPLAY_CONTRACT_ID = 'fs01.contracts.v0.11' as const;
 export const FS01_REPLAY_HEADER_PREFIX_BYTES = 16 as const;
 
-export const EPISODE_MODES = Object.freeze([
-  'steady_trim',
-  'dynamic',
-] as const);
-
-export const EPISODE_SOURCE_KINDS = Object.freeze([
-  'live-experiment',
-  'imported-file',
-] as const);
-
-export const EPISODE_STATUSES = Object.freeze([
-  'ready',
-  'solving',
-  'infeasible',
-  'partial_diverged',
-  'error',
-] as const);
-
 export const EPISODE_TERMINATION_KINDS = Object.freeze([
   'steady_point',
   'settled',
@@ -58,6 +41,64 @@ export const CORNER_KEYS = Object.freeze([
 
 const VALID_TIRE_COMPOUNDS = new Set<string>(TIRE_COMPOUNDS);
 const VALID_ACTUATION_MODES = new Set<string>(ACTUATION_MODES);
+const VALID_TERMINATION_KINDS = new Set<string>(EPISODE_TERMINATION_KINDS);
+
+export function alignUp8(byteLength: number): number {
+  return Math.ceil(byteLength / EPISODE_BUNDLE_ALIGNMENT_BYTES) * EPISODE_BUNDLE_ALIGNMENT_BYTES;
+}
+
+export function isDetachedBuffer(buffer: ArrayBufferLike): boolean {
+  return 'detached' in buffer && Boolean((buffer as ArrayBuffer & { detached?: boolean }).detached);
+}
+
+export function assertSafeNonNegInt(
+  value: unknown,
+  path: string,
+  max?: number,
+  code: 'E_BAD_MESSAGE' | 'E_REPLAY_INCOMPATIBLE' = 'E_BAD_MESSAGE',
+): number {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value) || value < 0) {
+    throw new ProtocolException(
+      code,
+      `Invalid ${path}: non-negative safe integer required`,
+      { details: { path } },
+    );
+  }
+  if (max !== undefined && value > max) {
+    throw new ProtocolException(
+      code,
+      `Invalid ${path}: integer ${value} exceeds maximum ${max}`,
+      { details: { path } },
+    );
+  }
+  return value;
+}
+
+export function assertStepHz(
+  value: unknown,
+  path: string,
+  code: 'E_BAD_MESSAGE' | 'E_REPLAY_INCOMPATIBLE' = 'E_BAD_MESSAGE',
+): StepHz {
+  if (value !== 500 && value !== 1000 && value !== 2000) {
+    throw new ProtocolException(code, `Invalid ${path}: expected 500, 1000, or 2000`, {
+      details: { path },
+    });
+  }
+  return value;
+}
+
+export function assertTerminationKind(
+  value: unknown,
+  path: string,
+  code: 'E_BAD_MESSAGE' | 'E_REPLAY_INCOMPATIBLE' = 'E_BAD_MESSAGE',
+): (typeof EPISODE_TERMINATION_KINDS)[number] {
+  if (typeof value !== 'string' || !VALID_TERMINATION_KINDS.has(value)) {
+    throw new ProtocolException(code, `Invalid ${path}: unknown EpisodeTerminationKind`, {
+      details: { path },
+    });
+  }
+  return value as (typeof EPISODE_TERMINATION_KINDS)[number];
+}
 
 export function assertEpisodeRecord(
   value: unknown,

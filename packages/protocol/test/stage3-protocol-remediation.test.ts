@@ -2,13 +2,9 @@ import { describe, expect, it } from 'vitest';
 import {
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
-  DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS,
-  EPISODE_BUNDLE_HEADER_BYTES,
   EPISODE_BUNDLE_SAMPLE_HZ,
   FRAME_EXTENSION_OFFSETS,
   FRAME_PAIR_WORD_COUNT,
-  FS01_REPLAY_HEADER_PREFIX_BYTES,
-  FS01_REPLAY_MAGIC_BYTES,
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
   ProtocolException,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
@@ -17,23 +13,35 @@ import {
   createDefaultCameraPoseSnapshot,
   decodeEpisodeBundle,
   decodeReplayContainer,
-  encodeEpisodeBundle,
   encodeReplayContainer,
   evaluateCameraAnchorAlignment,
-  findForbiddenOwnKey,
   hasForbiddenKeys,
-  hasOwnSafeKey,
-  isDegradedNaNAllowedFramePairSlot,
-  isForbiddenPrototypeKey,
   readReplayHeaderMeta,
   resolveGraphicsSettings,
-  validateReplayHeader,
   validateSweepRequest,
-  type EpisodeBundleEncodeInput,
-  type EpisodeTrackEncodeInput,
   type ReplayHeaderV2,
   type SweepMetric,
 } from '../src';
+import {
+  encodeEpisodeBundle,
+  type EpisodeBundleEncodeInput,
+  type EpisodeTrackEncodeInput,
+} from '../src/episode-bundle';
+import {
+  EPISODE_BUNDLE_HEADER_BYTES,
+  FS01_REPLAY_HEADER_PREFIX_BYTES,
+} from '../src/episode-bundle-constants';
+import {
+  DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS,
+  isDegradedNaNAllowedFramePairSlot,
+} from '../src/frame-layout';
+import { FS01_REPLAY_MAGIC_BYTES } from '../src/messages';
+import {
+  findForbiddenOwnKey,
+  hasOwnSafeKey,
+  isForbiddenPrototypeKey,
+} from '../src/prototype-guard';
+import { validateReplayHeader } from '../src/validation';
 import {
   makePhysicsInput,
   makeReplayHeader,

@@ -1007,7 +1007,6 @@ export function runDocsAndVersionVerification() {
     ['apps/web/src/domain/replay/controller.ts', 'appVersion: APP_VERSION'],
     ['apps/web/src/platform/desktop/episode-host.ts', 'validated.appVersion ?? FS01_APP_VERSION'],
     ['apps/web/src/runtime/episode-client.ts', 'validated.appVersion ?? FS01_APP_VERSION'],
-    ['packages/oscilloscope/src/index.ts', 'OSCILLOSCOPE_PACKAGE_VERSION = FS01_APP_VERSION'],
     ['crates/fs01-physics/src/episode.rs', 'None | Some(JVal::Null) => String::from(env!("CARGO_PKG_VERSION")),'],
   ];
   const codeMismatches = [];

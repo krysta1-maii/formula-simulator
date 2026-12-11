@@ -4,15 +4,17 @@ import {
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
 } from '@fs01/protocol';
 import {
-  GG_MAX_PRESETS,
   GgDiagramRenderer,
-  OSCILLOSCOPE_SAMPLE_DT,
   OscilloscopeSeries,
+} from '../src/index';
+import {
+  GG_MAX_PRESETS,
   computeConvexHull2D,
   computePolygonArea,
   extractGgEnvelope,
   type GgPoint,
-} from '../src/index';
+} from '../src/ggDiagram';
+import { OSCILLOSCOPE_SAMPLE_DT } from '../src/series';
 
 const O = TELEMETRY_SAMPLE_V6_OFFSETS;
 

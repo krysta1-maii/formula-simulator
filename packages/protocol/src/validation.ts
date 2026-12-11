@@ -10,20 +10,11 @@ import type {
   SweepResult,
   TrimResult,
 } from './backend';
-import {
-  CAMERA_ANCHOR_IDS,
-  CAMERA_PROJECTION_MODES,
-  type CameraAnchorId,
-  type CameraPoseSnapshotV1,
-  type CameraPoseV1,
-} from './camera';
-import { DEPARTURE_KINDS, type DepartureDiagnosisV1 } from './departure';
 import type {
   EpisodeDecodeReplayRequest,
   EpisodeExportReplayRequest,
   EpisodeSolveRequest,
   ReplayHeaderV2,
-  TrackGeometrySnapshot,
 } from './episode-bundle';
 import {
   EPISODE_BUNDLE_MAX_SAMPLES,
@@ -32,7 +23,6 @@ import {
   FS01_REPLAY_CONTRACT_ID,
   FS01_REPLAY_FORMAT_MAJOR,
   FS01_REPLAY_FORMAT_MINOR,
-  assertTrackGeometrySnapshotFields,
 } from './episode-bundle-constants';
 import { PROTOCOL_ERROR_CODES, ProtocolException } from './errors';
 import {
@@ -65,12 +55,8 @@ import {
 } from './graphics';
 import {
   DISPLAY_PREFERENCES_FIELDS,
-  PLAYBACK_MODES,
   SCENE_OVERLAY_FIELDS,
-  isPlaybackRate,
   type DisplayPreferencesV1,
-  type PlaybackRate,
-  type PlaybackStateV1,
   type SceneOverlaysV1,
 } from './playback';
 import {
@@ -123,9 +109,6 @@ const EXCITATION_FUNCTIONS_KEYS = new Set<string>(EXCITATION_FUNCTIONS_V1_FIELDS
 const CORNER_CHANNEL_KEYS = new Set(['dispatchMode', 'corners']);
 const AERO_CHANNEL_KEYS = new Set(['clScale', 'copDeltaPct']);
 const DRIVER_CHANNEL_KEYS = new Set(['steerDeg', 'throttle', 'brake']);
-const DEPARTURE_DIAGNOSIS_KEYS = new Set([
-  'kind', 'triggerTimeS', 'triggerDistanceM', 'wheel', 'reason', 'detail',
-]);
 const GRAPHICS_SETTINGS_KEY_SET = new Set<string>(GRAPHICS_SETTINGS_FIELDS);
 const SCENE_OVERLAY_KEY_SET = new Set<string>(SCENE_OVERLAY_FIELDS);
 const DISPLAY_PREF_KEY_SET = new Set<string>(DISPLAY_PREFERENCES_FIELDS);
@@ -308,7 +291,7 @@ function noUnknownKeys(
   }
 }
 
-export function validateInboardCartridgeSpec(
+function validateInboardCartridgeSpec(
   value: unknown,
   path = 'cartridge',
   code: ProtocolErrorCode = 'E_BAD_CONFIG',
@@ -323,7 +306,7 @@ export function validateInboardCartridgeSpec(
   return value as InboardCartridgeSpecV1;
 }
 
-export function validateAxleMechanismSpec(
+function validateAxleMechanismSpec(
   value: unknown,
   path = 'axleMechanism',
   code: ProtocolErrorCode = 'E_BAD_CONFIG',
@@ -573,7 +556,7 @@ export function validatePhysicsInput(
   return value as PhysicsInputV1;
 }
 
-export function validateConstraintViolation(
+function validateConstraintViolation(
   value: unknown,
   path = 'violation',
   code: ProtocolErrorCode = 'E_BAD_MESSAGE',
@@ -593,7 +576,7 @@ export function validateConstraintViolation(
   return value as ConstraintViolationV1;
 }
 
-export function validateParameterFeasibilitySlice(
+function validateParameterFeasibilitySlice(
   value: unknown,
   path = 'slice',
   code: ProtocolErrorCode = 'E_BAD_MESSAGE',
@@ -675,95 +658,6 @@ export function validateFeasibilityEvalRequest(
   return value as FeasibilityEvalRequest;
 }
 
-export function validateCameraAnchorId(
-  value: unknown,
-  path = 'cameraAnchorId',
-  code: ProtocolErrorCode = 'E_BAD_CONFIG',
-): CameraAnchorId {
-  return enumeration(value, CAMERA_ANCHOR_IDS, path, code);
-}
-
-export function validateCameraPose(
-  value: unknown,
-  path = 'cameraPose',
-  code: ProtocolErrorCode = 'E_BAD_CONFIG',
-): CameraPoseV1 {
-  const record = object(value, path, code);
-  required(record, ['theta', 'phi', 'zoom', 'target', 'projection'], path, code);
-  finite(record.theta, `${path}.theta`, code);
-  const phi = finite(record.phi, `${path}.phi`, code);
-  if (phi <= 0 || phi >= Math.PI) {
-    fail(code, `${path}.phi`, 'polar angle strictly within (0, pi) required');
-  }
-  positiveFinite(record.zoom, `${path}.zoom`, code);
-  vec3Tuple(record.target, `${path}.target`, code);
-  enumeration(record.projection, CAMERA_PROJECTION_MODES, `${path}.projection`, code);
-  return value as CameraPoseV1;
-}
-
-export function validateCameraPoseSnapshot(
-  value: unknown,
-  path = 'cameraPoseSnapshot',
-  code: ProtocolErrorCode = 'E_BAD_MESSAGE',
-): CameraPoseSnapshotV1 {
-  const record = object(value, path, code);
-  required(record, ['current', 'goal', 'position', 'transitioning', 'dragging', 'poseRevision'], path, code);
-  validateCameraPose(record.current, `${path}.current`, code);
-  validateCameraPose(record.goal, `${path}.goal`, code);
-  vec3Tuple(record.position, `${path}.position`, code);
-  boolean(record.transitioning, `${path}.transitioning`, code);
-  boolean(record.dragging, `${path}.dragging`, code);
-  integer(record.poseRevision, `${path}.poseRevision`, 0, code);
-  return value as CameraPoseSnapshotV1;
-}
-
-export function validatePlaybackRate(
-  value: unknown,
-  path = 'playbackRate',
-  code: ProtocolErrorCode = 'E_BAD_CONFIG',
-): PlaybackRate {
-  if (!isPlaybackRate(value)) {
-    fail(code, path, 'one of 0.1, 0.25, 0.5, 1, 2 required');
-  }
-  return value;
-}
-
-export function validatePlaybackState(
-  value: unknown,
-  path = 'playbackState',
-  code: ProtocolErrorCode = 'E_BAD_MESSAGE',
-): PlaybackStateV1 {
-  const record = object(value, path, code);
-  required(
-    record,
-    [
-      'mode',
-      'cursorTimeS',
-      'cursorSampleIndex',
-      'durationS',
-      'activeExcitationDurationS',
-      'loop',
-      'rate',
-      'focusTrackId',
-      'suspended',
-    ],
-    path,
-    code,
-  );
-  enumeration(record.mode, PLAYBACK_MODES, `${path}.mode`, code);
-  finiteMin(record.cursorTimeS, `${path}.cursorTimeS`, 0, code);
-  integer(record.cursorSampleIndex, `${path}.cursorSampleIndex`, 0, code);
-  finiteMin(record.durationS, `${path}.durationS`, 0, code);
-  finiteMin(record.activeExcitationDurationS, `${path}.activeExcitationDurationS`, 0, code);
-  boolean(record.loop, `${path}.loop`, code);
-  validatePlaybackRate(record.rate, `${path}.rate`, code);
-  if (record.focusTrackId !== null) {
-    string(record.focusTrackId, `${path}.focusTrackId`, code);
-  }
-  boolean(record.suspended, `${path}.suspended`, code);
-  return value as PlaybackStateV1;
-}
-
 export function validateSceneOverlays(
   value: unknown,
   path = 'sceneOverlays',
@@ -796,36 +690,6 @@ export function validateDisplayPreferences(
   enumeration(record.units, LOAD_UNITS, `${path}.units`, code);
   validateGraphicsSettings(record.graphics, `${path}.graphics`, code);
   return value as DisplayPreferencesV1;
-}
-
-export function validateDepartureDiagnosis(
-  value: unknown,
-  path = 'departure',
-  code: ProtocolErrorCode = 'E_BAD_MESSAGE',
-): DepartureDiagnosisV1 {
-  const record = object(value, path, code);
-  for (const key of Object.keys(record)) {
-    if (!DEPARTURE_DIAGNOSIS_KEYS.has(key)) fail(code, `${path}.${key}`, 'unknown field');
-  }
-  required(record, ['kind', 'triggerTimeS', 'triggerDistanceM', 'wheel', 'reason', 'detail'], path, code);
-  const kind = enumeration(record.kind, DEPARTURE_KINDS, `${path}.kind`, code);
-  if (record.triggerTimeS !== null) {
-    finiteMin(record.triggerTimeS, `${path}.triggerTimeS`, 0, code);
-  }
-  if (record.triggerDistanceM !== null) {
-    finite(record.triggerDistanceM, `${path}.triggerDistanceM`, code);
-  }
-  if (record.wheel !== null) {
-    enumeration(record.wheel, ['FL', 'FR', 'RL', 'RR'], `${path}.wheel`, code);
-  }
-  if (typeof record.reason !== 'string') fail(code, `${path}.reason`, 'string required');
-  if (kind !== 'none' && record.reason.length === 0) {
-    fail(code, `${path}.reason`, 'non-empty reason required when departure kind !== none');
-  }
-  if (record.detail !== null && typeof record.detail !== 'string') {
-    fail(code, `${path}.detail`, 'string or null required');
-  }
-  return value as DepartureDiagnosisV1;
 }
 
 export function validateGraphicsSettings(
@@ -943,7 +807,7 @@ export function validateStaticFeatures(value: unknown, path = 'staticFeatures'):
   return value as StaticFeatures;
 }
 
-export function validateTrimResult(value: unknown, path = 'trim'): TrimResult {
+function validateTrimResult(value: unknown, path = 'trim'): TrimResult {
   const record = object(value, path);
   required(
     record,
@@ -1008,7 +872,7 @@ export function validateTrimResult(value: unknown, path = 'trim'): TrimResult {
   return value as TrimResult;
 }
 
-export function validateProtocolError(value: unknown): ProtocolError {
+function validateProtocolError(value: unknown): ProtocolError {
   const record = object(value, 'error');
   required(record, ['code', 'sessionId', 'requestId', 'fatal', 'message', 'details'], 'error');
   enumeration(record.code, PROTOCOL_ERROR_CODES, 'error.code', 'E_BAD_MESSAGE');
@@ -1229,14 +1093,6 @@ export function validateSweepResult(value: unknown): SweepResult {
     fail('E_BAD_MESSAGE', 'sweepResult.error', 'error must be null unless failed');
   }
   return value as SweepResult;
-}
-
-export function validateTrackGeometrySnapshot(
-  value: unknown,
-  path = 'geometrySnapshot',
-): TrackGeometrySnapshot {
-  assertTrackGeometrySnapshotFields(value, path);
-  return value as TrackGeometrySnapshot;
 }
 
 export function validateEpisodeSolveRequest(

@@ -1,9 +1,7 @@
 import { describe, expect, it } from 'vitest';
-import {
-  FRICTION_STATE_COLORS,
-  OSCILLOSCOPE_CHANNEL_GROUPS,
-  OSCILLOSCOPE_PALETTE,
-} from '../src/index';
+import { OSCILLOSCOPE_PALETTE } from '../src/index';
+import { FRICTION_STATE_COLORS } from '../src/frictionCircles';
+import { OSCILLOSCOPE_CHANNEL_GROUPS } from '../src/series';
 
 describe('OSCILLOSCOPE_PALETTE (P1-7 single source of truth)', () => {
   it('exports frozen canvas, trace, corner, friction, carpet, and surface colors', () => {
