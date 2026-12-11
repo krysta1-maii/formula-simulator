@@ -14,7 +14,7 @@ import {
   writeFileSync,
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
-import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
+import { delimiter, dirname, isAbsolute, join, relative, resolve, sep, win32 } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { summarizeTimings, writeJsonReport } from './lib/gate-report.mjs';
 
@@ -47,6 +47,32 @@ const PRODUCTION_BUILD_STRIP_ENV_KEYS = Object.freeze([
 ]);
 const WEB_DIST_DIR = join(REPO_ROOT, 'apps/web/dist');
 const EXE_SUFFIX = process.platform === 'win32' ? '.exe' : '';
+const WINDOWS_SMOKE_WEBVIEW2_ARGS = [
+  '--use-angle=swiftshader',
+  '--enable-unsafe-swiftshader',
+  '--disable-gpu-sandbox',
+  '--disable-background-timer-throttling',
+  '--disable-renderer-backgrounding',
+  '--disable-backgrounding-occluded-windows',
+  '--no-first-run',
+].join(' ');
+
+export function formatTauriFrontendDist(
+  distDir,
+  platform = process.platform,
+  tauriDir = TAURI_DIR,
+) {
+  if (platform === 'win32') {
+    const absDist = win32.resolve(distDir);
+    const absTauriDir = win32.resolve(tauriDir);
+    const rel = win32.relative(absTauriDir, absDist);
+    if (rel && !win32.isAbsolute(rel) && !/^[a-zA-Z]:/.test(rel)) {
+      return rel.replace(/\\/g, '/');
+    }
+    return absDist.startsWith('\\\\?\\') ? absDist : `\\\\?\\${absDist}`;
+  }
+  return resolve(distDir).split(sep).join('/');
+}
 
 function formatNonLinuxPlatformNotice(platform) {
   const nativeSection = platform === 'win32'
@@ -487,9 +513,17 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
       HTTP_PROXY: 'http://127.0.0.1:9',
       HTTPS_PROXY: 'http://127.0.0.1:9',
       ALL_PROXY: 'http://127.0.0.1:9',
-      NO_PROXY: 'localhost,127.0.0.1,tauri.localhost,ipc.localhost',
-      ...extraEnv,
+      NO_PROXY: 'localhost,127.0.0.1,tauri.localhost,ipc.localhost,.localhost',
     };
+
+    if (process.platform === 'win32') {
+      const webview2UserDataDir = join(tempDir, 'webview2-user-data');
+      mkdirSync(webview2UserDataDir, { recursive: true });
+      baseEnv.WEBVIEW2_USER_DATA_FOLDER = webview2UserDataDir;
+      baseEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = WINDOWS_SMOKE_WEBVIEW2_ARGS;
+    }
+
+    Object.assign(baseEnv, extraEnv);
 
     const stripEnvKeys = [];
     if (useXvfb || forceSoftwareGl) {
@@ -566,15 +600,36 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
     process.once('SIGINT', onSigInt);
     process.once('SIGTERM', onSigTerm);
 
+    const collectTimeoutDiagnostics = () => {
+      const lines = [];
+      try {
+        lines.push(`tempDirEntries=${JSON.stringify(readdirSync(tempDir))}`);
+      } catch {
+      }
+      if (existsSync(reportPath)) {
+        try {
+          const raw = readFileSync(reportPath, 'utf8');
+          lines.push(`partialReportBytes=${raw.length}`);
+          lines.push(`partialReportSnippet=${raw.slice(0, 2000)}`);
+        } catch (err) {
+          lines.push(`partialReportReadError=${String(err)}`);
+        }
+      } else {
+        lines.push('partialReport=missing');
+      }
+      return lines.join('\n');
+    };
+
     const timer = setTimeout(() => {
       if (settled) return;
       settled = true;
       removeSignalHandlers();
       killProcessGroup('SIGKILL');
+      const diagnostics = collectTimeoutDiagnostics();
       cleanupTempDir();
       rejectPromise(
         new Error(
-          `Timed out (${timeoutMs} ms) waiting for fs01-desktop (${mode}).\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`,
+          `Timed out (${timeoutMs} ms) waiting for fs01-desktop (${mode}).\nDIAGNOSTICS:\n${diagnostics}\nSTDOUT:\n${stdout}\nSTDERR:\n${stderr}`,
         ),
       );
     }, timeoutMs);
@@ -665,7 +720,10 @@ function buildSmokeVerificationBinary(smokeRoot, releaseBinaryPath) {
     copyFileSync(releaseBinaryPath, prodBackupPath);
   }
   try {
-    console.log('[verify-r5-desktop] Building smoke verification binary (`--features desktop-smoke`)...');
+    const tauriFrontendDist = formatTauriFrontendDist(smokeWebDist);
+    console.log(
+      `[verify-r5-desktop] Building smoke verification binary (\`--features desktop-smoke\`, frontendDist=${tauriFrontendDist})...`,
+    );
     runSyncChecked(
       'cargo',
       [
@@ -681,7 +739,7 @@ function buildSmokeVerificationBinary(smokeRoot, releaseBinaryPath) {
         env: {
           TAURI_CONFIG: JSON.stringify({
             build: {
-              frontendDist: smokeWebDist.split(sep).join('/'),
+              frontendDist: tauriFrontendDist,
             },
           }),
         },
@@ -766,7 +824,7 @@ async function runWindowsSmokeGate(args) {
     });
     if (e2eRun.exitCode !== 0 || !e2eRun.report || !e2eRun.report.ok) {
       throw new Error(
-        `Windows desktop-smoke E2E failed (exit=${e2eRun.exitCode}): ${JSON.stringify(e2eRun.report, null, 2)}\nSTDERR:\n${e2eRun.stderr}`,
+        `Windows desktop-smoke E2E failed (exit=${e2eRun.exitCode}): ${JSON.stringify(e2eRun.report, null, 2)}\nSTDOUT:\n${e2eRun.stdout}\nSTDERR:\n${e2eRun.stderr}`,
       );
     }
     assertCleanDesktopRunReport(e2eRun.report, 'Windows Desktop Smoke E2E');

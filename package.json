@@ -32,7 +32,7 @@
     "ci:r5:desktop": "node tools/verify-r5-desktop.mjs",
     "ci:r5": "npm run ci:r5:desktop",
     "ci:browser": "npm run ci:wasm:browser && npm run ci:r3:browser && npm run ci:r4:browser",
-    "ci": "npm run ci:docs && npm run ci:rust && npm run ci:parity && npm run ci:wasm && npm run ci:r2 && npm run ci:r3:unit && npm run ci:browser && npm run ci:r5:desktop",
+    "ci": "npm run ci:docs && npm run ci:wasm && npm run ci:r2 && npm run ci:r3:unit && npm run ci:rust && npm run ci:parity && npm run ci:browser && npm run ci:r5:desktop",
     "docs:capture": "pnpm run build:harness && node tools/capture-docs-nextgen.mjs",
     "sketches:bake": "node --input-type=module -e \"import { spawnSync } from 'node:child_process'; const args = process.argv.slice(1); if (args[0] === '--') args.shift(); const r = spawnSync(process.execPath, ['tools/bake-sketch-plates/bake.mjs', ...args], { stdio: 'inherit', env: { ...process.env, VITE_FS01_HARNESS: '1' } }); if (r.error) throw r.error; process.exit(r.status ?? 1);\" --"
   },

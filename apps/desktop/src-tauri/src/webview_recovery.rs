@@ -1018,11 +1018,17 @@ mod windows_impl {
             .cloned()
             .ok_or_else(|| String::from("missing main window config"))?;
 
-        WebviewWindowBuilder::from_config(app, &main_config)
+        let builder = WebviewWindowBuilder::from_config(app, &main_config)
             .map_err(|e| e.to_string())?
-            .visible(false)
-            .build()
-            .map_err(|e| e.to_string())
+            .visible(false);
+        #[cfg(feature = "desktop-smoke")]
+        let builder = if let Some(data_dir) = crate::smoke_webview_data_dir() {
+            let _ = std::fs::create_dir_all(&data_dir);
+            builder.data_directory(data_dir)
+        } else {
+            builder
+        };
+        builder.build().map_err(|e| e.to_string())
     }
 
     fn is_shutting_down(app: &AppHandle) -> bool {
@@ -1127,6 +1133,14 @@ mod windows_impl {
         reason_code: Option<i32>,
     ) -> bool {
         if is_shutting_down(app) {
+            return false;
+        }
+        #[cfg(feature = "desktop-smoke")]
+        if crate::smoke_mode_active() {
+            eprintln!(
+                "[FS-01] [desktop-smoke] WebView2 recovery exhausted (attempts={attempts}, exit_code={exit_code:?}, reason_code={reason_code:?}); skipping modal dialog"
+            );
+            let _ = std::io::Write::flush(&mut std::io::stderr());
             return false;
         }
         app.dialog()

@@ -63,13 +63,14 @@ jobs:
             apps/desktop/src-tauri -> target
       - name: Set up Node.js and pnpm dependencies
         uses: ./.github/actions/setup-node-pnpm
-      - name: Run Rust workspace clippy, tests, L1/L2/L3 + sweep parity & WASM gate
+      - name: Build WASM package & run Node WASM gate
+        run: npm run ci:wasm
+      - name: Run workspace typecheck, unit tests & production build
+        run: npm run ci:r3:unit
+      - name: Run Rust workspace clippy, tests & L1/L2/L3 + sweep parity gate
         run: |
           npm run ci:rust
           npm run ci:parity
-          npm run ci:wasm
-      - name: Run workspace typecheck, unit tests & production build
-        run: npm run ci:r3:unit
       - name: Set up stable Chrome
         id: chrome
         uses: browser-actions/setup-chrome@48ad923757ca74d66703209fe939badbdf80f2f4

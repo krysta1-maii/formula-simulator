@@ -4,13 +4,15 @@ pub mod file_io;
 pub mod sweep_host;
 pub mod webview_recovery;
 
+#[cfg(feature = "desktop-smoke")]
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 use serde::{Deserialize, Serialize};
 use tauri::webview::PageLoadEvent;
 #[cfg(feature = "desktop-smoke")]
-use tauri::AppHandle;
+use tauri::{App, AppHandle, WebviewWindowBuilder};
 use tauri::{Manager, RunEvent, State, WindowEvent};
 
 use crate::episode_host::EpisodeHostState;
@@ -62,6 +64,126 @@ pub struct DesktopHostInfo {
     pub allow_direct_io: bool,
 }
 
+#[cfg(feature = "desktop-smoke")]
+const WRY_DEFAULT_WINDOWS_ARGS: &str =
+    "--disable-features=msWebOOUI,msPdfOOUI,msSmartScreenProtection";
+
+#[cfg(feature = "desktop-smoke")]
+pub(crate) fn smoke_mode_active() -> bool {
+    std::env::var("FS01_SMOKE_MODE")
+        .ok()
+        .is_some_and(|s| !s.trim().is_empty())
+}
+
+#[cfg(feature = "desktop-smoke")]
+pub(crate) fn smoke_log(msg: &str) {
+    if smoke_mode_active() {
+        eprintln!("[fs01-smoke] {msg}");
+        let _ = std::io::Write::flush(&mut std::io::stderr());
+    }
+}
+
+#[cfg(feature = "desktop-smoke")]
+pub(crate) fn smoke_webview_data_dir() -> Option<PathBuf> {
+    if !smoke_mode_active() {
+        return None;
+    }
+    std::env::var("WEBVIEW2_USER_DATA_FOLDER")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+}
+
+#[cfg(feature = "desktop-smoke")]
+fn merge_smoke_browser_args(extra: &str) -> String {
+    let trimmed = extra.trim();
+    if trimmed.is_empty() {
+        return String::from(WRY_DEFAULT_WINDOWS_ARGS);
+    }
+    if trimmed.contains("msSmartScreenProtection") {
+        trimmed.to_owned()
+    } else {
+        format!("{WRY_DEFAULT_WINDOWS_ARGS} {trimmed}")
+    }
+}
+
+#[cfg(feature = "desktop-smoke")]
+fn apply_smoke_window_config(context: &mut tauri::Context<tauri::Wry>) {
+    if !smoke_mode_active() {
+        return;
+    }
+    let mode = std::env::var("FS01_SMOKE_MODE").unwrap_or_default();
+    smoke_log(&format!(
+        "startup mode={mode} os={} arch={} frontend_dist={:?}",
+        std::env::consts::OS,
+        std::env::consts::ARCH,
+        context.config().build.frontend_dist
+    ));
+
+    if !cfg!(windows) {
+        return;
+    }
+
+    let extra_args = std::env::var("WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS")
+        .ok()
+        .map(|s| s.trim().to_owned())
+        .filter(|s| !s.is_empty())
+        .map(|raw| merge_smoke_browser_args(&raw));
+    let data_dir = smoke_webview_data_dir();
+
+    if let Some(main_win) = context
+        .config_mut()
+        .app
+        .windows
+        .iter_mut()
+        .find(|w| w.label == "main")
+    {
+        if let Some(args) = extra_args {
+            smoke_log(&format!("config additional_browser_args={args}"));
+            main_win.additional_browser_args = Some(args);
+        }
+        if let Some(dir) = data_dir {
+            smoke_log(&format!(
+                "config defer_main_window data_directory={}",
+                dir.display()
+            ));
+            main_win.create = false;
+        }
+    }
+}
+
+#[cfg(feature = "desktop-smoke")]
+fn ensure_smoke_main_window(app: &mut App) -> tauri::Result<()> {
+    if app.get_webview_window("main").is_some() || !smoke_mode_active() {
+        return Ok(());
+    }
+    let Some(main_config) = app
+        .config()
+        .app
+        .windows
+        .iter()
+        .find(|w| w.label == "main")
+        .or_else(|| app.config().app.windows.first())
+        .cloned()
+    else {
+        return Ok(());
+    };
+    let builder = WebviewWindowBuilder::from_config(app.handle(), &main_config)?;
+    let builder = if let Some(data_dir) = smoke_webview_data_dir() {
+        let _ = std::fs::create_dir_all(&data_dir);
+        smoke_log(&format!(
+            "setup creating main window with data_directory={}",
+            data_dir.display()
+        ));
+        builder.data_directory(data_dir)
+    } else {
+        builder
+    };
+    let _window = builder.build()?;
+    Ok(())
+}
+
 #[tauri::command]
 fn fs01_host_info() -> DesktopHostInfo {
     #[cfg(feature = "desktop-smoke")]
@@ -75,6 +197,11 @@ fn fs01_host_info() -> DesktopHostInfo {
             .filter(|s| !s.is_empty()),
         std::env::var("FS01_TEST_ALLOW_DIRECT_IO").as_deref() == Ok("1"),
     );
+
+    #[cfg(feature = "desktop-smoke")]
+    smoke_log(&format!(
+        "ipc fs01_host_info smoke_mode={smoke_mode:?} allow_direct_io={allow_direct_io}"
+    ));
 
     #[cfg(not(feature = "desktop-smoke"))]
     let (smoke_mode, smoke_report_path, smoke_temp_dir, allow_direct_io) = (None, None, None, false);
@@ -133,6 +260,11 @@ fn fs01_report_milestone(
     if payload.gpu_adapter_info.is_some() {
         guard.gpu_adapter_info = payload.gpu_adapter_info;
     }
+    #[cfg(feature = "desktop-smoke")]
+    smoke_log(&format!(
+        "milestone {} wall_ms={wall_ms:.1} backend={:?} transport={:?}",
+        payload.milestone, guard.backend, guard.transport
+    ));
     guard.clone()
 }
 
@@ -170,7 +302,7 @@ fn fs01_finish_smoke(
 
     if let Ok(path) = std::env::var("FS01_SMOKE_REPORT_PATH") {
         if !path.is_empty() {
-            let target = std::path::PathBuf::from(path);
+            let target = PathBuf::from(path);
             if let Some(parent) = target.parent() {
                 if !parent.as_os_str().is_empty() {
                     let _ = std::fs::create_dir_all(parent);
@@ -181,7 +313,14 @@ fn fs01_finish_smoke(
         }
     }
 
+    smoke_log(&format!(
+        "finish_smoke exit_code={exit_code} report_bytes={}",
+        pretty.len()
+    ));
     println!("FS01_SMOKE_RESULT {}", report_val);
+    let _ = std::io::Write::flush(&mut std::io::stdout());
+    let _ = std::io::Write::flush(&mut std::io::stderr());
+    webview_recovery::begin_shutdown(&app);
     app.exit(exit_code);
     Ok(())
 }
@@ -207,24 +346,48 @@ pub fn run_with_start_time(started_at: Instant) {
         .manage(recovery_state)
         .manage(metrics)
         .setup(|app| {
+            #[cfg(feature = "desktop-smoke")]
+            ensure_smoke_main_window(app)?;
             if let Some(window) = app.get_webview_window("main") {
+                #[cfg(feature = "desktop-smoke")]
+                match window.url() {
+                    Ok(url) => smoke_log(&format!("setup main window ready url={url}")),
+                    Err(err) => smoke_log(&format!("setup main window ready url_err={err}")),
+                }
                 webview_recovery::install(app.handle(), &window);
+            } else {
+                #[cfg(feature = "desktop-smoke")]
+                smoke_log("setup main window missing");
             }
             Ok(())
         })
         .on_page_load(move |webview, payload| {
-            if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started) {
-                sweep_for_page_load.reset_session();
-                episode_for_page_load.reset_session();
+            if webview.label() == "main" {
+                #[cfg(feature = "desktop-smoke")]
+                {
+                    let stage = match payload.event() {
+                        PageLoadEvent::Started => "started",
+                        PageLoadEvent::Finished => "finished",
+                    };
+                    smoke_log(&format!("page-load {stage} url={}", payload.url()));
+                }
+                if matches!(payload.event(), PageLoadEvent::Started) {
+                    sweep_for_page_load.reset_session();
+                    episode_for_page_load.reset_session();
+                }
             }
         })
         .on_window_event(move |window, event| match event {
             WindowEvent::CloseRequested { .. } if window.label() == "main" => {
+                #[cfg(feature = "desktop-smoke")]
+                smoke_log("window close-requested");
                 webview_recovery::begin_shutdown(window.app_handle());
                 sweep_for_events.cancel_all();
                 episode_for_events.cancel_all();
             }
             WindowEvent::Destroyed if window.label() == "main" => {
+                #[cfg(feature = "desktop-smoke")]
+                smoke_log("window destroyed");
                 sweep_for_events.cancel_all();
                 episode_for_events.cancel_all();
             }
@@ -268,8 +431,15 @@ pub fn run_with_start_time(started_at: Instant) {
         file_io::fs01_save_binary_file,
     ]);
 
+    #[cfg(feature = "desktop-smoke")]
+    let mut context = tauri::generate_context!();
+    #[cfg(feature = "desktop-smoke")]
+    apply_smoke_window_config(&mut context);
+    #[cfg(not(feature = "desktop-smoke"))]
+    let context = tauri::generate_context!();
+
     let app = builder
-        .build(tauri::generate_context!())
+        .build(context)
         .expect("error while building FS-01 desktop application");
 
     app.run(|app_handle, event| {
@@ -296,5 +466,18 @@ mod tests {
             assert!(info.smoke_temp_dir.is_none());
             assert!(!info.allow_direct_io);
         }
+    }
+
+    #[cfg(feature = "desktop-smoke")]
+    #[test]
+    fn merge_smoke_browser_args_preserves_wry_defaults() {
+        let merged = merge_smoke_browser_args("--use-angle=swiftshader --enable-unsafe-swiftshader");
+        assert!(merged.contains(WRY_DEFAULT_WINDOWS_ARGS));
+        assert!(merged.contains("--use-angle=swiftshader"));
+        assert!(merged.contains("--enable-unsafe-swiftshader"));
+
+        let already_has = format!("{WRY_DEFAULT_WINDOWS_ARGS} --no-first-run");
+        assert_eq!(merge_smoke_browser_args(&already_has), already_has);
+        assert_eq!(merge_smoke_browser_args("   "), WRY_DEFAULT_WINDOWS_ARGS);
     }
 }
