@@ -5,7 +5,7 @@
 ![FS-01 v0.13.1 桌面工作站总览](docs/assets/01-overview.png)
 
 - **权威架构与施工文档**：
-  - **`v0.13.1` 修复工程、生产无后门摇树与五包架构防回潮施工计划（`Step 0` + `PR-1`–`PR-4` 源码、文档与本机全量 CI 已交付 ✓，远端 GHA 与 Windows 真机签收标记为外部延期）**：[`v0.13.1-remediation-plan.md`](docs/plan/v0.13.1-remediation-plan.md)
+  - **`v0.13.1` 修复工程、生产无后门摇树与五包架构防回潮施工计划（`Step 0` + `PR-1`–`PR-4` 全部已交付 ✓，含远端 GitHub Actions 5/5 全绿 Run `48761262325` 与 Windows 物理真机终验签收）**：[`v0.13.1-remediation-plan.md`](docs/plan/v0.13.1-remediation-plan.md)
   - **`v0.13.0` 桌面单宿主双核收敛与精简 10 导出 WASM 施工计划（`PR-1`–`PR-5` 全部已交付 ✓）**：[`tauri-slim-wasm-execution-plan.md`](docs/plan/tauri-slim-wasm-execution-plan.md)
   - **`v0.12.1` 代码审阅整改、治病型解耦与工程治理施工计划（`Stage 1`–`Stage 4` 全部已交付 ✓，166/166 缺陷闭环）**：[`v0.12.1-remediation-plan.md`](docs/plan/v0.12.1-remediation-plan.md) · [`v0.12.0` 全面深度代码与工程审阅报告](docs/review/v0.12.0-code-review-2026-12-10.md)
   - **`v0.12.0` 新三层物理校准基线与三维机构-车体-轮胎 U 型传导施工计划（`M1`–`M4` 全部已交付 ✓）**：[`v0.12.0-execution-plan.md`](docs/plan/v0.12.0-execution-plan.md) · [物理真值新校准基线与三维传导补齐设计共识](docs/plan/physics-truth-and-coupling-design.md)
@@ -35,7 +35,7 @@
   - **基于 Wolfram Engine 离线裁判的 L1 / L2 / L3 新三层校准基线**：**L1（`verify-l1-truth`，20 项）** 对标本机 Wolfram Engine 50 位几何/解析雅可比与 35 位拉格朗日参考轨，核验瞬时功率恒等式（`< 1e-11 W`）、四级辛欧拉步长加密收敛、120 组六杆 Plücker 虚功对偶（`< 1e-11 N`）、12 mm 限位块虚功共轭与左右镜像奇偶对称；**L2（`verify-l2-consistency`，33 项）** 覆盖水平/坡道静平衡、三模态固有频率/阻尼比、微转角线性自行车不足转向闭式解与三维悬挂几何/调校因果单调性矩阵（含后防倾杆与后自锁核验）；**L3（`verify-l3-canonical`）** 由强前置 L1+L2 的 `bless-l3-canonical` 签发 `golden/canonical-v1/` 15 项规范场景（12 组 `FS02` 周期 + `FS01RPL6` 往返 + 可行域截面 + `16×16` 扫掠，并内嵌 27 项协议/畸形回放负例核验，`blessed_version = 0.13.0`），叠加 **30/30 在线物理自检全通**；
   - **原子约束超图（含摩擦自锁预检）与离散一维局部可行截面（`feasibility.rs`）**：在满行程几何与高速配平约束之外新增机构摩擦自锁裕度扫描（`vehicle.frontSuspension.friction_spragging` / `vehicle.rearSuspension.friction_spragging`，$\varepsilon_{\text{sprag}} = 0.10$，关联路径优先索引可调 `setup.*`/`boundary.*` 参数），通过依赖掩码剪枝与 `17` 点粗扫 + `4` 步二分精修实时输出一维局部可行色带 $I_k^{\text{local}}$ 与深水区最佳减压落点 $x_k^*$；
   - **动力学内生周期时长 `T(u)`（`episode.rs`）**：无激活激励走 `SteadyPoint`（$T = 0, N = 1$）；动态激励跨过 $T_{\text{exc}}$（或距离域刹停时刻 $t_{\text{stop}}$）后自动进入准稳态监测，连续驻留满 `0.25 s` 即收敛定格并记录 `settlingTimeS`；触发不可逆失控保留 `0.5 s` 观察窗后标记 `departed_cutoff`，未收敛至衰减上限 `5.0 s`（全局兜底 `60.0 s`）标记 `unsettled_tail_cap`；多预设对比自动对齐至 $\max_k T_k$；
-  - **纯 Rust 跨宿主逐字节同构与精简 10 导出微核**：`fs01-math` 与 `fs01-physics` 全目标统一采用纯 Rust `libm` + `ryu`（零 `js-sys` 与 FMA 收缩差异），确保 Native CLI、Node WASM、无头 Chrome 直接 WASM 与 Tauri v2 桌面端（Windows / Linux）产出的 12/12 规范 `FS02` `EpisodeBundleV2` 二进制流 **`SHA-256` 逐字节全等**；`fs01-wasm` 裁除全部 6 项扫参导出与退役 `run_preset_comparison` 并锁定 10 项微核/离线测试导出，严守 `144+30`（`174 × f64`）渲染帧、`84 × f64` 100 Hz 遥测与 `fs01_wasm_bg.wasm <= 512 KiB` gzip 体积红线（`v0.13.0` 实测 `~444.0 KB`（`444,046 B`）raw / `~202.3 KB`（`202,348 B`，`~197.6 KiB`）`gzip -9`）。
+  - **纯 Rust 跨宿主逐字节同构与精简 10 导出微核**：`fs01-math` 与 `fs01-physics` 全目标统一采用纯 Rust `libm` + `ryu`（零 `js-sys` 与 FMA 收缩差异），确保 Native CLI、Node WASM、无头 Chrome 直接 WASM 与 Tauri v2 桌面端（Windows / Linux）产出的 12/12 规范 `FS02` `EpisodeBundleV2` 二进制流 **`SHA-256` 逐字节全等**；`fs01-wasm` 裁除全部 6 项扫参导出与退役 `run_preset_comparison` 并锁定 10 项微核/离线测试导出，严守 `144+30`（`174 × f64`）渲染帧、`84 × f64` 100 Hz 遥测与 `fs01_wasm_bg.wasm <= 512 KiB` gzip 体积红线（`v0.13.1` 远端 CI Rust `1.100.1` 实测 `~444.7 KB`（`444,703 B`）raw / `~203.0 KB`（`203,024 B`，`~198.3 KiB`）`gzip -9`，本机实测 `443,946 B` raw / `202,302 B` gzip）。
 
 - **全天球精密坐标网格实验台与 WebGPU/TSL 单源渲染引擎（`packages/renderer`、`packages/asset-pipeline`）**：
   - 彻底移除不透明厚重混凝土地台，升级为 TSL 程序化**精密工程坐标方格基准面**（上半球承接柔和接触阴影，下半球 $y_{\text{eye}} < 0$ 完全通透零遮挡）+ **四轮薄型半透/线框激振靶盘**；全面解锁全天球极角 $\phi \in [0.002, \pi - 0.002]$ 车底文丘里底板与扩散器仰视（`near = 0.025 m, far = 60 m` 防微距削穿）；
@@ -129,7 +129,7 @@ npm run ci:r4            # ci:r3:unit + ci:r4:browser（workbench / oscilloscope
 npm run ci:r5:desktop    # Linux 专用 Tauri v2 .deb 打包、xvfb-run 10 轮冷启与真宿主 E2E
 npm run ci:r5            # 等同于 ci:r5:desktop
 
-# 统一全仓门禁（Linux 完整链路，去重编排：docs / rust / parity / wasm / r2 / unit+build / browser / desktop）
+# 统一全仓门禁（Linux 完整链路，洁净检出去重编排：docs / wasm / r2 / unit+build / rust / parity / browser / desktop）
 npm run ci
 
 # 基于 apps/web/dist 自动采集并校验全部 13 张官方桌面工作站高清预览图（docs/assets/*.png）
@@ -143,7 +143,7 @@ npm run sketches:bake -- --list
 
 | 宿主平台 | 本地可执行验证入口 | 实际证明边界 |
 | :--- | :--- | :--- |
-| **Windows** (`x64`) | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`<br>`cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings`<br>`pnpm -r build && cd apps/desktop && cargo tauri build` | 原生 Rust/Rayon/Parquet/原子文件 I/O 与 `golden/canonical-v1` 12/12 `FS02` `SHA-256` 全等单测 + NSIS 单架构正式安装包（`*-setup.exe`，`<= 80 MB`）打包与体积守卫 + WebView2 进程崩溃自愈；不含 Linux 专用的 `xvfb-run` / `.deb` 自动化真机门禁（安装与首屏启动在真实 Windows 桌面交互复核）。 |
+| **Windows** (`x64`) | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`<br>`cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings`<br>`pnpm -r build && cd apps/desktop && cargo tauri build` | 原生 Rust/Rayon/Parquet/原子文件 I/O 与 `golden/canonical-v1` 12/12 `FS02` `SHA-256` 全等单测 + NSIS 单架构正式安装包（`*-setup.exe`，`<= 80 MB`）打包、体积与无后门二进制扫描守卫 + GitHub Actions `windows-latest` 真实 WebView2 `desktop-smoke` 单轮 E2E + WebView2 进程崩溃自愈（物理真机冷启、后台 30 项自检与强杀自愈/关窗退出已在 Windows 桌面完成终验签收）。 |
 | **Linux** (`x86_64`) | `cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked`<br>`cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings`<br>`npm run ci:r5:desktop`（或 `npm run ci:r5`） | 原生 Rust/Rayon/Parquet/原子文件 I/O 与 `golden/canonical-v1` 12/12 `FS02` `SHA-256` 全等单测 + 默认生产 `.deb` 单架构打包体积（`<= 80 MB`）、strip 与零 `fs01_finish_smoke` 后门符号校验 + `desktop-smoke` 专用构建 `xvfb-run` 10 轮冷启动遥测与 Linux 真宿主 WebKitGTK E2E（含二进制通道扫掠、周期求解、文件读写与 0 Service Worker 隔离）。 |
 
 ---
