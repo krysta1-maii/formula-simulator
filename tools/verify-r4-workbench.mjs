@@ -35,6 +35,47 @@ const gate = createGateRecorder({ logDetailOnPass: true });
 const checks = gate.checks;
 const recordCheck = gate.record;
 
+async function sampleLongTaskTimeline(cdp, settleMs = 60) {
+  if (settleMs > 0) {
+    await sleep(settleMs);
+  }
+  return cdp.evaluate(`(() => {
+    const snap = window.__FS01_R4_PROBE__.snapshot();
+    const tasks = Array.isArray(snap.longTasks) ? snap.longTasks : [];
+    return {
+      supported: snap.longTaskObserverSupported === true,
+      error: snap.longTaskObserverError ?? null,
+      count: tasks.length,
+      tasks,
+    };
+  })()`);
+}
+
+function summarizeLongTaskSegment(allTasks, startIdx, endIdx, budget) {
+  const tasks = allTasks.slice(startIdx, endIdx);
+  const maxDurationMs = Number(
+    tasks.reduce((max, item) => Math.max(max, Number(item?.duration) || 0), 0).toFixed(2),
+  );
+  const totalDurationMs = Number(
+    tasks.reduce((sum, item) => sum + (Number(item?.duration) || 0), 0).toFixed(2),
+  );
+  const monotonic = endIdx >= startIdx;
+  const ok = monotonic
+    && tasks.length <= budget.maxCount
+    && maxDurationMs <= budget.maxSingleMs
+    && totalDurationMs <= budget.maxTotalMs;
+  return {
+    ok,
+    startIdx,
+    endIdx,
+    count: tasks.length,
+    maxDurationMs,
+    totalDurationMs,
+    budget,
+    tasks,
+  };
+}
+
 async function navigateAndWait(cdp, url, waitForAppReady = false, { clearCache = true, quiesceGpu = false, timeoutMs = 60000 } = {}) {
   if (clearCache) {
     await cdp.send('Network.clearBrowserCache');
@@ -81,7 +122,7 @@ async function main() {
       initScript: [
         buildCanvas2dUploadProbeScript({
           globalName: '__FS01_R4_PROBE__',
-          trackLongTasks: false,
+          trackLongTasks: true,
         }),
         buildBusinessWorkerProbeScript(),
       ],
@@ -100,6 +141,7 @@ async function main() {
       coldBoot: null,
       warmReload: null,
       rendererTelemetry: null,
+      interactiveLongTasks: null,
       checks: [],
       pageErrors: [],
       consoleErrors: [],
@@ -263,6 +305,7 @@ async function main() {
       runtimeInit,
     );
 
+    const longTaskAfterBoot = await sampleLongTaskTimeline(cdp, 60);
     const layoutAndHygiene = await cdp.evaluate(`(() => {
       const topBarEl = document.getElementById('topInstrumentBar');
       const topBar = topBarEl?.getBoundingClientRect();
@@ -617,6 +660,7 @@ async function main() {
       };
     })()`);
     recordCheck('e2e/rig-popovers-overlays-6plus8-camera-anchors-and-17obb-picking', rigCheck.ok, rigCheck);
+    const longTaskAfterRig = await sampleLongTaskTimeline(cdp, 50);
 
     const benchAndFeasCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
@@ -651,6 +695,7 @@ async function main() {
       }
       await waitSolved();
       const afterDirectInput = store.setupTabs.setup().torsionRateF;
+      await new Promise((r) => setTimeout(r, 25));
 
       const track = document.querySelector('#scrubber-torsionRateF [data-scrubber-track]');
       let valueDuringDrag = null;
@@ -666,10 +711,13 @@ async function main() {
         await waitSolved();
         valueAfterPointerUp = store.setupTabs.setup().torsionRateF;
       }
+      await new Promise((r) => setTimeout(r, 25));
 
       store.setupTabs.closeTab('frontTorsion');
       await waitSolved();
       const resetTorsionF = store.setupTabs.setup().torsionRateF;
+      await new Promise((r) => setTimeout(r, 60));
+      const longTaskAfterScrubber0Kph = window.__FS01_R4_PROBE__.snapshot().longTasks.length;
 
       store.excitationTabs.updateBoundary({ speedKph: 260, targetLatG: 6.8, speedHold: true });
       await new Promise((r) => setTimeout(r, 80));
@@ -726,9 +774,11 @@ async function main() {
         condBar,
         curveSvg,
         activeDurationS: preview?.activeDurationS ?? null,
+        longTaskAfterScrubber0Kph,
       };
     })()`);
     recordCheck('e2e/dual-channel-scrubber-feasibility-infeasible-recovery-and-excitation', benchAndFeasCheck.ok, benchAndFeasCheck);
+    const longTaskAfterTuning = await sampleLongTaskTimeline(cdp, 50);
 
     const transportCheck = await cdp.evaluate(`(async () => {
       const ws = window.__FS01_WORKSTATION__;
@@ -751,6 +801,16 @@ async function main() {
       const steadyBadge = document.getElementById('transportStatusBadge')?.textContent?.trim() ?? '';
 
       const excPreset = store.excitationTabs.presets()[0];
+      store.excitationTabs.applyPreset(excPreset.id);
+      await waitSolved();
+      await new Promise((r) => setTimeout(r, 60));
+      const excOnlySolveStartIdx = window.__FS01_R4_PROBE__.snapshot().longTasks.length;
+      const baseExc = JSON.parse(JSON.stringify(store.physics.excitation()));
+      baseExc.span = Number(((Number(baseExc.span) || 1) + 0.1).toFixed(2));
+      const excOnlyCommit = store.physics.patchExcitation(baseExc);
+      await waitSolved('excitation-only-dynamic');
+      await new Promise((r) => setTimeout(r, 60));
+      const excOnlySolveEndIdx = window.__FS01_R4_PROBE__.snapshot().longTasks.length;
       store.excitationTabs.applyPreset(excPreset.id);
       await waitSolved();
       const dynMode = store.physics.mode();
@@ -839,9 +899,13 @@ async function main() {
         rateAfter,
         rate05Active,
         tAfterReset,
+        excOnlyStage2Hit: excOnlyCommit.stage2Hit === true && excOnlyCommit.fromCache === false,
+        excOnlySolveStartIdx,
+        excOnlySolveEndIdx,
       };
     })()`);
     recordCheck('e2e/v0110-transport-capsules-endogenous-settling-step-and-rate', transportCheck.ok, transportCheck);
+    const longTaskAfterTransport = await sampleLongTaskTimeline(cdp, 50);
 
     const gfxCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
@@ -865,6 +929,7 @@ async function main() {
       };
     })()`);
     recordCheck('e2e/graphics-settings-modal-presets-and-telemetry', gfxCheck.ok, gfxCheck);
+    const longTaskAfterGfx = await sampleLongTaskTimeline(cdp, 50);
 
     const selfTestCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
@@ -897,6 +962,7 @@ async function main() {
       };
     })()`);
     recordCheck('e2e/self-test-modal-30-of-30', selfTestCheck.ok, selfTestCheck);
+    const longTaskAfterSelfTest = await sampleLongTaskTimeline(cdp, 50);
 
     const posterCheck = await cdp.evaluate(`(async () => {
       const uploadsBefore = window.__FS01_R4_PROBE__.canvas2dTextureUploads;
@@ -915,6 +981,94 @@ async function main() {
       };
     })()`);
     recordCheck('e2e/export-poster-png-valid', posterCheck.ok, posterCheck);
+    const longTaskAfterPoster = await sampleLongTaskTimeline(cdp, 60);
+    const swGpu = Boolean(warmBoot.deferredNoHwGpu);
+    const scrubber0KphEndIdx = typeof benchAndFeasCheck.longTaskAfterScrubber0Kph === 'number'
+      ? benchAndFeasCheck.longTaskAfterScrubber0Kph
+      : longTaskAfterTuning.count;
+    const excOnlyStartIdx = typeof transportCheck.excOnlySolveStartIdx === 'number'
+      ? transportCheck.excOnlySolveStartIdx
+      : longTaskAfterTuning.count;
+    const excOnlyEndIdx = typeof transportCheck.excOnlySolveEndIdx === 'number'
+      ? transportCheck.excOnlySolveEndIdx
+      : excOnlyStartIdx;
+    const interactiveSegments = {
+      rigAndPicking: summarizeLongTaskSegment(
+        longTaskAfterPoster.tasks,
+        longTaskAfterBoot.count,
+        longTaskAfterRig.count,
+        swGpu
+          ? { maxCount: 3, maxSingleMs: 280, maxTotalMs: 550 }
+          : { maxCount: 2, maxSingleMs: 120, maxTotalMs: 180 },
+      ),
+      scrubberTuning0Kph: summarizeLongTaskSegment(
+        longTaskAfterPoster.tasks,
+        longTaskAfterRig.count,
+        scrubber0KphEndIdx,
+        { maxCount: 4, maxSingleMs: 450, maxTotalMs: 1200 },
+      ),
+      infeasibleEnvelopeAndExcitation180Kph: summarizeLongTaskSegment(
+        longTaskAfterPoster.tasks,
+        scrubber0KphEndIdx,
+        longTaskAfterTuning.count,
+        { maxCount: 4, maxSingleMs: 5200, maxTotalMs: 7500 },
+      ),
+      excitationOnlyDynamicSolve: summarizeLongTaskSegment(
+        longTaskAfterPoster.tasks,
+        excOnlyStartIdx,
+        excOnlyEndIdx,
+        swGpu
+          ? { maxCount: 1, maxSingleMs: 120, maxTotalMs: 120 }
+          : { maxCount: 0, maxSingleMs: 0, maxTotalMs: 0 },
+      ),
+      transportAndParameterSolve180Kph: summarizeLongTaskSegment(
+        longTaskAfterPoster.tasks,
+        longTaskAfterTuning.count,
+        longTaskAfterTransport.count,
+        { maxCount: 5, maxSingleMs: 2500, maxTotalMs: 6800 },
+      ),
+      graphicsPresetSwitch: summarizeLongTaskSegment(
+        longTaskAfterPoster.tasks,
+        longTaskAfterTransport.count,
+        longTaskAfterGfx.count,
+        swGpu
+          ? { maxCount: 4, maxSingleMs: 1200, maxTotalMs: 1600 }
+          : { maxCount: 2, maxSingleMs: 220, maxTotalMs: 320 },
+      ),
+      selfTestModal: summarizeLongTaskSegment(
+        longTaskAfterPoster.tasks,
+        longTaskAfterGfx.count,
+        longTaskAfterSelfTest.count,
+        { maxCount: 2, maxSingleMs: 450, maxTotalMs: 520 },
+      ),
+      posterExport: summarizeLongTaskSegment(
+        longTaskAfterPoster.tasks,
+        longTaskAfterSelfTest.count,
+        longTaskAfterPoster.count,
+        swGpu
+          ? { maxCount: 4, maxSingleMs: 900, maxTotalMs: 1500 }
+          : { maxCount: 2, maxSingleMs: 350, maxTotalMs: 550 },
+      ),
+    };
+    report.interactiveLongTasks = {
+      observerSupported: longTaskAfterPoster.supported,
+      observerError: longTaskAfterPoster.error,
+      deferredNoHwGpu: swGpu,
+      excOnlyStage2Hit: transportCheck.excOnlyStage2Hit === true,
+      warmBootLongTaskCount: longTaskAfterBoot.count,
+      totalRecordedLongTasks: longTaskAfterPoster.count,
+      segments: interactiveSegments,
+    };
+    console.log(
+      `[telemetry] workbench interactive long-tasks (swGpu=${swGpu}): boot=${longTaskAfterBoot.count}, rig=${interactiveSegments.rigAndPicking.count} (max=${interactiveSegments.rigAndPicking.maxDurationMs}ms), scrubber0Kph=${interactiveSegments.scrubberTuning0Kph.count} (max=${interactiveSegments.scrubberTuning0Kph.maxDurationMs}ms), excOnlySolve=${interactiveSegments.excitationOnlyDynamicSolve.count} (max=${interactiveSegments.excitationOnlyDynamicSolve.maxDurationMs}ms), transport180Kph=${interactiveSegments.transportAndParameterSolve180Kph.count} (max=${interactiveSegments.transportAndParameterSolve180Kph.maxDurationMs}ms), gfx=${interactiveSegments.graphicsPresetSwitch.count} (max=${interactiveSegments.graphicsPresetSwitch.maxDurationMs}ms), selfTest=${interactiveSegments.selfTestModal.count} (max=${interactiveSegments.selfTestModal.maxDurationMs}ms), poster=${interactiveSegments.posterExport.count}`,
+    );
+    recordCheck(
+      'perf/interactive-long-task-budgets',
+      longTaskAfterPoster.supported === true
+        && transportCheck.excOnlyStage2Hit === true
+        && Object.values(interactiveSegments).every((seg) => seg.ok),
+      report.interactiveLongTasks,
+    );
 
     await cdp.evaluate(`(() => {
       localStorage.clear();

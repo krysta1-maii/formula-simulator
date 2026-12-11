@@ -547,43 +547,115 @@ async function runSuite(): Promise<unknown> {
 
 async function runLifecycle(cycles: number): Promise<unknown> {
   const wasm = await getProductionBindings();
-  const input = makePhysicsInput();
+  const dynInput = makeShortDynamicInput();
+  const cancelInput = makeLongDynamicInput();
+  const chunkSamples = 32;
+  const framesScratch = new Float64Array(chunkSamples * FRAME_PAIR_WORD_COUNT);
+  const telScratch = new Float64Array(chunkSamples * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+  const wasmLinearMemoryBytesBefore = wasm.memory.buffer.byteLength;
+
   let exportedFrames = 0;
+  let dynamicEpisodesSolved = 0;
+  let cancelledJobs = 0;
+  let replaysDecoded = 0;
+
   for (let i = 0; i < cycles; i += 1) {
-    const fs02Buffer = solveDirectEpisode(wasm, {
-      episodeEpoch: i + 1,
-      tracks: [{ id: 'base', label: 'Base', vehicle: input.vehicle, setup: input.setup }],
-      boundary: input.boundary,
-      excitation: null,
-      stepHz: 500,
-      seed: 17,
-      chunkSamples: 1,
-    });
+    const epochBase = (i + 1) * 10;
+    const fs02Buffer = solveDirectEpisode(
+      wasm,
+      {
+        episodeEpoch: epochBase + 1,
+        tracks: [{ id: 'base', label: 'Base', vehicle: dynInput.vehicle, setup: dynInput.setup }],
+        boundary: dynInput.boundary,
+        excitation: dynInput.excitation,
+        stepHz: 500,
+        seed: 17,
+        chunkSamples: 16,
+      },
+      () => {},
+    );
     const bundle = decodeEpisodeBundle(fs02Buffer);
-    if (bundle.tracks[0] && bundle.tracks[0].sampleCount >= 1) {
-      exportedFrames += 1;
-    }
+    const sampleCount = bundle.tracks[0]?.sampleCount ?? 0;
+    assert(sampleCount >= 20, `lifecycle cycle ${i} expected multi-sample dynamic bundle, got ${sampleCount}`);
+    exportedFrames += 1;
+    dynamicEpisodesSolved += 1;
+
+    const cancelJobId = wasm.create_episode_job(
+      JSON.stringify({
+        episodeEpoch: epochBase + 2,
+        tracks: [{ id: 'cancel-track', label: 'Cancel', vehicle: cancelInput.vehicle, setup: cancelInput.setup }],
+        boundary: cancelInput.boundary,
+        excitation: cancelInput.excitation,
+        stepHz: 500,
+        seed: 17,
+        chunkSamples,
+      }),
+    );
+    const step1 = JSON.parse(
+      wasm.step_episode_job(cancelJobId, chunkSamples, framesScratch, telScratch),
+    ) as { done: boolean; solvedSampleCount: number };
+    const step2 = JSON.parse(
+      wasm.step_episode_job(cancelJobId, chunkSamples, framesScratch, telScratch),
+    ) as { done: boolean; solvedSampleCount: number };
+    assert(
+      step1.done === false && step2.done === false && step2.solvedSampleCount >= chunkSamples,
+      `lifecycle cycle ${i} expected in-flight cancellable job`,
+    );
+    const cancelled = wasm.cancel_episode_job(cancelJobId);
+    assert(cancelled === true, `lifecycle cycle ${i} cancel_episode_job must return true`);
+    cancelledJobs += 1;
+
+    const replayBytes = wasm.export_episode_replay(
+      JSON.stringify({
+        input: dynInput,
+        stepHz: 500,
+        seed: 17,
+        format: 'fs01replay',
+        compression: 'none',
+        createdAt: '2026-12-11T00:00:00.000Z',
+      }),
+    );
+    const decodedFs02 = wasm.decode_replay_to_episode_bundle(
+      replayBytes,
+      epochBase + 3,
+      `cycle-${i}.fs01replay`,
+    );
+    const replayBundle = decodeEpisodeBundle(decodedFs02.slice().buffer);
+    assert(
+      (replayBundle.tracks[0]?.sampleCount ?? 0) === sampleCount,
+      `lifecycle cycle ${i} FS01RPL6 roundtrip sample count mismatch`,
+    );
+    replaysDecoded += 1;
   }
+
+  const wasmLinearMemoryBytesAfter = wasm.memory.buffer.byteLength;
   if (typeof performance.clearResourceTimings === 'function') {
     performance.clearResourceTimings();
   }
   return {
     cycles,
     exportedFrames,
+    dynamicEpisodesSolved,
+    cancelledJobs,
+    replaysDecoded,
+    wasmLinearMemoryBytesBefore,
+    wasmLinearMemoryBytesAfter,
+    wasmLinearMemoryGrowthBytes: wasmLinearMemoryBytesAfter - wasmLinearMemoryBytesBefore,
     workers: snapshotWorkers(),
   };
 }
 
 async function measureMemory(): Promise<{
-  supported: boolean;
   crossOriginIsolated: boolean;
-  bytes: number | null;
+  wasmLinearMemoryBytes: number;
+  wasmLinearMemoryPages: number;
   jsHeapUsedBytes: number | null;
   jsHeapTotalBytes: number | null;
-  skippedReason: string | null;
 }> {
+  const wasm = await getProductionBindings();
+  const wasmLinearMemoryBytes = wasm.memory.buffer.byteLength;
+  const wasmLinearMemoryPages = Math.floor(wasmLinearMemoryBytes / 65536);
   const perf = performance as Performance & {
-    measureUserAgentSpecificMemory?: () => Promise<{ bytes: number }>;
     memory?: { usedJSHeapSize?: number; totalJSHeapSize?: number };
   };
   const jsHeapUsedBytes = typeof perf.memory?.usedJSHeapSize === 'number'
@@ -594,46 +666,13 @@ async function measureMemory(): Promise<{
     && Number.isFinite(perf.memory.totalJSHeapSize)
     ? perf.memory.totalJSHeapSize
     : null;
-  if (window.crossOriginIsolated !== true) {
-    return {
-      supported: false,
-      crossOriginIsolated: false,
-      bytes: null,
-      jsHeapUsedBytes,
-      jsHeapTotalBytes,
-      skippedReason: 'crossOriginIsolated=false',
-    };
-  }
-  if (typeof perf.measureUserAgentSpecificMemory !== 'function') {
-    return {
-      supported: false,
-      crossOriginIsolated: true,
-      bytes: null,
-      jsHeapUsedBytes,
-      jsHeapTotalBytes,
-      skippedReason: 'api-unavailable',
-    };
-  }
-  try {
-    const res = await perf.measureUserAgentSpecificMemory();
-    return {
-      supported: true,
-      crossOriginIsolated: true,
-      bytes: typeof res?.bytes === 'number' ? res.bytes : null,
-      jsHeapUsedBytes,
-      jsHeapTotalBytes,
-      skippedReason: null,
-    };
-  } catch {
-    return {
-      supported: false,
-      crossOriginIsolated: true,
-      bytes: null,
-      jsHeapUsedBytes,
-      jsHeapTotalBytes,
-      skippedReason: 'security-error',
-    };
-  }
+  return {
+    crossOriginIsolated: window.crossOriginIsolated === true,
+    wasmLinearMemoryBytes,
+    wasmLinearMemoryPages,
+    jsHeapUsedBytes,
+    jsHeapTotalBytes,
+  };
 }
 
 type CanonicalEpisodeCase = {

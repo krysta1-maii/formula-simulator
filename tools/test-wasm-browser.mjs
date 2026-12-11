@@ -99,20 +99,22 @@ async function memorySnapshot(label) {
   ]);
   const metrics = metricMap(performanceMetrics);
   const workerObjects = await objectCount('window.Worker.prototype');
-  const userAgentMemory = await evaluateAsyncJson('window.__wasmBrowserTest.measureMemory()');
+  const wasmMemory = await evaluateAsyncJson('window.__wasmBrowserTest.measureMemory()');
   return {
     label,
+    wasmLinearMemoryBytes: wasmMemory?.wasmLinearMemoryBytes ?? null,
+    wasmLinearMemoryPages: wasmMemory?.wasmLinearMemoryPages ?? null,
     jsHeapUsedSize: metrics.JSHeapUsedSize ?? null,
     jsHeapTotalSize: metrics.JSHeapTotalSize ?? null,
     runtimeUsedSize: heap.usedSize ?? null,
     runtimeTotalSize: heap.totalSize ?? null,
-    performanceMemoryUsedBytes: userAgentMemory?.jsHeapUsedBytes ?? null,
-    performanceMemoryTotalBytes: userAgentMemory?.jsHeapTotalBytes ?? null,
+    performanceMemoryUsedBytes: wasmMemory?.jsHeapUsedBytes ?? null,
+    performanceMemoryTotalBytes: wasmMemory?.jsHeapTotalBytes ?? null,
     documents: dom.documents ?? null,
     nodes: dom.nodes ?? null,
     jsEventListeners: dom.jsEventListeners ?? null,
     workerObjects,
-    userAgentMemory,
+    wasmMemory,
   };
 }
 
@@ -244,6 +246,8 @@ async function main(chromePath) {
   const after = await memorySnapshot('M60-after-40-cycles-and-gc');
   const measuredCycles = lifecycle.cycles || 40;
   const requiredNumericKeys = [
+    'wasmLinearMemoryBytes',
+    'wasmLinearMemoryPages',
     'jsHeapUsedSize',
     'jsHeapTotalSize',
     'runtimeUsedSize',
@@ -253,17 +257,13 @@ async function main(chromePath) {
     'jsEventListeners',
     'workerObjects',
   ];
-  const coreSamplesNumeric = requiredNumericKeys.every(
+  const allMemorySamplesNumeric = requiredNumericKeys.every(
     (key) => isFiniteNumber(before[key]) && isFiniteNumber(after[key]),
-  );
-  const uaMemoryNumeric = before.userAgentMemory?.supported === true
-    && after.userAgentMemory?.supported === true
-    && isFiniteNumber(before.userAgentMemory?.bytes)
-    && isFiniteNumber(after.userAgentMemory?.bytes);
-  const uaMemoryExpected = headers.isolated === true;
-  const allMemorySamplesNumeric = coreSamplesNumeric && (!uaMemoryExpected || uaMemoryNumeric);
+  ) && before.wasmLinearMemoryBytes > 0 && after.wasmLinearMemoryBytes > 0;
   const safeDiff = (a, b) => (isFiniteNumber(a) && isFiniteNumber(b) ? a - b : null);
   const delta = {
+    wasmLinearMemoryBytes: safeDiff(after.wasmLinearMemoryBytes, before.wasmLinearMemoryBytes),
+    wasmLinearMemoryPages: safeDiff(after.wasmLinearMemoryPages, before.wasmLinearMemoryPages),
     jsHeapUsedSize: safeDiff(after.jsHeapUsedSize, before.jsHeapUsedSize),
     runtimeUsedSize: safeDiff(after.runtimeUsedSize, before.runtimeUsedSize),
     performanceMemoryUsedBytes: safeDiff(after.performanceMemoryUsedBytes, before.performanceMemoryUsedBytes),
@@ -271,14 +271,13 @@ async function main(chromePath) {
     nodes: safeDiff(after.nodes, before.nodes),
     jsEventListeners: safeDiff(after.jsEventListeners, before.jsEventListeners),
     workerObjects: safeDiff(after.workerObjects, before.workerObjects),
-    userAgentMemoryBytes: uaMemoryNumeric
-      ? after.userAgentMemory.bytes - before.userAgentMemory.bytes : null,
   };
   const slopes = {
+    wasmLinearBytesPerCycle: isFiniteNumber(delta.wasmLinearMemoryBytes)
+      ? delta.wasmLinearMemoryBytes / measuredCycles
+      : null,
     jsHeapBytesPerCycle: isFiniteNumber(delta.jsHeapUsedSize) ? delta.jsHeapUsedSize / measuredCycles : null,
     runtimeBytesPerCycle: isFiniteNumber(delta.runtimeUsedSize) ? delta.runtimeUsedSize / measuredCycles : null,
-    userAgentBytesPerCycle: isFiniteNumber(delta.userAgentMemoryBytes)
-      ? delta.userAgentMemoryBytes / measuredCycles : null,
   };
   const runWorkers = report.browserResult?.workers || {};
   const canonicalWorkers = report.canonical?.workers || {};
@@ -304,20 +303,11 @@ async function main(chromePath) {
     && isFiniteNumber(delta.nodes)
     && isFiniteNumber(delta.jsEventListeners)
     && delta.documents <= 0 && delta.nodes <= 0 && delta.jsEventListeners <= 0;
-  const boundedUaGrowth = !uaMemoryExpected
-    ? (!uaMemoryNumeric || (
-      isFiniteNumber(delta.userAgentMemoryBytes)
-      && isFiniteNumber(slopes.userAgentBytesPerCycle)
-      && slopes.userAgentBytesPerCycle < 512
-      && delta.userAgentMemoryBytes <= 65536
-    ))
-    : (
-      uaMemoryNumeric
-      && isFiniteNumber(delta.userAgentMemoryBytes)
-      && isFiniteNumber(slopes.userAgentBytesPerCycle)
-      && slopes.userAgentBytesPerCycle < 512
-      && delta.userAgentMemoryBytes <= 65536
-    );
+  const zeroWasmLinearMemoryGrowth = isFiniteNumber(delta.wasmLinearMemoryBytes)
+    && isFiniteNumber(delta.wasmLinearMemoryPages)
+    && delta.wasmLinearMemoryBytes === 0
+    && delta.wasmLinearMemoryPages === 0
+    && lifecycle.wasmLinearMemoryGrowthBytes === 0;
   report.workerObjects = isFiniteNumber(before.workerObjects) && isFiniteNumber(after.workerObjects)
     ? Math.max(before.workerObjects, after.workerObjects)
     : null;
@@ -328,19 +318,39 @@ async function main(chromePath) {
     zeroWorkersCreated,
     zeroWorkerObjects,
     zeroDomGrowth,
-    boundedSlopeGate: { jsHeap: boundedHeapGrowth, userAgentMemory: boundedUaGrowth, slopes },
+    zeroWasmLinearMemoryGrowth,
+    boundedSlopeGate: {
+      jsHeap: boundedHeapGrowth,
+      wasmLinearMemory: zeroWasmLinearMemoryGrowth,
+      slopes,
+    },
   };
   report.memory = {
     instrumentationWarmup, before, after, delta, slopes,
-    method: '20 warmup direct-WASM cycles + two CDP HeapProfiler.collectGarbage calls (M20), then 40 cycles + two GC calls (M60); ResourceTiming cleared.',
-    lifecycleGate: 'Zero business Workers created/live; numeric CDP heap/DOM samples required (UA memory gated when crossOriginIsolated); M20->M60 slope < 512 B/cycle and <= 65536 B total delta.',
+    method: '20 warmup direct-WASM cycles (dynamic solve + mid-run cancel + FS01RPL6 roundtrip) + two CDP HeapProfiler.collectGarbage calls (M20), then 40 cycles + two GC calls (M60); direct wasm.memory.buffer.byteLength read.',
+    lifecycleGate: 'Zero business Workers created/live; direct WASM linear memory zero byte/page growth (delta === 0 B across 40 rounds); M20->M60 JS heap slope < 512 B/cycle and <= 65536 B total delta.',
   };
   check('lifecycle/20-warmup-40-measured-cycles',
-    warmup.cycles === 20 && lifecycle.cycles === 40 && lifecycle.exportedFrames === 40,
-    { warmupCycles: warmup.cycles, cycles: lifecycle.cycles, exportedFrames: lifecycle.exportedFrames });
+    warmup.cycles === 20
+      && warmup.dynamicEpisodesSolved === 20
+      && warmup.cancelledJobs === 20
+      && warmup.replaysDecoded === 20
+      && lifecycle.cycles === 40
+      && lifecycle.exportedFrames === 40
+      && lifecycle.dynamicEpisodesSolved === 40
+      && lifecycle.cancelledJobs === 40
+      && lifecycle.replaysDecoded === 40,
+    {
+      warmupCycles: warmup.cycles,
+      cycles: lifecycle.cycles,
+      dynamicEpisodesSolved: lifecycle.dynamicEpisodesSolved,
+      cancelledJobs: lifecycle.cancelledJobs,
+      replaysDecoded: lifecycle.replaysDecoded,
+    });
   check('lifecycle/memory-samples-numeric', allMemorySamplesNumeric, {
-    uaMemoryExpected,
     before: {
+      wasmLinearMemoryBytes: before.wasmLinearMemoryBytes,
+      wasmLinearMemoryPages: before.wasmLinearMemoryPages,
       jsHeapUsedSize: typeof before.jsHeapUsedSize,
       runtimeUsedSize: typeof before.runtimeUsedSize,
       performanceMemoryUsedBytes: typeof before.performanceMemoryUsedBytes,
@@ -348,10 +358,10 @@ async function main(chromePath) {
       nodes: typeof before.nodes,
       jsEventListeners: typeof before.jsEventListeners,
       workerObjects: typeof before.workerObjects,
-      uaSupported: before.userAgentMemory?.supported ?? false,
-      uaSkippedReason: before.userAgentMemory?.skippedReason ?? null,
     },
     after: {
+      wasmLinearMemoryBytes: after.wasmLinearMemoryBytes,
+      wasmLinearMemoryPages: after.wasmLinearMemoryPages,
       jsHeapUsedSize: typeof after.jsHeapUsedSize,
       runtimeUsedSize: typeof after.runtimeUsedSize,
       performanceMemoryUsedBytes: typeof after.performanceMemoryUsedBytes,
@@ -359,8 +369,6 @@ async function main(chromePath) {
       nodes: typeof after.nodes,
       jsEventListeners: typeof after.jsEventListeners,
       workerObjects: typeof after.workerObjects,
-      uaSupported: after.userAgentMemory?.supported ?? false,
-      uaSkippedReason: after.userAgentMemory?.skippedReason ?? null,
     },
   });
   check('lifecycle/zero-workers-created', zeroWorkersCreated, {
@@ -375,12 +383,14 @@ async function main(chromePath) {
   });
   check('lifecycle/zero-dom-listener-growth', zeroDomGrowth, delta);
   check('lifecycle/bounded-js-heap-slope', boundedHeapGrowth, { delta, slopes });
-  check('lifecycle/bounded-ua-memory-when-supported', boundedUaGrowth, {
-    expected: uaMemoryExpected,
-    supported: uaMemoryNumeric,
-    skippedReason: after.userAgentMemory?.skippedReason ?? null,
-    deltaBytes: delta.userAgentMemoryBytes,
-    slopeBytesPerCycle: slopes.userAgentBytesPerCycle,
+  check('lifecycle/zero-wasm-linear-memory-growth', zeroWasmLinearMemoryGrowth, {
+    beforeBytes: before.wasmLinearMemoryBytes,
+    afterBytes: after.wasmLinearMemoryBytes,
+    deltaBytes: delta.wasmLinearMemoryBytes,
+    beforePages: before.wasmLinearMemoryPages,
+    afterPages: after.wasmLinearMemoryPages,
+    deltaPages: delta.wasmLinearMemoryPages,
+    slopeBytesPerCycle: slopes.wasmLinearBytesPerCycle,
   });
 
   const urls = [...browser.networkRequests];

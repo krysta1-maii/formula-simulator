@@ -13,6 +13,7 @@ import {
   browserGate,
   createWatchdog,
   getChromeCliVersion,
+  sleep,
 } from './lib/chrome.mjs';
 import {
   assert,
@@ -31,6 +32,47 @@ const REPORT_PATH = resolve(REPORT_DIR, 'r4-oscilloscope-report.json');
 const gate = createGateRecorder({ logDetailOnPass: true });
 const checks = gate.checks;
 const recordCheck = gate.record;
+
+async function sampleLongTaskTimeline(cdp, settleMs = 60) {
+  if (settleMs > 0) {
+    await sleep(settleMs);
+  }
+  return cdp.evaluate(`(() => {
+    const snap = window.__FS01_R42_PROBE__.snapshot();
+    const tasks = Array.isArray(snap.longTasks) ? snap.longTasks : [];
+    return {
+      supported: snap.longTaskObserverSupported === true,
+      error: snap.longTaskObserverError ?? null,
+      count: tasks.length,
+      tasks,
+    };
+  })()`);
+}
+
+function summarizeLongTaskSegment(allTasks, startIdx, endIdx, budget) {
+  const tasks = allTasks.slice(startIdx, endIdx);
+  const maxDurationMs = Number(
+    tasks.reduce((max, item) => Math.max(max, Number(item?.duration) || 0), 0).toFixed(2),
+  );
+  const totalDurationMs = Number(
+    tasks.reduce((sum, item) => sum + (Number(item?.duration) || 0), 0).toFixed(2),
+  );
+  const monotonic = endIdx >= startIdx;
+  const ok = monotonic
+    && tasks.length <= budget.maxCount
+    && maxDurationMs <= budget.maxSingleMs
+    && totalDurationMs <= budget.maxTotalMs;
+  return {
+    ok,
+    startIdx,
+    endIdx,
+    count: tasks.length,
+    maxDurationMs,
+    totalDurationMs,
+    budget,
+    tasks,
+  };
+}
 
 async function main() {
   assert(existsSync(join(DIST_DIR, 'index.html')), `apps/web/dist missing at ${DIST_DIR}; run pnpm --dir apps/web build first`);
@@ -76,6 +118,7 @@ async function main() {
       presetCompare: null,
       stressPerf: null,
       replayRoundTrip: null,
+      interactiveLongTasks: null,
       checks: [],
       pageErrors: [],
       consoleErrors: [],
@@ -122,6 +165,7 @@ async function main() {
         && initEnv.probe.canvas2dImageBitmaps === 0,
       initEnv,
     );
+    const longTaskAfterBoot = await sampleLongTaskTimeline(cdp, 60);
 
     const liveStream = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
@@ -242,6 +286,7 @@ async function main() {
       };
     })()`);
     recordCheck('osc/6-lane-stack-and-friction-gg-statespace', lanesAndStateSpace.ok, lanesAndStateSpace);
+    const longTaskAfterLanes = await sampleLongTaskTimeline(cdp, 50);
 
     const compareCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
@@ -354,6 +399,7 @@ async function main() {
       };
     })()`);
     recordCheck('osc/infeasible-transient-suspended-dimming-and-recovery', suspendedCheck.ok, suspendedCheck);
+    const longTaskAfterCompareAndSuspend = await sampleLongTaskTimeline(cdp, 50);
 
     const replayIo = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
@@ -430,6 +476,7 @@ async function main() {
     })()`);
     report.replayRoundTrip = replayIo;
     recordCheck('replay/fs01rpl6-roundtrip-and-negative-rejections', replayIo.ok, replayIo);
+    const longTaskAfterReplay = await sampleLongTaskTimeline(cdp, 50);
 
     const stressPerf = await cdp.evaluate(`(async () => {
       const osc = window.__FS01_OSC__.controller;
@@ -449,7 +496,7 @@ async function main() {
       }
 
       window.__FS01_OSC__.resetPerfStats();
-      window.__FS01_R42_PROBE__.clearLongTasks();
+      const stressLongTaskStartIdx = window.__FS01_R42_PROBE__.snapshot().longTasks.length;
       const beforeRenderCount = window.__FS01_OSC__.getPerfStats().multiLane.totalRenderCount;
       const frames = 45;
       const rafDeltas = [];
@@ -473,7 +520,8 @@ async function main() {
       const perLaneStats = Object.values(ml.perLane || {});
       const allLanesWebgl2 = perLaneStats.length === 6 && perLaneStats.every((s) => s && s.backend === 'webgl2');
       const renderDelta = ml.totalRenderCount - beforeRenderCount;
-      const longTasks = Array.isArray(probe.longTasks) ? probe.longTasks : null;
+      const allLongTasks = Array.isArray(probe.longTasks) ? probe.longTasks : null;
+      const longTasks = allLongTasks ? allLongTasks.slice(stressLongTaskStartIdx) : null;
       const frictionRenderCount = stats.friction?.renderCount ?? 0;
       return {
         ok: loaded === 6000
@@ -502,6 +550,8 @@ async function main() {
         nonExemptCanvas2dContexts: probe.nonExemptCanvas2dContexts,
         oscilloscope2dFallbackContexts: probe.oscilloscope2dFallbackContexts,
         longTaskObserverSupported: probe.longTaskObserverSupported,
+        stressLongTaskStartIdx,
+        totalRecordedLongTasks: allLongTasks ? allLongTasks.length : null,
         longTaskCount: longTasks ? longTasks.length : null,
         longTasks,
       };
@@ -511,6 +561,65 @@ async function main() {
       `[telemetry] osc 6-lane 6000-frame A/B stress: lanes=${stressPerf.laneCount}, maxLaneCpuP95=${stressPerf.maxLaneCpuP95Ms}ms, sumLaneLast=${stressPerf.sumLaneCpuLastMs}ms, raf p95=${stressPerf.rafP95Ms}ms, longTasks=${stressPerf.longTaskCount}`,
     );
     recordCheck('perf/osc-6lane-6000-frames-ab-functional', stressPerf.ok, stressPerf);
+
+    const longTaskFinal = await sampleLongTaskTimeline(cdp, 50);
+    const swGpu = Boolean(boot.deferredNoHwGpu);
+    const stressStartIdx = typeof stressPerf.stressLongTaskStartIdx === 'number'
+      ? stressPerf.stressLongTaskStartIdx
+      : longTaskAfterReplay.count;
+    const interactiveSegments = {
+      liveStreamAndLanes: summarizeLongTaskSegment(
+        longTaskFinal.tasks,
+        longTaskAfterBoot.count,
+        longTaskAfterLanes.count,
+        swGpu
+          ? { maxCount: 10, maxSingleMs: 2200, maxTotalMs: 5200 }
+          : { maxCount: 3, maxSingleMs: 350, maxTotalMs: 700 },
+      ),
+      presetCompareAndSuspendSolve: summarizeLongTaskSegment(
+        longTaskFinal.tasks,
+        longTaskAfterLanes.count,
+        longTaskAfterCompareAndSuspend.count,
+        { maxCount: 5, maxSingleMs: 2500, maxTotalMs: 5200 },
+      ),
+      replayRoundTrip: summarizeLongTaskSegment(
+        longTaskFinal.tasks,
+        longTaskAfterCompareAndSuspend.count,
+        longTaskAfterReplay.count,
+        { maxCount: 3, maxSingleMs: 380, maxTotalMs: 700 },
+      ),
+      stressWarmup: summarizeLongTaskSegment(
+        longTaskFinal.tasks,
+        longTaskAfterReplay.count,
+        stressStartIdx,
+        swGpu
+          ? { maxCount: 3, maxSingleMs: 260, maxTotalMs: 500 }
+          : { maxCount: 2, maxSingleMs: 120, maxTotalMs: 180 },
+      ),
+      stressZoom45Frames: summarizeLongTaskSegment(
+        longTaskFinal.tasks,
+        stressStartIdx,
+        longTaskFinal.count,
+        { maxCount: 0, maxSingleMs: 0, maxTotalMs: 0 },
+      ),
+    };
+    report.interactiveLongTasks = {
+      observerSupported: longTaskFinal.supported,
+      observerError: longTaskFinal.error,
+      deferredNoHwGpu: swGpu,
+      coldBootLongTaskCount: longTaskAfterBoot.count,
+      totalRecordedLongTasks: longTaskFinal.count,
+      segments: interactiveSegments,
+    };
+    console.log(
+      `[telemetry] osc interactive long-tasks (swGpu=${swGpu}): boot=${longTaskAfterBoot.count}, liveAndLanes=${interactiveSegments.liveStreamAndLanes.count} (max=${interactiveSegments.liveStreamAndLanes.maxDurationMs}ms), compareSolve=${interactiveSegments.presetCompareAndSuspendSolve.count} (max=${interactiveSegments.presetCompareAndSuspendSolve.maxDurationMs}ms), replay=${interactiveSegments.replayRoundTrip.count} (max=${interactiveSegments.replayRoundTrip.maxDurationMs}ms), warmup=${interactiveSegments.stressWarmup.count}, stress45=${interactiveSegments.stressZoom45Frames.count}`,
+    );
+    recordCheck(
+      'perf/interactive-long-task-budgets',
+      longTaskFinal.supported === true
+        && Object.values(interactiveSegments).every((seg) => seg.ok),
+      report.interactiveLongTasks,
+    );
 
     const finalWorkerProbe = await cdp.evaluate('window.__FS01_WORKER_PROBE__?.snapshot?.() ?? null');
     const allServerErrors = [...cdp.serverErrors, ...server.serverErrors];

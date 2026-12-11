@@ -282,7 +282,7 @@ async function main() {
       await new Promise((r) => setTimeout(r, 40));
 
       sweep.getRenderer()?.resetPerfStats?.();
-      window.__FS01_R43_PROBE__?.clearLongTasks?.();
+      const sweepLongTaskStartIdx = window.__FS01_R43_PROBE__?.snapshot?.()?.longTasks?.length ?? 0;
       const startedAt = performance.now();
       document.getElementById('btnSweepStart')?.click();
 
@@ -296,7 +296,9 @@ async function main() {
       }
       const totalSweepMs = performance.now() - startedAt;
       const sweepProbe = window.__FS01_R43_PROBE__?.snapshot?.() ?? null;
-      const longTasks = Array.isArray(sweepProbe?.longTasks) ? sweepProbe.longTasks : null;
+      const longTasks = Array.isArray(sweepProbe?.longTasks)
+        ? sweepProbe.longTasks.slice(sweepLongTaskStartIdx)
+        : null;
       const completedReq = window.__FS01_SWEEP__.getCompletedRequest();
       const completedRes = window.__FS01_SWEEP__.getCompletedResult();
       const perf = window.__FS01_SWEEP__.getPerfStats();

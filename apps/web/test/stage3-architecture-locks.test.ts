@@ -1179,6 +1179,50 @@ describe('Stage 3 permanent architecture regression locks', () => {
       return [];
     };
 
+    const auditBrowserMemoryAndLongTaskGates = (
+      wasmBrowserTs: string,
+      testWasmBrowserMjs: string,
+      workbenchGateMjs: string,
+      oscilloscopeGateMjs: string,
+      sweepGateMjs: string,
+    ): string[] => {
+      const errors: string[] = [];
+      if (!/wasm\.memory\.buffer\.byteLength/.test(wasmBrowserTs)) {
+        errors.push('apps/web/test/browser/wasm-browser.ts: missing direct wasm.memory.buffer.byteLength measurement');
+      }
+      if (/measureUserAgentSpecificMemory/.test(wasmBrowserTs) || /measureUserAgentSpecificMemory/.test(testWasmBrowserMjs)) {
+        errors.push('browser WASM memory gate must not rely on COOP/COEP measureUserAgentSpecificMemory');
+      }
+      if (!/lifecycle\/zero-wasm-linear-memory-growth/.test(testWasmBrowserMjs)) {
+        errors.push('tools/test-wasm-browser.mjs: missing lifecycle/zero-wasm-linear-memory-growth hard check');
+      }
+      if (!/delta\.wasmLinearMemoryBytes\s*===\s*0/.test(testWasmBrowserMjs)) {
+        errors.push('tools/test-wasm-browser.mjs: must assert delta.wasmLinearMemoryBytes === 0 across 40 rounds');
+      }
+      if (!/trackLongTasks\s*:\s*true/.test(workbenchGateMjs)) {
+        errors.push('tools/verify-r4-workbench.mjs: must enable trackLongTasks: true');
+      }
+      if (/\.clearLongTasks\s*(?:\?\.)?\s*\(/.test(workbenchGateMjs)) {
+        errors.push('tools/verify-r4-workbench.mjs: forbids clearLongTasks() erasing interactive stalls');
+      }
+      if (!/perf\/interactive-long-task-budgets/.test(workbenchGateMjs)) {
+        errors.push('tools/verify-r4-workbench.mjs: missing perf/interactive-long-task-budgets segmented check');
+      }
+      if (!/trackLongTasks\s*:\s*true/.test(oscilloscopeGateMjs)) {
+        errors.push('tools/verify-r4-oscilloscope.mjs: must enable trackLongTasks: true');
+      }
+      if (/\.clearLongTasks\s*(?:\?\.)?\s*\(/.test(oscilloscopeGateMjs)) {
+        errors.push('tools/verify-r4-oscilloscope.mjs: forbids clearLongTasks() erasing interactive stalls');
+      }
+      if (!/perf\/interactive-long-task-budgets/.test(oscilloscopeGateMjs)) {
+        errors.push('tools/verify-r4-oscilloscope.mjs: missing perf/interactive-long-task-budgets segmented check');
+      }
+      if (/\.clearLongTasks\s*(?:\?\.)?\s*\(/.test(sweepGateMjs)) {
+        errors.push('tools/verify-r4-sweep.mjs: forbids clearLongTasks() erasing interactive stalls');
+      }
+      return errors;
+    };
+
     const vitestConfigPaths = [
       'vitest.config.ts',
       'apps/web/vitest.config.ts',
@@ -1189,6 +1233,15 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(auditVitestTimeoutConfigs(vitestMap)).toEqual([]);
     expect(auditWarmReloadHardGate(readRepoText('tools/verify-r4-workbench.mjs'))).toEqual([]);
     expect(auditStaticSolverBankRollTolerance(readRepoText('crates/fs01-physics/src/static_solver.rs'))).toEqual([]);
+    expect(
+      auditBrowserMemoryAndLongTaskGates(
+        readRepoText('apps/web/test/browser/wasm-browser.ts'),
+        readRepoText('tools/test-wasm-browser.mjs'),
+        readRepoText('tools/verify-r4-workbench.mjs'),
+        readRepoText('tools/verify-r4-oscilloscope.mjs'),
+        readRepoText('tools/verify-r4-sweep.mjs'),
+      ),
+    ).toEqual([]);
 
     const readGitOrFallback = (revPath: string, fallback: string): string => {
       try {
@@ -1225,6 +1278,20 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(
       auditStaticSolverBankRollTolerance(oldStaticSolver).some((e) => e.includes('looser than 1e-12')),
     ).toBe(true);
+
+    const hollowedGatesErrors = auditBrowserMemoryAndLongTaskGates(
+      'async function measureMemory() { return performance.measureUserAgentSpecificMemory(); }',
+      'recordCheck("lifecycle/bounded-js-heap-slope", true, {});',
+      'buildCanvas2dUploadProbeScript({ trackLongTasks: false });',
+      'buildCanvas2dUploadProbeScript({ trackLongTasks: true }); window.__FS01_R42_PROBE__.clearLongTasks();',
+      'window.__FS01_R43_PROBE__?.clearLongTasks?.();',
+    );
+    expect(hollowedGatesErrors.some((e) => e.includes('wasm.memory.buffer.byteLength'))).toBe(true);
+    expect(hollowedGatesErrors.some((e) => e.includes('measureUserAgentSpecificMemory'))).toBe(true);
+    expect(hollowedGatesErrors.some((e) => e.includes('zero-wasm-linear-memory-growth'))).toBe(true);
+    expect(hollowedGatesErrors.some((e) => e.includes('verify-r4-workbench.mjs: must enable trackLongTasks: true'))).toBe(true);
+    expect(hollowedGatesErrors.some((e) => e.includes('verify-r4-oscilloscope.mjs: forbids clearLongTasks()'))).toBe(true);
+    expect(hollowedGatesErrors.some((e) => e.includes('verify-r4-sweep.mjs: forbids clearLongTasks()'))).toBe(true);
   });
 
   it('Lock 9: enforces single-host dual-core invariants (AST Worker/SharedWorker/?worker/SAB/COOP-COEP/.webmanifest bans, retired paths, single-source slim WASM exports, deb+nsis & KTX2Loader CSP)', () => {
