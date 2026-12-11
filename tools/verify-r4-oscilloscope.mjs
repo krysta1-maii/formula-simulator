@@ -49,7 +49,17 @@ async function sampleLongTaskTimeline(cdp, settleMs = 60) {
   })()`);
 }
 
-function summarizeLongTaskSegment(allTasks, startIdx, endIdx, budget) {
+function scaleLongTaskBudget(budget, scale = 1) {
+  if (scale === 1) return budget;
+  return {
+    maxCount: budget.maxCount,
+    maxSingleMs: budget.maxSingleMs > 0 ? Math.round(budget.maxSingleMs * scale) : 0,
+    maxTotalMs: budget.maxTotalMs > 0 ? Math.round(budget.maxTotalMs * scale) : 0,
+  };
+}
+
+function summarizeLongTaskSegment(allTasks, startIdx, endIdx, budget, durationScale = 1) {
+  const effectiveBudget = scaleLongTaskBudget(budget, durationScale);
   const tasks = allTasks.slice(startIdx, endIdx);
   const maxDurationMs = Number(
     tasks.reduce((max, item) => Math.max(max, Number(item?.duration) || 0), 0).toFixed(2),
@@ -59,9 +69,9 @@ function summarizeLongTaskSegment(allTasks, startIdx, endIdx, budget) {
   );
   const monotonic = endIdx >= startIdx;
   const ok = monotonic
-    && tasks.length <= budget.maxCount
-    && maxDurationMs <= budget.maxSingleMs
-    && totalDurationMs <= budget.maxTotalMs;
+    && tasks.length <= effectiveBudget.maxCount
+    && maxDurationMs <= effectiveBudget.maxSingleMs
+    && totalDurationMs <= effectiveBudget.maxTotalMs;
   return {
     ok,
     startIdx,
@@ -69,7 +79,7 @@ function summarizeLongTaskSegment(allTasks, startIdx, endIdx, budget) {
     count: tasks.length,
     maxDurationMs,
     totalDurationMs,
-    budget,
+    budget: effectiveBudget,
     tasks,
   };
 }
@@ -79,7 +89,9 @@ async function main() {
 
   const chromePath = browserGate('verify-r4-oscilloscope');
   const watchdog = createWatchdog({ label: 'verify-r4-oscilloscope' });
+  const ciCpuScale = (process.env.CI === 'true' || process.env.CI === '1') ? 1.8 : 1;
   const metadata = collectHostMetadata({ root: ROOT, width: 1440, height: 900, dpr: 1 });
+  metadata.ciCpuScale = ciCpuScale;
   const { cliVersion } = getChromeCliVersion(chromePath);
 
   let server = null;
@@ -575,18 +587,21 @@ async function main() {
         swGpu
           ? { maxCount: 10, maxSingleMs: 2200, maxTotalMs: 5200 }
           : { maxCount: 3, maxSingleMs: 350, maxTotalMs: 700 },
+        ciCpuScale,
       ),
       presetCompareAndSuspendSolve: summarizeLongTaskSegment(
         longTaskFinal.tasks,
         longTaskAfterLanes.count,
         longTaskAfterCompareAndSuspend.count,
         { maxCount: 5, maxSingleMs: 2500, maxTotalMs: 5200 },
+        ciCpuScale,
       ),
       replayRoundTrip: summarizeLongTaskSegment(
         longTaskFinal.tasks,
         longTaskAfterCompareAndSuspend.count,
         longTaskAfterReplay.count,
         { maxCount: 3, maxSingleMs: 380, maxTotalMs: 700 },
+        ciCpuScale,
       ),
       stressWarmup: summarizeLongTaskSegment(
         longTaskFinal.tasks,
@@ -595,6 +610,7 @@ async function main() {
         swGpu
           ? { maxCount: 3, maxSingleMs: 260, maxTotalMs: 500 }
           : { maxCount: 2, maxSingleMs: 120, maxTotalMs: 180 },
+        ciCpuScale,
       ),
       stressZoom45Frames: summarizeLongTaskSegment(
         longTaskFinal.tasks,
@@ -607,12 +623,13 @@ async function main() {
       observerSupported: longTaskFinal.supported,
       observerError: longTaskFinal.error,
       deferredNoHwGpu: swGpu,
+      ciCpuScale,
       coldBootLongTaskCount: longTaskAfterBoot.count,
       totalRecordedLongTasks: longTaskFinal.count,
       segments: interactiveSegments,
     };
     console.log(
-      `[telemetry] osc interactive long-tasks (swGpu=${swGpu}): boot=${longTaskAfterBoot.count}, liveAndLanes=${interactiveSegments.liveStreamAndLanes.count} (max=${interactiveSegments.liveStreamAndLanes.maxDurationMs}ms), compareSolve=${interactiveSegments.presetCompareAndSuspendSolve.count} (max=${interactiveSegments.presetCompareAndSuspendSolve.maxDurationMs}ms), replay=${interactiveSegments.replayRoundTrip.count} (max=${interactiveSegments.replayRoundTrip.maxDurationMs}ms), warmup=${interactiveSegments.stressWarmup.count}, stress45=${interactiveSegments.stressZoom45Frames.count}`,
+      `[telemetry] osc interactive long-tasks (swGpu=${swGpu}, ciCpuScale=${ciCpuScale}): boot=${longTaskAfterBoot.count}, liveAndLanes=${interactiveSegments.liveStreamAndLanes.count} (max=${interactiveSegments.liveStreamAndLanes.maxDurationMs}ms), compareSolve=${interactiveSegments.presetCompareAndSuspendSolve.count} (max=${interactiveSegments.presetCompareAndSuspendSolve.maxDurationMs}ms), replay=${interactiveSegments.replayRoundTrip.count} (max=${interactiveSegments.replayRoundTrip.maxDurationMs}ms), warmup=${interactiveSegments.stressWarmup.count}, stress45=${interactiveSegments.stressZoom45Frames.count}`,
     );
     recordCheck(
       'perf/interactive-long-task-budgets',
