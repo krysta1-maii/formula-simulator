@@ -135,11 +135,10 @@ export async function waitForDevToolsPort(profile, {
     if (port) return port;
     await sleep(delayMs);
   }
-  if (errorMessage) {
-    throw new ErrorCtor(errorMessage);
-  }
-  const tail = getStderr ? `: ${getStderr().slice(-800)}` : '';
-  throw new ErrorCtor(`Timed out waiting for Chrome DevToolsActivePort${tail}`);
+  const rawTail = getStderr ? String(getStderr() ?? '').trim() : '';
+  const tail = rawTail ? `: ${rawTail.slice(-800).trim()}` : '';
+  const baseMessage = errorMessage || 'Timed out waiting for Chrome DevToolsActivePort';
+  throw new ErrorCtor(`${baseMessage}${tail}`);
 }
 
 export function buildChromeArgs({

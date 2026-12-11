@@ -77,7 +77,9 @@ jobs:
         with:
           chrome-version: stable
       - name: Run WASM, R3, R4 & UI harness browser gates
-        run: npm run ci:browser
+        run: |
+          sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+          npm run ci:browser
         env:
           FS_REQUIRE_CHROME: '1'
           VITE_FS01_HARNESS: '1'
