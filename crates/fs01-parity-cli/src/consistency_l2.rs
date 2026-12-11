@@ -1536,8 +1536,7 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
             sim.step_with_override_into(SIM_DT, Some(ov), &mut eval);
             finite &= sim.flags.finite;
             if step >= 80 {
-                for i in 0..2 {
-                    let c = &eval.corners[i];
+                for c in eval.corners.iter().take(2) {
                     let v_lat = c.tire.v_lat;
                     scrub_power_sum += (c.tire.fy * v_lat).abs();
                 }
@@ -1849,8 +1848,8 @@ fn check_brake_bias_lockup_order() -> L2CheckResult {
             if !sim.flags.finite {
                 return None;
             }
-            for i in 0..4 {
-                if eval.corners[i].tire.status == TireStatus::Lock {
+            for (i, c) in eval.corners.iter().enumerate() {
+                if c.tire.status == TireStatus::Lock {
                     return Some(i);
                 }
             }

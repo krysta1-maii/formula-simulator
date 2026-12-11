@@ -1,0 +1,37 @@
+* text=auto eol=lf
+
+*.json text eol=lf
+*.toml text eol=lf
+*.yml text eol=lf
+*.yaml text eol=lf
+*.rs text eol=lf
+*.ts text eol=lf
+*.tsx text eol=lf
+*.mts text eol=lf
+*.js text eol=lf
+*.mjs text eol=lf
+*.cjs text eol=lf
+*.sh text eol=lf
+*.md text eol=lf
+SHA256SUMS text eol=lf
+
+*.png binary
+*.jpg binary
+*.jpeg binary
+*.webp binary
+*.ico binary
+*.icns binary
+*.ktx2 binary
+*.glb binary
+*.bin binary
+*.wasm binary
+*.fs01replay binary
+*.parquet binary
+*.deb binary
+*.exe binary
+*.msi binary
+*.gz binary
+*.zip binary
+*.pdf binary
+*.woff2 binary
+*.ttf binary
