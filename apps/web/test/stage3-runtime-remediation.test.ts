@@ -2,8 +2,11 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_GRAPHICS_SETTINGS,
   ProtocolException,
+  compileTrackGeometrySnapshot,
   computeFpsCapIntervalMs as protocolComputeFpsCapIntervalMs,
   createDefaultPhysicsInputV1,
+  createEmptyExcitationFunctions,
+  encodeEpisodeBundle,
   type RenderBackend,
   type SelfTestReport,
 } from '@fs01/protocol';
@@ -19,6 +22,7 @@ import {
 } from '../src/app/composition/workstation';
 import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
+import { createSweepController } from '../src/domain/sweep/controller';
 import {
   decodeEpisodeReplayWasm,
   evaluateFeasibilityWasm,
@@ -479,5 +483,127 @@ describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12)', () => {
     rejectSelfTest({ code: 'E_INTERNAL', message: 'late error after dispose', fatal: true });
     await expect(p2).resolves.toBeNull();
     expect(store.selfTestError()).toBeNull();
+  });
+
+  it('yields unconditionally across 8ms slices in solveEpisodeBundleWasm without AbortSignal and toasts SweepController.exportParquet failures without unhandled rejection', async () => {
+    const baseInput = makePhysicsInput();
+    const emptySnapshot = compileTrackGeometrySnapshot(baseInput);
+    const validBundleBytes = new Uint8Array(
+      encodeEpisodeBundle({
+        episodeEpoch: 1,
+        mode: 'dynamic',
+        sourceKind: 'live-experiment',
+        stepHz: 500,
+        sampleHz: 100,
+        tracks: [
+          {
+            id: 'main',
+            label: 'Main',
+            sampleCount: 3,
+            terminationKind: 'settled',
+            divergedAtSample: null,
+            failureReason: null,
+            activeExcitationDurationS: 0.02,
+            totalDurationS: 0.02,
+            settlingTimeS: 0.01,
+            geometrySnapshot: emptySnapshot,
+            staticFeatures: null,
+            summary: null,
+            framesF64: new Float64Array(3 * 174),
+            telemetryF64: new Float64Array(3 * 84),
+          },
+        ],
+      }),
+    );
+
+    let fakeNowMs = 1000;
+    const nowSpy = vi.spyOn(performance, 'now').mockImplementation(() => fakeNowMs);
+    let stepCalls = 0;
+    let timerFiredMidSolve = false;
+
+    const bindings = makeMockWasmBindings({
+      step_episode_job: () => {
+        stepCalls += 1;
+        fakeNowMs += 5;
+        const done = stepCalls >= 4;
+        return JSON.stringify({
+          episodeEpoch: 1,
+          trackIndex: 0,
+          trackId: 'main',
+          startSampleIndex: (stepCalls - 1) * 1,
+          chunkSampleCount: 1,
+          solvedSampleCount: stepCalls,
+          totalSampleCount: 4,
+          progress: stepCalls / 4,
+          done,
+          diverged: false,
+        });
+      },
+      finish_episode_job: () => validBundleBytes,
+    });
+
+    try {
+      setTimeout(() => {
+        if (stepCalls > 0 && stepCalls < 4) {
+          timerFiredMidSolve = true;
+        }
+      }, 0);
+
+      const dynExc = createEmptyExcitationFunctions('time_t', 0.8);
+      const bump = {
+        keyframes: [{ x: 0.1, y: 0 }, { x: 0.4, y: 0 }],
+        segments: [{ kind: 'bump' as const, amplitude: 22 }],
+        clampOutside: false,
+      };
+      dynExc.road = {
+        dispatchMode: 'left',
+        corners: [bump, null, bump, null],
+      };
+
+      const solved = await solveEpisodeBundleWasm(
+        {
+          episodeEpoch: 1,
+          tracks: [{ id: 'main', label: 'Main', vehicle: baseInput.vehicle, setup: baseInput.setup }],
+          boundary: baseInput.boundary,
+          excitation: dynExc,
+          chunkSamples: 1,
+          stepHz: 500,
+          seed: 0,
+        },
+        bindings,
+      );
+      expect(solved.tracks[0]!.sampleCount).toBe(3);
+      expect(stepCalls).toBe(4);
+      expect(timerFiredMidSolve).toBe(true);
+    } finally {
+      nowSpy.mockRestore();
+    }
+
+    const toasts: string[] = [];
+    const sweepCtrl = createSweepController(
+      {
+        getPhysicsInput: () => baseInput,
+        applySetupPatch: () => true,
+        showToast: (msg) => toasts.push(msg),
+      },
+      {
+        nativeSweepRunner: {
+          activeRunId: null,
+          isDisposed: false,
+          startSweep: async () => makeSweepResult('completed'),
+          cancelSweep: async () => {},
+          releaseResult: async () => {},
+          exportParquet: async () => {
+            throw new ProtocolException('E_UNSUPPORTED', 'Native Parquet export requires Tauri desktop host');
+          },
+          dispose: async () => {},
+        },
+      },
+    );
+    await sweepCtrl.startSweep();
+    const pqRes = await sweepCtrl.exportParquet();
+    expect(pqRes.saved).toBe(false);
+    expect(toasts.some((m) => m.includes('Parquet 导出失败'))).toBe(true);
+    await sweepCtrl.dispose();
   });
 });

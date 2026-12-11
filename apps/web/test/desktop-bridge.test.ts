@@ -41,8 +41,10 @@ import {
   type NativeSweepRunner,
 } from '../src/platform/desktop';
 import { resetDesktopSessionTokenForTests } from '../src/platform/desktop/tauri-ipc';
+import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import { createWorkstationStore } from '../src/app/composition/workstation';
 import { createSweepController } from '../src/domain/sweep/controller';
+import { makeSelfTestReport } from '../../../packages/protocol/test/fixtures';
 
 function installMockTauriInternals() {
   const callbacks = new Map<number, (payload: unknown) => void>();
@@ -1276,4 +1278,61 @@ describe('HTTP Dev Native Sweep Bridge Runner', () => {
       }
     },
   );
+
+  it('enforces HOST-01 same-origin loopback dev sweep endpoint, splits nativeParquetExport capability, and routes desktop runSelfTests via fs01_run_self_tests', async () => {
+    uninstallMockTauriInternals();
+    (globalThis as unknown as { window?: Record<string, unknown> }).window = {
+      location: { protocol: 'https:', hostname: 'sim.example.com', origin: 'https://sim.example.com', search: '' },
+      __FS01_DEV_SWEEP_ENDPOINT__: '/__fs01_dev_sweep',
+    };
+    expect(getDevSweepEndpoint()).toBeNull();
+
+    (globalThis as unknown as { window?: Record<string, unknown> }).window = {
+      location: { protocol: 'http:', hostname: '127.0.0.1', port: '4173', origin: 'http://127.0.0.1:4173', search: '' },
+      __FS01_DEV_SWEEP_ENDPOINT__: 'https://evil.example.com/__fs01_dev_sweep',
+    };
+    expect(getDevSweepEndpoint()).toBeNull();
+
+    (globalThis as unknown as { window: Record<string, unknown> }).window.__FS01_DEV_SWEEP_ENDPOINT__ =
+      '//evil.example.com/__fs01_dev_sweep';
+    expect(getDevSweepEndpoint()).toBeNull();
+
+    (globalThis as unknown as { window: Record<string, unknown> }).window.__FS01_DEV_SWEEP_ENDPOINT__ =
+      '/__fs01_dev_sweep/../admin';
+    expect(getDevSweepEndpoint()).toBeNull();
+
+    (globalThis as unknown as { window: Record<string, unknown> }).window.__FS01_DEV_SWEEP_ENDPOINT__ =
+      'http://127.0.0.1:9999/__fs01_dev_sweep';
+    expect(getDevSweepEndpoint()).toBeNull();
+
+    expect(() => new HttpDevNativeSweepRunner('https://evil.example.com/__fs01_dev_sweep')).toThrow();
+
+    (globalThis as unknown as { window: Record<string, unknown> }).window.__FS01_DEV_SWEEP_ENDPOINT__ =
+      '/__fs01_dev_sweep';
+    expect(getDevSweepEndpoint()).toBe('/__fs01_dev_sweep');
+
+    const devStore = createWorkstationStore({ autoStart: false });
+    expect(devStore.capabilities().nativeSweep).toBe(true);
+    expect((devStore.capabilities() as { nativeParquetExport?: boolean }).nativeParquetExport).toBe(false);
+    expect((devStore.sweep as { hasNativeParquetExport?: boolean }).hasNativeParquetExport).toBe(false);
+    await devStore.dispose();
+
+    const mock = installMockTauriInternals();
+    mock.invokeSpy.mockImplementation(async (cmd: string) => {
+      if (cmd === 'fs01_run_self_tests') {
+        return JSON.stringify(makeSelfTestReport(30));
+      }
+      throw new Error(`Unexpected IPC command: ${cmd}`);
+    });
+    const desktopHost = createWorkstationEpisodeSolverHost({ preferBackend: 'tauri' });
+    const report = await desktopHost.runSelfTests!(createDefaultPhysicsInputV1());
+    expect(report.allPass).toBe(true);
+    expect(report.passed).toBe(30);
+    expect(mock.invokeSpy).toHaveBeenCalledWith(
+      'fs01_run_self_tests',
+      expect.objectContaining({ requestJson: expect.any(String) }),
+      undefined,
+    );
+    await desktopHost.dispose?.();
+  });
 });

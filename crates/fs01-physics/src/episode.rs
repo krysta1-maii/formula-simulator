@@ -2275,6 +2275,78 @@ pub fn export_episode_replay_v6_from_json(
 }
 
 #[cfg(feature = "wire")]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn run_self_tests_from_json(
+    input_json: &str,
+    default_step_hz: u32,
+    default_seed: u64,
+) -> Result<String, EpisodeError> {
+    if !matches!(default_step_hz, 500 | 1000 | 2000) {
+        return Err(EpisodeError::bad_config("stepHz must be 500, 1000, or 2000"));
+    }
+    if default_seed > MAX_SAFE_SEED {
+        return Err(EpisodeError::bad_config(
+            "seed must be an integer in [0, 2^53-1]",
+        ));
+    }
+    let root = json_lite::parse(input_json).map_err(|e| EpisodeError::bad_message(e.message))?;
+    if json_lite::contains_forbidden_key(&root) {
+        return Err(EpisodeError::bad_config(
+            "selfTests request contains forbidden prototype key",
+        ));
+    }
+    let (input, eff_step_hz, eff_seed) = if let Some(obj) = root.as_object() {
+        if let Some(inner) = obj_get(obj, "input") {
+            for (k, _) in obj {
+                if !matches!(k.as_str(), "input" | "stepHz" | "seed") {
+                    return Err(EpisodeError::bad_config(format!(
+                        "selfTests: unknown field `{k}`"
+                    )));
+                }
+            }
+            let hz = match obj_get(obj, "stepHz") {
+                None | Some(JVal::Null) => default_step_hz,
+                Some(v) => match v.as_u64() {
+                    Some(hz) if matches!(hz, 500 | 1000 | 2000) => hz as u32,
+                    _ => {
+                        return Err(EpisodeError::bad_config(
+                            "stepHz must be 500, 1000, or 2000",
+                        ));
+                    }
+                },
+            };
+            let s = match obj_get(obj, "seed") {
+                None | Some(JVal::Null) => default_seed,
+                Some(v) => v.as_u64().filter(|&s| s <= MAX_SAFE_SEED).ok_or_else(|| {
+                    EpisodeError::bad_config("seed must be an integer in [0, 2^53-1]")
+                })?,
+            };
+            let parsed_input = wire::parse_physics_input_lite(inner, "selfTests.input")
+                .map_err(|e| EpisodeError::bad_config(format!("{}: {}", e.path, e.message)))?;
+            (parsed_input, hz, s)
+        } else {
+            let parsed_input = wire::parse_physics_input_lite(&root, "input")
+                .map_err(|e| EpisodeError::bad_config(format!("{}: {}", e.path, e.message)))?;
+            (parsed_input, default_step_hz, default_seed)
+        }
+    } else {
+        return Err(EpisodeError::bad_config(
+            "selfTests input must be a JSON object",
+        ));
+    };
+    let normalized = PhysicsInputV1 {
+        boundary: input.boundary.normalized(),
+        ..input
+    };
+    let input_hash = physics_input_hash_hex(&normalized, eff_step_hz, eff_seed)
+        .map_err(|e| EpisodeError::bad_config(e.message()))?;
+    let report = crate::selftest::run_all(&normalized);
+    let mut w = JsonWriter::with_capacity(2048);
+    crate::telemetry::write_self_test_report_json(&mut w, &input_hash, &report);
+    Ok(w.finish())
+}
+
+#[cfg(feature = "wire")]
 #[derive(Clone, Debug)]
 pub struct ExportedReplayV6 {
     pub bytes: Vec<u8>,

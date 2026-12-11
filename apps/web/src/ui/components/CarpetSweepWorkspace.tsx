@@ -198,6 +198,10 @@ export function CarpetSweepWorkspace() {
     return Math.min(100, Math.max(0, (sw.completedCells() / tot) * 100));
   };
 
+  const parquetSupported = () =>
+    (typeof store.capabilities === 'function' ? Boolean(store.capabilities().nativeParquetExport) : false)
+    && Boolean(sw.hasNativeParquetExport);
+
   const statusText = () => {
     switch (sw.status()) {
       case 'running':
@@ -209,7 +213,9 @@ export function CarpetSweepWorkspace() {
       case 'error':
         return sw.errorMessage() ? `异常：${sw.errorMessage()}` : '执行异常';
       default:
-        return '就绪 · 点击「开始扫掠」';
+        return sw.hasNativeSweep
+          ? '就绪 · 点击「开始扫掠」'
+          : '未连接原生扫掠宿主（需 Tauri 桌面端或本地开发桥接）';
     }
   };
 
@@ -446,6 +452,12 @@ export function CarpetSweepWorkspace() {
           </div>
         </div>
 
+        <Show when={!sw.hasNativeSweep}>
+          <div id="sweepHostUnavailableHint" class="hm-warn">
+            当前宿主未挂载原生多核 Rayon 扫掠引擎。请使用 Tauri 桌面客户端，或在本地开发态构建 fs01-parity-cli 后刷新页面。
+          </div>
+        </Show>
+
         <div style={{ display: 'flex', gap: '6px' }}>
           <Show
             when={!isRunning()}
@@ -466,7 +478,16 @@ export function CarpetSweepWorkspace() {
               type="button"
               class="btn-primary-sq"
               style={{ flex: 1 }}
-              onClick={() => void sw.startSweep()}
+              disabled={!sw.hasNativeSweep}
+              aria-disabled={!sw.hasNativeSweep ? 'true' : undefined}
+              title={
+                sw.hasNativeSweep
+                  ? '启动原生多核 Rayon 双参网格扫掠'
+                  : '双参网格扫掠需原生桌面端（Tauri）或本地开发扫掠桥接宿主'
+              }
+              onClick={() => {
+                if (sw.hasNativeSweep) void sw.startSweep();
+              }}
             >
               ▶ 开始扫掠
             </button>
@@ -475,7 +496,19 @@ export function CarpetSweepWorkspace() {
             id="btnSweepExportParquet"
             type="button"
             class="act-btn mono"
-            disabled={!sw.hasNativeSweep || !sw.hasResult() || sw.exportingParquet() || sw.status() !== 'completed'}
+            disabled={!parquetSupported() || !sw.hasResult() || sw.exportingParquet() || sw.status() !== 'completed'}
+            aria-disabled={
+              !parquetSupported() || !sw.hasResult() || sw.exportingParquet() || sw.status() !== 'completed'
+                ? 'true'
+                : undefined
+            }
+            title={
+              !parquetSupported()
+                ? 'Parquet 列式导出仅在原生桌面端（Tauri）宿主可用'
+                : !sw.hasResult() || sw.status() !== 'completed'
+                  ? '请先完成一次双参扫掠后再导出 Parquet'
+                  : '导出当前扫掠网格为 Apache Parquet 列式归档'
+            }
             onClick={() => void sw.exportParquet()}
           >
             {sw.exportingParquet() ? '导出中…' : 'Parquet'}

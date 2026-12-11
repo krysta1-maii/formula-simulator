@@ -20,6 +20,7 @@ import {
   exportEpisodeReplayTauri,
   isTauriDesktop,
   openNativeReplayFile,
+  runSelfTestsTauri,
   saveNativeBinaryFile,
   solveEpisodeBundleTauri,
 } from '../../platform/desktop';
@@ -278,6 +279,9 @@ export function createWorkstationEpisodeSolverHost(
     async runSelfTests(input: PhysicsInputV1): Promise<SelfTestReport> {
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
+      }
+      if (useTauri) {
+        return runSelfTestsTauri(input);
       }
       const bindings = await ensureBindings();
       return runSelfTestsWasm(input, bindings);

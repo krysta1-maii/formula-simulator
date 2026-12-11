@@ -88,6 +88,7 @@ export interface SweepControllerHost {
 export interface SweepControllerOptions {
   readonly nativeSweepRunner?: NativeSweepRunner;
   readonly nativeSweepRunnerFactory?: NativeSweepRunnerFactory;
+  readonly supportsParquetExport?: boolean;
   readonly carpetRendererFactory?: (canvas: HTMLCanvasElement) => CarpetRendererPort;
 }
 
@@ -248,6 +249,17 @@ export function createSweepController(
 
   const canUseNativeSweep = (): boolean =>
     Boolean(options.nativeSweepRunner || options.nativeSweepRunnerFactory);
+
+  const canExportParquet = (): boolean => {
+    if (!canUseNativeSweep()) return false;
+    if (options.supportsParquetExport !== undefined) {
+      return options.supportsParquetExport;
+    }
+    if (options.nativeSweepRunner?.supportsParquetExport !== undefined) {
+      return options.nativeSweepRunner.supportsParquetExport;
+    }
+    return true;
+  };
 
   function ensureNativeRunner(): NativeSweepRunner | null {
     if (nativeRunner && !nativeRunner.isDisposed) return nativeRunner;
@@ -830,17 +842,27 @@ export function createSweepController(
     suggestedName?: string,
     directPath?: string,
   ): Promise<FileSaveResult> {
+    const emptyResult: FileSaveResult = { saved: false, path: null, byteLength: 0 };
     if (disposed) {
-      throw new ProtocolException('E_DISPOSED', 'Sweep controller has been disposed');
+      return emptyResult;
     }
     if (exportingParquet() || currentExportPromise !== null) {
-      throw new ProtocolException('E_BUSY', 'Parquet export is already in progress');
+      const msg = '当前已有 Parquet 导出任务正在进行';
+      setErrorMessage(msg);
+      host.showToast(`Parquet 导出失败：${msg}`, 3200);
+      return emptyResult;
+    }
+    if (!canExportParquet()) {
+      const msg = 'Parquet 导出仅在原生桌面端（Tauri）宿主可用';
+      setErrorMessage(msg);
+      host.showToast(`Parquet 导出失败：${msg}`, 3200);
+      return emptyResult;
     }
     if (!lastCompleted || !nativeRunner) {
-      throw new ProtocolException(
-        'E_UNSUPPORTED',
-        'Parquet export requires a completed native desktop sweep result',
-      );
+      const msg = '请先完成一次参数扫掠后再导出 Parquet';
+      setErrorMessage(msg);
+      host.showToast(`Parquet 导出失败：${msg}`, 3200);
+      return emptyResult;
     }
     const targetRunId = lastCompleted.result.runId;
     const targetRunner = nativeRunner;
@@ -854,12 +876,19 @@ export function createSweepController(
           directPath,
         );
         if (disposed) {
-          throw new ProtocolException('E_DISPOSED', 'Sweep controller was disposed during Parquet export');
+          return emptyResult;
         }
         if (res.saved) {
           host.showToast(`已导出 Parquet (${res.byteLength} B)`, 2400);
         }
         return res;
+      } catch (err: unknown) {
+        if (!disposed) {
+          const msg = err instanceof Error ? err.message : String(err);
+          setErrorMessage(msg);
+          host.showToast(`Parquet 导出失败：${msg}`, 3200);
+        }
+        return emptyResult;
       } finally {
         setExportingParquet(false);
         if (currentExportPromise === promise) {
@@ -956,6 +985,7 @@ export function createSweepController(
     metricCatalog: SWEEP_METRIC_CATALOG as Readonly<Record<CarpetMetricId, CarpetMetricDef>>,
     metricIds: ALL_SWEEP_METRICS as readonly CarpetMetricId[],
     hasNativeSweep: canUseNativeSweep(),
+    hasNativeParquetExport: canExportParquet(),
 
     xAxisPath: xAxisPath as Accessor<NumericSetupPath>,
     yAxisPath: yAxisPath as Accessor<NumericSetupPath>,

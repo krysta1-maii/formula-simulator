@@ -6,14 +6,13 @@ use fs01_physics::{
     episode::{
         decode_replay_v6_to_episode_bundle_with_label, encode_episode_bundle_binary,
         export_episode_replay_v6_from_json, parse_episode_solve_request_lite,
-        write_episode_job_step_json, EpisodeJob,
+        run_self_tests_from_json, write_episode_job_step_json, EpisodeJob,
     },
     feasibility,
     frame_pack::FRAME_PAIR_SCALAR_COUNT,
-    json_lite::{self, obj_get, JVal, JsonWriter},
-    replay::{physics_input_hash_hex, MAX_SAFE_SEED},
-    selftest,
-    telemetry::{write_self_test_report_json, TELEMETRY_SAMPLE_SCALAR_COUNT},
+    json_lite::{self, JsonWriter},
+    replay::physics_input_hash_hex,
+    telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT,
     wire,
 };
 
@@ -209,42 +208,6 @@ pub fn cancel_episode_job(job_id: u32) -> bool {
     })
 }
 
-fn check_allowed_keys(obj: &[(String, JVal)], allowed: &[&str], scope: &str) -> ApiResult<()> {
-    for (k, _) in obj {
-        if matches!(k.as_str(), "__proto__" | "constructor" | "prototype") {
-            return Err(ApiError::bad_config(format!(
-                "{scope}: forbidden key `{k}`"
-            )));
-        }
-        if !allowed.contains(&k.as_str()) {
-            return Err(ApiError::bad_config(format!(
-                "{scope}: unknown field `{k}`"
-            )));
-        }
-    }
-    Ok(())
-}
-
-fn parse_opt_step_hz(obj: &[(String, JVal)], default: u32) -> ApiResult<u32> {
-    match obj_get(obj, "stepHz") {
-        None | Some(JVal::Null) => Ok(default),
-        Some(v) => match v.as_u64() {
-            Some(hz) if matches!(hz, 500 | 1000 | 2000) => Ok(hz as u32),
-            _ => Err(ApiError::bad_config("stepHz must be 500, 1000, or 2000")),
-        },
-    }
-}
-
-fn parse_opt_seed(obj: &[(String, JVal)], default: u64) -> ApiResult<u64> {
-    match obj_get(obj, "seed") {
-        None | Some(JVal::Null) => Ok(default),
-        Some(v) => v
-            .as_u64()
-            .filter(|&s| s <= MAX_SAFE_SEED)
-            .ok_or_else(|| ApiError::bad_config("seed must be an integer in [0, 2^53-1]")),
-    }
-}
-
 #[inline(never)]
 pub fn export_episode_replay(request_json: &str) -> ApiResult<Vec<u8>> {
     Ok(export_episode_replay_v6_from_json(request_json)?.bytes)
@@ -268,32 +231,12 @@ pub fn decode_replay_to_episode_bundle(
 pub fn run_self_tests(input_json: &str, step_hz: u32, seed: u64) -> ApiResult<String> {
     validate_step_hz(step_hz)?;
     validate_seed(seed)?;
-    let root = json_lite::parse(input_json)?;
-    let (input, eff_step_hz, eff_seed) = if let Some(obj) = root.as_object() {
-        if let Some(inner) = obj_get(obj, "input") {
-            check_allowed_keys(obj, &["input", "stepHz", "seed"], "selfTests")?;
-            let hz = parse_opt_step_hz(obj, step_hz)?;
-            let s = parse_opt_seed(obj, seed)?;
-            (wire::parse_physics_input_lite(inner, "selfTests.input")?, hz, s)
-        } else {
-            (wire::parse_physics_input_lite(&root, "input")?, step_hz, seed)
-        }
-    } else {
-        return Err(ApiError::bad_config("selfTests input must be a JSON object"));
-    };
-    let normalized = PhysicsInputV1 {
-        boundary: input.boundary.normalized(),
-        ..input
-    };
-    let input_hash = physics_input_hash_hex(&normalized, eff_step_hz, eff_seed)?;
-    let report = selftest::run_all(&normalized);
-    let mut w = JsonWriter::with_capacity(2048);
-    write_self_test_report_json(&mut w, &input_hash, &report);
-    Ok(w.finish())
+    Ok(run_self_tests_from_json(input_json, step_hz, seed)?)
 }
 
 #[cfg(test)]
 mod tests {
+    use fs01_physics::json_lite::JVal;
     use serde_json::{json, Value};
 
     use super::*;

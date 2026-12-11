@@ -6,7 +6,8 @@ use std::sync::{Arc, Mutex};
 use fs01_physics::episode::{
     decode_replay_v6_to_episode_bundle_with_label, encode_episode_bundle_binary,
     export_episode_replay_v6_from_json, parse_episode_solve_request_lite,
-    solve_episode_bundle_parallel, solve_episode_bundle_parallel_cancellable,
+    run_self_tests_from_json, solve_episode_bundle_parallel,
+    solve_episode_bundle_parallel_cancellable,
 };
 #[cfg(test)]
 use fs01_physics::episode::solve_episode_bundle_parallel_cancellable_with_hook;
@@ -507,6 +508,17 @@ pub async fn fs01_export_episode_replay(request_json: String) -> Result<Response
     .await
     .map_err(|e| DesktopError::internal(format!("replay exporter panicked: {e}")))??;
     Ok(Response::new(InvokeResponseBody::Raw(bytes)))
+}
+
+pub fn run_self_tests_json(request_json: &str) -> Result<String, DesktopError> {
+    Ok(run_self_tests_from_json(request_json, 500, 0)?)
+}
+
+#[tauri::command]
+pub async fn fs01_run_self_tests(request_json: String) -> Result<String, DesktopError> {
+    tauri::async_runtime::spawn_blocking(move || run_self_tests_json(&request_json))
+        .await
+        .map_err(|e| DesktopError::internal(format!("self-test runner panicked: {e}")))?
 }
 
 pub fn validate_replay_decode_args(
@@ -1322,5 +1334,33 @@ mod tests {
             sha256_hex(&decoded_fs02),
             replay_summary["decodedFs02Sha256"].as_str().unwrap()
         );
+    }
+
+    #[test]
+    fn desktop_run_self_tests_json_passes_all_30_checks_and_rejects_unknown_fields() {
+        let input = serde_json::json!({
+            "vehicle": {},
+            "setup": {},
+            "boundary": {},
+            "excitation": null,
+        });
+        let wrapped = serde_json::json!({
+            "input": input,
+            "stepHz": 500,
+            "seed": 0,
+        });
+        let raw_report = run_self_tests_json(&wrapped.to_string()).expect("run_self_tests_json");
+        let parsed: serde_json::Value =
+            serde_json::from_str(&raw_report).expect("valid self-test JSON");
+        assert_eq!(parsed["allPass"], true);
+        assert_eq!(parsed["passed"], 30);
+        assert_eq!(parsed["total"], 30);
+
+        let bad = serde_json::json!({
+            "input": { "vehicle": {}, "setup": {}, "boundary": {}, "excitation": null },
+            "extra": 1,
+        });
+        let err = run_self_tests_json(&bad.to_string()).expect_err("reject unknown field");
+        assert_eq!(err.code, "E_BAD_CONFIG");
     }
 }

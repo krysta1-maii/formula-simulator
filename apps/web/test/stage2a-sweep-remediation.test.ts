@@ -2,7 +2,6 @@ import { createRoot, createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_BOUNDARY_CONDITION_V1,
-  ProtocolException,
   createDefaultPhysicsInputV1,
   type PhysicsInputV1,
   type SetupV1,
@@ -759,9 +758,11 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
     expect(res1?.status).toBe('completed');
 
     const exp1 = ctrl.exportParquet('out.parquet');
-    await expect(ctrl.exportParquet('dup.parquet')).rejects.toSatisfy(
-      (err: unknown) => err instanceof ProtocolException && err.code === 'E_BUSY',
-    );
+    await expect(ctrl.exportParquet('dup.parquet')).resolves.toEqual({
+      saved: false,
+      path: null,
+      byteLength: 0,
+    });
     expect(nativeRunner.exportParquet).toHaveBeenCalledTimes(1);
     releaseExport!({ saved: true, path: '/tmp/out.parquet', byteLength: 2048 });
     const expRes = await exp1;
@@ -771,16 +772,20 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
     const expInFlight = ctrl.exportParquet('disposing.parquet');
     const disposeP = ctrl.dispose();
     releaseExport!({ saved: true, path: '/tmp/disposing.parquet', byteLength: 1024 });
-    await expect(expInFlight).rejects.toSatisfy(
-      (err: unknown) => err instanceof ProtocolException && err.code === 'E_DISPOSED',
-    );
+    await expect(expInFlight).resolves.toEqual({
+      saved: false,
+      path: null,
+      byteLength: 0,
+    });
     await disposeP;
 
     expect(await ctrl.startSweep()).toBeNull();
     expect(await ctrl.applyCell(0, 0)).toBeNull();
-    await expect(ctrl.exportParquet('after-dispose.parquet')).rejects.toSatisfy(
-      (err: unknown) => err instanceof ProtocolException && err.code === 'E_DISPOSED',
-    );
+    await expect(ctrl.exportParquet('after-dispose.parquet')).resolves.toEqual({
+      saved: false,
+      path: null,
+      byteLength: 0,
+    });
   });
 });
 
@@ -835,6 +840,7 @@ describe('Stage 2A CarpetSweepWorkspace UI remediation (WB-P1-12, WB-P2-14, WB-P
     };
 
     const mockStore = {
+      capabilities: () => ({ nativeFileDialog: false, nativeSweep: false, nativeParquetExport: false }),
       setWorkspaceMode: vi.fn(),
       physics: {
         boundary: () => DEFAULT_BOUNDARY_CONDITION_V1,
@@ -848,6 +854,7 @@ describe('Stage 2A CarpetSweepWorkspace UI remediation (WB-P1-12, WB-P2-14, WB-P
         metricCatalog: SWEEP_METRIC_CATALOG,
         metricIds: ALL_SWEEP_METRICS,
         hasNativeSweep: false,
+        hasNativeParquetExport: false,
         xAxisPath: () => 'setup.bumpStopGapF',
         yAxisPath: () => 'setup.bumpStopGapR',
         xMin,

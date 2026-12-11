@@ -11,12 +11,20 @@ import {
   type SweepResult,
   type SweepTrimCell,
 } from '@fs01/protocol';
-import { TauriBinaryChannel, getDesktopSessionToken, tauriInvoke, mapDesktopError } from './tauri-ipc';
+import {
+  TauriBinaryChannel,
+  getDesktopSessionToken,
+  isTauriDesktop,
+  mapDesktopError,
+  tauriInvoke,
+} from './tauri-ipc';
 import { saveNativeSweepParquet, type FileSaveResponse } from './file-dialogs';
 
 export const SWEEP_FRAME_CELL_BATCH = 0x01;
 export const SWEEP_FRAME_FINAL_RESULT = 0x02;
 export const SWEEP_FINAL_FRAME_VERSION = 2;
+
+declare const __FS01_TAURI_PRODUCTION_BUILD__: boolean | undefined;
 
 declare global {
   interface Window {
@@ -24,7 +32,120 @@ declare global {
   }
 }
 
+function isTauriProductionBundleBuild(): boolean {
+  return typeof __FS01_TAURI_PRODUCTION_BUILD__ === 'boolean' && __FS01_TAURI_PRODUCTION_BUILD__;
+}
+
+function isLoopbackHostname(hostname: string): boolean {
+  const normalized = hostname.trim().toLowerCase();
+  return (
+    normalized === '127.0.0.1'
+    || normalized === 'localhost'
+    || normalized === '::1'
+    || normalized === '[::1]'
+  );
+}
+
+function isSafeDevEndpointPath(pathname: string): boolean {
+  if (!pathname.startsWith('/') || pathname.startsWith('//') || pathname.length <= 1) {
+    return false;
+  }
+  if (!/^\/[A-Za-z0-9._~/-]+$/.test(pathname) || pathname.includes('//')) {
+    return false;
+  }
+  const segments = pathname.split('/');
+  return !segments.some((seg) => seg === '.' || seg === '..');
+}
+
+export function validateDevSweepEndpoint(rawEndpoint: string): string {
+  if (isTauriProductionBundleBuild() || isTauriDesktop()) {
+    throw new ProtocolException(
+      'E_UNSUPPORTED',
+      'Dev HTTP sweep bridge is forbidden inside Tauri desktop builds and runtimes',
+    );
+  }
+  if (typeof window !== 'undefined' && window.location) {
+    const loc = window.location;
+    const proto = typeof loc.protocol === 'string' ? loc.protocol.toLowerCase() : '';
+    const host = typeof loc.hostname === 'string' ? loc.hostname.toLowerCase() : '';
+    if (
+      (proto !== 'http:' && proto !== 'https:')
+      || host === 'tauri.localhost'
+      || host.endsWith('.tauri.localhost')
+      || !isLoopbackHostname(host)
+    ) {
+      throw new ProtocolException(
+        'E_BAD_CONFIG',
+        'Dev HTTP sweep bridge requires an http/https loopback page origin',
+      );
+    }
+  }
+
+  const trimmed = rawEndpoint.trim();
+  if (
+    trimmed.length === 0
+    || trimmed.startsWith('//')
+    || trimmed.includes('\\')
+    || trimmed.includes('?')
+    || trimmed.includes('#')
+  ) {
+    throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint must be a same-origin loopback path');
+  }
+
+  if (trimmed.startsWith('/')) {
+    const collapsed = trimmed.replace(/\/+$/, '');
+    if (!isSafeDevEndpointPath(collapsed)) {
+      throw new ProtocolException('E_BAD_CONFIG', 'Invalid dev sweep endpoint relative path');
+    }
+    return collapsed;
+  }
+
+  let parsed: URL;
+  try {
+    parsed = new URL(trimmed);
+  } catch {
+    throw new ProtocolException('E_BAD_CONFIG', 'Malformed dev sweep endpoint URL');
+  }
+  if (
+    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+    || parsed.username.length > 0
+    || parsed.password.length > 0
+    || parsed.search.length > 0
+    || parsed.hash.length > 0
+    || !isLoopbackHostname(parsed.hostname)
+  ) {
+    throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must target a loopback origin');
+  }
+  const cleanPath = parsed.pathname.replace(/\/+$/, '');
+  if (!isSafeDevEndpointPath(cleanPath)) {
+    throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must specify a non-root safe path');
+  }
+  if (typeof window !== 'undefined' && window.location) {
+    const loc = window.location;
+    if (typeof loc.origin === 'string' && loc.origin.length > 0 && loc.origin !== 'null') {
+      if (parsed.origin !== loc.origin) {
+        throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must match current loopback origin');
+      }
+    } else {
+      const locProto = typeof loc.protocol === 'string' ? loc.protocol.toLowerCase() : '';
+      const locHost = typeof loc.hostname === 'string' ? loc.hostname.toLowerCase() : '';
+      const locPort = typeof loc.port === 'string' ? loc.port : '';
+      if (
+        parsed.protocol.toLowerCase() !== locProto
+        || parsed.hostname.toLowerCase() !== locHost
+        || (locPort.length > 0 && parsed.port !== locPort)
+      ) {
+        throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must match current loopback host');
+      }
+    }
+  }
+  return `${parsed.origin}${cleanPath}`;
+}
+
 export function getDevSweepEndpoint(): string | null {
+  if (isTauriProductionBundleBuild() || isTauriDesktop()) {
+    return null;
+  }
   let raw: unknown;
   if (typeof window !== 'undefined' && typeof window.__FS01_DEV_SWEEP_ENDPOINT__ === 'string') {
     raw = window.__FS01_DEV_SWEEP_ENDPOINT__;
@@ -32,8 +153,11 @@ export function getDevSweepEndpoint(): string | null {
     raw = (globalThis as Record<string, unknown>).__FS01_DEV_SWEEP_ENDPOINT__;
   }
   if (typeof raw !== 'string') return null;
-  const trimmed = raw.trim().replace(/\/+$/, '');
-  return trimmed.length > 0 ? trimmed : null;
+  try {
+    return validateDevSweepEndpoint(raw);
+  } catch {
+    return null;
+  }
 }
 
 export function hasDevSweepEndpoint(): boolean {
@@ -304,6 +428,7 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
 export interface NativeSweepRunner {
   readonly activeRunId: string | null;
   readonly isDisposed: boolean;
+  readonly supportsParquetExport?: boolean;
   startSweep(request: SweepRequest, sink: SweepEventSink): Promise<SweepResult>;
   cancelSweep(runId: string): Promise<void>;
   releaseResult(runId: string): Promise<void>;
@@ -361,6 +486,7 @@ function dispatchSweepBinaryFrame(
 }
 
 export class TauriNativeSweepRunner implements NativeSweepRunner {
+  readonly supportsParquetExport = true;
   private currentRunId: string | null = null;
   private activeChannel: TauriBinaryChannel<ArrayBuffer> | null = null;
   private activePromise: Promise<SweepResult> | null = null;
@@ -552,6 +678,7 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
 }
 
 export class HttpDevNativeSweepRunner implements NativeSweepRunner {
+  readonly supportsParquetExport = false;
   private readonly endpoint: string;
   private readonly cancelSettleTimeoutMs: number;
   private readonly fetchImpl: typeof fetch | null;
@@ -563,11 +690,7 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
   private disposed = false;
 
   constructor(endpoint: string, options?: HttpDevNativeSweepRunnerOptions) {
-    const normalized = endpoint.trim().replace(/\/+$/, '');
-    if (!normalized) {
-      throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint must be non-empty');
-    }
-    this.endpoint = normalized;
+    this.endpoint = validateDevSweepEndpoint(endpoint);
     const rawTimeout = options?.cancelSettleTimeoutMs;
     this.cancelSettleTimeoutMs =
       typeof rawTimeout === 'number' && Number.isFinite(rawTimeout) && rawTimeout > 0

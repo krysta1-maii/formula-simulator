@@ -164,7 +164,7 @@ jobs:
       - name: Build WASM & web frontend
         run: |
           bash crates/fs01-wasm/build.sh build
-          pnpm -r build
+          VITE_FS01_TAURI_BUILD=1 pnpm -r build
       - name: Run Tauri desktop Rust clippy & unit tests on Windows (production & desktop-smoke)
         if: matrix.platform == 'windows'
         run: |

@@ -1,3 +1,4 @@
+import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
 import { existsSync } from 'node:fs';
 import { cp, mkdir, readFile } from 'node:fs/promises';
@@ -5,6 +6,10 @@ import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig, type Plugin } from 'vite';
 import solidPlugin from 'vite-plugin-solid';
+import {
+  createDevSweepBridge,
+  type DevSweepBridge,
+} from '../../tools/lib/dev-sweep-bridge.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
@@ -82,18 +87,121 @@ function createStaticAssetMiddleware(r2Dir: string, basisDir: string) {
   };
 }
 
-function fs01AssetsPlugin(): Plugin {
+function injectDevSweepScriptTag(html: string, initScript: string): string {
+  const tag = `<script>${initScript}</script>`;
+  const closeHeadIdx = html.indexOf('</head>');
+  if (closeHeadIdx !== -1) {
+    return `${html.slice(0, closeHeadIdx)}${tag}\n${html.slice(closeHeadIdx)}`;
+  }
+  return `${tag}\n${html}`;
+}
+
+function fs01AssetsAndDevSweepPlugin(isTauriDesktopBuild: boolean): Plugin {
   let outDir = resolve(HERE, 'dist');
   const basisDir = resolveBasisTranscoderDir();
+  let activeDevBridge: DevSweepBridge | null = null;
+
+  const ensureBridge = (): DevSweepBridge => {
+    if (!activeDevBridge) {
+      activeDevBridge = createDevSweepBridge({
+        root: REPO_ROOT,
+        requireBin: false,
+      });
+    }
+    return activeDevBridge;
+  };
+
+  const attachBridgeCleanup = (httpServer: { once(event: 'close', cb: () => void): unknown } | null): void => {
+    if (!httpServer) return;
+    httpServer.once('close', () => {
+      const bridge = activeDevBridge;
+      activeDevBridge = null;
+      if (bridge) {
+        void bridge.close();
+      }
+    });
+  };
+
   return {
-    name: 'fs01-r2-assets',
+    name: 'fs01-r2-assets-and-dev-sweep',
     configResolved(config) {
       outDir = resolve(config.root, config.build.outDir);
     },
+    transformIndexHtml: {
+      order: 'pre',
+      handler(html, ctx) {
+        if (isTauriDesktopBuild || !ctx.server) {
+          return html;
+        }
+        const bridge = ensureBridge();
+        if (!existsSync(bridge.binPath)) {
+          return html;
+        }
+        return injectDevSweepScriptTag(html, bridge.buildInitScript());
+      },
+    },
     configureServer(server) {
+      if (!isTauriDesktopBuild) {
+        attachBridgeCleanup(server.httpServer);
+        server.middlewares.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
+          const rawUrl = req.url ?? '/';
+          const bridge = ensureBridge();
+          if (!rawUrl.startsWith(bridge.prefix)) {
+            next();
+            return;
+          }
+          const url = new URL(rawUrl, 'http://127.0.0.1');
+          void bridge
+            .handleRequest(req, res, { url, method: req.method ?? 'GET' })
+            .then((handled) => {
+              if (!handled) next();
+            })
+            .catch(() => next());
+        });
+      }
       server.middlewares.use(createStaticAssetMiddleware(R2_ASSETS_DIR, basisDir));
     },
     configurePreviewServer(server) {
+      if (!isTauriDesktopBuild) {
+        attachBridgeCleanup(server.httpServer);
+        server.middlewares.use((req: IncomingMessage, res: ServerResponse, next: () => void) => {
+          const rawUrl = req.url ?? '/';
+          const bridge = ensureBridge();
+          if (rawUrl.startsWith(bridge.prefix)) {
+            const url = new URL(rawUrl, 'http://127.0.0.1');
+            void bridge
+              .handleRequest(req, res, { url, method: req.method ?? 'GET' })
+              .then((handled) => {
+                if (!handled) next();
+              })
+              .catch(() => next());
+            return;
+          }
+          const pathname = rawUrl.split('?')[0] ?? '/';
+          if (
+            (req.method === 'GET' || req.method === 'HEAD')
+            && (pathname === '/' || pathname === '/index.html')
+            && existsSync(bridge.binPath)
+          ) {
+            const indexPath = join(outDir, 'index.html');
+            if (existsSync(indexPath)) {
+              void readFile(indexPath, 'utf8')
+                .then((html) => {
+                  const injected = injectDevSweepScriptTag(html, bridge.buildInitScript());
+                  const buf = Buffer.from(injected, 'utf8');
+                  res.statusCode = 200;
+                  res.setHeader('Content-Type', 'text/html; charset=utf-8');
+                  res.setHeader('Content-Length', String(buf.byteLength));
+                  res.setHeader('Cache-Control', 'no-store');
+                  res.end(req.method === 'HEAD' ? undefined : buf);
+                })
+                .catch(() => next());
+              return;
+            }
+          }
+          next();
+        });
+      }
       server.middlewares.use(createStaticAssetMiddleware(R2_ASSETS_DIR, basisDir));
     },
     async writeBundle() {
@@ -137,14 +245,24 @@ function resolveManualChunk(rawId: string): string | undefined {
   return undefined;
 }
 
-export default defineConfig({
-  plugins: [solidPlugin(), fs01AssetsPlugin()],
-  build: {
-    target: 'es2022',
-    rollupOptions: {
-      output: {
-        manualChunks: resolveManualChunk,
+export default defineConfig(({ mode }) => {
+  const isTauriDesktopBuild =
+    mode === 'desktop'
+    || process.env.VITE_FS01_TAURI_BUILD === '1'
+    || Boolean(process.env.TAURI_ENV_PLATFORM);
+
+  return {
+    define: {
+      __FS01_TAURI_PRODUCTION_BUILD__: JSON.stringify(isTauriDesktopBuild),
+    },
+    plugins: [solidPlugin(), fs01AssetsAndDevSweepPlugin(isTauriDesktopBuild)],
+    build: {
+      target: 'es2022',
+      rollupOptions: {
+        output: {
+          manualChunks: resolveManualChunk,
+        },
       },
     },
-  },
+  };
 });

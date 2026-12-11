@@ -31,6 +31,7 @@ export {
   decodeSweepFinalResultFrame,
   getDevSweepEndpoint,
   hasDevSweepEndpoint,
+  validateDevSweepEndpoint,
   type DecodedSweepCellBatch,
   type HttpDevNativeSweepRunnerOptions,
   type NativeSweepRunner,
@@ -57,5 +58,6 @@ export {
   cancelEpisodeBundleTauri,
   decodeEpisodeReplayTauri,
   exportEpisodeReplayTauri,
+  runSelfTestsTauri,
   solveEpisodeBundleTauri,
 } from './episode-host';

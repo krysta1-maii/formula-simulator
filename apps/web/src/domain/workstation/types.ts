@@ -123,6 +123,7 @@ export interface PresetComparisonTrack {
 export interface WorkstationCapabilities {
   readonly nativeFileDialog: boolean;
   readonly nativeSweep: boolean;
+  readonly nativeParquetExport: boolean;
 }
 
 export interface PhysicsController {

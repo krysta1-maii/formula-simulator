@@ -601,7 +601,7 @@ if (root) {
     evaluateFeasibility: evaluateHarnessFeasibility,
     rendererFactory: createMockRenderer,
     autoStart: false,
-    capabilities: { nativeFileDialog: false, nativeSweep: false },
+    capabilities: { nativeFileDialog: false, nativeSweep: false, nativeParquetExport: false },
   });
 
   store.setupTabs.openTab('frontTorsion');

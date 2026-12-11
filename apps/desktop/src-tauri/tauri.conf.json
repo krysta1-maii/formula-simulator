@@ -7,7 +7,7 @@
     "frontendDist": "../../web/dist",
     "devUrl": "http://127.0.0.1:4173",
     "beforeDevCommand": "pnpm --filter @fs01/web dev --host 127.0.0.1 --port 4173",
-    "beforeBuildCommand": "pnpm --filter @fs01/web build"
+    "beforeBuildCommand": "pnpm --filter @fs01/web run build:desktop"
   },
   "app": {
     "withGlobalTauri": false,

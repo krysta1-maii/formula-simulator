@@ -74,7 +74,7 @@ export function TopInstrumentBar() {
   };
 
   const parquetSupported = () =>
-    store.capabilities().nativeSweep && sweep.hasNativeSweep;
+    Boolean(store.capabilities().nativeParquetExport) && Boolean(sweep.hasNativeParquetExport);
 
   const handleExportParquet = async () => {
     setExportOpen(false);
@@ -86,12 +86,7 @@ export function TopInstrumentBar() {
       store.showToast('请先在双参热力图室运行一次扫掠后再导出 Parquet');
       return;
     }
-    try {
-      await sweep.exportParquet();
-    } catch (error) {
-      const msg = error instanceof Error ? error.message : String(error);
-      store.showToast(`Parquet 导出失败：${msg}`);
-    }
+    await sweep.exportParquet();
   };
 
   const handleImportClick = async () => {
@@ -394,7 +389,7 @@ export function TopInstrumentBar() {
             replayFileInputRef = el;
           }}
           type="file"
-          accept=".fs01replay,.json"
+          accept=".fs01replay"
           style={{ display: 'none' }}
           onChange={(e) => void handleFileChange(e)}
         />

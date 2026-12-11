@@ -34,6 +34,11 @@ const SHELL_READY_P95_LIMIT_MS = 450;
 const APP_READY_P95_LIMIT_MS = 950;
 const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
 const FORBIDDEN_PRODUCTION_MARKERS = ['fs01_finish_smoke', 'FS01_TEST_ALLOW_DIRECT_IO'];
+const FORBIDDEN_DESKTOP_WEB_MARKERS = [
+  'fs01_finish_smoke',
+  '__FS01_DEV_SWEEP_ENDPOINT__',
+  '/__fs01_dev_sweep',
+];
 const WEB_DIST_DIR = join(REPO_ROOT, 'apps/web/dist');
 const EXE_SUFFIX = process.platform === 'win32' ? '.exe' : '';
 
@@ -166,6 +171,17 @@ function toRepoDisplayPath(absPath) {
 }
 
 function assertProductionWebDistClean(distDir) {
+  const indexHtmlPath = join(distDir, 'index.html');
+  if (existsSync(indexHtmlPath)) {
+    const html = readFileSync(indexHtmlPath, 'utf8');
+    for (const marker of FORBIDDEN_DESKTOP_WEB_MARKERS) {
+      if (html.includes(marker)) {
+        throw new Error(
+          `R5-G02 FAIL: desktop production index.html contains forbidden dev/smoke marker "${marker}"`,
+        );
+      }
+    }
+  }
   const assetsDir = join(distDir, 'assets');
   if (!existsSync(assetsDir)) return;
   const entries = readdirSync(assetsDir, { withFileTypes: true });
@@ -174,10 +190,12 @@ function assertProductionWebDistClean(distDir) {
       continue;
     }
     const content = readFileSync(join(assetsDir, entry.name), 'utf8');
-    if (content.includes('fs01_finish_smoke')) {
-      throw new Error(
-        `R5-G02 FAIL: production web bundle ${entry.name} still references fs01_finish_smoke (expected tree-shaken when VITE_FS01_DESKTOP_SMOKE is unset)`,
-      );
+    for (const marker of FORBIDDEN_DESKTOP_WEB_MARKERS) {
+      if (content.includes(marker)) {
+        throw new Error(
+          `R5-G02 FAIL: desktop production web bundle ${entry.name} still references "${marker}"`,
+        );
+      }
     }
   }
 }
@@ -612,9 +630,9 @@ function buildSmokeVerificationBinary(smokeRoot, releaseBinaryPath) {
   console.log('[verify-r5-desktop] Building isolated smoke frontend (`VITE_FS01_DESKTOP_SMOKE=1`)...');
   runSyncChecked(
     'pnpm',
-    ['--dir', 'apps/web', 'exec', 'vite', 'build', '--outDir', smokeWebDist, '--emptyOutDir'],
+    ['--dir', 'apps/web', 'exec', 'vite', 'build', '--mode', 'desktop', '--outDir', smokeWebDist, '--emptyOutDir'],
     {
-      env: { VITE_FS01_DESKTOP_SMOKE: '1' },
+      env: { VITE_FS01_DESKTOP_SMOKE: '1', VITE_FS01_TAURI_BUILD: '1' },
     },
   );
   if (!existsSync(join(smokeWebDist, 'index.html'))) {
@@ -679,8 +697,9 @@ async function runWindowsSmokeGate(args) {
   const staticConfig = assertStaticConfig();
 
   if (!args.skipWebBuild) {
-    console.log('[verify-r5-desktop] Building production frontend dist (`pnpm --dir apps/web build`)...');
-    runSyncChecked('pnpm', ['--dir', 'apps/web', 'build'], {
+    console.log('[verify-r5-desktop] Building production frontend dist (`pnpm --dir apps/web run build:desktop`)...');
+    runSyncChecked('pnpm', ['--dir', 'apps/web', 'run', 'build:desktop'], {
+      env: { VITE_FS01_TAURI_BUILD: '1' },
       stripEnvKeys: ['VITE_FS01_DESKTOP_SMOKE'],
     });
   }
@@ -778,8 +797,9 @@ async function main() {
   const staticConfig = assertStaticConfig();
 
   if (!args.skipWebBuild) {
-    console.log('[verify-r5-desktop] Building production frontend dist (`pnpm --dir apps/web build`)...');
-    runSyncChecked('pnpm', ['--dir', 'apps/web', 'build'], {
+    console.log('[verify-r5-desktop] Building production frontend dist (`pnpm --dir apps/web run build:desktop`)...');
+    runSyncChecked('pnpm', ['--dir', 'apps/web', 'run', 'build:desktop'], {
+      env: { VITE_FS01_TAURI_BUILD: '1' },
       stripEnvKeys: ['VITE_FS01_DESKTOP_SMOKE'],
     });
   }

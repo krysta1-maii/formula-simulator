@@ -344,7 +344,7 @@ function createMockStore(overrides: {
     appReady: () => true,
     bootError: () => null,
     transportMode: () => 'direct-wasm',
-    capabilities: () => ({ nativeFileDialog: false, nativeSweep: false }),
+    capabilities: () => ({ nativeFileDialog: false, nativeSweep: false, nativeParquetExport: false }),
     selfTestOpen: () => false,
     setSelfTestOpen: vi.fn(),
     selfTestLoading: () => false,
@@ -605,6 +605,7 @@ function createMockStore(overrides: {
     },
     sweep: {
       hasNativeSweep: false,
+      hasNativeParquetExport: false,
       hasResult: () => false,
       axesCatalog: [
         { path: 'setup.torsionRateF', label: '前扭杆刚度', unit: 'N·m/deg', min: 500, max: 3600, step: 10 },

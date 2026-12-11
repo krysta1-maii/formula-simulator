@@ -394,7 +394,7 @@ function createMockWorkstationStore(overrides: MockStoreOverrides = {}) {
     setWorkspaceMode: spies.setWorkspaceMode,
     leftBenchMode: () => benchMode,
     setLeftBenchMode: spies.setLeftBenchMode,
-    capabilities: () => ({ nativeFileDialog: false, nativeSweep: false }),
+    capabilities: () => ({ nativeFileDialog: false, nativeSweep: false, nativeParquetExport: false }),
     toastMessage: () => null,
     showToast: spies.showToast,
     bootError: () => null,
@@ -612,6 +612,7 @@ function createMockWorkstationStore(overrides: MockStoreOverrides = {}) {
     },
     sweep: {
       hasNativeSweep: false,
+      hasNativeParquetExport: false,
       axesCatalog: [
         { path: 'setup.torsionRateF', label: '前扭杆', unit: 'N·m/rad', min: 500, max: 3600, step: 10, precision: 0 },
         { path: 'setup.torsionRateR', label: '后扭杆', unit: 'N·m/rad', min: 500, max: 3800, step: 10, precision: 0 },

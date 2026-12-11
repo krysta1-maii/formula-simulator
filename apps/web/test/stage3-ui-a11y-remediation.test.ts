@@ -331,7 +331,7 @@ function createMockStore(opts: MockStoreOptions = {}) {
     toastMessage: () => null,
     bootError: () => null,
     shellReady: () => true,
-    capabilities: () => ({ nativeFileDialog: false, nativeSweep: false, nativeParquet: false }),
+    capabilities: () => ({ nativeFileDialog: false, nativeSweep: false, nativeParquetExport: false }),
     setWorkspaceMode: spies.setWorkspaceMode,
     setLeftBenchMode,
     setSelfTestOpen,
@@ -524,6 +524,7 @@ function createMockStore(opts: MockStoreOptions = {}) {
     },
     sweep: {
       hasNativeSweep: false,
+      hasNativeParquetExport: false,
       hasResult: () => false,
       axesCatalog: [
         { path: 'setup.torsionRateF', label: '前扭杆刚度', unit: 'N·m/deg', min: 500, max: 3600, step: 10 },

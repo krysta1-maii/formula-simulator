@@ -140,7 +140,8 @@ describe('WP-3 domain contract: FS01RPL6 replay I/O guards & Parquet export guar
       },
       { nativeSweepRunner: nativeRunner },
     );
-    await expect(sweepCtrl.exportParquet()).rejects.toThrow(ProtocolException);
+    const failedExport = await sweepCtrl.exportParquet();
+    expect(failedExport).toEqual({ saved: false, path: null, byteLength: 0 });
     await sweepCtrl.dispose();
   });
 });

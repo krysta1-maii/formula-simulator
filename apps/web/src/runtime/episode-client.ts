@@ -73,6 +73,8 @@ function toEpisodeProtocolException(
   return asProtocolException(error, fallbackCode);
 }
 
+const EPISODE_SOLVE_SLICE_BUDGET_MS = 8;
+
 function yieldToMessageLoop(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
 }
@@ -136,6 +138,7 @@ export async function solveEpisodeBundleWasm(
   }
   let consumed = false;
   try {
+    let sliceStartMs = performance.now();
     let done = false;
     while (!done) {
       if (signal?.aborted) {
@@ -180,8 +183,9 @@ export async function solveEpisodeBundleWasm(
               : telemetryOut.slice(0, step.chunkSampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT).buffer,
           });
         }
-        if (!done && signal) {
+        if (!done && performance.now() - sliceStartMs >= EPISODE_SOLVE_SLICE_BUDGET_MS) {
           await yieldToMessageLoop();
+          sliceStartMs = performance.now();
         }
       }
     }

@@ -171,7 +171,12 @@ describe('v0.11.0 Dual-Parameter Setup Carpet Sweep Catalog & Controller', () =>
     ctrl.markConfigChanged();
     expect(ctrl.stale()).toBe(true);
 
-    await expect(ctrl.exportParquet()).rejects.toThrow(ProtocolException);
+    const unsupportedPq = await ctrl.exportParquet();
+    expect(unsupportedPq).toEqual({ saved: false, path: null, byteLength: 0 });
+    expect(host.showToast).toHaveBeenCalledWith(
+      expect.stringContaining('Parquet 导出失败'),
+      3200,
+    );
     await ctrl.dispose();
   });
 

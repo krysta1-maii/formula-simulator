@@ -10,11 +10,16 @@ import {
   validateEpisodeDecodeReplayRequest,
   validateEpisodeExportReplayRequest,
   validateEpisodeSolveRequest,
+  validatePhysicsInput,
+  validateSelfTestReport,
   type EpisodeBundleV2,
   type EpisodeDecodeReplayRequest,
   type EpisodeExportReplayRequest,
   type EpisodeSolveRequest,
+  type PhysicsInputV1,
   type ReplayExportResult,
+  type SelfTestReport,
+  type StepHz,
 } from '@fs01/protocol';
 import { getDesktopSessionToken, tauriInvoke, tauriInvokeRaw } from './tauri-ipc';
 
@@ -130,4 +135,30 @@ export async function decodeEpisodeReplayTauri(
     headers,
   );
   return decodeEpisodeBundle(decodeRawBinaryResponse(raw, 'fs01_decode_episode_replay'));
+}
+
+export async function runSelfTestsTauri(
+  input: PhysicsInputV1,
+  stepHz: StepHz = 500,
+  seed = 0,
+): Promise<SelfTestReport> {
+  const validated = validatePhysicsInput(input);
+  const started = performance.now();
+  const rawJson = await tauriInvoke<string>('fs01_run_self_tests', {
+    requestJson: JSON.stringify({
+      input: validated,
+      stepHz,
+      seed,
+    }),
+  });
+  let parsed: SelfTestReport;
+  try {
+    parsed = JSON.parse(rawJson) as SelfTestReport;
+  } catch {
+    throw new ProtocolException('E_INTERNAL', 'Malformed JSON from fs01_run_self_tests');
+  }
+  return validateSelfTestReport({
+    ...parsed,
+    durationMs: Math.max(0, performance.now() - started),
+  });
 }

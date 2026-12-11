@@ -59,6 +59,8 @@ import {
 export { computeFpsCapIntervalMs };
 export { createPosterPalette, shouldRenderRigFrame } from './viewport-lifecycle';
 
+declare const __FS01_TAURI_PRODUCTION_BUILD__: boolean | undefined;
+
 export interface WorkstationSweepOptions extends SweepControllerOptions {}
 
 export interface WorkstationStoreOptions {
@@ -89,10 +91,13 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const loadedExcitationPresets = loadExcitationPresetLibrary(storage);
   const fileSink = createDesktopFileSink();
   const isNativeHost = isTauriDesktop();
-  const devSweepEndpoint = isNativeHost ? null : getDevSweepEndpoint();
+  const isTauriProdBundle =
+    typeof __FS01_TAURI_PRODUCTION_BUILD__ === 'boolean' && __FS01_TAURI_PRODUCTION_BUILD__;
+  const devSweepEndpoint = isNativeHost || isTauriProdBundle ? null : getDevSweepEndpoint();
   const capabilitiesValue: WorkstationCapabilities = {
     nativeFileDialog: options.capabilities?.nativeFileDialog ?? fileSink.hasNativeDialog,
     nativeSweep: options.capabilities?.nativeSweep ?? (isNativeHost || devSweepEndpoint !== null),
+    nativeParquetExport: options.capabilities?.nativeParquetExport ?? isNativeHost,
   };
   const ownsEpisodeSolver = options.episodeSolver === undefined;
   const episodeHost: EpisodeSolverHost =
@@ -329,11 +334,13 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
     {
       ...sweepOpts,
+      supportsParquetExport:
+        sweepOpts?.supportsParquetExport ?? capabilitiesValue.nativeParquetExport,
       ...(capabilitiesValue.nativeSweep && !sweepOpts?.nativeSweepRunner
         ? {
             nativeSweepRunnerFactory:
               sweepOpts?.nativeSweepRunnerFactory
-              ?? (devSweepEndpoint !== null
+              ?? (!isTauriProdBundle && devSweepEndpoint !== null
                 ? createHttpDevNativeSweepRunnerFactory(devSweepEndpoint)
                 : createDesktopNativeSweepRunnerFactory()),
           }
