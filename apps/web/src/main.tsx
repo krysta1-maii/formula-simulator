@@ -4,10 +4,15 @@ import App from './App';
 import { createWorkstationStore } from './app/composition/workstation';
 import { resolveBrowserStorage } from './domain/persistence/storage';
 
+const HARNESS_ENABLED =
+  import.meta.env.DEV
+  || import.meta.env.VITE_FS01_HARNESS === '1'
+  || import.meta.env.VITE_FS01_DESKTOP_SMOKE === '1';
+
 const root = document.getElementById('app');
 const store = createWorkstationStore({
   storage: resolveBrowserStorage(),
-  attachGlobals: true,
+  attachGlobals: HARNESS_ENABLED,
 });
 
 void store.boot().catch((error: unknown) => {

@@ -98,6 +98,90 @@ function stripFencedCodeBlocks(markdown) {
   return out.join('\n');
 }
 
+export const RETIRED_GITHUB_ACTION_SHAS = Object.freeze([
+  {
+    sha: '0c45773b623bea8c8e75f6c82b208c3cf94ea4f9',
+    action: 'actions/cache',
+    reason: 'retired Node 20 cache backend',
+  },
+  {
+    sha: '11d5960a326750d5838078e36cf38b85af677262',
+    action: 'actions/checkout',
+    reason: 'retired Node 20 checkout pin',
+  },
+  {
+    sha: '49933ea5288caeca8642d1e84afbd3f7d6820020',
+    action: 'actions/setup-node',
+    reason: 'retired Node 20 setup-node pin',
+  },
+]);
+
+function parseStrictSemverTriple(raw) {
+  if (typeof raw !== 'string') return null;
+  const m = raw.match(/^(0|[1-9]\d*)\.(0|[1-9]\d*)\.(0|[1-9]\d*)$/);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+export function validateCanonicalBlessedVersion(blessedVersion, replayAppVersion, currentVersion) {
+  const blessed = parseStrictSemverTriple(blessedVersion);
+  if (!blessed) {
+    return {
+      ok: false,
+      detail: `invalid manifest.blessedVersion semver: ${String(blessedVersion)}`,
+    };
+  }
+  const current = parseStrictSemverTriple(currentVersion);
+  if (!current) {
+    return {
+      ok: false,
+      detail: `invalid current package semver: ${String(currentVersion)}`,
+    };
+  }
+  if (blessedVersion !== replayAppVersion) {
+    return {
+      ok: false,
+      detail: `blessedVersion (${blessedVersion}) must equal replaySummary.appVersion (${String(replayAppVersion)})`,
+    };
+  }
+  if (blessed[0] !== current[0] || blessed[1] !== current[1]) {
+    return {
+      ok: false,
+      detail: `blessedVersion (${blessedVersion}) contract generation differs from current (${currentVersion})`,
+    };
+  }
+  if (blessed[2] > current[2]) {
+    return {
+      ok: false,
+      detail: `blessedVersion (${blessedVersion}) exceeds current (${currentVersion})`,
+    };
+  }
+  return {
+    ok: true,
+    detail: `blessedVersion=${blessedVersion} compatible with current=${currentVersion}`,
+  };
+}
+
+export function findRetiredGithubActionShas(yamlText, relPath = '<memory>') {
+  const hits = [];
+  const lines = yamlText.split('\n');
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx].toLowerCase();
+    for (const entry of RETIRED_GITHUB_ACTION_SHAS) {
+      if (line.includes(entry.sha)) {
+        hits.push({
+          file: relPath,
+          line: idx + 1,
+          sha: entry.sha,
+          action: entry.action,
+          reason: entry.reason,
+        });
+      }
+    }
+  }
+  return hits;
+}
+
 function parseSemver(raw) {
   const m = raw.trim().match(/^(\d+)\.(\d+)\.(\d+)$/);
   if (!m) return null;
@@ -901,19 +985,15 @@ export function runDocsAndVersionVerification() {
 
   const canonicalManifestPath = 'crates/fs01-parity-cli/golden/canonical-v1/manifest.json';
   const canonicalManifest = readJson(canonicalManifestPath);
-  const canonicalMismatches = [];
-  if (canonicalManifest.blessedVersion !== version) {
-    canonicalMismatches.push(`blessedVersion=${canonicalManifest.blessedVersion}`);
-  }
-  if (canonicalManifest.replaySummary?.appVersion !== version) {
-    canonicalMismatches.push(`replaySummary.appVersion=${canonicalManifest.replaySummary?.appVersion}`);
-  }
+  const canonicalVersionCheck = validateCanonicalBlessedVersion(
+    canonicalManifest.blessedVersion,
+    canonicalManifest.replaySummary?.appVersion,
+    version,
+  );
   check(
     'canonical-l3-blessed-version',
-    canonicalMismatches.length === 0,
-    canonicalMismatches.length
-      ? `${canonicalManifestPath}: ${canonicalMismatches.join(', ')} != ${version}`
-      : `${canonicalManifestPath} blessedVersion=${version}`,
+    canonicalVersionCheck.ok,
+    `${canonicalManifestPath}: ${canonicalVersionCheck.detail}`,
   );
 
   const codeVersionChecks = [
@@ -1139,7 +1219,17 @@ export function runDocsAndVersionVerification() {
       missingCiRefs.push(`npm run ${m[1]}`);
     }
   }
-  const workflowFiles = ['.github/workflows/ci.yml'];
+  const workflowFiles = [];
+  const workflowsRoot = join(REPO_ROOT, '.github/workflows');
+  if (existsSync(workflowsRoot)) {
+    for (const entry of readdirSync(workflowsRoot, { withFileTypes: true })) {
+      if (!entry.isFile()) continue;
+      const lower = entry.name.toLowerCase();
+      if (lower.endsWith('.yml') || lower.endsWith('.yaml')) {
+        workflowFiles.push(join('.github/workflows', entry.name));
+      }
+    }
+  }
   const actionsRoot = join(REPO_ROOT, '.github/actions');
   if (existsSync(actionsRoot)) {
     for (const entry of readdirSync(actionsRoot, { withFileTypes: true })) {
@@ -1150,11 +1240,23 @@ export function runDocsAndVersionVerification() {
       }
     }
   }
+  workflowFiles.sort();
   const commentedWorkflows = workflowFiles.filter((rel) =>
     readText(rel).split('\n').some((line) => /^\s*#/.test(line)),
   );
+  const retiredActionHits = [];
+  for (const rel of workflowFiles) {
+    retiredActionHits.push(...findRetiredGithubActionShas(readText(rel), rel));
+  }
   check('ci-workflow-references-valid', missingCiRefs.length === 0, missingCiRefs.length ? missingCiRefs.join(', ') : 'all local actions, scripts, and npm targets exist');
   check('ci-workflow-zero-comments', commentedWorkflows.length === 0, commentedWorkflows.length ? `${commentedWorkflows.join(', ')} contains comment lines` : `${workflowFiles.length} workflow/action YAML files clean`);
+  check(
+    'ci-workflow-zero-retired-action-shas',
+    retiredActionHits.length === 0,
+    retiredActionHits.length
+      ? retiredActionHits.map((h) => `${h.file}:${h.line} ${h.action}@${h.sha} (${h.reason})`).join('; ')
+      : `${workflowFiles.length} workflow/action YAML files free of ${RETIRED_GITHUB_ACTION_SHAS.length} retired SHAs`,
+  );
 
   const duplicateCiSuites = findDuplicateCiWorkflowSuites(ciYml);
   check(

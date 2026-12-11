@@ -56,6 +56,10 @@ import {
 } from '../../runtime/wasm/adapter';
 
 const SOFTWARE_GPU_RE = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
+const HARNESS_ENABLED =
+  import.meta.env.DEV
+  || import.meta.env.VITE_FS01_HARNESS === '1'
+  || import.meta.env.VITE_FS01_DESKTOP_SMOKE === '1';
 
 export interface BootMilestonesSnapshot {
   readonly shellReadyMs: number | null;
@@ -111,8 +115,9 @@ export function createBootMilestoneTracker(
   };
 
   const syncBootGlobal = (): void => {
-    if (!deps.attachGlobals || typeof window === 'undefined') return;
-    (window as unknown as Record<string, unknown>).__FS01_BOOT__ = getSnapshot();
+    if (HARNESS_ENABLED && deps.attachGlobals && typeof window !== 'undefined') {
+      (window as unknown as Record<string, unknown>).__FS01_BOOT__ = getSnapshot();
+    }
   };
 
   const emitBootMilestone = (
@@ -125,14 +130,16 @@ export function createBootMilestoneTracker(
       } catch {
       }
     }
-    syncBootGlobal();
-    if (
-      deps.attachGlobals
-      && typeof window !== 'undefined'
-      && typeof window.dispatchEvent === 'function'
-      && typeof CustomEvent === 'function'
-    ) {
-      window.dispatchEvent(new CustomEvent(milestone, { detail: getSnapshot() }));
+    if (HARNESS_ENABLED) {
+      syncBootGlobal();
+      if (
+        deps.attachGlobals
+        && typeof window !== 'undefined'
+        && typeof window.dispatchEvent === 'function'
+        && typeof CustomEvent === 'function'
+      ) {
+        window.dispatchEvent(new CustomEvent(milestone, { detail: getSnapshot() }));
+      }
     }
     const snap = getSnapshot();
     void reportDesktopMilestone({
@@ -599,89 +606,92 @@ export interface WorkstationDebugGlobalsDeps {
 }
 
 export function attachWorkstationDebugGlobals(deps: WorkstationDebugGlobalsDeps): () => void {
-  if (!deps.attachGlobals || typeof window === 'undefined') {
-    return () => {};
-  }
-  const win = window as unknown as Record<string, unknown>;
-  deps.syncBootGlobal();
-  win.__FS01_WORKSTATION__ = {
-    store: deps.store,
-    getBootMilestones: deps.getBootMilestones,
-    getLatestFrameBuffers: deps.getLatestFrameBuffers,
-    getRendererStats: deps.getRendererStats,
-    getGraphicsTelemetry: deps.getGraphicsTelemetry,
-    getPickingStats: deps.getPickingStats,
-    exportPoster: (download = false) => deps.store.exportPoster({ download }),
-  };
-  win.__FS01_OSC__ = {
-    controller: deps.store.oscilloscopeStack,
-    getMultiLane: () => deps.oscilloscope,
-    getFrictionRenderer: deps.getFrictionRenderer,
-    getGgRenderer: deps.getGgRenderer,
-    getPerfStats: () => {
-      const frictionRenderer = deps.getFrictionRenderer();
-      const ggRenderer = deps.getGgRenderer();
-      return {
-        multiLane: deps.oscilloscope.getPerfStats(),
-        friction: frictionRenderer ? frictionRenderer.getPerfStats() : null,
-        gg: ggRenderer ? ggRenderer.getPerfStats() : null,
-      };
-    },
-    resetPerfStats: () => {
-      deps.getFrictionRenderer()?.resetPerfStats();
-      deps.getGgRenderer()?.resetPerfStats();
-    },
-    getActiveSeries: () => {
-      const bundle = deps.physicsMachine.bundle();
-      if (!bundle || bundle.tracks.length === 0) return null;
-      const focusId = deps.playbackMachine.focusTrackId();
-      const tr = bundle.tracks.find((t) => t.id === focusId) ?? bundle.tracks[0]!;
-      return {
-        sampleCount: tr.sampleCount,
-        sampleStride: bundle.telemetryStride,
-        sampleHz: bundle.sampleHz,
-        durationS: tr.totalDurationS,
-        settlingTimeS: tr.settlingTimeS,
-        terminationKind: tr.terminationKind,
-      };
-    },
-    loadSyntheticSeries: (count: number, withBaselineA = false) => {
-      const n = Math.max(10, Math.min(6000, Math.trunc(count)));
-      const seriesB = OscilloscopeSeries.fromFlatWords(createSyntheticTelemetryWords(n, 1.0), n, {
-        sampleHz: 100,
-      });
-      const seriesA = withBaselineA
-        ? OscilloscopeSeries.fromFlatWords(createSyntheticTelemetryWords(n, 0.92), n, { sampleHz: 100 })
-        : null;
-      deps.oscilloscope.setSeries(seriesB, seriesA);
-      deps.oscilloscope.renderAll();
-      return n;
-    },
-    exportReplayFile: (
-      format: 'fs01replay' | 'csv' = 'fs01replay',
-      compression: 'gzip' | 'none' = 'none',
-      download = false,
-    ) => deps.store.oscilloscopeStack.exportReplayFile(format, compression, download),
-    importReplayFile: (data: File | ArrayBuffer | Uint8Array, fileName?: string) =>
-      deps.store.oscilloscopeStack.importReplayFile(data, fileName),
-  };
-  win.__FS01_SWEEP__ = {
-    controller: deps.store.sweep,
-    getPerfStats: () => deps.store.sweep.getPerfStats(),
-    getCompletedResult: () => deps.store.sweep.getCompletedResult(),
-    getCompletedRequest: () => deps.store.sweep.getCompletedRequest(),
-  };
-
-  return () => {
-    if (typeof window === 'undefined') return;
-    const currentWin = window as unknown as Record<string, unknown>;
-    const ws = currentWin.__FS01_WORKSTATION__ as { store?: unknown } | undefined;
-    if (ws?.store === deps.store) {
-      delete currentWin.__FS01_WORKSTATION__;
-      delete currentWin.__FS01_OSC__;
-      delete currentWin.__FS01_SWEEP__;
+  if (HARNESS_ENABLED) {
+    if (!deps.attachGlobals || typeof window === 'undefined') {
+      return () => {};
     }
-  };
+    const win = window as unknown as Record<string, unknown>;
+    deps.syncBootGlobal();
+    win.__FS01_WORKSTATION__ = {
+      store: deps.store,
+      getBootMilestones: deps.getBootMilestones,
+      getLatestFrameBuffers: deps.getLatestFrameBuffers,
+      getRendererStats: deps.getRendererStats,
+      getGraphicsTelemetry: deps.getGraphicsTelemetry,
+      getPickingStats: deps.getPickingStats,
+      exportPoster: (download = false) => deps.store.exportPoster({ download }),
+    };
+    win.__FS01_OSC__ = {
+      controller: deps.store.oscilloscopeStack,
+      getMultiLane: () => deps.oscilloscope,
+      getFrictionRenderer: deps.getFrictionRenderer,
+      getGgRenderer: deps.getGgRenderer,
+      getPerfStats: () => {
+        const frictionRenderer = deps.getFrictionRenderer();
+        const ggRenderer = deps.getGgRenderer();
+        return {
+          multiLane: deps.oscilloscope.getPerfStats(),
+          friction: frictionRenderer ? frictionRenderer.getPerfStats() : null,
+          gg: ggRenderer ? ggRenderer.getPerfStats() : null,
+        };
+      },
+      resetPerfStats: () => {
+        deps.getFrictionRenderer()?.resetPerfStats();
+        deps.getGgRenderer()?.resetPerfStats();
+      },
+      getActiveSeries: () => {
+        const bundle = deps.physicsMachine.bundle();
+        if (!bundle || bundle.tracks.length === 0) return null;
+        const focusId = deps.playbackMachine.focusTrackId();
+        const tr = bundle.tracks.find((t) => t.id === focusId) ?? bundle.tracks[0]!;
+        return {
+          sampleCount: tr.sampleCount,
+          sampleStride: bundle.telemetryStride,
+          sampleHz: bundle.sampleHz,
+          durationS: tr.totalDurationS,
+          settlingTimeS: tr.settlingTimeS,
+          terminationKind: tr.terminationKind,
+        };
+      },
+      loadSyntheticSeries: (count: number, withBaselineA = false) => {
+        const n = Math.max(10, Math.min(6000, Math.trunc(count)));
+        const seriesB = OscilloscopeSeries.fromFlatWords(createSyntheticTelemetryWords(n, 1.0), n, {
+          sampleHz: 100,
+        });
+        const seriesA = withBaselineA
+          ? OscilloscopeSeries.fromFlatWords(createSyntheticTelemetryWords(n, 0.92), n, { sampleHz: 100 })
+          : null;
+        deps.oscilloscope.setSeries(seriesB, seriesA);
+        deps.oscilloscope.renderAll();
+        return n;
+      },
+      exportReplayFile: (
+        format: 'fs01replay' | 'csv' = 'fs01replay',
+        compression: 'gzip' | 'none' = 'none',
+        download = false,
+      ) => deps.store.oscilloscopeStack.exportReplayFile(format, compression, download),
+      importReplayFile: (data: File | ArrayBuffer | Uint8Array, fileName?: string) =>
+        deps.store.oscilloscopeStack.importReplayFile(data, fileName),
+    };
+    win.__FS01_SWEEP__ = {
+      controller: deps.store.sweep,
+      getPerfStats: () => deps.store.sweep.getPerfStats(),
+      getCompletedResult: () => deps.store.sweep.getCompletedResult(),
+      getCompletedRequest: () => deps.store.sweep.getCompletedRequest(),
+    };
+
+    return () => {
+      if (typeof window === 'undefined') return;
+      const currentWin = window as unknown as Record<string, unknown>;
+      const ws = currentWin.__FS01_WORKSTATION__ as { store?: unknown } | undefined;
+      if (ws?.store === deps.store) {
+        delete currentWin.__FS01_WORKSTATION__;
+        delete currentWin.__FS01_OSC__;
+        delete currentWin.__FS01_SWEEP__;
+      }
+    };
+  }
+  return () => {};
 }
 
 export interface WorkstationDesktopSmokeDriverDeps {

@@ -15,7 +15,7 @@ import {
 } from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { summarizeTimings, writeJsonReport } from './lib/gate-report.mjs';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
@@ -34,11 +34,17 @@ const SHELL_READY_P95_LIMIT_MS = 450;
 const APP_READY_P95_LIMIT_MS = 950;
 const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
 const FORBIDDEN_PRODUCTION_MARKERS = ['fs01_finish_smoke', 'FS01_TEST_ALLOW_DIRECT_IO'];
-const FORBIDDEN_DESKTOP_WEB_MARKERS = [
+export const FORBIDDEN_DESKTOP_WEB_MARKERS = Object.freeze([
   'fs01_finish_smoke',
   '__FS01_DEV_SWEEP_ENDPOINT__',
   '/__fs01_dev_sweep',
-];
+  '__FS01_WORKSTATION__',
+  'HttpDevNativeSweepRunner',
+]);
+const PRODUCTION_BUILD_STRIP_ENV_KEYS = Object.freeze([
+  'VITE_FS01_HARNESS',
+  'VITE_FS01_DESKTOP_SMOKE',
+]);
 const WEB_DIST_DIR = join(REPO_ROOT, 'apps/web/dist');
 const EXE_SUFFIX = process.platform === 'win32' ? '.exe' : '';
 
@@ -139,8 +145,15 @@ function buildEnv(extra = {}, stripKeys = []) {
     PATH: mergedPath,
     ...extra,
   };
-  for (const key of stripKeys) {
-    delete env[key];
+  const stripSet = new Set(stripKeys);
+  const stripUpper = new Set(stripKeys.map((k) => k.toUpperCase()));
+  for (const existingKey of Object.keys(env)) {
+    if (
+      stripSet.has(existingKey)
+      || (process.platform === 'win32' && stripUpper.has(existingKey.toUpperCase()))
+    ) {
+      delete env[existingKey];
+    }
   }
   return env;
 }
@@ -170,7 +183,7 @@ function toRepoDisplayPath(absPath) {
   return absPath;
 }
 
-function assertProductionWebDistClean(distDir) {
+export function assertProductionWebDistClean(distDir) {
   const indexHtmlPath = join(distDir, 'index.html');
   if (existsSync(indexHtmlPath)) {
     const html = readFileSync(indexHtmlPath, 'utf8');
@@ -183,12 +196,16 @@ function assertProductionWebDistClean(distDir) {
     }
   }
   const assetsDir = join(distDir, 'assets');
-  if (!existsSync(assetsDir)) return;
+  if (!existsSync(assetsDir)) {
+    throw new Error(`R5-G02 FAIL: desktop production assets directory not found at ${assetsDir}`);
+  }
   const entries = readdirSync(assetsDir, { withFileTypes: true });
+  let checkedJsFiles = 0;
   for (const entry of entries) {
     if (!entry.isFile() || (!entry.name.endsWith('.js') && !entry.name.endsWith('.mjs'))) {
       continue;
     }
+    checkedJsFiles += 1;
     const content = readFileSync(join(assetsDir, entry.name), 'utf8');
     for (const marker of FORBIDDEN_DESKTOP_WEB_MARKERS) {
       if (content.includes(marker)) {
@@ -198,6 +215,10 @@ function assertProductionWebDistClean(distDir) {
       }
     }
   }
+  if (checkedJsFiles === 0) {
+    throw new Error(`R5-G02 FAIL: no JavaScript assets found under ${assetsDir}`);
+  }
+  return { checkedJsFiles };
 }
 
 function assertStaticConfig() {
@@ -700,7 +721,7 @@ async function runWindowsSmokeGate(args) {
     console.log('[verify-r5-desktop] Building production frontend dist (`pnpm --dir apps/web run build:desktop`)...');
     runSyncChecked('pnpm', ['--dir', 'apps/web', 'run', 'build:desktop'], {
       env: { VITE_FS01_TAURI_BUILD: '1' },
-      stripEnvKeys: ['VITE_FS01_DESKTOP_SMOKE'],
+      stripEnvKeys: PRODUCTION_BUILD_STRIP_ENV_KEYS,
     });
   }
   assertProductionWebDistClean(WEB_DIST_DIR);
@@ -714,7 +735,9 @@ async function runWindowsSmokeGate(args) {
       join(TAURI_DIR, 'Cargo.toml'),
       '--release',
       '--locked',
-    ]);
+    ], {
+      stripEnvKeys: PRODUCTION_BUILD_STRIP_ENV_KEYS,
+    });
   }
   if (!existsSync(binaryPath)) {
     throw new Error(`Expected Windows release binary not found at ${binaryPath}`);
@@ -800,7 +823,7 @@ async function main() {
     console.log('[verify-r5-desktop] Building production frontend dist (`pnpm --dir apps/web run build:desktop`)...');
     runSyncChecked('pnpm', ['--dir', 'apps/web', 'run', 'build:desktop'], {
       env: { VITE_FS01_TAURI_BUILD: '1' },
-      stripEnvKeys: ['VITE_FS01_DESKTOP_SMOKE'],
+      stripEnvKeys: PRODUCTION_BUILD_STRIP_ENV_KEYS,
     });
   }
   assertProductionWebDistClean(WEB_DIST_DIR);
@@ -837,7 +860,9 @@ async function main() {
       join(TAURI_DIR, 'Cargo.toml'),
       '--release',
       '--locked',
-    ]);
+    ], {
+      stripEnvKeys: PRODUCTION_BUILD_STRIP_ENV_KEYS,
+    });
   }
 
   if (!existsSync(binaryPath)) {
@@ -987,7 +1012,10 @@ async function main() {
   );
 }
 
-main().catch((err) => {
-  console.error('[verify-r5-desktop] FAILED:', err);
-  process.exit(1);
-});
+const isMain = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+if (isMain) {
+  main().catch((err) => {
+    console.error('[verify-r5-desktop] FAILED:', err);
+    process.exit(1);
+  });
+}

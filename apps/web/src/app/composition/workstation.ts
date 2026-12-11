@@ -61,6 +61,11 @@ export { createPosterPalette, shouldRenderRigFrame } from './viewport-lifecycle'
 
 declare const __FS01_TAURI_PRODUCTION_BUILD__: boolean | undefined;
 
+const HARNESS_ENABLED =
+  import.meta.env.DEV
+  || import.meta.env.VITE_FS01_HARNESS === '1'
+  || import.meta.env.VITE_FS01_DESKTOP_SMOKE === '1';
+
 export interface WorkstationSweepOptions extends SweepControllerOptions {}
 
 export interface WorkstationStoreOptions {
@@ -93,7 +98,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const isNativeHost = isTauriDesktop();
   const isTauriProdBundle =
     typeof __FS01_TAURI_PRODUCTION_BUILD__ === 'boolean' && __FS01_TAURI_PRODUCTION_BUILD__;
-  const devSweepEndpoint = isNativeHost || isTauriProdBundle ? null : getDevSweepEndpoint();
+  const attachGlobals = HARNESS_ENABLED && Boolean(options.attachGlobals);
+  const devSweepEndpoint =
+    HARNESS_ENABLED && !isNativeHost && !isTauriProdBundle ? getDevSweepEndpoint() : null;
   const capabilitiesValue: WorkstationCapabilities = {
     nativeFileDialog: options.capabilities?.nativeFileDialog ?? fileSink.hasNativeDialog,
     nativeSweep: options.capabilities?.nativeSweep ?? (isNativeHost || devSweepEndpoint !== null),
@@ -288,7 +295,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   });
 
   const runtime = createWorkstationRuntimeOrchestrator({
-    attachGlobals: Boolean(options.attachGlobals),
+    attachGlobals,
     storage,
     episodeHost,
     physicsMachine,
@@ -340,7 +347,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         ? {
             nativeSweepRunnerFactory:
               sweepOpts?.nativeSweepRunnerFactory
-              ?? (!isTauriProdBundle && devSweepEndpoint !== null
+              ?? (HARNESS_ENABLED && !isTauriProdBundle && devSweepEndpoint !== null
                 ? createHttpDevNativeSweepRunnerFactory(devSweepEndpoint)
                 : createDesktopNativeSweepRunnerFactory()),
           }
@@ -425,27 +432,31 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
         if (ownsEpisodeSolver) {
           await episodeHost.dispose?.().catch(() => undefined);
         }
-        detachDebugGlobals();
+        if (HARNESS_ENABLED) {
+          detachDebugGlobals();
+        }
       })();
       return disposePromise;
     },
   };
 
-  detachDebugGlobals = attachWorkstationDebugGlobals({
-    attachGlobals: Boolean(options.attachGlobals),
-    store,
-    physicsMachine,
-    playbackMachine,
-    oscilloscope: oscilloscopeBridge.oscilloscope,
-    getFrictionRenderer: oscilloscopeBridge.getFrictionRenderer,
-    getGgRenderer: oscilloscopeBridge.getGgRenderer,
-    getBootMilestones: runtime.bootTracker.getSnapshot,
-    syncBootGlobal: runtime.bootTracker.syncBootGlobal,
-    getLatestFrameBuffers: viewportLifecycle.getLatestFrameBuffers,
-    getRendererStats: viewportLifecycle.getRendererStats,
-    getGraphicsTelemetry: viewportLifecycle.controller.graphicsTelemetry,
-    getPickingStats: viewportLifecycle.getPickingStats,
-  });
+  if (HARNESS_ENABLED && attachGlobals) {
+    detachDebugGlobals = attachWorkstationDebugGlobals({
+      attachGlobals: true,
+      store,
+      physicsMachine,
+      playbackMachine,
+      oscilloscope: oscilloscopeBridge.oscilloscope,
+      getFrictionRenderer: oscilloscopeBridge.getFrictionRenderer,
+      getGgRenderer: oscilloscopeBridge.getGgRenderer,
+      getBootMilestones: runtime.bootTracker.getSnapshot,
+      syncBootGlobal: runtime.bootTracker.syncBootGlobal,
+      getLatestFrameBuffers: viewportLifecycle.getLatestFrameBuffers,
+      getRendererStats: viewportLifecycle.getRendererStats,
+      getGraphicsTelemetry: viewportLifecycle.controller.graphicsTelemetry,
+      getPickingStats: viewportLifecycle.getPickingStats,
+    });
+  }
 
   if (import.meta.env.VITE_FS01_DESKTOP_SMOKE === '1' && options.autoStart !== false && isNativeHost) {
     startWorkstationDesktopSmokeDriver({

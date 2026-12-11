@@ -10,6 +10,7 @@
     "preview": "pnpm --filter @fs01/web preview",
     "build": "pnpm -r build",
     "build:assets": "pnpm --dir packages/asset-pipeline run build:assets",
+    "build:harness": "node --input-type=module -e \"import { spawnSync } from 'node:child_process'; const env = { ...process.env, VITE_FS01_HARNESS: '1' }; delete env.VITE_FS01_TAURI_BUILD; delete env.VITE_FS01_DESKTOP_SMOKE; const r = spawnSync('pnpm', ['--filter', '@fs01/web', 'build'], { stdio: 'inherit', shell: process.platform === 'win32', env }); if (r.error) throw r.error; process.exit(r.status ?? 1);\"",
     "typecheck": "pnpm -r typecheck && pnpm exec tsc -p tools/bake-sketch-plates/tsconfig.json --noEmit",
     "test": "pnpm -r test",
     "ci:docs": "node tools/verify-docs-and-versions.mjs",
@@ -26,14 +27,14 @@
     "ci:r4:oscilloscope": "node tools/verify-r4-oscilloscope.mjs --require-chrome",
     "ci:r4:sweep": "node tools/verify-r4-sweep.mjs --require-chrome",
     "ci:ui:harness": "node tools/verify-ui-harness.mjs --require-chrome",
-    "ci:r4:browser": "npm run ci:r4:workbench && npm run ci:r4:oscilloscope && npm run ci:r4:sweep && npm run ci:ui:harness",
+    "ci:r4:browser": "pnpm run build:harness && npm run ci:r4:workbench && npm run ci:r4:oscilloscope && npm run ci:r4:sweep && npm run ci:ui:harness",
     "ci:r4": "npm run ci:r3:unit && npm run ci:r4:browser",
     "ci:r5:desktop": "node tools/verify-r5-desktop.mjs",
     "ci:r5": "npm run ci:r5:desktop",
     "ci:browser": "npm run ci:wasm:browser && npm run ci:r3:browser && npm run ci:r4:browser",
     "ci": "npm run ci:docs && npm run ci:rust && npm run ci:parity && npm run ci:wasm && npm run ci:r2 && npm run ci:r3:unit && npm run ci:browser && npm run ci:r5:desktop",
-    "docs:capture": "node tools/capture-docs-nextgen.mjs",
-    "sketches:bake": "node tools/bake-sketch-plates/bake.mjs"
+    "docs:capture": "pnpm run build:harness && node tools/capture-docs-nextgen.mjs",
+    "sketches:bake": "node --input-type=module -e \"import { spawnSync } from 'node:child_process'; const args = process.argv.slice(1); if (args[0] === '--') args.shift(); const r = spawnSync(process.execPath, ['tools/bake-sketch-plates/bake.mjs', ...args], { stdio: 'inherit', env: { ...process.env, VITE_FS01_HARNESS: '1' } }); if (r.error) throw r.error; process.exit(r.status ?? 1);\" --"
   },
   "engines": {
     "node": ">=24.0.0 <27"

@@ -26,6 +26,11 @@ export const SWEEP_FINAL_FRAME_VERSION = 2;
 
 declare const __FS01_TAURI_PRODUCTION_BUILD__: boolean | undefined;
 
+const HARNESS_ENABLED =
+  import.meta.env.DEV
+  || import.meta.env.VITE_FS01_HARNESS === '1'
+  || import.meta.env.VITE_FS01_DESKTOP_SMOKE === '1';
+
 declare global {
   interface Window {
     __FS01_DEV_SWEEP_ENDPOINT__?: string;
@@ -58,110 +63,122 @@ function isSafeDevEndpointPath(pathname: string): boolean {
 }
 
 export function validateDevSweepEndpoint(rawEndpoint: string): string {
-  if (isTauriProductionBundleBuild() || isTauriDesktop()) {
-    throw new ProtocolException(
-      'E_UNSUPPORTED',
-      'Dev HTTP sweep bridge is forbidden inside Tauri desktop builds and runtimes',
-    );
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const loc = window.location;
-    const proto = typeof loc.protocol === 'string' ? loc.protocol.toLowerCase() : '';
-    const host = typeof loc.hostname === 'string' ? loc.hostname.toLowerCase() : '';
-    if (
-      (proto !== 'http:' && proto !== 'https:')
-      || host === 'tauri.localhost'
-      || host.endsWith('.tauri.localhost')
-      || !isLoopbackHostname(host)
-    ) {
+  if (HARNESS_ENABLED) {
+    if (isTauriProductionBundleBuild() || isTauriDesktop()) {
       throw new ProtocolException(
-        'E_BAD_CONFIG',
-        'Dev HTTP sweep bridge requires an http/https loopback page origin',
+        'E_UNSUPPORTED',
+        'Dev HTTP sweep bridge is forbidden inside Tauri desktop builds and runtimes',
       );
     }
-  }
-
-  const trimmed = rawEndpoint.trim();
-  if (
-    trimmed.length === 0
-    || trimmed.startsWith('//')
-    || trimmed.includes('\\')
-    || trimmed.includes('?')
-    || trimmed.includes('#')
-  ) {
-    throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint must be a same-origin loopback path');
-  }
-
-  if (trimmed.startsWith('/')) {
-    const collapsed = trimmed.replace(/\/+$/, '');
-    if (!isSafeDevEndpointPath(collapsed)) {
-      throw new ProtocolException('E_BAD_CONFIG', 'Invalid dev sweep endpoint relative path');
-    }
-    return collapsed;
-  }
-
-  let parsed: URL;
-  try {
-    parsed = new URL(trimmed);
-  } catch {
-    throw new ProtocolException('E_BAD_CONFIG', 'Malformed dev sweep endpoint URL');
-  }
-  if (
-    (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
-    || parsed.username.length > 0
-    || parsed.password.length > 0
-    || parsed.search.length > 0
-    || parsed.hash.length > 0
-    || !isLoopbackHostname(parsed.hostname)
-  ) {
-    throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must target a loopback origin');
-  }
-  const cleanPath = parsed.pathname.replace(/\/+$/, '');
-  if (!isSafeDevEndpointPath(cleanPath)) {
-    throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must specify a non-root safe path');
-  }
-  if (typeof window !== 'undefined' && window.location) {
-    const loc = window.location;
-    if (typeof loc.origin === 'string' && loc.origin.length > 0 && loc.origin !== 'null') {
-      if (parsed.origin !== loc.origin) {
-        throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must match current loopback origin');
-      }
-    } else {
-      const locProto = typeof loc.protocol === 'string' ? loc.protocol.toLowerCase() : '';
-      const locHost = typeof loc.hostname === 'string' ? loc.hostname.toLowerCase() : '';
-      const locPort = typeof loc.port === 'string' ? loc.port : '';
+    if (typeof window !== 'undefined' && window.location) {
+      const loc = window.location;
+      const proto = typeof loc.protocol === 'string' ? loc.protocol.toLowerCase() : '';
+      const host = typeof loc.hostname === 'string' ? loc.hostname.toLowerCase() : '';
       if (
-        parsed.protocol.toLowerCase() !== locProto
-        || parsed.hostname.toLowerCase() !== locHost
-        || (locPort.length > 0 && parsed.port !== locPort)
+        (proto !== 'http:' && proto !== 'https:')
+        || host === 'tauri.localhost'
+        || host.endsWith('.tauri.localhost')
+        || !isLoopbackHostname(host)
       ) {
-        throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must match current loopback host');
+        throw new ProtocolException(
+          'E_BAD_CONFIG',
+          'Dev HTTP sweep bridge requires an http/https loopback page origin',
+        );
       }
     }
+
+    const trimmed = rawEndpoint.trim();
+    if (
+      trimmed.length === 0
+      || trimmed.startsWith('//')
+      || trimmed.includes('\\')
+      || trimmed.includes('?')
+      || trimmed.includes('#')
+    ) {
+      throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint must be a same-origin loopback path');
+    }
+
+    if (trimmed.startsWith('/')) {
+      const collapsed = trimmed.replace(/\/+$/, '');
+      if (!isSafeDevEndpointPath(collapsed)) {
+        throw new ProtocolException('E_BAD_CONFIG', 'Invalid dev sweep endpoint relative path');
+      }
+      return collapsed;
+    }
+
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      throw new ProtocolException('E_BAD_CONFIG', 'Malformed dev sweep endpoint URL');
+    }
+    if (
+      (parsed.protocol !== 'http:' && parsed.protocol !== 'https:')
+      || parsed.username.length > 0
+      || parsed.password.length > 0
+      || parsed.search.length > 0
+      || parsed.hash.length > 0
+      || !isLoopbackHostname(parsed.hostname)
+    ) {
+      throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must target a loopback origin');
+    }
+    const cleanPath = parsed.pathname.replace(/\/+$/, '');
+    if (!isSafeDevEndpointPath(cleanPath)) {
+      throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must specify a non-root safe path');
+    }
+    if (typeof window !== 'undefined' && window.location) {
+      const loc = window.location;
+      if (typeof loc.origin === 'string' && loc.origin.length > 0 && loc.origin !== 'null') {
+        if (parsed.origin !== loc.origin) {
+          throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must match current loopback origin');
+        }
+      } else {
+        const locProto = typeof loc.protocol === 'string' ? loc.protocol.toLowerCase() : '';
+        const locHost = typeof loc.hostname === 'string' ? loc.hostname.toLowerCase() : '';
+        const locPort = typeof loc.port === 'string' ? loc.port : '';
+        if (
+          parsed.protocol.toLowerCase() !== locProto
+          || parsed.hostname.toLowerCase() !== locHost
+          || (locPort.length > 0 && parsed.port !== locPort)
+        ) {
+          throw new ProtocolException('E_BAD_CONFIG', 'Dev sweep endpoint URL must match current loopback host');
+        }
+      }
+    }
+    return `${parsed.origin}${cleanPath}`;
   }
-  return `${parsed.origin}${cleanPath}`;
+  throw new ProtocolException(
+    'E_UNSUPPORTED',
+    'Dev HTTP sweep bridge is disabled in production builds',
+  );
 }
 
 export function getDevSweepEndpoint(): string | null {
-  if (isTauriProductionBundleBuild() || isTauriDesktop()) {
-    return null;
+  if (HARNESS_ENABLED) {
+    if (isTauriProductionBundleBuild() || isTauriDesktop()) {
+      return null;
+    }
+    let raw: unknown;
+    if (typeof window !== 'undefined' && typeof window.__FS01_DEV_SWEEP_ENDPOINT__ === 'string') {
+      raw = window.__FS01_DEV_SWEEP_ENDPOINT__;
+    } else if (typeof globalThis !== 'undefined') {
+      raw = (globalThis as Record<string, unknown>).__FS01_DEV_SWEEP_ENDPOINT__;
+    }
+    if (typeof raw !== 'string') return null;
+    try {
+      return validateDevSweepEndpoint(raw);
+    } catch {
+      return null;
+    }
   }
-  let raw: unknown;
-  if (typeof window !== 'undefined' && typeof window.__FS01_DEV_SWEEP_ENDPOINT__ === 'string') {
-    raw = window.__FS01_DEV_SWEEP_ENDPOINT__;
-  } else if (typeof globalThis !== 'undefined') {
-    raw = (globalThis as Record<string, unknown>).__FS01_DEV_SWEEP_ENDPOINT__;
-  }
-  if (typeof raw !== 'string') return null;
-  try {
-    return validateDevSweepEndpoint(raw);
-  } catch {
-    return null;
-  }
+  return null;
 }
 
 export function hasDevSweepEndpoint(): boolean {
-  return getDevSweepEndpoint() !== null;
+  if (HARNESS_ENABLED) {
+    return getDevSweepEndpoint() !== null;
+  }
+  return false;
 }
 
 export interface DecodedSweepCellBatch {
@@ -1132,5 +1149,11 @@ export function createHttpDevNativeSweepRunnerFactory(
   endpoint: string,
   options?: HttpDevNativeSweepRunnerOptions,
 ): () => NativeSweepRunner {
-  return () => new HttpDevNativeSweepRunner(endpoint, options);
+  if (HARNESS_ENABLED) {
+    return () => new HttpDevNativeSweepRunner(endpoint, options);
+  }
+  throw new ProtocolException(
+    'E_UNSUPPORTED',
+    'Dev HTTP sweep bridge is disabled in production builds',
+  );
 }
