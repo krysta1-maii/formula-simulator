@@ -134,7 +134,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     });
     cleanups.push(() => store1.dispose());
 
-    await store1.bootWorker();
+    await store1.boot();
     store1.physics.patchBoundary({ speedKph: 220, targetLatG: 4.3, surfaceGrip: 0.3 });
     expect(store1.physics.status()).toBe('infeasible');
     expect(loadPersistedPhysicsInput(storage).value.setup.torsionRateF).toBe(1600);
@@ -165,7 +165,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     });
     cleanups.push(() => store2.dispose());
 
-    await store2.bootWorker();
+    await store2.boot();
     expect(store2.physics.feasibilityReport().feasible).toBe(true);
     expect(store2.physics.boundary().targetLatG).toBe(0);
     expect(store2.appReady()).toBe(true);
@@ -208,7 +208,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     });
     cleanups.push(() => store3.dispose());
 
-    await store3.bootWorker();
+    await store3.boot();
     expect(store3.physics.status()).toBe('infeasible');
     expect(store3.appReady()).toBe(true);
     await Promise.resolve();
@@ -359,7 +359,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     });
     cleanups.push(() => store.dispose());
 
-    await store.bootWorker();
+    await store.boot();
     await store.viewport.mountViewport({
       clientWidth: 800,
       clientHeight: 500,
@@ -393,7 +393,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     expect(renderFrameSpy.mock.calls.length).toBe(beforeSeek + 1);
   });
 
-  it('RT-10 & V-P1-08 bootWorker: surfaces WASM feasibility load failure fail-closed and guards post-await imported-file/disposed states', async () => {
+  it('RT-10 & V-P1-08 boot: surfaces WASM feasibility load failure fail-closed and guards post-await imported-file/disposed states', async () => {
     const storeFail = createWorkstationStore({
       storage: null,
       loadEpisodeBindings: async () => {
@@ -409,7 +409,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     });
     cleanups.push(() => storeFail.dispose());
 
-    await expect(storeFail.bootWorker()).rejects.toThrow('WASM binary 404');
+    await expect(storeFail.boot()).rejects.toThrow('WASM binary 404');
     expect(storeFail.bootError()).toContain('WASM binary 404');
     const postFailCommit = storeFail.physics.patchSetup({ torsionRateF: 1700 });
     expect(postFailCommit.feasible).toBe(false);
@@ -431,7 +431,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
       autoStart: false,
     });
     cleanups.push(() => badJsonStore.dispose());
-    await expect(badJsonStore.bootWorker()).rejects.toThrow();
+    await expect(badJsonStore.boot()).rejects.toThrow();
 
     let resolveBindings!: (b: WasmBindings) => void;
     const bindings = await bindingsPromise;
@@ -459,7 +459,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
     });
     cleanups.push(() => storeReadonlyBoot.dispose());
 
-    const bootP = storeReadonlyBoot.bootWorker();
+    const bootP = storeReadonlyBoot.boot();
     await storeReadonlyBoot.oscilloscopeStack.importReplayFile(
       new Uint8Array([0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x36, 1, 2]),
       'mid-boot.fs01replay',

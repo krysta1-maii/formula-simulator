@@ -15,15 +15,11 @@ import {
   SUBSYSTEM_METADATA_LIST,
   SUBSYSTEM_REGISTRY,
   TELEMETRY_SAMPLE_FLAGS,
-  TELEMETRY_SAMPLE_V5_BYTE_LENGTH,
-  TELEMETRY_SAMPLE_V5_LAYOUT,
-  TELEMETRY_SAMPLE_V5_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_BYTE_LENGTH,
   TELEMETRY_SAMPLE_V6_FIELDS,
   TELEMETRY_SAMPLE_V6_LAYOUT,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
-  TelemetrySampleRing,
   VEHICLE_SPEC_V1_FIELDS,
   createEmptyExcitationFunctions,
   createLinearPiecewiseCurve,
@@ -47,7 +43,6 @@ import {
   type PiecewiseCurveV1,
   type SubsystemFieldPath,
 } from '../src';
-import { HASH_A } from './fixtures';
 
 describe('subsystem partition, piecewise excitations, departure diagnosis, telemetry v6, and graphics', () => {
   describe('11-subsystem registry over 100% of VehicleSpecV1 + SetupV1', () => {
@@ -234,9 +229,7 @@ describe('subsystem partition, piecewise excitations, departure diagnosis, telem
       );
     });
 
-    it('preserves 84-word (672 B) telemetry layout offsets and validates 72/84 strides', () => {
-      expect(TELEMETRY_SAMPLE_V5_WORD_COUNT).toBe(72);
-      expect(TELEMETRY_SAMPLE_V5_BYTE_LENGTH).toBe(576);
+    it('preserves 84-word (672 B) v6 telemetry layout offsets', () => {
       expect(TELEMETRY_SAMPLE_V6_WORD_COUNT).toBe(84);
       expect(TELEMETRY_SAMPLE_V6_BYTE_LENGTH).toBe(672);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.torsion_torque_nm).toBe(72);
@@ -245,20 +238,7 @@ describe('subsystem partition, piecewise excitations, departure diagnosis, telem
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.sideslip_deg).toBe(82);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.aero_balance_dyn_pct).toBe(83);
       expect(TELEMETRY_SAMPLE_V6_FIELDS.aero_balance_dyn_pct.byteEnd).toBe(671);
-      expect(TELEMETRY_SAMPLE_V6_LAYOUT.entries.slice(0, TELEMETRY_SAMPLE_V5_LAYOUT.entries.length))
-        .toEqual(TELEMETRY_SAMPLE_V5_LAYOUT.entries);
-
-      const ring = new TelemetrySampleRing(8, TELEMETRY_SAMPLE_V6_WORD_COUNT);
-      const batch = new Float64Array(2 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
-      batch[0] = 1;
-      batch[83] = 44.5;
-      batch[84] = 2;
-      batch[167] = 45.2;
-      ring.pushBuffer(batch.buffer, HASH_A, false);
-      const drained = ring.drain();
-      expect(drained?.sampleCount).toBe(2);
-      expect(drained?.words[83]).toBe(44.5);
-      expect(drained?.words[167]).toBe(45.2);
+      expect(TELEMETRY_SAMPLE_V6_LAYOUT.wordCount).toBe(84);
     });
   });
 

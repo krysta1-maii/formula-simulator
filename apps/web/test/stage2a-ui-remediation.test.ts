@@ -354,7 +354,7 @@ function createMockStore(overrides: {
     showToast: spies.showToast,
     dismissToast: vi.fn(),
     markShellMounted: vi.fn(),
-    bootWorker: vi.fn(async () => ({})),
+    boot: vi.fn(async () => undefined),
     runSelfTests: vi.fn(async () => null),
     exportPoster: spies.exportPoster,
     dispose: vi.fn(async () => {}),

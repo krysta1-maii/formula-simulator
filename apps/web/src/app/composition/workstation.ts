@@ -287,7 +287,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     storage,
     episodeHost,
     physicsMachine,
-    nativeSweep: capabilitiesValue.nativeSweep,
     hasEvaluateFeasibility: Boolean(options.evaluateFeasibility || episodeHost.evaluateFeasibilitySync),
     ...(options.episodeBindings ? { episodeBindings: options.episodeBindings } : {}),
     ...(options.loadEpisodeBindings ? { loadEpisodeBindings: options.loadEpisodeBindings } : {}),
@@ -396,7 +395,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       persistUiState();
     },
     markShellMounted: runtime.bootTracker.markShellMounted,
-    bootWorker: runtime.bootWorker,
+    boot: runtime.boot,
     runSelfTests: runtime.selfTests.run,
     setSelfTestOpen: runtime.selfTests.setOpen,
     exportPoster: (opts) => viewportLifecycle.exportPoster(opts),

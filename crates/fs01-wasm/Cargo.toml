@@ -12,7 +12,6 @@ crate-type = ["cdylib", "rlib"]
 workspace = true
 
 [dependencies]
-fs01-math = { path = "../fs01-math", features = ["std"] }
 fs01-physics = { path = "../fs01-physics", features = ["wire"] }
 
 [dev-dependencies]

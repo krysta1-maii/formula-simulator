@@ -385,7 +385,7 @@ describe('VIEW-02: mountViewport post-await resync & stale mount disposal', () =
     activeStores.push(store);
 
     const mountPromise = store.viewport.mountViewport(createOffsetContainer(0, 0, 1000, 600));
-    await store.bootWorker();
+    await store.boot();
     store.overlays.setOverlay('opaqueBody', false);
     store.overlays.setOverlay('showLabels', true);
     store.viewport.updateGraphicsSettings({ fpsCap: '60' });
@@ -477,7 +477,7 @@ describe('VIEW-03: FPS cap frame pacing & forced interactive/end-of-episode rend
     });
     activeStores.push(store);
 
-    await store.bootWorker();
+    await store.boot();
     await store.viewport.mountViewport(createOffsetContainer(0, 0, 800, 500));
 
     const overlayKeys: Array<keyof SceneOverlaysV1> = [
@@ -572,7 +572,7 @@ describe('VIEW-03: FPS cap frame pacing & forced interactive/end-of-episode rend
       });
       activeStores.push(store);
 
-      await store.bootWorker();
+      await store.boot();
       store.viewport.updateGraphicsSettings({ fpsCap: '60' });
       await store.viewport.mountViewport(createOffsetContainer(0, 0, 800, 500));
 

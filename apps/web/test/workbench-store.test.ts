@@ -35,9 +35,7 @@ describe('WorkstationStore integration with direct fs01-wasm bindings', () => {
 
     try {
       store.markShellMounted();
-      const ready = await store.bootWorker();
-      expect(ready.protocolVersion).toBe(6);
-      expect(ready.backend).toBe('direct-wasm');
+      await store.boot();
       expect(store.transportMode()).toBe('direct-wasm');
       expect(store.shellReady()).toBe(true);
       expect(store.appReady()).toBe(true);

@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 契约 ID | `fs01.contracts.v5-nextgen` |
-| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`）；`v5.6 / v0.10.0-M0` 2026-12-07（`M0` 双状态机解耦与统一过程播控契约冻结：`FS02` 8 字节对齐纯二进制 `EpisodeBundleV1` 容器规范、零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime`、`hasActiveExcitation` 判定及 Worker 分片求解与双状态机共享类型，保持既有 `144+30` 渲染帧与 `84` 列遥测偏移 100% 不变）；`v5.7 / v0.11.0-M0` 2026-12-09（`M0` Clean Cut 规范协议重塑与三状态机契约冻结：彻底清退 `RigConfigV3`/`FlatStateV08`/`Venue`/`Regime` 输入/`turnRadiusM`/`ExcitationSpec`/`tailDurationS`/`CameraMode`/`portrait`/旧排他 `ReplayState`；确立规范四块物理输入 `PhysicsInputV1` 与第一性原理悬挂机构 `AxleMechanismSpecV1`、`SetupV1` 本体物理参数、严格 L1 数学良定性校验、L3 可行域与一维截面 `FeasibilityReportV1`、`FS02` v2 容器（单源 `TrackGeometrySnapshot` + 内生 `terminationKind`/`settlingTimeS`/`activeExcitationDurationS`）、`FS01RPL6` 去重回放容器、14 命名相机锚点与三态对齐契约、`PlaybackStateV1` + 9 布尔图层 `SceneOverlaysV1` 及 `fs01.worker.v6` 干净 RPC，100% 保持 `144+30` 渲染帧与 `84 × f64` 遥测偏移不变）；`v5.8 / v0.12.4-PR4` 2026-12-11（单宿主双核精简：退役 §6 `SharedArrayBuffer` 三重缓冲、§7 `Transferable` 双缓冲与 §17.7 `fs01.worker.v6` Worker RPC / `PhysicsBackend` / `PhysicsInit` / `TransportInit`，收敛 `TransportMode` / `BackendKind` / `BackendCapabilities`，100% 保持 `144+30` 渲染帧、`84 × f64` 遥测、`FS02` v2、`FS01RPL6` 与 `PhysicsInputV1` 全部冻结锁不变） |
+| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`）；`v5.6 / v0.10.0-M0` 2026-12-07（`M0` 双状态机解耦与统一过程播控契约冻结：`FS02` 8 字节对齐纯二进制 `EpisodeBundleV1` 容器规范、零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime`、`hasActiveExcitation` 判定及 Worker 分片求解与双状态机共享类型，保持既有 `144+30` 渲染帧与 `84` 列遥测偏移 100% 不变）；`v5.7 / v0.11.0-M0` 2026-12-09（`M0` Clean Cut 规范协议重塑与三状态机契约冻结：彻底清退 `RigConfigV3`/`FlatStateV08`/`Venue`/`Regime` 输入/`turnRadiusM`/`ExcitationSpec`/`tailDurationS`/`CameraMode`/`portrait`/旧排他 `ReplayState`；确立规范四块物理输入 `PhysicsInputV1` 与第一性原理悬挂机构 `AxleMechanismSpecV1`、`SetupV1` 本体物理参数、严格 L1 数学良定性校验、L3 可行域与一维截面 `FeasibilityReportV1`、`FS02` v2 容器（单源 `TrackGeometrySnapshot` + 内生 `terminationKind`/`settlingTimeS`/`activeExcitationDurationS`）、`FS01RPL6` 去重回放容器、14 命名相机锚点与三态对齐契约、`PlaybackStateV1` + 9 布尔图层 `SceneOverlaysV1` 及 `fs01.worker.v6` 干净 RPC，100% 保持 `144+30` 渲染帧与 `84 × f64` 遥测偏移不变）；`v5.8 / v0.12.4-PR4` 2026-12-11（单宿主双核精简：退役 §6 `SharedArrayBuffer` 三重缓冲、§7 `Transferable` 双缓冲与 §17.7 `fs01.worker.v6` Worker RPC / `PhysicsBackend` / `PhysicsInit` / `TransportInit`）；`v5.9 / v0.13.1` 2026-12-11（清退残余 Worker/SAB 协议死代码：退役 `frame-view.ts`、`frame-io.ts`、`TelemetrySampleRing`、72-word V5 旧遥测布局 `TELEMETRY_SAMPLE_V5_*`、`BackendReady`/`BackendCapabilities`/`BackendKind`/`RevisionToken`/`FrameView`/`TelemetrySampleBatch`/`EpisodeEventSink`/`SweepCancelAck`/`EpisodeSolveComplete`/`EpisodeCancelRequest`、`E_SAB_UNAVAILABLE`/`E_BAD_SEQUENCE` 及对应零调用校验器，100% 保持 `144+30` 渲染帧、`84 × f64` 遥测、`FS02` v2、`FS01RPL6` 与 `PhysicsInputV1` 全部冻结锁不变） |
 | 物理与迁移基线 | `v0.8.0`，提交 `3ef35ad` |
 | 目标 | `v0.8.0` 架构重构收口（不升 `v1.0.0`）：Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
 | 上位文件 | `rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
@@ -505,7 +505,7 @@ v5 将控制区、三个核心和三个扩展放在同一个 SAB，保证一次�
 
 ## 7. Transferable 双缓冲协议（已退役）
 
-> **退役声明（`v0.12.4` PR-4）**：随自定义物理 Web Worker 移除，本节 `Transferable` 双缓冲通道（`transferable.ts`）已退役并从 `@fs01/protocol` 删除，仅保留只读租约工具 `FrameViewLease` / `LeaseGate`（`frame-view.ts`）；下文仅保留作历史审计参考。
+> **退役声明（`v0.12.4` PR-4 → `v0.13.1` 彻底清退）**：随自定义物理 Web Worker 移除，本节 `Transferable` 双缓冲通道（`transferable.ts`）以及残余只读帧视图/读写辅助（`frame-view.ts`、`frame-io.ts`、`FrameView`、`FrameViewLease`、`LeaseGate`）均已退役并从 `@fs01/protocol` 删除；下文仅保留作历史审计参考。
 
 1. 初始化时主线程预分配 **2 个 1152 B core ArrayBuffer + 2 个 240 B extension ArrayBuffer**，成对移交 Worker。稳态禁止创建新的 backing store、第三对 buffer 或逐帧大对象克隆；消息小对象和接收后的视图对象允许存在。
 2. Worker 只写自己拥有的一对空闲 buffer。一次 `frame` 消息必须同时在 transfer list 中携带 core 和 extension，并附带与核心第 0 槽相同的 `frameSeq`、两个 revision 和 epoch。
@@ -1113,7 +1113,9 @@ export interface TelemetrySnapshotV1 {
 5. Pin A深拷贝配置头、样本、完整快照索引、inputEvents和成绩单。A/B先比较physicsConfigHash、experimentConfigHash和stepHz，再取相同时间/segment范围起点的currentInput；起点输入必须相同，且范围内input/reset/trim事件按(segment,effectiveStep,事件先后)规范化后的kind/resultingInput/trim逐项一致。只比较初始hash或只看范围内事件而忽略起点currentInput都不允许叠图。
 6. **无损 `100 Hz` 遥测采样流与定长环（v5.3）**：为防止 `60 Hz` 最新帧传输在 `0.05×–2×` 倍速下跳过 `100 Hz` 采样边界，Worker 必须在每个已提交 `100 Hz` 采样边界将样本追加至内部批量队列，并在每个 Worker 调度周期及离散步进/套用命令后通过 `telemetrySamples` 事件以 `Transferable` `ArrayBuffer` 移交主线程；`PhysicsWorkerClient` 维护固定容量 **6,000 帧（`3,456,000 B`）** 预分配定长环形缓冲，由 `drainTelemetrySamples()` 按序无损拉取（在 `shared` 与 `transferable` 两种传输模式下行为完全一致）。`readReplaySeries(replaySessionId)` 复用完全相同的 **72 f64（`576 B`）** 采样布局返回打开回放会话的完整波形与 `ManeuverSummaryV1` 成绩单。
 
-#### 9.2.1 `100 Hz` 示波遥测采样记录布局：72 字段精确偏移（`576 B`）
+#### 9.2.1 `100 Hz` 示波遥测采样记录布局：72 字段精确偏移（`576 B`，已退役）
+
+> **退役声明（`v0.13.1`）**：`72 × f64`（`576 B`）旧 V5 遥测布局（`TELEMETRY_SAMPLE_V5_*`）及跨线程采样环 `TelemetrySampleRing` 已从 `@fs01/protocol` 彻底移除（仅保留 §9.2.2 唯一权威 `84 × f64` v6 布局与 v6 `flags` 位编解码纯函数）；下表前 72 列仅作为 §9.2.2 前缀偏移历史对照保留。
 
 每条 `100 Hz` 遥测记录固定 **72 个小端 IEEE-754 `f64`（`576 B`）**，顺序、长度与字节偏移冻结如下：
 
@@ -2467,17 +2469,6 @@ export interface EpisodeProgressChunk {
   telemetryBuffer?: ArrayBuffer | null;
 }
 
-export interface EpisodeSolveComplete {
-  episodeEpoch: number;
-  status: 'ready' | 'partial_diverged';
-  bundleBuffer: ArrayBuffer;
-  solveDurationMs?: number;
-}
-
-export interface EpisodeCancelRequest {
-  episodeEpoch: number;
-}
-
 export interface EpisodeCancelAck {
   episodeEpoch: number;
   cancelled: boolean;
@@ -2635,19 +2626,6 @@ export interface DisplayPreferencesV1 {
 
 ```ts
 export type TransportMode = 'tauri-hybrid' | 'direct-wasm';
-export type BackendKind = 'direct-wasm' | 'tauri-hybrid';
-
-export interface BackendCapabilities {
-  nativeSweep: boolean;
-}
-
-export interface BackendReady {
-  protocolVersion: 6;
-  sessionId: string;
-  epoch: number;
-  backend: BackendKind;
-  capabilities: BackendCapabilities;
-}
 
 export interface StaticFeatures {
   frontWeightPct: number;
@@ -2743,11 +2721,6 @@ export interface SweepRequest {
   seed: number;
 }
 
-export interface SweepCancelAck {
-  runId: string;
-  cancelled: boolean;
-}
-
 export interface SweepResult {
   runId: string;
   status: 'completed' | 'cancelled' | 'failed';
@@ -2765,15 +2738,15 @@ export interface SweepResult {
 
 export type ProtocolErrorCode =
   | 'E_PROTOCOL_VERSION' | 'E_BAD_MESSAGE' | 'E_BAD_CONFIG' | 'E_INFEASIBLE'
-  | 'E_STALE_REVISION' | 'E_BAD_SEQUENCE' | 'E_NOT_READY' | 'E_DISPOSED'
-  | 'E_BUSY' | 'E_UNSUPPORTED' | 'E_WASM_INIT' | 'E_SAB_UNAVAILABLE'
+  | 'E_STALE_REVISION' | 'E_NOT_READY' | 'E_DISPOSED'
+  | 'E_BUSY' | 'E_UNSUPPORTED' | 'E_WASM_INIT'
   | 'E_BUFFER_DETACHED' | 'E_NUMERICS' | 'E_SNAPSHOT_INVALID'
   | 'E_REPLAY_INCOMPATIBLE' | 'E_SWEEP_INVALID' | 'E_CANCELLED'
   | 'E_IO' | 'E_INTERNAL';
 ```
 
-**已退役接口（`v0.12.4` PR-4 起移出 `@fs01/protocol`，不再受 AST 冻结锁约束）**：
+**已退役接口（`v0.12.4` PR-4 至 `v0.13.1` 移出 `@fs01/protocol`，不再受 AST 冻结锁约束）**：
 
-- Worker RPC 信封与消息类型：`WORKER_PROTOCOL`（`fs01.worker.v6`）、`WorkerEnvelope`、`WorkerRequestType`、`WorkerResponseType`、`WorkerRequest`、`WorkerResponse`、`WorkerRequestPayload`、`WorkerResponsePayload`、`CACHE_BYPASS_REQUEST_TYPES`、`FrameMessagePayload`、`RecycleMessagePayload`、`TelemetrySamplesPayload`、`SweepGridPreparePayload`、`SweepGridPreparedResult`、`SweepCellFastPayload`、`SweepCellFastResult`、`SweepGridDisposePayload`。
-- Worker 后端与初始化契约：`PhysicsInit`、`TransportInit`、`PhysicsBackend`、`PHYSICS_BACKEND_METHODS`、`validateTransportInit`、`validatePhysicsInit`、`validateWorkerEnvelope`、`validateTelemetrySamplesPayload`。
-- 跨线程传输与 Worker 客户端模块：`shared.ts`、`transferable.ts`、`worker-lifecycle.ts`、`worker-client.ts`。
+- Worker RPC 信封与消息类型：`WORKER_PROTOCOL`（`fs01.worker.v6`）、`WorkerEnvelope`、`WorkerRequestType`、`WorkerResponseType`、`WorkerRequest`、`WorkerResponse`、`WorkerRequestPayload`、`WorkerResponsePayload`、`CACHE_BYPASS_REQUEST_TYPES`、`FrameMessagePayload`、`RecycleMessagePayload`、`TelemetrySamplesPayload`、`SweepGridPreparePayload`、`SweepGridPreparedResult`、`SweepCellFastPayload`、`SweepCellFastResult`、`SweepGridDisposePayload`、`EpisodeSolveComplete`、`EpisodeCancelRequest`、`SweepCancelAck`、`EpisodeEventSink`、`TelemetrySampleBatch`。
+- Worker 后端、旧帧租约与零调用校验器：`PhysicsInit`、`TransportInit`、`PhysicsBackend`、`PHYSICS_BACKEND_METHODS`、`BackendKind`、`BackendCapabilities`、`BackendReady`、`RevisionToken`、`FrameView`、`TelemetrySampleRing`、`TELEMETRY_SAMPLE_V5_*`（72-word 旧布局）、`E_SAB_UNAVAILABLE`、`E_BAD_SEQUENCE`、`validateTransportInit`、`validatePhysicsInit`、`validateWorkerEnvelope`、`validateTelemetrySamplesPayload`、`validateBackendReady`、`validateSweepProgress`、`validateSweepCell`、`validateSweepCancelAck`、`validateEpisodeProgressChunk`、`validateEpisodeSolveComplete`、`validateEpisodeCancelRequest`、`validateEpisodeCancelAck`。
+- 跨线程传输与 Worker 客户端模块：`shared.ts`、`transferable.ts`、`frame-view.ts`、`frame-io.ts`、`worker-lifecycle.ts`、`worker-client.ts`。

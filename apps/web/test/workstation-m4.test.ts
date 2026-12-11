@@ -60,15 +60,6 @@ import {
 import type { StorageLike } from '../src/domain/persistence/storage';
 import { instantiateWasmBindings } from '../src/runtime/wasm/adapter';
 import {
-  PRESET_COMPARE_HEADER_BYTES,
-  PRESET_COMPARE_MAGIC,
-  PRESET_COMPARE_VERSION,
-  decodePresetComparisonBinary,
-  runPresetComparison,
-  runPresetComparisonWasm,
-  type PresetCompareRequest,
-} from '../src/runtime/preset-compare';
-import {
   computeFpsCapIntervalMs,
   createWorkstationStore,
   shouldRenderRigFrame,
@@ -487,7 +478,7 @@ describe('v0.11.0 M4: WorkstationStore 3-state-machine composition & cross-machi
     activeStores.push(store);
 
     const container = createFakeContainer(1024, 640);
-    await store.bootWorker();
+    await store.boot();
     await store.viewport.mountViewport(container);
 
     expect(store.viewport.mounted()).toBe(true);
@@ -553,96 +544,7 @@ describe('v0.11.0 M4: WorkstationStore 3-state-machine composition & cross-machi
   }, 20_000);
 });
 
-describe('v0.11.0 M4: FS01 v2 preset comparison & FPS cap pacing', () => {
-  it('runs real WASM runPresetComparisonWasm and returns endogenous settlingTimeS + terminationKind', async () => {
-    const bindings = await bindingsPromise;
-    const base = BUILTIN_EXCITATION_PRESETS[0]!;
-    const req: PresetCompareRequest = {
-      boundary: base.boundary,
-      excitation: base.excitation,
-      stepHz: 500,
-      seed: 0,
-      presets: BUILTIN_VEHICLE_PRESETS.slice(0, 2).map((p) => ({
-        id: p.id,
-        label: p.name,
-        input: {
-          vehicle: p.vehicle,
-          setup: p.setup,
-          boundary: base.boundary,
-          excitation: base.excitation,
-        },
-      })),
-    };
-    const result = await runPresetComparisonWasm(req, bindings);
-    expect(result.items).toHaveLength(2);
-    expect(result.items[0]!.sampleCount).toBeGreaterThan(10);
-    expect(result.items[0]!.terminationKind).toBeTruthy();
-    expect(result.items[0]!.words.length).toBe(result.items[0]!.sampleCount * 84);
-  }, 20_000);
-
-  it('hardens decodePresetComparisonBinary against bad magic, version, presetCount, and metaLen overflow', () => {
-    const empty = new ArrayBuffer(8);
-    expect(() => decodePresetComparisonBinary(empty)).toThrow();
-
-    const badBuf = new ArrayBuffer(PRESET_COMPARE_HEADER_BYTES + 16);
-    const view = new DataView(badBuf);
-    view.setUint32(0, PRESET_COMPARE_MAGIC, true);
-    view.setUint16(4, PRESET_COMPARE_VERSION, true);
-    view.setUint16(6, 0, true);
-    view.setUint32(8, 500, true);
-    view.setUint32(12, 84, true);
-    view.setUint32(16, 999999, true);
-    expect(() => decodePresetComparisonBinary(badBuf)).toThrow();
-  });
-
-  it('routes preset comparison through direct WASM bindings and wraps errors cleanly', async () => {
-    const bindings = await bindingsPromise;
-    const base = BUILTIN_EXCITATION_PRESETS[0]!;
-    const req: PresetCompareRequest = {
-      boundary: base.boundary,
-      excitation: base.excitation,
-      stepHz: 500,
-      seed: 0,
-      presets: [
-        {
-          id: BUILTIN_VEHICLE_PRESETS[0]!.id,
-          label: BUILTIN_VEHICLE_PRESETS[0]!.name,
-          input: {
-            vehicle: BUILTIN_VEHICLE_PRESETS[0]!.vehicle,
-            setup: BUILTIN_VEHICLE_PRESETS[0]!.setup,
-            boundary: base.boundary,
-            excitation: base.excitation,
-          },
-        },
-      ],
-    };
-
-    const result = await runPresetComparison(req, {
-      preferBackend: 'wasm',
-      bindings,
-    });
-    expect(result.items).toHaveLength(1);
-    expect(result.items[0]!.sampleCount).toBeGreaterThan(10);
-
-    const failingBindings = new Proxy(bindings, {
-      get(target, prop, receiver) {
-        if (prop === 'run_preset_comparison') {
-          return () => {
-            throw { code: 'E_BAD_CONFIG', message: 'invalid preset payload', fatal: false };
-          };
-        }
-        const value = Reflect.get(target, prop, receiver);
-        return typeof value === 'function' ? value.bind(target) : value;
-      },
-    });
-    await expect(
-      runPresetComparison(req, { preferBackend: 'wasm', bindings: failingBindings }),
-    ).rejects.toMatchObject({
-      code: 'E_BAD_CONFIG',
-      message: 'invalid preset payload',
-    });
-  });
-
+describe('v0.11.0 M4: FPS cap pacing', () => {
   it('computes FPS cap intervals and gates rig frames while preserving forced renders', () => {
     expect(computeFpsCapIntervalMs('uncapped')).toBe(0);
     expect(computeFpsCapIntervalMs('vsync')).toBe(0);

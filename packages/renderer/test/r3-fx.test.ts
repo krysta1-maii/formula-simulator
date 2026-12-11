@@ -5,7 +5,6 @@ import {
   CORE_FRAME_WORD_COUNT,
   FRAME_EXTENSION_OFFSETS,
   FRAME_EXTENSION_WORD_COUNT,
-  LeaseGate,
   type TrackGeometrySnapshot,
 } from '@fs01/protocol';
 import { createDefaultTrackGeometrySnapshot } from '../src/suspension';
@@ -425,10 +424,9 @@ describe('R3-4 FX modules', () => {
     fxB.dispose();
   });
 
-  it('is strictly read-only on FrameViewLease (zero physics or replay buffer mutation)', () => {
+  it('is strictly read-only on FrameTelemetryInput (zero physics or replay buffer mutation)', () => {
     const config = makeDefaultConfig();
     const fx = createFxController(config.view);
-    const gate = new LeaseGate();
 
     const raw = makeFrameBuffers({
       frameSeq: 42,
@@ -446,21 +444,17 @@ describe('R3-4 FX modules', () => {
     const coreSnapshot = new Float64Array(raw.core);
     const extSnapshot = new Float64Array(raw.extension);
 
-    const lease = gate.acquire(
+    fx.update(
       {
-        transport: 'direct-wasm',
         frameSeq: 42,
         simTime: 1.25,
-        revisions: { geometryRevision: 1, setupRevision: 1 },
+        core: raw.core,
+        extension: raw.extension,
       },
-      raw.core,
-      raw.extension,
-      () => {},
+      0.016,
+      config,
+      makeDefaultAnchors(),
     );
-
-    fx.update(lease, 0.016, config, makeDefaultAnchors());
-    lease.release();
-    gate.dispose();
 
     expect(Array.from(raw.core)).toEqual(Array.from(coreSnapshot));
     expect(Array.from(raw.extension)).toEqual(Array.from(extSnapshot));

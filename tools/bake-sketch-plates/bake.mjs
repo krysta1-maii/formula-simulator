@@ -455,7 +455,6 @@ async function main() {
 
     server = await startStaticServer(tmpSiteDir, {
       cacheControl: 'no-store',
-      crossOriginIsolation: true,
     });
 
     session = await launchCdpSession({

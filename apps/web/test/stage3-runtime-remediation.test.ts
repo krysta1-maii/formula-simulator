@@ -19,19 +19,12 @@ import {
 } from '../src/app/composition/workstation';
 import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
-import { registerRuntimeDesktopHostBridge } from '../src/runtime/desktop-host-bridge';
 import {
   decodeEpisodeReplayWasm,
-  evaluateFeasibility,
+  evaluateFeasibilityWasm,
   exportEpisodeReplayWasm,
-  solveEpisodeBundleDesktop,
   solveEpisodeBundleWasm,
 } from '../src/runtime/episode-client';
-import {
-  cancelPresetComparisonDesktop,
-  runPresetComparisonDesktop,
-  runPresetComparisonWasm,
-} from '../src/runtime/preset-compare';
 import {
   formatWasmErrorMessage,
   toWasmProtocolException,
@@ -71,7 +64,6 @@ function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindin
       dynamicTests: [],
       evalDurationMs: 1,
     }),
-    run_preset_comparison: () => new Uint8Array(0),
     ...overrides,
   };
 }
@@ -122,9 +114,8 @@ function makeSelfTestReport(): SelfTestReport {
   };
 }
 
-describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12 & DH-P2-09)', () => {
+describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12)', () => {
   afterEach(() => {
-    registerRuntimeDesktopHostBridge(null);
     vi.restoreAllMocks();
     vi.unstubAllGlobals();
   });
@@ -150,9 +141,6 @@ describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12 & DH-P2-09)'
       },
       decode_replay_to_episode_bundle: () => {
         throw { code: 'E_REPLAY_INCOMPATIBLE', message: 'bad replay stream', fatal: false };
-      },
-      run_preset_comparison: () => {
-        throw { code: 'E_BAD_CONFIG', message: 'invalid comparison preset', fatal: false };
       },
     });
 
@@ -192,59 +180,10 @@ describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12 & DH-P2-09)'
       message: 'bad replay stream',
       fatal: false,
     });
-
-    await expect(runPresetComparisonWasm({
-      presets: [{ id: 'a', label: 'A', input }],
-    }, failingBindings)).rejects.toMatchObject({
-      code: 'E_BAD_CONFIG',
-      message: 'invalid comparison preset',
-      fatal: false,
-    });
-  });
-
-  it('forwards timeoutMs through RuntimeDesktopHostBridge.invoke for desktop calls', async () => {
-    const invocations: Array<{ cmd: string; options: unknown }> = [];
-    registerRuntimeDesktopHostBridge({
-      isDesktopHost: () => true,
-      invoke: async (cmd, _args, options) => {
-        invocations.push({ cmd, options });
-        throw new ProtocolException('E_CANCELLED', 'cancelled');
-      },
-    });
-
-    await expect(solveEpisodeBundleDesktop({
-      episodeEpoch: 1,
-      tracks: [{
-        id: 'main',
-        label: 'Main',
-        vehicle: createDefaultPhysicsInputV1().vehicle,
-        setup: createDefaultPhysicsInputV1().setup,
-      }],
-      boundary: createDefaultPhysicsInputV1().boundary,
-      excitation: null,
-      stepHz: 500,
-      seed: 0,
-    }, 2345)).rejects.toThrow();
-    await expect(runPresetComparisonDesktop({
-      presets: [{ id: 'a', label: 'A', input: makePhysicsInput() }],
-    }, 3456)).rejects.toThrow();
-
-    expect(invocations).toEqual([
-      { cmd: 'fs01_solve_episode_bundle', options: { timeoutMs: 2345 } },
-      { cmd: 'fs01_run_preset_comparison', options: { timeoutMs: 3456 } },
-    ]);
   });
 
   it('converges evaluateFeasibility on desktop hosts to in-process WASM without Tauri IPC or Worker spawn', async () => {
     const tauriInvocations: string[] = [];
-    registerRuntimeDesktopHostBridge({
-      isDesktopHost: () => true,
-      invoke: async (cmd) => {
-        tauriInvocations.push(cmd);
-        throw new Error(`Unexpected Tauri invoke ${cmd}`);
-      },
-    });
-
     const originalWorker = (globalThis as unknown as { Worker?: unknown }).Worker;
     const workerCtor = vi.fn(() => {
       throw new Error('Unexpected Worker spawn during desktop evaluateFeasibility');
@@ -252,32 +191,15 @@ describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12 & DH-P2-09)'
     (globalThis as unknown as { Worker?: unknown }).Worker = workerCtor;
 
     try {
-      let autoWasmAttempted = false;
-      try {
-        const autoReport = await evaluateFeasibility({
-          input: makePhysicsInput(),
-          parameterRanges: [],
-        });
-        expect(autoReport.feasible).toBe(true);
-        autoWasmAttempted = true;
-      } catch (error) {
-        expect(error).toBeInstanceOf(ProtocolException);
-        expect((error as ProtocolException).code).toBe('E_WASM_INIT');
-        autoWasmAttempted = true;
-      }
-      expect(autoWasmAttempted).toBe(true);
-      expect(tauriInvocations).toEqual([]);
-      expect(workerCtor).not.toHaveBeenCalled();
-
       const mockBindings = makeMockWasmBindings({
         evaluate_feasibility_and_slices: vi.fn(() => JSON.stringify(makeFeasibilityReport())),
       });
-      const directReport = await evaluateFeasibility(
+      const directReport = await evaluateFeasibilityWasm(
         {
           input: makePhysicsInput(),
           parameterRanges: [],
         },
-        { bindings: mockBindings },
+        mockBindings,
       );
       expect(directReport.feasible).toBe(true);
       expect(mockBindings.evaluate_feasibility_and_slices).toHaveBeenCalledTimes(1);
@@ -303,84 +225,6 @@ describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12 & DH-P2-09)'
         (globalThis as unknown as { Worker?: unknown }).Worker = originalWorker;
       }
     }
-  });
-
-  it('DH-P2-09 wires runId, sessionToken, and AbortSignal cancellation for desktop preset comparison', async () => {
-    const calls: Array<{ cmd: string; args: Record<string, unknown> | undefined }> = [];
-    let rejectRun!: (err: unknown) => void;
-    registerRuntimeDesktopHostBridge({
-      isDesktopHost: () => true,
-      getSessionToken: () => 'desktop-sess-42',
-      invoke: <T = unknown>(cmd: string, args?: Record<string, unknown>): Promise<T> => {
-        calls.push({ cmd, args });
-        if (cmd === 'fs01_run_preset_comparison') {
-          return new Promise<T>((_resolve, reject) => {
-            rejectRun = reject;
-          });
-        }
-        if (cmd === 'fs01_cancel_preset_comparison') {
-          rejectRun?.(new ProtocolException('E_CANCELLED', 'preset comparison cancelled'));
-          return Promise.resolve(true as unknown as T);
-        }
-        return Promise.resolve(null as unknown as T);
-      },
-    });
-
-    const preAborted = new AbortController();
-    preAborted.abort();
-    await expect(runPresetComparisonDesktop(
-      { presets: [{ id: 'a', label: 'A', input: makePhysicsInput() }] },
-      { runId: 'cmp-preaborted', signal: preAborted.signal },
-    )).rejects.toMatchObject({ code: 'E_CANCELLED' });
-    expect(calls).toHaveLength(0);
-
-    const controller = new AbortController();
-    const pending = runPresetComparisonDesktop(
-      { presets: [{ id: 'a', label: 'A', input: makePhysicsInput() }] },
-      { runId: 'cmp-mid-abort', signal: controller.signal },
-    );
-    controller.abort();
-    await expect(pending).rejects.toMatchObject({ code: 'E_CANCELLED' });
-    expect(calls).toHaveLength(2);
-    expect(calls[0]!.cmd).toBe('fs01_run_preset_comparison');
-    expect(calls[0]!.args).toMatchObject({
-      runId: 'cmp-mid-abort',
-      sessionToken: 'desktop-sess-42',
-    });
-    expect(calls[1]).toEqual({
-      cmd: 'fs01_cancel_preset_comparison',
-      args: {
-        runId: 'cmp-mid-abort',
-        sessionToken: 'desktop-sess-42',
-      },
-    });
-
-    const explicitCancelled = await cancelPresetComparisonDesktop('cmp-explicit');
-    expect(explicitCancelled).toBe(true);
-    expect(calls[2]).toEqual({
-      cmd: 'fs01_cancel_preset_comparison',
-      args: {
-        runId: 'cmp-explicit',
-        sessionToken: 'desktop-sess-42',
-      },
-    });
-    await expect(cancelPresetComparisonDesktop('   ')).rejects.toMatchObject({ code: 'E_BAD_MESSAGE' });
-
-    const timeoutPending = runPresetComparisonDesktop(
-      { presets: [{ id: 'a', label: 'A', input: makePhysicsInput() }] },
-      { runId: 'cmp-timeout', timeoutMs: 1200 },
-    );
-    rejectRun(new ProtocolException('E_INTERNAL', 'host invoke stalled', {
-      details: { timedOut: true, command: 'fs01_run_preset_comparison', timeoutMs: 1200 },
-    }));
-    await expect(timeoutPending).rejects.toMatchObject({ code: 'E_INTERNAL' });
-    expect(calls.at(-1)).toEqual({
-      cmd: 'fs01_cancel_preset_comparison',
-      args: {
-        runId: 'cmp-timeout',
-        sessionToken: 'desktop-sess-42',
-      },
-    });
   });
 
   it('WR-P2-08 & WR-P2-12 harden setRenderBackend unmount, canvas closure identity, dispose dedup, and runSelfTests locking', async () => {

@@ -25,10 +25,6 @@ impl DesktopError {
         Self::new("E_BAD_CONFIG", message)
     }
 
-    pub fn infeasible(message: impl Into<String>) -> Self {
-        Self::new("E_INFEASIBLE", message)
-    }
-
     pub fn sweep_invalid(message: impl Into<String>) -> Self {
         Self::new("E_SWEEP_INVALID", message)
     }
@@ -76,12 +72,6 @@ impl From<fs01_physics::wire::WireError> for DesktopError {
 
 impl From<fs01_physics::episode::EpisodeError> for DesktopError {
     fn from(err: fs01_physics::episode::EpisodeError) -> Self {
-        Self::new(err.code, err.message)
-    }
-}
-
-impl From<fs01_physics::preset_compare::PresetCompareError> for DesktopError {
-    fn from(err: fs01_physics::preset_compare::PresetCompareError) -> Self {
         Self::new(err.code, err.message)
     }
 }

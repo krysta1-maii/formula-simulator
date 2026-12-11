@@ -9,7 +9,6 @@ import {
   resolveSweepAxis,
   resolveSweepAxisValues,
   sweepAxisValues,
-  validateSweepCell,
   validateSweepResult,
 } from '../src';
 import { makeSweepResult } from './fixtures';
@@ -88,20 +87,14 @@ describe('sweep NaN validation at event and outbound result boundaries', () => {
     markNaNCell(result, 1, 2);
     markNaNCell(result, 2, 4);
     expect(validateSweepResult(result)).toBe(result);
-    expect(validateSweepCell({
-      runId: result.runId, cellIndex: 0, metrics: [Number.NaN, Number.NaN], status: 1,
-    })).toMatchObject({ status: 1 });
   });
 
-  it('accepts NaN for cancelled pending cells in events and results', () => {
+  it('accepts NaN for cancelled pending cells in results', () => {
     const result = makeSweepResult('cancelled');
     for (let index = 0; index < result.cellStatus.length; index += 1) {
       markNaNCell(result, index, 3);
     }
     expect(validateSweepResult(result)).toBe(result);
-    expect(validateSweepCell({
-      runId: result.runId, cellIndex: 255, metrics: [Number.NaN, Number.NaN], status: 3,
-    })).toMatchObject({ cellIndex: 255 });
   });
 
   it('rejects NaN in successful cells and Infinity even in failed cells', () => {
@@ -115,9 +108,6 @@ describe('sweep NaN validation at event and outbound result boundaries', () => {
     expect(() => validateSweepResult(badTrim)).toThrowError(
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
     );
-    expect(() => validateSweepCell({
-      runId: 'sweep-1', cellIndex: 0, metrics: [Number.NaN], status: 0,
-    })).toThrowError(expect.objectContaining({ code: 'E_BAD_MESSAGE' }));
     const infinity = makeSweepResult('failed');
     markNaNCell(infinity, 0, 2);
     infinity.metrics[0]!.values[0] = Number.POSITIVE_INFINITY;

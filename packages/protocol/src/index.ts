@@ -15,7 +15,5 @@ export * from './frame-interpolate';
 export * from './errors';
 export * from './messages';
 export * from './validation';
-export * from './frame-io';
-export * from './frame-view';
 export * from './telemetry-ring';
 export * from './replay-codec';

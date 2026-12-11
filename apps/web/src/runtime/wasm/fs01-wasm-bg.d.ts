@@ -27,5 +27,4 @@ declare module '*fs01_wasm_bg.js' {
     step_hz?: number | null,
     seed?: number | null,
   ): string;
-  export function run_preset_comparison(request_json: string): Uint8Array;
 }

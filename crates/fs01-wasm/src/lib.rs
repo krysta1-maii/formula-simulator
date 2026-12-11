@@ -8,8 +8,8 @@ mod telemetry;
 
 pub use episode::{
     cancel_episode_job, compute_input_hash, create_episode_job, decode_replay_to_episode_bundle,
-    evaluate_feasibility_and_slices, export_episode_replay, finish_episode_job,
-    run_preset_comparison, run_self_tests, step_episode_job_into, step_episode_job_with,
+    evaluate_feasibility_and_slices, export_episode_replay, finish_episode_job, run_self_tests,
+    step_episode_job_into, step_episode_job_with,
 };
 pub use error::{
     checked_opt_step_hz, checked_safe_u32, checked_safe_u64, ApiError, ApiResult, MAX_SAFE_INTEGER,

@@ -296,17 +296,6 @@ export interface EpisodeProgressChunk {
   telemetryBuffer?: ArrayBuffer | null;
 }
 
-export interface EpisodeSolveComplete {
-  episodeEpoch: number;
-  status: 'ready' | 'partial_diverged';
-  bundleBuffer: ArrayBuffer;
-  solveDurationMs?: number;
-}
-
-export interface EpisodeCancelRequest {
-  episodeEpoch: number;
-}
-
 export interface EpisodeCancelAck {
   episodeEpoch: number;
   cancelled: boolean;

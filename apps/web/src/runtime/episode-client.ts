@@ -33,58 +33,17 @@ import {
   type StepHz,
 } from '@fs01/protocol';
 import {
-  getRuntimeDesktopHostBridge,
-  isRuntimeDesktopHost,
-} from './desktop-host-bridge';
-import {
   formatWasmErrorMessage,
   getProductionBindings,
   parseWasmJson,
   type WasmBindings,
 } from './wasm/adapter';
 
-export type EpisodeSolveClientResult =
-  | {
-      episodeEpoch: number;
-      cancelled: true;
-    }
-  | {
-      episodeEpoch: number;
-      cancelled: false;
-      status: 'ready' | 'partial_diverged';
-      bundle: EpisodeBundleV2;
-      solveDurationMs?: number;
-    };
-
 export interface EpisodeDecodeReplayClientResult {
   episodeEpoch: number;
   status: 'ready' | 'partial_diverged';
   bundle: EpisodeBundleV2;
   solveDurationMs?: number;
-}
-
-export interface EpisodeSolveCallOptions {
-  readonly onProgress?: (chunk: EpisodeProgressChunk) => void;
-  readonly timeoutMs?: number;
-  readonly signal?: AbortSignal;
-}
-
-export interface SolveEpisodeBundleOptions {
-  readonly preferBackend?: 'auto' | 'tauri' | 'wasm';
-  readonly bindings?: WasmBindings;
-  readonly onProgress?: (chunk: EpisodeProgressChunk) => void;
-  readonly timeoutMs?: number;
-  readonly signal?: AbortSignal;
-}
-
-export interface EvaluateFeasibilityOptions {
-  readonly preferBackend?: 'auto' | 'wasm';
-  readonly bindings?: WasmBindings;
-}
-
-export interface ExportEpisodeReplayOptions {
-  readonly preferBackend?: 'auto' | 'wasm';
-  readonly bindings?: WasmBindings;
 }
 
 function toEpisodeProtocolException(
@@ -132,13 +91,6 @@ export async function evaluateFeasibilityWasm(
   }
 }
 
-export async function evaluateFeasibility(
-  request: FeasibilityEvalRequest,
-  options: EvaluateFeasibilityOptions = {},
-): Promise<FeasibilityReportV1> {
-  return evaluateFeasibilityWasm(request, options.bindings);
-}
-
 export async function runSelfTestsWasm(
   input: PhysicsInputV1,
   bindings?: WasmBindings,
@@ -158,42 +110,6 @@ export async function runSelfTestsWasm(
   } catch (error) {
     throw toEpisodeProtocolException(error, 'E_INTERNAL');
   }
-}
-
-export async function solveEpisodeBundleDesktop(
-  request: EpisodeSolveRequest,
-  timeoutMs?: number,
-): Promise<EpisodeBundleV2> {
-  const validated = validateEpisodeSolveRequest(request);
-  const bridge = getRuntimeDesktopHostBridge();
-  if (!bridge || !bridge.isDesktopHost()) {
-    throw new ProtocolException('E_UNSUPPORTED', 'Tauri desktop IPC is unavailable');
-  }
-  let raw: unknown;
-  const sessionToken = bridge.getSessionToken?.();
-  try {
-    raw = await bridge.invoke(
-      'fs01_solve_episode_bundle',
-      {
-        requestJson: JSON.stringify(validated),
-        ...(sessionToken ? { sessionToken } : {}),
-      },
-      timeoutMs !== undefined ? { timeoutMs } : undefined,
-    );
-  } catch (error) {
-    throw toEpisodeProtocolException(error, 'E_IO');
-  }
-  if (raw instanceof ArrayBuffer) {
-    return decodeEpisodeBundle(raw);
-  }
-  if (raw instanceof Uint8Array) {
-    const aligned = raw.byteOffset % 8 === 0 ? raw : raw.slice();
-    return decodeEpisodeBundle(aligned);
-  }
-  if (Array.isArray(raw)) {
-    return decodeEpisodeBundle(new Uint8Array(raw as number[]).buffer);
-  }
-  throw new ProtocolException('E_BAD_MESSAGE', 'Unexpected Tauri episode bundle response type');
 }
 
 export async function solveEpisodeBundleWasm(
@@ -287,53 +203,6 @@ export async function solveEpisodeBundleWasm(
   }
 }
 
-export async function solveEpisodeBundle(
-  request: EpisodeSolveRequest,
-  options: SolveEpisodeBundleOptions = {},
-): Promise<EpisodeSolveClientResult> {
-  const prefer = options.preferBackend ?? 'auto';
-  if (
-    prefer === 'tauri'
-    || (prefer === 'auto' && !options.bindings && isRuntimeDesktopHost())
-  ) {
-    const started = performance.now();
-    const bundle = await solveEpisodeBundleDesktop(request, options.timeoutMs);
-    const anyDiverged = bundle.tracks.some((t) => t.divergedAtSample !== null);
-    return {
-      episodeEpoch: bundle.episodeEpoch,
-      cancelled: false,
-      status: anyDiverged ? 'partial_diverged' : 'ready',
-      bundle,
-      solveDurationMs: Math.max(0, performance.now() - started),
-    };
-  }
-  const started = performance.now();
-  try {
-    const bundle = await solveEpisodeBundleWasm(
-      request,
-      options.bindings,
-      options.onProgress,
-      options.signal,
-    );
-    const anyDiverged = bundle.tracks.some((t) => t.divergedAtSample !== null);
-    return {
-      episodeEpoch: bundle.episodeEpoch,
-      cancelled: false,
-      status: anyDiverged ? 'partial_diverged' : 'ready',
-      bundle,
-      solveDurationMs: Math.max(0, performance.now() - started),
-    };
-  } catch (error) {
-    if (error instanceof ProtocolException && error.code === 'E_CANCELLED') {
-      return {
-        episodeEpoch: request.episodeEpoch,
-        cancelled: true,
-      };
-    }
-    throw error;
-  }
-}
-
 export async function decodeEpisodeReplayWasm(
   request: EpisodeDecodeReplayRequest,
   bindings?: WasmBindings,
@@ -416,11 +285,4 @@ export async function exportEpisodeReplayWasm(
     inputHash: header.inputHash,
     data,
   };
-}
-
-export async function exportEpisodeReplay(
-  request: EpisodeExportReplayRequest,
-  options: ExportEpisodeReplayOptions = {},
-): Promise<ReplayExportResult> {
-  return exportEpisodeReplayWasm(request, options.bindings);
 }

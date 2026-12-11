@@ -1,5 +1,4 @@
 import type {
-  BackendReady,
   ManeuverSummaryV1,
   ReplayExportResult,
   SelfTestReport,
@@ -13,7 +12,6 @@ import type { ReplayHeaderV2 } from '../src/episode-bundle';
 import { FS01_REPLAY_CONTRACT_ID } from '../src/episode-bundle';
 import type { FeasibilityReportV1 } from '../src/feasibility';
 import { TELEMETRY_SAMPLE_WORD_COUNT } from '../src/frame-layout';
-import { PROTOCOL_VERSION } from '../src/messages';
 import { createDefaultPhysicsInputV1, type PhysicsInputV1 } from '../src/schema';
 
 export const HASH_A = 'a'.repeat(64);
@@ -112,18 +110,6 @@ export function makeSummary(samples: number): ManeuverSummaryV1 {
     yawDelayMs: 32,
     steadyUndersteerDeg: 0.7,
     departure: createNoDepartureDiagnosis(),
-  };
-}
-
-export function makeReady(): BackendReady {
-  return {
-    protocolVersion: PROTOCOL_VERSION,
-    sessionId: 'session-1',
-    epoch: 1,
-    backend: 'direct-wasm',
-    capabilities: {
-      nativeSweep: false,
-    },
   };
 }
 

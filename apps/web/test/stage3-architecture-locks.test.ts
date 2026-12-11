@@ -1,6 +1,6 @@
 import { execFileSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync } from 'node:fs';
-import { dirname, join, relative, resolve, sep } from 'node:path';
+import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
@@ -704,7 +704,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(existsSync(join(REPO_ROOT, 'apps/web/src/ui/hooks/breakpoints.ts'))).toBe(false);
   });
 
-  it('Lock 6: forbids dead Tauri IPC commands and uncancellable HostTaskRegistry solvers (proven on 3ece231 mistakes)', () => {
+  it('Lock 6: forbids dead Tauri IPC commands via main.tsx reachable module graph and uncancellable HostTaskRegistry solvers', () => {
     const extractProductionBuildCommands = (buildRs: string): string[] => {
       const prodBlock = buildRs.match(
         /#\[cfg\(not\(feature\s*=\s*"desktop-smoke"\)\)\]\s*const\s+APP_COMMANDS:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
@@ -721,10 +721,101 @@ describe('Stage 3 permanent architecture regression locks', () => {
       return [...handlerBlock[1]!.matchAll(/\b(fs01_[a-z0-9_]+)\b/g)].map((m) => m[1]!);
     };
 
+    const resolveRelativeFrontendModule = (
+      fromRelFile: string,
+      specifier: string,
+      frontendFiles: ReadonlyMap<string, string>,
+    ): string | null => {
+      if (!specifier.startsWith('.')) return null;
+      const cleanSpec = specifier.split(/[?#]/)[0]!.replace(/\.(?:[cm]?jsx?)$/, '');
+      const joined = posix.normalize(posix.join(posix.dirname(fromRelFile), cleanSpec));
+      const candidates = [
+        joined,
+        `${joined}.ts`,
+        `${joined}.tsx`,
+        `${joined}/index.ts`,
+        `${joined}/index.tsx`,
+      ];
+      for (const candidate of candidates) {
+        if (frontendFiles.has(candidate)) return candidate;
+      }
+      return null;
+    };
+
+    const isValueImportClause = (clause: ts.ImportClause | undefined): boolean => {
+      if (!clause) return true;
+      if (clause.isTypeOnly) return false;
+      if (clause.name) return true;
+      const bindings = clause.namedBindings;
+      if (!bindings) return false;
+      if (ts.isNamespaceImport(bindings)) return true;
+      return bindings.elements.length === 0 || bindings.elements.some((el) => !el.isTypeOnly);
+    };
+
+    const isValueExportDeclaration = (decl: ts.ExportDeclaration): boolean => {
+      if (decl.isTypeOnly) return false;
+      if (!decl.exportClause) return true;
+      if (ts.isNamespaceExport(decl.exportClause)) return true;
+      return decl.exportClause.elements.length === 0 || decl.exportClause.elements.some((el) => !el.isTypeOnly);
+    };
+
+    const collectReachableFrontendModules = (
+      frontendFiles: ReadonlyMap<string, string>,
+      entryRelPath = 'apps/web/src/main.tsx',
+    ): Set<string> => {
+      const reachable = new Set<string>();
+      if (!frontendFiles.has(entryRelPath)) return reachable;
+      const queue: string[] = [entryRelPath];
+      while (queue.length > 0) {
+        const current = queue.shift()!;
+        if (reachable.has(current) || current.endsWith('/smoke-driver.ts')) continue;
+        const sourceText = frontendFiles.get(current);
+        if (sourceText === undefined) continue;
+        reachable.add(current);
+        const sf = ts.createSourceFile(
+          current,
+          sourceText,
+          ts.ScriptTarget.ESNext,
+          true,
+          current.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+        );
+        const enqueueSpecifier = (specNode: ts.Expression | undefined): void => {
+          if (!specNode || !ts.isStringLiteralLike(specNode)) return;
+          const resolved = resolveRelativeFrontendModule(current, specNode.text, frontendFiles);
+          if (resolved && !reachable.has(resolved) && !resolved.endsWith('/smoke-driver.ts')) {
+            queue.push(resolved);
+          }
+        };
+        const visitImports = (node: ts.Node): void => {
+          if (ts.isImportDeclaration(node)) {
+            if (isValueImportClause(node.importClause)) {
+              enqueueSpecifier(node.moduleSpecifier);
+            }
+          } else if (ts.isExportDeclaration(node)) {
+            if (node.moduleSpecifier && isValueExportDeclaration(node)) {
+              enqueueSpecifier(node.moduleSpecifier);
+            }
+          } else if (
+            ts.isImportEqualsDeclaration(node)
+            && !node.isTypeOnly
+            && ts.isExternalModuleReference(node.moduleReference)
+          ) {
+            enqueueSpecifier(node.moduleReference.expression);
+          } else if (ts.isCallExpression(node) && node.expression.kind === ts.SyntaxKind.ImportKeyword) {
+            enqueueSpecifier(node.arguments[0]);
+          }
+          ts.forEachChild(node, visitImports);
+        };
+        visitImports(sf);
+      }
+      return reachable;
+    };
+
     const auditTauriIpcCommandCoverage = (
       buildRs: string,
       libRs: string,
       frontendFiles: ReadonlyMap<string, string>,
+      entryRelPath = 'apps/web/src/main.tsx',
     ): string[] => {
       const errors: string[] = [];
       const buildCmds = extractProductionBuildCommands(buildRs);
@@ -741,12 +832,18 @@ describe('Stage 3 permanent architecture regression locks', () => {
         );
       }
 
+      const reachableModules = collectReachableFrontendModules(frontendFiles, entryRelPath);
+      if (reachableModules.size === 0) {
+        errors.push(`Entry module "${entryRelPath}" is missing or has an empty reachable module graph`);
+        return errors;
+      }
+
       const invokedCommands = new Set<string>();
       const cancelWrapperFunctions = new Map<string, string>();
       const allCallIdentifierNames = new Set<string>();
 
-      for (const [relFile, sourceText] of frontendFiles.entries()) {
-        if (relFile.endsWith('/smoke-driver.ts')) continue;
+      for (const relFile of reachableModules) {
+        const sourceText = frontendFiles.get(relFile)!;
         const sf = ts.createSourceFile(
           relFile,
           sourceText,
@@ -807,14 +904,14 @@ describe('Stage 3 permanent architecture regression locks', () => {
       for (const cmd of buildCmds) {
         if (!invokedCommands.has(cmd)) {
           errors.push(
-            `Dead Tauri IPC command "${cmd}": wire a live tauriInvoke/bridge.invoke('${cmd}', ...) caller in apps/web/src/platform/desktop or apps/web/src/runtime, or remove "${cmd}" from apps/desktop/src-tauri/build.rs and src/lib.rs`,
+            `Dead or unreachable Tauri IPC command "${cmd}": wire a caller transitively reachable from ${entryRelPath}, or remove "${cmd}" from apps/desktop/src-tauri/build.rs and src/lib.rs`,
           );
           continue;
         }
         const wrapperName = cancelWrapperFunctions.get(cmd);
         if (wrapperName && !allCallIdentifierNames.has(wrapperName)) {
           errors.push(
-            `Unwired cancel wrapper "${wrapperName}" for "${cmd}": call ${wrapperName}(...) from active frontend cancellation/abort paths instead of leaving an unused export`,
+            `Unwired cancel wrapper "${wrapperName}" for "${cmd}": call ${wrapperName}(...) from active frontend cancellation/abort paths reachable from ${entryRelPath}`,
           );
         }
       }
@@ -863,13 +960,37 @@ describe('Stage 3 permanent architecture regression locks', () => {
     }
     expect(auditTauriIpcCommandCoverage(buildRs, libRs, frontendMap)).toEqual([]);
 
-    const hostPaths = [
-      'apps/desktop/src-tauri/src/episode_host.rs',
-      'apps/desktop/src-tauri/src/preset_compare_host.rs',
-      'apps/desktop/src-tauri/src/sweep_host.rs',
-    ];
-    const hostMap = new Map<string, string>(hostPaths.map((p) => [p, readRepoText(p)]));
+    const hostMap = new Map<string, string>();
+    for (const entry of readdirSync(join(REPO_ROOT, 'apps/desktop/src-tauri/src'), { withFileTypes: true })) {
+      if (entry.isFile() && entry.name.endsWith('.rs') && entry.name !== 'host_task_registry.rs') {
+        const rel = `apps/desktop/src-tauri/src/${entry.name}`;
+        hostMap.set(rel, readRepoText(rel));
+      }
+    }
     expect(auditDesktopHostCancellationWiring(hostMap)).toEqual([]);
+
+    const deadUnmountedBuildRs = buildRs.replace(
+      '"fs01_host_info",',
+      '"fs01_host_info",\n    "fs01_dead_unmounted_cmd",',
+    );
+    const deadUnmountedLibRs = libRs.replace(
+      'fs01_host_info,',
+      'fs01_host_info,\n        fs01_dead_unmounted_cmd,',
+    );
+    const deadUnmountedFrontendMap = new Map(frontendMap);
+    deadUnmountedFrontendMap.set(
+      'apps/web/src/runtime/unmounted-dead-ipc.ts',
+      `import { tauriInvoke } from '../platform/desktop/tauri-ipc';
+       export async function callDeadUnmountedCmd() {
+         return tauriInvoke('fs01_dead_unmounted_cmd', {});
+       }`,
+    );
+    const unmountedIpcErrors = auditTauriIpcCommandCoverage(
+      deadUnmountedBuildRs,
+      deadUnmountedLibRs,
+      deadUnmountedFrontendMap,
+    );
+    expect(unmountedIpcErrors.some((e) => e.includes('fs01_dead_unmounted_cmd'))).toBe(true);
 
     const readGitHistoricalOrFallback = (revPath: string, fallback: string): string => {
       try {
@@ -882,17 +1003,6 @@ describe('Stage 3 permanent architecture regression locks', () => {
         return fallback;
       }
     };
-
-    const historicalPresetCompareTs = readGitHistoricalOrFallback(
-      '3ece231:apps/web/src/runtime/preset-compare.ts',
-      `export async function runPresetComparisonDesktop(req: unknown, bridge: { invoke: (c: string, a: unknown) => Promise<unknown> }) {
-        return bridge.invoke('fs01_run_preset_comparison', { requestJson: JSON.stringify(req) });
-      }`,
-    );
-    const regressedFrontendMap = new Map(frontendMap);
-    regressedFrontendMap.set('apps/web/src/runtime/preset-compare.ts', historicalPresetCompareTs);
-    const ipcRegressionErrors = auditTauriIpcCommandCoverage(buildRs, libRs, regressedFrontendMap);
-    expect(ipcRegressionErrors.some((e) => e.includes('fs01_cancel_preset_comparison'))).toBe(true);
 
     const historicalPresetCompareHostRs = readGitHistoricalOrFallback(
       '3ece231:apps/desktop/src-tauri/src/preset_compare_host.rs',
@@ -1117,41 +1227,183 @@ describe('Stage 3 permanent architecture regression locks', () => {
     ).toBe(true);
   });
 
-  it('Lock 9: enforces single-host dual-core invariants (zero business Worker/SAB/SW, retired paths, 11-export slim WASM, deb+nsis targets & KTX2Loader blob worker CSP)', () => {
+  it('Lock 9: enforces single-host dual-core invariants (AST Worker/SharedWorker/?worker/SAB/COOP-COEP/.webmanifest bans, retired paths, single-source slim WASM exports, deb+nsis & KTX2Loader CSP)', () => {
     const walkSourceFiles = (dir: string, out: string[] = []): string[] => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
         const full = join(dir, entry.name);
         if (entry.isDirectory()) {
           walkSourceFiles(full, out);
-        } else if (/\.(?:tsx?|[cm]?js)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
+        } else if (/\.(?:[cm]?tsx?|[cm]?jsx?|html)$/.test(entry.name) && !entry.name.endsWith('.d.ts')) {
           out.push(full);
         }
       }
       return out.sort();
     };
 
+    const unwrapAstExpression = (expr: ts.Expression): ts.Expression => {
+      let cur = expr;
+      while (
+        ts.isParenthesizedExpression(cur)
+        || ts.isAsExpression(cur)
+        || ts.isNonNullExpression(cur)
+        || ts.isTypeAssertionExpression(cur)
+      ) {
+        cur = cur.expression;
+      }
+      return cur;
+    };
+
+    const extractMemberName = (expr: ts.Expression): string | null => {
+      const target = unwrapAstExpression(expr);
+      if (ts.isIdentifier(target)) return target.text;
+      if (ts.isPropertyAccessExpression(target)) return target.name.text;
+      if (
+        ts.isElementAccessExpression(target)
+        && target.argumentExpression
+        && ts.isStringLiteralLike(target.argumentExpression)
+      ) {
+        return target.argumentExpression.text;
+      }
+      return null;
+    };
+
     const auditSingleHostSourceSurface = (files: ReadonlyMap<string, string>): string[] => {
       const errors: string[] = [];
+      const pushUnique = (msg: string): void => {
+        if (!errors.includes(msg)) errors.push(msg);
+      };
+
       for (const [relPath, text] of files.entries()) {
-        if (relPath !== 'packages/renderer/src/assets.ts' && /\bnew\s+Worker\s*\(/.test(text)) {
-          errors.push(`${relPath}: forbids new Worker(...) outside packages/renderer/src/assets.ts`);
+        if (/\.webmanifest\b/i.test(text)) {
+          pushUnique(`${relPath}: forbids .webmanifest references`);
         }
-        if (/\bSharedArrayBuffer\b/.test(text)) {
-          errors.push(`${relPath}: forbids SharedArrayBuffer`);
-        }
-        if (/\bnavigator\.serviceWorker\s*\.\s*register\b/.test(text)) {
-          errors.push(`${relPath}: forbids navigator.serviceWorker.register(...)`);
-        } else if (relPath === 'apps/web/src/platform/desktop/smoke-driver.ts') {
-          const withoutReadonlyRegistrations = text.replace(
-            /\bnavigator\.serviceWorker\s*\.\s*getRegistrations\s*\(\s*\)/g,
-            '',
-          );
-          if (/\bnavigator\.serviceWorker\b/.test(withoutReadonlyRegistrations)) {
-            errors.push(`${relPath}: only read-only navigator.serviceWorker.getRegistrations() is exempted`);
+        if (relPath.endsWith('.html')) {
+          if (/\bcross-origin-(?:opener|embedder)-policy\b/i.test(text)) {
+            pushUnique(`${relPath}: forbids COOP/COEP headers in HTML`);
           }
-        } else if (/\bnavigator\.serviceWorker\b/.test(text)) {
-          errors.push(`${relPath}: forbids navigator.serviceWorker`);
+          if (/\bnavigator\.serviceWorker\b/.test(text)) {
+            pushUnique(`${relPath}: forbids navigator.serviceWorker in HTML`);
+          }
+          continue;
         }
+
+        const scriptKind = relPath.endsWith('.tsx')
+          ? ts.ScriptKind.TSX
+          : relPath.endsWith('.jsx')
+            ? ts.ScriptKind.JSX
+            : /\.[cm]?ts$/.test(relPath)
+              ? ts.ScriptKind.TS
+              : ts.ScriptKind.JS;
+        const sf = ts.createSourceFile(relPath, text, ts.ScriptTarget.ESNext, true, scriptKind);
+
+        const checkModuleSpecifier = (specNode: ts.Expression | undefined): void => {
+          if (specNode && ts.isStringLiteralLike(specNode) && /\?(?:shared)?worker\b/i.test(specNode.text)) {
+            pushUnique(`${relPath}: forbids Vite ?worker/?sharedworker import "${specNode.text}"`);
+          }
+        };
+
+        const visit = (node: ts.Node): void => {
+          if (ts.isNewExpression(node)) {
+            const ctorName = extractMemberName(node.expression);
+            if (ctorName === 'Worker' || ctorName === 'SharedWorker') {
+              pushUnique(`${relPath}: forbids new ${ctorName}(...)`);
+            }
+          }
+
+          if (ts.isImportDeclaration(node)) {
+            checkModuleSpecifier(node.moduleSpecifier);
+          } else if (ts.isExportDeclaration(node)) {
+            checkModuleSpecifier(node.moduleSpecifier);
+          } else if (
+            ts.isImportEqualsDeclaration(node)
+            && ts.isExternalModuleReference(node.moduleReference)
+          ) {
+            checkModuleSpecifier(node.moduleReference.expression);
+          } else if (ts.isCallExpression(node)) {
+            if (
+              node.expression.kind === ts.SyntaxKind.ImportKeyword
+              || (ts.isIdentifier(node.expression) && node.expression.text === 'require')
+            ) {
+              checkModuleSpecifier(node.arguments[0]);
+            }
+            const calleeMember = extractMemberName(node.expression);
+            if (
+              (calleeMember === 'setHeader' || calleeMember === 'appendHeader')
+              && node.arguments.length >= 1
+              && ts.isStringLiteralLike(node.arguments[0]!)
+              && /^(?:cross-origin-opener-policy|cross-origin-embedder-policy)$/i.test(node.arguments[0]!.text)
+            ) {
+              pushUnique(`${relPath}: forbids setting COOP/COEP header "${node.arguments[0]!.text}"`);
+            }
+          }
+
+          if (ts.isIdentifier(node)) {
+            if (node.text === 'SharedArrayBuffer') {
+              pushUnique(`${relPath}: forbids SharedArrayBuffer`);
+            } else if (node.text === 'ISOLATION_HEADERS' || node.text === 'crossOriginIsolation') {
+              pushUnique(`${relPath}: forbids COOP/COEP isolation symbol "${node.text}"`);
+            }
+          }
+
+          if (ts.isPropertyAssignment(node) || ts.isShorthandPropertyAssignment(node)) {
+            const keyText = ts.isIdentifier(node.name) || ts.isStringLiteralLike(node.name)
+              ? node.name.text
+              : null;
+            if (
+              keyText
+              && /^(?:cross-origin-opener-policy|cross-origin-embedder-policy)$/i.test(keyText)
+            ) {
+              pushUnique(`${relPath}: forbids COOP/COEP header property "${keyText}"`);
+            }
+          }
+
+          if (
+            ts.isElementAccessExpression(node)
+            && node.argumentExpression
+            && ts.isStringLiteralLike(node.argumentExpression)
+            && node.argumentExpression.text === 'SharedArrayBuffer'
+          ) {
+            pushUnique(`${relPath}: forbids SharedArrayBuffer`);
+          }
+
+          const isServiceWorkerProp =
+            (ts.isPropertyAccessExpression(node) && node.name.text === 'serviceWorker')
+            || (
+              ts.isElementAccessExpression(node)
+              && node.argumentExpression !== undefined
+              && ts.isStringLiteralLike(node.argumentExpression)
+              && node.argumentExpression.text === 'serviceWorker'
+            );
+          if (isServiceWorkerProp) {
+            const parent = node.parent;
+            const parentProp =
+              parent && ts.isPropertyAccessExpression(parent) && parent.expression === node
+                ? parent.name.text
+                : parent
+                  && ts.isElementAccessExpression(parent)
+                  && parent.expression === node
+                  && parent.argumentExpression
+                  && ts.isStringLiteralLike(parent.argumentExpression)
+                  ? parent.argumentExpression.text
+                  : null;
+            if (parentProp === 'register') {
+              pushUnique(`${relPath}: forbids navigator.serviceWorker.register(...)`);
+            } else if (
+              relPath === 'apps/web/src/platform/desktop/smoke-driver.ts'
+              && parentProp === 'getRegistrations'
+              && parent.parent
+              && ts.isCallExpression(parent.parent)
+              && parent.parent.expression === parent
+            ) {
+            } else {
+              pushUnique(`${relPath}: forbids navigator.serviceWorker`);
+            }
+          }
+
+          ts.forEachChild(node, visit);
+        };
+
+        visit(sf);
       }
       return errors;
     };
@@ -1164,6 +1416,12 @@ describe('Stage 3 permanent architecture regression locks', () => {
       'apps/web/src/runtime/workers/physics.worker.ts',
       'apps/web/src/runtime/sweep-worker-pool.ts',
       'packages/protocol/src/shared.ts',
+      'packages/protocol/src/frame-view.ts',
+      'packages/protocol/src/frame-io.ts',
+      'apps/web/src/runtime/preset-compare.ts',
+      'apps/desktop/src-tauri/src/preset_compare_host.rs',
+      'apps/web/src/runtime/desktop-host-bridge.ts',
+      'apps/web/src/runtime/wasm/replay-codec.ts',
     ] as const;
 
     const auditRetiredPaths = (
@@ -1172,23 +1430,10 @@ describe('Stage 3 permanent architecture regression locks', () => {
     ): string[] =>
       retiredPaths
         .filter((relPath) => pathExists(relPath))
-        .map((relPath) => `${relPath}: retired PWA/Worker/sweep path must not exist`);
+        .map((relPath) => `${relPath}: retired path must not exist`);
 
-    const EXPECTED_SLIM_WASM_EXPORTS = [
-      'init',
-      'evaluate_feasibility_and_slices',
-      'compute_input_hash',
-      'create_episode_job',
-      'step_episode_job',
-      'finish_episode_job',
-      'cancel_episode_job',
-      'export_episode_replay',
-      'decode_replay_to_episode_bundle',
-      'run_self_tests',
+    const RETIRED_WASM_EXPORTS = [
       'run_preset_comparison',
-    ] as const;
-
-    const RETIRED_WASM_SWEEP_EXPORTS = [
       'run_sweep',
       'sweep_template',
       'prepare_sweep_grid',
@@ -1221,35 +1466,93 @@ describe('Stage 3 permanent architecture regression locks', () => {
       return found;
     };
 
-    const auditSlimWasmExportsContract = (verifyExportsMjs: string): string[] => {
+    const extractRustWasmBindgenExports = (bindingsRsText: string): string[] =>
+      [...bindingsRsText.matchAll(/#\[wasm_bindgen\(\s*js_name\s*=\s*([a-zA-Z0-9_]+)\s*\)\]/g)].map(
+        (m) => m[1]!,
+      );
+
+    const extractWasmBindingsInterfaceMethods = (adapterTsText: string): string[] => {
+      const sf = ts.createSourceFile('adapter.ts', adapterTsText, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
+      const methods: string[] = [];
+      for (const stmt of sf.statements) {
+        if (ts.isInterfaceDeclaration(stmt) && stmt.name.text === 'WasmBindings') {
+          for (const member of stmt.members) {
+            if (ts.isMethodSignature(member) && ts.isIdentifier(member.name)) {
+              methods.push(member.name.text);
+            }
+          }
+        }
+      }
+      return methods;
+    };
+
+    const extractBgDtsExportedFunctions = (bgDtsText: string): string[] => {
+      const sf = ts.createSourceFile('fs01-wasm-bg.d.ts', bgDtsText, ts.ScriptTarget.ESNext, true, ts.ScriptKind.TS);
+      const fns: string[] = [];
+      const visit = (node: ts.Node): void => {
+        if (ts.isFunctionDeclaration(node) && node.name && node.name.text !== '__wbg_set_wasm') {
+          fns.push(node.name.text);
+        }
+        ts.forEachChild(node, visit);
+      };
+      visit(sf);
+      return fns;
+    };
+
+    const auditSlimWasmExportsContract = (
+      verifyExportsMjs: string,
+      bindingsRsText: string,
+      adapterTsText: string,
+      bgDtsText: string,
+    ): string[] => {
       const errors: string[] = [];
       const required = extractStringArrayConst(verifyExportsMjs, 'required');
       const forbidden = extractStringArrayConst(verifyExportsMjs, 'forbidden');
-      if (!required) {
+      if (!required || required.length === 0) {
         errors.push('crates/fs01-wasm/verify-exports.mjs: missing required export array');
-      } else {
-        const uniqueRequired = [...new Set(required)];
-        const sortedActual = [...uniqueRequired].sort();
-        const sortedExpected = [...EXPECTED_SLIM_WASM_EXPORTS].sort();
-        if (
-          required.length !== EXPECTED_SLIM_WASM_EXPORTS.length
-          || JSON.stringify(sortedActual) !== JSON.stringify(sortedExpected)
-        ) {
-          errors.push(
-            `crates/fs01-wasm/verify-exports.mjs: required exports [${required.join(', ')}] must strictly equal the 11 slim-core exports`,
-          );
-        }
+        return errors;
       }
-      if (!forbidden) {
+      if (!forbidden || forbidden.length === 0) {
         errors.push('crates/fs01-wasm/verify-exports.mjs: missing forbidden export array');
-      } else {
-        const forbiddenSet = new Set(forbidden);
-        const missingRetired = RETIRED_WASM_SWEEP_EXPORTS.filter((name) => !forbiddenSet.has(name));
-        if (missingRetired.length > 0) {
-          errors.push(
-            `crates/fs01-wasm/verify-exports.mjs: forbidden array missing retired sweep exports [${missingRetired.join(', ')}]`,
-          );
-        }
+        return errors;
+      }
+
+      const uniqueRequired = [...new Set(required)];
+      if (uniqueRequired.length !== required.length) {
+        errors.push('crates/fs01-wasm/verify-exports.mjs: duplicate entries in required export array');
+      }
+      const forbiddenSet = new Set(forbidden);
+      const overlap = uniqueRequired.filter((name) => forbiddenSet.has(name));
+      if (overlap.length > 0) {
+        errors.push(
+          `crates/fs01-wasm/verify-exports.mjs: exports present in both required and forbidden [${overlap.join(', ')}]`,
+        );
+      }
+      const missingRetired = RETIRED_WASM_EXPORTS.filter((name) => !forbiddenSet.has(name));
+      if (missingRetired.length > 0) {
+        errors.push(
+          `crates/fs01-wasm/verify-exports.mjs: forbidden array missing retired exports [${missingRetired.join(', ')}]`,
+        );
+      }
+
+      const sortedManifest = [...uniqueRequired].sort();
+      const rustExports = [...extractRustWasmBindgenExports(bindingsRsText)].sort();
+      if (JSON.stringify(rustExports) !== JSON.stringify(sortedManifest)) {
+        errors.push(
+          `crates/fs01-wasm/src/bindings.rs #[wasm_bindgen] exports [${rustExports.join(', ')}] drifted from verify-exports.mjs [${sortedManifest.join(', ')}]`,
+        );
+      }
+      const adapterMethods = [...extractWasmBindingsInterfaceMethods(adapterTsText)].sort();
+      if (JSON.stringify(adapterMethods) !== JSON.stringify(sortedManifest)) {
+        errors.push(
+          `apps/web/src/runtime/wasm/adapter.ts WasmBindings methods [${adapterMethods.join(', ')}] drifted from verify-exports.mjs [${sortedManifest.join(', ')}]`,
+        );
+      }
+      const bgDtsFns = [...extractBgDtsExportedFunctions(bgDtsText)].sort();
+      if (JSON.stringify(bgDtsFns) !== JSON.stringify(sortedManifest)) {
+        errors.push(
+          `apps/web/src/runtime/wasm/fs01-wasm-bg.d.ts functions [${bgDtsFns.join(', ')}] drifted from verify-exports.mjs [${sortedManifest.join(', ')}]`,
+        );
       }
       return errors;
     };
@@ -1290,6 +1593,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
       'packages/protocol/src',
       'packages/oscilloscope/src',
       'packages/renderer/src',
+      'tools',
     ];
     const sourceMap = new Map<string, string>();
     for (const rootRel of scannedRoots) {
@@ -1298,61 +1602,112 @@ describe('Stage 3 permanent architecture regression locks', () => {
         sourceMap.set(rel, readFileSync(absPath, 'utf8'));
       }
     }
+    for (const singleRel of ['apps/web/index.html', 'apps/web/vite.config.ts']) {
+      sourceMap.set(singleRel, readRepoText(singleRel));
+    }
     expect(sourceMap.size).toBeGreaterThan(0);
     expect(auditSingleHostSourceSurface(sourceMap)).toEqual([]);
     expect(auditRetiredPaths(RETIRED_PATHS, (rel) => existsSync(join(REPO_ROOT, rel)))).toEqual([]);
 
     const verifyExportsMjs = readRepoText('crates/fs01-wasm/verify-exports.mjs');
-    expect(auditSlimWasmExportsContract(verifyExportsMjs)).toEqual([]);
+    const bindingsRs = readRepoText('crates/fs01-wasm/src/bindings.rs');
+    const adapterTs = readRepoText('apps/web/src/runtime/wasm/adapter.ts');
+    const bgDts = readRepoText('apps/web/src/runtime/wasm/fs01-wasm-bg.d.ts');
+    expect(auditSlimWasmExportsContract(verifyExportsMjs, bindingsRs, adapterTs, bgDts)).toEqual([]);
 
     const tauriConfJson = readRepoText('apps/desktop/src-tauri/tauri.conf.json');
     expect(auditTauriDesktopConfig(tauriConfJson)).toEqual([]);
 
-    const workerRegressed = new Map(sourceMap);
-    workerRegressed.set(
-      'apps/web/src/runtime/episode-client.ts',
-      `${sourceMap.get('apps/web/src/runtime/episode-client.ts') ?? ''}\nconst leaked = new Worker(new URL('./physics.worker.ts', import.meta.url));`,
-    );
+    const workerRegressed = new Map([
+      [
+        'apps/web/src/runtime/episode-client.ts',
+        `${sourceMap.get('apps/web/src/runtime/episode-client.ts') ?? ''}\nconst leaked = new Worker(new URL('./physics.worker.ts', import.meta.url));`,
+      ],
+    ]);
     expect(
       auditSingleHostSourceSurface(workerRegressed).some(
         (e) => e.includes('apps/web/src/runtime/episode-client.ts') && e.includes('new Worker'),
       ),
     ).toBe(true);
 
-    const ktx2AssetsExempt = new Map(sourceMap);
-    ktx2AssetsExempt.set(
-      'packages/renderer/src/assets.ts',
-      `${sourceMap.get('packages/renderer/src/assets.ts') ?? ''}\nconst ktx2BlobWorker = new Worker(blobUrl);`,
-    );
-    expect(auditSingleHostSourceSurface(ktx2AssetsExempt)).toEqual([]);
+    const ktx2AssetsNoLongerExempt = new Map([
+      [
+        'packages/renderer/src/assets.ts',
+        `${sourceMap.get('packages/renderer/src/assets.ts') ?? ''}\nconst rogueWorker = new globalThis.SharedWorker(blobUrl);`,
+      ],
+    ]);
+    expect(
+      auditSingleHostSourceSurface(ktx2AssetsNoLongerExempt).some(
+        (e) => e.includes('packages/renderer/src/assets.ts') && e.includes('new SharedWorker'),
+      ),
+    ).toBe(true);
 
-    const sabRegressed = new Map(sourceMap);
-    sabRegressed.set(
-      'packages/protocol/src/index.ts',
-      `${sourceMap.get('packages/protocol/src/index.ts') ?? ''}\nexport const leakedSab = new SharedArrayBuffer(64);`,
-    );
+    const viteWorkerQueryRegressed = new Map([
+      [
+        'apps/web/src/main.tsx',
+        `import RogueWorker from './rogue.ts?worker';\n${sourceMap.get('apps/web/src/main.tsx') ?? ''}`,
+      ],
+    ]);
+    expect(
+      auditSingleHostSourceSurface(viteWorkerQueryRegressed).some(
+        (e) => e.includes('apps/web/src/main.tsx') && e.includes('?worker'),
+      ),
+    ).toBe(true);
+
+    const viteCoopRegressed = new Map([
+      [
+        'apps/web/vite.config.ts',
+        `${sourceMap.get('apps/web/vite.config.ts') ?? ''}\nexport const leak = { 'Cross-Origin-Opener-Policy': 'same-origin' };`,
+      ],
+    ]);
+    expect(
+      auditSingleHostSourceSurface(viteCoopRegressed).some(
+        (e) => e.includes('apps/web/vite.config.ts') && e.includes('Cross-Origin-Opener-Policy'),
+      ),
+    ).toBe(true);
+
+    const htmlWebmanifestRegressed = new Map([
+      [
+        'apps/web/index.html',
+        `${sourceMap.get('apps/web/index.html') ?? ''}\n<link rel="manifest" href="/manifest.webmanifest" />`,
+      ],
+    ]);
+    expect(
+      auditSingleHostSourceSurface(htmlWebmanifestRegressed).some(
+        (e) => e.includes('apps/web/index.html') && e.includes('.webmanifest'),
+      ),
+    ).toBe(true);
+
+    const sabRegressed = new Map([
+      [
+        'packages/protocol/src/index.ts',
+        `${sourceMap.get('packages/protocol/src/index.ts') ?? ''}\nexport const leakedSab = new SharedArrayBuffer(64);`,
+      ],
+    ]);
     expect(
       auditSingleHostSourceSurface(sabRegressed).some(
         (e) => e.includes('packages/protocol/src/index.ts') && e.includes('SharedArrayBuffer'),
       ),
     ).toBe(true);
 
-    const swRegisterInApp = new Map(sourceMap);
-    swRegisterInApp.set(
-      'apps/web/src/main.tsx',
-      `${sourceMap.get('apps/web/src/main.tsx') ?? ''}\nvoid navigator.serviceWorker.register('/sw.js');`,
-    );
+    const swRegisterInApp = new Map([
+      [
+        'apps/web/src/main.tsx',
+        `${sourceMap.get('apps/web/src/main.tsx') ?? ''}\nvoid navigator.serviceWorker.register('/sw.js');`,
+      ],
+    ]);
     expect(
       auditSingleHostSourceSurface(swRegisterInApp).some(
         (e) => e.includes('apps/web/src/main.tsx') && e.includes('navigator.serviceWorker.register'),
       ),
     ).toBe(true);
 
-    const swRegisterInSmokeDriver = new Map(sourceMap);
-    swRegisterInSmokeDriver.set(
-      'apps/web/src/platform/desktop/smoke-driver.ts',
-      `${sourceMap.get('apps/web/src/platform/desktop/smoke-driver.ts') ?? ''}\nvoid navigator.serviceWorker.register('/sw.js');`,
-    );
+    const swRegisterInSmokeDriver = new Map([
+      [
+        'apps/web/src/platform/desktop/smoke-driver.ts',
+        `${sourceMap.get('apps/web/src/platform/desktop/smoke-driver.ts') ?? ''}\nvoid navigator.serviceWorker.register('/sw.js');`,
+      ],
+    ]);
     expect(
       auditSingleHostSourceSurface(swRegisterInSmokeDriver).some(
         (e) => e.includes('smoke-driver.ts') && e.includes('navigator.serviceWorker.register'),
@@ -1365,17 +1720,21 @@ describe('Stage 3 permanent architecture regression locks', () => {
       ),
     ).toBe(true);
 
-    const wasmSweepRequiredRegressed = verifyExportsMjs.replace(
-      "'run_preset_comparison',",
-      "'run_preset_comparison',\n  'wasm_run_sweep',",
+    const wasmAdapterDriftRegressed = `${adapterTs}\nexport interface Extra { noop(): void }`.replace(
+      'run_self_tests(inputJson: string, stepHz?: number | null, seed?: number | null): string;',
+      'run_self_tests(inputJson: string, stepHz?: number | null, seed?: number | null): string;\n  rogue_export(): void;',
     );
     expect(
-      auditSlimWasmExportsContract(wasmSweepRequiredRegressed).some((e) => e.includes('wasm_run_sweep')),
+      auditSlimWasmExportsContract(verifyExportsMjs, bindingsRs, wasmAdapterDriftRegressed, bgDts).some((e) =>
+        e.includes('rogue_export'),
+      ),
     ).toBe(true);
 
     const wasmMissingForbiddenRegressed = verifyExportsMjs.replace(/\s*'run_sweep',\r?\n/, '\n');
     expect(
-      auditSlimWasmExportsContract(wasmMissingForbiddenRegressed).some((e) => e.includes('run_sweep')),
+      auditSlimWasmExportsContract(wasmMissingForbiddenRegressed, bindingsRs, adapterTs, bgDts).some((e) =>
+        e.includes('run_sweep'),
+      ),
     ).toBe(true);
 
     const strippedWorkerCspConf = tauriConfJson.replace(" worker-src 'self' blob:;", '');

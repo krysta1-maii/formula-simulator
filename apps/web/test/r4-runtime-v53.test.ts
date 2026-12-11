@@ -4,7 +4,9 @@ import {
   FS01_REPLAY_MAGIC_BYTES,
   GZIP_MAGIC_BYTES,
   PROTOCOL_VERSION,
+  compressDeterministicGzip,
   createEmptyExcitationFunctions,
+  decompressGzipBounded,
   detectReplayContainerFormat,
   validateFeasibilityReport,
   validateReplayExportResult,
@@ -14,7 +16,6 @@ import {
 import { makePhysicsInput } from '../../../packages/protocol/test/fixtures';
 import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
 import { instantiateWasmBindings } from '../src/runtime/wasm/adapter';
-import { compressDeterministicGzip, decompressGzipBounded } from '../src/runtime/wasm/replay-codec';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm',

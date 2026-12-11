@@ -1,7 +1,6 @@
 use fs01_physics::{
     episode::EpisodeError,
     json_lite::JsonError,
-    preset_compare::PresetCompareError,
     replay::ReplayError,
     wire::WireError,
 };
@@ -90,12 +89,6 @@ impl From<WireError> for ApiError {
 
 impl From<EpisodeError> for ApiError {
     fn from(error: EpisodeError) -> Self {
-        Self::new(error.code, error.message)
-    }
-}
-
-impl From<PresetCompareError> for ApiError {
-    fn from(error: PresetCompareError) -> Self {
         Self::new(error.code, error.message)
     }
 }

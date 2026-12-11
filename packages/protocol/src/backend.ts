@@ -1,28 +1,9 @@
 import type { DepartureDiagnosisV1 } from './departure';
-import type { EpisodeProgressChunk } from './episode-bundle';
 import type { MotionClassification, PhysicsInputV1, SetupV1 } from './schema';
 
 export type TransportMode = 'tauri-hybrid' | 'direct-wasm';
-export type BackendKind = 'direct-wasm' | 'tauri-hybrid';
 export type StepHz = 500 | 1000 | 2000;
 export type Sha256Hex = string;
-
-export interface RevisionToken {
-  geometryRevision: number;
-  setupRevision: number;
-}
-
-export interface BackendCapabilities {
-  nativeSweep: boolean;
-}
-
-export interface BackendReady {
-  protocolVersion: 6;
-  sessionId: string;
-  epoch: number;
-  backend: BackendKind;
-  capabilities: BackendCapabilities;
-}
 
 export interface KinematicsSamplePoint {
   bumpMm: number;
@@ -57,24 +38,6 @@ export interface StaticFeatures {
   staticToeDeg: { front: number; rear: number };
   levelLoads: [number, number, number, number];
   suspKinematicsSweep: SuspKinematicsSweep;
-}
-
-export interface FrameView {
-  readonly transport: TransportMode;
-  readonly frameSeq: number;
-  readonly simTime: number;
-  readonly revisions: RevisionToken;
-  readonly released: boolean;
-  read<T>(reader: (core: Float64Array, extension: Float64Array) => T): T;
-  release(): void;
-}
-
-export interface TelemetrySampleBatch {
-  experimentConfigHash: Sha256Hex;
-  reset: boolean;
-  sampleCount: number;
-  droppedCount: number;
-  words: Float64Array;
 }
 
 export type ReplayExportFormat = 'fs01replay' | 'csv';
@@ -226,18 +189,9 @@ export interface SweepCellEvent {
   status: 0 | 1 | 2 | 3 | 4 | 5;
 }
 
-export interface SweepCancelAck {
-  runId: string;
-  cancelled: boolean;
-}
-
 export interface SweepEventSink {
   onProgress(event: SweepProgressEvent): void;
   onCell(event: SweepCellEvent): void;
-}
-
-export interface EpisodeEventSink {
-  onProgress(chunk: EpisodeProgressChunk): void;
 }
 
 export interface SweepResult {
@@ -266,8 +220,8 @@ export interface ProtocolError {
 
 export type ProtocolErrorCode =
   | 'E_PROTOCOL_VERSION' | 'E_BAD_MESSAGE' | 'E_BAD_CONFIG' | 'E_INFEASIBLE'
-  | 'E_STALE_REVISION' | 'E_BAD_SEQUENCE' | 'E_NOT_READY' | 'E_DISPOSED'
-  | 'E_BUSY' | 'E_UNSUPPORTED' | 'E_WASM_INIT' | 'E_SAB_UNAVAILABLE'
+  | 'E_STALE_REVISION' | 'E_NOT_READY' | 'E_DISPOSED'
+  | 'E_BUSY' | 'E_UNSUPPORTED' | 'E_WASM_INIT'
   | 'E_BUFFER_DETACHED' | 'E_NUMERICS' | 'E_SNAPSHOT_INVALID'
   | 'E_REPLAY_INCOMPATIBLE' | 'E_SWEEP_INVALID' | 'E_CANCELLED'
   | 'E_IO' | 'E_INTERNAL';

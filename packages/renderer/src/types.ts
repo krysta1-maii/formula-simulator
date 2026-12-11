@@ -8,7 +8,6 @@ import type {
   CompiledChassisDimsV1,
   DisplayPreferencesV1,
   FpsCapMode,
-  FrameView,
   GeometryTier,
   GraphicsSettingsV1,
   GtaoTier,
@@ -571,7 +570,7 @@ export interface FxControllerHandle {
   applyView(view: FxToggleView): void;
   setTrackGeometry?(snapshot: TrackGeometrySnapshot): void;
   update(
-    frame: FrameView | FrameTelemetryInput,
+    frame: FrameTelemetryInput,
     dtS: number,
     geometry?: TrackGeometrySnapshot | null,
     anchors?: CarFxAnchors,

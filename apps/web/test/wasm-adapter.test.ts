@@ -16,10 +16,6 @@ import {
   solveEpisodeBundleWasm,
 } from '../src/runtime/episode-client';
 import {
-  PRESET_COMPARE_VERSION,
-  runPresetComparisonWasm,
-} from '../src/runtime/preset-compare';
-import {
   instantiateWasmBindings,
   parseWasmJson,
   toWasmProtocolException,
@@ -32,13 +28,14 @@ const wasmBytes = Uint8Array.from(readFileSync(new URL(
 const bindingsPromise = instantiateWasmBindings(wasmBytes);
 
 describe('production direct WASM bindings with real generated fs01-wasm (v0.13.0 slim core)', () => {
-  it('exercises all 11 slim fs01-wasm exports cleanly without Worker RPC or mock physics', async () => {
+  it('exercises all 10 slim fs01-wasm exports cleanly without Worker RPC or mock physics', async () => {
     const bindings = await bindingsPromise;
     expect(bindings.init()).toBe(PROTOCOL_VERSION);
     expect(bindings.memory).toBeInstanceOf(WebAssembly.Memory);
 
     const recordBindings = bindings as unknown as Record<string, unknown>;
     for (const prunedExport of [
+      'run_preset_comparison',
       'run_sweep',
       'sweep_template',
       'prepare_sweep_grid',
@@ -130,18 +127,6 @@ describe('production direct WASM bindings with real generated fs01-wasm (v0.13.0
     expect(selfTests.allPass).toBe(true);
     expect(selfTests.total).toBe(30);
     expect(selfTests.inputHash).toBe(inputHash);
-
-    const compared = await runPresetComparisonWasm({
-      presets: [
-        { id: 'base', label: 'Base', input: baseInput },
-      ],
-      boundary: baseInput.boundary,
-      excitation: null,
-      stepHz: 500,
-      seed: 0,
-    }, bindings);
-    expect(compared.version).toBe(PRESET_COMPARE_VERSION);
-    expect(compared.items).toHaveLength(1);
 
     const parsedSpecial = parseWasmJson<{ negZero: number; nan: number; inf: number }>(
       JSON.stringify({

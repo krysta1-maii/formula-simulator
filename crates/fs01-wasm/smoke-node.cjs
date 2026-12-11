@@ -197,20 +197,7 @@ expectCode('E_REPLAY_INCOMPATIBLE', () => wasm.decode_replay_to_episode_bundle(n
 const selfTests = JSON.parse(wasm.run_self_tests('{}', 500, 0));
 assert(selfTests.total === 30 && selfTests.passed === 30 && selfTests.allPass === true, '30/30 self-tests');
 assert(/^[0-9a-f]{64}$/.test(selfTests.inputHash), 'self-tests inputHash');
-
-const cmpBytes = wasm.run_preset_comparison(JSON.stringify({
-  presets: [
-    { id: 'soft', label: 'Soft', input: { setup: { torsionRateF: 1100 } } },
-    { id: 'stiff', label: 'Stiff', input: { setup: { torsionRateF: 2000 } } },
-  ],
-  boundary: { speedKph: 140, targetLatG: 0, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.4, speedHold: true },
-  excitation: kerbExcitation,
-  stepHz: 500,
-  seed: 0,
-}));
-assert(cmpBytes.length > 32 && Buffer.from(cmpBytes.slice(0, 4)).toString('ascii') === 'FS01', 'FS01 preset comparison');
-const cmpDv = new DataView(cmpBytes.buffer, cmpBytes.byteOffset, 32);
-assert(cmpDv.getUint32(4, true) === 2 && cmpDv.getUint32(8, true) === 2 && cmpDv.getUint32(12, true) === 84, 'FS01 v2 2 presets x 84');
+assert(typeof wasm.run_preset_comparison === 'undefined', 'retired run_preset_comparison export must be absent');
 
 const canonicalDir = path.join(repoRoot, 'crates/fs01-parity-cli/golden/canonical-v1');
 const canonicalCasesBytes = fs.readFileSync(path.join(canonicalDir, 'cases.json'));

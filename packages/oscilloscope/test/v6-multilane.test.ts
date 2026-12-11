@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  TELEMETRY_SAMPLE_V5_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   encodeTelemetrySampleFlags,
@@ -157,7 +156,7 @@ function createMockCanvas(gl: WebGL2RenderingContext | null): HTMLCanvasElement 
 function buildV6Series(
   count: number,
   options: {
-    stride?: 72 | 84;
+    stride?: 84;
     excitationStartIdx?: number;
     loadOffset?: number;
     tOffset?: number;
@@ -277,7 +276,7 @@ describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => 
     expect(coveredOffsets.has(O6.aero_balance_dyn_pct)).toBe(true);
   });
 
-  it('supports 84-f64 series, auto-upgrade from default stride, and 72-f64 legacy replays seamlessly', () => {
+  it('supports 84-f64 series and rejects retired 72-f64 stride', () => {
     const s84 = buildV6Series(80, {
       stride: 84,
       excitationStartIdx: 10,
@@ -302,27 +301,11 @@ describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => 
     expect(autoUpgraded.hasV6Extension).toBe(true);
     expect(autoUpgraded.getFieldAt(45, O6.sideslip_deg)).toBeCloseTo(view.sideslipDeg, 6);
 
-    const s72 = buildV6Series(60, { stride: TELEMETRY_SAMPLE_V5_WORD_COUNT, excitationStartIdx: 5 });
-    expect(s72.sampleStride).toBe(72);
-    expect(s72.hasV6Extension).toBe(false);
-    expect(Number.isNaN(s72.getFieldAt(10, O6.torsion_torque_nm))).toBe(true);
-
-    const v84WithLegacy = new OscilloscopeSeries(100, 84);
-    v84WithLegacy.loadSeries(s72.toLinearWords(), 60, 72);
-    expect(v84WithLegacy.count).toBe(60);
-    expect(v84WithLegacy.hasV6Extension).toBe(false);
-    expect(v84WithLegacy.getFieldAt(10, O6.loads + 0)).toBeCloseTo(s72.getFieldAt(10, O6.loads + 0), 6);
-    expect(Number.isNaN(v84WithLegacy.getFieldAt(10, O6.torsion_torque_nm))).toBe(true);
-
-    const legacyView = createEmptySampleView();
-    expect(v84WithLegacy.readSampleAt(10, legacyView)).toBe(true);
-    expect(legacyView.hasV6Extension).toBe(false);
-    expect(legacyView.gripScale).toEqual([1, 1, 1, 1]);
+    expect(() => new OscilloscopeSeries(60, 72 as never)).toThrow(RangeError);
+    expect(() => autoUpgraded.loadSeries(new Float64Array(60 * 72), 60, 72 as never)).toThrow(RangeError);
 
     const sum84 = computeSeriesSummary(s84)!;
-    const sum72 = computeSeriesSummary(s72)!;
     expect(sum84.firstDeparture?.kind).toBe('rear_oversteer_spin');
-    expect(sum72.sampleCount).toBe(60);
   });
 });
 
@@ -752,16 +735,8 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     renderer.dispose();
   });
 
-  it('P2-17 & P2-18: resets _hasV6Tail on empty/clear/v5 append and prevents redundant nested renders during renderAll()', () => {
+  it('P2-17 & P2-18: resets _hasV6Tail on empty/clear and prevents redundant nested renders during renderAll()', () => {
     const s84 = new OscilloscopeSeries(50, 84);
-    expect(s84.hasV6Extension).toBe(false);
-
-    const v5Words = new Float64Array(10 * TELEMETRY_SAMPLE_V5_WORD_COUNT);
-    for (let i = 0; i < 10; i += 1) {
-      v5Words[i * TELEMETRY_SAMPLE_V5_WORD_COUNT + O6.t] = i * 0.01;
-    }
-    s84.appendBatch(v5Words, 10, false, TELEMETRY_SAMPLE_V5_WORD_COUNT);
-    expect(s84.count).toBe(10);
     expect(s84.hasV6Extension).toBe(false);
 
     const v6Words = new Float64Array(10 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
@@ -772,8 +747,7 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     expect(s84.hasV6Extension).toBe(true);
     s84.clear();
     expect(s84.hasV6Extension).toBe(false);
-
-    s84.appendBatch(v5Words, 10, false, TELEMETRY_SAMPLE_V5_WORD_COUNT);
+    s84.appendBatch(new Float64Array(0), 0, true, TELEMETRY_SAMPLE_V6_WORD_COUNT);
     expect(s84.hasV6Extension).toBe(false);
 
     const stack = new MultiLaneOscilloscope({

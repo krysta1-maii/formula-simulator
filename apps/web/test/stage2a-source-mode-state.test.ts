@@ -1012,7 +1012,7 @@ describe('Stage 2A WorkstationStore integration (WR-P2-10, WB-P1-07/08/13, GA-P2
     });
     cleanups.push(() => store.dispose());
 
-    const bootP = store.bootWorker();
+    const bootP = store.boot();
     await vi.waitFor(() => expect(pending.length).toBe(1));
     const initSolve = pending.shift()!;
     initSolve.resolve({
@@ -1199,7 +1199,7 @@ describe('Stage 2A WorkstationStore integration (WR-P2-10, WB-P1-07/08/13, GA-P2
     });
     cleanups.push(() => store.dispose());
 
-    await store.bootWorker();
+    await store.boot();
     await store.viewport.mountViewport({
       clientWidth: 800,
       clientHeight: 500,

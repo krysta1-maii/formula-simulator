@@ -19,7 +19,7 @@ export type ImportSyntax = 'import' | 'export-from' | 'dynamic-import' | 'import
 export const FORBIDDEN_TARGETS: Readonly<Record<SourceLayer, readonly SourceLayer[]>> = {
   app: [],
   domain: ['runtime', 'platform', 'ui', 'app'],
-  platform: ['ui', 'domain', 'app'],
+  platform: ['runtime', 'ui', 'domain', 'app'],
   runtime: ['platform', 'ui', 'domain', 'app'],
   ui: ['runtime', 'platform', 'app'],
 };

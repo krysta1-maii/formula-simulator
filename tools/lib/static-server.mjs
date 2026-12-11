@@ -10,7 +10,6 @@ export const DEFAULT_MIME_TYPES = new Map([
   ['.css', 'text/css; charset=utf-8'],
   ['.wasm', 'application/wasm'],
   ['.json', 'application/json; charset=utf-8'],
-  ['.webmanifest', 'application/manifest+json; charset=utf-8'],
   ['.map', 'application/json; charset=utf-8'],
   ['.glb', 'model/gltf-binary'],
   ['.ktx2', 'image/ktx2'],
@@ -20,12 +19,6 @@ export const DEFAULT_MIME_TYPES = new Map([
   ['.woff2', 'font/woff2'],
   ['.ttf', 'font/ttf'],
 ]);
-
-export const ISOLATION_HEADERS = Object.freeze({
-  'Cross-Origin-Opener-Policy': 'same-origin',
-  'Cross-Origin-Embedder-Policy': 'require-corp',
-  'Cross-Origin-Resource-Policy': 'same-origin',
-});
 
 export async function allocateFreePort(host = '127.0.0.1') {
   const srv = createNetServer();
@@ -43,14 +36,12 @@ export async function startStaticServer(rootDir, {
   host = '127.0.0.1',
   port = 0,
   indexFile = 'index.html',
-  crossOriginIsolation = false,
   cacheFiles = false,
   cacheControl = 'no-store',
   extraHeaders = null,
   allowMethods = null,
   logNotFound = false,
   mimeTypes = DEFAULT_MIME_TYPES,
-  errorIsolationHeaders = true,
   handleRequest = null,
 } = {}) {
   const resolvedRoot = resolve(rootDir);
@@ -74,9 +65,8 @@ export async function startStaticServer(rootDir, {
         url = new URL('/', `http://${host}`);
       }
       requestPath = url.pathname;
-      const isolationHeaders = crossOriginIsolation ? { ...ISOLATION_HEADERS } : {};
       try {
-        const handled = await handleRequest(req, res, { url, method, isolationHeaders });
+        const handled = await handleRequest(req, res, { url, method });
         if (handled) {
           return;
         }
@@ -84,12 +74,7 @@ export async function startStaticServer(rootDir, {
         serverRequests.push({ method, path: requestPath, status: 500 });
         serverErrors.push({ method, pathname: requestPath, status: 500 });
         if (!res.headersSent) {
-          const errHeaders = crossOriginIsolation && errorIsolationHeaders ? ISOLATION_HEADERS : undefined;
-          if (errHeaders) {
-            res.writeHead(500, errHeaders).end('Server error');
-          } else {
-            res.writeHead(500).end('Server error');
-          }
+          res.writeHead(500).end('Server error');
         } else if (!res.writableEnded) {
           res.end();
         }
@@ -165,9 +150,6 @@ export async function startStaticServer(rootDir, {
         'Cache-Control': resolvedCacheControl,
         'X-Content-Type-Options': 'nosniff',
       };
-      if (crossOriginIsolation) {
-        Object.assign(headers, ISOLATION_HEADERS);
-      }
       if (extraHeaders) {
         const added = extraHeaders(pathname, target);
         if (added) Object.assign(headers, added);
@@ -181,12 +163,7 @@ export async function startStaticServer(rootDir, {
       if (status === 404 && logNotFound) console.log('[HTTP 404]', method, pathname);
       serverRequests.push({ method, path: requestPath, status });
       serverErrors.push({ method, pathname, status });
-      const errHeaders = crossOriginIsolation && errorIsolationHeaders ? ISOLATION_HEADERS : undefined;
-      if (errHeaders) {
-        res.writeHead(status, errHeaders).end(status === 404 ? 'Not found' : 'Server error');
-      } else {
-        res.writeHead(status).end(status === 404 ? 'Not found' : 'Server error');
-      }
+      res.writeHead(status).end(status === 404 ? 'Not found' : 'Server error');
     }
   });
 

@@ -14,19 +14,14 @@ use crate::{
 };
 
 #[inline(never)]
-fn copy_f64_to_js_at(dst: &Float64Array, dst_offset: u32, src: &[f64]) {
+fn copy_f64_to_js(dst: &Float64Array, src: &[f64]) {
     let mem: js_sys::WebAssembly::Memory = wasm_bindgen::memory().unchecked_into();
     let view = Float64Array::new_with_byte_offset_and_length(
         &mem.buffer(),
         src.as_ptr() as u32,
         src.len() as u32,
     );
-    dst.set(&view, dst_offset);
-}
-
-#[inline(never)]
-fn copy_f64_to_js(dst: &Float64Array, src: &[f64]) {
-    copy_f64_to_js_at(dst, 0, src);
+    dst.set(&view, 0);
 }
 
 #[inline(never)]
@@ -193,9 +188,4 @@ pub fn wasm_run_self_tests(
         step_hz_u32,
         seed_u64,
     ))
-}
-
-#[wasm_bindgen(js_name = run_preset_comparison)]
-pub fn wasm_run_preset_comparison(request_json: &str) -> Result<Vec<u8>, JsValue> {
-    bytes_js(episode::run_preset_comparison(request_json))
 }

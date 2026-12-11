@@ -1,15 +1,11 @@
 import type {
-  BackendReady,
   ProtocolError,
   ProtocolErrorCode,
   ReplayExportResult,
   SelfTestReport,
   StaticFeatures,
   SweepAxis,
-  SweepCancelAck,
-  SweepCellEvent,
   SweepMetric,
-  SweepProgressEvent,
   SweepRequest,
   SweepResult,
   TrimResult,
@@ -23,12 +19,8 @@ import {
 } from './camera';
 import { DEPARTURE_KINDS, type DepartureDiagnosisV1 } from './departure';
 import type {
-  EpisodeCancelAck,
-  EpisodeCancelRequest,
   EpisodeDecodeReplayRequest,
   EpisodeExportReplayRequest,
-  EpisodeProgressChunk,
-  EpisodeSolveComplete,
   EpisodeSolveRequest,
   ReplayHeaderV2,
   TrackGeometrySnapshot,
@@ -61,10 +53,6 @@ import type {
   ParameterFeasibilitySliceV1,
 } from './feasibility';
 import {
-  FRAME_PAIR_BYTE_LENGTH,
-  TELEMETRY_SAMPLE_V6_BYTE_LENGTH,
-} from './frame-layout';
-import {
   ANTI_ALIASING_MODES,
   FPS_CAP_MODES,
   GEOMETRY_TIERS,
@@ -75,7 +63,6 @@ import {
   SHADOW_RESOLUTIONS,
   type GraphicsSettingsV1,
 } from './graphics';
-import { PROTOCOL_VERSION } from './messages';
 import {
   DISPLAY_PREFERENCES_FIELDS,
   PLAYBACK_MODES,
@@ -879,30 +866,6 @@ export function validateGraphicsSettings(
   return value as GraphicsSettingsV1;
 }
 
-export function validateBackendReady(
-  value: unknown,
-  expected?: { sessionId?: string; epoch?: number },
-): BackendReady {
-  const record = object(value, 'ready');
-  required(record, ['protocolVersion', 'sessionId', 'epoch', 'backend', 'capabilities'], 'ready');
-  if (record.protocolVersion !== PROTOCOL_VERSION) {
-    fail('E_PROTOCOL_VERSION', 'ready.protocolVersion', `${PROTOCOL_VERSION} required`);
-  }
-  const sessionId = string(record.sessionId, 'ready.sessionId');
-  const epoch = integer(record.epoch, 'ready.epoch', 1);
-  if (expected?.sessionId !== undefined && sessionId !== expected.sessionId) {
-    fail('E_BAD_MESSAGE', 'ready.sessionId', 'session mismatch');
-  }
-  if (expected?.epoch !== undefined && epoch !== expected.epoch) {
-    fail('E_BAD_MESSAGE', 'ready.epoch', 'epoch mismatch');
-  }
-  enumeration(record.backend, ['direct-wasm', 'tauri-hybrid'], 'ready.backend', 'E_BAD_MESSAGE');
-  const cap = object(record.capabilities, 'ready.capabilities');
-  required(cap, ['nativeSweep'], 'ready.capabilities');
-  boolean(cap.nativeSweep, 'ready.capabilities.nativeSweep', 'E_BAD_MESSAGE');
-  return value as BackendReady;
-}
-
 export function validateStaticFeatures(value: unknown, path = 'staticFeatures'): StaticFeatures {
   const record = object(value, path);
   required(
@@ -1164,42 +1127,6 @@ export function validateSweepRequest(value: unknown): SweepRequest {
   return value as SweepRequest;
 }
 
-export function validateSweepProgress(value: unknown): SweepProgressEvent {
-  const record = object(value, 'sweepProgress');
-  required(record, ['runId', 'completedCount', 'total', 'lastCellIndex'], 'sweepProgress');
-  string(record.runId, 'sweepProgress.runId');
-  const completedCount = integer(record.completedCount, 'sweepProgress.completedCount');
-  const total = integer(record.total, 'sweepProgress.total', 1);
-  if (completedCount > total) fail('E_BAD_MESSAGE', 'sweepProgress.completedCount', 'exceeds total');
-  if (record.lastCellIndex !== null) {
-    const cell = integer(record.lastCellIndex, 'sweepProgress.lastCellIndex');
-    if (cell >= total) fail('E_BAD_MESSAGE', 'sweepProgress.lastCellIndex', 'out of bounds');
-  }
-  return value as SweepProgressEvent;
-}
-
-export function validateSweepCell(value: unknown): SweepCellEvent {
-  const record = object(value, 'sweepCell');
-  required(record, ['runId', 'cellIndex', 'metrics', 'status'], 'sweepCell');
-  string(record.runId, 'sweepCell.runId');
-  integer(record.cellIndex, 'sweepCell.cellIndex');
-  const status = integer(record.status, 'sweepCell.status');
-  if (status > 5) fail('E_BAD_MESSAGE', 'sweepCell.status', '0..5 required');
-  if (!Array.isArray(record.metrics)) fail('E_BAD_MESSAGE', 'sweepCell.metrics', 'number array required');
-  for (const [index, item] of record.metrics.entries()) {
-    sampleNumber(item, `sweepCell.metrics[${index}]`, status !== 0);
-  }
-  return value as SweepCellEvent;
-}
-
-export function validateSweepCancelAck(value: unknown): SweepCancelAck {
-  const record = object(value, 'sweepCancelAck');
-  required(record, ['runId', 'cancelled'], 'sweepCancelAck');
-  string(record.runId, 'sweepCancelAck.runId');
-  boolean(record.cancelled, 'sweepCancelAck.cancelled', 'E_BAD_MESSAGE');
-  return value as SweepCancelAck;
-}
-
 export function validateSweepResult(value: unknown): SweepResult {
   const record = object(value, 'sweepResult');
   required(
@@ -1353,112 +1280,6 @@ export function validateEpisodeSolveRequest(
     }
   }
   return value as EpisodeSolveRequest;
-}
-
-export function validateEpisodeProgressChunk(
-  value: unknown,
-  path = 'episodeProgress',
-): EpisodeProgressChunk {
-  const record = object(value, path, 'E_BAD_MESSAGE');
-  required(
-    record,
-    [
-      'episodeEpoch',
-      'trackIndex',
-      'trackId',
-      'startSampleIndex',
-      'chunkSampleCount',
-      'solvedSampleCount',
-      'totalSampleCount',
-      'progress',
-    ],
-    path,
-    'E_BAD_MESSAGE',
-  );
-  integer(record.episodeEpoch, `${path}.episodeEpoch`, 0, 'E_BAD_MESSAGE');
-  const trackIndex = integer(record.trackIndex, `${path}.trackIndex`, 0, 'E_BAD_MESSAGE');
-  if (trackIndex >= EPISODE_BUNDLE_MAX_TRACKS) {
-    fail('E_BAD_MESSAGE', `${path}.trackIndex`, `must be < ${EPISODE_BUNDLE_MAX_TRACKS}`);
-  }
-  string(record.trackId, `${path}.trackId`, 'E_BAD_MESSAGE');
-  const startSampleIndex = integer(record.startSampleIndex, `${path}.startSampleIndex`, 0, 'E_BAD_MESSAGE');
-  const chunkSampleCount = integer(record.chunkSampleCount, `${path}.chunkSampleCount`, 0, 'E_BAD_MESSAGE');
-  const solvedSampleCount = integer(record.solvedSampleCount, `${path}.solvedSampleCount`, 0, 'E_BAD_MESSAGE');
-  const totalSampleCount = integer(record.totalSampleCount, `${path}.totalSampleCount`, 1, 'E_BAD_MESSAGE');
-  if (totalSampleCount > EPISODE_BUNDLE_MAX_SAMPLES) {
-    fail('E_BAD_MESSAGE', `${path}.totalSampleCount`, `must be <= ${EPISODE_BUNDLE_MAX_SAMPLES}`);
-  }
-  if (solvedSampleCount > totalSampleCount || startSampleIndex + chunkSampleCount > totalSampleCount) {
-    fail('E_BAD_MESSAGE', `${path}.solvedSampleCount`, 'exceeds totalSampleCount');
-  }
-  finiteInRange(record.progress, `${path}.progress`, 0, 1, 'E_BAD_MESSAGE');
-  if (record.framesBuffer !== undefined && record.framesBuffer !== null) {
-    if (!(record.framesBuffer instanceof ArrayBuffer)) {
-      fail('E_BAD_MESSAGE', `${path}.framesBuffer`, 'ArrayBuffer required');
-    }
-    if ('detached' in record.framesBuffer && (record.framesBuffer as ArrayBuffer & { detached?: boolean }).detached) {
-      fail('E_BUFFER_DETACHED', `${path}.framesBuffer`, 'buffer is detached');
-    }
-    if (record.framesBuffer.byteLength !== chunkSampleCount * FRAME_PAIR_BYTE_LENGTH) {
-      fail('E_BAD_MESSAGE', `${path}.framesBuffer`, 'byteLength mismatch');
-    }
-  }
-  if (record.telemetryBuffer !== undefined && record.telemetryBuffer !== null) {
-    if (!(record.telemetryBuffer instanceof ArrayBuffer)) {
-      fail('E_BAD_MESSAGE', `${path}.telemetryBuffer`, 'ArrayBuffer required');
-    }
-    if (
-      'detached' in record.telemetryBuffer
-      && (record.telemetryBuffer as ArrayBuffer & { detached?: boolean }).detached
-    ) {
-      fail('E_BUFFER_DETACHED', `${path}.telemetryBuffer`, 'buffer is detached');
-    }
-    if (record.telemetryBuffer.byteLength !== chunkSampleCount * TELEMETRY_SAMPLE_V6_BYTE_LENGTH) {
-      fail('E_BAD_MESSAGE', `${path}.telemetryBuffer`, 'byteLength mismatch');
-    }
-  }
-  return value as EpisodeProgressChunk;
-}
-
-export function validateEpisodeSolveComplete(
-  value: unknown,
-  path = 'episodeComplete',
-): EpisodeSolveComplete {
-  const record = object(value, path, 'E_BAD_MESSAGE');
-  required(record, ['episodeEpoch', 'status', 'bundleBuffer'], path, 'E_BAD_MESSAGE');
-  integer(record.episodeEpoch, `${path}.episodeEpoch`, 0, 'E_BAD_MESSAGE');
-  enumeration(record.status, ['ready', 'partial_diverged'], `${path}.status`, 'E_BAD_MESSAGE');
-  if (!(record.bundleBuffer instanceof ArrayBuffer)) {
-    fail('E_BAD_MESSAGE', `${path}.bundleBuffer`, 'ArrayBuffer required');
-  }
-  if ('detached' in record.bundleBuffer && (record.bundleBuffer as ArrayBuffer & { detached?: boolean }).detached) {
-    fail('E_BUFFER_DETACHED', `${path}.bundleBuffer`, 'buffer is detached');
-  }
-  if (record.solveDurationMs !== undefined) {
-    finiteMin(record.solveDurationMs, `${path}.solveDurationMs`, 0, 'E_BAD_MESSAGE');
-  }
-  return value as EpisodeSolveComplete;
-}
-
-export function validateEpisodeCancelRequest(
-  value: unknown,
-  path = 'episodeCancel',
-): EpisodeCancelRequest {
-  const record = object(value, path, 'E_BAD_MESSAGE');
-  required(record, ['episodeEpoch'], path, 'E_BAD_MESSAGE');
-  integer(record.episodeEpoch, `${path}.episodeEpoch`, 0, 'E_BAD_MESSAGE');
-  return value as EpisodeCancelRequest;
-}
-
-export function validateEpisodeCancelAck(
-  value: unknown,
-  path = 'episodeCancelAck',
-): EpisodeCancelAck {
-  const record = object(value, path, 'E_BAD_MESSAGE');
-  required(record, ['episodeEpoch', 'cancelled'], path, 'E_BAD_MESSAGE');
-  integer(record.episodeEpoch, `${path}.episodeEpoch`, 0, 'E_BAD_MESSAGE');
-  boolean(record.cancelled, `${path}.cancelled`, 'E_BAD_MESSAGE');
-  return value as EpisodeCancelAck;
 }
 
 export function validateEpisodeDecodeReplayRequest(

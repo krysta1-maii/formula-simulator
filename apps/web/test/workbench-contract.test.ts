@@ -233,7 +233,7 @@ describe('v0.11.0 WorkstationStore lightweight contract', () => {
     expect(typeof store.sweep.startSweep).toBe('function');
     expect(typeof store.setWorkspaceMode).toBe('function');
     expect(typeof store.setLeftBenchMode).toBe('function');
-    expect(typeof store.bootWorker).toBe('function');
+    expect(typeof store.boot).toBe('function');
     expect(typeof store.markShellMounted).toBe('function');
     expect(typeof store.runSelfTests).toBe('function');
     expect(typeof store.exportPoster).toBe('function');
@@ -310,7 +310,7 @@ describe('v0.11.0 WorkstationStore lightweight contract', () => {
     });
     activeStores.push(store);
 
-    await store.bootWorker();
+    await store.boot();
     expect(store.physics.mode()).toBe('steady_trim');
     expect(store.physics.status()).toBe('ready');
     expect(store.playback.durationS()).toBe(0);

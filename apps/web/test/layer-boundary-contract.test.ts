@@ -14,7 +14,7 @@ describe('P0-1 依赖方向门禁', () => {
     expect(FORBIDDEN_TARGETS.ui).toEqual(['runtime', 'platform', 'app']);
     expect(FORBIDDEN_TARGETS.domain).toEqual(['runtime', 'platform', 'ui', 'app']);
     expect(FORBIDDEN_TARGETS.runtime).toEqual(['platform', 'ui', 'domain', 'app']);
-    expect(FORBIDDEN_TARGETS.platform).toEqual(['ui', 'domain', 'app']);
+    expect(FORBIDDEN_TARGETS.platform).toEqual(['runtime', 'ui', 'domain', 'app']);
     for (const layer of SOURCE_LAYERS) {
       for (const target of FORBIDDEN_TARGETS[layer]) {
         expect(SOURCE_LAYERS).toContain(target);

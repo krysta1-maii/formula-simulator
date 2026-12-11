@@ -33,7 +33,6 @@ export interface WasmBindings {
     fileName?: string | null,
   ): Uint8Array;
   run_self_tests(inputJson: string, stepHz?: number | null, seed?: number | null): string;
-  run_preset_comparison(requestJson: string): Uint8Array;
 }
 
 interface GeneratedBindings extends WasmBindings {

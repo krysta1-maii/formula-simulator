@@ -610,7 +610,7 @@ if (root) {
   render(() => <App store={store} />, root);
   store.markShellMounted();
 
-  void store.bootWorker().then(() => {
+  void store.boot().then(() => {
     store.oscilloscopeStack.renderFrame();
     (window as unknown as { __FS01_UI_HARNESS__?: unknown }).__FS01_UI_HARNESS__ = {
       ready: true,

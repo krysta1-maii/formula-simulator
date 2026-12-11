@@ -10,7 +10,7 @@ const store = createWorkstationStore({
   attachGlobals: true,
 });
 
-void store.bootWorker().catch((error: unknown) => {
+void store.boot().catch((error: unknown) => {
   if (!store.bootError()) {
     const msg = error instanceof Error ? error.message : String(error);
     store.showToast(`物理内核初始化失败：${msg}`, 5000);

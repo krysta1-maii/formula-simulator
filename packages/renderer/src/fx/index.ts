@@ -2,7 +2,6 @@ import { Group } from 'three/webgpu';
 import {
   CORE_FRAME_OFFSETS,
   FRAME_EXTENSION_OFFSETS,
-  type FrameView,
   type TrackGeometrySnapshot,
 } from '@fs01/protocol';
 import type {
@@ -60,10 +59,6 @@ interface TelemetryScratch {
   aeroDragN: number;
   aeroCopRoad: [number, number, number];
   aeroFlapRad: [number, number];
-}
-
-function isFrameView(frame: FrameView | FrameTelemetryInput): frame is FrameView {
-  return typeof (frame as FrameView).read === 'function';
 }
 
 function createTelemetryScratch(): TelemetryScratch {
@@ -285,7 +280,7 @@ export class FxController implements FxControllerHandle {
   }
 
   update(
-    frame: FrameView | FrameTelemetryInput,
+    frame: FrameTelemetryInput,
     dtS: number,
     geometry?: TrackGeometrySnapshot | null,
     anchors?: CarFxAnchors,
@@ -302,14 +297,7 @@ export class FxController implements FxControllerHandle {
     }
 
     const t = this.telemetry;
-    if (isFrameView(frame)) {
-      if (frame.released) return;
-      frame.read((core, extension) => {
-        copyTelemetryFromBuffers(core, extension, t);
-      });
-    } else {
-      copyTelemetryFromBuffers(frame.core, frame.extension, t);
-    }
+    copyTelemetryFromBuffers(frame.core, frame.extension, t);
 
     const simTime = Number.isFinite(t.simTime) ? t.simTime : 0;
     const frameSeq = Number.isFinite(t.frameSeq) ? t.frameSeq : 0;

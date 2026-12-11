@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  TELEMETRY_SAMPLE_V5_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
 } from '@fs01/protocol';
@@ -111,8 +110,8 @@ function createEllipseGgSeries(
   count: number,
   radiusLatG: number,
   radiusLongG: number,
-  stride: 72 | 84 = TELEMETRY_SAMPLE_V6_WORD_COUNT,
 ): OscilloscopeSeries {
+  const stride = TELEMETRY_SAMPLE_V6_WORD_COUNT;
   const words = new Float64Array(count * stride);
   for (let i = 0; i < count; i += 1) {
     const base = i * stride;
@@ -160,12 +159,9 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
     expect(computePolygonArea(computeConvexHull2D([pt(1, 1), pt(-1, -1)]))).toBe(0);
   });
 
-  it('extracts G-G envelope metrics identically across 84-f64 and 72-f64 strides', () => {
-    const s84 = createEllipseGgSeries(180, 2.5, 3.2, TELEMETRY_SAMPLE_V6_WORD_COUNT);
-    const s72 = createEllipseGgSeries(180, 2.5, 3.2, TELEMETRY_SAMPLE_V5_WORD_COUNT);
-
+  it('extracts G-G envelope metrics accurately over 84-f64 series', () => {
+    const s84 = createEllipseGgSeries(180, 2.5, 3.2);
     const env84 = extractGgEnvelope(s84);
-    const env72 = extractGgEnvelope(s72);
 
     expect(env84.sampleCount).toBe(180);
     expect(env84.hull.length).toBeGreaterThanOrEqual(20);
@@ -174,7 +170,6 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
     expect(env84.peakDecelG).toBeCloseTo(3.2, 2);
     expect(env84.hullAreaG2).toBeGreaterThan(24.5);
     expect(env84.hullAreaG2).toBeLessThan(25.3);
-    expect(env72.hullAreaG2).toBeCloseTo(env84.hullAreaG2, 6);
   });
 
   it('renders multi-preset G-G envelope overlays in WebGL2 & Canvas2D with 0 leaks on dispose', () => {

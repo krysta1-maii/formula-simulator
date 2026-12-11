@@ -337,7 +337,7 @@ describe('v0.11.1 WP-2 behavioral regressions (SIM-02, STATE-01, STATE-03, RT-06
     });
     disposables.push(() => store.dispose());
 
-    await store.bootWorker();
+    await store.boot();
     store.excitationTabs.openDimension('road');
     store.excitationTabs.setRoadDispatchMode('antiPhase');
 
@@ -434,7 +434,7 @@ describe('v0.11.1 WP-2 behavioral regressions (SIM-02, STATE-01, STATE-03, RT-06
       };
     }).getMultiLane();
 
-    const bootP = store.bootWorker();
+    const bootP = store.boot();
     await vi.waitFor(() => expect(pending.length).toBe(1));
     const initialSolve = pending.shift()!;
     initialSolve.resolve({
@@ -762,7 +762,7 @@ describe('v0.11.1 WP-2 behavioral regressions (SIM-02, STATE-01, STATE-03, RT-06
     });
     disposables.push(() => store.dispose());
 
-    await store.bootWorker();
+    await store.boot();
     const liveKf = 1612;
     await store.physics.patchSetup({ torsionRateF: liveKf }).solvePromise;
 

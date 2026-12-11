@@ -8,8 +8,8 @@ import {
   createEmptyExcitationFunctions,
   decodeEpisodeBundle,
   decodeReplayContainer,
+  decodeReplayContainerBytes,
   evaluateEpisodeFrameAtTime,
-  validateEpisodeProgressChunk,
   validateFeasibilityReport,
   validateReplayExportResult,
   validateSelfTestReport,
@@ -25,12 +25,7 @@ import {
   exportEpisodeReplayWasm,
   solveEpisodeBundleWasm,
 } from '../src/runtime/episode-client';
-import {
-  PRESET_COMPARE_VERSION,
-  runPresetComparisonWasm,
-} from '../src/runtime/preset-compare';
 import { instantiateWasmBindings } from '../src/runtime/wasm/adapter';
-import { decodeReplayContainerBytes } from '../src/runtime/wasm/replay-codec';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
   '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm',
@@ -149,7 +144,7 @@ describe('EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and direct WASM host preemp
       makeEpisodeRequest({ episodeEpoch: 10, tracks, excitation: exc, chunkSamples: 19 }),
       bindings,
       (chunk) => {
-        validateEpisodeProgressChunk(chunk);
+        expect(chunk.chunkSampleCount).toBeGreaterThan(0);
         chunks.push(chunk);
         const fView = new Float64Array(chunk.framesBuffer!);
         const tView = new Float64Array(chunk.telemetryBuffer!);
@@ -228,19 +223,6 @@ describe('EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and direct WASM host preemp
     }, bindings);
     validateFeasibilityReport(feas);
     expect(feas.feasible).toBe(true);
-
-    const cmp = await runPresetComparisonWasm({
-      presets: [
-        { id: 'soft', label: 'Soft', input: { setup: { ...base.setup, torsionRateF: 1100 } } },
-        { id: 'stiff', label: 'Stiff', input: { setup: { ...base.setup, torsionRateF: 2200 } } },
-      ],
-      boundary: base.boundary,
-      excitation: base.excitation,
-      stepHz: 500,
-    }, bindings);
-    expect(cmp.version).toBe(PRESET_COMPARE_VERSION);
-    expect(cmp.items).toHaveLength(2);
-    expect(cmp.items[0]!.sampleCount).toBeGreaterThan(50);
 
     const host = createWorkstationEpisodeSolverHost({
       preferBackend: 'wasm',

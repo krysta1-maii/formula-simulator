@@ -221,7 +221,7 @@ describe('Stage 2C Web branded timebases, G-P1-01, G-P1-05 & G-P1-08', () => {
     });
     stores.push(store);
 
-    await store.bootWorker();
+    await store.boot();
     const res = store.physics.commitInput(createDefaultPhysicsInputV1());
     await res.solvePromise;
 
@@ -251,7 +251,7 @@ describe('Stage 2C Web branded timebases, G-P1-01, G-P1-05 & G-P1-08', () => {
     });
     stores.push(store);
 
-    await store.bootWorker();
+    await store.boot();
     const p0 = BUILTIN_VEHICLE_PRESETS[0]!.id;
     const p1 = BUILTIN_VEHICLE_PRESETS[1]!.id;
     store.oscilloscopeStack.setComparePresetIds([p0, p1]);
@@ -281,7 +281,7 @@ describe('Stage 2C Web branded timebases, G-P1-01, G-P1-05 & G-P1-08', () => {
     });
     stores.push(store);
 
-    await store.bootWorker();
+    await store.boot();
     const p0 = BUILTIN_VEHICLE_PRESETS[0]!.id;
     const p1 = BUILTIN_VEHICLE_PRESETS[1]!.id;
     store.oscilloscopeStack.setComparePresetIds([p0, p1]);
@@ -414,7 +414,7 @@ describe('Stage 2C Web branded timebases, G-P1-01, G-P1-05 & G-P1-08', () => {
       });
       stores.push(store);
 
-      await store.bootWorker();
+      await store.boot();
       await store.viewport.mountViewport(fakeContainer);
 
       const initialKeypoints = store.oscilloscopeStack.keypoints();
@@ -701,7 +701,7 @@ describe('Stage 2C Web branded timebases, G-P1-01, G-P1-05 & G-P1-08', () => {
         autoStart: false,
       });
 
-      await storeInServer.bootWorker();
+      await storeInServer.boot();
       const rootNode = rendererMod.createElement('div');
       disposeRender = rendererMod.render(
         () =>

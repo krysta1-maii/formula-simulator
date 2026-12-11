@@ -11,7 +11,6 @@ use fs01_physics::{
     feasibility,
     frame_pack::FRAME_PAIR_SCALAR_COUNT,
     json_lite::{self, obj_get, JVal, JsonWriter},
-    preset_compare,
     replay::{physics_input_hash_hex, MAX_SAFE_SEED},
     selftest,
     telemetry::{write_self_test_report_json, TELEMETRY_SAMPLE_SCALAR_COUNT},
@@ -293,17 +292,6 @@ pub fn run_self_tests(input_json: &str, step_hz: u32, seed: u64) -> ApiResult<St
     Ok(w.finish())
 }
 
-#[inline(never)]
-pub fn run_preset_comparison(request_json: &str) -> ApiResult<Vec<u8>> {
-    let val = json_lite::parse(request_json)?;
-    let req = preset_compare::parse_preset_comparison_request_lite(&val)?;
-    #[cfg(target_arch = "wasm32")]
-    let res = preset_compare::run_preset_comparison(&req)?;
-    #[cfg(not(target_arch = "wasm32"))]
-    let res = preset_compare::run_preset_comparison_parallel(&req)?;
-    Ok(preset_compare::encode_preset_comparison_binary(&res))
-}
-
 #[cfg(test)]
 mod tests {
     use serde_json::{json, Value};
@@ -515,33 +503,6 @@ mod tests {
             serde_json::from_str(&run_self_tests(r#"{"input":{}}"#, 500, 0).unwrap()).unwrap();
         assert_eq!(wrapped["inputHash"], hash_a);
         assert_eq!(wrapped["allPass"], true);
-    }
-
-    #[test]
-    fn preset_comparison_emits_fs01_v2_binary() {
-        let req = json!({
-            "presets": [
-                { "id": "soft", "label": "Soft", "input": { "setup": { "torsionRateF": 1100.0 } } },
-                { "id": "stiff", "label": "Stiff", "input": { "setup": { "torsionRateF": 2000.0 } } }
-            ],
-            "boundary": { "speedKph": 140.0, "speedHold": true },
-            "excitation": {
-                "domain": "time_t",
-                "span": 0.25,
-                "road": null,
-                "grip": null,
-                "aero": null,
-                "driver": null
-            },
-            "stepHz": 500,
-            "seed": 0
-        })
-        .to_string();
-        let bytes = run_preset_comparison(&req).unwrap();
-        assert_eq!(&bytes[0..4], b"FS01");
-        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 2);
-        assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
-        assert_eq!(u32::from_le_bytes(bytes[12..16].try_into().unwrap()), 84);
     }
 
     #[test]

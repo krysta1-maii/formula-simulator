@@ -179,7 +179,7 @@ export function isDegradedNaNAllowedFramePairSlot(slot: number): boolean {
     && DEGRADED_NAN_ALLOWED_SLOT_MASK[slot] === 1;
 }
 
-const TELEMETRY_SAMPLE_V5_SPECS = [
+const TELEMETRY_SAMPLE_V6_SPECS = [
   ['sample_seq', 1],
   ['t', 1],
   ['step_count', 1],
@@ -213,9 +213,6 @@ const TELEMETRY_SAMPLE_V5_SPECS = [
   ['tire_fy', 4],
   ['tire_fmax', 4],
   ['tire_usage', 4],
-] as const;
-
-const TELEMETRY_SAMPLE_V6_TAIL_SPECS = [
   ['torsion_torque_nm', 4],
   ['arb_torque_nm', 2],
   ['grip_scale', 4],
@@ -223,25 +220,13 @@ const TELEMETRY_SAMPLE_V6_TAIL_SPECS = [
   ['aero_balance_dyn_pct', 1],
 ] as const;
 
-export const TELEMETRY_SAMPLE_V5_LAYOUT = defineFrameLayout(TELEMETRY_SAMPLE_V5_SPECS, 72);
-
-export const TELEMETRY_SAMPLE_V6_LAYOUT = defineFrameLayout([
-  ...TELEMETRY_SAMPLE_V5_SPECS,
-  ...TELEMETRY_SAMPLE_V6_TAIL_SPECS,
-] as const, 84);
+export const TELEMETRY_SAMPLE_V6_LAYOUT = defineFrameLayout(TELEMETRY_SAMPLE_V6_SPECS, 84);
 
 export const TELEMETRY_SAMPLE_LAYOUT = TELEMETRY_SAMPLE_V6_LAYOUT;
 
-export type TelemetrySampleV5FieldName = (typeof TELEMETRY_SAMPLE_V5_LAYOUT.entries)[number]['name'];
 export type TelemetrySampleV6FieldName = (typeof TELEMETRY_SAMPLE_V6_LAYOUT.entries)[number]['name'];
 export type TelemetrySampleFieldName = (typeof TELEMETRY_SAMPLE_LAYOUT.entries)[number]['name'];
-export type TelemetrySampleStride = 72 | 84;
-
-export const TELEMETRY_SAMPLE_V5_FIELDS = TELEMETRY_SAMPLE_V5_LAYOUT.fields;
-export const TELEMETRY_SAMPLE_V5_OFFSETS = TELEMETRY_SAMPLE_V5_LAYOUT.offsets;
-export const TELEMETRY_SAMPLE_V5_LENGTHS = TELEMETRY_SAMPLE_V5_LAYOUT.lengths;
-export const TELEMETRY_SAMPLE_V5_WORD_COUNT = TELEMETRY_SAMPLE_V5_LAYOUT.wordCount as 72;
-export const TELEMETRY_SAMPLE_V5_BYTE_LENGTH = TELEMETRY_SAMPLE_V5_LAYOUT.byteLength as 576;
+export type TelemetrySampleStride = 84;
 
 export const TELEMETRY_SAMPLE_V6_FIELDS = TELEMETRY_SAMPLE_V6_LAYOUT.fields;
 export const TELEMETRY_SAMPLE_V6_OFFSETS = TELEMETRY_SAMPLE_V6_LAYOUT.offsets;

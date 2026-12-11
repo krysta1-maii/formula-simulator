@@ -15,7 +15,6 @@ import {
   tauriInvokeRaw,
   type WorkbenchSmokeHost,
 } from '../src/platform/desktop';
-import { getRuntimeDesktopHostBridge } from '../src/runtime/desktop-host-bridge';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = resolve(HERE, '..');
@@ -34,7 +33,7 @@ describe('DH-P1-04, HOST-01, DH-P2-09, DH-P2-10, CI-P2-03: Desktop security & bo
     }
   });
 
-  it('honors timeoutMs in tauriInvoke, tauriInvokeRaw, and RuntimeDesktopHostBridge without forwarding timeoutMs to internals', async () => {
+  it('honors timeoutMs in tauriInvoke and tauriInvokeRaw without forwarding timeoutMs to internals', async () => {
     vi.useFakeTimers();
     const invokeSpy = vi.fn(() => new Promise(() => undefined));
     (globalThis as { window?: unknown }).window = {
@@ -46,14 +45,14 @@ describe('DH-P1-04, HOST-01, DH-P2-09, DH-P2-10, CI-P2-03: Desktop security & bo
       location: { protocol: 'tauri:', hostname: 'localhost' },
     };
 
-    const p1 = tauriInvoke('fs01_run_preset_comparison', { requestJson: '{}' }, { timeoutMs: 120 });
+    const p1 = tauriInvoke('fs01_solve_episode_bundle', { requestJson: '{}' }, { timeoutMs: 120 });
     const p1Expect = expect(p1).rejects.toMatchObject({
       code: 'E_INTERNAL',
       message: expect.stringContaining('timed out after 120ms'),
     });
     await vi.advanceTimersByTimeAsync(121);
     await p1Expect;
-    expect(invokeSpy).toHaveBeenCalledWith('fs01_run_preset_comparison', { requestJson: '{}' }, undefined);
+    expect(invokeSpy).toHaveBeenCalledWith('fs01_solve_episode_bundle', { requestJson: '{}' }, undefined);
 
     const p2 = tauriInvokeRaw('fs01_save_binary_file', new Uint8Array([1, 2, 3]), { 'x-fs01-format': 'csv' }, 75);
     const p2Expect = expect(p2).rejects.toMatchObject({
@@ -62,16 +61,6 @@ describe('DH-P1-04, HOST-01, DH-P2-09, DH-P2-10, CI-P2-03: Desktop security & bo
     });
     await vi.advanceTimersByTimeAsync(76);
     await p2Expect;
-
-    const bridge = getRuntimeDesktopHostBridge();
-    expect(bridge).not.toBeNull();
-    const p3 = bridge!.invoke('fs01_run_preset_comparison', { requestJson: '{}' }, { timeoutMs: 50 });
-    const p3Expect = expect(p3).rejects.toMatchObject({
-      code: 'E_INTERNAL',
-      message: expect.stringContaining('timed out after 50ms'),
-    });
-    await vi.advanceTimersByTimeAsync(51);
-    await p3Expect;
   });
 
   it('rejects nx * ny overflow, truncated frames, and malformed metadata before allocation in native sweep decoder', () => {
@@ -158,7 +147,7 @@ describe('DH-P1-04, HOST-01, DH-P2-09, DH-P2-10, CI-P2-03: Desktop security & bo
     expect(libRs).toMatch(/#\[cfg\(feature = "desktop-smoke"\)\]\s*#\[tauri::command\]\s*fn fs01_finish_smoke/);
     expect(libRs).toContain('sweep_for_page_load.reset_session();');
     expect(libRs).toContain('episode_for_page_load.reset_session();');
-    expect(libRs).toContain('preset_compare_for_page_load.reset_session();');
+    expect(libRs).not.toContain('preset_compare');
 
     const fileIoRs = readFileSync(join(REPO_ROOT, 'apps/desktop/src-tauri/src/file_io.rs'), 'utf8');
     expect(fileIoRs).not.toContain('std::env::temp_dir');

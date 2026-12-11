@@ -1,12 +1,10 @@
 import { createSignal, type Accessor } from 'solid-js';
 import {
-  PROTOCOL_VERSION,
   ProtocolException,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   createDefaultPhysicsInputV1,
   validateFeasibilityReport,
-  type BackendReady,
   type BuiltinGraphicsPresetTier,
   type FeasibilityEvalRequest,
   type GraphicsSettingsV1,
@@ -206,7 +204,6 @@ export interface WorkstationBootRunnerDeps {
   readonly storage: StorageLike | null;
   readonly episodeHost: EpisodeSolverHost;
   readonly physicsMachine: PhysicsMachine;
-  readonly nativeSweep: boolean;
   readonly hasEvaluateFeasibility: boolean;
   readonly episodeBindings?: WasmBindings;
   readonly loadEpisodeBindings?: () => Promise<WasmBindings>;
@@ -227,13 +224,13 @@ export interface WorkstationBootRunnerDeps {
 
 export function createWorkstationBootRunner(
   deps: WorkstationBootRunnerDeps,
-): () => Promise<BackendReady> {
-  let bootPromise: Promise<BackendReady> | null = null;
+): () => Promise<void> {
+  let bootPromise: Promise<void> | null = null;
   let bootFallbackEligible = deps.initialBootFallbackEligible;
 
-  return async (): Promise<BackendReady> => {
+  return async (): Promise<void> => {
     if (bootPromise) return bootPromise;
-    bootPromise = (async (): Promise<BackendReady> => {
+    bootPromise = (async (): Promise<void> => {
       try {
         if (deps.isDisposed()) {
           throw new ProtocolException('E_DISPOSED', 'Workstation store has been disposed');
@@ -356,15 +353,6 @@ export function createWorkstationBootRunner(
         if (deps.getViewportBootError() === null) {
           deps.setBootError(null);
         }
-        return {
-          protocolVersion: PROTOCOL_VERSION,
-          sessionId: 'workstation-main',
-          epoch: 1,
-          backend: deps.episodeHost.backendKind === 'tauri' ? 'tauri-hybrid' : 'direct-wasm',
-          capabilities: {
-            nativeSweep: deps.nativeSweep,
-          },
-        };
       } catch (error) {
         const message = error instanceof Error ? error.message : String(error);
         if (!deps.isDisposed()) {
@@ -487,7 +475,6 @@ export interface WorkstationRuntimeOrchestratorDeps {
   readonly storage: StorageLike | null;
   readonly episodeHost: EpisodeSolverHost;
   readonly physicsMachine: PhysicsMachine;
-  readonly nativeSweep: boolean;
   readonly hasEvaluateFeasibility: boolean;
   readonly episodeBindings?: WasmBindings;
   readonly loadEpisodeBindings?: () => Promise<WasmBindings>;
@@ -512,7 +499,7 @@ export interface WorkstationRuntimeOrchestrator {
   readonly transportMode: Accessor<TransportMode | null>;
   readonly bootTracker: BootMilestoneTracker;
   readonly selfTests: SelfTestRunner;
-  readonly bootWorker: () => Promise<BackendReady>;
+  readonly boot: () => Promise<void>;
   setBootError(message: string | null): void;
 }
 
@@ -531,11 +518,10 @@ export function createWorkstationRuntimeOrchestrator(
     hasViewportMountStarted: deps.hasViewportMountStarted,
   });
 
-  const bootWorker = createWorkstationBootRunner({
+  const boot = createWorkstationBootRunner({
     storage: deps.storage,
     episodeHost: deps.episodeHost,
     physicsMachine: deps.physicsMachine,
-    nativeSweep: deps.nativeSweep,
     hasEvaluateFeasibility: deps.hasEvaluateFeasibility,
     ...(deps.episodeBindings ? { episodeBindings: deps.episodeBindings } : {}),
     ...(deps.loadEpisodeBindings ? { loadEpisodeBindings: deps.loadEpisodeBindings } : {}),
@@ -562,7 +548,7 @@ export function createWorkstationRuntimeOrchestrator(
     transportMode,
     bootTracker,
     selfTests,
-    bootWorker,
+    boot,
     setBootError,
   };
 }

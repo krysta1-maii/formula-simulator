@@ -1,7 +1,6 @@
 pub mod episode_host;
 pub mod error;
 pub mod file_io;
-pub mod preset_compare_host;
 pub mod sweep_host;
 pub mod webview_recovery;
 
@@ -17,7 +16,6 @@ use tauri::{Manager, RunEvent, State, WindowEvent};
 use crate::episode_host::EpisodeHostState;
 #[cfg(feature = "desktop-smoke")]
 use crate::error::DesktopError;
-use crate::preset_compare_host::PresetCompareHostState;
 use crate::sweep_host::SweepHostState;
 use crate::webview_recovery::WebviewRecoveryState;
 
@@ -191,7 +189,6 @@ fn fs01_finish_smoke(
 pub fn run_with_start_time(started_at: Instant) {
     let sweep_state = Arc::new(SweepHostState::default());
     let episode_state = Arc::new(EpisodeHostState::default());
-    let preset_compare_state = Arc::new(PresetCompareHostState::default());
     let recovery_state = Arc::new(WebviewRecoveryState::default());
     let metrics = Arc::new(ProcessMetrics {
         started_at,
@@ -200,16 +197,13 @@ pub fn run_with_start_time(started_at: Instant) {
 
     let sweep_for_events = Arc::clone(&sweep_state);
     let episode_for_events = Arc::clone(&episode_state);
-    let preset_compare_for_events = Arc::clone(&preset_compare_state);
     let sweep_for_page_load = Arc::clone(&sweep_state);
     let episode_for_page_load = Arc::clone(&episode_state);
-    let preset_compare_for_page_load = Arc::clone(&preset_compare_state);
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(sweep_state)
         .manage(episode_state)
-        .manage(preset_compare_state)
         .manage(recovery_state)
         .manage(metrics)
         .setup(|app| {
@@ -222,7 +216,6 @@ pub fn run_with_start_time(started_at: Instant) {
             if webview.label() == "main" && matches!(payload.event(), PageLoadEvent::Started) {
                 sweep_for_page_load.reset_session();
                 episode_for_page_load.reset_session();
-                preset_compare_for_page_load.reset_session();
             }
         })
         .on_window_event(move |window, event| match event {
@@ -231,7 +224,6 @@ pub fn run_with_start_time(started_at: Instant) {
             {
                 sweep_for_events.cancel_all();
                 episode_for_events.cancel_all();
-                preset_compare_for_events.cancel_all();
             }
             _ => {}
         });
@@ -245,8 +237,6 @@ pub fn run_with_start_time(started_at: Instant) {
         sweep_host::fs01_sweep_cancel,
         sweep_host::fs01_sweep_release,
         sweep_host::fs01_sweep_export_parquet,
-        preset_compare_host::fs01_run_preset_comparison,
-        preset_compare_host::fs01_cancel_preset_comparison,
         episode_host::fs01_solve_episode_bundle,
         episode_host::fs01_cancel_episode_bundle,
         episode_host::fs01_export_episode_replay,
@@ -264,8 +254,6 @@ pub fn run_with_start_time(started_at: Instant) {
         sweep_host::fs01_sweep_cancel,
         sweep_host::fs01_sweep_release,
         sweep_host::fs01_sweep_export_parquet,
-        preset_compare_host::fs01_run_preset_comparison,
-        preset_compare_host::fs01_cancel_preset_comparison,
         episode_host::fs01_solve_episode_bundle,
         episode_host::fs01_cancel_episode_bundle,
         episode_host::fs01_export_episode_replay,

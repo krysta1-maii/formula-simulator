@@ -1,5 +1,4 @@
 import { PROTOCOL_ERROR_CODES, ProtocolException } from '@fs01/protocol';
-import { registerRuntimeDesktopHostBridge } from '../../runtime/desktop-host-bridge';
 import {
   getTauriInternals,
   hasTauriInternals,
@@ -352,9 +351,3 @@ export function getDesktopSessionToken(): string {
 export function resetDesktopSessionTokenForTests(): void {
   activeDesktopSessionToken = null;
 }
-
-registerRuntimeDesktopHostBridge({
-  isDesktopHost: () => getTauriInternals() !== null,
-  getSessionToken: () => getDesktopSessionToken(),
-  invoke: (cmd, args, options) => tauriInvoke(cmd, args, options),
-});

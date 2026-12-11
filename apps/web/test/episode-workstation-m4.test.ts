@@ -247,7 +247,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     });
     cleanups.push(() => store.dispose());
 
-    await store.bootWorker();
+    await store.boot();
     store.excitationTabs.applyPreset(BUILTIN_EXCITATION_PRESETS[0]!.id);
     await waitUntil(() => store.physics.mode() === 'dynamic' && store.physics.status() === 'ready');
 
@@ -274,7 +274,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     });
     cleanups.push(() => store.dispose());
 
-    await store.bootWorker();
+    await store.boot();
     const excA = BUILTIN_EXCITATION_PRESETS[0]!;
     const excB = BUILTIN_EXCITATION_PRESETS[1]!;
 
@@ -319,7 +319,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     });
     cleanups.push(() => store.dispose());
 
-    await store.bootWorker();
+    await store.boot();
     await store.viewport.mountViewport(createFakeContainer());
 
     const compareIds = BUILTIN_VEHICLE_PRESETS.slice(0, 3).map((p) => p.id);
@@ -344,7 +344,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     });
     cleanups.push(() => store.dispose());
 
-    await store.bootWorker();
+    await store.boot();
     const originalKf = store.setupTabs.setup().torsionRateF;
     const modifiedKf = originalKf + 220;
     store.setupTabs.updateSetupField('torsionRateF', modifiedKf);
@@ -464,7 +464,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     });
     cleanups.push(() => store.dispose());
 
-    await store.bootWorker();
+    await store.boot();
     expect(store.playback.play()).toBe(false);
 
     const exc = createEmptyExcitationFunctions('time_t', 0.3);

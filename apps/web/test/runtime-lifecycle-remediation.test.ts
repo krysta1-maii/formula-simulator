@@ -49,7 +49,6 @@ function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindin
       durationMs: 1,
       tests: [],
     }),
-    run_preset_comparison: () => new Uint8Array(0),
     ...overrides,
   };
 }
@@ -280,17 +279,17 @@ describe('WP-1.4 runtime lifecycle remediation', () => {
       autoStart: false,
     });
     try {
-      await expect(store.bootWorker()).rejects.toThrow('initial solver trap');
+      await expect(store.boot()).rejects.toThrow('initial solver trap');
       expect(store.appReady()).toBe(false);
       expect(store.bootError()).toContain('initial solver trap');
 
       solveMode = 'cancel';
-      await expect(store.bootWorker()).rejects.toMatchObject({ code: 'E_CANCELLED' });
+      await expect(store.boot()).rejects.toMatchObject({ code: 'E_CANCELLED' });
       expect(store.appReady()).toBe(false);
       expect(store.bootError()).not.toBeNull();
 
       solveMode = 'ready';
-      await store.bootWorker();
+      await store.boot();
       expect(store.appReady()).toBe(true);
       expect(store.bootError()).toBeNull();
     } finally {
@@ -309,7 +308,7 @@ describe('WP-1.4 runtime lifecycle remediation', () => {
       autoStart: false,
     });
     try {
-      await infeasibleStore.bootWorker();
+      await infeasibleStore.boot();
       expect(infeasibleStore.physics.suspended()).toBe(true);
       expect(infeasibleStore.appReady()).toBe(true);
       expect(infeasibleStore.bootError()).toBeNull();
@@ -349,7 +348,7 @@ describe('WP-1.4 runtime lifecycle remediation', () => {
     try {
       const mountP = storeUnmount.viewport.mountViewport(fakeContainer);
       storeUnmount.viewport.unmountViewport();
-      await storeUnmount.bootWorker();
+      await storeUnmount.boot();
       expect(storeUnmount.appReady()).toBe(true);
       releaseFactory();
       await mountP;
@@ -371,7 +370,7 @@ describe('WP-1.4 runtime lifecycle remediation', () => {
       expect(storeFailViewport.viewport.mounted()).toBe(false);
       expect(storeFailViewport.bootError()).toContain('WebGL2 context unavailable');
 
-      await storeFailViewport.bootWorker();
+      await storeFailViewport.boot();
       expect(storeFailViewport.bootError()).toContain('WebGL2 context unavailable');
       expect(storeFailViewport.appReady()).toBe(true);
 

@@ -443,8 +443,6 @@ function summarize(detail) {
     'replayBytes',
     'gzipReplayBytes',
     'selfTestsPassed',
-    'presetCount',
-    'presetSamples',
     'midCancelled',
     'midChunks',
     'recoveredSamples',

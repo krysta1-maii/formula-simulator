@@ -17,9 +17,9 @@ const required = [
   'export_episode_replay',
   'decode_replay_to_episode_bundle',
   'run_self_tests',
-  'run_preset_comparison',
 ];
 const forbidden = [
+  'run_preset_comparison',
   'create_instance',
   'instance_info',
   'static_features',

@@ -19,7 +19,6 @@ import {
   FRAME_EXTENSION_LAYOUT,
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_LAYOUT,
-  TELEMETRY_SAMPLE_V5_LAYOUT,
   TELEMETRY_SAMPLE_V6_LAYOUT,
   isDegradedNaNAllowedFramePairSlot,
   type FrameLayout,
@@ -249,16 +248,14 @@ describe('contracts.v5-nextgen drift guards (174 + 84 binary layout and v0.11.0 
     expect(comparableEntries(FRAME_EXTENSION_LAYOUT)).toEqual(
       parseLayout('## 5. 扩展 FrameExtensionBuffer', '## 6. SharedArrayBuffer'),
     );
-    expect(comparableEntries(TELEMETRY_SAMPLE_V5_LAYOUT)).toEqual(
-      parseLayout('#### 9.2.1 `100 Hz` 示波遥测采样记录布局', '#### 9.2.2'),
-    );
+    const v5HistoricalPrefix = parseLayout('#### 9.2.1 `100 Hz` 示波遥测采样记录布局', '#### 9.2.2');
     expect(comparableEntries(TELEMETRY_SAMPLE_LAYOUT)).toEqual(
       comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT),
     );
     const v6Expected = parseLayout('#### 9.2.2', '### 9.3 隔离seek和恢复');
     expect(comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT)).toEqual(v6Expected);
-    expect(comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT).slice(0, TELEMETRY_SAMPLE_V5_LAYOUT.entries.length))
-      .toEqual(comparableEntries(TELEMETRY_SAMPLE_V5_LAYOUT));
+    expect(comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT).slice(0, v5HistoricalPrefix.length))
+      .toEqual(v5HistoricalPrefix);
   });
 
   it('matches all v0.11.0 M0 canonical field tables in section 17.2', () => {
@@ -413,10 +410,6 @@ describe('contracts.v5-nextgen drift guards (174 + 84 binary layout and v0.11.0 
     expect(rustEpisodeSrc).toContain('is_degraded_nan_allowed_frame_pair_slot(slot)');
     expect(rustEpisodeSrc).not.toMatch(/!\(86\.\.90\)/);
     expect(rustEpisodeSrc).not.toMatch(/!\(157\.\.161\)/);
-
-    const tsFrameIoSrc = readFileSync(new URL('../src/frame-io.ts', import.meta.url), 'utf8');
-    expect(tsFrameIoSrc).toContain('entry.allowDegradedNaN');
-    expect(tsFrameIoSrc).not.toMatch(/name === 'motion_ratio'|name === 'rocker_residual_mm'/);
 
     const tsEpisodeBundleSrc = readFileSync(new URL('../src/episode-bundle.ts', import.meta.url), 'utf8');
     expect(tsEpisodeBundleSrc).toContain('isDegradedNaNAllowedFramePairSlot');

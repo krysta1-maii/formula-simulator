@@ -1,6 +1,5 @@
 import type { Accessor } from 'solid-js';
 import type {
-  BackendReady,
   BoundaryConditionV1,
   BuiltinGraphicsPresetTier,
   CameraAnchorAlignmentState,
@@ -464,7 +463,7 @@ export interface WorkstationStore {
   setWorkspaceMode(mode: WorkstationWorkspaceMode): void;
   setLeftBenchMode(mode: BenchLeftMode): void;
   markShellMounted(): void;
-  bootWorker(): Promise<BackendReady>;
+  boot(): Promise<void>;
   runSelfTests(): Promise<SelfTestReport | null>;
   setSelfTestOpen(open: boolean): void;
   exportPoster(options?: { readonly download?: boolean }): Promise<PosterExportResult | null>;

@@ -352,7 +352,6 @@ dependencies = [
 name = "fs01-wasm"
 version = "0.13.0"
 dependencies = [
- "fs01-math",
  "fs01-physics",
  "js-sys",
  "serde",

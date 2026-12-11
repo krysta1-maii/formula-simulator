@@ -10,7 +10,6 @@ export {
 } from './runtime/wasm/adapter';
 export type { WasmBindings } from './runtime/wasm/adapter';
 export * from './runtime/episode-client';
-export * from './runtime/preset-compare';
 export * from './domain/machines';
 export * from './domain/persistence/defaults';
 export * from './domain/persistence/storage';

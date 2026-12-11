@@ -17,7 +17,6 @@ import {
   type CompiledInboardCartridgeV1,
   type DisplayPreferencesV1,
   type FpsCapMode,
-  type FrameView,
   type GraphicsSettingsV1,
   type QualityPreset,
   type RenderBackend,
@@ -2727,7 +2726,7 @@ export class RendererEngine {
   }
 
   async renderFrame(
-    frame: FrameView | FrameTelemetryInput | null,
+    frame: FrameTelemetryInput | null,
     wallDtS: number,
     options?: RenderFrameOptions | null,
   ): Promise<RenderFrameStats> {
@@ -2763,7 +2762,7 @@ export class RendererEngine {
   }
 
   private async executeRenderFrame(
-    frame: FrameView | FrameTelemetryInput | null,
+    frame: FrameTelemetryInput | null,
     wallDtS: number,
     options?: RenderFrameOptions | null,
   ): Promise<RenderFrameStats> {
@@ -2868,34 +2867,19 @@ export class RendererEngine {
     fxOpts.steadyTrimFlowPreview = steadyTrimFlowPreview;
 
     if (frame) {
-      if ('read' in frame && typeof frame.read === 'function') {
-        frame.read((core, extension) => {
-          const canonical = applyPayload(core, extension, frame.frameSeq, frame.simTime);
-          if (canonical && this.fx) {
-            const fxInput = this.fxFrameInputScratch;
-            fxInput.frameSeq = frame.frameSeq;
-            fxInput.simTime = frame.simTime;
-            fxInput.core = canonical.core;
-            fxInput.extension = canonical.extension;
-            this.fx.update(fxInput, safeWallDtS, activeGeometry, this.car?.fxAnchors, fxOpts);
-          }
-        });
-      } else {
-        const snapshot = frame as FrameTelemetryInput;
-        const canonical = applyPayload(
-          snapshot.core,
-          snapshot.extension,
-          snapshot.frameSeq,
-          snapshot.simTime,
-        );
-        if (canonical && this.fx) {
-          const fxInput = this.fxFrameInputScratch;
-          fxInput.frameSeq = snapshot.frameSeq;
-          fxInput.simTime = snapshot.simTime;
-          fxInput.core = canonical.core;
-          fxInput.extension = canonical.extension;
-          this.fx.update(fxInput, safeWallDtS, activeGeometry, this.car?.fxAnchors, fxOpts);
-        }
+      const canonical = applyPayload(
+        frame.core,
+        frame.extension,
+        frame.frameSeq,
+        frame.simTime,
+      );
+      if (canonical && this.fx) {
+        const fxInput = this.fxFrameInputScratch;
+        fxInput.frameSeq = frame.frameSeq;
+        fxInput.simTime = frame.simTime;
+        fxInput.core = canonical.core;
+        fxInput.extension = canonical.extension;
+        this.fx.update(fxInput, safeWallDtS, activeGeometry, this.car?.fxAnchors, fxOpts);
       }
     }
 

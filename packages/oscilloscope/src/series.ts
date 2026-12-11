@@ -1,7 +1,6 @@
 import {
   TELEMETRY_RING_CAPACITY,
   TELEMETRY_SAMPLE_FLAGS,
-  TELEMETRY_SAMPLE_V5_WORD_COUNT,
   TELEMETRY_SAMPLE_V6_OFFSETS,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   TELEMETRY_SAMPLE_WORD_COUNT,
@@ -14,7 +13,6 @@ import {
 } from '@fs01/protocol';
 
 export const OSCILLOSCOPE_CAPACITY = TELEMETRY_RING_CAPACITY;
-export const OSCILLOSCOPE_SAMPLE_V5_STRIDE = TELEMETRY_SAMPLE_V5_WORD_COUNT;
 export const OSCILLOSCOPE_SAMPLE_V6_STRIDE = TELEMETRY_SAMPLE_V6_WORD_COUNT;
 export const OSCILLOSCOPE_SAMPLE_STRIDE: TelemetrySampleStride = TELEMETRY_SAMPLE_WORD_COUNT;
 export const OSCILLOSCOPE_SAMPLE_DT = 0.01;
@@ -282,7 +280,7 @@ function makeTrace(spec: {
     unit: spec.unit,
     isForce: spec.isForce ?? false,
     relativeToFirst: spec.relativeToFirst ?? false,
-    requiresV6: spec.requiresV6 ?? spec.wordOffset >= OSCILLOSCOPE_SAMPLE_V5_STRIDE,
+    requiresV6: spec.requiresV6 ?? spec.wordOffset >= TELEMETRY_SAMPLE_V6_OFFSETS.torsion_torque_nm,
     dashedBaselineStyle: DEFAULT_DASHED_STYLE,
   });
 }
@@ -768,77 +766,29 @@ export function createEmptySampleView(): TelemetrySampleView {
   };
 }
 
+function assertValidSampleStride(stride: number): TelemetrySampleStride {
+  if (stride !== OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
+    throw new RangeError(`Invalid oscilloscope sample stride: ${stride}`);
+  }
+  return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+}
+
 function resolveIncomingStride(
-  words: Float64Array,
-  sampleCount: number | undefined,
+  _words: Float64Array,
+  _sampleCount: number | undefined,
   currentStride: TelemetrySampleStride,
   explicitStride?: TelemetrySampleStride,
 ): TelemetrySampleStride {
-  if (explicitStride === OSCILLOSCOPE_SAMPLE_V5_STRIDE || explicitStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
-    return explicitStride;
-  }
-  if (sampleCount !== undefined && sampleCount > 0) {
-    const sc = Math.trunc(sampleCount);
-    if (words.length === sc * OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
-      return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
-    }
-    if (words.length === sc * OSCILLOSCOPE_SAMPLE_V5_STRIDE) {
-      return OSCILLOSCOPE_SAMPLE_V5_STRIDE;
-    }
-  }
-  if (words.length > 0 && words.length % currentStride === 0) {
-    return currentStride;
-  }
-  if (
-    words.length > 0
-    && words.length % OSCILLOSCOPE_SAMPLE_V6_STRIDE === 0
-    && words.length % OSCILLOSCOPE_SAMPLE_V5_STRIDE !== 0
-  ) {
-    return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
-  }
-  if (
-    words.length > 0
-    && words.length % OSCILLOSCOPE_SAMPLE_V5_STRIDE === 0
-    && words.length % OSCILLOSCOPE_SAMPLE_V6_STRIDE !== 0
-  ) {
-    return OSCILLOSCOPE_SAMPLE_V5_STRIDE;
-  }
-  return currentStride;
+  return explicitStride !== undefined ? assertValidSampleStride(explicitStride) : currentStride;
 }
 
 function resolveFlatStride(
-  words: Float64Array,
-  solvedSampleCount: number,
-  totalSampleCount: number,
+  _words: Float64Array,
+  _solvedSampleCount: number,
+  _totalSampleCount: number,
   explicitStride?: TelemetrySampleStride,
 ): TelemetrySampleStride {
-  if (explicitStride === OSCILLOSCOPE_SAMPLE_V5_STRIDE || explicitStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
-    return explicitStride;
-  }
-  if (solvedSampleCount > 0) {
-    if (words.length === solvedSampleCount * OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
-      return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
-    }
-    if (words.length === solvedSampleCount * OSCILLOSCOPE_SAMPLE_V5_STRIDE) {
-      return OSCILLOSCOPE_SAMPLE_V5_STRIDE;
-    }
-  }
-  if (totalSampleCount > 0) {
-    if (words.length === totalSampleCount * OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
-      return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
-    }
-    if (words.length === totalSampleCount * OSCILLOSCOPE_SAMPLE_V5_STRIDE) {
-      return OSCILLOSCOPE_SAMPLE_V5_STRIDE;
-    }
-  }
-  if (
-    words.length > 0
-    && words.length % OSCILLOSCOPE_SAMPLE_V5_STRIDE === 0
-    && words.length % OSCILLOSCOPE_SAMPLE_V6_STRIDE !== 0
-  ) {
-    return OSCILLOSCOPE_SAMPLE_V5_STRIDE;
-  }
-  return OSCILLOSCOPE_SAMPLE_V6_STRIDE;
+  return explicitStride !== undefined ? assertValidSampleStride(explicitStride) : OSCILLOSCOPE_SAMPLE_V6_STRIDE;
 }
 
 export class OscilloscopeSeries {
@@ -874,9 +824,7 @@ export class OscilloscopeSeries {
     if (!Number.isSafeInteger(capacity) || capacity < 1) {
       throw new RangeError(`Invalid oscilloscope capacity: ${capacity}`);
     }
-    if (sampleStride !== OSCILLOSCOPE_SAMPLE_V5_STRIDE && sampleStride !== OSCILLOSCOPE_SAMPLE_V6_STRIDE) {
-      throw new RangeError(`Invalid oscilloscope sample stride: ${sampleStride}`);
-    }
+    assertValidSampleStride(sampleStride);
     this._capacity = capacity;
     this._sampleStride = sampleStride;
     this._hasV6Tail = false;
@@ -1339,9 +1287,7 @@ export class OscilloscopeSeries {
     const rawSolved = Number.isFinite(solvedSampleCount) ? Math.max(0, Math.trunc(solvedSampleCount)) : 0;
     const stride = this._count === 0 && rawSlice > 0
       ? resolveFlatStride(sliceWords, rawSlice, rawSlice, options?.stride ?? this._sampleStride)
-      : (options?.stride === OSCILLOSCOPE_SAMPLE_V5_STRIDE || options?.stride === OSCILLOSCOPE_SAMPLE_V6_STRIDE
-        ? options.stride
-        : this._sampleStride);
+      : (options?.stride !== undefined ? assertValidSampleStride(options.stride) : this._sampleStride);
     const maxSliceSamples = Math.floor(sliceWords.length / stride);
     const copySamples = Math.min(rawSlice, maxSliceSamples);
     const snap = this.captureCheckpoint(safeStart, copySamples);
@@ -1464,7 +1410,8 @@ export class OscilloscopeSeries {
         this._sampleStride = OSCILLOSCOPE_SAMPLE_V6_STRIDE;
         this.storage = new Float64Array(this.capacity * OSCILLOSCOPE_SAMPLE_V6_STRIDE);
       }
-      this._hasV6Tail = incomingStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE
+      this._hasV6Tail = incoming > 0
+        && incomingStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE
         && this._sampleStride === OSCILLOSCOPE_SAMPLE_V6_STRIDE;
       if (incoming === 0) {
         this._version += 1;

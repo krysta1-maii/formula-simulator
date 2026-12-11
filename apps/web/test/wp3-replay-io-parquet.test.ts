@@ -457,7 +457,7 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     });
     cleanups.push(() => store.dispose());
 
-    await store.bootWorker();
+    await store.boot();
     await store.viewport.mountViewport({
       clientWidth: 800,
       clientHeight: 500,
@@ -696,7 +696,6 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
         export_episode_replay: () => new Uint8Array(0),
         decode_replay_to_episode_bundle: () => new Uint8Array(0),
         run_self_tests: () => '{}',
-        run_preset_comparison: () => new Uint8Array(0),
       } as WasmBindings,
     });
     await host.cancel(0);

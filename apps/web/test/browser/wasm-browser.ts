@@ -16,7 +16,6 @@ import {
   type ReplayExportResult,
 } from '@fs01/protocol';
 import { makePhysicsInput } from '../../../../packages/protocol/test/fixtures';
-import { decodePresetComparisonBinary } from '../../src/runtime/preset-compare';
 import {
   getProductionBindings,
   type WasmBindings,
@@ -35,10 +34,10 @@ const REQUIRED_WASM_EXPORTS = [
   'export_episode_replay',
   'decode_replay_to_episode_bundle',
   'run_self_tests',
-  'run_preset_comparison',
 ] as const;
 
 const FORBIDDEN_SWEEP_EXPORTS = [
+  'run_preset_comparison',
   'run_sweep',
   'sweep_template',
   'prepare_sweep_grid',
@@ -395,49 +394,6 @@ async function runSuite(): Promise<unknown> {
       replayBytes: rawReplayBytes.byteLength,
       gzipReplayBytes: exported.byteLength,
       selfTestsPassed: selfTestReport.passed,
-    };
-  });
-
-  await section('direct-wasm-preset-comparison', async () => {
-    const wasm = await getProductionBindings();
-    const input = makeShortDynamicInput();
-    const softSetup = { ...input.setup, torsionRateF: 1100 };
-    const stiffSetup = { ...input.setup, torsionRateF: 2000 };
-    const raw = wasm.run_preset_comparison(JSON.stringify({
-      presets: [
-        { id: 'soft', label: 'Soft', input: { vehicle: input.vehicle, setup: softSetup } },
-        { id: 'stiff', label: 'Stiff', input: { vehicle: input.vehicle, setup: stiffSetup } },
-      ],
-      boundary: input.boundary,
-      excitation: input.excitation,
-      stepHz: 500,
-      seed: 17,
-    }));
-    const decoded = decodePresetComparisonBinary(raw.slice());
-    assert(decoded.version === 2, `preset comparison version must be 2, got ${decoded.version}`);
-    assert(decoded.stride === TELEMETRY_SAMPLE_V6_WORD_COUNT, 'preset comparison stride must be 84');
-    assert(decoded.sampleHz === 100 && decoded.stepHz === 500, 'preset comparison rates mismatch');
-    assert(decoded.items.length === 2, 'preset comparison must return 2 items');
-    let anyDiff = false;
-    const itemA = decoded.items[0]!;
-    const itemB = decoded.items[1]!;
-    assert(itemA.sampleCount > 40 && itemB.sampleCount > 40, 'preset comparison items must have > 40 samples');
-    for (const item of decoded.items) {
-      for (let i = 0; i < item.words.length; i += 1) {
-        assert(Number.isFinite(item.words[i]!), `non-finite preset comparison word at ${item.id}[${i}]`);
-      }
-    }
-    const minLen = Math.min(itemA.words.length, itemB.words.length);
-    for (let i = 0; i < minLen; i += 1) {
-      if (itemA.words[i] !== itemB.words[i]) {
-        anyDiff = true;
-        break;
-      }
-    }
-    assert(anyDiff, 'soft and stiff preset comparison telemetry must diverge');
-    return {
-      presetCount: decoded.items.length,
-      presetSamples: decoded.items.map((item) => item.sampleCount),
     };
   });
 

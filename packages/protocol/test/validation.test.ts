@@ -18,18 +18,13 @@ import {
   createEmptyExcitationFunctions,
   createLinearPiecewiseCurve,
   isParameterValueInSlice,
-  validateBackendReady,
   validateBoundaryCondition,
   validateCameraAnchorId,
   validateCameraPose,
   validateCameraPoseSnapshot,
   validateDisplayPreferences,
-  validateEpisodeCancelAck,
-  validateEpisodeCancelRequest,
   validateEpisodeDecodeReplayRequest,
   validateEpisodeExportReplayRequest,
-  validateEpisodeProgressChunk,
-  validateEpisodeSolveComplete,
   validateEpisodeSolveRequest,
   validateExcitationFunctions,
   validateFeasibilityEvalRequest,
@@ -52,7 +47,6 @@ import {
 import {
   makeFeasibilityReport,
   makePhysicsInput,
-  makeReady,
   makeReplayExportResult,
   makeReplayHeader,
   makeSelfTestReport,
@@ -326,27 +320,7 @@ describe('L1 mathematical and structural well-posedness validation', () => {
     expect(validateDisplayPreferences(prefs)).toEqual(DEFAULT_DISPLAY_PREFERENCES);
   });
 
-  it('validates backend ready, episode payloads, replay header, sweep, trim, and self-test payloads', () => {
-    const ready = makeReady();
-    expect(validateBackendReady(ready)).toBe(ready);
-    expect(validateBackendReady(ready, { sessionId: 'session-1', epoch: 1 })).toBe(ready);
-    expect(validateBackendReady({
-      ...ready,
-      backend: 'tauri-hybrid',
-      capabilities: { nativeSweep: true },
-    }).backend).toBe('tauri-hybrid');
-    expect(() => validateBackendReady({ ...ready, protocolVersion: 5 })).toThrowError(
-      expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
-    );
-    expect(() => validateBackendReady({ ...ready, backend: 'wasm-worker' })).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-    expect(() => validateBackendReady({ ...ready, capabilities: {} })).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
-    expect(() => validateBackendReady(ready, { sessionId: 'other-session' })).toThrowError(
-      expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-    );
+  it('validates episode requests, replay header, sweep, trim, and self-test payloads', () => {
     expect(PROTOCOL_VERSION).toBe(6);
 
     const input = makePhysicsInput();
@@ -360,27 +334,6 @@ describe('L1 mathematical and structural well-posedness validation', () => {
       chunkSamples: 32,
     };
     expect(validateEpisodeSolveRequest(solveReq)).toBe(solveReq);
-    expect(validateEpisodeCancelRequest({ episodeEpoch: 3 })).toEqual({ episodeEpoch: 3 });
-    expect(validateEpisodeCancelAck({ episodeEpoch: 3, cancelled: true })).toEqual({
-      episodeEpoch: 3,
-      cancelled: true,
-    });
-    expect(validateEpisodeProgressChunk({
-      episodeEpoch: 3,
-      trackIndex: 0,
-      trackId: 'base',
-      startSampleIndex: 0,
-      chunkSampleCount: 10,
-      solvedSampleCount: 10,
-      totalSampleCount: 50,
-      progress: 0.2,
-    }).progress).toBe(0.2);
-    expect(validateEpisodeSolveComplete({
-      episodeEpoch: 3,
-      status: 'ready',
-      bundleBuffer: new ArrayBuffer(64),
-      solveDurationMs: 4.5,
-    }).status).toBe('ready');
     expect(validateEpisodeDecodeReplayRequest({
       episodeEpoch: 4,
       data: new ArrayBuffer(32),

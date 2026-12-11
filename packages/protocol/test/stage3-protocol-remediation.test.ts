@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest';
 import {
-  CORE_FRAME_LAYOUT,
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
   DEGRADED_NAN_ALLOWED_FRAME_PAIR_SLOTS,
@@ -26,14 +25,10 @@ import {
   hasOwnSafeKey,
   isDegradedNaNAllowedFramePairSlot,
   isForbiddenPrototypeKey,
-  readFrameArray,
-  readFrameScalar,
   readReplayHeaderMeta,
   resolveGraphicsSettings,
   validateReplayHeader,
   validateSweepRequest,
-  writeFrameArray,
-  writeFrameScalar,
   type EpisodeBundleEncodeInput,
   type EpisodeTrackEncodeInput,
   type ReplayHeaderV2,
@@ -313,23 +308,7 @@ describe('Stage 3 protocol remediation (Base 6, PW-P1-03, PW-P2-02/07)', () => {
     })).toThrowError(expect.objectContaining({ code: 'E_SWEEP_INVALID' }));
   });
 
-  it('PW-P2-07 hardens frame-io, graphics, and camera NaN alignment', () => {
-    const core = new Float64Array(CORE_FRAME_WORD_COUNT);
-    for (const forbidden of ['__proto__', 'constructor', 'prototype', 'toString']) {
-      expect(() => readFrameScalar(CORE_FRAME_LAYOUT, core, forbidden)).toThrowError(
-        expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-      );
-      expect(() => writeFrameScalar(CORE_FRAME_LAYOUT, core, forbidden, 1)).toThrowError(
-        expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-      );
-      expect(() => readFrameArray(CORE_FRAME_LAYOUT, core, forbidden)).toThrowError(
-        expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-      );
-      expect(() => writeFrameArray(CORE_FRAME_LAYOUT, core, forbidden, [1])).toThrowError(
-        expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
-      );
-    }
-
+  it('PW-P2-07 hardens graphics preset prototype safety and camera NaN alignment', () => {
     for (const badPreset of ['__proto__', 'constructor', 'prototype', 'toString']) {
       const resolved = resolveGraphicsSettings({ preset: badPreset as never });
       expect(resolved.preset).toBe('balanced');
