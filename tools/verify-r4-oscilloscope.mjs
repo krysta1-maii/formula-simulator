@@ -3,6 +3,7 @@ import { existsSync } from 'node:fs';
 import { join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import {
+  buildBusinessWorkerProbeScript,
   buildCanvas2dUploadProbeScript,
   launchCdpSession,
   probeGpuDiagnostics,
@@ -31,45 +32,6 @@ const gate = createGateRecorder({ logDetailOnPass: true });
 const checks = gate.checks;
 const recordCheck = gate.record;
 
-const BUSINESS_WORKER_PROBE_SCRIPT = `(() => {
-  if (window.__FS01_WORKER_PROBE__ || typeof window.Worker !== 'function') return;
-  const NativeWorker = window.Worker;
-  const created = [];
-  const business = [];
-  window.Worker = class ObservedWorker extends NativeWorker {
-    constructor(scriptURL, options) {
-      const url = typeof scriptURL === 'string' ? scriptURL : String(scriptURL);
-      const isBlob = url.startsWith('blob:');
-      const type = options && typeof options.type === 'string' ? options.type : 'classic';
-      const entry = { url, type, isBlob };
-      created.push(entry);
-      if (!isBlob || type === 'module') {
-        business.push(entry);
-      }
-      if (options !== undefined) {
-        super(scriptURL, options);
-      } else {
-        super(scriptURL);
-      }
-    }
-  };
-  Object.defineProperty(window, '__FS01_WORKER_PROBE__', {
-    value: {
-      snapshot() {
-        return {
-          totalCreated: created.length,
-          blobCreated: created.filter((entry) => entry.isBlob).length,
-          businessCreated: business.length,
-          businessWorkers: business.slice(),
-        };
-      },
-    },
-    configurable: false,
-    enumerable: true,
-    writable: false,
-  });
-})();`;
-
 async function main() {
   assert(existsSync(join(DIST_DIR, 'index.html')), `apps/web/dist missing at ${DIST_DIR}; run pnpm --dir apps/web build first`);
 
@@ -96,7 +58,7 @@ async function main() {
           globalName: '__FS01_R42_PROBE__',
           trackLongTasks: true,
         }),
-        BUSINESS_WORKER_PROBE_SCRIPT,
+        buildBusinessWorkerProbeScript(),
       ],
       cleanups: watchdog.cleanups,
     });
@@ -151,6 +113,8 @@ async function main() {
       initEnv.crossOriginIsolated === false
         && initEnv.transport === 'direct-wasm'
         && initEnv.workers?.businessCreated === 0
+        && initEnv.workers?.unattributedBlobCreated === 0
+        && initEnv.workers?.poolWithinLimit === true
         && initEnv.probe.canvas2dTextureUploads === 0
         && initEnv.probe.nonExemptCanvas2dContexts === 0
         && initEnv.probe.oscilloscope2dFallbackContexts === 0
@@ -559,7 +523,9 @@ async function main() {
         && cdp.networkErrors.length === 0
         && cdp.httpErrors.length === 0
         && allServerErrors.length === 0
-        && finalWorkerProbe?.businessCreated === 0,
+        && finalWorkerProbe?.businessCreated === 0
+        && finalWorkerProbe?.unattributedBlobCreated === 0
+        && finalWorkerProbe?.poolWithinLimit === true,
       {
         pageErrors: cdp.pageErrors,
         consoleErrors: cdp.consoleErrors,

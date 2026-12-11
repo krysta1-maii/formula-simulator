@@ -40,7 +40,7 @@ function sendJson(res, status, payload, isolationHeaders = {}) {
   res.end(body);
 }
 
-function readJsonBody(req) {
+function readRawBytes(req) {
   return new Promise((resolveBody, rejectBody) => {
     const chunks = [];
     let totalBytes = 0;
@@ -74,27 +74,94 @@ function readJsonBody(req) {
     req.on('end', () => {
       if (settled) return;
       settled = true;
-      if (chunks.length === 0) {
-        resolveBody({});
-        return;
-      }
-      const raw = Buffer.concat(chunks).toString('utf8').trim();
-      if (raw.length === 0) {
-        resolveBody({});
-        return;
-      }
-      try {
-        const parsed = JSON.parse(raw);
-        if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-          rejectBody({ status: 400, code: 'E_BAD_MESSAGE', message: 'Expected JSON object request body' });
-          return;
-        }
-        resolveBody(parsed);
-      } catch {
-        rejectBody({ status: 400, code: 'E_BAD_MESSAGE', message: 'Malformed JSON request body' });
-      }
+      resolveBody(chunks.length === 0 ? Buffer.alloc(0) : Buffer.concat(chunks));
     });
   });
+}
+
+function collapseUnquotedNewlines(buf) {
+  let hasNewline = false;
+  for (let i = 0; i < buf.byteLength; i += 1) {
+    const b = buf[i];
+    if (b === 0x0a || b === 0x0d) {
+      hasNewline = true;
+      break;
+    }
+  }
+  if (!hasNewline) return buf;
+  const out = Buffer.from(buf);
+  let inString = false;
+  let escaped = false;
+  for (let i = 0; i < out.byteLength; i += 1) {
+    const b = out[i];
+    if (inString) {
+      if (escaped) {
+        escaped = false;
+      } else if (b === 0x5c) {
+        escaped = true;
+      } else if (b === 0x22) {
+        inString = false;
+      }
+    } else if (b === 0x22) {
+      inString = true;
+    } else if (b === 0x0a || b === 0x0d) {
+      out[i] = 0x20;
+    }
+  }
+  return out;
+}
+
+function trimAsciiWhitespaceBytes(buf) {
+  let start = 0;
+  let end = buf.byteLength;
+  while (start < end) {
+    const b = buf[start];
+    if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) start += 1;
+    else break;
+  }
+  while (end > start) {
+    const b = buf[end - 1];
+    if (b === 0x20 || b === 0x09 || b === 0x0a || b === 0x0d) end -= 1;
+    else break;
+  }
+  return buf.subarray(start, end);
+}
+
+async function readRawSweepStartPayload(req) {
+  const raw = trimAsciiWhitespaceBytes(await readRawBytes(req));
+  if (raw.byteLength === 0) {
+    throw { status: 400, code: 'E_BAD_MESSAGE', message: 'SweepRequest requires a non-empty JSON object body' };
+  }
+  const text = raw.toString('utf8');
+  let parsed;
+  try {
+    parsed = JSON.parse(text);
+  } catch {
+    throw { status: 400, code: 'E_BAD_MESSAGE', message: 'Malformed JSON request body' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw { status: 400, code: 'E_BAD_MESSAGE', message: 'Expected JSON object request body' };
+  }
+  const runId = typeof parsed.runId === 'string' ? parsed.runId.trim() : '';
+  if (runId.length === 0) {
+    throw { status: 400, code: 'E_BAD_MESSAGE', message: 'SweepRequest requires a non-empty string runId' };
+  }
+  return { runId, rawLine: collapseUnquotedNewlines(raw) };
+}
+
+async function readJsonBody(req) {
+  const raw = trimAsciiWhitespaceBytes(await readRawBytes(req));
+  if (raw.byteLength === 0) return {};
+  let parsed;
+  try {
+    parsed = JSON.parse(raw.toString('utf8'));
+  } catch {
+    throw { status: 400, code: 'E_BAD_MESSAGE', message: 'Malformed JSON request body' };
+  }
+  if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
+    throw { status: 400, code: 'E_BAD_MESSAGE', message: 'Expected JSON object request body' };
+  }
+  return parsed;
 }
 
 function endChildStdin(run) {
@@ -154,6 +221,7 @@ export function createDevSweepBridge({
   prefix = DEFAULT_DEV_SWEEP_PREFIX,
   threads = null,
   requireBin = false,
+  onStderrError = null,
 } = {}) {
   const normalizedPrefix = normalizePrefix(prefix);
   const resolvedBin = resolveDevSweepCliBin({ root, binPath });
@@ -182,9 +250,9 @@ export function createDevSweepBridge({
       return;
     }
 
-    let body;
+    let startPayload;
     try {
-      body = await readJsonBody(req);
+      startPayload = await readRawSweepStartPayload(req);
     } catch (err) {
       sendJson(
         res,
@@ -200,11 +268,7 @@ export function createDevSweepBridge({
       return;
     }
 
-    const runId = typeof body.runId === 'string' ? body.runId.trim() : '';
-    if (runId.length === 0) {
-      sendJson(res, 400, { code: 'E_BAD_MESSAGE', message: 'SweepRequest requires a non-empty string runId' }, isolationHeaders);
-      return;
-    }
+    const { runId, rawLine } = startPayload;
 
     if (!existsSync(resolvedBin)) {
       sendJson(
@@ -229,7 +293,7 @@ export function createDevSweepBridge({
       return;
     }
 
-    const cliArgs = ['run-sweep-frames'];
+    const cliArgs = ['run-sweep-frames', '--ack-ready'];
     if (Number.isInteger(threads) && threads > 0) {
       cliArgs.push('--threads', String(threads));
     }
@@ -249,7 +313,7 @@ export function createDevSweepBridge({
       child,
       cancelled: false,
       stdinEnded: false,
-      sawStdout: false,
+      sawStreamReady: false,
       closed: false,
       killTimer: null,
       forceKillTimer: null,
@@ -271,30 +335,104 @@ export function createDevSweepBridge({
     child.stdin.on('error', () => {
     });
 
+    let readyPrefixBuf = Buffer.alloc(0);
+    let readyPrefixChecked = false;
+    let awaitingDrain = false;
+    let frameHeaderStash = Buffer.alloc(0);
+    let currentFrameRemaining = 0;
+    let currentFrameNeedTag = false;
+    let currentFrameTag = 0;
+
+    const ensureStreamingHeaders = () => {
+      if (run.sawStreamReady || res.headersSent || res.destroyed || res.writableEnded) return;
+      run.sawStreamReady = true;
+      res.socket?.setNoDelay?.(true);
+      res.writeHead(200, {
+        'Content-Type': 'application/octet-stream',
+        'Cache-Control': 'no-store',
+        'X-Content-Type-Options': 'nosniff',
+        ...isolationHeaders,
+      });
+      res.flushHeaders?.();
+    };
+
+    const inspectOutboundFrames = (buf) => {
+      let idx = 0;
+      while (idx < buf.byteLength) {
+        if (currentFrameRemaining === 0) {
+          const needed = 4 - frameHeaderStash.byteLength;
+          const take = Math.min(needed, buf.byteLength - idx);
+          frameHeaderStash = frameHeaderStash.byteLength === 0 && take === 4
+            ? buf.subarray(idx, idx + 4)
+            : Buffer.concat([frameHeaderStash, buf.subarray(idx, idx + take)]);
+          idx += take;
+          if (frameHeaderStash.byteLength < 4) break;
+          const len = frameHeaderStash.readUInt32LE(0);
+          frameHeaderStash = Buffer.alloc(0);
+          if (len === 0) continue;
+          currentFrameRemaining = len;
+          currentFrameNeedTag = true;
+          currentFrameTag = 0;
+        } else {
+          if (currentFrameNeedTag) {
+            currentFrameTag = buf[idx];
+            currentFrameNeedTag = false;
+          }
+          const consume = Math.min(currentFrameRemaining, buf.byteLength - idx);
+          currentFrameRemaining -= consume;
+          idx += consume;
+          if (currentFrameRemaining === 0 && currentFrameTag === 0x02) {
+            endChildStdin(run);
+          }
+        }
+      }
+    };
+
+    const onDrain = () => {
+      awaitingDrain = false;
+      if (!run.closed && !child.stdout.destroyed) {
+        child.stdout.resume();
+      }
+    };
+
+    const forwardStreamChunk = (outChunk) => {
+      if (!outChunk || outChunk.byteLength === 0 || res.destroyed || res.writableEnded) return;
+      ensureStreamingHeaders();
+      inspectOutboundFrames(outChunk);
+      const ok = res.write(outChunk);
+      if (!ok && !awaitingDrain) {
+        awaitingDrain = true;
+        child.stdout.pause();
+        res.once('drain', onDrain);
+      }
+    };
+
     child.stdout.on('data', (chunk) => {
       if (!chunk || chunk.byteLength === 0 || res.destroyed || res.writableEnded) {
         return;
       }
-      if (!run.sawStdout) {
-        run.sawStdout = true;
-        res.socket?.setNoDelay?.(true);
-        res.writeHead(200, {
-          'Content-Type': 'application/octet-stream',
-          'Cache-Control': 'no-store',
-          'X-Content-Type-Options': 'nosniff',
-          ...isolationHeaders,
-        });
-        res.flushHeaders?.();
-      }
-      const ok = res.write(chunk);
-      if (!ok) {
-        child.stdout.pause();
-        res.once('drain', () => {
-          if (!run.closed && !child.stdout.destroyed) {
-            child.stdout.resume();
+      if (!readyPrefixChecked) {
+        readyPrefixBuf = readyPrefixBuf.byteLength === 0 ? chunk : Buffer.concat([readyPrefixBuf, chunk]);
+        if (readyPrefixBuf.byteLength < 4) {
+          return;
+        }
+        readyPrefixChecked = true;
+        const firstWord = readyPrefixBuf.readUInt32LE(0);
+        if (firstWord === 0) {
+          ensureStreamingHeaders();
+          const rest = readyPrefixBuf.subarray(4);
+          readyPrefixBuf = Buffer.alloc(0);
+          if (rest.byteLength > 0) {
+            forwardStreamChunk(rest);
           }
-        });
+        } else {
+          const all = readyPrefixBuf;
+          readyPrefixBuf = Buffer.alloc(0);
+          forwardStreamChunk(all);
+        }
+        return;
       }
+      forwardStreamChunk(chunk);
     });
 
     const onClientAbort = () => {
@@ -310,6 +448,11 @@ export function createDevSweepBridge({
     const finalizeRun = () => {
       if (run.closed) return false;
       run.closed = true;
+      if (awaitingDrain) {
+        awaitingDrain = false;
+        res.removeListener('drain', onDrain);
+      }
+      endChildStdin(run);
       clearRunTimers(run);
       if (activeRun === run) {
         activeRun = null;
@@ -320,7 +463,7 @@ export function createDevSweepBridge({
 
     child.once('error', (error) => {
       if (!finalizeRun()) return;
-      if (!run.sawStdout && !res.headersSent) {
+      if (!run.sawStreamReady && !res.headersSent) {
         sendJson(
           res,
           500,
@@ -334,16 +477,37 @@ export function createDevSweepBridge({
 
     child.once('close', (code, signal) => {
       if (!finalizeRun()) return;
-      if (run.sawStdout) {
+      const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim();
+      const cleanExit = code === 0 && signal === null;
+      if (run.sawStreamReady || res.headersSent) {
+        if (cleanExit) {
+          if (!res.writableEnded && !res.destroyed) {
+            res.end();
+          }
+          return;
+        }
+        if (typeof onStderrError === 'function') {
+          try {
+            onStderrError({ runId, code, signal, stderr: stderrText });
+          } catch {
+          }
+        } else if (!run.cancelled && stderrText.length > 0) {
+          console.error(
+            `[dev-sweep-bridge] fs01-parity-cli failed mid-stream (code=${code ?? 'null'}, signal=${signal ?? 'null'}): ${stderrText}`,
+          );
+        }
         if (!res.writableEnded && !res.destroyed) {
-          res.end();
+          res.destroy(
+            new Error(
+              stderrText || `fs01-parity-cli terminated mid-stream (code ${code ?? 'null'}, signal ${signal ?? 'null'})`,
+            ),
+          );
         }
         return;
       }
-      if (res.headersSent || res.writableEnded || res.destroyed) {
+      if (res.writableEnded || res.destroyed) {
         return;
       }
-      const stderrText = Buffer.concat(stderrChunks).toString('utf8').trim();
       const status = code === 2 ? 400 : 500;
       if (stderrText.length > 0) {
         try {
@@ -367,7 +531,8 @@ export function createDevSweepBridge({
     });
 
     try {
-      child.stdin.write(`${JSON.stringify(body)}\n`);
+      child.stdin.write(rawLine);
+      child.stdin.write('\n');
     } catch {
     }
 

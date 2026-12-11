@@ -1,22 +1,22 @@
-use std::collections::VecDeque;
 use std::io::{self, BufRead, BufReader, BufWriter, Read, Write};
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::{Arc, Condvar, Mutex};
+use std::thread::JoinHandle;
+use std::time::Duration;
 
-use fs01_physics::json_lite;
 use fs01_physics::sweep::{
-    self, parse_sweep_request_lite, CancellationToken, CellStatus, LimitAxle, NumericSetupPath,
-    ProtocolError, SweepCellEvent, SweepError, SweepEventSink, SweepGrid, SweepMetric,
-    SweepMetricSeries, SweepProgressEvent, SweepRequest, SweepResult, SweepRunStatus,
-    SweepTrimCell,
+    self, build_empty_sweep_result, encode_final_result_frame, parse_sweep_request_json,
+    BatchingBinarySink, CancellationToken, SweepError, SweepGrid, SweepRequest, SweepRunStatus,
 };
 use serde::Serialize;
 
-pub const SWEEP_FRAME_CELL_BATCH: u8 = 0x01;
-pub const SWEEP_FRAME_FINAL_RESULT: u8 = 0x02;
-pub const SWEEP_FINAL_FRAME_VERSION: u16 = 2;
-
-const CELL_BATCH_FLUSH_SIZE: usize = 16;
 const STDOUT_BUFFER_BYTES: usize = 64 * 1024;
+static ACTIVE_STDIN_WATCHERS: AtomicUsize = AtomicUsize::new(0);
+
+#[must_use]
+pub fn active_stdin_watchers() -> usize {
+    ACTIVE_STDIN_WATCHERS.load(Ordering::Acquire)
+}
 
 #[derive(Clone, Debug, Eq, PartialEq, Serialize)]
 pub struct FrameCliError {
@@ -68,11 +68,22 @@ impl From<SweepError> for FrameCliError {
     }
 }
 
-pub fn parse_threads(args: &[String]) -> Result<Option<usize>, FrameCliError> {
-    let mut threads: Option<usize> = None;
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub struct SweepCliOptions {
+    pub threads: Option<usize>,
+    pub ack_ready: bool,
+}
+
+pub fn parse_cli_options(args: &[String]) -> Result<SweepCliOptions, FrameCliError> {
+    let mut options = SweepCliOptions::default();
     let mut index = 0;
     while index < args.len() {
         let arg = args[index].as_str();
+        if arg == "--ack-ready" {
+            options.ack_ready = true;
+            index += 1;
+            continue;
+        }
         let value_str = if let Some(inline) = arg.strip_prefix("--threads=") {
             if inline.is_empty() {
                 return Err(FrameCliError::sweep_invalid(
@@ -103,299 +114,13 @@ pub fn parse_threads(args: &[String]) -> Result<Option<usize>, FrameCliError> {
                 "run-sweep-frames: --threads requires a positive integer",
             ));
         }
-        threads = Some(parsed);
+        options.threads = Some(parsed);
     }
-    Ok(threads)
+    Ok(options)
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FinalResultAxisMeta {
-    path: NumericSetupPath,
-    start: f64,
-    end: f64,
-    count: usize,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FinalResultMeta<'a> {
-    run_id: &'a str,
-    axes: [FinalResultAxisMeta; 2],
-    metrics: Vec<SweepMetric>,
-    input_hash: &'a str,
-    sweep_request_hash: &'a str,
-    seed: u64,
-    error: &'a Option<ProtocolError>,
-}
-
-fn pad_to_8(buf: &mut Vec<u8>) {
-    let rem = buf.len() & 7;
-    if rem != 0 {
-        buf.resize(buf.len() + (8 - rem), 0);
-    }
-}
-
-#[must_use]
-pub fn encode_cell_batch_frame(
-    cells: &[SweepCellEvent],
-    completed_count: usize,
-    total_count: usize,
-    metric_count: usize,
-) -> Vec<u8> {
-    let record_bytes = 8 + metric_count * 8;
-    let mut out = Vec::with_capacity(16 + cells.len() * record_bytes);
-    out.push(SWEEP_FRAME_CELL_BATCH);
-    out.push(0);
-    out.extend_from_slice(&(cells.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(completed_count as u32).to_le_bytes());
-    out.extend_from_slice(&(total_count as u32).to_le_bytes());
-    out.extend_from_slice(&(metric_count as u32).to_le_bytes());
-
-    for cell in cells {
-        out.extend_from_slice(&(cell.cell_index as u32).to_le_bytes());
-        out.extend_from_slice(&cell.status.to_le_bytes());
-        out.extend_from_slice(&0_u16.to_le_bytes());
-        for i in 0..metric_count {
-            let v = cell.metrics.get(i).copied().unwrap_or(f64::NAN);
-            out.extend_from_slice(&v.to_bits().to_le_bytes());
-        }
-    }
-    out
-}
-
-pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, FrameCliError> {
-    let nx = result.axes[0].count;
-    let ny = result.axes[1].count;
-    let total = nx * ny;
-    let metric_count = result.metrics.len();
-
-    let meta = FinalResultMeta {
-        run_id: &result.run_id,
-        axes: [
-            FinalResultAxisMeta {
-                path: result.axes[0].path,
-                start: result.axes[0].start,
-                end: result.axes[0].end,
-                count: nx,
-            },
-            FinalResultAxisMeta {
-                path: result.axes[1].path,
-                start: result.axes[1].start,
-                end: result.axes[1].end,
-                count: ny,
-            },
-        ],
-        metrics: result.metrics.iter().map(|m| m.metric).collect(),
-        input_hash: &result.input_hash,
-        sweep_request_hash: &result.sweep_request_hash,
-        seed: result.seed,
-        error: &result.error,
-    };
-    let meta_json = serde_json::to_vec(&meta)
-        .map_err(|err| FrameCliError::internal(format!("serialize sweep meta failed: {err}")))?;
-
-    let status_byte: u8 = match result.status {
-        SweepRunStatus::Completed => 0,
-        SweepRunStatus::Cancelled => 1,
-        SweepRunStatus::Failed => 2,
-    };
-
-    let estimated = 32
-        + meta_json.len()
-        + 8
-        + (nx + ny) * 8
-        + total * 2
-        + 8
-        + total * 16
-        + total
-        + 8
-        + metric_count * total * 8;
-    let mut out = Vec::with_capacity(estimated);
-
-    out.push(SWEEP_FRAME_FINAL_RESULT);
-    out.push(status_byte);
-    out.extend_from_slice(&SWEEP_FINAL_FRAME_VERSION.to_le_bytes());
-    out.extend_from_slice(&(nx as u32).to_le_bytes());
-    out.extend_from_slice(&(ny as u32).to_le_bytes());
-    out.extend_from_slice(&(metric_count as u32).to_le_bytes());
-    out.extend_from_slice(&(result.completed_count as u32).to_le_bytes());
-    out.extend_from_slice(&result.step_hz.to_le_bytes());
-    out.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-
-    out.extend_from_slice(&meta_json);
-    pad_to_8(&mut out);
-
-    for &v in &result.axes[0].values {
-        out.extend_from_slice(&v.to_bits().to_le_bytes());
-    }
-    for &v in &result.axes[1].values {
-        out.extend_from_slice(&v.to_bits().to_le_bytes());
-    }
-    for &st in &result.cell_status {
-        out.extend_from_slice(&st.to_le_bytes());
-    }
-    pad_to_8(&mut out);
-
-    for trim in &result.cell_trim {
-        out.extend_from_slice(&trim.achieved_lat_g.to_bits().to_le_bytes());
-    }
-    for trim in &result.cell_trim {
-        out.extend_from_slice(&trim.max_lat_g.to_bits().to_le_bytes());
-    }
-    for trim in &result.cell_trim {
-        let code: u8 = match trim.limit_axle {
-            None => 0,
-            Some(LimitAxle::Front) => 1,
-            Some(LimitAxle::Rear) => 2,
-        };
-        out.push(code);
-    }
-    pad_to_8(&mut out);
-
-    for series in &result.metrics {
-        for &v in &series.values {
-            out.extend_from_slice(&v.to_bits().to_le_bytes());
-        }
-    }
-
-    Ok(out)
-}
-
-struct BatchingBinarySink<F: Fn(Vec<u8>) + Send + Sync> {
-    emit: F,
-    total_count: usize,
-    metric_count: usize,
-    pending: Mutex<BatchBuffer>,
-}
-
-struct BatchBuffer {
-    cells: Vec<SweepCellEvent>,
-    received_cells: usize,
-    max_progress_count: usize,
-    last_sent_completed: usize,
-    outbound: VecDeque<Vec<u8>>,
-    draining: bool,
-}
-
-struct DrainGuard<'a> {
-    pending: &'a Mutex<BatchBuffer>,
-    finished: bool,
-}
-
-impl Drop for DrainGuard<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            guard.draining = false;
-        }
-    }
-}
-
-impl<F: Fn(Vec<u8>) + Send + Sync> BatchingBinarySink<F> {
-    fn new(emit: F, total_count: usize, metric_count: usize) -> Self {
-        Self {
-            emit,
-            total_count,
-            metric_count,
-            pending: Mutex::new(BatchBuffer {
-                cells: Vec::with_capacity(CELL_BATCH_FLUSH_SIZE),
-                received_cells: 0,
-                max_progress_count: 0,
-                last_sent_completed: 0,
-                outbound: VecDeque::new(),
-                draining: false,
-            }),
-        }
-    }
-
-    fn enqueue_locked(&self, guard: &mut BatchBuffer) -> bool {
-        if guard.cells.is_empty() {
-            return false;
-        }
-        let cells = core::mem::take(&mut guard.cells);
-        let completed = guard
-            .received_cells
-            .max(guard.max_progress_count)
-            .max(guard.last_sent_completed)
-            .min(self.total_count);
-        guard.last_sent_completed = completed;
-        let frame = encode_cell_batch_frame(&cells, completed, self.total_count, self.metric_count);
-        guard.outbound.push_back(frame);
-        if !guard.draining {
-            guard.draining = true;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn drain_outbound(&self) {
-        let mut drain_guard = DrainGuard {
-            pending: &self.pending,
-            finished: false,
-        };
-        loop {
-            let next_frame = {
-                let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(frame) = guard.outbound.pop_front() {
-                    Some(frame)
-                } else {
-                    guard.draining = false;
-                    drain_guard.finished = true;
-                    None
-                }
-            };
-            match next_frame {
-                Some(frame) => (self.emit)(frame),
-                None => break,
-            }
-        }
-    }
-
-    fn flush(&self) {
-        let should_drain = {
-            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            let enqueued_drain = self.enqueue_locked(&mut guard);
-            if enqueued_drain {
-                true
-            } else if !guard.draining && !guard.outbound.is_empty() {
-                guard.draining = true;
-                true
-            } else {
-                false
-            }
-        };
-        if should_drain {
-            self.drain_outbound();
-        }
-    }
-}
-
-impl<F: Fn(Vec<u8>) + Send + Sync> SweepEventSink for BatchingBinarySink<F> {
-    fn on_progress(&self, event: SweepProgressEvent) {
-        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        if event.completed_count > guard.max_progress_count {
-            guard.max_progress_count = event.completed_count;
-        }
-    }
-
-    fn on_cell(&self, event: SweepCellEvent) {
-        let should_drain = {
-            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            guard.received_cells += 1;
-            guard.cells.push(event);
-            if guard.cells.len() >= CELL_BATCH_FLUSH_SIZE {
-                self.enqueue_locked(&mut guard)
-            } else {
-                false
-            }
-        };
-        if should_drain {
-            self.drain_outbound();
-        }
-    }
+pub fn parse_threads(args: &[String]) -> Result<Option<usize>, FrameCliError> {
+    Ok(parse_cli_options(args)?.threads)
 }
 
 struct FrameStreamState<W: Write> {
@@ -418,6 +143,25 @@ impl<W: Write> FrameStreamWriter<W> {
                 io_error: None,
             }),
             cancel_token,
+        }
+    }
+
+    fn write_ready_ack(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.broken_pipe || guard.io_error.is_some() {
+            return;
+        }
+        let write_result = guard
+            .writer
+            .write_all(&0_u32.to_le_bytes())
+            .and_then(|()| guard.writer.flush());
+        if let Err(err) = write_result {
+            self.cancel_token.cancel();
+            if err.kind() == io::ErrorKind::BrokenPipe {
+                guard.broken_pipe = true;
+            } else {
+                guard.io_error = Some(err.to_string());
+            }
         }
     }
 
@@ -465,52 +209,13 @@ impl<W: Write> FrameStreamWriter<W> {
     }
 }
 
-fn build_empty_sweep_result(
-    run_id: String,
-    request: &SweepRequest,
-    grid: SweepGrid,
-    status: SweepRunStatus,
-    error: Option<ProtocolError>,
-) -> SweepResult {
-    let total_cells = grid.len();
-    let cell_status_code: u16 = match status {
-        SweepRunStatus::Cancelled => CellStatus::Cancelled as u16,
-        _ => CellStatus::Invalid as u16,
-    };
-    SweepResult {
-        run_id,
-        status,
-        axes: grid.axes,
-        metrics: request
-            .metrics
-            .iter()
-            .map(|&metric| SweepMetricSeries {
-                metric,
-                values: vec![f64::NAN; total_cells],
-            })
-            .collect(),
-        cell_status: vec![cell_status_code; total_cells],
-        cell_trim: vec![SweepTrimCell::pending(); total_cells],
-        input_hash: grid.input_hash,
-        sweep_request_hash: grid.sweep_request_hash,
-        step_hz: request.step_hz,
-        seed: request.seed,
-        completed_count: 0,
-        error,
-    }
-}
-
 pub fn parse_request_line(line: &str) -> Result<SweepRequest, FrameCliError> {
-    let trimmed = line.trim();
-    if trimmed.is_empty() {
+    if line.trim().is_empty() {
         return Err(FrameCliError::sweep_invalid(
             "empty stdin: expected SweepRequest JSON line",
         ));
     }
-    let jval = json_lite::parse(trimmed).map_err(|err| {
-        FrameCliError::sweep_invalid(format!("invalid SweepRequest JSON: {}", err.message))
-    })?;
-    parse_sweep_request_lite(&jval).map_err(FrameCliError::from)
+    parse_sweep_request_json(line).map_err(FrameCliError::from)
 }
 
 pub fn execute_sweep_frames<W: Write + Send>(
@@ -518,6 +223,17 @@ pub fn execute_sweep_frames<W: Write + Send>(
     grid: SweepGrid,
     cancel_token: CancellationToken,
     threads: Option<usize>,
+    writer: W,
+) -> Result<i32, FrameCliError> {
+    execute_sweep_frames_with_ack(request, grid, cancel_token, threads, false, writer)
+}
+
+fn execute_sweep_frames_with_ack<W: Write + Send>(
+    request: SweepRequest,
+    grid: SweepGrid,
+    cancel_token: CancellationToken,
+    threads: Option<usize>,
+    ack_ready: bool,
     writer: W,
 ) -> Result<i32, FrameCliError> {
     let pool = match threads {
@@ -535,6 +251,9 @@ pub fn execute_sweep_frames<W: Write + Send>(
     let total_cells = grid.len();
     let metric_count = request.metrics.len();
     let stream_writer = Arc::new(FrameStreamWriter::new(writer, cancel_token.clone()));
+    if ack_ready {
+        stream_writer.write_ready_ack();
+    }
 
     if cancel_token.is_cancelled() {
         let cancelled = build_empty_sweep_result(
@@ -544,7 +263,7 @@ pub fn execute_sweep_frames<W: Write + Send>(
             SweepRunStatus::Cancelled,
             None,
         );
-        let final_frame = encode_final_result_frame(&cancelled)?;
+        let final_frame = encode_final_result_frame(&cancelled).map_err(FrameCliError::from)?;
         stream_writer.write_frame(&final_frame);
         return stream_writer.finish();
     }
@@ -564,7 +283,7 @@ pub fn execute_sweep_frames<W: Write + Send>(
         }
         None => sweep::run_native_with_sink(&request, &cancel_token, &sink),
     };
-    sink.flush();
+    sink.flush().map_err(FrameCliError::from)?;
 
     if stream_writer.is_broken_pipe() {
         return Ok(0);
@@ -572,7 +291,7 @@ pub fn execute_sweep_frames<W: Write + Send>(
 
     match run_res {
         Ok(result) => {
-            let final_frame = encode_final_result_frame(&result)?;
+            let final_frame = encode_final_result_frame(&result).map_err(FrameCliError::from)?;
             stream_writer.write_frame(&final_frame);
         }
         Err(err) => {
@@ -583,7 +302,7 @@ pub fn execute_sweep_frames<W: Write + Send>(
                 SweepRunStatus::Failed,
                 Some(err),
             );
-            let final_frame = encode_final_result_frame(&failed)?;
+            let final_frame = encode_final_result_frame(&failed).map_err(FrameCliError::from)?;
             stream_writer.write_frame(&final_frame);
         }
     }
@@ -591,12 +310,120 @@ pub fn execute_sweep_frames<W: Write + Send>(
     stream_writer.finish()
 }
 
+struct ActiveWatcherCounterGuard;
+
+impl ActiveWatcherCounterGuard {
+    fn enter() -> Self {
+        ACTIVE_STDIN_WATCHERS.fetch_add(1, Ordering::AcqRel);
+        Self
+    }
+}
+
+impl Drop for ActiveWatcherCounterGuard {
+    fn drop(&mut self) {
+        ACTIVE_STDIN_WATCHERS.fetch_sub(1, Ordering::AcqRel);
+    }
+}
+
+struct StdinWatchGuard {
+    stop: Arc<AtomicBool>,
+    done: Arc<(Mutex<bool>, Condvar)>,
+    handle: Option<JoinHandle<()>>,
+}
+
+impl StdinWatchGuard {
+    fn spawn<R: Read + Send + 'static>(
+        mut buf_reader: BufReader<R>,
+        watcher_token: CancellationToken,
+    ) -> Self {
+        let stop = Arc::new(AtomicBool::new(false));
+        let done = Arc::new((Mutex::new(false), Condvar::new()));
+        let stop_thread = Arc::clone(&stop);
+        let done_thread = Arc::clone(&done);
+        let (started_tx, started_rx) = std::sync::mpsc::sync_channel::<()>(1);
+
+        let handle = std::thread::Builder::new()
+            .name(String::from("sweep-stdin-watch"))
+            .spawn(move || {
+                let _counter = ActiveWatcherCounterGuard::enter();
+                let _ = started_tx.send(());
+                let mut buf = [0_u8; 64];
+                while !stop_thread.load(Ordering::Acquire) {
+                    match buf_reader.read(&mut buf) {
+                        Ok(_) => {
+                            if !stop_thread.load(Ordering::Acquire) {
+                                watcher_token.cancel();
+                            }
+                            break;
+                        }
+                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
+                        Err(err)
+                            if matches!(
+                                err.kind(),
+                                io::ErrorKind::TimedOut | io::ErrorKind::WouldBlock
+                            ) =>
+                        {
+                            if stop_thread.load(Ordering::Acquire) {
+                                break;
+                            }
+                            if err.kind() == io::ErrorKind::WouldBlock {
+                                std::thread::sleep(Duration::from_millis(5));
+                            }
+                            continue;
+                        }
+                        Err(_) => {
+                            if !stop_thread.load(Ordering::Acquire) {
+                                watcher_token.cancel();
+                            }
+                            break;
+                        }
+                    }
+                }
+                let (lock, cvar) = &*done_thread;
+                let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+                *finished = true;
+                cvar.notify_all();
+            })
+            .ok();
+
+        if handle.is_some() {
+            let _ = started_rx.recv();
+        } else {
+            let (lock, cvar) = &*done;
+            let mut finished = lock.lock().unwrap_or_else(|e| e.into_inner());
+            *finished = true;
+            cvar.notify_all();
+        }
+
+        Self { stop, done, handle }
+    }
+}
+
+impl Drop for StdinWatchGuard {
+    fn drop(&mut self) {
+        self.stop.store(true, Ordering::Release);
+        let (lock, cvar) = &*self.done;
+        let finished = {
+            let guard = lock.lock().unwrap_or_else(|e| e.into_inner());
+            let (guard, _) = cvar
+                .wait_timeout_while(guard, Duration::from_millis(100), |done| !*done)
+                .unwrap_or_else(|e| e.into_inner());
+            *guard
+        };
+        if finished {
+            if let Some(handle) = self.handle.take() {
+                let _ = handle.join();
+            }
+        }
+    }
+}
+
 pub fn run_with_io<R, W>(reader: R, args: &[String], writer: W) -> Result<i32, FrameCliError>
 where
     R: Read + Send + 'static,
     W: Write + Send,
 {
-    let threads = parse_threads(args)?;
+    let options = parse_cli_options(args)?;
     let mut buf_reader = BufReader::new(reader);
     let mut request_line = String::new();
     let read_bytes = buf_reader.read_line(&mut request_line).map_err(|err| {
@@ -609,38 +436,25 @@ where
     }
 
     let request = parse_request_line(&request_line)?;
+    let grid = SweepGrid::new(&request).map_err(FrameCliError::from)?;
     let cancel_token = CancellationToken::new();
     let has_buffered_trailing = !buf_reader.buffer().is_empty();
     let hit_eof_on_first_line = !request_line.ends_with('\n');
-    if has_buffered_trailing || hit_eof_on_first_line {
+    let _watcher = if has_buffered_trailing || hit_eof_on_first_line {
         cancel_token.cancel();
+        None
     } else {
-        let watcher_token = cancel_token.clone();
-        let (started_tx, started_rx) = std::sync::mpsc::sync_channel::<()>(1);
-        let _ = std::thread::Builder::new()
-            .name(String::from("sweep-stdin-watch"))
-            .spawn(move || {
-                let _ = started_tx.send(());
-                let mut buf = [0_u8; 64];
-                loop {
-                    match buf_reader.read(&mut buf) {
-                        Ok(_) => {
-                            watcher_token.cancel();
-                            break;
-                        }
-                        Err(err) if err.kind() == io::ErrorKind::Interrupted => continue,
-                        Err(_) => {
-                            watcher_token.cancel();
-                            break;
-                        }
-                    }
-                }
-            });
-        let _ = started_rx.recv();
-    }
+        Some(StdinWatchGuard::spawn(buf_reader, cancel_token.clone()))
+    };
 
-    let grid = SweepGrid::new(&request).map_err(FrameCliError::from)?;
-    execute_sweep_frames(request, grid, cancel_token, threads, writer)
+    execute_sweep_frames_with_ack(
+        request,
+        grid,
+        cancel_token,
+        options.threads,
+        options.ack_ready,
+        writer,
+    )
 }
 
 pub fn run_stdio(args: &[String]) -> Result<i32, FrameCliError> {
@@ -653,6 +467,10 @@ mod tests {
     use std::collections::HashSet;
     use std::io::Cursor;
     use std::sync::mpsc;
+    use fs01_physics::sweep::{
+        SWEEP_CELL_BATCH_FLUSH_SIZE, SWEEP_FINAL_FRAME_VERSION, SWEEP_FRAME_CELL_BATCH,
+        SWEEP_FRAME_FINAL_RESULT,
+    };
 
     fn sample_request_json(run_id: &str, nx: usize, ny: usize) -> String {
         serde_json::json!({
@@ -744,7 +562,7 @@ mod tests {
     impl Read for ChannelReader {
         fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
             while self.pos >= self.buf.len() {
-                match self.rx.recv() {
+                match self.rx.recv_timeout(Duration::from_millis(5)) {
                     Ok(chunk) => {
                         if chunk.is_empty() {
                             return Ok(0);
@@ -752,7 +570,10 @@ mod tests {
                         self.buf = chunk;
                         self.pos = 0;
                     }
-                    Err(_) => return Ok(0),
+                    Err(mpsc::RecvTimeoutError::Timeout) => {
+                        return Err(io::Error::from(io::ErrorKind::TimedOut));
+                    }
+                    Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(0),
                 }
             }
             let available = &self.buf[self.pos..];
@@ -808,13 +629,23 @@ mod tests {
         let writer = SharedBufferWriter {
             inner: Arc::clone(&out_buf),
         };
-        let args = vec![String::from("--threads"), String::from("2")];
+        let args = vec![
+            String::from("--ack-ready"),
+            String::from("--threads"),
+            String::from("2"),
+        ];
         let exit_code = run_with_io(reader, &args, writer).expect("streaming sweep succeeds");
         assert_eq!(exit_code, 0);
+        assert_eq!(
+            active_stdin_watchers(),
+            0,
+            "run_with_io must join sweep-stdin-watch before returning even while stdin sender remains open"
+        );
         drop(tx);
 
         let raw_bytes = out_buf.lock().unwrap_or_else(|e| e.into_inner()).clone();
-        let frames = parse_length_prefixed_frames(&raw_bytes);
+        assert_eq!(&raw_bytes[..4], &[0, 0, 0, 0]);
+        let frames = parse_length_prefixed_frames(&raw_bytes[4..]);
         assert!(frames.len() >= 3);
 
         let batch_frames = &frames[..frames.len() - 1];
@@ -832,7 +663,7 @@ mod tests {
             let completed = u32::from_le_bytes(batch[4..8].try_into().unwrap()) as usize;
             let frame_total = u32::from_le_bytes(batch[8..12].try_into().unwrap()) as usize;
             let frame_metrics = u32::from_le_bytes(batch[12..16].try_into().unwrap()) as usize;
-            assert!(cell_count > 0 && cell_count <= CELL_BATCH_FLUSH_SIZE);
+            assert!(cell_count > 0 && cell_count <= SWEEP_CELL_BATCH_FLUSH_SIZE);
             assert_eq!(frame_total, total);
             assert_eq!(frame_metrics, metric_count);
             assert!(completed >= prev_completed);

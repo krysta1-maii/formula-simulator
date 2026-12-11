@@ -410,6 +410,105 @@ export async function launchCdpSession({
   }
 }
 
+export const KTX2_WORKER_POOL_MAX_BLOB_WORKERS = 4;
+
+export function buildBusinessWorkerProbeScript({
+  globalName = '__FS01_WORKER_PROBE__',
+  maxKtx2BlobWorkers = KTX2_WORKER_POOL_MAX_BLOB_WORKERS,
+} = {}) {
+  const safeCap = Number.isInteger(maxKtx2BlobWorkers) && maxKtx2BlobWorkers > 0
+    ? maxKtx2BlobWorkers
+    : KTX2_WORKER_POOL_MAX_BLOB_WORKERS;
+  return `(() => {
+  if (window[${JSON.stringify(globalName)}] || typeof window.Worker !== 'function') return;
+  const MAX_KTX2_BLOB_WORKERS = ${safeCap};
+  const NativeWorker = window.Worker;
+  const created = [];
+  const business = [];
+  let ktx2BlobCreated = 0;
+  let unattributedBlobCreated = 0;
+  const isKtx2CallStack = (stack) => /__fs01Ktx2WorkerPoolCreate__|KTX2Loader/.test(stack);
+  window.Worker = class ObservedWorker extends NativeWorker {
+    constructor(scriptURL, options) {
+      const url = typeof scriptURL === 'string' ? scriptURL : String(scriptURL);
+      const isBlob = url.startsWith('blob:');
+      const type = options && typeof options.type === 'string' ? options.type : 'classic';
+      const stack = String(new Error().stack || '');
+      const isKtx2Stack = isKtx2CallStack(stack);
+      let poolOverflow = false;
+      if (isBlob && type !== 'module' && isKtx2Stack) {
+        ktx2BlobCreated += 1;
+        if (ktx2BlobCreated > MAX_KTX2_BLOB_WORKERS) {
+          poolOverflow = true;
+        }
+      } else if (isBlob) {
+        unattributedBlobCreated += 1;
+      }
+      const entry = {
+        url,
+        type,
+        isBlob,
+        isKtx2Stack,
+        poolOverflow,
+        stack: stack.split('\\n').slice(0, 6).join('\\n'),
+      };
+      created.push(entry);
+      if (!isBlob || type === 'module' || !isKtx2Stack || poolOverflow) {
+        business.push(entry);
+      }
+      if (options !== undefined) {
+        super(scriptURL, options);
+      } else {
+        super(scriptURL);
+      }
+    }
+  };
+  if (typeof window.SharedWorker === 'function') {
+    const NativeSharedWorker = window.SharedWorker;
+    window.SharedWorker = class ObservedSharedWorker extends NativeSharedWorker {
+      constructor(scriptURL, options) {
+        const url = typeof scriptURL === 'string' ? scriptURL : String(scriptURL);
+        const stack = String(new Error().stack || '');
+        const entry = {
+          url,
+          type: 'shared',
+          isBlob: url.startsWith('blob:'),
+          isKtx2Stack: false,
+          poolOverflow: false,
+          stack: stack.split('\\n').slice(0, 6).join('\\n'),
+        };
+        created.push(entry);
+        business.push(entry);
+        if (options !== undefined) {
+          super(scriptURL, options);
+        } else {
+          super(scriptURL);
+        }
+      }
+    };
+  }
+  Object.defineProperty(window, ${JSON.stringify(globalName)}, {
+    value: {
+      snapshot() {
+        return {
+          totalCreated: created.length,
+          blobCreated: created.filter((entry) => entry.isBlob).length,
+          ktx2BlobCreated,
+          maxKtx2BlobWorkers: MAX_KTX2_BLOB_WORKERS,
+          poolWithinLimit: ktx2BlobCreated <= MAX_KTX2_BLOB_WORKERS,
+          unattributedBlobCreated,
+          businessCreated: business.length,
+          businessWorkers: business.slice(),
+        };
+      },
+    },
+    configurable: false,
+    enumerable: true,
+    writable: false,
+  });
+})();`;
+}
+
 export function buildCanvas2dUploadProbeScript({
   globalName = '__FS01_R4_PROBE__',
   trackLongTasks = false,

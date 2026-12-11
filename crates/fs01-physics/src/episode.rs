@@ -622,6 +622,15 @@ impl EpisodeError {
             message: message.into(),
         }
     }
+
+    #[cold]
+    #[inline(never)]
+    pub fn unsupported(message: impl Into<String>) -> Self {
+        Self {
+            code: "E_UNSUPPORTED",
+            message: message.into(),
+        }
+    }
 }
 
 fn validate_episode_request(req: &EpisodeSolveRequest) -> Result<(), EpisodeError> {
@@ -2126,6 +2135,143 @@ pub fn parse_episode_solve_request_lite(val: &JVal) -> Result<EpisodeSolveReques
     };
     validate_episode_request(&req)?;
     Ok(req)
+}
+
+#[cfg(feature = "wire")]
+#[derive(Clone, Debug)]
+pub struct EpisodeReplayExportRequest {
+    pub input: PhysicsInputV1,
+    pub step_hz: u32,
+    pub seed: u64,
+    pub app_version: String,
+    pub created_at: String,
+}
+
+#[cfg(feature = "wire")]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn parse_episode_replay_export_request_lite(
+    val: &JVal,
+) -> Result<EpisodeReplayExportRequest, EpisodeError> {
+    let obj = val
+        .as_object()
+        .ok_or_else(|| EpisodeError::bad_message("exportReplay request must be a JSON object"))?;
+    if json_lite::contains_forbidden_key(val) {
+        return Err(EpisodeError::bad_config(
+            "exportReplay request contains forbidden prototype key",
+        ));
+    }
+    for (k, _) in obj {
+        if !matches!(
+            k.as_str(),
+            "input"
+                | "stepHz"
+                | "seed"
+                | "format"
+                | "compression"
+                | "appVersion"
+                | "createdAt"
+        ) {
+            return Err(EpisodeError::bad_config(format!(
+                "exportReplay.{k}: unknown field"
+            )));
+        }
+    }
+    if let Some(fmt_val) = obj_get(obj, "format") {
+        if !fmt_val.is_null() {
+            let fmt = fmt_val
+                .as_str()
+                .ok_or_else(|| EpisodeError::bad_config("exportReplay.format: must be a string"))?;
+            if fmt != "fs01replay" {
+                return Err(EpisodeError::unsupported(
+                    "replay exporter only emits fs01replay FS01RPL6 containers",
+                ));
+            }
+        }
+    }
+    if let Some(comp_val) = obj_get(obj, "compression") {
+        if !comp_val.is_null() {
+            let comp = comp_val.as_str().ok_or_else(|| {
+                EpisodeError::bad_config("exportReplay.compression: must be a string")
+            })?;
+            if comp == "gzip" {
+                return Err(EpisodeError::unsupported(
+                    "replay exporter emits uncompressed FS01RPL6 containers; compress with gzip in host",
+                ));
+            }
+            if comp != "none" {
+                return Err(EpisodeError::bad_config(
+                    "exportReplay.compression: must be `none`",
+                ));
+            }
+        }
+    }
+    let input_val = obj_get(obj, "input")
+        .ok_or_else(|| EpisodeError::bad_config("exportReplay.input: missing input"))?;
+    let input = wire::parse_physics_input_lite(input_val, "exportReplay.input")
+        .map_err(|e| EpisodeError::bad_config(format!("{}: {}", e.path, e.message)))?;
+    let step_hz = match obj_get(obj, "stepHz") {
+        None | Some(JVal::Null) => 500_u32,
+        Some(v) => match v.as_u64() {
+            Some(hz) if matches!(hz, 500 | 1000 | 2000) => hz as u32,
+            _ => {
+                return Err(EpisodeError::bad_config(
+                    "exportReplay.stepHz: must be 500, 1000, or 2000",
+                ));
+            }
+        },
+    };
+    let seed = match obj_get(obj, "seed") {
+        None | Some(JVal::Null) => 0_u64,
+        Some(v) => v
+            .as_u64()
+            .filter(|&s| s <= MAX_SAFE_SEED)
+            .ok_or_else(|| {
+                EpisodeError::bad_config("exportReplay.seed: must be an integer in [0, 2^53-1]")
+            })?,
+    };
+    let app_version = match obj_get(obj, "appVersion") {
+        None | Some(JVal::Null) => String::from(env!("CARGO_PKG_VERSION")),
+        Some(v) => v
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .ok_or_else(|| {
+                EpisodeError::bad_config("exportReplay.appVersion: non-empty string required")
+            })?,
+    };
+    let created_at = match obj_get(obj, "createdAt") {
+        None | Some(JVal::Null) => String::from("1970-01-01T00:00:00.000Z"),
+        Some(v) => v
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(String::from)
+            .ok_or_else(|| {
+                EpisodeError::bad_config("exportReplay.createdAt: non-empty string required")
+            })?,
+    };
+    Ok(EpisodeReplayExportRequest {
+        input,
+        step_hz,
+        seed,
+        app_version,
+        created_at,
+    })
+}
+
+#[cfg(feature = "wire")]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn export_episode_replay_v6_from_json(
+    request_json: &str,
+) -> Result<ExportedReplayV6, EpisodeError> {
+    let val = json_lite::parse(request_json).map_err(|e| EpisodeError::bad_message(e.message))?;
+    let parsed = parse_episode_replay_export_request_lite(&val)?;
+    export_episode_replay_v6(
+        &parsed.input,
+        parsed.step_hz,
+        parsed.seed,
+        &parsed.app_version,
+        &parsed.created_at,
+    )
 }
 
 #[cfg(feature = "wire")]

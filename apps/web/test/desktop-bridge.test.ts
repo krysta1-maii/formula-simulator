@@ -1,3 +1,7 @@
+import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   FS01_REPLAY_CONTRACT_ID,
@@ -564,6 +568,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
 
     mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
       if (cmd === 'fs01_sweep_start') {
+        expect(typeof args.requestJson).toBe('string');
         const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
         setTimeout(() => {
           mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrameV2(finalRes) });
@@ -626,7 +631,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     const channels = new Map<string, { ch: TauriBinaryChannel<ArrayBuffer>; req: SweepRequest }>();
     mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
       if (cmd === 'fs01_sweep_start') {
-        const req = args.request as SweepRequest;
+        const req = JSON.parse(String(args.requestJson)) as SweepRequest;
         const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
         channels.set(req.runId, { ch, req });
         if (req.runId === 'restart-run-2') {
@@ -674,7 +679,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     const timeoutRunner = new TauriNativeSweepRunner({ cancelSettleTimeoutMs: 25 });
     mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
       if (cmd === 'fs01_sweep_start') {
-        const req = args.request as SweepRequest;
+        const req = JSON.parse(String(args.requestJson)) as SweepRequest;
         const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
         if (req.runId === 'after-timeout-2') {
           setTimeout(() => {
@@ -1125,4 +1130,150 @@ describe('HTTP Dev Native Sweep Bridge Runner', () => {
     expect(cancelOnDispose).toEqual(['dispose-http-1']);
     await disposeExpect;
   });
+
+  it.skipIf(process.platform === 'win32')(
+    'createDevSweepBridge flushes headers on ready ack, aborts stream without swallowing stderr on crash, coalesces drain listeners, and forwards raw JSON bytes',
+    async () => {
+      const bridgeModUrl = new URL('../../../tools/lib/dev-sweep-bridge.mjs', import.meta.url).href;
+      const { createDevSweepBridge } = (await import(bridgeModUrl)) as {
+        createDevSweepBridge: (opts: {
+          binPath: string;
+          requireBin?: boolean;
+          onStderrError?: (info: { runId: string; code: number | null; signal: string | null; stderr: string }) => void;
+        }) => {
+          prefix: string;
+          handleRequest: (
+            req: IncomingMessage,
+            res: ServerResponse,
+            ctx: { url: URL; method: string },
+          ) => Promise<boolean>;
+          close: () => Promise<void>;
+        };
+      };
+
+      const tempDir = mkdtempSync(join(tmpdir(), 'fs01-dev-sweep-bridge-'));
+      const fakeCliPath = join(tempDir, 'fake-parity-cli.mjs');
+      writeFileSync(
+        fakeCliPath,
+        [
+          '#!/usr/bin/env node',
+          "import { once } from 'node:events';",
+          'const args = process.argv.slice(2);',
+          'const ackReady = args.includes("--ack-ready");',
+          'let line = "";',
+          'process.stdin.setEncoding("utf8");',
+          'for await (const chunk of process.stdin) {',
+          '  line += chunk;',
+          '  const nl = line.indexOf("\\n");',
+          '  if (nl !== -1) {',
+          '    line = line.slice(0, nl);',
+          '    break;',
+          '  }',
+          '}',
+          'if (line.indexOf(\'"runId"\') !== line.lastIndexOf(\'"runId"\')) {',
+          '  process.stderr.write(JSON.stringify({ code: "E_SWEEP_INVALID", message: "duplicate key `runId` in JSON object" }) + "\\n");',
+          '  process.exit(2);',
+          '}',
+          'if (line.includes(\'"mode":"hold-after-ack"\')) {',
+          '  if (ackReady) {',
+          '    const ack = Buffer.alloc(4, 0);',
+          '    process.stdout.write(ack);',
+          '  }',
+          '  await new Promise((r) => setTimeout(r, 250));',
+          '  const payload = Buffer.from([0x01, 0, 0, 0, 0, 0, 0, 0, 4, 0, 0, 0, 1, 0, 0, 0]);',
+          '  const header = Buffer.alloc(4);',
+          '  header.writeUInt32LE(payload.length, 0);',
+          '  process.stdout.write(Buffer.concat([header, payload]));',
+          '  await new Promise((r) => setTimeout(r, 40));',
+          '  process.stderr.write("FATAL simulated mid-sweep panic\\n");',
+          '  process.exit(1);',
+          '}',
+          'if (line.includes(\'"mode":"backpressure-burst"\')) {',
+          '  if (ackReady) process.stdout.write(Buffer.alloc(4, 0));',
+          '  const chunk = Buffer.alloc(65536, 0x01);',
+          '  for (let i = 0; i < 24; i += 1) {',
+          '    const ok = process.stdout.write(chunk);',
+          '    if (!ok) await once(process.stdout, "drain");',
+          '  }',
+          '  process.exit(0);',
+          '}',
+          'process.exit(0);',
+        ].join('\n'),
+        'utf8',
+      );
+      chmodSync(fakeCliPath, 0o755);
+
+      const stderrEvents: Array<{ runId: string; code: number | null; signal: string | null; stderr: string }> = [];
+      const bridge = createDevSweepBridge({
+        binPath: fakeCliPath,
+        requireBin: true,
+        onStderrError: (info) => stderrEvents.push(info),
+      });
+      let maxDrainListeners = 0;
+      const server = createServer((req, res) => {
+        const origOnce = res.once.bind(res);
+        res.once = ((event: string | symbol, listener: (...args: unknown[]) => void) => {
+          const out = origOnce(event, listener);
+          if (event === 'drain') {
+            maxDrainListeners = Math.max(maxDrainListeners, res.listenerCount('drain'));
+          }
+          return out;
+        }) as typeof res.once;
+        const url = new URL(req.url ?? '/', 'http://127.0.0.1');
+        void bridge.handleRequest(req, res, { url, method: req.method ?? 'GET' });
+      });
+
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+      const addr = server.address() as { port: number };
+      const baseUrl = `http://127.0.0.1:${addr.port}${bridge.prefix}`;
+
+      try {
+        const dupResp = await fetch(`${baseUrl}/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{"runId":"first-id","runId":"second-id"}',
+        });
+        expect(dupResp.status).toBe(400);
+        const dupJson = (await dupResp.json()) as { code: string; message: string };
+        expect(dupJson.code).toBe('E_SWEEP_INVALID');
+        expect(dupJson.message).toContain('duplicate key');
+
+        const t0 = performance.now();
+        const crashResp = await fetch(`${baseUrl}/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{"runId":"crash-after-ack","mode":"hold-after-ack"}',
+        });
+        const headerElapsedMs = performance.now() - t0;
+        expect(crashResp.status).toBe(200);
+        expect(headerElapsedMs).toBeLessThan(180);
+
+        await expect(crashResp.arrayBuffer()).rejects.toThrow();
+        await vi.waitFor(() => expect(stderrEvents.length).toBe(1));
+        expect(stderrEvents[0]!.code).toBe(1);
+        expect(stderrEvents[0]!.stderr).toContain('FATAL simulated mid-sweep panic');
+
+        const burstResp = await fetch(`${baseUrl}/start`, {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: '{"runId":"burst-1","mode":"backpressure-burst"}',
+        });
+        expect(burstResp.status).toBe(200);
+        const reader = burstResp.body!.getReader();
+        await new Promise((r) => setTimeout(r, 80));
+        let totalRead = 0;
+        while (true) {
+          const { done, value } = await reader.read();
+          if (value) totalRead += value.byteLength;
+          if (done) break;
+        }
+        expect(totalRead).toBe(24 * 65536);
+        expect(maxDrainListeners).toBeLessThanOrEqual(1);
+      } finally {
+        await bridge.close();
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        rmSync(tempDir, { recursive: true, force: true });
+      }
+    },
+  );
 });

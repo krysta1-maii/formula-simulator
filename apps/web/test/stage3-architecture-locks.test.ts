@@ -22,6 +22,11 @@ import {
   EXCITATION_ENVELOPE_LIMITS,
   SETUP_NUMERIC_RANGES,
 } from '../src/domain/machines/envelope';
+import {
+  SWEEP_FINAL_FRAME_VERSION,
+  SWEEP_FRAME_CELL_BATCH,
+  SWEEP_FRAME_FINAL_RESULT,
+} from '../src/platform/desktop/native-sweep';
 import { EFFECTIVE_ZERO_SPEED_KPH } from '../src/domain/rules';
 import { SWEEP_METRIC_CATALOG } from '../src/domain/sweep/catalog';
 import {
@@ -483,6 +488,194 @@ describe('Stage 3 permanent architecture regression locks', () => {
     );
 
     expect(EFFECTIVE_ZERO_SPEED_KPH).toBe(rustZeroSpeed);
+
+    const parseIntLiteral = (raw: string): number =>
+      raw.startsWith('0x') || raw.startsWith('0X')
+        ? Number.parseInt(raw.slice(2).replace(/_/g, ''), 16)
+        : Number.parseInt(raw.replace(/_/g, ''), 10);
+
+    const auditSweepFrameConstParity = (rustSweepSrc: string, tsNativeSweepSrc: string): string[] => {
+      const errors: string[] = [];
+      const specs = [
+        { name: 'SWEEP_FRAME_CELL_BATCH', rustType: 'u8', runtimeVal: SWEEP_FRAME_CELL_BATCH },
+        { name: 'SWEEP_FRAME_FINAL_RESULT', rustType: 'u8', runtimeVal: SWEEP_FRAME_FINAL_RESULT },
+        { name: 'SWEEP_FINAL_FRAME_VERSION', rustType: 'u16', runtimeVal: SWEEP_FINAL_FRAME_VERSION },
+      ] as const;
+
+      for (const spec of specs) {
+        const rustMatch = rustSweepSrc.match(
+          new RegExp(`\\bpub\\s+const\\s+${spec.name}\\s*:\\s*${spec.rustType}\\s*=\\s*(0x[0-9a-fA-F_]+|[0-9_]+)\\s*;`),
+        );
+        if (!rustMatch) {
+          errors.push(`crates/fs01-physics/src/sweep.rs: missing pub const ${spec.name}: ${spec.rustType}`);
+          continue;
+        }
+        const tsMatch = tsNativeSweepSrc.match(
+          new RegExp(`\\bexport\\s+const\\s+${spec.name}\\s*=\\s*(0x[0-9a-fA-F_]+|[0-9_]+)\\s*;`),
+        );
+        if (!tsMatch) {
+          errors.push(`apps/web/src/platform/desktop/native-sweep.ts: missing export const ${spec.name}`);
+          continue;
+        }
+        const rustVal = parseIntLiteral(rustMatch[1]!);
+        const tsVal = parseIntLiteral(tsMatch[1]!);
+        if (rustVal !== tsVal || tsVal !== spec.runtimeVal) {
+          errors.push(
+            `Sweep frame constant ${spec.name} drifted: Rust=${rustVal}, TS=${tsVal}, runtime=${spec.runtimeVal}`,
+          );
+        }
+      }
+      return errors;
+    };
+
+    const walkRustFiles = (dir: string, out: string[] = []): string[] => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) {
+          if (entry.name === 'target') continue;
+          walkRustFiles(full, out);
+        } else if (entry.name.endsWith('.rs')) {
+          out.push(full);
+        }
+      }
+      return out.sort();
+    };
+
+    const auditRustProtocolSingleSource = (rustFiles: ReadonlyMap<string, string>): string[] => {
+      const errors: string[] = [];
+      const sweepSingleSourcePatterns = [
+        { label: 'const SWEEP_FRAME_CELL_BATCH', re: /\bconst\s+SWEEP_FRAME_CELL_BATCH\b/ },
+        { label: 'const SWEEP_FRAME_FINAL_RESULT', re: /\bconst\s+SWEEP_FRAME_FINAL_RESULT\b/ },
+        { label: 'const SWEEP_FINAL_FRAME_VERSION', re: /\bconst\s+SWEEP_FINAL_FRAME_VERSION\b/ },
+        { label: 'fn encode_cell_batch_frame', re: /\bfn\s+encode_cell_batch_frame\b/ },
+        { label: 'fn encode_final_result_frame', re: /\bfn\s+encode_final_result_frame\b/ },
+        { label: 'struct BatchingBinarySink', re: /\bstruct\s+BatchingBinarySink\b/ },
+        { label: 'fn build_empty_sweep_result', re: /\bfn\s+build_empty_sweep_result\b/ },
+      ] as const;
+
+      for (const [relPath, src] of rustFiles.entries()) {
+        const prodSrc = src.split(/#\[cfg\(test\)\]\s*mod\s+tests\b/)[0] ?? src;
+        if (relPath !== 'crates/fs01-physics/src/sweep.rs') {
+          for (const pat of sweepSingleSourcePatterns) {
+            if (pat.re.test(prodSrc)) {
+              errors.push(
+                `${relPath}: redefines ${pat.label}; import the single source of truth from fs01_physics::sweep`,
+              );
+            }
+          }
+        }
+        if (/\bfrom_serde_value\b/.test(prodSrc)) {
+          errors.push(
+            `${relPath}: uses json_lite::from_serde_value; parse raw JSON strings directly via json_lite::parse`,
+          );
+        }
+        if (relPath === 'apps/desktop/src-tauri/src/sweep_host.rs' && /\brequest\s*:\s*serde_json::Value\b/.test(prodSrc)) {
+          errors.push(
+            `${relPath}: fs01_sweep_start must accept request_json: String instead of serde_json::Value`,
+          );
+        }
+        if (
+          relPath !== 'crates/fs01-physics/src/episode.rs'
+          && /"appVersion"\s*\|\s*"createdAt"|check_allowed_keys\s*\([\s\S]{0,200}"appVersion"/.test(prodSrc)
+        ) {
+          errors.push(
+            `${relPath}: duplicates replay export request parser; delegate to fs01_physics::episode`,
+          );
+        }
+        if (relPath.startsWith('apps/desktop/src-tauri/src/')) {
+          if (
+            relPath !== 'apps/desktop/src-tauri/src/file_io.rs'
+            && /\bfn\s+(?:decode_percent_utf8|percent_decode)\b/.test(prodSrc)
+          ) {
+            errors.push(
+              `${relPath}: duplicates percent-decoder; use crate::file_io::decode_percent_utf8`,
+            );
+          }
+          if (relPath === 'apps/desktop/src-tauri/src/file_io.rs' && /\bfn\s+percent_decode\b/.test(prodSrc)) {
+            errors.push(
+              `${relPath}: lossy percent_decode is forbidden; use strict UTF-8 decode_percent_utf8`,
+            );
+          }
+        }
+      }
+      return errors;
+    };
+
+    const auditR4WorkerProbeSingleSource = (toolFiles: ReadonlyMap<string, string>): string[] => {
+      const errors: string[] = [];
+      for (const [relPath, src] of toolFiles.entries()) {
+        if (
+          relPath !== 'tools/lib/cdp.mjs'
+          && (/\bBUSINESS_WORKER_PROBE_SCRIPT\s*=\s*`/.test(src) || /\bclass\s+ObservedWorker\s+extends\b/.test(src))
+        ) {
+          errors.push(
+            `${relPath}: duplicates BUSINESS_WORKER_PROBE_SCRIPT; import buildBusinessWorkerProbeScript from ./lib/cdp.mjs`,
+          );
+        }
+      }
+      const cdpSrc = toolFiles.get('tools/lib/cdp.mjs') ?? '';
+      if (
+        !/\bfunction\s+buildBusinessWorkerProbeScript\b/.test(cdpSrc)
+        || !cdpSrc.includes('__fs01Ktx2WorkerPoolCreate__')
+        || !cdpSrc.includes('maxKtx2BlobWorkers')
+      ) {
+        errors.push(
+          'tools/lib/cdp.mjs: buildBusinessWorkerProbeScript must enforce KTX2Loader call-stack attribution and maxKtx2BlobWorkers cap',
+        );
+      }
+      return errors;
+    };
+
+    const rustMap = new Map<string, string>();
+    for (const rootRel of ['crates', 'apps/desktop/src-tauri/src']) {
+      for (const absPath of walkRustFiles(join(REPO_ROOT, rootRel))) {
+        const rel = relative(REPO_ROOT, absPath).split(sep).join('/');
+        rustMap.set(rel, readFileSync(absPath, 'utf8'));
+      }
+    }
+    const rustSweepSrc = rustMap.get('crates/fs01-physics/src/sweep.rs') ?? '';
+    const tsNativeSweepSrc = readRepoText('apps/web/src/platform/desktop/native-sweep.ts');
+    expect(auditSweepFrameConstParity(rustSweepSrc, tsNativeSweepSrc)).toEqual([]);
+    expect(auditRustProtocolSingleSource(rustMap)).toEqual([]);
+
+    const toolMjsFiles = new Map<string, string>();
+    const walkMjs = (dir: string): void => {
+      for (const entry of readdirSync(dir, { withFileTypes: true })) {
+        const full = join(dir, entry.name);
+        if (entry.isDirectory()) walkMjs(full);
+        else if (entry.name.endsWith('.mjs')) {
+          toolMjsFiles.set(relative(REPO_ROOT, full).split(sep).join('/'), readFileSync(full, 'utf8'));
+        }
+      }
+    };
+    walkMjs(join(REPO_ROOT, 'tools'));
+    expect(auditR4WorkerProbeSingleSource(toolMjsFiles)).toEqual([]);
+
+    const driftedTsSweep = tsNativeSweepSrc.replace(
+      'export const SWEEP_FINAL_FRAME_VERSION = 2;',
+      'export const SWEEP_FINAL_FRAME_VERSION = 3;',
+    );
+    expect(
+      auditSweepFrameConstParity(rustSweepSrc, driftedTsSweep).some((e) =>
+        e.includes('SWEEP_FINAL_FRAME_VERSION'),
+      ),
+    ).toBe(true);
+
+    let historicalSweepHost = '';
+    try {
+      historicalSweepHost = execFileSync('git', ['show', 'b6c739d:apps/desktop/src-tauri/src/sweep_host.rs'], {
+        cwd: REPO_ROOT,
+        encoding: 'utf8',
+        stdio: ['ignore', 'pipe', 'ignore'],
+      });
+    } catch {
+      historicalSweepHost = 'pub const SWEEP_FRAME_CELL_BATCH: u8 = 0x01;\npub fn encode_cell_batch_frame() {}';
+    }
+    const regressedRustMap = new Map(rustMap);
+    regressedRustMap.set('apps/desktop/src-tauri/src/sweep_host.rs', historicalSweepHost);
+    const dupSweepErrors = auditRustProtocolSingleSource(regressedRustMap);
+    expect(dupSweepErrors.some((e) => e.includes('SWEEP_FRAME_CELL_BATCH'))).toBe(true);
+    expect(dupSweepErrors.some((e) => e.includes('encode_cell_batch_frame'))).toBe(true);
   });
 
   it('Lock 5: preserves GA-P2-07 single-source clusters, RA-02 skipLibCheck=false, dead-code removal, and zero always_on rules', () => {

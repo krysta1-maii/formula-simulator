@@ -3,10 +3,9 @@ use std::io::BufWriter;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
 
-use fs01_physics::json_lite;
 use fs01_physics::sweep::{
-    parse_sweep_request_lite, run_native_with_sink, write_parquet, CancellationToken, LimitAxle,
-    NumericSetupPath, SweepCellEvent, SweepEventSink, SweepGrid, SweepMetric, SweepProgressEvent,
+    build_empty_sweep_result, encode_final_result_frame, parse_sweep_request_json,
+    run_native_with_sink, write_parquet, BatchingBinarySink, CancellationToken, SweepGrid,
     SweepRequest, SweepResult, SweepRunStatus,
 };
 use serde::Serialize;
@@ -19,14 +18,9 @@ use crate::file_io::{
     resolve_save_path, write_file_atomic_with, FileSaveResponse, SaveFormat,
 };
 
-pub const SWEEP_FRAME_CELL_BATCH: u8 = 0x01;
-pub const SWEEP_FRAME_FINAL_RESULT: u8 = 0x02;
-pub const SWEEP_FINAL_FRAME_VERSION: u16 = 2;
-
 const MAX_ACTIVE_SWEEPS: usize = 1;
 const MAX_PRE_CANCELLED_SWEEPS: usize = 64;
 const MAX_RETAINED_RESULTS: usize = 4;
-const CELL_BATCH_FLUSH_SIZE: usize = 16;
 
 pub struct SweepHostState {
     registry: HostTaskRegistry<String, ()>,
@@ -91,6 +85,9 @@ struct RetainedSweepStore {
 
 impl RetainedSweepStore {
     fn insert(&mut self, run_id: String, result: SweepResult) {
+        if result.status != SweepRunStatus::Completed {
+            return;
+        }
         if self.results.contains_key(&run_id) {
             self.order.retain(|id| id != &run_id);
         }
@@ -244,345 +241,18 @@ pub struct SweepStartAck {
     pub backend: &'static str,
 }
 
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FinalResultAxisMeta {
-    path: NumericSetupPath,
-    start: f64,
-    end: f64,
-    count: usize,
-}
-
-#[derive(Serialize)]
-#[serde(rename_all = "camelCase")]
-struct FinalResultMeta<'a> {
-    run_id: &'a str,
-    axes: [FinalResultAxisMeta; 2],
-    metrics: Vec<SweepMetric>,
-    input_hash: &'a str,
-    sweep_request_hash: &'a str,
-    seed: u64,
-    error: &'a Option<fs01_physics::sweep::ProtocolError>,
-}
-
-fn pad_to_8(buf: &mut Vec<u8>) {
-    let rem = buf.len() & 7;
-    if rem != 0 {
-        buf.resize(buf.len() + (8 - rem), 0);
-    }
-}
-
-pub fn encode_cell_batch_frame(
-    cells: &[SweepCellEvent],
-    completed_count: usize,
-    total_count: usize,
-    metric_count: usize,
-) -> Vec<u8> {
-    let record_bytes = 8 + metric_count * 8;
-    let mut out = Vec::with_capacity(16 + cells.len() * record_bytes);
-    out.push(SWEEP_FRAME_CELL_BATCH);
-    out.push(0);
-    out.extend_from_slice(&(cells.len() as u16).to_le_bytes());
-    out.extend_from_slice(&(completed_count as u32).to_le_bytes());
-    out.extend_from_slice(&(total_count as u32).to_le_bytes());
-    out.extend_from_slice(&(metric_count as u32).to_le_bytes());
-
-    for cell in cells {
-        out.extend_from_slice(&(cell.cell_index as u32).to_le_bytes());
-        out.extend_from_slice(&cell.status.to_le_bytes());
-        out.extend_from_slice(&0_u16.to_le_bytes());
-        for i in 0..metric_count {
-            let v = cell.metrics.get(i).copied().unwrap_or(f64::NAN);
-            out.extend_from_slice(&v.to_bits().to_le_bytes());
-        }
-    }
-    out
-}
-
-pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, DesktopError> {
-    let nx = result.axes[0].count;
-    let ny = result.axes[1].count;
-    let total = nx * ny;
-    let metric_count = result.metrics.len();
-
-    let meta = FinalResultMeta {
-        run_id: &result.run_id,
-        axes: [
-            FinalResultAxisMeta {
-                path: result.axes[0].path,
-                start: result.axes[0].start,
-                end: result.axes[0].end,
-                count: nx,
-            },
-            FinalResultAxisMeta {
-                path: result.axes[1].path,
-                start: result.axes[1].start,
-                end: result.axes[1].end,
-                count: ny,
-            },
-        ],
-        metrics: result.metrics.iter().map(|m| m.metric).collect(),
-        input_hash: &result.input_hash,
-        sweep_request_hash: &result.sweep_request_hash,
-        seed: result.seed,
-        error: &result.error,
-    };
-    let meta_json = serde_json::to_vec(&meta)
-        .map_err(|e| DesktopError::internal(format!("serialize sweep meta failed: {e}")))?;
-
-    let status_byte: u8 = match result.status {
-        SweepRunStatus::Completed => 0,
-        SweepRunStatus::Cancelled => 1,
-        SweepRunStatus::Failed => 2,
-    };
-
-    let estimated = 32
-        + meta_json.len()
-        + 8
-        + (nx + ny) * 8
-        + total * 2
-        + 8
-        + total * 16
-        + total
-        + 8
-        + metric_count * total * 8;
-    let mut out = Vec::with_capacity(estimated);
-
-    out.push(SWEEP_FRAME_FINAL_RESULT);
-    out.push(status_byte);
-    out.extend_from_slice(&SWEEP_FINAL_FRAME_VERSION.to_le_bytes());
-    out.extend_from_slice(&(nx as u32).to_le_bytes());
-    out.extend_from_slice(&(ny as u32).to_le_bytes());
-    out.extend_from_slice(&(metric_count as u32).to_le_bytes());
-    out.extend_from_slice(&(result.completed_count as u32).to_le_bytes());
-    out.extend_from_slice(&result.step_hz.to_le_bytes());
-    out.extend_from_slice(&(meta_json.len() as u32).to_le_bytes());
-    out.extend_from_slice(&0_u32.to_le_bytes());
-
-    out.extend_from_slice(&meta_json);
-    pad_to_8(&mut out);
-
-    for &v in &result.axes[0].values {
-        out.extend_from_slice(&v.to_bits().to_le_bytes());
-    }
-    for &v in &result.axes[1].values {
-        out.extend_from_slice(&v.to_bits().to_le_bytes());
-    }
-    for &st in &result.cell_status {
-        out.extend_from_slice(&st.to_le_bytes());
-    }
-    pad_to_8(&mut out);
-
-    for trim in &result.cell_trim {
-        out.extend_from_slice(&trim.achieved_lat_g.to_bits().to_le_bytes());
-    }
-    for trim in &result.cell_trim {
-        out.extend_from_slice(&trim.max_lat_g.to_bits().to_le_bytes());
-    }
-    for trim in &result.cell_trim {
-        let code: u8 = match trim.limit_axle {
-            None => 0,
-            Some(LimitAxle::Front) => 1,
-            Some(LimitAxle::Rear) => 2,
-        };
-        out.push(code);
-    }
-    pad_to_8(&mut out);
-
-    for series in &result.metrics {
-        for &v in &series.values {
-            out.extend_from_slice(&v.to_bits().to_le_bytes());
-        }
-    }
-
-    Ok(out)
-}
-
-struct BatchingBinarySink<F: Fn(Vec<u8>) + Send + Sync> {
-    emit: F,
-    total_count: usize,
-    metric_count: usize,
-    pending: Mutex<BatchBuffer>,
-}
-
-struct BatchBuffer {
-    cells: Vec<SweepCellEvent>,
-    received_cells: usize,
-    max_progress_count: usize,
-    last_sent_completed: usize,
-    outbound: VecDeque<Vec<u8>>,
-    draining: bool,
-}
-
-struct DrainGuard<'a> {
-    pending: &'a Mutex<BatchBuffer>,
-    finished: bool,
-}
-
-impl Drop for DrainGuard<'_> {
-    fn drop(&mut self) {
-        if !self.finished {
-            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            guard.draining = false;
-        }
-    }
-}
-
-impl<F: Fn(Vec<u8>) + Send + Sync> BatchingBinarySink<F> {
-    fn new(emit: F, total_count: usize, metric_count: usize) -> Self {
-        Self {
-            emit,
-            total_count,
-            metric_count,
-            pending: Mutex::new(BatchBuffer {
-                cells: Vec::with_capacity(CELL_BATCH_FLUSH_SIZE),
-                received_cells: 0,
-                max_progress_count: 0,
-                last_sent_completed: 0,
-                outbound: VecDeque::new(),
-                draining: false,
-            }),
-        }
-    }
-
-    fn enqueue_locked(&self, guard: &mut BatchBuffer) -> bool {
-        if guard.cells.is_empty() {
-            return false;
-        }
-        let cells = core::mem::take(&mut guard.cells);
-        let completed = guard
-            .received_cells
-            .max(guard.max_progress_count)
-            .max(guard.last_sent_completed)
-            .min(self.total_count);
-        guard.last_sent_completed = completed;
-        let frame = encode_cell_batch_frame(&cells, completed, self.total_count, self.metric_count);
-        guard.outbound.push_back(frame);
-        if !guard.draining {
-            guard.draining = true;
-            true
-        } else {
-            false
-        }
-    }
-
-    fn drain_outbound(&self) {
-        let mut drain_guard = DrainGuard {
-            pending: &self.pending,
-            finished: false,
-        };
-        loop {
-            let next_frame = {
-                let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-                if let Some(frame) = guard.outbound.pop_front() {
-                    Some(frame)
-                } else {
-                    guard.draining = false;
-                    drain_guard.finished = true;
-                    None
-                }
-            };
-            match next_frame {
-                Some(frame) => (self.emit)(frame),
-                None => break,
-            }
-        }
-    }
-
-    fn flush(&self) {
-        let should_drain = {
-            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            let enqueued_drain = self.enqueue_locked(&mut guard);
-            if enqueued_drain {
-                true
-            } else if !guard.draining && !guard.outbound.is_empty() {
-                guard.draining = true;
-                true
-            } else {
-                false
-            }
-        };
-        if should_drain {
-            self.drain_outbound();
-        }
-    }
-}
-
-impl<F: Fn(Vec<u8>) + Send + Sync> SweepEventSink for BatchingBinarySink<F> {
-    fn on_progress(&self, event: SweepProgressEvent) {
-        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-        if event.completed_count > guard.max_progress_count {
-            guard.max_progress_count = event.completed_count;
-        }
-    }
-
-    fn on_cell(&self, event: SweepCellEvent) {
-        let should_drain = {
-            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
-            guard.received_cells += 1;
-            guard.cells.push(event);
-            if guard.cells.len() >= CELL_BATCH_FLUSH_SIZE {
-                self.enqueue_locked(&mut guard)
-            } else {
-                false
-            }
-        };
-        if should_drain {
-            self.drain_outbound();
-        }
-    }
-}
-
-fn build_empty_sweep_result(
-    run_id: String,
-    request: &SweepRequest,
-    grid: SweepGrid,
-    status: SweepRunStatus,
-    error: Option<fs01_physics::sweep::ProtocolError>,
-) -> SweepResult {
-    let total_cells = grid.len();
-    let cell_status_code: u16 = match status {
-        SweepRunStatus::Cancelled => 5,
-        _ => 4,
-    };
-    SweepResult {
-        run_id,
-        status,
-        axes: grid.axes,
-        metrics: request
-            .metrics
-            .iter()
-            .map(|&metric| fs01_physics::sweep::SweepMetricSeries {
-                metric,
-                values: vec![f64::NAN; total_cells],
-            })
-            .collect(),
-        cell_status: vec![cell_status_code; total_cells],
-        cell_trim: vec![fs01_physics::sweep::SweepTrimCell::pending(); total_cells],
-        input_hash: grid.input_hash,
-        sweep_request_hash: grid.sweep_request_hash,
-        step_hz: request.step_hz,
-        seed: request.seed,
-        completed_count: 0,
-        error,
-    }
-}
-
-pub fn parse_sweep_request_value(
-    raw: &serde_json::Value,
-) -> Result<SweepRequest, DesktopError> {
-    let jval = json_lite::from_serde_value(raw);
-    parse_sweep_request_lite(&jval).map_err(DesktopError::from)
+pub fn parse_sweep_request_str(raw_json: &str) -> Result<SweepRequest, DesktopError> {
+    parse_sweep_request_json(raw_json).map_err(DesktopError::from)
 }
 
 #[tauri::command]
 pub fn fs01_sweep_start(
-    request: serde_json::Value,
+    request_json: String,
     on_event: Channel<InvokeResponseBody>,
     session_token: Option<String>,
     state: State<'_, Arc<SweepHostState>>,
 ) -> Result<SweepStartAck, DesktopError> {
-    let request = parse_sweep_request_value(&request)?;
+    let request = parse_sweep_request_str(&request_json)?;
     let grid = SweepGrid::new(&request)?;
     let total_cells = grid.len();
     let metric_count = request.metrics.len();
@@ -607,15 +277,13 @@ pub fn fs01_sweep_start(
             Ok(SweepBeginOutcome::PreCancelled) => {
                 let _ = ready_tx.send(Ok(()));
                 let cancelled = build_empty_sweep_result(
-                    run_id.clone(),
+                    run_id,
                     &request,
                     grid,
                     SweepRunStatus::Cancelled,
                     None,
                 );
-                let final_frame = encode_final_result_frame(&cancelled);
-                state_clone.store_retained(run_id, cancelled);
-                if let Ok(bytes) = final_frame {
+                if let Ok(bytes) = encode_final_result_frame(&cancelled) {
                     let _ = on_event.send(InvokeResponseBody::Raw(bytes));
                 }
                 return;
@@ -636,18 +304,20 @@ pub fn fs01_sweep_start(
             metric_count,
         );
         let run_res = run_native_with_sink(&request, &cancel_token, &sink);
-        sink.flush();
+        let flush_res = sink.flush();
         drop(task_guard);
 
-        match run_res {
-            Ok(result) => {
+        match (run_res, flush_res) {
+            (Ok(result), Ok(())) => {
                 let final_frame = encode_final_result_frame(&result);
-                state_clone.store_retained(run_id, result);
+                if result.status == SweepRunStatus::Completed {
+                    state_clone.store_retained(run_id, result);
+                }
                 if let Ok(bytes) = final_frame {
                     let _ = on_event.send(InvokeResponseBody::Raw(bytes));
                 }
             }
-            Err(err) => {
+            (Ok(_), Err(err)) | (Err(err), _) => {
                 let empty = build_empty_sweep_result(
                     run_id,
                     &request,
@@ -741,7 +411,11 @@ mod tests {
     use std::fs::File;
     use std::io::Write;
     use fs01_physics::config::PhysicsInputV1;
-    use fs01_physics::sweep::{run_native, SweepAxis};
+    use fs01_physics::sweep::{
+        encode_cell_batch_frame, run_native, NumericSetupPath, SweepAxis, SweepCellEvent,
+        SweepEventSink, SweepMetric, SweepProgressEvent, SWEEP_FINAL_FRAME_VERSION,
+        SWEEP_FRAME_CELL_BATCH, SWEEP_FRAME_FINAL_RESULT,
+    };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
 
     fn sample_request() -> SweepRequest {
@@ -814,7 +488,8 @@ mod tests {
             1,
             4,
             4,
-        );
+        )
+        .expect("cell batch encode");
         assert_eq!(cell_batch[0], SWEEP_FRAME_CELL_BATCH);
         assert_eq!(cell_batch.len(), 16 + 8 + 4 * 8);
         let decoded_nan = f64::from_bits(u64::from_le_bytes(
@@ -965,7 +640,7 @@ mod tests {
         for handle in handles {
             handle.join().expect("worker join");
         }
-        sink.flush();
+        sink.flush().expect("flush");
 
         let frames = emitted.lock().unwrap_or_else(|e| e.into_inner());
         assert!(!frames.is_empty());
@@ -1002,20 +677,36 @@ mod tests {
         failed.status = SweepRunStatus::Failed;
 
         let state = SweepHostState::default();
-        state.store_retained(completed.run_id.clone(), completed);
-        state.store_retained(cancelled.run_id.clone(), cancelled.clone());
-        state.store_retained(failed.run_id.clone(), failed.clone());
+        for idx in 0..MAX_RETAINED_RESULTS {
+            let mut item = completed.clone();
+            item.run_id = format!("completed-{idx}");
+            state.store_retained(item.run_id.clone(), item);
+        }
+        for idx in 0..(MAX_RETAINED_RESULTS + 2) {
+            let mut c = cancelled.clone();
+            c.run_id = format!("run-cancelled-{idx}");
+            state.store_retained(c.run_id.clone(), c);
+            let mut f = failed.clone();
+            f.run_id = format!("run-failed-{idx}");
+            state.store_retained(f.run_id.clone(), f);
+        }
 
-        assert!(state.get_completed_retained(&req.run_id).is_ok());
+        for idx in 0..MAX_RETAINED_RESULTS {
+            assert!(
+                state.get_completed_retained(&format!("completed-{idx}")).is_ok(),
+                "cancelled/failed results must never evict completed retained sweeps"
+            );
+        }
+        assert!(state.get_retained("run-cancelled-0").is_none());
         assert_eq!(
             state
-                .get_completed_retained("run-cancelled")
+                .get_completed_retained("run-cancelled-0")
                 .unwrap_err()
                 .code,
             "E_SWEEP_INVALID"
         );
         assert_eq!(
-            state.get_completed_retained("run-failed").unwrap_err().code,
+            state.get_completed_retained("run-failed-0").unwrap_err().code,
             "E_SWEEP_INVALID"
         );
 
@@ -1084,23 +775,38 @@ mod tests {
     }
 
     #[test]
-    fn sweep_start_enforces_l1_wire_validation_on_raw_json_value() {
+    fn sweep_start_enforces_l1_wire_validation_on_raw_json_string() {
         let valid_req = sample_request();
         let valid_val = serde_json::to_value(&valid_req).expect("serialize sample request");
-        let parsed = parse_sweep_request_value(&valid_val).expect("valid request passes L1 wire");
+        let parsed =
+            parse_sweep_request_str(&valid_val.to_string()).expect("valid request passes L1 wire");
         assert_eq!(parsed.run_id, valid_req.run_id);
 
         let mut unknown_top = valid_val.clone();
         unknown_top["extraField"] = serde_json::json!(123);
         assert_eq!(
-            parse_sweep_request_value(&unknown_top).unwrap_err().code,
+            parse_sweep_request_str(&unknown_top.to_string())
+                .unwrap_err()
+                .code,
             "E_SWEEP_INVALID"
         );
 
         let mut proto_polluted = valid_val.clone();
         proto_polluted["base"]["setup"]["__proto__"] = serde_json::json!({"polluted": true});
         assert_eq!(
-            parse_sweep_request_value(&proto_polluted).unwrap_err().code,
+            parse_sweep_request_str(&proto_polluted.to_string())
+                .unwrap_err()
+                .code,
+            "E_SWEEP_INVALID"
+        );
+
+        let dup_raw = valid_val.to_string().replacen(
+            "\"runId\":\"test-native-sweep-1\"",
+            "\"runId\":\"first\",\"runId\":\"test-native-sweep-1\"",
+            1,
+        );
+        assert_eq!(
+            parse_sweep_request_str(&dup_raw).unwrap_err().code,
             "E_SWEEP_INVALID"
         );
 
@@ -1126,7 +832,9 @@ mod tests {
             "driver": null
         });
         assert_eq!(
-            parse_sweep_request_value(&bad_curve).unwrap_err().code,
+            parse_sweep_request_str(&bad_curve.to_string())
+                .unwrap_err()
+                .code,
             "E_SWEEP_INVALID"
         );
     }

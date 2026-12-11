@@ -1,9 +1,11 @@
 extern crate alloc;
 
 #[cfg(feature = "std")]
-use alloc::collections::BTreeMap;
-#[cfg(feature = "parquet")]
+use alloc::collections::{BTreeMap, VecDeque};
+#[cfg(feature = "std")]
 use alloc::format;
+#[cfg(feature = "std")]
+use std::sync::Mutex;
 use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 use fs01_math::scalar;
@@ -37,6 +39,10 @@ use crate::{
 
 pub const SWEEP_MIN_AXIS_COUNT: usize = 2;
 pub const SWEEP_MAX_AXIS_COUNT: usize = 64;
+pub const SWEEP_FRAME_CELL_BATCH: u8 = 0x01;
+pub const SWEEP_FRAME_FINAL_RESULT: u8 = 0x02;
+pub const SWEEP_FINAL_FRAME_VERSION: u16 = 2;
+pub const SWEEP_CELL_BATCH_FLUSH_SIZE: usize = 16;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
@@ -482,6 +488,18 @@ impl ProtocolError {
             session_id: None,
             request_id: None,
             fatal: false,
+            message: message.into(),
+            details: None,
+        }
+    }
+
+    #[must_use]
+    pub fn internal(message: impl Into<String>) -> Self {
+        Self {
+            code: String::from("E_INTERNAL"),
+            session_id: None,
+            request_id: None,
+            fatal: true,
             message: message.into(),
             details: None,
         }
@@ -1578,6 +1596,405 @@ pub fn parse_sweep_request_lite(val: &JVal) -> Result<SweepRequest, SweepError> 
 }
 
 #[cfg(feature = "wire")]
+pub fn parse_sweep_request_json(raw_json: &str) -> Result<SweepRequest, SweepError> {
+    let trimmed = raw_json.trim();
+    if trimmed.is_empty() {
+        return Err(invalid("empty SweepRequest JSON"));
+    }
+    let jval = crate::json_lite::parse(trimmed).map_err(|err| {
+        let mut msg = String::from("invalid SweepRequest JSON: ");
+        msg.push_str(&err.message);
+        ProtocolError::sweep_invalid(msg)
+    })?;
+    parse_sweep_request_lite(&jval)
+}
+
+#[must_use]
+pub fn build_empty_sweep_result(
+    run_id: String,
+    request: &SweepRequest,
+    grid: SweepGrid,
+    status: SweepRunStatus,
+    error: Option<ProtocolError>,
+) -> SweepResult {
+    let total_cells = grid.len();
+    let cell_status_code: u16 = match status {
+        SweepRunStatus::Cancelled => CellStatus::Cancelled as u16,
+        _ => CellStatus::Invalid as u16,
+    };
+    SweepResult {
+        run_id,
+        status,
+        axes: grid.axes,
+        metrics: request
+            .metrics
+            .iter()
+            .map(|&metric| SweepMetricSeries {
+                metric,
+                values: vec![Scalar::NAN; total_cells],
+            })
+            .collect(),
+        cell_status: vec![cell_status_code; total_cells],
+        cell_trim: vec![SweepTrimCell::pending(); total_cells],
+        input_hash: grid.input_hash,
+        sweep_request_hash: grid.sweep_request_hash,
+        step_hz: request.step_hz,
+        seed: request.seed,
+        completed_count: 0,
+        error,
+    }
+}
+
+#[cfg(feature = "std")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FinalResultAxisMeta {
+    path: NumericSetupPath,
+    start: Scalar,
+    end: Scalar,
+    count: usize,
+}
+
+#[cfg(feature = "std")]
+#[derive(serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+struct FinalResultMeta<'a> {
+    run_id: &'a str,
+    axes: [FinalResultAxisMeta; 2],
+    metrics: Vec<SweepMetric>,
+    input_hash: &'a str,
+    sweep_request_hash: &'a str,
+    seed: u64,
+    error: &'a Option<ProtocolError>,
+}
+
+#[cfg(feature = "std")]
+fn pad_sweep_frame_to_8(buf: &mut Vec<u8>) {
+    let rem = buf.len() & 7;
+    if rem != 0 {
+        buf.resize(buf.len() + (8 - rem), 0);
+    }
+}
+
+#[cfg(feature = "std")]
+pub fn encode_cell_batch_frame(
+    cells: &[SweepCellEvent],
+    completed_count: usize,
+    total_count: usize,
+    metric_count: usize,
+) -> Result<Vec<u8>, SweepError> {
+    let cell_count = u16::try_from(cells.len())
+        .map_err(|_| ProtocolError::internal("sweep cell batch count exceeds u16::MAX"))?;
+    let completed_u32 = u32::try_from(completed_count)
+        .map_err(|_| ProtocolError::internal("sweep completed_count exceeds u32::MAX"))?;
+    let total_u32 = u32::try_from(total_count)
+        .map_err(|_| ProtocolError::internal("sweep total_count exceeds u32::MAX"))?;
+    let metric_u32 = u32::try_from(metric_count)
+        .map_err(|_| ProtocolError::internal("sweep metric_count exceeds u32::MAX"))?;
+    let record_bytes = metric_count
+        .checked_mul(8)
+        .and_then(|n| n.checked_add(8))
+        .ok_or_else(|| ProtocolError::internal("sweep cell batch record size overflow"))?;
+    let cap = cells
+        .len()
+        .checked_mul(record_bytes)
+        .and_then(|n| n.checked_add(16))
+        .ok_or_else(|| ProtocolError::internal("sweep cell batch frame size overflow"))?;
+
+    let mut out = Vec::with_capacity(cap);
+    out.push(SWEEP_FRAME_CELL_BATCH);
+    out.push(0);
+    out.extend_from_slice(&cell_count.to_le_bytes());
+    out.extend_from_slice(&completed_u32.to_le_bytes());
+    out.extend_from_slice(&total_u32.to_le_bytes());
+    out.extend_from_slice(&metric_u32.to_le_bytes());
+
+    for cell in cells {
+        let cell_idx = u32::try_from(cell.cell_index)
+            .map_err(|_| ProtocolError::internal("sweep cell_index exceeds u32::MAX"))?;
+        out.extend_from_slice(&cell_idx.to_le_bytes());
+        out.extend_from_slice(&cell.status.to_le_bytes());
+        out.extend_from_slice(&0_u16.to_le_bytes());
+        for i in 0..metric_count {
+            let v = cell.metrics.get(i).copied().unwrap_or(f64::NAN);
+            out.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+    }
+    Ok(out)
+}
+
+#[cfg(feature = "std")]
+pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, SweepError> {
+    let nx = result.axes[0].count;
+    let ny = result.axes[1].count;
+    let total = nx
+        .checked_mul(ny)
+        .ok_or_else(|| ProtocolError::internal("sweep grid dimensions overflow"))?;
+    let metric_count = result.metrics.len();
+    let nx_u32 =
+        u32::try_from(nx).map_err(|_| ProtocolError::internal("sweep nx exceeds u32::MAX"))?;
+    let ny_u32 =
+        u32::try_from(ny).map_err(|_| ProtocolError::internal("sweep ny exceeds u32::MAX"))?;
+    let metric_u32 = u32::try_from(metric_count)
+        .map_err(|_| ProtocolError::internal("sweep metric_count exceeds u32::MAX"))?;
+    let completed_u32 = u32::try_from(result.completed_count)
+        .map_err(|_| ProtocolError::internal("sweep completed_count exceeds u32::MAX"))?;
+
+    let meta = FinalResultMeta {
+        run_id: &result.run_id,
+        axes: [
+            FinalResultAxisMeta {
+                path: result.axes[0].path,
+                start: result.axes[0].start,
+                end: result.axes[0].end,
+                count: nx,
+            },
+            FinalResultAxisMeta {
+                path: result.axes[1].path,
+                start: result.axes[1].start,
+                end: result.axes[1].end,
+                count: ny,
+            },
+        ],
+        metrics: result.metrics.iter().map(|m| m.metric).collect(),
+        input_hash: &result.input_hash,
+        sweep_request_hash: &result.sweep_request_hash,
+        seed: result.seed,
+        error: &result.error,
+    };
+    let meta_json = serde_json::to_vec(&meta)
+        .map_err(|err| ProtocolError::internal(format!("serialize sweep meta failed: {err}")))?;
+    let meta_len_u32 = u32::try_from(meta_json.len())
+        .map_err(|_| ProtocolError::internal("sweep meta_json length exceeds u32::MAX"))?;
+
+    let status_byte: u8 = match result.status {
+        SweepRunStatus::Completed => 0,
+        SweepRunStatus::Cancelled => 1,
+        SweepRunStatus::Failed => 2,
+    };
+
+    let estimated = 32
+        + meta_json.len()
+        + 8
+        + (nx + ny) * 8
+        + total * 2
+        + 8
+        + total * 16
+        + total
+        + 8
+        + metric_count * total * 8;
+    let mut out = Vec::with_capacity(estimated);
+
+    out.push(SWEEP_FRAME_FINAL_RESULT);
+    out.push(status_byte);
+    out.extend_from_slice(&SWEEP_FINAL_FRAME_VERSION.to_le_bytes());
+    out.extend_from_slice(&nx_u32.to_le_bytes());
+    out.extend_from_slice(&ny_u32.to_le_bytes());
+    out.extend_from_slice(&metric_u32.to_le_bytes());
+    out.extend_from_slice(&completed_u32.to_le_bytes());
+    out.extend_from_slice(&result.step_hz.to_le_bytes());
+    out.extend_from_slice(&meta_len_u32.to_le_bytes());
+    out.extend_from_slice(&0_u32.to_le_bytes());
+
+    out.extend_from_slice(&meta_json);
+    pad_sweep_frame_to_8(&mut out);
+
+    for &v in &result.axes[0].values {
+        out.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    for &v in &result.axes[1].values {
+        out.extend_from_slice(&v.to_bits().to_le_bytes());
+    }
+    for &st in &result.cell_status {
+        out.extend_from_slice(&st.to_le_bytes());
+    }
+    pad_sweep_frame_to_8(&mut out);
+
+    for trim in &result.cell_trim {
+        out.extend_from_slice(&trim.achieved_lat_g.to_bits().to_le_bytes());
+    }
+    for trim in &result.cell_trim {
+        out.extend_from_slice(&trim.max_lat_g.to_bits().to_le_bytes());
+    }
+    for trim in &result.cell_trim {
+        let code: u8 = match trim.limit_axle {
+            None => 0,
+            Some(LimitAxle::Front) => 1,
+            Some(LimitAxle::Rear) => 2,
+        };
+        out.push(code);
+    }
+    pad_sweep_frame_to_8(&mut out);
+
+    for series in &result.metrics {
+        for &v in &series.values {
+            out.extend_from_slice(&v.to_bits().to_le_bytes());
+        }
+    }
+
+    Ok(out)
+}
+
+#[cfg(feature = "std")]
+pub struct BatchingBinarySink<F: Fn(Vec<u8>) + Send + Sync> {
+    emit: F,
+    total_count: usize,
+    metric_count: usize,
+    pending: Mutex<BatchBuffer>,
+}
+
+#[cfg(feature = "std")]
+struct BatchBuffer {
+    cells: Vec<SweepCellEvent>,
+    received_cells: usize,
+    max_progress_count: usize,
+    last_sent_completed: usize,
+    outbound: VecDeque<Vec<u8>>,
+    draining: bool,
+    encode_error: Option<SweepError>,
+}
+
+#[cfg(feature = "std")]
+struct DrainGuard<'a> {
+    pending: &'a Mutex<BatchBuffer>,
+    finished: bool,
+}
+
+#[cfg(feature = "std")]
+impl Drop for DrainGuard<'_> {
+    fn drop(&mut self) {
+        if !self.finished {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            guard.draining = false;
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+impl<F: Fn(Vec<u8>) + Send + Sync> BatchingBinarySink<F> {
+    #[must_use]
+    pub fn new(emit: F, total_count: usize, metric_count: usize) -> Self {
+        Self {
+            emit,
+            total_count,
+            metric_count,
+            pending: Mutex::new(BatchBuffer {
+                cells: Vec::with_capacity(SWEEP_CELL_BATCH_FLUSH_SIZE),
+                received_cells: 0,
+                max_progress_count: 0,
+                last_sent_completed: 0,
+                outbound: VecDeque::new(),
+                draining: false,
+                encode_error: None,
+            }),
+        }
+    }
+
+    fn enqueue_locked(&self, guard: &mut BatchBuffer) -> bool {
+        if guard.cells.is_empty() || guard.encode_error.is_some() {
+            return false;
+        }
+        let cells = core::mem::take(&mut guard.cells);
+        let completed = guard
+            .received_cells
+            .max(guard.max_progress_count)
+            .max(guard.last_sent_completed)
+            .min(self.total_count);
+        guard.last_sent_completed = completed;
+        for chunk in cells.chunks(usize::from(u16::MAX)) {
+            match encode_cell_batch_frame(chunk, completed, self.total_count, self.metric_count) {
+                Ok(frame) => guard.outbound.push_back(frame),
+                Err(err) => {
+                    guard.encode_error = Some(err);
+                    return false;
+                }
+            }
+        }
+        if !guard.draining {
+            guard.draining = true;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn drain_outbound(&self) {
+        let mut drain_guard = DrainGuard {
+            pending: &self.pending,
+            finished: false,
+        };
+        loop {
+            let next_frame = {
+                let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+                if let Some(frame) = guard.outbound.pop_front() {
+                    Some(frame)
+                } else {
+                    guard.draining = false;
+                    drain_guard.finished = true;
+                    None
+                }
+            };
+            match next_frame {
+                Some(frame) => (self.emit)(frame),
+                None => break,
+            }
+        }
+    }
+
+    pub fn flush(&self) -> Result<(), SweepError> {
+        let should_drain = {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            let enqueued_drain = self.enqueue_locked(&mut guard);
+            if let Some(err) = guard.encode_error.clone() {
+                return Err(err);
+            }
+            if enqueued_drain {
+                true
+            } else if !guard.draining && !guard.outbound.is_empty() {
+                guard.draining = true;
+                true
+            } else {
+                false
+            }
+        };
+        if should_drain {
+            self.drain_outbound();
+        }
+        let guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if let Some(err) = guard.encode_error.clone() {
+            return Err(err);
+        }
+        Ok(())
+    }
+}
+
+#[cfg(feature = "std")]
+impl<F: Fn(Vec<u8>) + Send + Sync> SweepEventSink for BatchingBinarySink<F> {
+    fn on_progress(&self, event: SweepProgressEvent) {
+        let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+        if event.completed_count > guard.max_progress_count {
+            guard.max_progress_count = event.completed_count;
+        }
+    }
+
+    fn on_cell(&self, event: SweepCellEvent) {
+        let should_drain = {
+            let mut guard = self.pending.lock().unwrap_or_else(|e| e.into_inner());
+            guard.received_cells += 1;
+            guard.cells.push(event);
+            if guard.cells.len() >= SWEEP_CELL_BATCH_FLUSH_SIZE {
+                self.enqueue_locked(&mut guard)
+            } else {
+                false
+            }
+        };
+        if should_drain {
+            self.drain_outbound();
+        }
+    }
+}
+
+#[cfg(feature = "wire")]
 pub fn write_sweep_result_json(w: &mut JsonWriter, result: &SweepResult) {
     w.begin_obj();
     w.field_str("runId", &result.run_id);
@@ -1895,5 +2312,28 @@ mod tests {
             "non-geometry sweep must reject spragging cells: {:?}",
             res.cell_status
         );
+    }
+
+    #[cfg(feature = "std")]
+    #[test]
+    fn encode_cell_batch_frame_rejects_u16_overflow_and_parse_json_rejects_duplicate_keys() {
+        let oversized = vec![
+            SweepCellEvent {
+                run_id: String::from("overflow"),
+                cell_index: 0,
+                metrics: vec![],
+                status: 0,
+            };
+            usize::from(u16::MAX) + 1
+        ];
+        let err = encode_cell_batch_frame(&oversized, 1, oversized.len(), 0)
+            .expect_err("batch exceeding u16::MAX must error instead of truncating");
+        assert_eq!(err.code, "E_INTERNAL");
+
+        let dup_json = r#"{"runId":"first","runId":"second","base":{},"axes":[{"path":"setup.torsionRateF","start":1000,"end":1800,"count":2},{"path":"setup.torsionRateR","start":1200,"end":2000,"count":2}],"metrics":["cplvN"],"stepHz":500,"seed":0}"#;
+        let dup_err = parse_sweep_request_json(dup_json)
+            .expect_err("duplicate key in SweepRequest JSON must fail");
+        assert_eq!(dup_err.code, "E_SWEEP_INVALID");
+        assert!(dup_err.message.contains("duplicate key"));
     }
 }

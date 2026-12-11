@@ -363,6 +363,7 @@ export function normalizeKtx2WorkerConfig(
   return { ...config };
 }
 
+export const KTX2_TRANSCODER_WORKER_LIMIT = 4;
 const MAX_SHARED_KTX2_LOADERS = 4;
 const DEFAULT_KTX2_TRANSCODE_TIMEOUT_MS = 20_000;
 interface SharedKtx2LoaderEntry {
@@ -402,8 +403,13 @@ function attachKtx2WorkerPoolErrorGuard(entry: SharedKtx2LoaderEntry): void {
   }
   const origSetWorkerCreator = pool.setWorkerCreator.bind(pool);
   pool.setWorkerCreator = (workerCreator: () => any) => {
+    const createAttributedKtx2Worker = {
+      __fs01Ktx2WorkerPoolCreate__() {
+        return workerCreator();
+      },
+    }.__fs01Ktx2WorkerPoolCreate__;
     origSetWorkerCreator(() => {
-      const worker = workerCreator();
+      const worker = createAttributedKtx2Worker();
       if (worker && typeof worker.addEventListener === 'function') {
         worker.addEventListener('error', (event: any) => {
           const detail =
@@ -642,6 +648,7 @@ function acquireSharedKtx2Loader(basisTranscoderPath: string, workerConfig: Ktx2
     }
   }
   const loader = new KTX2Loader();
+  loader.setWorkerLimit?.(KTX2_TRANSCODER_WORKER_LIMIT);
   loader.setTranscoderPath(basisTranscoderPath);
   loader.workerConfig = { ...workerConfig };
   const entry: SharedKtx2LoaderEntry = {

@@ -463,7 +463,7 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
       }
 
       void tauriInvoke('fs01_sweep_start', {
-        request,
+        requestJson: JSON.stringify(request),
         onEvent: channel,
         sessionToken: getDesktopSessionToken(),
       }).catch((err) => {

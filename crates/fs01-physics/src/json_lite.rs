@@ -1,4 +1,4 @@
-use std::{borrow::ToOwned, collections::HashMap, string::String, vec::Vec};
+use std::{borrow::ToOwned, collections::HashSet, string::String, vec::Vec};
 
 pub const MAX_JSON_INPUT_BYTES: usize = 64 * 1024 * 1024;
 
@@ -309,7 +309,7 @@ impl Parser<'_> {
         let res = (|| {
             self.skip_ws();
             let mut entries: Vec<(String, JVal)> = Vec::new();
-            let mut index_by_key: HashMap<String, usize> = HashMap::new();
+            let mut seen_keys: HashSet<String> = HashSet::new();
             if self.peek() == Some(b'}') {
                 self.pos += 1;
                 return Ok(JVal::Obj(entries));
@@ -326,13 +326,12 @@ impl Parser<'_> {
                 }
                 self.skip_ws();
                 let val = self.parse_value()?;
-                if let Some(&existing_idx) = index_by_key.get(&key) {
-                    entries[existing_idx].1 = val;
-                } else {
-                    let idx = entries.len();
-                    index_by_key.insert(key.clone(), idx);
-                    entries.push((key, val));
+                if !seen_keys.insert(key.clone()) {
+                    return Err(JsonError::new(std::format!(
+                        "duplicate key `{key}` in JSON object"
+                    )));
                 }
+                entries.push((key, val));
                 self.skip_ws();
                 match self.next() {
                     Some(b',') => {}
@@ -905,31 +904,6 @@ pub fn hash_hex(hash: &[u8; 32]) -> String {
     crate::replay::hash_hex(*hash)
 }
 
-#[cfg(feature = "std")]
-#[must_use]
-pub fn from_serde_value(value: &serde_json::Value) -> JVal {
-    match value {
-        serde_json::Value::Null => JVal::Null,
-        serde_json::Value::Bool(b) => JVal::Bool(*b),
-        serde_json::Value::Number(n) => {
-            if let Some(u) = n.as_u64() {
-                JVal::Uint(u)
-            } else if let Some(i) = n.as_i64() {
-                JVal::Int(i)
-            } else {
-                n.as_f64().map_or(JVal::Null, JVal::Num)
-            }
-        }
-        serde_json::Value::String(s) => JVal::Str(s.clone()),
-        serde_json::Value::Array(a) => JVal::Arr(a.iter().map(from_serde_value).collect()),
-        serde_json::Value::Object(o) => JVal::Obj(
-            o.iter()
-                .map(|(k, v)| (k.clone(), from_serde_value(v)))
-                .collect(),
-        ),
-    }
-}
-
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -992,13 +966,9 @@ mod tests {
     }
 
     #[test]
-    fn parse_handles_duplicate_keys_and_enforces_byte_limit() {
-        let dup = parse(r#"{"x":1,"y":2,"x":3,"z":4}"#).expect("duplicate key json");
-        let entries = dup.as_object().expect("object");
-        assert_eq!(entries.len(), 3);
-        assert_eq!(entries[0], (String::from("x"), JVal::Uint(3)));
-        assert_eq!(entries[1], (String::from("y"), JVal::Uint(2)));
-        assert_eq!(entries[2], (String::from("z"), JVal::Uint(4)));
+    fn parse_rejects_duplicate_keys_and_enforces_byte_limit() {
+        let dup_err = parse(r#"{"x":1,"y":2,"x":3,"z":4}"#).expect_err("duplicate key must fail");
+        assert!(dup_err.message.contains("duplicate key"));
 
         assert!(parse_with_limit(r#"{"key":"value"}"#, 8).is_err());
         assert!(parse_with_limit(r#"{"key":"value"}"#, 15).is_ok());

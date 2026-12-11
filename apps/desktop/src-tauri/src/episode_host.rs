@@ -5,18 +5,18 @@ use std::sync::{Arc, Mutex};
 
 use fs01_physics::episode::{
     decode_replay_v6_to_episode_bundle_with_label, encode_episode_bundle_binary,
-    export_episode_replay_v6, parse_episode_solve_request_lite, solve_episode_bundle_parallel,
-    solve_episode_bundle_parallel_cancellable,
+    export_episode_replay_v6_from_json, parse_episode_solve_request_lite,
+    solve_episode_bundle_parallel, solve_episode_bundle_parallel_cancellable,
 };
 #[cfg(test)]
 use fs01_physics::episode::solve_episode_bundle_parallel_cancellable_with_hook;
-use fs01_physics::json_lite::{self, obj_get, JVal};
+use fs01_physics::json_lite;
 use fs01_physics::replay::{FS01_REPLAY_MAX_UNCOMPRESSED_BYTES, MAX_SAFE_SEED};
-use fs01_physics::wire;
 use tauri::ipc::{InvokeBody, InvokeResponseBody, Request, Response};
 use tauri::State;
 
 use crate::error::DesktopError;
+use crate::file_io::decode_optional_header_utf8;
 
 const MAX_PRE_CANCELLED_EPOCHS: usize = 64;
 const MAX_RETIRED_SESSION_TOKENS: usize = 16;
@@ -496,89 +496,7 @@ pub async fn fs01_solve_episode_bundle(
 }
 
 pub fn export_episode_replay_v6_raw_bytes(request_json: &str) -> Result<Vec<u8>, DesktopError> {
-    let val = json_lite::parse(request_json)
-        .map_err(|e| DesktopError::bad_message(e.message))?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| DesktopError::bad_message("export replay request must be a JSON object"))?;
-    for (k, _) in obj {
-        if matches!(k.as_str(), "__proto__" | "constructor" | "prototype") {
-            return Err(DesktopError::bad_config(format!(
-                "exportReplay.{k}: forbidden key"
-            )));
-        }
-        if !matches!(
-            k.as_str(),
-            "input"
-                | "stepHz"
-                | "seed"
-                | "format"
-                | "compression"
-                | "appVersion"
-                | "createdAt"
-        ) {
-            return Err(DesktopError::bad_config(format!(
-                "exportReplay.{k}: unknown field"
-            )));
-        }
-    }
-    if let Some(fmt) = obj_get(obj, "format") {
-        if fmt.as_str() != Some("fs01replay") {
-            return Err(DesktopError::unsupported(
-                "native replay exporter only emits fs01replay FS01RPL6 containers",
-            ));
-        }
-    }
-    if let Some(comp) = obj_get(obj, "compression") {
-        if comp.as_str() != Some("none") {
-            return Err(DesktopError::unsupported(
-                "native replay exporter emits uncompressed FS01RPL6 containers",
-            ));
-        }
-    }
-    let input_val = obj_get(obj, "input")
-        .ok_or_else(|| DesktopError::bad_config("exportReplay.input: missing input"))?;
-    let input = wire::parse_physics_input_lite(input_val, "exportReplay.input")?;
-    let step_hz = match obj_get(obj, "stepHz") {
-        None => 500_u32,
-        Some(v) => match v.as_u64() {
-            Some(hz) if matches!(hz, 500 | 1000 | 2000) => hz as u32,
-            _ => {
-                return Err(DesktopError::bad_config(
-                    "exportReplay.stepHz: must be 500, 1000, or 2000",
-                ));
-            }
-        },
-    };
-    let seed = match obj_get(obj, "seed") {
-        None => 0_u64,
-        Some(v) => v
-            .as_u64()
-            .filter(|&s| s <= MAX_SAFE_SEED)
-            .ok_or_else(|| {
-                DesktopError::bad_config("exportReplay.seed: must be an integer in [0, 2^53-1]")
-            })?,
-    };
-    let app_version = match obj_get(obj, "appVersion") {
-        None | Some(JVal::Null) => env!("CARGO_PKG_VERSION"),
-        Some(v) => v
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                DesktopError::bad_config("exportReplay.appVersion: non-empty string required")
-            })?,
-    };
-    let created_at = match obj_get(obj, "createdAt") {
-        None | Some(JVal::Null) => "1970-01-01T00:00:00.000Z",
-        Some(v) => v
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| {
-                DesktopError::bad_config("exportReplay.createdAt: non-empty string required")
-            })?,
-    };
-    let exported = export_episode_replay_v6(&input, step_hz, seed, app_version, created_at)?;
-    Ok(exported.bytes)
+    Ok(export_episode_replay_v6_from_json(request_json)?.bytes)
 }
 
 #[tauri::command]
@@ -606,42 +524,6 @@ pub fn validate_replay_decode_args(
         ));
     }
     Ok(())
-}
-
-fn decode_percent_utf8(raw: &str) -> Result<String, DesktopError> {
-    let bytes = raw.as_bytes();
-    let mut out = Vec::with_capacity(bytes.len());
-    let mut i = 0;
-    while i < bytes.len() {
-        if bytes[i] == b'%' {
-            if i + 2 >= bytes.len() {
-                return Err(DesktopError::bad_message(
-                    "invalid percent-encoding in x-fs01-file-name header",
-                ));
-            }
-            let hex = |b: u8| -> Option<u8> {
-                match b {
-                    b'0'..=b'9' => Some(b - b'0'),
-                    b'a'..=b'f' => Some(b - b'a' + 10),
-                    b'A'..=b'F' => Some(b - b'A' + 10),
-                    _ => None,
-                }
-            };
-            let hi = hex(bytes[i + 1]).ok_or_else(|| {
-                DesktopError::bad_message("invalid hex digit in x-fs01-file-name header")
-            })?;
-            let lo = hex(bytes[i + 2]).ok_or_else(|| {
-                DesktopError::bad_message("invalid hex digit in x-fs01-file-name header")
-            })?;
-            out.push((hi << 4) | lo);
-            i += 3;
-        } else {
-            out.push(bytes[i]);
-            i += 1;
-        }
-    }
-    String::from_utf8(out)
-        .map_err(|_| DesktopError::bad_message("x-fs01-file-name header is not valid UTF-8"))
 }
 
 pub fn decode_episode_replay_v6_raw_bytes(
@@ -706,21 +588,9 @@ pub async fn fs01_decode_episode_replay(
         .and_then(|v| v.to_str().ok())
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
-    let file_name = match request.headers().get("x-fs01-file-name") {
-        None => None,
-        Some(header_val) => {
-            let raw = header_val
-                .to_str()
-                .map_err(|_| DesktopError::bad_message("invalid x-fs01-file-name header"))?;
-            let decoded = decode_percent_utf8(raw.trim())?;
-            let trimmed = decoded.trim().to_string();
-            if trimmed.is_empty() {
-                None
-            } else {
-                Some(trimmed)
-            }
-        }
-    };
+    let file_name = decode_optional_header_utf8(&request, "x-fs01-file-name")?
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
     let payload = match request.body() {
         InvokeBody::Raw(bytes) => {
             validate_replay_decode_args(bytes.len(), episode_epoch)?;
@@ -985,11 +855,17 @@ mod tests {
             "desktop-clip-高速.fs01replay"
         );
         assert_eq!(
-            decode_percent_utf8("desktop-clip-%E9%AB%98%E9%80%9F.fs01replay").unwrap(),
+            crate::file_io::decode_percent_utf8(
+                "desktop-clip-%E9%AB%98%E9%80%9F.fs01replay",
+                "x-fs01-file-name"
+            )
+            .unwrap(),
             "desktop-clip-高速.fs01replay"
         );
         assert_eq!(
-            decode_percent_utf8("bad%ZZ").unwrap_err().code,
+            crate::file_io::decode_percent_utf8("bad%ZZ", "x-fs01-file-name")
+                .unwrap_err()
+                .code,
             "E_BAD_MESSAGE"
         );
 

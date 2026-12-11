@@ -553,32 +553,56 @@ pub async fn fs01_open_setup_json(
     .map_err(|e| DesktopError::internal(format!("open setup task failed: {e}")))?
 }
 
-fn decode_header_str(request: &Request<'_>, name: &str) -> Option<String> {
-    request
-        .headers()
-        .get(name)
-        .and_then(|v| v.to_str().ok())
-        .map(percent_decode)
-}
-
-pub(crate) fn percent_decode(input: &str) -> String {
-    let bytes = input.as_bytes();
+pub(crate) fn decode_percent_utf8(
+    raw: &str,
+    header_name: &str,
+) -> Result<String, DesktopError> {
+    let bytes = raw.as_bytes();
     let mut out = Vec::with_capacity(bytes.len());
     let mut i = 0;
     while i < bytes.len() {
-        if bytes[i] == b'%' && i + 2 < bytes.len() {
-            let hi = (bytes[i + 1] as char).to_digit(16);
-            let lo = (bytes[i + 2] as char).to_digit(16);
-            if let (Some(h), Some(l)) = (hi, lo) {
-                out.push(((h << 4) | l) as u8);
-                i += 3;
-                continue;
+        if bytes[i] == b'%' {
+            if i + 2 >= bytes.len() {
+                return Err(DesktopError::bad_message(format!(
+                    "invalid percent-encoding in {header_name} header"
+                )));
             }
+            let hex = |b: u8| -> Option<u8> {
+                match b {
+                    b'0'..=b'9' => Some(b - b'0'),
+                    b'a'..=b'f' => Some(b - b'a' + 10),
+                    b'A'..=b'F' => Some(b - b'A' + 10),
+                    _ => None,
+                }
+            };
+            let hi = hex(bytes[i + 1]).ok_or_else(|| {
+                DesktopError::bad_message(format!("invalid hex digit in {header_name} header"))
+            })?;
+            let lo = hex(bytes[i + 2]).ok_or_else(|| {
+                DesktopError::bad_message(format!("invalid hex digit in {header_name} header"))
+            })?;
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
         }
-        out.push(bytes[i]);
-        i += 1;
     }
-    String::from_utf8_lossy(&out).into_owned()
+    String::from_utf8(out)
+        .map_err(|_| DesktopError::bad_message(format!("{header_name} header is not valid UTF-8")))
+}
+
+pub(crate) fn decode_optional_header_utf8(
+    request: &Request<'_>,
+    name: &str,
+) -> Result<Option<String>, DesktopError> {
+    let Some(header_val) = request.headers().get(name) else {
+        return Ok(None);
+    };
+    let raw = header_val
+        .to_str()
+        .map_err(|_| DesktopError::bad_message(format!("invalid {name} header")))?;
+    decode_percent_utf8(raw.trim(), name).map(Some)
 }
 
 struct TempFileGuard {
@@ -775,7 +799,7 @@ pub async fn fs01_save_binary_file(
     app: AppHandle,
     request: Request<'_>,
 ) -> Result<FileSaveResponse, DesktopError> {
-    let format_raw = decode_header_str(&request, "x-fs01-format")
+    let format_raw = decode_optional_header_utf8(&request, "x-fs01-format")?
         .ok_or_else(|| DesktopError::unsupported("missing x-fs01-format header"))?;
     let format = format_raw.parse::<SaveFormat>()?;
     if format == SaveFormat::Parquet {
@@ -783,9 +807,11 @@ pub async fn fs01_save_binary_file(
             "use fs01_sweep_export_parquet for native Parquet export",
         ));
     }
-    let suggested_name = decode_header_str(&request, "x-fs01-filename")
+    let suggested_name = decode_optional_header_utf8(&request, "x-fs01-filename")?
+        .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| format!("fs01-export.{}", format.extension()));
-    let direct_path = decode_header_str(&request, "x-fs01-direct-path");
+    let direct_path = decode_optional_header_utf8(&request, "x-fs01-direct-path")?
+        .filter(|s| !s.trim().is_empty());
 
     let payload = match request.body() {
         InvokeBody::Raw(bytes) => {
@@ -1202,6 +1228,32 @@ mod tests {
         assert_eq!(
             std::fs::read(&long_target).expect("read long target"),
             b"FS01RPL6-long-name-atomic-payload"
+        );
+    }
+
+    #[test]
+    fn decode_percent_utf8_rejects_malformed_hex_and_invalid_utf8() {
+        assert_eq!(
+            decode_percent_utf8("setup-%E8%B5%9B%E8%BD%A6.json", "x-fs01-filename").unwrap(),
+            "setup-赛车.json"
+        );
+        assert_eq!(
+            decode_percent_utf8("truncated-%E8%B", "x-fs01-filename")
+                .unwrap_err()
+                .code,
+            "E_BAD_MESSAGE"
+        );
+        assert_eq!(
+            decode_percent_utf8("bad-%GG.json", "x-fs01-filename")
+                .unwrap_err()
+                .code,
+            "E_BAD_MESSAGE"
+        );
+        assert_eq!(
+            decode_percent_utf8("non-utf8-%FF%FE.json", "x-fs01-filename")
+                .unwrap_err()
+                .code,
+            "E_BAD_MESSAGE"
         );
     }
 

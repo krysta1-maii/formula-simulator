@@ -5,8 +5,8 @@ use fs01_physics::{
     config::PhysicsInputV1,
     episode::{
         decode_replay_v6_to_episode_bundle_with_label, encode_episode_bundle_binary,
-        export_episode_replay_v6, parse_episode_solve_request_lite, write_episode_job_step_json,
-        EpisodeJob,
+        export_episode_replay_v6_from_json, parse_episode_solve_request_lite,
+        write_episode_job_step_json, EpisodeJob,
     },
     feasibility,
     frame_pack::FRAME_PAIR_SCALAR_COUNT,
@@ -248,70 +248,7 @@ fn parse_opt_seed(obj: &[(String, JVal)], default: u64) -> ApiResult<u64> {
 
 #[inline(never)]
 pub fn export_episode_replay(request_json: &str) -> ApiResult<Vec<u8>> {
-    let val = json_lite::parse(request_json)?;
-    let obj = val
-        .as_object()
-        .ok_or_else(|| ApiError::bad_config("exportReplay request must be a JSON object"))?;
-    check_allowed_keys(
-        obj,
-        &[
-            "input",
-            "stepHz",
-            "seed",
-            "format",
-            "compression",
-            "appVersion",
-            "createdAt",
-        ],
-        "exportReplay",
-    )?;
-    let input_val = obj_get(obj, "input")
-        .ok_or_else(|| ApiError::bad_config("exportReplay requires `input`"))?;
-    let input = wire::parse_physics_input_lite(input_val, "exportReplay.input")?;
-    let step_hz = parse_opt_step_hz(obj, 500)?;
-    let seed = parse_opt_seed(obj, 0)?;
-    if let Some(fmt_val) = obj_get(obj, "format") {
-        let fmt = fmt_val
-            .as_str()
-            .ok_or_else(|| ApiError::bad_config("exportReplay.format must be a string"))?;
-        if fmt != "fs01replay" {
-            return Err(ApiError::bad_config(
-                "exportReplay binary container requires format `fs01replay`",
-            ));
-        }
-    }
-    if let Some(comp_val) = obj_get(obj, "compression") {
-        let comp = comp_val
-            .as_str()
-            .ok_or_else(|| ApiError::bad_config("exportReplay.compression must be a string"))?;
-        if comp == "gzip" {
-            return Err(ApiError::msg(
-                "E_UNSUPPORTED",
-                "WASM replay exporter emits uncompressed FS01RPL6 containers; compress with gzip in host",
-            ));
-        }
-        if comp != "none" {
-            return Err(ApiError::bad_config(
-                "exportReplay.compression must be `none`",
-            ));
-        }
-    }
-    let app_version = match obj_get(obj, "appVersion") {
-        None | Some(JVal::Null) => env!("CARGO_PKG_VERSION"),
-        Some(v) => v
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ApiError::bad_config("exportReplay.appVersion must be non-empty"))?,
-    };
-    let created_at = match obj_get(obj, "createdAt") {
-        None | Some(JVal::Null) => "1970-01-01T00:00:00.000Z",
-        Some(v) => v
-            .as_str()
-            .filter(|s| !s.is_empty())
-            .ok_or_else(|| ApiError::bad_config("exportReplay.createdAt must be non-empty"))?,
-    };
-    let exported = export_episode_replay_v6(&input, step_hz, seed, app_version, created_at)?;
-    Ok(exported.bytes)
+    Ok(export_episode_replay_v6_from_json(request_json)?.bytes)
 }
 
 #[inline(never)]
