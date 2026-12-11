@@ -6,6 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   FS01_REPLAY_CONTRACT_ID,
   PROTOCOL_ERROR_CODES,
+  ProtocolException,
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
   encodeEpisodeBundle,
@@ -304,6 +305,323 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     expect(Number.isNaN(decoded.metrics[0]!.values[2])).toBe(true);
     expect(decoded.metrics[1]!.metric).toBe('settlingTimeS');
     expect(decoded.metrics[1]!.values[3]).toBe(0.91);
+  });
+
+  it('rejects malformed 0x01 binary sweep cell batch frames immediately with E_BAD_MESSAGE', () => {
+    const expectBadMessage = (fn: () => unknown) => {
+      let caught: unknown = null;
+      try {
+        fn();
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ProtocolException);
+      expect((caught as ProtocolException).code).toBe('E_BAD_MESSAGE');
+    };
+
+    const makeBatchHeader = (
+      cellCount: number,
+      completedCount: number,
+      totalCount: number,
+      metricCount: number,
+      byteLength = 16,
+    ): ArrayBuffer => {
+      const buf = new ArrayBuffer(byteLength);
+      const view = new DataView(buf);
+      view.setUint8(0, SWEEP_FRAME_CELL_BATCH);
+      view.setUint8(1, 0);
+      view.setUint16(2, cellCount, true);
+      view.setUint32(4, completedCount, true);
+      view.setUint32(8, totalCount, true);
+      view.setUint32(12, metricCount, true);
+      return buf;
+    };
+
+    expectBadMessage(() => decodeSweepCellBatchFrame(new ArrayBuffer(15)));
+
+    const wrongTag = makeBatchHeader(0, 0, 4, 1);
+    new DataView(wrongTag).setUint8(0, SWEEP_FRAME_FINAL_RESULT);
+    expectBadMessage(() => decodeSweepCellBatchFrame(wrongTag));
+
+    expectBadMessage(() => decodeSweepCellBatchFrame(makeBatchHeader(0, 0, 0, 1)));
+    expectBadMessage(() => decodeSweepCellBatchFrame(makeBatchHeader(0, 0, 4, 0)));
+    expectBadMessage(() => decodeSweepCellBatchFrame(makeBatchHeader(0, 0, 4, 65)));
+    expectBadMessage(() => decodeSweepCellBatchFrame(makeBatchHeader(0, 5, 4, 1)));
+
+    const cellCountExceedsTotal = buildCellBatchFrame(4, 4, [
+      { cellIndex: 0, status: 0, metrics: [1.0] },
+      { cellIndex: 1, status: 0, metrics: [2.0] },
+    ]);
+    new DataView(cellCountExceedsTotal).setUint32(8, 1, true);
+    new DataView(cellCountExceedsTotal).setUint32(4, 1, true);
+    expectBadMessage(() => decodeSweepCellBatchFrame(cellCountExceedsTotal));
+
+    const cellCountExceedsCompleted = buildCellBatchFrame(1, 4, [
+      { cellIndex: 0, status: 0, metrics: [1.0] },
+      { cellIndex: 1, status: 0, metrics: [2.0] },
+    ]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(cellCountExceedsCompleted));
+
+    const validSingle = buildCellBatchFrame(1, 4, [{ cellIndex: 0, status: 0, metrics: [1.0, 2.0] }]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(validSingle.slice(0, validSingle.byteLength - 4)));
+
+    const trailingBytes = new ArrayBuffer(validSingle.byteLength + 8);
+    new Uint8Array(trailingBytes).set(new Uint8Array(validSingle));
+    expectBadMessage(() => decodeSweepCellBatchFrame(trailingBytes));
+
+    const indexEqualsTotal = buildCellBatchFrame(1, 4, [{ cellIndex: 4, status: 0, metrics: [1.0] }]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(indexEqualsTotal));
+
+    const indexAboveTotal = buildCellBatchFrame(1, 4, [{ cellIndex: 99, status: 0, metrics: [1.0] }]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(indexAboveTotal));
+
+    const duplicateCellIndex = buildCellBatchFrame(2, 4, [
+      { cellIndex: 2, status: 0, metrics: [1.0, 2.0] },
+      { cellIndex: 2, status: 1, metrics: [3.0, 4.0] },
+    ]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(duplicateCellIndex));
+
+    const unknownStatusSix = buildCellBatchFrame(1, 4, [{ cellIndex: 0, status: 6, metrics: [1.0] }]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(unknownStatusSix));
+
+    const unknownStatusMax = buildCellBatchFrame(1, 4, [{ cellIndex: 0, status: 0xffff, metrics: [1.0] }]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(unknownStatusMax));
+
+    const posInfMetric = buildCellBatchFrame(1, 4, [
+      { cellIndex: 0, status: 0, metrics: [Number.POSITIVE_INFINITY] },
+    ]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(posInfMetric));
+
+    const negInfMetric = buildCellBatchFrame(1, 4, [
+      { cellIndex: 0, status: 2, metrics: [Number.NEGATIVE_INFINITY] },
+    ]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(negInfMetric));
+
+    const progressOnly = decodeSweepCellBatchFrame(makeBatchHeader(0, 0, 4, 1));
+    expect(progressOnly.completedCount).toBe(0);
+    expect(progressOnly.totalCount).toBe(4);
+    expect(progressOnly.metricCount).toBe(1);
+    expect(progressOnly.cells).toEqual([]);
+
+    const allValidStatuses = decodeSweepCellBatchFrame(
+      buildCellBatchFrame(6, 6, [
+        { cellIndex: 0, status: 0, metrics: [1.0] },
+        { cellIndex: 1, status: 1, metrics: [Number.NaN] },
+        { cellIndex: 2, status: 2, metrics: [Number.NaN] },
+        { cellIndex: 3, status: 3, metrics: [Number.NaN] },
+        { cellIndex: 4, status: 4, metrics: [Number.NaN] },
+        { cellIndex: 5, status: 5, metrics: [Number.NaN] },
+      ]),
+    );
+    expect(allValidStatuses.cells.map((c) => c.status)).toEqual([0, 1, 2, 3, 4, 5]);
+  });
+
+  it('rejects malformed 0x02 binary sweep final result frames immediately with E_BAD_MESSAGE', async () => {
+    const expectBadMessage = (fn: () => unknown) => {
+      let caught: unknown = null;
+      try {
+        fn();
+      } catch (err) {
+        caught = err;
+      }
+      expect(caught).toBeInstanceOf(ProtocolException);
+      expect((caught as ProtocolException).code).toBe('E_BAD_MESSAGE');
+    };
+
+    const makeValidFinal = (): SweepResult => ({
+      runId: 'final-bounds-1',
+      status: 'completed',
+      axes: [
+        { path: 'setup.torsionRateF', start: 1100, end: 1900, count: 2, values: [1100, 1900] },
+        { path: 'setup.torsionRateR', start: 1200, end: 2000, count: 2, values: [1200, 2000] },
+      ],
+      metrics: [
+        { metric: 'cplvN', values: new Float64Array([101.5, 102.5, Number.NaN, 104.5]) },
+        { metric: 'settlingTimeS', values: new Float64Array([0.65, 0.72, Number.NaN, 0.91]) },
+      ],
+      cellStatus: new Uint16Array([0, 0, 1, 0]),
+      cellTrim: [
+        { achievedLatG: 1.5, maxLatG: 2.1, limitAxle: 'front' },
+        { achievedLatG: 1.6, maxLatG: 2.2, limitAxle: 'rear' },
+        { achievedLatG: Number.NaN, maxLatG: Number.NaN, limitAxle: null },
+        { achievedLatG: 1.7, maxLatG: 2.3, limitAxle: null },
+      ],
+      inputHash: 'a'.repeat(64),
+      sweepRequestHash: 'c'.repeat(64),
+      stepHz: 500,
+      seed: 0,
+      completedCount: 4,
+      error: null,
+    });
+
+    const baseFrame = buildFinalSweepFrameV2(makeValidFinal());
+    const cloneFrame = () => baseFrame.slice(0);
+    const align8 = (n: number) => (n + 7) & ~7;
+    const baseView = new DataView(baseFrame);
+    const metaLen = baseView.getUint32(24, true);
+    const metaEnd = align8(32 + metaLen);
+    const axesEnd = metaEnd + (2 + 2) * 8;
+    const statusEnd = align8(axesEnd + 4 * 2);
+    const trimEnd = align8(statusEnd + 4 * 16 + 4);
+
+    expectBadMessage(() => decodeSweepFinalResultFrame(new ArrayBuffer(31)));
+
+    const badTag = cloneFrame();
+    new DataView(badTag).setUint8(0, SWEEP_FRAME_CELL_BATCH);
+    expectBadMessage(() => decodeSweepFinalResultFrame(badTag));
+
+    const badFinalStatus = cloneFrame();
+    new DataView(badFinalStatus).setUint8(1, 3);
+    expectBadMessage(() => decodeSweepFinalResultFrame(badFinalStatus));
+
+    const badVersion = cloneFrame();
+    new DataView(badVersion).setUint16(2, 1, true);
+    let versionErr: unknown = null;
+    try {
+      decodeSweepFinalResultFrame(badVersion);
+    } catch (err) {
+      versionErr = err;
+    }
+    expect(versionErr).toBeInstanceOf(ProtocolException);
+    expect((versionErr as ProtocolException).code).toBe('E_PROTOCOL_VERSION');
+
+    const zeroNx = cloneFrame();
+    new DataView(zeroNx).setUint32(4, 0, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(zeroNx));
+
+    const zeroNy = cloneFrame();
+    new DataView(zeroNy).setUint32(8, 0, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(zeroNy));
+
+    const zeroMetricCount = cloneFrame();
+    new DataView(zeroMetricCount).setUint32(12, 0, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(zeroMetricCount));
+
+    const hugeMetricCount = cloneFrame();
+    new DataView(hugeMetricCount).setUint32(12, 65, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(hugeMetricCount));
+
+    const completedExceedsTotal = cloneFrame();
+    new DataView(completedExceedsTotal).setUint32(16, 5, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(completedExceedsTotal));
+
+    const completedUnderTotal = cloneFrame();
+    new DataView(completedUnderTotal).setUint32(16, 3, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(completedUnderTotal));
+
+    expectBadMessage(() => decodeSweepFinalResultFrame(baseFrame.slice(0, baseFrame.byteLength - 4)));
+
+    const trailingBytes = new ArrayBuffer(baseFrame.byteLength + 8);
+    new Uint8Array(trailingBytes).set(new Uint8Array(baseFrame));
+    expectBadMessage(() => decodeSweepFinalResultFrame(trailingBytes));
+
+    const zeroMetaLen = cloneFrame();
+    new DataView(zeroMetaLen).setUint32(24, 0, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(zeroMetaLen));
+
+    const corruptMetaJson = cloneFrame();
+    new Uint8Array(corruptMetaJson)[32] = 0x58;
+    expectBadMessage(() => decodeSweepFinalResultFrame(corruptMetaJson));
+
+    const badMetaCounts = makeValidFinal();
+    const badMetaFrame = buildFinalSweepFrameV2({
+      ...badMetaCounts,
+      axes: [
+        { ...badMetaCounts.axes[0], count: 1, values: [1100] },
+        badMetaCounts.axes[1],
+      ],
+      metrics: [
+        { metric: 'cplvN', values: new Float64Array([101.5, 102.5]) },
+        { metric: 'settlingTimeS', values: new Float64Array([0.65, 0.72]) },
+      ],
+      cellStatus: new Uint16Array([0, 0]),
+      cellTrim: [
+        { achievedLatG: 1.5, maxLatG: 2.1, limitAxle: 'front' },
+        { achievedLatG: 1.6, maxLatG: 2.2, limitAxle: 'rear' },
+      ],
+      completedCount: 2,
+    });
+    expectBadMessage(() => decodeSweepFinalResultFrame(badMetaFrame));
+
+    const unknownCellStatus = cloneFrame();
+    new DataView(unknownCellStatus).setUint16(axesEnd + 2, 6, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(unknownCellStatus));
+
+    const unknownCellStatusMax = cloneFrame();
+    new DataView(unknownCellStatusMax).setUint16(axesEnd, 0xffff, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(unknownCellStatusMax));
+
+    const cancelledInCompleted = cloneFrame();
+    new DataView(cancelledInCompleted).setUint16(axesEnd + 4, 3, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(cancelledInCompleted));
+
+    const unknownLimitAxleThree = cloneFrame();
+    new DataView(unknownLimitAxleThree).setUint8(statusEnd + 4 * 16 + 1, 3);
+    expectBadMessage(() => decodeSweepFinalResultFrame(unknownLimitAxleThree));
+
+    const unknownLimitAxleMax = cloneFrame();
+    new DataView(unknownLimitAxleMax).setUint8(statusEnd + 4 * 16 + 2, 255);
+    expectBadMessage(() => decodeSweepFinalResultFrame(unknownLimitAxleMax));
+
+    const nonFiniteX = cloneFrame();
+    new DataView(nonFiniteX).setFloat64(metaEnd, Number.NaN, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(nonFiniteX));
+
+    const nonFiniteY = cloneFrame();
+    new DataView(nonFiniteY).setFloat64(metaEnd + 2 * 8, Number.POSITIVE_INFINITY, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(nonFiniteY));
+
+    const nanOkTrim = cloneFrame();
+    new DataView(nanOkTrim).setFloat64(statusEnd, Number.NaN, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(nanOkTrim));
+
+    const infFailedTrim = cloneFrame();
+    new DataView(infFailedTrim).setFloat64(statusEnd + 4 * 8 + 2 * 8, Number.POSITIVE_INFINITY, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(infFailedTrim));
+
+    const nanOkMetric = cloneFrame();
+    new DataView(nanOkMetric).setFloat64(trimEnd, Number.NaN, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(nanOkMetric));
+
+    const infFailedMetric = cloneFrame();
+    new DataView(infFailedMetric).setFloat64(trimEnd + 2 * 8, Number.NEGATIVE_INFINITY, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(infFailedMetric));
+
+    const mock = installMockTauriInternals();
+    const runner = new TauriNativeSweepRunner();
+    const onCellSpy = vi.fn();
+    const onProgressSpy = vi.fn();
+    const malformedBatch = buildCellBatchFrame(1, 256, [{ cellIndex: 0, status: 7, metrics: [1.0] }]);
+    mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'fs01_sweep_start') {
+        const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
+        setTimeout(() => {
+          mock.emitCallback(ch.id, { index: 0, message: malformedBatch });
+        }, 5);
+        return { runId: 'malformed-stream-1', totalCells: 256, backend: 'tauri-hybrid-rayon' };
+      }
+      return true;
+    });
+    const req: SweepRequest = {
+      runId: 'malformed-stream-1',
+      base: createDefaultPhysicsInputV1(),
+      axes: [
+        { path: 'setup.torsionRateF', start: 1100, end: 1900, count: 16 },
+        { path: 'setup.torsionRateR', start: 1200, end: 2000, count: 16 },
+      ],
+      metrics: ['cplvN'],
+      stepHz: 500,
+      seed: 0,
+    };
+    await expect(
+      runner.startSweep(req, { onCell: onCellSpy, onProgress: onProgressSpy }),
+    ).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_BAD_MESSAGE',
+    });
+    expect(onCellSpy).not.toHaveBeenCalled();
+    expect(onProgressSpy).not.toHaveBeenCalled();
+    await runner.dispose();
   });
 
   it('createSweepController uses native runner, applies cell patches to SetupV1, and exports Parquet', async () => {

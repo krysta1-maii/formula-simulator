@@ -13,9 +13,11 @@ import {
   detectReplayContainerFormat,
   encodeReplayContainer,
   formatTelemetrySeriesCsv,
+  hasActiveExcitation,
   readReplayHeaderMeta,
   type EpisodeBundleV2,
   type EpisodeSourceKind,
+  type EpisodeStatus,
   type PhysicsInputV1,
   type ReplayCompression,
   type ReplayExportFormat,
@@ -48,11 +50,14 @@ export interface ReplayIoHost<TExit = void, TClone = void> {
   readonly getActiveBundle: () => EpisodeBundleV2 | null;
   readonly getFocusTrackId: () => string | null;
   readonly getSourceKind?: () => EpisodeSourceKind;
+  readonly getEpisodeStatus?: () => EpisodeStatus;
   readonly getCommittedFocusInput?: () => PhysicsInputV1 | null;
+  readonly getActiveFocusInput?: () => PhysicsInputV1;
   readonly getEpisodeEpoch?: () => number;
   readonly computeInputHash?: (input: PhysicsInputV1) => string;
   readonly getStepHz?: () => StepHz;
   readonly getSeed?: () => number;
+  readonly getCommittedSeed?: () => number;
   readonly onImportedBundle: (result: ReplayImportResult) => void;
   readonly onExitImported: () => TExit;
   readonly onCloneImportedToEditable: () => TClone;
@@ -85,6 +90,58 @@ function toOwnedArrayBuffer(bytes: Uint8Array): ArrayBuffer {
   const copy = new Uint8Array(bytes.byteLength);
   copy.set(bytes);
   return copy.buffer;
+}
+
+function deepEqualNormalized(a: unknown, b: unknown): boolean {
+  if (a === b) return true;
+  if (typeof a === 'number' && typeof b === 'number') {
+    return Number.isNaN(a) && Number.isNaN(b);
+  }
+  if (a === null || b === null || typeof a !== 'object' || typeof b !== 'object') {
+    return false;
+  }
+  if (Array.isArray(a)) {
+    if (!Array.isArray(b) || a.length !== b.length) return false;
+    for (let i = 0; i < a.length; i += 1) {
+      if (!deepEqualNormalized(a[i], b[i])) return false;
+    }
+    return true;
+  }
+  if (Array.isArray(b)) return false;
+  const recA = a as Record<string, unknown>;
+  const recB = b as Record<string, unknown>;
+  let countA = 0;
+  for (const key in recA) {
+    if (!Object.prototype.hasOwnProperty.call(recA, key)) continue;
+    const valA = recA[key];
+    if (valA === undefined) continue;
+    countA += 1;
+    if (!Object.prototype.hasOwnProperty.call(recB, key)) return false;
+    if (!deepEqualNormalized(valA, recB[key])) return false;
+  }
+  let countB = 0;
+  for (const key in recB) {
+    if (!Object.prototype.hasOwnProperty.call(recB, key)) continue;
+    if (recB[key] !== undefined) countB += 1;
+  }
+  return countA === countB;
+}
+
+function csvScenarioInputsEqual(
+  a: Readonly<PhysicsInputV1>,
+  b: Readonly<PhysicsInputV1>,
+): boolean {
+  if (a === b) return true;
+  if (
+    !deepEqualNormalized(a.vehicle, b.vehicle)
+    || !deepEqualNormalized(a.setup, b.setup)
+    || !deepEqualNormalized(a.boundary, b.boundary)
+  ) {
+    return false;
+  }
+  const excA = hasActiveExcitation(a.excitation) ? a.excitation : null;
+  const excB = hasActiveExcitation(b.excitation) ? b.excitation : null;
+  return deepEqualNormalized(excA, excB);
 }
 
 function tryReadRawReplayInputHash(rawBytes: Uint8Array): string | null {
@@ -142,6 +199,13 @@ interface ImportedContainerRecord {
   inputHash: string | null;
 }
 
+interface CachedTrackHashRecord {
+  readonly bundleRef: EpisodeBundleV2;
+  readonly trackId: string;
+  readonly input: PhysicsInputV1;
+  readonly inputHash: string;
+}
+
 export function createReplayIoController<TExit = void, TClone = void>(
   host: ReplayIoHost<TExit, TClone>,
 ): ReplayIoController<TExit, TClone> {
@@ -151,6 +215,7 @@ export function createReplayIoController<TExit = void, TClone = void>(
   let ioEpoch = 0;
   let disposed = false;
   let importedContainer: ImportedContainerRecord | null = null;
+  let cachedTrackHash: CachedTrackHashRecord | null = null;
 
   const assertActiveOperation = (expectedIoEpoch: number, expectedHostEpoch?: number): void => {
     if (disposed) {
@@ -172,6 +237,32 @@ export function createReplayIoController<TExit = void, TClone = void>(
     } catch {
       return null;
     }
+  };
+
+  const resolveCommittedInputHash = (
+    bundle: EpisodeBundleV2,
+    trackId: string,
+    input: PhysicsInputV1 | null,
+  ): string | null => {
+    if (!input) return null;
+    if (
+      cachedTrackHash !== null
+      && cachedTrackHash.bundleRef === bundle
+      && cachedTrackHash.trackId === trackId
+      && csvScenarioInputsEqual(cachedTrackHash.input, input)
+    ) {
+      return cachedTrackHash.inputHash;
+    }
+    const computed = tryComputeValidHash(input);
+    if (computed !== null) {
+      cachedTrackHash = {
+        bundleRef: bundle,
+        trackId,
+        input,
+        inputHash: computed,
+      };
+    }
+    return computed;
   };
 
   async function saveResultToDisk(
@@ -326,12 +417,20 @@ export function createReplayIoController<TExit = void, TClone = void>(
       const isImported = host.getSourceKind
         ? host.getSourceKind() === 'imported-file'
         : activeBundle?.sourceKind === 'imported-file';
-
-      const canExportCsvDirect =
-        format === 'csv'
-        && focusTrack !== null
-        && focusTrack.sampleCount > 0
-        && focusTrack.telemetryF64.length >= focusTrack.sampleCount * TELEMETRY_SAMPLE_LAYOUT.wordCount;
+      const requestedStepHz: StepHz = host.getStepHz ? host.getStepHz() : 500;
+      const requestedSeed = host.getSeed ? host.getSeed() : 0;
+      const committedSeed = host.getCommittedSeed ? host.getCommittedSeed() : 0;
+      const episodeStatus = host.getEpisodeStatus ? host.getEpisodeStatus() : null;
+      const hasCommittedStatus =
+        episodeStatus === null
+        || episodeStatus === 'ready'
+        || episodeStatus === 'partial_diverged';
+      const activeFocusInput = host.getActiveFocusInput
+        ? host.getActiveFocusInput()
+        : host.getPhysicsInput();
+      const committedFocusInput = focusTrack
+        ? (focusTrack.geometrySnapshot.inputSnapshot ?? host.getCommittedFocusInput?.() ?? null)
+        : null;
 
       const matchedImportedCache =
         isImported
@@ -340,6 +439,39 @@ export function createReplayIoController<TExit = void, TClone = void>(
         && importedContainer.bundleRef === activeBundle
           ? importedContainer
           : null;
+
+      let csvDirectInputHash: string | null = null;
+      let canExportCsvDirect = false;
+      if (
+        format === 'csv'
+        && hasCommittedStatus
+        && activeBundle !== null
+        && focusTrack !== null
+        && focusTrack.sampleCount > 0
+        && focusTrack.telemetryF64.length >= focusTrack.sampleCount * TELEMETRY_SAMPLE_LAYOUT.wordCount
+      ) {
+        if (isImported) {
+          if (activeBundle.sourceKind === 'imported-file') {
+            canExportCsvDirect = true;
+            csvDirectInputHash =
+              matchedImportedCache?.inputHash
+              ?? resolveCommittedInputHash(activeBundle, focusTrack.id, committedFocusInput);
+          }
+        } else if (
+          activeBundle.sourceKind === 'live-experiment'
+          && activeBundle.stepHz === requestedStepHz
+          && committedSeed === requestedSeed
+          && committedFocusInput !== null
+          && csvScenarioInputsEqual(committedFocusInput, activeFocusInput)
+        ) {
+          canExportCsvDirect = true;
+          csvDirectInputHash = resolveCommittedInputHash(
+            activeBundle,
+            focusTrack.id,
+            committedFocusInput,
+          );
+        }
+      }
 
       if (
         format === 'fs01replay'
@@ -377,11 +509,6 @@ export function createReplayIoController<TExit = void, TClone = void>(
         let result: ReplayExportResult;
         if (canExportCsvDirect && focusTrack) {
           const data = formatTelemetrySeriesCsv(focusTrack.telemetryF64, focusTrack.sampleCount);
-          const committedInput =
-            focusTrack.geometrySnapshot.inputSnapshot
-            ?? host.getCommittedFocusInput?.()
-            ?? null;
-          const inputHash = matchedImportedCache?.inputHash ?? tryComputeValidHash(committedInput);
           result = {
             format: 'csv',
             compression: 'none',
@@ -389,7 +516,7 @@ export function createReplayIoController<TExit = void, TClone = void>(
             suggestedFileName: 'fs01-replay.csv',
             byteLength: data.byteLength,
             sampleCount: focusTrack.sampleCount,
-            inputHash: inputHash ?? '0'.repeat(64),
+            inputHash: csvDirectInputHash ?? '0'.repeat(64),
             data,
           };
         } else if (format === 'fs01replay' && matchedImportedCache !== null && focusTrack !== null) {
@@ -494,14 +621,17 @@ export function createReplayIoController<TExit = void, TClone = void>(
             data: outData,
           };
         } else {
-          const exportInput =
-            host.getCommittedFocusInput?.()
-            ?? focusTrack?.geometrySnapshot.inputSnapshot
-            ?? host.getPhysicsInput();
+          const exportInput = format === 'csv'
+            ? activeFocusInput
+            : (
+                host.getCommittedFocusInput?.()
+                ?? focusTrack?.geometrySnapshot.inputSnapshot
+                ?? activeFocusInput
+              );
           result = await solver!.exportReplay!({
             input: exportInput,
-            stepHz: host.getStepHz ? host.getStepHz() : 500,
-            seed: host.getSeed ? host.getSeed() : 0,
+            stepHz: requestedStepHz,
+            seed: requestedSeed,
             format,
             compression,
             appVersion: APP_VERSION,
@@ -573,6 +703,7 @@ export function createReplayIoController<TExit = void, TClone = void>(
 
     returnToLive(): TExit {
       importedContainer = null;
+      cachedTrackHash = null;
       return host.onExitImported();
     },
 
@@ -583,6 +714,7 @@ export function createReplayIoController<TExit = void, TClone = void>(
         : host.getActiveBundle()?.sourceKind === 'imported-file';
       if (!stillImported || result !== null) {
         importedContainer = null;
+        cachedTrackHash = null;
       }
       return result;
     },
@@ -595,6 +727,7 @@ export function createReplayIoController<TExit = void, TClone = void>(
       disposed = true;
       ioEpoch += 1;
       importedContainer = null;
+      cachedTrackHash = null;
     },
   };
 }

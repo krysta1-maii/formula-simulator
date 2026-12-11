@@ -75,6 +75,57 @@ function toEpisodeProtocolException(
 }
 
 const EPISODE_SOLVE_SLICE_BUDGET_MS = 8;
+const MIN_ADAPTIVE_WASM_CHUNK_SAMPLES = 4;
+const MAX_ADAPTIVE_WASM_CHUNK_SAMPLES = 64;
+const DEFAULT_WASM_CHUNK_SAMPLES = 64;
+const ADAPTIVE_WASM_TARGET_STEP_MS = 7.5;
+const ADAPTIVE_WASM_HIGH_STEP_MS = 8.5;
+const ADAPTIVE_WASM_LOW_STEP_MS = 3.5;
+
+function clampAdaptiveChunkSamples(samples: number): number {
+  if (!Number.isFinite(samples)) return DEFAULT_WASM_CHUNK_SAMPLES;
+  return Math.max(
+    MIN_ADAPTIVE_WASM_CHUNK_SAMPLES,
+    Math.min(MAX_ADAPTIVE_WASM_CHUNK_SAMPLES, Math.round(samples)),
+  );
+}
+
+export function computeAdaptiveWasmChunkSamples(
+  requestedChunkSamples: number | undefined,
+  trackCount: number,
+  stepHz: StepHz | number,
+  lastStepDurationMs?: number | null,
+): number {
+  const safeRequested = clampAdaptiveChunkSamples(
+    requestedChunkSamples ?? DEFAULT_WASM_CHUNK_SAMPLES,
+  );
+  const safeTrackCount = Number.isFinite(trackCount) && trackCount > 0 ? Math.floor(trackCount) : 1;
+  const safeStepHz = Number.isFinite(stepHz) && stepHz > 0 ? stepHz : 500;
+  const workloadDivisor = Math.max(1, Math.sqrt(safeTrackCount) * (safeStepHz / 500));
+  const workloadCeiling = clampAdaptiveChunkSamples(
+    MAX_ADAPTIVE_WASM_CHUNK_SAMPLES / workloadDivisor,
+  );
+
+  if (
+    lastStepDurationMs === undefined
+    || lastStepDurationMs === null
+    || !Number.isFinite(lastStepDurationMs)
+    || lastStepDurationMs < 0
+  ) {
+    return clampAdaptiveChunkSamples(safeRequested / workloadDivisor);
+  }
+
+  const current = Math.min(safeRequested, workloadCeiling);
+  if (lastStepDurationMs > ADAPTIVE_WASM_HIGH_STEP_MS) {
+    const scaled = Math.floor(current * (ADAPTIVE_WASM_TARGET_STEP_MS / lastStepDurationMs));
+    return clampAdaptiveChunkSamples(Math.min(current - 1, scaled));
+  }
+  if (lastStepDurationMs < ADAPTIVE_WASM_LOW_STEP_MS) {
+    const grown = Math.max(current + 1, Math.round(current * 1.25));
+    return Math.min(workloadCeiling, clampAdaptiveChunkSamples(grown));
+  }
+  return current;
+}
 
 function yieldToMessageLoop(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
@@ -130,7 +181,12 @@ export async function solveEpisodeBundleWasm(
     throw new ProtocolException('E_CANCELLED', 'Episode solve cancelled');
   }
   const isDynamic = hasActiveExcitation(validated.excitation);
-  const chunkSamples = validated.chunkSamples ?? 64;
+  const trackCount = validated.tracks.length;
+  let chunkSamples = computeAdaptiveWasmChunkSamples(
+    validated.chunkSamples,
+    trackCount,
+    validated.stepHz,
+  );
   let jobId: number;
   try {
     jobId = wasm.create_episode_job(JSON.stringify(validated));
@@ -149,10 +205,14 @@ export async function solveEpisodeBundleWasm(
         const step = parseWasmJson<{ done: boolean }>(wasm.step_episode_job(jobId, 1, null, null));
         done = step.done;
       } else {
-        const framesOut = onProgress ? new Float64Array(chunkSamples * FRAME_PAIR_WORD_COUNT) : null;
+        const activeChunkSamples = chunkSamples;
+        const framesOut = onProgress ? new Float64Array(activeChunkSamples * FRAME_PAIR_WORD_COUNT) : null;
         const telemetryOut = onProgress
-          ? new Float64Array(chunkSamples * TELEMETRY_SAMPLE_V6_WORD_COUNT)
+          ? new Float64Array(activeChunkSamples * TELEMETRY_SAMPLE_V6_WORD_COUNT)
           : null;
+        const stepStartMs = performance.now();
+        const stepJson = wasm.step_episode_job(jobId, activeChunkSamples, framesOut, telemetryOut);
+        const stepDurationMs = Math.max(0, performance.now() - stepStartMs);
         const step = parseWasmJson<{
           episodeEpoch: number;
           trackIndex: number;
@@ -163,10 +223,10 @@ export async function solveEpisodeBundleWasm(
           totalSampleCount: number;
           progress: number;
           done: boolean;
-        }>(wasm.step_episode_job(jobId, chunkSamples, framesOut, telemetryOut));
+        }>(stepJson);
         done = step.done;
         if (onProgress && step.chunkSampleCount > 0 && framesOut && telemetryOut) {
-          const full = step.chunkSampleCount === chunkSamples;
+          const full = step.chunkSampleCount === activeChunkSamples;
           onProgress({
             episodeEpoch: step.episodeEpoch,
             trackIndex: step.trackIndex,
@@ -184,6 +244,17 @@ export async function solveEpisodeBundleWasm(
               : telemetryOut.slice(0, step.chunkSampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT).buffer,
           });
         }
+        if (
+          !done
+          && (step.chunkSampleCount >= activeChunkSamples || stepDurationMs > ADAPTIVE_WASM_HIGH_STEP_MS)
+        ) {
+          chunkSamples = computeAdaptiveWasmChunkSamples(
+            activeChunkSamples,
+            trackCount,
+            validated.stepHz,
+            stepDurationMs,
+          );
+        }
         if (!done && performance.now() - sliceStartMs >= EPISODE_SOLVE_SLICE_BUDGET_MS) {
           await yieldToMessageLoop();
           sliceStartMs = performance.now();
@@ -195,7 +266,12 @@ export async function solveEpisodeBundleWasm(
     }
     consumed = true;
     const raw = wasm.finish_episode_job(jobId);
-    return decodeEpisodeBundle(raw.slice().buffer);
+    const rawBuffer = raw.slice().buffer;
+    await yieldToMessageLoop();
+    if (signal?.aborted) {
+      throw new ProtocolException('E_CANCELLED', 'Episode solve cancelled');
+    }
+    return decodeEpisodeBundle(rawBuffer);
   } catch (error) {
     throw toEpisodeProtocolException(error, 'E_INTERNAL');
   } finally {
@@ -259,6 +335,7 @@ export async function exportEpisodeReplayWasm(
     throw toEpisodeProtocolException(error, 'E_INTERNAL');
   }
   assertReplayWithinUncompressedLimit(rawBytes);
+  await yieldToMessageLoop();
 
   if (validated.format === 'csv') {
     const container = decodeReplayContainer(rawBytes.slice().buffer);

@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CAMERA_ANCHOR_SPECS,
@@ -16,6 +17,7 @@ import {
   compileTrackGeometrySnapshot,
   createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
+  createEmptyExcitationFunctions,
   detectReplayContainerFormat,
   encodeEpisodeBundle,
   encodeReplayContainer,
@@ -23,9 +25,11 @@ import {
   type CameraAnchorId,
   type EpisodeBundleV2,
   type EpisodeSolveRequest,
+  type EpisodeStatus,
   type PhysicsInputV1,
   type ReplayExportResult,
   type StaticFeatures,
+  type StepHz,
 } from '@fs01/protocol';
 import { makeStaticFeatures } from '../../../packages/protocol/test/fixtures';
 import type { RendererEngine } from '@fs01/renderer';
@@ -47,7 +51,32 @@ import {
   saveExcitationPreset,
   saveVehiclePreset,
 } from '../src/domain/workstation';
-import type { WasmBindings } from '../src/runtime/wasm/adapter';
+import { exportEpisodeReplayWasm, solveEpisodeBundleWasm } from '../src/runtime/episode-client';
+import { instantiateWasmBindings, type WasmBindings } from '../src/runtime/wasm/adapter';
+
+const wasmBytes = Uint8Array.from(readFileSync(new URL(
+  '../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm',
+  import.meta.url,
+)));
+const wasmBindingsPromise = instantiateWasmBindings(wasmBytes);
+
+function makeDynamicBumpInput(): PhysicsInputV1 {
+  const input = createDefaultPhysicsInputV1();
+  input.boundary.speedKph = 160;
+  input.boundary.speedHold = true;
+  const exc = createEmptyExcitationFunctions('time_t', 0.8);
+  const bump = {
+    keyframes: [{ x: 0.1, y: 0 }, { x: 0.4, y: 0 }],
+    segments: [{ kind: 'bump' as const, amplitude: 20 }],
+    clampOutside: false,
+  };
+  exc.road = {
+    dispatchMode: 'left',
+    corners: [bump, null, bump, null],
+  };
+  input.excitation = exc;
+  return input;
+}
 
 describe('WP-3 domain contract: FS01RPL6 replay I/O guards & Parquet export guards', () => {
   it('enforces FS01RPL6 container detection and 6001-sample cap', () => {
@@ -715,4 +744,212 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
       }),
     ).rejects.toMatchObject({ code: 'E_DISPOSED' });
   });
+
+  it('serves .csv directly from committed ready WASM EpisodeBundleV2 with 0 exportReplay calls and byte-for-byte WASM equality', async () => {
+    const bindings = await wasmBindingsPromise;
+    const rawHost = createWorkstationEpisodeSolverHost({
+      preferBackend: 'wasm',
+      bindings,
+    });
+    cleanups.push(() => rawHost.dispose?.());
+
+    const exportReplaySpy = vi.fn(rawHost.exportReplay!);
+    const spiedHost = {
+      ...rawHost,
+      exportReplay: exportReplaySpy,
+    };
+
+    const store = createWorkstationStore({
+      storage: null,
+      episodeSolver: spiedHost,
+      autoStart: false,
+    });
+    cleanups.push(() => store.dispose());
+
+    await store.boot();
+    const dynamicInput = makeDynamicBumpInput();
+    const commitRes = store.physics.commitInput(dynamicInput);
+    expect(commitRes.accepted).toBe(true);
+    expect(commitRes.feasible).toBe(true);
+    if (commitRes.solvePromise) {
+      await commitRes.solvePromise;
+    }
+    expect(store.physics.status()).toBe('ready');
+    expect(store.physics.bundle()?.mode).toBe('dynamic');
+
+    const directCsv = await store.oscilloscopeStack.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+
+    const wasmCsv = await exportEpisodeReplayWasm(
+      {
+        input: store.physics.input(),
+        stepHz: 500,
+        seed: 0,
+        format: 'csv',
+        compression: 'none',
+      },
+      bindings,
+    );
+
+    expect(directCsv.format).toBe('csv');
+    expect(directCsv.compression).toBe('none');
+    expect(directCsv.mimeType).toBe('text/csv;charset=utf-8');
+    expect(directCsv.suggestedFileName).toBe('fs01-replay.csv');
+    expect(directCsv.sampleCount).toBe(wasmCsv.sampleCount);
+    expect(directCsv.byteLength).toBe(wasmCsv.byteLength);
+    expect(directCsv.inputHash).toBe(wasmCsv.inputHash);
+    expect(new Uint8Array(directCsv.data)).toEqual(new Uint8Array(wasmCsv.data));
+
+    const replayArchive = await store.oscilloscopeStack.exportReplayFile('fs01replay', 'none', false);
+    expect(replayArchive.format).toBe('fs01replay');
+    expect(exportReplaySpy).toHaveBeenCalledTimes(1);
+  }, 30_000);
+
+  it('serves .csv directly on matching ready/partial_diverged bundles and falls back to exportReplay on non-matching status, fingerprint, or .fs01replay', async () => {
+    const bindings = await wasmBindingsPromise;
+    const baseInput = makeDynamicBumpInput();
+    const solvedBundle = await solveEpisodeBundleWasm(
+      {
+        episodeEpoch: 1,
+        tracks: [
+          {
+            id: 'primary',
+            label: 'Primary',
+            vehicle: baseInput.vehicle,
+            setup: baseInput.setup,
+          },
+        ],
+        boundary: baseInput.boundary,
+        excitation: baseInput.excitation,
+        stepHz: 500,
+        seed: 0,
+      },
+      bindings,
+    );
+    const wasmCsv = await exportEpisodeReplayWasm(
+      {
+        input: baseInput,
+        stepHz: 500,
+        seed: 0,
+        format: 'csv',
+        compression: 'none',
+      },
+      bindings,
+    );
+
+    const solvedTrack = solvedBundle.tracks[0]!;
+    const partialDivergedBundle: EpisodeBundleV2 = {
+      ...solvedBundle,
+      tracks: [
+        {
+          ...solvedTrack,
+          terminationKind: 'diverged',
+          divergedAtSample: Math.max(1, solvedTrack.sampleCount - 1),
+          failureReason: 'non-finite simulation state',
+        },
+      ],
+    };
+
+    let activeBundle: EpisodeBundleV2 | null = partialDivergedBundle;
+    let episodeStatus: EpisodeStatus = 'partial_diverged';
+    let activeInput: PhysicsInputV1 = structuredClone(baseInput);
+    let committedInput: PhysicsInputV1 | null = structuredClone(baseInput);
+    let stepHz: StepHz = 500;
+    let seed = 0;
+
+    const exportReplaySpy = vi.fn(async (req): Promise<ReplayExportResult> => ({
+      format: req.format,
+      compression: req.compression,
+      mimeType: req.format === 'csv' ? 'text/csv;charset=utf-8' : 'application/octet-stream',
+      suggestedFileName: req.format === 'csv' ? 'fs01-replay.csv' : 'fs01-replay.fs01replay',
+      byteLength: 16,
+      sampleCount: 1,
+      inputHash: 'd'.repeat(64),
+      data: new Uint8Array(16).buffer,
+    }));
+
+    const ctrl = createReplayIoController({
+      getSolverHost: () => ({
+        backendKind: 'custom',
+        solve: vi.fn(),
+        cancel: vi.fn(),
+        decodeReplay: vi.fn(),
+        exportReplay: exportReplaySpy,
+      }),
+      getPhysicsInput: () => activeInput,
+      getActiveBundle: () => activeBundle,
+      getFocusTrackId: () => 'primary',
+      getSourceKind: () => 'live-experiment',
+      getEpisodeStatus: () => episodeStatus,
+      getCommittedFocusInput: () => committedInput,
+      getStepHz: () => stepHz,
+      getSeed: () => seed,
+      getCommittedSeed: () => 0,
+      computeInputHash: (u) => bindings.compute_input_hash(JSON.stringify(u), 500, 0),
+      onImportedBundle: vi.fn(),
+      onExitImported: vi.fn(),
+      onCloneImportedToEditable: vi.fn(),
+      showToast: vi.fn(),
+    });
+    cleanups.push(() => ctrl.dispose());
+
+    const partialCsv = await ctrl.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(partialCsv.inputHash).toBe(wasmCsv.inputHash);
+    expect(new Uint8Array(partialCsv.data)).toEqual(new Uint8Array(wasmCsv.data));
+
+    activeBundle = solvedBundle;
+    episodeStatus = 'ready';
+    const readyCsv = await ctrl.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(readyCsv.inputHash).toBe(wasmCsv.inputHash);
+    expect(new Uint8Array(readyCsv.data)).toEqual(new Uint8Array(wasmCsv.data));
+
+    await ctrl.exportReplayFile('fs01replay', 'gzip', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(1);
+
+    episodeStatus = 'solving';
+    await ctrl.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(2);
+
+    episodeStatus = 'error';
+    await ctrl.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(3);
+
+    episodeStatus = 'ready';
+    activeInput = {
+      ...structuredClone(baseInput),
+      setup: {
+        ...baseInput.setup,
+        torsionRateF: baseInput.setup.torsionRateF + 250,
+      },
+    };
+    await ctrl.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(4);
+    expect(exportReplaySpy.mock.calls[3]![0].input.setup.torsionRateF).toBe(
+      baseInput.setup.torsionRateF + 250,
+    );
+
+    activeInput = structuredClone(baseInput);
+    stepHz = 2000;
+    await ctrl.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(5);
+    expect(exportReplaySpy.mock.calls[4]![0].stepHz).toBe(2000);
+
+    stepHz = 500;
+    seed = 42;
+    await ctrl.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(6);
+    expect(exportReplaySpy.mock.calls[5]![0].seed).toBe(42);
+
+    seed = 0;
+    committedInput = null;
+    await ctrl.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(7);
+
+    committedInput = structuredClone(baseInput);
+    const recoveredCsv = await ctrl.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(7);
+    expect(new Uint8Array(recoveredCsv.data)).toEqual(new Uint8Array(wasmCsv.data));
+  }, 30_000);
 });

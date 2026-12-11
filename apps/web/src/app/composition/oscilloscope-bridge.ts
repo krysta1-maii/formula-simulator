@@ -383,8 +383,26 @@ export function createOscilloscopeBridge(deps: OscilloscopeBridgeDeps): Oscillos
     getActiveBundle: () => physicsMachine.bundle(),
     getFocusTrackId: () => playbackMachine.focusTrackId(),
     getSourceKind: () => physicsMachine.sourceKind(),
+    getEpisodeStatus: () => physicsMachine.status(),
     getCommittedFocusInput: () =>
       physicsMachine.getCommittedInputForTrack(playbackMachine.focusTrackId()),
+    getActiveFocusInput: () => {
+      const activeInput = physicsMachine.input();
+      const compareTracks = physicsMachine.getCompareTracks();
+      if (compareTracks.length >= 2) {
+        const focusId = playbackMachine.focusTrackId();
+        const activeTrack = compareTracks.find((t) => t.id === focusId) ?? compareTracks[0] ?? null;
+        if (activeTrack) {
+          return {
+            vehicle: activeTrack.vehicle,
+            setup: activeTrack.setup,
+            boundary: activeInput.boundary,
+            excitation: activeInput.excitation,
+          };
+        }
+      }
+      return activeInput;
+    },
     getEpisodeEpoch: () => physicsMachine.episodeEpoch(),
     computeInputHash,
     onImportedBundle: (result) => {
