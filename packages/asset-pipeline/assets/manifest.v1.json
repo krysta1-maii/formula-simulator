@@ -33,7 +33,7 @@
       ],
       "sRGB": null,
       "sha256": "639df73de61f26b9f22d659c8149e028c8a5f9ed3c71dfdc4b1ae68f245fea35",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "textureDimensions": null,
       "toolVersions": {
         "@gltf-transform/core": "4.5.1",
@@ -89,7 +89,7 @@
       },
       "sha256": "fc1cc0e93c9085e07c1b9e031238ef67b7870020baa60e6cfe886a389ee8020c",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createCarbonTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor",
@@ -154,7 +154,7 @@
       },
       "sha256": "0d43fcb29be8390de9c12b27704a317d98bf9e3d98302e0fd373c7b3729cb982",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createCarbonBumpTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "bump"
@@ -218,7 +218,7 @@
       },
       "sha256": "4e994fdf8032fec0fc41bf33a8a929b2d794e7fd288cf73a65a7345c4918de02",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createRubberTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor"
@@ -282,7 +282,7 @@
       },
       "sha256": "60ee1c57f4eab05f0d5eeefd7442fb5bf993307418aff7fd5ed3f0fcc07053fe",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createRubberBumpTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "bump"
@@ -343,7 +343,7 @@
       },
       "sha256": "5a3e80986521cb51f93b1d6169ac499fcb5a7d71682c4a4bbe1f178d135e4e0b",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createBrakeRotorTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor",
@@ -405,7 +405,7 @@
       },
       "sha256": "1ac6b64953954251e9d81df5b146e5fd8eeddab5b2edad2353f1f7ff5daa3874",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createTyreSidewallTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "sidewallLettering"
@@ -466,7 +466,7 @@
       },
       "sha256": "bd3de0527bc18adafff705c10d7e459280f7a38fb37ee36bb6174fc6bf07521f",
       "source": "packages/asset-pipeline/src/legacy-geometry/10-scene.js#createTyreSidewallSubTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "sidewallLettering"
@@ -527,7 +527,7 @@
       },
       "sha256": "fa9e0f4f88223c127a8a90e260a68f6ca332d3dda3c073ee49d155779fc53ba3",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createTorsionStripeTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "precisionScale",
@@ -589,7 +589,7 @@
       },
       "sha256": "8e469dc82bfeb372f762811a87040a280e6240127b9481232b4d570d778095a0",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createVernierDialTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "precisionScale",
@@ -651,7 +651,7 @@
       },
       "sha256": "b7c7cc931c909a7f7bfecaa7e7e0e35d63b0c9738a9e97bc6c04c8c984e83dbb",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createSteeringOledTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "emissive",
@@ -716,7 +716,7 @@
       },
       "sha256": "025198eccd78121a2bdd7899591934cfe3f486c90610584392bc79115dfa395f",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#createRadiatorCoreTexture",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "baseColor"
@@ -974,7 +974,7 @@
       },
       "sha256": "29897ee67c6fba3c240c2772712afdaa44e5af5e72fcab928227a9fac50aadc7",
       "source": "packages/asset-pipeline/src/legacy-geometry/20-car.js#seven-textMaterial-functions",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "decalAtlas",
@@ -1047,7 +1047,7 @@
       },
       "sha256": "0f80a641b399f3dadf9577077fad52fc7b4c34060a2e69a29c486c8ec59874d9",
       "source": "packages/asset-pipeline/src/raster.mjs#createCarbonPBRMaps.normal",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "normal"
@@ -1118,7 +1118,7 @@
       },
       "sha256": "60b399938eb170d9526d9871921af64858b59e99e5d8bae3f755796b71301cd7",
       "source": "packages/asset-pipeline/src/raster.mjs#createCarbonPBRMaps.packed",
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "supercompressionScheme": 2,
       "targets": [
         "anisotropy",
@@ -1189,7 +1189,7 @@
         16,
         16
       ],
-      "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+      "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
       "sphericalHarmonics": {
         "bands": 3,
         "byteLength": 108,
@@ -3550,7 +3550,7 @@
       "createTyreSidewallSubTexture"
     ]
   },
-  "sourceHash": "e8502f679b3f438fa6ba7420d249a0683d187d010680ae563b817176e4125aac",
+  "sourceHash": "e2adfa9500c3d7a94c30f63b4eb1f97613ad66ad2b9e82febfaaa1a12a122ffb",
   "sourceStats": {
     "allPositiveVolume": true,
     "allWatertight": true,

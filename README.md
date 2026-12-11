@@ -1,10 +1,11 @@
 # Formula Simulator · FS-01 桌面动态实验台
 
-`v0.13.0`（桌面单宿主双核收敛：以 Windows NSIS 与 Linux `.deb` Tauri v2 桌面端为唯一发布宿主，原生 Rust `rayon` 14 项生产 IPC 独占多轨求解、二维扫掠、后台 30 项物理自检与系统能力，精简 10 导出纯 Rust `libm`/`ryu` WASM 仅承担同步可行域/哈希热路径与 Node/无头 Chrome 离线物理测试；彻底移除 PWA、业务 Web Worker 池、`SharedArrayBuffer`、COOP/COEP、`preset-compare` 死子系统与 macOS `.dmg` 目标并焊死永久 `Lock 6`–`Lock 9` 防回潮锁，完整继承 `v0.12.4` F1 级轮胎抓地力校准与跨宿主 `FS02` `SHA-256` 逐字节全等闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 四边界激励编排 + 固定目标过程播控栏 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **Tauri v2 原生 Rust（`rayon`）单宿主 + 精简 10 导出纯 Rust（`libm`/`ryu`）WASM 同步微核（`FS02` `EpisodeBundleV2` 容器 + `FS01RPL6` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台**，以 Windows（NSIS）正式交付与 Linux（`.deb` / `xvfb-run`）自动化冒烟底座为核心形态，同时保留本地开发预览与无头 Chrome CDP 回归测试通道。
+`v0.13.1`（基于 `v0.13.0` 桌面单宿主双核收敛的补丁级工程加固与架构防回潮收口：新增 `direct-wasm` 多轨高频自适应时间片分片、已解内存 `EpisodeBundleV2` 零重算直出 `.csv` 与扫参二进制帧边界硬校验；通过编译期 `HARNESS_ENABLED` 默认关闭并物理摇树剥离生产包 `window.__FS01_*` 与 `HttpDevNativeSweepRunner`、收紧 Tauri CSP 并补齐 Linux/Windows 双端原生生产二进制无后门扫描；升级全部 GitHub Actions 至 Node 24 原生锁定 SHA 并建立停服 SHA 黑名单；清扫 684 项跨包零生产消费死导出，升级 5 包全图 `Lock 1` 并焊死 `Lock 10` 跨包公共导出可达锁；完整延续 Windows NSIS 与 Linux `.deb` 桌面单宿主架构、14 项生产 Rust `rayon` IPC、精简 10 导出纯 Rust `libm`/`ryu` WASM 微核与 `golden/canonical-v1` `blessedVersion = 0.13.0` 12/12 `FS02` `SHA-256` 逐字节全等闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 四边界激励编排 + 固定目标过程播控栏 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **Tauri v2 原生 Rust（`rayon`）单宿主 + 精简 10 导出纯 Rust（`libm`/`ryu`）WASM 同步微核（`FS02` `EpisodeBundleV2` 容器 + `FS01RPL6` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台**，以 Windows（NSIS）正式交付与 Linux（`.deb` / `xvfb-run`）自动化冒烟底座为核心形态，同时保留本地开发预览与无头 Chrome CDP 回归测试通道。
 
-![FS-01 v0.13.0 桌面工作站总览](docs/assets/01-overview.png)
+![FS-01 v0.13.1 桌面工作站总览](docs/assets/01-overview.png)
 
 - **权威架构与施工文档**：
+  - **`v0.13.1` 修复工程、生产无后门摇树与五包架构防回潮施工计划（`Step 0` + `PR-1`–`PR-4` 源码、文档与本机全量 CI 已交付 ✓，远端 GHA 与 Windows 真机签收标记为外部延期）**：[`v0.13.1-remediation-plan.md`](docs/plan/v0.13.1-remediation-plan.md)
   - **`v0.13.0` 桌面单宿主双核收敛与精简 10 导出 WASM 施工计划（`PR-1`–`PR-5` 全部已交付 ✓）**：[`tauri-slim-wasm-execution-plan.md`](docs/plan/tauri-slim-wasm-execution-plan.md)
   - **`v0.12.1` 代码审阅整改、治病型解耦与工程治理施工计划（`Stage 1`–`Stage 4` 全部已交付 ✓，166/166 缺陷闭环）**：[`v0.12.1-remediation-plan.md`](docs/plan/v0.12.1-remediation-plan.md) · [`v0.12.0` 全面深度代码与工程审阅报告](docs/review/v0.12.0-code-review-2026-12-10.md)
   - **`v0.12.0` 新三层物理校准基线与三维机构-车体-轮胎 U 型传导施工计划（`M1`–`M4` 全部已交付 ✓）**：[`v0.12.0-execution-plan.md`](docs/plan/v0.12.0-execution-plan.md) · [物理真值新校准基线与三维传导补齐设计共识](docs/plan/physics-truth-and-coupling-design.md)
@@ -14,7 +15,7 @@
   - `v0.9.0` 产品设计总纲与工作站重塑主册（`M0`–`M6` 已交付 ✓）：[下一代工作台设计方向](docs/plan/v2-workbench-and-sketch-direction.md) · [`v0.9.0-execution-plan.md`](docs/plan/v0.9.0-execution-plan.md)
   - **`v0.9.0` 实测产物体积与运行时基线表**：[**`docs/review/v0.9.0-performance-baseline.md`**](docs/review/v0.9.0-performance-baseline.md)
   - 跨语言二进制布局与协议（`v0.11` 规范契约 + `v6` 84-`f64` 扩展 + `FS02` `EpisodeBundleV2`）：[下一代跨语言施工契约 v5](docs/plan/contracts.v5-nextgen.md)
-  - 总体物理与软件架构基线（含 **`§24` `v0.9.0`**、**`§25` `v0.10.0`**、**`§26` `v0.10.1` / `v0.10.2`**、**`§27` `v0.11.0`**、**`§28` `v0.12.0`**、**`§29` `v0.12.1`** 与 **`§30` `v0.13.0` 交付记录**）：[DESIGN.md](DESIGN.md)
+  - 总体物理与软件架构基线（含 **`§24` `v0.9.0`**、**`§25` `v0.10.0`**、**`§26` `v0.10.1` / `v0.10.2`**、**`§27` `v0.11.0`**、**`§28` `v0.12.0`**、**`§29` `v0.12.1`** 与 **`§30` `v0.13.0` / `v0.13.1` 交付记录**）：[DESIGN.md](DESIGN.md)
   - **CI 流水线、本地门禁与发版校验手册**：[docs/ci.md](docs/ci.md)
   - 全仓文档索引：[docs/README.md](docs/README.md)
 
@@ -22,7 +23,7 @@
 
 ---
 
-## 核心特性（`v0.13.0` 桌面单宿主双核收敛、F1 级轮胎校准与三状态机正交工作站）
+## 核心特性（`v0.13.1` 桌面单宿主双核收敛、生产无后门加固与三状态机正交工作站）
 
 - **三大严格正交的状态机 + 平级可视分析图层（`apps/web/src/domain/machines/`）**：
   - **物理状态机（`PhysicsFunctionalMachine`）**：纯确定性泛函 $\mathcal{F}: \mathcal{U} \to \mathcal{Y} \cup \mathcal{E}_{\text{infeasible}}$，唯一持有规范四块正交输入 $u = (u_{\text{vehicle}}, u_{\text{setup}}, u_{\text{boundary}}, u_{\text{excitation}})$（Clean Cut 清除 `FlatStateV08`、`Venue`、`Regime`、`turnRadiusM`、旧 17 枚举激励、`tailDurationS` 与 v1–v3 迁移链）；实行 **L1 协议结构/数学良定 $\to$ L2 2026 F1 产品包络盒 $\mathcal{B}$ $\to$ L3 物理原子约束超图 $\Omega$** 三层剪枝，配套**三级前缀单槽缓存（Stage 1 静力几何 $\to$ Stage 2 初态配平与滑块可行色带 $\to$ Stage 3 动态轨迹）**与 **`<= 64 MB / 6 轨` 精确哈希轨迹缓存**；取消 `autoSolve / isDirty / solveNow`，可行输入提交即按 `episodeEpoch` 抢占求值，不可行暂态（$u \in \mathcal{B} \setminus \Omega$）挂起 3D 视口与示波器并实时指引可行退路；
@@ -41,7 +42,7 @@
   - 删除前端重复硬编码坐标表，外露叉臂/推拉杆/横拉杆、车内弹减黑盒 `internalKit`、`6×6 Plücker` 拉压杆力层与 **零 `THREE.Raycaster` 17-OBB 解析拾取** 全部统一绑定单源 `TrackGeometrySnapshot`；保留 ① 弹性储能层（外悬不淡化、`thermalMix` 严格门控）与 ② 六杆静定拉压层，以及 `GraphicsSettingsModal` 五档画质预设与 `17/17` 受控文件（14 张 `.ktx2` + `.glb` + `studio-env.bin` + `manifest.v1.json`）`SHA-256` 确定性离线资产。
 
 - **双通道可行域调参器与全界面「固定目标 · 激活即对齐」桌面工作站（`apps/web`，五层单向依赖零违规）**：
-  - **顶栏（`TopInstrumentBar`，`v0.13.0`）**：呈现品牌版本（`v0.13.0`）、全字段对齐的车辆调校/激励编排预设选择器、失控/不可行告警灯、数据存取下拉（`.fs01replay`/`.csv`/桌面端 `.parquet`/海报 PNG）、30 项物理自检、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
+  - **顶栏（`TopInstrumentBar`，`v0.13.1`）**：呈现品牌版本（`v0.13.1`）、全字段对齐的车辆调校/激励编排预设选择器、失控/不可行告警灯、数据存取下拉（`.fs01replay`/`.csv`/桌面端 `.parquet`/海报 PNG）、30 项物理自检、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
   - **左上 3D 台架与固定目标播控栏（`RigStagePane` + `TimelineTransportBar`）**：镜头栏提供 **整车 6 标准视角（含 `底视`）+ 8 锚点微距检视器（呈现 `idle / transitioning / aligned` 三态）+ `[透视 / 正交]` 双态分段胶囊**；底沿 `TimelineTransportBar` 取消 `[↻ 重算] / [⚡ 自动]`，统一为 **`[⏸ 暂停 / ▶ 播放]` 分段胶囊**、对齐高亮 **`[⏮ t=0]`**、**`0.1x / 0.25x / 0.5x / 1x / 2x` 固定目标倍速胶囊组**、区分激励段与内生收敛尾段的进度条及 `t_settle / 余振未收敛 / 失控终止 / 物理未闭合挂起` 状态徽章；
   - **左下双通道离散调参台（`BottomLeftBench` + `NumericScrubber` + `FanCurveEditor`）**：每个参数提供**显式可直输数值输入框**（`Enter` / `blur` 提交、方向键步进）与**独立松手提交滑块轨道**（拖拽全程 `0` 物理调用、左键 `pointerup` 提交），轨底实时渲染一维局部可行色带、斜纹禁区与深水区最佳减压落点 $x_k^*$，并支持一键定位关联冲突参数子系统；物理不可行暂态下，左上 3D 视口与右侧示波器同步呈现半透置灰挂起遮罩与违规诊断条。
 
@@ -50,10 +51,10 @@
   - 平级 **双参调校热力图室（`CarpetSweepWorkspace`）** 完整映射 `SetupV1` 全部 **21 个数值调校轴**，支持 `16×16 / 24×24 / 32×32` 网格、Viridis/Turbo 热力图 + Marching Squares 等高线与点击格点原子 `sweepApply`。
 
 - **Tauri v2 桌面单宿主与双核零重叠分工（`apps/web/src/platform/desktop/`、`apps/desktop`）**：
-  - Tauri v2 原生 Rust 宿主（14 项生产 `APP_COMMANDS`，Windows NSIS + Linux `.deb`）独占多轨 Episode 求解（含跨调校预设多轨对比）、Rayon 多核二维参数扫掠（单源 `0x01`/`0x02` 二进制帧流、`InvokeResponseBody::Raw` + `HostTaskRegistry` 协作取消与 `on_page_load` 会话复位）、`spawn_blocking` 原生 30 项物理自检（`fs01_run_self_tests`，零 WebView 主线程阻塞）、原生系统文件对话框与原子写盘（`.fs01replay`/`.csv`/`.json`/`.parquet`）、最小 `1280×800` 桌面窗口配置及含 `AttachingHandlers` / `ShuttingDown` 显式状态机的 Windows WebView2 进程崩溃自动恢复；默认正式生产包通过可选 Cargo feature `desktop-smoke`、`VITE_FS01_DESKTOP_SMOKE` 与 `build:desktop` 彻底剥离烟雾与开发扫参端点（零 `fs01_finish_smoke` / `__FS01_DEV_SWEEP_ENDPOINT__` 残留）；
-  - 精简 10 导出 `fs01-wasm` 在桌面生产期仅负责同步可行域评估（`evaluate_feasibility_and_slices`）与输入哈希（`compute_input_hash`），并在本地开发预览、Node Vitest 与无头 Chrome 回归测试中提供 8 ms 时间片让出式进程内求解与自检（`run_self_tests`）；本地 `vite dev` / `vite preview` 与无头 Chrome 扫参验证按需经 `fs01-parity-cli run-sweep-frames` + `tools/lib/dev-sweep-bridge.mjs` 流式消费同源回环原生 Rayon `0x01`/`0x02` 二进制帧（`nativeParquetExport` 独立门控仅在真 Tauri 桌面宿主开放）；全前端零业务 Web Worker、零 `SharedArrayBuffer`、零 COOP/COEP 跨源隔离头（`tauri.conf.json` CSP 显式保留 `worker-src 'self' blob:; child-src 'self' blob:` 专供 Three.js `KTX2Loader` 转码 14 张 `.ktx2` 纹理）。
+  - Tauri v2 原生 Rust 宿主（14 项生产 `APP_COMMANDS`，Windows NSIS + Linux `.deb`）独占多轨 Episode 求解（含跨调校预设多轨对比）、Rayon 多核二维参数扫掠（单源 `0x01`/`0x02` 二进制帧流与边界严格解码校验、`InvokeResponseBody::Raw` + `HostTaskRegistry` 协作取消与 `on_page_load` 会话复位）、`spawn_blocking` 原生 30 项物理自检（`fs01_run_self_tests`，零 WebView 主线程阻塞）、原生系统文件对话框与原子写盘（`.fs01replay`/`.csv`/`.json`/`.parquet`，其中已求解态 `.csv` 由内存 `EpisodeBundleV2` 零重算直出）、最小 `1280×800` 桌面窗口配置及含 `AttachingHandlers` / `ShuttingDown` 显式状态机的 Windows WebView2 进程崩溃自动恢复；默认正式生产包通过可选 Cargo feature `desktop-smoke`、编译期静态门控 `HARNESS_ENABLED`（`VITE_FS01_HARNESS` / `VITE_FS01_DESKTOP_SMOKE`）与 `build:desktop` 彻底剥离烟雾后门、`window.__FS01_*` 调试全局对象与开发扫参端点（零 `fs01_finish_smoke` / `FS01_TEST_ALLOW_DIRECT_IO` / `__FS01_WORKSTATION__` / `__FS01_DEV_SWEEP_ENDPOINT__` / `HttpDevNativeSweepRunner` 残留）；
+  - 精简 10 导出 `fs01-wasm` 在桌面生产期仅负责同步可行域评估（`evaluate_feasibility_and_slices`）与输入哈希（`compute_input_hash`），并在本地开发预览、Node Vitest 与无头 Chrome 回归测试中提供自适应时间片让出式进程内求解与自检（`run_self_tests`）；本地 `vite dev` / `vite preview` 与无头 Chrome 扫参验证按需经 `fs01-parity-cli run-sweep-frames` + `tools/lib/dev-sweep-bridge.mjs` 流式消费同源回环原生 Rayon `0x01`/`0x02` 二进制帧（`nativeParquetExport` 独立门控仅在真 Tauri 桌面宿主开放）；全前端零业务 Web Worker、零 `SharedArrayBuffer`、零 COOP/COEP 跨源隔离头（`tauri.conf.json` CSP 显式保留 `worker-src 'self' blob:; child-src 'self' blob:` 专供 Three.js `KTX2Loader` 转码 14 张 `.ktx2` 纹理，并收紧补齐 `object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'`）。
 
-![v0.13.0 桌面工作站、固定目标过程播控栏与图形画质弹窗](docs/assets/15-nextgen-workbench.png)
+![v0.13.1 桌面工作站、固定目标过程播控栏与图形画质弹窗](docs/assets/15-nextgen-workbench.png)
 
 ![右侧全高多栏示波器、跨调校预设二进制对比与 G-G 包络](docs/assets/16-nextgen-oscilloscope.png)
 
@@ -196,15 +197,15 @@ npm run sketches:bake -- --list
 
 ```text
 formula-simulator/
-├── Cargo.toml                        # Rust Workspace（v0.13.0，含 exclude = ["apps/desktop/src-tauri"]）
+├── Cargo.toml                        # Rust Workspace（v0.13.1，含 exclude = ["apps/desktop/src-tauri"]）
 ├── pnpm-workspace.yaml               # 前端多包 Workspace 配置
 ├── package.json                      # 根脚本与 Node LTS 约束（>=24.0.0 <27，pnpm@12.5.1）
 ├── .nvmrc                            # CI / 参考环境锁定 Node 24.22.1
-├── DESIGN.md                         # 总体设计基线、v0.8.0（§22）、扩展口（§23）、v0.9.0（§24）、v0.10.0（§25）、v0.10.1/v0.10.2（§26）、v0.11.0（§27）、v0.12.0（§28）、v0.12.1（§29）与 v0.13.0（§30）
+├── DESIGN.md                         # 总体设计基线、v0.8.0（§22）、扩展口（§23）、v0.9.0（§24）、v0.10.0（§25）、v0.10.1/v0.10.2（§26）、v0.11.0（§27）、v0.12.0（§28）、v0.12.1（§29）与 v0.13.0/v0.13.1（§30）
 ├── crates/
 │   ├── fs01-math/                    # 纯 Rust（libm）确定性 f64 向量/四元数/标量数学与小规模线性求解器（零 js-sys 与 FMA 差异）
 │   ├── fs01-physics/                 # 2026 F1 6+4 自由度 U 型因果传导物理核、倾斜圆盘五杆+弹减黑盒、摩擦自锁与可行截面、纯 Rust ryu 与内生 T(u) 周期求解（FS02 v2 / FS01RPL6）
-│   ├── fs01-wasm/                    # 精简 11 导出 wasm-bindgen 微核与离线测试绑定、可行域截面、FS01RPL6↔FS02 编解码、Node 冒烟与 build.sh（不含扫参导出）
+│   ├── fs01-wasm/                    # 精简 10 导出 wasm-bindgen 微核与离线测试绑定、可行域截面、FS01RPL6↔FS02 编解码、Node 冒烟与 build.sh（不含扫参导出）
 │   └── fs01-parity-cli/              # L1 Wolfram 离线真值卷（oracle/）+ L2 渐近与因果单调性校验 + L3 规范快照（golden/canonical-v1/）、bless-l3-canonical 与 run-sweep-frames 原生扫参流 CLI
 ├── packages/
 │   ├── protocol/                     # v0.11 Clean-Cut 规范 Schema、L1 校验、FS02 EpisodeBundleV2、镜头 14 锚点/播控契约与漂移单测（零 Worker RPC / SAB）
@@ -215,11 +216,11 @@ formula-simulator/
 │   ├── web/                          # SolidJS 桌面工作站（单向四域 + app/ 组合根 + 三大正交状态机与平级图层 Store）
 │   │   └── src/
 │   │       ├── app/                  # 唯一纯依赖注入组合根（composition/workstation.ts）及同层专职协调模块
-│   │       ├── runtime/              # 精简 WASM 绑定适配器、desktop-host-bridge、episode-client 与 preset-compare（零业务 Web Worker / 零 SAB）
+│   │       ├── runtime/              # 精简 10 导出 WASM 绑定适配器（wasm/）与自适应分片 episode-client（零业务 Web Worker / 零 SAB）
 │   │       ├── domain/               # machines/（物理/镜头/播控三状态机 + 图层 + 包络盒）、replay/、sweep/、预设库与纯业务规则
 │   │       ├── platform/             # desktop/：Tauri 桌面 IPC、原生 Rayon/HTTP 开发桥接扫掠、周期求解与系统文件对话框
 │   │       └── ui/                   # 双通道调参器（NumericScrubber）与固定目标胶囊工作站组件（TopInstrumentBar/RigStagePane/TimelineTransportBar 等）
-│   └── desktop/                      # Tauri v2 原生桌面单宿主（15 项生产 APP_COMMANDS、原生 rayon 扫掠/对比/周期求解、文件 I/O 与 Windows WebView2 崩溃恢复）
+│   └── desktop/                      # Tauri v2 原生桌面单宿主（14 项生产 APP_COMMANDS、原生 rayon 扫掠/多轨周期求解/后台自检、文件 I/O 与 Windows WebView2 崩溃恢复）
 ├── tools/                            # Wolfram 离线裁判脚本（physics-oracle/）、原生 CDP 自动化验证、dev-sweep-bridge.mjs 原生 Rayon 扫参桥、UI 独立夹具、文档/打包守卫与 13 张官方截图采集脚本
 ├── .github/                          # GitHub Actions CI 工作流（workflows/ci.yml）与复用复合动作（actions/*）
 └── docs/                             # 文档索引（README.md）、CI 手册（ci.md）、assets/（13 张预览图）、design/、plan/、review/ 与 archive/
