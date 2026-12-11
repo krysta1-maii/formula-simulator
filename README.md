@@ -1,11 +1,11 @@
 # Formula Simulator · FS-01 桌面动态实验台
 
-`v0.13.0`（桌面单宿主双核收敛：以 Windows NSIS 与 Linux `.deb` Tauri v2 桌面端为唯一发布宿主，原生 Rust `rayon` 15 项生产 IPC 独占多轨求解、二维扫掠与系统能力，精简 11 导出纯 Rust `libm`/`ryu` WASM 仅承担亚毫秒级同步热路径与 Node/无头 Chrome 离线物理测试；彻底移除 PWA、业务 Web Worker 池、`SharedArrayBuffer`、COOP/COEP 与 macOS `.dmg` 目标并焊死永久 `Lock 9` 防回潮锁，完整继承 `v0.12.4` F1 级轮胎抓地力校准与跨宿主 `FS02` `SHA-256` 逐字节全等闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 四边界激励编排 + 固定目标过程播控栏 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **Tauri v2 原生 Rust（`rayon`）单宿主 + 精简 11 导出纯 Rust（`libm`/`ryu`）WASM 同步微核（`FS02` `EpisodeBundleV2` 容器 + `FS01RPL6` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台**，以 Windows（NSIS）正式交付与 Linux（`.deb` / `xvfb-run`）自动化冒烟底座为核心形态，同时保留本地开发预览与无头 Chrome CDP 回归测试通道。
+`v0.13.0`（桌面单宿主双核收敛：以 Windows NSIS 与 Linux `.deb` Tauri v2 桌面端为唯一发布宿主，原生 Rust `rayon` 14 项生产 IPC 独占多轨求解、二维扫掠、后台 30 项物理自检与系统能力，精简 10 导出纯 Rust `libm`/`ryu` WASM 仅承担同步可行域/哈希热路径与 Node/无头 Chrome 离线物理测试；彻底移除 PWA、业务 Web Worker 池、`SharedArrayBuffer`、COOP/COEP、`preset-compare` 死子系统与 macOS `.dmg` 目标并焊死永久 `Lock 6`–`Lock 9` 防回潮锁，完整继承 `v0.12.4` F1 级轮胎抓地力校准与跨宿主 `FS02` `SHA-256` 逐字节全等闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 四边界激励编排 + 固定目标过程播控栏 + 84-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **Tauri v2 原生 Rust（`rayon`）单宿主 + 精简 10 导出纯 Rust（`libm`/`ryu`）WASM 同步微核（`FS02` `EpisodeBundleV2` 容器 + `FS01RPL6` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台**，以 Windows（NSIS）正式交付与 Linux（`.deb` / `xvfb-run`）自动化冒烟底座为核心形态，同时保留本地开发预览与无头 Chrome CDP 回归测试通道。
 
 ![FS-01 v0.13.0 桌面工作站总览](docs/assets/01-overview.png)
 
 - **权威架构与施工文档**：
-  - **`v0.13.0` 桌面单宿主双核收敛与精简 11 导出 WASM 施工计划（`PR-1`–`PR-5` 全部已交付 ✓）**：[`tauri-slim-wasm-execution-plan.md`](docs/plan/tauri-slim-wasm-execution-plan.md)
+  - **`v0.13.0` 桌面单宿主双核收敛与精简 10 导出 WASM 施工计划（`PR-1`–`PR-5` 全部已交付 ✓）**：[`tauri-slim-wasm-execution-plan.md`](docs/plan/tauri-slim-wasm-execution-plan.md)
   - **`v0.12.1` 代码审阅整改、治病型解耦与工程治理施工计划（`Stage 1`–`Stage 4` 全部已交付 ✓，166/166 缺陷闭环）**：[`v0.12.1-remediation-plan.md`](docs/plan/v0.12.1-remediation-plan.md) · [`v0.12.0` 全面深度代码与工程审阅报告](docs/review/v0.12.0-code-review-2026-12-10.md)
   - **`v0.12.0` 新三层物理校准基线与三维机构-车体-轮胎 U 型传导施工计划（`M1`–`M4` 全部已交付 ✓）**：[`v0.12.0-execution-plan.md`](docs/plan/v0.12.0-execution-plan.md) · [物理真值新校准基线与三维传导补齐设计共识](docs/plan/physics-truth-and-coupling-design.md)
   - **`v0.11.0` 三状态机正交化、第一性原理物理底座与 UI 状态对齐施工计划（`M0`–`M6` 全部已交付 ✓）**：[`v0.11.0-execution-plan.md`](docs/plan/v0.11.0-execution-plan.md) · [物理状态机泛函与悬挂底座设计共识](docs/plan/physics-functional-and-suspension-foundation.md) · [镜头/播控状态机与 UI 状态对齐设计共识](docs/plan/camera-playback-and-ui-alignment-design.md)
@@ -34,7 +34,7 @@
   - **基于 Wolfram Engine 离线裁判的 L1 / L2 / L3 新三层校准基线**：**L1（`verify-l1-truth`，20 项）** 对标本机 Wolfram Engine 50 位几何/解析雅可比与 35 位拉格朗日参考轨，核验瞬时功率恒等式（`< 1e-11 W`）、四级辛欧拉步长加密收敛、120 组六杆 Plücker 虚功对偶（`< 1e-11 N`）、12 mm 限位块虚功共轭与左右镜像奇偶对称；**L2（`verify-l2-consistency`，33 项）** 覆盖水平/坡道静平衡、三模态固有频率/阻尼比、微转角线性自行车不足转向闭式解与三维悬挂几何/调校因果单调性矩阵（含后防倾杆与后自锁核验）；**L3（`verify-l3-canonical`）** 由强前置 L1+L2 的 `bless-l3-canonical` 签发 `golden/canonical-v1/` 15 项规范场景（12 组 `FS02` 周期 + `FS01RPL6` 往返 + 可行域截面 + `16×16` 扫掠，并内嵌 27 项协议/畸形回放负例核验，`blessed_version = 0.13.0`），叠加 **30/30 在线物理自检全通**；
   - **原子约束超图（含摩擦自锁预检）与离散一维局部可行截面（`feasibility.rs`）**：在满行程几何与高速配平约束之外新增机构摩擦自锁裕度扫描（`vehicle.frontSuspension.friction_spragging` / `vehicle.rearSuspension.friction_spragging`，$\varepsilon_{\text{sprag}} = 0.10$，关联路径优先索引可调 `setup.*`/`boundary.*` 参数），通过依赖掩码剪枝与 `17` 点粗扫 + `4` 步二分精修实时输出一维局部可行色带 $I_k^{\text{local}}$ 与深水区最佳减压落点 $x_k^*$；
   - **动力学内生周期时长 `T(u)`（`episode.rs`）**：无激活激励走 `SteadyPoint`（$T = 0, N = 1$）；动态激励跨过 $T_{\text{exc}}$（或距离域刹停时刻 $t_{\text{stop}}$）后自动进入准稳态监测，连续驻留满 `0.25 s` 即收敛定格并记录 `settlingTimeS`；触发不可逆失控保留 `0.5 s` 观察窗后标记 `departed_cutoff`，未收敛至衰减上限 `5.0 s`（全局兜底 `60.0 s`）标记 `unsettled_tail_cap`；多预设对比自动对齐至 $\max_k T_k$；
-  - **纯 Rust 跨宿主逐字节同构与精简 11 导出微核**：`fs01-math` 与 `fs01-physics` 全目标统一采用纯 Rust `libm` + `ryu`（零 `js-sys` 与 FMA 收缩差异），确保 Native CLI、Node WASM、无头 Chrome 直接 WASM 与 Tauri v2 桌面端（Windows / Linux）产出的 12/12 规范 `FS02` `EpisodeBundleV2` 二进制流 **`SHA-256` 逐字节全等**；`fs01-wasm` 裁除全部 6 项扫参导出并锁定 11 项微核/离线测试导出，严守 `144+30`（`174 × f64`）渲染帧、`84 × f64` 100 Hz 遥测与 `fs01_wasm_bg.wasm <= 512 KiB` gzip 体积红线（`v0.13.0` 实测 `~452.7 KB`（`452,713 B`）raw / `~206.6 KB`（`206,550 B`，`~201.7 KiB`）`gzip -9`）。
+  - **纯 Rust 跨宿主逐字节同构与精简 10 导出微核**：`fs01-math` 与 `fs01-physics` 全目标统一采用纯 Rust `libm` + `ryu`（零 `js-sys` 与 FMA 收缩差异），确保 Native CLI、Node WASM、无头 Chrome 直接 WASM 与 Tauri v2 桌面端（Windows / Linux）产出的 12/12 规范 `FS02` `EpisodeBundleV2` 二进制流 **`SHA-256` 逐字节全等**；`fs01-wasm` 裁除全部 6 项扫参导出与退役 `run_preset_comparison` 并锁定 10 项微核/离线测试导出，严守 `144+30`（`174 × f64`）渲染帧、`84 × f64` 100 Hz 遥测与 `fs01_wasm_bg.wasm <= 512 KiB` gzip 体积红线（`v0.13.0` 实测 `~444.0 KB`（`444,046 B`）raw / `~202.3 KB`（`202,348 B`，`~197.6 KiB`）`gzip -9`）。
 
 - **全天球精密坐标网格实验台与 WebGPU/TSL 单源渲染引擎（`packages/renderer`、`packages/asset-pipeline`）**：
   - 彻底移除不透明厚重混凝土地台，升级为 TSL 程序化**精密工程坐标方格基准面**（上半球承接柔和接触阴影，下半球 $y_{\text{eye}} < 0$ 完全通透零遮挡）+ **四轮薄型半透/线框激振靶盘**；全面解锁全天球极角 $\phi \in [0.002, \pi - 0.002]$ 车底文丘里底板与扩散器仰视（`near = 0.025 m, far = 60 m` 防微距削穿）；
@@ -50,8 +50,8 @@
   - 平级 **双参调校热力图室（`CarpetSweepWorkspace`）** 完整映射 `SetupV1` 全部 **21 个数值调校轴**，支持 `16×16 / 24×24 / 32×32` 网格、Viridis/Turbo 热力图 + Marching Squares 等高线与点击格点原子 `sweepApply`。
 
 - **Tauri v2 桌面单宿主与双核零重叠分工（`apps/web/src/platform/desktop/`、`apps/desktop`）**：
-  - Tauri v2 原生 Rust 宿主（15 项生产 `APP_COMMANDS`，Windows NSIS + Linux `.deb`）独占多轨 Episode 求解、Rayon 多核二维参数扫掠（`0x01`/`0x02` 二进制帧流、`InvokeResponseBody::Raw` + `HostTaskRegistry` 按 `episodeEpoch` 协作取消与 `on_page_load` 会话复位）、多预设并行对比、原生系统文件对话框与原子写盘（`.fs01replay`/`.csv`/`.json`/`.parquet`）、最小 `1280×800` 桌面窗口配置及 Windows WebView2 进程崩溃自动恢复；默认正式生产包通过可选 Cargo feature `desktop-smoke` 与构建宏 `VITE_FS01_DESKTOP_SMOKE` 彻底剥离内部烟雾后门（零 `fs01_finish_smoke` 符号残留）；
-  - 精简 11 导出 `fs01-wasm` 在桌面生产期负责亚毫秒级同步可行域评估（`evaluate_feasibility_and_slices`）、输入哈希（`compute_input_hash`）与内置自检（`run_self_tests`），并在 Node Vitest 与无头 Chrome 回归测试中提供进程内求解；无头 Chrome 扫参验证经 `fs01-parity-cli run-sweep-frames` + `tools/lib/dev-sweep-bridge.mjs` 直接流式消费原生 Rayon `0x01`/`0x02` 二进制帧；全前端零业务 Web Worker、零 `SharedArrayBuffer`、零 COOP/COEP 跨源隔离头（`tauri.conf.json` CSP 显式保留 `worker-src 'self' blob:; child-src 'self' blob:` 专供 Three.js `KTX2Loader` 转码 14 张 `.ktx2` 纹理）。
+  - Tauri v2 原生 Rust 宿主（14 项生产 `APP_COMMANDS`，Windows NSIS + Linux `.deb`）独占多轨 Episode 求解（含跨调校预设多轨对比）、Rayon 多核二维参数扫掠（单源 `0x01`/`0x02` 二进制帧流、`InvokeResponseBody::Raw` + `HostTaskRegistry` 协作取消与 `on_page_load` 会话复位）、`spawn_blocking` 原生 30 项物理自检（`fs01_run_self_tests`，零 WebView 主线程阻塞）、原生系统文件对话框与原子写盘（`.fs01replay`/`.csv`/`.json`/`.parquet`）、最小 `1280×800` 桌面窗口配置及含 `AttachingHandlers` / `ShuttingDown` 显式状态机的 Windows WebView2 进程崩溃自动恢复；默认正式生产包通过可选 Cargo feature `desktop-smoke`、`VITE_FS01_DESKTOP_SMOKE` 与 `build:desktop` 彻底剥离烟雾与开发扫参端点（零 `fs01_finish_smoke` / `__FS01_DEV_SWEEP_ENDPOINT__` 残留）；
+  - 精简 10 导出 `fs01-wasm` 在桌面生产期仅负责同步可行域评估（`evaluate_feasibility_and_slices`）与输入哈希（`compute_input_hash`），并在本地开发预览、Node Vitest 与无头 Chrome 回归测试中提供 8 ms 时间片让出式进程内求解与自检（`run_self_tests`）；本地 `vite dev` / `vite preview` 与无头 Chrome 扫参验证按需经 `fs01-parity-cli run-sweep-frames` + `tools/lib/dev-sweep-bridge.mjs` 流式消费同源回环原生 Rayon `0x01`/`0x02` 二进制帧（`nativeParquetExport` 独立门控仅在真 Tauri 桌面宿主开放）；全前端零业务 Web Worker、零 `SharedArrayBuffer`、零 COOP/COEP 跨源隔离头（`tauri.conf.json` CSP 显式保留 `worker-src 'self' blob:; child-src 'self' blob:` 专供 Three.js `KTX2Loader` 转码 14 张 `.ktx2` 纹理）。
 
 ![v0.13.0 桌面工作站、固定目标过程播控栏与图形画质弹窗](docs/assets/15-nextgen-workbench.png)
 
@@ -78,7 +78,7 @@
 # 1. 安装工作区依赖
 pnpm install --frozen-lockfile
 
-# 2. 编译 Rust → 精简 11 导出 WASM 微核（含 512 KiB 体积守卫与 Node 冒烟）
+# 2. 编译 Rust → 精简 10 导出 WASM 微核（含 512 KiB 体积守卫与 Node 冒烟）
 bash crates/fs01-wasm/build.sh
 
 # 3. 构建全部前端包与静态前端产物（apps/web/dist，供 Tauri frontendDist 与无头回归使用）
@@ -103,15 +103,13 @@ cd apps/desktop && cargo tauri build
 # 文档链接、版本一致性与工具链护栏
 npm run ci:docs
 
-# Rust 工作区 Clippy (-D warnings) 与单元测试
+# Rust 工作区与桌面端双特性（默认 + desktop-smoke）Clippy (-D warnings) 及单元测试
 npm run ci:rust
-cargo clippy --manifest-path apps/desktop/src-tauri/Cargo.toml --all-targets --locked -- -D warnings
-cargo test --manifest-path apps/desktop/src-tauri/Cargo.toml --locked
 
 # Rust 物理核新三层校准基线：L1（20 项 Wolfram 真值卷与守恒律）+ L2（33 项渐近自洽与因果单调性）+ L3（golden/canonical-v1 12 组 FS02 SHA-256 规范锁）+ verify-sweep
 npm run ci:parity
 
-# WASM 确定性单包构建、11 项精简导出核验、512 KiB 体积守卫与 Node WASM ↔ Native FS02 SHA-256 逐字节全等冒烟
+# WASM 确定性单包构建、10 项精简导出核验、512 KiB 体积守卫与 Node WASM ↔ Native FS02 SHA-256 逐字节全等冒烟
 npm run ci:wasm
 
 # R2：离线资产管线单测、几何/体积/显存校验与双进程 17/17 基线 SHA-256 硬确定性复建

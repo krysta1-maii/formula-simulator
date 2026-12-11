@@ -1,6 +1,6 @@
 import type { IncomingMessage, ServerResponse } from 'node:http';
 import { createRequire } from 'node:module';
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { cp, mkdir, readFile } from 'node:fs/promises';
 import { dirname, extname, join, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -14,6 +14,9 @@ import {
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../..');
 const R2_ASSETS_DIR = resolve(REPO_ROOT, 'packages/asset-pipeline/assets');
+const ROOT_APP_VERSION = String(
+  (JSON.parse(readFileSync(resolve(REPO_ROOT, 'package.json'), 'utf8')) as { version: string }).version,
+);
 
 function resolveBasisTranscoderDir(): string {
   const require = createRequire(import.meta.url);
@@ -130,14 +133,15 @@ function fs01AssetsAndDevSweepPlugin(isTauriDesktopBuild: boolean): Plugin {
     transformIndexHtml: {
       order: 'pre',
       handler(html, ctx) {
+        const versionedHtml = html.replace(/%FS01_APP_VERSION%/g, ROOT_APP_VERSION);
         if (isTauriDesktopBuild || !ctx.server) {
-          return html;
+          return versionedHtml;
         }
         const bridge = ensureBridge();
         if (!existsSync(bridge.binPath)) {
-          return html;
+          return versionedHtml;
         }
-        return injectDevSweepScriptTag(html, bridge.buildInitScript());
+        return injectDevSweepScriptTag(versionedHtml, bridge.buildInitScript());
       },
     },
     configureServer(server) {

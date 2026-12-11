@@ -1,5 +1,6 @@
 import {
   FRAME_PAIR_WORD_COUNT,
+  FS01_APP_VERSION,
   PROTOCOL_ERROR_CODES,
   ProtocolException,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
@@ -250,7 +251,7 @@ export async function exportEpisodeReplayWasm(
         seed: validated.seed,
         format: 'fs01replay',
         compression: 'none',
-        appVersion: validated.appVersion ?? '0.13.0',
+        appVersion: validated.appVersion ?? FS01_APP_VERSION,
         createdAt: validated.createdAt ?? new Date().toISOString(),
       }),
     );

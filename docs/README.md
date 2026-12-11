@@ -10,7 +10,7 @@
 - **`docs/assets/`**：13 张 `1440×900`（含 1 张工程海报）官方高清预览图，由 `npm run docs:capture` 自动采集
 - **`docs/archive/`**：只读历史归档（`v0.8.0/` 次世代重构过程档案与 `0.2.0`–`0.7.0` 单文件时代档案；旧单文件源码封存于 Git 标签 `archive/v0.8.0-legacy`）
 
-> **当前主线基线（`v0.13.0`）**：承接 `v0.12.4` F1 级轮胎抓地力校准与 Windows WebView2 进程崩溃自愈，完成 Tauri 桌面单宿主双核收敛（Windows NSIS 正式交付 + Linux `.deb` / `xvfb-run` 自动化桌面冒烟底座；移除 PWA、业务 Web Worker 池、`SharedArrayBuffer`、COOP/COEP 与 macOS `.dmg` 目标；原生 Rust 15 项生产 `APP_COMMANDS` 独占重算，`fs01-wasm` 精简为 11 项微核/离线测试导出；焊死永久 `Lock 9` 防回潮架构锁）；持续通过基于 Wolfram Engine 离线裁判的 **L1（20 项）/ L2（33 项）/ L3（`golden/canonical-v1` 12/12 `FS02` 跨宿主纯 Rust `SHA-256` 逐字节全等与 27 项协议负例核验，`blessed_version = 0.13.0`）新三层物理校准基线** 与 **30/30** 内置物理自检全通（精简 11 导出 WASM 体积 `~206.6 KB`（`206,550 B`，`~201.7 KiB`）`<= 512 KiB` gzip）。
+> **当前主线基线（`v0.13.0`）**：承接 `v0.12.4` F1 级轮胎抓地力校准与 Windows WebView2 进程崩溃自愈，完成 Tauri 桌面单宿主双核收敛（Windows NSIS 正式交付 + Linux `.deb` / `xvfb-run` 自动化桌面冒烟底座；移除 PWA、业务 Web Worker 池、`SharedArrayBuffer`、COOP/COEP、`preset-compare` 死子系统与 macOS `.dmg` 目标；原生 Rust 14 项生产 `APP_COMMANDS` 独占重算与后台物理自检，`fs01-wasm` 精简为 10 项微核/离线测试导出；焊死永久 `Lock 6`–`Lock 9` 防回潮架构锁）；持续通过基于 Wolfram Engine 离线裁判的 **L1（20 项）/ L2（33 项）/ L3（`golden/canonical-v1` 12/12 `FS02` 跨宿主纯 Rust `SHA-256` 逐字节全等与 27 项协议负例核验，`blessed_version = 0.13.0`）新三层物理校准基线** 与 **30/30** 内置物理自检全通（精简 10 导出 WASM 体积 `~202.3 KB`（`202,348 B`，`~197.6 KiB`）`<= 512 KiB` gzip）。
 
 ---
 
@@ -22,7 +22,7 @@
 | [DESIGN](../DESIGN.md) | 总体物理与软件架构基线：§1–19 初版基线、§20 刚体与同轴扭杆动力学、§21 五层实验台裁决、§22 `v0.8.0` 次世代落地架构、§23 高阶扩展口冻结、§24 `v0.9.0` 桌面工作站、§25 `v0.10.0` 双状态机与播控、§26 `v0.10.1` 质量加固与 `v0.10.2` 渲染图层修复、§27 `v0.11.0` 三状态机正交化与第一性原理底座、§28 `v0.12.0` 新三层物理校准基线与三维 U 型因果传导、§29 `v0.12.1` 深度审阅 166 项缺陷全闭环与组合根解耦、§30 `v0.13.0` 桌面单宿主双核收敛与永久 `Lock 9` 交付记录（当前文档版本 `v0.13.0`） |
 | **[下一代跨语言施工契约 v5（含 `v6` 与 `FS02 v2` / `v0.11` 规范契约）](plan/contracts.v5-nextgen.md)** | **唯一权威跨语言契约（生效中）**。冻结 `PhysicsInputV1`、单源机构几何、`144+30` 实时帧、`84 × f64` 100 Hz 遥测、`FS02` `EpisodeBundleV2`、`FS01RPL6` 回放、可行域截面、镜头 14 锚点/播控契约、离线资产线与 Tauri 混合宿主规则 |
 | **[CI 流水线、本地门禁与发版校验手册](ci.md)** | GitHub Actions 工作流拓扑（并发控制、缓存策略与 4 个并行 Job）、根 `package.json` 全部 `ci:*` 脚本分层、文档/版本一致性守卫、Windows / Linux 桌面打包校验与 `Lock 1`–`Lock 9` 门禁映射 |
-| [`crates/fs01-wasm` 说明](../crates/fs01-wasm/README.md) | Rust→WASM 精简微核构建流程（`512 KiB` 体积守卫、`~206.6 KB` / `~201.7 KiB` gzip、Node 冒烟）与 11 项微核/离线测试规范导出接口（协议 v6、可行域截面、输入哈希、Episode 分片求解、`FS01RPL6` 回放、预设对比与自检；6 项扫参导出已移入禁止清单，双参扫掠全量收归原生 Rust Rayon） |
+| [`crates/fs01-wasm` 说明](../crates/fs01-wasm/README.md) | Rust→WASM 精简微核构建流程（`512 KiB` 体积守卫、`~202.3 KB` / `~197.6 KiB` gzip、Node 冒烟）与 10 项微核/离线测试规范导出接口（协议 v6、可行域截面、输入哈希、Episode 分片求解、`FS01RPL6` 回放与自检；6 项扫参导出与 `run_preset_comparison` 已移入 29 项禁止清单，双参扫掠全量收归原生 Rust Rayon） |
 | [`packages/asset-pipeline` 说明](../packages/asset-pipeline/README.md) | 离线资产烘焙（1 `.glb` + 14 `.ktx2` + 1 `studio-env.bin` + 1 `manifest.v1.json`，共 17 项受控产物）、`fs01-zlib.wasm` 跨 Node 主版本基线硬 `SHA-256` 确定性与校验入口 |
 
 ---

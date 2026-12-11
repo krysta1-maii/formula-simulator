@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDefaultPhysicsInputV1 } from '@fs01/protocol';
 import { exportEngineeringPoster, type PosterPalette } from '../src/domain/export/poster';
+import { APP_VERSION } from '../src/domain/persistence/defaults';
 import type { FileSink } from '../src/domain/ports/file-sink';
 
 interface MockCanvasState {
@@ -144,7 +145,7 @@ describe('Engineering poster export (v0.11.0 PhysicsInputV1)', () => {
     accelLatG: 0.4,
   };
 
-  it('releases composite canvas in finally, formats kg units, and stamps v0.13.0 header', async () => {
+  it('releases composite canvas in finally, formats kg units, and stamps APP_VERSION header', async () => {
     const canvases = installMockCanvas();
     const input = createDefaultPhysicsInputV1();
     input.boundary.speedKph = 250;
@@ -168,7 +169,7 @@ describe('Engineering poster export (v0.11.0 PhysicsInputV1)', () => {
     expect(canvases[0]!.width).toBe(0);
     expect(canvases[0]!.height).toBe(0);
     expect(canvases[0]!.clipCalls).toBeGreaterThanOrEqual(1);
-    expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes('v0.13.0'))).toBe(true);
+    expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes(`v${APP_VERSION}`))).toBe(true);
     expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes('CRUISE'))).toBe(true);
     expect(canvases[0]!.fillTextCalls.some((c) => c.text.includes('TB F/R'))).toBe(true);
 

@@ -5,7 +5,9 @@
 | **基线提交** | `main @ b74e464`（`v0.12.4` + Windows WebView2 进程崩溃自愈与桌面内联样式 CSP 修复） |
 | **目标架构** | **Tauri 桌面单宿主 + 双核零重叠分工**：原生 Rust（`src-tauri` + Rayon）独占重度计算与系统能力；精简版 `fs01-wasm`（11 导出）仅承担亚毫秒级同步热路径与 Node/无头 Chrome 进程内离线物理测试引擎；彻底移除 PWA 离线分发层、Web Worker 线程池、`SharedArrayBuffer` 三重缓冲与跨源隔离协议层 |
 | **目标平台矩阵** | **Windows NSIS（`-setup.exe`）正式交付 + Linux `.deb`（`xvfb-run` 自动化桌面冒烟底座）**；移除 `macos-latest` `.dmg` 构建与全部纯浏览器 PWA 发布门禁 |
-| **红线不变量** | 1. 严守 `6 + 4 = 10` 自由度、`PhysicsInputV1`、`144 + 30 = 174 × f64` 渲染帧、`84 × f64` `100 Hz` 遥测、`FS02` `EpisodeBundleV2`、`FS01RPL6`、`30` 项内置自检与 L1/L2/L3 物理真值锁（全程不改动 `crates/fs01-physics` 与 `crates/fs01-math` 物理公式，无需重签 `bless-l3-canonical`）；<br>2. 保留 [tauri.conf.json](../../apps/desktop/src-tauri/tauri.conf.json) 中 `worker-src 'self' blob:; child-src 'self' blob:` CSP 策略，供 [assets.ts](../../packages/renderer/src/assets.ts) 内 Three.js `KTX2Loader` 的 `basis_transcoder.wasm` Blob Worker 转码 20 张 `.ktx2` 贴图；<br>3. 代码、脚本、样式、HTML、Wolfram、Shell 与 YAML **100% 零新增注释**；<br>4. 严禁在全局或工作区创建 `AGENTS.md`、`GEMINI.md` 或任何 `trigger: always_on` 规则文件。 |
+| **红线不变量** | 1. 严守 `6 + 4 = 10` 自由度、`PhysicsInputV1`、`144 + 30 = 174 × f64` 渲染帧、`84 × f64` `100 Hz` 遥测、`FS02` `EpisodeBundleV2`、`FS01RPL6`、`30` 项内置自检与 L1/L2/L3 物理真值锁（全程不改动 `crates/fs01-physics` 与 `crates/fs01-math` 物理公式，无需重签 `bless-l3-canonical`）；<br>2. 保留 [tauri.conf.json](../../apps/desktop/src-tauri/tauri.conf.json) 中 `worker-src 'self' blob:; child-src 'self' blob:` CSP 策略，供 [assets.ts](../../packages/renderer/src/assets.ts) 内 Three.js `KTX2Loader` 的 `basis_transcoder.wasm` Blob Worker 转码 14 张 `.ktx2` 贴图；<br>3. 代码、脚本、样式、HTML、Wolfram、Shell 与 YAML **100% 零新增注释**；<br>4. 严禁在全局或工作区创建 `AGENTS.md`、`GEMINI.md` 或任何 `trigger: always_on` 规则文件。 |
+
+> **后续演进同步注记（`v0.13.0` 审计根治后现行口径）**：`PR-1`–`PR-5` 落定后，后续 `v0.13.0` 结构化治理进一步清退了三端零生产调用的 `FS01` v2 `preset-compare` 子系统（移除 `run_preset_comparison` 与 `fs01_{run,cancel}_preset_comparison`），并为 Tauri 桌面端新增 `spawn_blocking` 原生自检命令 `fs01_run_self_tests`；现行生产 `APP_COMMANDS` 收敛为 **14 项**，`fs01-wasm` 收敛为 **10 项导出**（`29` 项禁止导出，产物约 `444 KB` raw / `202 KB` `gzip -9`）。下文 `PR-1`–`PR-5` 章节保留当时施工快照供溯源。
 
 ---
 
@@ -141,7 +143,7 @@ flowchart LR
   - 探针：`pnpm --filter @fs01/web build && find apps/web/dist -type f | wc -l && du -sb apps/web/dist`。
   - 主干基线（`main @ b74e464` 实测）：`41` 个文件、`6,115,918 B`，构建尾阶段受 `emitDeterministicServiceWorker` 对全量产物读盘哈希约束。
   - 失败阈值：`apps/web/dist` 文件数 `> 37` 或总字节数 `>= 6,115,918 B`，或 `dist/` 下仍残留任何 `.webmanifest` / `sw.js` 文件即判失败。
-- [ ] **Operator Review Gate**：合入前由主理人确认 PWA 分发入口与 macOS `.dmg` 目标移除范围无误。
+- [x] **Operator Review Gate**：合入前由主理人确认 PWA 分发入口与 macOS `.dmg` 目标移除范围无误。
 
 ---
 
@@ -313,10 +315,10 @@ flowchart LR
 - [x] **Unit**：运行 `pnpm --filter @fs01/web test -- test/stage3-architecture-locks.test.ts && npm run ci:docs && npm run ci:rust && npm run ci:parity`，验证 `Lock 1..9`、L1 Wolfram 真值、L2 一致性、L3 黄金快照与原生扫参校验全部通过。
 - **Live**：
   - [x] 在 Linux/WSL2 本机运行全周期唯一一次全量 `npm run ci`（涵盖 `ci:docs`、`ci:rust`、`ci:parity`、`ci:wasm`、`ci:r2`、`ci:r3:unit`、`ci:browser` 及 `ci:r5:desktop` 的生产无后门 `.deb` 符号核验 + `desktop-smoke` `xvfb-run` 10 轮真实 Tauri 桌面冷启与 E2E 交互）；
-  - [ ] 执行 Windows 交叉编译或 GitHub Actions `desktop-matrix (windows-latest / nsis)` 构建 `fs01-desktop` Windows 安装包，验证 `node tools/verify-desktop-bundle.mjs --platform windows --bundle-dir nsis --ext -setup.exe` 通过且 Windows 真机冷启动首屏像素非纯 `#111214`、WebView2 进程杀除后 ~1.7 秒内自动恢复。
+  - [ ] [外部延期：Windows 物理真机人工交互验收，云端 CI 已由 `windows-latest` `desktop-smoke` 自动化覆盖] 执行 Windows 交叉编译或 GitHub Actions `desktop-matrix (windows-latest / nsis)` 构建 `fs01-desktop` Windows 安装包，验证 `node tools/verify-desktop-bundle.mjs --platform windows --bundle-dir nsis --ext -setup.exe` 通过且 Windows 真机冷启动首屏像素非纯 `#111214`、WebView2 进程杀除后 ~1.7 秒内自动恢复。
 - [x] **Perf**：
   - 指标：Linux `.deb` 与 Windows `-setup.exe` 单架构安装包体积（`R5-G02`），以及真实 Tauri 桌面进程 10 轮冷启动 `spawnToShellReadyMs` / `spawnToAppReadyMs` 的 `p95` 耗时（`tools/verify-r5-desktop.mjs` 输出 `target/.tmp-review/r5-desktop-verify-report.json`）。
   - 探针：`npm run ci:r5:desktop`（10 轮冷启统计）与 `node tools/verify-desktop-bundle.mjs`。
   - 主干基线与门禁红线：`DEB_SIZE_LIMIT_BYTES <= 80,000,000 B`（80 MB），生产二进制 `fs01_finish_smoke` / `FS01_TEST_ALLOW_DIRECT_IO` 符号出现次数为 `0`；硬件 GPU 宿主下 10 轮冷启 `spawnToShellReadyMs p95 <= 450 ms`、`spawnToAppReadyMs p95 <= 950 ms`。
   - 失败阈值：任一安装包 `> 80,000,000 B`、生产包残留测试后门符号、或 10 轮冷启动 `p95` 超出阈值即判失败。
-- [ ] **Operator Review Gate**：主理人审阅最终架构文档、双端安装包体积与 Windows 真机启动恢复表现后，签发合入。
+- [ ] [外部延期：待 Windows 物理真机人工交互复核后由主理人终审签发] **Operator Review Gate**：主理人审阅最终架构文档、双端安装包体积与 Windows 真机启动恢复表现后，签发合入。

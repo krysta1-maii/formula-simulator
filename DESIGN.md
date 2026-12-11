@@ -782,6 +782,8 @@ npm run docs:capture
 
 ## 22. `v0.8.0` 次世代落地架构（方案 B：`R0–R5` 全量收口）
 
+> **历史版本说明（已被后续版本取代）**：本节忠实保留 `v0.8.0` 阶段的历史落地记录，仅供演进溯源；其中 `PhysicsWorker` / `SharedArrayBuffer` / COOP-COEP 双模传输、PWA `sw.js` 离线缓存、20 张 `.ktx2`（23 项）旧资产计数、`["deb", "nsis", "dmg"]` 三端打包及 `golden/v0.8.0` 对拍体系，已分别在 `v0.11.0`–`v0.13.0`（见 §27–§30）被三状态机正交架构、17 项受控资产（14 张 `.ktx2`）、Wolfram L1/L2/L3 新三层校准基线及 Tauri Windows/Linux 桌面单宿主双核架构正式取代。
+
 为突破早期单文件 `index.html`（`1.99 MiB`）在首屏阻塞、CSS 合成风暴、r149 前向渲染上限与单核批量扫掠上的结构性天花板，项目在不改变版本号（仍为 `v0.8.0`）且保证物理数值相对 `golden/v0.8.0` **零分歧**的前提下，完成了方案 B 全栈重构（`R0`～`R5`）。全部跨语言布局、协议与定量门禁由 [`docs/plan/contracts.v5-nextgen.md`](docs/plan/contracts.v5-nextgen.md)（现行 `v5.4`）冻结。
 
 ### 22.1 计算核心与零序列化跨语言协议（`crates/*` + `packages/protocol`）
@@ -819,6 +821,8 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 ---
 
 ## 23. `0.9.0+`（原 P4）扩展口冻结规范与向后兼容边界
+
+> **历史版本说明（已被后续版本取代）**：本节为 `v0.8.0` 收口时面向 `0.9.0+` 拟定的早期扩展口草案；其中基于 `RigConfigV3`、72 列遥测环形缓冲 `TelemetrySampleRing`、`PhysicsBackend` Worker 接口与 `golden/v0.8.0` 的兼容约束，已在 `v0.9.0`–`v0.13.0`（见 §24–§30）演进为 `PhysicsInputV1`（`STORAGE_SCHEMA_VERSION = 4`）、84 列扁平 `FS02` `EpisodeBundleV2`、单源三维 U 型虚功传导与 Tauri 桌面单宿主架构。
 
 本轮 `v0.8.0` 次世代架构重构正式收口后，后续演进进入 **`0.9.0+`（承接原 P4 高阶物理与专业工具链选装）**。为防止后续迭代破坏已冻结的 `v5.4` 跨语言二进制契约与 `golden/v0.8.0` 回归基线，现正式冻结四大扩展口及其向后兼容边界：
 
@@ -1075,7 +1079,7 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 
 ---
 
-## 30. v0.13.0 桌面单宿主双核收敛（精简 11 导出 WASM、移除 PWA / Web Worker 池 / SAB 与 macOS 目标）
+## 30. v0.13.0 桌面单宿主双核收敛（精简 10 导出 WASM、移除 PWA / Web Worker 池 / SAB 与 macOS 目标）
 
 围绕 [`docs/plan/tauri-slim-wasm-execution-plan.md`](docs/plan/tauri-slim-wasm-execution-plan.md)，`v0.13.0` 基于 `v0.12.4`（F1 级轮胎抓地力校准）与 `b74e464`（Windows WebView2 进程崩溃自愈与桌面内联样式 CSP 修复），在不触碰 `crates/fs01-physics` 与 `crates/fs01-math` 物理方程、不改变 `6 + 4 = 10` 自由度、`PhysicsInputV1`、`144 + 30 = 174 × f64` 渲染帧、`84 × f64` 100 Hz 遥测、`FS02` `EpisodeBundleV2`、`FS01RPL6` 与 30 项内置自检的前提下，分 5 个顺序 PR（`PR-1`–`PR-5`）完成运行时与交付矩阵收敛，消除桌面端与 Web/PWA 之间的双轨冗余：
 
@@ -1086,24 +1090,23 @@ Tauri v2 桌面端以独立 Cargo workspace（`apps/desktop/src-tauri/`，根 `C
 
 ### 30.2 互不重叠的双核边界与无头原生 Rayon 扫参桥接（`PR-2` `0dfe55b`、`PR-3` `965d0b8`）
 
-- **Tauri 原生 Rust 宿主（`apps/desktop/src-tauri` + Rayon，15 项生产 `APP_COMMANDS`）**：独占多轨 Episode 求解（`fs01_solve_episode_bundle` / `fs01_cancel_episode_bundle`）、Rayon 多核二维参数扫掠（`fs01_sweep_start` / `fs01_sweep_cancel` / `fs01_sweep_release` / `fs01_sweep_export_parquet`）、多预设并行对比（`fs01_run_preset_comparison` / `fs01_cancel_preset_comparison`）、`.fs01replay` 编解码与本地文件对话框，以及 `webview_recovery.rs` 的 Windows WebView2 进程崩溃恢复。删除原生端重复命令 `fs01_evaluate_feasibility_and_slices`，生产 `APP_COMMANDS` 由 16 项精简为 15 项。
-- **精简 11 导出 `fs01-wasm`（`452,713 B` raw / `206,550 B` `gzip -9`，约 `206.6 KB` / `201.7 KiB <= 512 KiB`）**：彻底删除 `crates/fs01-wasm/src/sweep.rs` 及 6 项扫参导出（`run_sweep`、`sweep_template`、`prepare_sweep_grid`、`run_sweep_cell_into`、`dispose_sweep_grid`、`cancel_sweep`），并将其全部移入 [`crates/fs01-wasm/verify-exports.mjs`](crates/fs01-wasm/verify-exports.mjs) `forbidden` 黑名单。桌面生产期仅由 WASM 承担亚毫秒级同步热路径（`evaluate_feasibility_and_slices`、`compute_input_hash`、`run_self_tests`），免去跨进程 IPC 往返；Node Vitest 与无头 Chrome 回归/手稿烘焙工具则复用这 11 项导出完成进程内单线程物理求解与回放编解码。
+- **Tauri 原生 Rust 宿主（`apps/desktop/src-tauri` + Rayon，14 项生产 `APP_COMMANDS`）**：独占多轨 Episode 求解（`fs01_solve_episode_bundle` / `fs01_cancel_episode_bundle`，同时承载跨调校预设多轨对比）、Rayon 多核二维参数扫掠（`fs01_sweep_start` / `fs01_sweep_cancel` / `fs01_sweep_release` / `fs01_sweep_export_parquet`，二进制帧编码下沉至 `crates/fs01-physics/src/sweep.rs` 单源实现）、`spawn_blocking` 原生 30 项物理自检（`fs01_run_self_tests`，消除桌面端点击 `#btnSelfTest` 的 WebView 主线程阻塞）、`.fs01replay` 编解码与本地文件对话框，以及 `webview_recovery.rs` 含 `AttachingHandlers` / `ShuttingDown` 显式阶段的 Windows WebView2 进程崩溃恢复。删除原生端重复命令 `fs01_evaluate_feasibility_and_slices` 与零调用的 `FS01` v2 `preset-compare` 命令（`fs01_run_preset_comparison` / `fs01_cancel_preset_comparison`），生产 `APP_COMMANDS` 收敛为 14 项。
+- **精简 10 导出 `fs01-wasm`（`444,046 B` raw / `202,348 B` `gzip -9`，约 `202.3 KB` / `197.6 KiB <= 512 KiB`）**：彻底删除 `crates/fs01-wasm/src/sweep.rs` 6 项扫参导出与零调用的 `run_preset_comparison`，并将其全部移入 [`crates/fs01-wasm/verify-exports.mjs`](crates/fs01-wasm/verify-exports.mjs) `forbidden` 黑名单（共 29 项禁止导出）。Tauri 桌面生产期仅由 WASM 承担同步热路径（`evaluate_feasibility_and_slices`、`compute_input_hash`，免去跨进程 IPC 往返，而 `#btnSelfTest` 走原生 `fs01_run_self_tests`）；Vite 开发/预览、Node Vitest 与无头 Chrome 回归/手稿烘焙工具则复用这 10 项导出完成进程内 8 ms 时间片让出式单线程物理求解、30 项物理自检（`run_self_tests`）与回放编解码。
 - **无头 Chrome 原生 Rayon 二进制扫参流与单轨 `SweepController`**：删除 `SweepWorkerPool` 与 Worker 池适配器，`SweepController` 收敛为纯 `NativeSweepRunner` 单路径；无头 Chrome 扫参验证（`tools/verify-r4-sweep.mjs` 与 `tools/capture-docs-nextgen.mjs`）通过 `fs01-parity-cli run-sweep-frames` 与 [`tools/lib/dev-sweep-bridge.mjs`](tools/lib/dev-sweep-bridge.mjs) 挂载 HTTP 流式端点，直接输出与 Tauri `sweep_host.rs` 同构的 `0x01`（格点批次）/ `0x02`（终态结果）二进制帧，使浏览器端门禁零长任务执行并覆盖真实生产二进制解码链路。
 
 ### 30.3 零业务 Web Worker、零 `SharedArrayBuffer` / COOP-COEP 与 KTX2 CSP 护栏（`PR-4`，`b4c32c9`）
 
-- **移除自定义物理 Worker 链路与跨源隔离头**：整块删除 `apps/web/src/runtime/workers/physics.worker.ts`、`worker-client.ts`、`worker-runtime.ts`、`packages/protocol/src/{worker-client.ts,worker-lifecycle.ts,shared.ts}` 以及 `vite.config.ts` / `tools/lib/static-server.mjs` 的默认 COOP/COEP/CORP 跨源隔离头；`apps/web/dist/assets/` 不再生成 `*worker*` 分包，页面在 `window.crossOriginIsolated === false` 与 `workerObjects === 0` 下直接调用 11 导出 WASM 或 Tauri 原生宿主。
-- **保留 Three.js `KTX2Loader` Blob Worker CSP**：[`apps/desktop/src-tauri/tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) 的 `app.security.csp` 显式保留 `worker-src 'self' blob:; child-src 'self' blob:`，专供 [`packages/renderer/src/assets.ts`](packages/renderer/src/assets.ts) 内 Three.js `KTX2Loader` 启动 `basis_transcoder.wasm` Blob Worker 解码 14 张 `.ktx2` 纹理，避免桌面端纹理转码黑屏。
-- **重铸无 Worker WASM 浏览器门禁**：`ci:wasm:browser` 在标准无跨源隔离环境直接实例化 11 导出 `fs01_wasm_bg.wasm`，校验 `workerObjects === 0`、`headers.isolated === false`、12/12 `golden/canonical-v1` `FS02` `SHA-256` 跨宿主逐字节全等、畸形回放拦截及多轮调用堆内存稳定性；`ci:browser` 收敛为 6 项 Chrome CDP 门禁。
+- **移除自定义物理 Worker 链路与跨源隔离头**：整块删除 `apps/web/src/runtime/workers/physics.worker.ts`、`worker-client.ts`、`worker-runtime.ts`、`packages/protocol/src/{worker-client.ts,worker-lifecycle.ts,shared.ts,frame-view.ts,frame-io.ts}` 以及 `vite.config.ts` / `tools/lib/static-server.mjs` / `tools/bake-sketch-plates/bake.mjs` 的 COOP/COEP/CORP 跨源隔离配置与 `.webmanifest`；`apps/web/dist/assets/` 不再生成 `*worker*` 分包，页面在 `window.crossOriginIsolated === false` 与 `workerObjects === 0` 下直接调用 10 导出 WASM 或 Tauri 原生宿主。
+- **保留 Three.js `KTX2Loader` Blob Worker CSP**：[`apps/desktop/src-tauri/tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) 的 `app.security.csp` 显式保留 `worker-src 'self' blob:; child-src 'self' blob:` 且 `dangerousDisableAssetCspModification` 锁定包含 `"style-src"`，专供 [`packages/renderer/src/assets.ts`](packages/renderer/src/assets.ts) 内 Three.js `KTX2Loader` 启动 `basis_transcoder.wasm` Blob Worker（上限 `<= 4`）解码 14 张 `.ktx2` 纹理，避免桌面端纹理转码黑屏与 SolidJS 动态内联样式被 CSP 拦截。
+- **重铸无 Worker WASM 浏览器门禁与交互期长任务门禁**：`ci:wasm:browser` 在标准无跨源隔离环境直接实例化 10 导出 `fs01_wasm_bg.wasm`，校验 `workerObjects === 0`、`headers.isolated === false`、12/12 `golden/canonical-v1` `FS02` `SHA-256` 跨宿主逐字节全等、畸形回放拦截以及基于 `wasm.memory.buffer.byteLength` 的 40 轮动态求解/中途取消/`FS01RPL6` 往返线性内存零页增长；`verify-r4-{workbench,oscilloscope,sweep}.mjs` 全面禁用 `clearLongTasks()` 并分段硬校验交互期主线程长任务预算。
 
-### 30.4 永久 `Lock 9` 防回潮架构锁与 `v0.13.0` 收口（`PR-5`）
+### 30.4 永久 `Lock 6`–`Lock 9` 防回潮架构锁与 `v0.13.0` 收口（`PR-5` & 结构化根治）
 
-- **永久 `Lock 9`（单宿主双核边界防回潮锁）**：落于 [`apps/web/test/stage3-architecture-locks.test.ts`](apps/web/test/stage3-architecture-locks.test.ts)（不创建 `AGENTS.md`、`GEMINI.md` 或任何 `always_on` 规则），由静态扫描与反例单测共同强制以下四项红线：
-  1. 扫描 `apps/web/src/**`、`packages/{protocol,oscilloscope,renderer}/src/**`：禁止 `new Worker(`（仅豁免 [`packages/renderer/src/assets.ts`](packages/renderer/src/assets.ts) 的 `KTX2Loader`）、禁止 `SharedArrayBuffer`、禁止 `navigator.serviceWorker`（仅豁免 [`apps/web/src/platform/desktop/smoke-driver.ts`](apps/web/src/platform/desktop/smoke-driver.ts) 只读 `getRegistrations()`，全仓禁止 `navigator.serviceWorker.register`）；
-  2. 断言已删除的历史路径（`apps/web/public/sw.js`、`apps/web/public/manifest.webmanifest`、`apps/web/src/platform/pwa`、`crates/fs01-wasm/src/sweep.rs`、`apps/web/src/runtime/workers/physics.worker.ts`、`apps/web/src/runtime/sweep-worker-pool.ts`、`packages/protocol/src/shared.ts`）持续不存在；
-  3. 校验 [`crates/fs01-wasm/verify-exports.mjs`](crates/fs01-wasm/verify-exports.mjs) 的 `required` 严格锁定 11 项微核导出、6 项扫参导出全部位于 `forbidden`；
-  4. 校验 [`apps/desktop/src-tauri/tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) 的 `bundle.targets` 严格等于 `["deb", "nsis"]` 且 `app.security.csp` 保留 `worker-src 'self' blob:`。
-- **`v0.13.0` 版本跃迁与全量终验**：全仓清单、双向 `--locked` `Cargo.lock` 与源码版本锚点升至 **`0.13.0`**；经 `bless-l3-canonical` 为次版本跃迁重签 `golden/canonical-v1` 元数据（`blessedVersion = "0.13.0"`，12 组规范 `FS02` 周期 `SHA-256` 逐字节不变）；同步更新核心文档与 13 张官方预览图并完成全量门禁终验。
+- **永久防回潮架构锁**：落于 [`apps/web/test/stage3-architecture-locks.test.ts`](apps/web/test/stage3-architecture-locks.test.ts)（不创建 `AGENTS.md`、`GEMINI.md` 或任何 `always_on` 规则），由 AST / 可达图扫描与历史反例单测共同强制：
+  1. **五层边界与可达 IPC 锁（`Lock 6`）**：禁止 `platform -> runtime` 越层导入（仅由 `app/` 组合根桥接），并从 [`apps/web/src/main.tsx`](apps/web/src/main.tsx) 构建传递可达模块图核验 14 项生产 `APP_COMMANDS` 零死命令；
+  2. **AST 单宿主边界锁（`Lock 9`）**：对 `apps/web/{src,index.html,vite.config.ts}`、`packages/{protocol,oscilloscope,renderer}/src/**` 与 `tools/**` 执行 AST 扫描，零源码豁免拦截 `new Worker` / `new SharedWorker`、`?worker` / `?sharedworker` 导入、`SharedArrayBuffer`、COOP/COEP 响应头、`.webmanifest` 与 `navigator.serviceWorker.register`；
+  3. **单一导出源与打包锁（`Lock 9`）**：直接消费 [`crates/fs01-wasm/verify-exports.mjs`](crates/fs01-wasm/verify-exports.mjs) 锁定 10 项微核导出与 29 项禁止清单，断言已退役路径不存在，并锁死 [`apps/desktop/src-tauri/tauri.conf.json`](apps/desktop/src-tauri/tauri.conf.json) 的 `bundle.targets = ["deb", "nsis"]`、`worker-src 'self' blob:` 与 `dangerousDisableAssetCspModification: ["style-src"]`。
+- **单一版本真值源与全量终验**：前端版本号通过 `packages/protocol/src/version.ts`（`FS01_APP_VERSION`）与 `apps/web/vite.config.ts` 统一从根 [`package.json`](package.json) 派生，消灭散落源码中的硬编码版本字面量；全仓清单、双向 `--locked` `Cargo.lock`、`golden/canonical-v1/manifest.json#blessedVersion` 与安装包文件名版本校验统一对齐 **`0.13.0`**（12 组规范 `FS02` 周期 `SHA-256` 逐字节不变）。
 
 
 

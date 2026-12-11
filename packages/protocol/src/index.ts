@@ -1,4 +1,5 @@
 export * from './prototype-guard';
+export * from './version';
 export * from './schema';
 export * from './excitation';
 export * from './feasibility';

@@ -1,4 +1,5 @@
 import {
+  FS01_APP_VERSION,
   ProtocolException,
   assertReplayWithinUncompressedLimit,
   compressDeterministicGzip,
@@ -75,7 +76,7 @@ export async function exportEpisodeReplayTauri(
         seed: validated.seed,
         format: 'fs01replay',
         compression: 'none',
-        appVersion: validated.appVersion ?? '0.13.0',
+        appVersion: validated.appVersion ?? FS01_APP_VERSION,
         createdAt: validated.createdAt ?? new Date().toISOString(),
       }),
     },

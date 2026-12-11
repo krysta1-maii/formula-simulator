@@ -1,5 +1,6 @@
 import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
 import { asSimTimeSec, type ReplayExportFormat } from '@fs01/protocol';
+import { APP_VERSION } from '../../domain/persistence/defaults';
 import {
   resolveStorePermissions,
   resolveStoreSourceMode,
@@ -168,7 +169,7 @@ export function TopInstrumentBar() {
       <div class="brand-block">
         <div class="brand-mark">F1</div>
         <span class="brand-title">FS-01</span>
-        <span class="brand-ver">v0.13.0</span>
+        <span class="brand-ver">v{APP_VERSION}</span>
       </div>
 
       <div

@@ -9,16 +9,16 @@
 ```bash
 bash crates/fs01-wasm/build.sh --native  # 仅运行原生 Rust 单元测试
 bash crates/fs01-wasm/build.sh --check   # 原生测试 + wasm32 cargo check
-bash crates/fs01-wasm/build.sh build     # wasm-release + 11 项导出静态核验 + wasm-opt -Oz + bundler/nodejs 绑定 + Node 冒烟 + 512 KiB 体积守卫
+bash crates/fs01-wasm/build.sh build     # wasm-release + 10 项导出静态核验 + wasm-opt -Oz + bundler/nodejs 绑定 + Node 冒烟 + 512 KiB 体积守卫
 ```
 
 - 也可直接通过根脚本运行：`npm run ci:wasm`（以及无头 Chrome 浏览器端验证 `npm run ci:wasm:browser`）。
 - 脚本依次查找 `WASM_BINDGEN_BIN`、`PATH` 与 `target/wasm-tools/bin/wasm-bindgen`（版本锁定为与 `Cargo.lock` 一致的 `0.2.130`）；`wasm-opt` 依次查找 `WASM_OPT_BIN`、`PATH`、`node_modules/.bin/wasm-opt` 与 `pnpm exec wasm-opt`。缺少 `wasm32-unknown-unknown` target、Node.js、`wasm-bindgen`、`wasm-opt` 或 `gzip` 时脚本立即失败。
-- 默认 bundler 包输出至 `crates/fs01-wasm/pkg`（可用 `FS01_WASM_OUT_DIR` / `FS01_WASM_BINDGEN_TARGET` 覆盖）；Node 冒烟绑定生成于 `target/fs01-wasm-node` 并自动执行 `node crates/fs01-wasm/smoke-node.cjs`（验证 `protocolVersion = 6`、可行域截面、`FS02 v2`、`FS01RPL6` 往返与畸形包拒绝、`30/30` 物理自检、`FS01 v2` 多预设对比及 L3 黄金 `FS02` / `FS01RPL6` 逐字节 `SHA-256` 对拍）。
-- `crates/fs01-wasm/verify-exports.mjs` 在 `raw` 与 `bound` 两阶段静态硬核验全部 **11 个精简微核/离线测试规范导出** 存在且 28 个已退役导出（22 项 `v0.10.x` 历史接口与 6 项 WASM 扫参接口 `run_sweep`、`sweep_template`、`prepare_sweep_grid`、`run_sweep_cell_into`、`dispose_sweep_grid`、`cancel_sweep`）零残留。
-- 构建末尾对 `fs01_wasm_bg.wasm` 执行确定性 `gzip -9 -cn` 体积检查并输出 `WASM_SIZE` JSON，超过桌面防呆上限 **`512 KiB`（`524,288 B`）** 时硬失败拦截（当前 `wasm-opt -Oz` 产物约 `453 KB` raw / `207 KB`（`~202 KiB`）`gzip -9`，占预算约 `39%`）。
+- 默认 bundler 包输出至 `crates/fs01-wasm/pkg`（可用 `FS01_WASM_OUT_DIR` / `FS01_WASM_BINDGEN_TARGET` 覆盖）；Node 冒烟绑定生成于 `target/fs01-wasm-node` 并自动执行 `node crates/fs01-wasm/smoke-node.cjs`（验证 `protocolVersion = 6`、可行域截面、`FS02 v2`、`FS01RPL6` 往返与畸形包拒绝、`30/30` 物理自检及 L3 黄金 `FS02` / `FS01RPL6` 逐字节 `SHA-256` 对拍）。
+- `crates/fs01-wasm/verify-exports.mjs` 在 `raw` 与 `bound` 两阶段静态硬核验全部 **10 个精简微核/离线测试规范导出** 存在且 29 个已退役导出（22 项 `v0.10.x` 历史接口、6 项 WASM 扫参接口 `run_sweep` / `sweep_template` / `prepare_sweep_grid` / `run_sweep_cell_into` / `dispose_sweep_grid` / `cancel_sweep` 以及已清退的 `run_preset_comparison`）零残留。
+- 构建末尾对 `fs01_wasm_bg.wasm` 执行确定性 `gzip -9 -cn` 体积检查并输出 `WASM_SIZE` JSON，超过桌面防呆上限 **`512 KiB`（`524,288 B`）** 时硬失败拦截（当前 `wasm-opt -Oz` 产物约 `444 KB` raw / `202 KB`（`~198 KiB`）`gzip -9`，占预算约 `38.6%`）。
 
-## 导出接口概览（`src/bindings.rs`，共 11 项）
+## 导出接口概览（`src/bindings.rs`，共 10 项）
 
 完整跨语言契约以 [`docs/plan/contracts.v5-nextgen.md`](../../docs/plan/contracts.v5-nextgen.md) 为准。
 
@@ -26,14 +26,13 @@ bash crates/fs01-wasm/build.sh build     # wasm-release + 11 项导出静态核�
   - `init()`：返回协议版本 **`6`**；
   - `evaluate_feasibility_and_slices(requestJson)`：执行 L3 原子约束超图校验与离散一维局部可行截面扫描，返回 `FeasibilityReportV1` JSON；
   - `compute_input_hash(inputJson, stepHz?, seed?)`：校验 `[0, 2^53 - 1]` 安全整数 `seed`，返回规范输入确定性 64 位小写 `SHA-256`。
-- **分片周期求解与跨调校预设对比（5 项）**：
-  - `create_episode_job(requestJson)`：按 `PhysicsInputV1` 与内生收敛时长 `T(u)` 创建可抢占周期求解作业并返回 `jobId`；
+- **分片周期求解（4 项）**：
+  - `create_episode_job(requestJson)`：按 `PhysicsInputV1` 与内生收敛时长 `T(u)` 创建可抢占多轨周期求解作业并返回 `jobId`；
   - `step_episode_job(jobId, chunkSamples, outFrames?, outTelemetry?)`：按 `174 × f64` 渲染帧与 `84 × f64` 遥测步长步进输出增量切片（视图不足时返回非致命 `E_BAD_MESSAGE`）；
   - `finish_episode_job(jobId)`：收尾作业并返回 8 字节对齐 **`FS02` `EpisodeBundleV2`** 二进制容器（携带单源 `TrackGeometrySnapshot`、`terminationKind` 与 `settlingTimeS`）；
-  - `cancel_episode_job(jobId)`：取消并释放周期作业句柄；
-  - `run_preset_comparison(requestJson)`：执行跨调校预设批量对比并返回 **`FS01` v2**（`84 × f64` 步长）二进制容器。
+  - `cancel_episode_job(jobId)`：取消并释放周期作业句柄。
 - **回放编解码与内置物理自检（3 项）**：
-  - `export_episode_replay(requestJson)`：导出未压缩 **`FS01RPL6`**（`formatMajor = 2`、`formatMinor = 0`、`fs01.contracts.v0.11`）二进制容器，由宿主按需封装外层 RFC 1952 `gzip`；
+  - `export_episode_replay(requestJson)`：复用 `fs01-physics::episode` 单源请求解析器导出未压缩 **`FS01RPL6`**（`formatMajor = 2`、`formatMinor = 0`、`fs01.contracts.v0.11`）二进制容器，由宿主按需封装外层 RFC 1952 `gzip`；
   - `decode_replay_to_episode_bundle(bytes, episodeEpoch, fileName?)`：将 `FS01RPL6`（支持最高 `6,001` 帧完整周期）一次性解码校验为只读 **`FS02` `EpisodeBundleV2`**，校验边界与有限性并在畸形 `meta_len` / 截断 / `NaN`/`Inf` 载荷时返回非致命 `E_REPLAY_INCOMPATIBLE`（零 WASM Trap）；
-  - `run_self_tests(inputJson, stepHz?, seed?)`：执行全部 **30 项** 内置静态与动态物理自检并返回 `SelfTestReport` JSON。
+  - `run_self_tests(inputJson, stepHz?, seed?)`：执行全部 **30 项** 内置静态与动态物理自检并返回 `SelfTestReport` JSON（供单核 Web / Node / 无头 Chrome 验证调用；Tauri 桌面生产端由 `spawn_blocking` 原生命令 `fs01_run_self_tests` 卸载执行以避免 WebView 主线程阻塞）。
 - **参数扫掠（Setup Carpet Plot）说明**：双参数调校扫掠已全量收归原生 Rust Rayon 并行引擎（由桌面端原生桥接及离线 CLI 直接调用 `crates/fs01-physics` 执行），`fs01-wasm` 不再编译或导出任何扫参接口（原 6 项 WASM 扫参导出已移入 `verify-exports.mjs` 禁止清单）。

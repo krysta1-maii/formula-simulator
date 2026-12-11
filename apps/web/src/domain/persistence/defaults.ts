@@ -7,6 +7,7 @@ import {
   DEFAULT_SETUP_V1,
   DEFAULT_VEHICLE_SPEC_V1,
   F1_2026_DEFAULT_MECHANISM,
+  FS01_APP_VERSION,
   LOAD_UNITS,
   PLAYBACK_RATES,
   QUALITY_PRESETS,
@@ -41,7 +42,7 @@ import {
   type VehicleNumericKey,
 } from '../machines/envelope';
 
-export const APP_VERSION = '0.13.0' as const;
+export const APP_VERSION = FS01_APP_VERSION;
 export const STORAGE_SCHEMA_VERSION = 4 as const;
 
 export const STORAGE_KEYS = Object.freeze({

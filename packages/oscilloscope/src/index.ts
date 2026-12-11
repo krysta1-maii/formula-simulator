@@ -1,4 +1,6 @@
-export const OSCILLOSCOPE_PACKAGE_VERSION = '0.13.0' as const;
+import { FS01_APP_VERSION } from '@fs01/protocol';
+
+export const OSCILLOSCOPE_PACKAGE_VERSION = FS01_APP_VERSION;
 
 export * from './perf';
 export * from './canvasViewport';
