@@ -124,6 +124,36 @@ const LOCK10_ACTIVE_CONSUMER_ROOTS = [
   'tools',
 ] as const;
 
+const LOCK11_TS_SOURCE_ROOTS = [
+  'apps/web/src',
+  'packages/protocol/src',
+  'packages/oscilloscope/src',
+  'packages/renderer/src',
+] as const;
+
+const LOCK11_ALLOWED_RUST_SLEEP_COUNTS: Readonly<Record<string, number>> = {
+  'apps/desktop/src-tauri/src/webview_recovery.rs': 2,
+  'crates/fs01-parity-cli/src/sweep_frames.rs': 1,
+};
+
+const LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS: Readonly<Record<string, number>> = {
+  'apps/web/src/app/composition/viewport-lifecycle.ts': 3,
+  'apps/web/src/app/composition/workstation-debug-bridges.ts': 3,
+  'apps/web/src/app/composition/workstation.ts': 1,
+  'apps/web/src/domain/export/poster.ts': 1,
+  'apps/web/src/domain/replay/controller.ts': 1,
+  'apps/web/src/platform/desktop/native-sweep.ts': 2,
+  'apps/web/src/platform/desktop/smoke-driver.ts': 1,
+  'apps/web/src/platform/desktop/tauri-ipc.ts': 1,
+  'apps/web/src/runtime/episode-client.ts': 1,
+  'apps/web/src/ui/components/param-metadata.ts': 1,
+  'apps/web/src/ui/hooks/delayed-busy.ts': 3,
+  'apps/web/src/ui/hooks/pane-split.ts': 1,
+  'apps/web/src/ui/hooks/pointer-capture.ts': 1,
+  'packages/renderer/src/assets.ts': 1,
+  'packages/renderer/src/engine.ts': 4,
+};
+
 const PARSED_SOURCE_CACHE = new Map<string, { readonly text: string; readonly sf: ts.SourceFile }>();
 const FILE_PKG_REFS_CACHE = new Map<
   string,
@@ -729,6 +759,581 @@ function auditCrossPackagePublicExportReachability(
     }
   }
   return orphans;
+}
+
+function collectLock11RustSourceRoots(): string[] {
+  const roots = ['apps/desktop/src-tauri/src'];
+  const cratesDir = join(REPO_ROOT, 'crates');
+  if (existsSync(cratesDir)) {
+    for (const entry of readdirSync(cratesDir, { withFileTypes: true })) {
+      if (!entry.isDirectory()) continue;
+      const srcRel = `crates/${entry.name}/src`;
+      if (existsSync(join(REPO_ROOT, srcRel))) {
+        roots.push(srcRel);
+      }
+    }
+  }
+  return roots.sort();
+}
+
+function walkRustSourceFiles(dir: string, out: string[] = []): string[] {
+  if (!existsSync(dir)) return out;
+  for (const entry of readdirSync(dir, { withFileTypes: true })) {
+    const full = join(dir, entry.name);
+    if (entry.isDirectory()) {
+      if (entry.name === 'target' || entry.name === '.cargo-home') {
+        continue;
+      }
+      walkRustSourceFiles(full, out);
+    } else if (entry.name.endsWith('.rs')) {
+      out.push(full);
+    }
+  }
+  return out.sort();
+}
+
+function readWorkspaceRustSourceMap(rootRelDirs: readonly string[]): Map<string, string> {
+  const out = new Map<string, string>();
+  for (const rootRel of rootRelDirs) {
+    for (const absPath of walkRustSourceFiles(join(REPO_ROOT, rootRel))) {
+      const rel = relative(REPO_ROOT, absPath).split(sep).join('/');
+      out.set(rel, readFileSync(absPath, 'utf8'));
+    }
+  }
+  return out;
+}
+
+function isRustIdentChar(ch: string | undefined): boolean {
+  return ch !== undefined && /[A-Za-z0-9_]/.test(ch);
+}
+
+function matchRustRawStringStart(
+  source: string,
+  index: number,
+): { readonly hashes: number; readonly contentStart: number } | null {
+  if (index > 0 && isRustIdentChar(source[index - 1])) return null;
+  let cursor = index;
+  const ch = source[cursor];
+  if (ch === 'r') {
+    cursor += 1;
+  } else if ((ch === 'b' || ch === 'c') && source[cursor + 1] === 'r') {
+    cursor += 2;
+  } else {
+    return null;
+  }
+  let hashes = 0;
+  while (source[cursor] === '#') {
+    hashes += 1;
+    cursor += 1;
+  }
+  if (source[cursor] !== '"') return null;
+  return { hashes, contentStart: cursor + 1 };
+}
+
+function matchRustCharLiteralEnd(source: string, quoteIndex: number): number {
+  const n = source.length;
+  if (quoteIndex + 2 >= n) return -1;
+  const first = source[quoteIndex + 1];
+  if (first === '\n' || first === '\r' || first === "'") return -1;
+  if (first === '\\') {
+    let cursor = quoteIndex + 2;
+    const limit = Math.min(n, quoteIndex + 16);
+    while (cursor < limit) {
+      const c = source[cursor];
+      if (c === '\n' || c === '\r') return -1;
+      if (c === "'") return cursor + 1;
+      cursor += 1;
+    }
+    return -1;
+  }
+  if (source[quoteIndex + 2] === "'") {
+    return quoteIndex + 3;
+  }
+  return -1;
+}
+
+function stripRustCommentsAndLiterals(source: string): string {
+  const n = source.length;
+  const out: string[] = [];
+  let i = 0;
+
+  const pushBlank = (start: number, end: number): void => {
+    for (let k = start; k < end; k += 1) {
+      out.push(source[k] === '\n' ? '\n' : ' ');
+    }
+  };
+
+  while (i < n) {
+    const ch = source[i]!;
+    const next = source[i + 1];
+
+    if (ch === '/' && next === '/') {
+      const start = i;
+      i += 2;
+      while (i < n && source[i] !== '\n') {
+        i += 1;
+      }
+      pushBlank(start, i);
+      continue;
+    }
+
+    if (ch === '/' && next === '*') {
+      const start = i;
+      let depth = 1;
+      i += 2;
+      while (i < n && depth > 0) {
+        if (source[i] === '/' && source[i + 1] === '*') {
+          depth += 1;
+          i += 2;
+        } else if (source[i] === '*' && source[i + 1] === '/') {
+          depth -= 1;
+          i += 2;
+        } else {
+          i += 1;
+        }
+      }
+      pushBlank(start, i);
+      continue;
+    }
+
+    const rawMatch = matchRustRawStringStart(source, i);
+    if (rawMatch) {
+      const start = i;
+      const closeToken = `"${'#'.repeat(rawMatch.hashes)}`;
+      const closeIdx = source.indexOf(closeToken, rawMatch.contentStart);
+      i = closeIdx === -1 ? n : closeIdx + closeToken.length;
+      pushBlank(start, i);
+      continue;
+    }
+
+    if (
+      (ch === 'b' || ch === 'c')
+      && next === '"'
+      && (i === 0 || !isRustIdentChar(source[i - 1]))
+    ) {
+      const start = i;
+      i += 2;
+      while (i < n) {
+        if (source[i] === '\\') {
+          i += 2;
+        } else if (source[i] === '"') {
+          i += 1;
+          break;
+        } else {
+          i += 1;
+        }
+      }
+      pushBlank(start, i);
+      continue;
+    }
+
+    if (ch === '"') {
+      const start = i;
+      i += 1;
+      while (i < n) {
+        if (source[i] === '\\') {
+          i += 2;
+        } else if (source[i] === '"') {
+          i += 1;
+          break;
+        } else {
+          i += 1;
+        }
+      }
+      pushBlank(start, i);
+      continue;
+    }
+
+    if (
+      ch === 'b'
+      && next === "'"
+      && (i === 0 || !isRustIdentChar(source[i - 1]))
+    ) {
+      const charEnd = matchRustCharLiteralEnd(source, i + 1);
+      if (charEnd !== -1) {
+        pushBlank(i, charEnd);
+        i = charEnd;
+        continue;
+      }
+    }
+
+    if (ch === "'") {
+      const charEnd = matchRustCharLiteralEnd(source, i);
+      if (charEnd !== -1) {
+        pushBlank(i, charEnd);
+        i = charEnd;
+        continue;
+      }
+    }
+
+    out.push(ch);
+    i += 1;
+  }
+
+  return out.join('');
+}
+
+function isRustCfgTestAttrBody(attrBody: string): boolean {
+  return /^\s*cfg\s*\(\s*(?:test|all\s*\([^)]*\btest\b[^)]*\))\s*\)\s*$/.test(attrBody);
+}
+
+function readRustWordAt(chars: readonly string[], start: number): { readonly word: string; readonly end: number } {
+  let cursor = start;
+  while (cursor < chars.length && /\s/.test(chars[cursor]!)) cursor += 1;
+  const wordStart = cursor;
+  while (cursor < chars.length && /[A-Za-z0-9_]/.test(chars[cursor]!)) cursor += 1;
+  return { word: chars.slice(wordStart, cursor).join(''), end: cursor };
+}
+
+function isRustSemicolonTerminatedItem(chars: readonly string[], start: number): boolean {
+  let cursor = start;
+  const n = chars.length;
+
+  while (cursor < n) {
+    const token = readRustWordAt(chars, cursor);
+    if (!token.word) return false;
+    cursor = token.end;
+
+    if (token.word === 'pub') {
+      let peek = cursor;
+      while (peek < n && /\s/.test(chars[peek]!)) peek += 1;
+      if (chars[peek] === '(') {
+        let depth = 1;
+        peek += 1;
+        while (peek < n && depth > 0) {
+          if (chars[peek] === '(') depth += 1;
+          else if (chars[peek] === ')') depth -= 1;
+          peek += 1;
+        }
+        cursor = peek;
+      }
+      continue;
+    }
+
+    if (
+      token.word === 'unsafe'
+      || token.word === 'async'
+      || token.word === 'default'
+      || token.word === 'extern'
+    ) {
+      continue;
+    }
+
+    if (token.word === 'const') {
+      const nextToken = readRustWordAt(chars, cursor);
+      if (nextToken.word === 'fn' || nextToken.word === 'unsafe' || nextToken.word === 'extern') {
+        return false;
+      }
+      return true;
+    }
+
+    return token.word === 'use' || token.word === 'static' || token.word === 'type';
+  }
+
+  return false;
+}
+
+function stripRustCfgTestItems(sanitized: string): string {
+  const chars = sanitized.split('');
+  const n = chars.length;
+
+  const blankRange = (start: number, end: number): void => {
+    for (let k = start; k < end; k += 1) {
+      if (chars[k] !== '\n') chars[k] = ' ';
+    }
+  };
+
+  let i = 0;
+  while (i < n) {
+    if (chars[i] !== '#') {
+      i += 1;
+      continue;
+    }
+
+    let j = i + 1;
+    while (j < n && /\s/.test(chars[j]!)) j += 1;
+    const isInnerAttr = chars[j] === '!';
+    if (isInnerAttr) {
+      j += 1;
+      while (j < n && /\s/.test(chars[j]!)) j += 1;
+    }
+    if (chars[j] !== '[') {
+      i += 1;
+      continue;
+    }
+
+    let bracketDepth = 1;
+    let attrEnd = j + 1;
+    while (attrEnd < n && bracketDepth > 0) {
+      if (chars[attrEnd] === '[') bracketDepth += 1;
+      else if (chars[attrEnd] === ']') bracketDepth -= 1;
+      attrEnd += 1;
+    }
+    const attrBody = chars.slice(j + 1, attrEnd - 1).join('');
+    if (!isRustCfgTestAttrBody(attrBody)) {
+      i = attrEnd;
+      continue;
+    }
+
+    if (isInnerAttr) {
+      let braceDepth = 0;
+      let pos = attrEnd;
+      while (pos < n) {
+        if (chars[pos] === '{') {
+          braceDepth += 1;
+        } else if (chars[pos] === '}') {
+          if (braceDepth === 0) break;
+          braceDepth -= 1;
+        }
+        pos += 1;
+      }
+      blankRange(i, pos);
+      i = pos;
+      continue;
+    }
+
+    let pos = attrEnd;
+    while (pos < n) {
+      while (pos < n && /\s/.test(chars[pos]!)) pos += 1;
+      if (chars[pos] === '#') {
+        let k = pos + 1;
+        while (k < n && /\s/.test(chars[k]!)) k += 1;
+        if (chars[k] === '[') {
+          let depth = 1;
+          k += 1;
+          while (k < n && depth > 0) {
+            if (chars[k] === '[') depth += 1;
+            else if (chars[k] === ']') depth -= 1;
+            k += 1;
+          }
+          pos = k;
+          continue;
+        }
+      }
+      break;
+    }
+
+    const semicolonOnly = isRustSemicolonTerminatedItem(chars, pos);
+    let parenDepth = 0;
+    let sqDepth = 0;
+    let braceDepth = 0;
+
+    if (semicolonOnly) {
+      while (pos < n) {
+        const c = chars[pos];
+        if (c === '(') parenDepth += 1;
+        else if (c === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (c === '[') sqDepth += 1;
+        else if (c === ']') sqDepth = Math.max(0, sqDepth - 1);
+        else if (c === '{') braceDepth += 1;
+        else if (c === '}') braceDepth = Math.max(0, braceDepth - 1);
+        else if (c === ';' && parenDepth === 0 && sqDepth === 0 && braceDepth === 0) {
+          pos += 1;
+          break;
+        }
+        pos += 1;
+      }
+    } else {
+      while (pos < n) {
+        const c = chars[pos];
+        if (c === '(') parenDepth += 1;
+        else if (c === ')') parenDepth = Math.max(0, parenDepth - 1);
+        else if (c === '[') sqDepth += 1;
+        else if (c === ']') sqDepth = Math.max(0, sqDepth - 1);
+        else if (parenDepth === 0 && sqDepth === 0) {
+          if (c === ';') {
+            pos += 1;
+            break;
+          }
+          if (c === '{') {
+            braceDepth = 1;
+            pos += 1;
+            while (pos < n && braceDepth > 0) {
+              if (chars[pos] === '{') braceDepth += 1;
+              else if (chars[pos] === '}') braceDepth -= 1;
+              pos += 1;
+            }
+            break;
+          }
+        }
+        pos += 1;
+      }
+    }
+
+    blankRange(i, pos);
+    i = pos;
+  }
+
+  return chars.join('');
+}
+
+function lineNumberAtOffset(text: string, offset: number): number {
+  let line = 1;
+  for (let i = 0; i < offset; i += 1) {
+    if (text[i] === '\n') line += 1;
+  }
+  return line;
+}
+
+function auditRustProductionSleepCalls(
+  filesByRelPath: ReadonlyMap<string, string>,
+  allowedCounts: Readonly<Record<string, number>> = LOCK11_ALLOWED_RUST_SLEEP_COUNTS,
+): string[] {
+  const errors: string[] = [];
+  const qualifiedSleepRe =
+    /(?:\b(?:(?:std\s*::\s*)?thread|tokio\s*::\s*time|async_std\s*::\s*task)\s*::\s*sleep(?:_ms|_until)?|\bsleep_ms)\s*\(/g;
+  const importedSleepUseRe = /\buse\s+(?:std|core|tokio|async_std)\s*::[^;]*\bsleep(?:_ms|_until)?\b/;
+  const bareSleepRe = /(?<![:.\w])sleep(?:_ms|_until)?\s*\(/g;
+
+  for (const relPath of [...filesByRelPath.keys()].sort()) {
+    const raw = filesByRelPath.get(relPath)!;
+    const prodCode = stripRustCfgTestItems(stripRustCommentsAndLiterals(raw));
+    const hitLines: number[] = [];
+    const seenOffsets = new Set<number>();
+
+    for (const m of prodCode.matchAll(qualifiedSleepRe)) {
+      const idx = m.index ?? 0;
+      seenOffsets.add(idx);
+      hitLines.push(lineNumberAtOffset(prodCode, idx));
+    }
+
+    if (importedSleepUseRe.test(prodCode)) {
+      for (const m of prodCode.matchAll(bareSleepRe)) {
+        const idx = m.index ?? 0;
+        if (!seenOffsets.has(idx)) {
+          hitLines.push(lineNumberAtOffset(prodCode, idx));
+        }
+      }
+    }
+
+    hitLines.sort((a, b) => a - b);
+    const allowed = allowedCounts[relPath] ?? 0;
+    if (hitLines.length > allowed) {
+      const lineSummary = hitLines.join(',');
+      errors.push(
+        `${relPath}:${lineSummary}: found ${hitLines.length} production Rust sleep call(s) (budget ${allowed}); forbid speculative sleep/timer workarounds — use event-driven synchronization (PageLoadEvent::Finished, fs01_report_milestone, Condvar, or webview_recovery) instead`,
+      );
+    } else if (hitLines.length < allowed) {
+      errors.push(
+        `${relPath}: found ${hitLines.length} production Rust sleep call(s) below allowlist budget ${allowed}; tighten LOCK11_ALLOWED_RUST_SLEEP_COUNTS to ${hitLines.length} to lock in the reduction`,
+      );
+    }
+  }
+
+  for (const allowPath of Object.keys(allowedCounts).sort()) {
+    if (!filesByRelPath.has(allowPath)) {
+      errors.push(
+        `${allowPath}: stale LOCK11_ALLOWED_RUST_SLEEP_COUNTS entry (budget ${allowedCounts[allowPath]}) references a file not present in scanned Rust sources; remove it to tighten the ratchet`,
+      );
+    }
+  }
+
+  return errors;
+}
+
+function unwrapTimerCallee(expr: ts.Expression): ts.Expression {
+  let cur = expr;
+  while (
+    ts.isParenthesizedExpression(cur)
+    || ts.isAsExpression(cur)
+    || ts.isNonNullExpression(cur)
+    || ts.isTypeAssertionExpression(cur)
+    || ts.isSatisfiesExpression(cur)
+  ) {
+    cur = cur.expression;
+  }
+  return cur;
+}
+
+function resolveTimerCallee(expr: ts.Expression): 'setTimeout' | 'setInterval' | null {
+  const target = unwrapTimerCallee(expr);
+  if (ts.isIdentifier(target)) {
+    if (target.text === 'setTimeout' || target.text === 'setInterval') {
+      return target.text;
+    }
+    return null;
+  }
+  if (ts.isPropertyAccessExpression(target)) {
+    const name = target.name.text;
+    if (name === 'setTimeout' || name === 'setInterval') {
+      return name;
+    }
+    if (name === 'call' || name === 'apply' || name === 'bind') {
+      return resolveTimerCallee(target.expression);
+    }
+    return null;
+  }
+  if (
+    ts.isElementAccessExpression(target)
+    && target.argumentExpression
+    && ts.isStringLiteralLike(target.argumentExpression)
+  ) {
+    const name = target.argumentExpression.text;
+    if (name === 'setTimeout' || name === 'setInterval') {
+      return name;
+    }
+    if (name === 'call' || name === 'apply' || name === 'bind') {
+      return resolveTimerCallee(target.expression);
+    }
+  }
+  return null;
+}
+
+function auditTsProductionTimerCalls(
+  filesByRelPath: ReadonlyMap<string, string>,
+  allowedSetTimeoutCounts: Readonly<Record<string, number>> = LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS,
+): string[] {
+  const errors: string[] = [];
+
+  for (const relPath of [...filesByRelPath.keys()].sort()) {
+    const raw = filesByRelPath.get(relPath)!;
+    const sf = getParsedSourceFile(relPath, raw);
+    const setIntervalLines: number[] = [];
+    const setTimeoutLines: number[] = [];
+
+    const visit = (node: ts.Node): void => {
+      if (ts.isCallExpression(node)) {
+        const timerKind = resolveTimerCallee(node.expression);
+        if (timerKind === 'setInterval') {
+          const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+          setIntervalLines.push(line + 1);
+        } else if (timerKind === 'setTimeout') {
+          const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+          setTimeoutLines.push(line + 1);
+        }
+      }
+      ts.forEachChild(node, visit);
+    };
+    visit(sf);
+
+    for (const line of setIntervalLines) {
+      errors.push(
+        `${relPath}:${line}: forbids setInterval(...) polling in production TS/TSX; use event-driven alternatives (createDelayedBusy, Solid reactive signals, onMount, PageLoadEvent::Finished, ResizeObserver, or IPC callbacks) instead`,
+      );
+    }
+
+    const allowed = allowedSetTimeoutCounts[relPath] ?? 0;
+    if (setTimeoutLines.length > allowed) {
+      const lineSummary = setTimeoutLines.join(',');
+      errors.push(
+        `${relPath}:${lineSummary}: found ${setTimeoutLines.length} setTimeout(...) call(s) (budget ${allowed}); forbid un-allowlisted setTimeout workarounds — use createDelayedBusy, Solid reactive signals, onMount, PageLoadEvent::Finished, ResizeObserver, or IPC callbacks instead`,
+      );
+    } else if (setTimeoutLines.length < allowed) {
+      errors.push(
+        `${relPath}: found ${setTimeoutLines.length} setTimeout(...) call(s) below allowlist budget ${allowed}; tighten LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS to ${setTimeoutLines.length} to lock in the reduction`,
+      );
+    }
+  }
+
+  for (const allowPath of Object.keys(allowedSetTimeoutCounts).sort()) {
+    if (!filesByRelPath.has(allowPath)) {
+      errors.push(
+        `${allowPath}: stale LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS entry (budget ${allowedSetTimeoutCounts[allowPath]}) references a file not present in scanned TS/TSX sources; remove it to tighten the ratchet`,
+      );
+    }
+  }
+
+  return errors;
 }
 
 function compileVirtualSnippet(snippet: string): readonly ts.Diagnostic[] {
@@ -2572,5 +3177,137 @@ describe('Stage 3 permanent architecture regression locks', () => {
     const remainingOrphans = auditCrossPackagePublicExportReachability(partiallyConsumedSources);
     expect(remainingOrphans).not.toContain(`@fs01/protocol: ${deadValueName}`);
     expect(remainingOrphans).toContain(`@fs01/protocol: ${deadTypeName}`);
+  });
+
+  it('Lock 11: forbids speculative sleep threads, setInterval polling, and un-allowlisted setTimeout workarounds across Rust and TS/TSX production code', () => {
+    const rustRoots = collectLock11RustSourceRoots();
+    for (const expectedRoot of [
+      'apps/desktop/src-tauri/src',
+      'crates/fs01-math/src',
+      'crates/fs01-physics/src',
+      'crates/fs01-wasm/src',
+      'crates/fs01-parity-cli/src',
+    ]) {
+      expect(rustRoots, `expected Rust source root ${expectedRoot}`).toContain(expectedRoot);
+    }
+
+    const rustSources = readWorkspaceRustSourceMap(rustRoots);
+    for (const rootRel of rustRoots) {
+      const count = [...rustSources.keys()].filter((rel) => rel.startsWith(`${rootRel}/`)).length;
+      expect(count, `expected .rs files under ${rootRel}`).toBeGreaterThan(0);
+    }
+    expect(auditRustProductionSleepCalls(rustSources)).toEqual([]);
+
+    const tsSources = readWorkspaceSourceMap(LOCK11_TS_SOURCE_ROOTS);
+    for (const rootRel of LOCK11_TS_SOURCE_ROOTS) {
+      const count = [...tsSources.keys()].filter((rel) => rel.startsWith(`${rootRel}/`)).length;
+      expect(count, `expected TS/TSX files under ${rootRel}`).toBeGreaterThan(0);
+    }
+    expect(auditTsProductionTimerCalls(tsSources)).toEqual([]);
+
+    const libPath = 'apps/desktop/src-tauri/src/lib.rs';
+    const libOriginal = rustSources.get(libPath) ?? '';
+    const libRegressed = new Map(rustSources);
+    libRegressed.set(
+      libPath,
+      libOriginal.replace(
+        '#[cfg(test)]',
+        `fn __lock11_regressed_reveal__(app_handle: &AppHandle) {\n    std::thread::spawn(move || { std::thread::sleep(std::time::Duration::from_millis(2500)); reveal_main_window_once(&app_handle); });\n}\n\n#[cfg(test)]`,
+      ),
+    );
+    const libViolations = auditRustProductionSleepCalls(libRegressed);
+    expect(
+      libViolations.some(
+        (msg) =>
+          msg.includes(libPath)
+          && msg.includes('PageLoadEvent::Finished')
+          && msg.includes('fs01_report_milestone'),
+      ),
+    ).toBe(true);
+
+    const physicsPath = 'crates/fs01-physics/src/episode.rs';
+    const physicsOriginal = rustSources.get(physicsPath) ?? '';
+    const physicsRegressed = new Map(rustSources);
+    physicsRegressed.set(
+      physicsPath,
+      `fn __lock11_crate_sleep__() { std::thread::sleep(Duration::from_millis(10)); }\n${physicsOriginal}`,
+    );
+    expect(
+      auditRustProductionSleepCalls(physicsRegressed).some((msg) => msg.includes(physicsPath)),
+    ).toBe(true);
+
+    const slash = '/';
+    const libNonProductionExempt = new Map(rustSources);
+    libNonProductionExempt.set(
+      libPath,
+      `${libOriginal}\n${slash}${slash} std::thread::sleep(Duration::from_millis(2500));\nconst __LOCK11_STR__: &str = "std::thread::sleep(Duration::from_millis(2500))";\n#[cfg(test)]\nmod __lock11_unit_only__ {\n    fn t() { std::thread::sleep(std::time::Duration::from_millis(1)); }\n}\n`,
+    );
+    expect(auditRustProductionSleepCalls(libNonProductionExempt)).toEqual([]);
+
+    const recoveryPath = 'apps/desktop/src-tauri/src/webview_recovery.rs';
+    const recoveryTightened = new Map(rustSources);
+    recoveryTightened.set(
+      recoveryPath,
+      (rustSources.get(recoveryPath) ?? '').replace('std::thread::sleep(REBUILD_RETRY_DELAY);', '();'),
+    );
+    expect(
+      auditRustProductionSleepCalls(recoveryTightened).some(
+        (msg) => msg.includes(recoveryPath) && msg.includes('LOCK11_ALLOWED_RUST_SLEEP_COUNTS'),
+      ),
+    ).toBe(true);
+
+    const rigPanePath = 'apps/web/src/ui/components/RigStagePane.tsx';
+    const rigPaneRegressed = new Map(tsSources);
+    rigPaneRegressed.set(
+      rigPanePath,
+      `${tsSources.get(rigPanePath) ?? ''}\nexport function __lock11_probe__(showOverlay: () => void) { setTimeout(() => showOverlay(), 2500); }\n`,
+    );
+    const rigPaneViolations = auditTsProductionTimerCalls(rigPaneRegressed);
+    expect(
+      rigPaneViolations.some(
+        (msg) =>
+          msg.includes(rigPanePath)
+          && msg.includes('createDelayedBusy')
+          && msg.includes('PageLoadEvent::Finished'),
+      ),
+    ).toBe(true);
+
+    const workstationPath = 'apps/web/src/app/composition/workstation.ts';
+    const workstationOverflow = new Map(tsSources);
+    workstationOverflow.set(
+      workstationPath,
+      `${tsSources.get(workstationPath) ?? ''}\nexport function __lock11_overflow__() { window.setTimeout(() => {}, 100); }\n`,
+    );
+    expect(
+      auditTsProductionTimerCalls(workstationOverflow).some(
+        (msg) => msg.includes(workstationPath) && msg.includes('budget 1'),
+      ),
+    ).toBe(true);
+
+    const workstationTightened = new Map(tsSources);
+    workstationTightened.set(
+      workstationPath,
+      (tsSources.get(workstationPath) ?? '').replace(
+        'timeoutId = setTimeout(invoke, Math.max(0, maxWaitMs));',
+        'timeoutId = null;',
+      ),
+    );
+    expect(
+      auditTsProductionTimerCalls(workstationTightened).some(
+        (msg) => msg.includes(workstationPath) && msg.includes('LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS'),
+      ),
+    ).toBe(true);
+
+    const episodeClientPath = 'apps/web/src/runtime/episode-client.ts';
+    const intervalRegressed = new Map(tsSources);
+    intervalRegressed.set(
+      episodeClientPath,
+      `${tsSources.get(episodeClientPath) ?? ''}\nexport function __lock11_interval__() { globalThis.setInterval(() => {}, 250); }\n`,
+    );
+    expect(
+      auditTsProductionTimerCalls(intervalRegressed).some(
+        (msg) => msg.includes(episodeClientPath) && msg.includes('setInterval'),
+      ),
+    ).toBe(true);
   });
 });
