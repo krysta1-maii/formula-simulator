@@ -794,7 +794,7 @@ impl EndogenousDetector {
             if sample_idx >= dep_idx + DEPARTURE_OBSERVATION_SAMPLES {
                 outcome = Some((EpisodeTerminationKind::DepartedCutoff, None));
             }
-        } else if t_s >= t_exc_s - 1e-9 {
+        } else if t_s - dt_s >= t_exc_s - 1e-9 {
             if let Some(prev) = self.prev {
                 let mut max_corner_vel = 0.0;
                 for c in &eval.corners {
@@ -2984,8 +2984,9 @@ mod tests {
     use super::*;
     use alloc::{string::ToString, vec};
     use crate::curve::{
-        CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1, ExcitationDomain,
-        PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
+        AeroDisturbanceChannelV1, CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1,
+        DecoupledGripChannelV1, DriverInputChannelV1, ExcitationDomain, PiecewiseCurveV1,
+        RoadHeightChannelV1, WheelDispatchMode,
     };
 
     fn single_track_req(
@@ -3071,7 +3072,7 @@ mod tests {
         assert_eq!(t.termination_kind, EpisodeTerminationKind::Settled);
         let settle = t.settling_time_s.expect("settling_time_s recorded");
         assert!(
-            (0.24..MAX_DECAY_TAIL_S).contains(&settle),
+            (0.25..MAX_DECAY_TAIL_S).contains(&settle),
             "settle={settle}"
         );
         assert!(t.total_duration_s > t.active_excitation_duration_s);
@@ -3117,7 +3118,7 @@ mod tests {
         assert_eq!(t.termination_kind, EpisodeTerminationKind::Settled);
         let settle = t.settling_time_s.expect("step steer settles");
         assert!(
-            (0.24..MAX_DECAY_TAIL_S).contains(&settle),
+            (0.25..MAX_DECAY_TAIL_S).contains(&settle),
             "settle={settle}"
         );
         let last_off = (t.sample_count - 1) * TELEMETRY_SAMPLE_SCALAR_COUNT;
@@ -3165,7 +3166,7 @@ mod tests {
         assert_eq!(t.termination_kind, EpisodeTerminationKind::Settled);
         let settle = t.settling_time_s.expect("coast settles");
         assert!(
-            (0.24..MAX_DECAY_TAIL_S).contains(&settle),
+            (0.25..MAX_DECAY_TAIL_S).contains(&settle),
             "settle={settle}"
         );
     }
@@ -3209,7 +3210,7 @@ mod tests {
         );
         let settle = t.settling_time_s.expect("brake rebound settles");
         assert!(
-            (0.24..MAX_DECAY_TAIL_S).contains(&settle),
+            (0.25..MAX_DECAY_TAIL_S).contains(&settle),
             "settle={settle}"
         );
         assert!(t.truncated_distance_m.is_some_and(|d| d < 100.0));
@@ -3960,6 +3961,544 @@ mod tests {
                 .zip(direct.tracks[track_idx].telemetry_f64.iter())
             {
                 assert_eq!(a.to_bits(), b.to_bits());
+            }
+        }
+    }
+
+    fn flat_curve(span: Scalar, value: Scalar, clamp_outside: bool) -> PiecewiseCurveV1 {
+        PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.0, y: value },
+                CurveKeyframeV1 { x: span, y: value },
+            ],
+            segments: vec![CurveSegmentV1::new(CurveSegmentKind::Linear)],
+            clamp_outside: Some(clamp_outside),
+        }
+    }
+
+    fn neutral_zero_driver(span: Scalar, clamp_outside: bool) -> DriverInputChannelV1 {
+        DriverInputChannelV1 {
+            steer_deg: Some(flat_curve(span, 0.0, clamp_outside)),
+            throttle: Some(flat_curve(span, 0.0, clamp_outside)),
+            brake: Some(flat_curve(span, 0.0, clamp_outside)),
+        }
+    }
+
+    fn assert_f64_slices_bit_eq(a: &[f64], b: &[f64], label: &str) {
+        assert_eq!(a.len(), b.len(), "{label}: length mismatch");
+        for (idx, (x, y)) in a.iter().zip(b.iter()).enumerate() {
+            assert_eq!(
+                x.to_bits(),
+                y.to_bits(),
+                "{label}[{idx}]: {x:?} != {y:?}"
+            );
+        }
+    }
+
+    fn wheel_local_steer_deg_from_frame(
+        frames_f64: &[f64],
+        sample_idx: usize,
+        corner_idx: usize,
+    ) -> Scalar {
+        let off = sample_idx * FRAME_PAIR_SCALAR_COUNT;
+        let bq = Quat::new(
+            frames_f64[off + 8],
+            frames_f64[off + 9],
+            frames_f64[off + 10],
+            frames_f64[off + 11],
+        );
+        let w_off = off + 34 + corner_idx * 4;
+        let wq = Quat::new(
+            frames_f64[w_off],
+            frames_f64[w_off + 1],
+            frames_f64[w_off + 2],
+            frames_f64[w_off + 3],
+        );
+        let bq_conj = Quat::new(bq.w, -bq.x, -bq.y, -bq.z);
+        let local_q = crate::dynamics::quat_mul(bq_conj, wq);
+        crate::suspension::wheel_steer(local_q) * RAD
+    }
+
+    #[test]
+    fn neutral_one_second_excitation_settles_at_exact_0_250s_and_126_frames() {
+        let flat_1s = flat_curve(1.0, 0.0, false);
+        let exc_1s = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 1.0,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [
+                    Some(flat_1s.clone()),
+                    Some(flat_1s.clone()),
+                    Some(flat_1s.clone()),
+                    Some(flat_1s),
+                ],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        };
+
+        let boundaries = [
+            BoundaryConditionV1::default(),
+            BoundaryConditionV1 {
+                speed_kph: 200.0,
+                speed_hold: true,
+                ..BoundaryConditionV1::default()
+            },
+            BoundaryConditionV1 {
+                speed_kph: 200.0,
+                target_lat_g: 1.8,
+                speed_hold: true,
+                ..BoundaryConditionV1::default()
+            },
+        ];
+
+        for boundary in boundaries {
+            let req = single_track_req(boundary, SetupV1::f1_2026_default(), Some(exc_1s.clone()));
+            let bundle = solve_episode_bundle(&req).unwrap();
+            let t = &bundle.tracks[0];
+            assert_eq!(t.termination_kind, EpisodeTerminationKind::Settled);
+            assert_eq!(
+                t.sample_count, 126,
+                "1.00 s neutral excitation must require 126 frames (speed={}, lat_g={})",
+                boundary.speed_kph, boundary.target_lat_g
+            );
+            assert!((t.active_excitation_duration_s - 1.0).abs() <= 1e-12);
+            assert!((t.total_duration_s - 1.25).abs() <= 1e-12);
+            let settle = t.settling_time_s.expect("settling_time_s present");
+            assert!(
+                settle >= 0.25 && (settle - 0.25).abs() <= 1e-12,
+                "expected exact 0.250 s post-excitation dwell, got {settle}"
+            );
+        }
+
+        let flat_unaligned = flat_curve(0.354, 0.0, false);
+        let exc_unaligned = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 0.354,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [
+                    Some(flat_unaligned.clone()),
+                    Some(flat_unaligned.clone()),
+                    Some(flat_unaligned.clone()),
+                    Some(flat_unaligned),
+                ],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        };
+        let req_unaligned = single_track_req(
+            BoundaryConditionV1::default(),
+            SetupV1::f1_2026_default(),
+            Some(exc_unaligned),
+        );
+        let bundle_unaligned = solve_episode_bundle(&req_unaligned).unwrap();
+        let tu = &bundle_unaligned.tracks[0];
+        assert_eq!(tu.termination_kind, EpisodeTerminationKind::Settled);
+        assert_eq!(tu.sample_count, 62);
+        let settle_u = tu.settling_time_s.expect("unaligned settling_time_s present");
+        assert!(
+            settle_u >= 0.25,
+            "post-excitation dwell must never be < 0.250 s, got {settle_u}"
+        );
+    }
+
+    #[test]
+    fn kerb_strike_none_vs_zero_driver_is_bit_identical_and_exhibits_natural_bump_steer() {
+        let time_bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.15, y: 0.0 },
+                CurveKeyframeV1 { x: 0.35, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(28.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let time_road = RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::Left),
+            corners: [Some(time_bump.clone()), None, Some(time_bump), None],
+        };
+
+        let dist_bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 8.0, y: 0.0 },
+                CurveKeyframeV1 { x: 11.0, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(28.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let dist_road = RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::Left),
+            corners: [Some(dist_bump.clone()), None, Some(dist_bump), None],
+        };
+
+        let cases = [
+            (
+                "time_straight_clamped",
+                BoundaryConditionV1 {
+                    speed_kph: 144.0,
+                    speed_hold: true,
+                    ..BoundaryConditionV1::default()
+                },
+                ExcitationDomain::TimeT,
+                0.60,
+                time_road.clone(),
+                true,
+            ),
+            (
+                "time_straight_unclamped",
+                BoundaryConditionV1 {
+                    speed_kph: 144.0,
+                    speed_hold: true,
+                    ..BoundaryConditionV1::default()
+                },
+                ExcitationDomain::TimeT,
+                0.60,
+                time_road.clone(),
+                false,
+            ),
+            (
+                "time_corner_clamped",
+                BoundaryConditionV1 {
+                    speed_kph: 200.0,
+                    target_lat_g: 1.5,
+                    speed_hold: true,
+                    ..BoundaryConditionV1::default()
+                },
+                ExcitationDomain::TimeT,
+                0.60,
+                time_road.clone(),
+                true,
+            ),
+            (
+                "time_corner_unclamped",
+                BoundaryConditionV1 {
+                    speed_kph: 200.0,
+                    target_lat_g: 1.5,
+                    speed_hold: true,
+                    ..BoundaryConditionV1::default()
+                },
+                ExcitationDomain::TimeT,
+                0.60,
+                time_road,
+                false,
+            ),
+            (
+                "distance_straight_clamped",
+                BoundaryConditionV1 {
+                    speed_kph: 144.0,
+                    speed_hold: true,
+                    ..BoundaryConditionV1::default()
+                },
+                ExcitationDomain::DistanceX,
+                20.0,
+                dist_road,
+                true,
+            ),
+        ];
+
+        for (label, boundary, domain, span, road, clamp_outside) in cases {
+            let exc_none = ExcitationFunctionsV1 {
+                domain,
+                span,
+                road: Some(road.clone()),
+                grip: None,
+                aero: None,
+                driver: None,
+            };
+            let exc_zero = ExcitationFunctionsV1 {
+                domain,
+                span,
+                road: Some(road),
+                grip: None,
+                aero: None,
+                driver: Some(neutral_zero_driver(span, clamp_outside)),
+            };
+
+            let b_none = solve_episode_bundle(&single_track_req(
+                boundary,
+                SetupV1::f1_2026_default(),
+                Some(exc_none),
+            ))
+            .unwrap();
+            let b_zero = solve_episode_bundle(&single_track_req(
+                boundary,
+                SetupV1::f1_2026_default(),
+                Some(exc_zero),
+            ))
+            .unwrap();
+
+            let t_none = &b_none.tracks[0];
+            let t_zero = &b_zero.tracks[0];
+            assert_eq!(t_none.sample_count, t_zero.sample_count, "{label}: sample_count");
+            assert_eq!(
+                t_none.termination_kind, t_zero.termination_kind,
+                "{label}: termination_kind"
+            );
+            assert_eq!(
+                t_none.settling_time_s.map(f64::to_bits),
+                t_zero.settling_time_s.map(f64::to_bits),
+                "{label}: settling_time_s"
+            );
+            assert_f64_slices_bit_eq(&t_none.frames_f64, &t_zero.frames_f64, label);
+            assert_f64_slices_bit_eq(&t_none.telemetry_f64, &t_zero.telemetry_f64, label);
+
+            #[cfg(feature = "wire")]
+            {
+                let fs02_none = encode_episode_bundle_binary(&b_none);
+                let fs02_zero = encode_episode_bundle_binary(&b_zero);
+                assert_eq!(fs02_none, fs02_zero, "{label}: FS02 bytes must be bit-identical");
+            }
+
+            let toe0 = wheel_local_steer_deg_from_frame(&t_none.frames_f64, 0, 0);
+            let max_bump_steer_deg = (1..t_none.sample_count)
+                .map(|s| (wheel_local_steer_deg_from_frame(&t_none.frames_f64, s, 0) - toe0).abs())
+                .fold(0.0_f64, f64::max);
+            assert!(
+                max_bump_steer_deg > 1e-3,
+                "{label}: expected non-zero natural bump-steer over 28 mm kerb, got {max_bump_steer_deg} deg"
+            );
+        }
+    }
+
+    #[test]
+    fn open_loop_zero_excitation_equivalence_and_sub_1e12_internal_state_drift() {
+        let regimes = [
+            (
+                "straight_200kph",
+                BoundaryConditionV1 {
+                    speed_kph: 200.0,
+                    target_lat_g: 0.0,
+                    speed_hold: true,
+                    ..BoundaryConditionV1::default()
+                },
+            ),
+            (
+                "corner_200kph_1p8g",
+                BoundaryConditionV1 {
+                    speed_kph: 200.0,
+                    target_lat_g: 1.8,
+                    speed_hold: true,
+                    ..BoundaryConditionV1::default()
+                },
+            ),
+        ];
+
+        for (label, boundary) in regimes {
+            let flat_road_1s = flat_curve(1.0, 0.0, true);
+            let flat_grip_1s = flat_curve(1.0, 1.0, true);
+            let exc_driver_none = ExcitationFunctionsV1 {
+                domain: ExcitationDomain::TimeT,
+                span: 1.0,
+                road: Some(RoadHeightChannelV1 {
+                    dispatch_mode: Some(WheelDispatchMode::All),
+                    corners: [
+                        Some(flat_road_1s.clone()),
+                        Some(flat_road_1s.clone()),
+                        Some(flat_road_1s.clone()),
+                        Some(flat_road_1s.clone()),
+                    ],
+                }),
+                grip: None,
+                aero: None,
+                driver: None,
+            };
+            let exc_all_zero = ExcitationFunctionsV1 {
+                domain: ExcitationDomain::TimeT,
+                span: 1.0,
+                road: Some(RoadHeightChannelV1 {
+                    dispatch_mode: Some(WheelDispatchMode::All),
+                    corners: [
+                        Some(flat_road_1s.clone()),
+                        Some(flat_road_1s.clone()),
+                        Some(flat_road_1s.clone()),
+                        Some(flat_road_1s),
+                    ],
+                }),
+                grip: Some(DecoupledGripChannelV1 {
+                    dispatch_mode: Some(WheelDispatchMode::All),
+                    corners: [
+                        Some(flat_grip_1s.clone()),
+                        Some(flat_grip_1s.clone()),
+                        Some(flat_grip_1s.clone()),
+                        Some(flat_grip_1s),
+                    ],
+                }),
+                aero: Some(AeroDisturbanceChannelV1 {
+                    cl_scale: Some(flat_curve(1.0, 1.0, true)),
+                    cop_delta_pct: Some(flat_curve(1.0, 0.0, true)),
+                }),
+                driver: Some(neutral_zero_driver(1.0, true)),
+            };
+
+            let b_none = solve_episode_bundle(&single_track_req(
+                boundary,
+                SetupV1::f1_2026_default(),
+                Some(exc_driver_none),
+            ))
+            .unwrap();
+            let b_zero = solve_episode_bundle(&single_track_req(
+                boundary,
+                SetupV1::f1_2026_default(),
+                Some(exc_all_zero),
+            ))
+            .unwrap();
+
+            assert_eq!(b_none.tracks[0].sample_count, 126, "{label}: sample_count");
+            assert_eq!(b_zero.tracks[0].sample_count, 126, "{label}: sample_count");
+            assert_eq!(b_none.tracks[0].termination_kind, EpisodeTerminationKind::Settled);
+            assert_eq!(b_zero.tracks[0].termination_kind, EpisodeTerminationKind::Settled);
+            assert_f64_slices_bit_eq(
+                &b_none.tracks[0].frames_f64,
+                &b_zero.tracks[0].frames_f64,
+                label,
+            );
+            assert_f64_slices_bit_eq(
+                &b_none.tracks[0].telemetry_f64,
+                &b_zero.tracks[0].telemetry_f64,
+                label,
+            );
+            #[cfg(feature = "wire")]
+            {
+                assert_eq!(
+                    encode_episode_bundle_binary(&b_none),
+                    encode_episode_bundle_binary(&b_zero),
+                    "{label}: FS02 bytes must be bit-identical"
+                );
+            }
+
+            let spec = EpisodeTrackSpec {
+                id: "main".to_string(),
+                label: "Main".to_string(),
+                vehicle: VehicleSpecV1::f1_2026_default(),
+                setup: SetupV1::f1_2026_default(),
+            };
+            let exc_zero_2s = ExcitationFunctionsV1 {
+                domain: ExcitationDomain::TimeT,
+                span: 2.0,
+                road: None,
+                grip: None,
+                aero: None,
+                driver: Some(neutral_zero_driver(2.0, true)),
+            };
+
+            let mut stepper_none = EpisodeStepper::new(
+                &spec,
+                boundary,
+                None,
+                EpisodeMode::Dynamic,
+                500,
+                false,
+            )
+            .unwrap();
+            let mut stepper_zero = EpisodeStepper::new(
+                &spec,
+                boundary,
+                Some(&exc_zero_2s),
+                EpisodeMode::Dynamic,
+                500,
+                false,
+            )
+            .unwrap();
+            assert!(stepper_none.begin_alignment_extension(201));
+            assert!(stepper_zero.begin_alignment_extension(201));
+
+            let _ = stepper_none.step_samples(1);
+            let _ = stepper_zero.step_samples(1);
+            let y0 = stepper_none.sim.state.position.y;
+            let euler0 = crate::dynamics::euler_from_quat(stepper_none.sim.state.quaternion);
+            let omega0 = stepper_none.sim.state.omega_body;
+            let wheel_omega0 = stepper_none.sim.state.wheel_omega;
+            let kappa0 = stepper_none.sim.tire_state.kappa;
+            let sigma_y0 = stepper_none.sim.tire_state.sigma_y;
+            let speed0 = scalar::js_hypot2(
+                stepper_none.sim.state.velocity.x,
+                stepper_none.sim.state.velocity.z,
+            );
+            let vx0 = stepper_none.sim.state.velocity.x;
+            let vz0 = stepper_none.sim.state.velocity.z;
+            let v_fwd0 = stepper_none.eval.body_forward_speed;
+            let v_lat0 = stepper_none.eval.velocity.x * stepper_none.eval.body_right[0]
+                + stepper_none.eval.velocity.z * stepper_none.eval.body_right[1];
+            let beta0_rad = compute_sideslip_deg(&stepper_none.eval) * DEG;
+            let yaw_rate0 = stepper_none.eval.omega_road.y;
+
+            let mut max_drift = 0.0_f64;
+            for _ in 1..201 {
+                let _ = stepper_none.step_samples(1);
+                let _ = stepper_zero.step_samples(1);
+                for st in [&stepper_none, &stepper_zero] {
+                    let e = crate::dynamics::euler_from_quat(st.sim.state.quaternion);
+                    let speed =
+                        scalar::js_hypot2(st.sim.state.velocity.x, st.sim.state.velocity.z);
+                    let v_lat = st.eval.velocity.x * st.eval.body_right[0]
+                        + st.eval.velocity.z * st.eval.body_right[1];
+                    let beta_rad = compute_sideslip_deg(&st.eval) * DEG;
+                    let mut d = (st.sim.state.position.y - y0).abs();
+                    d = d.max((e.y - euler0.y).abs());
+                    d = d.max((e.z - euler0.z).abs());
+                    d = d.max((st.sim.state.omega_body.x - omega0.x).abs());
+                    d = d.max((st.sim.state.omega_body.y - omega0.y).abs());
+                    d = d.max((st.sim.state.omega_body.z - omega0.z).abs());
+                    d = d.max((st.eval.omega_road.y - yaw_rate0).abs());
+                    d = d.max((speed - speed0).abs());
+                    d = d.max((st.eval.body_forward_speed - v_fwd0).abs());
+                    d = d.max((v_lat - v_lat0).abs());
+                    d = d.max((beta_rad - beta0_rad).abs());
+                    if boundary.target_lat_g.abs() <= 1e-12 {
+                        d = d.max((st.sim.state.velocity.x - vx0).abs());
+                        d = d.max((st.sim.state.velocity.z - vz0).abs());
+                    }
+                    for i in 0..4 {
+                        d = d.max((st.sim.state.wheel_omega[i] - wheel_omega0[i]).abs());
+                        d = d.max((st.sim.tire_state.kappa[i] - kappa0[i]).abs());
+                        d = d.max((st.sim.tire_state.sigma_y[i] - sigma_y0[i]).abs());
+                    }
+                    max_drift = max_drift.max(d);
+                }
+            }
+            assert!(
+                max_drift < 1e-12,
+                "{label}: internal state drift over 2.0 s exceeded 1e-12: max_drift={max_drift:.3e}"
+            );
+
+            let t_none = stepper_none.finish();
+            let t_zero = stepper_zero.finish();
+            assert_eq!(t_none.sample_count, 201);
+            assert_eq!(t_zero.sample_count, 201);
+            assert_f64_slices_bit_eq(&t_none.frames_f64, &t_zero.frames_f64, label);
+            assert_eq!(t_none.telemetry_f64.len(), t_zero.telemetry_f64.len());
+            for (idx, (a, b)) in t_none
+                .telemetry_f64
+                .iter()
+                .zip(t_zero.telemetry_f64.iter())
+                .enumerate()
+            {
+                if idx % TELEMETRY_SAMPLE_SCALAR_COUNT == 4 {
+                    let fa = *a as u32;
+                    let fb = *b as u32;
+                    assert_eq!(fa & !4, fb & !4, "{label}: flags mismatch at slot {idx}");
+                } else {
+                    assert_eq!(
+                        a.to_bits(),
+                        b.to_bits(),
+                        "{label}: telemetry[{idx}] mismatch ({a:?} != {b:?})"
+                    );
+                }
             }
         }
     }

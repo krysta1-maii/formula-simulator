@@ -1369,7 +1369,7 @@ mod tests {
     }
 
     #[test]
-    fn desktop_run_self_tests_json_passes_all_30_checks_and_rejects_unknown_fields() {
+    fn desktop_run_self_tests_json_passes_all_31_checks_and_rejects_unknown_fields() {
         let input = serde_json::json!({
             "vehicle": {},
             "setup": {},
@@ -1385,8 +1385,8 @@ mod tests {
         let parsed: serde_json::Value =
             serde_json::from_str(&raw_report).expect("valid self-test JSON");
         assert_eq!(parsed["allPass"], true);
-        assert_eq!(parsed["passed"], 30);
-        assert_eq!(parsed["total"], 30);
+        assert_eq!(parsed["passed"], 31);
+        assert_eq!(parsed["total"], 31);
 
         let bad = serde_json::json!({
             "input": { "vehicle": {}, "setup": {}, "boundary": {}, "excitation": null },

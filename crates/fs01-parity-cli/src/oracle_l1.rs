@@ -2651,7 +2651,6 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 3] {
         road_vel_y: [0.15, -0.12, 0.09, -0.11],
         throttle: Some(0.18),
         brake: Some(0.06),
-        speed_hold: Some(false),
         maneuver_active: true,
         ..StepOverride::default()
     }));
@@ -2722,7 +2721,6 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 3] {
         road_vel_y: [0.22, 0.14, 0.18, 0.12],
         throttle: Some(0.18),
         brake: Some(0.06),
-        speed_hold: Some(false),
         maneuver_active: true,
         ..StepOverride::default()
     }));
@@ -2745,7 +2743,6 @@ fn check_instantaneous_power_conjugacy() -> [L1CheckResult; 3] {
         road_vel_y: [-0.35, -0.35, -0.35, -0.35],
         throttle: Some(0.10),
         brake: Some(0.04),
-        speed_hold: Some(false),
         maneuver_active: true,
         ..StepOverride::default()
     }));
@@ -2814,7 +2811,6 @@ fn check_runtime_plucker_coupling() -> L1CheckResult {
     sim.set_step_override(Some(StepOverride {
         brake: Some(0.35),
         throttle: Some(0.0),
-        speed_hold: Some(false),
         maneuver_active: true,
         ..StepOverride::default()
     }));
@@ -3271,26 +3267,22 @@ fn measure_sim_mirror_init_residual(sim_a: &Sim, sim_b: &Sim) -> (f64, &'static 
             rel_parity(sim_a.tire_state.sigma_y[i], sim_b.tire_state.sigma_y[j], true),
         ));
     }
-    match (sim_a.trim.as_ref(), sim_b.trim.as_ref()) {
-        (Some(ta), Some(tb)) => {
-            fields.push((
-                "init.trim.steer",
-                rel_parity(ta.base_steer_deg, tb.base_steer_deg, true),
-            ));
-            fields.push((
-                "init.trim.throttle",
-                rel_parity(ta.throttle, tb.throttle, false),
-            ));
-            fields.push((
-                "init.trim.speed",
-                rel_parity(ta.target_speed_ms, tb.target_speed_ms, false),
-            ));
-        }
-        (None, None) => {}
-        _ => {
-            fields.push(("init.trim.presence", f64::INFINITY));
-        }
-    }
+    fields.push((
+        "init.u0.rack",
+        rel_parity(sim_a.u0.rack_shift_m, sim_b.u0.rack_shift_m, true),
+    ));
+    fields.push((
+        "init.u0.throttle",
+        rel_parity(sim_a.u0.throttle, sim_b.u0.throttle, false),
+    ));
+    fields.push((
+        "init.u0.brake",
+        rel_parity(sim_a.u0.brake, sim_b.u0.brake, false),
+    ));
+    fields.push((
+        "init.base_steer_deg",
+        rel_parity(sim_a.base_steer_deg, sim_b.base_steer_deg, true),
+    ));
     let mut max_init = 0.0_f64;
     let mut worst = "none";
     for (name, err) in fields {
@@ -3363,11 +3355,10 @@ fn run_mirror_parity_case(
     sim_b.corner_seed = [None; 4];
     sim_b.corner_ratio = [None; 4];
     sim_b.rack_slope = None;
-    if let (Some(ta), Some(tb)) = (sim_a.trim.as_ref(), sim_b.trim.as_mut()) {
-        tb.base_steer_deg = -ta.base_steer_deg;
-        tb.throttle = ta.throttle;
-        tb.target_speed_ms = ta.target_speed_ms;
-    }
+    sim_b.u0.rack_shift_m = -sim_a.u0.rack_shift_m;
+    sim_b.u0.throttle = sim_a.u0.throttle;
+    sim_b.u0.brake = sim_a.u0.brake;
+    sim_b.base_steer_deg = -sim_a.base_steer_deg;
 
     let mut eval_a = Evaluation::default();
     let mut eval_b = Evaluation::default();

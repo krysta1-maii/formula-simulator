@@ -5724,6 +5724,7 @@ mod tests {
         let mut low_grip_cruise = base.clone();
         low_grip_cruise.boundary.speed_kph = 260.0;
         low_grip_cruise.boundary.target_lat_g = 0.0;
+        low_grip_cruise.boundary.speed_hold = true;
         low_grip_cruise.boundary.surface_grip = 0.06;
         low_grip_cruise.vehicle.max_drive_torque = 12000.0;
         let (ok, viols) = evaluate_feasibility_only(&low_grip_cruise);

@@ -7,7 +7,9 @@ use fs01_physics::{
         CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1, ExcitationDomain,
         ExcitationFunctionsV1, PiecewiseCurveV1,
     },
-    dynamics::{euler_from_quat, Evaluation, Sim, StepOverride, SIM_DT},
+    dynamics::{
+        euler_from_quat, quat_from_euler, rotate_inverse, Evaluation, Sim, StepOverride, SIM_DT,
+    },
     feasibility::evaluate_feasibility_only,
     static_solver::compute_static,
     suspension::{
@@ -599,6 +601,7 @@ fn check_bicycle_asymptotic() -> L2CheckResult {
 
     let mut cruise_input = input.clone();
     cruise_input.boundary.target_lat_g = 0.0;
+    cruise_input.boundary.speed_hold = true;
     let stat = compute_static(&cruise_input);
     let trim = compute_trim(&TrimInput::new(&input));
     if !trim.feasible || !stat.assembly_ok {
@@ -773,6 +776,169 @@ fn check_trim_to_sim_initial_consistency() -> L2CheckResult {
     )
 }
 
+fn vec3_bits_eq(a: Vec3, b: Vec3) -> bool {
+    a.x.to_bits() == b.x.to_bits()
+        && a.y.to_bits() == b.y.to_bits()
+        && a.z.to_bits() == b.z.to_bits()
+}
+
+fn sim_states_bit_identical(a: &Sim, b: &Sim) -> bool {
+    vec3_bits_eq(a.state.position, b.state.position)
+        && vec3_bits_eq(a.state.velocity, b.state.velocity)
+        && a.state.quaternion.w.to_bits() == b.state.quaternion.w.to_bits()
+        && a.state.quaternion.x.to_bits() == b.state.quaternion.x.to_bits()
+        && a.state.quaternion.y.to_bits() == b.state.quaternion.y.to_bits()
+        && a.state.quaternion.z.to_bits() == b.state.quaternion.z.to_bits()
+        && vec3_bits_eq(a.state.omega_body, b.state.omega_body)
+        && (0..4).all(|i| {
+            a.state.wheel_omega[i].to_bits() == b.state.wheel_omega[i].to_bits()
+                && a.state.wheel_angle[i].to_bits() == b.state.wheel_angle[i].to_bits()
+                && a.tire_state.kappa[i].to_bits() == b.tire_state.kappa[i].to_bits()
+                && a.tire_state.sigma_y[i].to_bits() == b.tire_state.sigma_y[i].to_bits()
+        })
+        && a.rack_shift.to_bits() == b.rack_shift.to_bits()
+        && a.steer_applied.to_bits() == b.steer_applied.to_bits()
+}
+
+fn check_markov_zero_excitation_dwell(
+    id: &str,
+    speed_kph: f64,
+    target_lat_g: f64,
+) -> L2CheckResult {
+    let mut input_none = PhysicsInputV1::default();
+    input_none.boundary.speed_kph = speed_kph;
+    input_none.boundary.target_lat_g = target_lat_g;
+    input_none.boundary.slope_deg = 0.0;
+    input_none.boundary.bank_deg = 0.0;
+    input_none.boundary.speed_hold = true;
+
+    let trim = compute_trim(&TrimInput::new(&input_none));
+    if !trim.feasible || trim.equilibrium.is_none() {
+        return make_check(
+            id,
+            "asymptotic",
+            false,
+            f64::INFINITY,
+            "1000-step 500 Hz zero-excitation max drift < 1e-12 and None === 0.0 bit-identical",
+            1e-12,
+            format!("trim infeasible at speed={speed_kph}kph lat_g={target_lat_g}G"),
+        );
+    }
+
+    let mut input_zero = input_none.clone();
+    input_zero.excitation = Some(ExcitationFunctionsV1 {
+        domain: ExcitationDomain::TimeT,
+        span: 2.0,
+        road: None,
+        grip: None,
+        aero: None,
+        driver: Some(DriverInputChannelV1 {
+            steer_deg: Some(PiecewiseCurveV1::linear(0.0, 0.0, 2.0, 0.0)),
+            throttle: Some(PiecewiseCurveV1::linear(0.0, 0.0, 2.0, 0.0)),
+            brake: Some(PiecewiseCurveV1::linear(0.0, 0.0, 2.0, 0.0)),
+        }),
+    });
+
+    let mut sim_none = Sim::new(input_none);
+    sim_none.apply_trim(&trim);
+    let mut sim_zero = Sim::new(input_zero);
+    sim_zero.apply_trim(&trim);
+
+    let mut eval_none = Evaluation::default();
+    let mut eval_zero = Evaluation::default();
+    sim_none.capture_committed_into(&mut eval_none);
+    sim_zero.capture_committed_into(&mut eval_zero);
+
+    let y0 = sim_none.reference_point().y;
+    let pos_y0 = sim_none.state.position.y;
+    let euler0 = euler_from_quat(sim_none.state.quaternion);
+    let v_head0 = rotate_inverse(quat_from_euler(euler0.x, 0.0, 0.0), sim_none.state.velocity);
+    let speed0 = scalar::js_hypot2(sim_none.state.velocity.x, sim_none.state.velocity.z);
+    let yaw_rate0 = eval_none.omega_road.y;
+    let omega_body0 = sim_none.state.omega_body;
+    let wheel_omega0 = sim_none.state.wheel_omega;
+
+    let mut finite = sim_none.flags.finite && sim_zero.flags.finite;
+    let mut bit_identical = sim_states_bit_identical(&sim_none, &sim_zero);
+    let mut dy_max = 0.0_f64;
+    let mut dpitch_max = 0.0_f64;
+    let mut droll_max = 0.0_f64;
+    let mut dvx_max = 0.0_f64;
+    let mut dvz_max = 0.0_f64;
+    let mut dspeed_max = 0.0_f64;
+    let mut dyaw_rate_max = 0.0_f64;
+    let mut dwheel_max = 0.0_f64;
+    let mut max_drift = 0.0_f64;
+
+    for _ in 0..1000 {
+        sim_none.step_into(SIM_DT, &mut eval_none);
+        sim_zero.step_into(SIM_DT, &mut eval_zero);
+        finite &= sim_none.flags.finite && sim_zero.flags.finite;
+        bit_identical &= sim_states_bit_identical(&sim_none, &sim_zero);
+
+        let euler = euler_from_quat(sim_none.state.quaternion);
+        let v_head = rotate_inverse(quat_from_euler(euler.x, 0.0, 0.0), sim_none.state.velocity);
+        let speed = scalar::js_hypot2(sim_none.state.velocity.x, sim_none.state.velocity.z);
+
+        let dy = max_err(
+            (sim_none.reference_point().y - y0).abs(),
+            (sim_none.state.position.y - pos_y0).abs(),
+        );
+        let dpitch = (euler.y - euler0.y).abs();
+        let droll = (euler.z - euler0.z).abs();
+        let dvx = (v_head.x - v_head0.x).abs();
+        let dvy = (v_head.y - v_head0.y).abs();
+        let dvz = (v_head.z - v_head0.z).abs();
+        let dspeed = (speed - speed0).abs();
+        let dyaw_rate = max_err(
+            (eval_none.omega_road.y - yaw_rate0).abs(),
+            max_err(
+                (sim_none.state.omega_body.x - omega_body0.x).abs(),
+                max_err(
+                    (sim_none.state.omega_body.y - omega_body0.y).abs(),
+                    (sim_none.state.omega_body.z - omega_body0.z).abs(),
+                ),
+            ),
+        );
+        let mut dw = 0.0_f64;
+        for (&w, &w0) in sim_none.state.wheel_omega.iter().zip(wheel_omega0.iter()) {
+            dw = max_err(dw, (w - w0).abs());
+        }
+
+        dy_max = max_err(dy_max, dy);
+        dpitch_max = max_err(dpitch_max, dpitch);
+        droll_max = max_err(droll_max, droll);
+        dvx_max = max_err(dvx_max, dvx);
+        dvz_max = max_err(dvz_max, dvz);
+        dspeed_max = max_err(dspeed_max, dspeed);
+        dyaw_rate_max = max_err(dyaw_rate_max, dyaw_rate);
+        dwheel_max = max_err(dwheel_max, dw);
+
+        max_drift = max_err(max_drift, dy);
+        max_drift = max_err(max_drift, dpitch);
+        max_drift = max_err(max_drift, droll);
+        max_drift = max_err(max_drift, dvx);
+        max_drift = max_err(max_drift, dvy);
+        max_drift = max_err(max_drift, dvz);
+        max_drift = max_err(max_drift, dspeed);
+        max_drift = max_err(max_drift, dyaw_rate);
+        max_drift = max_err(max_drift, dw);
+    }
+
+    let passed = finite && bit_identical && max_drift < 1e-12;
+    make_check(
+        id,
+        "asymptotic",
+        passed,
+        max_drift,
+        "1000-step 500 Hz zero-excitation max drift < 1e-12 and None === 0.0 bit-identical",
+        1e-12,
+        format!(
+            "speed={speed_kph}kph lat_g={target_lat_g}G max_drift={max_drift:.3e} bit_identical={bit_identical} dy={dy_max:.3e} dpitch={dpitch_max:.3e} droll={droll_max:.3e} dvx={dvx_max:.3e} dvz={dvz_max:.3e} dspeed={dspeed_max:.3e} dyaw={dyaw_rate_max:.3e} dwheel={dwheel_max:.3e}"
+        ),
+    )
+}
+
 fn eval_steady_corner(input: &PhysicsInputV1) -> Option<(fs01_physics::trim::TrimResult, Evaluation)> {
     let trim = compute_trim(&TrimInput::new(input));
     if !trim.feasible {
@@ -856,8 +1022,10 @@ fn check_rc_height_trio() -> [L2CheckResult; 3] {
 
     let mut low_cruise = low_rc.clone();
     low_cruise.boundary.target_lat_g = 0.0;
+    low_cruise.boundary.speed_hold = true;
     let mut high_cruise = high_rc.clone();
     high_cruise.boundary.target_lat_g = 0.0;
+    high_cruise.boundary.speed_hold = true;
     let tc_lo = compute_trim(&TrimInput::new(&low_cruise));
     let tc_hi = compute_trim(&TrimInput::new(&high_cruise));
 
@@ -1009,7 +1177,6 @@ fn check_front_antidive_pair() -> [L2CheckResult; 2] {
         let ov = StepOverride {
             brake: Some(0.55),
             throttle: Some(0.0),
-            speed_hold: Some(false),
             maneuver_active: true,
             ..StepOverride::default()
         };
@@ -1138,7 +1305,6 @@ fn check_rear_antisquat_pair() -> [L2CheckResult; 2] {
         let ov = StepOverride {
             throttle: Some(0.95),
             brake: Some(0.0),
-            speed_hold: Some(false),
             maneuver_active: true,
             ..StepOverride::default()
         };
@@ -1407,7 +1573,6 @@ fn check_camber_shim_cornering_and_braking() -> [L2CheckResult; 2] {
         let ov = StepOverride {
             brake: Some(0.95),
             throttle: Some(0.0),
-            speed_hold: Some(false),
             maneuver_active: true,
             ..StepOverride::default()
         };
@@ -1527,7 +1692,6 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
             steer_deg: Some(12.0),
             throttle: Some(0.0),
             brake: Some(0.0),
-            speed_hold: Some(false),
             maneuver_active: true,
             ..StepOverride::default()
         };
@@ -1571,7 +1735,6 @@ fn check_ackermann_tradeoff_pair() -> [L2CheckResult; 2] {
         let mut finite = sim.flags.finite;
         let ov = StepOverride {
             steer_deg: Some(2.6),
-            speed_hold: Some(true),
             maneuver_active: true,
             ..StepOverride::default()
         };
@@ -1884,8 +2047,10 @@ fn check_aero_level_and_cop() -> [L2CheckResult; 2] {
     let t_hi = compute_trim(&TrimInput::new(&high_df));
     let mut low_cruise = low_df.clone();
     low_cruise.boundary.target_lat_g = 0.0;
+    low_cruise.boundary.speed_hold = true;
     let mut high_cruise = high_df.clone();
     high_cruise.boundary.target_lat_g = 0.0;
+    high_cruise.boundary.speed_hold = true;
     let tc_lo = compute_trim(&TrimInput::new(&low_cruise));
     let tc_hi = compute_trim(&TrimInput::new(&high_cruise));
     let df_gain = tc_hi.aero.downforce_n - tc_lo.aero.downforce_n;
@@ -1944,11 +2109,13 @@ fn check_spring_stiffness_and_cg_height() -> [L2CheckResult; 2] {
     soft.setup.torsion_rate_f *= 0.7;
     soft.setup.torsion_rate_r *= 0.7;
     soft.boundary.speed_kph = 240.0;
+    soft.boundary.speed_hold = true;
 
     let mut stiff = PhysicsInputV1::default();
     stiff.setup.torsion_rate_f *= 1.5;
     stiff.setup.torsion_rate_r *= 1.5;
     stiff.boundary.speed_kph = 240.0;
+    stiff.boundary.speed_hold = true;
 
     let s_soft = compute_static(&soft);
     let s_stiff = compute_static(&stiff);
@@ -2096,7 +2263,7 @@ fn check_friction_spragging_rejection_pair() -> [L2CheckResult; 2] {
 }
 
 pub fn verify() -> L2ConsistencyReport {
-    let mut asymptotic = Vec::with_capacity(7);
+    let mut asymptotic = Vec::with_capacity(9);
     asymptotic.push(check_static_equilibrium(
         "static_level_equilibrium",
         0.0,
@@ -2112,6 +2279,16 @@ pub fn verify() -> L2ConsistencyReport {
     asymptotic.extend(check_free_vibration_modes());
     asymptotic.push(check_bicycle_asymptotic());
     asymptotic.push(check_trim_to_sim_initial_consistency());
+    asymptotic.push(check_markov_zero_excitation_dwell(
+        "markov_zero_excitation_dwell_straight_200kph",
+        200.0,
+        0.0,
+    ));
+    asymptotic.push(check_markov_zero_excitation_dwell(
+        "markov_zero_excitation_dwell_corner_200kph_1_8g",
+        200.0,
+        1.8,
+    ));
 
     let mut causal = Vec::with_capacity(26);
     causal.extend(check_rc_height_trio());

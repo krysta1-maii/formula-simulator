@@ -24,7 +24,7 @@ afterEach(() => {
 });
 
 describe('WorkstationStore integration with direct fs01-wasm bindings', () => {
-  it('boots direct WASM runtime, runs 30-item self-test, sets all 5 playback rates, switches setup/excitation presets, and round-trips FS01RPL6 replay', async () => {
+  it('boots direct WASM runtime, runs 31-item self-test, sets all 5 playback rates, switches setup/excitation presets, and round-trips FS01RPL6 replay', async () => {
     const storage = new MemoryStorage();
     const bindings = await bindingsPromise;
     const store = createWorkstationStore({
@@ -44,7 +44,7 @@ describe('WorkstationStore integration with direct fs01-wasm bindings', () => {
 
       const report = await store.runSelfTests();
       expect(report).not.toBeNull();
-      expect(report?.passed).toBe(30);
+      expect(report?.passed).toBe(31);
       expect(report?.allPass).toBe(true);
       expect(store.selfTestOpen()).toBe(true);
       store.setSelfTestOpen(false);

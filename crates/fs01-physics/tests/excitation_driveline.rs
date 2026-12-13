@@ -94,20 +94,13 @@ fn excitation_functions_program_runtime_evaluates_active_and_tail_hold_cleanly()
 }
 
 #[test]
-fn drive_split_speed_hold_and_lsd_stay_bounded() {
+fn drive_split_and_lsd_stay_bounded() {
     let base = TorqueParams {
         max_drive_torque: 4200.0,
         max_brake_torque: 14000.0,
         brake_bias: 56.0,
         throttle: 1.0,
         brake: 0.0,
-        speed_hold: false,
-        target_speed_ms: 60.0,
-        planar_speed: 30.0,
-        body_forward_speed: 30.0,
-        trim_throttle: 0.08,
-        rear_lateral_slip: 0.02,
-        wheel_radius: 0.36,
         wheel_omega: [20.0; 4],
     };
     let equal = compute_torques(&base);
@@ -125,7 +118,6 @@ fn drive_split_speed_hold_and_lsd_stay_bounded() {
     );
     let braking = compute_torques(&TorqueParams {
         brake: 1.0,
-        speed_hold: true,
         ..base
     });
     assert_eq!(braking.throttle_eff, 1.0);

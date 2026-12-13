@@ -418,7 +418,7 @@ async function main() {
       const rep = await evaluate(`(async () => {
         const s = window.__FS01_WORKSTATION__.store;
         const res = await s.runSelfTests();
-        if (!res || res.passed !== 30 || res.total !== 30) {
+        if (!res || res.passed !== 31 || res.total !== 31) {
           throw new Error('Unexpected self-test result: ' + JSON.stringify(res));
         }
         return { passed: res.passed, total: res.total };

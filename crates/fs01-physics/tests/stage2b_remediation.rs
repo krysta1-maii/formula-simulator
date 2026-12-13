@@ -465,7 +465,6 @@ fn outboard_caliper_continuity_across_zero_omega_threshold() {
     let ov = StepOverride {
         brake: Some(0.85),
         throttle: Some(0.0),
-        speed_hold: Some(false),
         maneuver_active: true,
         ..StepOverride::default()
     };

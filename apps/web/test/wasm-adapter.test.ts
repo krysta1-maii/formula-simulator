@@ -125,7 +125,7 @@ describe('production direct WASM bindings with real generated fs01-wasm (v0.13.0
     const selfTests = await runSelfTestsWasm(baseInput, bindings, 500, 0);
     validateSelfTestReport(selfTests);
     expect(selfTests.allPass).toBe(true);
-    expect(selfTests.total).toBe(30);
+    expect(selfTests.total).toBe(31);
     expect(selfTests.inputHash).toBe(inputHash);
 
     const parsedSpecial = parseWasmJson<{ negZero: number; nan: number; inf: number }>(

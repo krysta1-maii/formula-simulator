@@ -1076,11 +1076,11 @@ async function main() {
       await new Promise((r) => setTimeout(r, 50));
       const modalClosed = !document.getElementById('selfTestModal');
       return {
-        ok: modalOpen && modalClosed && rep?.passed === 30 && rep?.total === 30 && rep?.allPass === true,
+        ok: modalOpen && modalClosed && rep?.passed === 31 && rep?.total === 31 && rep?.allPass === true,
         modalOpen, modalClosed, passed: rep?.passed, total: rep?.total, allPass: rep?.allPass,
       };
     })()`);
-    recordCheck('e2e/self-test-modal-30-of-30', selfTestCheck.ok, selfTestCheck);
+    recordCheck('e2e/self-test-modal-31-of-31', selfTestCheck.ok, selfTestCheck);
     const longTaskAfterSelfTest = await sampleLongTaskTimeline(cdp, 50);
     const swGpu = Boolean(warmBoot.deferredNoHwGpu);
     if (swGpu) {

@@ -246,7 +246,7 @@ assert(importedFs02.meta.tracks[0].geometrySnapshot.inputSnapshot.setup.torsionR
 expectCode('E_REPLAY_INCOMPATIBLE', () => wasm.decode_replay_to_episode_bundle(new Uint8Array(16), 1, null), false);
 
 const selfTests = JSON.parse(wasm.run_self_tests('{}', 500, 0));
-assert(selfTests.total === 30 && selfTests.passed === 30 && selfTests.allPass === true, '30/30 self-tests');
+assert(selfTests.total === 31 && selfTests.passed === 31 && selfTests.allPass === true, '31/31 self-tests');
 assert(/^[0-9a-f]{64}$/.test(selfTests.inputHash), 'self-tests inputHash');
 assert(typeof wasm.run_preset_comparison === 'undefined', 'retired run_preset_comparison export must be absent');
 

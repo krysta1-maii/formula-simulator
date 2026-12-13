@@ -9,7 +9,10 @@ use crate::{
         CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1, ExcitationDomain,
         ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
     },
-    dynamics::{euler_from_quat, Evaluation, ExternalImpulse, Sim, StepOverride, SIM_DT},
+    dynamics::{
+        euler_from_quat, quat_from_euler, rotate_inverse, Evaluation, ExternalImpulse, Sim,
+        StepOverride, SIM_DT,
+    },
     static_solver::{run_self_tests, SelfTest},
     tire::{self, TireStatus, TIRE_N_REF},
     trim::{compute_trim, TrimInput},
@@ -18,12 +21,12 @@ use crate::{
 #[derive(Clone, Copy, Debug)]
 pub struct SelfTestReport {
     pub static_tests: [SelfTest; 14],
-    pub dynamic_tests: [SelfTest; 16],
+    pub dynamic_tests: [SelfTest; 17],
 }
 
 impl SelfTestReport {
     pub const fn total(&self) -> usize {
-        30
+        31
     }
     pub fn passed(&self) -> usize {
         self.static_tests
@@ -44,7 +47,7 @@ pub fn run_all(input: &PhysicsInputV1) -> SelfTestReport {
     }
 }
 
-fn record(tests: &mut [SelfTest; 16], index: &mut usize, name: &'static str, ok: bool) {
+fn record(tests: &mut [SelfTest; 17], index: &mut usize, name: &'static str, ok: bool) {
     tests[*index] = SelfTest { name, ok };
     *index += 1;
 }
@@ -69,6 +72,146 @@ fn max_load_error(eval: &Evaluation, target: &[Scalar; 4]) -> Scalar {
 
 fn planar_speed(sim: &Sim) -> Scalar {
     scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z)
+}
+
+fn max_drift_abs(acc: Scalar, value: Scalar, base: Scalar) -> Scalar {
+    if !acc.is_finite() || !value.is_finite() || !base.is_finite() {
+        Scalar::INFINITY
+    } else {
+        let diff = (value - base).abs();
+        if diff > acc {
+            diff
+        } else {
+            acc
+        }
+    }
+}
+
+fn vec3_bits_eq(a: Vec3, b: Vec3) -> bool {
+    a.x.to_bits() == b.x.to_bits()
+        && a.y.to_bits() == b.y.to_bits()
+        && a.z.to_bits() == b.z.to_bits()
+}
+
+fn sim_states_bit_identical(a: &Sim, b: &Sim) -> bool {
+    vec3_bits_eq(a.state.position, b.state.position)
+        && vec3_bits_eq(a.state.velocity, b.state.velocity)
+        && a.state.quaternion.w.to_bits() == b.state.quaternion.w.to_bits()
+        && a.state.quaternion.x.to_bits() == b.state.quaternion.x.to_bits()
+        && a.state.quaternion.y.to_bits() == b.state.quaternion.y.to_bits()
+        && a.state.quaternion.z.to_bits() == b.state.quaternion.z.to_bits()
+        && vec3_bits_eq(a.state.omega_body, b.state.omega_body)
+        && (0..4).all(|i| {
+            a.state.wheel_omega[i].to_bits() == b.state.wheel_omega[i].to_bits()
+                && a.state.wheel_angle[i].to_bits() == b.state.wheel_angle[i].to_bits()
+                && a.tire_state.kappa[i].to_bits() == b.tire_state.kappa[i].to_bits()
+                && a.tire_state.sigma_y[i].to_bits() == b.tire_state.sigma_y[i].to_bits()
+        })
+        && a.rack_shift.to_bits() == b.rack_shift.to_bits()
+        && a.steer_applied.to_bits() == b.steer_applied.to_bits()
+}
+
+#[derive(Clone, Copy, Debug)]
+struct MarkovDwellOutcome {
+    feasible: bool,
+    finite: bool,
+    max_drift: Scalar,
+    bit_identical: bool,
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+fn evaluate_markov_zero_excitation_dwell(
+    clean_base: &PhysicsInputV1,
+    speed_kph: Scalar,
+    target_lat_g: Scalar,
+    eval_none: &mut Evaluation,
+    eval_zero: &mut Evaluation,
+) -> MarkovDwellOutcome {
+    let mut input_none = clean_base.clone();
+    input_none.excitation = None;
+    input_none.boundary = BoundaryConditionV1::f1_2026_default();
+    input_none.boundary.speed_kph = speed_kph;
+    input_none.boundary.target_lat_g = target_lat_g;
+    input_none.boundary.speed_hold = true;
+
+    let trim = compute_trim(&TrimInput::new(&input_none));
+    if !trim.feasible || trim.equilibrium.is_none() {
+        return MarkovDwellOutcome {
+            feasible: false,
+            finite: false,
+            max_drift: Scalar::INFINITY,
+            bit_identical: false,
+        };
+    }
+
+    let mut input_zero = input_none.clone();
+    input_zero.excitation = Some(ExcitationFunctionsV1 {
+        domain: ExcitationDomain::TimeT,
+        span: 2.0,
+        road: None,
+        grip: None,
+        aero: None,
+        driver: Some(DriverInputChannelV1 {
+            steer_deg: Some(PiecewiseCurveV1::linear(0.0, 0.0, 2.0, 0.0)),
+            throttle: Some(PiecewiseCurveV1::linear(0.0, 0.0, 2.0, 0.0)),
+            brake: Some(PiecewiseCurveV1::linear(0.0, 0.0, 2.0, 0.0)),
+        }),
+    });
+
+    let mut sim_none = Sim::new(input_none);
+    sim_none.apply_trim(&trim);
+    let mut sim_zero = Sim::new(input_zero);
+    sim_zero.apply_trim(&trim);
+
+    sim_none.capture_committed_into(eval_none);
+    sim_zero.capture_committed_into(eval_zero);
+
+    let y0 = sim_none.reference_point().y;
+    let pos_y0 = sim_none.state.position.y;
+    let euler0 = euler_from_quat(sim_none.state.quaternion);
+    let v_head0 = rotate_inverse(quat_from_euler(euler0.x, 0.0, 0.0), sim_none.state.velocity);
+    let speed0 = planar_speed(&sim_none);
+    let yaw_rate0 = eval_none.omega_road.y;
+    let omega_body0 = sim_none.state.omega_body;
+    let wheel_omega0 = sim_none.state.wheel_omega;
+
+    let mut finite = sim_none.flags.finite && sim_zero.flags.finite;
+    let mut bit_identical = sim_states_bit_identical(&sim_none, &sim_zero);
+    let mut max_drift = 0.0;
+
+    for _ in 0..1000 {
+        sim_none.step_into(SIM_DT, eval_none);
+        sim_zero.step_into(SIM_DT, eval_zero);
+        finite &= sim_none.flags.finite && sim_zero.flags.finite;
+        bit_identical &= sim_states_bit_identical(&sim_none, &sim_zero);
+
+        let euler = euler_from_quat(sim_none.state.quaternion);
+        let v_head = rotate_inverse(quat_from_euler(euler.x, 0.0, 0.0), sim_none.state.velocity);
+        let speed = planar_speed(&sim_none);
+
+        max_drift = max_drift_abs(max_drift, sim_none.reference_point().y, y0);
+        max_drift = max_drift_abs(max_drift, sim_none.state.position.y, pos_y0);
+        max_drift = max_drift_abs(max_drift, euler.y, euler0.y);
+        max_drift = max_drift_abs(max_drift, euler.z, euler0.z);
+        max_drift = max_drift_abs(max_drift, v_head.x, v_head0.x);
+        max_drift = max_drift_abs(max_drift, v_head.y, v_head0.y);
+        max_drift = max_drift_abs(max_drift, v_head.z, v_head0.z);
+        max_drift = max_drift_abs(max_drift, speed, speed0);
+        max_drift = max_drift_abs(max_drift, eval_none.omega_road.y, yaw_rate0);
+        max_drift = max_drift_abs(max_drift, sim_none.state.omega_body.x, omega_body0.x);
+        max_drift = max_drift_abs(max_drift, sim_none.state.omega_body.y, omega_body0.y);
+        max_drift = max_drift_abs(max_drift, sim_none.state.omega_body.z, omega_body0.z);
+        for (&w, &w0) in sim_none.state.wheel_omega.iter().zip(wheel_omega0.iter()) {
+            max_drift = max_drift_abs(max_drift, w, w0);
+        }
+    }
+
+    MarkovDwellOutcome {
+        feasible: true,
+        finite,
+        max_drift,
+        bit_identical,
+    }
 }
 
 fn step_with_half_sine_impulse(
@@ -149,11 +292,11 @@ fn first_lock_at_bias(
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
+pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 17] {
     let mut tests = [SelfTest {
         name: "",
         ok: false,
-    }; 16];
+    }; 17];
     let mut n = 0;
     let mut eval = Evaluation::default();
     let mut clean_base = input.clone();
@@ -647,6 +790,7 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
     let mut cruise_input = clean_base.clone();
     cruise_input.setup.cg_lateral = 0.0;
     cruise_input.boundary.speed_kph = 260.0;
+    cruise_input.boundary.speed_hold = true;
     let mut cruise = Sim::new(cruise_input);
     let cruise_v0 = planar_speed(&cruise);
     let cruise_h0 = cruise.reference_point().y;
@@ -664,7 +808,7 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
     trim_corner.run_for(0.5, SIM_DT);
     let corner_dv = (planar_speed(&trim_corner) - corner_v0).abs() / scalar::js_max(corner_v0, 1.0);
 
-    let mut over_input = clean_base;
+    let mut over_input = clean_base.clone();
     over_input.boundary.speed_kph = 140.0;
     over_input.boundary.target_lat_g = 4.2;
     over_input.setup.tire_compound = TireCompound::C1;
@@ -684,7 +828,26 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 16] {
             && over.limit_axle.is_some(),
     );
 
-    debug_assert_eq!(n, 16);
+    let mut eval_zero = Evaluation::default();
+    let dwell_straight =
+        evaluate_markov_zero_excitation_dwell(&clean_base, 200.0, 0.0, &mut eval, &mut eval_zero);
+    let dwell_corner =
+        evaluate_markov_zero_excitation_dwell(&clean_base, 200.0, 1.8, &mut eval, &mut eval_zero);
+    record(
+        &mut tests,
+        &mut n,
+        "同源零激励驻留律",
+        dwell_straight.feasible
+            && dwell_straight.finite
+            && dwell_straight.bit_identical
+            && dwell_straight.max_drift < 1e-12
+            && dwell_corner.feasible
+            && dwell_corner.finite
+            && dwell_corner.bit_identical
+            && dwell_corner.max_drift < 1e-12,
+    );
+
+    debug_assert_eq!(n, 17);
     tests
 }
 
@@ -693,11 +856,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn thirty_real_checks_pass_and_keep_frozen_partition() {
+    fn thirty_one_real_checks_pass_and_keep_frozen_partition() {
         let report = run_all(&PhysicsInputV1::default());
         assert_eq!(report.static_tests.len(), 14);
-        assert_eq!(report.dynamic_tests.len(), 16);
-        assert_eq!(report.total(), 30);
+        assert_eq!(report.dynamic_tests.len(), 17);
+        assert_eq!(report.total(), 31);
         for test in report
             .static_tests
             .iter()
@@ -707,6 +870,41 @@ mod tests {
                 std::eprintln!("selftest failed: {}", test.name);
             }
         }
-        assert!(report.all_pass(), "passed {}/30", report.passed());
+        assert!(report.all_pass(), "passed {}/31", report.passed());
+    }
+
+    #[test]
+    fn markov_zero_excitation_dwell_holds_below_1e_12_and_none_matches_zero_bitwise() {
+        let base = PhysicsInputV1::default();
+        let mut eval_none = Evaluation::default();
+        let mut eval_zero = Evaluation::default();
+
+        let straight =
+            evaluate_markov_zero_excitation_dwell(&base, 200.0, 0.0, &mut eval_none, &mut eval_zero);
+        assert!(straight.feasible, "200 km/h straight cruise trim must be feasible");
+        assert!(straight.finite, "200 km/h straight cruise must stay finite");
+        assert!(
+            straight.bit_identical,
+            "200 km/h straight cruise None vs 0.0 trajectories must be bit-identical"
+        );
+        assert!(
+            straight.max_drift < 1e-12,
+            "200 km/h straight cruise drift {} >= 1e-12",
+            straight.max_drift
+        );
+
+        let corner =
+            evaluate_markov_zero_excitation_dwell(&base, 200.0, 1.8, &mut eval_none, &mut eval_zero);
+        assert!(corner.feasible, "200 km/h 1.8 G corner trim must be feasible");
+        assert!(corner.finite, "200 km/h 1.8 G corner must stay finite");
+        assert!(
+            corner.bit_identical,
+            "200 km/h 1.8 G corner None vs 0.0 trajectories must be bit-identical"
+        );
+        assert!(
+            corner.max_drift < 1e-12,
+            "200 km/h 1.8 G corner drift {} >= 1e-12",
+            corner.max_drift
+        );
     }
 }

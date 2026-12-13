@@ -545,6 +545,7 @@ fn check_feasibility_invariants() -> Result<usize, String> {
     low_grip.boundary.speed_kph = 260.0;
     low_grip.boundary.target_lat_g = 0.0;
     low_grip.boundary.surface_grip = 0.06;
+    low_grip.boundary.speed_hold = true;
     low_grip.vehicle.max_drive_torque = 12000.0;
     let (lg_ok, lg_viols) = evaluate_feasibility_only(&low_grip);
     require(

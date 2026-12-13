@@ -383,7 +383,7 @@ async function runSuite(): Promise<unknown> {
     assert(decodedRawBundle.tracks[0]!.sampleCount === exported.sampleCount, 'raw decoded sampleCount mismatch');
 
     const selfTestReport = validateSelfTestReport(JSON.parse(wasm.run_self_tests(JSON.stringify(input), 500, 17)));
-    assert(selfTestReport.total === 30 && selfTestReport.passed === 30 && selfTestReport.allPass === true, 'all 30 self-tests must pass');
+    assert(selfTestReport.total === 31 && selfTestReport.passed === 31 && selfTestReport.allPass === true, 'all 31 self-tests must pass');
 
     return {
       steadySamples: steadyBundle.tracks[0]!.sampleCount,

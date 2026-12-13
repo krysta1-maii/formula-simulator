@@ -28,6 +28,10 @@ pub mod trim;
 #[cfg(feature = "wire")]
 pub mod wire;
 
+pub use trim::{
+    ActuatorCommand, InitialEquilibrium, InitialOperatingMode, LimitingAxle, TrimLimitExceeded,
+};
+
 pub const CORNER_COUNT: usize = 4;
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[repr(u8)]

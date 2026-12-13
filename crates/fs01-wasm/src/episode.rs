@@ -518,8 +518,8 @@ mod tests {
         let direct: Value =
             serde_json::from_str(&run_self_tests("{}", 500, 0).unwrap()).unwrap();
         assert_eq!(direct["inputHash"], hash_a);
-        assert_eq!(direct["total"], 30);
-        assert_eq!(direct["passed"], 30);
+        assert_eq!(direct["total"], 31);
+        assert_eq!(direct["passed"], 31);
         assert_eq!(direct["allPass"], true);
 
         let wrapped: Value =

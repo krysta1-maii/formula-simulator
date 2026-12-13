@@ -16,13 +16,6 @@ pub struct TorqueParams {
     pub brake_bias: Scalar,
     pub throttle: Scalar,
     pub brake: Scalar,
-    pub speed_hold: bool,
-    pub target_speed_ms: Scalar,
-    pub planar_speed: Scalar,
-    pub body_forward_speed: Scalar,
-    pub trim_throttle: Scalar,
-    pub rear_lateral_slip: Scalar,
-    pub wheel_radius: Scalar,
     pub wheel_omega: [Scalar; 4],
 }
 
@@ -34,13 +27,6 @@ impl Default for TorqueParams {
             brake_bias: Scalar::NAN,
             throttle: Scalar::NAN,
             brake: Scalar::NAN,
-            speed_hold: false,
-            target_speed_ms: Scalar::NAN,
-            planar_speed: Scalar::NAN,
-            body_forward_speed: Scalar::NAN,
-            trim_throttle: Scalar::NAN,
-            rear_lateral_slip: Scalar::NAN,
-            wheel_radius: Scalar::NAN,
             wheel_omega: [0.0; 4],
         }
     }
@@ -80,7 +66,7 @@ pub fn compute_torques(params: &TorqueParams) -> TorqueResult {
     } else {
         56.0
     };
-    let mut throttle = scalar::clamp(
+    let throttle = scalar::clamp(
         if params.throttle.is_finite() {
             params.throttle
         } else {
@@ -99,51 +85,6 @@ pub fn compute_torques(params: &TorqueParams) -> TorqueResult {
         1.0,
     );
     let wheel_omega = params.wheel_omega;
-
-    if params.speed_hold
-        && brake <= 1e-3
-        && params.target_speed_ms.is_finite()
-        && params.target_speed_ms > 1.0
-    {
-        let measured = if params.planar_speed.is_finite() {
-            params.planar_speed
-        } else if params.body_forward_speed.is_finite() {
-            params.body_forward_speed
-        } else {
-            0.0
-        };
-        let error = params.target_speed_ms - measured;
-        let feed_forward = if params.trim_throttle.is_finite() && params.trim_throttle >= 0.0 {
-            params.trim_throttle
-        } else {
-            0.08
-        };
-        let rear_sigma = if params.rear_lateral_slip.is_finite() {
-            params.rear_lateral_slip.abs()
-        } else {
-            0.0
-        };
-        let corner_guard = scalar::clamp(1.0 - (rear_sigma - 0.06) / 0.10, 0.0, 1.0);
-        let wheel_radius = if params.wheel_radius.is_finite() && params.wheel_radius > 0.05 {
-            params.wheel_radius
-        } else {
-            0.36
-        };
-        let rear_spin_excess = scalar::js_max(
-            0.0,
-            scalar::js_max(wheel_omega[2], wheel_omega[3]) * wheel_radius
-                - scalar::js_max(measured, 0.0)
-                - 0.8,
-        );
-        let spin_guard = scalar::clamp(1.0 - rear_spin_excess / 1.5, 0.0, 1.0);
-        let gain = if error >= 0.0 {
-            scalar::js_min(0.18 * error, 0.36) * corner_guard * spin_guard
-        } else {
-            0.18 * error
-        };
-        let cruise = scalar::clamp(feed_forward * spin_guard + gain, 0.0, 1.0);
-        throttle = scalar::js_max(throttle, cruise);
-    }
 
     let omega_rear_avg = scalar::js_max(0.0, 0.5 * (wheel_omega[2] + wheel_omega[3]));
     let power_factor = if omega_rear_avg > DRIVELINE_POWER_KNEE_RAD {

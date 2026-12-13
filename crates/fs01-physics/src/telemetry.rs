@@ -1217,7 +1217,12 @@ pub fn write_self_test_report_json(
     w.field_str("inputHash", input_hash_hex);
     w.fields_u64(
         "total,passed,staticCount,dynamicCount",
-        &[total as u64, passed as u64, 14, 16],
+        &[
+            total as u64,
+            passed as u64,
+            report.static_tests.len() as u64,
+            report.dynamic_tests.len() as u64,
+        ],
     );
     w.field_bool("allPass", passed == total);
     w.field_f64("durationMs", 0.0);

@@ -74,7 +74,7 @@ describe('Direct WASM EpisodeSolverHost & real fs01-wasm end-to-end integration'
     }
   }, 30_000);
 
-  it('runs all 30 physics self-tests via direct WASM and exports FS01RPL6 gzip deterministically', async () => {
+  it('runs all 31 physics self-tests via direct WASM and exports FS01RPL6 gzip deterministically', async () => {
     const bindings = await bindingsPromise;
     const host = createWorkstationEpisodeSolverHost({
       preferBackend: 'wasm',
@@ -95,10 +95,10 @@ describe('Direct WASM EpisodeSolverHost & real fs01-wasm end-to-end integration'
 
       const report = await host.runSelfTests!(input);
       validateSelfTestReport(report);
-      expect(report.total).toBe(30);
+      expect(report.total).toBe(31);
       expect(report.staticCount).toBe(14);
-      expect(report.dynamicCount).toBe(16);
-      expect(report.passed).toBe(30);
+      expect(report.dynamicCount).toBe(17);
+      expect(report.passed).toBe(31);
       expect(report.allPass).toBe(true);
 
       const feas = await host.evaluateFeasibility!({
