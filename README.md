@@ -5,7 +5,7 @@
 ![FS-01 v0.14.0 桌面工作站总览](docs/assets/01-overview.png)
 
 - **权威架构与施工文档**：
-  - **`v0.14.0` 架构理顺、马尔可夫同源配平与试车手闭环施工计划（`PR-1`–`PR-7` 全部已交付 ✓；Windows NSIS 物理真机安装器验收在 Linux WSL2 环境下标记为外部延期项）**：[`v0.14.0-architecture-realignment-plan.md`](docs/plan/v0.14.0-architecture-realignment-plan.md)
+  - **`v0.14.0` 架构理顺、马尔可夫同源配平与试车手闭环施工计划（`PR-1`–`PR-7` 已交付（待人工签收）；WSL2 硬件 GPU 与 Windows NSIS 物理真机安装器验收标记为外部延期项）**：[`v0.14.0-architecture-realignment-plan.md`](docs/plan/v0.14.0-architecture-realignment-plan.md)
   - **`v0.13.1` 修复工程、生产无后门摇树与五包架构防回潮施工计划（`Step 0` + `PR-1`–`PR-4` 全部已交付 ✓，含远端 GitHub Actions 5/5 全绿 Run `48761262325` 与 Windows 物理真机终验签收）**：[`v0.13.1-remediation-plan.md`](docs/plan/v0.13.1-remediation-plan.md)
   - **`v0.13.0` 桌面单宿主双核收敛与精简 10 导出 WASM 施工计划（`PR-1`–`PR-5` 全部已交付 ✓）**：[`tauri-slim-wasm-execution-plan.md`](docs/plan/tauri-slim-wasm-execution-plan.md)
   - **`v0.12.1` 代码审阅整改、治病型解耦与工程治理施工计划（`Stage 1`–`Stage 4` 全部已交付 ✓，166/166 缺陷闭环）**：[`v0.12.1-remediation-plan.md`](docs/plan/v0.12.1-remediation-plan.md) · [`v0.12.0` 全面深度代码与工程审阅报告](docs/review/v0.12.0-code-review-2026-12-10.md)
@@ -45,7 +45,7 @@
 
 - **双通道可行域调参器与全界面「固定目标 · 激活即对齐」桌面工作站（`apps/web`，五层单向依赖零违规）**：
   - **顶栏（`TopInstrumentBar`，`v0.14.0`）**：呈现品牌版本（`v0.14.0`）、全字段对齐的车辆调校/激励编排预设选择器、失控/不可行告警灯、数据存取下拉（导出 `.fs01replay` 工程回放包 / `.csv` 87 列遥测表 / 桌面端自描述 `.parquet` 扫掠归档 / `.png` 工程海报，以及载入 `.fs01replay` 本地回放文件；顶栏 UI 不设 `.json` 调校读写入口）、**31 项物理自检**、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
-  - **左上 3D 台架与固定目标播控栏（`RigStagePane` + `TimelineTransportBar`）**：镜头栏提供 **整车 6 标准视角（含 `底视`）+ 8 锚点微距检视器（呈现 `idle / transitioning / aligned` 三态）+ `[透视 / 正交]` 双态分段胶囊**；底沿 `TimelineTransportBar` 取消 `[↻ 重算] / [⚡ 自动]`，统一为 **`[⏸ 暂停 / ▶ 播放]` 分段胶囊**、对齐高亮 **`[⏮ t=0]`**、**`0.1x / 0.25x / 0.5x / 1x / 2x` 固定目标倍速胶囊组**、区分激励段与内生收敛尾段的进度条及 `t_settle / 已刹停收敛 / 余振未收敛 / 失控终止 / 物理未闭合挂起` 状态徽章；
+  - **左上 3D 台架与固定目标播控栏（`RigStagePane` + `TimelineTransportBar`）**：镜头栏提供 **整车 6 标准视角（含 `底视`）+ 8 锚点微距检视器（呈现 `idle / transitioning / aligned` 三态）+ `[透视 / 正交]` 双态分段胶囊**；底沿 `TimelineTransportBar` 取消 `[↻ 重算] / [⚡ 自动]`，统一为 **`[⏸ 暂停 / ▶ 播放]` 分段胶囊**、对齐高亮 **`[⏮ t=0]`**、**`0.1x / 0.25x / 0.5x / 1x / 2x` 固定目标倍速胶囊组**、区分激励段与内生收敛尾段的进度条及 `t_settle / 刹停截断 / 余振未收敛 / 失控终止 / 物理未闭合挂起` 状态徽章；
   - **左下双通道离散调参台（`BottomLeftBench` + `NumericScrubber` + `FanCurveEditor`）**：每个参数提供**显式可直输数值输入框**（`Enter` / `blur` 提交、方向键步进）与**独立松手提交滑块轨道**（拖拽全程 `0` 物理调用、左键 `pointerup` 提交），轨底按异步硬件可行域渐进渲染一维局部可行色带、斜纹禁区与最佳减压落点 $x_k^*$，并支持一键定位关联冲突参数子系统；激励页签接入互斥初态三模式、三档试车手闭环胶囊（`[锁死把位 · 纯开环]` / `[F1 强试车手 · 闭环]` / `[自定义试车手]`）与单源 Rust 距离域预映射预览；物理不可行暂态下，左上 3D 视口与右侧示波器同步呈现半透置灰挂起遮罩、违规诊断条及对比态逃生出口 `#btnDropSuspendedCompare`（「退出对比，重新检查当前调校」）。
 
 - **右侧全高纵向多栏示波器 & 21 轴双参热力图室（`packages/oscilloscope`）**：

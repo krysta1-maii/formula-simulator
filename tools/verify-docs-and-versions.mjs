@@ -1179,6 +1179,105 @@ export function auditDeliveredPlanCheckboxes(markdownText, relPath = '<memory>')
   return violations;
 }
 
+export function validateContractDocVersionHeader(contractText, currentVersion) {
+  const current = parseStrictSemverTriple(currentVersion);
+  if (!current) {
+    return {
+      ok: false,
+      detail: `invalid current package semver: ${String(currentVersion)}`,
+    };
+  }
+  const headLines = String(contractText ?? '').split('\n').slice(0, 20);
+  const recordLine = headLines.find((line) => line.includes('| 冻结与校准记录 |'));
+  if (!recordLine) {
+    return {
+      ok: false,
+      detail: 'missing "| 冻结与校准记录 |" row in first 20 lines',
+    };
+  }
+  const tags = [
+    ...recordLine.matchAll(/`(v\d+\.\d+\s*\/\s*v(\d+)\.(\d+)(?:\.(\d+))?(?:-[A-Za-z0-9._-]+)?)`/g),
+  ];
+  if (tags.length === 0) {
+    return {
+      ok: false,
+      detail: 'missing "`v<x>.<y> / v<major>.<minor>...`" calibration tag in header row',
+    };
+  }
+  const latest = tags[tags.length - 1];
+  const tagText = latest[1];
+  const tagMajor = Number(latest[2]);
+  const tagMinor = Number(latest[3]);
+  if (tagMajor !== current[0] || tagMinor !== current[1]) {
+    return {
+      ok: false,
+      detail: `latest calibration tag "${tagText}" (v${tagMajor}.${tagMinor}) does not match current v${current[0]}.${current[1]} (package.json ${currentVersion})`,
+    };
+  }
+  return {
+    ok: true,
+    detail: `latest calibration tag "${tagText}" matches v${current[0]}.${current[1]} (${currentVersion})`,
+  };
+}
+
+function countTextLines(content) {
+  if (content.length === 0) return 0;
+  const normalized = content.replace(/\r\n/g, '\n');
+  const parts = normalized.split('\n');
+  return normalized.endsWith('\n') ? parts.length - 1 : parts.length;
+}
+
+export function auditActiveDocLinks(
+  markdownText,
+  relDoc = '<memory>',
+  repoRoot = REPO_ROOT,
+  lineCountCache = new Map(),
+) {
+  const violations = [];
+  const absDoc = join(repoRoot, relDoc);
+  const body = stripFencedCodeBlocks(String(markdownText ?? ''));
+  const linkRe = /!?\[[^\]]*\]\(([^)]+)\)/g;
+  for (const m of body.matchAll(linkRe)) {
+    const rawTarget = m[1].trim();
+    if (/^(https?:|mailto:|#)/.test(rawTarget)) continue;
+    if (rawTarget.includes(' ') && !rawTarget.includes('/') && !rawTarget.includes('.')) continue;
+    const hashIdx = rawTarget.indexOf('#');
+    const beforeHash = hashIdx >= 0 ? rawTarget.slice(0, hashIdx) : rawTarget;
+    const fragment = hashIdx >= 0 ? rawTarget.slice(hashIdx + 1) : '';
+    const cleanTarget = beforeHash.split('?')[0];
+    if (!cleanTarget) continue;
+    const targetAbs = resolve(dirname(absDoc), decodeURIComponent(cleanTarget));
+    if (!existsSync(targetAbs)) {
+      violations.push(`${relDoc} -> ${rawTarget}`);
+      continue;
+    }
+    if (/^L-?\d/.test(fragment)) {
+      const lineMatch = fragment.match(/^L(\d+)(?:-L(\d+))?$/);
+      if (!lineMatch) {
+        violations.push(`${relDoc} -> ${rawTarget} (malformed #L anchor)`);
+        continue;
+      }
+      if (!statSync(targetAbs).isFile()) {
+        violations.push(`${relDoc} -> ${rawTarget} (#L anchor targets non-file)`);
+        continue;
+      }
+      const startLine = Number(lineMatch[1]);
+      const endLine = lineMatch[2] === undefined ? startLine : Number(lineMatch[2]);
+      let lineCount = lineCountCache.get(targetAbs);
+      if (lineCount === undefined) {
+        lineCount = countTextLines(readFileSync(targetAbs, 'utf8'));
+        lineCountCache.set(targetAbs, lineCount);
+      }
+      if (startLine < 1 || endLine < startLine || endLine > lineCount) {
+        violations.push(
+          `${relDoc} -> ${rawTarget} (line anchor out of bounds: file has ${lineCount} lines)`,
+        );
+      }
+    }
+  }
+  return violations;
+}
+
 export function runDocsAndVersionVerification() {
   const failures = [];
   const check = (name, ok, detail = '') => {
@@ -1304,6 +1403,16 @@ export function runDocsAndVersionVerification() {
   }
   check('core-doc-versions', docVersionMismatches.length === 0, docVersionMismatches.length ? docVersionMismatches.join('; ') : `README.md / DESIGN.md / docs/README.md match v${version}`);
 
+  const contractsHeaderCheck = validateContractDocVersionHeader(
+    readText('docs/plan/contracts.v5-nextgen.md'),
+    version,
+  );
+  check(
+    'contracts-doc-header-version',
+    contractsHeaderCheck.ok,
+    `docs/plan/contracts.v5-nextgen.md: ${contractsHeaderCheck.detail}`,
+  );
+
   const activeDocs = [
     'README.md',
     'DESIGN.md',
@@ -1319,26 +1428,22 @@ export function runDocsAndVersionVerification() {
 
   const brokenLinks = [];
   const legacyScriptRefs = [];
+  const lineCountCache = new Map();
   for (const relDoc of activeDocs) {
-    const absDoc = join(REPO_ROOT, relDoc);
-    const body = stripFencedCodeBlocks(readText(relDoc));
+    const rawDoc = readText(relDoc);
+    const body = stripFencedCodeBlocks(rawDoc);
     if (/\b(?:npm|pnpm)\s+run\s+build:assets:r2\b/.test(body)) {
       legacyScriptRefs.push(relDoc);
     }
-    const linkRe = /!?\[[^\]]*\]\(([^)]+)\)/g;
-    for (const m of body.matchAll(linkRe)) {
-      const rawTarget = m[1].trim();
-      if (/^(https?:|mailto:|#)/.test(rawTarget)) continue;
-      if (rawTarget.includes(' ') && !rawTarget.includes('/') && !rawTarget.includes('.')) continue;
-      const cleanTarget = rawTarget.split('#')[0].split('?')[0];
-      if (!cleanTarget) continue;
-      const targetAbs = resolve(dirname(absDoc), decodeURIComponent(cleanTarget));
-      if (!existsSync(targetAbs)) {
-        brokenLinks.push(`${relDoc} -> ${rawTarget}`);
-      }
-    }
+    brokenLinks.push(...auditActiveDocLinks(rawDoc, relDoc, REPO_ROOT, lineCountCache));
   }
-  check('active-docs-zero-broken-links', brokenLinks.length === 0, brokenLinks.length ? brokenLinks.slice(0, 12).join('; ') : `${activeDocs.length} active markdown files verified`);
+  check(
+    'active-docs-zero-broken-links',
+    brokenLinks.length === 0,
+    brokenLinks.length
+      ? `${brokenLinks.length} broken link(s): ${brokenLinks.slice(0, 12).join('; ')}`
+      : `${activeDocs.length} active markdown files verified (paths + #L bounds)`,
+  );
   check('active-docs-no-legacy-build-assets-r2', legacyScriptRefs.length === 0, legacyScriptRefs.length ? legacyScriptRefs.join(', ') : '0 legacy script references');
 
   const allDocs = [...activeDocs, ...walkMarkdown('docs/archive')].sort();

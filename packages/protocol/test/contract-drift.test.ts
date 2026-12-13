@@ -28,10 +28,14 @@ import {
 import { EXCITATION_FUNCTIONS_V1_FIELDS } from '../src/excitation';
 import {
   BOUNDARY_CONDITION_V1_FIELDS,
+  DRIVER_REGULATOR_PARAMS_V1_FIELDS,
+  DRIVER_SPEC_V1_FIELDS,
+  PHYSICS_INPUT_V1_FIELDS,
   SETUP_V1_FIELDS,
   VEHICLE_SPEC_V1_FIELDS,
 } from '../src/schema';
 import { SUBSYSTEM_IDS, SUBSYSTEM_REGISTRY } from '../src/subsystems';
+import { SWEEP_CELL_OUTCOMES, sweepCellOutcomeToCode } from '../src/sweep';
 
 const contractUrl = new URL('../../../docs/plan/contracts.v5-nextgen.md', import.meta.url);
 const contract = readFileSync(contractUrl, 'utf8');
@@ -144,189 +148,23 @@ for (const [fileName, url] of [
   }
 }
 
-const V0_14_EVOLVED_V11_DECLARATIONS = declarationsIn(
-  `
-export interface PhysicsInputV1 {
-  vehicle: VehicleSpecV1;
-  setup: SetupV1;
-  boundary: BoundaryConditionV1;
-  excitation: ExcitationFunctionsV1 | null;
-  driver?: DriverSpecV1;
-}
-
-export interface EpisodeTrackMetaV2 {
-  id: string;
-  label: string;
-  sampleCount: number;
-  frameWordOffset: number;
-  telemetryWordOffset: number;
-  terminationKind: EpisodeTerminationKind;
-  settlingTimeS: number | null;
-  activeExcitationDurationS: number;
-  totalDurationS: number;
-  truncatedDistanceM: number | null;
-  divergedAtSample: number | null;
-  failureReason: string | null;
-  geometrySnapshot: TrackGeometrySnapshot;
-  staticFeatures: StaticFeatures | null;
-  summary: ManeuverSummaryV1 | null;
-  inputHash?: Sha256Hex;
-  initialTrim?: TrimResult | null;
-  departureReason?: string | null;
-}
-
-export interface EpisodeBundleMetaV2 {
-  episodeEpoch: number;
-  mode: EpisodeMode;
-  sourceKind: EpisodeSourceKind;
-  stepHz: StepHz;
-  sampleHz: 100;
-  appVersion?: string;
-  protocolVersion?: number;
-  seed?: number;
-  frameStride?: 174;
-  telemetryStride?: 87;
-  tracks: EpisodeTrackMetaV2[];
-}
-
-export interface EpisodeTrackDataV2 {
-  id: string;
-  label: string;
-  sampleCount: number;
-  terminationKind: EpisodeTerminationKind;
-  settlingTimeS: number | null;
-  activeExcitationDurationS: number;
-  totalDurationS: number;
-  truncatedDistanceM: number | null;
-  divergedAtSample: number | null;
-  failureReason: string | null;
-  geometrySnapshot: TrackGeometrySnapshot;
-  staticFeatures: StaticFeatures | null;
-  summary: ManeuverSummaryV1 | null;
-  inputHash?: Sha256Hex;
-  initialTrim?: TrimResult | null;
-  departureReason?: string | null;
-  framesF64: Float64Array;
-  telemetryF64: Float64Array;
-}
-
-export interface EpisodeBundleV2 {
-  version: 2;
-  episodeEpoch: number;
-  mode: EpisodeMode;
-  sourceKind: EpisodeSourceKind;
-  stepHz: StepHz;
-  sampleHz: 100;
-  frameStride: 174;
-  telemetryStride: 87;
-  appVersion?: string;
-  protocolVersion?: number;
-  seed?: number;
-  buffer: ArrayBufferLike;
-  byteOffset: number;
-  byteLength: number;
-  tracks: EpisodeTrackDataV2[];
-}
-
-export interface EpisodeSolveRequest {
-  episodeEpoch: number;
-  tracks: EpisodeTrackSpec[];
-  boundary: BoundaryConditionV1;
-  excitation: ExcitationFunctionsV1 | null;
-  driver?: DriverSpecV1;
-  stepHz: StepHz;
-  seed: number;
-  chunkSamples?: number;
-}
-
-export type SweepMetric =
-  | 'cplvN'
-  | 'minGapMm'
-  | 'minRideHeightMm'
-  | 'bottomMs'
-  | 'liftMs'
-  | 'brakeDistM'
-  | 'peakDecelG'
-  | 'peakLatG'
-  | 'trimLatGAbs'
-  | 'yawDelayMs'
-  | 'steadyUndersteerDeg'
-  | 'settlingTimeS'
-  | 'peakSteerCorrectionDeg'
-  | 'peakLateralDriftM';
-
-export interface SweepResult {
-  runId: string;
-  status: 'completed' | 'cancelled' | 'failed';
-  axes: [ResolvedSweepAxis, ResolvedSweepAxis];
-  metrics: SweepMetricSeries[];
-  cellStatus: Uint16Array;
-  cellOutcome: Uint8Array;
-  cellTrim: SweepTrimCell[];
-  inputHash: Sha256Hex;
-  sweepRequestHash: Sha256Hex;
-  stepHz: StepHz;
-  seed: number;
-  completedCount: number;
-  error: ProtocolError | null;
-}
-`,
-  'v0.14.0-evolved.ts',
-);
-
-const V0_14_NEW_DECLARATIONS = declarationsIn(
-  `
-export type DriverRegulatorModeV1 = 'open_loop_hold' | 'f1_benchmark' | 'custom';
-
-export interface DriverRegulatorParamsV1 {
-  readonly previewTimeS: number;
-  readonly yawDampingRatio: number;
-  readonly actuatorLagS: number;
-  readonly maxSteerRateDegS: number;
-  readonly speedTimeConstantS: number;
-}
-
-export interface DriverSpecV1 {
-  readonly mode: DriverRegulatorModeV1;
-  readonly params: DriverRegulatorParamsV1;
-}
-
-export interface SolvedEpisodeSnapshot {
-  readonly episodeEpoch: number;
-  readonly solvedInput: PhysicsInputV1;
-  readonly inputHash: string;
-  readonly stepHz: StepHz;
-  readonly seed: number;
-  readonly bundle: EpisodeBundleV2;
-  readonly trackHeaders: Readonly<Record<string, ReplayHeaderV2>>;
-}
-
-export type SweepCellOutcome =
-  | 'settled'
-  | 'stopped_and_settled'
-  | 'unsettled_tail_cap'
-  | 'global_time_cap'
-  | 'departed_cutoff'
-  | 'trim_unreachable'
-  | 'plant_infeasible'
-  | 'numerics_diverged';
-
-export type SweepCellOutcomeCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
-`,
-  'v0.14.0-driver.ts',
-);
-
-function expectTypesMatchFrozenBlock(startMarker: string, endMarker?: string): void {
+function expectTypesMatchFrozenBlock(
+  startMarker: string,
+  endMarker?: string,
+  declarations: ReadonlyMap<string, string> = localDeclarations,
+): Set<string> {
   const blocks = [...section(startMarker, endMarker).matchAll(/```ts\n([\s\S]*?)```/g)];
   expect(blocks.length, `${startMarker} must contain TypeScript declarations`).toBeGreaterThan(0);
+  const matchedNames = new Set<string>();
   for (const [index, block] of blocks.entries()) {
     const expected = declarationsIn(block[1] ?? '', `${startMarker}:${index}`);
     expect(expected.size).toBeGreaterThan(0);
     for (const [name, declaration] of expected) {
-      const evolved = V0_14_EVOLVED_V11_DECLARATIONS.get(name);
-      expect(localDeclarations.get(name), `Frozen declaration ${name}`).toBe(evolved ?? declaration);
+      expect(declarations.get(name), `Frozen declaration ${name}`).toBe(declaration);
+      matchedNames.add(name);
     }
   }
+  return matchedNames;
 }
 
 function expandInclusiveRange(start: number, end: number, baseOffset = 0): number[] {
@@ -415,7 +253,7 @@ function parseRustDegradedNaNSlots(): number[] {
   return slots;
 }
 
-describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v0.14.0 PR-5 freeze)', () => {
+describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v5.10 / v0.14.0 freeze)', () => {
   it('preserves 100% of the frozen 144+30 render frame and 87-word 100 Hz telemetry offsets with Rust parity', () => {
     expect(comparableEntries(CORE_FRAME_LAYOUT)).toEqual(
       parseLayout('## 4. 核心 FrameTransportBuffer', '### 4.1'),
@@ -427,15 +265,10 @@ describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v0.14.0 
     expect(comparableEntries(TELEMETRY_SAMPLE_LAYOUT)).toEqual(
       comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT),
     );
-    const v6Base84Expected = parseLayout('#### 9.2.2', '### 9.3 隔离seek和恢复');
+    const v6Expected = parseLayout('#### 9.2.2', '### 9.3 隔离seek和恢复');
     const v6Actual = comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT);
-    expect(v6Actual.slice(0, v6Base84Expected.length)).toEqual(v6Base84Expected);
+    expect(v6Actual).toEqual(v6Expected);
     expect(v6Actual.slice(0, v5HistoricalPrefix.length)).toEqual(v5HistoricalPrefix);
-    expect(v6Actual.slice(v6Base84Expected.length)).toEqual([
-      { name: 'driver_steer_correction_deg', index: 84, length: 1, byteOffset: 672, byteEnd: 679 },
-      { name: 'driver_pedal_correction', index: 85, length: 1, byteOffset: 680, byteEnd: 687 },
-      { name: 'driver_passive_lateral_drift_m', index: 86, length: 1, byteOffset: 688, byteEnd: 695 },
-    ]);
     expect(TELEMETRY_SAMPLE_V6_WORD_COUNT).toBe(87);
     expect(TELEMETRY_SAMPLE_V6_BYTE_LENGTH).toBe(696);
 
@@ -450,7 +283,7 @@ describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v0.14.0 
     expect(Number(rustStrideMatch![1]!)).toBe(TELEMETRY_SAMPLE_V6_WORD_COUNT);
   });
 
-  it('matches all v0.11.0 M0 canonical field tables in section 17.2', () => {
+  it('matches all canonical field tables in section 17.2 (including v0.14.0 driver spec)', () => {
     expect([...VEHICLE_SPEC_V1_FIELDS]).toEqual(
       schemaFields('#### `vehicle`：`VehicleSpecV1`', '#### `setup`：`SetupV1`'),
     );
@@ -461,14 +294,44 @@ describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v0.14.0 
       schemaFields('#### `boundary`：`BoundaryConditionV1`', '#### `excitation`：`ExcitationFunctionsV1 | null`'),
     );
     expect([...EXCITATION_FUNCTIONS_V1_FIELDS]).toEqual(
-      schemaFields('#### `excitation`：`ExcitationFunctionsV1 | null`', '```ts'),
+      schemaFields('#### `excitation`：`ExcitationFunctionsV1 | null`', '#### `driver`：`DriverSpecV1`'),
     );
+    expect([...DRIVER_SPEC_V1_FIELDS]).toEqual(
+      schemaFields('#### `driver`：`DriverSpecV1`', '##### `DriverRegulatorParamsV1`'),
+    );
+    expect([...DRIVER_REGULATOR_PARAMS_V1_FIELDS]).toEqual(
+      schemaFields('##### `DriverRegulatorParamsV1`', '```ts'),
+    );
+    expect([...PHYSICS_INPUT_V1_FIELDS]).toEqual([
+      'vehicle',
+      'setup',
+      'boundary',
+      'excitation',
+      'driver',
+    ]);
   });
 
-  it('matches every frozen v0.11.0 TypeScript declaration in section 17 plus v0.14.0 PR-5 driver schema via compiler AST', () => {
-    expectTypesMatchFrozenBlock('## 17. `v0.11.0`');
-    for (const [name, declaration] of V0_14_NEW_DECLARATIONS) {
-      expect(localDeclarations.get(name), `v0.14.0 declaration ${name}`).toBe(declaration);
+  it('matches every frozen TypeScript declaration in section 17 directly against live protocol AST without bypass tables', () => {
+    const matchedNames = expectTypesMatchFrozenBlock('## 17. `v0.11.0`', '## 18. `v0.14.0`');
+    for (const required of [
+      'DriverRegulatorModeV1',
+      'DriverRegulatorParamsV1',
+      'DriverSpecV1',
+      'PhysicsInputV1',
+      'EpisodeTrackMetaV2',
+      'EpisodeBundleMetaV2',
+      'EpisodeTrackDataV2',
+      'EpisodeBundleV2',
+      'EpisodeSolveRequest',
+      'SolvedEpisodeSnapshot',
+      'ManeuverSummaryV1',
+      'SweepCellOutcome',
+      'SweepCellOutcomeCode',
+      'SweepMetric',
+      'SweepCellEvent',
+      'SweepResult',
+    ]) {
+      expect(matchedNames.has(required), `Section 17 must freeze ${required}`).toBe(true);
     }
   });
 
@@ -494,8 +357,9 @@ describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v0.14.0 
   });
 
   it('matches frozen v0.11.0 FS02 v2 48 B header layout and interpolation offsets', () => {
+    const headerSection = section('#### `FS02` v2 固定二进制文件头', '#### `FS01RPL6`');
     const headerRows = [
-      ...section('#### `FS02` v2 固定二进制文件头', '#### `FS01RPL6`').matchAll(
+      ...headerSection.matchAll(
         /^\| `([^`]+)` \| (\d+)\.\.(\d+) \| (\d+) \|/gm,
       ),
     ];
@@ -510,6 +374,8 @@ describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v0.14.0 
       expect(size).toBe(4);
       expectedOffset += size;
     }
+    expect(headerSection).toMatch(/\| `telemetryStride` \| 16\.\.19 \| 4 \| `u32 LE` \| `87`/);
+    expect(headerSection).toMatch(/\| `totalTelemetryWords` \| 44\.\.47 \| 4 \| `u32 LE` \| `∑ track\[i\]\.sampleCount × 87` \|/);
     expect(expectedOffset).toBe(EPISODE_BUNDLE_HEADER_BYTES);
     expect(EPISODE_BUNDLE_HEADER_BYTES % EPISODE_BUNDLE_ALIGNMENT_BYTES).toBe(0);
     expect(EPISODE_BUNDLE_VERSION).toBe(2);
@@ -612,5 +478,117 @@ describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v0.14.0 
 
     const tsInterpolateSrc = readFileSync(new URL('../src/frame-interpolate.ts', import.meta.url), 'utf8');
     expect(tsInterpolateSrc).toContain('isDegradedNaNAllowedFramePairSlot');
+  });
+
+  it('enforces section 18 v0.14.0 plant feasibility, excitation preview, slim WASM exports, v3 sweep outcomes, and Parquet manifest parity', () => {
+    const sec18 = section('## 18. `v0.14.0`');
+
+    const envelopeSrc = readFileSync(
+      new URL('../../../apps/web/src/domain/machines/envelope.ts', import.meta.url),
+      'utf8',
+    );
+    const envelopeDecls = declarationsIn(envelopeSrc, 'envelope.ts');
+    const sec18Matched = expectTypesMatchFrozenBlock('## 18. `v0.14.0`', undefined, envelopeDecls);
+    expect([...sec18Matched].sort()).toEqual([
+      'DistanceMapTermination',
+      'ExcitationPreviewResult',
+      'PremapperPreviewSample',
+    ]);
+
+    const premapperSrc = readFileSync(
+      new URL('../../../crates/fs01-physics/src/premapper.rs', import.meta.url),
+      'utf8',
+    );
+    const previewWriterMatch = premapperSrc.match(
+      /pub fn write_excitation_preview_json[\s\S]*?\n\}/,
+    );
+    expect(previewWriterMatch, 'Rust premapper.rs must define write_excitation_preview_json').not.toBeNull();
+    const rustPreviewFields = [
+      ...previewWriterMatch![0].matchAll(/w\.(?:field_[a-z0-9_]+|key)\("([^"]+)"/g),
+    ].map((m) => m[1]!);
+    const previewInterfaceSource = ts.createSourceFile(
+      'preview.ts',
+      envelopeDecls.get('ExcitationPreviewResult') ?? '',
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    );
+    const sampleInterfaceSource = ts.createSourceFile(
+      'sample.ts',
+      envelopeDecls.get('PremapperPreviewSample') ?? '',
+      ts.ScriptTarget.Latest,
+      true,
+      ts.ScriptKind.TS,
+    );
+    const extractPropNames = (sf: ts.SourceFile): string[] => {
+      const stmt = sf.statements[0];
+      if (!stmt || !ts.isInterfaceDeclaration(stmt)) return [];
+      return stmt.members
+        .filter(ts.isPropertySignature)
+        .map((m) => m.name.getText(sf));
+    };
+    const expectedPreviewWireKeys = [
+      ...extractPropNames(previewInterfaceSource),
+      ...extractPropNames(sampleInterfaceSource),
+    ];
+    expect(rustPreviewFields).toEqual(expectedPreviewWireKeys);
+
+    const wasmBindingsSrc = readFileSync(
+      new URL('../../../crates/fs01-wasm/src/bindings.rs', import.meta.url),
+      'utf8',
+    );
+    const rustWasmExports = [
+      ...wasmBindingsSrc.matchAll(/#\[wasm_bindgen\(js_name = ([a-z0-9_]+)\)\]/g),
+    ].map((m) => m[1]!);
+    const docWasmExports = [
+      ...section('### 18.2 瘦身 WASM', '### 18.3').matchAll(/^\| `([a-z0-9_]+)` \|/gm),
+    ].map((m) => m[1]!);
+    expect(docWasmExports).toEqual(rustWasmExports);
+    expect(docWasmExports).toContain('evaluate_plant_feasibility');
+    expect(docWasmExports).toContain('evaluate_excitation_preview');
+
+    const rustSweepSrc = readFileSync(
+      new URL('../../../crates/fs01-physics/src/sweep.rs', import.meta.url),
+      'utf8',
+    );
+    const nativeSweepSrc = readFileSync(
+      new URL('../../../apps/web/src/platform/desktop/native-sweep.ts', import.meta.url),
+      'utf8',
+    );
+    const outcomeRows = [
+      ...section('### 18.3 无损 v3 扫掠二进制帧', '### 18.4').matchAll(
+        /^\| (\d+) \| `([a-z_]+)` \|/gm,
+      ),
+    ].map((m) => ({ code: Number(m[1]), name: m[2]! }));
+    expect(outcomeRows).toEqual(
+      SWEEP_CELL_OUTCOMES.map((name) => ({ code: sweepCellOutcomeToCode(name), name })),
+    );
+    const rustOutcomeEnum = rustSweepSrc.match(/pub enum SweepCellOutcome \{([\s\S]*?)\}/);
+    expect(rustOutcomeEnum, 'Rust sweep.rs must define SweepCellOutcome').not.toBeNull();
+    const rustOutcomes = [
+      ...rustOutcomeEnum![1]!.matchAll(/serde\(rename = "([a-z_]+)"\)\)\]\s*\n\s*[A-Za-z0-9_]+\s*=\s*(\d+),/g),
+    ].map((m) => ({ code: Number(m[2]), name: m[1]! }));
+    expect(outcomeRows).toEqual(rustOutcomes);
+
+    const rustFinalVer = Number(rustSweepSrc.match(/pub const SWEEP_FINAL_FRAME_VERSION:\s*u16\s*=\s*(\d+);/)?.[1]);
+    const tsFinalVer = Number(nativeSweepSrc.match(/export const SWEEP_FINAL_FRAME_VERSION\s*=\s*(\d+);/)?.[1]);
+    expect(rustFinalVer).toBe(3);
+    expect(tsFinalVer).toBe(3);
+    expect(sec18).toContain('`SWEEP_FRAME_CELL_BATCH = 0x01`');
+    expect(sec18).toContain('`SWEEP_FRAME_FINAL_RESULT = 0x02`');
+    expect(sec18).toContain('`SWEEP_FINAL_FRAME_VERSION = 3`');
+
+    const rustManifestKey = rustSweepSrc.match(/pub const SWEEP_PARQUET_MANIFEST_KEY:\s*&str\s*=\s*"([^"]+)";/)?.[1];
+    expect(rustManifestKey).toBe('fs01.sweep_manifest.v1');
+    expect(sec18).toContain('`fs01.sweep_manifest.v1`');
+    const rustManifestStruct = rustSweepSrc.match(/pub struct SweepParquetManifestV1 \{([\s\S]*?)\}/);
+    expect(rustManifestStruct, 'Rust sweep.rs must define SweepParquetManifestV1').not.toBeNull();
+    const rustManifestCamelKeys = [
+      ...rustManifestStruct![1]!.matchAll(/pub\s+([a-z0-9_]+):/g),
+    ].map((m) => m[1]!.replace(/_([a-z])/g, (_, ch: string) => ch.toUpperCase()));
+    const docManifestKeys = [
+      ...section('### 18.4 自描述 Parquet 扫掠归档', undefined).matchAll(/^\| `([A-Za-z0-9_]+)` \|/gm),
+    ].map((m) => m[1]!);
+    expect(docManifestKeys).toEqual(rustManifestCamelKeys);
   });
 });

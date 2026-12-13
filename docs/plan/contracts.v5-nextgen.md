@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 契约 ID | `fs01.contracts.v5-nextgen` |
-| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`）；`v5.6 / v0.10.0-M0` 2026-12-07（`M0` 双状态机解耦与统一过程播控契约冻结：`FS02` 8 字节对齐纯二进制 `EpisodeBundleV1` 容器规范、零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime`、`hasActiveExcitation` 判定及 Worker 分片求解与双状态机共享类型，保持既有 `144+30` 渲染帧与 `84` 列遥测偏移 100% 不变）；`v5.7 / v0.11.0-M0` 2026-12-09（`M0` Clean Cut 规范协议重塑与三状态机契约冻结：彻底清退 `RigConfigV3`/`FlatStateV08`/`Venue`/`Regime` 输入/`turnRadiusM`/`ExcitationSpec`/`tailDurationS`/`CameraMode`/`portrait`/旧排他 `ReplayState`；确立规范四块物理输入 `PhysicsInputV1` 与第一性原理悬挂机构 `AxleMechanismSpecV1`、`SetupV1` 本体物理参数、严格 L1 数学良定性校验、L3 可行域与一维截面 `FeasibilityReportV1`、`FS02` v2 容器（单源 `TrackGeometrySnapshot` + 内生 `terminationKind`/`settlingTimeS`/`activeExcitationDurationS`）、`FS01RPL6` 去重回放容器、14 命名相机锚点与三态对齐契约、`PlaybackStateV1` + 9 布尔图层 `SceneOverlaysV1` 及 `fs01.worker.v6` 干净 RPC，100% 保持 `144+30` 渲染帧与 `84 × f64` 遥测偏移不变）；`v5.8 / v0.12.4-PR4` 2026-12-11（单宿主双核精简：退役 §6 `SharedArrayBuffer` 三重缓冲、§7 `Transferable` 双缓冲与 §17.7 `fs01.worker.v6` Worker RPC / `PhysicsBackend` / `PhysicsInit` / `TransportInit`）；`v5.9 / v0.13.1` 2026-12-11（清退残余 Worker/SAB 协议死代码：退役 `frame-view.ts`、`frame-io.ts`、`TelemetrySampleRing`、72-word V5 旧遥测布局 `TELEMETRY_SAMPLE_V5_*`、`BackendReady`/`BackendCapabilities`/`BackendKind`/`RevisionToken`/`FrameView`/`TelemetrySampleBatch`/`EpisodeEventSink`/`SweepCancelAck`/`EpisodeSolveComplete`/`EpisodeCancelRequest`、`E_SAB_UNAVAILABLE`/`E_BAD_SEQUENCE` 及对应零调用校验器，100% 保持 `144+30` 渲染帧、`84 × f64` 遥测、`FS02` v2、`FS01RPL6` 与 `PhysicsInputV1` 全部冻结锁不变） |
+| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`）；`v5.6 / v0.10.0-M0` 2026-12-07（`M0` 双状态机解耦与统一过程播控契约冻结：`FS02` 8 字节对齐纯二进制 `EpisodeBundleV1` 容器规范、零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime`、`hasActiveExcitation` 判定及 Worker 分片求解与双状态机共享类型，保持既有 `144+30` 渲染帧与 `84` 列遥测偏移 100% 不变）；`v5.7 / v0.11.0-M0` 2026-12-09（`M0` Clean Cut 规范协议重塑与三状态机契约冻结：彻底清退 `RigConfigV3`/`FlatStateV08`/`Venue`/`Regime` 输入/`turnRadiusM`/`ExcitationSpec`/`tailDurationS`/`CameraMode`/`portrait`/旧排他 `ReplayState`；确立规范四块物理输入 `PhysicsInputV1` 与第一性原理悬挂机构 `AxleMechanismSpecV1`、`SetupV1` 本体物理参数、严格 L1 数学良定性校验、L3 可行域与一维截面 `FeasibilityReportV1`、`FS02` v2 容器（单源 `TrackGeometrySnapshot` + 内生 `terminationKind`/`settlingTimeS`/`activeExcitationDurationS`）、`FS01RPL6` 去重回放容器、14 命名相机锚点与三态对齐契约、`PlaybackStateV1` + 9 布尔图层 `SceneOverlaysV1` 及 `fs01.worker.v6` 干净 RPC，100% 保持 `144+30` 渲染帧与 `84 × f64` 遥测偏移不变）；`v5.8 / v0.12.4-PR4` 2026-12-11（单宿主双核精简：退役 §6 `SharedArrayBuffer` 三重缓冲、§7 `Transferable` 双缓冲与 §17.7 `fs01.worker.v6` Worker RPC / `PhysicsBackend` / `PhysicsInit` / `TransportInit`）；`v5.9 / v0.13.1` 2026-12-11（清退残余 Worker/SAB 协议死代码：退役 `frame-view.ts`、`frame-io.ts`、`TelemetrySampleRing`、72-word V5 旧遥测布局 `TELEMETRY_SAMPLE_V5_*`、`BackendReady`/`BackendCapabilities`/`BackendKind`/`RevisionToken`/`FrameView`/`TelemetrySampleBatch`/`EpisodeEventSink`/`SweepCancelAck`/`EpisodeSolveComplete`/`EpisodeCancelRequest`、`E_SAB_UNAVAILABLE`/`E_BAD_SEQUENCE` 及对应零调用校验器，100% 保持 `144+30` 渲染帧、`84 × f64` 遥测、`FS02` v2、`FS01RPL6` 与 `PhysicsInputV1` 全部冻结锁不变）；`v5.10 / v0.14.0` 2026-12-13（架构理顺、马尔可夫同源配平、局部旋量试车手闭环与无损 v3 扫掠/自描述 Parquet 契约冻结：`100 Hz` 遥测记录尾部扩列 `84 → 87 × f64 / 696 B`（新增 `driver_steer_correction_deg` / `driver_pedal_correction` / `driver_passive_lateral_drift_m`）；冻结 `DriverRegulatorModeV1` / `DriverRegulatorParamsV1` / `DriverSpecV1` 与 `PhysicsInputV1.driver?`；同步 `FS02` v2 遥测步长至 `87` 并冻结 `SolvedEpisodeSnapshot`、`EpisodeTrackMetaV2`/`EpisodeTrackDataV2`/`EpisodeBundleMetaV2`/`EpisodeBundleV2`/`EpisodeSolveRequest` 演进字段及 `ManeuverSummaryV1` / `SweepCellEvent` / `SweepMetric` / `SweepResult`；新增 §18 硬件构型可行域 `evaluate_plant_feasibility`、单源 Rust 激励预映射 `evaluate_excitation_preview` / `ExcitationPreviewResult`、12 项瘦身 WASM 导出面、无损 `SWEEP_FINAL_FRAME_VERSION = 3`（`0x01`/`0x02`）+ `SweepCellOutcome`（`0..7`）及自描述 Parquet 元数据 `fs01.sweep_manifest.v1`；保持 `PROTOCOL_VERSION = 6`、`EPISODE_BUNDLE_VERSION = 2`、`FS01_REPLAY_CONTRACT_ID = 'fs01.contracts.v0.11'` 与 `144+30` 渲染帧偏移 100% 不变） |
 | 物理与迁移基线 | `v0.8.0`，提交 `3ef35ad` |
 | 目标 | `v0.8.0` 架构重构收口（不升 `v1.0.0`）：Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
 | 上位文件 | `rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
@@ -1115,7 +1115,7 @@ export interface TelemetrySnapshotV1 {
 
 #### 9.2.1 `100 Hz` 示波遥测采样记录布局：72 字段精确偏移（`576 B`，已退役）
 
-> **退役声明（`v0.13.1`）**：`72 × f64`（`576 B`）旧 V5 遥测布局（`TELEMETRY_SAMPLE_V5_*`）及跨线程采样环 `TelemetrySampleRing` 已从 `@fs01/protocol` 彻底移除（仅保留 §9.2.2 唯一权威 `84 × f64` v6 布局与 v6 `flags` 位编解码纯函数）；下表前 72 列仅作为 §9.2.2 前缀偏移历史对照保留。
+> **退役声明（`v0.13.1` / `v0.14.0` 校准）**：`72 × f64`（`576 B`）旧 V5 遥测布局（`TELEMETRY_SAMPLE_V5_*`）及跨线程采样环 `TelemetrySampleRing` 已从 `@fs01/protocol` 彻底移除（现网唯一权威布局为 §9.2.2 的 `87 × f64` v6 布局与 v6 `flags` 位编解码纯函数）；下表前 72 列仅作为 §9.2.2 前缀偏移历史对照保留。
 
 每条 `100 Hz` 遥测记录固定 **72 个小端 IEEE-754 `f64`（`576 B`）**，顺序、长度与字节偏移冻结如下：
 
@@ -1155,11 +1155,11 @@ export interface TelemetrySnapshotV1 {
 | `tire_fmax[4]` | 64..67 | 512..543 | 4 | 四角摩擦圆极限力 `[FL,FR,RL,RR]`，N |
 | `tire_usage[4]` | 68..71 | 544..575 | 4 | 四角摩擦圆利用率 `[FL,FR,RL,RR]` |
 
-#### 9.2.2 `v0.9.0`（v6 尾部扩展）`100 Hz` 示波遥测采样记录布局：84 字段精确偏移（`672 B`）
+#### 9.2.2 `v0.9.0`–`v0.14.0`（v6 尾部扩展）`100 Hz` 示波遥测采样记录布局：87 字段精确偏移（`696 B`）
 
-向后兼容尾部扩展：前 `0..71` 列（`0..575 B`）与 §9.2.1 逐字完全一致；`flags`（列 `4`）保留 `bits 0..5` 并在高位 `bits 6..8` 编码 `departureCode`（`0=none, 1=wheel_lockup, 2=rear_oversteer_spin, 3=front_understeer_plough, 4=bottoming_instability`，未激活失控诊断时恒为 `0`）；尾部 `72..83` 追加 12 列（`96 B`），单条记录总计 **84 个小端 IEEE-754 `f64`（`672 B`）**，满环 6,000 帧占用 `4,032,000 B`。
+向后兼容尾部扩展：前 `0..71` 列（`0..575 B`）与 §9.2.1 逐字完全一致；`flags`（列 `4`）保留 `bits 0..5` 并在高位 `bits 6..8` 编码 `departureCode`（`0=none, 1=wheel_lockup, 2=rear_oversteer_spin, 3=front_understeer_plough, 4=bottoming_instability`，未激活失控诊断时恒为 `0`）；`72..83` 为 `v0.9.0` 追加的 12 列（`96 B`），`84..86` 为 `v0.14.0`（PR-5 局部旋量试车手闭环）追加的 3 列（`24 B`）。单条记录总计 **87 个小端 IEEE-754 `f64`（`696 B`）**，满环 6,000 帧占用 `4,176,000 B`。
 
-> **M0 → M1/M3 切换交接点**：`M0.2` 在 `@fs01/protocol` 中同步冻结并导出 `TELEMETRY_SAMPLE_V5_LAYOUT`（`72 f64 / 576 B`）与 `TELEMETRY_SAMPLE_V6_LAYOUT`（`84 f64 / 672 B`），且在 `M0` 阶段保持默认别名 `TELEMETRY_SAMPLE_LAYOUT = TELEMETRY_SAMPLE_V5_LAYOUT` 以使现网 `fs01-wasm`、`osc_bridge.rs` 与 `adapter.ts` 零破坏运行；`M3` 直接按 `TELEMETRY_SAMPLE_V6_LAYOUT` / `TELEMETRY_SAMPLE_V6_OFFSETS` 并行开发；`M1` 将 `telemetry.rs` 下沉至 `crates/fs01-physics` 并同步升级 `osc_bridge.rs` 与 `adapter.ts` 为 `84 f64` 时，将 `TELEMETRY_SAMPLE_LAYOUT` 默认别名原子切换至 `TELEMETRY_SAMPLE_V6_LAYOUT`。
+> **现网权威口径（`v0.14.0`）**：`@fs01/protocol` 中 `TELEMETRY_SAMPLE_LAYOUT === TELEMETRY_SAMPLE_V6_LAYOUT`、`TELEMETRY_SAMPLE_V6_WORD_COUNT = 87`、`TELEMETRY_SAMPLE_V6_BYTE_LENGTH = 696`，与 `crates/fs01-physics/src/telemetry.rs` 的 `TELEMETRY_SAMPLE_SCALAR_COUNT = 87` 逐列对齐并受 `contract-drift.test.ts` 强断言保护。
 
 | 字段 | f64 index | byte offset | n | 语义与单位 |
 | --- | --- | --- | --- | --- |
@@ -1201,6 +1201,9 @@ export interface TelemetrySnapshotV1 {
 | `grip_scale[4]` | 78..81 | 624..655 | 4 | 四轮解耦抓地倍率 `[FL,FR,RL,RR]`（默认 `1.0`，v6 尾部扩展） |
 | `sideslip_deg` | 82 | 656..663 | 1 | 车体侧偏角 $\beta$，deg（v6 尾部扩展） |
 | `aero_balance_dyn_pct` | 83 | 664..671 | 1 | 动态气动前轴下压力占比，%（v6 尾部扩展） |
+| `driver_steer_correction_deg` | 84 | 672..679 | 1 | 局部旋量试车手闭环附加转向修正量，deg（`v0.14.0` 尾部扩展） |
+| `driver_pedal_correction` | 85 | 680..687 | 1 | 局部旋量试车手闭环纵向踏板修正量（无量纲，`v0.14.0` 尾部扩展） |
+| `driver_passive_lateral_drift_m` | 86 | 688..695 | 1 | 开环保持模式下相对初始参考轨迹的横向漂移，m（`v0.14.0` 尾部扩展） |
 
 ### 9.3 隔离seek和恢复
 
@@ -1963,7 +1966,7 @@ export interface EpisodeDecodeReplayRequest {
 
 ## 17. `v0.11.0` 三状态机正交化、第一性原理物理输入与规范契约冻结（M0 · Clean Cut）
 
-本章为 `v0.11.0` 起的唯一权威跨语言契约（**Clean Cut，零历史向后兼容**）。第 4 节 `FrameTransportBuffer`（`144 × f64 / 1152 B`）、第 5 节 `FrameExtensionBuffer`（`30 × f64 / 240 B`）、第 9.2.2 节 `100 Hz` 遥测采样记录（`84 × f64 / 672 B`）以及第 16.2 节零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime` **100% 冻结不变**；第 1–2 节旧五层配置、第 8 节旧实时命令/排他回放协议与第 16.3 节旧状态机结构正式退役。
+本章为 `v0.11.0` 起并经 `v0.14.0` 校准的唯一权威跨语言契约（**Clean Cut，零历史向后兼容**）。第 4 节 `FrameTransportBuffer`（`144 × f64 / 1152 B`）、第 5 节 `FrameExtensionBuffer`（`30 × f64 / 240 B`）、第 9.2.2 节 `100 Hz` 遥测采样记录（`87 × f64 / 696 B`）以及第 16.2 节零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime` **100% 冻结**；第 1–2 节旧五层配置、第 8 节旧实时命令/排他回放协议与第 16.3 节旧状态机结构正式退役。
 
 ### 17.1 历史清退边界与跨语言通用不变量
 
@@ -2007,6 +2010,7 @@ export type QualityPreset = 'ultra' | 'balanced' | 'performance';
 export type ContactBranch = 'HOLD' | 'SLIP' | 'TIRE_DYNAMIC';
 export type TireStatus = 'GRIP' | 'LIFT' | 'LOCK' | 'SPIN' | 'SLIDE';
 export type MotionClassification = 'static' | 'cruise' | 'corner';
+export type DriverRegulatorModeV1 = 'open_loop_hold' | 'f1_benchmark' | 'custom';
 ```
 
 #### `vehicle`：`VehicleSpecV1`、`AxleMechanismSpecV1` 与 `InboardCartridgeSpecV1`
@@ -2082,7 +2086,39 @@ export type MotionClassification = 'static' | 'cruise' | 'corner';
 | `aero` / `aero` | `AeroDisturbanceChannelV1 \| null` | 倍率 / `%` | `null` 或合法双曲线通道 |
 | `driver` / `driver` | `DriverInputChannelV1 \| null` | `°` / `[0,1]` | `null` 或合法三曲线通道 |
 
+#### `driver`：`DriverSpecV1`
+
+局部旋量 $(v^*, \kappa^*)$ 试车手调节器配置（`v0.14.0` PR-5 冻结）；在 `PhysicsInputV1` 中作为可选块 `driver?: DriverSpecV1` 传入，缺省等价于 `DEFAULT_DRIVER_SPEC_V1`（`mode: 'open_loop_hold'` + `DEFAULT_F1_BENCHMARK_DRIVER_PARAMS`）。
+
+| TS 字段 / Rust snake_case | 类型 | 默认值 | L1 良定性约束 |
+| --- | --- | --- | --- |
+| `mode` / `mode` | `DriverRegulatorModeV1` | `'open_loop_hold'` | `'open_loop_hold' \| 'f1_benchmark' \| 'custom'` |
+| `params` / `params` | `DriverRegulatorParamsV1` | `DEFAULT_F1_BENCHMARK_DRIVER_PARAMS` | 5 项有限正标量且落入下表物理域区间 |
+
+##### `DriverRegulatorParamsV1`
+
+| TS 字段 / Rust snake_case | 类型 | 单位 | 基准默认值 | 允许区间 |
+| --- | --- | --- | --- | --- |
+| `previewTimeS` / `preview_time_s` | `number / f64` | `s` | `0.25` | `[0.05, 1.50]` |
+| `yawDampingRatio` / `yaw_damping_ratio` | `number / f64` | 无量纲 | `0.85` | `[0.20, 2.50]` |
+| `actuatorLagS` / `actuator_lag_s` | `number / f64` | `s` | `0.025` | `[0.005, 0.300]` |
+| `maxSteerRateDegS` / `max_steer_rate_deg_s` | `number / f64` | `deg/s` | `800` | `[120, 1800]` |
+| `speedTimeConstantS` / `speed_time_constant_s` | `number / f64` | `s` | `0.60` | `[0.15, 4.00]` |
+
 ```ts
+export interface DriverRegulatorParamsV1 {
+  readonly previewTimeS: number;
+  readonly yawDampingRatio: number;
+  readonly actuatorLagS: number;
+  readonly maxSteerRateDegS: number;
+  readonly speedTimeConstantS: number;
+}
+
+export interface DriverSpecV1 {
+  readonly mode: DriverRegulatorModeV1;
+  readonly params: DriverRegulatorParamsV1;
+}
+
 export interface InboardCartridgeSpecV1 {
   boxX: number;
   boxY: number;
@@ -2176,6 +2212,7 @@ export interface PhysicsInputV1 {
   setup: SetupV1;
   boundary: BoundaryConditionV1;
   excitation: ExcitationFunctionsV1 | null;
+  driver?: DriverSpecV1;
 }
 ```
 
@@ -2261,14 +2298,14 @@ export interface FeasibilityEvalRequest {
 | `version` | 4..7 | 4 | `u32 LE` | `2`（非 `2` 返回 `E_PROTOCOL_VERSION`） |
 | `trackCount` | 8..11 | 4 | `u32 LE` | `1..=4` |
 | `frameStride` | 12..15 | 4 | `u32 LE` | `174`（`CORE 144 + EXTENSION 30`） |
-| `telemetryStride` | 16..19 | 4 | `u32 LE` | `84`（`TELEMETRY_SAMPLE_V6_WORD_COUNT`） |
+| `telemetryStride` | 16..19 | 4 | `u32 LE` | `87`（`TELEMETRY_SAMPLE_V6_WORD_COUNT`） |
 | `sampleHz` | 20..23 | 4 | `u32 LE` | `100` |
 | `stepHz` | 24..27 | 4 | `u32 LE` | `500 \| 1000 \| 2000` |
 | `flags` | 28..31 | 4 | `u32 LE` | `bit 0`: `mode`（`0 = steady_trim`, `1 = dynamic`）；`bit 1`: `sourceKind`（`0 = live-experiment`, `1 = imported-file`）；`bits 2..31` MUST 写 `0` |
 | `metaJsonByteLength` | 32..35 | 4 | `u32 LE` | UTF-8 `EpisodeBundleMetaV2` JSON 精确字节数（`> 0`） |
 | `payloadByteOffset` | 36..39 | 4 | `u32 LE` | `((48 + metaJsonByteLength + 7) & !7)`，严格 8 字节对齐，填充区 MUST 全 `0x00` |
 | `totalFrameWords` | 40..43 | 4 | `u32 LE` | `∑ track[i].sampleCount × 174` |
-| `totalTelemetryWords` | 44..47 | 4 | `u32 LE` | `∑ track[i].sampleCount × 84` |
+| `totalTelemetryWords` | 44..47 | 4 | `u32 LE` | `∑ track[i].sampleCount × 87` |
 
 #### `FS01RPL6` 纯净去重回放容器（`.fs01replay`，零历史兼容）
 
@@ -2402,6 +2439,9 @@ export interface EpisodeTrackMetaV2 {
   geometrySnapshot: TrackGeometrySnapshot;
   staticFeatures: StaticFeatures | null;
   summary: ManeuverSummaryV1 | null;
+  inputHash?: Sha256Hex;
+  initialTrim?: TrimResult | null;
+  departureReason?: string | null;
 }
 
 export interface EpisodeBundleMetaV2 {
@@ -2410,6 +2450,11 @@ export interface EpisodeBundleMetaV2 {
   sourceKind: EpisodeSourceKind;
   stepHz: StepHz;
   sampleHz: 100;
+  appVersion?: string;
+  protocolVersion?: number;
+  seed?: number;
+  frameStride?: 174;
+  telemetryStride?: 87;
   tracks: EpisodeTrackMetaV2[];
 }
 
@@ -2427,6 +2472,9 @@ export interface EpisodeTrackDataV2 {
   geometrySnapshot: TrackGeometrySnapshot;
   staticFeatures: StaticFeatures | null;
   summary: ManeuverSummaryV1 | null;
+  inputHash?: Sha256Hex;
+  initialTrim?: TrimResult | null;
+  departureReason?: string | null;
   framesF64: Float64Array;
   telemetryF64: Float64Array;
 }
@@ -2439,7 +2487,10 @@ export interface EpisodeBundleV2 {
   stepHz: StepHz;
   sampleHz: 100;
   frameStride: 174;
-  telemetryStride: 84;
+  telemetryStride: 87;
+  appVersion?: string;
+  protocolVersion?: number;
+  seed?: number;
   buffer: ArrayBufferLike;
   byteOffset: number;
   byteLength: number;
@@ -2451,6 +2502,7 @@ export interface EpisodeSolveRequest {
   tracks: EpisodeTrackSpec[];
   boundary: BoundaryConditionV1;
   excitation: ExcitationFunctionsV1 | null;
+  driver?: DriverSpecV1;
   stepHz: StepHz;
   seed: number;
   chunkSamples?: number;
@@ -2515,6 +2567,16 @@ export interface ReplayHeaderV2 {
 export interface DecodedReplayContainerV2 {
   header: ReplayHeaderV2;
   bundle: EpisodeBundleV2;
+}
+
+export interface SolvedEpisodeSnapshot {
+  readonly episodeEpoch: number;
+  readonly solvedInput: PhysicsInputV1;
+  readonly inputHash: string;
+  readonly stepHz: StepHz;
+  readonly seed: number;
+  readonly bundle: EpisodeBundleV2;
+  readonly trackHeaders: Readonly<Record<string, ReplayHeaderV2>>;
 }
 ```
 
@@ -2685,6 +2747,28 @@ export interface TrimResult {
   iterations: number;
 }
 
+export interface ManeuverSummaryV1 {
+  samples: number;
+  cplvN: number;
+  minGapMm: number;
+  minRideHeightMm: number;
+  bottomMs: number;
+  liftMs: number;
+  peakHeaveMm: number;
+  peakRollDeg: number;
+  peakPitchDeg: number;
+  settleS: number;
+  brakeDistM: number;
+  peakDecelG: number;
+  peakLatG: number;
+  firstLockup: { wheel: 'FL' | 'FR' | 'RL' | 'RR'; speedKph: number; tRel: number } | null;
+  yawDelayMs: number;
+  steadyUndersteerDeg: number;
+  departure?: DepartureDiagnosisV1 | null;
+  peakSteerCorrectionDeg?: number;
+  peakLateralDriftM?: number;
+}
+
 export type NumericSetupPath = `setup.${Exclude<keyof SetupV1, 'tireCompound'>}`;
 
 export interface SweepAxis {
@@ -2698,6 +2782,18 @@ export interface ResolvedSweepAxis extends SweepAxis {
   values: number[];
 }
 
+export type SweepCellOutcome =
+  | 'settled'
+  | 'stopped_and_settled'
+  | 'unsettled_tail_cap'
+  | 'global_time_cap'
+  | 'departed_cutoff'
+  | 'trim_unreachable'
+  | 'plant_infeasible'
+  | 'numerics_diverged';
+
+export type SweepCellOutcomeCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
 export type SweepMetric =
   | 'cplvN'
   | 'minGapMm'
@@ -2707,10 +2803,12 @@ export type SweepMetric =
   | 'brakeDistM'
   | 'peakDecelG'
   | 'peakLatG'
-  | 'maxLatG'
+  | 'trimLatGAbs'
   | 'yawDelayMs'
   | 'steadyUndersteerDeg'
-  | 'settlingTimeS';
+  | 'settlingTimeS'
+  | 'peakSteerCorrectionDeg'
+  | 'peakLateralDriftM';
 
 export interface SweepRequest {
   runId: string;
@@ -2721,12 +2819,21 @@ export interface SweepRequest {
   seed: number;
 }
 
+export interface SweepCellEvent {
+  runId: string;
+  cellIndex: number;
+  metrics: number[];
+  status: 0 | 1 | 2 | 3 | 4 | 5;
+  outcome?: SweepCellOutcomeCode;
+}
+
 export interface SweepResult {
   runId: string;
   status: 'completed' | 'cancelled' | 'failed';
   axes: [ResolvedSweepAxis, ResolvedSweepAxis];
   metrics: SweepMetricSeries[];
   cellStatus: Uint16Array;
+  cellOutcome: Uint8Array;
   cellTrim: SweepTrimCell[];
   inputHash: Sha256Hex;
   sweepRequestHash: Sha256Hex;
@@ -2750,3 +2857,109 @@ export type ProtocolErrorCode =
 - Worker RPC 信封与消息类型：`WORKER_PROTOCOL`（`fs01.worker.v6`）、`WorkerEnvelope`、`WorkerRequestType`、`WorkerResponseType`、`WorkerRequest`、`WorkerResponse`、`WorkerRequestPayload`、`WorkerResponsePayload`、`CACHE_BYPASS_REQUEST_TYPES`、`FrameMessagePayload`、`RecycleMessagePayload`、`TelemetrySamplesPayload`、`SweepGridPreparePayload`、`SweepGridPreparedResult`、`SweepCellFastPayload`、`SweepCellFastResult`、`SweepGridDisposePayload`、`EpisodeSolveComplete`、`EpisodeCancelRequest`、`SweepCancelAck`、`EpisodeEventSink`、`TelemetrySampleBatch`。
 - Worker 后端、旧帧租约与零调用校验器：`PhysicsInit`、`TransportInit`、`PhysicsBackend`、`PHYSICS_BACKEND_METHODS`、`BackendKind`、`BackendCapabilities`、`BackendReady`、`RevisionToken`、`FrameView`、`TelemetrySampleRing`、`TELEMETRY_SAMPLE_V5_*`（72-word 旧布局）、`E_SAB_UNAVAILABLE`、`E_BAD_SEQUENCE`、`validateTransportInit`、`validatePhysicsInit`、`validateWorkerEnvelope`、`validateTelemetrySamplesPayload`、`validateBackendReady`、`validateSweepProgress`、`validateSweepCell`、`validateSweepCancelAck`、`validateEpisodeProgressChunk`、`validateEpisodeSolveComplete`、`validateEpisodeCancelRequest`、`validateEpisodeCancelAck`。
 - 跨线程传输与 Worker 客户端模块：`shared.ts`、`transferable.ts`、`frame-view.ts`、`frame-io.ts`、`worker-lifecycle.ts`、`worker-client.ts`。
+
+---
+
+## 18. `v0.14.0` 硬件构型可行域、单源激励预映射与无损 v3 扫掠/自描述 Parquet 契约
+
+本章冻结 `v0.14.0` 新增的跨语言入口与二进制/归档规范。`v0.14.0` 保持 `PROTOCOL_VERSION = 6`、`EPISODE_BUNDLE_VERSION = 2` 与 `FS01_REPLAY_CONTRACT_ID = 'fs01.contracts.v0.11'` 不变（若未来升级协议主号或回放契约 ID，按独立版本里程碑治理）。
+
+### 18.1 硬件构型可行域（`evaluate_plant_feasibility`）与单源激励预映射（`evaluate_excitation_preview`）
+
+1. **硬件构型不变量（$\mathcal{I}_{\text{plant}}(\theta)$）**：`evaluate_plant_feasibility`（WASM 同步分片）与 Tauri 原生命令 `fs01_evaluate_plant_feasibility` / `fs01_cancel_plant_feasibility` 仅检验车辆本体与调校构型 $\theta = (\text{vehicle}, \text{setup})$ 的五杆装配闭合、悬架行程可达性、摩擦自锁与水平静载离地间隙，返回 §17.4 冻结的 `FeasibilityReportV1`。其结果与车速、弯道曲率、激励曲线及试车手模式严格正交。
+2. **单源 Rust 激励预映射（`evaluate_excitation_preview`）**：取代前端影子物理估算，由 `crates/fs01-physics/src/premapper.rs`（`write_excitation_preview_json`）唯一产出 `ExcitationPreviewResult` JSON，前端 `apps/web/src/domain/machines/envelope.ts` 按以下冻结类型消费（受 `contract-drift.test.ts` AST 与 Rust 键名三方一致锁保护）：
+
+```ts
+export type DistanceMapTermination =
+  | 'reached_target'
+  | 'truncated_by_stop'
+  | 'truncated_by_time_limit';
+
+export interface PremapperPreviewSample {
+  readonly t: number;
+  readonly x: number;
+  readonly speedKph: number;
+}
+
+export interface ExcitationPreviewResult {
+  readonly domain: ExcitationDomain;
+  readonly span: number;
+  readonly targetDistanceM: number;
+  readonly activeDurationS: number;
+  readonly maxDecayTailS: number;
+  readonly maxEstimatedDurationS: number;
+  readonly reachedDistanceM: number;
+  readonly coveredSpanM: number;
+  readonly uncoveredSpanStartM: number | null;
+  readonly termination: DistanceMapTermination;
+  readonly truncatedByStop: boolean;
+  readonly truncatedByTimeLimit: boolean;
+  readonly stopDistanceM: number | null;
+  readonly stopTimeS: number | null;
+  readonly startSpeedKph: number;
+  readonly endSpeedKph: number;
+  readonly rearDelayAtStartS: number | null;
+  readonly samples: readonly PremapperPreviewSample[];
+}
+```
+
+### 18.2 瘦身 WASM 导出面（`crates/fs01-wasm`，12 项）
+
+`crates/fs01-wasm/src/bindings.rs` 仅暴露以下 12 个生产 `#[wasm_bindgen(js_name = ...)]` 符号（与 `Lock 9` 瘦身 WASM 导出白名单及 `contract-drift.test.ts` 严格一致）：
+
+| 导出符号 | 职责 |
+| --- | --- |
+| `init` | 返回当前 `PROTOCOL_VERSION`（`6`） |
+| `evaluate_feasibility_and_slices` | 评估完整工况可行域与一维参数截面（`FeasibilityReportV1`） |
+| `evaluate_plant_feasibility` | 评估纯硬件构型不变量 $\mathcal{I}_{\text{plant}}(\theta)$ 可行域与一维截面 |
+| `evaluate_excitation_preview` | 单源 Rust 激励预映射，返回 `ExcitationPreviewResult` JSON |
+| `compute_input_hash` | 计算规范输入 + `stepHz` + `seed` 的确定性 SHA-256 摘要 |
+| `create_episode_job` | 创建可取消/分片的单车或多轨轨迹求解作业句柄 |
+| `step_episode_job` | 分片推进求解并写入 174-word 渲染帧与 87-word 遥测视图 |
+| `finish_episode_job` | 完成作业并封包返回 8 字节对齐 `FS02` v2 二进制载荷 |
+| `cancel_episode_job` | 取消并释放指定作业句柄 |
+| `export_episode_replay` | 导出确定性 `FS01RPL6`（可选 gzip）回放容器 |
+| `decode_replay_to_episode_bundle` | 解码并校验 `FS01RPL6` 回放容器为单轨 `FS02` v2 载荷 |
+| `run_self_tests` | 运行内置物理核自检套件并返回诊断 JSON |
+
+### 18.3 无损 v3 扫掠二进制帧（`SWEEP_FINAL_FRAME_VERSION = 3`）与 `SweepCellOutcome` 终止状态编码
+
+Tauri 原生扫掠通道与开发期二进制扫掠桥共用以下二进制帧常量（Rust `crates/fs01-physics/src/sweep.rs` 与 TS `apps/web/src/platform/desktop/native-sweep.ts` 双端冻结）：
+
+- 帧类型字节：`SWEEP_FRAME_CELL_BATCH = 0x01`（增量单元格批次帧）、`SWEEP_FRAME_FINAL_RESULT = 0x02`（最终结果汇总帧）；
+- 最终帧版本号：`SWEEP_FINAL_FRAME_VERSION = 3`（非 `3` 必须拒绝并返回 `E_PROTOCOL_VERSION`）；未完成占位码 `SWEEP_CELL_OUTCOME_PENDING = 0xFF`。
+- **`0x01` 批次帧布局**：16 B 小端头（`type: u8 = 0x01`, `pad: u8`, `cellCount: u16`, `completedCount: u32`, `totalCount: u32`, `metricCount: u32`），后接 `cellCount` 条记录；每条记录为 `cellIndex: u32` + `status: u16` + `outcome: u8` + `pad: u8` + `metrics: [f64; metricCount]`（无损传递单格终止原因与全部指标）。
+- **`0x02` 最终结果帧（v3）布局**：32 B 小端头（`type: u8 = 0x02`, `status: u8`, `version: u16 = 3`, `nx: u32`, `ny: u32`, `metricCount: u32`, `completedCount: u32`, `stepHz: u32`, `metaLen: u32`, `reserved: u32`），后接 8 字节对齐的 UTF-8 元数据 JSON、双轴 `f64[nx + ny]`、`cellStatus: u16[total]` 与 `cellOutcome: u8[total]`（8 字节对齐）、`cellTrim`（`achievedLatG/maxLatG` `f64[2*total]` + `limitAxleCode: u8[total]`，8 字节对齐）以及列主序指标矩阵 `f64[metricCount * total]`。
+
+`SweepCellOutcome` 8 态编码在 `crates/fs01-physics/src/sweep.rs`、`packages/protocol/src/sweep.ts` 与二进制帧 `cellOutcome`（`Uint8Array`）中严格一一对应：
+
+| `code`（`u8`） | `SweepCellOutcome` | 语义 |
+| ---: | --- | --- |
+| 0 | `settled` | 轨迹在动态激励后于稳态窗口内正常收敛 |
+| 1 | `stopped_and_settled` | 车辆刹停并在停稳窗口内收敛 |
+| 2 | `unsettled_tail_cap` | 触及最大衰减尾段上限仍未完全收敛 |
+| 3 | `global_time_cap` | 触及全局 60 s 仿真时长硬上限 |
+| 4 | `departed_cutoff` | 发生失控截断（保留失控前合法指标与诊断） |
+| 5 | `trim_unreachable` | 目标工况初始配平不可达 |
+| 6 | `plant_infeasible` | 硬件构型不变量 $\mathcal{I}_{\text{plant}}(\theta)$ 不可行 |
+| 7 | `numerics_diverged` | 数值积分发散或产生非法非有限值 |
+
+### 18.4 自描述 Parquet 扫掠归档元数据（`fs01.sweep_manifest.v1`）
+
+原生扫掠 Parquet 导出必须在文件级 Key-Value 元数据写入键 `fs01.sweep_manifest.v1`（`SWEEP_PARQUET_MANIFEST_KEY`），其值为 `SweepParquetManifestV1` 的 `camelCase` JSON 序列化字符串，使任意导出的 `.parquet` 文件脱离 UI 会话即可完整复现扫掠请求与输入哈希：
+
+| JSON 字段 | Rust 字段 | 类型 | 语义 |
+| --- | --- | --- | --- |
+| `schemaVersion` | `schema_version` | `u32` | 清单架构版本（当前 `1`） |
+| `appVersion` | `app_version` | `string` | 产出该归档的应用语义版本（`CARGO_PKG_VERSION`） |
+| `protocolVersion` | `protocol_version` | `u32` | 产出该归档的协议版本号（`PROTOCOL_VERSION`） |
+| `runId` | `run_id` | `string` | 本次扫掠运行 ID |
+| `xAxis` | `x_axis` | `SweepAxis` | X 轴调校路径、起止值与网格点数 |
+| `yAxis` | `y_axis` | `SweepAxis` | Y 轴调校路径、起止值与网格点数 |
+| `baseInput` | `base_input` | `PhysicsInputV1` | 完整基准物理输入快照 |
+| `driver` | `driver` | `DriverSpecV1` | 局部旋量试车手模式与参数快照 |
+| `stepHz` | `step_hz` | `u32` | 物理积分步频（`500 \| 1000 \| 2000`） |
+| `seed` | `seed` | `u64` | 确定性随机种子 |
+| `metrics` | `metrics` | `SweepMetric[]` | 导出指标有序列表 |
+| `inputHash` | `input_hash` | `Sha256Hex` | 基准物理输入 SHA-256 摘要 |
+| `sweepRequestHash` | `sweep_request_hash` | `Sha256Hex` | 完整扫掠请求 SHA-256 摘要 |

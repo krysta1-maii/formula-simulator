@@ -2560,12 +2560,22 @@ describe('Stage 3 permanent architecture regression locks', () => {
     ).toBe(true);
   });
 
-  it('Lock 7: proves ci:docs incremental zero-comment lexer, duplicate-CI-suite detector, and delivered-plan checkbox/review-gate audit fail on real past mistakes', async () => {
+  it('Lock 7: proves ci:docs incremental zero-comment lexer, duplicate-CI-suite detector, contract header/anchor bounds, and delivered-plan audit fail on real past mistakes', async () => {
     const docsVerifierUrl = new URL('../../../tools/verify-docs-and-versions.mjs', import.meta.url).href;
     const docsVerifier = (await import(docsVerifierUrl)) as {
       scanAddedCommentsInDiff: (diffText: string) => ReadonlyArray<{ file: string; line: number; comment: string }>;
       findDuplicateCiWorkflowSuites: (ciYmlText: string) => ReadonlyArray<string>;
       isDeliveredPlanIndexLine: (line: string) => boolean;
+      validateContractDocVersionHeader: (
+        contractText: string,
+        currentVersion: string,
+      ) => { ok: boolean; detail: string };
+      auditActiveDocLinks: (
+        markdownText: string,
+        relDoc?: string,
+        repoRoot?: string,
+        lineCountCache?: Map<string, number>,
+      ) => ReadonlyArray<string>;
       auditDeliveredPlanCheckboxes: (
         markdownText: string,
         relPath?: string,
@@ -2887,6 +2897,14 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(v014IndexLine!).toContain('已交付（待人工签收）');
     expect(docsVerifier.isDeliveredPlanIndexLine(v014IndexLine!)).toBe(true);
 
+    const rootReadmeLines = readRepoText('README.md').split('\n');
+    const rootV014IndexLine = rootReadmeLines.find((line) =>
+      line.includes('docs/plan/v0.14.0-architecture-realignment-plan.md'),
+    );
+    expect(rootV014IndexLine).toBeDefined();
+    expect(rootV014IndexLine!).toContain('已交付（待人工签收）');
+    expect(docsVerifier.isDeliveredPlanIndexLine(rootV014IndexLine!)).toBe(true);
+
     const v014PlanPath = 'docs/plan/v0.14.0-architecture-realignment-plan.md';
     const currentV014Plan = readRepoText(v014PlanPath);
     expect(docsVerifier.auditDeliveredPlanCheckboxes(currentV014Plan, v014PlanPath)).toEqual([]);
@@ -2963,6 +2981,51 @@ describe('Stage 3 permanent architecture regression locks', () => {
         kind: v.kind,
       })),
     ).toEqual([{ line: 3, parentLine: 2, kind: 'checked-parent-unchecked-child' }]);
+
+    const liveContractText = readRepoText('docs/plan/contracts.v5-nextgen.md');
+    expect(docsVerifier.validateContractDocVersionHeader(liveContractText, rootVersion).ok).toBe(true);
+    expect(docsVerifier.validateContractDocVersionHeader(liveContractText, '0.14.1').ok).toBe(true);
+    const futureMinorCheck = docsVerifier.validateContractDocVersionHeader(liveContractText, '0.15.0');
+    expect(futureMinorCheck.ok).toBe(false);
+    expect(futureMinorCheck.detail).toContain('v0.14');
+    expect(futureMinorCheck.detail).toContain('v0.15');
+
+    const staleContractHeader = [
+      '# 下一代跨语言施工契约 v5',
+      '| 项 | 值 |',
+      '| --- | --- |',
+      '| 冻结与校准记录 | `v5.8 / v0.12.4-PR4` 2026-12-11；`v5.9 / v0.13.1` 2026-12-11 |',
+    ].join('\n');
+    const staleContractCheck = docsVerifier.validateContractDocVersionHeader(staleContractHeader, '0.14.0');
+    expect(staleContractCheck.ok).toBe(false);
+    expect(staleContractCheck.detail).toContain('v5.9 / v0.13.1');
+    expect(docsVerifier.validateContractDocVersionHeader('# no header table\n', '0.14.0').ok).toBe(false);
+
+    const validAnchorSample = '[replay](../../crates/fs01-physics/src/episode/replay_v6.rs#L546-L556)';
+    expect(
+      docsVerifier.auditActiveDocLinks(validAnchorSample, 'docs/review/sample.md', REPO_ROOT),
+    ).toEqual([]);
+
+    const invalidAnchorSample = [
+      '[oob](../../crates/fs01-physics/src/episode/mod.rs#L2266-L2276)',
+      '[zero](../../crates/fs01-physics/src/episode/mod.rs#L0)',
+      '[reversed](../../crates/fs01-physics/src/episode/mod.rs#L20-L10)',
+      '[malformed](../../crates/fs01-physics/src/episode/mod.rs#L10-abc)',
+      '[nonfile](../../crates/fs01-physics/src/episode#L1)',
+      '[missing](../../crates/fs01-physics/src/nonexistent-file.rs#L1)',
+    ].join('\n');
+    const anchorViolations = docsVerifier.auditActiveDocLinks(
+      invalidAnchorSample,
+      'docs/review/sample.md',
+      REPO_ROOT,
+    );
+    expect(anchorViolations.length).toBe(6);
+    expect(anchorViolations[0]).toContain('line anchor out of bounds');
+    expect(anchorViolations[1]).toContain('line anchor out of bounds');
+    expect(anchorViolations[2]).toContain('line anchor out of bounds');
+    expect(anchorViolations[3]).toContain('malformed #L anchor');
+    expect(anchorViolations[4]).toContain('#L anchor targets non-file');
+    expect(anchorViolations[5]).toContain('nonexistent-file.rs#L1');
   });
 
   it('Lock 8: enforces >= 15s Vitest timeouts, bidirectional WEB_HEAVY_TEST_FILES AST lock, blocking warm-reload budget, exact static_solver roll_drop tolerance, and GPU/deb fail-closed gates', async () => {
