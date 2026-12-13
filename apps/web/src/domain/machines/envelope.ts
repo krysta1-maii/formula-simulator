@@ -984,11 +984,33 @@ export function buildFeasibilityRanges(
     const [min, max] = SETUP_NUMERIC_RANGES[key];
     out.push({ path: `setup.${key}`, min, max });
   }
-  for (const key of BOUNDARY_RANGE_KEYS) {
-    const [min, max] = BOUNDARY_NUMERIC_RANGES[key];
-    out.push({ path: `boundary.${key}`, min, max });
-  }
   return out;
+}
+
+function stablePlantJson(value: unknown): string {
+  if (value === null || typeof value !== 'object') {
+    if (typeof value === 'number' && Object.is(value, -0)) return '0';
+    return JSON.stringify(value);
+  }
+  if (Array.isArray(value)) {
+    return `[${value.map((item) => stablePlantJson(item)).join(',')}]`;
+  }
+  const rec = value as Record<string, unknown>;
+  const keys = Object.keys(rec).sort();
+  const parts: string[] = [];
+  for (const key of keys) {
+    const v = rec[key];
+    if (v === undefined) continue;
+    parts.push(`${JSON.stringify(key)}:${stablePlantJson(v)}`);
+  }
+  return `{${parts.join(',')}}`;
+}
+
+export function computePlantStage1Key(
+  vehicle: Readonly<VehicleSpecV1>,
+  setup: Readonly<SetupV1>,
+): string {
+  return stablePlantJson({ vehicle, setup });
 }
 
 export function areNumbersNearlyEqual(a: number, b: number, eps = 1e-6): boolean {

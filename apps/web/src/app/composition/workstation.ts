@@ -21,7 +21,7 @@ import {
   persistWorkstationState,
   type StorageLike,
 } from '../../domain/persistence/storage';
-import type { EpisodeSolverHost } from '../../domain/ports/episode-solver';
+import type { AsyncFeasibilityPort, EpisodeSolverHost } from '../../domain/ports/episode-solver';
 import type { OscilloscopeLaneSpec } from '../../domain/ports/viewport';
 import { createSweepController, type SweepControllerOptions } from '../../domain/sweep/controller';
 import {
@@ -38,11 +38,13 @@ import {
   getDevSweepEndpoint,
   isTauriDesktop,
 } from '../../platform/desktop';
+import { evaluatePlantFeasibilitySyncWasm } from '../../runtime/episode-client';
 import type { WasmBindings } from '../../runtime/wasm/adapter';
 import { createComparePresetCoordinator } from './compare-preset-coordinator';
 import { createExcitationTabsController } from './curve-orchestration';
 import { adaptCarpetPlotRenderer, createOscilloscopeBridge } from './oscilloscope-bridge';
 import {
+  createAsyncFeasibilityPort,
   createDesktopFileSink,
   createDesktopNativeSweepRunnerFactory,
   createWorkstationEpisodeSolverHost,
@@ -111,6 +113,7 @@ export interface WorkstationStoreOptions {
   readonly episodeBindings?: WasmBindings;
   readonly loadEpisodeBindings?: () => Promise<WasmBindings>;
   readonly evaluateFeasibility?: SynchronousFeasibilityEvaluator | null;
+  readonly asyncFeasibility?: AsyncFeasibilityPort | null;
   readonly computeInputHash?: SynchronousInputHashEvaluator | null;
   readonly rendererFactory?: (options: RendererInitOptions) => Promise<RendererEngine>;
   readonly assetBaseUrl?: string;
@@ -214,19 +217,48 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     storage,
   });
 
-  const initialSyncEvaluator =
-    options.evaluateFeasibility ?? episodeHost.evaluateFeasibilitySync ?? null;
+  const explicitSyncEvaluator =
+    options.evaluateFeasibility ?? options.episodeSolver?.evaluateFeasibilitySync ?? null;
+  const shouldUseAsyncFeasibility =
+    explicitSyncEvaluator === null
+    && !(options.loadEpisodeBindings !== undefined && options.episodeSolver?.backendKind === 'custom')
+    && (
+      options.asyncFeasibility !== undefined
+      || options.episodeSolver === undefined
+      || options.episodeSolver.backendKind !== 'custom'
+    );
+  const asyncFeasibilityPort: AsyncFeasibilityPort | null = shouldUseAsyncFeasibility
+    ? (
+        options.asyncFeasibility !== undefined
+          ? options.asyncFeasibility
+          : createAsyncFeasibilityPort({
+              ...(options.episodeBindings ? { bindings: options.episodeBindings } : {}),
+              ...(options.loadEpisodeBindings ? { loadBindings: options.loadEpisodeBindings } : {}),
+            })
+      )
+    : null;
+  const evaluatePlantPointSync =
+    explicitSyncEvaluator === null && options.episodeBindings
+      ? (candidate: PhysicsInputV1) =>
+          evaluatePlantFeasibilitySyncWasm(
+            { input: candidate, parameterRanges: [] },
+            options.episodeBindings!,
+          )
+      : null;
+
   const { initialInput, bootFallbackEligible } = resolveInitialPhysicsInput({
     persistedInput: persisted.state.physicsInput,
     fromStorage: persisted.sources.physicsInput === 'storage',
     storage,
-    evaluator: initialSyncEvaluator,
+    evaluator: explicitSyncEvaluator,
   });
 
   const physicsMachine = createPhysicsMachine({
     initialInput,
     episodeHost,
-    evaluateFeasibility: initialSyncEvaluator,
+    evaluateFeasibility: explicitSyncEvaluator,
+    asyncFeasibility: asyncFeasibilityPort,
+    evaluatePlantPointSync,
     computeInputHash: syncInputHashFn,
     setupPresets: loadedVehiclePresets.presets,
     excitationPresets: loadedExcitationPresets.presets,
@@ -347,7 +379,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     storage,
     episodeHost,
     physicsMachine,
-    hasEvaluateFeasibility: Boolean(options.evaluateFeasibility || episodeHost.evaluateFeasibilitySync),
+    hasEvaluateFeasibility: Boolean(explicitSyncEvaluator || asyncFeasibilityPort),
     ...(options.episodeBindings ? { episodeBindings: options.episodeBindings } : {}),
     ...(options.loadEpisodeBindings ? { loadEpisodeBindings: options.loadEpisodeBindings } : {}),
     initialBootFallbackEligible: bootFallbackEligible,
@@ -457,7 +489,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   });
 
   const store: WorkstationStore = {
-    physics: oscilloscopeBridge.physicsController,
+    physics: {
+      ...oscilloscopeBridge.physicsController,
+      isFeasibilityScanning: physicsMachine.isFeasibilityScanning,
+      setPrioritySlicePaths: physicsMachine.setPrioritySlicePaths,
+    },
     playback: oscilloscopeBridge.playbackController,
     camera: viewportLifecycle.cameraController,
     overlays: viewportLifecycle.overlaysController,

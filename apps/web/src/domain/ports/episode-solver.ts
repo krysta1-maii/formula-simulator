@@ -7,10 +7,27 @@ import type {
   EpisodeSolveRequest,
   FeasibilityEvalRequest,
   FeasibilityReportV1,
+  ParameterFeasibilitySliceV1,
+  ParameterRangeSpecV1,
   PhysicsInputV1,
   ReplayExportResult,
   SelfTestReport,
 } from '@fs01/protocol';
+
+export interface AsyncFeasibilityPort {
+  checkPlantPoint(request: {
+    readonly revision: number;
+    readonly input: PhysicsInputV1;
+    readonly signal: AbortSignal;
+  }): Promise<FeasibilityReportV1>;
+  scanPlantSlices(request: {
+    readonly revision: number;
+    readonly input: PhysicsInputV1;
+    readonly ranges: readonly ParameterRangeSpecV1[];
+    readonly signal: AbortSignal;
+    readonly onSliceBatch?: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+  }): Promise<readonly ParameterFeasibilitySliceV1[]>;
+}
 
 export type EpisodeSolveHostResult =
   | {

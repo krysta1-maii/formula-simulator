@@ -1,5 +1,6 @@
 pub mod episode_host;
 pub mod error;
+pub mod feasibility_host;
 pub mod file_io;
 pub mod sweep_host;
 pub mod webview_recovery;
@@ -19,6 +20,7 @@ use tauri::{AppHandle, Manager, RunEvent, State, WindowEvent};
 use crate::episode_host::EpisodeHostState;
 #[cfg(feature = "desktop-smoke")]
 use crate::error::DesktopError;
+use crate::feasibility_host::FeasibilityHostState;
 use crate::sweep_host::SweepHostState;
 use crate::webview_recovery::WebviewRecoveryState;
 
@@ -383,6 +385,7 @@ fn fs01_finish_smoke(
 pub fn run_with_start_time(started_at: Instant) {
     let sweep_state = Arc::new(SweepHostState::default());
     let episode_state = Arc::new(EpisodeHostState::default());
+    let feasibility_state = Arc::new(FeasibilityHostState::default());
     let recovery_state = Arc::new(WebviewRecoveryState::default());
     let startup_reveal_state = Arc::new(StartupWindowReveal::default());
     let metrics = Arc::new(ProcessMetrics {
@@ -392,13 +395,16 @@ pub fn run_with_start_time(started_at: Instant) {
 
     let sweep_for_events = Arc::clone(&sweep_state);
     let episode_for_events = Arc::clone(&episode_state);
+    let feasibility_for_events = Arc::clone(&feasibility_state);
     let sweep_for_page_load = Arc::clone(&sweep_state);
     let episode_for_page_load = Arc::clone(&episode_state);
+    let feasibility_for_page_load = Arc::clone(&feasibility_state);
 
     let builder = tauri::Builder::default()
         .plugin(tauri_plugin_dialog::init())
         .manage(sweep_state)
         .manage(episode_state)
+        .manage(feasibility_state)
         .manage(recovery_state)
         .manage(startup_reveal_state)
         .manage(metrics)
@@ -431,6 +437,7 @@ pub fn run_with_start_time(started_at: Instant) {
                 if matches!(payload.event(), PageLoadEvent::Started) {
                     sweep_for_page_load.reset_session();
                     episode_for_page_load.reset_session();
+                    feasibility_for_page_load.reset_session();
                 } else if matches!(payload.event(), PageLoadEvent::Finished) {
                     reveal_main_window_once(webview.app_handle());
                 }
@@ -443,12 +450,14 @@ pub fn run_with_start_time(started_at: Instant) {
                 webview_recovery::begin_shutdown(window.app_handle());
                 sweep_for_events.cancel_all();
                 episode_for_events.cancel_all();
+                feasibility_for_events.cancel_all();
             }
             WindowEvent::Destroyed if window.label() == "main" => {
                 #[cfg(feature = "desktop-smoke")]
                 smoke_log("window destroyed");
                 sweep_for_events.cancel_all();
                 episode_for_events.cancel_all();
+                feasibility_for_events.cancel_all();
             }
             _ => {}
         });
@@ -467,6 +476,8 @@ pub fn run_with_start_time(started_at: Instant) {
         episode_host::fs01_export_episode_replay,
         episode_host::fs01_decode_episode_replay,
         episode_host::fs01_run_self_tests,
+        feasibility_host::fs01_evaluate_plant_feasibility,
+        feasibility_host::fs01_cancel_plant_feasibility,
         file_io::fs01_open_replay_file,
         file_io::fs01_open_setup_json,
         file_io::fs01_save_binary_file,
@@ -485,6 +496,8 @@ pub fn run_with_start_time(started_at: Instant) {
         episode_host::fs01_export_episode_replay,
         episode_host::fs01_decode_episode_replay,
         episode_host::fs01_run_self_tests,
+        feasibility_host::fs01_evaluate_plant_feasibility,
+        feasibility_host::fs01_cancel_plant_feasibility,
         file_io::fs01_open_replay_file,
         file_io::fs01_open_setup_json,
         file_io::fs01_save_binary_file,

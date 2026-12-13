@@ -98,6 +98,57 @@ const infeasibleReport = JSON.parse(wasm.evaluate_feasibility_and_slices(JSON.st
 assert(infeasibleReport.feasible === false, 'malformed lowerFrontLen infeasible');
 assert(infeasibleReport.violations.length >= 1, 'malformed lowerFrontLen violations');
 
+const plantRanges = [
+  { path: 'setup.aeroLevel', min: 0, max: 100 },
+  { path: 'setup.torsionRateF', min: 600, max: 3200 },
+  { path: 'setup.rodLengthDeltaMmF', min: -12, max: 12 },
+];
+const plantCornerJson = wasm.evaluate_plant_feasibility(JSON.stringify({
+  input: {
+    setup: { aeroLevel: 0, brakeBias: 52 },
+    boundary: {
+      speedKph: 200,
+      targetLatG: 1.8,
+      slopeDeg: 6,
+      bankDeg: -4,
+      surfaceGrip: 0.4,
+      speedHold: true,
+    },
+  },
+  parameterRanges: plantRanges,
+}));
+const plantStaticJson = wasm.evaluate_plant_feasibility(JSON.stringify({
+  input: {
+    setup: { aeroLevel: 0, brakeBias: 52 },
+    boundary: {
+      speedKph: 0,
+      targetLatG: 0,
+      slopeDeg: 0,
+      bankDeg: 0,
+      surfaceGrip: 1.75,
+      speedHold: false,
+    },
+  },
+  parameterRanges: plantRanges,
+}));
+assert(plantCornerJson === plantStaticJson, 'evaluate_plant_feasibility must be boundary-invariant');
+const plantCornerReport = JSON.parse(plantCornerJson);
+assert(plantCornerReport.feasible === true, 'high-speed low-aero setup must remain plant-feasible');
+assert(plantCornerReport.violations.length === 0, 'plant-feasible violations empty');
+assert(plantCornerReport.slices.length === 3, '3 plant feasibility slices');
+assert(plantCornerReport.slices[0].intervals.length >= 1, 'non-empty plant aeroLevel slice');
+
+const plantBadReport = JSON.parse(wasm.evaluate_plant_feasibility(JSON.stringify({
+  input: {
+    vehicle: { frontSuspension: { lowerFrontLen: 0.05 } },
+  },
+  parameterRanges: [
+    { path: 'vehicle.frontSuspension.lowerFrontLen', min: 0.05, max: 0.9 },
+  ],
+})));
+assert(plantBadReport.feasible === false, 'malformed lowerFrontLen must be plant-infeasible');
+assert(plantBadReport.violations.length >= 1, 'malformed lowerFrontLen plant violations');
+
 const steadyJobId = wasm.create_episode_job(JSON.stringify({
   episodeEpoch: 1,
   tracks: [{ id: 'base', label: 'Base', vehicle: {}, setup: {} }],

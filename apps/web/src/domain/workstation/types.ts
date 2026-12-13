@@ -151,8 +151,10 @@ export interface PhysicsController {
   readonly cacheStats: Accessor<PhysicsCacheStats>;
   readonly compareTrackCount?: Accessor<number>;
   readonly lastCommittedInput?: Accessor<PhysicsInputV1 | null>;
+  readonly isFeasibilityScanning?: Accessor<boolean>;
 
   getSliceForPath(path: string): ParameterFeasibilitySliceV1 | null;
+  setPrioritySlicePaths?(paths: readonly string[]): void;
   commitInput(input: PhysicsInputV1, options?: PhysicsCommitOptions): PhysicsCommitResult;
   patchVehicle(
     patch: Partial<Pick<VehicleSpecV1, VehicleNumericKey>>,

@@ -27,6 +27,8 @@ import {
   type EpisodeSolveRequest,
   type FeasibilityEvalRequest,
   type FeasibilityReportV1,
+  type ParameterFeasibilitySliceV1,
+  type ParameterRangeSpecV1,
   type PhysicsInputV1,
   type ProtocolErrorCode,
   type ReplayExportResult,
@@ -129,6 +131,294 @@ export function computeAdaptiveWasmChunkSamples(
 
 function yieldToMessageLoop(): Promise<void> {
   return new Promise((resolve) => setTimeout(resolve, 0));
+}
+
+export interface WasmAsyncFeasibilityPort {
+  checkPlantPoint(request: {
+    readonly revision: number;
+    readonly input: PhysicsInputV1;
+    readonly signal: AbortSignal;
+  }): Promise<FeasibilityReportV1>;
+  scanPlantSlices(request: {
+    readonly revision: number;
+    readonly input: PhysicsInputV1;
+    readonly ranges: readonly ParameterRangeSpecV1[];
+    readonly signal: AbortSignal;
+    readonly onSliceBatch?: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+  }): Promise<readonly ParameterFeasibilitySliceV1[]>;
+}
+
+const STATIC_PLANT_BOUNDARY = Object.freeze({
+  speedKph: 0,
+  targetLatG: 0,
+  slopeDeg: 0,
+  bankDeg: 0,
+  surfaceGrip: 1.0,
+  speedHold: false,
+});
+
+const PLANT_SLICE_MAX_CHUNK_COUNT = 2;
+const PLANT_SLICE_GROW_THRESHOLD_MS = 2.5;
+const PLANT_SLICE_SHRINK_THRESHOLD_MS = 5.0;
+const PLANT_SLICE_TURN_BUDGET_MS = 6.0;
+
+const HEAVY_PLANT_SLICE_PATHS: ReadonlySet<string> = new Set([
+  'vehicle.wheelRadius',
+  'setup.rodLengthDeltaMmF',
+  'setup.rodLengthDeltaMmR',
+  'setup.tieRodDeltaMmF',
+  'setup.tieRodDeltaMmR',
+  'setup.camberShimDegF',
+  'setup.camberShimDegR',
+  'setup.cgLateral',
+]);
+
+function resolvePlantSliceBatchSize(
+  ranges: readonly ParameterRangeSpecV1[],
+  offset: number,
+  maxCount: number,
+): number {
+  const first = ranges[offset];
+  if (!first || HEAVY_PLANT_SLICE_PATHS.has(first.path)) {
+    return 1;
+  }
+  const limit = Math.max(1, Math.min(maxCount, ranges.length - offset));
+  let count = 1;
+  while (count < limit) {
+    const candidate = ranges[offset + count];
+    if (!candidate || HEAVY_PLANT_SLICE_PATHS.has(candidate.path)) {
+      break;
+    }
+    count += 1;
+  }
+  return count;
+}
+
+function createAbortError(): Error {
+  if (typeof DOMException === 'function') {
+    return new DOMException('Aborted', 'AbortError');
+  }
+  const err = new Error('Aborted');
+  err.name = 'AbortError';
+  return err;
+}
+
+function yieldPlantScanChunk(signal: AbortSignal): Promise<void> {
+  if (signal.aborted) {
+    return Promise.reject(createAbortError());
+  }
+  if (typeof MessageChannel === 'function') {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const channel = new MessageChannel();
+      const cleanup = (): void => {
+        channel.port1.onmessage = null;
+        channel.port1.close();
+        channel.port2.close();
+        signal.removeEventListener('abort', onAbort);
+      };
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        reject(createAbortError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      channel.port1.onmessage = () => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (signal.aborted) {
+          reject(createAbortError());
+          return;
+        }
+        resolve();
+      };
+      channel.port2.postMessage(undefined);
+    });
+  }
+  if (typeof requestAnimationFrame === 'function') {
+    return new Promise<void>((resolve, reject) => {
+      let settled = false;
+      const onAbort = (): void => {
+        if (settled) return;
+        settled = true;
+        reject(createAbortError());
+      };
+      signal.addEventListener('abort', onAbort, { once: true });
+      requestAnimationFrame(() => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        if (signal.aborted) {
+          reject(createAbortError());
+          return;
+        }
+        resolve();
+      });
+    });
+  }
+  return Promise.resolve();
+}
+
+export function evaluatePlantFeasibilitySyncWasm(
+  request: FeasibilityEvalRequest,
+  bindings: WasmBindings,
+): FeasibilityReportV1 {
+  const validated = validateFeasibilityEvalRequest(request);
+  try {
+    const rawJson = typeof bindings.evaluate_plant_feasibility === 'function'
+      ? bindings.evaluate_plant_feasibility(JSON.stringify(validated))
+      : bindings.evaluate_feasibility_and_slices(
+          JSON.stringify({
+            ...validated,
+            input: {
+              ...validated.input,
+              boundary: STATIC_PLANT_BOUNDARY,
+            },
+          }),
+        );
+    return validateFeasibilityReport(parseWasmJson<FeasibilityReportV1>(rawJson));
+  } catch (error) {
+    throw toEpisodeProtocolException(error, 'E_INTERNAL');
+  }
+}
+
+export async function evaluatePlantFeasibilityWasm(
+  request: FeasibilityEvalRequest,
+  bindings?: WasmBindings,
+): Promise<FeasibilityReportV1> {
+  const validated = validateFeasibilityEvalRequest(request);
+  const wasm = bindings ?? await getProductionBindings();
+  return evaluatePlantFeasibilitySyncWasm(validated, wasm);
+}
+
+export function createWasmAsyncFeasibilityPort(
+  getBindings: () => Promise<WasmBindings> = getProductionBindings,
+): WasmAsyncFeasibilityPort {
+  return {
+    async checkPlantPoint(request): Promise<FeasibilityReportV1> {
+      if (request.signal.aborted) {
+        throw createAbortError();
+      }
+      const validated = validateFeasibilityEvalRequest({
+        input: request.input,
+        parameterRanges: [],
+      });
+      const wasm = await getBindings();
+      if (request.signal.aborted) {
+        throw createAbortError();
+      }
+      return evaluatePlantFeasibilitySyncWasm(validated, wasm);
+    },
+
+    async scanPlantSlices(request): Promise<readonly ParameterFeasibilitySliceV1[]> {
+      if (request.signal.aborted) {
+        throw createAbortError();
+      }
+      const validated = validateFeasibilityEvalRequest({
+        input: request.input,
+        parameterRanges: [...request.ranges],
+      });
+      if (validated.parameterRanges.length === 0) {
+        return [];
+      }
+      const wasm = await getBindings();
+      if (request.signal.aborted) {
+        throw createAbortError();
+      }
+      await yieldPlantScanChunk(request.signal);
+
+      const collected: ParameterFeasibilitySliceV1[] = [];
+      let offset = 0;
+      let chunkSize = 1;
+      while (offset < validated.parameterRanges.length) {
+        if (request.signal.aborted) {
+          throw createAbortError();
+        }
+        const turnStart = performance.now();
+        let turnBatch: ParameterFeasibilitySliceV1[] | null = null;
+        while (offset < validated.parameterRanges.length) {
+          if (request.signal.aborted) {
+            throw createAbortError();
+          }
+          const nextSpec = validated.parameterRanges[offset]!;
+          const isNextHeavy = HEAVY_PLANT_SLICE_PATHS.has(nextSpec.path);
+          if (isNextHeavy && turnBatch !== null && turnBatch.length > 0) {
+            break;
+          }
+          const remainingTurnCapacity = Math.max(
+            1,
+            PLANT_SLICE_MAX_CHUNK_COUNT - (turnBatch?.length ?? 0),
+          );
+          const batchCount = resolvePlantSliceBatchSize(
+            validated.parameterRanges,
+            offset,
+            Math.min(chunkSize, remainingTurnCapacity),
+          );
+          const batchRanges = validated.parameterRanges.slice(offset, offset + batchCount);
+          const stepStart = performance.now();
+          const report = evaluatePlantFeasibilitySyncWasm(
+            {
+              input: validated.input,
+              parameterRanges: batchRanges,
+            },
+            wasm,
+          );
+          const stepElapsedMs = Math.max(0, performance.now() - stepStart);
+          offset += batchRanges.length;
+          if (request.signal.aborted) {
+            throw createAbortError();
+          }
+          if (report.slices.length > 0) {
+            for (const slice of report.slices) {
+              collected.push(slice);
+            }
+            if (turnBatch === null) {
+              turnBatch = [...report.slices];
+            } else {
+              for (const slice of report.slices) {
+                turnBatch.push(slice);
+              }
+            }
+          }
+          const perSliceMs = stepElapsedMs / Math.max(1, batchRanges.length);
+          if (isNextHeavy) {
+            chunkSize = 1;
+          } else if (
+            stepElapsedMs > PLANT_SLICE_SHRINK_THRESHOLD_MS
+            || perSliceMs > PLANT_SLICE_GROW_THRESHOLD_MS
+          ) {
+            chunkSize = 1;
+          } else if (
+            perSliceMs <= PLANT_SLICE_GROW_THRESHOLD_MS
+            && chunkSize < PLANT_SLICE_MAX_CHUNK_COUNT
+          ) {
+            chunkSize = PLANT_SLICE_MAX_CHUNK_COUNT;
+          }
+          if (
+            isNextHeavy
+            || offset >= validated.parameterRanges.length
+            || stepElapsedMs >= PLANT_SLICE_TURN_BUDGET_MS
+            || performance.now() - turnStart >= PLANT_SLICE_TURN_BUDGET_MS
+            || (turnBatch !== null && turnBatch.length >= PLANT_SLICE_MAX_CHUNK_COUNT)
+          ) {
+            break;
+          }
+        }
+        if (request.signal.aborted) {
+          throw createAbortError();
+        }
+        if (turnBatch && turnBatch.length > 0) {
+          request.onSliceBatch?.(turnBatch);
+        }
+        if (offset < validated.parameterRanges.length) {
+          await yieldPlantScanChunk(request.signal);
+        }
+      }
+      return collected;
+    },
+  };
 }
 
 export async function evaluateFeasibilityWasm(

@@ -236,6 +236,14 @@ export function shouldRevealLockedSuspensionCard(
   return hasLockedGeometry && (!onlyChanged || isLockedSuspensionPath(highlightedPath));
 }
 
+function areStringListsEqual(a: readonly string[], b: readonly string[]): boolean {
+  if (a.length !== b.length) return false;
+  for (let i = 0; i < a.length; i += 1) {
+    if (a[i] !== b[i]) return false;
+  }
+  return true;
+}
+
 export function BottomLeftBench() {
   const store = useWorkstation();
   const physics = usePhysics();
@@ -375,6 +383,28 @@ export function BottomLeftBench() {
       ),
     ),
   );
+  const activeTabPriorityPaths = createMemo<readonly string[]>(
+    () => {
+      if (!isSetup() || !activeSubMeta()) return [];
+      const paths: string[] = [];
+      for (const field of visibleVehicleFields()) {
+        paths.push(`vehicle.${field}`);
+      }
+      for (const field of visibleSetupFields()) {
+        if (field !== 'tireCompound' && SETUP_NUMERIC_KEY_SET.has(field)) {
+          paths.push(`setup.${field}`);
+        }
+      }
+      return paths;
+    },
+    [],
+    { equals: areStringListsEqual },
+  );
+
+  createEffect(() => {
+    physics.setPrioritySlicePaths?.(activeTabPriorityPaths());
+  });
+
   const changedVehicleCount = createMemo(
     () => editableVehicleFields().filter(isVehicleFieldChanged).length,
   );
@@ -389,6 +419,15 @@ export function BottomLeftBench() {
   const alignedExcitationPresetId = () => physics.alignedExcitationPresetId();
 
   const allViolations = () => physics.feasibilityReport().violations;
+  const isHardwareConfigurationInfeasible = createMemo(() =>
+    allViolations().some((v) => {
+      if (v.id.startsWith('trim') || v.id.startsWith('boundary.')) return false;
+      if (v.involvedPaths.length > 0 && v.involvedPaths.every((p) => p.startsWith('boundary.'))) {
+        return false;
+      }
+      return true;
+    }),
+  );
   const violatedPathSet = createMemo(() => {
     const set = new Set<string>();
     for (const v of allViolations()) {
@@ -439,6 +478,7 @@ export function BottomLeftBench() {
         disabled={isImportedReadonly()}
         highlighted={highlightedParamPath() === path}
         feasibilitySlice={physics.getSliceForPath(path)}
+        feasibilityPending={Boolean(physics.isFeasibilityScanning?.()) && !physics.getSliceForPath(path)}
         violations={allViolations()}
         onJumpToPath={handleJumpToPath}
         onChange={(v) => setupTabs.updateVehicleField(field, v)}
@@ -552,6 +592,7 @@ export function BottomLeftBench() {
         disabled={isImportedReadonly()}
         highlighted={highlightedParamPath() === path}
         feasibilitySlice={physics.getSliceForPath(path)}
+        feasibilityPending={Boolean(physics.isFeasibilityScanning?.()) && !physics.getSliceForPath(path)}
         violations={allViolations()}
         onJumpToPath={handleJumpToPath}
         onChange={(v) => setupTabs.updateSetupField(numericField, v)}
@@ -916,9 +957,24 @@ export function BottomLeftBench() {
       </Show>
 
       <Show when={isSuspended() && allViolations().length > 0}>
-        <div id="benchInfeasibleBanner" class="bench-status-banner infeasible" role="alert">
-          <span class="mono">
-            物理未闭合挂起 ({allViolations().length})：{allViolations()[0]?.message ?? ''}
+        <div
+          id="benchInfeasibleBanner"
+          class="bench-status-banner infeasible"
+          role="alert"
+          data-infeasible-kind={isHardwareConfigurationInfeasible() ? 'hardware' : 'maneuver'}
+        >
+          <span
+            class="mono"
+            title={
+              isHardwareConfigurationInfeasible()
+                ? '车辆规格或调校参数违反硬件构型约束（与车速/侧向 G 等动态工况极限独立）'
+                : '当前工况边界超出稳态配平包络'
+            }
+          >
+            {isHardwareConfigurationInfeasible()
+              ? `硬件构型不可行 (${allViolations().length}) · 车辆/调校硬件约束未闭合：`
+              : `工况配平未闭合 (${allViolations().length})：`}
+            {allViolations()[0]?.message ?? ''}
           </span>
           <div class="bench-infeasible-jumps">
             <For each={infeasibleJumpPaths().slice(0, 5)}>

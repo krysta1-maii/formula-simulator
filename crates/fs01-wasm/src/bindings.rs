@@ -75,6 +75,11 @@ pub fn wasm_evaluate_feasibility_and_slices(request_json: &str) -> Result<String
     str_js(episode::evaluate_feasibility_and_slices(request_json))
 }
 
+#[wasm_bindgen(js_name = evaluate_plant_feasibility)]
+pub fn wasm_evaluate_plant_feasibility(request_json: &str) -> Result<String, JsValue> {
+    str_js(episode::evaluate_plant_feasibility(request_json))
+}
+
 #[wasm_bindgen(js_name = compute_input_hash)]
 pub fn wasm_compute_input_hash(
     input_json: &str,

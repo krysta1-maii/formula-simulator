@@ -9,6 +9,7 @@ const present = new Set(WebAssembly.Module.exports(module).map((entry) => entry.
 const required = [
   'init',
   'evaluate_feasibility_and_slices',
+  'evaluate_plant_feasibility',
   'compute_input_hash',
   'create_episode_job',
   'step_episode_job',

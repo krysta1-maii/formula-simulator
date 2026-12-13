@@ -514,13 +514,25 @@ describe('v0.11.0 M4: WorkstationStore 3-state-machine composition & cross-machi
     expect(store.viewport.graphics().shadowResolution).toBe(4096);
     expect(loadPersistedGraphicsSettings(storage).shadowResolution).toBe(4096);
 
-    store.physics.patchBoundary({ speedKph: 200, targetLatG: 4.5, surfaceGrip: 0.2 });
+    const infeasibleBoundary = store.physics.patchBoundary({
+      speedKph: 200,
+      targetLatG: 4.5,
+      surfaceGrip: 0.2,
+    });
+    expect(infeasibleBoundary.stage1Hit).toBe(true);
+    await infeasibleBoundary.solvePromise;
     expect(store.physics.suspended()).toBe(true);
     expect(store.playback.suspended()).toBe(true);
     expect(store.playback.mode()).toBe('paused');
     expect(store.oscilloscopeStack.suspended()).toBe(true);
 
-    store.physics.patchBoundary({ speedKph: 100, targetLatG: 0, surfaceGrip: 1.0 });
+    const recoveredBoundary = store.physics.patchBoundary({
+      speedKph: 100,
+      targetLatG: 0,
+      surfaceGrip: 1.0,
+    });
+    expect(recoveredBoundary.stage1Hit).toBe(true);
+    await recoveredBoundary.solvePromise;
     expect(store.physics.suspended()).toBe(false);
     expect(store.playback.suspended()).toBe(false);
     expect(store.oscilloscopeStack.suspended()).toBe(false);

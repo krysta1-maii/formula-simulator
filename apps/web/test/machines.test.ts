@@ -19,10 +19,13 @@ import {
   type EpisodeSolveRequest,
   type FeasibilityEvalRequest,
   type FeasibilityReportV1,
+  type ParameterFeasibilitySliceV1,
+  type ParameterRangeSpecV1,
   type PhysicsInputV1,
 } from '@fs01/protocol';
 import { createLinearPiecewiseCurve } from '../../../packages/protocol/src/excitation';
 import {
+  BOUNDARY_NUMERIC_RANGES,
   EPISODE_BYTES_PER_SAMPLE,
   EPISODE_CACHE_MAX_BYTES,
   EPISODE_CACHE_MAX_TRACKS,
@@ -31,6 +34,7 @@ import {
   buildFeasibilityRanges,
   clampToProductEnvelope,
   computeEpisodeBundleByteWeight,
+  computePlantStage1Key,
   createCameraMachine,
   createPhysicsMachine,
   createPlaybackMachine,
@@ -38,7 +42,13 @@ import {
   type CameraExecutorPort,
   type OverlayStorageLike,
 } from '../src/domain/machines';
-import type { EpisodeSolverHost, EpisodeSolveHostResult } from '../src/domain/ports/episode-solver';
+import type {
+  AsyncFeasibilityPort,
+  EpisodeSolverHost,
+  EpisodeSolveHostResult,
+} from '../src/domain/ports/episode-solver';
+import { createWasmAsyncFeasibilityPort } from '../src/runtime/episode-client';
+import type { WasmBindings } from '../src/runtime/wasm/adapter';
 import {
   BUILTIN_EXCITATION_PRESETS,
   BUILTIN_VEHICLE_PRESETS,
@@ -252,9 +262,11 @@ describe('PhysicsMachine: L1/L2/L3 3-layer pruning & real WASM multi-coupled fea
     expect(staticClamped.boundary.speedHold).toBe(false);
 
     const ranges = buildFeasibilityRanges();
+    expect(ranges).toHaveLength(30);
     expect(ranges.some((r) => r.path === 'setup.torsionRateF')).toBe(true);
-    expect(ranges.some((r) => r.path === 'boundary.speedKph')).toBe(true);
     expect(ranges.some((r) => r.path === 'vehicle.dryMass')).toBe(true);
+    expect(ranges.some((r) => r.path.startsWith('boundary.'))).toBe(false);
+    expect(BOUNDARY_NUMERIC_RANGES.speedKph).toEqual([0, 330]);
   });
 
   it('evaluates real WASM L3 feasibility on all builtin presets and deep-water multi-coupled cornering', async () => {
@@ -678,6 +690,519 @@ describe('PhysicsMachine: 3-stage prefix cache, 64MB/6-track exact hash cache, a
     expect(machine.bundle()).toBeNull();
     expect(onEpisodeReady).not.toHaveBeenCalled();
     machine.dispose();
+  });
+});
+
+describe('PhysicsMachine: PR-3 async plant feasibility port, Stage-1 plant cache, priority & preemption', () => {
+  const flushMicrotasks = async (turns = 6): Promise<void> => {
+    for (let i = 0; i < turns; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  it('aborts earlier 19 revisions across 20 rapid out-of-order async feasibility preemptions and publishes strictly the 20th slices', async () => {
+    const pointPending: Array<{
+      revision: number;
+      input: PhysicsInputV1;
+      signal: AbortSignal;
+      resolve: (report: FeasibilityReportV1) => void;
+    }> = [];
+    const slicePending: Array<{
+      revision: number;
+      input: PhysicsInputV1;
+      ranges: readonly ParameterRangeSpecV1[];
+      signal: AbortSignal;
+      onSliceBatch?: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+      resolve: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+    }> = [];
+
+    const asyncPort: AsyncFeasibilityPort = {
+      checkPlantPoint(req) {
+        return new Promise<FeasibilityReportV1>((resolve) => {
+          pointPending.push({
+            revision: req.revision,
+            input: req.input,
+            signal: req.signal,
+            resolve,
+          });
+        });
+      },
+      scanPlantSlices(req) {
+        return new Promise<readonly ParameterFeasibilitySliceV1[]>((resolve) => {
+          slicePending.push({
+            revision: req.revision,
+            input: req.input,
+            ranges: req.ranges,
+            signal: req.signal,
+            ...(req.onSliceBatch ? { onSliceBatch: req.onSliceBatch } : {}),
+            resolve,
+          });
+        });
+      },
+    };
+
+    const machine = createPhysicsMachine({
+      asyncFeasibility: asyncPort,
+      parameterRanges: buildFeasibilityRanges({
+        paths: ['setup.torsionRateF', 'setup.aeroLevel', 'vehicle.dryMass'],
+      }),
+    });
+
+    for (let i = 1; i <= 20; i += 1) {
+      const targetRate = 1000 + i * 50;
+      const res = machine.patchSetup({ torsionRateF: targetRate });
+      expect(res.accepted).toBe(true);
+      expect(machine.setup().torsionRateF).toBe(targetRate);
+      expect(machine.isFeasibilityScanning()).toBe(true);
+    }
+
+    expect(pointPending).toHaveLength(20);
+    for (let i = 0; i < 19; i += 1) {
+      expect(pointPending[i]!.signal.aborted).toBe(true);
+    }
+    expect(pointPending[19]!.signal.aborted).toBe(false);
+
+    pointPending[19]!.resolve({ feasible: true, violations: [], slices: [] });
+    for (let i = 18; i >= 0; i -= 1) {
+      pointPending[i]!.resolve({ feasible: true, violations: [], slices: [] });
+    }
+    await flushMicrotasks();
+
+    expect(slicePending).toHaveLength(1);
+    const rev20Scan = slicePending[0]!;
+    expect(rev20Scan.input.setup.torsionRateF).toBe(2000);
+    expect(rev20Scan.signal.aborted).toBe(false);
+
+    const rev20Slices: ParameterFeasibilitySliceV1[] = rev20Scan.ranges.map((r) => ({
+      path: r.path,
+      intervals: [[r.min + 20, r.max - 20]],
+      bestApproachValue: 2000,
+      minViolationMargin: 0,
+    }));
+    rev20Scan.onSliceBatch?.([rev20Slices[0]!]);
+    expect(machine.getSliceForPath('setup.torsionRateF')?.bestApproachValue).toBe(2000);
+    expect(machine.isFeasibilityScanning()).toBe(true);
+
+    rev20Scan.resolve(rev20Slices);
+    await flushMicrotasks();
+    expect(machine.isFeasibilityScanning()).toBe(false);
+    expect(machine.feasibilityReport().slices).toHaveLength(3);
+    expect(machine.getSliceForPath('setup.torsionRateF')?.intervals).toEqual([[520, 3580]]);
+
+    const lateSliceScans: Array<{
+      revision: number;
+      signal: AbortSignal;
+      onSliceBatch?: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+      resolve: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+    }> = [];
+    const machine2 = createPhysicsMachine({
+      asyncFeasibility: {
+        checkPlantPoint: async () => ({ feasible: true, violations: [], slices: [] }),
+        scanPlantSlices: (req) =>
+          new Promise<readonly ParameterFeasibilitySliceV1[]>((resolve) => {
+            lateSliceScans.push({
+              revision: req.revision,
+              signal: req.signal,
+              ...(req.onSliceBatch ? { onSliceBatch: req.onSliceBatch } : {}),
+              resolve,
+            });
+          }),
+      },
+      parameterRanges: buildFeasibilityRanges({ paths: ['setup.torsionRateF'] }),
+    });
+
+    for (let i = 1; i <= 20; i += 1) {
+      machine2.patchSetup({ torsionRateF: 1000 + i * 25 });
+      await flushMicrotasks(2);
+    }
+    expect(lateSliceScans).toHaveLength(20);
+    for (let i = 0; i < 19; i += 1) {
+      expect(lateSliceScans[i]!.signal.aborted).toBe(true);
+    }
+    expect(lateSliceScans[19]!.signal.aborted).toBe(false);
+
+    const finalSlice: ParameterFeasibilitySliceV1 = {
+      path: 'setup.torsionRateF',
+      intervals: [[620, 3520]],
+      bestApproachValue: 1500,
+      minViolationMargin: 0,
+    };
+    lateSliceScans[19]!.onSliceBatch?.([finalSlice]);
+    lateSliceScans[19]!.resolve([finalSlice]);
+    await flushMicrotasks();
+
+    for (let i = 0; i < 19; i += 1) {
+      const staleSlice: ParameterFeasibilitySliceV1 = {
+        path: 'setup.torsionRateF',
+        intervals: [[500 + i, 600 + i]],
+        bestApproachValue: 500 + i,
+        minViolationMargin: 0,
+      };
+      lateSliceScans[i]!.onSliceBatch?.([staleSlice]);
+      lateSliceScans[i]!.resolve([staleSlice]);
+    }
+    await flushMicrotasks();
+
+    expect(machine2.isFeasibilityScanning()).toBe(false);
+    expect(machine2.getSliceForPath('setup.torsionRateF')).toEqual(finalSlice);
+
+    machine.dispose();
+    machine2.dispose();
+  });
+
+  it('achieves 100% Stage-1 plant cache hit with ZERO checkPlantPoint/scanPlantSlices calls on all boundary and excitation edits', async () => {
+    const checkSpy = vi.fn(async (): Promise<FeasibilityReportV1> => ({
+      feasible: true,
+      violations: [],
+      slices: [],
+    }));
+    const scanSpy = vi.fn(
+      async (req: {
+        readonly revision: number;
+        readonly input: PhysicsInputV1;
+        readonly ranges: readonly ParameterRangeSpecV1[];
+        readonly signal: AbortSignal;
+        readonly onSliceBatch?: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+      }): Promise<readonly ParameterFeasibilitySliceV1[]> => {
+        const slices: ParameterFeasibilitySliceV1[] = req.ranges.map((r) => ({
+          path: r.path,
+          intervals: [[r.min, r.max]],
+          bestApproachValue: (r.min + r.max) * 0.5,
+          minViolationMargin: 0,
+        }));
+        req.onSliceBatch?.(slices);
+        return slices;
+      },
+    );
+    const solveSpy = vi.fn(async (req: EpisodeSolveRequest): Promise<EpisodeSolveHostResult> => ({
+      episodeEpoch: req.episodeEpoch,
+      cancelled: false,
+      status: 'ready',
+      bundle: makeSyntheticBundle({
+        episodeEpoch: req.episodeEpoch,
+        sampleCount: req.excitation ? 101 : 1,
+        input: {
+          vehicle: req.tracks[0]!.vehicle,
+          setup: req.tracks[0]!.setup,
+          boundary: req.boundary,
+          excitation: req.excitation,
+        },
+      }),
+    }));
+
+    const machine = createPhysicsMachine({
+      asyncFeasibility: {
+        checkPlantPoint: checkSpy,
+        scanPlantSlices: scanSpy,
+      },
+      episodeHost: {
+        backendKind: 'custom',
+        solve: solveSpy,
+        cancel: vi.fn(async (e: number) => ({ episodeEpoch: e, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+    });
+
+    const initial = machine.commitInput(machine.input());
+    await initial.solvePromise;
+    await flushMicrotasks();
+
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+    expect(scanSpy.mock.calls[0]![0].ranges).toHaveLength(30);
+    expect(machine.isFeasibilityScanning()).toBe(false);
+    expect(machine.feasibilityReport().slices).toHaveLength(30);
+    expect(solveSpy).toHaveBeenCalledTimes(1);
+
+    const baseKey = computePlantStage1Key(machine.vehicle(), machine.setup());
+
+    const boundaryEdits: Array<Partial<PhysicsInputV1['boundary']>> = [
+      { speedKph: 200 },
+      { targetLatG: 1.8 },
+      { slopeDeg: 4.5 },
+      { bankDeg: -3.0 },
+      { surfaceGrip: 0.75 },
+      { speedHold: true },
+    ];
+    for (const patch of boundaryEdits) {
+      const res = machine.patchBoundary(patch);
+      expect(res.stage1Hit).toBe(true);
+      expect(machine.isFeasibilityScanning()).toBe(false);
+      expect(computePlantStage1Key(machine.vehicle(), machine.setup())).toBe(baseKey);
+      expect(machine.feasibilityReport().slices).toHaveLength(30);
+      await res.solvePromise;
+    }
+
+    const excRes = machine.patchExcitation(BUILTIN_EXCITATION_PRESETS[0]!.excitation);
+    expect(excRes.stage1Hit).toBe(true);
+    expect(excRes.stage2Hit).toBe(true);
+    expect(machine.isFeasibilityScanning()).toBe(false);
+    expect(computePlantStage1Key(machine.vehicle(), machine.setup())).toBe(baseKey);
+    await excRes.solvePromise;
+
+    expect(checkSpy).toHaveBeenCalledTimes(1);
+    expect(scanSpy).toHaveBeenCalledTimes(1);
+    expect(solveSpy).toHaveBeenCalledTimes(1 + boundaryEdits.length + 1);
+    machine.dispose();
+  });
+
+  it('schedules prioritySlicePaths at the front of scanPlantSlices ranges', async () => {
+    const capturedRangeOrders: string[][] = [];
+    const machine = createPhysicsMachine({
+      asyncFeasibility: {
+        checkPlantPoint: async () => ({ feasible: true, violations: [], slices: [] }),
+        scanPlantSlices: async (req) => {
+          capturedRangeOrders.push(req.ranges.map((r) => r.path));
+          const slices = req.ranges.map((r): ParameterFeasibilitySliceV1 => ({
+            path: r.path,
+            intervals: [[r.min, r.max]],
+            bestApproachValue: r.min,
+            minViolationMargin: 0,
+          }));
+          req.onSliceBatch?.(slices);
+          return slices;
+        },
+      },
+    });
+
+    machine.setPrioritySlicePaths([
+      'setup.aeroLevel',
+      'setup.aeroBalance',
+      'vehicle.aeroRefClA',
+      'setup.aeroLevel',
+      'boundary.speedKph',
+    ]);
+    await machine.patchSetup({ aeroLevel: 72 }).solvePromise;
+    await flushMicrotasks();
+
+    expect(capturedRangeOrders).toHaveLength(1);
+    expect(capturedRangeOrders[0]!.slice(0, 3)).toEqual([
+      'setup.aeroLevel',
+      'setup.aeroBalance',
+      'vehicle.aeroRefClA',
+    ]);
+    expect(capturedRangeOrders[0]).toHaveLength(30);
+    expect(capturedRangeOrders[0]!.some((p) => p.startsWith('boundary.'))).toBe(false);
+    machine.dispose();
+  });
+
+  it('suspends HardwareInfeasible without calling solve, dispatches solve while slices stream, and clears stale slices across stage1Key changes', async () => {
+    let allowHardwareFeasible = false;
+    let releaseSlices!: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+    let emitBatch!: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+    let currentRanges: readonly ParameterRangeSpecV1[] = [];
+
+    const solveSpy = vi.fn(async (req: EpisodeSolveRequest): Promise<EpisodeSolveHostResult> => ({
+      episodeEpoch: req.episodeEpoch,
+      cancelled: false,
+      status: 'ready',
+      bundle: makeSyntheticBundle({ episodeEpoch: req.episodeEpoch, sampleCount: 1 }),
+    }));
+
+    const machine = createPhysicsMachine({
+      asyncFeasibility: {
+        checkPlantPoint: async () =>
+          allowHardwareFeasible
+            ? { feasible: true, violations: [], slices: [] }
+            : {
+                feasible: false,
+                violations: [
+                  {
+                    id: 'plant.assembly_closure',
+                    margin: 0.02,
+                    unit: 'm',
+                    message: 'Hardware assembly not closed',
+                    involvedPaths: ['setup.rodLengthDeltaMmF'],
+                  },
+                ],
+                slices: [],
+              },
+        scanPlantSlices: (req) => {
+          currentRanges = req.ranges;
+          emitBatch = (batch) => req.onSliceBatch?.(batch);
+          return new Promise<readonly ParameterFeasibilitySliceV1[]>((resolve) => {
+            releaseSlices = resolve;
+          });
+        },
+      },
+      episodeHost: {
+        backendKind: 'custom',
+        solve: solveSpy,
+        cancel: vi.fn(async (e: number) => ({ episodeEpoch: e, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+      parameterRanges: buildFeasibilityRanges({
+        paths: ['setup.rodLengthDeltaMmF', 'setup.torsionRateF'],
+      }),
+    });
+
+    const badCommit = machine.patchSetup({ rodLengthDeltaMmF: 11 });
+    expect(machine.isFeasibilityScanning()).toBe(true);
+    expect(await badCommit.solvePromise).toBeNull();
+    expect(machine.suspended()).toBe(true);
+    expect(machine.status()).toBe('infeasible');
+    expect(machine.feasibilityReport().violations[0]?.id).toBe('plant.assembly_closure');
+    expect(solveSpy).not.toHaveBeenCalled();
+
+    const badSlices: ParameterFeasibilitySliceV1[] = currentRanges.map((r) => ({
+      path: r.path,
+      intervals: [[-4, 4]],
+      bestApproachValue: 0,
+      minViolationMargin: 0.02,
+    }));
+    releaseSlices(badSlices);
+    await flushMicrotasks();
+    expect(machine.isFeasibilityScanning()).toBe(false);
+    expect(machine.getSliceForPath('setup.rodLengthDeltaMmF')?.intervals).toEqual([[-4, 4]]);
+
+    allowHardwareFeasible = true;
+    const goodCommit = machine.patchSetup({ rodLengthDeltaMmF: 0 });
+    expect(machine.isFeasibilityScanning()).toBe(true);
+    expect(machine.getSliceForPath('setup.rodLengthDeltaMmF')).toBeNull();
+    expect(machine.getSliceForPath('setup.torsionRateF')).toBeNull();
+
+    const solvedBundle = await goodCommit.solvePromise;
+    expect(solvedBundle).not.toBeNull();
+    expect(solveSpy).toHaveBeenCalledTimes(1);
+    expect(machine.status()).toBe('ready');
+    expect(machine.suspended()).toBe(false);
+    expect(machine.isFeasibilityScanning()).toBe(true);
+
+    const firstGoodSlice: ParameterFeasibilitySliceV1 = {
+      path: 'setup.rodLengthDeltaMmF',
+      intervals: [[-10, 10]],
+      bestApproachValue: 0,
+      minViolationMargin: 0,
+    };
+    emitBatch([firstGoodSlice]);
+    expect(machine.getSliceForPath('setup.rodLengthDeltaMmF')).toEqual(firstGoodSlice);
+    expect(machine.getSliceForPath('setup.torsionRateF')).toBeNull();
+    expect(machine.isFeasibilityScanning()).toBe(true);
+
+    const secondGoodSlice: ParameterFeasibilitySliceV1 = {
+      path: 'setup.torsionRateF',
+      intervals: [[500, 3600]],
+      bestApproachValue: 1800,
+      minViolationMargin: 0,
+    };
+    releaseSlices([firstGoodSlice, secondGoodSlice]);
+    await flushMicrotasks();
+    expect(machine.isFeasibilityScanning()).toBe(false);
+    expect(machine.getSliceForPath('setup.torsionRateF')).toEqual(secondGoodSlice);
+
+    const dynamicRejectHost: EpisodeSolverHost = {
+      backendKind: 'custom',
+      solve: vi.fn(async () => {
+        throw new ProtocolException('E_INFEASIBLE', 'trim.corner_grip_envelope: exceeds grip');
+      }),
+      cancel: vi.fn(async (e: number) => ({ episodeEpoch: e, cancelled: true })),
+      decodeReplay: vi.fn(),
+    };
+    machine.setEpisodeHost(dynamicRejectHost);
+    const dynBad = machine.patchBoundary({ speedKph: 260, targetLatG: 5.5, speedHold: true });
+    expect(dynBad.stage1Hit).toBe(true);
+    expect(await dynBad.solvePromise).toBeNull();
+    expect(machine.status()).toBe('infeasible');
+    expect(machine.suspended()).toBe(true);
+    expect(machine.feasibilityReport().violations[0]?.id).toBe('trim.infeasible');
+    expect(machine.getSliceForPath('setup.torsionRateF')).toEqual(secondGoodSlice);
+    machine.dispose();
+  });
+
+  it('chunks scanPlantSlices via MessageChannel in createWasmAsyncFeasibilityPort and aborts cleanly', async () => {
+    const chunkPaths: string[][] = [];
+    const mockBindings: WasmBindings = {
+      memory: new WebAssembly.Memory({ initial: 1 }),
+      init: () => 6,
+      evaluate_feasibility_and_slices: vi.fn(() => {
+        throw new Error('Should call evaluate_plant_feasibility when available');
+      }),
+      evaluate_plant_feasibility: vi.fn((reqJson: string) => {
+        const req = JSON.parse(reqJson) as FeasibilityEvalRequest;
+        if (req.parameterRanges.length > 0) {
+          chunkPaths.push(req.parameterRanges.map((r) => r.path));
+        }
+        return JSON.stringify({
+          feasible: true,
+          violations: [],
+          slices: req.parameterRanges.map((r) => ({
+            path: r.path,
+            intervals: [[r.min, r.max]],
+            bestApproachValue: (r.min + r.max) * 0.5,
+            minViolationMargin: 0,
+          })),
+        });
+      }),
+      compute_input_hash: () => '0'.repeat(64),
+      create_episode_job: () => 1,
+      step_episode_job: () => JSON.stringify({ done: true }),
+      finish_episode_job: () => new Uint8Array(0),
+      cancel_episode_job: () => true,
+      export_episode_replay: () => new Uint8Array(0),
+      decode_replay_to_episode_bundle: () => new Uint8Array(0),
+      run_self_tests: () => '{}',
+    };
+
+    const port = createWasmAsyncFeasibilityPort(async () => mockBindings);
+    const input = createDefaultPhysicsInputV1();
+    const ranges = buildFeasibilityRanges();
+
+    const ptCtrl = new AbortController();
+    const point = await port.checkPlantPoint({ revision: 1, input, signal: ptCtrl.signal });
+    expect(point.feasible).toBe(true);
+    expect(point.slices).toEqual([]);
+
+    const heavyPaths = new Set([
+      'vehicle.wheelRadius',
+      'setup.rodLengthDeltaMmF',
+      'setup.rodLengthDeltaMmR',
+      'setup.tieRodDeltaMmF',
+      'setup.tieRodDeltaMmR',
+      'setup.camberShimDegF',
+      'setup.camberShimDegR',
+      'setup.cgLateral',
+    ]);
+    const turnBatches: string[][] = [];
+    const scanCtrl = new AbortController();
+    const allSlices = await port.scanPlantSlices({
+      revision: 1,
+      input,
+      ranges,
+      signal: scanCtrl.signal,
+      onSliceBatch: (batch) => {
+        turnBatches.push(batch.map((s) => s.path));
+      },
+    });
+    expect(allSlices).toHaveLength(30);
+    expect(turnBatches.length).toBeGreaterThanOrEqual(15);
+    expect(chunkPaths.every((paths) => paths.length >= 1 && paths.length <= 2)).toBe(true);
+    expect(turnBatches.every((paths) => paths.length >= 1 && paths.length <= 2)).toBe(true);
+    for (const paths of chunkPaths) {
+      if (paths.some((p) => heavyPaths.has(p))) {
+        expect(paths).toHaveLength(1);
+      }
+    }
+    for (const paths of turnBatches) {
+      if (paths.some((p) => heavyPaths.has(p))) {
+        expect(paths).toHaveLength(1);
+      }
+    }
+
+    const abortCtrl = new AbortController();
+    let abortedBatches = 0;
+    await expect(
+      port.scanPlantSlices({
+        revision: 2,
+        input,
+        ranges,
+        signal: abortCtrl.signal,
+        onSliceBatch: () => {
+          abortedBatches += 1;
+          abortCtrl.abort();
+        },
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(abortedBatches).toBe(1);
   });
 });
 

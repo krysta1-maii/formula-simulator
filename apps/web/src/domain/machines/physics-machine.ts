@@ -2,12 +2,14 @@ import { batch, createSignal, type Accessor } from 'solid-js';
 import {
   F64_BYTES,
   FRAME_PAIR_WORD_COUNT,
+  ProtocolException,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   createDefaultPhysicsInputV1,
   createFeasibleReport,
   hasActiveExcitation,
   validatePhysicsInput,
   type BoundaryConditionV1,
+  type ConstraintViolationV1,
   type EpisodeBundleV2,
   type EpisodeMode,
   type EpisodeProgressChunk,
@@ -29,12 +31,13 @@ import {
   type TrimResult,
   type VehicleSpecV1,
 } from '@fs01/protocol';
-import type { EpisodeSolverHost } from '../ports/episode-solver';
+import type { AsyncFeasibilityPort, EpisodeSolverHost } from '../ports/episode-solver';
 import {
   PRODUCT_ENVELOPE_B,
   buildFeasibilityRanges,
   clampToProductEnvelope,
   clonePhysicsInput,
+  computePlantStage1Key,
   matchAlignedExcitationPresetId,
   matchAlignedSetupPresetId,
   type ExcitationPresetComparable,
@@ -146,6 +149,7 @@ export interface PhysicsMachineSnapshot {
   readonly importedFileName: string | null;
   readonly alignedSetupPresetId: string | null;
   readonly alignedExcitationPresetId: string | null;
+  readonly isFeasibilityScanning: boolean;
   readonly cacheStats: PhysicsCacheStats;
 }
 
@@ -169,6 +173,8 @@ export interface PhysicsMachineOptions {
   readonly seed?: number;
   readonly lockSuspensionGeometry?: boolean;
   readonly evaluateFeasibility?: SynchronousFeasibilityEvaluator | null;
+  readonly asyncFeasibility?: AsyncFeasibilityPort | null;
+  readonly evaluatePlantPointSync?: ((input: PhysicsInputV1) => FeasibilityReportV1) | null;
   readonly computeInputHash?: SynchronousInputHashEvaluator | null;
   readonly episodeHost?: EpisodeSolverHost | null;
   readonly parameterRanges?: readonly ParameterRangeSpecV1[];
@@ -215,9 +221,11 @@ export interface PhysicsMachine {
   readonly cacheStats: Accessor<PhysicsCacheStats>;
   readonly compareTrackCount: Accessor<number>;
   readonly lastCommittedInput: Accessor<PhysicsInputV1 | null>;
+  readonly isFeasibilityScanning: Accessor<boolean>;
 
   getSnapshot(): PhysicsMachineSnapshot;
   getSliceForPath(path: string): ParameterFeasibilitySliceV1 | null;
+  setPrioritySlicePaths(paths: readonly string[]): void;
   getStage1Slot(): Stage1CacheSlot | null;
   getStage2Slot(): Stage2CacheSlot | null;
   getStage3Slot(): Stage3CacheSlot | null;
@@ -409,12 +417,7 @@ function fnv1a64Hex(text: string): string {
 }
 
 export function computeStage1CacheKey(input: Readonly<PhysicsInputV1>): string {
-  return stableJson({
-    vehicle: input.vehicle,
-    setup: input.setup,
-    slopeDeg: input.boundary.slopeDeg,
-    bankDeg: input.boundary.bankDeg,
-  });
+  return computePlantStage1Key(input.vehicle, input.setup);
 }
 
 export function computeStage2CacheKey(
@@ -423,6 +426,8 @@ export function computeStage2CacheKey(
 ): string {
   return stableJson({
     stage1Key,
+    slopeDeg: boundary.slopeDeg,
+    bankDeg: boundary.bankDeg,
     speedKph: boundary.speedKph,
     targetLatG: boundary.targetLatG,
     surfaceGrip: boundary.surfaceGrip,
@@ -492,6 +497,111 @@ function buildPermissiveFeasibilityReport(
   );
 }
 
+const MAX_PLANT_CACHE_ENTRIES = 16;
+
+interface PlantFeasibilityCacheEntry {
+  readonly stage1Key: string;
+  readonly feasible: boolean;
+  readonly violations: readonly ConstraintViolationV1[];
+  readonly slicesByPath: Map<string, ParameterFeasibilitySliceV1>;
+  slicesComplete: boolean;
+}
+
+function isAbortError(error: unknown): boolean {
+  if (error instanceof ProtocolException && error.code === 'E_CANCELLED') {
+    return true;
+  }
+  if (typeof error === 'object' && error !== null) {
+    const name = (error as { name?: unknown }).name;
+    if (name === 'AbortError') return true;
+  }
+  return false;
+}
+
+function orderRangesWithPriority(
+  ranges: readonly ParameterRangeSpecV1[],
+  priorityPaths: readonly string[],
+): ParameterRangeSpecV1[] {
+  if (priorityPaths.length === 0 || ranges.length <= 1) {
+    return [...ranges];
+  }
+  const byPath = new Map<string, ParameterRangeSpecV1>();
+  for (const spec of ranges) {
+    byPath.set(spec.path, spec);
+  }
+  const ordered: ParameterRangeSpecV1[] = [];
+  const seen = new Set<string>();
+  for (const path of priorityPaths) {
+    if (seen.has(path)) continue;
+    const spec = byPath.get(path);
+    if (spec) {
+      ordered.push(spec);
+      seen.add(path);
+    }
+  }
+  for (const spec of ranges) {
+    if (!seen.has(spec.path)) {
+      ordered.push(spec);
+    }
+  }
+  return ordered;
+}
+
+function collectOrderedSlices(
+  ranges: readonly ParameterRangeSpecV1[],
+  slicesByPath: ReadonlyMap<string, ParameterFeasibilitySliceV1>,
+): ParameterFeasibilitySliceV1[] {
+  const out: ParameterFeasibilitySliceV1[] = [];
+  for (const spec of ranges) {
+    const slice = slicesByPath.get(spec.path);
+    if (slice) {
+      out.push(slice);
+    }
+  }
+  return out;
+}
+
+function buildPendingFeasibilityReport(): FeasibilityReportV1 {
+  return {
+    feasible: true,
+    violations: [],
+    slices: [],
+  };
+}
+
+function mergeTrackPlantViolations(
+  baseFeasible: boolean,
+  baseViolations: readonly ConstraintViolationV1[],
+  trackResults: ReadonlyArray<{
+    readonly label: string;
+    readonly feasible: boolean;
+    readonly violations: readonly ConstraintViolationV1[];
+  }>,
+): { readonly feasible: boolean; readonly violations: ConstraintViolationV1[] } {
+  const merged = [...baseViolations];
+  const seenKeys = new Set(
+    merged.map((v) => `${v.id}:${v.message}:${v.involvedPaths.join(',')}`),
+  );
+  let allFeasible = baseFeasible;
+  for (const tr of trackResults) {
+    if (!tr.feasible) {
+      allFeasible = false;
+      for (const v of tr.violations) {
+        const taggedMessage = `[${tr.label}] ${v.message}`;
+        const key = `${v.id}:${taggedMessage}:${v.involvedPaths.join(',')}`;
+        if (!seenKeys.has(key)) {
+          seenKeys.add(key);
+          merged.push({
+            ...v,
+            message: taggedMessage,
+          });
+        }
+      }
+    }
+  }
+  return { feasible: allFeasible, violations: merged };
+}
+
 export function createPhysicsMachine(
   options: PhysicsMachineOptions = {},
 ): PhysicsMachine {
@@ -505,17 +615,40 @@ export function createPhysicsMachine(
 
   let feasibilityEvaluator: SynchronousFeasibilityEvaluator | null =
     options.evaluateFeasibility ?? null;
+  const asyncFeasibility: AsyncFeasibilityPort | null = options.asyncFeasibility ?? null;
+  const plantPointSyncEvaluator: ((input: PhysicsInputV1) => FeasibilityReportV1) | null =
+    options.evaluatePlantPointSync ?? null;
   let inputHashEvaluator: SynchronousInputHashEvaluator | null =
     options.computeInputHash ?? null;
   let episodeHost: EpisodeSolverHost | null = options.episodeHost ?? null;
   let setupPresets: readonly SetupPresetComparable[] = options.setupPresets ?? [];
   let excitationPresets: readonly ExcitationPresetComparable[] = options.excitationPresets ?? [];
   let compareTracks: EpisodeTrackSpec[] = [];
+  let prioritySlicePaths: string[] = [];
 
   const exactCache = new ExactEpisodeCache(
     options.maxCacheBytes ?? EPISODE_CACHE_MAX_BYTES,
     options.maxCacheTracks ?? EPISODE_CACHE_MAX_TRACKS,
   );
+  const plantCache = new Map<string, PlantFeasibilityCacheEntry>();
+
+  const getPlantCacheEntry = (key: string): PlantFeasibilityCacheEntry | null => {
+    const existing = plantCache.get(key);
+    if (!existing) return null;
+    plantCache.delete(key);
+    plantCache.set(key, existing);
+    return existing;
+  };
+
+  const setPlantCacheEntry = (key: string, entry: PlantFeasibilityCacheEntry): void => {
+    plantCache.delete(key);
+    plantCache.set(key, entry);
+    while (plantCache.size > MAX_PLANT_CACHE_ENTRIES) {
+      const oldestKey = plantCache.keys().next().value;
+      if (oldestKey === undefined) break;
+      plantCache.delete(oldestKey);
+    }
+  };
 
   let stage1Slot: Stage1CacheSlot | null = null;
   let stage2Slot: Stage2CacheSlot | null = null;
@@ -532,6 +665,12 @@ export function createPhysicsMachine(
 
   let epochCounter = 0;
   let activeSolveEpoch: number | null = null;
+  let feasibilityRevision = 0;
+  let activePointRevision = 0;
+  let activePointAbort: AbortController | null = null;
+  let activeSliceScanRevision = 0;
+  let activeSliceScanAbort: AbortController | null = null;
+  let activeSliceScanStage1Key: string | null = null;
   let importedInputSnapshot: PhysicsInputV1 | null = null;
   let liveInputBackup: PhysicsInputV1 | null = null;
   let committedTrackInputs = new Map<string, PhysicsInputV1>();
@@ -592,29 +731,35 @@ export function createPhysicsMachine(
 
   const initialStage1Key = computeStage1CacheKey(initialInput);
   const initialStage2Key = computeStage2CacheKey(initialStage1Key, initialInput.boundary);
+  const usesInitialAsyncFeasibility = feasibilityEvaluator === null && asyncFeasibility !== null;
   const initialReport = feasibilityEvaluator
     ? feasibilityEvaluator({ input: initialInput, parameterRanges })
-    : buildPermissiveFeasibilityReport(initialInput, parameterRanges);
+    : usesInitialAsyncFeasibility
+      ? buildPendingFeasibilityReport()
+      : buildPermissiveFeasibilityReport(initialInput, parameterRanges);
+  let displayedStage1Key = initialStage1Key;
 
-  stage1Slot = {
-    key: initialStage1Key,
-    staticFeatures: null,
-    geometrySnapshot: null,
-  };
-  stage2Slot = {
-    key: initialStage2Key,
-    stage1Key: initialStage1Key,
-    rangesKey,
-    report: initialReport,
-    trim: null,
-  };
-  if (!episodeHost && initialReport.feasible) {
+  if (!usesInitialAsyncFeasibility) {
+    stage1Slot = {
+      key: initialStage1Key,
+      staticFeatures: null,
+      geometrySnapshot: null,
+    };
+    stage2Slot = {
+      key: initialStage2Key,
+      stage1Key: initialStage1Key,
+      rangesKey,
+      report: initialReport,
+      trim: null,
+    };
+  }
+  if (!episodeHost && initialReport.feasible && !usesInitialAsyncFeasibility) {
     lastCommitted = {
       input: clonePhysicsInput(initialInput),
       report: initialReport,
       compareTracks: [],
-      stage1Slot: { ...stage1Slot },
-      stage2Slot: { ...stage2Slot },
+      stage1Slot: stage1Slot ? { ...stage1Slot } : null,
+      stage2Slot: stage2Slot ? { ...stage2Slot } : null,
     };
   }
 
@@ -674,6 +819,7 @@ export function createPhysicsMachine(
   const [lastCommittedInput, setLastCommittedInputSignal] = createSignal<PhysicsInputV1 | null>(
     lastCommitted ? lastCommitted.input : null,
   );
+  const [isFeasibilityScanning, setIsFeasibilityScanningSignal] = createSignal<boolean>(false);
 
   const getSnapshot = (): PhysicsMachineSnapshot => ({
     input: input(),
@@ -693,6 +839,7 @@ export function createPhysicsMachine(
     importedFileName: importedFileName(),
     alignedSetupPresetId: alignedSetupPresetId(),
     alignedExcitationPresetId: alignedExcitationPresetId(),
+    isFeasibilityScanning: isFeasibilityScanning(),
     cacheStats: cacheStats(),
   });
 
@@ -718,6 +865,31 @@ export function createPhysicsMachine(
     }
   };
 
+  const abortActivePointCheck = (): void => {
+    if (activePointAbort) {
+      const ctrl = activePointAbort;
+      activePointAbort = null;
+      ctrl.abort();
+    }
+  };
+
+  const abortActiveSliceScan = (): void => {
+    if (activeSliceScanAbort) {
+      const ctrl = activeSliceScanAbort;
+      activeSliceScanAbort = null;
+      activeSliceScanStage1Key = null;
+      ctrl.abort();
+    } else {
+      activeSliceScanStage1Key = null;
+    }
+  };
+
+  const abortAllInFlightFeasibility = (): void => {
+    abortActivePointCheck();
+    abortActiveSliceScan();
+    setIsFeasibilityScanningSignal(false);
+  };
+
   const makeRejectedResult = (reason: 'readonly-imported' | 'disposed'): PhysicsCommitResult => ({
     accepted: false,
     rejectedReason: reason,
@@ -736,7 +908,8 @@ export function createPhysicsMachine(
 
   const computeInputHashValue = (canonicalInput: Readonly<PhysicsInputV1>): string => {
     if (inputHashEvaluator) {
-      return inputHashEvaluator(canonicalInput);
+      const computed = inputHashEvaluator(canonicalInput);
+      if (computed) return computed;
     }
     return fnv1a64Hex(stableJson(canonicalInput));
   };
@@ -907,9 +1080,11 @@ export function createPhysicsMachine(
       ? '求解已取消，尚无可用已提交结果'
       : (primaryTrack?.failureReason ?? null);
 
+    abortAllInFlightFeasibility();
     stage1Slot = rollbackSnapshot?.stage1Slot ? { ...rollbackSnapshot.stage1Slot } : null;
     stage2Slot = rollbackSnapshot?.stage2Slot ? { ...rollbackSnapshot.stage2Slot } : null;
     compareTracks = restoredCompareTracks;
+    displayedStage1Key = computeStage1CacheKey(restoredInput);
 
     const restoredStaticFeatures = hasCommittedBundle
       ? (restoredCompareTracks.length >= 2
@@ -940,6 +1115,233 @@ export function createPhysicsMachine(
     syncSuspendedCallback(prevSuspended, nextSuspended);
     options.onEpisodeAborted?.({ episodeEpoch: abortedEpoch, reason: 'cancelled' });
     notifyListeners();
+  };
+
+  const executeHostSolve = (params: {
+    readonly targetEpoch: number;
+    readonly clamped: PhysicsInputV1;
+    readonly stage1Key: string;
+    readonly stage2Key: string;
+    readonly stage3Key: string;
+    readonly inputHash: string;
+    readonly resetCursor: boolean;
+    readonly autoPlay: boolean;
+    readonly activeCompareSnapshot: readonly EpisodeTrackSpec[];
+  }): Promise<EpisodeBundleV2 | null> => {
+    const host = episodeHost!;
+    activeSolveEpoch = params.targetEpoch;
+    const requestTracks = buildRequestTracks(params.clamped);
+    const requestTrackInputs = buildTrackInputMap(requestTracks, params.clamped);
+    const solveRequest: EpisodeSolveRequest = {
+      episodeEpoch: params.targetEpoch,
+      tracks: requestTracks,
+      boundary: { ...params.clamped.boundary },
+      excitation: params.clamped.excitation,
+      stepHz,
+      seed,
+    };
+
+    return host
+      .solve(solveRequest, {
+        onProgress(chunk) {
+          if (disposed || chunk.episodeEpoch !== epochCounter || suspended()) return;
+          batch(() => {
+            setProgressSignal(chunk.progress);
+            setSolvedSampleCountSignal(chunk.solvedSampleCount);
+            setTotalSampleCountSignal(chunk.totalSampleCount);
+          });
+          options.onProgress?.(chunk);
+        },
+      })
+      .then((res) => {
+        if (disposed || res.episodeEpoch !== epochCounter || suspended()) return null;
+        if (activeSolveEpoch === params.targetEpoch) {
+          activeSolveEpoch = null;
+        }
+        if (res.cancelled) {
+          rollbackCancelledSolve(res.episodeEpoch, false);
+          return null;
+        }
+        applyResolvedBundle(
+          res.bundle,
+          res.status,
+          params.stage1Key,
+          params.stage2Key,
+          params.stage3Key,
+          params.inputHash,
+          false,
+          params.resetCursor,
+          params.autoPlay,
+          params.clamped,
+          feasibilityReport(),
+          params.activeCompareSnapshot,
+          requestTrackInputs,
+        );
+        return res.bundle;
+      })
+      .catch((error: unknown) => {
+        if (disposed || params.targetEpoch !== epochCounter || suspended()) return null;
+        if (activeSolveEpoch === params.targetEpoch) {
+          activeSolveEpoch = null;
+        }
+        const errPrevSuspended = suspended();
+        const existingBundle = bundle();
+        const primaryTrack = existingBundle?.tracks[0] ?? null;
+        const restoredSamples = primaryTrack?.sampleCount ?? 0;
+        const message = error instanceof Error ? error.message : String(error);
+        const isInfeasibleError =
+          error instanceof ProtocolException && error.code === 'E_INFEASIBLE';
+        if (isInfeasibleError) {
+          const trimViolation: ConstraintViolationV1 = {
+            id: 'trim.infeasible',
+            margin: 1,
+            unit: '',
+            message,
+            involvedPaths: ['boundary.targetLatG', 'boundary.speedKph', 'boundary.surfaceGrip'],
+          };
+          const currentReport = feasibilityReport();
+          const nextReport: FeasibilityReportV1 = {
+            ...currentReport,
+            feasible: false,
+            violations: [trimViolation],
+          };
+          stage2Slot = null;
+          batch(() => {
+            setFeasibilityReportSignal(nextReport);
+            setStatusSignal('infeasible');
+            setSuspendedSignal(true);
+            setFailureReasonSignal(message);
+            setProgressSignal(0);
+            setSolvedSampleCountSignal(restoredSamples);
+            setTotalSampleCountSignal(restoredSamples);
+          });
+          syncSuspendedCallback(errPrevSuspended, true);
+          options.onEpisodeAborted?.({ episodeEpoch: params.targetEpoch, reason: 'infeasible' });
+          notifyListeners();
+          return null;
+        }
+        batch(() => {
+          setStatusSignal('error');
+          setSuspendedSignal(true);
+          setFailureReasonSignal(message);
+          setProgressSignal(0);
+          setSolvedSampleCountSignal(restoredSamples);
+          setTotalSampleCountSignal(restoredSamples);
+        });
+        syncSuspendedCallback(errPrevSuspended, true);
+        options.onEpisodeAborted?.({ episodeEpoch: params.targetEpoch, reason: 'error' });
+        notifyListeners();
+        return null;
+      });
+  };
+
+  const startBackgroundSliceScan = (
+    stage1Key: string,
+    clamped: PhysicsInputV1,
+    cacheEntry: PlantFeasibilityCacheEntry,
+    forceAll: boolean,
+    revisionOverride?: number,
+  ): void => {
+    if (!asyncFeasibility || parameterRanges.length === 0) {
+      cacheEntry.slicesComplete = true;
+      setIsFeasibilityScanningSignal(false);
+      return;
+    }
+    if (!forceAll && cacheEntry.slicesComplete) {
+      setIsFeasibilityScanningSignal(false);
+      return;
+    }
+    if (
+      !forceAll
+      && activeSliceScanAbort !== null
+      && activeSliceScanStage1Key === stage1Key
+    ) {
+      setIsFeasibilityScanningSignal(true);
+      return;
+    }
+    abortActiveSliceScan();
+    const remainingRanges = forceAll
+      ? parameterRanges
+      : parameterRanges.filter((r) => !cacheEntry.slicesByPath.has(r.path));
+    if (remainingRanges.length === 0) {
+      cacheEntry.slicesComplete = true;
+      setIsFeasibilityScanningSignal(false);
+      return;
+    }
+    const orderedRanges = orderRangesWithPriority(remainingRanges, prioritySlicePaths);
+    const mySliceRev = revisionOverride ?? ++feasibilityRevision;
+    activeSliceScanRevision = mySliceRev;
+    const scanAbort = new AbortController();
+    activeSliceScanAbort = scanAbort;
+    activeSliceScanStage1Key = stage1Key;
+    setIsFeasibilityScanningSignal(true);
+
+    const isCurrentSliceOwner = (): boolean =>
+      !disposed
+      && !scanAbort.signal.aborted
+      && activeSliceScanRevision === mySliceRev
+      && displayedStage1Key === stage1Key
+      && sourceKind() === 'live-experiment';
+
+    void asyncFeasibility
+      .scanPlantSlices({
+        revision: mySliceRev,
+        input: clamped,
+        ranges: orderedRanges,
+        signal: scanAbort.signal,
+        onSliceBatch(batchSlices) {
+          if (!isCurrentSliceOwner()) return;
+          for (const slice of batchSlices) {
+            cacheEntry.slicesByPath.set(slice.path, slice);
+          }
+          const mergedSlices = collectOrderedSlices(parameterRanges, cacheEntry.slicesByPath);
+          const currentReport = feasibilityReport();
+          const nextReport: FeasibilityReportV1 = {
+            ...currentReport,
+            slices: mergedSlices,
+          };
+          if (stage2Slot && stage2Slot.stage1Key === stage1Key) {
+            stage2Slot = { ...stage2Slot, report: nextReport };
+          }
+          setFeasibilityReportSignal(nextReport);
+          notifyListeners();
+        },
+      })
+      .then((finalSlices) => {
+        if (!isCurrentSliceOwner()) return;
+        for (const slice of finalSlices) {
+          cacheEntry.slicesByPath.set(slice.path, slice);
+        }
+        cacheEntry.slicesComplete = true;
+        const mergedSlices = collectOrderedSlices(parameterRanges, cacheEntry.slicesByPath);
+        const currentReport = feasibilityReport();
+        const nextReport: FeasibilityReportV1 = {
+          ...currentReport,
+          slices: mergedSlices,
+        };
+        if (stage2Slot && stage2Slot.stage1Key === stage1Key) {
+          stage2Slot = { ...stage2Slot, report: nextReport };
+        }
+        if (activeSliceScanAbort === scanAbort) {
+          activeSliceScanAbort = null;
+          activeSliceScanStage1Key = null;
+        }
+        batch(() => {
+          setFeasibilityReportSignal(nextReport);
+          setIsFeasibilityScanningSignal(false);
+        });
+        notifyListeners();
+      })
+      .catch((error: unknown) => {
+        if (!isCurrentSliceOwner()) return;
+        if (activeSliceScanAbort === scanAbort) {
+          activeSliceScanAbort = null;
+          activeSliceScanStage1Key = null;
+        }
+        if (isAbortError(error)) return;
+        setIsFeasibilityScanningSignal(false);
+        notifyListeners();
+      });
   };
 
   const commitInputInternal = (
@@ -979,86 +1381,6 @@ export function createPhysicsMachine(
       compareTracks: activeCompare,
     });
 
-    const stage1Hit = stage1Slot !== null && stage1Slot.key === stage1Key;
-    if (stage1Hit) {
-      stage1Hits += 1;
-    } else {
-      stage1Misses += 1;
-      stage1Slot = {
-        key: stage1Key,
-        staticFeatures: null,
-        geometrySnapshot: null,
-      };
-    }
-
-    const stage2Hit =
-      !commitOptions.forceFeasibilityReeval
-      && stage2Slot !== null
-      && stage2Slot.key === stage2Key
-      && stage2Slot.rangesKey === rangesKey;
-
-    let report: FeasibilityReportV1;
-    if (stage2Hit && stage2Slot) {
-      stage2Hits += 1;
-      report = stage2Slot.report;
-    } else {
-      stage2Misses += 1;
-      if (feasibilityEvaluator) {
-        const baseReport = feasibilityEvaluator({ input: clamped, parameterRanges });
-        if (activeCompare.length >= 2) {
-          const mergedViolations = [...baseReport.violations];
-          const seenKeys = new Set(
-            mergedViolations.map((v) => `${v.id}:${v.message}:${v.involvedPaths.join(',')}`),
-          );
-          let allFeasible = baseReport.feasible;
-          for (const tr of activeCompare) {
-            const trackInput = validateAndClamp({
-              vehicle: tr.vehicle,
-              setup: tr.setup,
-              boundary: clamped.boundary,
-              excitation: clamped.excitation,
-            });
-            const trackReport = feasibilityEvaluator({
-              input: trackInput,
-              parameterRanges: [],
-            });
-            if (!trackReport.feasible) {
-              allFeasible = false;
-              for (const v of trackReport.violations) {
-                const taggedMessage = `[${tr.label}] ${v.message}`;
-                const key = `${v.id}:${taggedMessage}:${v.involvedPaths.join(',')}`;
-                if (!seenKeys.has(key)) {
-                  seenKeys.add(key);
-                  mergedViolations.push({
-                    ...v,
-                    message: taggedMessage,
-                  });
-                }
-              }
-            }
-          }
-          report = allFeasible === baseReport.feasible && mergedViolations.length === baseReport.violations.length
-            ? baseReport
-            : {
-                ...baseReport,
-                feasible: allFeasible,
-                violations: mergedViolations,
-              };
-        } else {
-          report = baseReport;
-        }
-      } else {
-        report = buildPermissiveFeasibilityReport(clamped, parameterRanges);
-      }
-      stage2Slot = {
-        key: stage2Key,
-        stage1Key,
-        rangesKey,
-        report,
-        trim: null,
-      };
-    }
-
     const nextMode: EpisodeMode = hasActiveExcitation(clamped.excitation)
       ? 'dynamic'
       : 'steady_trim';
@@ -1072,9 +1394,486 @@ export function createPhysicsMachine(
       clamped.excitation,
       excitationPresets,
     );
+    const resetCursor = Boolean(commitOptions.resetCursor);
+    const autoPlay = Boolean(commitOptions.autoPlay);
+    const activeCompareSnapshot = cloneTrackSpecs(activeCompare, clamped);
 
     importedInputSnapshot = null;
     liveInputBackup = null;
+
+    let stage1Hit = false;
+    let stage2Hit = false;
+    let report: FeasibilityReportV1;
+
+    if (feasibilityEvaluator === null && asyncFeasibility !== null) {
+      const prevDisplayedStage1Key = displayedStage1Key;
+      const stage1Changed = stage1Key !== prevDisplayedStage1Key;
+      const forceReeval = Boolean(commitOptions.forceFeasibilityReeval);
+      if (stage1Changed || forceReeval) {
+        abortActivePointCheck();
+        abortActiveSliceScan();
+      }
+      displayedStage1Key = stage1Key;
+
+      const primaryPlant = !forceReeval ? getPlantCacheEntry(stage1Key) : null;
+      const compareTrackPlants: Array<{
+        readonly label: string;
+        readonly entry: PlantFeasibilityCacheEntry;
+      }> = [];
+      let allComparePlantsCached = true;
+      if (activeCompare.length >= 2) {
+        for (const tr of activeCompare) {
+          const trKey = computePlantStage1Key(tr.vehicle, tr.setup);
+          const trEntry = !forceReeval ? getPlantCacheEntry(trKey) : null;
+          if (!trEntry) {
+            allComparePlantsCached = false;
+            break;
+          }
+          compareTrackPlants.push({ label: tr.label, entry: trEntry });
+        }
+      }
+
+      if (primaryPlant !== null && allComparePlantsCached) {
+        stage1Hit = true;
+        stage1Hits += 1;
+        if (stage1Slot === null || stage1Slot.key !== stage1Key) {
+          stage1Slot = {
+            key: stage1Key,
+            staticFeatures: null,
+            geometrySnapshot: null,
+          };
+        }
+        stage2Hit =
+          !forceReeval
+          && stage2Slot !== null
+          && stage2Slot.key === stage2Key
+          && stage2Slot.rangesKey === rangesKey;
+        if (stage2Hit) {
+          stage2Hits += 1;
+        } else {
+          stage2Misses += 1;
+        }
+        const merged = activeCompare.length >= 2
+          ? mergeTrackPlantViolations(
+              primaryPlant.feasible,
+              primaryPlant.violations,
+              compareTrackPlants.map((item) => ({
+                label: item.label,
+                feasible: item.entry.feasible,
+                violations: item.entry.violations,
+              })),
+            )
+          : { feasible: primaryPlant.feasible, violations: primaryPlant.violations };
+        report = {
+          feasible: merged.feasible,
+          violations: [...merged.violations],
+          slices: collectOrderedSlices(parameterRanges, primaryPlant.slicesByPath),
+        };
+        stage2Slot = {
+          key: stage2Key,
+          stage1Key,
+          rangesKey,
+          report,
+          trim: null,
+        };
+        if (!primaryPlant.slicesComplete && parameterRanges.length > 0) {
+          startBackgroundSliceScan(stage1Key, clamped, primaryPlant, false);
+        } else {
+          setIsFeasibilityScanningSignal(false);
+        }
+      } else {
+        abortActivePointCheck();
+        if (stage1Changed || forceReeval) {
+          abortActiveSliceScan();
+        }
+        stage1Hit = stage1Slot !== null && stage1Slot.key === stage1Key;
+        if (stage1Hit) {
+          stage1Hits += 1;
+        } else {
+          stage1Misses += 1;
+          stage1Slot = {
+            key: stage1Key,
+            staticFeatures: null,
+            geometrySnapshot: null,
+          };
+        }
+        stage2Hit = false;
+        stage2Misses += 1;
+        stage2Slot = null;
+        stage3Misses += 1;
+        exactCacheMisses += 1;
+
+        cancelInFlight('preempted');
+        epochCounter += 1;
+        const targetEpoch = epochCounter;
+        feasibilityRevision += 1;
+        const myRevision = feasibilityRevision;
+        activePointRevision = myRevision;
+        const pointAbort = new AbortController();
+        activePointAbort = pointAbort;
+
+        if (wasImported) {
+          committedTrackInputs = new Map();
+          lastCommitted = null;
+        }
+
+        const initialPendingReport: FeasibilityReportV1 =
+          !stage1Changed && !forceReeval && primaryPlant !== null
+            ? {
+                feasible: primaryPlant.feasible,
+                violations: [...primaryPlant.violations],
+                slices: collectOrderedSlices(parameterRanges, primaryPlant.slicesByPath),
+              }
+            : buildPendingFeasibilityReport();
+        const willScanSlices =
+          parameterRanges.length > 0
+          && !(primaryPlant !== null && !forceReeval && primaryPlant.slicesComplete);
+
+        batch(() => {
+          setInputSignal(clamped);
+          setVehicleSignal(clamped.vehicle);
+          setSetupSignal(clamped.setup);
+          setBoundarySignal(clamped.boundary);
+          setExcitationSignal(clamped.excitation);
+          setFeasibilityReportSignal(initialPendingReport);
+          setIsFeasibilityScanningSignal(willScanSlices);
+          setSuspendedSignal(false);
+          setModeSignal(nextMode);
+          setEpisodeEpochSignal(targetEpoch);
+          setFailureReasonSignal(null);
+          setSourceKindSignal('live-experiment');
+          setImportedFileNameSignal(null);
+          setAlignedSetupPresetIdSignal(nextSetupPreset);
+          setAlignedExcitationPresetIdSignal(nextExcitationPreset);
+          setCompareTrackCountSignal(compareTracks.length);
+          if (wasImported) {
+            setBundleSignal(null);
+            setTracksSignal([]);
+            setStaticFeaturesSignal(null);
+            setLastCommittedInputSignal(null);
+          }
+          setStatusSignal(episodeHost ? 'solving' : 'ready');
+          setProgressSignal(episodeHost ? 0 : 1);
+          setSolvedSampleCountSignal(0);
+          setTotalSampleCountSignal(0);
+          setCacheStatsSignal(computeCacheStats());
+        });
+        syncSuspendedCallback(prevSuspended, false);
+        notifyListeners();
+
+        const isCurrentPointOwner = (): boolean =>
+          !disposed
+          && !pointAbort.signal.aborted
+          && activePointRevision === myRevision
+          && displayedStage1Key === stage1Key
+          && targetEpoch === epochCounter
+          && sourceKind() === 'live-experiment';
+
+        const solvePromise = (async (): Promise<EpisodeBundleV2 | null> => {
+          let primaryEntry: PlantFeasibilityCacheEntry;
+          const resolvedCompareResults: Array<{
+            readonly label: string;
+            readonly feasible: boolean;
+            readonly violations: readonly ConstraintViolationV1[];
+          }> = [];
+          try {
+            if (primaryPlant !== null && !forceReeval) {
+              primaryEntry = primaryPlant;
+            } else {
+              const pointReport = await asyncFeasibility.checkPlantPoint({
+                revision: myRevision,
+                input: clamped,
+                signal: pointAbort.signal,
+              });
+              if (!isCurrentPointOwner()) return null;
+              primaryEntry = {
+                stage1Key,
+                feasible: pointReport.feasible,
+                violations: [...pointReport.violations],
+                slicesByPath: new Map(),
+                slicesComplete: parameterRanges.length === 0,
+              };
+              setPlantCacheEntry(stage1Key, primaryEntry);
+            }
+
+            if (activeCompare.length >= 2) {
+              for (const tr of activeCompare) {
+                if (!isCurrentPointOwner()) return null;
+                const trKey = computePlantStage1Key(tr.vehicle, tr.setup);
+                const cachedTr = !forceReeval ? getPlantCacheEntry(trKey) : null;
+                if (cachedTr) {
+                  resolvedCompareResults.push({
+                    label: tr.label,
+                    feasible: cachedTr.feasible,
+                    violations: cachedTr.violations,
+                  });
+                } else {
+                  const trackInput = validateAndClamp({
+                    vehicle: tr.vehicle,
+                    setup: tr.setup,
+                    boundary: clamped.boundary,
+                    excitation: clamped.excitation,
+                  });
+                  const trReport = await asyncFeasibility.checkPlantPoint({
+                    revision: myRevision,
+                    input: trackInput,
+                    signal: pointAbort.signal,
+                  });
+                  if (!isCurrentPointOwner()) return null;
+                  const trEntry: PlantFeasibilityCacheEntry = {
+                    stage1Key: trKey,
+                    feasible: trReport.feasible,
+                    violations: [...trReport.violations],
+                    slicesByPath: new Map(),
+                    slicesComplete: parameterRanges.length === 0,
+                  };
+                  setPlantCacheEntry(trKey, trEntry);
+                  resolvedCompareResults.push({
+                    label: tr.label,
+                    feasible: trEntry.feasible,
+                    violations: trEntry.violations,
+                  });
+                }
+              }
+            }
+          } catch (error: unknown) {
+            if (activePointAbort === pointAbort) {
+              activePointAbort = null;
+            }
+            if (isAbortError(error) || !isCurrentPointOwner()) {
+              return null;
+            }
+            const errPrevSuspended = suspended();
+            const existingBundle = bundle();
+            const primaryTrack = existingBundle?.tracks[0] ?? null;
+            const restoredSamples = primaryTrack?.sampleCount ?? 0;
+            const message = error instanceof Error ? error.message : String(error);
+            batch(() => {
+              setStatusSignal('error');
+              setSuspendedSignal(true);
+              setIsFeasibilityScanningSignal(false);
+              setFailureReasonSignal(message);
+              setProgressSignal(0);
+              setSolvedSampleCountSignal(restoredSamples);
+              setTotalSampleCountSignal(restoredSamples);
+            });
+            syncSuspendedCallback(errPrevSuspended, true);
+            options.onEpisodeAborted?.({ episodeEpoch: targetEpoch, reason: 'error' });
+            notifyListeners();
+            return null;
+          }
+
+          if (activePointAbort === pointAbort) {
+            activePointAbort = null;
+          }
+          if (!isCurrentPointOwner()) return null;
+
+          const merged = activeCompare.length >= 2
+            ? mergeTrackPlantViolations(
+                primaryEntry.feasible,
+                primaryEntry.violations,
+                resolvedCompareResults,
+              )
+            : { feasible: primaryEntry.feasible, violations: primaryEntry.violations };
+          const pointReport: FeasibilityReportV1 = {
+            feasible: merged.feasible,
+            violations: [...merged.violations],
+            slices: collectOrderedSlices(parameterRanges, primaryEntry.slicesByPath),
+          };
+          stage2Slot = {
+            key: stage2Key,
+            stage1Key,
+            rangesKey,
+            report: pointReport,
+            trim: null,
+          };
+
+          startBackgroundSliceScan(stage1Key, clamped, primaryEntry, forceReeval, myRevision);
+
+          if (!pointReport.feasible) {
+            const curSuspended = suspended();
+            const reason = pointReport.violations[0]?.message ?? 'Physical feasibility violated';
+            batch(() => {
+              setFeasibilityReportSignal(pointReport);
+              setSuspendedSignal(true);
+              setStatusSignal('infeasible');
+              setProgressSignal(0);
+              setFailureReasonSignal(reason);
+              setCacheStatsSignal(computeCacheStats());
+            });
+            syncSuspendedCallback(curSuspended, true);
+            options.onEpisodeAborted?.({ episodeEpoch: targetEpoch, reason: 'infeasible' });
+            notifyListeners();
+            return null;
+          }
+
+          setFeasibilityReportSignal(pointReport);
+
+          const inputHash = computeInputHashValue(clamped);
+          if (!commitOptions.forceSolve && stage3Slot !== null && stage3Slot.key === stage3Key) {
+            const cachedBundle = stage3Slot.bundle;
+            applyResolvedBundle(
+              cachedBundle,
+              resolveBundleStatus(cachedBundle),
+              stage1Key,
+              stage2Key,
+              stage3Key,
+              inputHash,
+              true,
+              resetCursor,
+              autoPlay,
+              clamped,
+              feasibilityReport(),
+              activeCompareSnapshot,
+            );
+            return cachedBundle;
+          }
+
+          const exactHit = !commitOptions.forceSolve ? exactCache.get(stage3Key) : null;
+          if (exactHit) {
+            const cachedBundle = exactHit.bundle;
+            applyResolvedBundle(
+              cachedBundle,
+              resolveBundleStatus(cachedBundle),
+              stage1Key,
+              stage2Key,
+              stage3Key,
+              inputHash,
+              true,
+              resetCursor,
+              autoPlay,
+              clamped,
+              feasibilityReport(),
+              activeCompareSnapshot,
+            );
+            return cachedBundle;
+          }
+
+          if (!episodeHost) {
+            const committedCopy = clonePhysicsInput(clamped);
+            lastCommitted = {
+              input: committedCopy,
+              report: feasibilityReport(),
+              compareTracks: activeCompareSnapshot,
+              stage1Slot: stage1Slot ? { ...stage1Slot } : null,
+              stage2Slot: stage2Slot ? { ...stage2Slot } : null,
+            };
+            batch(() => {
+              setLastCommittedInputSignal(committedCopy);
+              setStatusSignal('ready');
+              setProgressSignal(1);
+              setCacheStatsSignal(computeCacheStats());
+            });
+            notifyListeners();
+            return bundle();
+          }
+
+          return executeHostSolve({
+            targetEpoch,
+            clamped,
+            stage1Key,
+            stage2Key,
+            stage3Key,
+            inputHash,
+            resetCursor,
+            autoPlay,
+            activeCompareSnapshot,
+          });
+        })();
+
+        return {
+          accepted: true,
+          feasible: true,
+          suspended: false,
+          fromCache: false,
+          cacheHitLayer: null,
+          stage1Hit,
+          stage2Hit,
+          episodeEpoch: targetEpoch,
+          input: clamped,
+          report: initialPendingReport,
+          bundle: bundle(),
+          solvePromise,
+        };
+      }
+    } else {
+      displayedStage1Key = stage1Key;
+
+      stage1Hit = stage1Slot !== null && stage1Slot.key === stage1Key;
+      if (stage1Hit) {
+        stage1Hits += 1;
+      } else {
+        stage1Misses += 1;
+        stage1Slot = {
+          key: stage1Key,
+          staticFeatures: null,
+          geometrySnapshot: null,
+        };
+      }
+
+      stage2Hit =
+        !commitOptions.forceFeasibilityReeval
+        && stage2Slot !== null
+        && stage2Slot.key === stage2Key
+        && stage2Slot.rangesKey === rangesKey;
+
+      if (stage2Hit && stage2Slot) {
+        stage2Hits += 1;
+        report = stage2Slot.report;
+      } else {
+        stage2Misses += 1;
+        if (feasibilityEvaluator) {
+          const baseReport = feasibilityEvaluator({ input: clamped, parameterRanges });
+          if (activeCompare.length >= 2) {
+            const trackResults: Array<{
+              readonly label: string;
+              readonly feasible: boolean;
+              readonly violations: readonly ConstraintViolationV1[];
+            }> = [];
+            for (const tr of activeCompare) {
+              const trackInput = validateAndClamp({
+                vehicle: tr.vehicle,
+                setup: tr.setup,
+                boundary: clamped.boundary,
+                excitation: clamped.excitation,
+              });
+              const trackReport = feasibilityEvaluator({
+                input: trackInput,
+                parameterRanges: [],
+              });
+              trackResults.push({
+                label: tr.label,
+                feasible: trackReport.feasible,
+                violations: trackReport.violations,
+              });
+            }
+            const merged = mergeTrackPlantViolations(
+              baseReport.feasible,
+              baseReport.violations,
+              trackResults,
+            );
+            report = merged.feasible === baseReport.feasible && merged.violations.length === baseReport.violations.length
+              ? baseReport
+              : {
+                  ...baseReport,
+                  feasible: merged.feasible,
+                  violations: merged.violations,
+                };
+          } else {
+            report = baseReport;
+          }
+        } else {
+          report = buildPermissiveFeasibilityReport(clamped, parameterRanges);
+        }
+        stage2Slot = {
+          key: stage2Key,
+          stage1Key,
+          rangesKey,
+          report,
+          trim: null,
+        };
+      }
+    }
 
     if (!report.feasible) {
       cancelInFlight('infeasible');
@@ -1132,9 +1931,6 @@ export function createPhysicsMachine(
     }
 
     const inputHash = computeInputHashValue(clamped);
-    const resetCursor = Boolean(commitOptions.resetCursor);
-    const autoPlay = Boolean(commitOptions.autoPlay);
-    const activeCompareSnapshot = cloneTrackSpecs(activeCompare, clamped);
 
     if (!commitOptions.forceSolve && stage3Slot !== null && stage3Slot.key === stage3Key) {
       cancelInFlight('preempted');
@@ -1339,79 +2135,17 @@ export function createPhysicsMachine(
     syncSuspendedCallback(prevSuspended, false);
     notifyListeners();
 
-    activeSolveEpoch = targetEpoch;
-    const requestTracks = buildRequestTracks(clamped);
-    const requestTrackInputs = buildTrackInputMap(requestTracks, clamped);
-    const solveRequest: EpisodeSolveRequest = {
-      episodeEpoch: targetEpoch,
-      tracks: requestTracks,
-      boundary: { ...clamped.boundary },
-      excitation: clamped.excitation,
-      stepHz,
-      seed,
-    };
-
-    const solvePromise = episodeHost
-      .solve(solveRequest, {
-        onProgress(chunk) {
-          if (disposed || chunk.episodeEpoch !== epochCounter || suspended()) return;
-          batch(() => {
-            setProgressSignal(chunk.progress);
-            setSolvedSampleCountSignal(chunk.solvedSampleCount);
-            setTotalSampleCountSignal(chunk.totalSampleCount);
-          });
-          options.onProgress?.(chunk);
-        },
-      })
-      .then((res) => {
-        if (disposed || res.episodeEpoch !== epochCounter || suspended()) return null;
-        if (activeSolveEpoch === targetEpoch) {
-          activeSolveEpoch = null;
-        }
-        if (res.cancelled) {
-          rollbackCancelledSolve(res.episodeEpoch, false);
-          return null;
-        }
-        applyResolvedBundle(
-          res.bundle,
-          res.status,
-          stage1Key,
-          stage2Key,
-          stage3Key,
-          inputHash,
-          false,
-          resetCursor,
-          autoPlay,
-          clamped,
-          report,
-          activeCompareSnapshot,
-          requestTrackInputs,
-        );
-        return res.bundle;
-      })
-      .catch((error: unknown) => {
-        if (disposed || targetEpoch !== epochCounter || suspended()) return null;
-        if (activeSolveEpoch === targetEpoch) {
-          activeSolveEpoch = null;
-        }
-        const errPrevSuspended = suspended();
-        const existingBundle = bundle();
-        const primaryTrack = existingBundle?.tracks[0] ?? null;
-        const restoredSamples = primaryTrack?.sampleCount ?? 0;
-        const message = error instanceof Error ? error.message : String(error);
-        batch(() => {
-          setStatusSignal('error');
-          setSuspendedSignal(true);
-          setFailureReasonSignal(message);
-          setProgressSignal(0);
-          setSolvedSampleCountSignal(restoredSamples);
-          setTotalSampleCountSignal(restoredSamples);
-        });
-        syncSuspendedCallback(errPrevSuspended, true);
-        options.onEpisodeAborted?.({ episodeEpoch: targetEpoch, reason: 'error' });
-        notifyListeners();
-        return null;
-      });
+    const solvePromise = executeHostSolve({
+      targetEpoch,
+      clamped,
+      stage1Key,
+      stage2Key,
+      stage3Key,
+      inputHash,
+      resetCursor,
+      autoPlay,
+      activeCompareSnapshot,
+    });
 
     return {
       accepted: true,
@@ -1459,12 +2193,17 @@ export function createPhysicsMachine(
     cacheStats,
     compareTrackCount,
     lastCommittedInput,
+    isFeasibilityScanning,
 
     getSnapshot,
 
     getSliceForPath(path: string): ParameterFeasibilitySliceV1 | null {
       const report = feasibilityReport();
       return report.slices.find((s) => s.path === path) ?? null;
+    },
+
+    setPrioritySlicePaths(paths: readonly string[]): void {
+      prioritySlicePaths = paths.filter((p) => typeof p === 'string' && p.length > 0);
     },
 
     getStage1Slot(): Stage1CacheSlot | null {
@@ -1524,18 +2263,30 @@ export function createPhysicsMachine(
       } catch {
         return false;
       }
-      if (!feasibilityEvaluator) {
-        return true;
+      if (feasibilityEvaluator) {
+        try {
+          const report = feasibilityEvaluator({
+            input: candidate,
+            parameterRanges: [],
+          });
+          return report.feasible;
+        } catch {
+          return false;
+        }
       }
-      try {
-        const report = feasibilityEvaluator({
-          input: candidate,
-          parameterRanges: [],
-        });
-        return report.feasible;
-      } catch {
-        return false;
+      const candidateStage1Key = computeStage1CacheKey(candidate);
+      const cachedPlant = plantCache.get(candidateStage1Key);
+      if (cachedPlant) {
+        return cachedPlant.feasible;
       }
+      if (plantPointSyncEvaluator) {
+        try {
+          return plantPointSyncEvaluator(candidate).feasible;
+        } catch {
+          return false;
+        }
+      }
+      return true;
     },
 
     commitInput,
@@ -1670,6 +2421,7 @@ export function createPhysicsMachine(
       importOptions?: { readonly fileName?: string | null; readonly input?: PhysicsInputV1 | null },
     ): void {
       if (disposed) return;
+      abortAllInFlightFeasibility();
       cancelInFlight('preempted');
       const prevSuspended = suspended();
       if (sourceKind() === 'live-experiment') {
@@ -1772,6 +2524,7 @@ export function createPhysicsMachine(
       evaluator: SynchronousFeasibilityEvaluator | null,
       evalOptions?: { readonly reevaluate?: boolean },
     ): void {
+      abortAllInFlightFeasibility();
       feasibilityEvaluator = evaluator;
       stage2Slot = null;
       if (evalOptions?.reevaluate && !disposed && sourceKind() !== 'imported-file') {
@@ -1827,6 +2580,7 @@ export function createPhysicsMachine(
       stage1Slot = null;
       stage2Slot = null;
       stage3Slot = null;
+      plantCache.clear();
       exactCache.clear();
       setCacheStatsSignal(computeCacheStats());
     },
@@ -1840,6 +2594,7 @@ export function createPhysicsMachine(
 
     dispose(): void {
       disposed = true;
+      abortAllInFlightFeasibility();
       cancelInFlight('cancelled');
       listeners.clear();
     },

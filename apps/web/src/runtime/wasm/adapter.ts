@@ -16,6 +16,7 @@ export interface WasmBindings {
   readonly memory: WebAssembly.Memory;
   init(): number;
   evaluate_feasibility_and_slices(requestJson: string): string;
+  evaluate_plant_feasibility?(requestJson: string): string;
   compute_input_hash(inputJson: string, stepHz?: number | null, seed?: number | null): string;
   create_episode_job(requestJson: string): number;
   step_episode_job(
@@ -66,6 +67,9 @@ function finishInstantiate(instance: WebAssembly.Instance): WasmBindings {
     memory,
     init: generated.init,
     evaluate_feasibility_and_slices: generated.evaluate_feasibility_and_slices,
+    ...(typeof generated.evaluate_plant_feasibility === 'function'
+      ? { evaluate_plant_feasibility: generated.evaluate_plant_feasibility }
+      : {}),
     compute_input_hash: generated.compute_input_hash,
     create_episode_job: generated.create_episode_job,
     step_episode_job: generated.step_episode_job,

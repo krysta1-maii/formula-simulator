@@ -61,3 +61,11 @@ export {
   runSelfTestsTauri,
   solveEpisodeBundleTauri,
 } from './episode-host';
+
+export {
+  cancelPlantFeasibilityTauri,
+  createTauriAsyncFeasibilityPort,
+  evaluatePlantFeasibilityTauri,
+  type PlantFeasibilityIpcResponse,
+  type TauriAsyncFeasibilityPort,
+} from './native-feasibility';

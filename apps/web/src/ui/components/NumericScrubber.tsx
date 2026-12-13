@@ -34,6 +34,7 @@ export interface NumericScrubberProps {
   readonly disabled?: boolean;
   readonly highlighted?: boolean;
   readonly feasibilitySlice?: ParameterFeasibilitySliceV1 | null;
+  readonly feasibilityPending?: boolean;
   readonly violations?: readonly ConstraintViolationV1[];
   readonly onJumpToPath?: (path: string) => void;
   readonly onChange: (next: number) => void;
@@ -492,6 +493,16 @@ export function NumericScrubber(props: NumericScrubberProps) {
     computeFeasibilityBandSegments(props.feasibilitySlice, props.min, props.max),
   );
 
+  const isFeasibilityPending = createMemo(() =>
+    Boolean(props.feasibilityPending) && !bandModel().hasSlice,
+  );
+
+  const feasibilityState = createMemo<'pending' | 'ready' | undefined>(() => {
+    if (bandModel().hasSlice) return 'ready';
+    if (props.feasibilityPending) return 'pending';
+    return undefined;
+  });
+
   const conflictInfo = createMemo(() =>
     extractConflictInfo(props.path, props.feasibilitySlice, props.violations, bandModel().isDeepWater),
   );
@@ -621,13 +632,21 @@ export function NumericScrubber(props: NumericScrubberProps) {
           </div>
 
           <div
-            class="scrubber-feas-band"
+            class={isFeasibilityPending() ? 'scrubber-feas-band is-pending' : 'scrubber-feas-band'}
             data-feasibility-band=""
+            data-feasibility-state={feasibilityState()}
             aria-hidden="true"
           >
             <Show
               when={bandModel().hasSlice}
-              fallback={<div class="scrubber-feas-ok" style={{ left: '0%', width: '100%' }} />}
+              fallback={
+                <Show
+                  when={isFeasibilityPending()}
+                  fallback={<div class="scrubber-feas-ok" style={{ left: '0%', width: '100%' }} />}
+                >
+                  <div class="scrubber-band-pending" data-feas-zone="pending" />
+                </Show>
+              }
             >
               <For each={bandModel().forbiddenSegments}>
                 {(seg) => (

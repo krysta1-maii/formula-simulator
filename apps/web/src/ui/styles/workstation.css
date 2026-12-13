@@ -2682,6 +2682,32 @@ body.is-pane-resizing-row * {
   user-select: text;
 }
 
+@keyframes scrubber-band-pending-pulse {
+  0%,
+  100% {
+    opacity: 0.28;
+  }
+  50% {
+    opacity: 0.72;
+  }
+}
+
+.scrubber-band-pending {
+  position: absolute;
+  inset: 0;
+  background-color: rgba(158, 163, 172, 0.22);
+  background-image: repeating-linear-gradient(
+    -45deg,
+    rgba(158, 163, 172, 0.45) 0px,
+    rgba(158, 163, 172, 0.45) 3px,
+    rgba(42, 45, 51, 0.35) 3px,
+    rgba(42, 45, 51, 0.35) 6px
+  );
+  pointer-events: none;
+  will-change: opacity;
+  animation: scrubber-band-pending-pulse 1.15s ease-in-out infinite;
+}
+
 .scrubber-select {
   height: 26px;
   width: 100%;
@@ -4154,5 +4180,10 @@ body.is-pane-resizing-row * {
   .sketch-motion-pulse,
   .sketch-motion-oscillate {
     animation: none !important;
+  }
+
+  .scrubber-band-pending {
+    animation: none !important;
+    opacity: 0.55;
   }
 }

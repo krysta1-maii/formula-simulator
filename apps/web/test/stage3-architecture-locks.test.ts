@@ -97,6 +97,63 @@ const WORKSPACE_PACKAGE_SRC_ROOTS: Readonly<Record<string, string>> = {
   '@fs01/web': 'apps/web/src',
 };
 
+const LOCK6_TAURI_PRODUCTION_COMMAND_ALLOWLIST = {
+  hostLifecycle: [
+    'fs01_host_info',
+    'fs01_report_milestone',
+  ],
+  episode: [
+    'fs01_solve_episode_bundle',
+    'fs01_cancel_episode_bundle',
+    'fs01_run_self_tests',
+  ],
+  replay: [
+    'fs01_export_episode_replay',
+    'fs01_decode_episode_replay',
+  ],
+  plantFeasibility: [
+    'fs01_evaluate_plant_feasibility',
+    'fs01_cancel_plant_feasibility',
+  ],
+  sweep: [
+    'fs01_sweep_start',
+    'fs01_sweep_cancel',
+    'fs01_sweep_release',
+    'fs01_sweep_export_parquet',
+  ],
+  fileIo: [
+    'fs01_open_replay_file',
+    'fs01_open_setup_json',
+    'fs01_save_binary_file',
+  ],
+} as const;
+
+const LOCK6_TAURI_SMOKE_ONLY_COMMANDS = [
+  'fs01_finish_smoke',
+] as const;
+
+const LOCK9_SLIM_WASM_PRODUCTION_EXPORT_ALLOWLIST = {
+  runtimeLifecycle: [
+    'init',
+    'compute_input_hash',
+    'run_self_tests',
+  ],
+  plantFeasibility: [
+    'evaluate_plant_feasibility',
+    'evaluate_feasibility_and_slices',
+  ],
+  episode: [
+    'create_episode_job',
+    'step_episode_job',
+    'finish_episode_job',
+    'cancel_episode_job',
+  ],
+  replay: [
+    'export_episode_replay',
+    'decode_replay_to_episode_bundle',
+  ],
+} as const;
+
 const LOCK10_PUBLIC_PACKAGES = [
   {
     name: '@fs01/protocol',
@@ -1907,7 +1964,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(existsSync(join(REPO_ROOT, 'apps/web/src/ui/hooks/breakpoints.ts'))).toBe(false);
   });
 
-  it('Lock 6: forbids dead Tauri IPC commands via main.tsx reachable module graph and uncancellable HostTaskRegistry solvers', () => {
+  it('Lock 6: enforces explicit production responsibility allowlist for Tauri IPC commands across build.rs, lib.rs, and main.tsx reachable graph plus HostTaskRegistry cancellation wiring', () => {
     const extractProductionBuildCommands = (buildRs: string): string[] => {
       const prodBlock = buildRs.match(
         /#\[cfg\(not\(feature\s*=\s*"desktop-smoke"\)\)\]\s*const\s+APP_COMMANDS:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
@@ -1916,9 +1973,25 @@ describe('Stage 3 permanent architecture regression locks', () => {
       return [...prodBlock[1]!.matchAll(/"(fs01_[a-z0-9_]+)"/g)].map((m) => m[1]!);
     };
 
+    const extractSmokeBuildCommands = (buildRs: string): string[] => {
+      const smokeBlock = buildRs.match(
+        /#\[cfg\(feature\s*=\s*"desktop-smoke"\)\]\s*const\s+APP_COMMANDS:\s*&\[&str\]\s*=\s*&\[([\s\S]*?)\];/,
+      );
+      if (!smokeBlock) return [];
+      return [...smokeBlock[1]!.matchAll(/"(fs01_[a-z0-9_]+)"/g)].map((m) => m[1]!);
+    };
+
     const extractProductionLibHandlers = (libRs: string): string[] => {
       const handlerBlock = libRs.match(
         /#\[cfg\(not\(feature\s*=\s*"desktop-smoke"\)\)\]\s*(?:[^#\n]*\n?){0,3}?[^\n]*tauri::generate_handler!\[([\s\S]*?)\]/,
+      );
+      if (!handlerBlock) return [];
+      return [...handlerBlock[1]!.matchAll(/\b(fs01_[a-z0-9_]+)\b/g)].map((m) => m[1]!);
+    };
+
+    const extractSmokeLibHandlers = (libRs: string): string[] => {
+      const handlerBlock = libRs.match(
+        /#\[cfg\(feature\s*=\s*"desktop-smoke"\)\]\s*(?:[^#\n]*\n?){0,3}?[^\n]*tauri::generate_handler!\[([\s\S]*?)\]/,
       );
       if (!handlerBlock) return [];
       return [...handlerBlock[1]!.matchAll(/\b(fs01_[a-z0-9_]+)\b/g)].map((m) => m[1]!);
@@ -2019,19 +2092,68 @@ describe('Stage 3 permanent architecture regression locks', () => {
       libRs: string,
       frontendFiles: ReadonlyMap<string, string>,
       entryRelPath = 'apps/web/src/main.tsx',
+      productionAllowlist: Readonly<Record<string, readonly string[]>> = LOCK6_TAURI_PRODUCTION_COMMAND_ALLOWLIST,
     ): string[] => {
       const errors: string[] = [];
+      const expectedList = Object.values(productionAllowlist).flat();
+      const uniqueExpected = [...new Set(expectedList)];
+      if (uniqueExpected.length !== expectedList.length) {
+        errors.push('Lock 6 production Tauri command allowlist contains duplicate command entries');
+      }
+      const smokeOnlySet = new Set<string>(LOCK6_TAURI_SMOKE_ONLY_COMMANDS);
+      const leakedSmokeInAllowlist = uniqueExpected.filter((cmd) => smokeOnlySet.has(cmd));
+      if (leakedSmokeInAllowlist.length > 0) {
+        errors.push(
+          `Lock 6 production Tauri command allowlist forbids desktop-smoke commands [${leakedSmokeInAllowlist.join(', ')}]`,
+        );
+      }
+      const sortedExpected = [...uniqueExpected].sort();
+      const expectedSet = new Set(sortedExpected);
+      const sortedExpectedWithSmoke = [
+        ...new Set([...sortedExpected, ...LOCK6_TAURI_SMOKE_ONLY_COMMANDS]),
+      ].sort();
+
       const buildCmds = extractProductionBuildCommands(buildRs);
+      const smokeBuildCmds = extractSmokeBuildCommands(buildRs);
       const libCmds = extractProductionLibHandlers(libRs);
+      const smokeLibCmds = extractSmokeLibHandlers(libRs);
       if (buildCmds.length === 0) {
         errors.push('apps/desktop/src-tauri/build.rs: failed to parse production APP_COMMANDS');
         return errors;
       }
+      if (new Set(buildCmds).size !== buildCmds.length) {
+        errors.push('apps/desktop/src-tauri/build.rs: duplicate entries in production APP_COMMANDS');
+      }
+      if (new Set(libCmds).size !== libCmds.length) {
+        errors.push('apps/desktop/src-tauri/src/lib.rs: duplicate entries in production generate_handler!');
+      }
       const sortedBuild = [...buildCmds].sort();
       const sortedLib = [...libCmds].sort();
+      if (JSON.stringify(sortedBuild) !== JSON.stringify(sortedExpected)) {
+        errors.push(
+          `apps/desktop/src-tauri/build.rs production APP_COMMANDS [${sortedBuild.join(', ')}] drifted from explicit production responsibility allowlist [${sortedExpected.join(', ')}]`,
+        );
+      }
+      if (JSON.stringify(sortedLib) !== JSON.stringify(sortedExpected)) {
+        errors.push(
+          `apps/desktop/src-tauri/src/lib.rs production generate_handler! [${sortedLib.join(', ')}] drifted from explicit production responsibility allowlist [${sortedExpected.join(', ')}]`,
+        );
+      }
       if (JSON.stringify(sortedBuild) !== JSON.stringify(sortedLib)) {
         errors.push(
           `apps/desktop/src-tauri/build.rs APP_COMMANDS [${sortedBuild.join(', ')}] drifted from src/lib.rs generate_handler! [${sortedLib.join(', ')}]`,
+        );
+      }
+      const sortedSmokeBuild = [...smokeBuildCmds].sort();
+      const sortedSmokeLib = [...smokeLibCmds].sort();
+      if (JSON.stringify(sortedSmokeBuild) !== JSON.stringify(sortedExpectedWithSmoke)) {
+        errors.push(
+          `apps/desktop/src-tauri/build.rs desktop-smoke APP_COMMANDS [${sortedSmokeBuild.join(', ')}] drifted from production allowlist + smoke-only commands [${sortedExpectedWithSmoke.join(', ')}]`,
+        );
+      }
+      if (JSON.stringify(sortedSmokeLib) !== JSON.stringify(sortedExpectedWithSmoke)) {
+        errors.push(
+          `apps/desktop/src-tauri/src/lib.rs desktop-smoke generate_handler! [${sortedSmokeLib.join(', ')}] drifted from production allowlist + smoke-only commands [${sortedExpectedWithSmoke.join(', ')}]`,
         );
       }
 
@@ -2041,8 +2163,8 @@ describe('Stage 3 permanent architecture regression locks', () => {
         return errors;
       }
 
-      const invokedCommands = new Set<string>();
-      const cancelWrapperFunctions = new Map<string, string>();
+      const invokedProductionCommands = new Set<string>();
+      const cancelWrapperFunctions = new Map<string, Set<string>>();
       const allCallIdentifierNames = new Set<string>();
 
       for (const relFile of reachableModules) {
@@ -2083,15 +2205,39 @@ describe('Stage 3 permanent architecture regression locks', () => {
               calleeName = node.expression.name.text;
               allCallIdentifierNames.add(calleeName);
             }
+            if (calleeName === 'addEventListener' && node.arguments.length >= 2) {
+              const listenerArg = node.arguments[1]!;
+              if (ts.isIdentifier(listenerArg)) {
+                allCallIdentifierNames.add(listenerArg.text);
+              }
+            }
             if (
               (calleeName === 'tauriInvoke' || calleeName === 'tauriInvokeRaw' || calleeName === 'invoke')
               && node.arguments.length >= 1
             ) {
               const firstArg = node.arguments[0]!;
               if (ts.isStringLiteralLike(firstArg) && firstArg.text.startsWith('fs01_')) {
-                invokedCommands.add(firstArg.text);
-                if (firstArg.text.includes('cancel') && enclosingFnStack.length > 0) {
-                  cancelWrapperFunctions.set(firstArg.text, enclosingFnStack[enclosingFnStack.length - 1]!);
+                const cmdName = firstArg.text;
+                const enclosingFn = enclosingFnStack[enclosingFnStack.length - 1] ?? '';
+                if (smokeOnlySet.has(cmdName)) {
+                  const isGuardedSmokeHelper =
+                    relFile === 'apps/web/src/platform/desktop/tauri-ipc.ts'
+                    && enclosingFn === 'finishDesktopSmoke';
+                  if (!isGuardedSmokeHelper) {
+                    errors.push(
+                      `${relFile}: desktop-smoke command "${cmdName}" must not be invoked outside tauri-ipc.ts#finishDesktopSmoke`,
+                    );
+                  }
+                } else {
+                  invokedProductionCommands.add(cmdName);
+                  if (cmdName.includes('cancel') && enclosingFn.length > 0) {
+                    let set = cancelWrapperFunctions.get(cmdName);
+                    if (!set) {
+                      set = new Set<string>();
+                      cancelWrapperFunctions.set(cmdName, set);
+                    }
+                    set.add(enclosingFn);
+                  }
                 }
               }
             }
@@ -2104,17 +2250,35 @@ describe('Stage 3 permanent architecture regression locks', () => {
         visit(sf);
       }
 
-      for (const cmd of buildCmds) {
-        if (!invokedCommands.has(cmd)) {
-          errors.push(
-            `Dead or unreachable Tauri IPC command "${cmd}": wire a caller transitively reachable from ${entryRelPath}, or remove "${cmd}" from apps/desktop/src-tauri/build.rs and src/lib.rs`,
-          );
-          continue;
+      if (allCallIdentifierNames.has('finishDesktopSmoke')) {
+        errors.push(
+          `Reachable production graph from ${entryRelPath} must not call finishDesktopSmoke directly (only smoke-driver.ts may invoke it)`,
+        );
+      }
+
+      const sortedInvoked = [...invokedProductionCommands].sort();
+      if (JSON.stringify(sortedInvoked) !== JSON.stringify(sortedExpected)) {
+        for (const cmd of sortedExpected) {
+          if (!invokedProductionCommands.has(cmd)) {
+            errors.push(
+              `Dead or unreachable Tauri IPC command "${cmd}": wire a caller transitively reachable from ${entryRelPath}, or remove "${cmd}" from apps/desktop/src-tauri/build.rs and src/lib.rs`,
+            );
+          }
         }
-        const wrapperName = cancelWrapperFunctions.get(cmd);
-        if (wrapperName && !allCallIdentifierNames.has(wrapperName)) {
+        for (const cmd of sortedInvoked) {
+          if (!expectedSet.has(cmd)) {
+            errors.push(
+              `Un-allowlisted Tauri IPC command "${cmd}" invoked from reachable frontend graph (${entryRelPath})`,
+            );
+          }
+        }
+      }
+
+      for (const cmd of sortedExpected) {
+        const wrappers = cancelWrapperFunctions.get(cmd);
+        if (wrappers && wrappers.size > 0 && ![...wrappers].some((w) => allCallIdentifierNames.has(w))) {
           errors.push(
-            `Unwired cancel wrapper "${wrapperName}" for "${cmd}": call ${wrapperName}(...) from active frontend cancellation/abort paths reachable from ${entryRelPath}`,
+            `Unwired cancel wrapper "${[...wrappers].join(', ')}" for "${cmd}": call it from active frontend cancellation/abort paths reachable from ${entryRelPath}`,
           );
         }
       }
@@ -2129,6 +2293,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
         const hasTokenForwarding =
           /solve_episode_bundle_parallel_cancellable(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(testSplit)
           || /run_preset_comparison_parallel_cancellable(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(testSplit)
+          || /evaluate_plant_feasibility_(?:parallel|cancellable)(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(testSplit)
           || /run_native_with_sink\s*\([^;]*&cancel_token/.test(testSplit);
         if (!hasTokenForwarding) {
           errors.push(
@@ -2137,7 +2302,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
         }
         const fnBlocks = testSplit.split(/\b(?:pub\s+)?(?:async\s+)?fn\s+/);
         for (const block of fnBlocks) {
-          const acquiresGuard = /\bbegin_(?:compare|episode|sweep|task)(?:_for_session)?\s*\(/.test(block);
+          const acquiresGuard = /\bbegin_(?:compare|episode|feasibility|sweep|task)(?:_for_session)?\s*\(/.test(block);
           if (!acquiresGuard) continue;
           if (/\brun_preset_comparison_parallel\s*\(/.test(block)) {
             errors.push(
@@ -2147,6 +2312,11 @@ describe('Stage 3 permanent architecture regression locks', () => {
           if (/\bsolve_episode_bundle(?:_parallel)?\s*\(/.test(block)) {
             errors.push(
               `${relFile}: calls uncancellable solve_episode_bundle(...) inside a guarded host task; use solve_episode_bundle_parallel_cancellable(..., task_guard.token())`,
+            );
+          }
+          if (/\bevaluate_feasibility_and_slices\s*\(/.test(block) || /\bevaluate_plant_feasibility\s*\(/.test(block)) {
+            errors.push(
+              `${relFile}: calls uncancellable feasibility entrypoint inside a guarded host task; pass task_guard.token() into evaluate_plant_feasibility_parallel / evaluate_plant_feasibility_cancellable`,
             );
           }
         }
@@ -2172,11 +2342,11 @@ describe('Stage 3 permanent architecture regression locks', () => {
     }
     expect(auditDesktopHostCancellationWiring(hostMap)).toEqual([]);
 
-    const deadUnmountedBuildRs = buildRs.replace(
+    const deadUnmountedBuildRs = buildRs.replaceAll(
       '"fs01_host_info",',
       '"fs01_host_info",\n    "fs01_dead_unmounted_cmd",',
     );
-    const deadUnmountedLibRs = libRs.replace(
+    const deadUnmountedLibRs = libRs.replaceAll(
       'fs01_host_info,',
       'fs01_host_info,\n        fs01_dead_unmounted_cmd,',
     );
@@ -2188,12 +2358,63 @@ describe('Stage 3 permanent architecture regression locks', () => {
          return tauriInvoke('fs01_dead_unmounted_cmd', {});
        }`,
     );
-    const unmountedIpcErrors = auditTauriIpcCommandCoverage(
+    const unallowlistedIpcErrors = auditTauriIpcCommandCoverage(
       deadUnmountedBuildRs,
       deadUnmountedLibRs,
       deadUnmountedFrontendMap,
     );
-    expect(unmountedIpcErrors.some((e) => e.includes('fs01_dead_unmounted_cmd'))).toBe(true);
+    expect(
+      unallowlistedIpcErrors.some(
+        (e) => e.includes('fs01_dead_unmounted_cmd') && e.includes('explicit production responsibility allowlist'),
+      ),
+    ).toBe(true);
+
+    const allowlistedDeadIpcErrors = auditTauriIpcCommandCoverage(
+      deadUnmountedBuildRs,
+      deadUnmountedLibRs,
+      deadUnmountedFrontendMap,
+      'apps/web/src/main.tsx',
+      {
+        ...LOCK6_TAURI_PRODUCTION_COMMAND_ALLOWLIST,
+        syntheticDead: ['fs01_dead_unmounted_cmd'],
+      },
+    );
+    expect(
+      allowlistedDeadIpcErrors.some(
+        (e) => e.includes('Dead or unreachable Tauri IPC command "fs01_dead_unmounted_cmd"'),
+      ),
+    ).toBe(true);
+
+    const leakedSmokeProdBuildRs = buildRs.replace(
+      '"fs01_host_info",',
+      '"fs01_host_info",\n    "fs01_finish_smoke",',
+    );
+    const leakedSmokeProdLibRs = libRs.replace(
+      /(#\[cfg\(not\(feature\s*=\s*"desktop-smoke"\)\)\][\s\S]*?tauri::generate_handler!\[[\s\S]*?)(fs01_host_info,)/,
+      '$1$2\n        fs01_finish_smoke,',
+    );
+    expect(
+      auditTauriIpcCommandCoverage(leakedSmokeProdBuildRs, leakedSmokeProdLibRs, frontendMap).some((e) =>
+        e.includes('fs01_finish_smoke'),
+      ),
+    ).toBe(true);
+
+    const regressedFeasibilityHostMap = new Map(hostMap);
+    regressedFeasibilityHostMap.set(
+      'apps/desktop/src-tauri/src/feasibility_host.rs',
+      `pub struct FeasibilityHostState { registry: HostTaskRegistry<u64, ()> }
+       pub fn run_plant_feasibility(req: &str, state: &FeasibilityHostState) {
+         let Some(_task_guard) = state.begin_feasibility(1) else { return; };
+         let _ = evaluate_feasibility_and_slices(req);
+       }`,
+    );
+    expect(
+      auditDesktopHostCancellationWiring(regressedFeasibilityHostMap).some(
+        (e) =>
+          e.includes('apps/desktop/src-tauri/src/feasibility_host.rs')
+          && e.includes('evaluate_plant_feasibility_parallel'),
+      ),
+    ).toBe(true);
 
     const readGitHistoricalOrFallback = (revPath: string, fallback: string): string => {
       try {
@@ -2825,8 +3046,16 @@ describe('Stage 3 permanent architecture regression locks', () => {
       bindingsRsText: string,
       adapterTsText: string,
       bgDtsText: string,
+      productionAllowlist: Readonly<Record<string, readonly string[]>> = LOCK9_SLIM_WASM_PRODUCTION_EXPORT_ALLOWLIST,
     ): string[] => {
       const errors: string[] = [];
+      const expectedList = Object.values(productionAllowlist).flat();
+      const uniqueExpected = [...new Set(expectedList)];
+      if (uniqueExpected.length !== expectedList.length) {
+        errors.push('Lock 9 slim WASM production export allowlist contains duplicate export entries');
+      }
+      const sortedExpected = [...uniqueExpected].sort();
+
       const required = extractStringArrayConst(verifyExportsMjs, 'required');
       const forbidden = extractStringArrayConst(verifyExportsMjs, 'forbidden');
       if (!required || required.length === 0) {
@@ -2857,6 +3086,11 @@ describe('Stage 3 permanent architecture regression locks', () => {
       }
 
       const sortedManifest = [...uniqueRequired].sort();
+      if (JSON.stringify(sortedManifest) !== JSON.stringify(sortedExpected)) {
+        errors.push(
+          `crates/fs01-wasm/verify-exports.mjs required exports [${sortedManifest.join(', ')}] drifted from explicit production responsibility allowlist [${sortedExpected.join(', ')}]`,
+        );
+      }
       const rustExports = [...extractRustWasmBindgenExports(bindingsRsText)].sort();
       if (JSON.stringify(rustExports) !== JSON.stringify(sortedManifest)) {
         errors.push(
@@ -3112,6 +3346,24 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(
       auditSlimWasmExportsContract(verifyExportsMjs, bindingsRs, wasmAdapterDriftRegressed, bgDts).some((e) =>
         e.includes('rogue_export'),
+      ),
+    ).toBe(true);
+
+    const wasmUnallowlistedExportErrors = auditSlimWasmExportsContract(
+      verifyExportsMjs.replace("'run_self_tests',", "'run_self_tests',\n  'rogue_wasm_export',"),
+      `${bindingsRs}\n#[wasm_bindgen(js_name = rogue_wasm_export)]\npub fn wasm_rogue_wasm_export() {}`,
+      adapterTs.replace(
+        'run_self_tests(inputJson: string, stepHz?: number | null, seed?: number | null): string;',
+        'run_self_tests(inputJson: string, stepHz?: number | null, seed?: number | null): string;\n  rogue_wasm_export(): void;',
+      ),
+      bgDts.replace(
+        'export function init(): number;',
+        'export function init(): number;\n  export function rogue_wasm_export(): void;',
+      ),
+    );
+    expect(
+      wasmUnallowlistedExportErrors.some(
+        (e) => e.includes('rogue_wasm_export') && e.includes('explicit production responsibility allowlist'),
       ),
     ).toBe(true);
 

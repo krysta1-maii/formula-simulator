@@ -57,6 +57,17 @@ pub fn evaluate_feasibility_and_slices(request_json: &str) -> ApiResult<String> 
 }
 
 #[inline(never)]
+pub fn evaluate_plant_feasibility(request_json: &str) -> ApiResult<String> {
+    let val = json_lite::parse(request_json)?;
+    let req = wire::parse_feasibility_eval_request_lite(&val)?;
+    let report = feasibility::evaluate_plant_feasibility_cancellable(&req, None)
+        .ok_or_else(|| ApiError::msg("E_CANCELLED", "plant feasibility evaluation cancelled"))?;
+    let mut w = JsonWriter::with_capacity(2048);
+    wire::write_feasibility_report_json(&mut w, &report);
+    Ok(w.finish())
+}
+
+#[inline(never)]
 pub fn compute_input_hash(input_json: &str, step_hz: u32, seed: u64) -> ApiResult<String> {
     validate_step_hz(step_hz)?;
     validate_seed(seed)?;
@@ -290,6 +301,75 @@ mod tests {
         .to_string();
         let bad_val: Value =
             serde_json::from_str(&evaluate_feasibility_and_slices(&bad_req).unwrap()).unwrap();
+        assert_eq!(bad_val["feasible"], false);
+        assert!(!bad_val["violations"].as_array().unwrap().is_empty());
+        assert_eq!(bad_val["slices"].as_array().unwrap().len(), 1);
+    }
+
+    #[test]
+    fn plant_feasibility_ignores_boundary_and_catches_hardware_fault() {
+        let corner_req = json!({
+            "input": {
+                "setup": { "aeroLevel": 0.0, "brakeBias": 52.0 },
+                "boundary": {
+                    "speedKph": 200.0,
+                    "targetLatG": 1.8,
+                    "slopeDeg": 6.0,
+                    "bankDeg": -4.0,
+                    "surfaceGrip": 0.4,
+                    "speedHold": true
+                }
+            },
+            "parameterRanges": [
+                { "path": "setup.aeroLevel", "min": 0.0, "max": 100.0 },
+                { "path": "setup.torsionRateF", "min": 600.0, "max": 3200.0 },
+                { "path": "setup.rodLengthDeltaMmF", "min": -12.0, "max": 12.0 }
+            ]
+        })
+        .to_string();
+        let static_req = json!({
+            "input": {
+                "setup": { "aeroLevel": 0.0, "brakeBias": 52.0 },
+                "boundary": {
+                    "speedKph": 0.0,
+                    "targetLatG": 0.0,
+                    "slopeDeg": 0.0,
+                    "bankDeg": 0.0,
+                    "surfaceGrip": 1.75,
+                    "speedHold": false
+                }
+            },
+            "parameterRanges": [
+                { "path": "setup.aeroLevel", "min": 0.0, "max": 100.0 },
+                { "path": "setup.torsionRateF", "min": 600.0, "max": 3200.0 },
+                { "path": "setup.rodLengthDeltaMmF", "min": -12.0, "max": 12.0 }
+            ]
+        })
+        .to_string();
+
+        let corner_json = evaluate_plant_feasibility(&corner_req).unwrap();
+        let static_json = evaluate_plant_feasibility(&static_req).unwrap();
+        assert_eq!(corner_json, static_json);
+
+        let corner_val: Value = serde_json::from_str(&corner_json).unwrap();
+        assert_eq!(corner_val["feasible"], true);
+        assert_eq!(corner_val["violations"].as_array().unwrap().len(), 0);
+        assert_eq!(corner_val["slices"].as_array().unwrap().len(), 3);
+        assert!(!corner_val["slices"][0]["intervals"].as_array().unwrap().is_empty());
+
+        let bad_req = json!({
+            "input": {
+                "vehicle": {
+                    "frontSuspension": { "lowerFrontLen": 0.05 }
+                }
+            },
+            "parameterRanges": [
+                { "path": "vehicle.frontSuspension.lowerFrontLen", "min": 0.05, "max": 0.90 }
+            ]
+        })
+        .to_string();
+        let bad_val: Value =
+            serde_json::from_str(&evaluate_plant_feasibility(&bad_req).unwrap()).unwrap();
         assert_eq!(bad_val["feasible"], false);
         assert!(!bad_val["violations"].as_array().unwrap().is_empty());
         assert_eq!(bad_val["slices"].as_array().unwrap().len(), 1);

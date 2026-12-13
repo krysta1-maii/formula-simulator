@@ -1,7 +1,5 @@
 import {
   ProtocolException,
-  validateFeasibilityEvalRequest,
-  validateFeasibilityReport,
   validatePhysicsInput,
   type EpisodeCancelAck,
   type EpisodeDecodeReplayRequest,
@@ -16,6 +14,7 @@ import {
 import {
   TauriNativeSweepRunner,
   cancelEpisodeBundleTauri,
+  createTauriAsyncFeasibilityPort,
   decodeEpisodeReplayTauri,
   exportEpisodeReplayTauri,
   isTauriDesktop,
@@ -25,6 +24,7 @@ import {
   solveEpisodeBundleTauri,
 } from '../../platform/desktop';
 import {
+  createWasmAsyncFeasibilityPort,
   decodeEpisodeReplayWasm,
   evaluateFeasibilityWasm,
   exportEpisodeReplayWasm,
@@ -33,10 +33,10 @@ import {
 } from '../../runtime/episode-client';
 import {
   getProductionBindings,
-  parseWasmJson,
   type WasmBindings,
 } from '../../runtime/wasm/adapter';
 import type {
+  AsyncFeasibilityPort,
   EpisodeDecodeReplayHostResult,
   EpisodeSolveHostOptions,
   EpisodeSolveHostResult,
@@ -58,6 +58,43 @@ export function createDesktopFileSink(): FileSink {
 
 export function createDesktopNativeSweepRunnerFactory(): NativeSweepRunnerFactory {
   return () => new TauriNativeSweepRunner();
+}
+
+export interface AsyncFeasibilityPortOptions {
+  readonly preferBackend?: 'auto' | 'tauri' | 'wasm';
+  readonly bindings?: WasmBindings;
+  readonly loadBindings?: () => Promise<WasmBindings>;
+}
+
+export function createAsyncFeasibilityPort(
+  options: AsyncFeasibilityPortOptions = {},
+): AsyncFeasibilityPort {
+  const prefer = options.preferBackend ?? 'auto';
+  const useTauri =
+    prefer === 'tauri'
+    || (
+      prefer === 'auto'
+      && !options.bindings
+      && !options.loadBindings
+      && isTauriDesktop()
+    );
+  if (useTauri) {
+    return createTauriAsyncFeasibilityPort();
+  }
+  let cachedPromise: Promise<WasmBindings> | null = options.bindings
+    ? Promise.resolve(options.bindings)
+    : null;
+  const getBindings = (): Promise<WasmBindings> => {
+    if (!cachedPromise) {
+      cachedPromise = (options.loadBindings ? options.loadBindings() : getProductionBindings())
+        .catch((error) => {
+          cachedPromise = null;
+          throw error;
+        });
+    }
+    return cachedPromise;
+  };
+  return createWasmAsyncFeasibilityPort(getBindings);
 }
 
 export interface WorkstationEpisodeSolverHostOptions {
@@ -287,6 +324,12 @@ export function createWorkstationEpisodeSolverHost(
       return runSelfTestsWasm(input, bindings);
     },
 
+    computeInputHashSync(input: PhysicsInputV1): string {
+      if (!cachedBindings) return '';
+      const validated = validatePhysicsInput(input);
+      return cachedBindings.compute_input_hash(JSON.stringify(validated), 500, 0);
+    },
+
     async dispose(): Promise<void> {
       if (disposed) return;
       disposed = true;
@@ -303,22 +346,6 @@ export function createWorkstationEpisodeSolverHost(
       }
     },
   };
-
-  if (cachedBindings) {
-    const syncHost = host as EpisodeSolverHost & {
-      evaluateFeasibilitySync: (request: FeasibilityEvalRequest) => FeasibilityReportV1;
-      computeInputHashSync: (input: PhysicsInputV1) => string;
-    };
-    syncHost.evaluateFeasibilitySync = (request: FeasibilityEvalRequest): FeasibilityReportV1 => {
-      const validated = validateFeasibilityEvalRequest(request);
-      const rawJson = cachedBindings!.evaluate_feasibility_and_slices(JSON.stringify(validated));
-      return validateFeasibilityReport(parseWasmJson<FeasibilityReportV1>(rawJson));
-    };
-    syncHost.computeInputHashSync = (input: PhysicsInputV1): string => {
-      const validated = validatePhysicsInput(input);
-      return cachedBindings!.compute_input_hash(JSON.stringify(validated), 500, 0);
-    };
-  }
 
   return host;
 }
