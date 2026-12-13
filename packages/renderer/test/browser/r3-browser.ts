@@ -556,6 +556,7 @@ async function runAll() {
 
   if (liveEngine) {
     liveEngine.dispose();
+    await liveEngine.getPendingDisposePromise();
     liveEngine = null;
   }
 
@@ -1849,6 +1850,7 @@ async function runFallbackSmoke() {
     assert(glBal2 !== null && glBal2.webgl2.totalDraws > 0, 'WebGL2 balanced round-trip recorded 0 draws');
 
     engine.dispose();
+    await engine.getPendingDisposePromise();
     const afterDispose = engine.lifecycle.getStats();
     assert(afterDispose.leakCount === 0, `fallback leakCount ${afterDispose.leakCount} !== 0`);
     return {
@@ -1878,6 +1880,7 @@ async function runFallbackSmoke() {
 async function runBackendSwitchCheck() {
   if (liveEngine) {
     liveEngine.dispose();
+    await liveEngine.getPendingDisposePromise();
     liveEngine = null;
     await delay(100);
   }
@@ -1983,6 +1986,7 @@ async function runBackendSwitchCheck() {
     };
   } finally {
     swEngine.dispose();
+    await swEngine.getPendingDisposePromise();
     scratch.remove();
   }
 }
@@ -2186,6 +2190,7 @@ installPermanentLifecycleProtoHooks();
 async function prepareLifecycleAudit() {
   if (liveEngine) {
     liveEngine.dispose();
+    await liveEngine.getPendingDisposePromise();
     liveEngine = null;
     await delay(100);
   }
@@ -2286,6 +2291,7 @@ async function runLifecycleCycles(count: number) {
     await tmp.renderFrame(null, 1 / 60);
     lifecycleAudit.lastStatsBeforeDispose = tmp.lifecycle.getStats();
     tmp.dispose();
+    await tmp.getPendingDisposePromise();
     flushCycleShadowMaterials(lifecycleAudit);
     lifecycleAudit.lastStatsAfterDispose = tmp.lifecycle.getStats();
     lifecycleAudit.maxLeak = Math.max(lifecycleAudit.maxLeak, lifecycleAudit.lastStatsAfterDispose.leakCount);

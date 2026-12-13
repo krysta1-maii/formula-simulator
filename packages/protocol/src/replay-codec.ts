@@ -88,7 +88,9 @@ export function readReplayHeaderMeta(rawBytes: Uint8Array): ReplayHeaderV2 {
       cause: error,
     });
   }
-  return validateReplayHeader(parsed);
+  const header = validateReplayHeader(parsed);
+  assertReplayDuration(header.sampleCount, header.totalDurationS);
+  return header;
 }
 
 const CSV_HEADER_LINE = TELEMETRY_SAMPLE_LAYOUT.entries.flatMap((entry) => {
@@ -296,6 +298,32 @@ function assertReplayFinite(value: unknown, path: string, min?: number): number 
   return value;
 }
 
+function assertReplayDuration(sampleCount: number, totalDurationS: number): void {
+  if (
+    !Number.isSafeInteger(sampleCount)
+    || sampleCount < 1
+    || sampleCount > EPISODE_BUNDLE_MAX_SAMPLES
+  ) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `Invalid replay sampleCount: integer in [1, ${EPISODE_BUNDLE_MAX_SAMPLES}] required`,
+    );
+  }
+  if (typeof totalDurationS !== 'number' || !Number.isFinite(totalDurationS) || totalDurationS < 0) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      'Invalid replay totalDurationS: non-negative finite number required',
+    );
+  }
+  const expectedDurationS = (sampleCount - 1) / EPISODE_BUNDLE_SAMPLE_HZ;
+  if (!(Math.abs(totalDurationS - expectedDurationS) <= 1e-9)) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `Replay totalDurationS (${totalDurationS}) does not match sampleCount (${sampleCount}) at ${EPISODE_BUNDLE_SAMPLE_HZ} Hz`,
+    );
+  }
+}
+
 export function encodeReplayContainer(
   header: ReplayHeaderV2,
   bundleBuffer: ArrayBuffer,
@@ -329,6 +357,7 @@ export function encodeReplayContainer(
       'ReplayHeaderV2 metadata does not match embedded FS02 bundle',
     );
   }
+  assertReplayDuration(header.sampleCount, header.totalDurationS);
 
   const headerBytes = TEXT_ENCODER.encode(JSON.stringify(header));
   const prefixAndHeader = FS01_REPLAY_HEADER_PREFIX_BYTES + headerBytes.byteLength;
@@ -468,6 +497,7 @@ export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedR
     EPISODE_BUNDLE_MAX_SAMPLES,
     'E_REPLAY_INCOMPATIBLE',
   );
+  assertReplayDuration(sampleCount, totalDurationS);
   if (rec.thermalModel !== 'brake-disc-v1') {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Unsupported replay thermalModel');
   }

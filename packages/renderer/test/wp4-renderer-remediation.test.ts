@@ -66,6 +66,7 @@ function makeMinimalAssets(): LoadedR2Assets {
 function makeWebGpuTimestampMockRenderer(opts: {
   resolveTimestampsAsync: (type?: unknown) => Promise<number>;
   queryPoolPendingResolve?: Promise<unknown> | null;
+  onSubmittedWorkDone?: () => Promise<unknown>;
 }) {
   const events: string[] = [];
   const gpuContext = {
@@ -73,9 +74,15 @@ function makeWebGpuTimestampMockRenderer(opts: {
       events.push('gpuContext.unconfigure');
     }),
   };
+  const gpuQueue = opts.onSubmittedWorkDone
+    ? {
+        onSubmittedWorkDone: vi.fn(opts.onSubmittedWorkDone),
+      }
+    : undefined;
   const gpuDevice = {
     features: new Set(['timestamp-query', 'texture-compression-bc']),
     limits: { maxTextureDimension2D: 8192 },
+    ...(gpuQueue ? { queue: gpuQueue } : {}),
     destroy: vi.fn(() => {
       events.push('gpuDevice.destroy');
     }),
@@ -495,5 +502,180 @@ describe('VIEW-07 WebGPU in-flight timestamp draining on dispose & backend switc
     ]);
 
     assets.dispose();
+  });
+
+  it('awaits queue.onSubmittedWorkDone() before first-frame resolveTimestampsAsync and skips readback if disposed during wait', async () => {
+    const workDone = createDeferred<void>();
+    const mock = makeWebGpuTimestampMockRenderer({
+      onSubmittedWorkDone: () => workDone.promise,
+      resolveTimestampsAsync: async () => 2.25,
+    });
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(36, 16 / 9, 0.1, 100);
+
+    const pp = createPostProcessingPipeline({
+      renderer: mock.renderer,
+      scene,
+      camera,
+      preset: 'performance',
+    });
+
+    await pp.render(scene, camera);
+    expect(mock.gpuDevice.queue?.onSubmittedWorkDone).toHaveBeenCalledTimes(1);
+    expect(mock.renderer.resolveTimestampsAsync).not.toHaveBeenCalled();
+    const pending = pp.getPendingTimestampPromise?.();
+    expect(pending).not.toBeNull();
+
+    pp.dispose();
+    workDone.resolve();
+    await pending;
+
+    expect(mock.renderer.resolveTimestampsAsync).not.toHaveBeenCalled();
+    expect(pp.getPendingTimestampPromise?.()).toBeNull();
+    expect(pp.getTimingStats().gpuFrameMs).toBeNull();
+  });
+
+  it('drains first-frame onSubmittedWorkDone() in RendererEngine.dispose() and skips resolveTimestampsAsync cleanly', async () => {
+    const workDone = createDeferred<void>();
+    const mock = makeWebGpuTimestampMockRenderer({
+      onSubmittedWorkDone: () => {
+        mock.events.push('onSubmittedWorkDone.start');
+        return workDone.promise.then(() => {
+          mock.events.push('onSubmittedWorkDone.done');
+        });
+      },
+      resolveTimestampsAsync: async () => {
+        mock.events.push('resolveTimestampsAsync.start');
+        return 1.9;
+      },
+    });
+
+    const assets = makeMinimalAssets();
+    const engine = await createRendererEngine({
+      container: {} as HTMLElement,
+      assets,
+      autoAssemble: false,
+      renderBackend: 'webgpu',
+      qualityPreset: 'performance',
+      width: 800,
+      height: 450,
+      rendererFactory: { create: () => mock.renderer },
+    });
+
+    const pp = createPostProcessingPipeline({
+      renderer: mock.renderer,
+      scene: engine.scene,
+      camera: engine.cameraController.camera,
+      preset: 'performance',
+      lifecycle: engine.lifecycle,
+    });
+    engine.attachModules({ postProcessing: pp });
+
+    await engine.renderFrame(null, 1 / 60);
+    expect(mock.gpuDevice.queue?.onSubmittedWorkDone).toHaveBeenCalledTimes(1);
+    expect(mock.renderer.resolveTimestampsAsync).not.toHaveBeenCalled();
+    expect(pp.getPendingTimestampPromise?.()).not.toBeNull();
+
+    engine.dispose();
+    expect(mock.renderer.dispose).not.toHaveBeenCalled();
+    expect(mock.gpuDevice.destroy).not.toHaveBeenCalled();
+
+    workDone.resolve();
+    await engine.getPendingDisposePromise();
+
+    expect(mock.renderer.resolveTimestampsAsync).not.toHaveBeenCalled();
+    expect(engine.lifecycle.getStats().leakCount).toBe(0);
+    expect(mock.events).toEqual([
+      'onSubmittedWorkDone.start',
+      'onSubmittedWorkDone.done',
+      'renderer.dispose',
+      'gpuContext.unconfigure',
+      'gpuDevice.destroy',
+    ]);
+
+    assets.dispose();
+  });
+
+  it('waits onSubmittedWorkDone() only on frame 1 and collects >=30 valid GPU timestamp samples during normal rendering', async () => {
+    const workDone = createDeferred<void>();
+    let resolveCount = 0;
+    const mock = makeWebGpuTimestampMockRenderer({
+      onSubmittedWorkDone: () => workDone.promise,
+      resolveTimestampsAsync: async () => {
+        resolveCount += 1;
+        return 1.2 + resolveCount * 0.01;
+      },
+    });
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(36, 16 / 9, 0.1, 100);
+
+    const pp = createPostProcessingPipeline({
+      renderer: mock.renderer,
+      scene,
+      camera,
+      preset: 'performance',
+    });
+
+    await pp.render(scene, camera);
+    expect(mock.gpuDevice.queue?.onSubmittedWorkDone).toHaveBeenCalledTimes(1);
+    expect(mock.renderer.resolveTimestampsAsync).not.toHaveBeenCalled();
+
+    workDone.resolve();
+    await pp.getPendingTimestampPromise?.();
+    expect(mock.renderer.resolveTimestampsAsync).toHaveBeenCalledTimes(1);
+    expect(pp.getTimingStats().gpuFrameMs).toBeCloseTo(1.21, 5);
+
+    const samples: number[] = [];
+    for (let i = 0; i < 30; i += 1) {
+      await pp.render(scene, camera);
+      await pp.getPendingTimestampPromise?.();
+      const gpuMs = pp.getTimingStats().gpuFrameMs;
+      if (gpuMs !== null && Number.isFinite(gpuMs)) {
+        samples.push(gpuMs);
+      }
+    }
+
+    expect(mock.gpuDevice.queue?.onSubmittedWorkDone).toHaveBeenCalledTimes(1);
+    expect(mock.renderer.resolveTimestampsAsync).toHaveBeenCalledTimes(31);
+    expect(samples).toHaveLength(30);
+    expect(samples[samples.length - 1]).toBeCloseTo(1.51, 5);
+
+    pp.dispose();
+  });
+
+  it('recovers cleanly if first-frame onSubmittedWorkDone() rejects', async () => {
+    let attempts = 0;
+    const mock = makeWebGpuTimestampMockRenderer({
+      onSubmittedWorkDone: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error('transient queue wait failure');
+        }
+      },
+      resolveTimestampsAsync: async () => 2.75,
+    });
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(36, 16 / 9, 0.1, 100);
+
+    const pp = createPostProcessingPipeline({
+      renderer: mock.renderer,
+      scene,
+      camera,
+      preset: 'performance',
+    });
+
+    await pp.render(scene, camera);
+    await pp.getPendingTimestampPromise?.();
+    expect(mock.renderer.resolveTimestampsAsync).not.toHaveBeenCalled();
+    expect(pp.getPendingTimestampPromise?.()).toBeNull();
+    expect(pp.getTimingStats().gpuFrameMs).toBeNull();
+
+    await pp.render(scene, camera);
+    await pp.getPendingTimestampPromise?.();
+    expect(attempts).toBe(2);
+    expect(mock.renderer.resolveTimestampsAsync).toHaveBeenCalledTimes(1);
+    expect(pp.getTimingStats().gpuFrameMs).toBeCloseTo(2.75, 5);
+
+    pp.dispose();
   });
 });

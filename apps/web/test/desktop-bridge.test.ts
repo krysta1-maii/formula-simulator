@@ -1,5 +1,5 @@
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from 'node:fs';
+import { chmodSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
@@ -1653,4 +1653,426 @@ describe('HTTP Dev Native Sweep Bridge Runner', () => {
     );
     await desktopHost.dispose?.();
   });
+});
+
+describe('D2 native sweep binary frame validation against active request', () => {
+  afterEach(() => {
+    uninstallMockTauriInternals();
+    vi.restoreAllMocks();
+  });
+
+  const makeAxisValues = (start: number, end: number, count: number): number[] => {
+    const denom = count - 1;
+    const values = Array.from({ length: count }, (_, i) => start + ((end - start) * i) / denom);
+    values[0] = start;
+    values[count - 1] = end;
+    return values;
+  };
+
+  const makeValidationReq = (runId: string): SweepRequest => ({
+    runId,
+    base: createDefaultPhysicsInputV1(),
+    axes: [
+      { path: 'setup.torsionRateF', start: 1100, end: 1700, count: 4 },
+      { path: 'setup.torsionRateR', start: 1200, end: 1800, count: 3 },
+    ],
+    metrics: ['cplvN', 'settlingTimeS'],
+    stepHz: 1000,
+    seed: 42,
+  });
+
+  const makeMatchingResult = (
+    req: SweepRequest,
+    overrides: Partial<SweepResult> = {},
+  ): SweepResult => {
+    const axes = overrides.axes ?? [
+      { ...req.axes[0], values: makeAxisValues(req.axes[0].start, req.axes[0].end, req.axes[0].count) },
+      { ...req.axes[1], values: makeAxisValues(req.axes[1].start, req.axes[1].end, req.axes[1].count) },
+    ];
+    const total = axes[0].count * axes[1].count;
+    const metricIds = overrides.metrics
+      ? overrides.metrics.map((m) => m.metric)
+      : req.metrics;
+    const metrics = overrides.metrics ?? metricIds.map((metric, mIdx) => ({
+      metric,
+      values: Float64Array.from({ length: total }, (_, i) => 10 + mIdx + i * 0.5),
+    }));
+    return {
+      runId: req.runId,
+      status: 'completed',
+      axes,
+      metrics,
+      cellStatus: new Uint16Array(total),
+      cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0.4, maxLatG: 1.8, limitAxle: null })),
+      inputHash: '1'.repeat(64),
+      sweepRequestHash: '2'.repeat(64),
+      stepHz: req.stepHz,
+      seed: req.seed,
+      completedCount: total,
+      error: null,
+      ...overrides,
+    };
+  };
+
+  const runTauriFrames = async (
+    req: SweepRequest,
+    frames: readonly ArrayBuffer[],
+    mutateRequestAfterStart = false,
+  ) => {
+    const mock = installMockTauriInternals();
+    const runner = new TauriNativeSweepRunner();
+    const onCell = vi.fn();
+    const onProgress = vi.fn();
+    mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'fs01_sweep_start') {
+        const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
+        setTimeout(() => {
+          frames.forEach((frame, idx) => {
+            mock.emitCallback(ch.id, { index: idx, message: frame });
+          });
+          mock.emitCallback(ch.id, { index: frames.length, end: true });
+        }, 0);
+        return { runId: req.runId, totalCells: req.axes[0].count * req.axes[1].count, backend: 'tauri-hybrid-rayon' };
+      }
+      return true;
+    });
+    const promise = runner.startSweep(req, { onCell, onProgress });
+    if (mutateRequestAfterStart) {
+      (req.metrics as string[]).reverse();
+      (req.axes[0] as { start: number }).start = 9999;
+    }
+    return { runner, promise, onCell, onProgress };
+  };
+
+  const runHttpFrames = async (
+    req: SweepRequest,
+    frames: readonly ArrayBuffer[],
+    mutateRequestAfterStart = false,
+  ) => {
+    uninstallMockTauriInternals();
+    (globalThis as unknown as { window?: Record<string, unknown> }).window = {
+      location: { protocol: 'http:', hostname: '127.0.0.1', origin: 'http://127.0.0.1:4173', search: '' },
+    };
+    const payload = wrapLengthPrefixedFrames(frames);
+    const fetchSpy = vi.fn<typeof fetch>(async () => {
+      const stream = new ReadableStream<Uint8Array>({
+        start(controller) {
+          controller.enqueue(payload);
+          controller.close();
+        },
+      });
+      return new Response(stream, {
+        status: 200,
+        headers: { 'Content-Type': 'application/octet-stream' },
+      });
+    });
+    const runner = new HttpDevNativeSweepRunner('/__fs01_dev_sweep', { fetchImpl: fetchSpy });
+    const onCell = vi.fn();
+    const onProgress = vi.fn();
+    const promise = runner.startSweep(req, { onCell, onProgress });
+    if (mutateRequestAfterStart) {
+      (req.metrics as string[]).reverse();
+      (req.axes[1] as { end: number }).end = 9999;
+    }
+    return { runner, promise, onCell, onProgress };
+  };
+
+  it('accepts matching 0x01 batch and 0x02 final frames on both runners even if caller mutates request afterwards', async () => {
+    const tauriReq = makeValidationReq('d2-ok-tauri');
+    const tauriFinal = makeMatchingResult(tauriReq);
+    const tauriBatch = buildCellBatchFrame(2, 12, [
+      { cellIndex: 0, status: 0, metrics: [10.0, 11.0] },
+      { cellIndex: 1, status: 0, metrics: [10.5, 11.5] },
+    ]);
+    const tauriRun = await runTauriFrames(
+      tauriReq,
+      [tauriBatch, buildFinalSweepFrameV2(tauriFinal)],
+      true,
+    );
+    const tauriGot = await tauriRun.promise;
+    expect(tauriGot.runId).toBe('d2-ok-tauri');
+    expect(tauriGot.seed).toBe(42);
+    expect(tauriGot.stepHz).toBe(1000);
+    expect(tauriRun.onCell).toHaveBeenCalledTimes(2);
+    expect(tauriRun.onProgress).toHaveBeenCalledTimes(1);
+    expect(tauriRun.runner.activeRunId).toBeNull();
+    await tauriRun.runner.dispose();
+
+    const httpReq = makeValidationReq('d2-ok-http');
+    const httpFinal = makeMatchingResult(httpReq);
+    const httpBatch = buildCellBatchFrame(1, 12, [
+      { cellIndex: 0, status: 0, metrics: [10.0, 11.0] },
+    ]);
+    const httpRun = await runHttpFrames(
+      httpReq,
+      [httpBatch, buildFinalSweepFrameV2(httpFinal)],
+      true,
+    );
+    const httpGot = await httpRun.promise;
+    expect(httpGot.runId).toBe('d2-ok-http');
+    expect(httpGot.metrics.map((m) => m.metric)).toEqual(['cplvN', 'settlingTimeS']);
+    expect(httpRun.onCell).toHaveBeenCalledTimes(1);
+    expect(httpRun.onProgress).toHaveBeenCalledTimes(1);
+    expect(httpRun.runner.activeRunId).toBeNull();
+    await httpRun.runner.dispose();
+  });
+
+  it('rejects 0x01 cell batch totalCount and metricCount mismatches immediately with E_BAD_MESSAGE before notifying sink', async () => {
+    const badBatches: Array<{ label: string; frame: ArrayBuffer }> = [
+      {
+        label: 'totalCount-too-large',
+        frame: buildCellBatchFrame(1, 16, [{ cellIndex: 0, status: 0, metrics: [1.0, 2.0] }]),
+      },
+      {
+        label: 'totalCount-too-small',
+        frame: buildCellBatchFrame(1, 6, [{ cellIndex: 0, status: 0, metrics: [1.0, 2.0] }]),
+      },
+      {
+        label: 'metricCount-fewer',
+        frame: buildCellBatchFrame(1, 12, [{ cellIndex: 0, status: 0, metrics: [1.0] }]),
+      },
+      {
+        label: 'metricCount-greater',
+        frame: buildCellBatchFrame(1, 12, [{ cellIndex: 0, status: 0, metrics: [1.0, 2.0, 3.0] }]),
+      },
+    ];
+
+    for (const item of badBatches) {
+      const tauriReq = makeValidationReq(`d2-batch-tauri-${item.label}`);
+      const tauriRun = await runTauriFrames(tauriReq, [item.frame]);
+      await expect(tauriRun.promise).rejects.toMatchObject({
+        name: 'ProtocolError',
+        code: 'E_BAD_MESSAGE',
+      });
+      expect(tauriRun.onCell).not.toHaveBeenCalled();
+      expect(tauriRun.onProgress).not.toHaveBeenCalled();
+      expect(tauriRun.runner.activeRunId).toBeNull();
+      await tauriRun.runner.dispose();
+
+      const httpReq = makeValidationReq(`d2-batch-http-${item.label}`);
+      const httpRun = await runHttpFrames(httpReq, [item.frame]);
+      await expect(httpRun.promise).rejects.toMatchObject({
+        name: 'ProtocolError',
+        code: 'E_BAD_MESSAGE',
+      });
+      expect(httpRun.onCell).not.toHaveBeenCalled();
+      expect(httpRun.onProgress).not.toHaveBeenCalled();
+      expect(httpRun.runner.activeRunId).toBeNull();
+      await httpRun.runner.dispose();
+    }
+  });
+
+  it('rejects 0x02 final frame mismatches for runId, seed, stepHz, metrics order/count, and both axes paths/ranges with E_BAD_MESSAGE', async () => {
+    const buildMismatchCases = (req: SweepRequest): Array<{ label: string; frame: ArrayBuffer }> => [
+      {
+        label: 'runId',
+        frame: buildFinalSweepFrameV2(makeMatchingResult(req, { runId: `${req.runId}-other` })),
+      },
+      {
+        label: 'seed',
+        frame: buildFinalSweepFrameV2(makeMatchingResult(req, { seed: req.seed + 1 })),
+      },
+      {
+        label: 'stepHz',
+        frame: buildFinalSweepFrameV2(makeMatchingResult(req, { stepHz: 500 })),
+      },
+      {
+        label: 'metrics-order',
+        frame: buildFinalSweepFrameV2(
+          makeMatchingResult(req, {
+            metrics: [
+              { metric: 'settlingTimeS', values: Float64Array.from({ length: 12 }, (_, i) => i) },
+              { metric: 'cplvN', values: Float64Array.from({ length: 12 }, (_, i) => i) },
+            ],
+          }),
+        ),
+      },
+      {
+        label: 'metrics-count',
+        frame: buildFinalSweepFrameV2(
+          makeMatchingResult(req, {
+            metrics: [{ metric: 'cplvN', values: Float64Array.from({ length: 12 }, (_, i) => i) }],
+          }),
+        ),
+      },
+      {
+        label: 'axis0-path',
+        frame: buildFinalSweepFrameV2(
+          makeMatchingResult(req, {
+            axes: [
+              { path: 'setup.damperRateF', start: 1100, end: 1700, count: 4, values: makeAxisValues(1100, 1700, 4) },
+              { ...req.axes[1], values: makeAxisValues(1200, 1800, 3) },
+            ],
+          }),
+        ),
+      },
+      {
+        label: 'axis1-path',
+        frame: buildFinalSweepFrameV2(
+          makeMatchingResult(req, {
+            axes: [
+              { ...req.axes[0], values: makeAxisValues(1100, 1700, 4) },
+              { path: 'setup.damperRateR', start: 1200, end: 1800, count: 3, values: makeAxisValues(1200, 1800, 3) },
+            ],
+          }),
+        ),
+      },
+      {
+        label: 'axes-swapped',
+        frame: buildFinalSweepFrameV2(
+          makeMatchingResult(req, {
+            axes: [
+              { ...req.axes[1], values: makeAxisValues(1200, 1800, 3) },
+              { ...req.axes[0], values: makeAxisValues(1100, 1700, 4) },
+            ],
+          }),
+        ),
+      },
+      {
+        label: 'axis0-start',
+        frame: buildFinalSweepFrameV2(
+          makeMatchingResult(req, {
+            axes: [
+              { path: 'setup.torsionRateF', start: 1150, end: 1700, count: 4, values: makeAxisValues(1150, 1700, 4) },
+              { ...req.axes[1], values: makeAxisValues(1200, 1800, 3) },
+            ],
+          }),
+        ),
+      },
+      {
+        label: 'axis0-end',
+        frame: buildFinalSweepFrameV2(
+          makeMatchingResult(req, {
+            axes: [
+              { path: 'setup.torsionRateF', start: 1100, end: 1750, count: 4, values: makeAxisValues(1100, 1750, 4) },
+              { ...req.axes[1], values: makeAxisValues(1200, 1800, 3) },
+            ],
+          }),
+        ),
+      },
+      {
+        label: 'axis1-start',
+        frame: buildFinalSweepFrameV2(
+          makeMatchingResult(req, {
+            axes: [
+              { ...req.axes[0], values: makeAxisValues(1100, 1700, 4) },
+              { path: 'setup.torsionRateR', start: 1250, end: 1800, count: 3, values: makeAxisValues(1250, 1800, 3) },
+            ],
+          }),
+        ),
+      },
+      {
+        label: 'axis1-end',
+        frame: buildFinalSweepFrameV2(
+          makeMatchingResult(req, {
+            axes: [
+              { ...req.axes[0], values: makeAxisValues(1100, 1700, 4) },
+              { path: 'setup.torsionRateR', start: 1200, end: 1850, count: 3, values: makeAxisValues(1200, 1850, 3) },
+            ],
+          }),
+        ),
+      },
+      {
+        label: 'axes-counts-same-total',
+        frame: buildFinalSweepFrameV2(
+          makeMatchingResult(req, {
+            axes: [
+              { path: 'setup.torsionRateF', start: 1100, end: 1700, count: 3, values: makeAxisValues(1100, 1700, 3) },
+              { path: 'setup.torsionRateR', start: 1200, end: 1800, count: 4, values: makeAxisValues(1200, 1800, 4) },
+            ],
+          }),
+        ),
+      },
+    ];
+
+    const sampleCases = buildMismatchCases(makeValidationReq('probe'));
+    for (let i = 0; i < sampleCases.length; i += 1) {
+      const label = sampleCases[i]!.label;
+
+      const tauriReq = makeValidationReq(`d2-final-tauri-${label}`);
+      const tauriCase = buildMismatchCases(tauriReq)[i]!;
+      const tauriRun = await runTauriFrames(tauriReq, [tauriCase.frame]);
+      await expect(tauriRun.promise).rejects.toMatchObject({
+        name: 'ProtocolError',
+        code: 'E_BAD_MESSAGE',
+      });
+      expect(tauriRun.runner.activeRunId).toBeNull();
+      await tauriRun.runner.dispose();
+
+      const httpReq = makeValidationReq(`d2-final-http-${label}`);
+      const httpCase = buildMismatchCases(httpReq)[i]!;
+      const httpRun = await runHttpFrames(httpReq, [httpCase.frame]);
+      await expect(httpRun.promise).rejects.toMatchObject({
+        name: 'ProtocolError',
+        code: 'E_BAD_MESSAGE',
+      });
+      expect(httpRun.runner.activeRunId).toBeNull();
+      await httpRun.runner.dispose();
+    }
+  });
+});
+
+describe('D5 WASM adapter singleton binding idempotency', () => {
+  afterEach(() => {
+    vi.restoreAllMocks();
+  });
+
+  it('recovers from initial instantiation failure and idempotently reuses one singleton binding without __wbg_set_wasm cross-talk', async () => {
+    vi.resetModules();
+    const adapter = await import('../src/runtime/wasm/adapter');
+    const wasmBytes = Uint8Array.from(
+      readFileSync(new URL('../../../crates/fs01-wasm/pkg/fs01_wasm_bg.wasm', import.meta.url)),
+    );
+    const wasmModule = await WebAssembly.compile(wasmBytes);
+
+    await expect(
+      adapter.instantiateWasmBindings(new Uint8Array([0, 1, 2, 3])),
+    ).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_WASM_INIT',
+    });
+
+    const instantiateSpy = vi.spyOn(WebAssembly, 'instantiate');
+    adapter.setPrecompiledWasmModule(wasmModule);
+
+    const [b1, b2, b3] = await Promise.all([
+      adapter.instantiateWasmBindings(wasmBytes),
+      adapter.instantiateWasmModule(wasmModule),
+      adapter.getProductionBindings(),
+    ]);
+    const b4 = await adapter.instantiateWasmBindings(wasmBytes);
+    const b5 = await adapter.instantiateWasmModule(wasmModule);
+    const b6 = await adapter.getProductionBindings();
+
+    expect(instantiateSpy).toHaveBeenCalledTimes(1);
+    expect(b2).toBe(b1);
+    expect(b3).toBe(b1);
+    expect(b4).toBe(b1);
+    expect(b5).toBe(b1);
+    expect(b6).toBe(b1);
+    expect(b1.memory).toBeInstanceOf(WebAssembly.Memory);
+    expect(Object.getPrototypeOf(b1)).toBe(Object.prototype);
+    expect('__wbg_set_wasm' in b1).toBe(false);
+
+    const input = createDefaultPhysicsInputV1();
+    const jobId = b1.create_episode_job(
+      JSON.stringify({
+        episodeEpoch: 99,
+        tracks: [{ id: 'base', label: 'Base', vehicle: input.vehicle, setup: input.setup }],
+        boundary: input.boundary,
+        excitation: null,
+        stepHz: 500,
+        seed: 0,
+      }),
+    );
+
+    const bAfterJob = await adapter.instantiateWasmBindings(wasmBytes);
+    expect(bAfterJob).toBe(b1);
+    expect(instantiateSpy).toHaveBeenCalledTimes(1);
+
+    const stepJson = b1.step_episode_job(jobId, 32, null, null);
+    expect(JSON.parse(stepJson).done).toBe(true);
+    const bundleBytes = b1.finish_episode_job(jobId);
+    expect(bundleBytes.byteLength).toBeGreaterThan(0);
+  }, 30_000);
 });

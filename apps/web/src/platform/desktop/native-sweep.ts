@@ -598,9 +598,90 @@ export interface HttpDevNativeSweepRunnerOptions {
 const DEFAULT_CANCEL_SETTLE_TIMEOUT_MS = 5_000;
 const MAX_SWEEP_STREAM_FRAME_BYTES = 64 * 1024 * 1024;
 
+interface ExpectedSweepRequest {
+  readonly runId: string;
+  readonly seed: number;
+  readonly stepHz: SweepRequest['stepHz'];
+  readonly metrics: readonly SweepMetric[];
+  readonly totalCount: number;
+  readonly axes: readonly [
+    { readonly path: NumericSetupPath; readonly start: number; readonly end: number; readonly count: number },
+    { readonly path: NumericSetupPath; readonly start: number; readonly end: number; readonly count: number },
+  ];
+}
+
+function snapshotSweepRequest(request: SweepRequest): ExpectedSweepRequest {
+  const axis0 = request.axes[0];
+  const axis1 = request.axes[1];
+  return {
+    runId: request.runId,
+    seed: request.seed,
+    stepHz: request.stepHz,
+    metrics: [...request.metrics],
+    totalCount: axis0.count * axis1.count,
+    axes: [
+      { path: axis0.path, start: axis0.start, end: axis0.end, count: axis0.count },
+      { path: axis1.path, start: axis1.start, end: axis1.end, count: axis1.count },
+    ],
+  };
+}
+
+function assertSweepResultMatchesRequest(
+  result: SweepResult,
+  expected: ExpectedSweepRequest,
+): void {
+  if (result.runId !== expected.runId) {
+    throw new ProtocolException(
+      'E_BAD_MESSAGE',
+      `Binary sweep final result runId (${result.runId}) does not match request (${expected.runId})`,
+    );
+  }
+  if (result.seed !== expected.seed) {
+    throw new ProtocolException(
+      'E_BAD_MESSAGE',
+      `Binary sweep final result seed (${result.seed}) does not match request (${expected.seed})`,
+    );
+  }
+  if (result.stepHz !== expected.stepHz) {
+    throw new ProtocolException(
+      'E_BAD_MESSAGE',
+      `Binary sweep final result stepHz (${result.stepHz}) does not match request (${expected.stepHz})`,
+    );
+  }
+  if (result.metrics.length !== expected.metrics.length) {
+    throw new ProtocolException(
+      'E_BAD_MESSAGE',
+      `Binary sweep final result metric count (${result.metrics.length}) does not match request (${expected.metrics.length})`,
+    );
+  }
+  for (let i = 0; i < expected.metrics.length; i += 1) {
+    if (result.metrics[i]!.metric !== expected.metrics[i]) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        `Binary sweep final result metric[${i}] (${result.metrics[i]!.metric}) does not match request (${expected.metrics[i]})`,
+      );
+    }
+  }
+  for (let i = 0; i < 2; i += 1) {
+    const gotAxis = result.axes[i]!;
+    const reqAxis = expected.axes[i]!;
+    if (
+      gotAxis.path !== reqAxis.path
+      || gotAxis.count !== reqAxis.count
+      || gotAxis.start !== reqAxis.start
+      || gotAxis.end !== reqAxis.end
+    ) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        `Binary sweep final result axis[${i}] (${gotAxis.path} [${gotAxis.start}, ${gotAxis.end}] x${gotAxis.count}) does not match request (${reqAxis.path} [${reqAxis.start}, ${reqAxis.end}] x${reqAxis.count})`,
+      );
+    }
+  }
+}
+
 function dispatchSweepBinaryFrame(
   buffer: ArrayBuffer,
-  runId: string,
+  expected: ExpectedSweepRequest,
   sink: SweepEventSink,
   strictTag = false,
 ): SweepResult | null {
@@ -608,18 +689,30 @@ function dispatchSweepBinaryFrame(
   const tag = new DataView(buffer).getUint8(0);
   if (tag === SWEEP_FRAME_CELL_BATCH) {
     const batch = decodeSweepCellBatchFrame(buffer);
+    if (batch.totalCount !== expected.totalCount) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        `Binary sweep cell batch totalCount (${batch.totalCount}) does not match request (${expected.totalCount})`,
+      );
+    }
+    if (batch.metricCount !== expected.metrics.length) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        `Binary sweep cell batch metricCount (${batch.metricCount}) does not match request (${expected.metrics.length})`,
+      );
+    }
     let lastCellIndex: number | null = null;
     for (const cell of batch.cells) {
       lastCellIndex = cell.cellIndex;
       sink.onCell({
-        runId,
+        runId: expected.runId,
         cellIndex: cell.cellIndex,
         metrics: cell.metrics,
         status: cell.status,
       });
     }
     sink.onProgress({
-      runId,
+      runId: expected.runId,
       completedCount: batch.completedCount,
       total: batch.totalCount,
       lastCellIndex,
@@ -627,7 +720,9 @@ function dispatchSweepBinaryFrame(
     return null;
   }
   if (tag === SWEEP_FRAME_FINAL_RESULT) {
-    return decodeSweepFinalResultFrame(buffer);
+    const result = decodeSweepFinalResultFrame(buffer);
+    assertSweepResultMatchesRequest(result, expected);
+    return result;
   }
   if (strictTag) {
     throw new ProtocolException('E_INTERNAL', `Unexpected binary sweep frame tag 0x${tag.toString(16)}`);
@@ -670,7 +765,8 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
       throw new ProtocolException('E_BUSY', `Sweep ${this.currentRunId} is already active`);
     }
 
-    const runId = request.runId;
+    const expectedRequest = snapshotSweepRequest(request);
+    const runId = expectedRequest.runId;
     const token = Symbol(runId);
     this.currentRunId = runId;
     this.activeRunToken = token;
@@ -712,7 +808,7 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
             if (!buffer || buffer.byteLength === 0) return;
 
             try {
-              const result = dispatchSweepBinaryFrame(buffer, runId, sink);
+              const result = dispatchSweepBinaryFrame(buffer, expectedRequest, sink);
               if (result !== null) {
                 finish(() => resolve(result));
               }
@@ -917,7 +1013,8 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
     }
 
     const fetchFn = this.resolveFetch();
-    const runId = request.runId;
+    const expectedRequest = snapshotSweepRequest(request);
+    const runId = expectedRequest.runId;
     const token = Symbol(runId);
     const abortController = new AbortController();
     this.currentRunId = runId;
@@ -994,7 +1091,7 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
               }
               const frameBytes = buf.slice(offset + 4, offset + 4 + frameLen);
               offset += 4 + frameLen;
-              const finalResult = dispatchSweepBinaryFrame(frameBytes.buffer, runId, sink, true);
+              const finalResult = dispatchSweepBinaryFrame(frameBytes.buffer, expectedRequest, sink, true);
               if (finalResult !== null) {
                 stash = new Uint8Array(0);
                 return finalResult;

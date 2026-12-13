@@ -685,43 +685,9 @@ fn create_unique_sibling_temp_file(
 }
 
 #[cfg(windows)]
-fn allocate_unique_backup_path(target: &Path) -> Result<PathBuf, DesktopError> {
-    static BACKUP_SEQ: AtomicU64 = AtomicU64::new(0);
-    for _ in 0..64 {
-        let seq = BACKUP_SEQ.fetch_add(1, Ordering::Relaxed);
-        let candidate = build_unique_sibling_path(target, "bak", seq);
-        if std::fs::symlink_metadata(&candidate).is_err() {
-            return Ok(candidate);
-        }
-    }
-    Err(DesktopError::io(
-        "cannot allocate unique atomic backup file after 64 attempts",
-    ))
-}
-
-#[cfg(windows)]
 fn replace_file_atomic(temp_path: &Path, target: &Path) -> Result<(), DesktopError> {
-    if std::fs::rename(temp_path, target).is_ok() {
-        return Ok(());
-    }
-    let backup = allocate_unique_backup_path(target)?;
-    let moved_backup = std::fs::rename(target, &backup).is_ok();
-    match std::fs::rename(temp_path, target) {
-        Ok(()) => {
-            if moved_backup {
-                let _ = std::fs::remove_file(&backup);
-            }
-            Ok(())
-        }
-        Err(err) => {
-            if moved_backup {
-                let _ = std::fs::rename(&backup, target);
-            }
-            Err(DesktopError::io(format!(
-                "cannot replace target file atomically: {err}"
-            )))
-        }
-    }
+    std::fs::rename(temp_path, target)
+        .map_err(|e| DesktopError::io(format!("cannot replace target file atomically: {e}")))
 }
 
 #[cfg(not(windows))]
@@ -759,6 +725,12 @@ pub fn write_file_atomic_with<F>(path: &Path, write_fn: F) -> Result<usize, Desk
 where
     F: FnOnce(&mut std::fs::File) -> Result<(), DesktopError>,
 {
+    if std::fs::symlink_metadata(path).is_ok_and(|m| m.is_dir()) {
+        return Err(DesktopError::io(format!(
+            "cannot overwrite directory `{}` with a file",
+            path.display()
+        )));
+    }
     if let Some(parent) = path.parent() {
         if !parent.as_os_str().is_empty() {
             std::fs::create_dir_all(parent)
@@ -1267,5 +1239,48 @@ mod tests {
                 .code,
             "E_UNSUPPORTED"
         );
+    }
+
+    #[test]
+    fn write_file_atomic_rejects_existing_directory_without_touching_children() {
+        let parent = tempfile::tempdir().expect("tempdir");
+        let existing_dir = parent.path().join("protected.fs01replay");
+        std::fs::create_dir(&existing_dir).expect("create target dir");
+        let child = existing_dir.join("child.txt");
+        let child_payload = b"important-child-content";
+        std::fs::write(&child, child_payload).expect("write child file");
+
+        let err = write_file_atomic(&existing_dir, b"FS01RPL6-overwrite-attempt")
+            .expect_err("writing to an existing directory must fail");
+        assert_eq!(err.code, "E_IO");
+
+        let mut writer_invoked = false;
+        let err_with = write_file_atomic_with(&existing_dir, |_| {
+            writer_invoked = true;
+            Ok(())
+        })
+        .expect_err("write_file_atomic_with to an existing directory must fail");
+        assert_eq!(err_with.code, "E_IO");
+        assert!(!writer_invoked);
+
+        assert!(existing_dir.is_dir());
+        assert_eq!(
+            std::fs::read(&child).expect("read preserved child"),
+            child_payload
+        );
+
+        let parent_entries: Vec<String> = std::fs::read_dir(parent.path())
+            .expect("read parent dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(parent_entries, vec![String::from("protected.fs01replay")]);
+
+        let child_entries: Vec<String> = std::fs::read_dir(&existing_dir)
+            .expect("read existing dir")
+            .filter_map(Result::ok)
+            .map(|e| e.file_name().to_string_lossy().into_owned())
+            .collect();
+        assert_eq!(child_entries, vec![String::from("child.txt")]);
     }
 }

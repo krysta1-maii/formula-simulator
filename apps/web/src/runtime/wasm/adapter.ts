@@ -40,7 +40,7 @@ interface GeneratedBindings extends WasmBindings {
 }
 
 const generated = generatedBindings as unknown as GeneratedBindings;
-let productionBindings: Promise<WasmBindings> | null = null;
+let singletonBindingsPromise: Promise<WasmBindings> | null = null;
 let precompiledWasmModule: WebAssembly.Module | null = null;
 let compiledModulePromise: Promise<WebAssembly.Module> | null = null;
 
@@ -48,7 +48,13 @@ export function setPrecompiledWasmModule(module: WebAssembly.Module): void {
   precompiledWasmModule = module;
 }
 
-async function finishInstantiate(instance: WebAssembly.Instance): Promise<WasmBindings> {
+function createWasmImports(): WebAssembly.Imports {
+  return {
+    [GENERATED_IMPORT_MODULE]: generated,
+  } as unknown as WebAssembly.Imports;
+}
+
+function finishInstantiate(instance: WebAssembly.Instance): WasmBindings {
   const exports = instance.exports as WebAssembly.Exports & { __wbindgen_start(): void };
   const memory = exports.memory;
   if (!(memory instanceof WebAssembly.Memory)) {
@@ -56,8 +62,19 @@ async function finishInstantiate(instance: WebAssembly.Instance): Promise<WasmBi
   }
   generated.__wbg_set_wasm(exports);
   exports.__wbindgen_start();
-  const bindings = Object.create(generated) as WasmBindings;
-  Object.defineProperty(bindings, 'memory', { value: memory, enumerable: true });
+  const bindings: WasmBindings = {
+    memory,
+    init: generated.init,
+    evaluate_feasibility_and_slices: generated.evaluate_feasibility_and_slices,
+    compute_input_hash: generated.compute_input_hash,
+    create_episode_job: generated.create_episode_job,
+    step_episode_job: generated.step_episode_job,
+    finish_episode_job: generated.finish_episode_job,
+    cancel_episode_job: generated.cancel_episode_job,
+    export_episode_replay: generated.export_episode_replay,
+    decode_replay_to_episode_bundle: generated.decode_replay_to_episode_bundle,
+    run_self_tests: generated.run_self_tests,
+  };
   const protocolVersion = bindings.init();
   if (protocolVersion !== PROTOCOL_VERSION) {
     throw new ProtocolException(
@@ -68,28 +85,38 @@ async function finishInstantiate(instance: WebAssembly.Instance): Promise<WasmBi
   return bindings;
 }
 
-export async function instantiateWasmModule(module: WebAssembly.Module): Promise<WasmBindings> {
-  try {
-    const imports = {
-      [GENERATED_IMPORT_MODULE]: generated,
-    } as unknown as WebAssembly.Imports;
-    const instance = await WebAssembly.instantiate(module, imports);
-    return await finishInstantiate(instance);
-  } catch (error) {
-    throw toProtocolException(error, 'E_WASM_INIT', 'instantiate');
+function ensureSingletonBindings(
+  instantiate: () => Promise<WebAssembly.Instance>,
+  operation: string,
+): Promise<WasmBindings> {
+  if (singletonBindingsPromise) {
+    return singletonBindingsPromise;
   }
+  const pending: Promise<WasmBindings> = Promise.resolve()
+    .then(() => instantiate())
+    .then((instance) => finishInstantiate(instance))
+    .catch((error) => {
+      if (singletonBindingsPromise === pending) {
+        singletonBindingsPromise = null;
+      }
+      throw toProtocolException(error, 'E_WASM_INIT', operation);
+    });
+  singletonBindingsPromise = pending;
+  return pending;
 }
 
-export async function instantiateWasmBindings(bytes: BufferSource): Promise<WasmBindings> {
-  try {
-    const imports = {
-      [GENERATED_IMPORT_MODULE]: generated,
-    } as unknown as WebAssembly.Imports;
-    const { instance } = await WebAssembly.instantiate(bytes, imports);
-    return await finishInstantiate(instance);
-  } catch (error) {
-    throw toProtocolException(error, 'E_WASM_INIT', 'instantiate');
-  }
+export function instantiateWasmModule(module: WebAssembly.Module): Promise<WasmBindings> {
+  return ensureSingletonBindings(
+    () => WebAssembly.instantiate(module, createWasmImports()),
+    'instantiate',
+  );
+}
+
+export function instantiateWasmBindings(bytes: BufferSource): Promise<WasmBindings> {
+  return ensureSingletonBindings(async () => {
+    const { instance } = await WebAssembly.instantiate(bytes, createWasmImports());
+    return instance;
+  }, 'instantiate');
 }
 
 async function loadCompiledProductionModule(): Promise<WebAssembly.Module> {
@@ -116,26 +143,11 @@ export function compileProductionWasmModule(): Promise<WebAssembly.Module> {
   return compiledModulePromise;
 }
 
-async function loadProductionBindings(): Promise<WasmBindings> {
-  try {
-    if (precompiledWasmModule) {
-      return await instantiateWasmModule(precompiledWasmModule);
-    }
-    const module = await compileProductionWasmModule();
-    return await instantiateWasmModule(module);
-  } catch (error) {
-    throw toProtocolException(error, 'E_WASM_INIT', 'load');
-  }
-}
-
 export function getProductionBindings(): Promise<WasmBindings> {
-  if (!productionBindings) {
-    productionBindings = loadProductionBindings();
-    void productionBindings.catch(() => {
-      productionBindings = null;
-    });
-  }
-  return productionBindings;
+  return ensureSingletonBindings(async () => {
+    const module = precompiledWasmModule ?? await compileProductionWasmModule();
+    return await WebAssembly.instantiate(module, createWasmImports());
+  }, 'load');
 }
 
 export function parseWasmJson<T>(json: string): T {

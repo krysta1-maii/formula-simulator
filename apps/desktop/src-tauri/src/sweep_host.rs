@@ -23,9 +23,8 @@ const MAX_PRE_CANCELLED_SWEEPS: usize = 64;
 const MAX_RETAINED_RESULTS: usize = 4;
 
 pub struct SweepHostState {
-    registry: HostTaskRegistry<String, ()>,
+    registry: HostTaskRegistry<String, RetainedSweepStore>,
     tokens: Mutex<HashMap<String, (u64, CancellationToken)>>,
-    retained: Mutex<RetainedSweepStore>,
 }
 
 impl Default for SweepHostState {
@@ -33,7 +32,6 @@ impl Default for SweepHostState {
         Self {
             registry: HostTaskRegistry::new(MAX_PRE_CANCELLED_SWEEPS, Some(MAX_ACTIVE_SWEEPS)),
             tokens: Mutex::new(HashMap::new()),
-            retained: Mutex::new(RetainedSweepStore::default()),
         }
     }
 }
@@ -46,7 +44,7 @@ pub enum SweepBeginOutcome<'a> {
 pub struct SweepTaskGuard<'a> {
     state: &'a SweepHostState,
     run_id: String,
-    guard: HostTaskGuard<'a, String, ()>,
+    guard: HostTaskGuard<'a, String, RetainedSweepStore>,
     cancel_token: CancellationToken,
 }
 
@@ -84,9 +82,9 @@ struct RetainedSweepStore {
 }
 
 impl RetainedSweepStore {
-    fn insert(&mut self, run_id: String, result: SweepResult) {
+    fn insert(&mut self, run_id: String, result: SweepResult) -> bool {
         if result.status != SweepRunStatus::Completed {
-            return;
+            return false;
         }
         if self.results.contains_key(&run_id) {
             self.order.retain(|id| id != &run_id);
@@ -98,6 +96,7 @@ impl RetainedSweepStore {
                 self.results.remove(&evicted);
             }
         }
+        true
     }
 
     fn remove(&mut self, run_id: &str) -> bool {
@@ -201,13 +200,12 @@ impl SweepHostState {
     }
 
     pub fn release(&self, run_id: &str) -> bool {
-        let mut guard = self.retained.lock().unwrap_or_else(|e| e.into_inner());
-        guard.remove(run_id)
+        self.registry.with_state_mut(|store| store.remove(run_id))
     }
 
     pub fn get_retained(&self, run_id: &str) -> Option<SweepResult> {
-        let guard = self.retained.lock().unwrap_or_else(|e| e.into_inner());
-        guard.results.get(run_id).cloned()
+        self.registry
+            .with_state(|store| store.results.get(run_id).cloned())
     }
 
     pub fn get_completed_retained(&self, run_id: &str) -> Result<SweepResult, DesktopError> {
@@ -226,8 +224,21 @@ impl SweepHostState {
     }
 
     pub fn store_retained(&self, run_id: String, result: SweepResult) {
-        let mut guard = self.retained.lock().unwrap_or_else(|e| e.into_inner());
-        guard.insert(run_id, result);
+        self.registry
+            .with_state_mut(|store| store.insert(run_id, result));
+    }
+
+    pub fn store_retained_for_generation(
+        &self,
+        expected_generation: u64,
+        run_id: String,
+        result: SweepResult,
+    ) -> bool {
+        self.registry
+            .with_state_mut_for_generation(expected_generation, |store| {
+                store.insert(run_id, result)
+            })
+            .unwrap_or(false)
     }
 }
 
@@ -305,17 +316,18 @@ pub fn fs01_sweep_start(
         );
         let run_res = run_native_with_sink(&request, &cancel_token, &sink);
         let flush_res = sink.flush();
-        drop(task_guard);
 
-        match (run_res, flush_res) {
+        let final_bytes = match (run_res, flush_res) {
             (Ok(result), Ok(())) => {
-                let final_frame = encode_final_result_frame(&result);
+                let final_frame = encode_final_result_frame(&result).ok();
                 if result.status == SweepRunStatus::Completed {
-                    state_clone.store_retained(run_id, result);
+                    state_clone.store_retained_for_generation(
+                        task_guard.generation(),
+                        run_id,
+                        result,
+                    );
                 }
-                if let Ok(bytes) = final_frame {
-                    let _ = on_event.send(InvokeResponseBody::Raw(bytes));
-                }
+                final_frame
             }
             (Ok(_), Err(err)) | (Err(err), _) => {
                 let empty = build_empty_sweep_result(
@@ -325,10 +337,12 @@ pub fn fs01_sweep_start(
                     SweepRunStatus::Failed,
                     Some(err),
                 );
-                if let Ok(bytes) = encode_final_result_frame(&empty) {
-                    let _ = on_event.send(InvokeResponseBody::Raw(bytes));
-                }
+                encode_final_result_frame(&empty).ok()
             }
+        };
+        drop(task_guard);
+        if let Some(bytes) = final_bytes {
+            let _ = on_event.send(InvokeResponseBody::Raw(bytes));
         }
     });
 
@@ -866,5 +880,182 @@ mod tests {
         assert!(state.cancel_for_session("shared-run", Some("sess-b")));
         assert!(guard_b.is_cancelled());
         assert!(guard_b.cancel_token().is_cancelled());
+    }
+
+    fn tiny_completed_result(run_id: &str, seed: u64) -> SweepResult {
+        let mut req = sample_request();
+        req.run_id = run_id.to_owned();
+        req.axes[0].count = 2;
+        req.axes[1].count = 2;
+        req.seed = seed;
+        let token = CancellationToken::new();
+        let res = run_native(&req, &token).expect("tiny sweep succeeds");
+        assert_eq!(res.status, SweepRunStatus::Completed);
+        res
+    }
+
+    #[test]
+    fn retained_sweep_cache_isolates_sessions_on_reset_and_token_rotation() {
+        let state = SweepHostState::default();
+        let res_a = tiny_completed_result("run-a", 1);
+
+        let guard_a = match state
+            .begin_sweep_for_session("run-a", Some("sess-a"))
+            .expect("sess-a begins")
+        {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+        };
+        assert!(state.store_retained_for_generation(
+            guard_a.generation(),
+            String::from("run-a"),
+            res_a,
+        ));
+        assert_eq!(state.active_count(), 1);
+        drop(guard_a);
+        assert_eq!(state.active_count(), 0);
+        assert_eq!(
+            state.get_completed_retained("run-a").expect("present in sess-a").seed,
+            1
+        );
+
+        assert_eq!(state.reset_session(), 0);
+        assert!(
+            state.get_retained("run-a").is_none(),
+            "reset_session must clear retained sweep cache across reload"
+        );
+        assert_eq!(
+            state.get_completed_retained("run-a").unwrap_err().code,
+            "E_SWEEP_INVALID"
+        );
+
+        let res_b = tiny_completed_result("run-b", 2);
+        let guard_b = match state
+            .begin_sweep_for_session("run-b", Some("sess-b"))
+            .expect("sess-b begins")
+        {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+        };
+        assert!(state.store_retained_for_generation(
+            guard_b.generation(),
+            String::from("run-b"),
+            res_b,
+        ));
+        drop(guard_b);
+        assert!(state.get_retained("run-b").is_some());
+
+        let guard_c = match state
+            .begin_sweep_for_session("run-c", Some("sess-c"))
+            .expect("sess-c rotates session")
+        {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+        };
+        assert!(
+            state.get_retained("run-b").is_none(),
+            "session token rotation must clear prior session retained sweeps"
+        );
+        assert_eq!(
+            state.get_completed_retained("run-b").unwrap_err().code,
+            "E_SWEEP_INVALID"
+        );
+        drop(guard_c);
+        assert_eq!(state.active_count(), 0);
+    }
+
+    #[test]
+    fn store_retained_for_generation_rejects_stale_writes_and_preserves_new_session() {
+        let state = SweepHostState::default();
+        let res_old = tiny_completed_result("shared-run", 10);
+        let res_new = tiny_completed_result("shared-run", 20);
+        let mut res_cancelled = res_new.clone();
+        res_cancelled.run_id = String::from("cancelled-run");
+        res_cancelled.status = SweepRunStatus::Cancelled;
+
+        let guard_old = match state
+            .begin_sweep_for_session("shared-run", Some("sess-1"))
+            .expect("sess-1 begins")
+        {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+        };
+        let old_gen = guard_old.generation();
+
+        assert_eq!(state.reset_session(), 1);
+        assert!(guard_old.is_cancelled());
+
+        let guard_new = match state
+            .begin_sweep_for_session("shared-run", Some("sess-2"))
+            .expect("sess-2 begins")
+        {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+        };
+        let new_gen = guard_new.generation();
+        assert_ne!(old_gen, new_gen);
+
+        assert!(
+            !state.store_retained_for_generation(
+                old_gen,
+                String::from("shared-run"),
+                res_old.clone(),
+            ),
+            "stale generation write must be rejected"
+        );
+        assert!(state.get_retained("shared-run").is_none());
+
+        assert!(
+            !state.store_retained_for_generation(
+                new_gen,
+                String::from("cancelled-run"),
+                res_cancelled,
+            ),
+            "non-completed result must not be stored even for current generation"
+        );
+        assert!(state.get_retained("cancelled-run").is_none());
+
+        assert!(state.store_retained_for_generation(
+            new_gen,
+            String::from("shared-run"),
+            res_new,
+        ));
+        assert_eq!(state.active_count(), 1);
+
+        assert!(
+            !state.store_retained_for_generation(
+                old_gen,
+                String::from("shared-run"),
+                res_old,
+            ),
+            "stale generation write must never overwrite current session result"
+        );
+        assert_eq!(
+            state
+                .get_completed_retained("shared-run")
+                .expect("current session result intact")
+                .seed,
+            20
+        );
+
+        drop(guard_old);
+        assert_eq!(state.active_count(), 1);
+        assert_eq!(
+            state
+                .get_completed_retained("shared-run")
+                .expect("dropping stale guard preserves current session result")
+                .seed,
+            20
+        );
+
+        drop(guard_new);
+        assert_eq!(state.active_count(), 0);
+        assert_eq!(
+            state
+                .get_completed_retained("shared-run")
+                .expect("current session result remains readable after guard drop")
+                .seed,
+            20
+        );
     }
 }

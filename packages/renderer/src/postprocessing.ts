@@ -807,6 +807,7 @@ export function createPostProcessingPipeline(
   let lastGpuFrameMs: number | null = null;
   let lastCpuSubmitMs = 0;
   let resolvingTimestamp = false;
+  let firstTimestampWorkDone = false;
   let inFlightTimestampPromise: Promise<void> | null = null;
 
   const contactShadowRig = createContactShadowRig(lifecycle);
@@ -1725,14 +1726,42 @@ export function createPostProcessingPipeline(
         typeof renderer.resolveTimestampsAsync === 'function'
       ) {
         resolvingTimestamp = true;
-        const pending: Promise<void> = Promise.resolve(
-          renderer.resolveTimestampsAsync(TimestampQuery.RENDER),
-        )
-          .then((ms: unknown) => {
+        const queue = !firstTimestampWorkDone ? renderer?.backend?.device?.queue : null;
+        const waitForFirstFrameWork =
+          !firstTimestampWorkDone && typeof queue?.onSubmittedWorkDone === 'function';
+        const runResolve = (): Promise<void> => {
+          let resolvePromise: Promise<unknown>;
+          try {
+            resolvePromise = Promise.resolve(renderer.resolveTimestampsAsync(TimestampQuery.RENDER));
+          } catch (err) {
+            return Promise.reject(err);
+          }
+          return resolvePromise.then((ms: unknown) => {
             if (!disposed && typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) {
               lastGpuFrameMs = ms;
             }
-          })
+          });
+        };
+        const startResolveChain = (): Promise<void> => {
+          if (!waitForFirstFrameWork) {
+            firstTimestampWorkDone = true;
+            return runResolve();
+          }
+          let workDonePromise: Promise<unknown>;
+          try {
+            workDonePromise = Promise.resolve(queue.onSubmittedWorkDone());
+          } catch (err) {
+            return Promise.reject(err);
+          }
+          return workDonePromise.then(() => {
+            firstTimestampWorkDone = true;
+            if (disposed || !detectTimerQuerySupport(renderer)) {
+              return undefined;
+            }
+            return runResolve();
+          });
+        };
+        const pending: Promise<void> = startResolveChain()
           .catch(() => {
           })
           .finally(() => {

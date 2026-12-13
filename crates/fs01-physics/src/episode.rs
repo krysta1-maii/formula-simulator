@@ -2463,6 +2463,26 @@ pub fn export_episode_replay_v6(
 }
 
 #[cfg(feature = "wire")]
+fn validate_replay_duration(sample_count: usize, total_duration_s: f64) -> Result<(), EpisodeError> {
+    if sample_count == 0
+        || sample_count > EPISODE_BUNDLE_MAX_SAMPLES
+        || !total_duration_s.is_finite()
+        || total_duration_s < 0.0
+    {
+        return Err(EpisodeError::replay_incompatible(
+            "replay totalDurationS does not match sampleCount timebase",
+        ));
+    }
+    let expected_duration_s = (sample_count - 1) as f64 / f64::from(EPISODE_BUNDLE_SAMPLE_HZ);
+    if (total_duration_s - expected_duration_s).abs() > 1e-9 {
+        return Err(EpisodeError::replay_incompatible(
+            "replay totalDurationS does not match sampleCount timebase",
+        ));
+    }
+    Ok(())
+}
+
+#[cfg(feature = "wire")]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn decode_replay_v6_to_episode_bundle(
     bytes: &[u8],
@@ -2556,6 +2576,7 @@ pub fn decode_replay_v6_to_episode_bundle_with_label(
         .ok_or_else(|| {
             EpisodeError::replay_incompatible("invalid replay header totalDurationS")
         })?;
+    validate_replay_duration(hdr_sample_count, hdr_total_dur)?;
     let hdr_settling_s = match obj_get(hdr_obj, "settlingTimeS") {
         Some(JVal::Null) => None,
         Some(v) => Some(
@@ -2885,7 +2906,10 @@ pub fn decode_replay_v6_to_episode_bundle_with_label(
             _ => false,
         };
         let active_matches = trk_active_dur.is_some_and(|d| (d - hdr_active_dur).abs() <= 1e-9);
-        let total_matches = trk_total_dur.is_some_and(|d| (d - hdr_total_dur).abs() <= 1e-9);
+        let total_matches = trk_total_dur.is_some_and(|d| {
+            validate_replay_duration(hdr_sample_count, d).is_ok()
+                && (d - hdr_total_dur).abs() <= 1e-9
+        });
         if trk_sample_count != Some(hdr_sample_count)
             || trk_term != Some(hdr_termination)
             || !active_matches
@@ -3673,6 +3697,168 @@ mod tests {
             None,
         );
         assert_eq!(EpisodeJob::new(infeasible_req).err().unwrap().code, "E_INFEASIBLE");
+    }
+
+    #[cfg(feature = "wire")]
+    #[test]
+    fn decode_replay_v6_enforces_duration_timebase_invariant() {
+        assert!(validate_replay_duration(1, 0.0).is_ok());
+        assert!(validate_replay_duration(15, 0.14).is_ok());
+        assert!(validate_replay_duration(15, 0.14 + 5e-10).is_ok());
+        assert!(validate_replay_duration(EPISODE_BUNDLE_MAX_SAMPLES, 60.0).is_ok());
+        assert_eq!(
+            validate_replay_duration(0, 0.0).unwrap_err().code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
+        assert_eq!(
+            validate_replay_duration(EPISODE_BUNDLE_MAX_SAMPLES + 1, 60.01)
+                .unwrap_err()
+                .code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
+        assert_eq!(
+            validate_replay_duration(1, -1e-12).unwrap_err().code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
+        assert_eq!(
+            validate_replay_duration(15, f64::NAN).unwrap_err().code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
+        assert_eq!(
+            validate_replay_duration(15, f64::INFINITY).unwrap_err().code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
+        assert_eq!(
+            validate_replay_duration(15, 0.14 + 2e-9).unwrap_err().code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
+
+        let rewrite_durations = |exported_bytes: &[u8], hdr_dur: f64, trk_dur: f64| -> Vec<u8> {
+            let (hdr_str, bundle_slice) = unwrap_fs01_replay_v6(exported_bytes).unwrap();
+            let mut hdr_val = json_lite::parse(hdr_str).unwrap();
+            json_lite::obj_insert(
+                hdr_val.as_object_mut().unwrap(),
+                "totalDurationS",
+                JVal::Num(hdr_dur),
+            );
+            let mut hw = JsonWriter::with_capacity(hdr_str.len() + 32);
+            hw.val(&hdr_val);
+            let patched_hdr = hw.finish();
+
+            let orig_meta_len = u32::from_le_bytes(bundle_slice[32..36].try_into().unwrap()) as usize;
+            let orig_payload_off = u32::from_le_bytes(bundle_slice[36..40].try_into().unwrap()) as usize;
+            let orig_meta_str = core::str::from_utf8(
+                &bundle_slice[EPISODE_BUNDLE_HEADER_BYTES..EPISODE_BUNDLE_HEADER_BYTES + orig_meta_len],
+            )
+            .unwrap();
+            let mut meta_val = json_lite::parse(orig_meta_str).unwrap();
+            let first = meta_val
+                .get_mut("tracks")
+                .and_then(JVal::as_array_mut)
+                .unwrap()[0]
+                .as_object_mut()
+                .unwrap();
+            json_lite::obj_insert(first, "totalDurationS", JVal::Num(trk_dur));
+            let mut mw = JsonWriter::with_capacity(orig_meta_len + 32);
+            mw.val(&meta_val);
+            let patched_meta = mw.finish();
+            let mb = patched_meta.as_bytes();
+            let new_off = (EPISODE_BUNDLE_HEADER_BYTES + mb.len() + 7) & !7;
+            let mut b = Vec::with_capacity(new_off + (bundle_slice.len() - orig_payload_off));
+            b.extend_from_slice(&bundle_slice[0..32]);
+            b.extend_from_slice(&(mb.len() as u32).to_le_bytes());
+            b.extend_from_slice(&(new_off as u32).to_le_bytes());
+            b.extend_from_slice(&bundle_slice[40..48]);
+            b.extend_from_slice(mb);
+            b.resize(new_off, 0);
+            b.extend_from_slice(&bundle_slice[orig_payload_off..]);
+            wrap_fs01_replay_v6(patched_hdr.as_bytes(), &b).unwrap()
+        };
+
+        let mut steady_input = PhysicsInputV1::default();
+        steady_input.boundary.speed_kph = 150.0;
+        steady_input.boundary.speed_hold = true;
+        let steady_exported = export_episode_replay_v6(
+            &steady_input,
+            500,
+            7,
+            "0.13.1",
+            "2026-12-13T00:00:00Z",
+        )
+        .unwrap();
+        let bad_steady = rewrite_durations(&steady_exported.bytes, 0.01, 0.01);
+        assert_eq!(
+            decode_replay_v6_to_episode_bundle_with_label(&bad_steady, 1, None)
+                .unwrap_err()
+                .code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
+
+        let bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.05, y: 0.0 },
+                CurveKeyframeV1 { x: 0.2, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(15.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let mut dyn_input = PhysicsInputV1::default();
+        dyn_input.boundary.speed_kph = 120.0;
+        dyn_input.boundary.speed_hold = true;
+        dyn_input.excitation = Some(ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 0.25,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump),
+                ],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        });
+        let dyn_exported = export_episode_replay_v6(
+            &dyn_input,
+            500,
+            7,
+            "0.13.1",
+            "2026-12-13T00:00:00Z",
+        )
+        .unwrap();
+        assert!(dyn_exported.sample_count > 1);
+        let expected_dur =
+            (dyn_exported.sample_count - 1) as f64 / f64::from(EPISODE_BUNDLE_SAMPLE_HZ);
+
+        let within_tol = rewrite_durations(
+            &dyn_exported.bytes,
+            expected_dur + 5e-10,
+            expected_dur + 5e-10,
+        );
+        assert!(decode_replay_v6_to_episode_bundle_with_label(&within_tol, 2, None).is_ok());
+
+        for (hdr_dur, trk_dur) in [
+            (expected_dur + 2e-9, expected_dur + 2e-9),
+            (expected_dur + 0.01, expected_dur + 0.01),
+            (expected_dur + 8e-10, expected_dur + 1.6e-9),
+        ] {
+            let tampered = rewrite_durations(&dyn_exported.bytes, hdr_dur, trk_dur);
+            assert_eq!(
+                decode_replay_v6_to_episode_bundle_with_label(&tampered, 3, None)
+                    .unwrap_err()
+                    .code,
+                "E_REPLAY_INCOMPATIBLE"
+            );
+        }
     }
 
     #[test]

@@ -9,6 +9,7 @@ import {
   TELEMETRY_SAMPLE_LAYOUT,
   assertReplayWithinUncompressedLimit,
   compressDeterministicGzip,
+  decodeReplayContainerBytes,
   decompressGzipBounded,
   detectReplayContainerFormat,
   encodeReplayContainer,
@@ -171,12 +172,32 @@ async function normalizeReplayInputBytes(
   fallbackName?: string,
 ): Promise<{ readonly bytes: Uint8Array; readonly fileName: string }> {
   if (input instanceof ArrayBuffer) {
+    const candidate = input as ArrayBuffer & { detached?: boolean };
+    if (candidate.detached || input.byteLength === 0) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay file is empty');
+    }
+    if (input.byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+      throw new ProtocolException(
+        'E_REPLAY_INCOMPATIBLE',
+        `Replay file exceeds ${FS01_REPLAY_MAX_UNCOMPRESSED_BYTES} byte limit`,
+      );
+    }
     return {
       bytes: new Uint8Array(input.slice(0)),
       fileName: fallbackName ?? 'imported.fs01replay',
     };
   }
   if (input instanceof Uint8Array) {
+    const backing = input.buffer as ArrayBuffer & { detached?: boolean };
+    if (backing.detached || input.byteLength === 0) {
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay file is empty');
+    }
+    if (input.byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+      throw new ProtocolException(
+        'E_REPLAY_INCOMPATIBLE',
+        `Replay file exceeds ${FS01_REPLAY_MAX_UNCOMPRESSED_BYTES} byte limit`,
+      );
+    }
     const copy = new Uint8Array(input.byteLength);
     copy.set(input);
     return {
@@ -184,7 +205,25 @@ async function normalizeReplayInputBytes(
       fileName: fallbackName ?? 'imported.fs01replay',
     };
   }
+  if (!Number.isFinite(input.size) || input.size <= 0) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay file is empty');
+  }
+  if (input.size > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `Replay file exceeds ${FS01_REPLAY_MAX_UNCOMPRESSED_BYTES} byte limit`,
+    );
+  }
   const buffer = await input.arrayBuffer();
+  if (buffer.byteLength === 0) {
+    throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay file is empty');
+  }
+  if (buffer.byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `Replay file exceeds ${FS01_REPLAY_MAX_UNCOMPRESSED_BYTES} byte limit`,
+    );
+  }
   return {
     bytes: new Uint8Array(buffer),
     fileName: fallbackName ?? input.name ?? 'imported.fs01replay',
@@ -305,15 +344,6 @@ export function createReplayIoController<TExit = void, TClone = void>(
     const normalized = await normalizeReplayInputBytes(input, fileName);
     assertActiveOperation(opIoEpoch, preHostEpoch);
 
-    if (normalized.bytes.byteLength === 0) {
-      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay file is empty');
-    }
-    if (normalized.bytes.byteLength > FS01_REPLAY_MAX_UNCOMPRESSED_BYTES) {
-      throw new ProtocolException(
-        'E_REPLAY_INCOMPATIBLE',
-        `Replay file exceeds ${FS01_REPLAY_MAX_UNCOMPRESSED_BYTES} byte limit`,
-      );
-    }
     const format = detectReplayContainerFormat(normalized.bytes);
     if (format === 'unknown') {
       throw new ProtocolException(
@@ -322,27 +352,23 @@ export function createReplayIoController<TExit = void, TClone = void>(
       );
     }
 
-    const preservedBytes = normalized.bytes.slice();
-    let rawHash: string | null = null;
-    if (format === 'raw') {
-      rawHash = tryReadRawReplayInputHash(preservedBytes);
-    } else {
-      try {
-        const decompressed = await decompressGzipBounded(
-          preservedBytes,
-          FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
-        );
-        rawHash = tryReadRawReplayInputHash(decompressed);
-      } catch {
-        rawHash = null;
-      }
-      assertActiveOperation(opIoEpoch, preHostEpoch);
-    }
+    const preservedBytes = normalized.bytes;
+    const rawBytes = await decodeReplayContainerBytes(preservedBytes);
+    assertActiveOperation(opIoEpoch, preHostEpoch);
+    let rawHash = tryReadRawReplayInputHash(rawBytes);
+
+    const decodeBuffer =
+      rawBytes.buffer instanceof ArrayBuffer
+      && rawBytes.buffer !== preservedBytes.buffer
+      && rawBytes.byteOffset === 0
+      && rawBytes.byteLength === rawBytes.buffer.byteLength
+        ? rawBytes.buffer
+        : toOwnedArrayBuffer(rawBytes);
 
     const targetEpisodeEpoch = preHostEpoch !== undefined ? preHostEpoch + 1 : opIoEpoch;
     const decoded = await solver.decodeReplay({
       episodeEpoch: targetEpisodeEpoch,
-      data: normalized.bytes.buffer as ArrayBuffer,
+      data: decodeBuffer,
       fileName: normalized.fileName,
     });
     assertActiveOperation(opIoEpoch, preHostEpoch);

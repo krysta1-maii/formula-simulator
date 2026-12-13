@@ -23,6 +23,7 @@ import {
   isCursorAtStartAligned,
   isEventFlagAligned,
   normalizeAzimuthRad,
+  readReplayHeaderMeta,
   type CameraPoseV1,
   type EpisodeTerminationKind,
 } from '../src';
@@ -439,6 +440,124 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     );
     expect(() => decodeEpisodeBundle(infAllowedBundle)).toThrowError(
       expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+    );
+  });
+
+  it('enforces replay duration timebase invariant in encodeReplayContainer, decodeReplayContainer, and readReplayHeaderMeta', () => {
+    const buildRawReplay = (
+      sampleCount: number,
+      totalDurationS: number,
+      mode: 'steady_trim' | 'dynamic',
+    ): { header: ReturnType<typeof makeReplayHeader>; bundleBuffer: ArrayBuffer; container: ArrayBuffer } => {
+      const track = makeTrackPayload('timebase', 'Timebase Track', sampleCount, 0, {
+        terminationKind: mode === 'steady_trim' ? 'steady_point' : 'settled',
+        settlingTimeS: mode === 'steady_trim' ? null : 0.04,
+        activeExcitationDurationS: mode === 'steady_trim' ? 0 : 0.1,
+        totalDurationS,
+      });
+      const bundleBuffer = encodeEpisodeBundle({
+        episodeEpoch: 1,
+        mode,
+        sourceKind: 'imported-file',
+        stepHz: 500,
+        tracks: [track],
+      });
+      const header = {
+        ...makeReplayHeader(sampleCount),
+        terminationKind: track.terminationKind,
+        settlingTimeS: track.settlingTimeS,
+        activeExcitationDurationS: track.activeExcitationDurationS,
+        totalDurationS,
+      };
+      const hdrBytes = new TextEncoder().encode(JSON.stringify(header));
+      const payloadOffset = Math.ceil((16 + hdrBytes.byteLength) / 8) * 8;
+      const container = new ArrayBuffer(payloadOffset + bundleBuffer.byteLength);
+      const u8 = new Uint8Array(container);
+      u8.set(FS01_REPLAY_MAGIC_BYTES, 0);
+      const dv = new DataView(container, 0, 16);
+      dv.setUint32(8, hdrBytes.byteLength, true);
+      dv.setUint32(12, payloadOffset, true);
+      u8.set(hdrBytes, 16);
+      u8.set(new Uint8Array(bundleBuffer), payloadOffset);
+      return { header, bundleBuffer, container };
+    };
+
+    const validSteady = buildRawReplay(1, 0, 'steady_trim');
+    const encodedSteady = encodeReplayContainer(validSteady.header, validSteady.bundleBuffer);
+    expect(decodeReplayContainer(encodedSteady).header.totalDurationS).toBe(0);
+
+    const withinTolerance = buildRawReplay(15, 14 / EPISODE_BUNDLE_SAMPLE_HZ + 5e-10, 'dynamic');
+    const encodedWithinTol = encodeReplayContainer(withinTolerance.header, withinTolerance.bundleBuffer);
+    expect(decodeReplayContainer(encodedWithinTol).header.sampleCount).toBe(15);
+
+    const outsideTolerance = buildRawReplay(15, 14 / EPISODE_BUNDLE_SAMPLE_HZ + 2e-9, 'dynamic');
+    expect(() => encodeReplayContainer(outsideTolerance.header, outsideTolerance.bundleBuffer)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+    expect(() => decodeReplayContainer(outsideTolerance.container)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+    expect(() => readReplayHeaderMeta(new Uint8Array(outsideTolerance.container))).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    const driftedDynamic = buildRawReplay(15, 0.5, 'dynamic');
+    expect(() => encodeReplayContainer(driftedDynamic.header, driftedDynamic.bundleBuffer)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+    expect(() => decodeReplayContainer(driftedDynamic.container)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    const offByOneSample = buildRawReplay(15, 15 / EPISODE_BUNDLE_SAMPLE_HZ, 'dynamic');
+    expect(() => encodeReplayContainer(offByOneSample.header, offByOneSample.bundleBuffer)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+    expect(() => decodeReplayContainer(offByOneSample.container)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    const driftedSteady = buildRawReplay(1, 0.01, 'steady_trim');
+    expect(() => encodeReplayContainer(driftedSteady.header, driftedSteady.bundleBuffer)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+    expect(() => decodeReplayContainer(driftedSteady.container)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    const buildHeaderOnlyContainer = (mutatedHeader: Record<string, unknown>): ArrayBuffer => {
+      const hdrBytes = new TextEncoder().encode(JSON.stringify(mutatedHeader));
+      const payloadOffset = Math.ceil((16 + hdrBytes.byteLength) / 8) * 8;
+      const container = new ArrayBuffer(payloadOffset + validSteady.bundleBuffer.byteLength);
+      const u8 = new Uint8Array(container);
+      u8.set(FS01_REPLAY_MAGIC_BYTES, 0);
+      const dv = new DataView(container, 0, 16);
+      dv.setUint32(8, hdrBytes.byteLength, true);
+      dv.setUint32(12, payloadOffset, true);
+      u8.set(hdrBytes, 16);
+      u8.set(new Uint8Array(validSteady.bundleBuffer), payloadOffset);
+      return container;
+    };
+
+    const zeroSampleContainer = buildHeaderOnlyContainer({
+      ...validSteady.header,
+      sampleCount: 0,
+      totalDurationS: 0,
+    });
+    expect(() => decodeReplayContainer(zeroSampleContainer)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+    expect(() => readReplayHeaderMeta(new Uint8Array(zeroSampleContainer))).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    const negativeDurationContainer = buildHeaderOnlyContainer({
+      ...validSteady.header,
+      sampleCount: 1,
+      totalDurationS: -1e-12,
+    });
+    expect(() => decodeReplayContainer(negativeDurationContainer)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
     );
   });
 });

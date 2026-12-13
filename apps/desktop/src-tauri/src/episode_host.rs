@@ -235,6 +235,28 @@ impl<K: Eq + Hash + Clone, S: Default> HostTaskRegistry<K, S> {
             .len()
     }
 
+    pub fn with_state<R>(&self, f: impl FnOnce(&S) -> R) -> R {
+        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        f(&guard.state)
+    }
+
+    pub fn with_state_mut<R>(&self, f: impl FnOnce(&mut S) -> R) -> R {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        f(&mut guard.state)
+    }
+
+    pub fn with_state_mut_for_generation<R>(
+        &self,
+        expected_generation: u64,
+        f: impl FnOnce(&mut S) -> R,
+    ) -> Option<R> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.generation != expected_generation {
+            return None;
+        }
+        Some(f(&mut guard.state))
+    }
+
     fn finish_task_for_generation(&self, generation: u64, key: &K, token: &Arc<AtomicBool>) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.generation != generation {
@@ -247,6 +269,18 @@ impl<K: Eq + Hash + Clone, S: Default> HostTaskRegistry<K, S> {
         {
             guard.active.remove(key);
         }
+    }
+}
+
+struct ReplayTargets(Vec<Arc<AtomicBool>>);
+
+impl ReplayTargets {
+    fn commit(self) -> usize {
+        let count = self.0.len();
+        for flag in self.0 {
+            flag.store(true, Ordering::Release);
+        }
+        count
     }
 }
 
@@ -348,25 +382,24 @@ impl EpisodeHostState {
         self.registry.generation()
     }
 
-    pub fn preempt_for_replay(&self, _episode_epoch: u64) -> usize {
-        self.preempt_for_replay_for_session(None)
-    }
-
-    pub fn preempt_for_replay_for_session(&self, session_token: Option<&str>) -> usize {
+    fn snapshot_replay_targets(&self, session_token: Option<&str>) -> ReplayTargets {
         let mut guard = self
             .registry
             .inner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         if !guard.sync_session_token(session_token) {
-            return 0;
+            return ReplayTargets(Vec::new());
         }
-        let mut count = 0;
-        for flag in guard.active.values() {
-            flag.store(true, Ordering::Release);
-            count += 1;
-        }
-        count
+        ReplayTargets(guard.active.values().cloned().collect())
+    }
+
+    pub fn preempt_for_replay(&self, _episode_epoch: u64) -> usize {
+        self.preempt_for_replay_for_session(None)
+    }
+
+    pub fn preempt_for_replay_for_session(&self, session_token: Option<&str>) -> usize {
+        self.snapshot_replay_targets(session_token).commit()
     }
 
     pub fn finish_epoch(&self, episode_epoch: u64, token: &Arc<AtomicBool>) {
@@ -573,12 +606,10 @@ pub fn decode_episode_replay_v6_raw_bytes_with_session(
     session_token: Option<&str>,
 ) -> Result<Vec<u8>, DesktopError> {
     validate_replay_decode_args(bytes.len(), episode_epoch)?;
-    state.preempt_for_replay_for_session(session_token);
-    Ok(decode_replay_v6_to_episode_bundle_with_label(
-        bytes,
-        episode_epoch,
-        None,
-    )?)
+    let targets = state.snapshot_replay_targets(session_token);
+    let decoded = decode_replay_v6_to_episode_bundle_with_label(bytes, episode_epoch, None)?;
+    targets.commit();
+    Ok(decoded)
 }
 
 #[tauri::command]
@@ -614,12 +645,13 @@ pub async fn fs01_decode_episode_replay(
             ));
         }
     };
-    state.preempt_for_replay_for_session(session_token.as_deref());
+    let targets = state.snapshot_replay_targets(session_token.as_deref());
     let bundle_bytes = tauri::async_runtime::spawn_blocking(move || {
         decode_episode_replay_v6_raw_bytes_with_label(&payload, episode_epoch, file_name.as_deref())
     })
     .await
     .map_err(|e| DesktopError::internal(format!("replay decoder panicked: {e}")))??;
+    targets.commit();
     Ok(Response::new(InvokeResponseBody::Raw(bundle_bytes)))
 }
 
@@ -1362,5 +1394,131 @@ mod tests {
         });
         let err = run_self_tests_json(&bad.to_string()).expect_err("reject unknown field");
         assert_eq!(err.code, "E_BAD_CONFIG");
+    }
+
+    #[test]
+    fn corrupt_replay_decode_does_not_cancel_active_solve() {
+        let state = Arc::new(EpisodeHostState::default());
+        let first_chunk_reached = Arc::new(Barrier::new(2));
+        let resume_solve = Arc::new(Barrier::new(2));
+        let first_chunk_signalled = Arc::new(AtomicBool::new(false));
+        let state_bg = Arc::clone(&state);
+        let barrier_reached = Arc::clone(&first_chunk_reached);
+        let barrier_resume = Arc::clone(&resume_solve);
+        let signalled_bg = Arc::clone(&first_chunk_signalled);
+
+        let solve_handle = std::thread::spawn(move || {
+            let req = long_four_track_request_json(300, 0.8);
+            solve_episode_bundle_raw_bytes_with_session_and_hook(
+                &req,
+                &state_bg,
+                Some("page-corrupt-test"),
+                |_, _| {
+                    if !signalled_bg.swap(true, Ordering::AcqRel) {
+                        barrier_reached.wait();
+                        barrier_resume.wait();
+                    }
+                },
+            )
+        });
+
+        first_chunk_reached.wait();
+        assert_eq!(state.active_count(), 1);
+
+        let err_truncated = decode_episode_replay_v6_raw_bytes_with_session(
+            b"FS01RPL6-corrupt-truncated",
+            301,
+            &state,
+            Some("page-corrupt-test"),
+        )
+        .expect_err("corrupt replay payload must fail decode");
+        assert_eq!(err_truncated.code, "E_REPLAY_INCOMPATIBLE");
+
+        let err_legacy = decode_episode_replay_v6_raw_bytes_with_session(
+            b"FS01RPL5-legacy-header",
+            302,
+            &state,
+            Some("page-corrupt-test"),
+        )
+        .expect_err("legacy replay payload must fail decode");
+        assert_eq!(err_legacy.code, "E_REPLAY_INCOMPATIBLE");
+
+        resume_solve.wait();
+        let solve_bytes = solve_handle
+            .join()
+            .expect("solve thread joins cleanly")
+            .expect("active solve returns Ok")
+            .expect("corrupt replay decode must not cancel active solve");
+        assert_eq!(&solve_bytes[0..4], &EPISODE_BUNDLE_MAGIC);
+        assert_eq!(state.active_count(), 0);
+    }
+
+    #[test]
+    fn valid_replay_decode_cancels_only_pre_snapshot_tasks_not_concurrent_new_task() {
+        let export_req = r#"{"input":{},"stepHz":500,"seed":0,"format":"fs01replay","compression":"none"}"#;
+        let replay_bytes = export_episode_replay_v6_raw_bytes(export_req).expect("export");
+        let state = EpisodeHostState::default();
+
+        let guard_pre = state
+            .begin_epoch_guarded(10, Some("page-1"))
+            .expect("pre-snapshot task starts");
+        let targets_pre = state.snapshot_replay_targets(Some("page-1"));
+        assert!(
+            !guard_pre.is_cancelled(),
+            "snapshot must not cancel active tasks before decode commits"
+        );
+        let decoded = decode_episode_replay_v6_raw_bytes(&replay_bytes, 11)
+            .expect("valid replay decode succeeds");
+        assert_eq!(&decoded[0..4], &EPISODE_BUNDLE_MAGIC);
+        assert!(!guard_pre.is_cancelled());
+        assert_eq!(targets_pre.commit(), 1);
+        assert!(guard_pre.is_cancelled());
+        drop(guard_pre);
+
+        let guard_before = state
+            .begin_epoch_guarded(20, Some("page-1"))
+            .expect("task active before snapshot");
+        let targets_during = state.snapshot_replay_targets(Some("page-1"));
+        assert!(!guard_before.is_cancelled());
+
+        let guard_concurrent = state
+            .begin_epoch_guarded(21, Some("page-1"))
+            .expect("concurrent task started during decode");
+        assert!(!guard_concurrent.is_cancelled());
+
+        let decoded_concurrent = decode_episode_replay_v6_raw_bytes(&replay_bytes, 22)
+            .expect("valid replay decode with concurrent task");
+        assert_eq!(&decoded_concurrent[0..4], &EPISODE_BUNDLE_MAGIC);
+        assert_eq!(targets_during.commit(), 1);
+        assert!(guard_before.is_cancelled());
+        assert!(
+            !guard_concurrent.is_cancelled(),
+            "task started after snapshot must not be cancelled on commit"
+        );
+        drop(guard_before);
+        drop(guard_concurrent);
+
+        let targets_empty = state.snapshot_replay_targets(Some("page-1"));
+        let guard_after_empty = state
+            .begin_epoch_guarded(30, Some("page-1"))
+            .expect("task started during decode after empty snapshot");
+        assert_eq!(targets_empty.commit(), 0);
+        assert!(!guard_after_empty.is_cancelled());
+        drop(guard_after_empty);
+
+        let guard_page2 = state
+            .begin_epoch_guarded(1, Some("page-2"))
+            .expect("new page session task starts");
+        let retired_decoded = decode_episode_replay_v6_raw_bytes_with_session(
+            &replay_bytes,
+            2,
+            &state,
+            Some("page-1"),
+        )
+        .expect("retired session decode succeeds without preempting active session");
+        assert_eq!(&retired_decoded[0..4], &EPISODE_BUNDLE_MAGIC);
+        assert!(!guard_page2.is_cancelled());
+        drop(guard_page2);
+        assert_eq!(state.active_count(), 0);
     }
 }
