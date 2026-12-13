@@ -32,6 +32,7 @@ import {
 import {
   clampToProductEnvelope,
   cloneExcitationFunctions,
+  clonePiecewiseCurve,
   cloneVehicleSpec,
   lockSuspensionGeometryToF12026,
   matchAlignedExcitationPresetId,
@@ -39,7 +40,6 @@ import {
 } from '../machines/envelope';
 import { STORAGE_KEYS, STORAGE_SCHEMA_VERSION } from '../persistence/defaults';
 import { resolveBrowserStorage, type StorageLike } from '../persistence/storage';
-import { clonePiecewiseCurve } from './premapper-preview';
 
 export const PRESET_LIBRARY_SCHEMA_VERSION = STORAGE_SCHEMA_VERSION;
 

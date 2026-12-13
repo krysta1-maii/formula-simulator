@@ -126,6 +126,8 @@ export interface ManeuverSummaryV1 {
   yawDelayMs: number;
   steadyUndersteerDeg: number;
   departure?: DepartureDiagnosisV1 | null;
+  peakSteerCorrectionDeg?: number;
+  peakLateralDriftM?: number;
 }
 
 export type NumericSetupPath = `setup.${Exclude<keyof SetupV1, 'tireCompound'>}`;

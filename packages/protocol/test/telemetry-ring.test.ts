@@ -16,15 +16,18 @@ import { FS01_REPLAY_MAGIC_BYTES, GZIP_MAGIC_BYTES } from '../src/messages';
 import { encodeTelemetrySampleFlags } from '../src/telemetry-ring';
 
 describe('100 Hz telemetry v6 sample layout and flag codecs', () => {
-  it('freezes the 84-word (672 B) v6 record geometry without gaps', () => {
-    expect(TELEMETRY_SAMPLE_WORD_COUNT).toBe(84);
-    expect(TELEMETRY_SAMPLE_BYTE_LENGTH).toBe(672);
+  it('freezes the 87-word (696 B) v6 record geometry without gaps', () => {
+    expect(TELEMETRY_SAMPLE_WORD_COUNT).toBe(87);
+    expect(TELEMETRY_SAMPLE_BYTE_LENGTH).toBe(696);
     expect(TELEMETRY_RING_CAPACITY).toBe(6000);
     expect(TELEMETRY_SAMPLE_OFFSETS.sample_seq).toBe(0);
     expect(TELEMETRY_SAMPLE_OFFSETS.t).toBe(1);
     expect(TELEMETRY_SAMPLE_OFFSETS.tire_usage).toBe(68);
+    expect(TELEMETRY_SAMPLE_OFFSETS.driver_steer_correction_deg).toBe(84);
+    expect(TELEMETRY_SAMPLE_OFFSETS.driver_pedal_correction).toBe(85);
+    expect(TELEMETRY_SAMPLE_OFFSETS.driver_passive_lateral_drift_m).toBe(86);
     const last = TELEMETRY_SAMPLE_LAYOUT.entries.at(-1)!;
-    expect(last.byteEnd).toBe(671);
+    expect(last.byteEnd).toBe(695);
   });
 
   it('encodes and decodes telemetry sample flags, lock wheel, and departure codes', () => {

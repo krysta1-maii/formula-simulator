@@ -30,6 +30,8 @@ export type SummaryDeltaMetric =
   | 'peakLatG'
   | 'yawDelayMs'
   | 'steadyUndersteerDeg'
+  | 'peakSteerCorrectionDeg'
+  | 'peakLateralDriftM'
   | 'durationSec'
   | 'settlingTimeS';
 
@@ -44,6 +46,7 @@ const LOWER_IS_BETTER_METRICS: ReadonlySet<SummaryDeltaMetric> = new Set([
   'maxBumpN',
   'brakingDistM',
   'yawDelayMs',
+  'peakLateralDriftM',
   'settlingTimeS',
 ]);
 
@@ -58,12 +61,26 @@ const HIGHER_IS_BETTER_METRICS: ReadonlySet<SummaryDeltaMetric> = new Set([
   'maxSpeedKph',
 ]);
 
+export function formatOptionalMetric(
+  value: number | null | undefined,
+  decimals = 1,
+  unit = '',
+): string {
+  if (value === null || value === undefined || !Number.isFinite(value)) {
+    return '—';
+  }
+  const formatted = value.toFixed(decimals);
+  return unit ? `${formatted} ${unit}` : formatted;
+}
+
 export function isSummaryDeltaBetter(
   metric: SummaryDeltaMetric,
-  delta: number,
+  delta: number | null | undefined,
   epsilon = 1e-3,
 ): boolean | null {
-  if (!Number.isFinite(delta) || Math.abs(delta) < epsilon) return null;
+  if (delta === null || delta === undefined || !Number.isFinite(delta) || Math.abs(delta) < epsilon) {
+    return null;
+  }
   if (LOWER_IS_BETTER_METRICS.has(metric)) return delta < 0;
   if (HIGHER_IS_BETTER_METRICS.has(metric)) return delta > 0;
   return null;

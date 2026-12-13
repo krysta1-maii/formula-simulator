@@ -5,8 +5,9 @@ use fs01_physics::{
     },
     curve::{
         CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1, ExcitationDomain,
-        ExcitationFunctionsV1, PiecewiseCurveV1,
+        ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
     },
+    driver::{DriverRegulator, DriverRegulatorMode, DriverRegulatorParams},
     dynamics::{
         euler_from_quat, quat_from_euler, rotate_inverse, Evaluation, Sim, StepOverride, SIM_DT,
     },
@@ -935,6 +936,164 @@ fn check_markov_zero_excitation_dwell(
         1e-12,
         format!(
             "speed={speed_kph}kph lat_g={target_lat_g}G max_drift={max_drift:.3e} bit_identical={bit_identical} dy={dy_max:.3e} dpitch={dpitch_max:.3e} droll={droll_max:.3e} dvx={dvx_max:.3e} dvz={dvz_max:.3e} dspeed={dspeed_max:.3e} dyaw={dyaw_rate_max:.3e} dwheel={dwheel_max:.3e}"
+        ),
+    )
+}
+
+fn check_driver_f1_zero_error_dwell(
+    id: &str,
+    speed_kph: f64,
+    target_lat_g: f64,
+) -> L2CheckResult {
+    let mut input = PhysicsInputV1::default();
+    input.boundary.speed_kph = speed_kph;
+    input.boundary.target_lat_g = target_lat_g;
+    input.boundary.slope_deg = 0.0;
+    input.boundary.bank_deg = 0.0;
+    input.boundary.speed_hold = true;
+
+    let trim = compute_trim(&TrimInput::new(&input));
+    if !trim.feasible || trim.equilibrium.is_none() {
+        return make_check(
+            id,
+            "asymptotic",
+            false,
+            f64::INFINITY,
+            "F1Benchmark 1000-step 500 Hz zero-error max drift < 1e-12 and correction < 1e-12",
+            1e-12,
+            format!("trim infeasible at speed={speed_kph}kph lat_g={target_lat_g}G"),
+        );
+    }
+
+    let mut sim = Sim::new(input);
+    sim.apply_trim(&trim);
+    let mut reg = DriverRegulator::from_sim(&sim, DriverRegulatorMode::F1Benchmark);
+    let mut eval = Evaluation::default();
+    sim.capture_committed_into(&mut eval);
+
+    let y0 = sim.reference_point().y;
+    let euler0 = euler_from_quat(sim.state.quaternion);
+    let v_head0 = rotate_inverse(quat_from_euler(euler0.x, 0.0, 0.0), sim.state.velocity);
+    let speed0 = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z);
+    let yaw_rate0 = eval.omega_road.y;
+
+    let mut finite = sim.flags.finite;
+    let mut max_drift = 0.0_f64;
+    let mut max_corr = 0.0_f64;
+    let mut max_lat_drift = 0.0_f64;
+
+    for _ in 0..1000 {
+        let out = reg.step(&mut sim, SIM_DT, &mut eval);
+        finite &= sim.flags.finite;
+        let euler = euler_from_quat(sim.state.quaternion);
+        let v_head = rotate_inverse(quat_from_euler(euler.x, 0.0, 0.0), sim.state.velocity);
+        let speed = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z);
+
+        max_drift = max_err(max_drift, (sim.reference_point().y - y0).abs());
+        max_drift = max_err(max_drift, (euler.y - euler0.y).abs());
+        max_drift = max_err(max_drift, (euler.z - euler0.z).abs());
+        max_drift = max_err(max_drift, (v_head.x - v_head0.x).abs());
+        max_drift = max_err(max_drift, (v_head.z - v_head0.z).abs());
+        max_drift = max_err(max_drift, (speed - speed0).abs());
+        max_drift = max_err(max_drift, (eval.omega_road.y - yaw_rate0).abs());
+        max_corr = max_err(max_corr, out.steer_correction_deg.abs());
+        max_corr = max_err(max_corr, out.pedal_correction.abs());
+        max_lat_drift = max_err(max_lat_drift, out.passive_lateral_drift_m.abs());
+    }
+
+    let metric = max_err(max_drift, max_err(max_corr, max_lat_drift));
+    let passed = finite && metric < 1e-12;
+    make_check(
+        id,
+        "asymptotic",
+        passed,
+        metric,
+        "F1Benchmark 1000-step 500 Hz zero-error max drift < 1e-12 and correction < 1e-12",
+        1e-12,
+        format!(
+            "speed={speed_kph}kph lat_g={target_lat_g}G state_drift={max_drift:.3e} corr={max_corr:.3e} lat_drift={max_lat_drift:.3e}"
+        ),
+    )
+}
+
+fn check_driver_reaction_lag_monotonicity() -> L2CheckResult {
+    let bump = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 8.0, y: 0.0 },
+            CurveKeyframeV1 { x: 11.0, y: 0.0 },
+        ],
+        segments: vec![CurveSegmentV1 {
+            kind: CurveSegmentKind::Bump,
+            amplitude: Some(28.0),
+            cycles: None,
+            freq_start: None,
+            freq_end: None,
+        }],
+        clamp_outside: Some(false),
+    };
+    let mut input = PhysicsInputV1::default();
+    input.boundary.speed_kph = 200.0;
+    input.boundary.target_lat_g = 2.4;
+    input.boundary.speed_hold = true;
+    input.setup.aero_balance = 54.0;
+    input.setup.arb_rate_r *= 2.0;
+    input.setup.damper_rate_r *= 0.60;
+    input.excitation = Some(ExcitationFunctionsV1 {
+        domain: ExcitationDomain::DistanceX,
+        span: 25.0,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::Left),
+            corners: [Some(bump.clone()), None, Some(bump), None],
+        }),
+        grip: None,
+        aero: None,
+        driver: None,
+    });
+
+    let run = |lag_s: f64| -> (bool, f64, f64) {
+        let mut params = DriverRegulatorParams::f1_benchmark();
+        params.actuator_lag_s = lag_s;
+        let mut sim = Sim::new(input.clone());
+        let r_star = sim
+            .equilibrium
+            .map_or(0.0, |e| e.curvature_inv_m * e.speed_ms);
+        let mut reg = DriverRegulator::from_sim(&sim, DriverRegulatorMode::Custom(params));
+        let mut eval = Evaluation::default();
+        let mut peak_drift = 0.0_f64;
+        let mut yaw_energy = 0.0_f64;
+        for _ in 0..1200 {
+            let out = reg.step(&mut sim, SIM_DT, &mut eval);
+            if !sim.flags.finite {
+                return (false, f64::INFINITY, f64::INFINITY);
+            }
+            peak_drift = max_err(peak_drift, out.passive_lateral_drift_m.abs());
+            let yr_err = eval.omega_road.y - r_star;
+            yaw_energy += yr_err * yr_err * SIM_DT;
+        }
+        (true, peak_drift, yaw_energy)
+    };
+
+    let (ok_fast, drift_fast, energy_fast) = run(0.025);
+    let (ok_slow, drift_slow, energy_slow) = run(0.120);
+    let ratio = if ok_fast && energy_fast > 1e-12 {
+        if ok_slow {
+            energy_slow / energy_fast
+        } else {
+            10.0
+        }
+    } else {
+        0.0
+    };
+    let passed = ok_fast && (!ok_slow || (drift_slow > drift_fast && energy_slow > energy_fast * 1.15));
+    make_check(
+        "causal_driver_reaction_lag_monotonicity_25ms_vs_120ms",
+        "causal",
+        passed,
+        ratio,
+        "increasing driver actuator_lag_s from 25 ms to 120 ms increases yaw oscillation or lateral drift (ratio > 1.05)",
+        1.05,
+        format!(
+            "25ms(ok={ok_fast}, drift={drift_fast:.4}m, yaw_energy={energy_fast:.5}) vs 120ms(ok={ok_slow}, drift={drift_slow:.4}m, yaw_energy={energy_slow:.5})"
         ),
     )
 }
@@ -2289,8 +2448,18 @@ pub fn verify() -> L2ConsistencyReport {
         200.0,
         1.8,
     ));
+    asymptotic.push(check_driver_f1_zero_error_dwell(
+        "driver_f1_zero_error_dwell_straight_200kph",
+        200.0,
+        0.0,
+    ));
+    asymptotic.push(check_driver_f1_zero_error_dwell(
+        "driver_f1_zero_error_dwell_corner_200kph_1_8g",
+        200.0,
+        1.8,
+    ));
 
-    let mut causal = Vec::with_capacity(26);
+    let mut causal = Vec::with_capacity(27);
     causal.extend(check_rc_height_trio());
     causal.extend(check_front_antidive_pair());
     causal.extend(check_rear_antisquat_pair());
@@ -2304,6 +2473,7 @@ pub fn verify() -> L2ConsistencyReport {
     causal.extend(check_aero_level_and_cop());
     causal.extend(check_spring_stiffness_and_cg_height());
     causal.extend(check_friction_spragging_rejection_pair());
+    causal.push(check_driver_reaction_lag_monotonicity());
 
     let asymptotic_passed = asymptotic.iter().filter(|c| c.passed).count();
     let causal_passed = causal.iter().filter(|c| c.passed).count();

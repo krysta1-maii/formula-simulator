@@ -754,7 +754,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
           staticFeatures: null,
           summary: null,
           framesF64: new Float64Array(174),
-          telemetryF64: new Float64Array(84),
+          telemetryF64: new Float64Array(87),
         },
       ],
     });

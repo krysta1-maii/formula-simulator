@@ -17,8 +17,15 @@ use crate::{
     suspension::kinematics_sweep,
 };
 
-pub const TELEMETRY_SAMPLE_SCALAR_COUNT: usize = 84;
+pub const TELEMETRY_SAMPLE_SCALAR_COUNT: usize = 87;
 pub const TELEMETRY_SAMPLE_BYTE_LENGTH: usize = TELEMETRY_SAMPLE_SCALAR_COUNT * 8;
+
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct DriverTelemetrySample {
+    pub steer_correction_deg: f64,
+    pub pedal_correction: f64,
+    pub passive_lateral_drift_m: f64,
+}
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 #[repr(u8)]
@@ -127,6 +134,8 @@ pub struct ManeuverSummary {
     pub first_lockup: Option<FirstLockup>,
     pub yaw_delay_ms: f64,
     pub steady_understeer_deg: f64,
+    pub peak_steer_correction_deg: f64,
+    pub peak_lateral_drift_m: f64,
     pub departure: DepartureDiagnosis,
 }
 
@@ -268,6 +277,25 @@ fn classify_instant_departure(input: InstantDepartureInput) -> DepartureKind {
 pub fn write_telemetry_sample_into(
     sim: &Sim,
     evaluation: &Evaluation,
+    sample_seq: u64,
+    segment: u32,
+    out: &mut [f64; TELEMETRY_SAMPLE_SCALAR_COUNT],
+) {
+    write_telemetry_sample_with_driver_into(
+        sim,
+        evaluation,
+        DriverTelemetrySample::default(),
+        sample_seq,
+        segment,
+        out,
+    );
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+pub fn write_telemetry_sample_with_driver_into(
+    sim: &Sim,
+    evaluation: &Evaluation,
+    driver: DriverTelemetrySample,
     sample_seq: u64,
     segment: u32,
     out: &mut [f64; TELEMETRY_SAMPLE_SCALAR_COUNT],
@@ -438,6 +466,9 @@ pub fn write_telemetry_sample_into(
     out[55] = scalar::js_max(0.0, evaluation.aero.drag_n);
     out[82] = sideslip_deg;
     out[83] = evaluation.aero.aero_balance_pct;
+    out[84] = fin0(driver.steer_correction_deg);
+    out[85] = scalar::clamp(fin0(driver.pedal_correction), -1.0, 1.0);
+    out[86] = fin0(driver.passive_lateral_drift_m);
 }
 
 #[inline]
@@ -658,16 +689,20 @@ pub fn active_brake_state(sim: &Sim, evaluation: &Evaluation) -> (bool, bool) {
         0.0
     };
     let brake_cmd_raw = sim
-        .program
-        .as_ref()
-        .and_then(|rt| {
-            let ps = rt.evaluate(sim.time, sim.reference.dims.l);
-            if ps.active { ps.brake } else { None }
-        })
+        .step_override
+        .and_then(|ov| ov.actuator.map(|a| a.brake))
         .unwrap_or_else(|| {
-            sim.step_override
-                .and_then(|ov| ov.brake)
-                .unwrap_or(sim.driver_input.brake)
+            sim.program
+                .as_ref()
+                .and_then(|rt| {
+                    let ps = rt.evaluate(sim.time, sim.reference.dims.l);
+                    if ps.active { ps.brake } else { None }
+                })
+                .unwrap_or_else(|| {
+                    sim.step_override
+                        .and_then(|ov| ov.brake)
+                        .unwrap_or(sim.driver_input.brake)
+                })
         });
     let brake_cmd = if brake_cmd_raw.is_finite() {
         brake_cmd_raw
@@ -773,6 +808,8 @@ pub fn compute_maneuver_summary_with_brake_states(
     let mut steer_start_t: Option<f64> = None;
     let mut understeer_sum = 0.0_f64;
     let mut understeer_count = 0_usize;
+    let mut peak_steer_correction_deg = 0.0_f64;
+    let mut peak_lateral_drift_m = 0.0_f64;
     let mut prev_x = first[10];
     let mut prev_z = first[11];
 
@@ -849,6 +886,9 @@ pub fn compute_maneuver_summary_with_brake_states(
             understeer_sum += s[52];
             understeer_count += 1;
         }
+        peak_steer_correction_deg =
+            scalar::js_max(peak_steer_correction_deg, fin0(s[84]).abs());
+        peak_lateral_drift_m = scalar::js_max(peak_lateral_drift_m, fin0(s[86]).abs());
     }
 
     let count = n as f64;
@@ -1006,6 +1046,8 @@ pub fn compute_maneuver_summary_with_brake_states(
         first_lockup,
         yaw_delay_ms,
         steady_understeer_deg,
+        peak_steer_correction_deg,
+        peak_lateral_drift_m,
         departure,
     })
 }
@@ -1069,8 +1111,13 @@ pub fn write_maneuver_summary_json(w: &mut JsonWriter, summary: Option<&Maneuver
         }
     }
     w.fields_f64(
-        "yawDelayMs,steadyUndersteerDeg",
-        &[s.yaw_delay_ms, s.steady_understeer_deg],
+        "yawDelayMs,steadyUndersteerDeg,peakSteerCorrectionDeg,peakLateralDriftM",
+        &[
+            s.yaw_delay_ms,
+            s.steady_understeer_deg,
+            s.peak_steer_correction_deg,
+            s.peak_lateral_drift_m,
+        ],
     );
     w.key("departure");
     write_departure_diagnosis_json(w, &s.departure);

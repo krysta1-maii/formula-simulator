@@ -108,7 +108,7 @@ function makeDynamicEpisodeBundle(request: EpisodeSolveRequest, durationS = 2.0)
     sampleHz,
     stepHz: request.stepHz,
     frameStride: 174,
-    telemetryStride: 84,
+    telemetryStride: 87,
     buffer: new ArrayBuffer(0),
     byteOffset: 0,
     byteLength: 0,

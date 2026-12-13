@@ -7,8 +7,10 @@ import {
   deltaClass,
   fmtCompact,
   fmtSigned,
+  formatOptionalMetric,
   formatSigned,
   formatSignedLoad,
+  isSummaryDeltaBetter,
 } from '../src/ui/components/format';
 import {
   FOCUSABLE_SELECTOR,
@@ -109,6 +111,13 @@ describe('W1-1 unified number formatting (format.ts)', () => {
     expect(deltaClass('durationSec', 5)).toBe('osc-kpi-delta');
     expect(deltaClass('settlingTimeS', -0.25)).toBe('osc-kpi-delta is-better');
     expect(deltaClass('settlingTimeS', 0.25)).toBe('osc-kpi-delta is-worse');
+    expect(deltaClass('brakingDistM', null)).toBe('osc-kpi-delta');
+    expect(isSummaryDeltaBetter('brakingDistM', null)).toBeNull();
+    expect(deltaClass('peakLateralDriftM', -0.4)).toBe('osc-kpi-delta is-better');
+    expect(deltaClass('peakLateralDriftM', 0.4)).toBe('osc-kpi-delta is-worse');
+    expect(formatOptionalMetric(null, 1, 'm')).toBe('—');
+    expect(formatOptionalMetric(undefined, 1, 'm')).toBe('—');
+    expect(formatOptionalMetric(42.36, 1, 'm')).toBe('42.4 m');
   });
 });
 

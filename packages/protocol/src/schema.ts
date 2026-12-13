@@ -9,6 +9,7 @@ export type QualityPreset = 'ultra' | 'balanced' | 'performance';
 export type ContactBranch = 'HOLD' | 'SLIP' | 'TIRE_DYNAMIC';
 export type TireStatus = 'GRIP' | 'LIFT' | 'LOCK' | 'SPIN' | 'SLIDE';
 export type MotionClassification = 'static' | 'cruise' | 'corner';
+export type DriverRegulatorModeV1 = 'open_loop_hold' | 'f1_benchmark' | 'custom';
 
 export const TIRE_COMPOUNDS = Object.freeze([
   'C1',
@@ -44,6 +45,25 @@ export const MOTION_CLASSIFICATIONS = Object.freeze([
   'cruise',
   'corner',
 ] as const satisfies readonly MotionClassification[]);
+
+export const DRIVER_REGULATOR_MODES = Object.freeze([
+  'open_loop_hold',
+  'f1_benchmark',
+  'custom',
+] as const satisfies readonly DriverRegulatorModeV1[]);
+
+export interface DriverRegulatorParamsV1 {
+  readonly previewTimeS: number;
+  readonly yawDampingRatio: number;
+  readonly actuatorLagS: number;
+  readonly maxSteerRateDegS: number;
+  readonly speedTimeConstantS: number;
+}
+
+export interface DriverSpecV1 {
+  readonly mode: DriverRegulatorModeV1;
+  readonly params: DriverRegulatorParamsV1;
+}
 
 export interface InboardCartridgeSpecV1 {
   boxX: number;
@@ -238,6 +258,7 @@ export interface PhysicsInputV1 {
   setup: SetupV1;
   boundary: BoundaryConditionV1;
   excitation: ExcitationFunctionsV1 | null;
+  driver?: DriverSpecV1;
 }
 
 export const INBOARD_CARTRIDGE_SPEC_V1_FIELDS = [
@@ -314,11 +335,25 @@ export const BOUNDARY_CONDITION_V1_FIELDS = [
   'speedHold',
 ] as const;
 
+export const DRIVER_REGULATOR_PARAMS_V1_FIELDS = [
+  'previewTimeS',
+  'yawDampingRatio',
+  'actuatorLagS',
+  'maxSteerRateDegS',
+  'speedTimeConstantS',
+] as const;
+
+export const DRIVER_SPEC_V1_FIELDS = [
+  'mode',
+  'params',
+] as const;
+
 export const PHYSICS_INPUT_V1_FIELDS = [
   'vehicle',
   'setup',
   'boundary',
   'excitation',
+  'driver',
 ] as const;
 
 export function cloneAxleMechanismSpec(spec: Readonly<AxleMechanismSpecV1>): AxleMechanismSpecV1 {
@@ -395,6 +430,27 @@ export const DEFAULT_BOUNDARY_CONDITION_V1: Readonly<BoundaryConditionV1> = Obje
   speedHold: false,
 });
 
+export const DRIVER_REGULATOR_PARAM_RANGES = Object.freeze({
+  previewTimeS: Object.freeze([0.05, 1.50] as const),
+  yawDampingRatio: Object.freeze([0.20, 2.50] as const),
+  actuatorLagS: Object.freeze([0.005, 0.300] as const),
+  maxSteerRateDegS: Object.freeze([120, 1800] as const),
+  speedTimeConstantS: Object.freeze([0.15, 4.00] as const),
+});
+
+export const DEFAULT_F1_BENCHMARK_DRIVER_PARAMS: Readonly<DriverRegulatorParamsV1> = Object.freeze({
+  previewTimeS: 0.25,
+  yawDampingRatio: 0.85,
+  actuatorLagS: 0.025,
+  maxSteerRateDegS: 800,
+  speedTimeConstantS: 0.60,
+});
+
+export const DEFAULT_DRIVER_SPEC_V1: Readonly<DriverSpecV1> = Object.freeze({
+  mode: 'open_loop_hold',
+  params: DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
+});
+
 export function createDefaultVehicleSpecV1(): VehicleSpecV1 {
   return {
     dryMass: DEFAULT_VEHICLE_SPEC_V1.dryMass,
@@ -419,12 +475,20 @@ export function createDefaultBoundaryConditionV1(): BoundaryConditionV1 {
   return { ...DEFAULT_BOUNDARY_CONDITION_V1 };
 }
 
+export function createDefaultDriverSpecV1(): DriverSpecV1 {
+  return {
+    mode: DEFAULT_DRIVER_SPEC_V1.mode,
+    params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS },
+  };
+}
+
 export function createDefaultPhysicsInputV1(): PhysicsInputV1 {
   return {
     vehicle: createDefaultVehicleSpecV1(),
     setup: createDefaultSetupV1(),
     boundary: createDefaultBoundaryConditionV1(),
     excitation: null,
+    driver: createDefaultDriverSpecV1(),
   };
 }
 

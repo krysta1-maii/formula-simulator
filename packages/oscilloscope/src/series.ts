@@ -49,7 +49,8 @@ export type OscilloscopeChannelGroupId =
   | 'grip'
   | 'handling'
   | 'aero_balance'
-  | 'tire_forces';
+  | 'tire_forces'
+  | 'driver';
 
 export const LEGACY_CHANNEL_GROUP_IDS: readonly OscilloscopeChannelGroupId[] = Object.freeze([
   'loads',
@@ -80,6 +81,7 @@ export const OSCILLOSCOPE_CHANNEL_GROUP_IDS: readonly OscilloscopeChannelGroupId
   'handling',
   'aero_balance',
   'tire_forces',
+  'driver',
 ] as const);
 
 export const DEFAULT_WORKSTATION_LANE_GROUPS: readonly OscilloscopeChannelGroupId[] = Object.freeze([
@@ -171,6 +173,9 @@ export interface TelemetrySampleView {
   gripScale: [number, number, number, number];
   sideslipDeg: number;
   aeroBalanceDynPct: number;
+  driverSteerCorrectionDeg: number;
+  driverPedalCorrection: number;
+  driverPassiveLateralDriftM: number;
 }
 
 export interface ChannelTraceReadout {
@@ -700,6 +705,43 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
         makeTrace({ key: 'fmaxRR', label: 'Fmax-RR', color: '#f2d9a8', wordOffset: O.tire_fmax + 3, unit: 'N', isForce: true }),
       ]),
     }),
+    driver: Object.freeze({
+      id: 'driver',
+      label: '试车手闭环调节',
+      unit: '° / - / m',
+      category: 'chassis',
+      forceUnits: false,
+      zeroLine: 0,
+      minSpan: 5,
+      minSpanKg: 5,
+      requiresV6: true,
+      traces: Object.freeze([
+        makeTrace({
+          key: 'driverSteerCorrectionDeg',
+          label: 'Δδ °',
+          color: '#45d9c8',
+          wordOffset: O.driver_steer_correction_deg,
+          unit: '°',
+          requiresV6: true,
+        }),
+        makeTrace({
+          key: 'driverPedalCorrection',
+          label: 'ΔPedal',
+          color: '#ffb042',
+          wordOffset: O.driver_pedal_correction,
+          unit: '-',
+          requiresV6: true,
+        }),
+        makeTrace({
+          key: 'driverPassiveLateralDriftM',
+          label: 'Drift m',
+          color: '#e86bff',
+          wordOffset: O.driver_passive_lateral_drift_m,
+          unit: 'm',
+          requiresV6: true,
+        }),
+      ]),
+    }),
   });
 
 export function getCornerForcesGroupId(corner: CornerKey): OscilloscopeChannelGroupId {
@@ -763,6 +805,9 @@ export function createEmptySampleView(): TelemetrySampleView {
     gripScale: [1, 1, 1, 1],
     sideslipDeg: 0,
     aeroBalanceDynPct: 0,
+    driverSteerCorrectionDeg: 0,
+    driverPedalCorrection: 0,
+    driverPassiveLateralDriftM: 0,
   };
 }
 
@@ -1666,7 +1711,16 @@ export class OscilloscopeSeries {
       const tor0 = s[base + O.torsion_torque_nm + 0]!;
       const beta = s[base + O.sideslip_deg]!;
       const aeroBal = s[base + O.aero_balance_dyn_pct]!;
-      const tailPresent = Number.isFinite(g0) || Number.isFinite(tor0) || Number.isFinite(beta) || Number.isFinite(aeroBal);
+      const steerCorr = s[base + O.driver_steer_correction_deg]!;
+      const pedalCorr = s[base + O.driver_pedal_correction]!;
+      const latDrift = s[base + O.driver_passive_lateral_drift_m]!;
+      const tailPresent = Number.isFinite(g0)
+        || Number.isFinite(tor0)
+        || Number.isFinite(beta)
+        || Number.isFinite(aeroBal)
+        || Number.isFinite(steerCorr)
+        || Number.isFinite(pedalCorr)
+        || Number.isFinite(latDrift);
       out.hasV6Extension = tailPresent;
       if (tailPresent) {
         for (let c = 0; c < 4; c += 1) {
@@ -1681,6 +1735,9 @@ export class OscilloscopeSeries {
         out.arbTorqueNm[1] = Number.isFinite(arb1) ? arb1 : 0;
         out.sideslipDeg = Number.isFinite(beta) ? beta : 0;
         out.aeroBalanceDynPct = Number.isFinite(aeroBal) ? aeroBal : 0;
+        out.driverSteerCorrectionDeg = Number.isFinite(steerCorr) ? steerCorr : 0;
+        out.driverPedalCorrection = Number.isFinite(pedalCorr) ? pedalCorr : 0;
+        out.driverPassiveLateralDriftM = Number.isFinite(latDrift) ? latDrift : 0;
       } else {
         out.torsionTorqueNm[0] = 0;
         out.torsionTorqueNm[1] = 0;
@@ -1694,6 +1751,9 @@ export class OscilloscopeSeries {
         out.gripScale[3] = 1;
         out.sideslipDeg = 0;
         out.aeroBalanceDynPct = 0;
+        out.driverSteerCorrectionDeg = 0;
+        out.driverPedalCorrection = 0;
+        out.driverPassiveLateralDriftM = 0;
       }
     } else {
       out.hasV6Extension = false;
@@ -1709,6 +1769,9 @@ export class OscilloscopeSeries {
       out.gripScale[3] = 1;
       out.sideslipDeg = 0;
       out.aeroBalanceDynPct = 0;
+      out.driverSteerCorrectionDeg = 0;
+      out.driverPedalCorrection = 0;
+      out.driverPassiveLateralDriftM = 0;
     }
     return true;
   }

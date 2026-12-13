@@ -53,6 +53,9 @@ interface SyntheticSampleOptions {
   bottomed?: boolean;
   lifted?: boolean;
   lockWheel?: TelemetryLockWheel;
+  driverSteerCorrectionDeg?: number;
+  driverPedalCorrection?: number;
+  driverPassiveLateralDriftM?: number;
 }
 
 function packSamples(specs: readonly SyntheticSampleOptions[]): Float64Array {
@@ -109,6 +112,9 @@ function packSamples(specs: readonly SyntheticSampleOptions[]): Float64Array {
     out[base + O.steer_deg] = s.steerDeg ?? 0;
     out[base + O.downforce_n] = s.downforceN ?? 3000;
     out[base + O.drag_n] = s.dragN ?? 900;
+    out[base + O.driver_steer_correction_deg] = s.driverSteerCorrectionDeg ?? 0;
+    out[base + O.driver_pedal_correction] = s.driverPedalCorrection ?? 0;
+    out[base + O.driver_passive_lateral_drift_m] = s.driverPassiveLateralDriftM ?? 0;
   }
   return out;
 }
@@ -292,8 +298,18 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
 
     const seriesA = new OscilloscopeSeries(4);
     seriesA.loadSeries(packSamples(specs));
-    const sumA = computeSeriesSummary(seriesA)!;
+    const sumABare = computeSeriesSummary(seriesA)!;
+    const sumA = computeSeriesSummary(seriesA, {
+      brakeStates: [
+        [false, false],
+        [true, true],
+        [true, true],
+        [false, false],
+      ],
+    })!;
 
+    expect(sumABare.brakingDistM).toBeNull();
+    expect(sumABare.brakingDistProxyM).toBeCloseTo(0.5, 6);
     expect(sumA.sampleCount).toBe(4);
     expect(sumA.durationSec).toBeCloseTo(0.03, 6);
     expect(sumA.cplvN).toBeCloseTo(200, 6);
@@ -387,14 +403,22 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     };
 
     const s0 = new OscilloscopeSeries();
-    s0.loadSeries(packSamples(buildBrakingPlusCoast(0)));
-    const s1 = new OscilloscopeSeries();
-    s1.loadSeries(packSamples(buildBrakingPlusCoast(100)));
+    const brake0Specs = buildBrakingPlusCoast(0);
+    s0.loadSeries(packSamples(brake0Specs));
+    const brake0States = brake0Specs.map((_, idx): readonly [boolean, boolean] => [idx >= 1 && idx <= 50, idx >= 1 && idx <= 50]);
 
-    const sum0 = computeSeriesSummary(s0)!;
-    const sum1 = computeSeriesSummary(s1)!;
-    expect(sum0.brakingDistM).toBeGreaterThan(20);
-    expect(sum1.brakingDistM).toBeCloseTo(sum0.brakingDistM, 6);
+    const s1 = new OscilloscopeSeries();
+    const brake1Specs = buildBrakingPlusCoast(100);
+    s1.loadSeries(packSamples(brake1Specs));
+    const brake1States = brake1Specs.map((_, idx): readonly [boolean, boolean] => [idx >= 1 && idx <= 50, idx >= 1 && idx <= 50]);
+
+    const sum0 = computeSeriesSummary(s0, { brakeStates: brake0States })!;
+    const sum1 = computeSeriesSummary(s1, { brakeStates: brake1States })!;
+    expect(sum0.brakingDistM).not.toBeNull();
+    expect(sum0.brakingDistM!).toBeGreaterThan(20);
+    expect(sum1.brakingDistM!).toBeCloseTo(sum0.brakingDistM!, 6);
+    expect(computeSeriesSummary(s0)!.brakingDistM).toBeNull();
+    expect(computeSeriesSummary(s0)!.brakingDistProxyM!).toBeCloseTo(sum0.brakingDistM!, 6);
 
     const highAeroCoast: SyntheticSampleOptions[] = [];
     for (let i = 0; i < 40; i += 1) {
@@ -411,11 +435,18 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     }
     const sCoast = new OscilloscopeSeries();
     sCoast.loadSeries(packSamples(highAeroCoast));
-    expect(computeSeriesSummary(sCoast)!.brakingDistM).toBe(0);
+    const coastBare = computeSeriesSummary(sCoast)!;
+    const coastWithStates = computeSeriesSummary(sCoast, {
+      brakeStates: highAeroCoast.map((): readonly [boolean, boolean] => [false, false]),
+    })!;
+    expect(coastBare.brakingDistM).toBeNull();
+    expect(coastBare.brakingDistProxyM).toBeNull();
+    expect(coastWithStates.brakingDistM).toBeNull();
 
     const doubleBrake = buildBrakingPlusCoast(40);
     let x2 = doubleBrake[doubleBrake.length - 1]!.posX!;
     const tBase = doubleBrake.length * 0.01;
+    const secondBrakeStart = doubleBrake.length;
     for (let k = 0; k < 20; k += 1) {
       x2 += 0.35;
       doubleBrake.push({
@@ -429,6 +460,7 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
         posX: x2,
       });
     }
+    const secondBrakeEnd = doubleBrake.length;
     for (let k = 0; k < 30; k += 1) {
       x2 += 0.30;
       doubleBrake.push({
@@ -444,7 +476,120 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     }
     const sDouble = new OscilloscopeSeries();
     sDouble.loadSeries(packSamples(doubleBrake));
-    const sumDouble = computeSeriesSummary(sDouble)!;
-    expect(sumDouble.brakingDistM).toBeCloseTo(sum0.brakingDistM + 19 * 0.35, 6);
+    const doubleStates = doubleBrake.map((_, idx): readonly [boolean, boolean] => {
+      const active = (idx >= 1 && idx <= 50) || (idx >= secondBrakeStart && idx < secondBrakeEnd);
+      return [active, active];
+    });
+    const sumDouble = computeSeriesSummary(sDouble, { brakeStates: doubleStates })!;
+    expect(sumDouble.brakingDistM!).toBeCloseTo(sum0.brakingDistM! + 19 * 0.35, 6);
+  });
+
+  it('C6: never accumulates pure throttle launch driving distance into official brakingDistM without real active braking', () => {
+    const launchSpecs: SyntheticSampleOptions[] = [];
+    let posX = 0;
+    for (let i = 0; i < 120; i += 1) {
+      const vMs = Math.min(60, i * 0.45);
+      posX += vMs * 0.01;
+      launchSpecs.push({
+        t: i * 0.01,
+        loads: [1300, 1300, 3500, 3500],
+        tireFx: [-220, -220, 4800, 4800],
+        dragN: 120 + i * 6,
+        downforceN: 250 + i * 20,
+        speedKph: vMs * 3.6,
+        accelLongG: 1.15,
+        posX,
+      });
+    }
+    const launchSeries = new OscilloscopeSeries();
+    launchSeries.loadSeries(packSamples(launchSpecs));
+
+    const bareLaunch = computeSeriesSummary(launchSeries)!;
+    expect(bareLaunch.brakingDistM).toBeNull();
+    expect(bareLaunch.brakingDistProxyM).toBeNull();
+
+    const noBrakeLaunch = computeSeriesSummary(launchSeries, {
+      brakeStates: launchSpecs.map((): readonly [boolean, boolean] => [false, false]),
+    })!;
+    expect(noBrakeLaunch.brakingDistM).toBeNull();
+
+    const brakeSpecs: SyntheticSampleOptions[] = [];
+    let bx = 0;
+    for (let i = 0; i < 40; i += 1) {
+      const vMs = 55 - i * 0.35;
+      bx += vMs * 0.01;
+      brakeSpecs.push({
+        t: i * 0.01,
+        loads: [3600, 3600, 1400, 1400],
+        tireFx: [-6200, -6200, -2800, -2800],
+        dragN: 1400,
+        downforceN: 4200,
+        speedKph: vMs * 3.6,
+        accelLongG: -3.2,
+        posX: bx,
+      });
+    }
+    const brakeSeries = new OscilloscopeSeries();
+    brakeSeries.loadSeries(packSamples(brakeSpecs));
+    const brakeSummaryA = computeSeriesSummary(brakeSeries, {
+      brakeStates: brakeSpecs.map((_, i): readonly [boolean, boolean] => [i >= 5, i >= 5]),
+    })!;
+    const brakeSummaryB = computeSeriesSummary(brakeSeries, {
+      brakeStates: brakeSpecs.map((_, i): readonly [boolean, boolean] => [i >= 15, i >= 15]),
+    })!;
+    expect(brakeSummaryA.brakingDistM).not.toBeNull();
+    expect(brakeSummaryA.brakingDistM!).toBeGreaterThan(10);
+    expect(brakeSummaryB.brakingDistM!).toBeGreaterThan(5);
+    expect(brakeSummaryB.brakingDistM!).toBeLessThan(brakeSummaryA.brakingDistM!);
+
+    const nullDelta = computeSummaryDelta(bareLaunch, brakeSummaryA);
+    expect(nullDelta.brakingDistM).toBeNull();
+    expect(isSummaryDeltaBetter('brakingDistM', nullDelta.brakingDistM)).toBeNull();
+
+    const validDelta = computeSummaryDelta(brakeSummaryA, brakeSummaryB);
+    expect(validDelta.brakingDistM).not.toBeNull();
+    expect(validDelta.brakingDistM!).toBeLessThan(0);
+    expect(isSummaryDeltaBetter('brakingDistM', validDelta.brakingDistM)).toBe(true);
+  });
+
+  it('extracts driver regulator channels (words 84..86) and summarizes peakSteerCorrectionDeg & peakLateralDriftM', () => {
+    const runA = new OscilloscopeSeries();
+    runA.loadSeries(packSamples([
+      { t: 0.0, driverSteerCorrectionDeg: 0, driverPedalCorrection: 0, driverPassiveLateralDriftM: 0 },
+      { t: 0.01, driverSteerCorrectionDeg: -6.4, driverPedalCorrection: -0.35, driverPassiveLateralDriftM: 0.28 },
+      { t: 0.02, driverSteerCorrectionDeg: 4.1, driverPedalCorrection: 0.15, driverPassiveLateralDriftM: -0.72 },
+    ]));
+    const runB = new OscilloscopeSeries();
+    runB.loadSeries(packSamples([
+      { t: 0.0, driverSteerCorrectionDeg: 0, driverPedalCorrection: 0, driverPassiveLateralDriftM: 0 },
+      { t: 0.01, driverSteerCorrectionDeg: -2.5, driverPedalCorrection: -0.1, driverPassiveLateralDriftM: 0.12 },
+      { t: 0.02, driverSteerCorrectionDeg: 1.8, driverPedalCorrection: 0.05, driverPassiveLateralDriftM: -0.25 },
+    ]));
+
+    const view = createEmptySampleView();
+    expect(runA.readSampleAt(1, view)).toBe(true);
+    expect(view.driverSteerCorrectionDeg).toBeCloseTo(-6.4, 6);
+    expect(view.driverPedalCorrection).toBeCloseTo(-0.35, 6);
+    expect(view.driverPassiveLateralDriftM).toBeCloseTo(0.28, 6);
+
+    const readout = runA.getChannelReadoutAt('driver', 2)!;
+    expect(readout.traces.map((t) => [t.key, t.unit, t.valueB])).toEqual([
+      ['driverSteerCorrectionDeg', '°', 4.1],
+      ['driverPedalCorrection', '-', 0.15],
+      ['driverPassiveLateralDriftM', 'm', -0.72],
+    ]);
+
+    const sumA = computeSeriesSummary(runA)!;
+    const sumB = computeSeriesSummary(runB)!;
+    expect(sumA.peakSteerCorrectionDeg).toBeCloseTo(6.4, 6);
+    expect(sumA.peakLateralDriftM).toBeCloseTo(0.72, 6);
+    expect(sumB.peakSteerCorrectionDeg).toBeCloseTo(2.5, 6);
+    expect(sumB.peakLateralDriftM).toBeCloseTo(0.25, 6);
+
+    const delta = computeSummaryDelta(sumA, sumB);
+    expect(delta.peakSteerCorrectionDeg).toBeCloseTo(-3.9, 6);
+    expect(delta.peakLateralDriftM).toBeCloseTo(-0.47, 6);
+    expect(isSummaryDeltaBetter('peakSteerCorrectionDeg', delta.peakSteerCorrectionDeg)).toBe(true);
+    expect(isSummaryDeltaBetter('peakLateralDriftM', delta.peakLateralDriftM)).toBe(true);
   });
 });

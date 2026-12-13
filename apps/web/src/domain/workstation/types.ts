@@ -10,6 +10,9 @@ import type {
   CurveSegmentV1,
   DepartureDiagnosisV1,
   DisplayPreferencesV1,
+  DriverRegulatorModeV1,
+  DriverRegulatorParamsV1,
+  DriverSpecV1,
   EpisodeBundleV2,
   EpisodeMode,
   EpisodeSourceKind,
@@ -69,7 +72,7 @@ import type {
 } from '../ports/viewport';
 import type { PinnedBaselineTrack, ReplayImportResult } from '../replay/controller';
 import type { SweepController } from '../sweep/controller';
-import type { ExcitationPreviewEstimate } from './premapper-preview';
+import type { ExcitationPreviewEstimate } from '../machines/envelope';
 import type {
   ExcitationProgramPreset,
   PresetDeleteResult,
@@ -132,6 +135,7 @@ export interface PhysicsController {
   readonly setup: Accessor<SetupV1>;
   readonly boundary: Accessor<BoundaryConditionV1>;
   readonly excitation: Accessor<ExcitationFunctionsV1 | null>;
+  readonly driver: Accessor<DriverSpecV1>;
   readonly feasibilityReport: Accessor<FeasibilityReportV1>;
   readonly suspended: Accessor<boolean>;
   readonly mode: Accessor<EpisodeMode>;
@@ -167,6 +171,18 @@ export interface PhysicsController {
   ): PhysicsCommitResult;
   patchExcitation(
     excitation: ExcitationFunctionsV1 | null,
+    options?: PhysicsCommitOptions,
+  ): PhysicsCommitResult;
+  patchDriver(
+    patch: Partial<DriverSpecV1>,
+    options?: PhysicsCommitOptions,
+  ): PhysicsCommitResult;
+  setDriverMode(
+    mode: DriverRegulatorModeV1,
+    options?: PhysicsCommitOptions,
+  ): PhysicsCommitResult;
+  patchDriverParams(
+    patch: Partial<DriverRegulatorParamsV1>,
     options?: PhysicsCommitOptions,
   ): PhysicsCommitResult;
   applyPreset(preset: ApplyPresetPatch, options?: PhysicsCommitOptions): PhysicsCommitResult;
@@ -322,6 +338,7 @@ export interface SetupTabsController {
 export interface ExcitationTabsController {
   readonly boundary: Accessor<BoundaryConditionV1>;
   readonly excitation: Accessor<ExcitationFunctionsV1 | null>;
+  readonly driver: Accessor<DriverSpecV1>;
   readonly openTabs: Accessor<readonly ExcitationDimensionId[]>;
   readonly activeTab: Accessor<ExcitationDimensionId | null>;
   readonly preview: Accessor<ExcitationPreviewEstimate | null>;
@@ -330,6 +347,8 @@ export interface ExcitationTabsController {
   readonly isExcitationActive: Accessor<boolean>;
 
   updateBoundary(patch: Partial<BoundaryConditionV1>): void;
+  setDriverMode(mode: DriverRegulatorModeV1): void;
+  patchDriverParams(patch: Partial<DriverRegulatorParamsV1>): void;
   setDomain(domain: ExcitationDomain): void;
   setSpan(span: number): void;
 

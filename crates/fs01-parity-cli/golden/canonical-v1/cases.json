@@ -3452,6 +3452,16 @@
         "grip": null,
         "aero": null,
         "driver": null
+      },
+      "driver": {
+        "mode": "open_loop_hold",
+        "params": {
+          "previewTimeS": 0.25,
+          "yawDampingRatio": 0.85,
+          "actuatorLagS": 0.025,
+          "maxSteerRateDegS": 800.0,
+          "speedTimeConstantS": 0.6
+        }
       }
     },
     "stepHz": 500,
@@ -3623,7 +3633,17 @@
           "surfaceGrip": 1.75,
           "speedHold": false
         },
-        "excitation": null
+        "excitation": null,
+        "driver": {
+          "mode": "open_loop_hold",
+          "params": {
+            "previewTimeS": 0.25,
+            "yawDampingRatio": 0.85,
+            "actuatorLagS": 0.025,
+            "maxSteerRateDegS": 800.0,
+            "speedTimeConstantS": 0.6
+          }
+        }
       },
       "parameterRanges": [
         {
@@ -3896,6 +3916,16 @@
         "grip": null,
         "aero": null,
         "driver": null
+      },
+      "driver": {
+        "mode": "open_loop_hold",
+        "params": {
+          "previewTimeS": 0.25,
+          "yawDampingRatio": 0.85,
+          "actuatorLagS": 0.025,
+          "maxSteerRateDegS": 800.0,
+          "speedTimeConstantS": 0.6
+        }
       }
     },
     "axes": [

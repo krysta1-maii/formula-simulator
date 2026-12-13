@@ -3,6 +3,7 @@ declare module '*fs01_wasm_bg.js' {
   export function init(): number;
   export function evaluate_feasibility_and_slices(request_json: string): string;
   export function evaluate_plant_feasibility(request_json: string): string;
+  export function evaluate_excitation_preview(request_json: string): string;
   export function compute_input_hash(
     input_json: string,
     step_hz?: number | null,

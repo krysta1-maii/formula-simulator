@@ -432,6 +432,7 @@ fn sim04_sweep_brake_dist_excludes_coasting_tail_and_matches_telemetry_summary()
         }],
         boundary,
         excitation: Some(exc),
+        driver: fs01_physics::config::DriverSpecV1::f1_2026_default(),
         step_hz: 500,
         seed: 0,
         chunk_samples: 64,

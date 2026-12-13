@@ -125,6 +125,7 @@ export interface SeriesSummaryOptions {
   readonly totalDurationS?: number | null;
   readonly terminationKind?: EpisodeTerminationKind | null;
   readonly settlingTimeS?: number | null;
+  readonly brakeStates?: readonly (readonly [trigger: boolean, active: boolean])[] | null;
 }
 
 export interface SeriesSummary {
@@ -149,7 +150,8 @@ export interface SeriesSummary {
   readonly peakRollDeg: number;
   readonly peakLoadN: number;
   readonly maxBumpN: number;
-  readonly brakingDistM: number;
+  readonly brakingDistM: number | null;
+  readonly brakingDistProxyM: number | null;
   readonly maxSpeedKph: number;
   readonly minSpeedKph: number;
   readonly peakLongG: number;
@@ -160,6 +162,8 @@ export interface SeriesSummary {
   readonly firstDeparture?: FirstDepartureInfo | null;
   readonly yawDelayMs: number;
   readonly steadyUndersteerDeg: number;
+  readonly peakSteerCorrectionDeg: number;
+  readonly peakLateralDriftM: number;
 }
 
 export interface SeriesSummaryDelta {
@@ -176,7 +180,7 @@ export interface SeriesSummaryDelta {
   readonly peakRollDeg: number;
   readonly peakLoadN: number;
   readonly maxBumpN: number;
-  readonly brakingDistM: number;
+  readonly brakingDistM: number | null;
   readonly maxSpeedKph: number;
   readonly minSpeedKph: number;
   readonly peakLongG: number;
@@ -185,6 +189,8 @@ export interface SeriesSummaryDelta {
   readonly peakLatG: number;
   readonly yawDelayMs: number;
   readonly steadyUndersteerDeg: number;
+  readonly peakSteerCorrectionDeg: number;
+  readonly peakLateralDriftM: number;
   readonly durationSec: number;
   readonly settlingTimeS: number;
 }
@@ -254,12 +260,11 @@ function sampleBrakingState(
   const dragN = Math.max(0, finiteOrZero(storage[base + O.drag_n]!));
 
   if (sumLoads > 1.0 && absFxSum > 1e-6) {
+    const decelerating = axG < -0.05 && sumFx < 0;
     const triggerForce = lockActive
-      || (-sumFx > 0.04 * sumLoads + 160.0)
-      || (-frontFx > 0.04 * frontLoads + 100.0);
+      || (decelerating && ((-sumFx > 0.04 * sumLoads + 160.0) || (-frontFx > 0.04 * frontLoads + 100.0)));
     const activeForce = lockActive
-      || (-sumFx > 0.03 * sumLoads + 120.0)
-      || (-frontFx > 0.03 * frontLoads + 80.0);
+      || (decelerating && ((-sumFx > 0.03 * sumLoads + 120.0) || (-frontFx > 0.03 * frontLoads + 80.0)));
     return [spd > 5.0 && triggerForce, spd > 0.5 && activeForce];
   }
   if (sumLoads > 1.0 && dragN > 1e-6) {
@@ -323,12 +328,20 @@ export function computeSeriesSummary(
   let peakLatG = 0;
   let maxYawRateDeg = 0;
 
+  const brakeStates = options?.brakeStates ?? null;
+  const hasRealBrakeState = brakeStates !== null && brakeStates.length > 0;
   let firstLockup: FirstLockupInfo | null = null;
   let firstDeparture: FirstDepartureInfo | null = null;
   let brakingActive = false;
-  let brakingDistM = 0;
+  let brakingOccurred = false;
+  let brakingDistAccumM = 0;
+  let proxyBrakingActive = false;
+  let proxyBrakingOccurred = false;
+  let proxyBrakingDistAccumM = 0;
   let prevX = storage[firstBase + O.pos_x_m]!;
   let prevZ = storage[firstBase + O.pos_z_m]!;
+  let peakSteerCorrectionDeg = 0;
+  let peakLateralDriftM = 0;
 
   let steerStartT: number | null = null;
   let understeerSum = 0;
@@ -421,28 +434,51 @@ export function computeSeriesSummary(
 
     const posX = storage[base + O.pos_x_m]!;
     const posZ = storage[base + O.pos_z_m]!;
-    const [brakeTrigger, brakeContinue] = sampleBrakingState(
+    const stepDistM =
+      Number.isFinite(posX) && Number.isFinite(prevX) && Number.isFinite(posZ) && Number.isFinite(prevZ)
+        ? Math.hypot(posX - prevX, posZ - prevZ)
+        : (spd / 3.6) * sampleDt;
+    if (hasRealBrakeState) {
+      const stateEntry = i < brakeStates.length ? brakeStates[i] : undefined;
+      const brakeTrigger = stateEntry ? Boolean(stateEntry[0]) : false;
+      const brakeContinue = stateEntry ? Boolean(stateEntry[1]) : false;
+      if (!brakingActive) {
+        if (brakeTrigger) {
+          brakingActive = true;
+        }
+      } else if (brakeContinue) {
+        brakingOccurred = true;
+        brakingDistAccumM += stepDistM;
+      } else {
+        brakingActive = false;
+      }
+    }
+    const [proxyTrigger, proxyContinue] = sampleBrakingState(
       storage,
       base,
       spd,
       axG,
       lockWheel !== null,
     );
-    if (!brakingActive) {
-      if (brakeTrigger) {
-        brakingActive = true;
+    if (!proxyBrakingActive) {
+      if (proxyTrigger) {
+        proxyBrakingActive = true;
       }
-    } else if (brakeContinue) {
-      if (Number.isFinite(posX) && Number.isFinite(prevX) && Number.isFinite(posZ) && Number.isFinite(prevZ)) {
-        brakingDistM += Math.hypot(posX - prevX, posZ - prevZ);
-      } else {
-        brakingDistM += (spd / 3.6) * sampleDt;
-      }
+    } else if (proxyContinue) {
+      proxyBrakingOccurred = true;
+      proxyBrakingDistAccumM += stepDistM;
     } else {
-      brakingActive = false;
+      proxyBrakingActive = false;
     }
     prevX = posX;
     prevZ = posZ;
+
+    if (stride > O.driver_passive_lateral_drift_m) {
+      const absSteerCorr = Math.abs(finiteOrZero(storage[base + O.driver_steer_correction_deg]!));
+      if (absSteerCorr > peakSteerCorrectionDeg) peakSteerCorrectionDeg = absSteerCorr;
+      const absLatDrift = Math.abs(finiteOrZero(storage[base + O.driver_passive_lateral_drift_m]!));
+      if (absLatDrift > peakLateralDriftM) peakLateralDriftM = absLatDrift;
+    }
 
     const steerDeg = storage[base + O.steer_deg]!;
     if (steerStartT === null && Number.isFinite(steerDeg) && Math.abs(steerDeg) > 0.5) {
@@ -540,7 +576,8 @@ export function computeSeriesSummary(
     peakRollDeg,
     peakLoadN,
     maxBumpN,
-    brakingDistM,
+    brakingDistM: hasRealBrakeState && brakingOccurred && brakingDistAccumM > 0 ? brakingDistAccumM : null,
+    brakingDistProxyM: proxyBrakingOccurred && proxyBrakingDistAccumM > 0 ? proxyBrakingDistAccumM : null,
     maxSpeedKph,
     minSpeedKph: Number.isFinite(minSpeedKph) ? minSpeedKph : 0,
     peakLongG,
@@ -551,6 +588,8 @@ export function computeSeriesSummary(
     firstDeparture,
     yawDelayMs,
     steadyUndersteerDeg: understeerCount > 0 ? understeerSum / understeerCount : 0,
+    peakSteerCorrectionDeg,
+    peakLateralDriftM,
   };
 }
 
@@ -731,7 +770,7 @@ export function computeSummaryDelta(a: SeriesSummary, b: SeriesSummary): SeriesS
     peakRollDeg: b.peakRollDeg - a.peakRollDeg,
     peakLoadN: b.peakLoadN - a.peakLoadN,
     maxBumpN: b.maxBumpN - a.maxBumpN,
-    brakingDistM: b.brakingDistM - a.brakingDistM,
+    brakingDistM: a.brakingDistM !== null && b.brakingDistM !== null ? b.brakingDistM - a.brakingDistM : null,
     maxSpeedKph: b.maxSpeedKph - a.maxSpeedKph,
     minSpeedKph: b.minSpeedKph - a.minSpeedKph,
     peakLongG: b.peakLongG - a.peakLongG,
@@ -740,6 +779,8 @@ export function computeSummaryDelta(a: SeriesSummary, b: SeriesSummary): SeriesS
     peakLatG: b.peakLatG - a.peakLatG,
     yawDelayMs: b.yawDelayMs - a.yawDelayMs,
     steadyUndersteerDeg: b.steadyUndersteerDeg - a.steadyUndersteerDeg,
+    peakSteerCorrectionDeg: b.peakSteerCorrectionDeg - a.peakSteerCorrectionDeg,
+    peakLateralDriftM: b.peakLateralDriftM - a.peakLateralDriftM,
     durationSec: b.durationSec - a.durationSec,
     settlingTimeS: a.settlingTimeS !== null && b.settlingTimeS !== null
       ? b.settlingTimeS - a.settlingTimeS
@@ -758,6 +799,8 @@ const LOWER_IS_BETTER_METRICS: ReadonlySet<keyof SeriesSummaryDelta> = new Set([
   'maxBumpN',
   'brakingDistM',
   'yawDelayMs',
+  'peakSteerCorrectionDeg',
+  'peakLateralDriftM',
   'settlingTimeS',
 ]);
 
@@ -774,10 +817,10 @@ const HIGHER_IS_BETTER_METRICS: ReadonlySet<keyof SeriesSummaryDelta> = new Set(
 
 export function isSummaryDeltaBetter(
   metric: keyof SeriesSummaryDelta,
-  delta: number,
+  delta: number | null,
   epsilon = 1e-3,
 ): boolean | null {
-  if (!Number.isFinite(delta) || Math.abs(delta) < epsilon) return null;
+  if (delta === null || !Number.isFinite(delta) || Math.abs(delta) < epsilon) return null;
   if (LOWER_IS_BETTER_METRICS.has(metric)) return delta < 0;
   if (HIGHER_IS_BETTER_METRICS.has(metric)) return delta > 0;
   return null;

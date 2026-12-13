@@ -184,7 +184,7 @@ describe('subsystem partition, piecewise excitations, departure diagnosis, telem
     });
   });
 
-  describe('DepartureDiagnosisV1 and telemetry sample v6 84-word layout', () => {
+  describe('DepartureDiagnosisV1 and telemetry sample v6 87-word layout', () => {
     it('encodes and decodes all 5 departure kinds in telemetry flags bits 6..8', () => {
       const expectedKinds: readonly DepartureKind[] = [
         'none',
@@ -217,16 +217,20 @@ describe('subsystem partition, piecewise excitations, departure diagnosis, telem
       });
     });
 
-    it('preserves 84-word (672 B) v6 telemetry layout offsets', () => {
-      expect(TELEMETRY_SAMPLE_V6_WORD_COUNT).toBe(84);
-      expect(TELEMETRY_SAMPLE_V6_BYTE_LENGTH).toBe(672);
+    it('preserves 87-word (696 B) v6 telemetry layout offsets', () => {
+      expect(TELEMETRY_SAMPLE_V6_WORD_COUNT).toBe(87);
+      expect(TELEMETRY_SAMPLE_V6_BYTE_LENGTH).toBe(696);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.torsion_torque_nm).toBe(72);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.arb_torque_nm).toBe(76);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.grip_scale).toBe(78);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.sideslip_deg).toBe(82);
       expect(TELEMETRY_SAMPLE_V6_OFFSETS.aero_balance_dyn_pct).toBe(83);
       expect(TELEMETRY_SAMPLE_V6_FIELDS.aero_balance_dyn_pct.byteEnd).toBe(671);
-      expect(TELEMETRY_SAMPLE_V6_LAYOUT.wordCount).toBe(84);
+      expect(TELEMETRY_SAMPLE_V6_OFFSETS.driver_steer_correction_deg).toBe(84);
+      expect(TELEMETRY_SAMPLE_V6_OFFSETS.driver_pedal_correction).toBe(85);
+      expect(TELEMETRY_SAMPLE_V6_OFFSETS.driver_passive_lateral_drift_m).toBe(86);
+      expect(TELEMETRY_SAMPLE_V6_FIELDS.driver_passive_lateral_drift_m.byteEnd).toBe(695);
+      expect(TELEMETRY_SAMPLE_V6_LAYOUT.wordCount).toBe(87);
     });
   });
 

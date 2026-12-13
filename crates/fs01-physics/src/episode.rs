@@ -11,10 +11,11 @@ use rayon::prelude::*;
 
 use crate::{
     config::{
-        inboard_cartridge_template, ActuationMode, BoundaryConditionV1, PhysicsInputV1, SetupV1,
-        TireCompound, VehicleSpecV1, DEG, GRAVITY, RAD,
+        inboard_cartridge_template, ActuationMode, BoundaryConditionV1, DriverSpecV1,
+        PhysicsInputV1, SetupV1, TireCompound, VehicleSpecV1, DEG, GRAVITY, RAD,
     },
     curve::ExcitationFunctionsV1,
+    driver::DriverRegulator,
     dynamics::{Evaluation, Sim},
     feasibility::evaluate_feasibility_only,
     frame_pack::{
@@ -24,7 +25,7 @@ use crate::{
     suspension::{derive_axle_assembly_pose, solve_nominal_rocker_angle},
     telemetry::{
         active_brake_state, compute_maneuver_summary_with_brake_states, compute_sideslip_deg,
-        write_telemetry_sample_into, ManeuverSummary, TELEMETRY_SAMPLE_SCALAR_COUNT,
+        write_telemetry_sample_with_driver_into, ManeuverSummary, TELEMETRY_SAMPLE_SCALAR_COUNT,
     },
 };
 
@@ -515,6 +516,7 @@ pub struct EpisodeSolveRequest {
     pub tracks: Vec<EpisodeTrackSpec>,
     pub boundary: BoundaryConditionV1,
     pub excitation: Option<ExcitationFunctionsV1>,
+    pub driver: DriverSpecV1,
     pub step_hz: u32,
     pub seed: u64,
     pub chunk_samples: usize,
@@ -899,6 +901,7 @@ pub struct EpisodeStepper {
     label: String,
     mode: EpisodeMode,
     sim: Box<Sim>,
+    driver: DriverRegulator,
     eval: Box<Evaluation>,
     dt: Scalar,
     substeps_per_sample: usize,
@@ -932,6 +935,27 @@ impl EpisodeStepper {
         step_hz: u32,
         include_input_snapshot: bool,
     ) -> Result<Self, EpisodeError> {
+        Self::new_with_driver(
+            track,
+            boundary,
+            excitation,
+            DriverSpecV1::f1_2026_default(),
+            mode,
+            step_hz,
+            include_input_snapshot,
+        )
+    }
+
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn new_with_driver(
+        track: &EpisodeTrackSpec,
+        boundary: BoundaryConditionV1,
+        excitation: Option<&ExcitationFunctionsV1>,
+        driver_spec: DriverSpecV1,
+        mode: EpisodeMode,
+        step_hz: u32,
+        include_input_snapshot: bool,
+    ) -> Result<Self, EpisodeError> {
         let input = PhysicsInputV1 {
             vehicle: track.vehicle,
             setup: track.setup,
@@ -941,9 +965,11 @@ impl EpisodeStepper {
             } else {
                 None
             },
+            driver: driver_spec,
         };
         let geometry_snapshot = compile_track_geometry_snapshot(&input, include_input_snapshot)?;
         let sim = Box::new(Sim::new(input.clone()));
+        let driver = DriverRegulator::from_sim(&sim, driver_spec.to_regulator_mode());
 
         #[cfg(feature = "wire")]
         let static_features_json = Some(serialize_static_features_json(&sim));
@@ -984,6 +1010,7 @@ impl EpisodeStepper {
             label: track.label.clone(),
             mode,
             sim,
+            driver,
             eval: Box::new(Evaluation::default()),
             dt: 1.0 / f64::from(step_hz),
             substeps_per_sample: (step_hz / EPISODE_BUNDLE_SAMPLE_HZ) as usize,
@@ -1138,7 +1165,7 @@ impl EpisodeStepper {
             } else {
                 let mut diverged = false;
                 for _ in 0..self.substeps_per_sample {
-                    self.sim.step_into(self.dt, &mut self.eval);
+                    let _ = self.driver.step(&mut self.sim, self.dt, &mut self.eval);
                     if !self.sim.flags.finite || self.sim.solver_failed {
                         diverged = true;
                         break;
@@ -1165,7 +1192,14 @@ impl EpisodeStepper {
                 false,
                 &mut frame_buf,
             );
-            write_telemetry_sample_into(&self.sim, &self.eval, frame_seq, 0, &mut tel_buf);
+            write_telemetry_sample_with_driver_into(
+                &self.sim,
+                &self.eval,
+                self.driver.telemetry_sample(),
+                frame_seq,
+                0,
+                &mut tel_buf,
+            );
             self.frames_f64.extend_from_slice(&frame_buf);
             self.telemetry_f64.extend_from_slice(&tel_buf);
             self.brake_states
@@ -1312,6 +1346,7 @@ pub struct EpisodeJob {
     step_hz: u32,
     boundary: BoundaryConditionV1,
     excitation: Option<ExcitationFunctionsV1>,
+    driver: DriverSpecV1,
     track_specs: Vec<EpisodeTrackSpec>,
     current_track_index: usize,
     active_stepper: Option<EpisodeStepper>,
@@ -1341,6 +1376,7 @@ impl EpisodeJob {
                 setup: track.setup,
                 boundary: normalized_boundary,
                 excitation: None,
+                driver: request.driver,
             };
             validate_track_feasibility(&probe, &track.id)?;
             let _ = compile_track_geometry_snapshot(&probe, false)?;
@@ -1351,6 +1387,7 @@ impl EpisodeJob {
             step_hz: request.step_hz,
             boundary: normalized_boundary,
             excitation: request.excitation,
+            driver: request.driver,
             track_specs: request.tracks,
             current_track_index: 0,
             active_stepper: None,
@@ -1528,10 +1565,11 @@ impl EpisodeJob {
         let track_index = self.current_track_index;
         if self.active_stepper.is_none() {
             let spec = &self.track_specs[track_index];
-            let stepper = EpisodeStepper::new(
+            let stepper = EpisodeStepper::new_with_driver(
                 spec,
                 self.boundary,
                 self.excitation.as_ref(),
+                self.driver,
                 self.mode,
                 self.step_hz,
                 false,
@@ -1679,6 +1717,7 @@ where
             setup: track.setup,
             boundary,
             excitation: None,
+            driver: request.driver,
         };
         validate_track_feasibility(&probe, &track.id)?;
     }
@@ -1692,10 +1731,11 @@ where
             if cancel.load(Ordering::Acquire) {
                 return Ok(None);
             }
-            let mut stepper = EpisodeStepper::new(
+            let mut stepper = EpisodeStepper::new_with_driver(
                 track,
                 boundary,
                 request.excitation.as_ref(),
+                request.driver,
                 mode,
                 step_hz,
                 false,
@@ -2089,6 +2129,12 @@ pub fn parse_episode_solve_request_lite(val: &JVal) -> Result<EpisodeSolveReques
         ),
     };
 
+    let driver = match obj_get(obj, "driver") {
+        None | Some(JVal::Null) => DriverSpecV1::f1_2026_default(),
+        Some(v) => wire::parse_driver_lite(v, "driver")
+            .map_err(|e| EpisodeError::bad_config(e.message))?,
+    };
+
     let step_hz = match obj_get(obj, "stepHz") {
         None => 500,
         Some(v) => match v.as_u64() {
@@ -2129,6 +2175,7 @@ pub fn parse_episode_solve_request_lite(val: &JVal) -> Result<EpisodeSolveReques
         tracks,
         boundary,
         excitation,
+        driver,
         step_hz,
         seed,
         chunk_samples,
@@ -2388,10 +2435,11 @@ pub fn export_episode_replay_v6(
         vehicle: normalized_input.vehicle,
         setup: normalized_input.setup,
     };
-    let mut stepper = EpisodeStepper::new(
+    let mut stepper = EpisodeStepper::new_with_driver(
         &track_spec,
         normalized_input.boundary,
         normalized_input.excitation.as_ref(),
+        normalized_input.driver,
         mode,
         step_hz,
         true,
@@ -3004,6 +3052,7 @@ mod tests {
             }],
             boundary,
             excitation,
+            driver: DriverSpecV1::f1_2026_default(),
             step_hz: 500,
             seed: 0,
             chunk_samples: 64,
@@ -3325,6 +3374,7 @@ mod tests {
             ],
             boundary: BoundaryConditionV1::default(),
             excitation: Some(exc),
+            driver: DriverSpecV1::f1_2026_default(),
             step_hz: 500,
             seed: 0,
             chunk_samples: 64,
@@ -3919,6 +3969,7 @@ mod tests {
             ],
             boundary: BoundaryConditionV1::default(),
             excitation: Some(exc),
+            driver: DriverSpecV1::f1_2026_default(),
             step_hz: 500,
             seed: 0,
             chunk_samples: 32,
@@ -4501,5 +4552,60 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn episode_driver_f1_benchmark_writes_words_84_to_86_and_summary_peaks() {
+        let bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 8.0, y: 0.0 },
+                CurveKeyframeV1 { x: 11.0, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(25.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let exc = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::DistanceX,
+            span: 25.0,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::Left),
+                corners: [Some(bump.clone()), None, Some(bump), None],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        };
+        let boundary = BoundaryConditionV1 {
+            speed_kph: 200.0,
+            target_lat_g: 1.8,
+            speed_hold: true,
+            ..BoundaryConditionV1::default()
+        };
+        let req_open = single_track_req(boundary, SetupV1::f1_2026_default(), Some(exc.clone()));
+        let mut req_f1 = single_track_req(boundary, SetupV1::f1_2026_default(), Some(exc));
+        req_f1.driver.mode = crate::config::DriverModeV1::F1Benchmark;
+
+        let b_open = solve_episode_bundle(&req_open).unwrap();
+        let b_f1 = solve_episode_bundle(&req_f1).unwrap();
+        let t_open = &b_open.tracks[0];
+        let t_f1 = &b_f1.tracks[0];
+        assert_eq!(t_open.telemetry_f64.len(), t_open.sample_count * 87);
+        assert_eq!(t_f1.telemetry_f64.len(), t_f1.sample_count * 87);
+        for chunk in t_open.telemetry_f64.chunks_exact(87) {
+            assert_eq!(chunk[84], 0.0);
+            assert_eq!(chunk[85], 0.0);
+        }
+        let s_open = t_open.summary.as_ref().expect("open summary");
+        let s_f1 = t_f1.summary.as_ref().expect("f1 summary");
+        assert_eq!(s_open.peak_steer_correction_deg, 0.0);
+        assert!(s_f1.peak_steer_correction_deg > 0.05);
+        assert!(s_f1.peak_lateral_drift_m > 0.0);
+        assert!(s_f1.peak_lateral_drift_m < s_open.peak_lateral_drift_m);
     }
 }

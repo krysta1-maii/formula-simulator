@@ -206,6 +206,7 @@ fn boundary_normalization_and_classification_follow_m0_contract() {
         setup: SetupV1::f1_2026_default(),
         boundary: b,
         excitation: None,
+        driver: fs01_physics::config::DriverSpecV1::f1_2026_default(),
     };
     let trim = compute_trim(&TrimInput::new(&input));
     let mut w = JsonWriter::with_capacity(1024);
@@ -303,4 +304,40 @@ fn sweep_request_and_result_json_lite_roundtrip_align_with_serde() {
     assert_eq!(out_val["inputHash"].as_str().unwrap().len(), 64);
     assert_eq!(out_val["sweepRequestHash"].as_str().unwrap().len(), 64);
     assert_eq!(out_val["metrics"][1]["metric"], "settlingTimeS");
+}
+
+#[test]
+fn driver_spec_wire_roundtrip_defaults_and_range_validation() {
+    let mut input = PhysicsInputV1::default();
+    input.driver.mode = fs01_physics::config::DriverModeV1::Custom;
+    input.driver.params.preview_time_s = 0.40;
+    input.driver.params.yaw_damping_ratio = 1.10;
+    input.driver.params.actuator_lag_s = 0.080;
+    input.driver.params.max_steer_rate_deg_s = 600.0;
+    input.driver.params.speed_time_constant_s = 0.90;
+
+    let mut w = JsonWriter::with_capacity(2048);
+    write_physics_input_json(&mut w, &input);
+    let raw = w.finish();
+    let jv = json_lite::parse(&raw).expect("parse driver json");
+    let parsed = parse_physics_input_strict(&jv, "").expect("strict parse with driver");
+    assert_eq!(parsed, input);
+
+    let serde_parsed: PhysicsInputV1 = serde_json::from_str(&raw).expect("serde parse driver");
+    assert_eq!(serde_parsed, input);
+
+    let omitted = json_lite::parse("{}").expect("empty object");
+    let def_parsed = parse_physics_input_lite(&omitted, "").expect("omitted driver defaults");
+    assert_eq!(
+        def_parsed.driver.mode,
+        fs01_physics::config::DriverModeV1::OpenLoopHold
+    );
+    assert_eq!(
+        def_parsed.driver.params,
+        fs01_physics::DriverRegulatorParams::f1_benchmark()
+    );
+
+    let bad_lag = json_lite::parse(r#"{"driver":{"mode":"custom","params":{"actuatorLagS":0.5}}}"#)
+        .expect("bad lag json");
+    assert!(parse_physics_input_lite(&bad_lag, "").is_err());
 }

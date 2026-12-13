@@ -36,6 +36,11 @@ import {
 } from '../src';
 import { createLinearPiecewiseCurve } from '../src/excitation';
 import {
+  DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
+  createDefaultDriverSpecV1,
+} from '../src';
+import {
+  validateDriverSpec,
   validatePiecewiseCurve,
   validateReplayExportResult,
   validateReplayHeader,
@@ -379,5 +384,83 @@ describe('L1 mathematical and structural well-posedness validation', () => {
         segments: [{ kind: 'chirp', amplitude: 5, freqStart: 0, freqEnd: 100 }],
       }).segments[0]?.freqEnd,
     ).toBe(100);
+  });
+
+  it('validates DriverSpecV1 bounds, normalizes omitted driver on PhysicsInputV1, and validates EpisodeSolveRequest.driver', () => {
+    const defaultDriver = createDefaultDriverSpecV1();
+    expect(validateDriverSpec(defaultDriver)).toBe(defaultDriver);
+
+    const customDriver = {
+      mode: 'custom' as const,
+      params: {
+        previewTimeS: 0.5,
+        yawDampingRatio: 1.1,
+        actuatorLagS: 0.12,
+        maxSteerRateDegS: 600,
+        speedTimeConstantS: 1.2,
+      },
+    };
+    expect(validateDriverSpec(customDriver)).toBe(customDriver);
+    expect(validateDriverSpec({ mode: 'f1_benchmark', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS } }).mode)
+      .toBe('f1_benchmark');
+
+    const inputWithDriver = createDefaultPhysicsInputV1();
+    expect(validatePhysicsInput(inputWithDriver)).toBe(inputWithDriver);
+
+    const { driver: _omitted, ...legacyInput } = inputWithDriver;
+    const normalized = validatePhysicsInput(legacyInput);
+    expect(normalized.driver).toEqual({
+      mode: 'open_loop_hold',
+      params: DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
+    });
+
+    const solveReqWithDriver = {
+      episodeEpoch: 5,
+      tracks: [{ id: 'base', label: 'Base', vehicle: inputWithDriver.vehicle, setup: inputWithDriver.setup }],
+      boundary: inputWithDriver.boundary,
+      excitation: null,
+      driver: customDriver,
+      stepHz: 500 as const,
+      seed: 0,
+    };
+    expect(validateEpisodeSolveRequest(solveReqWithDriver)).toBe(solveReqWithDriver);
+
+    const headerWithLegacyInput = {
+      ...makeReplayHeader(15),
+      input: legacyInput,
+    };
+    const validatedHeader = validateReplayHeader(headerWithLegacyInput);
+    expect(validatedHeader.input.driver).toEqual({
+      mode: 'open_loop_hold',
+      params: DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
+    });
+
+    for (const badDriver of [
+      null,
+      { mode: 'autopilot', params: DEFAULT_F1_BENCHMARK_DRIVER_PARAMS },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, previewTimeS: 0.04 } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, previewTimeS: 1.51 } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, yawDampingRatio: 0.19 } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, yawDampingRatio: 2.51 } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, actuatorLagS: 0.004 } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, actuatorLagS: 0.301 } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, maxSteerRateDegS: 119 } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, maxSteerRateDegS: 1801 } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, speedTimeConstantS: 0.14 } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, speedTimeConstantS: 4.01 } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, actuatorLagS: Number.NaN } },
+      { mode: 'custom', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, extra: 1 } },
+      { mode: 'custom', params: DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, extra: true },
+    ]) {
+      expect(() => validateDriverSpec(badDriver)).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_CONFIG' }),
+      );
+      expect(() => validatePhysicsInput({ ...inputWithDriver, driver: badDriver })).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_CONFIG' }),
+      );
+      expect(() => validateEpisodeSolveRequest({ ...solveReqWithDriver, driver: badDriver })).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_CONFIG' }),
+      );
+    }
   });
 });

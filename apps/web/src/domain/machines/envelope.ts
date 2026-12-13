@@ -1,14 +1,21 @@
 import {
+  DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
+  DRIVER_REGULATOR_PARAM_RANGES,
   F1_2026_DEFAULT_MECHANISM,
   cloneAxleMechanismSpec,
+  createDefaultDriverSpecV1,
   normalizeBoundaryCondition,
   type AeroDisturbanceChannelV1,
   type AxleMechanismSpecV1,
   type BoundaryConditionV1,
   type CurveKeyframeV1,
+  type CurveSegmentKind,
   type CurveSegmentV1,
   type DecoupledGripChannelV1,
   type DriverInputChannelV1,
+  type DriverRegulatorModeV1,
+  type DriverRegulatorParamsV1,
+  type DriverSpecV1,
   type ExcitationDomain,
   type ExcitationFunctionsV1,
   type ParameterRangeSpecV1,
@@ -18,6 +25,7 @@ import {
   type SetupV1,
   type Vec3Tuple,
   type VehicleSpecV1,
+  type WheelDispatchMode,
 } from '@fs01/protocol';
 
 export type NumericRangeTuple = readonly [number, number];
@@ -30,6 +38,11 @@ export type VehicleNumericKey = Exclude<
 export type SetupNumericKey = Exclude<keyof SetupV1, 'tireCompound'>;
 
 export type BoundaryNumericKey = Exclude<keyof BoundaryConditionV1, 'speedHold'>;
+
+export type DriverParamNumericKey = keyof DriverRegulatorParamsV1;
+
+export const DRIVER_PARAM_NUMERIC_RANGES: Readonly<Record<DriverParamNumericKey, NumericRangeTuple>> =
+  DRIVER_REGULATOR_PARAM_RANGES;
 
 export const EXCITATION_ENVELOPE_LIMITS = Object.freeze({
   maxKeyframes: 64,
@@ -314,6 +327,515 @@ export function clonePiecewiseCurveValue(curve: Readonly<PiecewiseCurveV1>): Pie
   };
 }
 
+export function clonePiecewiseCurve(curve: Readonly<PiecewiseCurveV1>): PiecewiseCurveV1 {
+  return clonePiecewiseCurveValue(curve);
+}
+
+function clampScalar(v: number, lo: number, hi: number): number {
+  return v < lo ? lo : v > hi ? hi : v;
+}
+
+export interface CurveEvaluation {
+  readonly y: number;
+  readonly dy: number;
+}
+
+function taperWindow(tau: number, total: number, ramp: number): CurveEvaluation {
+  if (tau <= 0 || tau >= total || total <= 1e-12) {
+    return { y: 0, dy: 0 };
+  }
+  const r = Math.min(ramp, total * 0.45);
+  if (r <= 1e-9) {
+    return { y: 1, dy: 0 };
+  }
+  if (tau < r) {
+    const a = (Math.PI * tau) / r;
+    return {
+      y: 0.5 * (1 - Math.cos(a)),
+      dy: ((0.5 * Math.PI) / r) * Math.sin(a),
+    };
+  }
+  if (tau > total - r) {
+    const u = total - tau;
+    const a = (Math.PI * u) / r;
+    return {
+      y: 0.5 * (1 - Math.cos(a)),
+      dy: -((0.5 * Math.PI) / r) * Math.sin(a),
+    };
+  }
+  return { y: 1, dy: 0 };
+}
+
+export function evaluateCurveSegment(
+  x: number,
+  x0: number,
+  y0: number,
+  x1: number,
+  y1: number,
+  segment: CurveSegmentV1,
+): CurveEvaluation {
+  const span = x1 - x0;
+  if (!Number.isFinite(span) || span <= 1e-12) {
+    return { y: y1, dy: 0 };
+  }
+  const tau = clampScalar(x - x0, 0, span);
+  const u = tau / span;
+  const deltaY = y1 - y0;
+
+  switch (segment.kind) {
+    case 'linear':
+      return { y: y0 + deltaY * u, dy: deltaY / span };
+
+    case 'smooth': {
+      const s = u * u * (3 - 2 * u);
+      const dsDu = 6 * u * (1 - u);
+      return { y: y0 + deltaY * s, dy: (deltaY * dsDu) / span };
+    }
+
+    case 'bump': {
+      const s = u * u * (3 - 2 * u);
+      const dsDu = 6 * u * (1 - u);
+      const amp = Number.isFinite(segment.amplitude) ? segment.amplitude! : 0;
+      const phase = 2 * Math.PI * u;
+      const bumpY = 0.5 * amp * (1 - Math.cos(phase));
+      const bumpDy = ((amp * Math.PI) / span) * Math.sin(phase);
+      return {
+        y: y0 + deltaY * s + bumpY,
+        dy: (deltaY * dsDu) / span + bumpDy,
+      };
+    }
+
+    case 'sawtooth': {
+      const s = u * u * (3 - 2 * u);
+      const dsDu = 6 * u * (1 - u);
+      const baseY = y0 + deltaY * s;
+      const baseDy = (deltaY * dsDu) / span;
+      const amp = Number.isFinite(segment.amplitude) ? segment.amplitude! : 0;
+      if (amp === 0 || tau <= 0 || tau >= span) {
+        return { y: baseY, dy: baseDy };
+      }
+      const cycles = clampScalar(
+        Number.isFinite(segment.cycles) ? segment.cycles! : 4,
+        0.5,
+        EXCITATION_ENVELOPE_LIMITS.maxCycles,
+      );
+      const freq = cycles / span;
+      const ramp = Math.min(0.5 / Math.max(freq, 0.5 / span), span * 0.25);
+      const env = taperWindow(tau, span, ramp);
+      const omega = 2 * Math.PI * freq;
+      const theta = omega * tau;
+      const norm = 1 / 1.12;
+      const raw = 0.5 * (1 - Math.cos(theta) + 0.24 * Math.sin(2 * theta)) * norm;
+      const dRaw = 0.5 * (omega * Math.sin(theta) + 0.48 * omega * Math.cos(2 * theta)) * norm;
+      return {
+        y: baseY + amp * env.y * raw,
+        dy: baseDy + amp * (env.dy * raw + env.y * dRaw),
+      };
+    }
+
+    case 'chirp': {
+      const s = u * u * (3 - 2 * u);
+      const dsDu = 6 * u * (1 - u);
+      const baseY = y0 + deltaY * s;
+      const baseDy = (deltaY * dsDu) / span;
+      const amp = Number.isFinite(segment.amplitude) ? segment.amplitude! : 0;
+      if (amp === 0 || tau <= 0 || tau >= span) {
+        return { y: baseY, dy: baseDy };
+      }
+      const f0 = clampScalar(
+        Number.isFinite(segment.freqStart) ? segment.freqStart! : 1,
+        0,
+        EXCITATION_ENVELOPE_LIMITS.maxFreq,
+      );
+      const f1 = clampScalar(
+        Number.isFinite(segment.freqEnd) ? segment.freqEnd! : 8,
+        0,
+        EXCITATION_ENVELOPE_LIMITS.maxFreq,
+      );
+      const ramp = Math.min(0.2, span * 0.15);
+      const env = taperWindow(tau, span, ramp);
+      const k = (f1 - f0) / span;
+      const instF = f0 + k * tau;
+      const phase = 2 * Math.PI * (f0 * tau + 0.5 * k * tau * tau);
+      const dPhase = 2 * Math.PI * instF;
+      return {
+        y: baseY + amp * env.y * Math.sin(phase),
+        dy: baseDy + amp * (env.dy * Math.sin(phase) + env.y * dPhase * Math.cos(phase)),
+      };
+    }
+  }
+}
+
+export function evaluatePiecewiseCurve(
+  curve: PiecewiseCurveV1,
+  x: number,
+  yRange?: readonly [number, number],
+): CurveEvaluation {
+  const kfs = curve.keyframes;
+  const clampY = (ev: CurveEvaluation): CurveEvaluation => {
+    if (!yRange) return ev;
+    if (ev.y <= yRange[0]) return { y: yRange[0], dy: 0 };
+    if (ev.y >= yRange[1]) return { y: yRange[1], dy: 0 };
+    return ev;
+  };
+  if (!Number.isFinite(x) || kfs.length === 0) {
+    return clampY({ y: 0, dy: 0 });
+  }
+  const clampOutside = curve.clampOutside !== false;
+  const first = kfs[0]!;
+  if (kfs.length === 1 || curve.segments.length === 0) {
+    return clampY({ y: clampOutside ? first.y : 0, dy: 0 });
+  }
+  if (x < first.x) {
+    return clampY({ y: clampOutside ? first.y : 0, dy: 0 });
+  }
+  const lastIdx = kfs.length - 1;
+  const last = kfs[lastIdx]!;
+  if (x > last.x) {
+    return clampY({ y: clampOutside ? last.y : 0, dy: 0 });
+  }
+  if (x === last.x) {
+    return clampY({ y: last.y, dy: 0 });
+  }
+  let lo = 0;
+  let hi = lastIdx - 1;
+  while (lo < hi) {
+    const mid = lo + Math.ceil((hi - lo) / 2);
+    if (kfs[mid]!.x <= x) {
+      lo = mid;
+    } else {
+      hi = mid - 1;
+    }
+  }
+  const a = kfs[lo]!;
+  const b = kfs[lo + 1]!;
+  const seg = curve.segments[lo] ?? { kind: 'linear' as const };
+  return clampY(evaluateCurveSegment(x, a.x, a.y, b.x, b.y, seg));
+}
+
+export function isCornerEditableForDispatch(
+  corner: 0 | 1 | 2 | 3,
+  dispatchMode: WheelDispatchMode,
+): boolean {
+  if (dispatchMode === 'left') return corner === 0 || corner === 2;
+  if (dispatchMode === 'right') return corner === 1 || corner === 3;
+  return true;
+}
+
+export function resolveEditableCornerForDispatch(
+  corner: 0 | 1 | 2 | 3,
+  dispatchMode: WheelDispatchMode,
+): 0 | 1 | 2 | 3 {
+  if (dispatchMode === 'left') {
+    return corner === 1 ? 0 : corner === 3 ? 2 : corner;
+  }
+  if (dispatchMode === 'right') {
+    return corner === 0 ? 1 : corner === 2 ? 3 : corner;
+  }
+  return corner;
+}
+
+export function invertPiecewiseCurve(
+  curve: PiecewiseCurveV1,
+  baselineY = 0,
+  yRange?: readonly [number, number],
+): PiecewiseCurveV1 {
+  return {
+    keyframes: curve.keyframes.map((k) => {
+      const inverted = baselineY - (k.y - baselineY);
+      return {
+        x: k.x,
+        y: yRange ? clampScalar(inverted, yRange[0], yRange[1]) : inverted,
+      };
+    }),
+    segments: curve.segments.map((s) => ({
+      ...s,
+      ...(s.amplitude !== undefined ? { amplitude: -s.amplitude } : {}),
+    })),
+    ...(curve.clampOutside !== undefined ? { clampOutside: curve.clampOutside } : {}),
+  };
+}
+
+export function applyWheelDispatch(
+  baseCurve: PiecewiseCurveV1 | null,
+  dispatchMode: WheelDispatchMode,
+  antiPhaseBaselineY = 0,
+  yRange?: readonly [number, number],
+): [PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null, PiecewiseCurveV1 | null] {
+  if (!baseCurve) {
+    return [null, null, null, null];
+  }
+  switch (dispatchMode) {
+    case 'all':
+      return [
+        clonePiecewiseCurve(baseCurve),
+        clonePiecewiseCurve(baseCurve),
+        clonePiecewiseCurve(baseCurve),
+        clonePiecewiseCurve(baseCurve),
+      ];
+    case 'left':
+      return [
+        clonePiecewiseCurve(baseCurve),
+        null,
+        clonePiecewiseCurve(baseCurve),
+        null,
+      ];
+    case 'right':
+      return [
+        null,
+        clonePiecewiseCurve(baseCurve),
+        null,
+        clonePiecewiseCurve(baseCurve),
+      ];
+    case 'antiPhase': {
+      const inv = invertPiecewiseCurve(baseCurve, antiPhaseBaselineY, yRange);
+      return [
+        clonePiecewiseCurve(baseCurve),
+        clonePiecewiseCurve(inv),
+        clonePiecewiseCurve(baseCurve),
+        clonePiecewiseCurve(inv),
+      ];
+    }
+    case 'independent':
+      return [
+        clonePiecewiseCurve(baseCurve),
+        null,
+        null,
+        null,
+      ];
+  }
+}
+
+export interface CurveEditLimits {
+  readonly minX: number;
+  readonly maxX: number;
+  readonly minY: number;
+  readonly maxY: number;
+  readonly minGapX?: number;
+}
+
+export function addCurveKeyframe(
+  curve: PiecewiseCurveV1,
+  x: number,
+  y: number,
+  limits: CurveEditLimits,
+): PiecewiseCurveV1 {
+  if (curve.keyframes.length >= EXCITATION_ENVELOPE_LIMITS.maxKeyframes) {
+    return clonePiecewiseCurve(curve);
+  }
+  const minGap = limits.minGapX ?? Math.max(1e-3, (limits.maxX - limits.minX) * 0.005);
+  const clampedX = clampScalar(x, limits.minX, limits.maxX);
+  const clampedY = clampScalar(y, limits.minY, limits.maxY);
+
+  const next = clonePiecewiseCurve(curve);
+  const kfs = next.keyframes;
+  const segs = next.segments;
+
+  let insertIdx = kfs.findIndex((k) => k.x > clampedX);
+  if (insertIdx === -1) insertIdx = kfs.length;
+
+  const prev = insertIdx > 0 ? kfs[insertIdx - 1] : undefined;
+  const after = insertIdx < kfs.length ? kfs[insertIdx] : undefined;
+  if ((prev && clampedX - prev.x < minGap) || (after && after.x - clampedX < minGap)) {
+    return next;
+  }
+
+  kfs.splice(insertIdx, 0, { x: clampedX, y: clampedY });
+  if (kfs.length >= 2) {
+    if (insertIdx === 0) {
+      segs.unshift({ kind: segs[0]?.kind ?? 'smooth' });
+    } else if (insertIdx === kfs.length - 1) {
+      segs.push({ kind: segs[segs.length - 1]?.kind ?? 'smooth' });
+    } else {
+      const splitSeg = segs[insertIdx - 1] ?? { kind: 'smooth' as const };
+      segs.splice(insertIdx, 0, { ...splitSeg });
+    }
+  }
+  return next;
+}
+
+export function moveCurveKeyframe(
+  curve: PiecewiseCurveV1,
+  index: number,
+  nextX: number,
+  nextY: number,
+  limits: CurveEditLimits,
+): PiecewiseCurveV1 {
+  const next = clonePiecewiseCurve(curve);
+  if (index < 0 || index >= next.keyframes.length) return next;
+  const minGap = limits.minGapX ?? Math.max(1e-3, (limits.maxX - limits.minX) * 0.005);
+  const loX = index > 0 ? next.keyframes[index - 1]!.x + minGap : limits.minX;
+  const hiX = index < next.keyframes.length - 1 ? next.keyframes[index + 1]!.x - minGap : limits.maxX;
+  const clampedX = loX <= hiX ? clampScalar(nextX, loX, hiX) : next.keyframes[index]!.x;
+  const clampedY = clampScalar(nextY, limits.minY, limits.maxY);
+  next.keyframes[index] = { x: clampedX, y: clampedY };
+  return next;
+}
+
+export function deleteCurveKeyframe(curve: PiecewiseCurveV1, index: number): PiecewiseCurveV1 {
+  const next = clonePiecewiseCurve(curve);
+  if (next.keyframes.length <= 2 || index <= 0 || index >= next.keyframes.length - 1) {
+    return next;
+  }
+  next.keyframes.splice(index, 1);
+  next.segments.splice(index, 1);
+  return next;
+}
+
+export function updateCurveSegment(
+  curve: PiecewiseCurveV1,
+  segmentIndex: number,
+  patch: Partial<CurveSegmentV1>,
+): PiecewiseCurveV1 {
+  const next = clonePiecewiseCurve(curve);
+  if (segmentIndex < 0 || segmentIndex >= next.segments.length) return next;
+  const current = next.segments[segmentIndex]!;
+  const kind: CurveSegmentKind = patch.kind ?? current.kind;
+  const mergedAmplitude = patch.amplitude !== undefined ? patch.amplitude : current.amplitude;
+  const mergedCycles = patch.cycles !== undefined ? patch.cycles : current.cycles;
+  const mergedFreqStart = patch.freqStart !== undefined ? patch.freqStart : current.freqStart;
+  const mergedFreqEnd = patch.freqEnd !== undefined ? patch.freqEnd : current.freqEnd;
+  let updated: CurveSegmentV1;
+  if (kind === 'bump') {
+    updated = {
+      kind,
+      amplitude: mergedAmplitude !== undefined ? mergedAmplitude : 25,
+    };
+  } else if (kind === 'sawtooth') {
+    updated = {
+      kind,
+      amplitude: mergedAmplitude !== undefined ? mergedAmplitude : 18,
+      cycles: mergedCycles !== undefined ? mergedCycles : 5,
+    };
+  } else if (kind === 'chirp') {
+    updated = {
+      kind,
+      amplitude: mergedAmplitude !== undefined ? mergedAmplitude : 12,
+      freqStart: mergedFreqStart !== undefined ? mergedFreqStart : 1,
+      freqEnd: mergedFreqEnd !== undefined ? mergedFreqEnd : 15,
+    };
+  } else {
+    updated = { kind };
+  }
+  next.segments[segmentIndex] = updated;
+  return next;
+}
+
+export type DistanceMapTermination =
+  | 'reached_target'
+  | 'truncated_by_stop'
+  | 'truncated_by_time_limit';
+
+export interface PremapperPreviewSample {
+  readonly t: number;
+  readonly x: number;
+  readonly speedKph: number;
+}
+
+export interface ExcitationPreviewResult {
+  readonly domain: ExcitationDomain;
+  readonly span: number;
+  readonly targetDistanceM: number;
+  readonly activeDurationS: number;
+  readonly maxDecayTailS: number;
+  readonly maxEstimatedDurationS: number;
+  readonly reachedDistanceM: number;
+  readonly coveredSpanM: number;
+  readonly uncoveredSpanStartM: number | null;
+  readonly termination: DistanceMapTermination;
+  readonly truncatedByStop: boolean;
+  readonly truncatedByTimeLimit: boolean;
+  readonly stopDistanceM: number | null;
+  readonly stopTimeS: number | null;
+  readonly startSpeedKph: number;
+  readonly endSpeedKph: number;
+  readonly rearDelayAtStartS: number | null;
+  readonly samples: readonly PremapperPreviewSample[];
+}
+
+export interface ExcitationPreviewEstimate extends ExcitationPreviewResult {
+  sampleAtTime(t: number): { readonly x: number; readonly v: number };
+  timeAtDistance(x: number): number | null;
+}
+
+export type ExcitationPreviewEvaluator = (
+  input: PhysicsInputV1,
+) => ExcitationPreviewResult | ExcitationPreviewEstimate | null;
+
+export function hydrateExcitationPreviewEstimate(
+  raw: ExcitationPreviewResult | ExcitationPreviewEstimate,
+): ExcitationPreviewEstimate {
+  if (
+    typeof (raw as ExcitationPreviewEstimate).sampleAtTime === 'function'
+    && typeof (raw as ExcitationPreviewEstimate).timeAtDistance === 'function'
+  ) {
+    return raw as ExcitationPreviewEstimate;
+  }
+  const samples = raw.samples;
+  return {
+    ...raw,
+    sampleAtTime(queryT: number): { readonly x: number; readonly v: number } {
+      if (samples.length === 0 || !Number.isFinite(queryT) || queryT <= 0) {
+        const first = samples[0];
+        return {
+          x: first ? first.x : 0,
+          v: (first ? first.speedKph : raw.startSpeedKph) / 3.6,
+        };
+      }
+      const last = samples[samples.length - 1]!;
+      if (queryT >= last.t) {
+        return {
+          x: last.x,
+          v: raw.truncatedByStop ? 0 : last.speedKph / 3.6,
+        };
+      }
+      let lo = 0;
+      let hi = samples.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (samples[mid]!.t <= queryT) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      const a = samples[lo]!;
+      const b = samples[lo + 1]!;
+      const spanT = b.t - a.t;
+      if (spanT <= 1e-12) {
+        return { x: a.x, v: a.speedKph / 3.6 };
+      }
+      const alpha = clampScalar((queryT - a.t) / spanT, 0, 1);
+      return {
+        x: a.x + (b.x - a.x) * alpha,
+        v: (a.speedKph + (b.speedKph - a.speedKph) * alpha) / 3.6,
+      };
+    },
+    timeAtDistance(targetX: number): number | null {
+      if (!Number.isFinite(targetX) || targetX < 0 || samples.length === 0) return null;
+      if (targetX === 0) return 0;
+      const last = samples[samples.length - 1]!;
+      if (targetX > last.x) return null;
+      let lo = 0;
+      let hi = samples.length - 1;
+      while (lo + 1 < hi) {
+        const mid = (lo + hi) >> 1;
+        if (samples[mid]!.x <= targetX) {
+          lo = mid;
+        } else {
+          hi = mid;
+        }
+      }
+      const a = samples[lo]!;
+      const b = samples[lo + 1]!;
+      const spanX = b.x - a.x;
+      if (spanX <= 1e-12) return a.t;
+      const alpha = clampScalar((targetX - a.x) / spanX, 0, 1);
+      return a.t + (b.t - a.t) * alpha;
+    },
+  };
+}
+
 export function cloneExcitationFunctions(
   excitation: Readonly<ExcitationFunctionsV1> | null,
 ): ExcitationFunctionsV1 | null {
@@ -393,12 +915,86 @@ export function cloneVehicleSpec(vehicle: Readonly<VehicleSpecV1>): VehicleSpecV
   };
 }
 
+export function cloneDriverParams(
+  params?: Readonly<DriverRegulatorParamsV1> | null,
+): DriverRegulatorParamsV1 {
+  if (!params) {
+    return { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS };
+  }
+  return {
+    previewTimeS: params.previewTimeS,
+    yawDampingRatio: params.yawDampingRatio,
+    actuatorLagS: params.actuatorLagS,
+    maxSteerRateDegS: params.maxSteerRateDegS,
+    speedTimeConstantS: params.speedTimeConstantS,
+  };
+}
+
+export function cloneDriverSpec(
+  driver?: Readonly<DriverSpecV1> | null,
+): DriverSpecV1 {
+  if (!driver) {
+    return createDefaultDriverSpecV1();
+  }
+  return {
+    mode: driver.mode,
+    params: cloneDriverParams(driver.params),
+  };
+}
+
+export function clampDriverParams(
+  params?: Readonly<Partial<DriverRegulatorParamsV1>> | null,
+): DriverRegulatorParamsV1 {
+  const base = DEFAULT_F1_BENCHMARK_DRIVER_PARAMS;
+  return {
+    previewTimeS: clampFinite(
+      params?.previewTimeS ?? base.previewTimeS,
+      DRIVER_REGULATOR_PARAM_RANGES.previewTimeS,
+    ),
+    yawDampingRatio: clampFinite(
+      params?.yawDampingRatio ?? base.yawDampingRatio,
+      DRIVER_REGULATOR_PARAM_RANGES.yawDampingRatio,
+    ),
+    actuatorLagS: clampFinite(
+      params?.actuatorLagS ?? base.actuatorLagS,
+      DRIVER_REGULATOR_PARAM_RANGES.actuatorLagS,
+    ),
+    maxSteerRateDegS: clampFinite(
+      params?.maxSteerRateDegS ?? base.maxSteerRateDegS,
+      DRIVER_REGULATOR_PARAM_RANGES.maxSteerRateDegS,
+    ),
+    speedTimeConstantS: clampFinite(
+      params?.speedTimeConstantS ?? base.speedTimeConstantS,
+      DRIVER_REGULATOR_PARAM_RANGES.speedTimeConstantS,
+    ),
+  };
+}
+
+export function clampDriverSpec(
+  driver?: Readonly<DriverSpecV1> | null,
+): DriverSpecV1 {
+  if (!driver) {
+    return createDefaultDriverSpecV1();
+  }
+  const mode: DriverRegulatorModeV1 =
+    driver.mode === 'open_loop_hold'
+    || driver.mode === 'f1_benchmark'
+    || driver.mode === 'custom'
+      ? driver.mode
+      : 'open_loop_hold';
+  return {
+    mode,
+    params: clampDriverParams(driver.params),
+  };
+}
+
 export function clonePhysicsInput(input: Readonly<PhysicsInputV1>): PhysicsInputV1 {
   return {
     vehicle: cloneVehicleSpec(input.vehicle),
     setup: { ...input.setup },
     boundary: { ...input.boundary },
     excitation: cloneExcitationFunctions(input.excitation),
+    driver: cloneDriverSpec(input.driver),
   };
 }
 
@@ -945,12 +1541,14 @@ export function clampToProductEnvelope(
 
   const boundary = normalizeBoundaryCondition(clampedBoundary);
   const excitation = clampExcitationToEnvelope(input.excitation);
+  const driver = clampDriverSpec(input.driver);
 
   return {
     vehicle,
     setup,
     boundary,
     excitation,
+    driver,
   };
 }
 
@@ -1103,6 +1701,23 @@ export function areSetupsEqual(
     && areNumbersNearlyEqual(a.brakeBias, b.brakeBias, eps)
     && areNumbersNearlyEqual(a.aeroLevel, b.aeroLevel, eps)
     && areNumbersNearlyEqual(a.aeroBalance, b.aeroBalance, eps)
+  );
+}
+
+export function areDriverSpecsEqual(
+  a?: Readonly<DriverSpecV1> | null,
+  b?: Readonly<DriverSpecV1> | null,
+  eps = 1e-6,
+): boolean {
+  const normA = cloneDriverSpec(a);
+  const normB = cloneDriverSpec(b);
+  return (
+    normA.mode === normB.mode
+    && areNumbersNearlyEqual(normA.params.previewTimeS, normB.params.previewTimeS, eps)
+    && areNumbersNearlyEqual(normA.params.yawDampingRatio, normB.params.yawDampingRatio, eps)
+    && areNumbersNearlyEqual(normA.params.actuatorLagS, normB.params.actuatorLagS, eps)
+    && areNumbersNearlyEqual(normA.params.maxSteerRateDegS, normB.params.maxSteerRateDegS, eps)
+    && areNumbersNearlyEqual(normA.params.speedTimeConstantS, normB.params.speedTimeConstantS, eps)
   );
 }
 

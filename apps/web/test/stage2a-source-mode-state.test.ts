@@ -146,7 +146,7 @@ function makeBundle(params: {
     stepHz: 500,
     sampleHz: 100,
     frameStride: 174,
-    telemetryStride: 84,
+    telemetryStride: 87,
     buffer: encoded,
     byteOffset: 0,
     byteLength: encoded.byteLength,

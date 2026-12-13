@@ -11,6 +11,7 @@ use fs01_physics::{
     feasibility,
     frame_pack::FRAME_PAIR_SCALAR_COUNT,
     json_lite::{self, JsonWriter},
+    premapper::evaluate_excitation_preview_from_json,
     replay::physics_input_hash_hex,
     telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT,
     wire,
@@ -65,6 +66,11 @@ pub fn evaluate_plant_feasibility(request_json: &str) -> ApiResult<String> {
     let mut w = JsonWriter::with_capacity(2048);
     wire::write_feasibility_report_json(&mut w, &report);
     Ok(w.finish())
+}
+
+#[inline(never)]
+pub fn evaluate_excitation_preview(request_json: &str) -> ApiResult<String> {
+    Ok(evaluate_excitation_preview_from_json(request_json)?)
 }
 
 #[inline(never)]
@@ -171,7 +177,7 @@ pub fn step_episode_job_into(
     }
     if out_telemetry.is_some() && tel_cap == 0 && chunk_samples > 0 {
         return Err(ApiError::bad_message(
-            "out_telemetry buffer must hold at least one 84-f64 sample",
+            "out_telemetry buffer must hold at least one 87-f64 sample",
         ));
     }
     let effective = chunk_samples.min(frames_cap).min(tel_cap);
@@ -657,5 +663,74 @@ mod tests {
         }));
         assert!(panicked.is_err());
         assert!(cancel_episode_job(panicking_job));
+    }
+
+    #[test]
+    fn excitation_preview_evaluates_distance_and_time_and_rejects_bad_requests() {
+        let dist_req = json!({
+            "boundary": {
+                "speedKph": 200.0,
+                "targetLatG": 0.0,
+                "slopeDeg": 0.0,
+                "bankDeg": 0.0,
+                "surfaceGrip": 1.75,
+                "speedHold": false
+            },
+            "excitation": {
+                "domain": "distance_x",
+                "span": 500.0,
+                "road": null,
+                "grip": null,
+                "aero": null,
+                "driver": null
+            }
+        })
+        .to_string();
+        let dist_val: Value =
+            serde_json::from_str(&evaluate_excitation_preview(&dist_req).unwrap()).unwrap();
+        assert_eq!(dist_val["domain"], "distance_x");
+        assert_eq!(dist_val["termination"], "reached_target");
+        assert_eq!(dist_val["truncatedByStop"], false);
+        assert_eq!(dist_val["truncatedByTimeLimit"], false);
+        assert!(dist_val["activeDurationS"].as_f64().unwrap() > 9.0);
+        assert!(dist_val["endSpeedKph"].as_f64().unwrap() < 200.0);
+        assert!(dist_val["samples"].as_array().unwrap().len() >= 2);
+
+        let wrapped_req = json!({
+            "input": {
+                "boundary": { "speedKph": 180.0, "speedHold": true },
+                "excitation": {
+                    "domain": "time_t",
+                    "span": 2.5,
+                    "road": null,
+                    "grip": null,
+                    "aero": null,
+                    "driver": null
+                }
+            }
+        })
+        .to_string();
+        let time_val: Value =
+            serde_json::from_str(&evaluate_excitation_preview(&wrapped_req).unwrap()).unwrap();
+        assert_eq!(time_val["domain"], "time_t");
+        assert!((time_val["activeDurationS"].as_f64().unwrap() - 2.5).abs() < 1e-9);
+        assert!((time_val["maxDecayTailS"].as_f64().unwrap() - 5.0).abs() < 1e-9);
+        assert!((time_val["endSpeedKph"].as_f64().unwrap() - 180.0).abs() < 1.0);
+
+        let no_exc_val: Value =
+            serde_json::from_str(&evaluate_excitation_preview("{}").unwrap()).unwrap();
+        assert_eq!(no_exc_val["domain"], "time_t");
+        assert_eq!(no_exc_val["activeDurationS"].as_f64().unwrap(), 0.0);
+
+        assert_eq!(
+            evaluate_excitation_preview("not-json").unwrap_err().code,
+            "E_BAD_MESSAGE"
+        );
+        assert_eq!(
+            evaluate_excitation_preview(r#"{"unknownField":1}"#)
+                .unwrap_err()
+                .code,
+            "E_BAD_CONFIG"
+        );
     }
 }

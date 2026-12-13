@@ -218,21 +218,24 @@ const TELEMETRY_SAMPLE_V6_SPECS = [
   ['grip_scale', 4],
   ['sideslip_deg', 1],
   ['aero_balance_dyn_pct', 1],
+  ['driver_steer_correction_deg', 1],
+  ['driver_pedal_correction', 1],
+  ['driver_passive_lateral_drift_m', 1],
 ] as const;
 
-export const TELEMETRY_SAMPLE_V6_LAYOUT = defineFrameLayout(TELEMETRY_SAMPLE_V6_SPECS, 84);
+export const TELEMETRY_SAMPLE_V6_LAYOUT = defineFrameLayout(TELEMETRY_SAMPLE_V6_SPECS, 87);
 
 export const TELEMETRY_SAMPLE_LAYOUT = TELEMETRY_SAMPLE_V6_LAYOUT;
 
 export type TelemetrySampleV6FieldName = (typeof TELEMETRY_SAMPLE_V6_LAYOUT.entries)[number]['name'];
 export type TelemetrySampleFieldName = (typeof TELEMETRY_SAMPLE_LAYOUT.entries)[number]['name'];
-export type TelemetrySampleStride = 84;
+export type TelemetrySampleStride = 87;
 
 export const TELEMETRY_SAMPLE_V6_FIELDS = TELEMETRY_SAMPLE_V6_LAYOUT.fields;
 export const TELEMETRY_SAMPLE_V6_OFFSETS = TELEMETRY_SAMPLE_V6_LAYOUT.offsets;
 export const TELEMETRY_SAMPLE_V6_LENGTHS = TELEMETRY_SAMPLE_V6_LAYOUT.lengths;
-export const TELEMETRY_SAMPLE_V6_WORD_COUNT = TELEMETRY_SAMPLE_V6_LAYOUT.wordCount as 84;
-export const TELEMETRY_SAMPLE_V6_BYTE_LENGTH = TELEMETRY_SAMPLE_V6_LAYOUT.byteLength as 672;
+export const TELEMETRY_SAMPLE_V6_WORD_COUNT = TELEMETRY_SAMPLE_V6_LAYOUT.wordCount as 87;
+export const TELEMETRY_SAMPLE_V6_BYTE_LENGTH = TELEMETRY_SAMPLE_V6_LAYOUT.byteLength as 696;
 
 export const TELEMETRY_SAMPLE_FIELDS = TELEMETRY_SAMPLE_LAYOUT.fields;
 export const TELEMETRY_SAMPLE_OFFSETS = TELEMETRY_SAMPLE_LAYOUT.offsets;

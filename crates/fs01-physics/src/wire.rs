@@ -1,6 +1,12 @@
 use crate::config::{
-    ActuationMode, AxleMechanismSpecV1, BoundaryConditionV1, InboardCartridgeSpecV1,
-    PhysicsInputV1, SetupV1, TireCompound, VehicleSpecV1,
+    ActuationMode, AxleMechanismSpecV1, BoundaryConditionV1, DriverModeV1, DriverSpecV1,
+    InboardCartridgeSpecV1, PhysicsInputV1, SetupV1, TireCompound, VehicleSpecV1,
+};
+use crate::driver::{
+    DriverRegulatorParams, DRIVER_ACTUATOR_LAG_MAX_S, DRIVER_ACTUATOR_LAG_MIN_S,
+    DRIVER_MAX_STEER_RATE_MAX_DEG_S, DRIVER_MAX_STEER_RATE_MIN_DEG_S, DRIVER_PREVIEW_TIME_MAX_S,
+    DRIVER_PREVIEW_TIME_MIN_S, DRIVER_SPEED_TIME_CONSTANT_MAX_S, DRIVER_SPEED_TIME_CONSTANT_MIN_S,
+    DRIVER_YAW_DAMPING_MAX, DRIVER_YAW_DAMPING_MIN,
 };
 use crate::curve::{
     AeroDisturbanceChannelV1, CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1,
@@ -109,6 +115,22 @@ fn parse_finite_min(val: &JVal, path: &str, min: Scalar) -> Result<Scalar, WireE
         return Err(WireError::bad_config(
             path,
             format!("number must be >= {min}"),
+        ));
+    }
+    Ok(n)
+}
+
+fn parse_finite_range(
+    val: &JVal,
+    path: &str,
+    min: Scalar,
+    max: Scalar,
+) -> Result<Scalar, WireError> {
+    let n = parse_finite(val, path)?;
+    if n < min || n > max {
+        return Err(WireError::bad_config(
+            path,
+            format!("number must be within [{min}, {max}]"),
         ));
     }
     Ok(n)
@@ -733,13 +755,111 @@ pub fn parse_boundary_lite(val: &JVal, path: &str) -> Result<BoundaryConditionV1
     parse_boundary_inner(val, path, false)
 }
 
+const DRIVER_SPEC_KEYS: &[&str] = &["mode", "params"];
+const DRIVER_PARAMS_KEYS: &[&str] = &[
+    "previewTimeS",
+    "yawDampingRatio",
+    "actuatorLagS",
+    "maxSteerRateDegS",
+    "speedTimeConstantS",
+];
+
+fn parse_driver_params_inner(
+    val: &JVal,
+    path: &str,
+    strict_required: bool,
+) -> Result<DriverRegulatorParams, WireError> {
+    let obj = require_object(val, path)?;
+    check_allowed_keys(obj, DRIVER_PARAMS_KEYS, path)?;
+    if strict_required {
+        check_required_keys(obj, DRIVER_PARAMS_KEYS, path)?;
+    }
+    let mut out = DriverRegulatorParams::f1_benchmark();
+    if let Some(v) = obj_get(obj, "previewTimeS") {
+        out.preview_time_s = parse_finite_range(
+            v,
+            &field_path(path, "previewTimeS"),
+            DRIVER_PREVIEW_TIME_MIN_S,
+            DRIVER_PREVIEW_TIME_MAX_S,
+        )?;
+    }
+    if let Some(v) = obj_get(obj, "yawDampingRatio") {
+        out.yaw_damping_ratio = parse_finite_range(
+            v,
+            &field_path(path, "yawDampingRatio"),
+            DRIVER_YAW_DAMPING_MIN,
+            DRIVER_YAW_DAMPING_MAX,
+        )?;
+    }
+    if let Some(v) = obj_get(obj, "actuatorLagS") {
+        out.actuator_lag_s = parse_finite_range(
+            v,
+            &field_path(path, "actuatorLagS"),
+            DRIVER_ACTUATOR_LAG_MIN_S,
+            DRIVER_ACTUATOR_LAG_MAX_S,
+        )?;
+    }
+    if let Some(v) = obj_get(obj, "maxSteerRateDegS") {
+        out.max_steer_rate_deg_s = parse_finite_range(
+            v,
+            &field_path(path, "maxSteerRateDegS"),
+            DRIVER_MAX_STEER_RATE_MIN_DEG_S,
+            DRIVER_MAX_STEER_RATE_MAX_DEG_S,
+        )?;
+    }
+    if let Some(v) = obj_get(obj, "speedTimeConstantS") {
+        out.speed_time_constant_s = parse_finite_range(
+            v,
+            &field_path(path, "speedTimeConstantS"),
+            DRIVER_SPEED_TIME_CONSTANT_MIN_S,
+            DRIVER_SPEED_TIME_CONSTANT_MAX_S,
+        )?;
+    }
+    Ok(out)
+}
+
+fn parse_driver_inner(
+    val: &JVal,
+    path: &str,
+    strict_required: bool,
+) -> Result<DriverSpecV1, WireError> {
+    let obj = require_object(val, path)?;
+    check_allowed_keys(obj, DRIVER_SPEC_KEYS, path)?;
+    if strict_required {
+        check_required_keys(obj, DRIVER_SPEC_KEYS, path)?;
+    }
+    let mut out = DriverSpecV1::f1_2026_default();
+    if let Some(v) = obj_get(obj, "mode") {
+        let s = v
+            .as_str()
+            .ok_or_else(|| WireError::bad_config(field_path(path, "mode"), "string required"))?;
+        out.mode = DriverModeV1::from_str(s)
+            .ok_or_else(|| WireError::bad_config(field_path(path, "mode"), "unknown driver mode"))?;
+    }
+    if let Some(v) = obj_get(obj, "params") {
+        if !v.is_null() {
+            out.params =
+                parse_driver_params_inner(v, &field_path(path, "params"), strict_required)?;
+        }
+    }
+    Ok(out)
+}
+
+pub fn parse_driver_lite(val: &JVal, path: &str) -> Result<DriverSpecV1, WireError> {
+    parse_driver_inner(val, path, false)
+}
+
 fn parse_physics_input_inner(
     val: &JVal,
     path: &str,
     strict_required: bool,
 ) -> Result<PhysicsInputV1, WireError> {
     let obj = require_object(val, path)?;
-    check_allowed_keys(obj, &["vehicle", "setup", "boundary", "excitation"], path)?;
+    check_allowed_keys(
+        obj,
+        &["vehicle", "setup", "boundary", "excitation", "driver"],
+        path,
+    )?;
     if strict_required {
         check_required_keys(obj, &["vehicle", "setup", "boundary", "excitation"], path)?;
     }
@@ -759,11 +879,16 @@ fn parse_physics_input_inner(
         None | Some(JVal::Null) => None,
         Some(v) => Some(parse_excitation_lite(v, &field_path(path, "excitation"))?),
     };
+    let driver = match obj_get(obj, "driver") {
+        None | Some(JVal::Null) => DriverSpecV1::f1_2026_default(),
+        Some(v) => parse_driver_inner(v, &field_path(path, "driver"), strict_required)?,
+    };
     Ok(PhysicsInputV1 {
         vehicle,
         setup,
         boundary,
         excitation,
+        driver,
     })
 }
 
@@ -1037,6 +1162,25 @@ pub fn write_excitation_json(w: &mut JsonWriter, exc: &ExcitationFunctionsV1) {
     w.end_obj();
 }
 
+pub fn write_driver_json(w: &mut JsonWriter, d: &DriverSpecV1) {
+    w.begin_obj();
+    w.field_str("mode", d.mode.as_str());
+    w.key("params");
+    w.begin_obj();
+    w.fields_f64(
+        "previewTimeS,yawDampingRatio,actuatorLagS,maxSteerRateDegS,speedTimeConstantS",
+        &[
+            d.params.preview_time_s,
+            d.params.yaw_damping_ratio,
+            d.params.actuator_lag_s,
+            d.params.max_steer_rate_deg_s,
+            d.params.speed_time_constant_s,
+        ],
+    );
+    w.end_obj();
+    w.end_obj();
+}
+
 pub fn write_physics_input_json(w: &mut JsonWriter, input: &PhysicsInputV1) {
     w.begin_obj();
     w.key("vehicle");
@@ -1050,6 +1194,8 @@ pub fn write_physics_input_json(w: &mut JsonWriter, input: &PhysicsInputV1) {
         Some(exc) => write_excitation_json(w, exc),
         None => w.null(),
     }
+    w.key("driver");
+    write_driver_json(w, &input.driver);
     w.end_obj();
 }
 

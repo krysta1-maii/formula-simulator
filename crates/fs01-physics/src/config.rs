@@ -1,6 +1,9 @@
 use fs01_math::Scalar;
 
-use crate::curve::ExcitationFunctionsV1;
+use crate::{
+    curve::ExcitationFunctionsV1,
+    driver::{DriverRegulatorMode, DriverRegulatorParams},
+};
 
 pub const GRAVITY: Scalar = 9.80665;
 pub const DEG: Scalar = core::f64::consts::PI / 180.0;
@@ -47,6 +50,45 @@ macro_rules! string_enum {
 string_enum!(TireCompound { C1 => "C1", C3 => "C3", C5 => "C5", Inter => "Inter" });
 string_enum!(ActuationMode { Pushrod => "pushrod", Pullrod => "pullrod" });
 string_enum!(MotionClassification { Static => "static", Cruise => "cruise", Corner => "corner" });
+string_enum!(DriverModeV1 {
+    OpenLoopHold => "open_loop_hold",
+    F1Benchmark => "f1_benchmark",
+    Custom => "custom",
+});
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
+#[cfg_attr(feature = "std", serde(rename_all = "camelCase"))]
+pub struct DriverSpecV1 {
+    pub mode: DriverModeV1,
+    #[cfg_attr(feature = "std", serde(default))]
+    pub params: DriverRegulatorParams,
+}
+
+impl DriverSpecV1 {
+    #[must_use]
+    pub const fn f1_2026_default() -> Self {
+        Self {
+            mode: DriverModeV1::OpenLoopHold,
+            params: DriverRegulatorParams::f1_benchmark(),
+        }
+    }
+
+    #[must_use]
+    pub const fn to_regulator_mode(self) -> DriverRegulatorMode {
+        match self.mode {
+            DriverModeV1::OpenLoopHold => DriverRegulatorMode::OpenLoopHold,
+            DriverModeV1::F1Benchmark => DriverRegulatorMode::F1Benchmark,
+            DriverModeV1::Custom => DriverRegulatorMode::Custom(self.params),
+        }
+    }
+}
+
+impl Default for DriverSpecV1 {
+    fn default() -> Self {
+        Self::f1_2026_default()
+    }
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
@@ -386,6 +428,8 @@ pub struct PhysicsInputV1 {
     pub setup: SetupV1,
     pub boundary: BoundaryConditionV1,
     pub excitation: Option<ExcitationFunctionsV1>,
+    #[cfg_attr(feature = "std", serde(default))]
+    pub driver: DriverSpecV1,
 }
 
 impl PhysicsInputV1 {
@@ -396,6 +440,7 @@ impl PhysicsInputV1 {
             setup: SetupV1::f1_2026_default(),
             boundary: BoundaryConditionV1::f1_2026_default(),
             excitation: None,
+            driver: DriverSpecV1::f1_2026_default(),
         }
     }
 

@@ -17,6 +17,7 @@ export interface WasmBindings {
   init(): number;
   evaluate_feasibility_and_slices(requestJson: string): string;
   evaluate_plant_feasibility?(requestJson: string): string;
+  evaluate_excitation_preview(requestJson: string): string;
   compute_input_hash(inputJson: string, stepHz?: number | null, seed?: number | null): string;
   create_episode_job(requestJson: string): number;
   step_episode_job(
@@ -70,6 +71,7 @@ function finishInstantiate(instance: WebAssembly.Instance): WasmBindings {
     ...(typeof generated.evaluate_plant_feasibility === 'function'
       ? { evaluate_plant_feasibility: generated.evaluate_plant_feasibility }
       : {}),
+    evaluate_excitation_preview: generated.evaluate_excitation_preview,
     compute_input_hash: generated.compute_input_hash,
     create_episode_job: generated.create_episode_job,
     step_episode_job: generated.step_episode_job,

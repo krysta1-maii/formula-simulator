@@ -173,6 +173,7 @@ function haveNonSweptBaseParamsChanged(
   if (!deepEqualValues(base.vehicle, current.vehicle)) return true;
   if (!deepEqualValues(base.boundary, current.boundary)) return true;
   if (!deepEqualValues(base.excitation, current.excitation)) return true;
+  if (!deepEqualValues(base.driver, current.driver)) return true;
   const setupKeys = new Set([
     ...Object.keys(base.setup),
     ...Object.keys(current.setup),

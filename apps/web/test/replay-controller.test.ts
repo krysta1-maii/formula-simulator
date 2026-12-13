@@ -40,7 +40,7 @@ function makeMockBundle(sampleCount = 40): EpisodeBundleV2 {
     stepHz: 500,
     sampleHz: 100,
     frameStride: 174,
-    telemetryStride: 84,
+    telemetryStride: 87,
     buffer: new ArrayBuffer(64),
     byteOffset: 0,
     byteLength: 64,
@@ -60,7 +60,7 @@ function makeMockBundle(sampleCount = 40): EpisodeBundleV2 {
         staticFeatures: null,
         summary: null,
         framesF64: new Float64Array(sampleCount * 174),
-        telemetryF64: new Float64Array(sampleCount * 84),
+        telemetryF64: new Float64Array(sampleCount * 87),
       },
     ],
   };

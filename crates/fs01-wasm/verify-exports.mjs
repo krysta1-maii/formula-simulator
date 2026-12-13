@@ -10,6 +10,7 @@ const required = [
   'init',
   'evaluate_feasibility_and_slices',
   'evaluate_plant_feasibility',
+  'evaluate_excitation_preview',
   'compute_input_hash',
   'create_episode_job',
   'step_episode_job',

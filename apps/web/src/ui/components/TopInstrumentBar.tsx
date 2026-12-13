@@ -1,5 +1,5 @@
 import { For, Show, createEffect, createSignal, onCleanup } from 'solid-js';
-import { asSimTimeSec, type ReplayExportFormat } from '@fs01/protocol';
+import { TELEMETRY_SAMPLE_V6_WORD_COUNT, asSimTimeSec, type ReplayExportFormat } from '@fs01/protocol';
 import { APP_VERSION } from '../../domain/persistence/defaults';
 import {
   resolveStorePermissions,
@@ -344,12 +344,12 @@ export function TopInstrumentBar() {
             aria-disabled={!canExportTrajectory() ? 'true' : undefined}
             title={
               canExportTrajectory()
-                ? '导出当前聚焦轨 84 列遥测表 (.csv)'
+                ? `导出当前聚焦轨 ${TELEMETRY_SAMPLE_V6_WORD_COUNT} 列遥测表 (.csv)`
                 : '物理未闭合挂起态不可导出遥测，请先修复冲突参数'
             }
             onClick={() => void handleExport('csv')}
           >
-            <span>导出 84 列遥测表</span>
+            <span>导出 {TELEMETRY_SAMPLE_V6_WORD_COUNT} 列遥测表</span>
             <span class="mono">.csv</span>
           </button>
           <button

@@ -169,6 +169,7 @@ fn export_and_decode_replay_v6_roundtrip_and_reject_tampering() {
         setup: SetupV1::f1_2026_default(),
         boundary,
         excitation: Some(exc),
+        driver: fs01_physics::config::DriverSpecV1::f1_2026_default(),
     };
     let expected_hash = physics_input_hash_hex(&input, 500, 42).unwrap();
 

@@ -47,7 +47,7 @@ const parseFs02 = (bytes) => {
   const totalFrameWords = dv.getUint32(40, true);
   const totalTelemetryWords = dv.getUint32(44, true);
   assert(version === 2, 'FS02 version must be 2');
-  assert(frameStride === 174 && telemetryStride === 84, 'FS02 174+84 strides');
+  assert(frameStride === 174 && telemetryStride === 87, 'FS02 174+87 strides');
   assert(sampleHz === 100, 'FS02 sampleHz 100');
   assert(payloadOff % 8 === 0, 'FS02 8-byte aligned payloadOff');
   const meta = JSON.parse(Buffer.from(bytes.slice(48, 48 + metaLen)).toString('utf8'));
@@ -149,6 +149,27 @@ const plantBadReport = JSON.parse(wasm.evaluate_plant_feasibility(JSON.stringify
 assert(plantBadReport.feasible === false, 'malformed lowerFrontLen must be plant-infeasible');
 assert(plantBadReport.violations.length >= 1, 'malformed lowerFrontLen plant violations');
 
+const previewCoast = JSON.parse(wasm.evaluate_excitation_preview(JSON.stringify({
+  boundary: { speedKph: 200, targetLatG: 0, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.75, speedHold: false },
+  excitation: { domain: 'distance_x', span: 500, road: null, grip: null, aero: null, driver: null },
+})));
+assert(previewCoast.domain === 'distance_x', 'distance_x preview domain');
+assert(previewCoast.termination === 'reached_target', '500m coast reaches target');
+assert(previewCoast.activeDurationS > 9.0 && previewCoast.endSpeedKph < 200, '500m coast slows down');
+assert(Array.isArray(previewCoast.samples) && previewCoast.samples.length >= 2, 'preview samples array');
+
+const previewCruise = JSON.parse(wasm.evaluate_excitation_preview(JSON.stringify({
+  input: {
+    boundary: { speedKph: 200, targetLatG: 0, slopeDeg: 0, bankDeg: 0, surfaceGrip: 1.75, speedHold: true },
+    excitation: { domain: 'distance_x', span: 500, road: null, grip: null, aero: null, driver: null },
+  },
+})));
+assert(previewCruise.termination === 'reached_target', '500m cruise reaches target');
+assert(Math.abs(previewCruise.activeDurationS - 9.0) < 0.05, '500m cruise at 200kph is ~9.0s');
+assert(Math.abs(previewCruise.endSpeedKph - 200) < 0.5, '500m cruise holds 200kph');
+expectCode('E_BAD_MESSAGE', () => wasm.evaluate_excitation_preview('not-json'), false);
+expectCode('E_BAD_CONFIG', () => wasm.evaluate_excitation_preview(JSON.stringify({ extra: 1 })), false);
+
 const steadyJobId = wasm.create_episode_job(JSON.stringify({
   episodeEpoch: 1,
   tracks: [{ id: 'base', label: 'Base', vehicle: {}, setup: {} }],
@@ -158,7 +179,7 @@ const steadyJobId = wasm.create_episode_job(JSON.stringify({
   seed: 0,
 }));
 const steadyFrames = new Float64Array(174);
-const steadyTel = new Float64Array(84);
+const steadyTel = new Float64Array(87);
 const steadyStep = JSON.parse(wasm.step_episode_job(steadyJobId, 1, steadyFrames, steadyTel));
 assert(steadyStep.done === true && steadyStep.solvedSampleCount === 1 && steadyStep.progress === 1, 'steady episode step');
 assert(steadyFrames[0] === 1 && steadyFrames[1] === 0, 'steady frame seq=1 t=0');
@@ -317,6 +338,7 @@ assert(
 console.log(JSON.stringify({
   protocolVersion: wasm.init(),
   feasibleSlices: feasibleReport.slices.length,
+  previewCoastDurationS: previewCoast.activeDurationS,
   steadyTermination: steadyFs02.meta.tracks[0].terminationKind,
   dynamicSamples: dynFs02.meta.tracks[0].sampleCount,
   importedLabel: importedFs02.meta.tracks[0].label,

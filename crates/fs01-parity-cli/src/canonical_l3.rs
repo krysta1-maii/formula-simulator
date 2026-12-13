@@ -1127,6 +1127,7 @@ fn evaluate_replay_case(
         }],
         boundary: case.input.boundary.normalized(),
         excitation: case.input.excitation.clone(),
+        driver: case.input.driver,
         step_hz: case.step_hz,
         seed: case.seed,
         chunk_samples: 64,
@@ -1762,6 +1763,7 @@ mod tests {
                     setup: tr.setup,
                     boundary: parsed.boundary,
                     excitation: None,
+                    driver: parsed.driver,
                 };
                 let (feasible, violations) =
                     fs01_physics::feasibility::evaluate_feasibility_only(&inp);

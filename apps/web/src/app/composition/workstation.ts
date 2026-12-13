@@ -12,6 +12,7 @@ import {
   createPhysicsMachine,
   createPlaybackMachine,
   createSceneOverlaysStore,
+  type ExcitationPreviewEvaluator,
   type SynchronousFeasibilityEvaluator,
   type SynchronousInputHashEvaluator,
 } from '../../domain/machines';
@@ -38,8 +39,11 @@ import {
   getDevSweepEndpoint,
   isTauriDesktop,
 } from '../../platform/desktop';
-import { evaluatePlantFeasibilitySyncWasm } from '../../runtime/episode-client';
-import type { WasmBindings } from '../../runtime/wasm/adapter';
+import {
+  evaluateExcitationPreviewSyncWasm,
+  evaluatePlantFeasibilitySyncWasm,
+} from '../../runtime/episode-client';
+import { getProductionBindings, type WasmBindings } from '../../runtime/wasm/adapter';
 import { createComparePresetCoordinator } from './compare-preset-coordinator';
 import { createExcitationTabsController } from './curve-orchestration';
 import { adaptCarpetPlotRenderer, createOscilloscopeBridge } from './oscilloscope-bridge';
@@ -114,6 +118,7 @@ export interface WorkstationStoreOptions {
   readonly loadEpisodeBindings?: () => Promise<WasmBindings>;
   readonly evaluateFeasibility?: SynchronousFeasibilityEvaluator | null;
   readonly asyncFeasibility?: AsyncFeasibilityPort | null;
+  readonly evaluateExcitationPreview?: ExcitationPreviewEvaluator | null;
   readonly computeInputHash?: SynchronousInputHashEvaluator | null;
   readonly rendererFactory?: (options: RendererInitOptions) => Promise<RendererEngine>;
   readonly assetBaseUrl?: string;
@@ -397,11 +402,61 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     showToast: toast.show,
   });
 
+  const [previewBindings, setPreviewBindings] = createSignal<WasmBindings | null>(
+    options.episodeBindings ?? null,
+  );
+  let previewBindingsLoading = false;
+  const explicitPreviewEvaluator: ExcitationPreviewEvaluator | null =
+    options.evaluateExcitationPreview
+    ?? options.episodeSolver?.evaluateExcitationPreviewSync
+    ?? null;
+  const shouldLoadPreviewBindings =
+    explicitPreviewEvaluator === null
+    && (
+      options.episodeBindings !== undefined
+      || options.loadEpisodeBindings !== undefined
+      || episodeHost.backendKind !== 'custom'
+    );
+  const ensurePreviewBindings = (): void => {
+    if (disposed || !shouldLoadPreviewBindings || previewBindings() || previewBindingsLoading) {
+      return;
+    }
+    previewBindingsLoading = true;
+    const loader = options.loadEpisodeBindings
+      ? options.loadEpisodeBindings()
+      : getProductionBindings();
+    void loader
+      .then((bindings) => {
+        previewBindingsLoading = false;
+        if (!disposed) {
+          setPreviewBindings(bindings);
+        }
+      })
+      .catch(() => {
+        previewBindingsLoading = false;
+      });
+  };
+
   const excitationTabsController = createExcitationTabsController({
     physicsMachine,
     sourceModeMachine,
     initialActiveTab: persisted.state.uiLayout.activeExcitationTab,
     presetPort: comparePresetCoordinator.excitationPresetPort,
+    evaluatePreview: (previewInput) => {
+      if (explicitPreviewEvaluator) {
+        return explicitPreviewEvaluator(previewInput);
+      }
+      const bindings = previewBindings();
+      if (bindings) {
+        try {
+          return evaluateExcitationPreviewSyncWasm(previewInput, bindings);
+        } catch {
+          return null;
+        }
+      }
+      ensurePreviewBindings();
+      return null;
+    },
     setLeftBenchMode: (mode) => setLeftBenchModeSignal(mode),
     persistUiState,
   });
@@ -570,7 +625,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       persistUiState();
     },
     markShellMounted: runtime.bootTracker.markShellMounted,
-    boot: runtime.boot,
+    boot: () => {
+      ensurePreviewBindings();
+      return runtime.boot();
+    },
     runSelfTests: runtime.selfTests.run,
     setSelfTestOpen: runtime.selfTests.setOpen,
     exportPoster: (opts) => viewportLifecycle.exportPoster(opts),

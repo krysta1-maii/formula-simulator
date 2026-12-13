@@ -59,7 +59,8 @@ export type OscilloscopeChannelGroupId =
   | 'grip'
   | 'handling'
   | 'aero_balance'
-  | 'tire_forces';
+  | 'tire_forces'
+  | 'driver';
 
 export type TraceLineStyle = 'solid' | 'dashed' | 'dotted';
 

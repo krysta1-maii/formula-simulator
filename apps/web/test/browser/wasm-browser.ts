@@ -26,6 +26,8 @@ type Check = { name: string; ok: boolean; ms: number; detail?: unknown; error?: 
 const REQUIRED_WASM_EXPORTS = [
   'init',
   'evaluate_feasibility_and_slices',
+  'evaluate_plant_feasibility',
+  'evaluate_excitation_preview',
   'compute_input_hash',
   'create_episode_job',
   'step_episode_job',
@@ -324,6 +326,7 @@ async function runSuite(): Promise<unknown> {
     );
     const steadyBundle = decodeEpisodeBundle(steadyBuffer);
     assert(steadyBundle.version === 2, 'steady FS02 version must be 2');
+    assert(steadyBundle.telemetryStride === TELEMETRY_SAMPLE_V6_WORD_COUNT, 'steady telemetryStride must be 87');
     assert(steadyBundle.tracks[0]!.sampleCount === 1, 'steady episode must have 1 sample');
     assert(steadyBundle.tracks[0]!.terminationKind === 'steady_point', 'steady terminationKind mismatch');
     assert(steadyChunks === 1, 'steady episode must finish in 1 step');
@@ -346,6 +349,7 @@ async function runSuite(): Promise<unknown> {
     );
     const dynamicBundle = decodeEpisodeBundle(dynamicBuffer);
     assert(dynamicBundle.version === 2, 'dynamic FS02 version must be 2');
+    assert(dynamicBundle.telemetryStride === TELEMETRY_SAMPLE_V6_WORD_COUNT, 'dynamic telemetryStride must be 87');
     assert(dynamicBundle.tracks[0]!.sampleCount > 40, 'dynamic episode must have > 40 samples');
     assert(dynamicChunks >= 2, 'dynamic episode must emit multiple chunks');
 
@@ -450,6 +454,70 @@ async function runSuite(): Promise<unknown> {
       midCancelled: true,
       midChunks: 1,
       recoveredSamples: recoveredBundle.tracks[0]!.sampleCount,
+    };
+  });
+
+  await section('direct-wasm-excitation-preview-500m-parity', async () => {
+    const wasm = await getProductionBindings();
+    const input = makePhysicsInput();
+    input.boundary.speedKph = 200;
+    input.boundary.speedHold = false;
+    const exc = createEmptyExcitationFunctions('distance_x', 500);
+    const gentleBump = {
+      keyframes: [
+        { x: 0, y: 0 },
+        { x: 20, y: 0 },
+        { x: 30, y: 0 },
+        { x: 500, y: 0 },
+      ],
+      segments: [
+        { kind: 'linear' as const },
+        { kind: 'bump' as const, amplitude: 10 },
+        { kind: 'linear' as const },
+      ],
+      clampOutside: true,
+    };
+    exc.road = { dispatchMode: 'all', corners: [gentleBump, gentleBump, gentleBump, gentleBump] };
+    input.excitation = exc;
+
+    const preview = JSON.parse(wasm.evaluate_excitation_preview(JSON.stringify(input))) as {
+      domain: string;
+      span: number;
+      activeDurationS: number;
+      endSpeedKph: number;
+      reachedDistanceM: number;
+      termination: string;
+      samples: Array<{ t: number; x: number; speedKph: number }>;
+    };
+    assert(preview.domain === 'distance_x', 'preview domain must be distance_x');
+    assert(preview.span === 500, 'preview span must be 500');
+    assert(preview.samples.length >= 2, 'preview must emit samples');
+    assert(preview.activeDurationS > 5 && preview.activeDurationS < 20, `unexpected preview duration: ${preview.activeDurationS}`);
+
+    const solvedBuffer = solveDirectEpisode(wasm, {
+      episodeEpoch: 40,
+      tracks: [{ id: 'base', label: 'Base', vehicle: input.vehicle, setup: input.setup }],
+      boundary: input.boundary,
+      excitation: input.excitation,
+      ...(input.driver ? { driver: input.driver } : {}),
+      stepHz: 500,
+      seed: 17,
+      chunkSamples: 64,
+    });
+    const solvedBundle = decodeEpisodeBundle(solvedBuffer);
+    assert(solvedBundle.telemetryStride === TELEMETRY_SAMPLE_V6_WORD_COUNT, '500m bundle telemetryStride must be 87');
+    const solvedTrack = solvedBundle.tracks[0]!;
+    const durationDiffS = Math.abs(preview.activeDurationS - solvedTrack.activeExcitationDurationS);
+    assert(
+      durationDiffS < 0.05,
+      `500m distance-domain preview duration mismatch: preview=${preview.activeDurationS.toFixed(4)}s, solved=${solvedTrack.activeExcitationDurationS.toFixed(4)}s, diff=${durationDiffS.toFixed(4)}s`,
+    );
+    return {
+      previewActiveDurationS: preview.activeDurationS,
+      solvedActiveDurationS: solvedTrack.activeExcitationDurationS,
+      durationDiffS,
+      previewEndSpeedKph: preview.endSpeedKph,
+      termination: preview.termination,
     };
   });
 

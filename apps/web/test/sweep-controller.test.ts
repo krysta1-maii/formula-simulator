@@ -14,6 +14,7 @@ import {
   ALL_SWEEP_METRICS,
   SWEEP_AXIS_CATALOG,
   SWEEP_GRID_PRESETS,
+  SWEEP_MANEUVER_BY_ID,
   SWEEP_MANEUVER_PRESETS,
   SWEEP_METRIC_CATALOG,
   clampAxisRange,
@@ -212,5 +213,25 @@ describe('v0.11.0 Dual-Parameter Setup Carpet Sweep Catalog & Controller', () =>
     expect(pq.saved).toBe(true);
     expect(exportParquetSpy).toHaveBeenCalledTimes(1);
     await ctrl.dispose();
+  });
+
+  it('PR-5: keeps benchmark6s, aeroHeavyBrake, and launch catalog copy aligned with real physics excitations', () => {
+    const benchmark = SWEEP_MANEUVER_BY_ID.benchmark6s;
+    const benchmarkScenario = benchmark.buildScenario();
+    expect(benchmarkScenario.excitation?.span).toBe(3.0);
+    expect(benchmark.description).toContain('3.0s');
+    expect(benchmark.description).not.toContain('6 秒');
+
+    const aeroBrake = SWEEP_MANEUVER_BY_ID.aeroHeavyBrake;
+    const aeroBrakeScenario = aeroBrake.buildScenario();
+    expect(aeroBrakeScenario.boundaryOverride?.speedKph).toBe(300);
+    expect(aeroBrake.description).toContain('38.5%');
+    expect(aeroBrake.description).not.toContain('300→80');
+
+    const launch = SWEEP_MANEUVER_BY_ID.launch;
+    const launchScenario = launch.buildScenario();
+    expect(launchScenario.boundaryOverride?.speedKph).toBe(0);
+    expect(launch.description).toContain('64%');
+    expect(launch.description).not.toContain('全油门');
   });
 });

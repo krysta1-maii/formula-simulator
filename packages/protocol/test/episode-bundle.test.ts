@@ -92,6 +92,9 @@ function makeTrackPayload(
     telemetryF64[tBase + 1] = k / EPISODE_BUNDLE_SAMPLE_HZ;
     telemetryF64[tBase + 2] = k * 5;
     telemetryF64[tBase + 83] = 44.0 + seedOffset * 0.3 + k * 0.01;
+    telemetryF64[tBase + 84] = -1.5 + k * 0.1;
+    telemetryF64[tBase + 85] = 0.08 * Math.sin(k * 0.2);
+    telemetryF64[tBase + 86] = 0.25 * k * 0.01;
   }
 
   const isSteady = sampleCount === 1;
@@ -245,7 +248,7 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     expect(decoded.stepHz).toBe(1000);
     expect(decoded.sampleHz).toBe(100);
     expect(decoded.frameStride).toBe(174);
-    expect(decoded.telemetryStride).toBe(84);
+    expect(decoded.telemetryStride).toBe(87);
     expect(decoded.buffer).toBe(encoded);
 
     const outTrack = decoded.tracks[0]!;

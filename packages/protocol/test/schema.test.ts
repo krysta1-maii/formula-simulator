@@ -4,7 +4,13 @@ import {
   AXLE_MECHANISM_SPEC_V1_FIELDS,
   BOUNDARY_CONDITION_V1_FIELDS,
   DEFAULT_BOUNDARY_CONDITION_V1,
+  DEFAULT_DRIVER_SPEC_V1,
+  DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
   DEFAULT_VEHICLE_SPEC_V1,
+  DRIVER_REGULATOR_MODES,
+  DRIVER_REGULATOR_PARAMS_V1_FIELDS,
+  DRIVER_REGULATOR_PARAM_RANGES,
+  DRIVER_SPEC_V1_FIELDS,
   F1_2026_DEFAULT_MECHANISM,
   INBOARD_CARTRIDGE_SPEC_V1_FIELDS,
   PHYSICS_INPUT_V1_FIELDS,
@@ -12,6 +18,7 @@ import {
   VEHICLE_SPEC_V1_FIELDS,
   classifyBoundaryCondition,
   createDefaultBoundaryConditionV1,
+  createDefaultDriverSpecV1,
   createDefaultPhysicsInputV1,
   createDefaultVehicleSpecV1,
   deriveAxleAssemblyPose,
@@ -20,6 +27,8 @@ import {
   normalizeBoundaryCondition,
   type AxleMechanismSpecV1,
   type BoundaryConditionV1,
+  type DriverRegulatorParamsV1,
+  type DriverSpecV1,
   type InboardCartridgeSpecV1,
   type PhysicsInputV1,
   type SetupV1,
@@ -34,6 +43,8 @@ describe('public protocol type coverage and first-principles derivation', () => 
     expectTypeOf<keyof SetupV1>().toEqualTypeOf<(typeof SETUP_V1_FIELDS)[number]>();
     expectTypeOf<keyof BoundaryConditionV1>().toEqualTypeOf<(typeof BOUNDARY_CONDITION_V1_FIELDS)[number]>();
     expectTypeOf<keyof ExcitationFunctionsV1>().toEqualTypeOf<(typeof EXCITATION_FUNCTIONS_V1_FIELDS)[number]>();
+    expectTypeOf<keyof DriverRegulatorParamsV1>().toEqualTypeOf<(typeof DRIVER_REGULATOR_PARAMS_V1_FIELDS)[number]>();
+    expectTypeOf<keyof DriverSpecV1>().toEqualTypeOf<(typeof DRIVER_SPEC_V1_FIELDS)[number]>();
     expectTypeOf<keyof PhysicsInputV1>().toEqualTypeOf<(typeof PHYSICS_INPUT_V1_FIELDS)[number]>();
   });
 
@@ -111,6 +122,26 @@ describe('public protocol type coverage and first-principles derivation', () => 
 
     const input = createDefaultPhysicsInputV1();
     expect(input.excitation).toBeNull();
+    expect(input.driver).toEqual({
+      mode: 'open_loop_hold',
+      params: {
+        previewTimeS: 0.25,
+        yawDampingRatio: 0.85,
+        actuatorLagS: 0.025,
+        maxSteerRateDegS: 800,
+        speedTimeConstantS: 0.60,
+      },
+    });
+    expect(DRIVER_REGULATOR_MODES).toEqual(['open_loop_hold', 'f1_benchmark', 'custom']);
+    expect(DEFAULT_DRIVER_SPEC_V1.params).toBe(DEFAULT_F1_BENCHMARK_DRIVER_PARAMS);
+    expect(createDefaultDriverSpecV1()).toEqual(DEFAULT_DRIVER_SPEC_V1);
+    expect(DRIVER_REGULATOR_PARAM_RANGES).toEqual({
+      previewTimeS: [0.05, 1.50],
+      yawDampingRatio: [0.20, 2.50],
+      actuatorLagS: [0.005, 0.300],
+      maxSteerRateDegS: [120, 1800],
+      speedTimeConstantS: [0.15, 4.00],
+    });
     expect(DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip).toBe(1.75);
     expect(input.boundary.surfaceGrip).toBe(1.75);
     expect(input.setup.torsionRateF).toBe(1453.9448099993863);

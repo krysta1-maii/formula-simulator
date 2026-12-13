@@ -25,6 +25,7 @@ import {
   type EpisodeExportReplayRequest,
   type EpisodeProgressChunk,
   type EpisodeSolveRequest,
+  type ExcitationDomain,
   type FeasibilityEvalRequest,
   type FeasibilityReportV1,
   type ParameterFeasibilitySliceV1,
@@ -419,6 +420,55 @@ export function createWasmAsyncFeasibilityPort(
       return collected;
     },
   };
+}
+
+export interface WasmExcitationPreviewSample {
+  readonly t: number;
+  readonly x: number;
+  readonly speedKph: number;
+}
+
+export interface WasmExcitationPreviewResult {
+  readonly domain: ExcitationDomain;
+  readonly span: number;
+  readonly targetDistanceM: number;
+  readonly activeDurationS: number;
+  readonly maxDecayTailS: number;
+  readonly maxEstimatedDurationS: number;
+  readonly reachedDistanceM: number;
+  readonly coveredSpanM: number;
+  readonly uncoveredSpanStartM: number | null;
+  readonly termination: 'reached_target' | 'truncated_by_stop' | 'truncated_by_time_limit';
+  readonly truncatedByStop: boolean;
+  readonly truncatedByTimeLimit: boolean;
+  readonly stopDistanceM: number | null;
+  readonly stopTimeS: number | null;
+  readonly startSpeedKph: number;
+  readonly endSpeedKph: number;
+  readonly rearDelayAtStartS: number | null;
+  readonly samples: readonly WasmExcitationPreviewSample[];
+}
+
+export function evaluateExcitationPreviewSyncWasm(
+  input: PhysicsInputV1,
+  bindings: WasmBindings,
+): WasmExcitationPreviewResult {
+  const validated = validatePhysicsInput(input);
+  try {
+    const rawJson = bindings.evaluate_excitation_preview(JSON.stringify(validated));
+    return parseWasmJson<WasmExcitationPreviewResult>(rawJson);
+  } catch (error) {
+    throw toEpisodeProtocolException(error, 'E_INTERNAL');
+  }
+}
+
+export async function evaluateExcitationPreviewWasm(
+  input: PhysicsInputV1,
+  bindings?: WasmBindings,
+): Promise<WasmExcitationPreviewResult> {
+  const validated = validatePhysicsInput(input);
+  const wasm = bindings ?? await getProductionBindings();
+  return evaluateExcitationPreviewSyncWasm(validated, wasm);
 }
 
 export async function evaluateFeasibilityWasm(

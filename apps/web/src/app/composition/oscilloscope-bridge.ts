@@ -327,18 +327,20 @@ function projectPhysicsController(
   actions: Pick<PhysicsController, 'cloneImportedToEditable' | 'exitImportedFile'>,
 ): PhysicsController {
   const {
-    input, vehicle, setup, boundary, excitation, feasibilityReport, suspended, mode, status,
+    input, vehicle, setup, boundary, excitation, driver, feasibilityReport, suspended, mode, status,
     progress, solvedSampleCount, totalSampleCount, episodeEpoch, failureReason, tracks, bundle,
     staticFeatures, sourceKind, importedFileName, alignedSetupPresetId, alignedExcitationPresetId,
     cacheStats, compareTrackCount, lastCommittedInput, getSliceForPath, commitInput, patchVehicle,
-    patchSetup, patchBoundary, patchExcitation, applyPreset, cancelActiveSolve,
+    patchSetup, patchBoundary, patchExcitation, patchDriver, setDriverMode, patchDriverParams,
+    applyPreset, cancelActiveSolve,
   } = m;
   return {
-    input, vehicle, setup, boundary, excitation, feasibilityReport, suspended, mode, status,
+    input, vehicle, setup, boundary, excitation, driver, feasibilityReport, suspended, mode, status,
     progress, solvedSampleCount, totalSampleCount, episodeEpoch, failureReason, tracks, bundle,
     staticFeatures, sourceKind, importedFileName, alignedSetupPresetId, alignedExcitationPresetId,
     cacheStats, compareTrackCount, lastCommittedInput, getSliceForPath, commitInput, patchVehicle,
-    patchSetup, patchBoundary, patchExcitation, applyPreset,
+    patchSetup, patchBoundary, patchExcitation, patchDriver, setDriverMode, patchDriverParams,
+    applyPreset,
     cancelSolve: cancelActiveSolve,
     cloneImportedToEditable: actions.cloneImportedToEditable,
     exitImportedFile: actions.exitImportedFile,
@@ -398,6 +400,7 @@ export function createOscilloscopeBridge(deps: OscilloscopeBridgeDeps): Oscillos
             setup: activeTrack.setup,
             boundary: activeInput.boundary,
             excitation: activeInput.excitation,
+            ...(activeInput.driver ? { driver: activeInput.driver } : {}),
           };
         }
       }

@@ -253,7 +253,7 @@ function makeSyntheticEpisodeBundle(params: {
     stepHz: 500,
     sampleHz: 100,
     frameStride: 174,
-    telemetryStride: 84,
+    telemetryStride: 87,
     buffer: new ArrayBuffer(64),
     byteOffset: 0,
     byteLength: 64,

@@ -8,6 +8,7 @@ pub mod aero;
 pub mod config;
 pub mod curve;
 pub mod driveline;
+pub mod driver;
 pub mod dynamics;
 pub mod episode;
 pub mod feasibility;
@@ -28,6 +29,15 @@ pub mod trim;
 #[cfg(feature = "wire")]
 pub mod wire;
 
+pub use driver::{
+    DriverRegulator, DriverRegulatorMode, DriverRegulatorParams, DriverRegulatorState,
+};
+pub use premapper::{
+    evaluate_excitation_preview, DistanceMapTermination, ExcitationPreviewResult,
+    ExcitationPreviewSample,
+};
+#[cfg(feature = "wire")]
+pub use premapper::evaluate_excitation_preview_from_json;
 pub use trim::{
     ActuatorCommand, InitialEquilibrium, InitialOperatingMode, LimitingAxle, TrimLimitExceeded,
 };

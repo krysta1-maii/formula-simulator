@@ -42,6 +42,8 @@ function wrapBindings(base: WasmBindings, overrides: Partial<WasmBindings>): Was
     init: overrides.init ?? ((...args) => base.init(...args)),
     evaluate_feasibility_and_slices:
       overrides.evaluate_feasibility_and_slices ?? ((...args) => base.evaluate_feasibility_and_slices(...args)),
+    evaluate_excitation_preview:
+      overrides.evaluate_excitation_preview ?? ((...args) => base.evaluate_excitation_preview(...args)),
     compute_input_hash: overrides.compute_input_hash ?? ((...args) => base.compute_input_hash(...args)),
     create_episode_job: overrides.create_episode_job ?? ((...args) => base.create_episode_job(...args)),
     step_episode_job: overrides.step_episode_job ?? ((...args) => base.step_episode_job(...args)),
@@ -117,7 +119,7 @@ describe('EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and direct WASM host preemp
     expect(bundle.stepHz).toBe(500);
     expect(bundle.sampleHz).toBe(100);
     expect(bundle.frameStride).toBe(174);
-    expect(bundle.telemetryStride).toBe(84);
+    expect(bundle.telemetryStride).toBe(TELEMETRY_SAMPLE_V6_WORD_COUNT);
     expect(bundle.tracks).toHaveLength(1);
     expect(elapsedMs).toBeLessThan(500);
 

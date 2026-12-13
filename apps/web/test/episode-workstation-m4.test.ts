@@ -381,7 +381,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
 
     const report = await directHost.runSelfTests?.(createDefaultPhysicsInputV1());
     expect(report?.allPass).toBe(true);
-    expect(report?.passed).toBe(30);
+    expect(report?.passed).toBe(31);
     await directHost.dispose?.();
 
     const syntheticHost: EpisodeSolverHost = {
@@ -411,7 +411,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
           stepHz: request.stepHz,
           sampleHz: 100,
           frameStride: 174,
-          telemetryStride: 84,
+          telemetryStride: 87,
           buffer: new ArrayBuffer(0),
           byteOffset: 0,
           byteLength: 0,

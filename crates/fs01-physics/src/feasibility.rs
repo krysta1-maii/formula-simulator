@@ -152,11 +152,12 @@ fn normalize_plant_input(input: &PhysicsInputV1) -> PhysicsInputV1 {
             speed_hold: false,
         },
         excitation: None,
+        driver: crate::config::DriverSpecV1::f1_2026_default(),
     }
 }
 
 fn plant_path_dependency_mask(path: &str) -> u64 {
-    if path.starts_with("boundary.") {
+    if path.starts_with("boundary.") || path.starts_with("driver.") {
         return 0;
     }
     path_dependency_mask(path) & PLANT_CONSTRAINTS_MASK

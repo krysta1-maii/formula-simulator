@@ -146,7 +146,7 @@ function buildTrackBundle(
     sampleHz,
     stepHz: 500,
     frameStride: 174,
-    telemetryStride: 84,
+    telemetryStride: 87,
     buffer: new ArrayBuffer(64),
     byteOffset: 0,
     byteLength: 64,

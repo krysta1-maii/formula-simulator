@@ -164,7 +164,7 @@ function createMockCanvas(gl: WebGL2RenderingContext | null): HTMLCanvasElement 
 function buildV6Series(
   count: number,
   options: {
-    stride?: 84;
+    stride?: typeof TELEMETRY_SAMPLE_V6_WORD_COUNT;
     excitationStartIdx?: number;
     loadOffset?: number;
     tOffset?: number;
@@ -234,6 +234,9 @@ function buildV6Series(
       words[base + O6.arb_torque_nm + 1] = 95 * wave;
       words[base + O6.sideslip_deg] = 4.5 * wave;
       words[base + O6.aero_balance_dyn_pct] = 46.5 + 2.5 * wave;
+      words[base + O6.driver_steer_correction_deg] = -3.2 * wave;
+      words[base + O6.driver_pedal_correction] = 0.22 * wave;
+      words[base + O6.driver_passive_lateral_drift_m] = 0.45 * postT;
     }
   }
 
@@ -242,8 +245,8 @@ function buildV6Series(
   return series;
 }
 
-describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => {
-  it('covers all 84-f64 v6 columns including 4-corner FL/FR/RL/RR force breakdown', () => {
+describe('v0.14.0 87-f64 channel catalog & retired stride rejection', () => {
+  it('covers all 87-f64 v6 columns including 4-corner FL/FR/RL/RR forces and driver regulator channels', () => {
     expect(WAVEFORM_MAX_TRACES).toBe(16);
     expect(WAVEFORM_MAX_PRESETS).toBe(4);
     expect(DEFAULT_WORKSTATION_LANE_GROUPS).toEqual(['speed', 'gap', 'loads', 'torsion']);
@@ -258,6 +261,11 @@ describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => 
     expect(rr.traces.map((t) => t.wordOffset)).toEqual([O6.spring_f + 3, O6.damper_f + 3, O6.arb_f + 3, O6.bump_f + 3]);
 
     expect(OSCILLOSCOPE_CHANNEL_GROUPS.forces_all.traces).toHaveLength(16);
+    expect(OSCILLOSCOPE_CHANNEL_GROUPS.driver.traces.map((t) => [t.key, t.wordOffset, t.unit])).toEqual([
+      ['driverSteerCorrectionDeg', O6.driver_steer_correction_deg, '°'],
+      ['driverPedalCorrection', O6.driver_pedal_correction, '-'],
+      ['driverPassiveLateralDriftM', O6.driver_passive_lateral_drift_m, 'm'],
+    ]);
 
     const coveredOffsets = new Set<number>();
     for (const id of OSCILLOSCOPE_CHANNEL_GROUP_IDS) {
@@ -265,7 +273,7 @@ describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => 
         coveredOffsets.add(trace.wordOffset);
       }
     }
-    for (let col = 72; col <= 83; col += 1) {
+    for (let col = 72; col <= 86; col += 1) {
       expect(coveredOffsets.has(col)).toBe(true);
     }
     for (let c = 0; c < 4; c += 1) {
@@ -282,38 +290,55 @@ describe('v0.9.0 84-f64 channel catalog & 72-f64 backward compatibility', () => 
     expect(coveredOffsets.has(O6.understeer_deg)).toBe(true);
     expect(coveredOffsets.has(O6.sideslip_deg)).toBe(true);
     expect(coveredOffsets.has(O6.aero_balance_dyn_pct)).toBe(true);
+    expect(coveredOffsets.has(O6.driver_steer_correction_deg)).toBe(true);
+    expect(coveredOffsets.has(O6.driver_pedal_correction)).toBe(true);
+    expect(coveredOffsets.has(O6.driver_passive_lateral_drift_m)).toBe(true);
   });
 
-  it('supports 84-f64 series and rejects retired 72-f64 stride', () => {
-    const s84 = buildV6Series(80, {
-      stride: 84,
+  it('supports 87-f64 series with driver channels and rejects retired 72-f64 and 84-f64 strides', () => {
+    const s87 = buildV6Series(80, {
+      stride: TELEMETRY_SAMPLE_V6_WORD_COUNT,
       excitationStartIdx: 10,
       departureIdx: 45,
       departureKind: 'rear_oversteer_spin',
     });
-    expect(s84.sampleStride).toBe(84);
-    expect(s84.hasV6Extension).toBe(true);
+    expect(s87.sampleStride).toBe(87);
+    expect(s87.hasV6Extension).toBe(true);
 
     const view = createEmptySampleView();
-    expect(s84.readSampleAt(45, view)).toBe(true);
+    expect(s87.readSampleAt(45, view)).toBe(true);
     expect(view.hasV6Extension).toBe(true);
     expect(view.departureKind).toBe('rear_oversteer_spin');
     expect(view.torsionTorqueNm[0]).toBeGreaterThan(200);
     expect(view.gripScale[1]).toBeCloseTo(0.65, 6);
     expect(view.aeroBalanceDynPct).toBeGreaterThan(40);
+    expect(Math.abs(view.driverSteerCorrectionDeg)).toBeGreaterThan(0);
+    expect(Math.abs(view.driverPedalCorrection)).toBeGreaterThan(0);
+    expect(view.driverPassiveLateralDriftM).toBeGreaterThan(0);
+
+    const driverReadout = s87.getChannelReadoutAt('driver', 45)!;
+    expect(driverReadout.traces).toHaveLength(3);
+    expect(driverReadout.traces[0]!.valueB).toBeCloseTo(view.driverSteerCorrectionDeg, 6);
+    expect(driverReadout.traces[1]!.valueB).toBeCloseTo(view.driverPedalCorrection, 6);
+    expect(driverReadout.traces[2]!.valueB).toBeCloseTo(view.driverPassiveLateralDriftM, 6);
 
     const autoUpgraded = new OscilloscopeSeries(100);
-    const linear84 = s84.toLinearWords();
-    autoUpgraded.loadSeries(linear84, 80);
-    expect(autoUpgraded.sampleStride).toBe(84);
+    const linear87 = s87.toLinearWords();
+    autoUpgraded.loadSeries(linear87, 80);
+    expect(autoUpgraded.sampleStride).toBe(87);
     expect(autoUpgraded.hasV6Extension).toBe(true);
     expect(autoUpgraded.getFieldAt(45, O6.sideslip_deg)).toBeCloseTo(view.sideslipDeg, 6);
+    expect(autoUpgraded.getFieldAt(45, O6.driver_steer_correction_deg)).toBeCloseTo(view.driverSteerCorrectionDeg, 6);
 
     expect(() => new OscilloscopeSeries(60, 72 as never)).toThrow(RangeError);
+    expect(() => new OscilloscopeSeries(60, 84 as never)).toThrow(RangeError);
     expect(() => autoUpgraded.loadSeries(new Float64Array(60 * 72), 60, 72 as never)).toThrow(RangeError);
+    expect(() => autoUpgraded.loadSeries(new Float64Array(60 * 84), 60, 84 as never)).toThrow(RangeError);
 
-    const sum84 = computeSeriesSummary(s84)!;
-    expect(sum84.firstDeparture?.kind).toBe('rear_oversteer_spin');
+    const sum87 = computeSeriesSummary(s87)!;
+    expect(sum87.firstDeparture?.kind).toBe('rear_oversteer_spin');
+    expect(sum87.peakSteerCorrectionDeg).toBeGreaterThan(0);
+    expect(sum87.peakLateralDriftM).toBeGreaterThan(0);
   });
 });
 
@@ -324,18 +349,23 @@ describe('MAX_TRACES=16, 4-preset overlay alignment, Delta y(t), and dual-cursor
     const renderer = new WaveformRenderer(canvas, { channelGroup: 'forces_all' });
     expect(renderer.maxTraces).toBe(16);
 
-    const s84 = buildV6Series(120, { stride: 84, excitationStartIdx: 10 });
-    renderer.setSeries(s84);
+    const s87 = buildV6Series(120, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 10 });
+    renderer.setSeries(s87);
     renderer.resize(800, 220, 1);
     mock.drawInstancedCalls = 0;
     renderer.render();
     expect(mock.drawInstancedCalls).toBe(16);
 
+    renderer.setChannelGroup('driver');
+    mock.drawInstancedCalls = 0;
+    renderer.render();
+    expect(mock.drawInstancedCalls).toBe(3);
+
     const presets = [
-      { id: 'p0', label: 'Base', series: buildV6Series(120, { stride: 84, excitationStartIdx: 10, loadOffset: 0 }) },
-      { id: 'p1', label: 'Stiff F', series: buildV6Series(120, { stride: 84, excitationStartIdx: 30, loadOffset: 150 }) },
-      { id: 'p2', label: 'High DF', series: buildV6Series(120, { stride: 84, excitationStartIdx: 5, loadOffset: 300 }) },
-      { id: 'p3', label: 'Wet', series: buildV6Series(120, { stride: 84, excitationStartIdx: 20, loadOffset: -120 }) },
+      { id: 'p0', label: 'Base', series: buildV6Series(120, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 10, loadOffset: 0 }) },
+      { id: 'p1', label: 'Stiff F', series: buildV6Series(120, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 30, loadOffset: 150 }) },
+      { id: 'p2', label: 'High DF', series: buildV6Series(120, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 5, loadOffset: 300 }) },
+      { id: 'p3', label: 'Wet', series: buildV6Series(120, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 20, loadOffset: -120 }) },
     ];
     renderer.setChannelGroup('loads');
     renderer.setPresetSeries(presets);
@@ -378,8 +408,8 @@ describe('MAX_TRACES=16, 4-preset overlay alignment, Delta y(t), and dual-cursor
   });
 
   it('auto-aligns excitation trigger t = 0 across presets with different pre-rolls and computes exact Delta y(t) & caliper CPLV', () => {
-    const presetA = buildV6Series(140, { stride: 84, excitationStartIdx: 20, loadOffset: 0 });
-    const presetB = buildV6Series(170, { stride: 84, excitationStartIdx: 50, loadOffset: 250 });
+    const presetA = buildV6Series(140, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 20, loadOffset: 0 });
+    const presetB = buildV6Series(170, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 50, loadOffset: 250 });
 
     expect(presetA.getExcitationStartTime()).toBeCloseTo(0.2, 6);
     expect(presetB.getExcitationStartTime()).toBeCloseTo(0.5, 6);
@@ -394,9 +424,9 @@ describe('MAX_TRACES=16, 4-preset overlay alignment, Delta y(t), and dual-cursor
     expect(deltaRes.mean).toBeCloseTo(250, 3);
 
     const n = 40;
-    const words = new Float64Array(n * 84);
+    const words = new Float64Array(n * TELEMETRY_SAMPLE_V6_WORD_COUNT);
     for (let i = 0; i < n; i += 1) {
-      const base = i * 84;
+      const base = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
       words[base + O6.t] = i * 0.01;
       const delta = i % 2 === 0 ? 200 : -200;
       for (let c = 0; c < 4; c += 1) {
@@ -406,8 +436,8 @@ describe('MAX_TRACES=16, 4-preset overlay alignment, Delta y(t), and dual-cursor
       words[base + O6.rh_f_mm] = 25;
       words[base + O6.rh_r_mm] = 35;
     }
-    const analytical = new OscilloscopeSeries(40, 84);
-    analytical.loadSeries(words, n, 84);
+    const analytical = new OscilloscopeSeries(40, TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    analytical.loadSeries(words, n, TELEMETRY_SAMPLE_V6_WORD_COUNT);
 
     const statsN = computeCaliperIntervalStats(analytical, 'loads', 0.1, 0.29, { units: 'N' })!;
     expect(statsN.sampleCount).toBe(20);
@@ -449,15 +479,15 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
       stack.mountLaneCanvas(ids[i]!, createMockCanvas(mocks[i]!.gl), { attachInteraction: false });
     }
 
-    const s84 = buildV6Series(200, {
-      stride: 84,
+    const s87 = buildV6Series(200, {
+      stride: TELEMETRY_SAMPLE_V6_WORD_COUNT,
       excitationStartIdx: 15,
       lockIdx: 60,
       lockWheel: 'FR',
       departureIdx: 95,
       departureKind: 'front_understeer_plough',
     });
-    stack.setSeries(s84);
+    stack.setSeries(s87);
     stack.resizeAll(800, 960, 1);
     stack.renderAll();
 
@@ -533,8 +563,8 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     expect(r1.isAlignedToExcitation).toBe(false);
     expect(r2.isAlignedToExcitation).toBe(false);
 
-    const p0 = buildV6Series(120, { stride: 84, excitationStartIdx: 25, loadOffset: 0 });
-    const p1 = buildV6Series(140, { stride: 84, excitationStartIdx: 45, loadOffset: 200 });
+    const p0 = buildV6Series(120, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 25, loadOffset: 0 });
+    const p1 = buildV6Series(140, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 45, loadOffset: 200 });
     stack.setPresetSeries([
       { id: 'p0', label: 'Base', series: p0 },
       { id: 'p1', label: 'Stiff', series: p1 },
@@ -616,7 +646,7 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     } as unknown as HTMLCanvasElement;
 
     const renderer = new WaveformRenderer(canvas, { channelGroup: 'handling' });
-    const s = buildV6Series(120, { stride: 84, excitationStartIdx: 20, lockIdx: 40, departureIdx: 80 });
+    const s = buildV6Series(120, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 20, lockIdx: 40, departureIdx: 80 });
     renderer.setPresetSeries([{ id: 'p0', label: 'Base', series: s }]);
     renderer.resize(640, 180, 1);
     renderer.setCursorIndex(45, true);
@@ -670,9 +700,9 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
 
     const renderer = new WaveformRenderer(createMockCanvas(mock.gl), { capacity: 50, channelGroup: 'loads' });
     const makeConstantSeries = (cap: number, count: number, excIdx: number, flFn: (tAligned: number) => number, frVal: number) => {
-      const words = new Float64Array(count * 84);
+      const words = new Float64Array(count * TELEMETRY_SAMPLE_V6_WORD_COUNT);
       for (let i = 0; i < count; i += 1) {
-        const base = i * 84;
+        const base = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
         words[base + O6.sample_seq] = i + 1;
         words[base + O6.t] = i * 0.01;
         words[base + O6.flags] = encodeTelemetrySampleFlags({ excitationActive: i >= excIdx });
@@ -682,8 +712,8 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
         words[base + O6.loads + 2] = 2000;
         words[base + O6.loads + 3] = 2000;
       }
-      const s = new OscilloscopeSeries(cap, 84);
-      s.loadSeries(words, count, 84);
+      const s = new OscilloscopeSeries(cap, TELEMETRY_SAMPLE_V6_WORD_COUNT);
+      s.loadSeries(words, count, TELEMETRY_SAMPLE_V6_WORD_COUNT);
       return s;
     };
 
@@ -744,19 +774,19 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
   });
 
   it('P2-17 & P2-18: resets _hasV6Tail on empty/clear and prevents redundant nested renders during renderAll()', () => {
-    const s84 = new OscilloscopeSeries(50, 84);
-    expect(s84.hasV6Extension).toBe(false);
+    const s87 = new OscilloscopeSeries(50, TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    expect(s87.hasV6Extension).toBe(false);
 
     const v6Words = new Float64Array(10 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
     for (let i = 0; i < 10; i += 1) {
       v6Words[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + O6.t] = i * 0.01;
     }
-    s84.appendBatch(v6Words, 10, true, TELEMETRY_SAMPLE_V6_WORD_COUNT);
-    expect(s84.hasV6Extension).toBe(true);
-    s84.clear();
-    expect(s84.hasV6Extension).toBe(false);
-    s84.appendBatch(new Float64Array(0), 0, true, TELEMETRY_SAMPLE_V6_WORD_COUNT);
-    expect(s84.hasV6Extension).toBe(false);
+    s87.appendBatch(v6Words, 10, true, TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    expect(s87.hasV6Extension).toBe(true);
+    s87.clear();
+    expect(s87.hasV6Extension).toBe(false);
+    s87.appendBatch(new Float64Array(0), 0, true, TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    expect(s87.hasV6Extension).toBe(false);
 
     const stack = new MultiLaneOscilloscope({
       capacity: 40,
@@ -769,23 +799,23 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     for (const id of stack.getLaneIds()) {
       stack.mountLaneCanvas(id, createMockCanvas(createMockWebGL2().gl), { attachInteraction: false });
     }
-    const ring = new OscilloscopeSeries(40, 84);
-    const fill40 = new Float64Array(40 * 84);
+    const ring = new OscilloscopeSeries(40, TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    const fill40 = new Float64Array(40 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
     for (let i = 0; i < 40; i += 1) {
-      fill40[i * 84 + O6.t] = i * 0.01;
-      fill40[i * 84 + O6.loads] = 2000;
+      fill40[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + O6.t] = i * 0.01;
+      fill40[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + O6.loads] = 2000;
     }
-    ring.appendBatch(fill40, 40, true, 84);
+    ring.appendBatch(fill40, 40, true, TELEMETRY_SAMPLE_V6_WORD_COUNT);
     stack.setSeries(ring);
     stack.renderAll();
 
     stack.setCursorIndex(3, true);
-    const extra10 = new Float64Array(10 * 84);
+    const extra10 = new Float64Array(10 * TELEMETRY_SAMPLE_V6_WORD_COUNT);
     for (let i = 0; i < 10; i += 1) {
-      extra10[i * 84 + O6.t] = (40 + i) * 0.01;
-      extra10[i * 84 + O6.loads] = 2100;
+      extra10[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + O6.t] = (40 + i) * 0.01;
+      extra10[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + O6.loads] = 2100;
     }
-    ring.appendBatch(extra10, 10, false, 84);
+    ring.appendBatch(extra10, 10, false, TELEMETRY_SAMPLE_V6_WORD_COUNT);
 
     const beforeCounts = stack.getLaneIds().map((id) => stack.getLaneRenderer(id)!.getPerfStats().renderCount);
     stack.renderAll();

@@ -63,6 +63,10 @@ import {
   ACTUATION_MODES,
   AXLE_MECHANISM_SPEC_V1_FIELDS,
   BOUNDARY_CONDITION_V1_FIELDS,
+  DRIVER_REGULATOR_MODES,
+  DRIVER_REGULATOR_PARAMS_V1_FIELDS,
+  DRIVER_REGULATOR_PARAM_RANGES,
+  DRIVER_SPEC_V1_FIELDS,
   INBOARD_CARTRIDGE_SPEC_V1_FIELDS,
   LOAD_UNITS,
   MOTION_CLASSIFICATIONS,
@@ -70,8 +74,10 @@ import {
   SETUP_V1_FIELDS,
   TIRE_COMPOUNDS,
   VEHICLE_SPEC_V1_FIELDS,
+  createDefaultDriverSpecV1,
   type AxleMechanismSpecV1,
   type BoundaryConditionV1,
+  type DriverSpecV1,
   type InboardCartridgeSpecV1,
   type PhysicsInputV1,
   type SetupV1,
@@ -101,6 +107,9 @@ const AXLE_MECHANISM_KEYS = new Set<string>(AXLE_MECHANISM_SPEC_V1_FIELDS);
 const VEHICLE_SPEC_KEYS = new Set<string>(VEHICLE_SPEC_V1_FIELDS);
 const SETUP_KEYS = new Set<string>(SETUP_V1_FIELDS);
 const BOUNDARY_CONDITION_KEYS = new Set<string>(BOUNDARY_CONDITION_V1_FIELDS);
+const DRIVER_SPEC_KEYS = new Set<string>(DRIVER_SPEC_V1_FIELDS);
+const DRIVER_REGULATOR_PARAMS_KEYS = new Set<string>(DRIVER_REGULATOR_PARAMS_V1_FIELDS);
+const PHYSICS_INPUT_REQUIRED_FIELDS = ['vehicle', 'setup', 'boundary', 'excitation'] as const;
 const PHYSICS_INPUT_KEYS = new Set<string>(PHYSICS_INPUT_V1_FIELDS);
 const CURVE_KEYFRAME_KEYS = new Set(['x', 'y']);
 const CURVE_SEGMENT_KEYS = new Set(['kind', 'amplitude', 'cycles', 'freqStart', 'freqEnd']);
@@ -539,6 +548,56 @@ export function validateExcitationFunctions(
   return value as ExcitationFunctionsV1;
 }
 
+export function validateDriverSpec(
+  value: unknown,
+  path = 'driver',
+  code: ProtocolErrorCode = 'E_BAD_CONFIG',
+): DriverSpecV1 {
+  const record = object(value, path, code);
+  noUnknownKeys(record, DRIVER_SPEC_KEYS, path, code);
+  required(record, DRIVER_SPEC_V1_FIELDS, path, code);
+  enumeration(record.mode, DRIVER_REGULATOR_MODES, `${path}.mode`, code);
+  const params = object(record.params, `${path}.params`, code);
+  noUnknownKeys(params, DRIVER_REGULATOR_PARAMS_KEYS, `${path}.params`, code);
+  required(params, DRIVER_REGULATOR_PARAMS_V1_FIELDS, `${path}.params`, code);
+  finiteInRange(
+    params.previewTimeS,
+    `${path}.params.previewTimeS`,
+    DRIVER_REGULATOR_PARAM_RANGES.previewTimeS[0],
+    DRIVER_REGULATOR_PARAM_RANGES.previewTimeS[1],
+    code,
+  );
+  finiteInRange(
+    params.yawDampingRatio,
+    `${path}.params.yawDampingRatio`,
+    DRIVER_REGULATOR_PARAM_RANGES.yawDampingRatio[0],
+    DRIVER_REGULATOR_PARAM_RANGES.yawDampingRatio[1],
+    code,
+  );
+  finiteInRange(
+    params.actuatorLagS,
+    `${path}.params.actuatorLagS`,
+    DRIVER_REGULATOR_PARAM_RANGES.actuatorLagS[0],
+    DRIVER_REGULATOR_PARAM_RANGES.actuatorLagS[1],
+    code,
+  );
+  finiteInRange(
+    params.maxSteerRateDegS,
+    `${path}.params.maxSteerRateDegS`,
+    DRIVER_REGULATOR_PARAM_RANGES.maxSteerRateDegS[0],
+    DRIVER_REGULATOR_PARAM_RANGES.maxSteerRateDegS[1],
+    code,
+  );
+  finiteInRange(
+    params.speedTimeConstantS,
+    `${path}.params.speedTimeConstantS`,
+    DRIVER_REGULATOR_PARAM_RANGES.speedTimeConstantS[0],
+    DRIVER_REGULATOR_PARAM_RANGES.speedTimeConstantS[1],
+    code,
+  );
+  return value as DriverSpecV1;
+}
+
 export function validatePhysicsInput(
   value: unknown,
   path = 'input',
@@ -546,14 +605,24 @@ export function validatePhysicsInput(
 ): PhysicsInputV1 {
   const record = object(value, path, code);
   noUnknownKeys(record, PHYSICS_INPUT_KEYS, path, code);
-  required(record, PHYSICS_INPUT_V1_FIELDS, path, code);
+  required(record, PHYSICS_INPUT_REQUIRED_FIELDS, path, code);
   validateVehicleSpec(record.vehicle, `${path}.vehicle`, code);
   validateSetup(record.setup, `${path}.setup`, code);
   validateBoundaryCondition(record.boundary, `${path}.boundary`, code);
   if (record.excitation !== null) {
     validateExcitationFunctions(record.excitation, `${path}.excitation`, code);
   }
-  return value as PhysicsInputV1;
+  if (record.driver !== undefined) {
+    validateDriverSpec(record.driver, `${path}.driver`, code);
+    return value as PhysicsInputV1;
+  }
+  return {
+    vehicle: record.vehicle as VehicleSpecV1,
+    setup: record.setup as SetupV1,
+    boundary: record.boundary as BoundaryConditionV1,
+    excitation: record.excitation as ExcitationFunctionsV1 | null,
+    driver: createDefaultDriverSpecV1(),
+  };
 }
 
 function validateConstraintViolation(
@@ -642,7 +711,10 @@ export function validateFeasibilityEvalRequest(
 ): FeasibilityEvalRequest {
   const record = object(value, path, 'E_BAD_CONFIG');
   required(record, ['input', 'parameterRanges'], path, 'E_BAD_CONFIG');
-  validatePhysicsInput(record.input, `${path}.input`, 'E_BAD_CONFIG');
+  const normalizedInput = validatePhysicsInput(record.input, `${path}.input`, 'E_BAD_CONFIG');
+  if (normalizedInput !== record.input && !Object.isFrozen(record)) {
+    record.input = normalizedInput;
+  }
   if (!Array.isArray(record.parameterRanges)) {
     fail('E_BAD_CONFIG', `${path}.parameterRanges`, 'array required');
   }
@@ -962,7 +1034,10 @@ export function validateSweepRequest(value: unknown): SweepRequest {
   const record = object(value, 'sweepRequest', 'E_SWEEP_INVALID');
   required(record, ['runId', 'base', 'axes', 'metrics', 'stepHz', 'seed'], 'sweepRequest', 'E_SWEEP_INVALID');
   string(record.runId, 'sweepRequest.runId', 'E_SWEEP_INVALID');
-  validatePhysicsInput(record.base, 'sweepRequest.base', 'E_SWEEP_INVALID');
+  const normalizedBase = validatePhysicsInput(record.base, 'sweepRequest.base', 'E_SWEEP_INVALID');
+  if (normalizedBase !== record.base && !Object.isFrozen(record)) {
+    record.base = normalizedBase;
+  }
   if (!Array.isArray(record.axes) || record.axes.length !== 2) {
     fail('E_SWEEP_INVALID', 'sweepRequest.axes', '2 sweep axes required');
   }
@@ -1125,6 +1200,9 @@ export function validateEpisodeSolveRequest(
   if (record.excitation !== null) {
     validateExcitationFunctions(record.excitation, `${path}.excitation`, 'E_BAD_CONFIG');
   }
+  if (record.driver !== undefined) {
+    validateDriverSpec(record.driver, `${path}.driver`, 'E_BAD_CONFIG');
+  }
   if (record.stepHz !== 500 && record.stepHz !== 1000 && record.stepHz !== 2000) {
     fail('E_BAD_CONFIG', `${path}.stepHz`, '500, 1000, or 2000 required');
   }
@@ -1163,7 +1241,10 @@ export function validateEpisodeExportReplayRequest(
 ): EpisodeExportReplayRequest {
   const record = object(value, path, 'E_BAD_CONFIG');
   required(record, ['input', 'stepHz', 'seed', 'format', 'compression'], path, 'E_BAD_CONFIG');
-  validatePhysicsInput(record.input, `${path}.input`, 'E_BAD_CONFIG');
+  const normalizedInput = validatePhysicsInput(record.input, `${path}.input`, 'E_BAD_CONFIG');
+  if (normalizedInput !== record.input && !Object.isFrozen(record)) {
+    record.input = normalizedInput;
+  }
   if (record.stepHz !== 500 && record.stepHz !== 1000 && record.stepHz !== 2000) {
     fail('E_BAD_CONFIG', `${path}.stepHz`, '500, 1000, or 2000 required');
   }
@@ -1226,7 +1307,10 @@ export function validateReplayHeader(
   }
   if (record.sampleHz !== 100) fail('E_REPLAY_INCOMPATIBLE', `${path}.sampleHz`, '100 required');
   integer(record.seed, `${path}.seed`, 0, 'E_REPLAY_INCOMPATIBLE');
-  validatePhysicsInput(record.input, `${path}.input`, 'E_REPLAY_INCOMPATIBLE');
+  const normalizedHeaderInput = validatePhysicsInput(record.input, `${path}.input`, 'E_REPLAY_INCOMPATIBLE');
+  if (normalizedHeaderInput !== record.input && !Object.isFrozen(record)) {
+    record.input = normalizedHeaderInput;
+  }
   hash(record.inputHash, `${path}.inputHash`, 'E_REPLAY_INCOMPATIBLE');
   enumeration(record.terminationKind, EPISODE_TERMINATION_KINDS, `${path}.terminationKind`, 'E_REPLAY_INCOMPATIBLE');
   finiteMin(record.activeExcitationDurationS, `${path}.activeExcitationDurationS`, 0, 'E_REPLAY_INCOMPATIBLE');

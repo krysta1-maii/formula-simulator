@@ -6,9 +6,7 @@ import {
   DEFAULT_GRAPHICS_SETTINGS,
   SUBSYSTEM_IDS,
   createDefaultCameraPoseSnapshot,
-  createDefaultPhysicsInputV1,
   createDefaultSceneOverlays,
-  createEmptyExcitationFunctions,
   type CameraAnchorId,
   type CameraPoseSnapshotV1,
   type CameraPoseV1,
@@ -37,10 +35,10 @@ import {
   deleteExcitationPreset,
   deleteVehiclePreset,
   diffModifiedSubsystems,
-  estimateExcitationPreview,
   evaluatePiecewiseCurve,
   exportExcitationPresetJson,
   exportVehiclePresetJson,
+  hydrateExcitationPreviewEstimate,
   importExcitationPresetJson,
   importVehiclePresetJson,
   loadExcitationPresetLibrary,
@@ -376,29 +374,41 @@ describe('v0.11.0 M4: Fan-curve editor & pure-TS x -> t premapper preview estima
     expect(deleted.keyframes).toHaveLength(2);
   });
 
-  it('estimates x -> t duration, rear delay, and braking stop truncation accurately', () => {
-    const input = createDefaultPhysicsInputV1();
-    const exc = createEmptyExcitationFunctions('distance_x', 180);
-    exc.driver = {
-      steerDeg: null,
-      throttle: null,
-      brake: {
-        keyframes: [{ x: 0, y: 0.9 }, { x: 180, y: 0.9 }],
-        segments: [{ kind: 'linear' }],
-        clampOutside: true,
-      },
-    };
-    const preview = estimateExcitationPreview(
-      exc,
-      { ...input.boundary, speedKph: 140, speedHold: false },
-      input.vehicle,
-      input.setup,
-    );
-    expect(preview.domain).toBe('distance_x');
-    expect(preview.truncatedByStop).toBe(true);
-    expect(preview.stopDistanceM).not.toBeNull();
-    expect(preview.rearDelayAtStartS).not.toBeNull();
-    expect(preview.maxEstimatedDurationS).toBeGreaterThan(preview.activeDurationS);
+  it('hydrates single-source excitation preview results with monotonic sampleAtTime and timeAtDistance queries', () => {
+    const hydrated = hydrateExcitationPreviewEstimate({
+      domain: 'distance_x',
+      span: 180,
+      targetDistanceM: 180,
+      activeDurationS: 2.8,
+      maxDecayTailS: 5.0,
+      maxEstimatedDurationS: 7.8,
+      reachedDistanceM: 84.5,
+      coveredSpanM: 84.5,
+      uncoveredSpanStartM: 84.5,
+      termination: 'truncated_by_stop',
+      truncatedByStop: true,
+      truncatedByTimeLimit: false,
+      stopDistanceM: 84.5,
+      stopTimeS: 2.8,
+      startSpeedKph: 140,
+      endSpeedKph: 0,
+      rearDelayAtStartS: 0.087,
+      samples: [
+        { t: 0, x: 0, speedKph: 140 },
+        { t: 1.4, x: 54.0, speedKph: 70 },
+        { t: 2.8, x: 84.5, speedKph: 0 },
+      ],
+    });
+    expect(hydrated.domain).toBe('distance_x');
+    expect(hydrated.truncatedByStop).toBe(true);
+    expect(hydrated.stopDistanceM).toBeCloseTo(84.5, 6);
+    expect(hydrated.rearDelayAtStartS).not.toBeNull();
+    expect(hydrated.maxEstimatedDurationS).toBeGreaterThan(hydrated.activeDurationS);
+    expect(hydrated.sampleAtTime(0).x).toBe(0);
+    expect(hydrated.sampleAtTime(1.4).v).toBeCloseTo(70 / 3.6, 5);
+    expect(hydrated.sampleAtTime(5.0).v).toBe(0);
+    expect(hydrated.timeAtDistance(54.0)).toBeCloseTo(1.4, 5);
+    expect(hydrated.timeAtDistance(120)).toBeNull();
   });
 });
 

@@ -19,7 +19,9 @@ import {
   FRAME_EXTENSION_LAYOUT,
   FRAME_PAIR_WORD_COUNT,
   TELEMETRY_SAMPLE_LAYOUT,
+  TELEMETRY_SAMPLE_V6_BYTE_LENGTH,
   TELEMETRY_SAMPLE_V6_LAYOUT,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
   isDegradedNaNAllowedFramePairSlot,
   type FrameLayout,
 } from '../src/frame-layout';
@@ -142,6 +144,65 @@ for (const [fileName, url] of [
   }
 }
 
+const V0_14_EVOLVED_V11_DECLARATIONS = declarationsIn(
+  `
+export interface PhysicsInputV1 {
+  vehicle: VehicleSpecV1;
+  setup: SetupV1;
+  boundary: BoundaryConditionV1;
+  excitation: ExcitationFunctionsV1 | null;
+  driver?: DriverSpecV1;
+}
+
+export interface EpisodeBundleV2 {
+  version: 2;
+  episodeEpoch: number;
+  mode: EpisodeMode;
+  sourceKind: EpisodeSourceKind;
+  stepHz: StepHz;
+  sampleHz: 100;
+  frameStride: 174;
+  telemetryStride: 87;
+  buffer: ArrayBufferLike;
+  byteOffset: number;
+  byteLength: number;
+  tracks: EpisodeTrackDataV2[];
+}
+
+export interface EpisodeSolveRequest {
+  episodeEpoch: number;
+  tracks: EpisodeTrackSpec[];
+  boundary: BoundaryConditionV1;
+  excitation: ExcitationFunctionsV1 | null;
+  driver?: DriverSpecV1;
+  stepHz: StepHz;
+  seed: number;
+  chunkSamples?: number;
+}
+`,
+  'v0.14.0-evolved.ts',
+);
+
+const V0_14_NEW_DECLARATIONS = declarationsIn(
+  `
+export type DriverRegulatorModeV1 = 'open_loop_hold' | 'f1_benchmark' | 'custom';
+
+export interface DriverRegulatorParamsV1 {
+  readonly previewTimeS: number;
+  readonly yawDampingRatio: number;
+  readonly actuatorLagS: number;
+  readonly maxSteerRateDegS: number;
+  readonly speedTimeConstantS: number;
+}
+
+export interface DriverSpecV1 {
+  readonly mode: DriverRegulatorModeV1;
+  readonly params: DriverRegulatorParamsV1;
+}
+`,
+  'v0.14.0-driver.ts',
+);
+
 function expectTypesMatchFrozenBlock(startMarker: string, endMarker?: string): void {
   const blocks = [...section(startMarker, endMarker).matchAll(/```ts\n([\s\S]*?)```/g)];
   expect(blocks.length, `${startMarker} must contain TypeScript declarations`).toBeGreaterThan(0);
@@ -149,7 +210,8 @@ function expectTypesMatchFrozenBlock(startMarker: string, endMarker?: string): v
     const expected = declarationsIn(block[1] ?? '', `${startMarker}:${index}`);
     expect(expected.size).toBeGreaterThan(0);
     for (const [name, declaration] of expected) {
-      expect(localDeclarations.get(name), `Frozen declaration ${name}`).toBe(declaration);
+      const evolved = V0_14_EVOLVED_V11_DECLARATIONS.get(name);
+      expect(localDeclarations.get(name), `Frozen declaration ${name}`).toBe(evolved ?? declaration);
     }
   }
 }
@@ -240,8 +302,8 @@ function parseRustDegradedNaNSlots(): number[] {
   return slots;
 }
 
-describe('contracts.v5-nextgen drift guards (174 + 84 binary layout and v0.11.0 M0 freeze)', () => {
-  it('preserves 100% of the frozen 144+30 render frame and 84-word 100 Hz telemetry offsets', () => {
+describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v0.14.0 PR-5 freeze)', () => {
+  it('preserves 100% of the frozen 144+30 render frame and 87-word 100 Hz telemetry offsets with Rust parity', () => {
     expect(comparableEntries(CORE_FRAME_LAYOUT)).toEqual(
       parseLayout('## 4. 核心 FrameTransportBuffer', '### 4.1'),
     );
@@ -252,10 +314,27 @@ describe('contracts.v5-nextgen drift guards (174 + 84 binary layout and v0.11.0 
     expect(comparableEntries(TELEMETRY_SAMPLE_LAYOUT)).toEqual(
       comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT),
     );
-    const v6Expected = parseLayout('#### 9.2.2', '### 9.3 隔离seek和恢复');
-    expect(comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT)).toEqual(v6Expected);
-    expect(comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT).slice(0, v5HistoricalPrefix.length))
-      .toEqual(v5HistoricalPrefix);
+    const v6Base84Expected = parseLayout('#### 9.2.2', '### 9.3 隔离seek和恢复');
+    const v6Actual = comparableEntries(TELEMETRY_SAMPLE_V6_LAYOUT);
+    expect(v6Actual.slice(0, v6Base84Expected.length)).toEqual(v6Base84Expected);
+    expect(v6Actual.slice(0, v5HistoricalPrefix.length)).toEqual(v5HistoricalPrefix);
+    expect(v6Actual.slice(v6Base84Expected.length)).toEqual([
+      { name: 'driver_steer_correction_deg', index: 84, length: 1, byteOffset: 672, byteEnd: 679 },
+      { name: 'driver_pedal_correction', index: 85, length: 1, byteOffset: 680, byteEnd: 687 },
+      { name: 'driver_passive_lateral_drift_m', index: 86, length: 1, byteOffset: 688, byteEnd: 695 },
+    ]);
+    expect(TELEMETRY_SAMPLE_V6_WORD_COUNT).toBe(87);
+    expect(TELEMETRY_SAMPLE_V6_BYTE_LENGTH).toBe(696);
+
+    const rustTelemetrySrc = readFileSync(
+      new URL('../../../crates/fs01-physics/src/telemetry.rs', import.meta.url),
+      'utf8',
+    );
+    const rustStrideMatch = rustTelemetrySrc.match(
+      /pub const TELEMETRY_SAMPLE_SCALAR_COUNT:\s*usize\s*=\s*(\d+)\s*;/,
+    );
+    expect(rustStrideMatch, 'Rust telemetry.rs must define TELEMETRY_SAMPLE_SCALAR_COUNT').not.toBeNull();
+    expect(Number(rustStrideMatch![1]!)).toBe(TELEMETRY_SAMPLE_V6_WORD_COUNT);
   });
 
   it('matches all v0.11.0 M0 canonical field tables in section 17.2', () => {
@@ -273,8 +352,11 @@ describe('contracts.v5-nextgen drift guards (174 + 84 binary layout and v0.11.0 
     );
   });
 
-  it('matches every frozen v0.11.0 TypeScript declaration in section 17 via compiler AST', () => {
+  it('matches every frozen v0.11.0 TypeScript declaration in section 17 plus v0.14.0 PR-5 driver schema via compiler AST', () => {
     expectTypesMatchFrozenBlock('## 17. `v0.11.0`');
+    for (const [name, declaration] of V0_14_NEW_DECLARATIONS) {
+      expect(localDeclarations.get(name), `v0.14.0 declaration ${name}`).toBe(declaration);
+    }
   });
 
   it('matches the 11-subsystem partition table over 100% of VehicleSpecV1 + SetupV1', () => {

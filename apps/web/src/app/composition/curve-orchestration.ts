@@ -4,6 +4,8 @@ import {
   hasActiveExcitation,
   type BoundaryConditionV1,
   type CurveSegmentV1,
+  type DriverRegulatorModeV1,
+  type DriverRegulatorParamsV1,
   type ExcitationDomain,
   type ExcitationFunctionsV1,
   type PiecewiseCurveV1,
@@ -24,7 +26,7 @@ import {
   cloneExcitationProgram,
   clonePiecewiseCurve,
   deleteCurveKeyframe,
-  estimateExcitationPreview,
+  hydrateExcitationPreviewEstimate,
   invertPiecewiseCurve,
   moveCurveKeyframe,
   updateCurveSegment,
@@ -32,6 +34,7 @@ import {
   type CurveEditLimits,
   type CurveTargetRef,
   type ExcitationDimensionId,
+  type ExcitationPreviewEvaluator,
   type ExcitationProgramPreset,
   type ExcitationTabsController,
   type WorkstationSourceModeMachine,
@@ -193,6 +196,7 @@ export interface ExcitationTabsControllerDeps {
   readonly sourceModeMachine: WorkstationSourceModeMachine;
   readonly initialActiveTab: ExcitationDimensionId | null;
   readonly presetPort: ExcitationPresetPort;
+  readonly evaluatePreview?: ExcitationPreviewEvaluator | null;
   readonly setLeftBenchMode: (mode: BenchLeftMode) => void;
   readonly persistUiState: () => void;
 }
@@ -216,17 +220,22 @@ export function createExcitationTabsController(
   return {
     boundary: physicsMachine.boundary,
     excitation: physicsMachine.excitation,
+    driver: physicsMachine.driver,
     openTabs: openExcitationTabs,
     activeTab: activeExcitationTab,
     preview: () => {
       const exc = physicsMachine.excitation();
       if (!exc || !hasActiveExcitation(exc)) return null;
-      return estimateExcitationPreview(
-        exc,
-        physicsMachine.boundary(),
-        physicsMachine.vehicle(),
-        physicsMachine.setup(),
-      );
+      const evaluator = deps.evaluatePreview;
+      if (!evaluator) return null;
+      const raw = evaluator({
+        vehicle: physicsMachine.vehicle(),
+        setup: physicsMachine.setup(),
+        boundary: physicsMachine.boundary(),
+        excitation: exc,
+        driver: physicsMachine.driver(),
+      });
+      return raw ? hydrateExcitationPreviewEstimate(raw) : null;
     },
     presets: presetPort.presets,
     alignedPresetId: physicsMachine.alignedExcitationPresetId,
@@ -234,6 +243,16 @@ export function createExcitationTabsController(
 
     updateBoundary(patch: Partial<BoundaryConditionV1>): void {
       physicsMachine.patchBoundary(patch);
+    },
+
+    setDriverMode(mode: DriverRegulatorModeV1): void {
+      if (!sourceModeMachine.permissions().canEditSetup) return;
+      physicsMachine.setDriverMode(mode);
+    },
+
+    patchDriverParams(patch: Partial<DriverRegulatorParamsV1>): void {
+      if (!sourceModeMachine.permissions().canEditSetup) return;
+      physicsMachine.patchDriverParams(patch);
     },
 
     setDomain(domain: ExcitationDomain): void {

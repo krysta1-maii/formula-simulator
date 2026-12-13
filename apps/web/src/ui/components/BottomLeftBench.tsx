@@ -1,9 +1,13 @@
 import { For, Show, Suspense, createEffect, createMemo, createSignal, lazy, onCleanup } from 'solid-js';
 import {
+  DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
+  DRIVER_REGULATOR_PARAM_RANGES,
   SUBSYSTEM_REGISTRY,
   TIRE_COMPOUNDS,
   classifyBoundaryCondition,
+  createDefaultDriverSpecV1,
   deriveVehicleDimensions,
+  type DriverRegulatorModeV1,
   type MotionClassification,
   type SetupV1,
   type SubsystemId,
@@ -18,6 +22,7 @@ import {
 } from '../../domain/machines';
 import {
   isEffectivelyZeroSpeedKph,
+  resolveMotionPresetPatch,
   resolveSpeedInputPatch,
   resolveTargetLatGInputPatch,
 } from '../../domain/rules';
@@ -72,8 +77,45 @@ const EXC_DIM_META: Readonly<Record<ExcitationDimensionId, { label: string; code
 const MOTION_CLASS_LABELS: Readonly<Record<MotionClassification, string>> = {
   static: '原地静态',
   cruise: '直道巡航',
-  corner: '稳态定弯',
+  corner: '平路定弯',
 };
+
+const OPERATING_MODE_ITEMS: readonly {
+  readonly id: string;
+  readonly mode: MotionClassification;
+  readonly label: string;
+  readonly title: string;
+}[] = Object.freeze([
+  { id: 'btnModeStatic', mode: 'static', label: '静止', title: '原地静态配平（允许纵坡与横坡，v0=0，ay0=0）' },
+  { id: 'btnModeStraight', mode: 'cruise', label: '直线', title: '直道行驶配平（允许纵坡与定速巡航，ay0=0，倾角归零）' },
+  { id: 'btnModeFlatCorner', mode: 'corner', label: '平路定弯', title: '平路稳态定弯配平（坡度与倾角归零）' },
+]);
+
+const DRIVER_MODE_PILLS: readonly {
+  readonly id: string;
+  readonly mode: DriverRegulatorModeV1;
+  readonly label: string;
+  readonly title: string;
+}[] = Object.freeze([
+  {
+    id: 'btnDriverOpenLoop',
+    mode: 'open_loop_hold',
+    label: '锁死把位 · 纯开环',
+    title: '纯开环直通：反馈增益全零，保留底盘原初静态/动态响应',
+  },
+  {
+    id: 'btnDriverF1Benchmark',
+    mode: 'f1_benchmark',
+    label: 'F1 强试车手 · 闭环',
+    title: '局部旋量闭环调节：默认 τp=0.25s · τact=25ms · δ̇max=800°/s · τv=0.60s',
+  },
+  {
+    id: 'btnDriverCustom',
+    mode: 'custom',
+    label: '自定义试车手',
+    title: '展开物理量纲闭环参数，调节预瞄、生理滞后、手速与定速时常',
+  },
+]);
 
 interface BoundaryNumericInputProps {
   readonly id: string;
@@ -617,8 +659,33 @@ export function BottomLeftBench() {
   const boundary = () => excTabs.boundary();
   const isZeroSpeed = () => isEffectivelyZeroSpeedKph(boundary().speedKph);
   const motionClass = () => classifyBoundaryCondition(boundary());
+  const isFlatCornerMode = () => motionClass() === 'corner';
+  const isStaticMode = () => motionClass() === 'static';
+  const driverSpec = () => (typeof excTabs.driver === 'function' ? excTabs.driver() : createDefaultDriverSpecV1());
+  const driverMode = (): DriverRegulatorModeV1 => driverSpec().mode;
+  const driverParams = () => driverSpec().params;
   const activeDomain = () => excTabs.excitation()?.domain ?? 'time_t';
   const hasAnyExcitation = () => excTabs.openTabs().length > 0 || excTabs.isExcitationActive();
+
+  const applyOperatingMode = (mode: MotionClassification) => {
+    if (isImportedReadonly()) return;
+    if (mode === 'static') {
+      excTabs.updateBoundary(resolveMotionPresetPatch('static', boundary()));
+      return;
+    }
+    if (mode === 'cruise') {
+      excTabs.updateBoundary({
+        ...resolveMotionPresetPatch('cruise', boundary()),
+        bankDeg: 0,
+      });
+      return;
+    }
+    excTabs.updateBoundary({
+      ...resolveMotionPresetPatch('corner', boundary()),
+      slopeDeg: 0,
+      bankDeg: 0,
+    });
+  };
 
   const currentAlignedPresetId = () =>
     isSetup() ? alignedSetupPresetId() : alignedExcitationPresetId();
@@ -1164,6 +1231,29 @@ export function BottomLeftBench() {
               {MOTION_CLASS_LABELS[motionClass()]}
             </span>
 
+            <div id="condOperatingModeGroup" class="op-mode-group" role="group" aria-label="初态运行模式">
+              <For each={OPERATING_MODE_ITEMS}>
+                {(item) => {
+                  const active = () => motionClass() === item.mode;
+                  return (
+                    <button
+                      id={item.id}
+                      type="button"
+                      data-operating-mode={item.mode}
+                      data-active={active() ? 'true' : 'false'}
+                      aria-pressed={active()}
+                      disabled={isImportedReadonly()}
+                      title={item.title}
+                      class={active() ? 'op-mode-btn active' : 'op-mode-btn'}
+                      onClick={() => applyOperatingMode(item.mode)}
+                    >
+                      {item.label}
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+
             <label
               class={
                 [
@@ -1266,13 +1356,18 @@ export function BottomLeftBench() {
               <BoundaryNumericInput
                 id="condSlopeInput"
                 ariaLabel="纵坡角 (°)"
-                value={boundary().slopeDeg}
+                value={isFlatCornerMode() ? 0 : boundary().slopeDeg}
                 min={BOUNDARY_NUMERIC_RANGES.slopeDeg[0]}
                 max={BOUNDARY_NUMERIC_RANGES.slopeDeg[1]}
                 step={0.5}
                 decimals={1}
                 widthPx={46}
-                disabled={isImportedReadonly()}
+                disabled={isFlatCornerMode() || isImportedReadonly()}
+                title={
+                  isFlatCornerMode()
+                    ? '平路定弯模式固定平路 (坡度 = 0°)'
+                    : '纵坡角 (°)'
+                }
                 onCommit={(v) => excTabs.updateBoundary({ slopeDeg: v })}
               />
               <span>°</span>
@@ -1293,13 +1388,18 @@ export function BottomLeftBench() {
               <BoundaryNumericInput
                 id="condBankInput"
                 ariaLabel="横坡角 (°)"
-                value={boundary().bankDeg}
+                value={isStaticMode() ? boundary().bankDeg : 0}
                 min={BOUNDARY_NUMERIC_RANGES.bankDeg[0]}
                 max={BOUNDARY_NUMERIC_RANGES.bankDeg[1]}
                 step={0.5}
                 decimals={1}
                 widthPx={46}
-                disabled={isImportedReadonly()}
+                disabled={!isStaticMode() || isImportedReadonly()}
+                title={
+                  isStaticMode()
+                    ? '原地静态横坡角 (°)'
+                    : '直线与平路定弯模式固定零倾角 (倾角 = 0°)'
+                }
                 onCommit={(v) => excTabs.updateBoundary({ bankDeg: v })}
               />
               <span>°</span>
@@ -1359,6 +1459,113 @@ export function BottomLeftBench() {
               </button>
             </div>
           </div>
+
+          <div id="driverRegulatorBar" class="driver-regulator-bar" role="region" aria-label="试车手闭环调节模式">
+            <span class="driver-reg-cap">试车手</span>
+            <div id="driverModeGroup" class="driver-pill-group" role="group" aria-label="试车手模式三档切换">
+              <For each={DRIVER_MODE_PILLS}>
+                {(pill) => {
+                  const active = () => driverMode() === pill.mode;
+                  return (
+                    <button
+                      id={pill.id}
+                      type="button"
+                      data-driver-mode={pill.mode}
+                      data-active={active() ? 'true' : 'false'}
+                      aria-pressed={active()}
+                      disabled={isImportedReadonly()}
+                      title={
+                        isImportedReadonly()
+                          ? '文件回放只读模式已锁定，请先克隆或退出回放'
+                          : pill.title
+                      }
+                      class={active() ? 'driver-pill active' : 'driver-pill'}
+                      onClick={() => excTabs.setDriverMode?.(pill.mode)}
+                    >
+                      {pill.label}
+                    </button>
+                  );
+                }}
+              </For>
+            </div>
+            <span id="driverModeSummary" class="driver-reg-summary mono">
+              {driverMode() === 'open_loop_hold'
+                ? '开环直通 · 反馈增益 0'
+                : driverMode() === 'f1_benchmark'
+                  ? `τp ${DEFAULT_F1_BENCHMARK_DRIVER_PARAMS.previewTimeS.toFixed(2)}s · τact ${Math.round(DEFAULT_F1_BENCHMARK_DRIVER_PARAMS.actuatorLagS * 1000)}ms · δ̇ ${Math.round(DEFAULT_F1_BENCHMARK_DRIVER_PARAMS.maxSteerRateDegS)}°/s · τv ${DEFAULT_F1_BENCHMARK_DRIVER_PARAMS.speedTimeConstantS.toFixed(2)}s`
+                  : `τp ${driverParams().previewTimeS.toFixed(2)}s · τact ${Math.round(driverParams().actuatorLagS * 1000)}ms · δ̇ ${Math.round(driverParams().maxSteerRateDegS)}°/s · τv ${driverParams().speedTimeConstantS.toFixed(2)}s · ζr ${driverParams().yawDampingRatio.toFixed(2)}`}
+            </span>
+          </div>
+
+          <Show when={driverMode() === 'custom'}>
+            <div id="driverCustomParamsPanel" class="driver-custom-panel" role="group" aria-label="自定义试车手物理量纲参数">
+              <NumericScrubber
+                id="scrubber-driver-previewTimeS"
+                label="预瞄时间 τ_p"
+                value={driverParams().previewTimeS}
+                baseline={DEFAULT_F1_BENCHMARK_DRIVER_PARAMS.previewTimeS}
+                min={DRIVER_REGULATOR_PARAM_RANGES.previewTimeS[0]}
+                max={DRIVER_REGULATOR_PARAM_RANGES.previewTimeS[1]}
+                step={0.05}
+                decimals={2}
+                unit="s"
+                disabled={isImportedReadonly()}
+                onChange={(v) => excTabs.patchDriverParams?.({ previewTimeS: v })}
+              />
+              <NumericScrubber
+                id="scrubber-driver-actuatorLagS"
+                label="反应滞后 τ_act"
+                value={driverParams().actuatorLagS * 1000}
+                baseline={DEFAULT_F1_BENCHMARK_DRIVER_PARAMS.actuatorLagS * 1000}
+                min={DRIVER_REGULATOR_PARAM_RANGES.actuatorLagS[0] * 1000}
+                max={DRIVER_REGULATOR_PARAM_RANGES.actuatorLagS[1] * 1000}
+                step={5}
+                decimals={0}
+                unit="ms"
+                disabled={isImportedReadonly()}
+                onChange={(ms) => excTabs.patchDriverParams?.({ actuatorLagS: ms / 1000 })}
+              />
+              <NumericScrubber
+                id="scrubber-driver-maxSteerRateDegS"
+                label="最大手速 δ̇_max"
+                value={driverParams().maxSteerRateDegS}
+                baseline={DEFAULT_F1_BENCHMARK_DRIVER_PARAMS.maxSteerRateDegS}
+                min={DRIVER_REGULATOR_PARAM_RANGES.maxSteerRateDegS[0]}
+                max={DRIVER_REGULATOR_PARAM_RANGES.maxSteerRateDegS[1]}
+                step={20}
+                decimals={0}
+                unit="°/s"
+                disabled={isImportedReadonly()}
+                onChange={(v) => excTabs.patchDriverParams?.({ maxSteerRateDegS: v })}
+              />
+              <NumericScrubber
+                id="scrubber-driver-speedTimeConstantS"
+                label="定速时常 τ_v"
+                value={driverParams().speedTimeConstantS}
+                baseline={DEFAULT_F1_BENCHMARK_DRIVER_PARAMS.speedTimeConstantS}
+                min={DRIVER_REGULATOR_PARAM_RANGES.speedTimeConstantS[0]}
+                max={DRIVER_REGULATOR_PARAM_RANGES.speedTimeConstantS[1]}
+                step={0.05}
+                decimals={2}
+                unit="s"
+                disabled={isImportedReadonly()}
+                onChange={(v) => excTabs.patchDriverParams?.({ speedTimeConstantS: v })}
+              />
+              <NumericScrubber
+                id="scrubber-driver-yawDampingRatio"
+                label="横摆阻尼 ζ_r"
+                value={driverParams().yawDampingRatio}
+                baseline={DEFAULT_F1_BENCHMARK_DRIVER_PARAMS.yawDampingRatio}
+                min={DRIVER_REGULATOR_PARAM_RANGES.yawDampingRatio[0]}
+                max={DRIVER_REGULATOR_PARAM_RANGES.yawDampingRatio[1]}
+                step={0.05}
+                decimals={2}
+                unit="-"
+                disabled={isImportedReadonly()}
+                onChange={(v) => excTabs.patchDriverParams?.({ yawDampingRatio: v })}
+              />
+            </div>
+          </Show>
 
           <Show when={boundaryViolations().length > 0}>
             <div id="boundaryConflictStrip" tabIndex={-1} class="boundary-conflict-strip" role="note">

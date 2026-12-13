@@ -10,6 +10,9 @@ import {
   validatePhysicsInput,
   type BoundaryConditionV1,
   type ConstraintViolationV1,
+  type DriverRegulatorModeV1,
+  type DriverRegulatorParamsV1,
+  type DriverSpecV1,
   type EpisodeBundleV2,
   type EpisodeMode,
   type EpisodeProgressChunk,
@@ -35,7 +38,9 @@ import type { AsyncFeasibilityPort, EpisodeSolverHost } from '../ports/episode-s
 import {
   PRODUCT_ENVELOPE_B,
   buildFeasibilityRanges,
+  clampDriverSpec,
   clampToProductEnvelope,
+  cloneDriverSpec,
   clonePhysicsInput,
   computePlantStage1Key,
   matchAlignedExcitationPresetId,
@@ -165,6 +170,7 @@ export interface ApplyPresetPatch {
   readonly setup?: SetupV1;
   readonly boundary?: BoundaryConditionV1;
   readonly excitation?: ExcitationFunctionsV1 | null;
+  readonly driver?: DriverSpecV1;
 }
 
 export interface PhysicsMachineOptions {
@@ -202,6 +208,7 @@ export interface PhysicsMachine {
   readonly setup: Accessor<SetupV1>;
   readonly boundary: Accessor<BoundaryConditionV1>;
   readonly excitation: Accessor<ExcitationFunctionsV1 | null>;
+  readonly driver: Accessor<DriverSpecV1>;
   readonly feasibilityReport: Accessor<FeasibilityReportV1>;
   readonly suspended: Accessor<boolean>;
   readonly mode: Accessor<EpisodeMode>;
@@ -245,6 +252,18 @@ export interface PhysicsMachine {
   ): PhysicsCommitResult;
   patchExcitation(
     excitation: ExcitationFunctionsV1 | null,
+    options?: PhysicsCommitOptions,
+  ): PhysicsCommitResult;
+  patchDriver(
+    patch: Partial<DriverSpecV1>,
+    options?: PhysicsCommitOptions,
+  ): PhysicsCommitResult;
+  setDriverMode(
+    mode: DriverRegulatorModeV1,
+    options?: PhysicsCommitOptions,
+  ): PhysicsCommitResult;
+  patchDriverParams(
+    patch: Partial<DriverRegulatorParamsV1>,
     options?: PhysicsCommitOptions,
   ): PhysicsCommitResult;
   applyPreset(preset: ApplyPresetPatch, options?: PhysicsCommitOptions): PhysicsCommitResult;
@@ -438,15 +457,18 @@ export function computeStage2CacheKey(
 export function computeStage3CacheKey(params: {
   readonly stage2Key: string;
   readonly excitation: Readonly<ExcitationFunctionsV1> | null;
+  readonly driver?: Readonly<DriverSpecV1> | null;
   readonly stepHz: StepHz;
   readonly seed: number;
   readonly compareTracks: readonly EpisodeTrackSpec[];
 }): string {
   const effectiveExcitation = hasActiveExcitation(params.excitation) ? params.excitation : null;
+  const effectiveDriver = cloneDriverSpec(params.driver);
   const activeCompare = params.compareTracks.length >= 2 ? params.compareTracks : [];
   return stableJson({
     stage2Key: params.stage2Key,
     excitation: effectiveExcitation,
+    driver: effectiveDriver,
     stepHz: params.stepHz,
     seed: params.seed,
     compareTracks: activeCompare.map((t) => ({
@@ -716,6 +738,7 @@ export function createPhysicsMachine(
       setup: track.setup,
       boundary: refInput.boundary,
       excitation: refInput.excitation,
+      driver: cloneDriverSpec(refInput.driver),
     });
     return {
       id: track.id,
@@ -786,6 +809,9 @@ export function createPhysicsMachine(
   const [boundary, setBoundarySignal] = createSignal<BoundaryConditionV1>(initialInput.boundary);
   const [excitation, setExcitationSignal] = createSignal<ExcitationFunctionsV1 | null>(
     initialInput.excitation,
+  );
+  const [driver, setDriverSignal] = createSignal<DriverSpecV1>(
+    cloneDriverSpec(initialInput.driver),
   );
   const [feasibilityReport, setFeasibilityReportSignal] =
     createSignal<FeasibilityReportV1>(initialReport);
@@ -945,6 +971,7 @@ export function createPhysicsMachine(
           setup: track.setup,
           boundary: canonicalInput.boundary,
           excitation: canonicalInput.excitation,
+          driver: cloneDriverSpec(canonicalInput.driver),
         }),
       );
     }
@@ -1098,6 +1125,7 @@ export function createPhysicsMachine(
       setSetupSignal(restoredInput.setup);
       setBoundarySignal(restoredInput.boundary);
       setExcitationSignal(restoredInput.excitation);
+      setDriverSignal(cloneDriverSpec(restoredInput.driver));
       setFeasibilityReportSignal(restoredReport);
       setAlignedSetupPresetIdSignal(restoredSetupPreset);
       setAlignedExcitationPresetIdSignal(restoredExcitationPreset);
@@ -1137,6 +1165,7 @@ export function createPhysicsMachine(
       tracks: requestTracks,
       boundary: { ...params.clamped.boundary },
       excitation: params.clamped.excitation,
+      driver: cloneDriverSpec(params.clamped.driver),
       stepHz,
       seed,
     };
@@ -1376,6 +1405,7 @@ export function createPhysicsMachine(
     const stage3Key = computeStage3CacheKey({
       stage2Key,
       excitation: clamped.excitation,
+      driver: cloneDriverSpec(clamped.driver),
       stepHz,
       seed,
       compareTracks: activeCompare,
@@ -1535,6 +1565,7 @@ export function createPhysicsMachine(
           setSetupSignal(clamped.setup);
           setBoundarySignal(clamped.boundary);
           setExcitationSignal(clamped.excitation);
+          setDriverSignal(cloneDriverSpec(clamped.driver));
           setFeasibilityReportSignal(initialPendingReport);
           setIsFeasibilityScanningSignal(willScanSlices);
           setSuspendedSignal(false);
@@ -1613,6 +1644,7 @@ export function createPhysicsMachine(
                     setup: tr.setup,
                     boundary: clamped.boundary,
                     excitation: clamped.excitation,
+                    driver: cloneDriverSpec(clamped.driver),
                   });
                   const trReport = await asyncFeasibility.checkPlantPoint({
                     revision: myRevision,
@@ -1836,6 +1868,7 @@ export function createPhysicsMachine(
                 setup: tr.setup,
                 boundary: clamped.boundary,
                 excitation: clamped.excitation,
+                driver: cloneDriverSpec(clamped.driver),
               });
               const trackReport = feasibilityEvaluator({
                 input: trackInput,
@@ -1890,6 +1923,7 @@ export function createPhysicsMachine(
         setSetupSignal(clamped.setup);
         setBoundarySignal(clamped.boundary);
         setExcitationSignal(clamped.excitation);
+        setDriverSignal(cloneDriverSpec(clamped.driver));
         setFeasibilityReportSignal(report);
         setSuspendedSignal(true);
         setModeSignal(nextMode);
@@ -1944,6 +1978,7 @@ export function createPhysicsMachine(
         setSetupSignal(clamped.setup);
         setBoundarySignal(clamped.boundary);
         setExcitationSignal(clamped.excitation);
+        setDriverSignal(cloneDriverSpec(clamped.driver));
         setFeasibilityReportSignal(report);
         setSuspendedSignal(false);
         setEpisodeEpochSignal(hitEpoch);
@@ -1998,6 +2033,7 @@ export function createPhysicsMachine(
         setSetupSignal(clamped.setup);
         setBoundarySignal(clamped.boundary);
         setExcitationSignal(clamped.excitation);
+        setDriverSignal(cloneDriverSpec(clamped.driver));
         setFeasibilityReportSignal(report);
         setSuspendedSignal(false);
         setEpisodeEpochSignal(hitEpoch);
@@ -2064,6 +2100,7 @@ export function createPhysicsMachine(
         setSetupSignal(clamped.setup);
         setBoundarySignal(clamped.boundary);
         setExcitationSignal(clamped.excitation);
+        setDriverSignal(cloneDriverSpec(clamped.driver));
         setFeasibilityReportSignal(report);
         setSuspendedSignal(false);
         setModeSignal(nextMode);
@@ -2110,6 +2147,7 @@ export function createPhysicsMachine(
       setSetupSignal(clamped.setup);
       setBoundarySignal(clamped.boundary);
       setExcitationSignal(clamped.excitation);
+      setDriverSignal(cloneDriverSpec(clamped.driver));
       setFeasibilityReportSignal(report);
       setSuspendedSignal(false);
       setModeSignal(nextMode);
@@ -2174,6 +2212,7 @@ export function createPhysicsMachine(
     setup,
     boundary,
     excitation,
+    driver,
     feasibilityReport,
     suspended,
     mode,
@@ -2356,6 +2395,51 @@ export function createPhysicsMachine(
       return commitInput(next, commitOptions);
     },
 
+    patchDriver(
+      patch: Partial<DriverSpecV1>,
+      commitOptions?: PhysicsCommitOptions,
+    ): PhysicsCommitResult {
+      if (disposed) return makeRejectedResult('disposed');
+      if (sourceKind() === 'imported-file') return makeRejectedResult('readonly-imported');
+      const cur = clonePhysicsInput(input());
+      const curDriver = cloneDriverSpec(cur.driver);
+      const nextDriver = clampDriverSpec({
+        mode: patch.mode ?? curDriver.mode,
+        params: patch.params ? { ...curDriver.params, ...patch.params } : curDriver.params,
+      });
+      return commitInput({ ...cur, driver: nextDriver }, commitOptions);
+    },
+
+    setDriverMode(
+      nextMode: DriverRegulatorModeV1,
+      commitOptions?: PhysicsCommitOptions,
+    ): PhysicsCommitResult {
+      if (disposed) return makeRejectedResult('disposed');
+      if (sourceKind() === 'imported-file') return makeRejectedResult('readonly-imported');
+      const cur = clonePhysicsInput(input());
+      const curDriver = cloneDriverSpec(cur.driver);
+      const nextDriver = clampDriverSpec({
+        mode: nextMode,
+        params: curDriver.params,
+      });
+      return commitInput({ ...cur, driver: nextDriver }, commitOptions);
+    },
+
+    patchDriverParams(
+      patch: Partial<DriverRegulatorParamsV1>,
+      commitOptions?: PhysicsCommitOptions,
+    ): PhysicsCommitResult {
+      if (disposed) return makeRejectedResult('disposed');
+      if (sourceKind() === 'imported-file') return makeRejectedResult('readonly-imported');
+      const cur = clonePhysicsInput(input());
+      const curDriver = cloneDriverSpec(cur.driver);
+      const nextDriver = clampDriverSpec({
+        mode: 'custom',
+        params: { ...curDriver.params, ...patch },
+      });
+      return commitInput({ ...cur, driver: nextDriver }, commitOptions);
+    },
+
     applyPreset(
       preset: ApplyPresetPatch,
       commitOptions?: PhysicsCommitOptions,
@@ -2368,6 +2452,7 @@ export function createPhysicsMachine(
         setup: preset.setup ? { ...preset.setup } : cur.setup,
         boundary: preset.boundary ? { ...preset.boundary } : cur.boundary,
         excitation: preset.excitation !== undefined ? preset.excitation : cur.excitation,
+        driver: preset.driver ? cloneDriverSpec(preset.driver) : cloneDriverSpec(cur.driver),
       };
       return commitInput(next, commitOptions);
     },
@@ -2469,6 +2554,7 @@ export function createPhysicsMachine(
           setSetupSignal(projectedInput.setup);
           setBoundarySignal(projectedInput.boundary);
           setExcitationSignal(projectedInput.excitation);
+          setDriverSignal(cloneDriverSpec(projectedInput.driver));
         }
         setAlignedSetupPresetIdSignal(projectedSetupPreset);
         setAlignedExcitationPresetIdSignal(projectedExcitationPreset);

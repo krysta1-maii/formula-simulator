@@ -404,7 +404,7 @@ fn binary_batch_preset_comparison_runs_endogenously_and_matches_parallel() {
         let total_words = u32::from_le_bytes(bin[28..32].try_into().unwrap()) as usize;
         assert_eq!(version, PRESET_COMPARE_VERSION);
         assert_eq!(preset_count, 3);
-        assert_eq!(stride, 84);
+        assert_eq!(stride, TELEMETRY_SAMPLE_SCALAR_COUNT as u32);
 
         let data_offset = (32 + meta_len + 7) & !7;
         assert_eq!(data_offset % 8, 0);

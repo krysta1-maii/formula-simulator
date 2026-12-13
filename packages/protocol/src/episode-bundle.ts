@@ -51,6 +51,7 @@ import {
   solveNominalRockerAngle,
   type ActuationMode,
   type BoundaryConditionV1,
+  type DriverSpecV1,
   type PhysicsInputV1,
   type QuatTuple,
   type SetupV1,
@@ -237,7 +238,7 @@ export interface EpisodeBundleV2 {
   stepHz: StepHz;
   sampleHz: 100;
   frameStride: 174;
-  telemetryStride: 84;
+  telemetryStride: 87;
   buffer: ArrayBufferLike;
   byteOffset: number;
   byteLength: number;
@@ -276,6 +277,7 @@ export interface EpisodeSolveRequest {
   tracks: EpisodeTrackSpec[];
   boundary: BoundaryConditionV1;
   excitation: ExcitationFunctionsV1 | null;
+  driver?: DriverSpecV1;
   stepHz: StepHz;
   seed: number;
   chunkSamples?: number;

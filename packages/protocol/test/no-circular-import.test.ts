@@ -12,6 +12,7 @@ import {
   compileTrackGeometrySnapshot,
   encodeEpisodeBundle,
 } from '../src/episode-bundle';
+import { TELEMETRY_SAMPLE_V6_WORD_COUNT } from '../src/frame-layout';
 import { assertTrackGeometrySnapshotFields } from '../src/episode-bundle-constants';
 import {
   compressDeterministicGzip,
@@ -118,7 +119,7 @@ describe('GA-P2-04 protocol zero circular value imports and canonical replay cod
     const input = createDefaultPhysicsInputV1();
     const geometrySnapshot = compileTrackGeometrySnapshot(input);
     const framesF64 = new Float64Array(174);
-    const telemetryF64 = new Float64Array(84);
+    const telemetryF64 = new Float64Array(TELEMETRY_SAMPLE_V6_WORD_COUNT);
     telemetryF64[0] = 0.0;
     const bundleBuffer = encodeEpisodeBundle({
       episodeEpoch: 1,
@@ -184,6 +185,9 @@ describe('GA-P2-04 protocol zero circular value imports and canonical replay cod
 
     const csvBuf = formatTelemetrySeriesCsv(telemetryF64, 1);
     const csvText = new TextDecoder().decode(csvBuf);
-    expect(csvText.split('\n').length).toBe(3);
+    const csvLines = csvText.split('\n');
+    expect(csvLines.length).toBe(3);
+    expect(csvLines[0]!.split(',').length).toBe(87);
+    expect(csvLines[0]!.endsWith('driver_steer_correction_deg,driver_pedal_correction,driver_passive_lateral_drift_m')).toBe(true);
   });
 });

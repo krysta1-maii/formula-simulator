@@ -5,8 +5,8 @@ use fs01_math::Scalar;
 
 use crate::{
     config::{
-        AxleMechanismSpecV1, BoundaryConditionV1, InboardCartridgeSpecV1, PhysicsInputV1, SetupV1,
-        VehicleSpecV1,
+        AxleMechanismSpecV1, BoundaryConditionV1, DriverSpecV1, InboardCartridgeSpecV1,
+        PhysicsInputV1, SetupV1, VehicleSpecV1,
     },
     curve::{ExcitationFunctionsV1, PiecewiseCurveV1},
 };
@@ -341,10 +341,30 @@ pub fn encode_excitation(
     cbor_kv_num(out, "span", exc.span)
 }
 
+pub fn encode_driver(out: &mut Vec<u8>, d: &DriverSpecV1) -> Result<(), ReplayError> {
+    cbor_len(out, 5, 2);
+    cbor_kv_text(out, "mode", d.mode.as_str());
+    cbor_text(out, "params");
+    cbor_len(out, 5, 5);
+    cbor_kv_nums(
+        out,
+        "actuatorLagS,maxSteerRateDegS,previewTimeS,speedTimeConstantS,yawDampingRatio",
+        &[
+            d.params.actuator_lag_s,
+            d.params.max_steer_rate_deg_s,
+            d.params.preview_time_s,
+            d.params.speed_time_constant_s,
+            d.params.yaw_damping_ratio,
+        ],
+    )
+}
+
 pub fn encode_physics_input(out: &mut Vec<u8>, input: &PhysicsInputV1) -> Result<(), ReplayError> {
-    cbor_len(out, 5, 4);
+    cbor_len(out, 5, 5);
     cbor_text(out, "boundary");
     encode_boundary(out, &input.boundary)?;
+    cbor_text(out, "driver");
+    encode_driver(out, &input.driver)?;
     cbor_text(out, "excitation");
     match &input.excitation {
         Some(exc) => encode_excitation(out, exc)?,
@@ -581,6 +601,17 @@ mod tests {
 
         let h4 = physics_input_hash(&a, 1000, 0).unwrap();
         assert_ne!(h1, h4);
+
+        let mut c = a.clone();
+        c.driver.mode = crate::config::DriverModeV1::F1Benchmark;
+        let h5 = physics_input_hash(&c, 500, 0).unwrap();
+        assert_ne!(h1, h5);
+
+        let mut d = c.clone();
+        d.driver.mode = crate::config::DriverModeV1::Custom;
+        d.driver.params.actuator_lag_s = 0.12;
+        let h6 = physics_input_hash(&d, 500, 0).unwrap();
+        assert_ne!(h5, h6);
     }
 
     #[test]

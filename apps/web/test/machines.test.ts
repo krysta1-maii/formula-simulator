@@ -115,7 +115,7 @@ function makeSyntheticBundle(params: {
     stepHz: 500,
     sampleHz: 100,
     frameStride: 174,
-    telemetryStride: 84,
+    telemetryStride: 87,
     buffer: new ArrayBuffer(64),
     byteOffset: 0,
     byteLength: 64,
@@ -515,7 +515,7 @@ describe('PhysicsMachine: 3-stage prefix cache, 64MB/6-track exact hash cache, a
   });
 
   it('enforces exact byte weight, <= 64 MB cap, and <= 6 track eviction on ExactEpisodeCache', () => {
-    expect(EPISODE_BYTES_PER_SAMPLE).toBe((174 + 84) * 8);
+    expect(EPISODE_BYTES_PER_SAMPLE).toBe((174 + 87) * 8);
     expect(EPISODE_CACHE_MAX_BYTES).toBe(64 * 1024 * 1024);
     expect(EPISODE_CACHE_MAX_TRACKS).toBe(6);
 
@@ -538,7 +538,7 @@ describe('PhysicsMachine: 3-stage prefix cache, 64MB/6-track exact hash cache, a
     const byteCache = new ExactEpisodeCache();
     const full60s = makeSyntheticBundle({ episodeEpoch: 1, sampleCount: 6001, trackCount: 1 });
     const oneWeight = computeEpisodeBundleByteWeight(full60s);
-    expect(oneWeight).toBe(6001 * (174 + 84) * 8 + 4096 + 512);
+    expect(oneWeight).toBe(6001 * (174 + 87) * 8 + 4096 + 512);
     expect(oneWeight).toBeGreaterThan(12_000_000);
     expect(oneWeight).toBeLessThan(13_000_000);
 
@@ -1133,6 +1133,7 @@ describe('PhysicsMachine: PR-3 async plant feasibility port, Stage-1 plant cache
           })),
         });
       }),
+      evaluate_excitation_preview: () => '{}',
       compute_input_hash: () => '0'.repeat(64),
       create_episode_job: () => 1,
       step_episode_job: () => JSON.stringify({ done: true }),
@@ -1446,5 +1447,62 @@ describe('SceneOverlaysStore & Cross-Machine Zero-Contamination', () => {
     camera.dispose();
     playback.dispose();
     physics.dispose();
+  });
+
+  it('PR-5: driver mode/param changes preserve Stage-1 hardware plant cache while triggering Stage-3 re-solve', async () => {
+    const seenDrivers: Array<{ mode: string; lagS: number }> = [];
+    const host: EpisodeSolverHost = {
+      backendKind: 'custom',
+      async solve(req) {
+        seenDrivers.push({
+          mode: req.driver?.mode ?? 'missing',
+          lagS: req.driver?.params.actuatorLagS ?? -1,
+        });
+        return {
+          episodeEpoch: req.episodeEpoch,
+          cancelled: false,
+          status: 'ready',
+          bundle: makeSyntheticBundle({ episodeEpoch: req.episodeEpoch, sampleCount: 1 }),
+        };
+      },
+      async cancel(episodeEpoch) {
+        return { episodeEpoch, cancelled: true };
+      },
+      async decodeReplay(req) {
+        return {
+          episodeEpoch: req.episodeEpoch,
+          status: 'ready',
+          bundle: makeSyntheticBundle({ episodeEpoch: req.episodeEpoch, sampleCount: 1 }),
+        };
+      },
+    };
+    const machine = createPhysicsMachine({ episodeHost: host });
+    const initialCommit = machine.commitInput(machine.input(), { forceSolve: true });
+    await initialCommit.solvePromise;
+    expect(machine.driver().mode).toBe('open_loop_hold');
+
+    const f1Commit = machine.setDriverMode('f1_benchmark');
+    expect(f1Commit.accepted).toBe(true);
+    expect(f1Commit.stage1Hit).toBe(true);
+    expect(f1Commit.stage2Hit).toBe(true);
+    expect(f1Commit.fromCache).toBe(false);
+    await f1Commit.solvePromise;
+    expect(machine.driver().mode).toBe('f1_benchmark');
+
+    const customCommit = machine.patchDriverParams({ actuatorLagS: 0.12, maxSteerRateDegS: 5000 });
+    expect(customCommit.accepted).toBe(true);
+    expect(customCommit.stage1Hit).toBe(true);
+    expect(customCommit.fromCache).toBe(false);
+    await customCommit.solvePromise;
+    expect(machine.driver().mode).toBe('custom');
+    expect(machine.driver().params.actuatorLagS).toBeCloseTo(0.12, 6);
+    expect(machine.driver().params.maxSteerRateDegS).toBe(1800);
+
+    expect(seenDrivers).toEqual([
+      { mode: 'open_loop_hold', lagS: 0.025 },
+      { mode: 'f1_benchmark', lagS: 0.025 },
+      { mode: 'custom', lagS: 0.12 },
+    ]);
+    machine.dispose();
   });
 });

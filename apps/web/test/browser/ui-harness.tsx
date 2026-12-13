@@ -258,6 +258,7 @@ function createHarnessEpisodeSolver(): EpisodeSolverHost {
             setup: tr.setup,
             boundary: request.boundary,
             excitation: request.excitation,
+            ...(request.driver ? { driver: request.driver } : {}),
           },
           { includeInputSnapshot: true },
         );
@@ -305,7 +306,7 @@ function createHarnessEpisodeSolver(): EpisodeSolverHost {
         stepHz: request.stepHz,
         sampleHz,
         frameStride: 174,
-        telemetryStride: 84,
+        telemetryStride: TELEMETRY_SAMPLE_V6_WORD_COUNT,
         buffer: new ArrayBuffer(0),
         byteOffset: 0,
         byteLength: 0,
@@ -358,7 +359,7 @@ function createHarnessEpisodeSolver(): EpisodeSolverHost {
         stepHz: 500,
         sampleHz,
         frameStride: 174,
-        telemetryStride: 84,
+        telemetryStride: TELEMETRY_SAMPLE_V6_WORD_COUNT,
         buffer: new ArrayBuffer(0),
         byteOffset: 0,
         byteLength: 0,
@@ -374,6 +375,63 @@ function createHarnessEpisodeSolver(): EpisodeSolverHost {
 
     async runSelfTests() {
       return createSyntheticSelfTestReport();
+    },
+
+    evaluateExcitationPreviewSync(input) {
+      const exc = input.excitation;
+      const startSpeedKph = Math.max(0, input.boundary.speedKph);
+      if (!exc) {
+        return {
+          domain: 'time_t',
+          span: 0,
+          targetDistanceM: 0,
+          activeDurationS: 0,
+          maxDecayTailS: 5.0,
+          maxEstimatedDurationS: 5.0,
+          reachedDistanceM: 0,
+          coveredSpanM: 0,
+          uncoveredSpanStartM: null,
+          termination: 'reached_target',
+          truncatedByStop: false,
+          truncatedByTimeLimit: false,
+          stopDistanceM: null,
+          stopTimeS: null,
+          startSpeedKph,
+          endSpeedKph: startSpeedKph,
+          rearDelayAtStartS: null,
+          samples: [{ t: 0, x: 0, speedKph: startSpeedKph }],
+        };
+      }
+      const speedMps = Math.max(startSpeedKph / 3.6, 10);
+      const activeDurationS = exc.domain === 'distance_x'
+        ? Math.min(60, exc.span / speedMps)
+        : Math.min(60, exc.span);
+      const reachedDistanceM = exc.domain === 'distance_x'
+        ? exc.span
+        : (startSpeedKph / 3.6) * activeDurationS;
+      return {
+        domain: exc.domain,
+        span: exc.span,
+        targetDistanceM: exc.domain === 'distance_x' ? exc.span : reachedDistanceM,
+        activeDurationS,
+        maxDecayTailS: 5.0,
+        maxEstimatedDurationS: activeDurationS + 5.0,
+        reachedDistanceM,
+        coveredSpanM: exc.domain === 'distance_x' ? exc.span : reachedDistanceM,
+        uncoveredSpanStartM: null,
+        termination: 'reached_target',
+        truncatedByStop: false,
+        truncatedByTimeLimit: false,
+        stopDistanceM: null,
+        stopTimeS: null,
+        startSpeedKph,
+        endSpeedKph: startSpeedKph,
+        rearDelayAtStartS: startSpeedKph > 0.1 ? 3.4 / (startSpeedKph / 3.6) : null,
+        samples: [
+          { t: 0, x: 0, speedKph: startSpeedKph },
+          { t: activeDurationS, x: reachedDistanceM, speedKph: startSpeedKph },
+        ],
+      };
     },
 
     async dispose() {},

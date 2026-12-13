@@ -110,6 +110,8 @@ export function makeSummary(samples: number): ManeuverSummaryV1 {
     yawDelayMs: 32,
     steadyUndersteerDeg: 0.7,
     departure: createNoDepartureDiagnosis(),
+    peakSteerCorrectionDeg: 0,
+    peakLateralDriftM: 0,
   };
 }
 

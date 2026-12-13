@@ -1,4 +1,5 @@
 import {
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
   asAlignedViewTimeSec,
   toSimTimeSec,
   type AlignedViewTimeSec,
@@ -1353,7 +1354,7 @@ export class MultiLaneOscilloscope {
         }
       } else {
         const words = input.telemetryF64 ?? new Float64Array(0);
-        const rawSolved = input.solvedSampleCount ?? input.sampleCount ?? Math.floor(words.length / 84);
+        const rawSolved = input.solvedSampleCount ?? input.sampleCount ?? Math.floor(words.length / TELEMETRY_SAMPLE_V6_WORD_COUNT);
         const rawTotal = input.totalSampleCount ?? input.sampleCount ?? rawSolved;
         const existing = prevById.get(input.id);
         if (existing && existing.ownsSeries && existing.series.isFlatBacked && existing.series.words === words) {
@@ -1573,7 +1574,7 @@ export class MultiLaneOscilloscope {
         ? Math.max(0, Math.trunc(update.totalSampleCount))
         : Math.max(0, Math.trunc(update.solvedSampleCount)),
     );
-    const stride = committedMatch?.series.sampleStride ?? 84;
+    const stride = committedMatch?.series.sampleStride ?? TELEMETRY_SAMPLE_V6_WORD_COUNT;
     const series = OscilloscopeSeries.fromFlatWords(new Float64Array(initialTotal * stride), 0, {
       totalSampleCount: initialTotal,
       sampleHz,

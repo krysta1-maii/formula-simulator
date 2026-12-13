@@ -316,7 +316,7 @@ function makeTestGeometrySnapshot(): TrackGeometrySnapshot {
 }
 
 describe('M3-1: OscilloscopeSeries.fromFlatWords zero-copy & O(1) lookup + progressive updates', () => {
-  it('wraps flat 84-f64 words zero-copy, supports sampleCount=1 steady trim and 6001-sample O(1) access', () => {
+  it('wraps flat 87-f64 words zero-copy, supports sampleCount=1 steady trim and 6001-sample O(1) access', () => {
     const trimWords = buildFlatWords(1, { loadBias: 250, speedBase: 140, axBias: 0.2, ayBias: 0.3 });
     const trimSeries = OscilloscopeSeries.fromFlatWords(trimWords, 1, {
       totalSampleCount: 1,

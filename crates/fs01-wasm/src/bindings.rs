@@ -80,6 +80,11 @@ pub fn wasm_evaluate_plant_feasibility(request_json: &str) -> Result<String, JsV
     str_js(episode::evaluate_plant_feasibility(request_json))
 }
 
+#[wasm_bindgen(js_name = evaluate_excitation_preview)]
+pub fn wasm_evaluate_excitation_preview(request_json: &str) -> Result<String, JsValue> {
+    str_js(episode::evaluate_excitation_preview(request_json))
+}
+
 #[wasm_bindgen(js_name = compute_input_hash)]
 pub fn wasm_compute_input_hash(
     input_json: &str,
@@ -124,7 +129,7 @@ pub fn wasm_step_episode_job(
     }
     if out_telemetry.is_some() && tel_cap == 0 && chunk_samples_u32 > 0 {
         return Err(invalid_view(
-            "step_episode_job out_telemetry must hold at least 84 f64 slots",
+            "step_episode_job out_telemetry must hold at least 87 f64 slots",
         ));
     }
     let effective = (chunk_samples_u32 as usize).min(frames_cap).min(tel_cap);

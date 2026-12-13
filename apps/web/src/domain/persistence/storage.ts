@@ -9,6 +9,7 @@ import {
   validatePhysicsInput,
   validateSceneOverlays,
   type DisplayPreferencesV1,
+  type DriverSpecV1,
   type ExcitationFunctionsV1,
   type PhysicsInputV1,
   type SceneOverlaysV1,
@@ -66,6 +67,7 @@ export interface SetupSheetEnvelopeV4 {
   readonly setup: SetupV1;
   readonly boundary: BoundaryConditionV1;
   readonly excitation: ExcitationFunctionsV1 | null;
+  readonly driver?: DriverSpecV1;
 }
 
 export interface ImportSetupSheetResult {
@@ -556,6 +558,7 @@ export function exportSetupSheetJson(
     setup: canonical.setup,
     boundary: canonical.boundary,
     excitation: canonical.excitation,
+    ...(canonical.driver ? { driver: canonical.driver } : {}),
   };
   return JSON.stringify(envelope, null, 2);
 }
@@ -578,6 +581,7 @@ export function importSetupSheetJson(rawJson: string): ImportSetupSheetResult {
     setup: parsed.value.setup,
     boundary: parsed.value.boundary,
     excitation: parsed.value.excitation ?? null,
+    ...(parsed.value.driver !== undefined ? { driver: parsed.value.driver } : {}),
   };
   const validated = validatePhysicsInput(candidate, 'setupSheet');
   const clamped = clampToProductEnvelope(validated, { lockSuspensionGeometry: true });

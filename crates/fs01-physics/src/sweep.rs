@@ -15,6 +15,7 @@ use crate::{
         PhysicsInputV1, SetupV1, AERO_BALANCE_PCT_CLAMP, DESIGN_RIDE_HEIGHT_F,
         DESIGN_RIDE_HEIGHT_R,
     },
+    driver::DriverRegulator,
     dynamics::{Evaluation, Sim, SweepStepScratch},
     episode::{
         has_active_excitation, EndogenousDetector, EpisodeTerminationKind,
@@ -975,6 +976,11 @@ pub fn execute_cell_into_slice(
         return (CellStatus::Numerics, trim_cell);
     }
 
+    let mut driver = DriverRegulator::from_sim(
+        &sim,
+        sim.reference.input.driver.to_regulator_mode(),
+    );
+    let mut last_captured_actuator = sim.u0;
     let mut settling_metric = 0.0;
     if grid.has_active_excitation {
         let t_exc_s = sim
@@ -1004,13 +1010,14 @@ pub fn execute_cell_into_slice(
         } else {
             for sample_idx in 1..EPISODE_BUNDLE_MAX_SAMPLES {
                 for _ in 0..grid.sample_stride {
-                    sim.step_fast(grid.dt, scratch);
+                    let _ = driver.step_fast(&mut sim, grid.dt, scratch, last_captured_actuator);
                     if !sim_is_finite(&sim) {
                         metrics_out.fill(Scalar::NAN);
                         return (CellStatus::Numerics, trim_cell);
                     }
                 }
                 sim.capture_fast_boundary_into(grid.dt, scratch);
+                last_captured_actuator = driver.last_actuator();
                 if !statistics.push(&sim, &scratch.boundary_eval) {
                     metrics_out.fill(Scalar::NAN);
                     return (CellStatus::Numerics, trim_cell);

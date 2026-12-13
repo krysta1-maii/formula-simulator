@@ -26,6 +26,8 @@ import {
 import {
   createWasmAsyncFeasibilityPort,
   decodeEpisodeReplayWasm,
+  evaluateExcitationPreviewSyncWasm,
+  evaluateExcitationPreviewWasm,
   evaluateFeasibilityWasm,
   exportEpisodeReplayWasm,
   runSelfTestsWasm,
@@ -35,6 +37,7 @@ import {
   getProductionBindings,
   type WasmBindings,
 } from '../../runtime/wasm/adapter';
+import type { ExcitationPreviewResult } from '../../domain/machines/envelope';
 import type {
   AsyncFeasibilityPort,
   EpisodeDecodeReplayHostResult,
@@ -311,6 +314,19 @@ export function createWorkstationEpisodeSolverHost(
       }
       const bindings = await ensureBindings();
       return evaluateFeasibilityWasm(request, bindings);
+    },
+
+    evaluateExcitationPreviewSync(input: PhysicsInputV1): ExcitationPreviewResult | null {
+      if (disposed || !cachedBindings) return null;
+      return evaluateExcitationPreviewSyncWasm(input, cachedBindings);
+    },
+
+    async evaluateExcitationPreview(input: PhysicsInputV1): Promise<ExcitationPreviewResult> {
+      if (disposed) {
+        throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
+      }
+      const bindings = await ensureBindings();
+      return evaluateExcitationPreviewWasm(input, bindings);
     },
 
     async runSelfTests(input: PhysicsInputV1): Promise<SelfTestReport> {

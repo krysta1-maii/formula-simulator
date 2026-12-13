@@ -866,6 +866,9 @@ describe('FrictionCirclesRenderer WebGL2 lifecycle & breathing trail ring', () =
       gripScale: [1, 1, 1, 1],
       sideslipDeg: 0,
       aeroBalanceDynPct: 0,
+      driverSteerCorrectionDeg: 0,
+      driverPedalCorrection: 0,
+      driverPassiveLateralDriftM: 0,
     });
     const snap2 = renderer.getStateSnapshot();
     for (const corner of snap2.corners) {

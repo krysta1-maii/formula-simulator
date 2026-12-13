@@ -161,7 +161,7 @@ describe('ggDiagram.ts — convex hull geometry & G-G grip envelope renderer', (
     expect(computePolygonArea(computeConvexHull2D([pt(1, 1), pt(-1, -1)]))).toBe(0);
   });
 
-  it('extracts G-G envelope metrics accurately over 84-f64 series', () => {
+  it('extracts G-G envelope metrics accurately over 87-f64 series', () => {
     const s84 = createEllipseGgSeries(180, 2.5, 3.2);
     const env84 = extractGgEnvelope(s84);
 

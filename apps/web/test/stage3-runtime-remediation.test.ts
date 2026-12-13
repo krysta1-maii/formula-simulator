@@ -37,10 +37,11 @@ import {
 
 function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindings {
   const memory = new WebAssembly.Memory({ initial: 1 });
-  return {
+  const base: WasmBindings = {
     memory,
     init: () => 6,
     evaluate_feasibility_and_slices: () => JSON.stringify(makeFeasibilityReport()),
+    evaluate_excitation_preview: () => '{}',
     compute_input_hash: () => 'a'.repeat(64),
     create_episode_job: () => 1,
     step_episode_job: () => JSON.stringify({
@@ -68,8 +69,8 @@ function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindin
       dynamicTests: [],
       evalDurationMs: 1,
     }),
-    ...overrides,
   };
+  return Object.assign(base, overrides);
 }
 
 function makeFakeCanvas(): HTMLCanvasElement {
@@ -510,7 +511,7 @@ describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12)', () => {
             staticFeatures: null,
             summary: null,
             framesF64: new Float64Array(3 * 174),
-            telemetryF64: new Float64Array(3 * 84),
+            telemetryF64: new Float64Array(3 * 87),
           },
         ],
       }),

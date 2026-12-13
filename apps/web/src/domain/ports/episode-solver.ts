@@ -13,6 +13,7 @@ import type {
   ReplayExportResult,
   SelfTestReport,
 } from '@fs01/protocol';
+import type { ExcitationPreviewResult } from '../machines/envelope';
 
 export interface AsyncFeasibilityPort {
   checkPlantPoint(request: {
@@ -71,6 +72,8 @@ export interface EpisodeSolverHost {
   ): Promise<ReplayExportResult>;
   evaluateFeasibility?(request: FeasibilityEvalRequest): Promise<FeasibilityReportV1>;
   evaluateFeasibilitySync?(request: FeasibilityEvalRequest): FeasibilityReportV1;
+  evaluateExcitationPreviewSync?(input: PhysicsInputV1): ExcitationPreviewResult | null;
+  evaluateExcitationPreview?(input: PhysicsInputV1): Promise<ExcitationPreviewResult>;
   computeInputHashSync?(input: PhysicsInputV1): string;
   runSelfTests?(input: PhysicsInputV1): Promise<SelfTestReport>;
   dispose?(): Promise<void>;

@@ -17,10 +17,11 @@ import { createReplayIoController, type ReplayIoHost } from '../src/domain/repla
 import type { WasmBindings } from '../src/runtime/wasm/adapter';
 
 function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindings {
-  return {
+  const base: WasmBindings = {
     memory: new WebAssembly.Memory({ initial: 1 }),
     init: () => 6,
     evaluate_feasibility_and_slices: () => JSON.stringify(makeFeasibilityReport(true)),
+    evaluate_excitation_preview: () => '{}',
     compute_input_hash: () => 'a'.repeat(64),
     create_episode_job: () => 1,
     step_episode_job: () => JSON.stringify({
@@ -49,8 +50,8 @@ function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindin
       durationMs: 1,
       tests: [],
     }),
-    ...overrides,
   };
+  return Object.assign(base, overrides);
 }
 
 function makeMockBundle(episodeEpoch: number): EpisodeBundleV2 {
@@ -63,7 +64,7 @@ function makeMockBundle(episodeEpoch: number): EpisodeBundleV2 {
     stepHz: 500,
     sampleHz: 100,
     frameStride: 174,
-    telemetryStride: 84,
+    telemetryStride: 87,
     buffer: new ArrayBuffer(64),
     byteOffset: 0,
     byteLength: 64,
@@ -83,7 +84,7 @@ function makeMockBundle(episodeEpoch: number): EpisodeBundleV2 {
         staticFeatures: null,
         summary: null,
         framesF64: new Float64Array(10 * 174),
-        telemetryF64: new Float64Array(10 * 84),
+        telemetryF64: new Float64Array(10 * 87),
       },
     ],
   };

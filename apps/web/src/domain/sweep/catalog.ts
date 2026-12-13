@@ -241,8 +241,8 @@ const RAW_SWEEP_MANEUVER_PRESETS: SweepManeuverPreset[] = [
   },
   {
     id: 'benchmark6s',
-    label: '6.0s 契约基准路肩 Benchmark 6s',
-    description: '6.0s 路肩冲击与长尾评估（CPLV / 收敛耗时 / 触底对比基准）',
+    label: '契约基准路肩 Benchmark (3.0s 激励)',
+    description: '3.0s 左侧 25mm 路肩凸包（0.2–0.65s）+ 内生收敛尾段（CPLV / 收敛耗时 / 触底对比基准）',
     buildScenario: () => ({
       excitation: makeBumpRoad('time_t', 3.0, 0.2, 0.65, 25, 'left'),
     }),
@@ -250,7 +250,7 @@ const RAW_SWEEP_MANEUVER_PRESETS: SweepManeuverPreset[] = [
   {
     id: 'modalHammer',
     label: '垂向锤击脉冲 Modal Hammer',
-    description: '四轮同相 22mm 短脉冲激励（刚度 / 阻尼 / 稳态收敛耗时敏感）',
+    description: '1.5s 四轮同相 22mm 锤击脉冲（0.15–0.30s，刚度 / 阻尼 / 稳态收敛耗时敏感）',
     buildScenario: () => ({
       excitation: makeBumpRoad('time_t', 1.5, 0.15, 0.3, 22, 'all'),
     }),
@@ -258,7 +258,7 @@ const RAW_SWEEP_MANEUVER_PRESETS: SweepManeuverPreset[] = [
   {
     id: 'heavyBrake',
     label: '高速重刹 Heavy Brake',
-    description: '200 km/h 重刹减速（制动距离 / 峰值减速度 / 前触底）',
+    description: '200 km/h 直线 2.0s 34.5% 制动减速（制动距离 / 峰值减速度 / 前触底）',
     requiresForwardSpeed: true,
     buildScenario: () => ({
       boundaryOverride: { speedKph: 200, targetLatG: 0, speedHold: false },
@@ -286,8 +286,8 @@ const RAW_SWEEP_MANEUVER_PRESETS: SweepManeuverPreset[] = [
   },
   {
     id: 'aeroHeavyBrake',
-    label: '300→80 气动重刹 Aero Brake',
-    description: '300 km/h 高速气动重刹（车高 / 下压力卸载敏感）',
+    label: '300 km/h 气动重刹 Aero Brake',
+    description: '300 km/h 直线 2.0s 38.5% 气动重刹（内生收敛尾段，车高 / 下压力卸载敏感）',
     requiresForwardSpeed: true,
     buildScenario: () => ({
       boundaryOverride: { speedKph: 300, targetLatG: 0, speedHold: false },
@@ -316,7 +316,7 @@ const RAW_SWEEP_MANEUVER_PRESETS: SweepManeuverPreset[] = [
   {
     id: 'stepSteer',
     label: '阶跃转向 Step Steer',
-    description: '140 km/h 定速阶跃转向（峰值侧向 G / 横摆延迟 / 稳态不足转向）',
+    description: '140 km/h 定速 2.0s 2.2° 阶跃转向（峰值侧向 G / 横摆延迟 / 稳态不足转向）',
     requiresForwardSpeed: true,
     buildScenario: () => ({
       boundaryOverride: { speedKph: 140, targetLatG: 0, speedHold: true },
@@ -345,7 +345,7 @@ const RAW_SWEEP_MANEUVER_PRESETS: SweepManeuverPreset[] = [
   {
     id: 'launch',
     label: '起步加速 Launch',
-    description: '原地起步全油门加速（抬头 / 后轴压缩 / 离地敏感）',
+    description: '原地静止起步 2.0s 64% 油门加速（抬头 / 后轴压缩 / 离地敏感）',
     buildScenario: () => ({
       boundaryOverride: { speedKph: 0, targetLatG: 0, speedHold: false },
       excitation: {
@@ -373,7 +373,7 @@ const RAW_SWEEP_MANEUVER_PRESETS: SweepManeuverPreset[] = [
   {
     id: 'steady',
     label: '稳态保持 Steady Hold',
-    description: '无额外激励稳态评估（最大侧向 G / 稳态配平 / 最小车高）',
+    description: '无额外激励稳态配平评估（稳态侧向 G / 配平姿态 / 最小车高）',
     buildScenario: () => ({
       excitation: null,
     }),

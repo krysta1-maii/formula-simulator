@@ -2109,6 +2109,176 @@ async function main(chromePath) {
     },
   );
 
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await browser.evaluateJson(`(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return true;
+  })()`);
+
+  const driverUiProbe = await browser.evaluateJson(`(async () => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const waitFrame = () => new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const waitReady = async (minEpoch, timeoutMs = 4000) => {
+      const start = performance.now();
+      while (performance.now() - start < timeoutMs) {
+        if (store.physics.episodeEpoch() >= minEpoch && store.physics.status() === 'ready') return true;
+        await waitFrame();
+      }
+      return false;
+    };
+
+    const modeExcBtn = document.getElementById('modeExcitationBtn');
+    modeExcBtn?.click();
+    await waitFrame();
+
+    const readPills = () => {
+      const openBtn = document.getElementById('btnDriverOpenLoop');
+      const f1Btn = document.getElementById('btnDriverF1Benchmark');
+      const customBtn = document.getElementById('btnDriverCustom');
+      return {
+        mode: store.physics.driver().mode,
+        openActive: openBtn?.getAttribute('data-active') === 'true'
+          && openBtn?.getAttribute('aria-pressed') === 'true'
+          && openBtn?.classList.contains('active'),
+        f1Active: f1Btn?.getAttribute('data-active') === 'true'
+          && f1Btn?.getAttribute('aria-pressed') === 'true'
+          && f1Btn?.classList.contains('active'),
+        customActive: customBtn?.getAttribute('data-active') === 'true'
+          && customBtn?.getAttribute('aria-pressed') === 'true'
+          && customBtn?.classList.contains('active'),
+        panelPresent: Boolean(document.getElementById('driverCustomParamsPanel')),
+      };
+    };
+
+    const initialState = readPills();
+
+    const epochBeforeF1 = store.physics.episodeEpoch();
+    document.getElementById('btnDriverF1Benchmark')?.click();
+    const f1Ready = await waitReady(epochBeforeF1 + 1);
+    const f1State = readPills();
+
+    const epochBeforeCustom = store.physics.episodeEpoch();
+    document.getElementById('btnDriverCustom')?.click();
+    const customReady = await waitReady(epochBeforeCustom + 1);
+    const customState = readPills();
+
+    const scrubberIds = [
+      'scrubber-driver-previewTimeS',
+      'scrubber-driver-actuatorLagS',
+      'scrubber-driver-maxSteerRateDegS',
+      'scrubber-driver-speedTimeConstantS',
+      'scrubber-driver-yawDampingRatio',
+    ];
+    const allCustomScrubbersPresent = scrubberIds.every((id) => Boolean(document.getElementById(id)));
+
+    const epochBeforeEdit = store.physics.episodeEpoch();
+    const lagInput = document.getElementById('scrubber-driver-actuatorLagS-input');
+    if (lagInput instanceof HTMLInputElement) {
+      lagInput.focus();
+      lagInput.value = '120';
+      lagInput.dispatchEvent(new Event('input', { bubbles: true }));
+      lagInput.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true }));
+    }
+    const editReady = await waitReady(epochBeforeEdit + 1);
+    const updatedLagS = store.physics.driver().params.actuatorLagS;
+
+    const driverBarEl = document.getElementById('driverRegulatorBar');
+    const customPanelEl = document.getElementById('driverCustomParamsPanel');
+    const benchEl = document.getElementById('bottomLeftBench');
+    const docOverflowX = document.documentElement.scrollWidth > 1282;
+    const docOverflowY = document.documentElement.scrollHeight > 802;
+    const driverBarOverflowX = Boolean(driverBarEl && driverBarEl.scrollWidth > driverBarEl.clientWidth + 2);
+    const customPanelOverflowX = Boolean(customPanelEl && customPanelEl.scrollWidth > customPanelEl.clientWidth + 2);
+    const benchOverflowX = Boolean(benchEl && benchEl.scrollWidth > benchEl.clientWidth + 2);
+
+    document.getElementById('btnModeFlatCorner')?.click();
+    await waitFrame();
+    const cornerActive = document.getElementById('btnModeFlatCorner')?.getAttribute('data-active') === 'true'
+      && store.physics.boundary().slopeDeg === 0
+      && store.physics.boundary().bankDeg === 0;
+    document.getElementById('btnModeStatic')?.click();
+    await waitReady(store.physics.episodeEpoch());
+    const staticActive = document.getElementById('btnModeStatic')?.getAttribute('data-active') === 'true'
+      && store.physics.boundary().speedKph === 0;
+
+    const epochBeforeReset = store.physics.episodeEpoch();
+    document.getElementById('btnDriverOpenLoop')?.click();
+    const resetReady = await waitReady(epochBeforeReset + 1);
+    const resetState = readPills();
+
+    return {
+      initialState,
+      f1Ready,
+      f1State,
+      customReady,
+      customState,
+      allCustomScrubbersPresent,
+      editReady,
+      updatedLagS,
+      docOverflowX,
+      docOverflowY,
+      driverBarOverflowX,
+      customPanelOverflowX,
+      benchOverflowX,
+      cornerActive,
+      staticActive,
+      resetReady,
+      resetState,
+    };
+  })()`);
+
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await browser.evaluateJson(`(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return true;
+  })()`);
+
+  check(
+    'v0140-pr5-driver-pills-custom-params-and-1280x800-fit',
+    driverUiProbe.initialState.mode === 'open_loop_hold'
+      && driverUiProbe.initialState.openActive
+      && !driverUiProbe.initialState.f1Active
+      && !driverUiProbe.initialState.customActive
+      && !driverUiProbe.initialState.panelPresent
+      && driverUiProbe.f1Ready
+      && driverUiProbe.f1State.mode === 'f1_benchmark'
+      && driverUiProbe.f1State.f1Active
+      && !driverUiProbe.f1State.openActive
+      && !driverUiProbe.f1State.customActive
+      && !driverUiProbe.f1State.panelPresent
+      && driverUiProbe.customReady
+      && driverUiProbe.customState.mode === 'custom'
+      && driverUiProbe.customState.customActive
+      && !driverUiProbe.customState.openActive
+      && !driverUiProbe.customState.f1Active
+      && driverUiProbe.customState.panelPresent
+      && driverUiProbe.allCustomScrubbersPresent
+      && driverUiProbe.editReady
+      && Math.abs(driverUiProbe.updatedLagS - 0.12) < 1e-6
+      && !driverUiProbe.docOverflowX
+      && !driverUiProbe.docOverflowY
+      && !driverUiProbe.driverBarOverflowX
+      && !driverUiProbe.customPanelOverflowX
+      && !driverUiProbe.benchOverflowX
+      && driverUiProbe.cornerActive
+      && driverUiProbe.staticActive
+      && driverUiProbe.resetReady
+      && driverUiProbe.resetState.mode === 'open_loop_hold'
+      && driverUiProbe.resetState.openActive
+      && !driverUiProbe.resetState.panelPresent,
+    driverUiProbe,
+  );
+
   const pageUrls = [...(browser.networkRequests ?? [])];
   const wasmNetworkReqs = pageUrls.filter((u) => /\.wasm(?:$|\?)/i.test(u));
   report.pageErrors = [...browser.pageErrors];
