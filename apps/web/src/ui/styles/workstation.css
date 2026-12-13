@@ -3873,6 +3873,186 @@ body.is-pane-resizing-row * {
   font-size: 11.5px;
 }
 
+.hm-outcome-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px 12px;
+  padding: 5px 8px;
+  background: var(--bg-panel);
+  border: 1px solid var(--border);
+  font-size: 10.5px;
+  color: var(--text-secondary);
+}
+
+.hm-outcome-legend {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 10px;
+}
+
+.hm-legend-item {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  white-space: nowrap;
+  color: var(--text-secondary);
+}
+
+.hm-legend-count {
+  font-family: var(--font-mono);
+  font-size: 10px;
+  color: var(--text-muted);
+}
+
+.hm-legend-swatch {
+  display: inline-block;
+  width: 12px;
+  height: 12px;
+  border-radius: 1px;
+  border: 1px solid var(--border-strong);
+  flex-shrink: 0;
+}
+
+.hm-legend-swatch.swatch-converged {
+  border-color: rgba(47, 140, 110, 0.75);
+}
+
+.hm-legend-swatch.swatch-departed {
+  background-color: #5c1420;
+  border-color: #d6334a;
+  background-image:
+    repeating-linear-gradient(45deg, transparent 0 2px, #d6334a 2px 3.5px),
+    repeating-linear-gradient(-45deg, transparent 0 2px, #d6334a 2px 3.5px);
+}
+
+.hm-legend-swatch.swatch-unsettled {
+  background-color: #4a3510;
+  border-color: #d99b26;
+  background-image: repeating-linear-gradient(45deg, transparent 0 2.5px, #d99b26 2.5px 4px);
+}
+
+.hm-legend-swatch.swatch-trim {
+  background-color: #331c4a;
+  border-color: #9358d1;
+  background-image: repeating-linear-gradient(-45deg, transparent 0 2.5px, #9358d1 2.5px 4px);
+}
+
+.hm-legend-swatch.swatch-infeasible {
+  background-color: #232a35;
+  border-color: #5f6f87;
+  background-image:
+    linear-gradient(to right, rgba(95, 111, 135, 0.85) 1px, transparent 1px),
+    linear-gradient(to bottom, rgba(95, 111, 135, 0.85) 1px, transparent 1px);
+  background-size: 4px 4px;
+}
+
+.hm-legend-swatch.swatch-diverged {
+  background-color: #59200e;
+  border-color: #f05a28;
+  background-image:
+    linear-gradient(45deg, #f05a28 25%, transparent 25%, transparent 75%, #f05a28 75%),
+    linear-gradient(45deg, #f05a28 25%, transparent 25%, transparent 75%, #f05a28 75%);
+  background-size: 6px 6px;
+  background-position: 0 0, 3px 3px;
+}
+
+.hm-outcome-summary {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px;
+  font-family: var(--font-mono);
+  font-size: 10px;
+}
+
+.hm-stat-badge {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+  padding: 2px 6px;
+  border-radius: var(--radius);
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+  white-space: nowrap;
+}
+
+.hm-stat-badge.tone-ok {
+  border-color: rgba(43, 158, 98, 0.55);
+  background: var(--emerald-dim);
+  color: #6fe3a4;
+}
+
+.hm-stat-badge.tone-warn {
+  border-color: var(--amber-border);
+  background: var(--amber-dim);
+  color: #f4c14e;
+}
+
+.hm-stat-badge.tone-danger {
+  border-color: var(--crimson-border);
+  background: var(--crimson-dim);
+  color: #ff7a70;
+}
+
+.hm-stat-badge.tone-muted {
+  border-color: var(--border);
+  background: var(--bg-base);
+  color: var(--text-secondary);
+}
+
+.hm-cell-outcome-badge {
+  display: inline-flex;
+  align-items: center;
+  padding: 1px 6px;
+  border-radius: var(--radius);
+  margin-left: 6px;
+  font-weight: 600;
+  font-size: 10px;
+  border: 1px solid var(--border-strong);
+  background: var(--bg-elevated);
+  color: var(--text-primary);
+}
+
+.hm-cell-outcome-badge.tone-ok {
+  border-color: rgba(43, 158, 98, 0.55);
+  background: var(--emerald-dim);
+  color: #6fe3a4;
+}
+
+.hm-cell-outcome-badge.tone-warn {
+  border-color: var(--amber-border);
+  background: var(--amber-dim);
+  color: #f4c14e;
+}
+
+.hm-cell-outcome-badge.tone-danger {
+  border-color: var(--crimson-border);
+  background: var(--crimson-dim);
+  color: #ff7a70;
+}
+
+.hm-cell-outcome-badge.tone-trim {
+  border-color: rgba(147, 88, 209, 0.65);
+  background: rgba(51, 28, 74, 0.65);
+  color: #d6b4ff;
+}
+
+.hm-cell-outcome-badge.tone-infeasible {
+  border-color: rgba(95, 111, 135, 0.7);
+  background: rgba(35, 42, 53, 0.85);
+  color: #c2cedf;
+}
+
+.hm-cell-outcome-badge.tone-diverged {
+  border-color: rgba(240, 90, 40, 0.7);
+  background: rgba(89, 32, 14, 0.75);
+  color: #ff9c78;
+}
+
 .hm-canvas-wrap {
   flex: 1;
   min-height: 0;

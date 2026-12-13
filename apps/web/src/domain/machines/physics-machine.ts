@@ -2,6 +2,10 @@ import { batch, createSignal, type Accessor } from 'solid-js';
 import {
   F64_BYTES,
   FRAME_PAIR_WORD_COUNT,
+  FS01_APP_VERSION,
+  FS01_REPLAY_CONTRACT_ID,
+  FS01_REPLAY_FORMAT_MAJOR,
+  FS01_REPLAY_FORMAT_MINOR,
   ProtocolException,
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   createDefaultPhysicsInputV1,
@@ -27,7 +31,9 @@ import {
   type ParameterFeasibilitySliceV1,
   type ParameterRangeSpecV1,
   type PhysicsInputV1,
+  type ReplayHeaderV2,
   type SetupV1,
+  type SolvedEpisodeSnapshot,
   type StaticFeatures,
   type StepHz,
   type TrackGeometrySnapshot,
@@ -147,6 +153,7 @@ export interface PhysicsMachineSnapshot {
   readonly totalSampleCount: number;
   readonly episodeEpoch: number;
   readonly failureReason: string | null;
+  readonly solvedSnapshot: SolvedEpisodeSnapshot | null;
   readonly bundle: EpisodeBundleV2 | null;
   readonly tracks: readonly EpisodeTrackDataV2[];
   readonly staticFeatures: StaticFeatures | null;
@@ -218,6 +225,7 @@ export interface PhysicsMachine {
   readonly totalSampleCount: Accessor<number>;
   readonly episodeEpoch: Accessor<number>;
   readonly failureReason: Accessor<string | null>;
+  readonly solvedSnapshot: Accessor<SolvedEpisodeSnapshot | null>;
   readonly bundle: Accessor<EpisodeBundleV2 | null>;
   readonly tracks: Accessor<readonly EpisodeTrackDataV2[]>;
   readonly staticFeatures: Accessor<StaticFeatures | null>;
@@ -274,7 +282,11 @@ export interface PhysicsMachine {
 
   loadImportedEpisode(
     bundle: EpisodeBundleV2,
-    options?: { readonly fileName?: string | null; readonly input?: PhysicsInputV1 | null },
+    options?: {
+      readonly fileName?: string | null;
+      readonly input?: PhysicsInputV1 | null;
+      readonly replayHeader?: ReplayHeaderV2 | null;
+    },
   ): void;
   cloneImportedToEditable(): PhysicsCommitResult | null;
   exitImportedFile(): PhysicsCommitResult;
@@ -433,6 +445,65 @@ function fnv1a64Hex(text: string): string {
     h2 = (h2 * 0x9e3779b185ebca87n) & mask;
   }
   return `${h1.toString(16).padStart(16, '0')}${h2.toString(16).padStart(16, '0')}`;
+}
+
+const EMPTY_TRACKS: readonly EpisodeTrackDataV2[] = Object.freeze([]);
+const SHA256_HEX_RE = /^[0-9a-f]{64}$/;
+
+function toValidSha256Hex(raw: string | undefined | null, fallbackPayload: string): string {
+  if (typeof raw === 'string' && SHA256_HEX_RE.test(raw)) {
+    return raw;
+  }
+  return `${fnv1a64Hex(fallbackPayload)}${fnv1a64Hex(`#2:${fallbackPayload}`)}`;
+}
+
+function buildTrackReplayHeader(params: {
+  readonly track: EpisodeTrackDataV2;
+  readonly bundle: EpisodeBundleV2;
+  readonly trackInput: PhysicsInputV1;
+  readonly trackInputHash: string;
+  readonly seed: number;
+  readonly createdAt: string;
+  readonly importedHeader?: ReplayHeaderV2 | null;
+}): ReplayHeaderV2 {
+  const { track, bundle, trackInput, trackInputHash, seed, createdAt, importedHeader } = params;
+  const matchesImportedHeader =
+    importedHeader !== undefined
+    && importedHeader !== null
+    && importedHeader.sampleCount === track.sampleCount
+    && importedHeader.totalDurationS === track.totalDurationS
+    && importedHeader.terminationKind === track.terminationKind
+    && importedHeader.activeExcitationDurationS === track.activeExcitationDurationS
+    && importedHeader.settlingTimeS === track.settlingTimeS
+    && importedHeader.stepHz === bundle.stepHz
+    && importedHeader.sampleHz === bundle.sampleHz;
+  if (matchesImportedHeader) {
+    return Object.freeze({
+      ...importedHeader,
+      input: clonePhysicsInput(importedHeader.input),
+    });
+  }
+  return Object.freeze({
+    formatMajor: FS01_REPLAY_FORMAT_MAJOR,
+    formatMinor: FS01_REPLAY_FORMAT_MINOR,
+    contract: FS01_REPLAY_CONTRACT_ID,
+    appVersion: bundle.appVersion ?? FS01_APP_VERSION,
+    createdAt: importedHeader?.createdAt ?? createdAt,
+    stepHz: bundle.stepHz,
+    sampleHz: bundle.sampleHz,
+    seed: bundle.seed ?? seed,
+    input: clonePhysicsInput(trackInput),
+    inputHash: trackInputHash,
+    terminationKind: track.terminationKind,
+    activeExcitationDurationS: track.activeExcitationDurationS,
+    totalDurationS: track.totalDurationS,
+    settlingTimeS: track.settlingTimeS,
+    sampleCount: track.sampleCount,
+    thermalModel: 'brake-disc-v1',
+    initialTrim: track.initialTrim ?? importedHeader?.initialTrim ?? null,
+    staticFeatures: track.staticFeatures,
+    summary: track.summary,
+  });
 }
 
 export function computeStage1CacheKey(input: Readonly<PhysicsInputV1>): string {
@@ -695,8 +766,7 @@ export function createPhysicsMachine(
   let activeSliceScanStage1Key: string | null = null;
   let importedInputSnapshot: PhysicsInputV1 | null = null;
   let liveInputBackup: PhysicsInputV1 | null = null;
-  let committedTrackInputs = new Map<string, PhysicsInputV1>();
-  const bundleTrackInputs = new WeakMap<EpisodeBundleV2, ReadonlyMap<string, PhysicsInputV1>>();
+  const bundleTrackHeaders = new WeakMap<EpisodeBundleV2, Readonly<Record<string, ReplayHeaderV2>>>();
   let disposed = false;
 
   interface CommittedPhysicsSnapshot {
@@ -829,8 +899,11 @@ export function createPhysicsMachine(
   const [failureReason, setFailureReasonSignal] = createSignal<string | null>(
     initialReport.feasible ? null : (initialReport.violations[0]?.message ?? 'Infeasible physics state'),
   );
-  const [bundle, setBundleSignal] = createSignal<EpisodeBundleV2 | null>(null);
-  const [tracks, setTracksSignal] = createSignal<readonly EpisodeTrackDataV2[]>([]);
+  const [solvedSnapshot, setSolvedSnapshotSignal] =
+    createSignal<SolvedEpisodeSnapshot | null>(null);
+  const bundle: Accessor<EpisodeBundleV2 | null> = () => solvedSnapshot()?.bundle ?? null;
+  const tracks: Accessor<readonly EpisodeTrackDataV2[]> = () =>
+    solvedSnapshot()?.bundle.tracks ?? EMPTY_TRACKS;
   const [staticFeatures, setStaticFeaturesSignal] = createSignal<StaticFeatures | null>(null);
   const [sourceKind, setSourceKindSignal] = createSignal<EpisodeSourceKind>('live-experiment');
   const [importedFileName, setImportedFileNameSignal] = createSignal<string | null>(null);
@@ -842,32 +915,35 @@ export function createPhysicsMachine(
   >(matchAlignedExcitationPresetId(initialInput.boundary, initialInput.excitation, excitationPresets));
   const [cacheStats, setCacheStatsSignal] = createSignal<PhysicsCacheStats>(computeCacheStats());
   const [compareTrackCount, setCompareTrackCountSignal] = createSignal<number>(0);
-  const [lastCommittedInput, setLastCommittedInputSignal] = createSignal<PhysicsInputV1 | null>(
-    lastCommitted ? lastCommitted.input : null,
-  );
+  const lastCommittedInput: Accessor<PhysicsInputV1 | null> = () =>
+    solvedSnapshot()?.solvedInput ?? null;
   const [isFeasibilityScanning, setIsFeasibilityScanningSignal] = createSignal<boolean>(false);
 
-  const getSnapshot = (): PhysicsMachineSnapshot => ({
-    input: input(),
-    mode: mode(),
-    status: status(),
-    suspended: suspended(),
-    feasibilityReport: feasibilityReport(),
-    progress: progress(),
-    solvedSampleCount: solvedSampleCount(),
-    totalSampleCount: totalSampleCount(),
-    episodeEpoch: episodeEpoch(),
-    failureReason: failureReason(),
-    bundle: bundle(),
-    tracks: tracks(),
-    staticFeatures: staticFeatures(),
-    sourceKind: sourceKind(),
-    importedFileName: importedFileName(),
-    alignedSetupPresetId: alignedSetupPresetId(),
-    alignedExcitationPresetId: alignedExcitationPresetId(),
-    isFeasibilityScanning: isFeasibilityScanning(),
-    cacheStats: cacheStats(),
-  });
+  const getSnapshot = (): PhysicsMachineSnapshot => {
+    const activeSolvedSnapshot = solvedSnapshot();
+    return {
+      input: input(),
+      mode: mode(),
+      status: status(),
+      suspended: suspended(),
+      feasibilityReport: feasibilityReport(),
+      progress: progress(),
+      solvedSampleCount: solvedSampleCount(),
+      totalSampleCount: totalSampleCount(),
+      episodeEpoch: episodeEpoch(),
+      failureReason: failureReason(),
+      solvedSnapshot: activeSolvedSnapshot,
+      bundle: activeSolvedSnapshot?.bundle ?? null,
+      tracks: activeSolvedSnapshot?.bundle.tracks ?? EMPTY_TRACKS,
+      staticFeatures: staticFeatures(),
+      sourceKind: sourceKind(),
+      importedFileName: importedFileName(),
+      alignedSetupPresetId: alignedSetupPresetId(),
+      alignedExcitationPresetId: alignedExcitationPresetId(),
+      isFeasibilityScanning: isFeasibilityScanning(),
+      cacheStats: cacheStats(),
+    };
+  };
 
   const notifyListeners = (): void => {
     const snap = getSnapshot();
@@ -935,9 +1011,83 @@ export function createPhysicsMachine(
   const computeInputHashValue = (canonicalInput: Readonly<PhysicsInputV1>): string => {
     if (inputHashEvaluator) {
       const computed = inputHashEvaluator(canonicalInput);
-      if (computed) return computed;
+      if (computed) {
+        return toValidSha256Hex(computed, stableJson({ input: canonicalInput, stepHz, seed }));
+      }
     }
-    return fnv1a64Hex(stableJson(canonicalInput));
+    return toValidSha256Hex(null, stableJson({ input: canonicalInput, stepHz, seed }));
+  };
+
+  const buildSolvedEpisodeSnapshot = (params: {
+    readonly episodeEpoch: number;
+    readonly solvedInput: PhysicsInputV1;
+    readonly inputHash: string;
+    readonly bundle: EpisodeBundleV2;
+    readonly resolvedTrackInputs?: ReadonlyMap<string, PhysicsInputV1> | null;
+    readonly importedHeader?: ReplayHeaderV2 | null;
+  }): SolvedEpisodeSnapshot => {
+    const committedCopy = clonePhysicsInput(params.solvedInput);
+    const cachedHeaders = bundleTrackHeaders.get(params.bundle) ?? null;
+    const createdAt = params.importedHeader?.createdAt ?? new Date().toISOString();
+    const resolvedSeed = params.bundle.seed ?? seed;
+    const trackHeadersRecord: Record<string, ReplayHeaderV2> = {};
+
+    for (let i = 0; i < params.bundle.tracks.length; i += 1) {
+      const tr = params.bundle.tracks[i]!;
+      const cachedHeader = cachedHeaders?.[tr.id] ?? null;
+      const trackImportedHeader = i === 0 ? (params.importedHeader ?? null) : null;
+      const trackInput =
+        tr.geometrySnapshot.inputSnapshot
+        ?? params.resolvedTrackInputs?.get(tr.id)
+        ?? cachedHeader?.input
+        ?? trackImportedHeader?.input
+        ?? committedCopy;
+      const trackInputHash = toValidSha256Hex(
+        tr.inputHash
+          ?? cachedHeader?.inputHash
+          ?? trackImportedHeader?.inputHash
+          ?? computeInputHashValue(trackInput),
+        stableJson({
+          trackId: tr.id,
+          input: trackInput,
+          stepHz: params.bundle.stepHz,
+          seed: resolvedSeed,
+        }),
+      );
+      trackHeadersRecord[tr.id] = buildTrackReplayHeader({
+        track: tr,
+        bundle: params.bundle,
+        trackInput,
+        trackInputHash,
+        seed: resolvedSeed,
+        createdAt,
+        importedHeader: trackImportedHeader ?? cachedHeader,
+      });
+    }
+
+    const frozenTrackHeaders = Object.freeze(trackHeadersRecord);
+    if (params.bundle.tracks.length > 0) {
+      bundleTrackHeaders.set(params.bundle, frozenTrackHeaders);
+    }
+
+    const primaryTrack = params.bundle.tracks[0] ?? null;
+    const snapshotInputHash =
+      params.bundle.tracks.length === 1 && primaryTrack && frozenTrackHeaders[primaryTrack.id]
+        ? frozenTrackHeaders[primaryTrack.id]!.inputHash
+        : toValidSha256Hex(
+            params.inputHash,
+            stableJson({ input: committedCopy, stepHz: params.bundle.stepHz, seed: resolvedSeed }),
+          );
+
+    return Object.freeze({
+      episodeEpoch: params.episodeEpoch,
+      solvedInput: committedCopy,
+      inputHash: snapshotInputHash,
+      stepHz: params.bundle.stepHz,
+      seed: resolvedSeed,
+      bundle: params.bundle,
+      trackHeaders: frozenTrackHeaders,
+    });
   };
 
   const getActiveCompareTracks = (): readonly EpisodeTrackSpec[] =>
@@ -992,6 +1142,7 @@ export function createPhysicsMachine(
     resolvedReport: FeasibilityReportV1,
     resolvedCompareTracks: readonly EpisodeTrackSpec[],
     resolvedTrackInputs?: ReadonlyMap<string, PhysicsInputV1> | null,
+    resolvedEpoch?: number,
   ): void => {
     const primaryTrack = resolvedBundle.tracks[0] ?? null;
     const sf = primaryTrack?.staticFeatures ?? null;
@@ -999,18 +1150,13 @@ export function createPhysicsMachine(
     const samples = primaryTrack?.sampleCount ?? 0;
     const isCompareBundle = resolvedCompareTracks.length >= 2;
 
-    const nextTrackInputs = new Map<string, PhysicsInputV1>();
-    const cachedMap = resolvedTrackInputs ?? bundleTrackInputs.get(resolvedBundle) ?? null;
-    for (const tr of resolvedBundle.tracks) {
-      const snap = tr.geometrySnapshot.inputSnapshot ?? cachedMap?.get(tr.id) ?? null;
-      if (snap) {
-        nextTrackInputs.set(tr.id, clonePhysicsInput(snap));
-      }
-    }
-    if (nextTrackInputs.size > 0) {
-      bundleTrackInputs.set(resolvedBundle, nextTrackInputs);
-    }
-    committedTrackInputs = nextTrackInputs;
+    const nextSnapshot = buildSolvedEpisodeSnapshot({
+      episodeEpoch: resolvedEpoch ?? Math.max(resolvedBundle.episodeEpoch, epochCounter),
+      solvedInput: resolvedInput,
+      inputHash,
+      bundle: resolvedBundle,
+      resolvedTrackInputs: resolvedTrackInputs ?? null,
+    });
 
     let nextStaticFeatures: StaticFeatures | null;
     if (!isCompareBundle) {
@@ -1031,27 +1177,25 @@ export function createPhysicsMachine(
     stage3Slot = {
       key: stage3Key,
       stage2Key,
-      inputHash,
+      inputHash: nextSnapshot.inputHash,
       bundle: resolvedBundle,
       byteWeight,
     };
 
     if (!fromCache && resolvedStatus === 'ready') {
-      exactCache.set(stage3Key, inputHash, resolvedBundle);
+      exactCache.set(stage3Key, nextSnapshot.inputHash, resolvedBundle);
     }
 
-    const committedCopy = clonePhysicsInput(resolvedInput);
     lastCommitted = {
-      input: committedCopy,
+      input: nextSnapshot.solvedInput,
       report: resolvedReport,
-      compareTracks: cloneTrackSpecs(resolvedCompareTracks, committedCopy),
+      compareTracks: cloneTrackSpecs(resolvedCompareTracks, nextSnapshot.solvedInput),
       stage1Slot: stage1Slot ? { ...stage1Slot } : null,
       stage2Slot: stage2Slot ? { ...stage2Slot } : null,
     };
 
     batch(() => {
-      setBundleSignal(resolvedBundle);
-      setTracksSignal(resolvedBundle.tracks);
+      setSolvedSnapshotSignal(nextSnapshot);
       setStaticFeaturesSignal(nextStaticFeatures);
       setModeSignal(resolvedBundle.mode);
       setStatusSignal(resolvedStatus);
@@ -1059,7 +1203,6 @@ export function createPhysicsMachine(
       setSolvedSampleCountSignal(samples);
       setTotalSampleCountSignal(samples);
       setFailureReasonSignal(primaryTrack?.failureReason ?? null);
-      setLastCommittedInputSignal(committedCopy);
       setCompareTrackCountSignal(resolvedCompareTracks.length);
       setCacheStatsSignal(computeCacheStats());
     });
@@ -1074,13 +1217,16 @@ export function createPhysicsMachine(
     }
     const nextEpoch = epochCounter;
     const prevSuspended = suspended();
-    const existingBundle = bundle();
+    const existingSnapshot = solvedSnapshot();
+    const existingBundle = existingSnapshot?.bundle ?? null;
     const primaryTrack = existingBundle?.tracks[0] ?? null;
     const restoredSamples = primaryTrack?.sampleCount ?? 0;
     const rollbackSnapshot = lastCommitted;
-    const restoredInput = rollbackSnapshot
-      ? clonePhysicsInput(rollbackSnapshot.input)
-      : clonePhysicsInput(initialInput);
+    const restoredInput = existingSnapshot
+      ? clonePhysicsInput(existingSnapshot.solvedInput)
+      : (rollbackSnapshot
+        ? clonePhysicsInput(rollbackSnapshot.input)
+        : clonePhysicsInput(initialInput));
     const restoredReport = rollbackSnapshot ? rollbackSnapshot.report : initialReport;
     const restoredCompareTracks = rollbackSnapshot
       ? cloneTrackSpecs(rollbackSnapshot.compareTracks, restoredInput)
@@ -1205,6 +1351,7 @@ export function createPhysicsMachine(
           feasibilityReport(),
           params.activeCompareSnapshot,
           requestTrackInputs,
+          params.targetEpoch,
         );
         return res.bundle;
       })
@@ -1543,7 +1690,6 @@ export function createPhysicsMachine(
         activePointAbort = pointAbort;
 
         if (wasImported) {
-          committedTrackInputs = new Map();
           lastCommitted = null;
         }
 
@@ -1578,10 +1724,8 @@ export function createPhysicsMachine(
           setAlignedExcitationPresetIdSignal(nextExcitationPreset);
           setCompareTrackCountSignal(compareTracks.length);
           if (wasImported) {
-            setBundleSignal(null);
-            setTracksSignal([]);
+            setSolvedSnapshotSignal(null);
             setStaticFeaturesSignal(null);
-            setLastCommittedInputSignal(null);
           }
           setStatusSignal(episodeHost ? 'solving' : 'ready');
           setProgressSignal(episodeHost ? 0 : 1);
@@ -1757,6 +1901,8 @@ export function createPhysicsMachine(
               clamped,
               feasibilityReport(),
               activeCompareSnapshot,
+              null,
+              targetEpoch,
             );
             return cachedBundle;
           }
@@ -1777,6 +1923,8 @@ export function createPhysicsMachine(
               clamped,
               feasibilityReport(),
               activeCompareSnapshot,
+              null,
+              targetEpoch,
             );
             return cachedBundle;
           }
@@ -1791,7 +1939,6 @@ export function createPhysicsMachine(
               stage2Slot: stage2Slot ? { ...stage2Slot } : null,
             };
             batch(() => {
-              setLastCommittedInputSignal(committedCopy);
               setStatusSignal('ready');
               setProgressSignal(1);
               setCacheStatsSignal(computeCacheStats());
@@ -1914,7 +2061,6 @@ export function createPhysicsMachine(
       const infeasibleEpoch = epochCounter;
       const reason = report.violations[0]?.message ?? 'Physical feasibility violated';
       if (wasImported) {
-        committedTrackInputs = new Map();
         lastCommitted = null;
       }
       batch(() => {
@@ -1937,12 +2083,10 @@ export function createPhysicsMachine(
         setAlignedExcitationPresetIdSignal(nextExcitationPreset);
         setCompareTrackCountSignal(compareTracks.length);
         if (wasImported) {
-          setBundleSignal(null);
-          setTracksSignal([]);
+          setSolvedSnapshotSignal(null);
           setStaticFeaturesSignal(null);
           setSolvedSampleCountSignal(0);
           setTotalSampleCountSignal(0);
-          setLastCommittedInputSignal(null);
         }
         setCacheStatsSignal(computeCacheStats());
       });
@@ -2002,6 +2146,8 @@ export function createPhysicsMachine(
         clamped,
         report,
         activeCompareSnapshot,
+        null,
+        hitEpoch,
       );
       return {
         accepted: true,
@@ -2057,6 +2203,8 @@ export function createPhysicsMachine(
         clamped,
         report,
         activeCompareSnapshot,
+        null,
+        hitEpoch,
       );
       return {
         accepted: true,
@@ -2081,7 +2229,6 @@ export function createPhysicsMachine(
     const targetEpoch = epochCounter;
 
     if (wasImported) {
-      committedTrackInputs = new Map();
       lastCommitted = null;
     }
 
@@ -2111,10 +2258,8 @@ export function createPhysicsMachine(
         setAlignedSetupPresetIdSignal(nextSetupPreset);
         setAlignedExcitationPresetIdSignal(nextExcitationPreset);
         setCompareTrackCountSignal(compareTracks.length);
-        setLastCommittedInputSignal(committedCopy);
         if (wasImported) {
-          setBundleSignal(null);
-          setTracksSignal([]);
+          setSolvedSnapshotSignal(null);
           setStaticFeaturesSignal(null);
           setSolvedSampleCountSignal(0);
           setTotalSampleCountSignal(0);
@@ -2159,10 +2304,8 @@ export function createPhysicsMachine(
       setAlignedExcitationPresetIdSignal(nextExcitationPreset);
       setCompareTrackCountSignal(compareTracks.length);
       if (wasImported) {
-        setBundleSignal(null);
-        setTracksSignal([]);
+        setSolvedSnapshotSignal(null);
         setStaticFeaturesSignal(null);
-        setLastCommittedInputSignal(null);
       }
       setStatusSignal('solving');
       setProgressSignal(0);
@@ -2222,6 +2365,7 @@ export function createPhysicsMachine(
     totalSampleCount,
     episodeEpoch,
     failureReason,
+    solvedSnapshot,
     bundle,
     tracks,
     staticFeatures,
@@ -2258,27 +2402,26 @@ export function createPhysicsMachine(
     },
 
     getCommittedInputForTrack(trackId?: string | null): PhysicsInputV1 | null {
-      const activeBundle = bundle();
-      const targetTrack = activeBundle
-        ? (trackId
-          ? (activeBundle.tracks.find((t) => t.id === trackId) ?? activeBundle.tracks[0] ?? null)
-          : (activeBundle.tracks[0] ?? null))
-        : null;
-      if (targetTrack?.geometrySnapshot.inputSnapshot) {
-        return clonePhysicsInput(targetTrack.geometrySnapshot.inputSnapshot);
+      const snap = solvedSnapshot();
+      if (!snap) {
+        if (sourceKind() === 'imported-file' && importedInputSnapshot) {
+          return clonePhysicsInput(importedInputSnapshot);
+        }
+        return null;
       }
+      const targetTrack = trackId
+        ? (snap.bundle.tracks.find((t) => t.id === trackId) ?? snap.bundle.tracks[0] ?? null)
+        : (snap.bundle.tracks[0] ?? null);
       if (targetTrack) {
-        const mapped = committedTrackInputs.get(targetTrack.id);
-        if (mapped) return clonePhysicsInput(mapped);
+        const headerInput = snap.trackHeaders[targetTrack.id]?.input ?? null;
+        if (headerInput) {
+          return clonePhysicsInput(headerInput);
+        }
+        if (targetTrack.geometrySnapshot.inputSnapshot) {
+          return clonePhysicsInput(targetTrack.geometrySnapshot.inputSnapshot);
+        }
       }
-      if (sourceKind() === 'imported-file' && importedInputSnapshot) {
-        return clonePhysicsInput(importedInputSnapshot);
-      }
-      if (committedTrackInputs.size > 0) {
-        const first = committedTrackInputs.values().next().value;
-        if (first) return clonePhysicsInput(first);
-      }
-      return null;
+      return clonePhysicsInput(snap.solvedInput);
     },
 
     isCompareActive(): boolean {
@@ -2503,7 +2646,11 @@ export function createPhysicsMachine(
 
     loadImportedEpisode(
       importedBundle: EpisodeBundleV2,
-      importOptions?: { readonly fileName?: string | null; readonly input?: PhysicsInputV1 | null },
+      importOptions?: {
+        readonly fileName?: string | null;
+        readonly input?: PhysicsInputV1 | null;
+        readonly replayHeader?: ReplayHeaderV2 | null;
+      },
     ): void {
       if (disposed) return;
       abortAllInFlightFeasibility();
@@ -2515,6 +2662,7 @@ export function createPhysicsMachine(
       }
       const extracted =
         importOptions?.input
+        ?? importOptions?.replayHeader?.input
         ?? importedBundle.tracks[0]?.geometrySnapshot.inputSnapshot
         ?? null;
       importedInputSnapshot = extracted ? clonePhysicsInput(extracted) : null;
@@ -2522,15 +2670,6 @@ export function createPhysicsMachine(
       const primaryTrack = importedBundle.tracks[0] ?? null;
       const samples = primaryTrack?.sampleCount ?? 0;
       const importedStatus = resolveBundleStatus(importedBundle);
-
-      const nextCommitted = new Map<string, PhysicsInputV1>();
-      for (const tr of importedBundle.tracks) {
-        const snap = tr.geometrySnapshot.inputSnapshot ?? (tr === primaryTrack ? importedInputSnapshot : null);
-        if (snap) {
-          nextCommitted.set(tr.id, clonePhysicsInput(snap));
-        }
-      }
-      committedTrackInputs = nextCommitted;
 
       const projectedInput = importedInputSnapshot ? clonePhysicsInput(importedInputSnapshot) : null;
       const projectedSetupPreset = projectedInput
@@ -2547,6 +2686,19 @@ export function createPhysicsMachine(
       epochCounter += 1;
       const nextEpoch = epochCounter;
 
+      const snapshotSolvedInput = projectedInput ?? clonePhysicsInput(input());
+      const importedInputHash =
+        importOptions?.replayHeader?.inputHash
+        ?? primaryTrack?.inputHash
+        ?? computeInputHashValue(snapshotSolvedInput);
+      const nextSnapshot = buildSolvedEpisodeSnapshot({
+        episodeEpoch: nextEpoch,
+        solvedInput: snapshotSolvedInput,
+        inputHash: importedInputHash,
+        bundle: importedBundle,
+        importedHeader: importOptions?.replayHeader ?? null,
+      });
+
       batch(() => {
         if (projectedInput) {
           setInputSignal(projectedInput);
@@ -2562,8 +2714,7 @@ export function createPhysicsMachine(
         setCompareTrackCountSignal(0);
         setSourceKindSignal('imported-file');
         setImportedFileNameSignal(importOptions?.fileName ?? null);
-        setBundleSignal(importedBundle);
-        setTracksSignal(importedBundle.tracks);
+        setSolvedSnapshotSignal(nextSnapshot);
         setStaticFeaturesSignal(primaryTrack?.staticFeatures ?? null);
         setModeSignal(importedBundle.mode);
         setStatusSignal(importedStatus);

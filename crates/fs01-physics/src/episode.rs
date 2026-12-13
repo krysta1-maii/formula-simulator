@@ -21,12 +21,15 @@ use crate::{
     frame_pack::{
         write_frame_pair_words_into, FRAME_PAIR_SCALAR_COUNT,
     },
-    replay::{RevisionToken, MAX_SAFE_SEED},
+    replay::{physics_input_hash_hex, RevisionToken, MAX_SAFE_SEED},
     suspension::{derive_axle_assembly_pose, solve_nominal_rocker_angle},
     telemetry::{
         active_brake_state, compute_maneuver_summary_with_brake_states, compute_sideslip_deg,
-        write_telemetry_sample_with_driver_into, ManeuverSummary, TELEMETRY_SAMPLE_SCALAR_COUNT,
+        write_telemetry_sample_with_driver_into, DepartureKind, ManeuverSummary,
+        TELEMETRY_SAMPLE_SCALAR_COUNT,
     },
+    trim::{compute_trim, TrimInput, TrimResult},
+    PROTOCOL_VERSION,
 };
 
 #[cfg(feature = "wire")]
@@ -34,11 +37,10 @@ use crate::{
     frame_pack::is_degraded_nan_allowed_frame_pair_slot,
     json_lite::{self, obj_get, JVal, JsonWriter},
     replay::{
-        physics_input_hash_hex, unwrap_fs01_replay_v6, wrap_fs01_replay_v6, FS01_REPLAY_CONTRACT_ID,
+        unwrap_fs01_replay_v6, wrap_fs01_replay_v6, FS01_REPLAY_CONTRACT_ID,
         FS01_REPLAY_FORMAT_MAJOR, FS01_REPLAY_FORMAT_MINOR, THERMAL_MODEL_ID,
     },
     telemetry::{write_maneuver_summary_json, write_static_features_json},
-    trim::{compute_trim, TrimInput},
     wire,
 };
 
@@ -534,6 +536,9 @@ pub struct EpisodeTrackResult {
     pub truncated_distance_m: Option<Scalar>,
     pub diverged_at_sample: Option<usize>,
     pub failure_reason: Option<String>,
+    pub departure_reason: Option<String>,
+    pub input_hash: Option<String>,
+    pub initial_trim: Option<TrimResult>,
     pub geometry_snapshot: TrackGeometrySnapshot,
     pub static_features_json: Option<String>,
     pub summary: Option<ManeuverSummary>,
@@ -548,6 +553,9 @@ pub struct EpisodeBundle {
     pub source_kind: EpisodeSourceKind,
     pub step_hz: u32,
     pub sample_hz: u32,
+    pub seed: u64,
+    pub app_version: String,
+    pub protocol_version: u32,
     pub tracks: Vec<EpisodeTrackResult>,
 }
 
@@ -725,10 +733,15 @@ pub(crate) struct EndogenousDetector {
     airborne_streak: usize,
     attitude_streak: usize,
     departed_at_sample: Option<usize>,
+    departure_reason: Option<&'static str>,
     settled_at_sample: Option<usize>,
 }
 
 impl EndogenousDetector {
+    pub(crate) const fn departure_reason(&self) -> Option<&'static str> {
+        self.departure_reason
+    }
+
     pub(crate) fn check_sample(
         &mut self,
         sample_idx: usize,
@@ -764,13 +777,22 @@ impl EndogenousDetector {
             self.attitude_streak = 0;
         }
 
-        if self.departed_at_sample.is_none()
-            && (self.spin_streak >= 3
-                || self.airborne_streak >= 10
-                || self.attitude_streak >= 3
-                || sim.flags.boundary)
-        {
-            self.departed_at_sample = Some(sample_idx);
+        if self.departed_at_sample.is_none() {
+            let reason = if self.spin_streak >= 3 {
+                Some("spin")
+            } else if self.airborne_streak >= 10 {
+                Some("airborne")
+            } else if self.attitude_streak >= 3 {
+                Some("attitude")
+            } else if sim.flags.boundary {
+                Some("boundary")
+            } else {
+                None
+            };
+            if let Some(reason) = reason {
+                self.departed_at_sample = Some(sample_idx);
+                self.departure_reason = Some(reason);
+            }
         }
 
         let cur = DwellPrevSample {
@@ -918,6 +940,8 @@ pub struct EpisodeStepper {
     diverged_at_sample: Option<usize>,
     failure_reason: Option<String>,
     done: bool,
+    input_hash: Option<String>,
+    initial_trim: Option<TrimResult>,
     geometry_snapshot: TrackGeometrySnapshot,
     static_features_json: Option<String>,
     frames_f64: Vec<f64>,
@@ -935,13 +959,14 @@ impl EpisodeStepper {
         step_hz: u32,
         include_input_snapshot: bool,
     ) -> Result<Self, EpisodeError> {
-        Self::new_with_driver(
+        Self::new_with_driver_and_seed(
             track,
             boundary,
             excitation,
             DriverSpecV1::f1_2026_default(),
             mode,
             step_hz,
+            0,
             include_input_snapshot,
         )
     }
@@ -956,6 +981,30 @@ impl EpisodeStepper {
         step_hz: u32,
         include_input_snapshot: bool,
     ) -> Result<Self, EpisodeError> {
+        Self::new_with_driver_and_seed(
+            track,
+            boundary,
+            excitation,
+            driver_spec,
+            mode,
+            step_hz,
+            0,
+            include_input_snapshot,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    #[cfg_attr(target_arch = "wasm32", inline(never))]
+    pub fn new_with_driver_and_seed(
+        track: &EpisodeTrackSpec,
+        boundary: BoundaryConditionV1,
+        excitation: Option<&ExcitationFunctionsV1>,
+        driver_spec: DriverSpecV1,
+        mode: EpisodeMode,
+        step_hz: u32,
+        seed: u64,
+        include_input_snapshot: bool,
+    ) -> Result<Self, EpisodeError> {
         let input = PhysicsInputV1 {
             vehicle: track.vehicle,
             setup: track.setup,
@@ -967,8 +1016,12 @@ impl EpisodeStepper {
             },
             driver: driver_spec,
         };
+        let input_hash = physics_input_hash_hex(&input, step_hz, seed).ok();
         let geometry_snapshot = compile_track_geometry_snapshot(&input, include_input_snapshot)?;
-        let sim = Box::new(Sim::new(input.clone()));
+        let sim = Box::new(Sim::new(input));
+        let initial_trim = Some(sim.trim_result.unwrap_or_else(|| {
+            compute_trim(&TrimInput::new(&sim.reference.input).with_reference(&sim.reference))
+        }));
         let driver = DriverRegulator::from_sim(&sim, driver_spec.to_regulator_mode());
 
         #[cfg(feature = "wire")]
@@ -1031,6 +1084,8 @@ impl EpisodeStepper {
             diverged_at_sample: None,
             failure_reason: None,
             done: false,
+            input_hash,
+            initial_trim,
             geometry_snapshot,
             static_features_json,
             frames_f64: Vec::with_capacity(initial_cap * FRAME_PAIR_SCALAR_COUNT),
@@ -1320,6 +1375,23 @@ impl EpisodeStepper {
             None
         };
 
+        let departure_reason = summary
+            .as_ref()
+            .and_then(|s| {
+                if s.departure.kind != DepartureKind::None && !s.departure.reason.is_empty() {
+                    Some(s.departure.reason.clone())
+                } else {
+                    None
+                }
+            })
+            .or_else(|| {
+                if self.termination_kind == EpisodeTerminationKind::DepartedCutoff {
+                    self.detector.departure_reason().map(String::from)
+                } else {
+                    None
+                }
+            });
+
         EpisodeTrackResult {
             id: self.id,
             label: self.label,
@@ -1331,6 +1403,9 @@ impl EpisodeStepper {
             truncated_distance_m: self.truncated_distance_m,
             diverged_at_sample: self.diverged_at_sample,
             failure_reason: self.failure_reason,
+            departure_reason,
+            input_hash: self.input_hash,
+            initial_trim: self.initial_trim,
             geometry_snapshot: self.geometry_snapshot,
             static_features_json: self.static_features_json,
             summary,
@@ -1344,6 +1419,7 @@ pub struct EpisodeJob {
     episode_epoch: u64,
     mode: EpisodeMode,
     step_hz: u32,
+    seed: u64,
     boundary: BoundaryConditionV1,
     excitation: Option<ExcitationFunctionsV1>,
     driver: DriverSpecV1,
@@ -1385,6 +1461,7 @@ impl EpisodeJob {
             episode_epoch: request.episode_epoch,
             mode,
             step_hz: request.step_hz,
+            seed: request.seed,
             boundary: normalized_boundary,
             excitation: request.excitation,
             driver: request.driver,
@@ -1565,14 +1642,15 @@ impl EpisodeJob {
         let track_index = self.current_track_index;
         if self.active_stepper.is_none() {
             let spec = &self.track_specs[track_index];
-            let stepper = EpisodeStepper::new_with_driver(
+            let stepper = EpisodeStepper::new_with_driver_and_seed(
                 spec,
                 self.boundary,
                 self.excitation.as_ref(),
                 self.driver,
                 self.mode,
                 self.step_hz,
-                false,
+                self.seed,
+                true,
             )
             .expect("track geometry validated in EpisodeJob::new");
             self.active_stepper = Some(stepper);
@@ -1660,6 +1738,9 @@ impl EpisodeJob {
             source_kind: EpisodeSourceKind::LiveExperiment,
             step_hz: self.step_hz,
             sample_hz: EPISODE_BUNDLE_SAMPLE_HZ,
+            seed: self.seed,
+            app_version: String::from(env!("CARGO_PKG_VERSION")),
+            protocol_version: PROTOCOL_VERSION,
             tracks,
         }
     }
@@ -1731,14 +1812,15 @@ where
             if cancel.load(Ordering::Acquire) {
                 return Ok(None);
             }
-            let mut stepper = EpisodeStepper::new_with_driver(
+            let mut stepper = EpisodeStepper::new_with_driver_and_seed(
                 track,
                 boundary,
                 request.excitation.as_ref(),
                 request.driver,
                 mode,
                 step_hz,
-                false,
+                request.seed,
+                true,
             )?;
             while !stepper.is_done() {
                 if cancel.load(Ordering::Acquire) {
@@ -1789,6 +1871,9 @@ where
         source_kind: EpisodeSourceKind::LiveExperiment,
         step_hz: request.step_hz,
         sample_hz: EPISODE_BUNDLE_SAMPLE_HZ,
+        seed: request.seed,
+        app_version: String::from(env!("CARGO_PKG_VERSION")),
+        protocol_version: PROTOCOL_VERSION,
         tracks,
     }))
 }
@@ -1956,6 +2041,11 @@ pub fn encode_episode_bundle_binary(bundle: &EpisodeBundle) -> Vec<u8> {
     w.field_str("sourceKind", bundle.source_kind.as_str());
     w.field_u64("stepHz", u64::from(bundle.step_hz));
     w.field_u64("sampleHz", u64::from(bundle.sample_hz));
+    w.field_str("appVersion", &bundle.app_version);
+    w.field_u64("protocolVersion", u64::from(bundle.protocol_version));
+    w.field_u64("seed", bundle.seed);
+    w.field_usize("frameStride", FRAME_PAIR_SCALAR_COUNT);
+    w.field_usize("telemetryStride", TELEMETRY_SAMPLE_SCALAR_COUNT);
     w.key("tracks");
     w.begin_arr();
     for (idx, track) in bundle.tracks.iter().enumerate() {
@@ -1979,6 +2069,13 @@ pub fn encode_episode_bundle_binary(bundle: &EpisodeBundle) -> Vec<u8> {
             None => w.null(),
         }
         w.field_opt_str("failureReason", track.failure_reason.as_deref());
+        w.field_opt_str("departureReason", track.departure_reason.as_deref());
+        w.field_opt_str("inputHash", track.input_hash.as_deref());
+        w.key("initialTrim");
+        match &track.initial_trim {
+            Some(trim) => wire::write_trim_result_json(&mut w, trim),
+            None => w.null(),
+        }
         w.key("geometrySnapshot");
         write_track_geometry_snapshot_json(&mut w, &track.geometry_snapshot);
         w.key("staticFeatures");
@@ -2435,20 +2532,24 @@ pub fn export_episode_replay_v6(
         vehicle: normalized_input.vehicle,
         setup: normalized_input.setup,
     };
-    let mut stepper = EpisodeStepper::new_with_driver(
+    let mut stepper = EpisodeStepper::new_with_driver_and_seed(
         &track_spec,
         normalized_input.boundary,
         normalized_input.excitation.as_ref(),
         normalized_input.driver,
         mode,
         step_hz,
+        seed,
         true,
     )?;
-    let initial_trim = compute_trim(&TrimInput::new(&normalized_input));
     while !stepper.is_done() {
         let _ = stepper.step_samples(DEFAULT_EPISODE_CHUNK_SAMPLES);
     }
-    let track = stepper.finish();
+    let mut track = stepper.finish();
+    track.input_hash = Some(input_hash.clone());
+    let initial_trim = track
+        .initial_trim
+        .unwrap_or_else(|| compute_trim(&TrimInput::new(&normalized_input)));
     let sample_count = track.sample_count;
     let termination_kind = track.termination_kind;
     let active_dur = track.active_excitation_duration_s;
@@ -2463,6 +2564,9 @@ pub fn export_episode_replay_v6(
         source_kind: EpisodeSourceKind::LiveExperiment,
         step_hz,
         sample_hz: EPISODE_BUNDLE_SAMPLE_HZ,
+        seed,
+        app_version: String::from(app_version),
+        protocol_version: PROTOCOL_VERSION,
         tracks: vec![track],
     };
     let bundle_bytes = encode_episode_bundle_binary(&bundle);
@@ -2582,13 +2686,18 @@ pub fn decode_replay_v6_to_episode_bundle_with_label(
             "incompatible replay thermalModel",
         ));
     }
-    let app_ver_ok = obj_get(hdr_obj, "appVersion")
+    let hdr_app_version = obj_get(hdr_obj, "appVersion")
         .and_then(JVal::as_str)
-        .is_some_and(|s| !s.is_empty());
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| {
+            EpisodeError::replay_incompatible(
+                "replay header appVersion and createdAt must be non-empty strings",
+            )
+        })?;
     let created_at_ok = obj_get(hdr_obj, "createdAt")
         .and_then(JVal::as_str)
         .is_some_and(|s| !s.is_empty());
-    if !app_ver_ok || !created_at_ok {
+    if !created_at_ok {
         return Err(EpisodeError::replay_incompatible(
             "replay header appVersion and createdAt must be non-empty strings",
         ));
@@ -2833,6 +2942,34 @@ pub fn decode_replay_v6_to_episode_bundle_with_label(
             "FS02 metadata sampleHz must be 100",
         ));
     }
+    if let Some(v) = obj_get(meta_obj, "frameStride") {
+        if v.as_u64() != Some(FRAME_PAIR_SCALAR_COUNT as u64) {
+            return Err(EpisodeError::replay_incompatible(
+                "FS02 metadata frameStride does not match binary header",
+            ));
+        }
+    }
+    if let Some(v) = obj_get(meta_obj, "telemetryStride") {
+        if v.as_u64() != Some(TELEMETRY_SAMPLE_SCALAR_COUNT as u64) {
+            return Err(EpisodeError::replay_incompatible(
+                "FS02 metadata telemetryStride does not match binary header",
+            ));
+        }
+    }
+    if let Some(v) = obj_get(meta_obj, "protocolVersion") {
+        if v.as_u64() != Some(u64::from(PROTOCOL_VERSION)) {
+            return Err(EpisodeError::replay_incompatible(
+                "FS02 metadata protocolVersion mismatch",
+            ));
+        }
+    }
+    if let Some(v) = obj_get(meta_obj, "seed") {
+        if v.as_u64() != Some(hdr_seed) {
+            return Err(EpisodeError::replay_incompatible(
+                "FS02 metadata seed does not match replay header",
+            ));
+        }
+    }
 
     let mut snap_w = JsonWriter::with_capacity(2048);
     let compiled_snap = compile_track_geometry_snapshot(&header_input, true)?;
@@ -2977,6 +3114,26 @@ pub fn decode_replay_v6_to_episode_bundle_with_label(
             ));
         }
         json_lite::obj_insert(first, "geometrySnapshot", snap_val);
+        json_lite::obj_insert(first, "inputHash", JVal::Str(hdr_input_hash.to_string()));
+        let hdr_initial_trim = obj_get(hdr_obj, "initialTrim")
+            .cloned()
+            .unwrap_or(JVal::Null);
+        json_lite::obj_insert(first, "initialTrim", hdr_initial_trim);
+        if obj_get(first, "departureReason").is_none() {
+            let derived_dep = obj_get(first, "summary")
+                .and_then(|s| s.get("departure"))
+                .and_then(|d| {
+                    let kind = d.get("kind").and_then(JVal::as_str)?;
+                    let reason = d.get("reason").and_then(JVal::as_str)?;
+                    if kind != "none" && !reason.is_empty() {
+                        Some(JVal::Str(reason.to_string()))
+                    } else {
+                        None
+                    }
+                })
+                .unwrap_or(JVal::Null);
+            json_lite::obj_insert(first, "departureReason", derived_dep);
+        }
         if let Some(label) = label_override.map(str::trim).filter(|s| !s.is_empty()) {
             json_lite::obj_insert(first, "label", JVal::Str(label.to_string()));
         }
@@ -2986,6 +3143,23 @@ pub fn decode_replay_v6_to_episode_bundle_with_label(
         meta_obj,
         "sourceKind",
         JVal::Str(EpisodeSourceKind::ImportedFile.as_str().to_string()),
+    );
+    json_lite::obj_insert(meta_obj, "appVersion", JVal::Str(hdr_app_version.to_string()));
+    json_lite::obj_insert(
+        meta_obj,
+        "protocolVersion",
+        JVal::Uint(u64::from(PROTOCOL_VERSION)),
+    );
+    json_lite::obj_insert(meta_obj, "seed", JVal::Uint(hdr_seed));
+    json_lite::obj_insert(
+        meta_obj,
+        "frameStride",
+        JVal::Uint(FRAME_PAIR_SCALAR_COUNT as u64),
+    );
+    json_lite::obj_insert(
+        meta_obj,
+        "telemetryStride",
+        JVal::Uint(TELEMETRY_SAMPLE_SCALAR_COUNT as u64),
     );
 
     let mut w = JsonWriter::with_capacity(meta_len + 2048);
@@ -4312,7 +4486,15 @@ mod tests {
             {
                 let fs02_none = encode_episode_bundle_binary(&b_none);
                 let fs02_zero = encode_episode_bundle_binary(&b_zero);
-                assert_eq!(fs02_none, fs02_zero, "{label}: FS02 bytes must be bit-identical");
+                let off_none = u32::from_le_bytes(fs02_none[36..40].try_into().unwrap()) as usize;
+                let off_zero = u32::from_le_bytes(fs02_zero[36..40].try_into().unwrap()) as usize;
+                assert_eq!(&fs02_none[0..32], &fs02_zero[0..32], "{label}: FS02 header must match");
+                assert_eq!(&fs02_none[40..48], &fs02_zero[40..48], "{label}: FS02 word counts must match");
+                assert_eq!(
+                    &fs02_none[off_none..],
+                    &fs02_zero[off_zero..],
+                    "{label}: FS02 binary payload must be bit-identical"
+                );
             }
 
             let toe0 = wheel_local_steer_deg_from_frame(&t_none.frames_f64, 0, 0);
@@ -4425,10 +4607,16 @@ mod tests {
             );
             #[cfg(feature = "wire")]
             {
+                let fs02_none = encode_episode_bundle_binary(&b_none);
+                let fs02_zero = encode_episode_bundle_binary(&b_zero);
+                let off_none = u32::from_le_bytes(fs02_none[36..40].try_into().unwrap()) as usize;
+                let off_zero = u32::from_le_bytes(fs02_zero[36..40].try_into().unwrap()) as usize;
+                assert_eq!(&fs02_none[0..32], &fs02_zero[0..32], "{label}: FS02 header must match");
+                assert_eq!(&fs02_none[40..48], &fs02_zero[40..48], "{label}: FS02 word counts must match");
                 assert_eq!(
-                    encode_episode_bundle_binary(&b_none),
-                    encode_episode_bundle_binary(&b_zero),
-                    "{label}: FS02 bytes must be bit-identical"
+                    &fs02_none[off_none..],
+                    &fs02_zero[off_zero..],
+                    "{label}: FS02 binary payload must be bit-identical"
                 );
             }
 
@@ -4607,5 +4795,113 @@ mod tests {
         assert!(s_f1.peak_steer_correction_deg > 0.05);
         assert!(s_f1.peak_lateral_drift_m > 0.0);
         assert!(s_f1.peak_lateral_drift_m < s_open.peak_lateral_drift_m);
+    }
+
+    #[cfg(feature = "wire")]
+    #[test]
+    fn fs02_solved_compare_bundle_carries_complete_per_track_replay_metadata() {
+        let bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.05, y: 0.0 },
+                CurveKeyframeV1 { x: 0.25, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(20.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let exc = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 0.35,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump.clone()),
+                    Some(bump),
+                ],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        };
+        let mut stiff = SetupV1::f1_2026_default();
+        stiff.damper_rate_f *= 1.6;
+        stiff.damper_rate_r *= 1.6;
+        let mut soft = SetupV1::f1_2026_default();
+        soft.damper_rate_f *= 0.35;
+        soft.damper_rate_r *= 0.35;
+        let req = EpisodeSolveRequest {
+            episode_epoch: 42,
+            tracks: vec![
+                EpisodeTrackSpec {
+                    id: "stiff".to_string(),
+                    label: "Stiff".to_string(),
+                    vehicle: VehicleSpecV1::f1_2026_default(),
+                    setup: stiff,
+                },
+                EpisodeTrackSpec {
+                    id: "soft".to_string(),
+                    label: "Soft".to_string(),
+                    vehicle: VehicleSpecV1::f1_2026_default(),
+                    setup: soft,
+                },
+            ],
+            boundary: BoundaryConditionV1 {
+                speed_kph: 160.0,
+                speed_hold: true,
+                ..BoundaryConditionV1::default()
+            },
+            excitation: Some(exc.clone()),
+            driver: DriverSpecV1::f1_2026_default(),
+            step_hz: 500,
+            seed: 12345,
+            chunk_samples: 64,
+        };
+        let bundle = solve_episode_bundle(&req).unwrap();
+        let bytes = encode_episode_bundle_binary(&bundle);
+        let meta_len = u32::from_le_bytes(bytes[32..36].try_into().unwrap()) as usize;
+        let meta_str = core::str::from_utf8(
+            &bytes[EPISODE_BUNDLE_HEADER_BYTES..EPISODE_BUNDLE_HEADER_BYTES + meta_len],
+        )
+        .unwrap();
+        let meta = json_lite::parse(meta_str).unwrap();
+        assert_eq!(meta.get("appVersion").and_then(JVal::as_str), Some(env!("CARGO_PKG_VERSION")));
+        assert_eq!(meta.get("protocolVersion").and_then(JVal::as_u64), Some(u64::from(PROTOCOL_VERSION)));
+        assert_eq!(meta.get("seed").and_then(JVal::as_u64), Some(12345));
+        assert_eq!(meta.get("stepHz").and_then(JVal::as_u64), Some(500));
+        assert_eq!(meta.get("sampleHz").and_then(JVal::as_u64), Some(100));
+        assert_eq!(meta.get("frameStride").and_then(JVal::as_u64), Some(FRAME_PAIR_SCALAR_COUNT as u64));
+        assert_eq!(
+            meta.get("telemetryStride").and_then(JVal::as_u64),
+            Some(TELEMETRY_SAMPLE_SCALAR_COUNT as u64)
+        );
+        let tracks = meta.get("tracks").and_then(JVal::as_array).unwrap();
+        assert_eq!(tracks.len(), 2);
+        let mut hashes = Vec::new();
+        for (idx, tr) in tracks.iter().enumerate() {
+            let snap_val = tr
+                .get("geometrySnapshot")
+                .and_then(|g| g.get("inputSnapshot"))
+                .expect("every solved track must carry inputSnapshot");
+            let parsed_input = wire::parse_physics_input_lite(snap_val, "inputSnapshot").unwrap();
+            let expected_hash = physics_input_hash_hex(&parsed_input, 500, 12345).unwrap();
+            let actual_hash = tr.get("inputHash").and_then(JVal::as_str).unwrap();
+            assert_eq!(actual_hash, expected_hash);
+            assert!(tr.get("initialTrim").and_then(JVal::as_object).is_some());
+            assert!(tr.get("departureReason").is_some());
+            assert!(tr.get("summary").and_then(JVal::as_object).is_some());
+            let sc = tr.get("sampleCount").and_then(JVal::as_u64).unwrap() as usize;
+            let dur = tr.get("totalDurationS").and_then(JVal::as_f64).unwrap();
+            validate_replay_duration(sc, dur).unwrap();
+            assert_eq!(parsed_input.setup.damper_rate_f, req.tracks[idx].setup.damper_rate_f);
+            hashes.push(actual_hash.to_string());
+        }
+        assert_ne!(hashes[0], hashes[1]);
     }
 }

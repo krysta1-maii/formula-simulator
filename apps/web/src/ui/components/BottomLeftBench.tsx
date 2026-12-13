@@ -113,7 +113,7 @@ const DRIVER_MODE_PILLS: readonly {
     id: 'btnDriverCustom',
     mode: 'custom',
     label: '自定义试车手',
-    title: '展开物理量纲闭环参数，调节预瞄、生理滞后、手速与定速时常',
+    title: '展开物理量纲闭环参数，调节预瞄、生理滞后、手速与定速时间常数',
   },
 ]);
 
@@ -1540,7 +1540,7 @@ export function BottomLeftBench() {
               />
               <NumericScrubber
                 id="scrubber-driver-speedTimeConstantS"
-                label="定速时常 τ_v"
+                label="定速时间常数 τ_v"
                 value={driverParams().speedTimeConstantS}
                 baseline={DEFAULT_F1_BENCHMARK_DRIVER_PARAMS.speedTimeConstantS}
                 min={DRIVER_REGULATOR_PARAM_RANGES.speedTimeConstantS[0]}

@@ -6,10 +6,13 @@ import ts from 'typescript';
 import { describe, expect, it } from 'vitest';
 import {
   DEFAULT_BOUNDARY_CONDITION_V1,
+  SWEEP_CELL_OUTCOMES,
   SWEEP_METRIC_CATALOG as PROTOCOL_SWEEP_METRIC_CATALOG,
+  SWEEP_METRIC_IDS,
   asAlignedViewTimeSec,
   asSimTimeSec,
   computeFpsCapIntervalMs,
+  sweepCellOutcomeToCode,
   toAlignedViewTimeSec,
   toSimTimeSec,
   type AlignedViewTimeSec,
@@ -1847,6 +1850,22 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(auditSweepFrameConstParity(rustSweepSrc, tsNativeSweepSrc)).toEqual([]);
     expect(auditRustProtocolSingleSource(rustMap)).toEqual([]);
 
+    const rustMetricBlock = rustSweepSrc.match(/pub enum SweepMetric\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    const rustMetricNames = [...rustMetricBlock.matchAll(/serde\(rename\s*=\s*"([^"]+)"\)/g)].map((m) => m[1]!);
+    expect(rustMetricNames).toEqual([...SWEEP_METRIC_IDS]);
+    expect(rustMetricNames).toContain('trimLatGAbs');
+    expect(rustMetricNames).toContain('peakSteerCorrectionDeg');
+    expect(rustMetricNames).toContain('peakLateralDriftM');
+    expect(rustMetricNames).not.toContain('maxLatG');
+
+    const rustOutcomeBlock = rustSweepSrc.match(/pub enum SweepCellOutcome\s*\{([\s\S]*?)\n\}/)?.[1] ?? '';
+    const rustOutcomePairs = [
+      ...rustOutcomeBlock.matchAll(/serde\(rename\s*=\s*"([^"]+)"\)\)\]\s*[A-Za-z0-9_]+\s*=\s*([0-9]+)/g),
+    ].map((m) => [m[1]!, Number(m[2]!)] as const);
+    expect(rustOutcomePairs).toEqual(
+      SWEEP_CELL_OUTCOMES.map((outcome) => [outcome, sweepCellOutcomeToCode(outcome)] as const),
+    );
+
     const toolMjsFiles = new Map<string, string>();
     const walkMjs = (dir: string): void => {
       for (const entry of readdirSync(dir, { withFileTypes: true })) {
@@ -1861,8 +1880,8 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(auditR4WorkerProbeSingleSource(toolMjsFiles)).toEqual([]);
 
     const driftedTsSweep = tsNativeSweepSrc.replace(
-      'export const SWEEP_FINAL_FRAME_VERSION = 2;',
       'export const SWEEP_FINAL_FRAME_VERSION = 3;',
+      'export const SWEEP_FINAL_FRAME_VERSION = 4;',
     );
     expect(
       auditSweepFrameConstParity(rustSweepSrc, driftedTsSweep).some((e) =>

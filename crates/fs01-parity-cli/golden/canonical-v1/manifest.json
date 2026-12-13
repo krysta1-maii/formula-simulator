@@ -10,8 +10,8 @@
     {
       "id": "level_static",
       "core": true,
-      "fs02Sha256": "d4199834170735046a12764da02a67a76e438059cb402f1ca9d16dd72ec2d557",
-      "fs02ByteLength": 12432,
+      "fs02Sha256": "adaa7e23c0eb41ee304f3e31bb78792d09b7cff4704261c06c9a4072333b1ed5",
+      "fs02ByteLength": 15576,
       "mode": "steady_trim",
       "trackCount": 1,
       "sampleHz": 100,
@@ -41,8 +41,8 @@
     {
       "id": "slope_bank_parking",
       "core": true,
-      "fs02Sha256": "45bf45e4c827c718584dbc9fad416bca29ff0255fa6672aec2402e7e18f2647a",
-      "fs02ByteLength": 12432,
+      "fs02Sha256": "e34178597e13a0ab6ca2e1ee08b3b895bf4e1d3b0757452cdd4e8172070659b9",
+      "fs02ByteLength": 15600,
       "mode": "steady_trim",
       "trackCount": 1,
       "sampleHz": 100,
@@ -72,8 +72,8 @@
     {
       "id": "high_speed_cruise_260",
       "core": true,
-      "fs02Sha256": "143b382a0808766214f534173b8bb212b848fb34f097c46df8b258d5c0ae0eb4",
-      "fs02ByteLength": 12464,
+      "fs02Sha256": "19c2f317e921d12e236cb0321490f76580b5d4098c6ba6eb5996026f965a48c0",
+      "fs02ByteLength": 15928,
       "mode": "steady_trim",
       "trackCount": 1,
       "sampleHz": 100,
@@ -103,8 +103,8 @@
     {
       "id": "corner_curb_impact_3p5g",
       "core": true,
-      "fs02Sha256": "14c259cd5d77e81c7707af66b2dee39f7faf572b06b3dfacca21d337988aa4bd",
-      "fs02ByteLength": 173360,
+      "fs02Sha256": "586b14243b5fc5503ad5ecf97ad46091b2b2542ac3c58e0b33d326718860cc7c",
+      "fs02ByteLength": 177288,
       "mode": "dynamic",
       "trackCount": 1,
       "sampleHz": 100,
@@ -134,8 +134,8 @@
     {
       "id": "heavy_braking_to_stop",
       "core": true,
-      "fs02Sha256": "ba5bf5f360fbaca0abc1a2f76134f7217ebc8a2423f0fe48f4bbd9204d54e479",
-      "fs02ByteLength": 649544,
+      "fs02Sha256": "f4f7142de2393268f6677fd68e3298194869d55d5a3cc90d91dee4a82906e53e",
+      "fs02ByteLength": 653408,
       "mode": "dynamic",
       "trackCount": 1,
       "sampleHz": 100,
@@ -165,8 +165,8 @@
     {
       "id": "continuous_s_curve_steer",
       "core": true,
-      "fs02Sha256": "506a559cbe6b46f5bfc0ba824ff490b333805f2c8ff2e6f3fdd67f0113599a6e",
-      "fs02ByteLength": 471952,
+      "fs02Sha256": "1d3521ad72c45b14c7945357d4fa3bd89eee983df06ef1bf087f6209a20f98ae",
+      "fs02ByteLength": 475720,
       "mode": "dynamic",
       "trackCount": 1,
       "sampleHz": 100,
@@ -196,8 +196,8 @@
     {
       "id": "dual_preset_stiff_vs_soft",
       "core": true,
-      "fs02Sha256": "a762ad659c29d0a1e40caa00eee0e2ac3e0e22ba1536a798a22916d9bb7d41fd",
-      "fs02ByteLength": 680520,
+      "fs02Sha256": "f22619941929e3e4f5c78b4752f94bc9ee143e00e12858d9128a2c83fad17fba",
+      "fs02ByteLength": 688520,
       "mode": "dynamic",
       "trackCount": 2,
       "sampleHz": 100,
@@ -246,8 +246,8 @@
     {
       "id": "camber_shim_comparison",
       "core": true,
-      "fs02Sha256": "c1fadff4600185f41e947c5679970a3ab897fc18f838a518390974745804e56b",
-      "fs02ByteLength": 417584,
+      "fs02Sha256": "4e714e4a53c5fb48d5a729ff20a74fee6d7f0a8354c52ae69db82690ce3f2b6a",
+      "fs02ByteLength": 425784,
       "mode": "dynamic",
       "trackCount": 2,
       "sampleHz": 100,
@@ -296,8 +296,8 @@
     {
       "id": "distance_x_curb_crossing",
       "core": true,
-      "fs02Sha256": "36fba04d201a5c0506e05a90fd0fe34166894496b9887b642f73eecf86564ce0",
-      "fs02ByteLength": 296552,
+      "fs02Sha256": "55344f6cfab58d3c03eb56f04b548012011fd08989c29572f41875acad7e448a",
+      "fs02ByteLength": 300368,
       "mode": "dynamic",
       "trackCount": 1,
       "sampleHz": 100,
@@ -327,8 +327,8 @@
     {
       "id": "asymmetric_grip_patch_corner",
       "core": true,
-      "fs02Sha256": "509b85a2926f688ec2f9c14bff258c47732db589bd0aef4a5dfab586563e2643",
-      "fs02ByteLength": 192152,
+      "fs02Sha256": "248bc102de05bebab43056085ebca50651f9399918cb605ddbe5912fd876f943",
+      "fs02ByteLength": 196192,
       "mode": "dynamic",
       "trackCount": 1,
       "sampleHz": 100,
@@ -358,8 +358,8 @@
     {
       "id": "aero_gust_and_cop_shift",
       "core": true,
-      "fs02Sha256": "5a3ed8acf3f3adb2c62b83c9ebdf3fac21988c21705a711b3cfb6c2fd4b5a694",
-      "fs02ByteLength": 179536,
+      "fs02Sha256": "5749f487d93cc2aea1bd85654962638749736ea2bc2959154d308a89e4d07dd4",
+      "fs02ByteLength": 183336,
       "mode": "dynamic",
       "trackCount": 1,
       "sampleHz": 100,
@@ -389,8 +389,8 @@
     {
       "id": "pullrod_front_pushrod_rear_template",
       "core": true,
-      "fs02Sha256": "90935148050653111bf198f64d3f68ad83a125c5499ad7f095eb55faaadf9ad7",
-      "fs02ByteLength": 559552,
+      "fs02Sha256": "7c85cda1e6ee3e42c444538b099ea903a9e3864b9d3a2fc47a9eaffb6553b207",
+      "fs02ByteLength": 567760,
       "mode": "dynamic",
       "trackCount": 2,
       "sampleHz": 100,
@@ -442,10 +442,10 @@
     "appVersion": "0.13.1",
     "inputHash": "3d16b48a3804b1dfd62db0962cdfc83f5a495433e8c94f0c1e014115d97de8eb",
     "sampleCount": 97,
-    "replayByteLength": 225032,
-    "replaySha256": "1afb89bb6257b94f059cdcf7105cc238a9e31e33e3daf6ad8abd70c4aa574bb7",
-    "decodedFs02ByteLength": 215840,
-    "decodedFs02Sha256": "a86551b09ff81e1bc4eeb4627660c6c7a5745971eee6156f9eff9242a74bc6da"
+    "replayByteLength": 226232,
+    "replaySha256": "aabe57a2c8c95838c2e1b5f462b35fbe9107924b2390d4f3264dbe51644ccab3",
+    "decodedFs02ByteLength": 217040,
+    "decodedFs02Sha256": "6d8d00df05df56c4a35fd9a48724221904a65d1194be97cad00eff1a09755147"
   },
   "feasibilitySummary": {
     "id": "feasibility_1d_slices",
@@ -492,9 +492,9 @@
     "id": "sweep_16x16_summary",
     "cells": 256,
     "completedCount": 256,
-    "requestHash": "11fd2cd2436d145d1d83ad754f2a7f1cf38dad81b0340069a98a011b1163c9dc",
+    "requestHash": "0fa152f933a02236cd61ebae38a5897b8c0a7428df7c0cbc3c1be8e35d1df119",
     "parquetRows": 256,
-    "parquetColumns": 22,
-    "metricsSha256": "99c8cb5234c5ad342db8adc2ff64176c39bf3f0ff5c44ba3e7fd30f60c39895c"
+    "parquetColumns": 26,
+    "metricsSha256": "37ef96ad497dfcc3befdb674c5bfaf6f702b3a7961dcd57ead218610e8525389"
   }
 }

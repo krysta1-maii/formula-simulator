@@ -1,9 +1,15 @@
 import {
   NUMERIC_SETUP_PATHS,
+  SWEEP_CELL_OUTCOMES,
   SWEEP_METRIC_CATALOG,
   SWEEP_METRIC_IDS,
   isNumericSetupPath,
+  isSettledSweepCellOutcome,
+  sweepCellOutcomeFromCode,
+  sweepCellOutcomeToCode,
   type NumericSetupPath,
+  type SweepCellOutcome,
+  type SweepCellOutcomeCode,
   type SweepMetric,
   type SweepMetricDef,
   type SweepMetricValues,
@@ -317,6 +323,143 @@ export function carpetStatusToCode(status: CarpetCellStatus | number): number {
   }
 }
 
+export const CARPET_OUTCOME_CODE_NONE = 255 as const;
+
+export interface CarpetOutcomeVisualMeta {
+  readonly outcome: SweepCellOutcome;
+  readonly code: SweepCellOutcomeCode;
+  readonly label: string;
+  readonly shortLabel: string;
+  readonly fillHex: string;
+  readonly hatchHex: string;
+  readonly pattern: 'solid' | 'crosshatch' | 'slash' | 'backslash' | 'grid' | 'checker';
+  readonly maskChannelG: number;
+}
+
+export const CARPET_OUTCOME_VISUALS: Readonly<Record<SweepCellOutcome, CarpetOutcomeVisualMeta>> = Object.freeze({
+  settled: Object.freeze({
+    outcome: 'settled',
+    code: 0,
+    label: '稳态收敛',
+    shortLabel: '收敛',
+    fillHex: '#1d4d3e',
+    hatchHex: '#2f8c6e',
+    pattern: 'solid',
+    maskChannelG: 0,
+  }),
+  stopped_and_settled: Object.freeze({
+    outcome: 'stopped_and_settled',
+    code: 1,
+    label: '刹停收敛',
+    shortLabel: '刹停',
+    fillHex: '#1b4752',
+    hatchHex: '#2e889e',
+    pattern: 'solid',
+    maskChannelG: 0,
+  }),
+  unsettled_tail_cap: Object.freeze({
+    outcome: 'unsettled_tail_cap',
+    code: 2,
+    label: '未收敛截断',
+    shortLabel: '未收敛',
+    fillHex: '#4a3510',
+    hatchHex: '#d99b26',
+    pattern: 'slash',
+    maskChannelG: 64,
+  }),
+  global_time_cap: Object.freeze({
+    outcome: 'global_time_cap',
+    code: 3,
+    label: '未收敛截断',
+    shortLabel: '超时',
+    fillHex: '#4a3510',
+    hatchHex: '#d99b26',
+    pattern: 'slash',
+    maskChannelG: 64,
+  }),
+  departed_cutoff: Object.freeze({
+    outcome: 'departed_cutoff',
+    code: 4,
+    label: '失控终止',
+    shortLabel: '失控',
+    fillHex: '#5c1420',
+    hatchHex: '#d6334a',
+    pattern: 'crosshatch',
+    maskChannelG: 32,
+  }),
+  trim_unreachable: Object.freeze({
+    outcome: 'trim_unreachable',
+    code: 5,
+    label: '配平超限',
+    shortLabel: '配平超限',
+    fillHex: '#331c4a',
+    hatchHex: '#9358d1',
+    pattern: 'backslash',
+    maskChannelG: 96,
+  }),
+  plant_infeasible: Object.freeze({
+    outcome: 'plant_infeasible',
+    code: 6,
+    label: '构型不可行',
+    shortLabel: '构型不可行',
+    fillHex: '#232a35',
+    hatchHex: '#5f6f87',
+    pattern: 'grid',
+    maskChannelG: 128,
+  }),
+  numerics_diverged: Object.freeze({
+    outcome: 'numerics_diverged',
+    code: 7,
+    label: '数值发散',
+    shortLabel: '发散',
+    fillHex: '#59200e',
+    hatchHex: '#f05a28',
+    pattern: 'checker',
+    maskChannelG: 160,
+  }),
+});
+
+export const CARPET_OUTCOME_LIST: readonly CarpetOutcomeVisualMeta[] = Object.freeze(
+  SWEEP_CELL_OUTCOMES.map((outcome) => CARPET_OUTCOME_VISUALS[outcome]),
+);
+
+export function describeCarpetCellOutcome(
+  outcome: SweepCellOutcome | number | null | undefined,
+): CarpetOutcomeVisualMeta | null {
+  if (outcome === null || outcome === undefined) return null;
+  const resolved = typeof outcome === 'number' ? sweepCellOutcomeFromCode(outcome) : outcome;
+  return resolved ? CARPET_OUTCOME_VISUALS[resolved] : null;
+}
+
+function resolveCellOutcomeCode(
+  statusCode: number,
+  explicitOutcome?: SweepCellOutcome | number | null,
+): number {
+  if (explicitOutcome !== undefined && explicitOutcome !== null) {
+    if (typeof explicitOutcome === 'string') {
+      return sweepCellOutcomeToCode(explicitOutcome);
+    }
+    if (Number.isInteger(explicitOutcome) && explicitOutcome >= 0 && explicitOutcome <= 7) {
+      return explicitOutcome;
+    }
+    if (explicitOutcome === CARPET_OUTCOME_CODE_NONE) {
+      return CARPET_OUTCOME_CODE_NONE;
+    }
+  }
+  switch (statusCode) {
+    case 0:
+      return 0;
+    case 1:
+      return 5;
+    case 2:
+      return 7;
+    case 4:
+      return 6;
+    default:
+      return CARPET_OUTCOME_CODE_NONE;
+  }
+}
+
 export interface CarpetPlotPadding {
   readonly left: number;
   readonly right: number;
@@ -351,6 +494,7 @@ export interface CarpetCellInput {
   readonly iy: number;
   readonly metrics: CarpetCellMetrics | readonly number[];
   readonly status?: CarpetCellStatus | number;
+  readonly outcome?: SweepCellOutcome | number | null;
 }
 
 export interface CarpetCellHover {
@@ -361,11 +505,24 @@ export interface CarpetCellHover {
   readonly yValue: number;
   readonly metricId: CarpetMetricId;
   readonly metricValue: number;
-  readonly metrics: Readonly<CarpetCellMetrics>;
+  readonly metrics: Readonly<Partial<Record<CarpetMetricId, number>>>;
   readonly status: CarpetCellStatus;
   readonly statusCode: number;
+  readonly outcome: SweepCellOutcome | null;
+  readonly outcomeCode: number;
+  readonly outcomeVisual: CarpetOutcomeVisualMeta | null;
   readonly screenX: number;
   readonly screenY: number;
+}
+
+export interface CarpetBestCellSummary {
+  readonly ix: number;
+  readonly iy: number;
+  readonly cellIndex: number;
+  readonly xValue: number;
+  readonly yValue: number;
+  readonly value: number;
+  readonly outcome: SweepCellOutcome | null;
 }
 
 export interface CarpetViewportSnapshot {
@@ -391,6 +548,16 @@ export interface CarpetViewportSnapshot {
   readonly validCount: number;
   readonly failedCount: number;
   readonly totalCount: number;
+  readonly convergedCount: number;
+  readonly unsettledCount: number;
+  readonly departedCount: number;
+  readonly trimUnreachableCount: number;
+  readonly plantInfeasibleCount: number;
+  readonly numericsDivergedCount: number;
+  readonly departedRate: number;
+  readonly unsettledRate: number;
+  readonly metricMean: number;
+  readonly bestCell: CarpetBestCellSummary | null;
 }
 
 export interface CarpetPlotOptions {
@@ -440,10 +607,12 @@ const METRIC_INDEX_BY_ID: Readonly<Record<CarpetMetricId, number>> = Object.free
   brakeDistM: 5,
   peakDecelG: 6,
   peakLatG: 7,
-  maxLatG: 8,
+  trimLatGAbs: 8,
   yawDelayMs: 9,
   steadyUndersteerDeg: 10,
   settlingTimeS: 11,
+  peakSteerCorrectionDeg: 12,
+  peakLateralDriftM: 13,
 });
 
 const NUM_METRICS = CARPET_METRIC_IDS.length;
@@ -868,10 +1037,12 @@ out vec4 fragColor;
 void main() {
   vec4 mask = texture(uMaskTex, vUv);
   float cellState = mask.r;
+  float outcomeBand = mask.g * 255.0;
 
   vec2 cellPos = vUv * uGridSize;
   vec2 cellFrac = fract(cellPos);
   float border = (cellFrac.x < 0.04 || cellFrac.y < 0.04) ? 1.0 : 0.0;
+  vec2 px = vUv * uPlotRect.zw;
 
   if (cellState < 0.20) {
     vec3 pendingCol = vec3(0.075, 0.102, 0.141) + vec3(0.03) * border;
@@ -879,24 +1050,46 @@ void main() {
     return;
   }
 
-  if (cellState < 0.45) {
-    vec2 px = vUv * uPlotRect.zw;
-    float hatch = step(0.5, fract((px.x - px.y) / 8.0));
-    vec3 nanCol = mix(vec3(0.14, 0.19, 0.26), vec3(0.20, 0.26, 0.34), hatch) + vec3(0.02) * border;
-    fragColor = vec4(nanCol, 1.0);
-    return;
-  }
-
   if (cellState < 0.85) {
-    vec2 px = vUv * uPlotRect.zw;
-    float stripe = step(0.5, fract((px.x + px.y) / 9.0));
-    vec3 badCol = mix(vec3(0.16, 0.10, 0.13), vec3(0.26, 0.13, 0.16), stripe);
-    fragColor = vec4(badCol, 1.0);
+    vec3 fillCol;
+    if (outcomeBand >= 16.0 && outcomeBand < 48.0) {
+      float d1 = step(0.62, fract((px.x + px.y) / 8.0));
+      float d2 = step(0.62, fract((px.x - px.y) / 8.0));
+      float cross = clamp(d1 + d2, 0.0, 1.0);
+      fillCol = mix(vec3(0.361, 0.078, 0.125), vec3(0.839, 0.200, 0.290), cross) + vec3(0.08, 0.02, 0.02) * border;
+    } else if (outcomeBand >= 48.0 && outcomeBand < 80.0) {
+      float slash = step(0.55, fract((px.x - px.y) / 8.0));
+      fillCol = mix(vec3(0.290, 0.208, 0.063), vec3(0.851, 0.608, 0.149), slash) + vec3(0.05, 0.04, 0.01) * border;
+    } else if (outcomeBand >= 80.0 && outcomeBand < 112.0) {
+      float bslash = step(0.55, fract((px.x + px.y) / 9.0));
+      fillCol = mix(vec3(0.200, 0.110, 0.290), vec3(0.576, 0.345, 0.820), bslash) + vec3(0.04, 0.02, 0.06) * border;
+    } else if (outcomeBand >= 112.0 && outcomeBand < 144.0) {
+      float gx = step(0.75, fract(px.x / 7.0));
+      float gy = step(0.75, fract(px.y / 7.0));
+      float grid = clamp(gx + gy, 0.0, 1.0);
+      fillCol = mix(vec3(0.137, 0.165, 0.208), vec3(0.373, 0.435, 0.529), grid) + vec3(0.03) * border;
+    } else if (outcomeBand >= 144.0 && outcomeBand < 176.0) {
+      float cx = step(0.5, fract(px.x / 6.0));
+      float cy = step(0.5, fract(px.y / 6.0));
+      float checker = abs(cx - cy);
+      fillCol = mix(vec3(0.349, 0.125, 0.055), vec3(0.941, 0.353, 0.157), checker) + vec3(0.06, 0.02, 0.01) * border;
+    } else {
+      float hatch = step(0.5, fract((px.x - px.y) / 8.0));
+      fillCol = mix(vec3(0.14, 0.19, 0.26), vec3(0.20, 0.26, 0.34), hatch) + vec3(0.02) * border;
+    }
+    fragColor = vec4(fillCol, 1.0);
     return;
   }
 
   vec4 sampleCol = texture(uColorTex, vUv);
   vec3 rgb = sampleCol.a > 0.001 ? (sampleCol.rgb / sampleCol.a) : vec3(0.075, 0.102, 0.141);
+  if (outcomeBand >= 16.0 && outcomeBand < 48.0) {
+    float stripe = step(0.72, fract((px.x + px.y) / 8.0));
+    rgb = mix(rgb, vec3(0.88, 0.22, 0.30), stripe * 0.35);
+  } else if (outcomeBand >= 48.0 && outcomeBand < 80.0) {
+    float stripe = step(0.74, fract((px.x - px.y) / 8.0));
+    rgb = mix(rgb, vec3(0.90, 0.65, 0.16), stripe * 0.25);
+  }
   rgb = mix(rgb, rgb * 0.90, border * 0.28);
   fragColor = vec4(rgb, 1.0);
 }
@@ -1019,6 +1212,7 @@ export class CarpetPlotRenderer {
   private readonly metricStore: Float64Array;
   private readonly activeValues: Float64Array;
   private readonly statusCodes: Int8Array;
+  private readonly outcomeCodes: Uint8Array;
   private readonly validMask: Uint8Array;
 
   private readonly colorTexScratch: Uint8Array;
@@ -1035,6 +1229,16 @@ export class CarpetPlotRenderer {
   private completedCount = 0;
   private validCount = 0;
   private failedCount = 0;
+  private convergedCount = 0;
+  private unsettledCount = 0;
+  private departedCount = 0;
+  private trimUnreachableCount = 0;
+  private plantInfeasibleCount = 0;
+  private numericsDivergedCount = 0;
+  private departedRate = 0;
+  private unsettledRate = 0;
+  private metricMean = Number.NaN;
+  private bestCell: CarpetBestCellSummary | null = null;
   private dataDirty = true;
 
   private currentSetupPoint: { x: number; y: number } | null = null;
@@ -1078,6 +1282,8 @@ export class CarpetPlotRenderer {
     this.activeValues.fill(Number.NaN);
     this.statusCodes = new Int8Array(maxCells);
     this.statusCodes.fill(-1);
+    this.outcomeCodes = new Uint8Array(maxCells);
+    this.outcomeCodes.fill(CARPET_OUTCOME_CODE_NONE);
     this.validMask = new Uint8Array(maxCells);
 
     this.colorTexScratch = new Uint8Array(maxCells * 4);
@@ -1276,10 +1482,21 @@ export class CarpetPlotRenderer {
     this.metricStore.fill(Number.NaN, 0, total * NUM_METRICS);
     this.activeValues.fill(Number.NaN, 0, total);
     this.statusCodes.fill(-1, 0, total);
+    this.outcomeCodes.fill(CARPET_OUTCOME_CODE_NONE, 0, total);
     this.validMask.fill(0, 0, total);
     this.completedCount = 0;
     this.validCount = 0;
     this.failedCount = 0;
+    this.convergedCount = 0;
+    this.unsettledCount = 0;
+    this.departedCount = 0;
+    this.trimUnreachableCount = 0;
+    this.plantInfeasibleCount = 0;
+    this.numericsDivergedCount = 0;
+    this.departedRate = 0;
+    this.unsettledRate = 0;
+    this.metricMean = Number.NaN;
+    this.bestCell = null;
     this.valueMin = 0;
     this.valueMax = 1;
     this.contourLevels = [];
@@ -1292,24 +1509,70 @@ export class CarpetPlotRenderer {
   private syncDerivedCountsAndRange(): void {
     const total = this.nx * this.ny;
     const mIdx = METRIC_INDEX_BY_ID[this.metricId];
+    const isSettlingMetric = this.metricId === 'settlingTimeS';
+    const lowerIsBetter = CARPET_METRIC_CATALOG[this.metricId].lowerIsBetter;
 
     let minVal = Number.POSITIVE_INFINITY;
     let maxVal = Number.NEGATIVE_INFINITY;
+    let validSum = 0;
+    let bestIdx = -1;
+    let bestVal = lowerIsBetter === true
+      ? Number.POSITIVE_INFINITY
+      : Number.NEGATIVE_INFINITY;
     let completed = 0;
     let valid = 0;
     let failed = 0;
+    let converged = 0;
+    let unsettled = 0;
+    let departed = 0;
+    let trimUnreachable = 0;
+    let plantInfeasible = 0;
+    let numericsDiverged = 0;
 
     for (let i = 0; i < total; i += 1) {
       const code = this.statusCodes[i]!;
-      const val = this.metricStore[i * NUM_METRICS + mIdx]!;
+      const outcomeCode = this.outcomeCodes[i]!;
+      const rawVal = this.metricStore[i * NUM_METRICS + mIdx]!;
+      const val = isSettlingMetric && !isSettledSweepCellOutcome(outcomeCode)
+        ? Number.NaN
+        : rawVal;
       this.activeValues[i] = val;
       if (code >= 0) {
         completed += 1;
-        if (code === 0 && Number.isFinite(val)) {
+        if (outcomeCode === 0 || outcomeCode === 1) {
+          converged += 1;
+        } else if (outcomeCode === 2 || outcomeCode === 3) {
+          unsettled += 1;
+        } else if (outcomeCode === 4) {
+          departed += 1;
+        } else if (outcomeCode === 5) {
+          trimUnreachable += 1;
+        } else if (outcomeCode === 6) {
+          plantInfeasible += 1;
+        } else if (outcomeCode === 7) {
+          numericsDiverged += 1;
+        }
+        const eligible =
+          code === 0
+          && Number.isFinite(val)
+          && (!isSettlingMetric || isSettledSweepCellOutcome(outcomeCode));
+        if (eligible) {
           valid += 1;
+          validSum += val;
           this.validMask[i] = 1;
           if (val < minVal) minVal = val;
           if (val > maxVal) maxVal = val;
+          if (lowerIsBetter === true) {
+            if (val < bestVal) {
+              bestVal = val;
+              bestIdx = i;
+            }
+          } else if (lowerIsBetter === false) {
+            if (val > bestVal) {
+              bestVal = val;
+              bestIdx = i;
+            }
+          }
         } else {
           failed += 1;
           this.validMask[i] = 0;
@@ -1322,6 +1585,30 @@ export class CarpetPlotRenderer {
     this.completedCount = completed;
     this.validCount = valid;
     this.failedCount = failed;
+    this.convergedCount = converged;
+    this.unsettledCount = unsettled;
+    this.departedCount = departed;
+    this.trimUnreachableCount = trimUnreachable;
+    this.plantInfeasibleCount = plantInfeasible;
+    this.numericsDivergedCount = numericsDiverged;
+    this.departedRate = completed > 0 ? departed / completed : 0;
+    this.unsettledRate = completed > 0 ? unsettled / completed : 0;
+    this.metricMean = valid > 0 ? validSum / valid : Number.NaN;
+    if (bestIdx >= 0 && lowerIsBetter !== null) {
+      const bestIx = Math.floor(bestIdx / this.ny);
+      const bestIy = bestIdx % this.ny;
+      this.bestCell = {
+        ix: bestIx,
+        iy: bestIy,
+        cellIndex: bestIdx,
+        xValue: this.xValues[bestIx] ?? 0,
+        yValue: this.yValues[bestIy] ?? 0,
+        value: bestVal,
+        outcome: sweepCellOutcomeFromCode(this.outcomeCodes[bestIdx]!),
+      };
+    } else {
+      this.bestCell = null;
+    }
 
     if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
       this.valueMin = 0;
@@ -1371,29 +1658,34 @@ export class CarpetPlotRenderer {
     iy: number,
     metrics: CarpetCellMetrics | readonly number[],
     status: CarpetCellStatus | number = 'ok',
+    outcome?: SweepCellOutcome | number | null,
   ): void {
     if (ix < 0 || ix >= this.nx || iy < 0 || iy >= this.ny) return;
     const cellIndex = ix * this.ny + iy;
-    this.writeCellInternal(cellIndex, metrics, status);
+    this.writeCellInternal(cellIndex, metrics, status, outcome);
   }
 
   setCellByIndex(
     cellIndex: number,
     metrics: CarpetCellMetrics | readonly number[],
     status: CarpetCellStatus | number = 'ok',
+    outcome?: SweepCellOutcome | number | null,
   ): void {
     const total = this.nx * this.ny;
     if (cellIndex < 0 || cellIndex >= total) return;
-    this.writeCellInternal(cellIndex, metrics, status);
+    this.writeCellInternal(cellIndex, metrics, status, outcome);
   }
 
   private writeCellInternal(
     cellIndex: number,
     metrics: CarpetCellMetrics | readonly number[],
     status: CarpetCellStatus | number,
+    outcome?: SweepCellOutcome | number | null,
   ): void {
     const code = carpetStatusToCode(status);
+    const outcomeCode = resolveCellOutcomeCode(code, outcome);
     this.statusCodes[cellIndex] = code;
+    this.outcomeCodes[cellIndex] = outcomeCode;
     const base = cellIndex * NUM_METRICS;
     this.metricStore.fill(Number.NaN, base, base + NUM_METRICS);
 
@@ -1409,10 +1701,15 @@ export class CarpetPlotRenderer {
       for (let i = 0; i < NUM_METRICS; i += 1) {
         const key = CARPET_METRIC_IDS[i]!;
         const val = rec[key];
-        if (val !== undefined) {
+        if (typeof val === 'number') {
           this.metricStore[base + i] = val;
+        } else if (val === null) {
+          this.metricStore[base + i] = Number.NaN;
         }
       }
+    }
+    if (!isSettledSweepCellOutcome(outcomeCode)) {
+      this.metricStore[base + METRIC_INDEX_BY_ID.settlingTimeS] = Number.NaN;
     }
     this.dataDirty = true;
   }
@@ -1420,8 +1717,12 @@ export class CarpetPlotRenderer {
   setAllCells(cells: readonly CarpetCellInput[]): void {
     for (let i = 0; i < cells.length; i += 1) {
       const c = cells[i]!;
-      this.setCell(c.ix, c.iy, c.metrics, c.status ?? 'ok');
+      this.setCell(c.ix, c.iy, c.metrics, c.status ?? 'ok', c.outcome);
     }
+  }
+
+  getOutcomeCodes(): Uint8Array {
+    return this.outcomeCodes.subarray(0, this.nx * this.ny);
   }
 
   applySweepResult(result: SweepResult, metricId?: CarpetMetricId): void {
@@ -1450,18 +1751,26 @@ export class CarpetPlotRenderer {
     const rawNy = Math.max(0, Math.trunc(axY.values.length));
     const copyNx = Math.min(this.nx, rawNx);
     const copyNy = Math.min(this.ny, rawNy);
+    const resultOutcomes = result.cellOutcome;
     for (let ix = 0; ix < copyNx; ix += 1) {
       for (let iy = 0; iy < copyNy; iy += 1) {
         const srcIdx = ix * rawNy + iy;
         const dstIdx = ix * this.ny + iy;
         const rawCode = result.cellStatus[srcIdx];
-        this.statusCodes[dstIdx] =
+        const statusCode =
           typeof rawCode === 'number' && Number.isFinite(rawCode) ? Math.trunc(rawCode) : -1;
+        this.statusCodes[dstIdx] = statusCode;
+        const rawOutcome = resultOutcomes ? resultOutcomes[srcIdx] : undefined;
+        const outcomeCode = resolveCellOutcomeCode(statusCode, rawOutcome);
+        this.outcomeCodes[dstIdx] = outcomeCode;
         const base = dstIdx * NUM_METRICS;
         for (let s = 0; s < result.metrics.length; s += 1) {
           const series = result.metrics[s]!;
           const mIdx = METRIC_INDEX_BY_ID[series.metric];
           this.metricStore[base + mIdx] = series.values[srcIdx] ?? Number.NaN;
+        }
+        if (!isSettledSweepCellOutcome(outcomeCode)) {
+          this.metricStore[base + METRIC_INDEX_BY_ID.settlingTimeS] = Number.NaN;
         }
       }
     }
@@ -1523,18 +1832,27 @@ export class CarpetPlotRenderer {
     if (ix < 0 || ix >= this.nx || iy < 0 || iy >= this.ny) return null;
     const cellIndex = ix * this.ny + iy;
     const code = this.statusCodes[cellIndex]!;
+    const outcomeCode = this.outcomeCodes[cellIndex]!;
+    const outcome = sweepCellOutcomeFromCode(outcomeCode);
+    const outcomeVisual = describeCarpetCellOutcome(outcomeCode);
+    const settledOutcome = isSettledSweepCellOutcome(outcomeCode);
     const base = cellIndex * NUM_METRICS;
     const metrics: Partial<Record<CarpetMetricId, number>> = {};
     for (let i = 0; i < NUM_METRICS; i += 1) {
+      const key = CARPET_METRIC_IDS[i]!;
+      if (key === 'settlingTimeS' && !settledOutcome) continue;
       const val = this.metricStore[base + i]!;
       if (Number.isFinite(val)) {
-        metrics[CARPET_METRIC_IDS[i]!] = val;
+        metrics[key] = val;
       }
     }
     const plot = this.getPlotRect();
     const cx = screenX ?? (plot.x + ((ix + 0.5) / this.nx) * plot.width);
     const cy = screenY ?? (plot.y + (1 - (iy + 0.5) / this.ny) * plot.height);
     const mIdx = METRIC_INDEX_BY_ID[this.metricId];
+    const metricValue = this.metricId === 'settlingTimeS' && !settledOutcome
+      ? Number.NaN
+      : this.metricStore[base + mIdx]!;
     return {
       ix,
       iy,
@@ -1542,10 +1860,13 @@ export class CarpetPlotRenderer {
       xValue: this.xValues[ix] ?? 0,
       yValue: this.yValues[iy] ?? 0,
       metricId: this.metricId,
-      metricValue: this.metricStore[base + mIdx]!,
+      metricValue,
       metrics,
       status: sweepStatusCodeToCarpetStatus(code),
       statusCode: code,
+      outcome,
+      outcomeCode,
+      outcomeVisual,
       screenX: cx,
       screenY: cy,
     };
@@ -1648,6 +1969,8 @@ export class CarpetPlotRenderer {
         const cellIdx = ix * ny + iy;
         const texIdx = (iy * nx + ix) * 4;
         const code = this.statusCodes[cellIdx]!;
+        const outcomeCode = this.outcomeCodes[cellIdx]!;
+        const outcomeVis = describeCarpetCellOutcome(outcomeCode);
         if (this.validMask[cellIdx] === 1) {
           const val = this.activeValues[cellIdx]!;
           const norm = clamp((val - this.valueMin) / span, 0, 1);
@@ -1658,7 +1981,7 @@ export class CarpetPlotRenderer {
           colorTexBuf[texIdx + 3] = 255;
 
           maskTexBuf[texIdx] = 255;
-          maskTexBuf[texIdx + 1] = 0;
+          maskTexBuf[texIdx + 1] = outcomeVis ? outcomeVis.maskChannelG : 0;
           maskTexBuf[texIdx + 2] = 0;
           maskTexBuf[texIdx + 3] = 255;
         } else {
@@ -1668,7 +1991,8 @@ export class CarpetPlotRenderer {
           colorTexBuf[texIdx + 3] = 0;
 
           maskTexBuf[texIdx] = code >= 1 ? 170 : (code === 0 ? 85 : 0);
-          maskTexBuf[texIdx + 1] = 0;
+          maskTexBuf[texIdx + 1] =
+            code < 0 ? 0 : (outcomeVis && outcomeVis.maskChannelG > 0 ? outcomeVis.maskChannelG : 192);
           maskTexBuf[texIdx + 2] = 0;
           maskTexBuf[texIdx + 3] = 255;
         }
@@ -1876,15 +2200,60 @@ export class CarpetPlotRenderer {
         const idx = ix * this.ny + iy;
         const x = plot.x + ix * cellW;
         const y = plot.y + plot.height - (iy + 1) * cellH;
+        const w = Math.ceil(cellW);
+        const h = Math.ceil(cellH);
+        const outcomeVis = describeCarpetCellOutcome(this.outcomeCodes[idx]!);
         if (this.validMask[idx] === 1) {
           const norm = clamp((this.activeValues[idx]! - this.valueMin) / span, 0, 1);
           const off = Math.round(norm * 255) * 4;
           ctx.fillStyle = `rgb(${lut[off]},${lut[off + 1]},${lut[off + 2]})`;
+          ctx.fillRect(x, y, w, h);
+          if (outcomeVis && outcomeVis.maskChannelG > 0) {
+            ctx.strokeStyle = outcomeVis.hatchHex;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            ctx.moveTo(x, y + h);
+            ctx.lineTo(x + w, y);
+            ctx.stroke();
+          }
         } else {
           const code = this.statusCodes[idx]!;
-          ctx.fillStyle = code >= 1 ? '#361b22' : (code === 0 ? '#243244' : '#131a24');
+          if (code < 0) {
+            ctx.fillStyle = '#131a24';
+            ctx.fillRect(x, y, w, h);
+          } else if (outcomeVis && outcomeVis.maskChannelG > 0) {
+            ctx.fillStyle = outcomeVis.fillHex;
+            ctx.fillRect(x, y, w, h);
+            ctx.strokeStyle = outcomeVis.hatchHex;
+            ctx.lineWidth = 1;
+            ctx.beginPath();
+            if (outcomeVis.pattern === 'crosshatch') {
+              ctx.moveTo(x, y);
+              ctx.lineTo(x + w, y + h);
+              ctx.moveTo(x, y + h);
+              ctx.lineTo(x + w, y);
+            } else if (outcomeVis.pattern === 'slash') {
+              ctx.moveTo(x, y + h);
+              ctx.lineTo(x + w, y);
+            } else if (outcomeVis.pattern === 'backslash') {
+              ctx.moveTo(x, y);
+              ctx.lineTo(x + w, y + h);
+            } else if (outcomeVis.pattern === 'grid') {
+              ctx.moveTo(x + w * 0.5, y);
+              ctx.lineTo(x + w * 0.5, y + h);
+              ctx.moveTo(x, y + h * 0.5);
+              ctx.lineTo(x + w, y + h * 0.5);
+            } else {
+              ctx.fillStyle = outcomeVis.hatchHex;
+              ctx.fillRect(x, y, w * 0.5, h * 0.5);
+              ctx.fillRect(x + w * 0.5, y + h * 0.5, w * 0.5, h * 0.5);
+            }
+            ctx.stroke();
+          } else {
+            ctx.fillStyle = code >= 1 ? '#361b22' : '#243244';
+            ctx.fillRect(x, y, w, h);
+          }
         }
-        ctx.fillRect(x, y, Math.ceil(cellW), Math.ceil(cellH));
       }
     }
 
@@ -1977,6 +2346,16 @@ export class CarpetPlotRenderer {
       validCount: this.validCount,
       failedCount: this.failedCount,
       totalCount: this.nx * this.ny,
+      convergedCount: this.convergedCount,
+      unsettledCount: this.unsettledCount,
+      departedCount: this.departedCount,
+      trimUnreachableCount: this.trimUnreachableCount,
+      plantInfeasibleCount: this.plantInfeasibleCount,
+      numericsDivergedCount: this.numericsDivergedCount,
+      departedRate: this.departedRate,
+      unsettledRate: this.unsettledRate,
+      metricMean: this.metricMean,
+      bestCell: this.bestCell,
     };
   }
 

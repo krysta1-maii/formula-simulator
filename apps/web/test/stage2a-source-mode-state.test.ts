@@ -16,7 +16,6 @@ import {
   compressDeterministicGzip,
   createDefaultCameraPoseSnapshot,
   createDefaultPhysicsInputV1,
-  encodeReplayContainer,
   type CameraAnchorId,
   type EpisodeBundleV2,
   type EpisodeSolveRequest,
@@ -26,11 +25,14 @@ import {
   type PhysicsInputV1,
   type PiecewiseCurveV1,
   type ReplayExportResult,
+  type ReplayHeaderV2,
+  type SolvedEpisodeSnapshot,
   type StaticFeatures,
   type SweepRequest,
   type SweepResult,
 } from '@fs01/protocol';
 import { encodeEpisodeBundle } from '../../../packages/protocol/src/episode-bundle';
+import { encodeReplayContainer } from '../../../packages/protocol/src/replay-codec';
 import type { RendererEngine } from '@fs01/renderer';
 import { makeStaticFeatures } from '../../../packages/protocol/test/fixtures';
 import { createWorkstationStore } from '../src/app/composition/workstation';
@@ -400,6 +402,52 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
 
     expect(observed.length).toBeGreaterThanOrEqual(8);
   });
+
+  it('derives suspended and compareTrackCount from single authoritative physics source without OR-chains or Math.max', () => {
+    const stalePlaybackStore = {
+      workspaceMode: () => 'rig' as const,
+      physics: {
+        sourceKind: () => 'live-experiment' as const,
+        suspended: () => false,
+        compareTrackCount: () => 0,
+        tracks: () => [{ id: 'a' }, { id: 'b' }],
+      },
+      playback: {
+        suspended: () => true,
+      },
+      oscilloscopeStack: {
+        suspended: () => true,
+        comparePresetIds: () => ['preset-a', 'preset-b'],
+      },
+    };
+    expect(resolveStoreSourceMode(stalePlaybackStore)).toBe('live-single');
+    expect(resolveStorePermissions(stalePlaybackStore).canExportTrajectory).toBe(true);
+    expect(resolveStorePermissions(stalePlaybackStore).canManageCompare).toBe(true);
+
+    const compareStore = {
+      workspaceMode: () => 'rig' as const,
+      physics: {
+        sourceKind: () => 'live-experiment' as const,
+        suspended: () => false,
+        compareTrackCount: () => 2,
+      },
+      oscilloscopeStack: {
+        comparePresetIds: () => [],
+      },
+    };
+    expect(resolveStoreSourceMode(compareStore)).toBe('live-compare');
+
+    const suspendedStore = {
+      workspaceMode: () => 'rig' as const,
+      physics: {
+        sourceKind: () => 'live-experiment' as const,
+        suspended: () => true,
+        compareTrackCount: () => 2,
+      },
+    };
+    expect(resolveStoreSourceMode(suspendedStore)).toBe('live-suspended');
+    expect(resolveStorePermissions(suspendedStore).canExportTrajectory).toBe(false);
+  });
 });
 
 describe('Stage 2A PhysicsMachine state remediation (WB-P1-05, WB-P1-06, WB-P1-07, WB-P2-01, WB-P2-02)', () => {
@@ -700,8 +748,43 @@ describe('Stage 2A ReplayIoController, PlaybackMachine, CurveSegment, and Condit
     const { rawBytes, bundle } = makeReplayContainerWithHash(input, expectedHash);
     const gzipBuf = await compressDeterministicGzip(rawBytes);
 
-    let activeBundle: EpisodeBundleV2 | null = null;
+    let activeSnapshot: SolvedEpisodeSnapshot | null = null;
     let sourceKind: EpisodeSourceKind = 'live-experiment';
+    const buildTestSnapshot = (b: EpisodeBundleV2, hash: string): SolvedEpisodeSnapshot => {
+      const headers: Record<string, ReplayHeaderV2> = {};
+      for (const tr of b.tracks) {
+        headers[tr.id] = Object.freeze({
+          formatMajor: FS01_REPLAY_FORMAT_MAJOR,
+          formatMinor: FS01_REPLAY_FORMAT_MINOR,
+          contract: FS01_REPLAY_CONTRACT_ID,
+          appVersion: '0.13.1',
+          createdAt: '2026-12-10T00:00:00.000Z',
+          stepHz: b.stepHz,
+          sampleHz: b.sampleHz,
+          seed: 0,
+          input: tr.geometrySnapshot.inputSnapshot ?? input,
+          inputHash: hash,
+          terminationKind: tr.terminationKind,
+          activeExcitationDurationS: tr.activeExcitationDurationS,
+          totalDurationS: tr.totalDurationS,
+          settlingTimeS: tr.settlingTimeS,
+          sampleCount: tr.sampleCount,
+          thermalModel: 'brake-disc-v1',
+          initialTrim: null,
+          staticFeatures: tr.staticFeatures,
+          summary: tr.summary,
+        });
+      }
+      return Object.freeze({
+        episodeEpoch: b.episodeEpoch,
+        solvedInput: input,
+        inputHash: hash,
+        stepHz: b.stepHz,
+        seed: 0,
+        bundle: b,
+        trackHeaders: Object.freeze(headers),
+      });
+    };
     const toasts: string[] = [];
     const exportReplaySpy = vi.fn(async (): Promise<ReplayExportResult> => ({
       format: 'fs01replay',
@@ -733,15 +816,16 @@ describe('Stage 2A ReplayIoController, PlaybackMachine, CurveSegment, and Condit
         exportReplay: exportReplaySpy,
       }),
       getPhysicsInput: () => input,
-      getActiveBundle: () => activeBundle,
-      getFocusTrackId: () => activeBundle?.tracks[0]?.id ?? null,
+      getSolvedSnapshot: () => activeSnapshot,
+      getActiveBundle: () => activeSnapshot?.bundle ?? null,
+      getFocusTrackId: () => activeSnapshot?.bundle.tracks[0]?.id ?? null,
       getSourceKind: () => sourceKind,
       onImportedBundle: (res) => {
-        activeBundle = res.bundle;
+        activeSnapshot = buildTestSnapshot(res.bundle, res.replayHeader?.inputHash ?? expectedHash);
         sourceKind = 'imported-file';
       },
       onExitImported: () => {
-        activeBundle = null;
+        activeSnapshot = null;
         sourceKind = 'live-experiment';
       },
       onCloneImportedToEditable: () => {
@@ -784,7 +868,7 @@ describe('Stage 2A ReplayIoController, PlaybackMachine, CurveSegment, and Condit
         { id: 't2', label: 'Track 2', sampleCount: 10, input },
       ],
     });
-    activeBundle = multiTrackImported;
+    activeSnapshot = buildTestSnapshot(multiTrackImported, expectedHash);
     sourceKind = 'imported-file';
 
     await expect(ctrl.exportReplayFile('fs01replay', 'gzip', false)).rejects.toMatchObject({
@@ -1291,6 +1375,7 @@ function makeCompletedSweepResult(req: SweepRequest): SweepResult {
       return { metric, values };
     }),
     cellStatus,
+    cellOutcome: new Uint8Array(total),
     cellTrim: Array.from({ length: total }, () => ({
       achievedLatG: 0,
       maxLatG: 2.5,

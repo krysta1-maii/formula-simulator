@@ -1,13 +1,19 @@
 import { batch, createSignal, type Accessor } from 'solid-js';
 import {
   ProtocolException,
+  SWEEP_CELL_OUTCOMES,
+  isSettledSweepCellOutcome,
   normalizeBoundaryCondition,
   resolveSweepAxisValues,
+  sweepCellOutcomeFromCode,
+  sweepCellOutcomeToCode,
   type NumericSetupPath,
   type PhysicsInputV1,
   type SetupV1,
   type StepHz,
   type SweepCellEvent,
+  type SweepCellOutcome,
+  type SweepCellOutcomeCode,
   type SweepEventSink,
   type SweepMetric,
   type SweepRequest,
@@ -18,6 +24,7 @@ import { clonePhysicsInput } from '../machines/envelope';
 import type { FileSaveResult } from '../ports/file-sink';
 import type { NativeSweepRunner, NativeSweepRunnerFactory } from '../ports/native-sweep';
 import type {
+  CarpetBestCellSnapshot,
   CarpetCellHover,
   CarpetCellMetrics,
   CarpetCellStatus,
@@ -80,6 +87,30 @@ export interface CompletedSweepMeta {
   readonly ny: number;
 }
 
+export interface SweepOutcomeSummary {
+  readonly totalCount: number;
+  readonly completedCount: number;
+  readonly convergedCount: number;
+  readonly settledCount: number;
+  readonly stoppedAndSettledCount: number;
+  readonly unsettledCount: number;
+  readonly unsettledTailCapCount: number;
+  readonly globalTimeCapCount: number;
+  readonly departedCount: number;
+  readonly trimUnreachableCount: number;
+  readonly plantInfeasibleCount: number;
+  readonly numericsDivergedCount: number;
+  readonly departedRate: number;
+  readonly unsettledRate: number;
+  readonly convergedRate: number;
+  readonly countsByOutcome: Readonly<Record<SweepCellOutcome, number>>;
+  readonly metricMean: number | null;
+  readonly metricMin: number | null;
+  readonly metricMax: number | null;
+  readonly metricValidCount: number;
+  readonly bestCell: CarpetBestCellSnapshot | null;
+}
+
 export interface SweepControllerHost {
   readonly getPhysicsInput: () => PhysicsInputV1;
   readonly getStepHz?: () => StepHz;
@@ -111,6 +142,7 @@ interface QueuedCellUpdate {
   readonly cellIndex: number;
   readonly metrics: readonly number[];
   readonly status: SweepCellEvent['status'];
+  readonly outcome?: SweepCellOutcomeCode;
 }
 
 interface PartialSweepGridBuffer {
@@ -131,6 +163,145 @@ const CELL_STATUS_LABELS: readonly CarpetCellStatus[] = [
 
 function decodeCellStatus(code: number): CarpetCellStatus {
   return CELL_STATUS_LABELS[code] ?? 'internal';
+}
+
+function resolveResultCellOutcome(
+  result: SweepResult,
+  cellIndex: number,
+): { readonly outcome: SweepCellOutcome | null; readonly outcomeCode: number } {
+  const rawCode = result.cellOutcome?.[cellIndex];
+  if (rawCode !== undefined) {
+    const parsed = sweepCellOutcomeFromCode(rawCode);
+    if (parsed !== null) {
+      return { outcome: parsed, outcomeCode: sweepCellOutcomeToCode(parsed) };
+    }
+    if (rawCode === 255) {
+      return { outcome: null, outcomeCode: 255 };
+    }
+  }
+  const statusCode = result.cellStatus[cellIndex] ?? 5;
+  switch (statusCode) {
+    case 0:
+      return { outcome: 'settled', outcomeCode: 0 };
+    case 1:
+      return { outcome: 'trim_unreachable', outcomeCode: 5 };
+    case 2:
+      return { outcome: 'numerics_diverged', outcomeCode: 7 };
+    case 4:
+      return { outcome: 'plant_infeasible', outcomeCode: 6 };
+    default:
+      return { outcome: null, outcomeCode: 255 };
+  }
+}
+
+function computeSweepOutcomeSummary(
+  record: CompletedSweepRecord,
+  activeMetric: CarpetMetricId,
+): SweepOutcomeSummary {
+  const { result, xValues, yValues } = record;
+  const nx = xValues.length;
+  const ny = yValues.length;
+  const totalCount = nx * ny;
+  const counts = Object.fromEntries(
+    SWEEP_CELL_OUTCOMES.map((outcome) => [outcome, 0]),
+  ) as Record<SweepCellOutcome, number>;
+  const series = result.metrics.find((s) => s.metric === activeMetric) ?? null;
+  const metricDef = SWEEP_METRIC_CATALOG[activeMetric];
+  const isSettlingMetric = activeMetric === 'settlingTimeS';
+  const lowerIsBetter = metricDef?.lowerIsBetter ?? null;
+
+  let executedCount = 0;
+  let validCount = 0;
+  let validSum = 0;
+  let minVal = Number.POSITIVE_INFINITY;
+  let maxVal = Number.NEGATIVE_INFINITY;
+  let bestIdx = -1;
+  let bestVal = lowerIsBetter === true ? Number.POSITIVE_INFINITY : Number.NEGATIVE_INFINITY;
+
+  for (let idx = 0; idx < totalCount; idx += 1) {
+    const statusCode = result.cellStatus[idx] ?? 5;
+    const { outcome, outcomeCode } = resolveResultCellOutcome(result, idx);
+    if (outcome !== null) {
+      counts[outcome] += 1;
+      executedCount += 1;
+    } else if (statusCode !== 3) {
+      executedCount += 1;
+    }
+    if (series !== null && statusCode === 0) {
+      const rawVal = series.values[idx]!;
+      const eligible =
+        Number.isFinite(rawVal)
+        && (!isSettlingMetric || isSettledSweepCellOutcome(outcomeCode));
+      if (eligible) {
+        validCount += 1;
+        validSum += rawVal;
+        if (rawVal < minVal) minVal = rawVal;
+        if (rawVal > maxVal) maxVal = rawVal;
+        if (lowerIsBetter === true) {
+          if (rawVal < bestVal) {
+            bestVal = rawVal;
+            bestIdx = idx;
+          }
+        } else if (lowerIsBetter === false) {
+          if (rawVal > bestVal) {
+            bestVal = rawVal;
+            bestIdx = idx;
+          }
+        }
+      }
+    }
+  }
+
+  const settledCount = counts.settled;
+  const stoppedAndSettledCount = counts.stopped_and_settled;
+  const convergedCount = settledCount + stoppedAndSettledCount;
+  const unsettledTailCapCount = counts.unsettled_tail_cap;
+  const globalTimeCapCount = counts.global_time_cap;
+  const unsettledCount = unsettledTailCapCount + globalTimeCapCount;
+  const departedCount = counts.departed_cutoff;
+  const trimUnreachableCount = counts.trim_unreachable;
+  const plantInfeasibleCount = counts.plant_infeasible;
+  const numericsDivergedCount = counts.numerics_diverged;
+  const denom = executedCount > 0 ? executedCount : totalCount;
+
+  let bestCell: CarpetBestCellSnapshot | null = null;
+  if (bestIdx >= 0 && lowerIsBetter !== null) {
+    const bestIx = Math.floor(bestIdx / ny);
+    const bestIy = bestIdx % ny;
+    bestCell = {
+      ix: bestIx,
+      iy: bestIy,
+      cellIndex: bestIdx,
+      xValue: xValues[bestIx] ?? 0,
+      yValue: yValues[bestIy] ?? 0,
+      value: bestVal,
+      outcome: resolveResultCellOutcome(result, bestIdx).outcome,
+    };
+  }
+
+  return {
+    totalCount,
+    completedCount: result.completedCount,
+    convergedCount,
+    settledCount,
+    stoppedAndSettledCount,
+    unsettledCount,
+    unsettledTailCapCount,
+    globalTimeCapCount,
+    departedCount,
+    trimUnreachableCount,
+    plantInfeasibleCount,
+    numericsDivergedCount,
+    departedRate: denom > 0 ? departedCount / denom : 0,
+    unsettledRate: denom > 0 ? unsettledCount / denom : 0,
+    convergedRate: denom > 0 ? convergedCount / denom : 0,
+    countsByOutcome: Object.freeze(counts),
+    metricMean: validCount > 0 ? validSum / validCount : null,
+    metricMin: validCount > 0 && Number.isFinite(minVal) ? minVal : null,
+    metricMax: validCount > 0 && Number.isFinite(maxVal) ? maxVal : null,
+    metricValidCount: validCount,
+    bestCell,
+  };
 }
 
 function isSweepApplyPatchOutcome(value: unknown): value is SweepApplyPatchOutcome {
@@ -227,6 +398,7 @@ export function createSweepController(
   const [staleError, setStaleError] = createSignal<string | null>(null);
   const [hasResult, setHasResult] = createSignal(false);
   const [completedMeta, setCompletedMeta] = createSignal<CompletedSweepMeta | null>(null);
+  const [outcomeSummary, setOutcomeSummary] = createSignal<SweepOutcomeSummary | null>(null);
   const [hoverCell, setHoverCell] = createSignal<CarpetCellHover | null>(null);
   const [selectedCell, setSelectedCell] = createSignal<SelectedSweepCellKey | null>(null);
   const [lastApply, setLastApply] = createSignal<SweepApplySummary | null>(null);
@@ -303,7 +475,7 @@ export function createSweepController(
       return;
     }
     for (const item of pendingCellQueue) {
-      renderer.setCell(item.cellIndex, item.metrics, item.status);
+      renderer.setCell(item.cellIndex, item.metrics, item.status, item.outcome);
     }
     pendingCellQueue.length = 0;
     renderer.render();
@@ -404,7 +576,7 @@ export function createSweepController(
         pendingCellQueue.length = 0;
         configureRendererForGrid(partialGrid.request, partialGrid.xValues, partialGrid.yValues);
         for (const cell of partialGrid.cells.values()) {
-          renderer.setCell(cell.cellIndex, cell.metrics, cell.status);
+          renderer.setCell(cell.cellIndex, cell.metrics, cell.status, cell.outcome);
         }
         renderer.setSelectedCell(null, null);
         renderer.render();
@@ -419,7 +591,7 @@ export function createSweepController(
       const metricOrder = result.metrics.map((m) => m.metric);
       for (let idx = 0; idx < total; idx += 1) {
         const vals = metricOrder.map((_, mi) => result.metrics[mi]!.values[idx]!);
-        renderer.setCell(idx, vals, result.cellStatus[idx]!);
+        renderer.setCell(idx, vals, result.cellStatus[idx]!, result.cellOutcome?.[idx]);
       }
       const sel = getActiveSelectedCell();
       if (sel === null && selectedCell() !== null) {
@@ -514,6 +686,9 @@ export function createSweepController(
   function setMetric(id: CarpetMetricId): void {
     if (!(id in SWEEP_METRIC_CATALOG)) return;
     setMetricIdSignal(id);
+    if (lastCompleted && !isSweepRunning()) {
+      setOutcomeSummary(computeSweepOutcomeSummary(lastCompleted, id));
+    }
     if (renderer) {
       renderer.setMetric(id);
       renderer.render();
@@ -588,9 +763,16 @@ export function createSweepController(
     const ny = yValues.length;
     if (ix < 0 || ix >= nx || iy < 0 || iy >= ny) return null;
     const cellIndex = ix * ny + iy;
+    const { outcome, outcomeCode } = resolveResultCellOutcome(result, cellIndex);
     const metricsObj: CarpetCellMetrics = {};
     for (const series of result.metrics) {
-      metricsObj[series.metric] = series.values[cellIndex]!;
+      const raw = series.values[cellIndex]!;
+      if (series.metric === 'settlingTimeS') {
+        metricsObj.settlingTimeS =
+          isSettledSweepCellOutcome(outcomeCode) && Number.isFinite(raw) ? raw : null;
+      } else {
+        metricsObj[series.metric] = Number.isFinite(raw) ? raw : null;
+      }
     }
     const activeMetric = metricId();
     const def = SWEEP_METRIC_CATALOG[activeMetric];
@@ -605,6 +787,8 @@ export function createSweepController(
       yValue: yValues[iy]!,
       value,
       status: cellStatus,
+      outcome,
+      outcomeCode,
       metrics: metricsObj,
       ...(trim ? { trim } : {}),
     };
@@ -618,6 +802,7 @@ export function createSweepController(
       const restoredStale = prevStale || hasBaseConfigDrifted(lastCompleted, host.getPhysicsInput());
       batch(() => {
         setHasResult(true);
+        setOutcomeSummary(computeSweepOutcomeSummary(lastCompleted!, metricId()));
         setStale(restoredStale);
         setSelectedCell(null);
         setHoverCell(null);
@@ -627,6 +812,7 @@ export function createSweepController(
       batch(() => {
         setHasResult(false);
         setCompletedMeta(null);
+        setOutcomeSummary(null);
         setStale(false);
         setSelectedCell(null);
         setHoverCell(null);
@@ -671,6 +857,7 @@ export function createSweepController(
         setTotalCells(total);
         setElapsedMs(0);
         setErrorMessage(null);
+        setOutcomeSummary(null);
         setStale(false);
         setStaleError(null);
         setSelectedCell(null);
@@ -695,6 +882,7 @@ export function createSweepController(
             cellIndex: event.cellIndex,
             metrics: event.metrics,
             status: event.status,
+            ...(event.outcome !== undefined ? { outcome: event.outcome } : {}),
           };
           partialGrid?.cells.set(event.cellIndex, update);
           pendingCellQueue.push(update);
@@ -739,6 +927,7 @@ export function createSweepController(
             lastCompleted = completedRecord;
             partialGrid = null;
             const completedStale = hasBaseConfigDrifted(completedRecord, host.getPhysicsInput());
+            const nextSummary = computeSweepOutcomeSummary(completedRecord, metricId());
             batch(() => {
               setStatus('completed');
               setActiveRunId(null);
@@ -753,6 +942,7 @@ export function createSweepController(
                 nx: xValues.length,
                 ny: yValues.length,
               });
+              setOutcomeSummary(nextSummary);
               setStale(completedStale);
               setStaleError(null);
               setSelectedCell(null);
@@ -1148,6 +1338,7 @@ export function createSweepController(
     staleError: staleError as Accessor<string | null>,
     hasResult: hasResult as Accessor<boolean>,
     completedMeta: completedMeta as Accessor<CompletedSweepMeta | null>,
+    outcomeSummary: outcomeSummary as Accessor<SweepOutcomeSummary | null>,
     hoverCell: hoverCell as Accessor<CarpetCellHover | null>,
     selectedCell: selectedCell as Accessor<SelectedSweepCellKey | null>,
     lastApply: lastApply as Accessor<SweepApplySummary | null>,

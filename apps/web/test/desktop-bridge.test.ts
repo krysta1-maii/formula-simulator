@@ -9,13 +9,14 @@ import {
   ProtocolException,
   compileTrackGeometrySnapshot,
   createDefaultPhysicsInputV1,
-  encodeReplayContainer,
   type EpisodeBundleV2,
   type EpisodeSolveRequest,
+  type SweepCellOutcomeCode,
   type SweepRequest,
   type SweepResult,
 } from '@fs01/protocol';
 import { encodeEpisodeBundle } from '../../../packages/protocol/src/episode-bundle';
+import { encodeReplayContainer } from '../../../packages/protocol/src/replay-codec';
 import {
   HttpDevNativeSweepRunner,
   SWEEP_FINAL_FRAME_VERSION,
@@ -94,7 +95,12 @@ function uninstallMockTauriInternals() {
 function buildCellBatchFrame(
   completedCount: number,
   totalCount: number,
-  cells: ReadonlyArray<{ readonly cellIndex: number; readonly status: number; readonly metrics: readonly number[] }>,
+  cells: ReadonlyArray<{
+    readonly cellIndex: number;
+    readonly status: number;
+    readonly outcome?: number;
+    readonly metrics: readonly number[];
+  }>,
 ): ArrayBuffer {
   const metricCount = cells[0]?.metrics.length ?? 0;
   const recordBytes = 8 + metricCount * 8;
@@ -110,7 +116,8 @@ function buildCellBatchFrame(
   for (const cell of cells) {
     view.setUint32(off, cell.cellIndex, true);
     view.setUint16(off + 4, cell.status, true);
-    view.setUint16(off + 6, 0, true);
+    view.setUint8(off + 6, cell.outcome ?? 0);
+    view.setUint8(off + 7, 0);
     off += 8;
     for (let m = 0; m < metricCount; m += 1) {
       view.setFloat64(off + m * 8, cell.metrics[m]!, true);
@@ -137,7 +144,7 @@ function wrapLengthPrefixedFrames(frames: readonly ArrayBuffer[]): Uint8Array {
   return out;
 }
 
-function buildFinalSweepFrameV2(result: SweepResult): ArrayBuffer {
+function buildFinalSweepFrameV3(result: SweepResult): ArrayBuffer {
   const nx = result.axes[0].count;
   const ny = result.axes[1].count;
   const total = nx * ny;
@@ -158,8 +165,8 @@ function buildFinalSweepFrameV2(result: SweepResult): ArrayBuffer {
   const align8 = (n: number) => (n + 7) & ~7;
   const metaEnd = align8(32 + metaJson.byteLength);
   const axesEnd = metaEnd + (nx + ny) * 8;
-  const statusEnd = align8(axesEnd + total * 2);
-  const trimEnd = align8(statusEnd + total * 16 + total);
+  const statusOutcomeEnd = align8(axesEnd + total * 3);
+  const trimEnd = align8(statusOutcomeEnd + total * 16 + total);
   const totalBytes = trimEnd + metricCount * total * 8;
 
   const buf = new ArrayBuffer(totalBytes);
@@ -189,7 +196,11 @@ function buildFinalSweepFrameV2(result: SweepResult): ArrayBuffer {
   for (let i = 0; i < total; i += 1) {
     view.setUint16(off + i * 2, result.cellStatus[i]!, true);
   }
-  off = statusEnd;
+  off += total * 2;
+  for (let i = 0; i < total; i += 1) {
+    view.setUint8(off + i, result.cellOutcome[i]!);
+  }
+  off = statusOutcomeEnd;
   for (let i = 0; i < total; i += 1) {
     view.setFloat64(off + i * 8, result.cellTrim[i]!.achievedLatG, true);
   }
@@ -244,7 +255,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     expect(mock.callbacks.has(ch.id)).toBe(false);
   });
 
-  it('decodes binary sweep cell batch and v2 final SweepResult preserving NaN bits', () => {
+  it('decodes binary sweep cell batch and v3 final SweepResult preserving orthogonal outcome and NaN bits', () => {
     const batchBuf = new ArrayBuffer(16 + 8 + 2 * 8);
     const bv = new DataView(batchBuf);
     bv.setUint8(0, SWEEP_FRAME_CELL_BATCH);
@@ -254,6 +265,8 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     bv.setUint32(12, 2, true);
     bv.setUint32(16, 2, true);
     bv.setUint16(20, 0, true);
+    bv.setUint8(22, 4);
+    bv.setUint8(23, 0);
     bv.setFloat64(24, 42.25, true);
     bv.setFloat64(32, Number.NaN, true);
 
@@ -262,6 +275,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     expect(batch.totalCount).toBe(4);
     expect(batch.cells).toHaveLength(1);
     expect(batch.cells[0]!.cellIndex).toBe(2);
+    expect(batch.cells[0]!.outcome).toBe(4);
     expect(batch.cells[0]!.metrics[0]).toBe(42.25);
     expect(Number.isNaN(batch.cells[0]!.metrics[1])).toBe(true);
 
@@ -274,9 +288,13 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
       ],
       metrics: [
         { metric: 'cplvN', values: new Float64Array([101.5, 102.5, Number.NaN, 104.5]) },
-        { metric: 'settlingTimeS', values: new Float64Array([0.65, 0.72, 0.88, 0.91]) },
+        { metric: 'settlingTimeS', values: new Float64Array([0.65, Number.NaN, Number.NaN, 0.91]) },
+        { metric: 'trimLatGAbs', values: new Float64Array([1.5, 1.6, Number.NaN, 1.7]) },
+        { metric: 'peakSteerCorrectionDeg', values: new Float64Array([1.2, 8.4, Number.NaN, 0.5]) },
+        { metric: 'peakLateralDriftM', values: new Float64Array([0.08, 1.45, Number.NaN, 0.03]) },
       ],
       cellStatus: new Uint16Array([0, 0, 1, 0]),
+      cellOutcome: new Uint8Array([0, 4, 5, 1]),
       cellTrim: [
         { achievedLatG: 1.5, maxLatG: 2.1, limitAxle: 'front' },
         { achievedLatG: 1.6, maxLatG: 2.2, limitAxle: 'rear' },
@@ -291,12 +309,13 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
       error: null,
     };
 
-    const encoded = buildFinalSweepFrameV2(expected);
+    const encoded = buildFinalSweepFrameV3(expected);
     const decoded = decodeSweepFinalResultFrame(encoded);
     expect(decoded.runId).toBe('native-run-1');
     expect(decoded.status).toBe('completed');
     expect(decoded.inputHash).toBe('a'.repeat(64));
     expect(Array.from(decoded.cellStatus)).toEqual([0, 0, 1, 0]);
+    expect(Array.from(decoded.cellOutcome)).toEqual([0, 4, 5, 1]);
     expect(decoded.cellTrim[0]!.limitAxle).toBe('front');
     expect(decoded.cellTrim[1]!.limitAxle).toBe('rear');
     expect(decoded.cellTrim[2]!.limitAxle).toBeNull();
@@ -304,7 +323,14 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     expect(decoded.metrics[0]!.values[0]).toBe(101.5);
     expect(Number.isNaN(decoded.metrics[0]!.values[2])).toBe(true);
     expect(decoded.metrics[1]!.metric).toBe('settlingTimeS');
+    expect(Number.isNaN(decoded.metrics[1]!.values[1])).toBe(true);
+    expect(Number.isNaN(decoded.metrics[1]!.values[2])).toBe(true);
     expect(decoded.metrics[1]!.values[3]).toBe(0.91);
+    expect(decoded.metrics[2]!.metric).toBe('trimLatGAbs');
+    expect(decoded.metrics[3]!.metric).toBe('peakSteerCorrectionDeg');
+    expect(decoded.metrics[3]!.values[1]).toBe(8.4);
+    expect(decoded.metrics[4]!.metric).toBe('peakLateralDriftM');
+    expect(decoded.metrics[4]!.values[1]).toBe(1.45);
   });
 
   it('rejects malformed 0x01 binary sweep cell batch frames immediately with E_BAD_MESSAGE', () => {
@@ -387,6 +413,12 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     const unknownStatusMax = buildCellBatchFrame(1, 4, [{ cellIndex: 0, status: 0xffff, metrics: [1.0] }]);
     expectBadMessage(() => decodeSweepCellBatchFrame(unknownStatusMax));
 
+    const unknownOutcomeEight = buildCellBatchFrame(1, 4, [{ cellIndex: 0, status: 0, outcome: 8, metrics: [1.0] }]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(unknownOutcomeEight));
+
+    const unknownOutcomePending = buildCellBatchFrame(1, 4, [{ cellIndex: 0, status: 3, outcome: 255, metrics: [Number.NaN] }]);
+    expectBadMessage(() => decodeSweepCellBatchFrame(unknownOutcomePending));
+
     const posInfMetric = buildCellBatchFrame(1, 4, [
       { cellIndex: 0, status: 0, metrics: [Number.POSITIVE_INFINITY] },
     ]);
@@ -404,16 +436,19 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     expect(progressOnly.cells).toEqual([]);
 
     const allValidStatuses = decodeSweepCellBatchFrame(
-      buildCellBatchFrame(6, 6, [
-        { cellIndex: 0, status: 0, metrics: [1.0] },
-        { cellIndex: 1, status: 1, metrics: [Number.NaN] },
-        { cellIndex: 2, status: 2, metrics: [Number.NaN] },
-        { cellIndex: 3, status: 3, metrics: [Number.NaN] },
-        { cellIndex: 4, status: 4, metrics: [Number.NaN] },
-        { cellIndex: 5, status: 5, metrics: [Number.NaN] },
+      buildCellBatchFrame(8, 8, [
+        { cellIndex: 0, status: 0, outcome: 0, metrics: [1.0] },
+        { cellIndex: 1, status: 0, outcome: 1, metrics: [1.5] },
+        { cellIndex: 2, status: 0, outcome: 2, metrics: [2.0] },
+        { cellIndex: 3, status: 0, outcome: 3, metrics: [2.5] },
+        { cellIndex: 4, status: 0, outcome: 4, metrics: [3.0] },
+        { cellIndex: 5, status: 1, outcome: 5, metrics: [Number.NaN] },
+        { cellIndex: 6, status: 4, outcome: 6, metrics: [Number.NaN] },
+        { cellIndex: 7, status: 2, outcome: 7, metrics: [Number.NaN] },
       ]),
     );
-    expect(allValidStatuses.cells.map((c) => c.status)).toEqual([0, 1, 2, 3, 4, 5]);
+    expect(allValidStatuses.cells.map((c) => c.status)).toEqual([0, 0, 0, 0, 0, 1, 4, 2]);
+    expect(allValidStatuses.cells.map((c) => c.outcome)).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
   });
 
   it('rejects malformed 0x02 binary sweep final result frames immediately with E_BAD_MESSAGE', async () => {
@@ -437,9 +472,10 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
       ],
       metrics: [
         { metric: 'cplvN', values: new Float64Array([101.5, 102.5, Number.NaN, 104.5]) },
-        { metric: 'settlingTimeS', values: new Float64Array([0.65, 0.72, Number.NaN, 0.91]) },
+        { metric: 'settlingTimeS', values: new Float64Array([0.65, Number.NaN, Number.NaN, 0.91]) },
       ],
       cellStatus: new Uint16Array([0, 0, 1, 0]),
+      cellOutcome: new Uint8Array([0, 4, 5, 1]),
       cellTrim: [
         { achievedLatG: 1.5, maxLatG: 2.1, limitAxle: 'front' },
         { achievedLatG: 1.6, maxLatG: 2.2, limitAxle: 'rear' },
@@ -454,14 +490,15 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
       error: null,
     });
 
-    const baseFrame = buildFinalSweepFrameV2(makeValidFinal());
+    const baseFrame = buildFinalSweepFrameV3(makeValidFinal());
     const cloneFrame = () => baseFrame.slice(0);
     const align8 = (n: number) => (n + 7) & ~7;
     const baseView = new DataView(baseFrame);
     const metaLen = baseView.getUint32(24, true);
     const metaEnd = align8(32 + metaLen);
     const axesEnd = metaEnd + (2 + 2) * 8;
-    const statusEnd = align8(axesEnd + 4 * 2);
+    const outcomeOff = axesEnd + 4 * 2;
+    const statusEnd = align8(axesEnd + 4 * 3);
     const trimEnd = align8(statusEnd + 4 * 16 + 4);
 
     expectBadMessage(() => decodeSweepFinalResultFrame(new ArrayBuffer(31)));
@@ -475,7 +512,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     expectBadMessage(() => decodeSweepFinalResultFrame(badFinalStatus));
 
     const badVersion = cloneFrame();
-    new DataView(badVersion).setUint16(2, 1, true);
+    new DataView(badVersion).setUint16(2, 2, true);
     let versionErr: unknown = null;
     try {
       decodeSweepFinalResultFrame(badVersion);
@@ -524,7 +561,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     expectBadMessage(() => decodeSweepFinalResultFrame(corruptMetaJson));
 
     const badMetaCounts = makeValidFinal();
-    const badMetaFrame = buildFinalSweepFrameV2({
+    const badMetaFrame = buildFinalSweepFrameV3({
       ...badMetaCounts,
       axes: [
         { ...badMetaCounts.axes[0], count: 1, values: [1100] },
@@ -535,6 +572,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
         { metric: 'settlingTimeS', values: new Float64Array([0.65, 0.72]) },
       ],
       cellStatus: new Uint16Array([0, 0]),
+      cellOutcome: new Uint8Array([0, 0]),
       cellTrim: [
         { achievedLatG: 1.5, maxLatG: 2.1, limitAxle: 'front' },
         { achievedLatG: 1.6, maxLatG: 2.2, limitAxle: 'rear' },
@@ -554,6 +592,18 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     const cancelledInCompleted = cloneFrame();
     new DataView(cancelledInCompleted).setUint16(axesEnd + 4, 3, true);
     expectBadMessage(() => decodeSweepFinalResultFrame(cancelledInCompleted));
+
+    const unknownOutcome = cloneFrame();
+    new DataView(unknownOutcome).setUint8(outcomeOff + 1, 8);
+    expectBadMessage(() => decodeSweepFinalResultFrame(unknownOutcome));
+
+    const pendingOutcomeInCompleted = cloneFrame();
+    new DataView(pendingOutcomeInCompleted).setUint8(outcomeOff + 2, 255);
+    expectBadMessage(() => decodeSweepFinalResultFrame(pendingOutcomeInCompleted));
+
+    const finiteSettlingOnDeparted = cloneFrame();
+    new DataView(finiteSettlingOnDeparted).setFloat64(trimEnd + 4 * 8 + 1 * 8, 5.0, true);
+    expectBadMessage(() => decodeSweepFinalResultFrame(finiteSettlingOnDeparted));
 
     const unknownLimitAxleThree = cloneFrame();
     new DataView(unknownLimitAxleThree).setUint8(statusEnd + 4 * 16 + 1, 3);
@@ -648,6 +698,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
           ],
           metrics,
           cellStatus: new Uint16Array(total),
+          cellOutcome: new Uint8Array(total),
           cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
           inputHash: 'p'.repeat(64),
           sweepRequestHash: 's'.repeat(64),
@@ -877,6 +928,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
         { metric: 'settlingTimeS', values: Float64Array.from({ length: totalCells }, () => 0.45) },
       ],
       cellStatus: new Uint16Array(totalCells),
+      cellOutcome: new Uint8Array(totalCells),
       cellTrim: Array.from({ length: totalCells }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
       inputHash: '1'.repeat(64),
       sweepRequestHash: '3'.repeat(64),
@@ -891,7 +943,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
         expect(typeof args.requestJson).toBe('string');
         const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
         setTimeout(() => {
-          mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrameV2(finalRes) });
+          mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrameV3(finalRes) });
           mock.emitCallback(ch.id, { index: 1, end: true });
         }, 5);
         return { runId: req.runId, totalCells, backend: 'tauri-hybrid-rayon' };
@@ -938,6 +990,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
         ],
         metrics: [{ metric: 'cplvN', values: Float64Array.from({ length: total }, (_, i) => i) }],
         cellStatus: new Uint16Array(total),
+        cellOutcome: new Uint8Array(total),
         cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
         inputHash: '1'.repeat(64),
         sweepRequestHash: '3'.repeat(64),
@@ -956,7 +1009,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
         channels.set(req.runId, { ch, req });
         if (req.runId === 'restart-run-2') {
           setTimeout(() => {
-            mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrameV2(makeRes(req, 'completed', 256)) });
+            mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrameV3(makeRes(req, 'completed', 256)) });
             mock.emitCallback(ch.id, { index: 1, end: true });
           }, 5);
         }
@@ -969,7 +1022,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
           setTimeout(() => {
             mock.emitCallback(entry.ch.id, {
               index: 0,
-              message: buildFinalSweepFrameV2(makeRes(entry.req, 'cancelled', 12)),
+              message: buildFinalSweepFrameV3(makeRes(entry.req, 'cancelled', 12)),
             });
             mock.emitCallback(entry.ch.id, { index: 1, end: true });
           }, 20);
@@ -1003,7 +1056,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
         const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
         if (req.runId === 'after-timeout-2') {
           setTimeout(() => {
-            mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrameV2(makeRes(req, 'completed', 256)) });
+            mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrameV3(makeRes(req, 'completed', 256)) });
             mock.emitCallback(ch.id, { index: 1, end: true });
           }, 5);
         }
@@ -1128,6 +1181,8 @@ describe('HTTP Dev Native Sweep Bridge Runner', () => {
     const total = req.axes[0].count * req.axes[1].count;
     const cellStatus = new Uint16Array(total);
     cellStatus[1] = 1;
+    const cellOutcome = new Uint8Array(total);
+    cellOutcome[1] = 5;
     return {
       runId: req.runId,
       status,
@@ -1137,9 +1192,10 @@ describe('HTTP Dev Native Sweep Bridge Runner', () => {
       ],
       metrics: [
         { metric: 'cplvN', values: Float64Array.from({ length: total }, (_, i) => (i === 1 ? Number.NaN : 10 + i)) },
-        { metric: 'settlingTimeS', values: Float64Array.from({ length: total }, () => 0.42) },
+        { metric: 'settlingTimeS', values: Float64Array.from({ length: total }, (_, i) => (i === 1 ? Number.NaN : 0.42)) },
       ],
       cellStatus,
+      cellOutcome,
       cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
       inputHash: '1'.repeat(64),
       sweepRequestHash: '3'.repeat(64),
@@ -1184,13 +1240,13 @@ describe('HTTP Dev Native Sweep Bridge Runner', () => {
     const req = makeReq('http-stream-1');
     const finalRes = makeRes(req, 'completed', 256);
     const batch1 = buildCellBatchFrame(2, 256, [
-      { cellIndex: 0, status: 0, metrics: [10.5, 0.42] },
-      { cellIndex: 1, status: 1, metrics: [Number.NaN, 0.42] },
+      { cellIndex: 0, status: 0, outcome: 0, metrics: [10.5, 0.42] },
+      { cellIndex: 1, status: 1, outcome: 5, metrics: [Number.NaN, Number.NaN] },
     ]);
     const batch2 = buildCellBatchFrame(3, 256, [
-      { cellIndex: 2, status: 0, metrics: [12.5, 0.42] },
+      { cellIndex: 2, status: 0, outcome: 4, metrics: [12.5, Number.NaN] },
     ]);
-    const finalFrame = buildFinalSweepFrameV2(finalRes);
+    const finalFrame = buildFinalSweepFrameV3(finalRes);
     const fullBytes = wrapLengthPrefixedFrames([batch1, batch2, finalFrame]);
 
     const splits = [2, 5, 19, 4 + batch1.byteLength + 1, 4 + batch1.byteLength + 11, 4 + batch1.byteLength + 4 + batch2.byteLength + 7];
@@ -1222,11 +1278,11 @@ describe('HTTP Dev Native Sweep Bridge Runner', () => {
 
     const factory = createHttpDevNativeSweepRunnerFactory('/__fs01_dev_sweep/', { fetchImpl: fetchSpy });
     const runner = factory();
-    const cellEvents: Array<{ cellIndex: number; status: number; metrics: number[] }> = [];
+    const cellEvents: Array<{ cellIndex: number; status: number; outcome: SweepCellOutcomeCode | undefined; metrics: number[] }> = [];
     const progressEvents: Array<{ completedCount: number; total: number; lastCellIndex: number | null }> = [];
 
     const result = await runner.startSweep(req, {
-      onCell: (ev) => cellEvents.push({ cellIndex: ev.cellIndex, status: ev.status, metrics: ev.metrics }),
+      onCell: (ev) => cellEvents.push({ cellIndex: ev.cellIndex, status: ev.status, outcome: ev.outcome, metrics: ev.metrics }),
       onProgress: (ev) =>
         progressEvents.push({
           completedCount: ev.completedCount,
@@ -1236,11 +1292,16 @@ describe('HTTP Dev Native Sweep Bridge Runner', () => {
     });
 
     expect(cellEvents).toHaveLength(3);
-    expect(cellEvents[0]).toEqual({ cellIndex: 0, status: 0, metrics: [10.5, 0.42] });
+    expect(cellEvents[0]).toEqual({ cellIndex: 0, status: 0, outcome: 0, metrics: [10.5, 0.42] });
     expect(cellEvents[1]!.cellIndex).toBe(1);
     expect(cellEvents[1]!.status).toBe(1);
+    expect(cellEvents[1]!.outcome).toBe(5);
     expect(Number.isNaN(cellEvents[1]!.metrics[0])).toBe(true);
-    expect(cellEvents[2]).toEqual({ cellIndex: 2, status: 0, metrics: [12.5, 0.42] });
+    expect(cellEvents[2]!.cellIndex).toBe(2);
+    expect(cellEvents[2]!.status).toBe(0);
+    expect(cellEvents[2]!.outcome).toBe(4);
+    expect(cellEvents[2]!.metrics[0]).toBe(12.5);
+    expect(Number.isNaN(cellEvents[2]!.metrics[1])).toBe(true);
     expect(progressEvents).toEqual([
       { completedCount: 2, total: 256, lastCellIndex: 1 },
       { completedCount: 3, total: 256, lastCellIndex: 2 },
@@ -1283,7 +1344,7 @@ describe('HTTP Dev Native Sweep Bridge Runner', () => {
         }
         const stream = new ReadableStream<Uint8Array>({
           start(controller) {
-            controller.enqueue(wrapLengthPrefixedFrames([buildFinalSweepFrameV2(makeRes(parsed, 'completed', 256))]));
+            controller.enqueue(wrapLengthPrefixedFrames([buildFinalSweepFrameV3(makeRes(parsed, 'completed', 256))]));
             controller.close();
           },
         });
@@ -1295,7 +1356,7 @@ describe('HTTP Dev Native Sweep Bridge Runner', () => {
         if (body.runId === 'http-cancel-1' && streamController1) {
           setTimeout(() => {
             streamController1!.enqueue(
-              wrapLengthPrefixedFrames([buildFinalSweepFrameV2(makeRes(req1, 'cancelled', 16))]),
+              wrapLengthPrefixedFrames([buildFinalSweepFrameV3(makeRes(req1, 'cancelled', 16))]),
             );
             streamController1!.close();
           }, 15);
@@ -1703,6 +1764,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
       axes,
       metrics,
       cellStatus: new Uint16Array(total),
+      cellOutcome: new Uint8Array(total),
       cellTrim: Array.from({ length: total }, () => ({ achievedLatG: 0.4, maxLatG: 1.8, limitAxle: null })),
       inputHash: '1'.repeat(64),
       sweepRequestHash: '2'.repeat(64),
@@ -1786,7 +1848,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
     ]);
     const tauriRun = await runTauriFrames(
       tauriReq,
-      [tauriBatch, buildFinalSweepFrameV2(tauriFinal)],
+      [tauriBatch, buildFinalSweepFrameV3(tauriFinal)],
       true,
     );
     const tauriGot = await tauriRun.promise;
@@ -1805,7 +1867,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
     ]);
     const httpRun = await runHttpFrames(
       httpReq,
-      [httpBatch, buildFinalSweepFrameV2(httpFinal)],
+      [httpBatch, buildFinalSweepFrameV3(httpFinal)],
       true,
     );
     const httpGot = await httpRun.promise;
@@ -1866,19 +1928,19 @@ describe('D2 native sweep binary frame validation against active request', () =>
     const buildMismatchCases = (req: SweepRequest): Array<{ label: string; frame: ArrayBuffer }> => [
       {
         label: 'runId',
-        frame: buildFinalSweepFrameV2(makeMatchingResult(req, { runId: `${req.runId}-other` })),
+        frame: buildFinalSweepFrameV3(makeMatchingResult(req, { runId: `${req.runId}-other` })),
       },
       {
         label: 'seed',
-        frame: buildFinalSweepFrameV2(makeMatchingResult(req, { seed: req.seed + 1 })),
+        frame: buildFinalSweepFrameV3(makeMatchingResult(req, { seed: req.seed + 1 })),
       },
       {
         label: 'stepHz',
-        frame: buildFinalSweepFrameV2(makeMatchingResult(req, { stepHz: 500 })),
+        frame: buildFinalSweepFrameV3(makeMatchingResult(req, { stepHz: 500 })),
       },
       {
         label: 'metrics-order',
-        frame: buildFinalSweepFrameV2(
+        frame: buildFinalSweepFrameV3(
           makeMatchingResult(req, {
             metrics: [
               { metric: 'settlingTimeS', values: Float64Array.from({ length: 12 }, (_, i) => i) },
@@ -1889,7 +1951,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
       },
       {
         label: 'metrics-count',
-        frame: buildFinalSweepFrameV2(
+        frame: buildFinalSweepFrameV3(
           makeMatchingResult(req, {
             metrics: [{ metric: 'cplvN', values: Float64Array.from({ length: 12 }, (_, i) => i) }],
           }),
@@ -1897,7 +1959,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
       },
       {
         label: 'axis0-path',
-        frame: buildFinalSweepFrameV2(
+        frame: buildFinalSweepFrameV3(
           makeMatchingResult(req, {
             axes: [
               { path: 'setup.damperRateF', start: 1100, end: 1700, count: 4, values: makeAxisValues(1100, 1700, 4) },
@@ -1908,7 +1970,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
       },
       {
         label: 'axis1-path',
-        frame: buildFinalSweepFrameV2(
+        frame: buildFinalSweepFrameV3(
           makeMatchingResult(req, {
             axes: [
               { ...req.axes[0], values: makeAxisValues(1100, 1700, 4) },
@@ -1919,7 +1981,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
       },
       {
         label: 'axes-swapped',
-        frame: buildFinalSweepFrameV2(
+        frame: buildFinalSweepFrameV3(
           makeMatchingResult(req, {
             axes: [
               { ...req.axes[1], values: makeAxisValues(1200, 1800, 3) },
@@ -1930,7 +1992,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
       },
       {
         label: 'axis0-start',
-        frame: buildFinalSweepFrameV2(
+        frame: buildFinalSweepFrameV3(
           makeMatchingResult(req, {
             axes: [
               { path: 'setup.torsionRateF', start: 1150, end: 1700, count: 4, values: makeAxisValues(1150, 1700, 4) },
@@ -1941,7 +2003,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
       },
       {
         label: 'axis0-end',
-        frame: buildFinalSweepFrameV2(
+        frame: buildFinalSweepFrameV3(
           makeMatchingResult(req, {
             axes: [
               { path: 'setup.torsionRateF', start: 1100, end: 1750, count: 4, values: makeAxisValues(1100, 1750, 4) },
@@ -1952,7 +2014,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
       },
       {
         label: 'axis1-start',
-        frame: buildFinalSweepFrameV2(
+        frame: buildFinalSweepFrameV3(
           makeMatchingResult(req, {
             axes: [
               { ...req.axes[0], values: makeAxisValues(1100, 1700, 4) },
@@ -1963,7 +2025,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
       },
       {
         label: 'axis1-end',
-        frame: buildFinalSweepFrameV2(
+        frame: buildFinalSweepFrameV3(
           makeMatchingResult(req, {
             axes: [
               { ...req.axes[0], values: makeAxisValues(1100, 1700, 4) },
@@ -1974,7 +2036,7 @@ describe('D2 native sweep binary frame validation against active request', () =>
       },
       {
         label: 'axes-counts-same-total',
-        frame: buildFinalSweepFrameV2(
+        frame: buildFinalSweepFrameV3(
           makeMatchingResult(req, {
             axes: [
               { path: 'setup.torsionRateF', start: 1100, end: 1700, count: 3, values: makeAxisValues(1100, 1700, 3) },

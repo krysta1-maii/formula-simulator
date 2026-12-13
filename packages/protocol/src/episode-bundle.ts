@@ -43,7 +43,7 @@ import {
   TELEMETRY_SAMPLE_V6_WORD_COUNT,
   isDegradedNaNAllowedFramePairSlot,
 } from './frame-layout';
-import { FS01_REPLAY_MAX_UNCOMPRESSED_BYTES } from './messages';
+import { FS01_REPLAY_MAX_UNCOMPRESSED_BYTES, PROTOCOL_VERSION } from './messages';
 import {
   INBOARD_CARTRIDGE_TEMPLATES,
   applyQuatToVec3,
@@ -201,6 +201,9 @@ export interface EpisodeTrackMetaV2 {
   geometrySnapshot: TrackGeometrySnapshot;
   staticFeatures: StaticFeatures | null;
   summary: ManeuverSummaryV1 | null;
+  inputHash?: Sha256Hex;
+  initialTrim?: TrimResult | null;
+  departureReason?: string | null;
 }
 
 export interface EpisodeBundleMetaV2 {
@@ -209,6 +212,11 @@ export interface EpisodeBundleMetaV2 {
   sourceKind: EpisodeSourceKind;
   stepHz: StepHz;
   sampleHz: 100;
+  appVersion?: string;
+  protocolVersion?: number;
+  seed?: number;
+  frameStride?: 174;
+  telemetryStride?: 87;
   tracks: EpisodeTrackMetaV2[];
 }
 
@@ -226,6 +234,9 @@ export interface EpisodeTrackDataV2 {
   geometrySnapshot: TrackGeometrySnapshot;
   staticFeatures: StaticFeatures | null;
   summary: ManeuverSummaryV1 | null;
+  inputHash?: Sha256Hex;
+  initialTrim?: TrimResult | null;
+  departureReason?: string | null;
   framesF64: Float64Array;
   telemetryF64: Float64Array;
 }
@@ -239,6 +250,9 @@ export interface EpisodeBundleV2 {
   sampleHz: 100;
   frameStride: 174;
   telemetryStride: 87;
+  appVersion?: string;
+  protocolVersion?: number;
+  seed?: number;
   buffer: ArrayBufferLike;
   byteOffset: number;
   byteLength: number;
@@ -259,6 +273,9 @@ export interface EpisodeTrackEncodeInput {
   geometrySnapshot: TrackGeometrySnapshot;
   staticFeatures: StaticFeatures | null;
   summary: ManeuverSummaryV1 | null;
+  inputHash?: Sha256Hex;
+  initialTrim?: TrimResult | null;
+  departureReason?: string | null;
   framesF64: Float64Array;
   telemetryF64: Float64Array;
 }
@@ -269,6 +286,9 @@ export interface EpisodeBundleEncodeInput {
   sourceKind: EpisodeSourceKind;
   stepHz: StepHz;
   sampleHz?: 100;
+  appVersion?: string;
+  protocolVersion?: number;
+  seed?: number;
   tracks: readonly EpisodeTrackEncodeInput[];
 }
 
@@ -342,6 +362,16 @@ export interface ReplayHeaderV2 {
 export interface DecodedReplayContainerV2 {
   header: ReplayHeaderV2;
   bundle: EpisodeBundleV2;
+}
+
+export interface SolvedEpisodeSnapshot {
+  readonly episodeEpoch: number;
+  readonly solvedInput: PhysicsInputV1;
+  readonly inputHash: string;
+  readonly stepHz: StepHz;
+  readonly seed: number;
+  readonly bundle: EpisodeBundleV2;
+  readonly trackHeaders: Readonly<Record<string, ReplayHeaderV2>>;
 }
 
 const ARB_REST_ANGLE_RAD = Math.PI + 0.15;
@@ -569,6 +599,7 @@ export function compileTrackGeometrySnapshot(
 const IS_LITTLE_ENDIAN = new Uint8Array(new Uint16Array([1]).buffer)[0] === 1;
 const UTF8_ENCODER = new TextEncoder();
 const UTF8_DECODER = new TextDecoder('utf-8', { fatal: true });
+const TRACK_SHA256_HEX = /^[0-9a-f]{64}$/;
 
 function assertTrackGeometrySnapshotStruct(value: unknown, path: string): TrackGeometrySnapshot {
   assertTrackGeometrySnapshotFields(value, path);
@@ -719,6 +750,16 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
       );
     }
 
+    if (track.inputHash !== undefined && (typeof track.inputHash !== 'string' || !TRACK_SHA256_HEX.test(track.inputHash))) {
+      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${trackPath}.inputHash: SHA-256 hex required`);
+    }
+    if (track.initialTrim !== undefined && track.initialTrim !== null) {
+      assertRecord(track.initialTrim, `${trackPath}.initialTrim`);
+    }
+    if (track.departureReason !== undefined && track.departureReason !== null && typeof track.departureReason !== 'string') {
+      throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${trackPath}.departureReason: string or null required`);
+    }
+
     const frameWordOffset = cursorWords;
     cursorWords += expectedFrameWords;
     const telemetryWordOffset = cursorWords;
@@ -742,8 +783,24 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
       geometrySnapshot: track.geometrySnapshot,
       staticFeatures: track.staticFeatures,
       summary: track.summary,
+      ...(track.inputHash !== undefined ? { inputHash: track.inputHash } : {}),
+      ...(track.initialTrim !== undefined ? { initialTrim: track.initialTrim } : {}),
+      ...(track.departureReason !== undefined ? { departureReason: track.departureReason } : {}),
     });
   }
+
+  if (input.appVersion !== undefined && (typeof input.appVersion !== 'string' || input.appVersion.length === 0)) {
+    throw new ProtocolException('E_BAD_MESSAGE', 'Invalid episodeBundle.appVersion: non-empty string required');
+  }
+  if (input.protocolVersion !== undefined && input.protocolVersion !== PROTOCOL_VERSION) {
+    throw new ProtocolException(
+      'E_PROTOCOL_VERSION',
+      `Invalid episodeBundle.protocolVersion: expected ${PROTOCOL_VERSION}, got ${String(input.protocolVersion)}`,
+    );
+  }
+  const bundleSeed = input.seed !== undefined
+    ? assertSafeNonNegInt(input.seed, 'episodeBundle.seed')
+    : undefined;
 
   const meta: EpisodeBundleMetaV2 = {
     episodeEpoch,
@@ -751,6 +808,9 @@ export function encodeEpisodeBundle(input: EpisodeBundleEncodeInput): ArrayBuffe
     sourceKind: input.sourceKind,
     stepHz,
     sampleHz: EPISODE_BUNDLE_SAMPLE_HZ,
+    ...(input.appVersion !== undefined ? { appVersion: input.appVersion } : {}),
+    ...(input.protocolVersion !== undefined ? { protocolVersion: input.protocolVersion } : {}),
+    ...(bundleSeed !== undefined ? { seed: bundleSeed } : {}),
     tracks: trackMetas,
   };
 
@@ -990,6 +1050,38 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
       `EpisodeBundle metadata sampleHz must be ${EPISODE_BUNDLE_SAMPLE_HZ}`,
     );
   }
+  let metaAppVersion: string | undefined;
+  if (metaRec.appVersion !== undefined) {
+    if (typeof metaRec.appVersion !== 'string' || metaRec.appVersion.length === 0) {
+      throw new ProtocolException('E_BAD_MESSAGE', 'EpisodeBundle metadata appVersion must be a non-empty string');
+    }
+    metaAppVersion = metaRec.appVersion;
+  }
+  let metaProtocolVersion: number | undefined;
+  if (metaRec.protocolVersion !== undefined) {
+    if (metaRec.protocolVersion !== PROTOCOL_VERSION) {
+      throw new ProtocolException(
+        'E_PROTOCOL_VERSION',
+        `Unsupported EpisodeBundle metadata protocolVersion: expected ${PROTOCOL_VERSION}, got ${String(metaRec.protocolVersion)}`,
+      );
+    }
+    metaProtocolVersion = metaRec.protocolVersion;
+  }
+  const metaSeed = metaRec.seed !== undefined
+    ? assertSafeNonNegInt(metaRec.seed, 'episodeBundle.meta.seed')
+    : undefined;
+  if (metaRec.frameStride !== undefined && metaRec.frameStride !== FRAME_PAIR_WORD_COUNT) {
+    throw new ProtocolException(
+      'E_BAD_MESSAGE',
+      `EpisodeBundle metadata frameStride mismatch: expected ${FRAME_PAIR_WORD_COUNT}, got ${String(metaRec.frameStride)}`,
+    );
+  }
+  if (metaRec.telemetryStride !== undefined && metaRec.telemetryStride !== TELEMETRY_SAMPLE_V6_WORD_COUNT) {
+    throw new ProtocolException(
+      'E_BAD_MESSAGE',
+      `EpisodeBundle metadata telemetryStride mismatch: expected ${TELEMETRY_SAMPLE_V6_WORD_COUNT}, got ${String(metaRec.telemetryStride)}`,
+    );
+  }
   if (!Array.isArray(metaRec.tracks) || metaRec.tracks.length !== trackCount) {
     throw new ProtocolException(
       'E_BAD_MESSAGE',
@@ -1078,6 +1170,15 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
       0,
     );
     const totalDurationS = assertFinite(tr.totalDurationS, `${trackPath}.totalDurationS`, 0);
+    if (sampleCount >= 1 && failureReason === null) {
+      const expectedDurationS = (sampleCount - 1) / EPISODE_BUNDLE_SAMPLE_HZ;
+      if (!(Math.abs(totalDurationS - expectedDurationS) <= 1e-9)) {
+        throw new ProtocolException(
+          'E_REPLAY_INCOMPATIBLE',
+          `${trackPath}.totalDurationS (${totalDurationS}) does not match sampleCount (${sampleCount}) at ${EPISODE_BUNDLE_SAMPLE_HZ} Hz`,
+        );
+      }
+    }
     const truncatedDistanceM = tr.truncatedDistanceM === undefined || tr.truncatedDistanceM === null
       ? null
       : assertFinite(tr.truncatedDistanceM, `${trackPath}.truncatedDistanceM`, 0);
@@ -1094,6 +1195,28 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
     const summary = tr.summary === null
       ? null
       : (assertRecord(tr.summary, `${trackPath}.summary`) as unknown as ManeuverSummaryV1);
+    let trackInputHash: Sha256Hex | undefined;
+    if (tr.inputHash !== undefined && tr.inputHash !== null) {
+      if (typeof tr.inputHash !== 'string' || !TRACK_SHA256_HEX.test(tr.inputHash)) {
+        throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${trackPath}.inputHash: SHA-256 hex required`);
+      }
+      trackInputHash = tr.inputHash;
+    }
+    const trackInitialTrim = tr.initialTrim === undefined
+      ? undefined
+      : (tr.initialTrim === null
+        ? null
+        : (assertRecord(tr.initialTrim, `${trackPath}.initialTrim`) as unknown as TrimResult));
+    let trackDepartureReason: string | null | undefined;
+    if (tr.departureReason !== undefined) {
+      if (tr.departureReason === null) {
+        trackDepartureReason = null;
+      } else if (typeof tr.departureReason === 'string') {
+        trackDepartureReason = tr.departureReason;
+      } else {
+        throw new ProtocolException('E_BAD_MESSAGE', `Invalid ${trackPath}.departureReason: string or null required`);
+      }
+    }
 
     const frameByteOffset = baseOffset + payloadByteOffset + frameWordOffset * F64_BYTES;
     const telemetryByteOffset = baseOffset + payloadByteOffset + telemetryWordOffset * F64_BYTES;
@@ -1176,6 +1299,9 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
       geometrySnapshot,
       staticFeatures,
       summary,
+      ...(trackInputHash !== undefined ? { inputHash: trackInputHash } : {}),
+      ...(trackInitialTrim !== undefined ? { initialTrim: trackInitialTrim } : {}),
+      ...(trackDepartureReason !== undefined ? { departureReason: trackDepartureReason } : {}),
       framesF64,
       telemetryF64,
     });
@@ -1197,6 +1323,9 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
     sampleHz: EPISODE_BUNDLE_SAMPLE_HZ,
     frameStride: FRAME_PAIR_WORD_COUNT as 174,
     telemetryStride: TELEMETRY_SAMPLE_V6_WORD_COUNT,
+    ...(metaAppVersion !== undefined ? { appVersion: metaAppVersion } : {}),
+    ...(metaProtocolVersion !== undefined ? { protocolVersion: metaProtocolVersion } : {}),
+    ...(metaSeed !== undefined ? { seed: metaSeed } : {}),
     buffer,
     byteOffset: baseOffset,
     byteLength,

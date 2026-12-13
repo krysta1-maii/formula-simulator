@@ -10,6 +10,7 @@ import {
   type LoadUnit,
   type PlaybackStateV1,
   type SimTimeSec,
+  type SweepCellOutcome,
   type SweepMetric,
 } from '@fs01/protocol';
 import {
@@ -190,6 +191,8 @@ export function adaptCarpetPlotRenderer(canvas: HTMLCanvasElement): CarpetRender
         readonly yValue: number;
         readonly metricValue: number;
         readonly status: 'pending' | 'ok' | 'trim' | 'numerics' | 'cancelled' | 'invalid' | 'internal';
+        readonly outcome: SweepCellOutcome | null;
+        readonly outcomeCode: number;
         readonly metrics: Readonly<Partial<Record<SweepMetric, number>>>;
       }) => ({
         ix: hit.ix,
@@ -199,6 +202,8 @@ export function adaptCarpetPlotRenderer(canvas: HTMLCanvasElement): CarpetRender
         yValue: hit.yValue,
         value: hit.metricValue,
         status: hit.status,
+        outcome: hit.outcome,
+        outcomeCode: hit.outcomeCode,
         metrics: hit.metrics,
       });
       inner.setCallbacks({
@@ -233,7 +238,8 @@ export function adaptCarpetPlotRenderer(canvas: HTMLCanvasElement): CarpetRender
         metricOrder: spec.metricOrder,
       });
     },
-    setCell: (cellIndex, metrics, status) => inner.setCellByIndex(cellIndex, metrics, status),
+    setCell: (cellIndex, metrics, status, outcome) =>
+      inner.setCellByIndex(cellIndex, metrics, status, outcome),
     setSelectedCell: (ix, iy) => inner.setSelectedCell(ix, iy),
     setHoveredCell: (ix, iy) => inner.setHoveredCell(ix, iy),
     resize: (width, height, dpr) => inner.resize(width, height, dpr),
@@ -250,6 +256,19 @@ export function adaptCarpetPlotRenderer(canvas: HTMLCanvasElement): CarpetRender
         minVal: snap.valueMin,
         maxVal: snap.valueMax,
         validCount: snap.validCount,
+        completedCount: snap.completedCount,
+        failedCount: snap.failedCount,
+        totalCount: snap.totalCount,
+        convergedCount: snap.convergedCount,
+        unsettledCount: snap.unsettledCount,
+        departedCount: snap.departedCount,
+        trimUnreachableCount: snap.trimUnreachableCount,
+        plantInfeasibleCount: snap.plantInfeasibleCount,
+        numericsDivergedCount: snap.numericsDivergedCount,
+        departedRate: snap.departedRate,
+        unsettledRate: snap.unsettledRate,
+        metricMean: snap.metricMean,
+        bestCell: snap.bestCell,
       };
     },
     getPerfStats: () => inner.getPerfStats(),
@@ -328,19 +347,19 @@ function projectPhysicsController(
 ): PhysicsController {
   const {
     input, vehicle, setup, boundary, excitation, driver, feasibilityReport, suspended, mode, status,
-    progress, solvedSampleCount, totalSampleCount, episodeEpoch, failureReason, tracks, bundle,
-    staticFeatures, sourceKind, importedFileName, alignedSetupPresetId, alignedExcitationPresetId,
-    cacheStats, compareTrackCount, lastCommittedInput, getSliceForPath, commitInput, patchVehicle,
-    patchSetup, patchBoundary, patchExcitation, patchDriver, setDriverMode, patchDriverParams,
-    applyPreset, cancelActiveSolve,
+    progress, solvedSampleCount, totalSampleCount, episodeEpoch, failureReason, solvedSnapshot,
+    tracks, bundle, staticFeatures, sourceKind, importedFileName, alignedSetupPresetId,
+    alignedExcitationPresetId, cacheStats, compareTrackCount, lastCommittedInput, getSliceForPath,
+    commitInput, patchVehicle, patchSetup, patchBoundary, patchExcitation, patchDriver,
+    setDriverMode, patchDriverParams, applyPreset, cancelActiveSolve,
   } = m;
   return {
     input, vehicle, setup, boundary, excitation, driver, feasibilityReport, suspended, mode, status,
-    progress, solvedSampleCount, totalSampleCount, episodeEpoch, failureReason, tracks, bundle,
-    staticFeatures, sourceKind, importedFileName, alignedSetupPresetId, alignedExcitationPresetId,
-    cacheStats, compareTrackCount, lastCommittedInput, getSliceForPath, commitInput, patchVehicle,
-    patchSetup, patchBoundary, patchExcitation, patchDriver, setDriverMode, patchDriverParams,
-    applyPreset,
+    progress, solvedSampleCount, totalSampleCount, episodeEpoch, failureReason, solvedSnapshot,
+    tracks, bundle, staticFeatures, sourceKind, importedFileName, alignedSetupPresetId,
+    alignedExcitationPresetId, cacheStats, compareTrackCount, lastCommittedInput, getSliceForPath,
+    commitInput, patchVehicle, patchSetup, patchBoundary, patchExcitation, patchDriver,
+    setDriverMode, patchDriverParams, applyPreset,
     cancelSolve: cancelActiveSolve,
     cloneImportedToEditable: actions.cloneImportedToEditable,
     exitImportedFile: actions.exitImportedFile,
@@ -382,30 +401,12 @@ export function createOscilloscopeBridge(deps: OscilloscopeBridgeDeps): Oscillos
   const replayIo: WorkstationReplayController = createReplayIoController({
     getSolverHost: () => episodeHost,
     getPhysicsInput: () => physicsMachine.input(),
+    getSolvedSnapshot: () => physicsMachine.solvedSnapshot(),
     getActiveBundle: () => physicsMachine.bundle(),
     getFocusTrackId: () => playbackMachine.focusTrackId(),
     getSourceKind: () => physicsMachine.sourceKind(),
     getEpisodeStatus: () => physicsMachine.status(),
-    getCommittedFocusInput: () =>
-      physicsMachine.getCommittedInputForTrack(playbackMachine.focusTrackId()),
-    getActiveFocusInput: () => {
-      const activeInput = physicsMachine.input();
-      const compareTracks = physicsMachine.getCompareTracks();
-      if (compareTracks.length >= 2) {
-        const focusId = playbackMachine.focusTrackId();
-        const activeTrack = compareTracks.find((t) => t.id === focusId) ?? compareTracks[0] ?? null;
-        if (activeTrack) {
-          return {
-            vehicle: activeTrack.vehicle,
-            setup: activeTrack.setup,
-            boundary: activeInput.boundary,
-            excitation: activeInput.excitation,
-            ...(activeInput.driver ? { driver: activeInput.driver } : {}),
-          };
-        }
-      }
-      return activeInput;
-    },
+    getSuspended: () => physicsMachine.suspended(),
     getEpisodeEpoch: () => physicsMachine.episodeEpoch(),
     computeInputHash,
     onImportedBundle: (result) => {
@@ -413,6 +414,7 @@ export function createOscilloscopeBridge(deps: OscilloscopeBridgeDeps): Oscillos
       physicsMachine.loadImportedEpisode(result.bundle, {
         fileName: result.fileName,
         input: result.inputSnapshot,
+        replayHeader: result.replayHeader ?? null,
       });
     },
     onExitImported: () => {

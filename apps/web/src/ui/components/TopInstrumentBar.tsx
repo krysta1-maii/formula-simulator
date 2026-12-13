@@ -59,13 +59,34 @@ export function TopInstrumentBar() {
 
   const permissions = () => resolveStorePermissions(store);
   const sourceMode = () => resolveStoreSourceMode(store);
-  const isImportedReadonly = () => sourceMode() === 'imported-readonly' || !permissions().canEditSetup;
-  const isSuspended = () => sourceMode() === 'live-suspended' || physics.suspended();
-  const canExportTrajectory = () => permissions().canExportTrajectory;
+  const isImportedReadonly = () => sourceMode() === 'imported-readonly';
+  const isSuspended = () => sourceMode() === 'live-suspended';
+  const isSolving = () => physics.status() === 'solving';
+  const hasSolvedSnapshot = () => {
+    const snap = typeof physics.solvedSnapshot === 'function' ? physics.solvedSnapshot() : null;
+    const status = physics.status();
+    return (
+      snap !== null
+      && snap.bundle.tracks.length > 0
+      && (status === 'ready' || status === 'partial_diverged')
+    );
+  };
   const canExportPoster = () => permissions().canExportPoster;
   const isExportingPoster = () => Boolean(viewport.exportingPoster?.());
   const ioBusy = () => osc.busyIo() || isExportingPoster();
+  const canExportTrajectory = () =>
+    permissions().canExportTrajectory && hasSolvedSnapshot() && !ioBusy();
   const posterDisabled = () => !canExportPoster() || ioBusy();
+
+  const exportDisabledTitle = (targetLabel: string): string => {
+    if (isSuspended()) {
+      return `物理未闭合挂起态不可导出${targetLabel}，请先修复冲突参数`;
+    }
+    if (isSolving()) {
+      return `轨迹正在求解中，请等待求解完成后再导出${targetLabel}`;
+    }
+    return `尚无已求解轨迹快照，请等待求解完成后再导出${targetLabel}`;
+  };
 
   const switchWorkspaceMode = (mode: 'rig' | 'sweep') => {
     if (store.transitionWorkspaceMode) {
@@ -77,7 +98,16 @@ export function TopInstrumentBar() {
 
   const handleExport = async (format: ReplayExportFormat) => {
     setExportOpen(false);
-    if (!canExportTrajectory()) return;
+    if (!canExportTrajectory()) {
+      if (!isSuspended() && !ioBusy()) {
+        store.showToast(
+          isSolving()
+            ? '当前轨迹正在求解，请等待求解完成后再导出'
+            : '尚无已求解轨迹快照，请等待求解完成后再导出',
+        );
+      }
+      return;
+    }
     try {
       await osc.exportReplayFile(format, 'none', true);
     } catch (error) {
@@ -328,7 +358,7 @@ export function TopInstrumentBar() {
             title={
               canExportTrajectory()
                 ? '导出当前聚焦轨或对比轨的 .fs01replay 工程回放包'
-                : '物理未闭合挂起态不可导出轨迹，请先修复冲突参数'
+                : exportDisabledTitle('轨迹')
             }
             onClick={() => void handleExport('fs01replay')}
           >
@@ -345,7 +375,7 @@ export function TopInstrumentBar() {
             title={
               canExportTrajectory()
                 ? `导出当前聚焦轨 ${TELEMETRY_SAMPLE_V6_WORD_COUNT} 列遥测表 (.csv)`
-                : '物理未闭合挂起态不可导出遥测，请先修复冲突参数'
+                : exportDisabledTitle('遥测')
             }
             onClick={() => void handleExport('csv')}
           >
@@ -431,8 +461,8 @@ export function TopInstrumentBar() {
         aria-busy={store.selfTestLoading() ? 'true' : undefined}
         title={
           store.selfTestLoading()
-            ? '正在后台执行 30 项物理自检，请稍候…'
-            : '执行并查看 30 项物理自检报告'
+            ? '正在后台执行 31 项物理自检，请稍候…'
+            : '执行并查看 31 项物理自检报告'
         }
         onClick={() => {
           if (store.selfTestLoading()) {
@@ -457,9 +487,9 @@ export function TopInstrumentBar() {
             ? '自检运行中…'
             : store.selfTestReport()
               ? store.selfTestReport()!.allPass
-                ? '30项自检 PASS'
+                ? '31项自检 PASS'
                 : `自检 ${store.selfTestReport()!.passed}/${store.selfTestReport()!.total}`
-              : '30项自检'}
+              : '31项自检'}
         </span>
       </button>
 

@@ -1,12 +1,16 @@
 import { For, Show, createMemo, onCleanup, onMount } from 'solid-js';
-import type { NumericSetupPath } from '@fs01/protocol';
+import {
+  isSettledSweepCellOutcome,
+  type NumericSetupPath,
+  type SweepCellOutcome,
+} from '@fs01/protocol';
 import type { CarpetCellStatus, CarpetColormapId, CarpetMetricId } from '../../domain/ports/viewport';
 import {
   SWEEP_MANEUVER_BY_ID,
   type SweepGridPreset,
   type SweepManeuverPresetId,
 } from '../../domain/sweep/catalog';
-import type { SelectedSweepCellKey } from '../../domain/sweep/controller';
+import type { SelectedSweepCellKey, SweepOutcomeSummary } from '../../domain/sweep/controller';
 import { needsSweepForwardSpeedWarning } from '../../domain/rules';
 import { usePhysics, useSweep, useWorkstation } from '../../domain/workstation';
 import {
@@ -57,6 +61,83 @@ function fmtNum(val: number | null | undefined, digits = 2): string {
   const abs = Math.abs(val);
   if (abs >= 1000) return String(Math.round(val));
   return val.toFixed(digits);
+}
+
+function fmtPct(rate: number | null | undefined): string {
+  if (rate === null || rate === undefined || !Number.isFinite(rate)) return '0.0%';
+  return `${(Math.max(0, Math.min(1, rate)) * 100).toFixed(1)}%`;
+}
+
+export interface SweepCellOutcomeDescription {
+  readonly outcome: SweepCellOutcome;
+  readonly badge: string;
+  readonly tone: 'ok' | 'warn' | 'danger' | 'trim' | 'infeasible' | 'diverged';
+  readonly detail: string;
+}
+
+export function describeSweepCellOutcome(
+  outcome: SweepCellOutcome | null | undefined,
+): SweepCellOutcomeDescription | null {
+  switch (outcome) {
+    case 'settled':
+      return {
+        outcome,
+        badge: '稳态收敛',
+        tone: 'ok',
+        detail: '该参数组合在激励结束后收敛至准稳态窗口',
+      };
+    case 'stopped_and_settled':
+      return {
+        outcome,
+        badge: '刹停收敛',
+        tone: 'ok',
+        detail: '车辆在制动激励后完全刹停并收敛',
+      };
+    case 'unsettled_tail_cap':
+      return {
+        outcome,
+        badge: '未收敛截断',
+        tone: 'warn',
+        detail: '达到内生尾段时长上限仍未收敛；收敛耗时为 — 且不计入最优与均值',
+      };
+    case 'global_time_cap':
+      return {
+        outcome,
+        badge: '未收敛截断',
+        tone: 'warn',
+        detail: '达到全局仿真时间上限仍未收敛；收敛耗时为 — 且不计入最优与均值',
+      };
+    case 'departed_cutoff':
+      return {
+        outcome,
+        badge: '失控终止',
+        tone: 'danger',
+        detail: '该参数组合仿真中发生失控提前截断；收敛耗时为 — 且不计入最优与均值',
+      };
+    case 'trim_unreachable':
+      return {
+        outcome,
+        badge: '配平超限',
+        tone: 'trim',
+        detail: '该参数组合超出稳态配平极限，禁止应用到实验台',
+      };
+    case 'plant_infeasible':
+      return {
+        outcome,
+        badge: '构型不可行',
+        tone: 'infeasible',
+        detail: '该参数组合违反车辆硬件几何或可行域约束，禁止应用到实验台',
+      };
+    case 'numerics_diverged':
+      return {
+        outcome,
+        badge: '数值发散',
+        tone: 'diverged',
+        detail: '该参数组合仿真出现数值发散或非有限状态，禁止应用到实验台',
+      };
+    default:
+      return null;
+  }
 }
 
 export function isFailedSweepCellStatus(status: CarpetCellStatus | undefined): boolean {
@@ -233,6 +314,59 @@ export function CarpetSweepWorkspace() {
   const activeCell = createMemo(() => {
     if (isRunning()) return null;
     return sw.hoverCell() ?? selectedCellInfo();
+  });
+
+  const resolvedOutcomeSummary = createMemo<SweepOutcomeSummary | null>(() => {
+    if (isRunning()) return null;
+    if (typeof sw.outcomeSummary === 'function') {
+      const summary = sw.outcomeSummary();
+      if (summary) return summary;
+    }
+    const vp = sw.viewport();
+    if (vp && vp.convergedCount !== undefined && (vp.totalCount ?? 0) > 0) {
+      const totalCount = vp.totalCount ?? vp.nx * vp.ny;
+      const completedCount = vp.completedCount ?? totalCount;
+      const convergedCount = vp.convergedCount ?? 0;
+      const unsettledCount = vp.unsettledCount ?? 0;
+      const departedCount = vp.departedCount ?? 0;
+      const trimUnreachableCount = vp.trimUnreachableCount ?? 0;
+      const plantInfeasibleCount = vp.plantInfeasibleCount ?? 0;
+      const numericsDivergedCount = vp.numericsDivergedCount ?? 0;
+      const denom = completedCount > 0 ? completedCount : totalCount;
+      return {
+        totalCount,
+        completedCount,
+        convergedCount,
+        settledCount: convergedCount,
+        stoppedAndSettledCount: 0,
+        unsettledCount,
+        unsettledTailCapCount: unsettledCount,
+        globalTimeCapCount: 0,
+        departedCount,
+        trimUnreachableCount,
+        plantInfeasibleCount,
+        numericsDivergedCount,
+        departedRate: vp.departedRate ?? (denom > 0 ? departedCount / denom : 0),
+        unsettledRate: vp.unsettledRate ?? (denom > 0 ? unsettledCount / denom : 0),
+        convergedRate: denom > 0 ? convergedCount / denom : 0,
+        countsByOutcome: {
+          settled: convergedCount,
+          stopped_and_settled: 0,
+          unsettled_tail_cap: unsettledCount,
+          global_time_cap: 0,
+          departed_cutoff: departedCount,
+          trim_unreachable: trimUnreachableCount,
+          plant_infeasible: plantInfeasibleCount,
+          numerics_diverged: numericsDivergedCount,
+        },
+        metricMean: Number.isFinite(vp.metricMean) ? (vp.metricMean as number) : null,
+        metricMin: Number.isFinite(vp.minVal) ? vp.minVal : null,
+        metricMax: Number.isFinite(vp.maxVal) ? vp.maxVal : null,
+        metricValidCount: vp.validCount,
+        bestCell: vp.bestCell ?? null,
+      };
+    }
+    return null;
   });
 
   const progressPct = () => {
@@ -586,6 +720,7 @@ export function CarpetSweepWorkspace() {
           <Show when={selectedCellInfo()}>
             {(cell) => {
               const failedInfo = () => describeSweepCellStatus(cell().status);
+              const outcomeInfo = () => describeSweepCellOutcome(cell().outcome);
               const isFailed = () => isFailedSweepCellStatus(cell().status);
               const isDisabled = () => isRunning() || sw.applyingCell() || isImportedReadonly() || isFailed();
               const applyTitle = () => {
@@ -595,18 +730,26 @@ export function CarpetSweepWorkspace() {
                 if (isImportedReadonly()) {
                   return '文件回放只读模式已锁定，请先克隆或退出回放后再应用格参数';
                 }
-                const info = failedInfo();
-                if (info) {
-                  return `${info.badge}：${info.detail}`;
+                if (isFailed()) {
+                  const oInfo = outcomeInfo();
+                  if (oInfo) {
+                    return `${oInfo.badge}：${oInfo.detail}`;
+                  }
+                  const info = failedInfo();
+                  if (info) {
+                    return `${info.badge}：${info.detail}`;
+                  }
                 }
                 return undefined;
               };
+              const failedBadge = () => outcomeInfo()?.badge ?? failedInfo()?.badge ?? '失败格点';
               return (
                 <button
                   id="btnSweepApplyCell"
                   type="button"
                   class="btn-primary-sq"
                   data-cell-status={cell().status ?? 'ok'}
+                  data-cell-outcome={cell().outcome ?? ''}
                   disabled={isDisabled()}
                   aria-disabled={isDisabled() ? 'true' : undefined}
                   title={applyTitle()}
@@ -628,11 +771,96 @@ export function CarpetSweepWorkspace() {
                   {sw.applyingCell()
                     ? '应用中…'
                     : isFailed()
-                      ? `不可应用 · ${failedInfo()?.badge ?? '失败格点'}`
+                      ? `不可应用 · ${failedBadge()}`
                       : `应用该格 (${fmtNum(cell().xValue, stageXAxisMeta().precision)}, ${fmtNum(cell().yValue, stageYAxisMeta().precision)})`}
                 </button>
               );
             }}
+          </Show>
+        </div>
+
+        <div id="sweepOutcomeBar" class="hm-outcome-bar">
+          <div id="sweepOutcomeLegend" class="hm-outcome-legend" aria-label="扫掠格点结果图例">
+            <span class="hm-legend-item" data-legend-outcome="settled">
+              <span
+                class="hm-legend-swatch swatch-converged"
+                style={{ background: buildColormapCssGradient(sw.colormap(), '135deg') }}
+              />
+              <span>稳态收敛</span>
+              <Show when={resolvedOutcomeSummary()}>
+                {(s) => <span class="hm-legend-count">{s().convergedCount}</span>}
+              </Show>
+            </span>
+            <span class="hm-legend-item" data-legend-outcome="departed_cutoff">
+              <span class="hm-legend-swatch swatch-departed" />
+              <span>失控终止</span>
+              <Show when={resolvedOutcomeSummary()}>
+                {(s) => <span class="hm-legend-count">{s().departedCount}</span>}
+              </Show>
+            </span>
+            <span class="hm-legend-item" data-legend-outcome="unsettled_tail_cap">
+              <span class="hm-legend-swatch swatch-unsettled" />
+              <span>未收敛截断</span>
+              <Show when={resolvedOutcomeSummary()}>
+                {(s) => <span class="hm-legend-count">{s().unsettledCount}</span>}
+              </Show>
+            </span>
+            <span class="hm-legend-item" data-legend-outcome="trim_unreachable">
+              <span class="hm-legend-swatch swatch-trim" />
+              <span>配平超限</span>
+              <Show when={resolvedOutcomeSummary()}>
+                {(s) => <span class="hm-legend-count">{s().trimUnreachableCount}</span>}
+              </Show>
+            </span>
+            <span class="hm-legend-item" data-legend-outcome="plant_infeasible">
+              <span class="hm-legend-swatch swatch-infeasible" />
+              <span>构型不可行</span>
+              <Show when={resolvedOutcomeSummary()}>
+                {(s) => <span class="hm-legend-count">{s().plantInfeasibleCount}</span>}
+              </Show>
+            </span>
+            <span class="hm-legend-item" data-legend-outcome="numerics_diverged">
+              <span class="hm-legend-swatch swatch-diverged" />
+              <span>数值发散</span>
+              <Show when={resolvedOutcomeSummary()}>
+                {(s) => <span class="hm-legend-count">{s().numericsDivergedCount}</span>}
+              </Show>
+            </span>
+          </div>
+
+          <Show when={resolvedOutcomeSummary()}>
+            {(summary) => (
+              <div id="sweepOutcomeSummary" class="hm-outcome-summary">
+                <span
+                  id="sweepDepartedRateBadge"
+                  class={summary().departedCount > 0 ? 'hm-stat-badge tone-danger' : 'hm-stat-badge tone-muted'}
+                  data-departed-count={summary().departedCount}
+                >
+                  失控率 {fmtPct(summary().departedRate)} ({summary().departedCount})
+                </span>
+                <span
+                  id="sweepUnsettledRateBadge"
+                  class={summary().unsettledCount > 0 ? 'hm-stat-badge tone-warn' : 'hm-stat-badge tone-muted'}
+                  data-unsettled-count={summary().unsettledCount}
+                >
+                  未收敛率 {fmtPct(summary().unsettledRate)} ({summary().unsettledCount})
+                </span>
+                <span id="sweepMetricStatsBadge" class="hm-stat-badge tone-ok">
+                  {sw.metricId() === 'settlingTimeS' ? '收敛均值' : '均值'}{' '}
+                  {summary().metricMean !== null
+                    ? `${fmtNum(summary().metricMean, activeMetricMeta().precision)} ${activeMetricMeta().unit}`.trim()
+                    : '—'}
+                  <Show when={summary().bestCell}>
+                    {(best) => (
+                      <>
+                        {' · 最优 '}
+                        {fmtNum(best().value, activeMetricMeta().precision)} {activeMetricMeta().unit}
+                      </>
+                    )}
+                  </Show>
+                </span>
+              </div>
+            )}
           </Show>
         </div>
 
@@ -648,12 +876,28 @@ export function CarpetSweepWorkspace() {
             >
               {(cell) => {
                 const failedInfo = () => describeSweepCellStatus(cell().status);
+                const outcomeInfo = () => describeSweepCellOutcome(cell().outcome);
                 const isFailed = () => isFailedSweepCellStatus(cell().status);
+                const isNonSettledSettling = () =>
+                  sw.metricId() === 'settlingTimeS'
+                  && cell().outcome !== undefined
+                  && cell().outcome !== null
+                  && !isSettledSweepCellOutcome(cell().outcome);
+                const metricDisplay = () => {
+                  if (isNonSettledSettling()) return '—';
+                  const v = cell().value;
+                  if (!Number.isFinite(v)) return '—';
+                  const unit = activeMetricMeta().unit;
+                  return unit ? `${fmtNum(v, activeMetricMeta().precision)} ${unit}` : fmtNum(v, activeMetricMeta().precision);
+                };
+                const failedBadgeLabel = () => outcomeInfo()?.badge ?? failedInfo()?.badge ?? cell().status;
+                const failedDetailText = () => outcomeInfo()?.detail ?? failedInfo()?.detail;
                 return (
                   <span
                     id="sweepActiveCellReadout"
                     data-cell-status={cell().status ?? 'ok'}
-                    title={failedInfo()?.detail}
+                    data-cell-outcome={cell().outcome ?? ''}
+                    title={outcomeInfo()?.detail ?? failedInfo()?.detail}
                   >
                     X={fmtNum(cell().xValue, stageXAxisMeta().precision)} {stageXAxisMeta().unit} · Y=
                     {fmtNum(cell().yValue, stageYAxisMeta().precision)} {stageYAxisMeta().unit} →{' '}
@@ -662,12 +906,13 @@ export function CarpetSweepWorkspace() {
                       fallback={
                         <>
                           <b style={{ color: 'var(--crimson)' }}>
-                            不可行/失败 ({failedInfo()?.badge ?? cell().status})
+                            {isNonSettledSettling() ? '—' : `不可行/失败 (${failedBadgeLabel()})`}
                           </b>
                           <span
                             class="hm-cell-status-badge"
                             data-cell-status={cell().status}
-                            title={failedInfo()?.detail}
+                            data-cell-outcome={cell().outcome ?? ''}
+                            title={failedDetailText()}
                             style={{
                               color: 'var(--crimson)',
                               background: 'var(--crimson-dim)',
@@ -678,14 +923,25 @@ export function CarpetSweepWorkspace() {
                               'font-weight': 600,
                             }}
                           >
-                            ⚠ {failedInfo()?.badge ?? cell().status}
+                            ⚠ {failedBadgeLabel()}
                           </span>
                         </>
                       }
                     >
-                      <b style={{ color: 'var(--amber)' }}>
-                        {fmtNum(cell().value, activeMetricMeta().precision)} {activeMetricMeta().unit}
+                      <b style={{ color: isNonSettledSettling() ? 'var(--text-muted)' : 'var(--amber)' }}>
+                        {metricDisplay()}
                       </b>
+                      <Show when={outcomeInfo()}>
+                        {(oInfo) => (
+                          <span
+                            class={`hm-cell-outcome-badge tone-${oInfo().tone}`}
+                            data-cell-outcome={oInfo().outcome}
+                            title={oInfo().detail}
+                          >
+                            {oInfo().badge}
+                          </span>
+                        )}
+                      </Show>
                     </Show>
                   </span>
                 );
@@ -693,12 +949,22 @@ export function CarpetSweepWorkspace() {
             </Show>
           </div>
           <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
-            <span>{fmtNum(sw.viewport()?.minVal, activeMetricMeta().precision)}</span>
+            <span>
+              {fmtNum(
+                sw.viewport()?.minVal ?? resolvedOutcomeSummary()?.metricMin,
+                activeMetricMeta().precision,
+              )}
+            </span>
             <div
               class="hm-colorbar"
               style={{ background: buildColormapCssGradient(sw.colormap(), 'to right') }}
             />
-            <span>{fmtNum(sw.viewport()?.maxVal, activeMetricMeta().precision)}</span>
+            <span>
+              {fmtNum(
+                sw.viewport()?.maxVal ?? resolvedOutcomeSummary()?.metricMax,
+                activeMetricMeta().precision,
+              )}
+            </span>
           </div>
         </div>
       </div>

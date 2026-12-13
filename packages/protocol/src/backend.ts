@@ -143,6 +143,18 @@ export interface ResolvedSweepAxis extends SweepAxis {
   values: number[];
 }
 
+export type SweepCellOutcome =
+  | 'settled'
+  | 'stopped_and_settled'
+  | 'unsettled_tail_cap'
+  | 'global_time_cap'
+  | 'departed_cutoff'
+  | 'trim_unreachable'
+  | 'plant_infeasible'
+  | 'numerics_diverged';
+
+export type SweepCellOutcomeCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
+
 export type SweepMetric =
   | 'cplvN'
   | 'minGapMm'
@@ -152,10 +164,12 @@ export type SweepMetric =
   | 'brakeDistM'
   | 'peakDecelG'
   | 'peakLatG'
-  | 'maxLatG'
+  | 'trimLatGAbs'
   | 'yawDelayMs'
   | 'steadyUndersteerDeg'
-  | 'settlingTimeS';
+  | 'settlingTimeS'
+  | 'peakSteerCorrectionDeg'
+  | 'peakLateralDriftM';
 
 export interface SweepRequest {
   runId: string;
@@ -189,6 +203,7 @@ export interface SweepCellEvent {
   cellIndex: number;
   metrics: number[];
   status: 0 | 1 | 2 | 3 | 4 | 5;
+  outcome?: SweepCellOutcomeCode;
 }
 
 export interface SweepEventSink {
@@ -202,6 +217,7 @@ export interface SweepResult {
   axes: [ResolvedSweepAxis, ResolvedSweepAxis];
   metrics: SweepMetricSeries[];
   cellStatus: Uint16Array;
+  cellOutcome: Uint8Array;
   cellTrim: SweepTrimCell[];
   inputHash: Sha256Hex;
   sweepRequestHash: Sha256Hex;

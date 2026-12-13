@@ -427,10 +427,12 @@ mod tests {
     use fs01_physics::config::PhysicsInputV1;
     use fs01_physics::sweep::{
         encode_cell_batch_frame, run_native, NumericSetupPath, SweepAxis, SweepCellEvent,
-        SweepEventSink, SweepMetric, SweepProgressEvent, SWEEP_FINAL_FRAME_VERSION,
-        SWEEP_FRAME_CELL_BATCH, SWEEP_FRAME_FINAL_RESULT,
+        SweepCellOutcome, SweepEventSink, SweepMetric, SweepParquetManifestV1, SweepProgressEvent,
+        SWEEP_FINAL_FRAME_VERSION, SWEEP_FRAME_CELL_BATCH, SWEEP_FRAME_FINAL_RESULT,
+        SWEEP_PARQUET_MANIFEST_KEY,
     };
     use parquet::arrow::arrow_reader::ParquetRecordBatchReaderBuilder;
+    use parquet::file::reader::{FileReader, SerializedFileReader};
 
     fn sample_request() -> SweepRequest {
         let mut base = PhysicsInputV1::f1_2026_default();
@@ -498,6 +500,7 @@ mod tests {
                 cell_index: 2,
                 metrics: vec![12.5, 25.0, f64::NAN, 0.0],
                 status: 0,
+                outcome: SweepCellOutcome::Settled.code(),
             }],
             1,
             4,
@@ -506,6 +509,8 @@ mod tests {
         .expect("cell batch encode");
         assert_eq!(cell_batch[0], SWEEP_FRAME_CELL_BATCH);
         assert_eq!(cell_batch.len(), 16 + 8 + 4 * 8);
+        assert_eq!(cell_batch[16 + 6], SweepCellOutcome::Settled.code());
+        assert_eq!(cell_batch[16 + 7], 0);
         let decoded_nan = f64::from_bits(u64::from_le_bytes(
             cell_batch[16 + 8 + 16..16 + 8 + 24].try_into().unwrap(),
         ));
@@ -516,6 +521,23 @@ mod tests {
         let written = write_sweep_result_to_parquet_path(&res, &parquet_path)
             .expect("write_parquet should succeed");
         assert!(written > 100);
+
+        let kv_file = File::open(&parquet_path).expect("open parquet for metadata");
+        let raw_reader = SerializedFileReader::new(kv_file).expect("valid parquet metadata");
+        let manifest_json = raw_reader
+            .metadata()
+            .file_metadata()
+            .key_value_metadata()
+            .and_then(|kvs| {
+                kvs.iter()
+                    .find(|kv| kv.key == SWEEP_PARQUET_MANIFEST_KEY)
+                    .and_then(|kv| kv.value.as_deref())
+            })
+            .expect("parquet must carry fs01.sweep_manifest.v1 metadata");
+        let manifest: SweepParquetManifestV1 =
+            serde_json::from_str(manifest_json).expect("manifest json parses");
+        assert_eq!(manifest.schema_version, 1);
+        assert_eq!(manifest.sweep_request_hash, res.sweep_request_hash);
 
         let file = File::open(&parquet_path).expect("open parquet");
         let builder = ParquetRecordBatchReaderBuilder::try_new(file).expect("valid parquet");
@@ -534,6 +556,8 @@ mod tests {
                 "achieved_lat_g",
                 "max_lat_g",
                 "limit_axle",
+                "outcome",
+                "outcome_code",
                 "cplvN",
                 "minRideHeightMm",
                 "bottomMs",
@@ -641,6 +665,7 @@ mod tests {
                         cell_index: idx,
                         metrics: vec![idx as f64, (idx * 2) as f64],
                         status: 0,
+                        outcome: SweepCellOutcome::Settled.code(),
                     });
                     sink_ref.on_progress(SweepProgressEvent {
                         run_id: String::from("ordered-sweep"),

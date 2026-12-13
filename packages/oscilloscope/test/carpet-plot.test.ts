@@ -4,8 +4,11 @@ import { CarpetPlotRenderer } from '../src/index';
 import {
   CARPET_METRIC_CATALOG,
   CARPET_METRIC_IDS,
+  CARPET_OUTCOME_LIST,
+  CARPET_OUTCOME_VISUALS,
   buildColormapCssGradient,
   computeContourLevels,
+  describeCarpetCellOutcome,
   extractMarchingSquaresContours,
   sweepStatusCodeToCarpetStatus,
   type CarpetCellHover,
@@ -223,13 +226,17 @@ function createMockCanvas(gl: WebGL2RenderingContext | null): MockCanvasWithEven
 }
 
 describe('CARPET_METRIC_CATALOG & Marching Squares iso-contours', () => {
-  it('exposes all 12 protocol SweepMetric definitions and colormap gradients', () => {
-    expect(CARPET_METRIC_IDS).toHaveLength(12);
+  it('exposes all 14 protocol SweepMetric definitions and colormap gradients', () => {
+    expect(CARPET_METRIC_IDS).toHaveLength(14);
+    expect(CARPET_METRIC_IDS).toContain('trimLatGAbs');
+    expect(CARPET_METRIC_IDS).toContain('peakSteerCorrectionDeg');
+    expect(CARPET_METRIC_IDS).toContain('peakLateralDriftM');
     for (const id of CARPET_METRIC_IDS) {
       const def = CARPET_METRIC_CATALOG[id];
       expect(def.id).toBe(id);
       expect(def.label.length).toBeGreaterThan(0);
       expect(def.extract({ [id]: 42.5 })).toBe(42.5);
+      expect(Number.isNaN(def.extract({ [id]: null }))).toBe(true);
       expect(Number.isNaN(def.extract({}))).toBe(true);
     }
     expect(buildColormapCssGradient('viridis')).toContain('linear-gradient(to top');
@@ -377,6 +384,7 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
         { metric: 'cplvN', values: Float64Array.from({ length: 256 }, (_, i) => 100 + i) },
       ],
       cellStatus: new Uint16Array(256),
+      cellOutcome: new Uint8Array(256),
       cellTrim: [],
       inputHash: '0'.repeat(64),
       sweepRequestHash: '0'.repeat(64),
@@ -619,6 +627,7 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
         { metric: 'brakeDistM', values: new Float64Array([50, 52, Number.NaN, Number.NaN]) },
       ],
       cellStatus: new Uint16Array([0, 0, 3, 1]),
+      cellOutcome: new Uint8Array([0, 0, 255, 5]),
       cellTrim: [],
       inputHash: '0'.repeat(64),
       sweepRequestHash: '0'.repeat(64),
@@ -677,5 +686,222 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(bufferDataCalls).toBeGreaterThan(bufferDataBefore);
 
     renderer.dispose();
+  });
+
+  it('excludes departed_cutoff and unsettled outcomes from settlingTimeS ranking/mean/range and renders distinct visual metadata', () => {
+    expect(CARPET_OUTCOME_LIST).toHaveLength(8);
+    expect(CARPET_OUTCOME_VISUALS.departed_cutoff.label).toBe('失控终止');
+    expect(CARPET_OUTCOME_VISUALS.unsettled_tail_cap.label).toBe('未收敛截断');
+    expect(CARPET_OUTCOME_VISUALS.global_time_cap.label).toBe('未收敛截断');
+    expect(CARPET_OUTCOME_VISUALS.trim_unreachable.label).toBe('配平超限');
+    expect(CARPET_OUTCOME_VISUALS.plant_infeasible.label).toBe('构型不可行');
+    expect(CARPET_OUTCOME_VISUALS.numerics_diverged.label).toBe('数值发散');
+    expect(describeCarpetCellOutcome(4)?.outcome).toBe('departed_cutoff');
+    expect(describeCarpetCellOutcome(255)).toBeNull();
+
+    const maskUploads: Uint8Array[] = [];
+    const mock = createMockCarpetGL(false);
+    const origTexImage2D = mock.gl.texImage2D.bind(mock.gl);
+    (mock.gl as unknown as Record<string, unknown>).texImage2D = (...args: unknown[]) => {
+      const data = args[8];
+      if (data instanceof Uint8Array) maskUploads.push(new Uint8Array(data));
+      return (origTexImage2D as (...a: unknown[]) => void)(...args);
+    };
+    const origTexSubImage2D = mock.gl.texSubImage2D.bind(mock.gl);
+    (mock.gl as unknown as Record<string, unknown>).texSubImage2D = (...args: unknown[]) => {
+      const data = args[8];
+      if (data instanceof Uint8Array) maskUploads.push(new Uint8Array(data));
+      return (origTexSubImage2D as (...a: unknown[]) => void)(...args);
+    };
+
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new CarpetPlotRenderer(canvas);
+    renderer.resize(520, 360, 1);
+
+    const sweepResult: SweepResult = {
+      runId: 'run-lossless-outcomes',
+      status: 'completed',
+      axes: [
+        { path: 'setup.torsionRateF', start: 1000, end: 1300, count: 4, values: [1000, 1100, 1200, 1300] },
+        { path: 'setup.torsionRateR', start: 1200, end: 1400, count: 2, values: [1200, 1400] },
+      ],
+      metrics: [
+        {
+          metric: 'settlingTimeS',
+          values: new Float64Array([
+            1.40,
+            0.90,
+            Number.NaN,
+            Number.NaN,
+            Number.NaN,
+            Number.NaN,
+            Number.NaN,
+            Number.NaN,
+          ]),
+        },
+        {
+          metric: 'peakSteerCorrectionDeg',
+          values: new Float64Array([
+            3.2,
+            2.1,
+            11.5,
+            14.2,
+            28.0,
+            Number.NaN,
+            Number.NaN,
+            Number.NaN,
+          ]),
+        },
+        {
+          metric: 'peakLateralDriftM',
+          values: new Float64Array([
+            0.18,
+            0.12,
+            0.95,
+            1.45,
+            4.80,
+            Number.NaN,
+            Number.NaN,
+            Number.NaN,
+          ]),
+        },
+        {
+          metric: 'trimLatGAbs',
+          values: new Float64Array([
+            1.50,
+            1.50,
+            1.50,
+            1.50,
+            1.50,
+            Number.NaN,
+            Number.NaN,
+            Number.NaN,
+          ]),
+        },
+      ],
+      cellStatus: new Uint16Array([0, 0, 0, 0, 0, 1, 4, 2]),
+      cellOutcome: new Uint8Array([0, 1, 2, 3, 4, 5, 6, 7]),
+      cellTrim: [],
+      inputHash: 'a'.repeat(64),
+      sweepRequestHash: 'b'.repeat(64),
+      stepHz: 500,
+      seed: 1,
+      completedCount: 8,
+      error: null,
+    };
+
+    renderer.applySweepResult(sweepResult, 'settlingTimeS');
+    renderer.render();
+
+    const vp = renderer.getViewportSnapshot();
+    expect(vp.completedCount).toBe(8);
+    expect(vp.validCount).toBe(2);
+    expect(vp.failedCount).toBe(6);
+    expect(vp.convergedCount).toBe(2);
+    expect(vp.unsettledCount).toBe(2);
+    expect(vp.departedCount).toBe(1);
+    expect(vp.trimUnreachableCount).toBe(1);
+    expect(vp.plantInfeasibleCount).toBe(1);
+    expect(vp.numericsDivergedCount).toBe(1);
+    expect(vp.departedRate).toBeCloseTo(1 / 8, 9);
+    expect(vp.unsettledRate).toBeCloseTo(2 / 8, 9);
+    expect(vp.valueMin).toBeCloseTo(0.90, 9);
+    expect(vp.valueMax).toBeCloseTo(1.40, 9);
+    expect(vp.metricMean).toBeCloseTo((1.40 + 0.90) / 2, 9);
+    expect(vp.bestCell).toEqual({
+      ix: 0,
+      iy: 1,
+      cellIndex: 1,
+      xValue: 1000,
+      yValue: 1400,
+      value: 0.90,
+      outcome: 'stopped_and_settled',
+    });
+
+    expect([...renderer.getOutcomeCodes()]).toEqual([0, 1, 2, 3, 4, 5, 6, 7]);
+
+    const departedCell = renderer.getCellInfo(2, 0)!;
+    expect(departedCell.status).toBe('ok');
+    expect(departedCell.outcome).toBe('departed_cutoff');
+    expect(departedCell.outcomeCode).toBe(4);
+    expect(departedCell.outcomeVisual?.label).toBe('失控终止');
+    expect(Number.isNaN(departedCell.metricValue)).toBe(true);
+    expect(departedCell.metrics.settlingTimeS).toBeUndefined();
+    expect(departedCell.metrics.peakSteerCorrectionDeg).toBeCloseTo(28.0, 6);
+    expect(departedCell.metrics.peakLateralDriftM).toBeCloseTo(4.80, 6);
+
+    const unsettledCell = renderer.getCellInfo(1, 0)!;
+    expect(unsettledCell.outcome).toBe('unsettled_tail_cap');
+    expect(unsettledCell.outcomeVisual?.label).toBe('未收敛截断');
+    expect(Number.isNaN(unsettledCell.metricValue)).toBe(true);
+
+    const maskData = maskUploads[maskUploads.length - 1]!;
+    const maskRg = (ix: number, iy: number): [number, number] => {
+      const off = (iy * 4 + ix) * 4;
+      return [maskData[off]!, maskData[off + 1]!];
+    };
+    expect(maskRg(0, 0)).toEqual([255, 0]);
+    expect(maskRg(0, 1)).toEqual([255, 0]);
+    expect(maskRg(1, 0)).toEqual([85, 64]);
+    expect(maskRg(1, 1)).toEqual([85, 64]);
+    expect(maskRg(2, 0)).toEqual([85, 32]);
+    expect(maskRg(2, 1)).toEqual([170, 96]);
+    expect(maskRg(3, 0)).toEqual([170, 128]);
+    expect(maskRg(3, 1)).toEqual([170, 160]);
+
+    renderer.setCell(2, 0, { settlingTimeS: 0.25, peakSteerCorrectionDeg: 30 }, 'ok', 'departed_cutoff');
+    const afterInjection = renderer.getViewportSnapshot();
+    expect(afterInjection.validCount).toBe(2);
+    expect(afterInjection.bestCell?.cellIndex).toBe(1);
+    expect(afterInjection.metricMean).toBeCloseTo(1.15, 9);
+    expect(Number.isNaN(renderer.getCellInfo(2, 0)!.metricValue)).toBe(true);
+
+    renderer.setMetric('peakSteerCorrectionDeg');
+    renderer.render();
+    const steerVp = renderer.getViewportSnapshot();
+    expect(steerVp.validCount).toBe(5);
+    expect(steerVp.bestCell?.value).toBeCloseTo(2.1, 6);
+
+    renderer.dispose();
+
+    const fillStyles: string[] = [];
+    const strokeStyles: string[] = [];
+    const mockCtx2d = {
+      save: () => {},
+      restore: () => {},
+      setTransform: () => {},
+      fillRect: () => {},
+      strokeRect: () => {},
+      beginPath: () => {},
+      moveTo: () => {},
+      lineTo: () => {},
+      stroke: () => {},
+      set fillStyle(val: string) {
+        fillStyles.push(val);
+      },
+      set strokeStyle(val: string) {
+        strokeStyles.push(val);
+      },
+      lineWidth: 1,
+    };
+    const canvas2d = {
+      width: 520,
+      height: 360,
+      getContext: (type: string) => (type === '2d' ? mockCtx2d : null),
+      getBoundingClientRect: () => ({ left: 0, top: 0, width: 520, height: 360 }),
+      addEventListener: () => {},
+      removeEventListener: () => {},
+    } as unknown as HTMLCanvasElement;
+    const fallbackRenderer = new CarpetPlotRenderer(canvas2d);
+    fallbackRenderer.applySweepResult(sweepResult, 'settlingTimeS');
+    fallbackRenderer.render();
+    expect(fillStyles).toContain(CARPET_OUTCOME_VISUALS.departed_cutoff.fillHex);
+    expect(fillStyles).toContain(CARPET_OUTCOME_VISUALS.unsettled_tail_cap.fillHex);
+    expect(fillStyles).toContain(CARPET_OUTCOME_VISUALS.trim_unreachable.fillHex);
+    expect(fillStyles).toContain(CARPET_OUTCOME_VISUALS.plant_infeasible.fillHex);
+    expect(fillStyles).toContain(CARPET_OUTCOME_VISUALS.numerics_diverged.fillHex);
+    expect(strokeStyles).toContain(CARPET_OUTCOME_VISUALS.departed_cutoff.hatchHex);
+    expect(strokeStyles).toContain(CARPET_OUTCOME_VISUALS.unsettled_tail_cap.hatchHex);
+    fallbackRenderer.dispose();
   });
 });

@@ -631,6 +631,7 @@ describe('Stage 2C Base 2 branded timebases & oscilloscope remediation', () => {
       ],
       metrics: [{ metric: 'cplvN', values: vals }],
       cellStatus: status,
+      cellOutcome: new Uint8Array(rawNx * rawNy),
       cellTrim: [],
       inputHash: '0'.repeat(64),
       sweepRequestHash: '0'.repeat(64),

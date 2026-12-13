@@ -10,6 +10,8 @@ use alloc::{boxed::Box, string::String, sync::Arc, vec, vec::Vec};
 use core::sync::atomic::{AtomicBool, Ordering};
 use fs01_math::scalar;
 
+#[cfg(feature = "std")]
+use crate::{config::DriverSpecV1, PROTOCOL_VERSION};
 use crate::{
     config::{
         PhysicsInputV1, SetupV1, AERO_BALANCE_PCT_CLAMP, DESIGN_RIDE_HEIGHT_F,
@@ -19,15 +21,16 @@ use crate::{
     dynamics::{Evaluation, Sim, SweepStepScratch},
     episode::{
         has_active_excitation, EndogenousDetector, EpisodeTerminationKind,
-        EPISODE_BUNDLE_MAX_SAMPLES, MAX_DECAY_TAIL_S,
+        EPISODE_BUNDLE_MAX_SAMPLES,
     },
     feasibility::{
         evaluate_base_geometry_cache, evaluate_feasibility_only,
-        evaluate_non_geometry_feasibility, BaseGeometryCache,
+        evaluate_non_geometry_feasibility, evaluate_plant_feasibility_only, BaseGeometryCache,
     },
     replay::{cbor_len, cbor_text, domain_hash, hash_hex, physics_input_hash_hex},
     static_solver::build_base_suspension,
     suspension::SuspensionGeometry,
+    telemetry::DriverTelemetrySample,
     trim::{compute_trim, TrimInput, TrimResult},
     Axle, Scalar,
 };
@@ -42,8 +45,10 @@ pub const SWEEP_MIN_AXIS_COUNT: usize = 2;
 pub const SWEEP_MAX_AXIS_COUNT: usize = 64;
 pub const SWEEP_FRAME_CELL_BATCH: u8 = 0x01;
 pub const SWEEP_FRAME_FINAL_RESULT: u8 = 0x02;
-pub const SWEEP_FINAL_FRAME_VERSION: u16 = 2;
+pub const SWEEP_FINAL_FRAME_VERSION: u16 = 3;
 pub const SWEEP_CELL_BATCH_FLUSH_SIZE: usize = 16;
+pub const SWEEP_CELL_OUTCOME_PENDING: u8 = 0xFF;
+pub const SWEEP_PARQUET_MANIFEST_KEY: &str = "fs01.sweep_manifest.v1";
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
@@ -280,18 +285,22 @@ pub enum SweepMetric {
     PeakDecelG,
     #[cfg_attr(feature = "std", serde(rename = "peakLatG"))]
     PeakLatG,
-    #[cfg_attr(feature = "std", serde(rename = "maxLatG"))]
-    MaxLatG,
+    #[cfg_attr(feature = "std", serde(rename = "trimLatGAbs"))]
+    TrimLatGAbs,
     #[cfg_attr(feature = "std", serde(rename = "yawDelayMs"))]
     YawDelayMs,
     #[cfg_attr(feature = "std", serde(rename = "steadyUndersteerDeg"))]
     SteadyUndersteerDeg,
     #[cfg_attr(feature = "std", serde(rename = "settlingTimeS"))]
     SettlingTimeS,
+    #[cfg_attr(feature = "std", serde(rename = "peakSteerCorrectionDeg"))]
+    PeakSteerCorrectionDeg,
+    #[cfg_attr(feature = "std", serde(rename = "peakLateralDriftM"))]
+    PeakLateralDriftM,
 }
 
 impl SweepMetric {
-    pub const ALL: [Self; 12] = [
+    pub const ALL: [Self; 14] = [
         Self::CplvN,
         Self::MinGapMm,
         Self::MinRideHeightMm,
@@ -300,10 +309,12 @@ impl SweepMetric {
         Self::BrakeDistM,
         Self::PeakDecelG,
         Self::PeakLatG,
-        Self::MaxLatG,
+        Self::TrimLatGAbs,
         Self::YawDelayMs,
         Self::SteadyUndersteerDeg,
         Self::SettlingTimeS,
+        Self::PeakSteerCorrectionDeg,
+        Self::PeakLateralDriftM,
     ];
 
     #[must_use]
@@ -317,10 +328,12 @@ impl SweepMetric {
             Self::BrakeDistM => "brakeDistM",
             Self::PeakDecelG => "peakDecelG",
             Self::PeakLatG => "peakLatG",
-            Self::MaxLatG => "maxLatG",
+            Self::TrimLatGAbs => "trimLatGAbs",
             Self::YawDelayMs => "yawDelayMs",
             Self::SteadyUndersteerDeg => "steadyUndersteerDeg",
             Self::SettlingTimeS => "settlingTimeS",
+            Self::PeakSteerCorrectionDeg => "peakSteerCorrectionDeg",
+            Self::PeakLateralDriftM => "peakLateralDriftM",
         }
     }
 
@@ -336,10 +349,12 @@ impl SweepMetric {
             "brakeDistM" => Some(Self::BrakeDistM),
             "peakDecelG" => Some(Self::PeakDecelG),
             "peakLatG" => Some(Self::PeakLatG),
-            "maxLatG" => Some(Self::MaxLatG),
+            "trimLatGAbs" => Some(Self::TrimLatGAbs),
             "yawDelayMs" => Some(Self::YawDelayMs),
             "steadyUndersteerDeg" => Some(Self::SteadyUndersteerDeg),
             "settlingTimeS" => Some(Self::SettlingTimeS),
+            "peakSteerCorrectionDeg" => Some(Self::PeakSteerCorrectionDeg),
+            "peakLateralDriftM" => Some(Self::PeakLateralDriftM),
             _ => None,
         }
     }
@@ -415,6 +430,96 @@ pub enum CellStatus {
     Internal = 5,
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[repr(u8)]
+#[cfg_attr(feature = "std", derive(serde::Serialize, serde::Deserialize))]
+pub enum SweepCellOutcome {
+    #[cfg_attr(feature = "std", serde(rename = "settled"))]
+    Settled = 0,
+    #[cfg_attr(feature = "std", serde(rename = "stopped_and_settled"))]
+    StoppedAndSettled = 1,
+    #[cfg_attr(feature = "std", serde(rename = "unsettled_tail_cap"))]
+    UnsettledTailCap = 2,
+    #[cfg_attr(feature = "std", serde(rename = "global_time_cap"))]
+    GlobalTimeCap = 3,
+    #[cfg_attr(feature = "std", serde(rename = "departed_cutoff"))]
+    DepartedCutoff = 4,
+    #[cfg_attr(feature = "std", serde(rename = "trim_unreachable"))]
+    TrimUnreachable = 5,
+    #[cfg_attr(feature = "std", serde(rename = "plant_infeasible"))]
+    PlantInfeasible = 6,
+    #[cfg_attr(feature = "std", serde(rename = "numerics_diverged"))]
+    NumericsDiverged = 7,
+}
+
+impl SweepCellOutcome {
+    pub const ALL: [Self; 8] = [
+        Self::Settled,
+        Self::StoppedAndSettled,
+        Self::UnsettledTailCap,
+        Self::GlobalTimeCap,
+        Self::DepartedCutoff,
+        Self::TrimUnreachable,
+        Self::PlantInfeasible,
+        Self::NumericsDiverged,
+    ];
+
+    #[must_use]
+    pub const fn code(self) -> u8 {
+        self as u8
+    }
+
+    #[must_use]
+    pub const fn from_code(code: u8) -> Option<Self> {
+        match code {
+            0 => Some(Self::Settled),
+            1 => Some(Self::StoppedAndSettled),
+            2 => Some(Self::UnsettledTailCap),
+            3 => Some(Self::GlobalTimeCap),
+            4 => Some(Self::DepartedCutoff),
+            5 => Some(Self::TrimUnreachable),
+            6 => Some(Self::PlantInfeasible),
+            7 => Some(Self::NumericsDiverged),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Settled => "settled",
+            Self::StoppedAndSettled => "stopped_and_settled",
+            Self::UnsettledTailCap => "unsettled_tail_cap",
+            Self::GlobalTimeCap => "global_time_cap",
+            Self::DepartedCutoff => "departed_cutoff",
+            Self::TrimUnreachable => "trim_unreachable",
+            Self::PlantInfeasible => "plant_infeasible",
+            Self::NumericsDiverged => "numerics_diverged",
+        }
+    }
+
+    #[allow(clippy::should_implement_trait)]
+    #[must_use]
+    pub fn from_str(value: &str) -> Option<Self> {
+        match value {
+            "settled" => Some(Self::Settled),
+            "stopped_and_settled" => Some(Self::StoppedAndSettled),
+            "unsettled_tail_cap" => Some(Self::UnsettledTailCap),
+            "global_time_cap" => Some(Self::GlobalTimeCap),
+            "departed_cutoff" => Some(Self::DepartedCutoff),
+            "trim_unreachable" => Some(Self::TrimUnreachable),
+            "plant_infeasible" => Some(Self::PlantInfeasible),
+            "numerics_diverged" => Some(Self::NumericsDiverged),
+            _ => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn has_finite_settling_time(self) -> bool {
+        matches!(self, Self::Settled | Self::StoppedAndSettled)
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct SweepCell {
     pub index: usize,
@@ -423,6 +528,7 @@ pub struct SweepCell {
     pub axis_values: [Scalar; 2],
     pub metrics: Vec<Scalar>,
     pub status: CellStatus,
+    pub outcome: SweepCellOutcome,
     pub trim: SweepTrimCell,
 }
 
@@ -518,6 +624,7 @@ pub struct SweepResult {
     pub axes: [ResolvedSweepAxis; 2],
     pub metrics: Vec<SweepMetricSeries>,
     pub cell_status: Vec<u16>,
+    pub cell_outcome: Vec<u8>,
     pub cell_trim: Vec<SweepTrimCell>,
     pub input_hash: String,
     pub sweep_request_hash: String,
@@ -525,6 +632,8 @@ pub struct SweepResult {
     pub seed: u64,
     pub completed_count: usize,
     pub error: Option<ProtocolError>,
+    #[cfg_attr(feature = "std", serde(default))]
+    pub base_input: PhysicsInputV1,
 }
 
 #[derive(Clone, Debug)]
@@ -617,6 +726,7 @@ pub struct SweepCellEvent {
     pub cell_index: usize,
     pub metrics: Vec<Scalar>,
     pub status: u16,
+    pub outcome: u8,
 }
 
 pub trait SweepEventSink: Sync {
@@ -819,6 +929,7 @@ fn pending_cell(request: &SweepRequest, grid: &SweepGrid, index: usize) -> Sweep
         axis_values: [grid.axes[0].values[ix], grid.axes[1].values[iy]],
         metrics: vec![Scalar::NAN; request.metrics.len()],
         status: CellStatus::Cancelled,
+        outcome: SweepCellOutcome::PlantInfeasible,
         trim: SweepTrimCell::pending(),
     }
 }
@@ -899,23 +1010,38 @@ pub fn execute_cell_into_slice(
     index: usize,
     scratch: &mut SweepStepScratch,
     metrics_out: &mut [Scalar],
-) -> (CellStatus, SweepTrimCell) {
+) -> (CellStatus, SweepCellOutcome, SweepTrimCell) {
     let cell_input = match input_for_cell(request, grid, index) {
         Ok(input) => input,
         Err(_) => {
             metrics_out.fill(Scalar::NAN);
-            return (CellStatus::Invalid, SweepTrimCell::pending());
+            return (
+                CellStatus::Invalid,
+                SweepCellOutcome::PlantInfeasible,
+                SweepTrimCell::pending(),
+            );
         }
     };
     if !setup_parameters_positive(&cell_input.setup) {
         metrics_out.fill(Scalar::NAN);
-        return (CellStatus::Trim, SweepTrimCell::pending());
+        return (
+            CellStatus::Trim,
+            SweepCellOutcome::PlantInfeasible,
+            SweepTrimCell::pending(),
+        );
     }
     if grid.rebuilds_geometry {
-        let (feasible, _) = evaluate_feasibility_only(&cell_input);
+        let (feasible, violations) = evaluate_feasibility_only(&cell_input);
         if !feasible {
             metrics_out.fill(Scalar::NAN);
-            return (CellStatus::Trim, SweepTrimCell::pending());
+            let outcome = if !violations.is_empty()
+                && violations.iter().all(|v| v.id.starts_with("trim."))
+            {
+                SweepCellOutcome::TrimUnreachable
+            } else {
+                SweepCellOutcome::PlantInfeasible
+            };
+            return (CellStatus::Trim, outcome, SweepTrimCell::pending());
         }
     }
 
@@ -932,8 +1058,23 @@ pub fn execute_cell_into_slice(
         max_lat_g: trim.max_lat_g,
         limit_axle: trim.limit_axle.map(LimitAxle::from),
     };
+    if !sim.reference.assembly_ok {
+        metrics_out.fill(Scalar::NAN);
+        return (
+            CellStatus::Trim,
+            SweepCellOutcome::PlantInfeasible,
+            trim_cell,
+        );
+    }
+    if !sim_is_finite(&sim) {
+        metrics_out.fill(Scalar::NAN);
+        return (
+            CellStatus::Numerics,
+            SweepCellOutcome::NumericsDiverged,
+            trim_cell,
+        );
+    }
     if !trim.feasible
-        || !sim_is_finite(&sim)
         || (!grid.rebuilds_geometry
             && !evaluate_non_geometry_feasibility(
                 &sim.reference.input,
@@ -943,7 +1084,12 @@ pub fn execute_cell_into_slice(
             ))
     {
         metrics_out.fill(Scalar::NAN);
-        return (CellStatus::Trim, trim_cell);
+        let outcome = if !evaluate_plant_feasibility_only(&sim.reference.input).0 {
+            SweepCellOutcome::PlantInfeasible
+        } else {
+            SweepCellOutcome::TrimUnreachable
+        };
+        return (CellStatus::Trim, outcome, trim_cell);
     }
 
     let mut statistics = CellStatistics::new(if grid.has_active_excitation { 256 } else { 1 });
@@ -968,19 +1114,29 @@ pub fn execute_cell_into_slice(
             .any(|c| c.force <= 1.0 || c.remaining_gap_mm <= 0.0);
     if static_bad {
         metrics_out.fill(Scalar::NAN);
-        return (CellStatus::Trim, trim_cell);
-    }
-
-    if !statistics.push(&sim, &scratch.boundary_eval) {
-        metrics_out.fill(Scalar::NAN);
-        return (CellStatus::Numerics, trim_cell);
+        let outcome = if !evaluate_plant_feasibility_only(&sim.reference.input).0 {
+            SweepCellOutcome::PlantInfeasible
+        } else {
+            SweepCellOutcome::TrimUnreachable
+        };
+        return (CellStatus::Trim, outcome, trim_cell);
     }
 
     let mut driver = DriverRegulator::from_sim(
         &sim,
         sim.reference.input.driver.to_regulator_mode(),
     );
+    if !statistics.push(&sim, &scratch.boundary_eval, driver.telemetry_sample()) {
+        metrics_out.fill(Scalar::NAN);
+        return (
+            CellStatus::Numerics,
+            SweepCellOutcome::NumericsDiverged,
+            trim_cell,
+        );
+    }
+
     let mut last_captured_actuator = sim.u0;
+    let mut outcome = SweepCellOutcome::Settled;
     let mut settling_metric = 0.0;
     if grid.has_active_excitation {
         let t_exc_s = sim
@@ -1011,16 +1167,27 @@ pub fn execute_cell_into_slice(
             for sample_idx in 1..EPISODE_BUNDLE_MAX_SAMPLES {
                 for _ in 0..grid.sample_stride {
                     let _ = driver.step_fast(&mut sim, grid.dt, scratch, last_captured_actuator);
+                    if driver.is_open_loop() {
+                        driver.observe_post_step(&sim, grid.dt);
+                    }
                     if !sim_is_finite(&sim) {
                         metrics_out.fill(Scalar::NAN);
-                        return (CellStatus::Numerics, trim_cell);
+                        return (
+                            CellStatus::Numerics,
+                            SweepCellOutcome::NumericsDiverged,
+                            trim_cell,
+                        );
                     }
                 }
                 sim.capture_fast_boundary_into(grid.dt, scratch);
                 last_captured_actuator = driver.last_actuator();
-                if !statistics.push(&sim, &scratch.boundary_eval) {
+                if !statistics.push(&sim, &scratch.boundary_eval, driver.telemetry_sample()) {
                     metrics_out.fill(Scalar::NAN);
-                    return (CellStatus::Numerics, trim_cell);
+                    return (
+                        CellStatus::Numerics,
+                        SweepCellOutcome::NumericsDiverged,
+                        trim_cell,
+                    );
                 }
                 scratch.has_cached = true;
                 if let Some((term, settle)) = detector.check_sample(
@@ -1038,31 +1205,58 @@ pub fn execute_cell_into_slice(
             }
         }
 
-        settling_metric = match termination {
-            EpisodeTerminationKind::Settled | EpisodeTerminationKind::StoppedAndSettled => {
-                settling_opt.unwrap_or(0.0)
+        let mapped = match termination {
+            EpisodeTerminationKind::Settled => {
+                (SweepCellOutcome::Settled, settling_opt.unwrap_or(0.0))
             }
-            EpisodeTerminationKind::SteadyPoint => 0.0,
-            EpisodeTerminationKind::UnsettledTailCap
-            | EpisodeTerminationKind::GlobalTimeCap
-            | EpisodeTerminationKind::DepartedCutoff => {
-                scalar::js_max(MAX_DECAY_TAIL_S, sim.time - t_exc_s)
+            EpisodeTerminationKind::StoppedAndSettled => {
+                (SweepCellOutcome::StoppedAndSettled, settling_opt.unwrap_or(0.0))
+            }
+            EpisodeTerminationKind::SteadyPoint => (SweepCellOutcome::Settled, 0.0),
+            EpisodeTerminationKind::UnsettledTailCap => {
+                (SweepCellOutcome::UnsettledTailCap, Scalar::NAN)
+            }
+            EpisodeTerminationKind::GlobalTimeCap => {
+                (SweepCellOutcome::GlobalTimeCap, Scalar::NAN)
+            }
+            EpisodeTerminationKind::DepartedCutoff => {
+                (SweepCellOutcome::DepartedCutoff, Scalar::NAN)
             }
             EpisodeTerminationKind::Diverged => {
                 metrics_out.fill(Scalar::NAN);
-                return (CellStatus::Numerics, trim_cell);
+                return (
+                    CellStatus::Numerics,
+                    SweepCellOutcome::NumericsDiverged,
+                    trim_cell,
+                );
             }
         };
+        outcome = mapped.0;
+        settling_metric = mapped.1;
     }
 
     for (slot, metric) in metrics_out.iter_mut().zip(&request.metrics) {
         *slot = statistics.metric(*metric, &trim, settling_metric);
     }
-    if metrics_out.iter().all(|value| value.is_finite()) {
-        (CellStatus::Ok, trim_cell)
+    let all_valid = metrics_out
+        .iter()
+        .zip(&request.metrics)
+        .all(|(value, metric)| {
+            if *metric == SweepMetric::SettlingTimeS && !outcome.has_finite_settling_time() {
+                true
+            } else {
+                value.is_finite()
+            }
+        });
+    if all_valid {
+        (CellStatus::Ok, outcome, trim_cell)
     } else {
         metrics_out.fill(Scalar::NAN);
-        (CellStatus::Numerics, trim_cell)
+        (
+            CellStatus::Numerics,
+            SweepCellOutcome::NumericsDiverged,
+            trim_cell,
+        )
     }
 }
 
@@ -1075,8 +1269,10 @@ pub fn execute_cell_with_scratch(
     scratch: &mut SweepStepScratch,
 ) -> SweepCell {
     let mut cell = pending_cell(request, grid, index);
-    let (status, trim) = execute_cell_into_slice(request, grid, index, scratch, &mut cell.metrics);
+    let (status, outcome, trim) =
+        execute_cell_into_slice(request, grid, index, scratch, &mut cell.metrics);
     cell.status = status;
+    cell.outcome = outcome;
     cell.trim = trim;
     cell
 }
@@ -1103,6 +1299,8 @@ struct CellStatistics {
     understeer_sum: Scalar,
     understeer_count: usize,
     previous_position: Option<[Scalar; 2]>,
+    peak_steer_correction_deg: Scalar,
+    peak_lateral_drift_m: Scalar,
 }
 
 impl CellStatistics {
@@ -1122,10 +1320,12 @@ impl CellStatistics {
             understeer_sum: 0.0,
             understeer_count: 0,
             previous_position: None,
+            peak_steer_correction_deg: 0.0,
+            peak_lateral_drift_m: 0.0,
         }
     }
 
-    fn push(&mut self, sim: &Sim, evaluation: &Evaluation) -> bool {
+    fn push(&mut self, sim: &Sim, evaluation: &Evaluation, driver: DriverTelemetrySample) -> bool {
         let corners = &evaluation.corners;
         let loads = [
             corners[0].force,
@@ -1172,6 +1372,8 @@ impl CellStatistics {
                 position[1],
                 sim.time,
                 sim.steer_applied,
+                driver.steer_correction_deg,
+                driver.passive_lateral_drift_m,
             ])
         {
             return false;
@@ -1239,6 +1441,14 @@ impl CellStatistics {
             self.understeer_sum += understeer;
             self.understeer_count += 1;
         }
+        self.peak_steer_correction_deg = scalar::js_max(
+            self.peak_steer_correction_deg,
+            driver.steer_correction_deg.abs(),
+        );
+        self.peak_lateral_drift_m = scalar::js_max(
+            self.peak_lateral_drift_m,
+            driver.passive_lateral_drift_m.abs(),
+        );
         self.previous_position = Some(position);
         true
     }
@@ -1275,7 +1485,7 @@ impl CellStatistics {
             SweepMetric::BrakeDistM => self.brake_dist_m,
             SweepMetric::PeakDecelG => self.peak_decel_g,
             SweepMetric::PeakLatG => self.peak_lat_g,
-            SweepMetric::MaxLatG => trim.max_lat_g,
+            SweepMetric::TrimLatGAbs => trim.achieved_lat_g.abs(),
             SweepMetric::YawDelayMs => {
                 let Some(start) = self.steer_start else {
                     return 0.0;
@@ -1299,7 +1509,16 @@ impl CellStatistics {
                 }
             }
             SweepMetric::SettlingTimeS => settling_time_s,
+            SweepMetric::PeakSteerCorrectionDeg => self.peak_steer_correction_deg,
+            SweepMetric::PeakLateralDriftM => self.peak_lateral_drift_m,
         }
+    }
+}
+
+fn normalized_base_input(input: &PhysicsInputV1) -> PhysicsInputV1 {
+    PhysicsInputV1 {
+        boundary: input.boundary.normalized(),
+        ..input.clone()
     }
 }
 
@@ -1318,6 +1537,7 @@ fn empty_result(request: &SweepRequest, grid: &SweepGrid) -> SweepResult {
             })
             .collect(),
         cell_status: vec![CellStatus::Cancelled as u16; cells],
+        cell_outcome: vec![SWEEP_CELL_OUTCOME_PENDING; cells],
         cell_trim: vec![SweepTrimCell::pending(); cells],
         input_hash: grid.input_hash.clone(),
         sweep_request_hash: grid.sweep_request_hash.clone(),
@@ -1325,6 +1545,7 @@ fn empty_result(request: &SweepRequest, grid: &SweepGrid) -> SweepResult {
         seed: request.seed,
         completed_count: 0,
         error: None,
+        base_input: normalized_base_input(&request.base),
     }
 }
 
@@ -1333,6 +1554,7 @@ fn commit_cell(result: &mut SweepResult, cell: &SweepCell) {
         return;
     }
     result.cell_status[cell.index] = cell.status as u16;
+    result.cell_outcome[cell.index] = cell.outcome.code();
     result.cell_trim[cell.index] = cell.trim;
     for (series, value) in result.metrics.iter_mut().zip(&cell.metrics) {
         series.values[cell.index] = *value;
@@ -1352,6 +1574,7 @@ fn publish_cell(
         cell_index: cell.index,
         metrics: cell.metrics.clone(),
         status: cell.status as u16,
+        outcome: cell.outcome.code(),
     });
     sink.on_progress(SweepProgressEvent {
         run_id: request.run_id.clone(),
@@ -1642,6 +1865,7 @@ pub fn build_empty_sweep_result(
             })
             .collect(),
         cell_status: vec![cell_status_code; total_cells],
+        cell_outcome: vec![SWEEP_CELL_OUTCOME_PENDING; total_cells],
         cell_trim: vec![SweepTrimCell::pending(); total_cells],
         input_hash: grid.input_hash,
         sweep_request_hash: grid.sweep_request_hash,
@@ -1649,6 +1873,7 @@ pub fn build_empty_sweep_result(
         seed: request.seed,
         completed_count: 0,
         error,
+        base_input: normalized_base_input(&request.base),
     }
 }
 
@@ -1719,9 +1944,15 @@ pub fn encode_cell_batch_frame(
     for cell in cells {
         let cell_idx = u32::try_from(cell.cell_index)
             .map_err(|_| ProtocolError::internal("sweep cell_index exceeds u32::MAX"))?;
+        if SweepCellOutcome::from_code(cell.outcome).is_none() {
+            return Err(ProtocolError::internal(
+                "sweep cell batch outcome code out of range",
+            ));
+        }
         out.extend_from_slice(&cell_idx.to_le_bytes());
         out.extend_from_slice(&cell.status.to_le_bytes());
-        out.extend_from_slice(&0_u16.to_le_bytes());
+        out.push(cell.outcome);
+        out.push(0);
         for i in 0..metric_count {
             let v = cell.metrics.get(i).copied().unwrap_or(f64::NAN);
             out.extend_from_slice(&v.to_bits().to_le_bytes());
@@ -1737,6 +1968,14 @@ pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, SweepE
     let total = nx
         .checked_mul(ny)
         .ok_or_else(|| ProtocolError::internal("sweep grid dimensions overflow"))?;
+    if result.cell_status.len() != total
+        || result.cell_outcome.len() != total
+        || result.cell_trim.len() != total
+    {
+        return Err(ProtocolError::internal(
+            "sweep result cell arrays do not match grid dimensions",
+        ));
+    }
     let metric_count = result.metrics.len();
     let nx_u32 =
         u32::try_from(nx).map_err(|_| ProtocolError::internal("sweep nx exceeds u32::MAX"))?;
@@ -1784,7 +2023,7 @@ pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, SweepE
         + meta_json.len()
         + 8
         + (nx + ny) * 8
-        + total * 2
+        + total * 3
         + 8
         + total * 16
         + total
@@ -1815,6 +2054,7 @@ pub fn encode_final_result_frame(result: &SweepResult) -> Result<Vec<u8>, SweepE
     for &st in &result.cell_status {
         out.extend_from_slice(&st.to_le_bytes());
     }
+    out.extend_from_slice(&result.cell_outcome);
     pad_sweep_frame_to_8(&mut out);
 
     for trim in &result.cell_trim {
@@ -2046,6 +2286,12 @@ pub fn write_sweep_result_json(w: &mut JsonWriter, result: &SweepResult) {
         w.u64(u64::from(s));
     }
     w.end_arr();
+    w.key("cellOutcome");
+    w.begin_arr();
+    for &o in &result.cell_outcome {
+        w.u64(u64::from(o));
+    }
+    w.end_arr();
     w.key("cellTrim");
     w.begin_arr();
     for t in &result.cell_trim {
@@ -2093,9 +2339,77 @@ pub fn write_sweep_result_json(w: &mut JsonWriter, result: &SweepResult) {
     w.end_obj();
 }
 
+#[cfg(feature = "std")]
+#[derive(Clone, Debug, PartialEq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SweepParquetManifestV1 {
+    pub schema_version: u32,
+    pub app_version: String,
+    pub protocol_version: u32,
+    pub run_id: String,
+    pub x_axis: SweepAxis,
+    pub y_axis: SweepAxis,
+    pub base_input: PhysicsInputV1,
+    pub driver: DriverSpecV1,
+    pub step_hz: u32,
+    pub seed: u64,
+    pub metrics: Vec<SweepMetric>,
+    pub input_hash: String,
+    pub sweep_request_hash: String,
+}
+
+#[cfg(feature = "std")]
+impl SweepParquetManifestV1 {
+    #[must_use]
+    pub fn to_sweep_request(&self) -> SweepRequest {
+        let mut base = self.base_input.clone();
+        base.driver = self.driver;
+        SweepRequest {
+            run_id: self.run_id.clone(),
+            base,
+            axes: [self.x_axis, self.y_axis],
+            metrics: self.metrics.clone(),
+            step_hz: self.step_hz,
+            seed: self.seed,
+        }
+    }
+}
+
+#[cfg(feature = "std")]
+#[must_use]
+pub fn build_parquet_manifest(result: &SweepResult) -> SweepParquetManifestV1 {
+    let base_input = normalized_base_input(&result.base_input);
+    let driver = base_input.driver;
+    SweepParquetManifestV1 {
+        schema_version: 1,
+        app_version: String::from(env!("CARGO_PKG_VERSION")),
+        protocol_version: PROTOCOL_VERSION,
+        run_id: result.run_id.clone(),
+        x_axis: SweepAxis {
+            path: result.axes[0].path,
+            start: result.axes[0].start,
+            end: result.axes[0].end,
+            count: result.axes[0].count,
+        },
+        y_axis: SweepAxis {
+            path: result.axes[1].path,
+            start: result.axes[1].start,
+            end: result.axes[1].end,
+            count: result.axes[1].count,
+        },
+        base_input,
+        driver,
+        step_hz: result.step_hz,
+        seed: result.seed,
+        metrics: result.metrics.iter().map(|s| s.metric).collect(),
+        input_hash: result.input_hash.clone(),
+        sweep_request_hash: result.sweep_request_hash.clone(),
+    }
+}
+
 #[cfg(feature = "parquet")]
 pub fn parquet_batch(result: &SweepResult) -> Result<arrow_array::RecordBatch, SweepError> {
-    use arrow_array::{ArrayRef, Float64Array, StringArray, UInt16Array, UInt32Array};
+    use arrow_array::{ArrayRef, Float64Array, StringArray, UInt16Array, UInt32Array, UInt8Array};
     use arrow_schema::{DataType, Field, Schema};
 
     let x_count = result.axes[0].count;
@@ -2107,6 +2421,7 @@ pub fn parquet_batch(result: &SweepResult) -> Result<arrow_array::RecordBatch, S
     if result.axes[0].values.len() != x_count
         || result.axes[1].values.len() != y_count
         || result.cell_status.len() != rows
+        || result.cell_outcome.len() != rows
         || result.cell_trim.len() != rows
         || result
             .metrics
@@ -2128,6 +2443,8 @@ pub fn parquet_batch(result: &SweepResult) -> Result<arrow_array::RecordBatch, S
         Field::new("achieved_lat_g", DataType::Float64, false),
         Field::new("max_lat_g", DataType::Float64, false),
         Field::new("limit_axle", DataType::Utf8, true),
+        Field::new("outcome", DataType::Utf8, true),
+        Field::new("outcome_code", DataType::UInt8, false),
     ];
     let indices: Vec<u32> = (0..rows).map(|index| index as u32).collect();
     let ix: Vec<u32> = (0..rows)
@@ -2155,6 +2472,11 @@ pub fn parquet_batch(result: &SweepResult) -> Result<arrow_array::RecordBatch, S
         .iter()
         .map(|cell| cell.limit_axle.map(LimitAxle::as_str))
         .collect();
+    let outcomes: Vec<Option<&str>> = result
+        .cell_outcome
+        .iter()
+        .map(|&code| SweepCellOutcome::from_code(code).map(SweepCellOutcome::as_str))
+        .collect();
     let mut columns: Vec<ArrayRef> = vec![
         Arc::new(StringArray::from(vec![result.run_id.as_str(); rows])),
         Arc::new(UInt32Array::from(indices)),
@@ -2166,10 +2488,32 @@ pub fn parquet_batch(result: &SweepResult) -> Result<arrow_array::RecordBatch, S
         Arc::new(Float64Array::from(achieved)),
         Arc::new(Float64Array::from(maximum)),
         Arc::new(StringArray::from(limits)),
+        Arc::new(StringArray::from(outcomes)),
+        Arc::new(UInt8Array::from(result.cell_outcome.clone())),
     ];
     for series in &result.metrics {
-        fields.push(Field::new(series.metric.as_str(), DataType::Float64, false));
-        columns.push(Arc::new(Float64Array::from(series.values.clone())));
+        fields.push(Field::new(series.metric.as_str(), DataType::Float64, true));
+        let values: Vec<Option<Scalar>> = series
+            .values
+            .iter()
+            .enumerate()
+            .map(|(row_idx, &v)| {
+                if series.metric == SweepMetric::SettlingTimeS {
+                    let ok = SweepCellOutcome::from_code(result.cell_outcome[row_idx])
+                        .is_some_and(SweepCellOutcome::has_finite_settling_time);
+                    if ok && v.is_finite() {
+                        Some(v)
+                    } else {
+                        None
+                    }
+                } else if v.is_finite() {
+                    Some(v)
+                } else {
+                    None
+                }
+            })
+            .collect();
+        columns.push(Arc::new(Float64Array::from(values)));
     }
     arrow_array::RecordBatch::try_new(Arc::new(Schema::new(fields)), columns)
         .map_err(|error| ProtocolError::io(format!("cannot build Parquet record batch: {error}")))
@@ -2181,8 +2525,16 @@ where
     W: std::io::Write + std::io::Seek + Send,
 {
     let batch = parquet_batch(result)?;
+    let manifest = build_parquet_manifest(result);
+    let manifest_json = serde_json::to_string(&manifest).map_err(|error| {
+        ProtocolError::io(format!("cannot serialize sweep Parquet manifest: {error}"))
+    })?;
     let mut writer = parquet::arrow::ArrowWriter::try_new(writer, batch.schema(), None)
         .map_err(|error| ProtocolError::io(format!("cannot create Parquet writer: {error}")))?;
+    writer.append_key_value_metadata(parquet::file::metadata::KeyValue::new(
+        String::from(SWEEP_PARQUET_MANIFEST_KEY),
+        manifest_json,
+    ));
     writer
         .write(&batch)
         .map_err(|error| ProtocolError::io(format!("cannot write Parquet batch: {error}")))?;
@@ -2330,6 +2682,7 @@ mod tests {
                 cell_index: 0,
                 metrics: vec![],
                 status: 0,
+                outcome: SweepCellOutcome::Settled.code(),
             };
             usize::from(u16::MAX) + 1
         ];

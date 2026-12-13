@@ -1505,4 +1505,129 @@ describe('SceneOverlaysStore & Cross-Machine Zero-Contamination', () => {
     ]);
     machine.dispose();
   });
+
+  it('PR-6: publishes one frozen SolvedEpisodeSnapshot atom with per-track ReplayHeaderV2 metadata and derives bundle/tracks/lastCommittedInput cleanly', async () => {
+    const presetA = BUILTIN_VEHICLE_PRESETS[0]!;
+    const presetB = BUILTIN_VEHICLE_PRESETS[1]!;
+    const host: EpisodeSolverHost = {
+      backendKind: 'custom',
+      async solve(req) {
+        const sampleCount = req.tracks.length >= 2 ? 287 : 12;
+        const tracks = req.tracks.map((tr, idx) => {
+          const trackInput: PhysicsInputV1 = {
+            vehicle: tr.vehicle,
+            setup: tr.setup,
+            boundary: req.boundary,
+            excitation: req.excitation,
+            ...(req.driver ? { driver: req.driver } : {}),
+          };
+          return {
+            id: tr.id,
+            label: tr.label,
+            sampleCount,
+            terminationKind: 'settled' as const,
+            settlingTimeS: 0.4,
+            activeExcitationDurationS: 0.2,
+            totalDurationS: (sampleCount - 1) / 100,
+            truncatedDistanceM: null,
+            divergedAtSample: null,
+            failureReason: null,
+            geometrySnapshot: compileTrackGeometrySnapshot(trackInput, { includeInputSnapshot: true }),
+            staticFeatures: null,
+            summary: null,
+            inputHash: String(idx + 1).repeat(64),
+            framesF64: new Float64Array(sampleCount * FRAME_PAIR_WORD_COUNT),
+            telemetryF64: new Float64Array(sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT),
+          };
+        });
+        return {
+          episodeEpoch: req.episodeEpoch,
+          cancelled: false,
+          status: 'ready',
+          bundle: {
+            version: 2,
+            episodeEpoch: req.episodeEpoch,
+            mode: 'dynamic',
+            sourceKind: 'live-experiment',
+            stepHz: req.stepHz,
+            sampleHz: 100,
+            frameStride: 174,
+            telemetryStride: 87,
+            appVersion: '0.14.0',
+            seed: req.seed,
+            buffer: new ArrayBuffer(64),
+            byteOffset: 0,
+            byteLength: 64,
+            tracks,
+          },
+        };
+      },
+      async cancel(episodeEpoch) {
+        return { episodeEpoch, cancelled: true };
+      },
+      decodeReplay: vi.fn(),
+    };
+
+    const machine = createPhysicsMachine({ episodeHost: host, seed: 7 });
+    expect(machine.solvedSnapshot()).toBeNull();
+    expect(machine.bundle()).toBeNull();
+    expect(machine.tracks()).toEqual([]);
+    expect(machine.lastCommittedInput()).toBeNull();
+
+    const singleCommit = machine.patchSetup({ torsionRateF: 1775 });
+    await singleCommit.solvePromise;
+    const singleSnap = machine.solvedSnapshot();
+    expect(singleSnap).not.toBeNull();
+    expect(Object.isFrozen(singleSnap)).toBe(true);
+    expect(Object.isFrozen(singleSnap!.trackHeaders)).toBe(true);
+    expect(singleSnap!.episodeEpoch).toBe(singleCommit.episodeEpoch);
+    expect(singleSnap!.seed).toBe(7);
+    expect(singleSnap!.stepHz).toBe(500);
+    expect(singleSnap!.inputHash).toBe('1'.repeat(64));
+    expect(singleSnap!.bundle).toBe(machine.bundle());
+    expect(singleSnap!.bundle.tracks).toBe(machine.tracks());
+    expect(singleSnap!.solvedInput).toBe(machine.lastCommittedInput());
+    expect(singleSnap!.trackHeaders.primary?.appVersion).toBe('0.14.0');
+    expect(singleSnap!.trackHeaders.primary?.input.setup.torsionRateF).toBe(1775);
+
+    const compareCommit = machine.setCompareTracks([
+      { id: presetA.id, label: presetA.name, vehicle: presetA.vehicle, setup: presetA.setup },
+      { id: presetB.id, label: presetB.name, vehicle: presetB.vehicle, setup: presetB.setup },
+    ]);
+    await compareCommit.solvePromise;
+    const compareSnap = machine.solvedSnapshot();
+    expect(compareSnap).not.toBeNull();
+    expect(Object.keys(compareSnap!.trackHeaders).sort()).toEqual([presetA.id, presetB.id].sort());
+    expect(compareSnap!.trackHeaders[presetA.id]?.sampleCount).toBe(287);
+    expect(compareSnap!.trackHeaders[presetA.id]?.inputHash).toBe('1'.repeat(64));
+    expect(compareSnap!.trackHeaders[presetB.id]?.sampleCount).toBe(287);
+    expect(compareSnap!.trackHeaders[presetB.id]?.inputHash).toBe('2'.repeat(64));
+    expect(compareSnap!.trackHeaders[presetB.id]?.input.setup.torsionRateF).toBe(
+      presetB.setup.torsionRateF,
+    );
+
+    const importedBundle = makeSyntheticBundle({
+      episodeEpoch: 42,
+      sampleCount: 15,
+      mode: 'dynamic',
+      input: {
+        vehicle: presetB.vehicle,
+        setup: presetB.setup,
+        boundary: machine.boundary(),
+        excitation: machine.excitation(),
+        driver: machine.driver(),
+      },
+    });
+    machine.loadImportedEpisode(
+      { ...importedBundle, sourceKind: 'imported-file' },
+      { fileName: 'snap.fs01replay' },
+    );
+    const importedSnap = machine.solvedSnapshot();
+    expect(importedSnap).not.toBeNull();
+    expect(Object.isFrozen(importedSnap)).toBe(true);
+    expect(importedSnap!.bundle.tracks[0]?.sampleCount).toBe(15);
+    expect(importedSnap!.trackHeaders.primary?.sampleCount).toBe(15);
+    expect(machine.bundle()).toBe(importedSnap!.bundle);
+    machine.dispose();
+  });
 });

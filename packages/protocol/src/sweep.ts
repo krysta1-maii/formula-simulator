@@ -1,11 +1,59 @@
-import type { NumericSetupPath, SweepAxis, SweepMetric } from './backend';
+import type {
+  NumericSetupPath,
+  SweepAxis,
+  SweepCellOutcome,
+  SweepCellOutcomeCode,
+  SweepMetric,
+} from './backend';
 import { ProtocolException } from './errors';
 import { findForbiddenOwnKey } from './prototype-guard';
 
 export const SWEEP_MIN_AXIS_COUNT = 2 as const;
 export const SWEEP_MAX_AXIS_COUNT = 64 as const;
 
-export type SweepMetricValues = Partial<Record<SweepMetric, number>>;
+export const SWEEP_CELL_OUTCOMES: readonly SweepCellOutcome[] = Object.freeze([
+  'settled',
+  'stopped_and_settled',
+  'unsettled_tail_cap',
+  'global_time_cap',
+  'departed_cutoff',
+  'trim_unreachable',
+  'plant_infeasible',
+  'numerics_diverged',
+] as const);
+
+const SWEEP_CELL_OUTCOME_TO_CODE: Readonly<Record<SweepCellOutcome, SweepCellOutcomeCode>> = Object.freeze({
+  settled: 0,
+  stopped_and_settled: 1,
+  unsettled_tail_cap: 2,
+  global_time_cap: 3,
+  departed_cutoff: 4,
+  trim_unreachable: 5,
+  plant_infeasible: 6,
+  numerics_diverged: 7,
+});
+
+export function sweepCellOutcomeFromCode(code: number): SweepCellOutcome | null {
+  if (!Number.isInteger(code) || code < 0 || code >= SWEEP_CELL_OUTCOMES.length) {
+    return null;
+  }
+  return SWEEP_CELL_OUTCOMES[code] ?? null;
+}
+
+export function sweepCellOutcomeToCode(outcome: SweepCellOutcome): SweepCellOutcomeCode {
+  return SWEEP_CELL_OUTCOME_TO_CODE[outcome];
+}
+
+export function isSettledSweepCellOutcome(
+  outcome: SweepCellOutcome | number | null | undefined,
+): boolean {
+  if (typeof outcome === 'number') {
+    return outcome === 0 || outcome === 1;
+  }
+  return outcome === 'settled' || outcome === 'stopped_and_settled';
+}
+
+export type SweepMetricValues = Partial<Record<SweepMetric, number | null>>;
 
 export interface SweepMetricDef {
   readonly id: SweepMetric;
@@ -26,10 +74,12 @@ export const SWEEP_METRIC_IDS: readonly SweepMetric[] = Object.freeze([
   'brakeDistM',
   'peakDecelG',
   'peakLatG',
-  'maxLatG',
+  'trimLatGAbs',
   'yawDelayMs',
   'steadyUndersteerDeg',
   'settlingTimeS',
+  'peakSteerCorrectionDeg',
+  'peakLateralDriftM',
 ] as const);
 
 function makeSweepMetricDef(spec: {
@@ -115,10 +165,10 @@ export const SWEEP_METRIC_CATALOG: Readonly<Record<SweepMetric, SweepMetricDef>>
     precision: 2,
     lowerIsBetter: false,
   }),
-  maxLatG: makeSweepMetricDef({
-    id: 'maxLatG',
-    label: '稳态极限侧向 G',
-    shortLabel: 'Max Lat G',
+  trimLatGAbs: makeSweepMetricDef({
+    id: 'trimLatGAbs',
+    label: '配平侧向 G 幅值',
+    shortLabel: 'Trim Lat G',
     unit: 'G',
     precision: 2,
     lowerIsBetter: false,
@@ -144,6 +194,22 @@ export const SWEEP_METRIC_CATALOG: Readonly<Record<SweepMetric, SweepMetricDef>>
     label: '稳态收敛耗时',
     shortLabel: 'Settle',
     unit: 's',
+    precision: 2,
+    lowerIsBetter: true,
+  }),
+  peakSteerCorrectionDeg: makeSweepMetricDef({
+    id: 'peakSteerCorrectionDeg',
+    label: '峰值救车修正舵角',
+    shortLabel: 'Peak Δδ',
+    unit: '°',
+    precision: 2,
+    lowerIsBetter: true,
+  }),
+  peakLateralDriftM: makeSweepMetricDef({
+    id: 'peakLateralDriftM',
+    label: '峰值横向漂移',
+    shortLabel: 'Lat Drift',
+    unit: 'm',
     precision: 2,
     lowerIsBetter: true,
   }),

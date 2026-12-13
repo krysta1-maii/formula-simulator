@@ -241,6 +241,14 @@ assert(dynFs02.trackCount === 2 && dynFs02.flags === 1, 'dynamic multi-track FS0
 assert(dynFs02.meta.tracks[0].sampleCount === dynFs02.meta.tracks[1].sampleCount, 'multi-track aligned T=max Tk');
 assert(dynFs02.meta.tracks[0].sampleCount > 1, 'dynamic sampleCount > 1');
 assert(dynFs02.meta.tracks[0].activeExcitationDurationS > 0, 'activeExcitationDurationS > 0');
+assert(typeof dynFs02.meta.appVersion === 'string' && dynFs02.meta.appVersion.length > 0, 'FS02 appVersion');
+assert(dynFs02.meta.protocolVersion === 6 && dynFs02.meta.seed === 7, 'FS02 protocolVersion and seed');
+assert(dynFs02.meta.frameStride === 174 && dynFs02.meta.telemetryStride === 87, 'FS02 metadata strides');
+assert(/^[0-9a-f]{64}$/.test(dynFs02.meta.tracks[0].inputHash), 'FS02 per-track inputHash 0');
+assert(/^[0-9a-f]{64}$/.test(dynFs02.meta.tracks[1].inputHash), 'FS02 per-track inputHash 1');
+assert(dynFs02.meta.tracks[0].inputHash !== dynFs02.meta.tracks[1].inputHash, 'FS02 per-track distinct inputHashes');
+assert(dynFs02.meta.tracks[0].geometrySnapshot.inputSnapshot.setup.torsionRateF === 1100, 'FS02 per-track inputSnapshot 0');
+assert(dynFs02.meta.tracks[1].geometrySnapshot.inputSnapshot.setup.torsionRateF === 2000, 'FS02 per-track inputSnapshot 1');
 
 const replayBytes = wasm.export_episode_replay(JSON.stringify({
   input: {

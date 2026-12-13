@@ -1,8 +1,13 @@
+import type { ReplayCompression } from './backend';
 import {
   decodeEpisodeBundle,
+  encodeEpisodeBundle,
   type DecodedReplayContainerV2,
   type EpisodeBundleV2,
+  type EpisodeMode,
   type ReplayHeaderV2,
+  type SolvedEpisodeSnapshot,
+  type TrackGeometrySnapshot,
 } from './episode-bundle';
 import {
   EPISODE_BUNDLE_ALIGNMENT_BYTES,
@@ -24,8 +29,10 @@ import { TELEMETRY_SAMPLE_LAYOUT } from './frame-layout';
 import {
   FS01_REPLAY_MAGIC_BYTES,
   FS01_REPLAY_MAX_UNCOMPRESSED_BYTES,
+  PROTOCOL_VERSION,
   detectReplayContainerFormat,
 } from './messages';
+import { hasOwnSafeKey } from './prototype-guard';
 import { validatePhysicsInput, validateReplayHeader } from './validation';
 
 const CORNER_SUFFIXES = ['FL', 'FR', 'RL', 'RR'] as const;
@@ -372,6 +379,131 @@ export function encodeReplayContainer(
   outBytes.set(headerBytes, FS01_REPLAY_HEADER_PREFIX_BYTES);
   outBytes.set(new Uint8Array(bundleBuffer), payloadByteOffset);
   return out;
+}
+
+export function packSolvedTrackToReplayContainer(
+  snapshot: SolvedEpisodeSnapshot,
+  trackId?: string,
+  compression: ReplayCompression = 'none',
+): Uint8Array {
+  if (compression !== 'none') {
+    throw new ProtocolException(
+      'E_UNSUPPORTED',
+      'packSolvedTrackToReplayContainer emits uncompressed FS01RPL6 bytes; compress with compressDeterministicGzip for gzip',
+    );
+  }
+  if (
+    typeof snapshot !== 'object'
+    || snapshot === null
+    || typeof snapshot.bundle !== 'object'
+    || snapshot.bundle === null
+    || !Array.isArray(snapshot.bundle.tracks)
+    || snapshot.bundle.tracks.length === 0
+  ) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      'SolvedEpisodeSnapshot does not contain any solved tracks',
+    );
+  }
+  const requestedTrackId = typeof trackId === 'string' && trackId.length > 0 ? trackId : undefined;
+  const track = requestedTrackId !== undefined
+    ? snapshot.bundle.tracks.find((candidate) => candidate.id === requestedTrackId)
+    : snapshot.bundle.tracks[0];
+  if (!track) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `SolvedEpisodeSnapshot does not contain track "${requestedTrackId ?? ''}"`,
+    );
+  }
+  if (track.sampleCount < 1) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `Track "${track.id}" has no exportable solved samples`,
+    );
+  }
+  if (
+    typeof snapshot.trackHeaders !== 'object'
+    || snapshot.trackHeaders === null
+    || !hasOwnSafeKey(snapshot.trackHeaders, track.id)
+  ) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `SolvedEpisodeSnapshot is missing ReplayHeaderV2 metadata for track "${track.id}"`,
+    );
+  }
+  const header = validateReplayHeader(
+    snapshot.trackHeaders[track.id],
+    `snapshot.trackHeaders.${track.id}`,
+  );
+  assertReplayDuration(header.sampleCount, header.totalDurationS);
+
+  const bundleMode: EpisodeMode =
+    track.terminationKind === 'steady_point' && track.sampleCount === 1
+      ? 'steady_trim'
+      : 'dynamic';
+  const geometrySnapshot: TrackGeometrySnapshot = track.geometrySnapshot.inputSnapshot
+    ? track.geometrySnapshot
+    : { ...track.geometrySnapshot, inputSnapshot: header.input };
+  const label = track.label.trim().length > 0 ? track.label : track.id;
+
+  let singleTrackBundleBuffer: ArrayBuffer;
+  try {
+    singleTrackBundleBuffer = encodeEpisodeBundle({
+      episodeEpoch: 0,
+      mode: bundleMode,
+      sourceKind: 'live-experiment',
+      stepHz: header.stepHz,
+      sampleHz: header.sampleHz,
+      appVersion: header.appVersion,
+      protocolVersion: PROTOCOL_VERSION,
+      seed: header.seed,
+      tracks: [
+        {
+          id: track.id,
+          label,
+          sampleCount: track.sampleCount,
+          terminationKind: track.terminationKind,
+          settlingTimeS: track.settlingTimeS,
+          activeExcitationDurationS: track.activeExcitationDurationS,
+          totalDurationS: track.totalDurationS,
+          truncatedDistanceM: track.truncatedDistanceM,
+          divergedAtSample: track.divergedAtSample,
+          failureReason: track.failureReason,
+          geometrySnapshot,
+          staticFeatures: track.staticFeatures,
+          summary: track.summary,
+          inputHash: track.inputHash ?? header.inputHash,
+          initialTrim: track.initialTrim !== undefined ? track.initialTrim : header.initialTrim,
+          departureReason: track.departureReason ?? null,
+          framesF64: track.framesF64,
+          telemetryF64: track.telemetryF64,
+        },
+      ],
+    });
+  } catch (error) {
+    if (error instanceof ProtocolException) {
+      if (
+        error.code === 'E_BUFFER_DETACHED'
+        || error.code === 'E_PROTOCOL_VERSION'
+        || error.code === 'E_REPLAY_INCOMPATIBLE'
+      ) {
+        throw error;
+      }
+      throw new ProtocolException('E_REPLAY_INCOMPATIBLE', error.message, {
+        details: error.details,
+        cause: error,
+      });
+    }
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      error instanceof Error ? error.message : String(error),
+      { cause: error },
+    );
+  }
+
+  const containerBytes = new Uint8Array(encodeReplayContainer(header, singleTrackBundleBuffer));
+  assertReplayWithinUncompressedLimit(containerBytes);
+  return containerBytes;
 }
 
 export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedReplayContainerV2 {

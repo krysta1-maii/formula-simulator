@@ -322,14 +322,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     disposeSourceModeRoot = dispose;
     return createWorkstationSourceModeMachine({
       sourceKind: physicsMachine.sourceKind,
-      suspended: () => physicsMachine.suspended() || playbackMachine.suspended(),
-      compareTrackCount: () =>
-        Math.max(
-          physicsMachine.compareTrackCount(),
-          comparePresetCoordinator.comparePresetIds().length >= 2
-            ? comparePresetCoordinator.comparePresetIds().length
-            : 0,
-        ),
+      suspended: physicsMachine.suspended,
+      compareTrackCount: physicsMachine.compareTrackCount,
       surface: workspaceMode,
     });
   });

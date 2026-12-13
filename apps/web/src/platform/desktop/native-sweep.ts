@@ -1,10 +1,12 @@
 import {
   ProtocolException,
+  isSettledSweepCellOutcome,
   validateSweepRequest,
   validateSweepResult,
   type NumericSetupPath,
   type ProtocolError,
   type SweepCellEvent,
+  type SweepCellOutcomeCode,
   type SweepEventSink,
   type SweepMetric,
   type SweepRequest,
@@ -22,7 +24,7 @@ import { saveNativeSweepParquet, type FileSaveResponse } from './file-dialogs';
 
 export const SWEEP_FRAME_CELL_BATCH = 0x01;
 export const SWEEP_FRAME_FINAL_RESULT = 0x02;
-export const SWEEP_FINAL_FRAME_VERSION = 2;
+export const SWEEP_FINAL_FRAME_VERSION = 3;
 
 declare const __FS01_TAURI_PRODUCTION_BUILD__: boolean | undefined;
 
@@ -188,6 +190,7 @@ export interface DecodedSweepCellBatch {
   readonly cells: ReadonlyArray<{
     readonly cellIndex: number;
     readonly status: SweepCellEvent['status'];
+    readonly outcome: SweepCellOutcomeCode;
     readonly metrics: number[];
   }>;
 }
@@ -217,6 +220,22 @@ function parseCellStatus(code: number, context: string): SweepCellEvent['status'
     return code;
   }
   throw new ProtocolException('E_BAD_MESSAGE', `Invalid binary sweep cell status ${code} in ${context}`);
+}
+
+function parseCellOutcome(code: number, context: string): SweepCellOutcomeCode {
+  if (
+    code === 0
+    || code === 1
+    || code === 2
+    || code === 3
+    || code === 4
+    || code === 5
+    || code === 6
+    || code === 7
+  ) {
+    return code;
+  }
+  throw new ProtocolException('E_BAD_MESSAGE', `Invalid binary sweep cell outcome ${code} in ${context}`);
 }
 
 function parseLimitAxle(code: number, cellIndex: number): SweepTrimCell['limitAxle'] {
@@ -305,6 +324,7 @@ export function decodeSweepCellBatchFrame(buffer: ArrayBuffer): DecodedSweepCell
   const cells: Array<{
     readonly cellIndex: number;
     readonly status: SweepCellEvent['status'];
+    readonly outcome: SweepCellOutcomeCode;
     readonly metrics: number[];
   }> = new Array(cellCount);
   const seenCellIndices = new Set<number>();
@@ -326,6 +346,7 @@ export function decodeSweepCellBatchFrame(buffer: ArrayBuffer): DecodedSweepCell
     }
     seenCellIndices.add(cellIndex);
     const status = parseCellStatus(view.getUint16(offset + 4, true), `cell batch entry ${i}`);
+    const outcome = parseCellOutcome(view.getUint8(offset + 6), `cell batch entry ${i}`);
     offset += 8;
     const metrics = new Array<number>(metricCount);
     for (let m = 0; m < metricCount; m += 1) {
@@ -336,7 +357,7 @@ export function decodeSweepCellBatchFrame(buffer: ArrayBuffer): DecodedSweepCell
       );
     }
     offset += metricCount * 8;
-    cells[i] = { cellIndex, status, metrics };
+    cells[i] = { cellIndex, status, outcome, metrics };
   }
 
   return { completedCount, totalCount, metricCount, cells };
@@ -401,27 +422,27 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
   const metaEnd = align8(offset + metaLen);
   const axesCount = nx + ny;
   const axesBytes = safeMulInt(axesCount, 8);
-  const statusBytes = safeMulInt(total, 2);
+  const statusOutcomeBytes = safeMulInt(total, 3);
   const trimFloatBytes = safeMulInt(total, 16);
   const metricValuesCount = safeMulInt(metricCount, total);
   const metricBytes = metricValuesCount === null ? null : safeMulInt(metricValuesCount, 8);
   if (
     !Number.isSafeInteger(metaEnd)
     || axesBytes === null
-    || statusBytes === null
+    || statusOutcomeBytes === null
     || trimFloatBytes === null
     || metricBytes === null
   ) {
     throw new ProtocolException('E_BAD_MESSAGE', 'Binary sweep final frame payload size overflow');
   }
   const axesEnd = metaEnd + axesBytes;
-  const statusEnd = align8(axesEnd + statusBytes);
-  const trimRawEnd = statusEnd + trimFloatBytes + total;
+  const statusOutcomeEnd = align8(axesEnd + statusOutcomeBytes);
+  const trimRawEnd = statusOutcomeEnd + trimFloatBytes + total;
   const trimEnd = Number.isSafeInteger(trimRawEnd) ? align8(trimRawEnd) : Number.POSITIVE_INFINITY;
   const requiredBytes = trimEnd + metricBytes;
   if (
     !Number.isSafeInteger(axesEnd)
-    || !Number.isSafeInteger(statusEnd)
+    || !Number.isSafeInteger(statusOutcomeEnd)
     || !Number.isSafeInteger(trimEnd)
     || !Number.isSafeInteger(requiredBytes)
     || requiredBytes > buffer.byteLength
@@ -496,7 +517,25 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
     }
     cellStatus[i] = statusCode;
   }
-  offset = statusEnd;
+  offset += total * 2;
+
+  const cellOutcome = new Uint8Array(total);
+  for (let i = 0; i < total; i += 1) {
+    const outcomeCode = view.getUint8(offset + i);
+    const cellStatusCode = cellStatus[i]!;
+    const isPendingOutcome =
+      outcomeCode === 255
+      && status !== 'completed'
+      && (cellStatusCode === 3 || cellStatusCode === 4 || cellStatusCode === 5);
+    if (outcomeCode > 7 && !isPendingOutcome) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        `Invalid binary sweep cell outcome ${outcomeCode} at cell ${i} in final result`,
+      );
+    }
+    cellOutcome[i] = outcomeCode;
+  }
+  offset = statusOutcomeEnd;
 
   const achievedLatG = new Float64Array(total);
   for (let i = 0; i < total; i += 1) {
@@ -531,17 +570,34 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
 
   const metrics: SweepResult['metrics'] = new Array(metricCount);
   for (let m = 0; m < metricCount; m += 1) {
+    const metricId = meta.metrics[m]!;
+    const isSettlingSeries = metricId === 'settlingTimeS';
     const values = new Float64Array(total);
     for (let i = 0; i < total; i += 1) {
-      values[i] = assertBinarySampleValue(
-        view.getFloat64(offset + i * 8, true),
-        cellStatus[i]! !== 0,
-        `final metrics[${m}][${i}]`,
-      );
+      const rawVal = view.getFloat64(offset + i * 8, true);
+      if (isSettlingSeries) {
+        const isSettledOk = cellStatus[i]! === 0 && isSettledSweepCellOutcome(cellOutcome[i]!);
+        if (isSettledOk) {
+          values[i] = assertBinarySampleValue(rawVal, false, `final metrics[${m}][${i}]`);
+        } else if (!Number.isNaN(rawVal)) {
+          throw new ProtocolException(
+            'E_BAD_MESSAGE',
+            `Non-settled settlingTimeS at cell ${i} must be NaN in binary sweep final result`,
+          );
+        } else {
+          values[i] = rawVal;
+        }
+      } else {
+        values[i] = assertBinarySampleValue(
+          rawVal,
+          cellStatus[i]! !== 0,
+          `final metrics[${m}][${i}]`,
+        );
+      }
     }
     offset += total * 8;
     metrics[m] = {
-      metric: meta.metrics[m]!,
+      metric: metricId,
       values,
     };
   }
@@ -556,6 +612,7 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
       ],
       metrics,
       cellStatus,
+      cellOutcome,
       cellTrim,
       inputHash: meta.inputHash,
       sweepRequestHash: meta.sweepRequestHash,
@@ -709,6 +766,7 @@ function dispatchSweepBinaryFrame(
         cellIndex: cell.cellIndex,
         metrics: cell.metrics,
         status: cell.status,
+        outcome: cell.outcome,
       });
     }
     sink.onProgress({

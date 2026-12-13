@@ -52,6 +52,7 @@ function makeMockSweepResult(req: SweepRequest): SweepResult {
       return { metric, values };
     }),
     cellStatus: new Uint16Array(total),
+    cellOutcome: new Uint8Array(total),
     cellTrim: Array.from({ length: total }, () => ({
       achievedLatG: 0,
       maxLatG: 2.5,
@@ -73,8 +74,15 @@ describe('v0.11.0 Dual-Parameter Setup Carpet Sweep Catalog & Controller', () =>
     const expectedPaths = [...NUMERIC_SETUP_PATHS].sort();
     expect(actualPaths).toEqual(expectedPaths);
 
-    expect(ALL_SWEEP_METRICS).toHaveLength(12);
+    expect(ALL_SWEEP_METRICS).toHaveLength(14);
     expect(ALL_SWEEP_METRICS).toContain('settlingTimeS');
+    expect(ALL_SWEEP_METRICS).toContain('trimLatGAbs');
+    expect(ALL_SWEEP_METRICS).toContain('peakSteerCorrectionDeg');
+    expect(ALL_SWEEP_METRICS).toContain('peakLateralDriftM');
+    expect(ALL_SWEEP_METRICS).not.toContain('maxLatG' as unknown as string);
+    expect(SWEEP_METRIC_CATALOG.trimLatGAbs.label).toBe('配平侧向 G 幅值');
+    expect(SWEEP_METRIC_CATALOG.peakSteerCorrectionDeg.label).toBe('峰值救车修正舵角');
+    expect(SWEEP_METRIC_CATALOG.peakLateralDriftM.label).toBe('峰值横向漂移');
     expect(Object.keys(SWEEP_METRIC_CATALOG).sort()).toEqual([...ALL_SWEEP_METRICS].sort());
 
     for (const preset of SWEEP_GRID_PRESETS) {
@@ -233,5 +241,130 @@ describe('v0.11.0 Dual-Parameter Setup Carpet Sweep Catalog & Controller', () =>
     expect(launchScenario.boundaryOverride?.speedKph).toBe(0);
     expect(launch.description).toContain('64%');
     expect(launch.description).not.toContain('全油门');
+  });
+
+  it('PR-6 C1/C2: exposes lossless SweepCellOutcome breakdown and excludes departed/unsettled modalHammer cells from settlingTimeS stats', async () => {
+    const baseInput = createDefaultPhysicsInputV1();
+    const nativeRunner: NativeSweepRunner = {
+      activeRunId: null,
+      isDisposed: false,
+      startSweep: vi.fn(async (req, sink) => {
+        const res = makeMockSweepResult(req);
+        const total = req.axes[0].count * req.axes[1].count;
+        const cellStatus = new Uint16Array(total);
+        const cellOutcome = new Uint8Array(total);
+        cellStatus[0] = 0;
+        cellOutcome[0] = 4;
+        cellStatus[1] = 0;
+        cellOutcome[1] = 2;
+        cellStatus[2] = 0;
+        cellOutcome[2] = 3;
+        cellStatus[3] = 1;
+        cellOutcome[3] = 5;
+        cellStatus[4] = 4;
+        cellOutcome[4] = 6;
+        cellStatus[5] = 2;
+        cellOutcome[5] = 7;
+        cellOutcome[6] = 1;
+
+        for (const series of res.metrics) {
+          for (let i = 0; i < total; i += 1) {
+            if (cellStatus[i] !== 0) {
+              series.values[i] = Number.NaN;
+            } else if (series.metric === 'settlingTimeS') {
+              series.values[i] = cellOutcome[i] === 0 || cellOutcome[i] === 1
+                ? 0.45 + (i - 6) * 0.005
+                : Number.NaN;
+            } else if (series.metric === 'peakSteerCorrectionDeg') {
+              series.values[i] = i === 0 ? 12.5 : 1.2 + i * 0.01;
+            } else if (series.metric === 'peakLateralDriftM') {
+              series.values[i] = i === 0 ? 1.85 : 0.05 + i * 0.002;
+            } else if (series.metric === 'trimLatGAbs') {
+              series.values[i] = 1.4;
+            }
+          }
+        }
+
+        sink?.onCell({
+          runId: req.runId,
+          cellIndex: 0,
+          metrics: res.metrics.map((m) => m.values[0]!),
+          status: 0,
+          outcome: 4,
+        });
+        sink?.onProgress({
+          runId: req.runId,
+          completedCount: total,
+          total,
+          lastCellIndex: total - 1,
+        });
+        return {
+          ...res,
+          cellStatus,
+          cellOutcome,
+        };
+      }),
+      cancelSweep: vi.fn(async () => {}),
+      releaseResult: vi.fn(async () => {}),
+      exportParquet: vi.fn(async () => ({ saved: false, path: null, byteLength: 0 })),
+      dispose: vi.fn(async () => {}),
+    };
+
+    const ctrl = createSweepController(
+      {
+        getPhysicsInput: () => baseInput,
+        applySetupPatch: () => true,
+        showToast: vi.fn(),
+      },
+      { nativeSweepRunner: nativeRunner },
+    );
+
+    ctrl.setManeuver('modalHammer');
+    ctrl.setGridSize('16x16');
+    ctrl.setMetric('settlingTimeS');
+    const result = await ctrl.startSweep();
+    expect(result?.status).toBe('completed');
+
+    const summary = ctrl.outcomeSummary();
+    expect(summary).not.toBeNull();
+    expect(summary!.totalCount).toBe(256);
+    expect(summary!.convergedCount).toBe(250);
+    expect(summary!.stoppedAndSettledCount).toBe(1);
+    expect(summary!.departedCount).toBe(1);
+    expect(summary!.unsettledCount).toBe(2);
+    expect(summary!.unsettledTailCapCount).toBe(1);
+    expect(summary!.globalTimeCapCount).toBe(1);
+    expect(summary!.trimUnreachableCount).toBe(1);
+    expect(summary!.plantInfeasibleCount).toBe(1);
+    expect(summary!.numericsDivergedCount).toBe(1);
+    expect(summary!.departedRate).toBeCloseTo(1 / 256, 12);
+    expect(summary!.unsettledRate).toBeCloseTo(2 / 256, 12);
+    expect(summary!.metricValidCount).toBe(250);
+    expect(summary!.bestCell).not.toBeNull();
+    expect(summary!.bestCell!.cellIndex).toBe(6);
+    expect(summary!.bestCell!.outcome).toBe('stopped_and_settled');
+    expect(summary!.bestCell!.value).toBeCloseTo(0.45, 9);
+
+    const departedCell = ctrl.getCellInfo(0, 0);
+    expect(departedCell?.outcome).toBe('departed_cutoff');
+    expect(departedCell?.metrics.settlingTimeS).toBeNull();
+    expect(Number.isNaN(departedCell?.value ?? 0)).toBe(true);
+
+    const unsettledCell = ctrl.getCellInfo(0, 1);
+    expect(unsettledCell?.outcome).toBe('unsettled_tail_cap');
+    expect(unsettledCell?.metrics.settlingTimeS).toBeNull();
+    expect(Number.isNaN(unsettledCell?.value ?? 0)).toBe(true);
+
+    ctrl.setMetric('peakSteerCorrectionDeg');
+    expect(ctrl.getCellInfo(0, 0)?.value).toBe(12.5);
+    expect(ctrl.outcomeSummary()?.metricValidCount).toBe(253);
+
+    ctrl.setMetric('peakLateralDriftM');
+    expect(ctrl.getCellInfo(0, 0)?.value).toBe(1.85);
+
+    ctrl.setMetric('trimLatGAbs');
+    expect(ctrl.getCellInfo(0, 0)?.value).toBe(1.4);
+
+    await ctrl.dispose();
   });
 });

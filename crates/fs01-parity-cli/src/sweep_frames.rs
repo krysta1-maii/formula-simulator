@@ -502,7 +502,7 @@ mod tests {
                     "count": ny
                 }
             ],
-            "metrics": ["maxLatG", "peakLatG", "minRideHeightMm"],
+            "metrics": ["trimLatGAbs", "peakLatG", "minRideHeightMm"],
             "stepHz": 500,
             "seed": 42
         })
@@ -677,11 +677,12 @@ mod tests {
                 let cell_index =
                     u32::from_le_bytes(batch[offset..offset + 4].try_into().unwrap()) as usize;
                 let status = u16::from_le_bytes(batch[offset + 4..offset + 6].try_into().unwrap());
-                let reserved =
-                    u16::from_le_bytes(batch[offset + 6..offset + 8].try_into().unwrap());
+                let outcome = batch[offset + 6];
+                let reserved = batch[offset + 7];
                 assert!(cell_index < total);
                 assert_eq!(reserved, 0);
                 assert_eq!(status, seq_expected.cell_status[cell_index]);
+                assert_eq!(outcome, seq_expected.cell_outcome[cell_index]);
                 assert!(seen_cells.insert(cell_index));
                 offset += 8;
                 for m in 0..metric_count {
@@ -734,8 +735,13 @@ mod tests {
         assert_eq!(meta["metrics"].as_array().unwrap().len(), 3);
 
         let axes_end = meta_end + (nx + ny) * 8;
-        let status_end = align8(axes_end + total * 2);
-        assert!(final_frame[axes_end + total * 2..status_end]
+        let status_outcome_raw_end = axes_end + total * 3;
+        let status_end = align8(status_outcome_raw_end);
+        assert_eq!(
+            &final_frame[axes_end + total * 2..status_outcome_raw_end],
+            seq_expected.cell_outcome.as_slice()
+        );
+        assert!(final_frame[status_outcome_raw_end..status_end]
             .iter()
             .all(|&b| b == 0));
         let trim_end = align8(status_end + total * 16 + total);

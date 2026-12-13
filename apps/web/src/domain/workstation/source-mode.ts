@@ -92,14 +92,11 @@ export interface WorkstationSourceModeReadable {
   readonly physics: {
     readonly sourceKind: Accessor<EpisodeSourceKind>;
     readonly suspended: Accessor<boolean>;
+    readonly compareTrackCount?: Accessor<number>;
     readonly tracks?: Accessor<readonly unknown[]>;
-  };
-  readonly playback?: {
-    readonly suspended?: Accessor<boolean>;
   };
   readonly oscilloscopeStack?: {
     readonly comparePresetIds?: Accessor<readonly string[]>;
-    readonly suspended?: Accessor<boolean>;
   };
 }
 
@@ -110,14 +107,14 @@ export function resolveStoreSourceMode(
     return store.sourceMode();
   }
   const sourceKind = store.physics.sourceKind();
-  const suspended =
-    store.physics.suspended()
-    || Boolean(store.playback?.suspended?.())
-    || Boolean(store.oscilloscopeStack?.suspended?.());
-  const presetCount = store.oscilloscopeStack?.comparePresetIds?.().length ?? 0;
-  const liveTrackCount =
-    sourceKind === 'live-experiment' ? (store.physics.tracks?.().length ?? 0) : 0;
-  const compareTrackCount = Math.max(presetCount, liveTrackCount >= 2 ? liveTrackCount : 0);
+  const suspended = store.physics.suspended();
+  const compareTrackCount = store.physics.compareTrackCount
+    ? store.physics.compareTrackCount()
+    : (
+        sourceKind === 'live-experiment'
+          ? (store.physics.tracks?.().length ?? store.oscilloscopeStack?.comparePresetIds?.().length ?? 0)
+          : 0
+      );
   return deriveWorkstationSourceMode({
     sourceKind,
     suspended,

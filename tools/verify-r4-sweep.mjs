@@ -166,6 +166,15 @@ async function main() {
       const metricCount = metSel.options.length;
       const hasBenchmark6s = maneuverValues.includes('benchmark6s');
       const hasSettlingTimeMetric = metricValues.includes('settlingTimeS');
+      const hasTrimLatGAbs = metricValues.includes('trimLatGAbs') && !metricValues.includes('maxLatG');
+      const hasPeakSteerCorrection = metricValues.includes('peakSteerCorrectionDeg');
+      const hasPeakLateralDrift = metricValues.includes('peakLateralDriftM');
+      const legendEl = document.getElementById('sweepOutcomeLegend');
+      const legendOutcomes = legendEl
+        ? [...legendEl.querySelectorAll('[data-legend-outcome]')].map((el) => el.getAttribute('data-legend-outcome'))
+        : [];
+      const hasOutcomeLegend = ['settled', 'departed_cutoff', 'unsettled_tail_cap', 'trim_unreachable', 'plant_infeasible', 'numerics_diverged']
+        .every((k) => legendOutcomes.includes(k));
       const colorbarEl = document.querySelector('.hm-colorbar');
       const colorbarBg = colorbarEl ? (colorbarEl.style.background || getComputedStyle(colorbarEl).backgroundImage || '') : '';
 
@@ -184,15 +193,20 @@ async function main() {
         ok: xCount === 21
           && yCount === 21
           && distinctAfterSwap
-          && metricCount === 12
+          && metricCount === 14
           && hasBenchmark6s
           && hasSettlingTimeMetric
+          && hasTrimLatGAbs
+          && hasPeakSteerCorrection
+          && hasPeakLateralDrift
+          && hasOutcomeLegend
           && /linear-gradient/i.test(colorbarBg),
         xCount, yCount, distinctAfterSwap, metricCount, hasBenchmark6s, hasSettlingTimeMetric,
+        hasTrimLatGAbs, hasPeakSteerCorrection, hasPeakLateralDrift, hasOutcomeLegend, legendOutcomes,
         colorbarBg: colorbarBg.slice(0, 80),
       };
     })()`);
-    recordCheck('sweep/workspace-21-axes-12-metrics-distinct-guard-and-benchmark6s', workspaceCheck.ok, workspaceCheck);
+    recordCheck('sweep/workspace-21-axes-14-metrics-distinct-guard-and-benchmark6s', workspaceCheck.ok, workspaceCheck);
 
     const cancelCheck = await cdp.evaluate(`(async () => {
       const sweep = window.__FS01_SWEEP__.controller;
@@ -316,9 +330,49 @@ async function main() {
       }
 
       const contractWorkloadOk = completedReq?.stepHz === 500
-        && completedReq?.metrics?.length === 12
-        && completedRes?.metrics?.length === 12
+        && completedReq?.metrics?.length === 14
+        && completedRes?.metrics?.length === 14
         && completedRes?.completedCount === 1024;
+      const outcomeArray = completedRes?.cellOutcome;
+      const settlingSeries = completedRes?.metrics?.find((m) => m.metric === 'settlingTimeS') ?? null;
+      const hasNewMetricSeries = ['trimLatGAbs', 'peakSteerCorrectionDeg', 'peakLateralDriftM']
+        .every((id) => completedRes?.metrics?.some((m) => m.metric === id));
+      let settlingOutcomeInvariantOk = Boolean(
+        outcomeArray instanceof Uint8Array
+        && outcomeArray.length === 1024
+        && settlingSeries,
+      );
+      if (settlingOutcomeInvariantOk) {
+        for (let i = 0; i < 1024; i += 1) {
+          const code = outcomeArray[i];
+          const statusCode = completedRes.cellStatus[i];
+          const val = settlingSeries.values[i];
+          if (code > 7) {
+            settlingOutcomeInvariantOk = false;
+            break;
+          }
+          const isSettledOk = statusCode === 0 && (code === 0 || code === 1);
+          if (isSettledOk ? !Number.isFinite(val) : !Number.isNaN(val)) {
+            settlingOutcomeInvariantOk = false;
+            break;
+          }
+        }
+      }
+      const outcomeSummary = sweep.outcomeSummary?.() ?? null;
+      const summaryBadgesPresent = Boolean(
+        document.getElementById('sweepDepartedRateBadge')
+        && document.getElementById('sweepUnsettledRateBadge')
+        && document.getElementById('sweepMetricStatsBadge'),
+      );
+      const cell0Info = sweep.getCellInfo(0, 0);
+      const outcomeSummaryOk = Boolean(
+        outcomeSummary
+        && outcomeSummary.totalCount === 1024
+        && Number.isFinite(outcomeSummary.departedRate)
+        && Number.isFinite(outcomeSummary.unsettledRate)
+        && summaryBadgesPresent
+        && typeof cell0Info?.outcome === 'string',
+      );
       const activeMetricId = sweep.metricId();
       const viewportMetricId = sweep.viewport()?.metricId ?? null;
       const rendererMetricId = sweep.getRenderer()?.getViewportSnapshot?.()?.metricId ?? null;
@@ -331,6 +385,9 @@ async function main() {
           && sweep.completedCells() === 1024
           && sweep.totalCells() === 1024
           && contractWorkloadOk
+          && hasNewMetricSeries
+          && settlingOutcomeInvariantOk
+          && outcomeSummaryOk
           && metricPreservedOnNewGrid
           && perf?.backend === 'webgl2'
           && (perf?.renderCount ?? 0) > 0
@@ -342,6 +399,18 @@ async function main() {
         status: sweep.status(),
         completedCells: sweep.completedCells(),
         totalCells: sweep.totalCells(),
+        hasNewMetricSeries,
+        settlingOutcomeInvariantOk,
+        outcomeSummaryOk,
+        outcomeSummary: outcomeSummary
+          ? {
+              convergedCount: outcomeSummary.convergedCount,
+              unsettledCount: outcomeSummary.unsettledCount,
+              departedCount: outcomeSummary.departedCount,
+              departedRate: outcomeSummary.departedRate,
+              unsettledRate: outcomeSummary.unsettledRate,
+            }
+          : null,
         activeMetricId,
         viewportMetricId,
         rendererMetricId,

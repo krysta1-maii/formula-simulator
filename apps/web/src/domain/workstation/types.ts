@@ -38,6 +38,7 @@ import type {
   SelfTestReport,
   SetupV1,
   SimTimeSec,
+  SolvedEpisodeSnapshot,
   StaticFeatures,
   SubsystemId,
   SubsystemMetadata,
@@ -145,6 +146,7 @@ export interface PhysicsController {
   readonly totalSampleCount: Accessor<number>;
   readonly episodeEpoch: Accessor<number>;
   readonly failureReason: Accessor<string | null>;
+  readonly solvedSnapshot: Accessor<SolvedEpisodeSnapshot | null>;
   readonly tracks: Accessor<readonly EpisodeTrackDataV2[]>;
   readonly bundle: Accessor<EpisodeBundleV2 | null>;
   readonly staticFeatures: Accessor<StaticFeatures | null>;

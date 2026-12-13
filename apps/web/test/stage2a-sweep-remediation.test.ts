@@ -51,6 +51,7 @@ function makeSweepResult(
   overrides: {
     status?: SweepResult['status'];
     cellStatus?: Uint16Array;
+    cellOutcome?: Uint8Array;
     error?: SweepResult['error'];
   } = {},
 ): SweepResult {
@@ -66,6 +67,20 @@ function makeSweepResult(
     (_, i) => req.axes[1].start + ((req.axes[1].end - req.axes[1].start) * i) / (ny - 1),
   );
   const cellStatus = overrides.cellStatus ?? new Uint16Array(total);
+  const cellOutcome = overrides.cellOutcome ?? Uint8Array.from({ length: total }, (_, i) => {
+    switch (cellStatus[i]) {
+      case 0:
+        return 0;
+      case 1:
+        return 5;
+      case 2:
+        return 7;
+      case 4:
+        return 6;
+      default:
+        return overrides.status === 'cancelled' || overrides.status === 'failed' ? 255 : 0;
+    }
+  });
   return {
     runId: req.runId,
     status: overrides.status ?? 'completed',
@@ -76,11 +91,16 @@ function makeSweepResult(
     metrics: req.metrics.map((metric, mIdx) => {
       const values = new Float64Array(total);
       for (let i = 0; i < total; i += 1) {
-        values[i] = cellStatus[i] === 0 ? (mIdx + 1) * 10 + i * 0.25 : Number.NaN;
+        const isSettling = metric === 'settlingTimeS';
+        const isSettled = cellOutcome[i] === 0 || cellOutcome[i] === 1;
+        values[i] = cellStatus[i] === 0 && (!isSettling || isSettled)
+          ? (mIdx + 1) * 10 + i * 0.25
+          : Number.NaN;
       }
       return { metric, values };
     }),
     cellStatus,
+    cellOutcome,
     cellTrim: Array.from({ length: total }, () => ({
       achievedLatG: 0,
       maxLatG: 2.5,
@@ -105,7 +125,7 @@ function createFakeCarpetRenderer() {
     ny: number;
     metricOrder: readonly SweepMetric[];
   } | null = null;
-  const writtenCells = new Map<number, { metrics: readonly number[]; status: number }>();
+  const writtenCells = new Map<number, { metrics: readonly number[]; status: number; outcome?: number }>();
   const setGridSpy = vi.fn();
   const setMetricSpy = vi.fn();
   const renderSpy = vi.fn();
@@ -142,8 +162,12 @@ function createFakeCarpetRenderer() {
       currentMetric = spec.metricOrder[0] ?? 'cplvN';
       setGridSpy(spec);
     },
-    setCell(cellIndex, metrics, status) {
-      writtenCells.set(cellIndex, { metrics: [...metrics], status });
+    setCell(cellIndex, metrics, status, outcome) {
+      writtenCells.set(cellIndex, {
+        metrics: [...metrics],
+        status,
+        ...(outcome !== undefined ? { outcome } : {}),
+      });
     },
     setSelectedCell(ix, iy) {
       setSelectedCellSpy(ix, iy);
@@ -1463,5 +1487,193 @@ describe('Stage 2A CarpetSweepWorkspace UI remediation (WB-P1-12, WB-P2-14, WB-P
     const gapRLabel = SWEEP_AXIS_CATALOG.find((a) => a.path === 'setup.bumpStopGapR')!.label;
     expect(runningTitle).toContain(gapFLabel);
     expect(runningTitle).toContain(gapRLabel);
+  });
+
+  it('PR-6 C1/C2 UI: renders outcome legend, separate departed/unsettled rate badges, C1 metric options, and non-settled modalHammer readouts without 5.00 s coercion', () => {
+    const dom = createTestDom();
+    dom.install();
+
+    const [hoverCell, setHoverCell] = createSignal<CarpetCellHover | null>({
+      ix: 3,
+      iy: 4,
+      cellIndex: 52,
+      xValue: 1350,
+      yValue: 1550,
+      value: Number.NaN,
+      status: 'ok',
+      outcome: 'departed_cutoff',
+      outcomeCode: 4,
+      metrics: { settlingTimeS: null, peakSteerCorrectionDeg: 11.4, peakLateralDriftM: 1.62 },
+    });
+
+    const mockStore = {
+      capabilities: () => ({ nativeFileDialog: false, nativeSweep: true, nativeParquetExport: false }),
+      setWorkspaceMode: vi.fn(),
+      physics: {
+        boundary: () => DEFAULT_BOUNDARY_CONDITION_V1,
+        sourceKind: () => 'live-experiment',
+        episodeEpoch: () => 6,
+      },
+      sweep: {
+        axesCatalog: SWEEP_AXIS_CATALOG,
+        gridPresets: SWEEP_GRID_PRESETS,
+        maneuverPresets: SWEEP_MANEUVER_PRESETS,
+        metricCatalog: SWEEP_METRIC_CATALOG,
+        metricIds: ALL_SWEEP_METRICS,
+        hasNativeSweep: true,
+        hasNativeParquetExport: false,
+        xAxisPath: () => 'setup.torsionRateF',
+        yAxisPath: () => 'setup.torsionRateR',
+        xMin: () => 1100,
+        xMax: () => 1900,
+        yMin: () => 1300,
+        yMax: () => 2100,
+        gridPresetId: () => '16x16',
+        maneuverId: () => 'modalHammer',
+        metricId: () => 'settlingTimeS',
+        colormap: () => 'viridis',
+        status: () => 'completed',
+        completedCells: () => 256,
+        totalCells: () => 256,
+        elapsedMs: () => 240,
+        errorMessage: () => null,
+        stale: () => false,
+        hasResult: () => true,
+        completedMeta: () => ({
+          runId: 'sweep-modal-1',
+          xPath: 'setup.torsionRateF',
+          yPath: 'setup.torsionRateR',
+          maneuverId: 'modalHammer',
+          nx: 16,
+          ny: 16,
+        }),
+        outcomeSummary: () => ({
+          totalCount: 256,
+          completedCount: 256,
+          convergedCount: 246,
+          settledCount: 246,
+          stoppedAndSettledCount: 0,
+          unsettledCount: 3,
+          unsettledTailCapCount: 2,
+          globalTimeCapCount: 1,
+          departedCount: 4,
+          trimUnreachableCount: 1,
+          plantInfeasibleCount: 1,
+          numericsDivergedCount: 1,
+          departedRate: 4 / 256,
+          unsettledRate: 3 / 256,
+          convergedRate: 246 / 256,
+          countsByOutcome: {
+            settled: 246,
+            stopped_and_settled: 0,
+            unsettled_tail_cap: 2,
+            global_time_cap: 1,
+            departed_cutoff: 4,
+            trim_unreachable: 1,
+            plant_infeasible: 1,
+            numerics_diverged: 1,
+          },
+          metricMean: 0.92,
+          metricMin: 0.48,
+          metricMax: 1.85,
+          metricValidCount: 246,
+          bestCell: {
+            ix: 8,
+            iy: 8,
+            cellIndex: 136,
+            xValue: 1500,
+            yValue: 1700,
+            value: 0.48,
+            outcome: 'settled',
+          },
+        }),
+        hoverCell,
+        selectedCell: () => null,
+        applyingCell: () => false,
+        viewport: () => ({
+          width: 640,
+          height: 480,
+          nx: 16,
+          ny: 16,
+          metricId: 'settlingTimeS',
+          colormap: 'viridis',
+          minVal: 0.48,
+          maxVal: 1.85,
+          validCount: 246,
+        }),
+        exportingParquet: () => false,
+        getCellInfo: () => null,
+        setXAxis: vi.fn(),
+        setYAxis: vi.fn(),
+        setXRange: vi.fn(),
+        setYRange: vi.fn(),
+        setGridSize: vi.fn(),
+        setManeuver: vi.fn(),
+        setMetric: vi.fn(),
+        setColormap: vi.fn(),
+        startSweep: vi.fn(async () => null),
+        cancelSweep: vi.fn(async () => {}),
+        applyCell: vi.fn(async () => null),
+        exportParquet: vi.fn(async () => ({ saved: false, path: null, byteLength: 0 })),
+        mountCanvas: vi.fn(() => () => {}),
+      },
+    } as unknown as WorkstationStore;
+
+    const tree = dom.renderWithStore(mockStore, () => CarpetSweepWorkspace());
+
+    const legend = dom.findOne(tree, (n) => n.props.id === 'sweepOutcomeLegend');
+    const legendText = dom.textOf(legend);
+    expect(legendText).toContain('稳态收敛');
+    expect(legendText).toContain('失控终止');
+    expect(legendText).toContain('未收敛截断');
+    expect(legendText).toContain('配平超限');
+    expect(legendText).toContain('构型不可行');
+    expect(legendText).toContain('数值发散');
+
+    const departedBadge = dom.findOne(tree, (n) => n.props.id === 'sweepDepartedRateBadge');
+    expect(dom.textOf(departedBadge)).toContain('失控率');
+    expect(dom.textOf(departedBadge)).toContain('1.6%');
+    expect(dom.textOf(departedBadge)).toContain('(4)');
+
+    const unsettledBadge = dom.findOne(tree, (n) => n.props.id === 'sweepUnsettledRateBadge');
+    expect(dom.textOf(unsettledBadge)).toContain('未收敛率');
+    expect(dom.textOf(unsettledBadge)).toContain('1.2%');
+    expect(dom.textOf(unsettledBadge)).toContain('(3)');
+
+    const statsBadge = dom.findOne(tree, (n) => n.props.id === 'sweepMetricStatsBadge');
+    expect(dom.textOf(statsBadge)).toContain('0.92');
+    expect(dom.textOf(statsBadge)).toContain('0.48');
+
+    const metricSelect = dom.findOne(tree, (n) => n.props.id === 'sweepMetric');
+    const metricText = dom.textOf(metricSelect);
+    expect(metricText).toContain('配平侧向 G 幅值');
+    expect(metricText).toContain('峰值救车修正舵角');
+    expect(metricText).toContain('峰值横向漂移');
+
+    const departedReadout = dom.findOne(tree, (n) => n.props.id === 'sweepActiveCellReadout');
+    expect(departedReadout.props['data-cell-outcome']).toBe('departed_cutoff');
+    const departedText = dom.textOf(departedReadout);
+    expect(departedText).toContain('—');
+    expect(departedText).toContain('失控终止');
+    expect(departedText).not.toContain('5.00');
+
+    setHoverCell({
+      ix: 4,
+      iy: 5,
+      cellIndex: 69,
+      xValue: 1400,
+      yValue: 1600,
+      value: Number.NaN,
+      status: 'ok',
+      outcome: 'unsettled_tail_cap',
+      outcomeCode: 2,
+      metrics: { settlingTimeS: null },
+    });
+    const unsettledReadout = dom.findOne(tree, (n) => n.props.id === 'sweepActiveCellReadout');
+    expect(unsettledReadout.props['data-cell-outcome']).toBe('unsettled_tail_cap');
+    const unsettledText = dom.textOf(unsettledReadout);
+    expect(unsettledText).toContain('—');
+    expect(unsettledText).toContain('未收敛截断');
+    expect(unsettledText).not.toContain('5.00');
   });
 });

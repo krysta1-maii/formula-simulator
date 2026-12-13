@@ -128,6 +128,7 @@ async function main() {
       gpu: null,
       boot: null,
       presetCompare: null,
+      compareFocusReplayRoundTrip: null,
       stressPerf: null,
       replayRoundTrip: null,
       interactiveLongTasks: null,
@@ -204,7 +205,7 @@ async function main() {
       return {
         ok: laneCanvases >= 2
           && store.physics.mode() === 'dynamic'
-          && Boolean(series && series.sampleStride === 84 && series.sampleCount >= 20)
+          && Boolean(series && series.sampleStride === 87 && series.sampleCount >= 20)
           && osc.sampleCount() >= 20
           && perf.multiLane.laneCount === laneCanvases
           && allLanesWebgl2
@@ -222,7 +223,7 @@ async function main() {
         frictionBackend: perf.friction?.backend ?? null,
       };
     })()`);
-    recordCheck('osc/live-100hz-84f64-multilane-webgl2-endogenous-settling', liveStream.ok, liveStream);
+    recordCheck('osc/live-100hz-87f64-multilane-webgl2-endogenous-settling', liveStream.ok, liveStream);
 
     const lanesAndStateSpace = await cdp.evaluate(`(async () => {
       const osc = window.__FS01_OSC__.controller;
@@ -357,7 +358,7 @@ async function main() {
 
       return {
         ok: tracks.length === presets.length
-          && tracks.every((t) => t.sampleCount > 0 && t.telemetryF64.length === t.sampleCount * 84)
+          && tracks.every((t) => t.sampleCount > 0 && t.telemetryF64.length === t.sampleCount * 87)
           && deltaEnabled
           && caliperActive
           && keypoints.length > 0
@@ -490,6 +491,125 @@ async function main() {
     recordCheck('replay/fs01rpl6-roundtrip-and-negative-rejections', replayIo.ok, replayIo);
     const longTaskAfterReplay = await sampleLongTaskTimeline(cdp, 50);
 
+    const compareFocusReplayRoundTrip = await cdp.evaluate(`(async () => {
+      const store = window.__FS01_WORKSTATION__.store;
+      const osc = window.__FS01_OSC__.controller;
+      const waitSolved = async (label = 'compare-focus-replay') => {
+        const deadline = Date.now() + 25000;
+        while (Date.now() < deadline && store.physics.status() === 'solving') {
+          await new Promise((r) => setTimeout(r, 25));
+        }
+        if (store.physics.status() === 'solving') {
+          throw new Error('waitSolved timed out after 25000ms (' + label + ')');
+        }
+      };
+
+      const allPresets = store.setupTabs.presets();
+      const stiff = allPresets.find((p) => p.id === 'builtin-stiff-front-antidive') ?? allPresets[1] ?? allPresets[0];
+      const soft = allPresets.find((p) => p.id === 'builtin-high-df-street') ?? allPresets[2] ?? allPresets[0];
+      const dualPresets = [stiff.id, soft.id];
+
+      const excPresets = store.excitationTabs.presets();
+      if (excPresets[0]) {
+        store.excitationTabs.applyPreset(excPresets[0].id);
+        await waitSolved('excitation');
+      }
+
+      osc.setComparePresetIds(dualPresets);
+      await waitSolved('dual-compare');
+      store.playback.pause();
+      await new Promise((r) => setTimeout(r, 40));
+
+      const focusId = dualPresets[0];
+      store.playback.setFocusTrack(focusId);
+      const tracks = store.physics.tracks();
+      const focusTrack = tracks.find((t) => t.id === focusId) ?? tracks[0];
+      if (!focusTrack || tracks.length !== 2) {
+        return { ok: false, reason: 'expected-2-compare-tracks', trackCount: tracks.length };
+      }
+
+      const alignedSampleCount = focusTrack.sampleCount;
+      const alignedDurationS = focusTrack.totalDurationS;
+      const alignedTelemetry = new Float64Array(focusTrack.telemetryF64);
+      const epochBeforeExport = store.physics.episodeEpoch();
+      const nonDepartedTracks = tracks.filter((t) => t.terminationKind !== 'departed_cutoff');
+      const allNonDepartedAligned = nonDepartedTracks.length >= 1
+        && nonDepartedTracks.every((t) => t.sampleCount === nonDepartedTracks[0].sampleCount);
+
+      const tExport0 = performance.now();
+      const rawRes = await window.__FS01_OSC__.exportReplayFile('fs01replay', 'none', false);
+      const exportPackMs = performance.now() - tExport0;
+      const csvRes = await window.__FS01_OSC__.exportReplayFile('csv', 'none', false);
+      const epochAfterExport = store.physics.episodeEpoch();
+
+      const rawBytes = new Uint8Array(rawRes.data);
+      const rawMagic = String.fromCharCode(...rawBytes.slice(0, 8));
+      const csvLines = new TextDecoder().decode(csvRes.data).trim().split('\\n');
+
+      const imported = await window.__FS01_OSC__.importReplayFile(rawRes.data, 'compare-focus-roundtrip.fs01replay');
+      const importedTrack = imported.bundle.tracks[0] ?? null;
+      const importedSampleCount = importedTrack?.sampleCount ?? 0;
+      const importedDurationS = importedTrack?.totalDurationS ?? -1;
+      const durationDeltaS = Math.abs(importedDurationS - alignedDurationS);
+      let maxTelemetryDiff = Number.POSITIVE_INFINITY;
+      if (importedTrack && importedTrack.telemetryF64.length === alignedTelemetry.length) {
+        maxTelemetryDiff = 0;
+        for (let i = 0; i < alignedTelemetry.length; i += 1) {
+          const a = alignedTelemetry[i];
+          const b = importedTrack.telemetryF64[i];
+          if (Number.isNaN(a) && Number.isNaN(b)) continue;
+          const diff = Math.abs(a - b);
+          if (diff > maxTelemetryDiff) maxTelemetryDiff = diff;
+        }
+      }
+
+      store.physics.exitImportedFile();
+      await waitSolved('exit-imported');
+      osc.clearPresetCompare();
+      await waitSolved('clear-compare');
+
+      return {
+        ok: tracks.length === 2
+          && alignedSampleCount >= 20
+          && allNonDepartedAligned
+          && rawMagic === 'FS01RPL6'
+          && rawRes.sampleCount === alignedSampleCount
+          && csvLines.length === alignedSampleCount + 1
+          && epochAfterExport === epochBeforeExport
+          && exportPackMs < 150
+          && imported.bundle.tracks.length === 1
+          && importedSampleCount === alignedSampleCount
+          && durationDeltaS <= 1e-9
+          && maxTelemetryDiff === 0
+          && store.physics.sourceKind() === 'live-experiment',
+        dualPresets,
+        focusId,
+        allNonDepartedAligned,
+        trackSampleCounts: tracks.map((t) => ({ id: t.id, sampleCount: t.sampleCount, terminationKind: t.terminationKind })),
+        alignedSampleCount,
+        alignedDurationS,
+        importedSampleCount,
+        importedDurationS,
+        durationDeltaS,
+        csvRowCount: csvLines.length - 1,
+        exportPackMs: Number(exportPackMs.toFixed(2)),
+        rawByteLength: rawRes.byteLength,
+        maxTelemetryDiff,
+        epochBeforeExport,
+        epochAfterExport,
+      };
+    })()`);
+    report.compareFocusReplayRoundTrip = compareFocusReplayRoundTrip;
+    console.log(
+      `[telemetry] compare focus replay roundtrip: samples=${compareFocusReplayRoundTrip.alignedSampleCount} -> ${compareFocusReplayRoundTrip.importedSampleCount}, packMs=${compareFocusReplayRoundTrip.exportPackMs}ms, maxDiff=${compareFocusReplayRoundTrip.maxTelemetryDiff}`,
+    );
+    recordCheck(
+      'replay/compare-focus-track-zero-recompute-roundtrip',
+      compareFocusReplayRoundTrip.ok,
+      compareFocusReplayRoundTrip,
+    );
+    const longTaskAfterCompareReplay = await sampleLongTaskTimeline(cdp, 50);
+
     const stressPerf = await cdp.evaluate(`(async () => {
       const osc = window.__FS01_OSC__.controller;
       const multiLane = window.__FS01_OSC__.getMultiLane();
@@ -603,9 +723,16 @@ async function main() {
         { maxCount: 3, maxSingleMs: 380, maxTotalMs: 700 },
         ciCpuScale,
       ),
-      stressWarmup: summarizeLongTaskSegment(
+      compareFocusReplayRoundTrip: summarizeLongTaskSegment(
         longTaskFinal.tasks,
         longTaskAfterReplay.count,
+        longTaskAfterCompareReplay.count,
+        { maxCount: 5, maxSingleMs: 2500, maxTotalMs: 5200 },
+        ciCpuScale,
+      ),
+      stressWarmup: summarizeLongTaskSegment(
+        longTaskFinal.tasks,
+        longTaskAfterCompareReplay.count,
         stressStartIdx,
         swGpu
           ? { maxCount: 3, maxSingleMs: 260, maxTotalMs: 500 }

@@ -269,6 +269,7 @@ export function makeSweepResult(status: SweepResult['status'] = 'completed'): Sw
       { metric: 'settlingTimeS', values: new Float64Array(cells).fill(0.45) },
     ],
     cellStatus: new Uint16Array(cells),
+    cellOutcome: new Uint8Array(cells),
     cellTrim: Array.from({ length: cells }, () => ({
       achievedLatG: 0,
       maxLatG: 0,

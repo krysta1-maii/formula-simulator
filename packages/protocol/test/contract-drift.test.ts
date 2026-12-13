@@ -154,6 +154,62 @@ export interface PhysicsInputV1 {
   driver?: DriverSpecV1;
 }
 
+export interface EpisodeTrackMetaV2 {
+  id: string;
+  label: string;
+  sampleCount: number;
+  frameWordOffset: number;
+  telemetryWordOffset: number;
+  terminationKind: EpisodeTerminationKind;
+  settlingTimeS: number | null;
+  activeExcitationDurationS: number;
+  totalDurationS: number;
+  truncatedDistanceM: number | null;
+  divergedAtSample: number | null;
+  failureReason: string | null;
+  geometrySnapshot: TrackGeometrySnapshot;
+  staticFeatures: StaticFeatures | null;
+  summary: ManeuverSummaryV1 | null;
+  inputHash?: Sha256Hex;
+  initialTrim?: TrimResult | null;
+  departureReason?: string | null;
+}
+
+export interface EpisodeBundleMetaV2 {
+  episodeEpoch: number;
+  mode: EpisodeMode;
+  sourceKind: EpisodeSourceKind;
+  stepHz: StepHz;
+  sampleHz: 100;
+  appVersion?: string;
+  protocolVersion?: number;
+  seed?: number;
+  frameStride?: 174;
+  telemetryStride?: 87;
+  tracks: EpisodeTrackMetaV2[];
+}
+
+export interface EpisodeTrackDataV2 {
+  id: string;
+  label: string;
+  sampleCount: number;
+  terminationKind: EpisodeTerminationKind;
+  settlingTimeS: number | null;
+  activeExcitationDurationS: number;
+  totalDurationS: number;
+  truncatedDistanceM: number | null;
+  divergedAtSample: number | null;
+  failureReason: string | null;
+  geometrySnapshot: TrackGeometrySnapshot;
+  staticFeatures: StaticFeatures | null;
+  summary: ManeuverSummaryV1 | null;
+  inputHash?: Sha256Hex;
+  initialTrim?: TrimResult | null;
+  departureReason?: string | null;
+  framesF64: Float64Array;
+  telemetryF64: Float64Array;
+}
+
 export interface EpisodeBundleV2 {
   version: 2;
   episodeEpoch: number;
@@ -163,6 +219,9 @@ export interface EpisodeBundleV2 {
   sampleHz: 100;
   frameStride: 174;
   telemetryStride: 87;
+  appVersion?: string;
+  protocolVersion?: number;
+  seed?: number;
   buffer: ArrayBufferLike;
   byteOffset: number;
   byteLength: number;
@@ -178,6 +237,38 @@ export interface EpisodeSolveRequest {
   stepHz: StepHz;
   seed: number;
   chunkSamples?: number;
+}
+
+export type SweepMetric =
+  | 'cplvN'
+  | 'minGapMm'
+  | 'minRideHeightMm'
+  | 'bottomMs'
+  | 'liftMs'
+  | 'brakeDistM'
+  | 'peakDecelG'
+  | 'peakLatG'
+  | 'trimLatGAbs'
+  | 'yawDelayMs'
+  | 'steadyUndersteerDeg'
+  | 'settlingTimeS'
+  | 'peakSteerCorrectionDeg'
+  | 'peakLateralDriftM';
+
+export interface SweepResult {
+  runId: string;
+  status: 'completed' | 'cancelled' | 'failed';
+  axes: [ResolvedSweepAxis, ResolvedSweepAxis];
+  metrics: SweepMetricSeries[];
+  cellStatus: Uint16Array;
+  cellOutcome: Uint8Array;
+  cellTrim: SweepTrimCell[];
+  inputHash: Sha256Hex;
+  sweepRequestHash: Sha256Hex;
+  stepHz: StepHz;
+  seed: number;
+  completedCount: number;
+  error: ProtocolError | null;
 }
 `,
   'v0.14.0-evolved.ts',
@@ -199,6 +290,28 @@ export interface DriverSpecV1 {
   readonly mode: DriverRegulatorModeV1;
   readonly params: DriverRegulatorParamsV1;
 }
+
+export interface SolvedEpisodeSnapshot {
+  readonly episodeEpoch: number;
+  readonly solvedInput: PhysicsInputV1;
+  readonly inputHash: string;
+  readonly stepHz: StepHz;
+  readonly seed: number;
+  readonly bundle: EpisodeBundleV2;
+  readonly trackHeaders: Readonly<Record<string, ReplayHeaderV2>>;
+}
+
+export type SweepCellOutcome =
+  | 'settled'
+  | 'stopped_and_settled'
+  | 'unsettled_tail_cap'
+  | 'global_time_cap'
+  | 'departed_cutoff'
+  | 'trim_unreachable'
+  | 'plant_infeasible'
+  | 'numerics_diverged';
+
+export type SweepCellOutcomeCode = 0 | 1 | 2 | 3 | 4 | 5 | 6 | 7;
 `,
   'v0.14.0-driver.ts',
 );

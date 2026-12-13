@@ -150,6 +150,8 @@ export type {
   StaticFeatures,
   StepHz,
   SweepCellEvent,
+  SweepCellOutcome,
+  SweepCellOutcomeCode,
   SweepEventSink,
   SweepMetric,
   SweepRequest,
@@ -159,7 +161,6 @@ export type {
   TrimResult,
 } from './backend';
 export {
-  EPISODE_BUNDLE_MAGIC_BYTES,
   EPISODE_BUNDLE_SAMPLE_HZ,
   FS01_REPLAY_CONTRACT_ID,
   FS01_REPLAY_FORMAT_MAJOR,
@@ -182,15 +183,20 @@ export {
   type EpisodeTrackDataV2,
   type EpisodeTrackSpec,
   type ReplayHeaderV2,
+  type SolvedEpisodeSnapshot,
   type TrackGeometrySnapshot,
   type TrackSetupRenderSnapshot,
 } from './episode-bundle';
 export {
   NUMERIC_SETUP_PATHS,
+  SWEEP_CELL_OUTCOMES,
   SWEEP_METRIC_CATALOG,
   SWEEP_METRIC_IDS,
   isNumericSetupPath,
+  isSettledSweepCellOutcome,
   resolveSweepAxisValues,
+  sweepCellOutcomeFromCode,
+  sweepCellOutcomeToCode,
   type SweepMetricDef,
   type SweepMetricValues,
 } from './sweep';
@@ -249,7 +255,7 @@ export {
   decodeReplayContainer,
   decodeReplayContainerBytes,
   decompressGzipBounded,
-  encodeReplayContainer,
   formatTelemetrySeriesCsv,
+  packSolvedTrackToReplayContainer,
   readReplayHeaderMeta,
 } from './replay-codec';

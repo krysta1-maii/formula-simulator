@@ -9,7 +9,9 @@ import type {
   RenderBackend,
   ShadowResolution,
   SimTimeSec,
+  SweepCellOutcome,
   SweepMetric,
+  SweepMetricValues,
 } from '@fs01/protocol';
 
 export interface GraphicsTelemetrySnapshot {
@@ -232,7 +234,7 @@ export type CarpetCellStatus =
   | 'invalid'
   | 'internal';
 
-export type CarpetCellMetrics = Partial<Record<CarpetMetricId, number>>;
+export type CarpetCellMetrics = SweepMetricValues;
 
 export interface CarpetMetricDef {
   readonly id: CarpetMetricId;
@@ -244,6 +246,16 @@ export interface CarpetMetricDef {
   readonly extract: (metrics: CarpetCellMetrics) => number;
 }
 
+export interface CarpetBestCellSnapshot {
+  readonly ix: number;
+  readonly iy: number;
+  readonly cellIndex: number;
+  readonly xValue: number;
+  readonly yValue: number;
+  readonly value: number;
+  readonly outcome: SweepCellOutcome | null;
+}
+
 export interface CarpetCellHover {
   readonly ix: number;
   readonly iy: number;
@@ -252,6 +264,8 @@ export interface CarpetCellHover {
   readonly yValue: number;
   readonly value: number;
   readonly status: CarpetCellStatus;
+  readonly outcome?: SweepCellOutcome | null;
+  readonly outcomeCode?: number;
   readonly metrics: CarpetCellMetrics;
 }
 
@@ -265,6 +279,19 @@ export interface CarpetViewportSnapshot {
   readonly minVal: number;
   readonly maxVal: number;
   readonly validCount: number;
+  readonly completedCount?: number;
+  readonly failedCount?: number;
+  readonly totalCount?: number;
+  readonly convergedCount?: number;
+  readonly unsettledCount?: number;
+  readonly departedCount?: number;
+  readonly trimUnreachableCount?: number;
+  readonly plantInfeasibleCount?: number;
+  readonly numericsDivergedCount?: number;
+  readonly departedRate?: number;
+  readonly unsettledRate?: number;
+  readonly metricMean?: number;
+  readonly bestCell?: CarpetBestCellSnapshot | null;
 }
 
 export interface CarpetRendererPort {
@@ -287,7 +314,7 @@ export interface CarpetRendererPort {
     readonly yUnit: string;
     readonly metricOrder: readonly SweepMetric[];
   }): void;
-  setCell(cellIndex: number, metrics: readonly number[], status: number): void;
+  setCell(cellIndex: number, metrics: readonly number[], status: number, outcome?: number): void;
   setSelectedCell(ix: number | null, iy: number | null): void;
   setHoveredCell?(ix: number | null, iy: number | null): void;
   resize?(width: number, height: number, dpr?: number): void;

@@ -85,23 +85,14 @@ import {
   type VehicleSpecV1,
 } from './schema';
 import { findForbiddenOwnKey } from './prototype-guard';
-import { resolveSweepAxisValues } from './sweep';
+import {
+  SWEEP_METRIC_IDS,
+  isSettledSweepCellOutcome,
+  resolveSweepAxisValues,
+} from './sweep';
 
 const SHA256 = /^[0-9a-f]{64}$/;
-const SWEEP_METRICS = new Set<SweepMetric>([
-  'cplvN',
-  'minGapMm',
-  'minRideHeightMm',
-  'bottomMs',
-  'liftMs',
-  'brakeDistM',
-  'peakDecelG',
-  'peakLatG',
-  'maxLatG',
-  'yawDelayMs',
-  'steadyUndersteerDeg',
-  'settlingTimeS',
-]);
+const SWEEP_METRICS = new Set<SweepMetric>(SWEEP_METRIC_IDS);
 const INBOARD_CARTRIDGE_KEYS = new Set<string>(INBOARD_CARTRIDGE_SPEC_V1_FIELDS);
 const AXLE_MECHANISM_KEYS = new Set<string>(AXLE_MECHANISM_SPEC_V1_FIELDS);
 const VEHICLE_SPEC_KEYS = new Set<string>(VEHICLE_SPEC_V1_FIELDS);
@@ -1046,8 +1037,8 @@ export function validateSweepRequest(value: unknown): SweepRequest {
   if ((record.axes[0] as SweepAxis).path === (record.axes[1] as SweepAxis).path) {
     fail('E_SWEEP_INVALID', 'sweepRequest.axes', 'axes must sweep distinct setup paths');
   }
-  if (!Array.isArray(record.metrics) || record.metrics.length < 1 || record.metrics.length > 12) {
-    fail('E_SWEEP_INVALID', 'sweepRequest.metrics', '1..12 unique sweep metrics required');
+  if (!Array.isArray(record.metrics) || record.metrics.length < 1 || record.metrics.length > SWEEP_METRIC_IDS.length) {
+    fail('E_SWEEP_INVALID', 'sweepRequest.metrics', `1..${SWEEP_METRIC_IDS.length} unique sweep metrics required`);
   }
   const seenMetrics = new Set<string>();
   for (const [index, metric] of record.metrics.entries()) {
@@ -1076,6 +1067,7 @@ export function validateSweepResult(value: unknown): SweepResult {
       'axes',
       'metrics',
       'cellStatus',
+      'cellOutcome',
       'cellTrim',
       'inputHash',
       'sweepRequestHash',
@@ -1111,11 +1103,22 @@ export function validateSweepResult(value: unknown): SweepResult {
   if (!(record.cellStatus instanceof Uint16Array) || record.cellStatus.length !== cells) {
     fail('E_BAD_MESSAGE', 'sweepResult.cellStatus', `Uint16Array(${cells}) required`);
   }
+  if (!(record.cellOutcome instanceof Uint8Array) || record.cellOutcome.length !== cells) {
+    fail('E_BAD_MESSAGE', 'sweepResult.cellOutcome', `Uint8Array(${cells}) required`);
+  }
   for (let index = 0; index < cells; index += 1) {
     const cellStatus = record.cellStatus[index]!;
     if (cellStatus > 5) fail('E_BAD_MESSAGE', `sweepResult.cellStatus[${index}]`, '0..5 required');
     if (status === 'completed' && cellStatus === 3) {
       fail('E_BAD_MESSAGE', `sweepResult.cellStatus[${index}]`, 'cancelled cell in completed sweep');
+    }
+    const cellOutcome = record.cellOutcome[index]!;
+    const isPendingOutcome =
+      cellOutcome === 255
+      && status !== 'completed'
+      && (cellStatus === 3 || cellStatus === 4 || cellStatus === 5);
+    if (cellOutcome > 7 && !isPendingOutcome) {
+      fail('E_BAD_MESSAGE', `sweepResult.cellOutcome[${index}]`, '0..7 (or 255 for unexecuted cancelled/failed cell) required');
     }
   }
   if (!Array.isArray(record.metrics) || record.metrics.length < 1) {
@@ -1129,12 +1132,21 @@ export function validateSweepResult(value: unknown): SweepResult {
     if (!(series.values instanceof Float64Array) || series.values.length !== cells) {
       fail('E_BAD_MESSAGE', `sweepResult.metrics[${seriesIndex}].values`, `Float64Array(${cells}) required`);
     }
+    const isSettlingSeries = series.metric === 'settlingTimeS';
     for (let index = 0; index < cells; index += 1) {
-      sampleNumber(
-        series.values[index],
-        `sweepResult.metrics[${seriesIndex}].values[${index}]`,
-        record.cellStatus[index]! !== 0,
-      );
+      const valuePath = `sweepResult.metrics[${seriesIndex}].values[${index}]`;
+      const cellStatus = record.cellStatus[index]!;
+      const cellOutcome = record.cellOutcome[index]!;
+      if (isSettlingSeries) {
+        const isSettledOk = cellStatus === 0 && isSettledSweepCellOutcome(cellOutcome);
+        if (isSettledOk) {
+          sampleNumber(series.values[index], valuePath, false);
+        } else if (!Number.isNaN(series.values[index])) {
+          fail('E_BAD_MESSAGE', valuePath, 'non-settled settlingTimeS must be NaN');
+        }
+      } else {
+        sampleNumber(series.values[index], valuePath, cellStatus !== 0);
+      }
     }
   }
   if (!Array.isArray(record.cellTrim) || record.cellTrim.length !== cells) {

@@ -1239,6 +1239,7 @@ fn sweep_metrics_sha256(result: &SweepResult) -> String {
     for &st in &result.cell_status {
         hasher.update(st.to_le_bytes());
     }
+    hasher.update(&result.cell_outcome);
     for series in &result.metrics {
         hasher.update(series.metric.as_str().as_bytes());
         for &val in &series.values {

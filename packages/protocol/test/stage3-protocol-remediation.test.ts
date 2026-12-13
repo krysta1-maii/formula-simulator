@@ -13,7 +13,6 @@ import {
   createDefaultCameraPoseSnapshot,
   decodeEpisodeBundle,
   decodeReplayContainer,
-  encodeReplayContainer,
   evaluateCameraAnchorAlignment,
   hasForbiddenKeys,
   readReplayHeaderMeta,
@@ -27,6 +26,7 @@ import {
   type EpisodeBundleEncodeInput,
   type EpisodeTrackEncodeInput,
 } from '../src/episode-bundle';
+import { encodeReplayContainer } from '../src/replay-codec';
 import {
   EPISODE_BUNDLE_HEADER_BYTES,
   FS01_REPLAY_HEADER_PREFIX_BYTES,
@@ -288,8 +288,8 @@ describe('Stage 3 protocol remediation (Base 6, PW-P1-03, PW-P2-02/07)', () => {
     );
   });
 
-  it('PW-P2-02 rejects duplicate sweep metrics and >12 metrics while accepting 12 unique metrics', () => {
-    const allTwelve: SweepMetric[] = [
+  it('PW-P2-02 rejects duplicate sweep metrics and >14 metrics while accepting 14 unique metrics', () => {
+    const allFourteen: SweepMetric[] = [
       'cplvN',
       'minGapMm',
       'minRideHeightMm',
@@ -298,12 +298,14 @@ describe('Stage 3 protocol remediation (Base 6, PW-P1-03, PW-P2-02/07)', () => {
       'brakeDistM',
       'peakDecelG',
       'peakLatG',
-      'maxLatG',
+      'trimLatGAbs',
       'yawDelayMs',
       'steadyUndersteerDeg',
       'settlingTimeS',
+      'peakSteerCorrectionDeg',
+      'peakLateralDriftM',
     ];
-    expect(validateSweepRequest({ ...makeSweepRequest(), metrics: allTwelve }).metrics).toHaveLength(12);
+    expect(validateSweepRequest({ ...makeSweepRequest(), metrics: allFourteen }).metrics).toHaveLength(14);
 
     expect(() => validateSweepRequest({
       ...makeSweepRequest(),
@@ -312,7 +314,7 @@ describe('Stage 3 protocol remediation (Base 6, PW-P1-03, PW-P2-02/07)', () => {
 
     expect(() => validateSweepRequest({
       ...makeSweepRequest(),
-      metrics: [...allTwelve, 'cplvN'],
+      metrics: [...allFourteen, 'cplvN'],
     })).toThrowError(expect.objectContaining({ code: 'E_SWEEP_INVALID' }));
   });
 

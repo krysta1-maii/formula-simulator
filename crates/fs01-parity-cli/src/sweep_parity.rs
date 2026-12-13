@@ -9,8 +9,8 @@ use fs01_physics::{
     },
     sweep::{
         self, CancellationToken, CellStatus, NumericSetupPath, SweepAxis, SweepCellEvent,
-        SweepEventSink, SweepGrid, SweepMetric, SweepProgressEvent, SweepRequest, SweepResult,
-        SweepRunStatus,
+        SweepCellOutcome, SweepEventSink, SweepGrid, SweepMetric, SweepProgressEvent, SweepRequest,
+        SweepResult, SweepRunStatus,
     },
 };
 use serde::Serialize;
@@ -130,6 +130,7 @@ fn require(condition: bool, message: &str) -> Result<(), String> {
 fn compare_bitwise(left: &SweepResult, right: &SweepResult) -> Result<(), String> {
     require(left.status == right.status, "sweep status differs")?;
     require(left.cell_status == right.cell_status, "cell status differs")?;
+    require(left.cell_outcome == right.cell_outcome, "cell outcome differs")?;
     require(
         left.completed_count == right.completed_count,
         "completed count differs",
@@ -257,7 +258,8 @@ pub fn verify() -> Result<SweepVerifyReport, String> {
     let failed_grid = SweepGrid::new(&infeasible).map_err(|error| error.message)?;
     let failed_cell = sweep::execute_cell(&infeasible, &failed_grid, 0);
     require(
-        failed_cell.status == CellStatus::Trim,
+        failed_cell.status == CellStatus::Trim
+            && failed_cell.outcome == SweepCellOutcome::TrimUnreachable,
         "infeasible trim was not reported",
     )?;
     require(

@@ -12,11 +12,17 @@ import {
   compileTrackGeometrySnapshot,
   compressDeterministicGzip,
   createDefaultPhysicsInputV1,
-  encodeReplayContainer,
+  decodeReplayContainer,
+  decodeReplayContainerBytes,
+  formatTelemetrySeriesCsv,
   type EpisodeBundleV2,
+  type PhysicsInputV1,
   type ReplayExportResult,
+  type ReplayHeaderV2,
+  type SolvedEpisodeSnapshot,
 } from '@fs01/protocol';
 import { encodeEpisodeBundle } from '../../../packages/protocol/src/episode-bundle';
+import { encodeReplayContainer } from '../../../packages/protocol/src/replay-codec';
 import {
   FS01_REPLAY_MAGIC_BYTES,
   GZIP_MAGIC_BYTES,
@@ -29,14 +35,61 @@ import {
 import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 import type { FileSink } from '../src/domain/ports/file-sink';
 
-function makeMockBundle(sampleCount = 40): EpisodeBundleV2 {
-  const input = createDefaultPhysicsInputV1();
-  const geometrySnapshot = compileTrackGeometrySnapshot(input, { includeInputSnapshot: true });
+function makeMockBundle(
+  sampleCount = 40,
+  sourceKind: 'live-experiment' | 'imported-file' = 'live-experiment',
+  tracksSpec?: ReadonlyArray<{
+    readonly id: string;
+    readonly label: string;
+    readonly input: PhysicsInputV1;
+    readonly loadBase: number;
+    readonly inputHash?: string;
+  }>,
+): EpisodeBundleV2 {
+  const specs = tracksSpec ?? [
+    {
+      id: 'primary',
+      label: 'Baseline Run',
+      input: createDefaultPhysicsInputV1(),
+      loadBase: 1000,
+    },
+  ];
+  const tracks = specs.map((spec) => {
+    const framesF64 = new Float64Array(sampleCount * FRAME_PAIR_WORD_COUNT);
+    const telemetryF64 = new Float64Array(sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+    for (let i = 0; i < sampleCount; i += 1) {
+      framesF64[i * FRAME_PAIR_WORD_COUNT + CORE_FRAME_OFFSETS.frame_seq] = i + 1;
+      framesF64[i * FRAME_PAIR_WORD_COUNT + CORE_FRAME_OFFSETS.sim_time] = i * 0.01;
+      framesF64[i * FRAME_PAIR_WORD_COUNT + CORE_FRAME_OFFSETS.body_quat] = 1;
+      telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = i + 1;
+      telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.t] = i * 0.01;
+      telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.loads] = spec.loadBase + i;
+    }
+    const geometrySnapshot = compileTrackGeometrySnapshot(spec.input, { includeInputSnapshot: true });
+    return {
+      id: spec.id,
+      label: spec.label,
+      sampleCount,
+      terminationKind: sampleCount > 1 ? ('settled' as const) : ('steady_point' as const),
+      settlingTimeS: sampleCount > 1 ? Math.min(0.4, (sampleCount - 1) / 100) : null,
+      activeExcitationDurationS: sampleCount > 1 ? Math.min(0.2, (sampleCount - 1) / 100) : 0,
+      totalDurationS: (sampleCount - 1) / 100,
+      truncatedDistanceM: null,
+      divergedAtSample: null,
+      failureReason: null,
+      geometrySnapshot,
+      staticFeatures: null,
+      summary: null,
+      ...(spec.inputHash ? { inputHash: spec.inputHash } : {}),
+      framesF64,
+      telemetryF64,
+    };
+  });
   return {
     version: 2,
     episodeEpoch: 1,
-    mode: 'dynamic',
-    sourceKind: 'imported-file',
+    mode: sampleCount > 1 ? 'dynamic' : 'steady_trim',
+    sourceKind,
     stepHz: 500,
     sampleHz: 100,
     frameStride: 174,
@@ -44,37 +97,71 @@ function makeMockBundle(sampleCount = 40): EpisodeBundleV2 {
     buffer: new ArrayBuffer(64),
     byteOffset: 0,
     byteLength: 64,
-    tracks: [
-      {
-        id: 'primary',
-        label: 'Baseline Run',
-        sampleCount,
-        terminationKind: 'settled',
-        settlingTimeS: 0.4,
-        activeExcitationDurationS: 0.2,
-        totalDurationS: (sampleCount - 1) / 100,
-        truncatedDistanceM: null,
-        divergedAtSample: null,
-        failureReason: null,
-        geometrySnapshot,
-        staticFeatures: null,
-        summary: null,
-        framesF64: new Float64Array(sampleCount * 174),
-        telemetryF64: new Float64Array(sampleCount * 87),
-      },
-    ],
+    tracks,
   };
+}
+
+function makeMockSolvedSnapshot(
+  bundle: EpisodeBundleV2,
+  solvedInput: PhysicsInputV1 = bundle.tracks[0]?.geometrySnapshot.inputSnapshot ?? createDefaultPhysicsInputV1(),
+  defaultHash = 'a'.repeat(64),
+): SolvedEpisodeSnapshot {
+  const trackHeaders: Record<string, ReplayHeaderV2> = {};
+  for (const tr of bundle.tracks) {
+    const trInput = tr.geometrySnapshot.inputSnapshot ?? solvedInput;
+    trackHeaders[tr.id] = Object.freeze({
+      formatMajor: FS01_REPLAY_FORMAT_MAJOR,
+      formatMinor: FS01_REPLAY_FORMAT_MINOR,
+      contract: FS01_REPLAY_CONTRACT_ID,
+      appVersion: '0.13.1',
+      createdAt: '2026-12-13T00:00:00.000Z',
+      stepHz: bundle.stepHz,
+      sampleHz: bundle.sampleHz,
+      seed: bundle.seed ?? 0,
+      input: trInput,
+      inputHash: tr.inputHash ?? defaultHash,
+      terminationKind: tr.terminationKind,
+      activeExcitationDurationS: tr.activeExcitationDurationS,
+      totalDurationS: tr.totalDurationS,
+      settlingTimeS: tr.settlingTimeS,
+      sampleCount: tr.sampleCount,
+      thermalModel: 'brake-disc-v1',
+      initialTrim: tr.initialTrim ?? null,
+      staticFeatures: tr.staticFeatures,
+      summary: tr.summary,
+    });
+  }
+  return Object.freeze({
+    episodeEpoch: bundle.episodeEpoch,
+    solvedInput,
+    inputHash: defaultHash,
+    stepHz: bundle.stepHz,
+    seed: bundle.seed ?? 0,
+    bundle,
+    trackHeaders: Object.freeze(trackHeaders),
+  });
 }
 
 describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/exit delegation', () => {
   it('pins and clears Baseline A, exports .fs01replay/csv, imports raw/gzip FS01RPL6, and rejects malformed containers', async () => {
-    const activeBundle = makeMockBundle(50);
+    const activeBundle = makeMockBundle(50, 'live-experiment');
+    const activeSnapshot = makeMockSolvedSnapshot(activeBundle);
     const importedBundles: ReplayImportResult[] = [];
     const toasts: string[] = [];
     const onExit = vi.fn();
     const onClone = vi.fn();
 
     const exportPayload = new Uint8Array([...FS01_REPLAY_MAGIC_BYTES, 1, 2, 3, 4]).buffer;
+    const exportReplaySpy = vi.fn(async (req): Promise<ReplayExportResult> => ({
+      format: req.format,
+      compression: req.compression,
+      mimeType: req.format === 'csv' ? 'text/csv' : 'application/octet-stream',
+      suggestedFileName: req.format === 'csv' ? 'run.csv' : 'run.fs01replay',
+      byteLength: exportPayload.byteLength,
+      sampleCount: 50,
+      inputHash: 'a'.repeat(64),
+      data: exportPayload.slice(0),
+    }));
     const solver: EpisodeSolverHost = {
       backendKind: 'custom',
       solve: vi.fn(),
@@ -82,18 +169,9 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
       decodeReplay: vi.fn(async (req) => ({
         episodeEpoch: req.episodeEpoch,
         status: 'ready' as const,
-        bundle: makeMockBundle(60),
+        bundle: makeMockBundle(60, 'imported-file'),
       })),
-      exportReplay: vi.fn(async (req): Promise<ReplayExportResult> => ({
-        format: req.format,
-        compression: req.compression,
-        mimeType: req.format === 'csv' ? 'text/csv' : 'application/octet-stream',
-        suggestedFileName: req.format === 'csv' ? 'run.csv' : 'run.fs01replay',
-        byteLength: exportPayload.byteLength,
-        sampleCount: 50,
-        inputHash: 'a'.repeat(64),
-        data: exportPayload.slice(0),
-      })),
+      exportReplay: exportReplaySpy,
     };
 
     const saveBinary = vi.fn(async () => ({
@@ -117,6 +195,7 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
     const host: ReplayIoHost = {
       getSolverHost: () => solver,
       getPhysicsInput: () => createDefaultPhysicsInputV1(),
+      getSolvedSnapshot: () => activeSnapshot,
       getActiveBundle: () => activeBundle,
       getFocusTrackId: () => 'primary',
       onImportedBundle: (res) => importedBundles.push(res),
@@ -139,7 +218,12 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
 
     const exported = await ctrl.exportReplayFile('fs01replay', 'gzip', true);
     expect(exported.format).toBe('fs01replay');
+    expect(exported.sampleCount).toBe(50);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
     expect(saveBinary).toHaveBeenCalledTimes(1);
+    const decodedExport = decodeReplayContainer(await decodeReplayContainerBytes(exported.data));
+    expect(decodedExport.header.sampleCount).toBe(50);
+    expect(decodedExport.bundle.tracks[0]?.sampleCount).toBe(50);
 
     const imported = await ctrl.importReplayFile(rawBytes, 'demo.fs01replay');
     expect(imported.fileName).toBe('demo.fs01replay');
@@ -243,7 +327,7 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
     const gzipContainerBuf = await compressDeterministicGzip(rawContainerBytes);
     const gzipContainerBytes = new Uint8Array(gzipContainerBuf);
 
-    let activeBundle: EpisodeBundleV2 | null = null;
+    let activeSnapshot: SolvedEpisodeSnapshot | null = null;
     const decodeCalls: Uint8Array[] = [];
     const decodeReplay = vi.fn(async (req) => {
       const seen = new Uint8Array(req.data);
@@ -252,7 +336,7 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
       return {
         episodeEpoch: req.episodeEpoch,
         status: 'ready' as const,
-        bundle: makeMockBundle(sampleCount),
+        bundle: makeMockBundle(sampleCount, 'imported-file'),
       };
     });
     const solver: EpisodeSolverHost = {
@@ -265,17 +349,18 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
     const ctrl = createReplayIoController({
       getSolverHost: () => solver,
       getPhysicsInput: () => input,
-      getActiveBundle: () => activeBundle,
+      getSolvedSnapshot: () => activeSnapshot,
+      getActiveBundle: () => activeSnapshot?.bundle ?? null,
       getFocusTrackId: () => 'primary',
-      getSourceKind: () => (activeBundle ? 'imported-file' : 'live-experiment'),
+      getSourceKind: () => (activeSnapshot ? 'imported-file' : 'live-experiment'),
       onImportedBundle: (res) => {
-        activeBundle = res.bundle;
+        activeSnapshot = makeMockSolvedSnapshot(res.bundle, res.inputSnapshot ?? input, expectedHash);
       },
       onExitImported: () => {
-        activeBundle = null;
+        activeSnapshot = null;
       },
       onCloneImportedToEditable: () => {
-        activeBundle = null;
+        activeSnapshot = null;
       },
       showToast: vi.fn(),
     });
@@ -347,6 +432,102 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
     const savedRaw = await ctrl.exportReplayFile('fs01replay', 'none', false);
     expect(new Uint8Array(savedRaw.data)).toEqual(rawContainerBytes);
     expect(savedRaw.inputHash).toBe(expectedHash);
+
+    ctrl.dispose();
+  });
+
+  it('refuses export cleanly without recomputation when solvedSnapshot is null, solving, error, or suspended, and packs compare focus track with 0 exportReplay calls', async () => {
+    const stiffInput = createDefaultPhysicsInputV1();
+    stiffInput.setup.damperRateF = 85;
+    stiffInput.setup.damperRateR = 95;
+    const softInput = createDefaultPhysicsInputV1();
+    softInput.setup.damperRateF = 25;
+    softInput.setup.damperRateR = 28;
+    const stiffHash = '1'.repeat(64);
+    const softHash = '2'.repeat(64);
+    const alignedBundle = makeMockBundle(287, 'live-experiment', [
+      { id: 'stiff', label: 'Stiff Damper', input: stiffInput, loadBase: 3100, inputHash: stiffHash },
+      { id: 'soft', label: 'Soft Damper', input: softInput, loadBase: 4200, inputHash: softHash },
+    ]);
+    const alignedSnapshot = makeMockSolvedSnapshot(alignedBundle, stiffInput, stiffHash);
+
+    let currentSnapshot: SolvedEpisodeSnapshot | null = null;
+    let currentStatus: 'ready' | 'solving' | 'infeasible' | 'partial_diverged' | 'error' = 'ready';
+    let currentSuspended = false;
+    let focusTrackId: string | null = 'stiff';
+
+    const exportReplaySpy = vi.fn();
+    const ctrl = createReplayIoController({
+      getSolverHost: () => ({
+        backendKind: 'custom',
+        solve: vi.fn(),
+        cancel: vi.fn(),
+        decodeReplay: vi.fn(),
+        exportReplay: exportReplaySpy,
+      }),
+      getPhysicsInput: () => stiffInput,
+      getSolvedSnapshot: () => currentSnapshot,
+      getFocusTrackId: () => focusTrackId,
+      getSourceKind: () => 'live-experiment',
+      getEpisodeStatus: () => currentStatus,
+      getSuspended: () => currentSuspended,
+      onImportedBundle: vi.fn(),
+      onExitImported: vi.fn(),
+      onCloneImportedToEditable: vi.fn(),
+      showToast: vi.fn(),
+    });
+
+    await expect(ctrl.exportReplayFile('fs01replay', 'none', false)).rejects.toMatchObject({
+      code: 'E_NOT_READY',
+    });
+    await expect(ctrl.exportReplayFile('csv', 'none', false)).rejects.toMatchObject({
+      code: 'E_NOT_READY',
+    });
+    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+
+    currentSnapshot = alignedSnapshot;
+    currentStatus = 'solving';
+    await expect(ctrl.exportReplayFile('fs01replay', 'none', false)).rejects.toMatchObject({
+      code: 'E_NOT_READY',
+    });
+    await expect(ctrl.exportReplayFile('csv', 'none', false)).rejects.toMatchObject({
+      code: 'E_NOT_READY',
+    });
+
+    currentStatus = 'error';
+    await expect(ctrl.exportReplayFile('csv', 'none', false)).rejects.toMatchObject({
+      code: 'E_NOT_READY',
+    });
+
+    currentStatus = 'ready';
+    currentSuspended = true;
+    await expect(ctrl.exportReplayFile('fs01replay', 'none', false)).rejects.toMatchObject({
+      code: 'E_INFEASIBLE',
+    });
+    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+
+    currentSuspended = false;
+    focusTrackId = 'soft';
+    const replayRes = await ctrl.exportReplayFile('fs01replay', 'none', false);
+    const csvRes = await ctrl.exportReplayFile('csv', 'none', false);
+    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(replayRes.sampleCount).toBe(287);
+    expect(csvRes.sampleCount).toBe(287);
+    expect(replayRes.inputHash).toBe(softHash);
+    expect(csvRes.inputHash).toBe(softHash);
+
+    const decoded = decodeReplayContainer(replayRes.data);
+    expect(decoded.header.sampleCount).toBe(287);
+    expect(decoded.header.totalDurationS).toBeCloseTo(2.86, 9);
+    expect(decoded.header.inputHash).toBe(softHash);
+    expect(decoded.header.input.setup.damperRateF).toBe(25);
+    expect(decoded.bundle.tracks).toHaveLength(1);
+    expect(decoded.bundle.tracks[0]?.sampleCount).toBe(287);
+    const reEncodedCsv = formatTelemetrySeriesCsv(
+      decoded.bundle.tracks[0]!.telemetryF64,
+      decoded.bundle.tracks[0]!.sampleCount,
+    );
+    expect(new Uint8Array(reEncodedCsv)).toEqual(new Uint8Array(csvRes.data));
 
     ctrl.dispose();
   });

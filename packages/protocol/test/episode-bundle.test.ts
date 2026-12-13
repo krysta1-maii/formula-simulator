@@ -5,7 +5,6 @@ import {
   CAMERA_ANCHOR_SPECS,
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
-  EPISODE_BUNDLE_MAGIC_BYTES,
   EPISODE_BUNDLE_SAMPLE_HZ,
   FRAME_EXTENSION_OFFSETS,
   FRAME_PAIR_WORD_COUNT,
@@ -18,20 +17,23 @@ import {
   createDefaultPlaybackState,
   decodeEpisodeBundle,
   decodeReplayContainer,
-  encodeReplayContainer,
   evaluateCameraAnchorAlignment,
   isCursorAtStartAligned,
   isEventFlagAligned,
   normalizeAzimuthRad,
+  packSolvedTrackToReplayContainer,
   readReplayHeaderMeta,
   type CameraPoseV1,
   type EpisodeTerminationKind,
+  type SolvedEpisodeSnapshot,
 } from '../src';
 import {
+  EPISODE_BUNDLE_MAGIC_BYTES,
   encodeEpisodeBundle,
   type EpisodeBundleEncodeInput,
   type EpisodeTrackEncodeInput,
 } from '../src/episode-bundle';
+import { encodeReplayContainer } from '../src/replay-codec';
 import {
   EPISODE_BUNDLE_ALIGNMENT_BYTES,
   EPISODE_BUNDLE_FLAG_DYNAMIC,
@@ -45,10 +47,13 @@ import {
 import { FS01_REPLAY_MAGIC_BYTES } from '../src/messages';
 import { INBOARD_CARTRIDGE_TEMPLATES } from '../src/schema';
 import {
+  HASH_A,
+  HASH_B,
   makePhysicsInput,
   makeReplayHeader,
   makeStaticFeatures,
   makeSummary,
+  makeTrimResult,
 } from './fixtures';
 
 function makeTrackPayload(
@@ -494,6 +499,9 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     expect(decodeReplayContainer(encodedWithinTol).header.sampleCount).toBe(15);
 
     const outsideTolerance = buildRawReplay(15, 14 / EPISODE_BUNDLE_SAMPLE_HZ + 2e-9, 'dynamic');
+    expect(() => decodeEpisodeBundle(outsideTolerance.bundleBuffer)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
     expect(() => encodeReplayContainer(outsideTolerance.header, outsideTolerance.bundleBuffer)).toThrowError(
       expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
     );
@@ -505,6 +513,9 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     );
 
     const driftedDynamic = buildRawReplay(15, 0.5, 'dynamic');
+    expect(() => decodeEpisodeBundle(driftedDynamic.bundleBuffer)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
     expect(() => encodeReplayContainer(driftedDynamic.header, driftedDynamic.bundleBuffer)).toThrowError(
       expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
     );
@@ -513,6 +524,9 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     );
 
     const offByOneSample = buildRawReplay(15, 15 / EPISODE_BUNDLE_SAMPLE_HZ, 'dynamic');
+    expect(() => decodeEpisodeBundle(offByOneSample.bundleBuffer)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
     expect(() => encodeReplayContainer(offByOneSample.header, offByOneSample.bundleBuffer)).toThrowError(
       expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
     );
@@ -521,6 +535,9 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     );
 
     const driftedSteady = buildRawReplay(1, 0.01, 'steady_trim');
+    expect(() => decodeEpisodeBundle(driftedSteady.bundleBuffer)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
     expect(() => encodeReplayContainer(driftedSteady.header, driftedSteady.bundleBuffer)).toThrowError(
       expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
     );
@@ -562,6 +579,207 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     expect(() => decodeReplayContainer(negativeDurationContainer)).toThrowError(
       expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
     );
+  });
+
+  it('parses per-track FS02 replay metadata and round-trips aligned multi-track compare snapshot via packSolvedTrackToReplayContainer byte-identically', () => {
+    const alignedSamples = 287;
+    const alignedDurationS = (alignedSamples - 1) / EPISODE_BUNDLE_SAMPLE_HZ;
+    const stiffInput = makePhysicsInput();
+    stiffInput.setup.damperRateF = 4200;
+    const softInput = makePhysicsInput();
+    softInput.setup.damperRateF = 1800;
+
+    const stiffTrim = makeTrimResult();
+    const softTrim = { ...makeTrimResult(), achievedLatG: 0.4 };
+
+    const stiffTrack = makeTrackPayload('stiff', 'Stiff Damper', alignedSamples, 0, {
+      geometrySnapshot: compileTrackGeometrySnapshot(stiffInput, { includeInputSnapshot: true }),
+      activeExcitationDurationS: 1.2,
+      settlingTimeS: 0.42,
+      totalDurationS: alignedDurationS,
+      inputHash: HASH_A,
+      initialTrim: stiffTrim,
+      departureReason: null,
+    });
+    const softTrack = makeTrackPayload('soft', 'Soft Damper', alignedSamples, 1, {
+      geometrySnapshot: compileTrackGeometrySnapshot(softInput, { includeInputSnapshot: true }),
+      activeExcitationDurationS: 1.2,
+      settlingTimeS: 1.66,
+      totalDurationS: alignedDurationS,
+      inputHash: HASH_B,
+      initialTrim: softTrim,
+      departureReason: null,
+    });
+
+    const compareBundleBuf = encodeEpisodeBundle({
+      episodeEpoch: 11,
+      mode: 'dynamic',
+      sourceKind: 'live-experiment',
+      stepHz: 500,
+      appVersion: '0.14.0',
+      protocolVersion: 6,
+      seed: 7,
+      tracks: [stiffTrack, softTrack],
+    });
+    const decodedBundle = decodeEpisodeBundle(compareBundleBuf);
+    expect(decodedBundle.appVersion).toBe('0.14.0');
+    expect(decodedBundle.protocolVersion).toBe(6);
+    expect(decodedBundle.seed).toBe(7);
+    expect(decodedBundle.tracks[0]!.inputHash).toBe(HASH_A);
+    expect(decodedBundle.tracks[0]!.initialTrim).toEqual(stiffTrim);
+    expect(decodedBundle.tracks[0]!.departureReason).toBeNull();
+    expect(decodedBundle.tracks[1]!.inputHash).toBe(HASH_B);
+    expect(decodedBundle.tracks[1]!.geometrySnapshot.inputSnapshot).toEqual(softInput);
+
+    const stiffHeader = {
+      ...makeReplayHeader(alignedSamples),
+      appVersion: '0.14.0',
+      stepHz: 500 as const,
+      seed: 7,
+      input: stiffInput,
+      inputHash: HASH_A,
+      terminationKind: stiffTrack.terminationKind,
+      activeExcitationDurationS: stiffTrack.activeExcitationDurationS,
+      totalDurationS: alignedDurationS,
+      settlingTimeS: stiffTrack.settlingTimeS,
+      initialTrim: stiffTrim,
+      staticFeatures: stiffTrack.staticFeatures,
+      summary: stiffTrack.summary,
+    };
+    const softHeader = {
+      ...makeReplayHeader(alignedSamples),
+      appVersion: '0.14.0',
+      stepHz: 500 as const,
+      seed: 7,
+      input: softInput,
+      inputHash: HASH_B,
+      terminationKind: softTrack.terminationKind,
+      activeExcitationDurationS: softTrack.activeExcitationDurationS,
+      totalDurationS: alignedDurationS,
+      settlingTimeS: softTrack.settlingTimeS,
+      initialTrim: softTrim,
+      staticFeatures: softTrack.staticFeatures,
+      summary: softTrack.summary,
+    };
+
+    const snapshot: SolvedEpisodeSnapshot = Object.freeze({
+      episodeEpoch: 11,
+      solvedInput: stiffInput,
+      inputHash: HASH_A,
+      stepHz: 500,
+      seed: 7,
+      bundle: decodedBundle,
+      trackHeaders: Object.freeze({
+        stiff: stiffHeader,
+        soft: softHeader,
+      }),
+    });
+
+    const packedSoft = packSolvedTrackToReplayContainer(snapshot, 'soft');
+    expect(packedSoft).toBeInstanceOf(Uint8Array);
+    expect(packedSoft.byteOffset).toBe(0);
+    expect([...packedSoft.subarray(0, 8)]).toEqual([...FS01_REPLAY_MAGIC_BYTES]);
+
+    const repackedSoft = decodeReplayContainer(packedSoft);
+    expect(repackedSoft.header).toEqual(softHeader);
+    expect(repackedSoft.bundle.tracks).toHaveLength(1);
+    const outSoft = repackedSoft.bundle.tracks[0]!;
+    expect(outSoft.id).toBe('soft');
+    expect(outSoft.sampleCount).toBe(alignedSamples);
+    expect(outSoft.totalDurationS).toBe(alignedDurationS);
+    expect(outSoft.inputHash).toBe(HASH_B);
+    expect(outSoft.geometrySnapshot.inputSnapshot).toEqual(softInput);
+
+    const srcFramesBytes = new Uint8Array(
+      softTrack.framesF64.buffer,
+      softTrack.framesF64.byteOffset,
+      softTrack.framesF64.byteLength,
+    );
+    const dstFramesBytes = new Uint8Array(
+      outSoft.framesF64.buffer,
+      outSoft.framesF64.byteOffset,
+      outSoft.framesF64.byteLength,
+    );
+    expect(dstFramesBytes).toEqual(srcFramesBytes);
+
+    const srcTelBytes = new Uint8Array(
+      softTrack.telemetryF64.buffer,
+      softTrack.telemetryF64.byteOffset,
+      softTrack.telemetryF64.byteLength,
+    );
+    const dstTelBytes = new Uint8Array(
+      outSoft.telemetryF64.buffer,
+      outSoft.telemetryF64.byteOffset,
+      outSoft.telemetryF64.byteLength,
+    );
+    expect(dstTelBytes).toEqual(srcTelBytes);
+
+    const packedDefault = packSolvedTrackToReplayContainer(snapshot);
+    expect(decodeReplayContainer(packedDefault).header.inputHash).toBe(HASH_A);
+
+    expect(() => packSolvedTrackToReplayContainer(snapshot, 'soft', 'gzip')).toThrowError(
+      expect.objectContaining({ code: 'E_UNSUPPORTED' }),
+    );
+    expect(() => packSolvedTrackToReplayContainer(snapshot, 'unknown')).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+    expect(() =>
+      packSolvedTrackToReplayContainer({ ...snapshot, trackHeaders: {} }, 'soft'),
+    ).toThrowError(expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }));
+
+    const divergedTrack = makeTrackPayload('diverged', 'Diverged Track', 40, 2, {
+      geometrySnapshot: compileTrackGeometrySnapshot(softInput, { includeInputSnapshot: true }),
+      terminationKind: 'diverged',
+      settlingTimeS: null,
+      activeExcitationDurationS: 0.3,
+      totalDurationS: 39 / EPISODE_BUNDLE_SAMPLE_HZ,
+      divergedAtSample: 39,
+      failureReason: 'non-finite simulation state',
+      inputHash: HASH_B,
+      initialTrim: softTrim,
+      departureReason: null,
+    });
+    const divergedBundle = decodeEpisodeBundle(
+      encodeEpisodeBundle({
+        episodeEpoch: 12,
+        mode: 'dynamic',
+        sourceKind: 'live-experiment',
+        stepHz: 500,
+        appVersion: '0.14.0',
+        protocolVersion: 6,
+        seed: 7,
+        tracks: [divergedTrack],
+      }),
+    );
+    const divergedHeader = {
+      ...makeReplayHeader(40),
+      appVersion: '0.14.0',
+      stepHz: 500 as const,
+      seed: 7,
+      input: softInput,
+      inputHash: HASH_B,
+      terminationKind: 'diverged' as const,
+      activeExcitationDurationS: 0.3,
+      totalDurationS: 39 / EPISODE_BUNDLE_SAMPLE_HZ,
+      settlingTimeS: null,
+      initialTrim: softTrim,
+      staticFeatures: divergedTrack.staticFeatures,
+      summary: divergedTrack.summary,
+    };
+    const divergedSnapshot: SolvedEpisodeSnapshot = {
+      episodeEpoch: 12,
+      solvedInput: softInput,
+      inputHash: HASH_B,
+      stepHz: 500,
+      seed: 7,
+      bundle: divergedBundle,
+      trackHeaders: { diverged: divergedHeader },
+    };
+    const packedDiverged = packSolvedTrackToReplayContainer(divergedSnapshot, 'diverged');
+    const decodedDiverged = decodeReplayContainer(packedDiverged);
+    expect(decodedDiverged.bundle.tracks[0]!.terminationKind).toBe('diverged');
+    expect(decodedDiverged.bundle.tracks[0]!.sampleCount).toBe(40);
+    expect(decodedDiverged.bundle.tracks[0]!.failureReason).toBe('non-finite simulation state');
   });
 });
 
