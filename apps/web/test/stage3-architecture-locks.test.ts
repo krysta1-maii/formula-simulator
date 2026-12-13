@@ -1,5 +1,6 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync } from 'node:fs';
+import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import ts from 'typescript';
@@ -1787,7 +1788,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
           );
         }
         if (
-          relPath !== 'crates/fs01-physics/src/episode.rs'
+          relPath !== 'crates/fs01-physics/src/episode/replay_v6.rs'
           && /"appVersion"\s*\|\s*"createdAt"|check_allowed_keys\s*\([\s\S]{0,200}"appVersion"/.test(prodSrc)
         ) {
           errors.push(
@@ -1845,6 +1846,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
         rustMap.set(rel, readFileSync(absPath, 'utf8'));
       }
     }
+    expect(rustMap.has('crates/fs01-physics/src/episode/replay_v6.rs')).toBe(true);
     const rustSweepSrc = rustMap.get('crates/fs01-physics/src/sweep.rs') ?? '';
     const tsNativeSweepSrc = readRepoText('apps/web/src/platform/desktop/native-sweep.ts');
     expect(auditSweepFrameConstParity(rustSweepSrc, tsNativeSweepSrc)).toEqual([]);
@@ -2421,6 +2423,21 @@ describe('Stage 3 permanent architecture regression locks', () => {
     const docsVerifier = (await import(docsVerifierUrl)) as {
       scanAddedCommentsInDiff: (diffText: string) => ReadonlyArray<{ file: string; line: number; comment: string }>;
       findDuplicateCiWorkflowSuites: (ciYmlText: string) => ReadonlyArray<string>;
+      collectIncrementalCommentViolations: (
+        repoRoot?: string,
+        preferredBase?: string,
+      ) => {
+        baseRef: string | null;
+        skipped: boolean;
+        skipReason: string | null;
+        violations: ReadonlyArray<{ file: string; line: number; comment: string }>;
+      };
+      formatCommentAuditStatus: (audit: {
+        baseRef: string | null;
+        skipped: boolean;
+        skipReason: string | null;
+        violations: ReadonlyArray<{ file: string; line: number; comment: string }>;
+      }) => { status: 'PASS' | 'FAIL' | 'SKIP'; detail: string };
     };
 
     const slash = '/';
@@ -2557,6 +2574,22 @@ describe('Stage 3 permanent architecture regression locks', () => {
           && msg.includes('r2-node-determinism'),
       ),
     ).toBe(true);
+
+    const noGitDir = mkdtempSync(join(tmpdir(), 'fs01-docs-nogit-'));
+    try {
+      const noGitAudit = docsVerifier.collectIncrementalCommentViolations(noGitDir);
+      expect(noGitAudit).toEqual({
+        baseRef: null,
+        skipped: true,
+        skipReason: 'no git base',
+        violations: [],
+      });
+      const noGitStatus = docsVerifier.formatCommentAuditStatus(noGitAudit);
+      expect(noGitStatus.status).toBe('SKIP');
+      expect(noGitStatus.detail).toContain('SKIP no git base');
+    } finally {
+      rmSync(noGitDir, { recursive: true, force: true });
+    }
   });
 
   it('Lock 8: enforces >= 15s Vitest timeouts, blocking warm-reload budget, and exact static_solver roll_drop tolerance', () => {
@@ -2569,7 +2602,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
         const hookTimeouts = [...text.matchAll(/\bhookTimeout\s*:\s*([0-9_]+)/g)].map((m) =>
           Number(m[1]!.replace(/_/g, '')),
         );
-        const expectedBlocks = relPath === 'vitest.config.ts' ? 2 : 1;
+        const expectedBlocks = relPath === 'vitest.config.ts' || relPath === 'apps/web/vitest.config.ts' ? 2 : 1;
         if (testTimeouts.length < expectedBlocks || testTimeouts.some((v) => !Number.isFinite(v) || v < 15_000)) {
           errors.push(
             `${relPath}: declare explicit testTimeout >= 15_000 in every Vitest test config block to prevent 5s parallel CPU timeout flakes`,
@@ -3446,7 +3479,8 @@ describe('Stage 3 permanent architecture regression locks', () => {
       ),
     ).toBe(true);
 
-    const physicsPath = 'crates/fs01-physics/src/episode.rs';
+    const physicsPath = 'crates/fs01-physics/src/episode/runner.rs';
+    expect(rustSources.has(physicsPath)).toBe(true);
     const physicsOriginal = rustSources.get(physicsPath) ?? '';
     const physicsRegressed = new Map(rustSources);
     physicsRegressed.set(

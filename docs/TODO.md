@@ -2,7 +2,7 @@
 
 本文件汇总下一阶段体验、视觉与交互演进构想及里程碑状态，并纳入 [`tools/verify-docs-and-versions.mjs`](../tools/verify-docs-and-versions.mjs)（`npm run ci:docs`）受控文档守卫。
 
-## 下一阶段开发待办与演进构想（`v0.14+` 待细化与持续打磨）
+## 下一阶段开发待办与演进构想（`v0.15+` 待细化与持续打磨）
 
 - [ ] **1. 图文并茂的综合预设管理界面（联动 3D 展示窗口与示波器）**
   - **核心设想**：跳出当前顶栏单一原生下拉框的轻量切换形态，构建一套直观、图文并茂的综合性预设管理与浏览界面，统一纳管**车辆调校预设**（`VehicleSpecV1 + SetupV1`）与**激励编排预设**（`BoundaryConditionV1 + ExcitationFunctionsV1`），并借助 **3D 展示视口**与**示波器**直观呈现各预设的物理特征与动态响应。
@@ -34,7 +34,7 @@
 
 - 外部发版基础设施项（商业 OS 代码签名证书与远程自动更新分发服务，`HOST-02`）登记于 [`docs/ci.md`](ci.md)。
 
-## 已完成核心里程碑（`v0.11` – `v0.13.1`）
+## 已完成核心里程碑（`v0.11` – `v0.14.0`）
 
 - [x] **物理内核耦合与三维悬挂硬点真值**：完成 `6 + 4 = 10` 自由度耦合动力学、四组合推/拉杆模板与 `L1 / L2 / L3` 三层校准基线（详见 [`docs/plan/physics-truth-and-coupling-design.md`](plan/physics-truth-and-coupling-design.md)）。
 - [x] **UI 状态控制与真值对齐**：实现按钮激活态与底层状态机目标真值严格对齐（详见 [`docs/plan/camera-playback-and-ui-alignment-design.md`](plan/camera-playback-and-ui-alignment-design.md)）。
@@ -42,3 +42,4 @@
 - [x] **工程手稿视窗底座与离线三维烘焙链路**：落地受控手稿视窗组件与离线烘焙工具 [`tools/bake-sketch-plates/bake.mjs`](../tools/bake-sketch-plates/bake.mjs)。
 - [x] **桌面单宿主双核收敛与五包架构加固（`v0.12.1` – `v0.13.1`）**：完成 166 项审阅缺陷闭环、Tauri v2 原生 Rust 单宿主 + 精简 10 导出纯 Rust WASM 微核收敛、生产包无后门摇树剥离及 `Lock 1`–`Lock 10` 门禁固化（详见 [`docs/plan/v0.12.1-remediation-plan.md`](plan/v0.12.1-remediation-plan.md)、[`docs/plan/tauri-slim-wasm-execution-plan.md`](plan/tauri-slim-wasm-execution-plan.md) 与 [`docs/plan/v0.13.1-remediation-plan.md`](plan/v0.13.1-remediation-plan.md)）。
 - [x] **全界面加载态与切换过渡反馈体系（`PR-1` – `PR-3`）**：落地冷启动双段式零遮挡揭幕、纯合成器 `LoadingSpinner` 与 `150/220 ms` 防闪烁滞回、目标信号即时提交加单帧让步刷入调度及全工作台 `Suspense` / 异步操作内联转圈与 6/6 无头 Chrome 门禁收口（详见 [`docs/plan/ui-transitions-execution-plan.md`](plan/ui-transitions-execution-plan.md)）。
+- [x] **架构理顺、马尔可夫同源配平与试车手闭环（`v0.14.0`，`PR-1` – `PR-7`）**：收敛硬件构型不变量（双宿主异步可取消可行域）、马尔可夫同源零激励驻留（无状态 `dynamics.rs` 探针 + 单源阻尼牛顿 `trim.rs` + 严格 `0.250 s` 驻留）、$\mathrm{SE}(2)$ 局部旋量试车手 `driver.rs` + 单源 Rust `evaluate_excitation_preview`（清退 925 行 TS `premapper-preview.ts`）、不可变原子快照 `SolvedEpisodeSnapshot` 零重算导出、无损 v3 扫掠帧与自描述 Parquet `fs01.sweep_manifest.v1`，以及 `episode/` 四子模块拆分与分层 Vitest / `bench:glb` 门禁治理（详见 [`docs/plan/v0.14.0-architecture-realignment-plan.md`](plan/v0.14.0-architecture-realignment-plan.md)；Windows NSIS 物理真机安装器验收在 Linux WSL2 环境下标记为外部延期）。

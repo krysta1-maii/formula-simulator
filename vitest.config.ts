@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { defineConfig } from 'vitest/config';
+import { LIGHT_MAX_WORKERS, WEB_VITEST_PROJECTS } from './apps/web/vitest.config';
 
 const ROOT = fileURLToPath(new URL('.', import.meta.url));
 const PROTOCOL_DIR = resolve(ROOT, 'packages/protocol');
@@ -12,11 +13,13 @@ export default defineConfig({
     ? {
         include: ['packages/protocol/test/**/*.test.ts'],
         watch: false,
+        maxWorkers: LIGHT_MAX_WORKERS,
         testTimeout: 15_000,
         hookTimeout: 15_000,
       }
     : {
         watch: false,
+        maxWorkers: LIGHT_MAX_WORKERS,
         projects: [
           {
             root: PROTOCOL_DIR,
@@ -29,7 +32,7 @@ export default defineConfig({
           },
           'packages/oscilloscope/vitest.config.ts',
           'packages/renderer/vitest.config.ts',
-          'apps/web/vitest.config.ts',
+          ...WEB_VITEST_PROJECTS,
         ],
       },
 });

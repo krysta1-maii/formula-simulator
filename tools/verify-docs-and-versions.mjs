@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs';
+import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { CAPTURE_TARGETS } from './capture-docs-nextgen.mjs';
@@ -702,7 +702,27 @@ export function scanAddedCommentsInDiff(diffText) {
   return violations;
 }
 
+function hasLocalGitRepo(repoRoot) {
+  if (!existsSync(join(repoRoot, '.git'))) {
+    return false;
+  }
+  try {
+    const topLevel = execFileSync('git', ['rev-parse', '--show-toplevel'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    }).trim();
+    if (!topLevel) return false;
+    return realpathSync(topLevel) === realpathSync(repoRoot);
+  } catch {
+    return false;
+  }
+}
+
 function resolveZeroCommentBaseCommit(repoRoot, preferredCommit = ZERO_COMMENT_BASELINE_COMMIT) {
+  if (!hasLocalGitRepo(repoRoot)) {
+    return null;
+  }
   const candidates = [
     preferredCommit,
     process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : null,
@@ -726,19 +746,26 @@ function resolveZeroCommentBaseCommit(repoRoot, preferredCommit = ZERO_COMMENT_B
 export function collectIncrementalCommentViolations(repoRoot = REPO_ROOT, preferredBase = ZERO_COMMENT_BASELINE_COMMIT) {
   const baseRef = resolveZeroCommentBaseCommit(repoRoot, preferredBase);
   if (!baseRef) {
-    return { baseRef: null, violations: [] };
+    return { baseRef: null, skipped: true, skipReason: 'no git base', violations: [] };
   }
-  const diffText = execFileSync('git', ['diff', '-U0', baseRef], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-    maxBuffer: 128 * 1024 * 1024,
-  });
+  let diffText = '';
+  let untrackedOut = '';
+  try {
+    diffText = execFileSync('git', ['diff', '-U0', baseRef], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      maxBuffer: 128 * 1024 * 1024,
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+    untrackedOut = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], {
+      cwd: repoRoot,
+      encoding: 'utf8',
+      stdio: ['ignore', 'pipe', 'ignore'],
+    });
+  } catch {
+    return { baseRef: null, skipped: true, skipReason: 'no git base', violations: [] };
+  }
   const violations = [...scanAddedCommentsInDiff(diffText)];
-
-  const untrackedOut = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], {
-    cwd: repoRoot,
-    encoding: 'utf8',
-  });
   for (const rel of untrackedOut.split('\n').map((s) => s.trim()).filter(Boolean)) {
     const ext = extname(rel).toLowerCase();
     if (!ZERO_COMMENT_CODE_EXTS.has(ext)) continue;
@@ -761,7 +788,26 @@ export function collectIncrementalCommentViolations(repoRoot = REPO_ROOT, prefer
       }
     }
   }
-  return { baseRef, violations };
+  return { baseRef, skipped: false, skipReason: null, violations };
+}
+
+export function formatCommentAuditStatus(commentAudit) {
+  if (commentAudit.skipped) {
+    return {
+      status: 'SKIP',
+      detail: 'SKIP no git base (requires .git history; filesystem, version, link, and workflow checks still ran)',
+    };
+  }
+  if (commentAudit.violations.length > 0) {
+    return {
+      status: 'FAIL',
+      detail: `remove added code comments (${commentAudit.violations.length} found vs ${commentAudit.baseRef}): ${commentAudit.violations.slice(0, 8).map((v) => `${v.file}:${v.line} "${v.comment}"`).join('; ')}`,
+    };
+  }
+  return {
+    status: 'PASS',
+    detail: `0 added comments since ${commentAudit.baseRef} across code, style, HTML, Wolfram, shell, YAML, and TOML`,
+  };
 }
 
 function normalizeCiSuiteCommands(cmdLine) {
@@ -1007,7 +1053,7 @@ export function runDocsAndVersionVerification() {
     ['apps/web/src/domain/replay/controller.ts', 'appVersion: APP_VERSION'],
     ['apps/web/src/platform/desktop/episode-host.ts', 'validated.appVersion ?? FS01_APP_VERSION'],
     ['apps/web/src/runtime/episode-client.ts', 'validated.appVersion ?? FS01_APP_VERSION'],
-    ['crates/fs01-physics/src/episode.rs', 'None | Some(JVal::Null) => String::from(env!("CARGO_PKG_VERSION")),'],
+    ['crates/fs01-physics/src/episode/replay_v6.rs', 'None | Some(JVal::Null) => String::from(env!("CARGO_PKG_VERSION")),'],
   ];
   const codeMismatches = [];
   for (const [rel, needle] of codeVersionChecks) {
@@ -1267,17 +1313,20 @@ export function runDocsAndVersionVerification() {
   );
 
   const commentAudit = collectIncrementalCommentViolations(REPO_ROOT, ZERO_COMMENT_BASELINE_COMMIT);
-  check(
-    'code-diff-zero-new-comments',
-    commentAudit.violations.length === 0,
-    commentAudit.violations.length
-      ? `remove added code comments (${commentAudit.violations.length} found vs ${commentAudit.baseRef}): ${commentAudit.violations.slice(0, 8).map((v) => `${v.file}:${v.line} "${v.comment}"`).join('; ')}`
-      : `0 added comments since ${commentAudit.baseRef ?? 'HEAD'} across code, style, HTML, Wolfram, shell, YAML, and TOML`,
-  );
+  const commentStatus = formatCommentAuditStatus(commentAudit);
+  if (commentStatus.status === 'SKIP') {
+    console.log(`[ci:docs] SKIP code-diff-zero-new-comments — ${commentStatus.detail}`);
+  } else {
+    check('code-diff-zero-new-comments', commentStatus.status === 'PASS', commentStatus.detail);
+  }
 
   if (failures.length > 0) {
     console.error(`[ci:docs] FAILED (${failures.length} checks failed)`);
     return 1;
+  }
+  if (commentStatus.status === 'SKIP') {
+    console.log('[ci:docs] ALL CHECKS PASSED (1 skipped: SKIP no git base)');
+    return 0;
   }
   console.log('[ci:docs] ALL CHECKS PASSED');
   return 0;

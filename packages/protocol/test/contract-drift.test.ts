@@ -598,10 +598,11 @@ describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v0.14.0 
     const rustSlots = parseRustDegradedNaNSlots();
     expect(rustSlots).toEqual(tsDerivedSlots);
 
-    const rustEpisodeSrc = readFileSync(
-      new URL('../../../crates/fs01-physics/src/episode.rs', import.meta.url),
-      'utf8',
-    );
+    const rustEpisodeSrc = ['mod.rs', 'termination.rs', 'replay_v6.rs', 'runner.rs']
+      .map((name) =>
+        readFileSync(new URL(`../../../crates/fs01-physics/src/episode/${name}`, import.meta.url), 'utf8'),
+      )
+      .join('\n');
     expect(rustEpisodeSrc).toContain('is_degraded_nan_allowed_frame_pair_slot(slot)');
     expect(rustEpisodeSrc).not.toMatch(/!\(86\.\.90\)/);
     expect(rustEpisodeSrc).not.toMatch(/!\(157\.\.161\)/);

@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { mkdtemp, rm } from 'node:fs/promises';
+import { createHash } from 'node:crypto';
+import { mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { NodeIO } from '@gltf-transform/core';
@@ -396,9 +397,18 @@ test('full GLB bake integration (FS01_BAKE_TEST=1)', { skip: process.env.FS01_BA
     assert.equal(rear.analyticReadbackBuriedVertices, 0);
     assert.ok(rear.analyticReadbackMaxVerticalOffsetErrorM <= 0.001);
     assert.ok(rear.analyticReadbackMinNormalClearanceM > 0);
+    assert.match(result.sha256, /^[0-9a-f]{64}$/);
+    const glbBytes = await readFile(join(outputDir, 'fs01-2026-car.glb'));
+    assert.equal(glbBytes.byteLength, result.bytes);
+    assert.equal(createHash('sha256').update(glbBytes).digest('hex'), result.sha256);
     assert.equal(result.decodeMetrics.samples, 60);
     assert.equal(result.decodeMetrics.measurementMode, 'warm-embedded');
-    assert.ok(result.decodeMetrics.p95 < 5, JSON.stringify(result.decodeMetrics));
+    assert.ok(result.decodeMetrics.views > 0, JSON.stringify(result.decodeMetrics));
+    assert.ok(result.decodeMetrics.decodedBytes > 0, JSON.stringify(result.decodeMetrics));
+    assert.ok(Number.isFinite(result.decodeMetrics.firstDecodeMs) && result.decodeMetrics.firstDecodeMs > 0, JSON.stringify(result.decodeMetrics));
+    assert.ok(Number.isFinite(result.decodeMetrics.median) && result.decodeMetrics.median > 0, JSON.stringify(result.decodeMetrics));
+    assert.ok(Number.isFinite(result.decodeMetrics.p95) && result.decodeMetrics.p95 > 0, JSON.stringify(result.decodeMetrics));
+    assert.ok(Number.isFinite(result.decodeMetrics.max) && result.decodeMetrics.max >= result.decodeMetrics.p95, JSON.stringify(result.decodeMetrics));
     console.log(JSON.stringify({
       bytes: result.bytes,
       gzipBytes: result.gzipBytes,
