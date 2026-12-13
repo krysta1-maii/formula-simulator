@@ -985,6 +985,123 @@ export function findDuplicateCiWorkflowSuites(ciYmlText) {
   return duplicates;
 }
 
+const DELIVERED_PLAN_INDEX_RE = /(?:全部已交付|已全量交付|已交付|已完成)\s*(?:✓|[（(]\s*待人工签收[^）)]*[）)])/;
+const PLAN_CHECKBOX_EXEMPTION_RE = /\[(?:待人工签收|外部延期)[:：]\s*\S[^\]]*\]/;
+const PLAN_REVIEW_GATE_RE = /(?:人工审查门控|Review-Gated|Operator Review Gate)/i;
+const PLAN_HUMAN_SIGNOFF_RE = /(?:\(人工签收[:：]\s*\S[^)]*\)|（人工签收[:：]\s*\S[^）]*）)/;
+const REVIEW_GATE_ENFORCEMENT_MIN_VERSION = [0, 14, 0];
+
+export function isDeliveredPlanIndexLine(line) {
+  return DELIVERED_PLAN_INDEX_RE.test(String(line ?? ''));
+}
+
+function parsePlanFilenameVersion(relPath) {
+  const baseName = String(relPath ?? '').replace(/\\/g, '/').split('/').pop() ?? '';
+  const m = baseName.match(/(?:^|[-_.])v(\d+)\.(\d+)\.(\d+)(?:[-._]|$)/i);
+  if (!m) return null;
+  return [Number(m[1]), Number(m[2]), Number(m[3])];
+}
+
+function measureMarkdownIndent(leadingWhitespace) {
+  let col = 0;
+  for (const ch of leadingWhitespace) {
+    if (ch === '\t') {
+      col += 4 - (col % 4);
+    } else {
+      col += 1;
+    }
+  }
+  return col;
+}
+
+export function auditDeliveredPlanCheckboxes(markdownText, relPath = '<memory>') {
+  const normalizedPath = String(relPath).replace(/\\/g, '/');
+  const planVersion = parsePlanFilenameVersion(normalizedPath);
+  const enforceReviewGateSignoff = planVersion !== null
+    && compareSemver(planVersion, REVIEW_GATE_ENFORCEMENT_MIN_VERSION) >= 0;
+
+  const lines = stripFencedCodeBlocks(String(markdownText ?? '')).split('\n');
+  const violations = [];
+  const listStack = [];
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const rawLine = lines[idx].replace(/\r$/, '');
+    const trimmed = rawLine.trim();
+    if (trimmed === '') {
+      continue;
+    }
+
+    const lineNum = idx + 1;
+    const checkboxMatch = rawLine.match(/^([ \t]*)(?:[-*+]|\d+[.)])\s+\[([ xX])\](?:\s+(.*)|$)/);
+    if (checkboxMatch) {
+      const indent = measureMarkdownIndent(checkboxMatch[1]);
+      const isChecked = checkboxMatch[2].toLowerCase() === 'x';
+      const body = checkboxMatch[3] ?? '';
+
+      while (listStack.length > 0 && listStack[listStack.length - 1].indent >= indent) {
+        listStack.pop();
+      }
+
+      if (isChecked) {
+        if (enforceReviewGateSignoff && PLAN_REVIEW_GATE_RE.test(body) && !PLAN_HUMAN_SIGNOFF_RE.test(body)) {
+          violations.push({
+            file: normalizedPath,
+            line: lineNum,
+            kind: 'self-checked-review-gate',
+            detail: `${normalizedPath}:${lineNum} checked review gate missing explicit "(人工签收：<签收人/日期>)" sign-off; leave unchecked as "- [ ] ... [待人工签收：...]" until human sign-off`,
+          });
+        }
+      } else {
+        for (let s = listStack.length - 1; s >= 0; s -= 1) {
+          if (listStack[s].checked === true) {
+            violations.push({
+              file: normalizedPath,
+              line: lineNum,
+              parentLine: listStack[s].line,
+              kind: 'checked-parent-unchecked-child',
+              detail: `${normalizedPath}:${listStack[s].line} checked "- [x]" parent has unchecked "- [ ]" child at ${normalizedPath}:${lineNum}; uncheck parent or complete child`,
+            });
+          }
+        }
+        if (!PLAN_CHECKBOX_EXEMPTION_RE.test(body)) {
+          violations.push({
+            file: normalizedPath,
+            line: lineNum,
+            kind: 'untagged-unchecked',
+            detail: `${normalizedPath}:${lineNum} unchecked "- [ ]" item missing [待人工签收：...] or [外部延期：...] exemption tag`,
+          });
+        }
+      }
+
+      listStack.push({ indent, checked: isChecked, line: lineNum });
+      continue;
+    }
+
+    if (/^[ \t]*(?:#{1,6}(?:\s|$)|(?:[-*_][ \t]*){3,}$)/.test(rawLine)) {
+      listStack.length = 0;
+      continue;
+    }
+
+    const plainListMatch = rawLine.match(/^([ \t]*)(?:[-*+]|\d+[.)])\s+/);
+    if (plainListMatch) {
+      const indent = measureMarkdownIndent(plainListMatch[1]);
+      while (listStack.length > 0 && listStack[listStack.length - 1].indent >= indent) {
+        listStack.pop();
+      }
+      listStack.push({ indent, checked: null, line: lineNum });
+      continue;
+    }
+
+    const leadingMatch = rawLine.match(/^([ \t]*)/);
+    const textIndent = measureMarkdownIndent(leadingMatch ? leadingMatch[1] : '');
+    while (listStack.length > 0 && listStack[listStack.length - 1].indent >= textIndent) {
+      listStack.pop();
+    }
+  }
+
+  return violations;
+}
+
 export function runDocsAndVersionVerification() {
   const failures = [];
   const check = (name, ok, detail = '') => {
@@ -1208,7 +1325,7 @@ export function runDocsAndVersionVerification() {
     const absIndex = join(REPO_ROOT, indexDoc);
     const lines = stripFencedCodeBlocks(readText(indexDoc)).split('\n');
     for (const line of lines) {
-      if (!/(?:全部已交付|已全量交付|已交付|已完成)\s*✓/.test(line)) continue;
+      if (!isDeliveredPlanIndexLine(line)) continue;
       for (const m of line.matchAll(/\[[^\]]+\]\(([^)]+\.md)\)/g)) {
         const cleanTarget = m[1].split('#')[0].split('?')[0];
         const targetRel = relative(REPO_ROOT, resolve(dirname(absIndex), cleanTarget)).replace(/\\/g, '/');
@@ -1218,23 +1335,16 @@ export function runDocsAndVersionVerification() {
       }
     }
   }
-  const uncheckedPlanItems = [];
+  const planCheckboxViolations = [];
   for (const planRel of [...deliveredPlanDocs].sort()) {
-    const lines = stripFencedCodeBlocks(readText(planRel)).split('\n');
-    for (let idx = 0; idx < lines.length; idx += 1) {
-      const m = lines[idx].match(/^\s*-\s*\[ \]\s+(.*)$/);
-      if (!m) continue;
-      if (!/\[外部延期[:：][^\]]+\]/.test(m[1])) {
-        uncheckedPlanItems.push(`${planRel}:${idx + 1}`);
-      }
-    }
+    planCheckboxViolations.push(...auditDeliveredPlanCheckboxes(readText(planRel), planRel));
   }
   check(
     'completed-plans-zero-unchecked-boxes',
-    deliveredPlanDocs.size > 0 && uncheckedPlanItems.length === 0,
-    uncheckedPlanItems.length > 0
-      ? `${uncheckedPlanItems.length} unchecked "[ ]" item(s) in delivered plan docs without [外部延期：...]: ${uncheckedPlanItems.slice(0, 12).join(', ')}`
-      : `${deliveredPlanDocs.size} delivered plan docs have 0 untagged unchecked "[ ]" items`,
+    deliveredPlanDocs.size > 0 && planCheckboxViolations.length === 0,
+    planCheckboxViolations.length > 0
+      ? `${planCheckboxViolations.length} plan checkbox violation(s): ${planCheckboxViolations.slice(0, 12).map((v) => v.detail).join('; ')}`
+      : `${deliveredPlanDocs.size} delivered plan docs have 0 untagged unchecked boxes, 0 checked-parent/unchecked-child mismatches, and 0 unverified v0.14.0+ review gates`,
   );
 
   const nvmrc = readText('.nvmrc').trim();

@@ -2418,11 +2418,22 @@ describe('Stage 3 permanent architecture regression locks', () => {
     ).toBe(true);
   });
 
-  it('Lock 7: proves ci:docs incremental zero-comment lexer and duplicate-CI-suite detector fail on real past mistakes', async () => {
+  it('Lock 7: proves ci:docs incremental zero-comment lexer, duplicate-CI-suite detector, and delivered-plan checkbox/review-gate audit fail on real past mistakes', async () => {
     const docsVerifierUrl = new URL('../../../tools/verify-docs-and-versions.mjs', import.meta.url).href;
     const docsVerifier = (await import(docsVerifierUrl)) as {
       scanAddedCommentsInDiff: (diffText: string) => ReadonlyArray<{ file: string; line: number; comment: string }>;
       findDuplicateCiWorkflowSuites: (ciYmlText: string) => ReadonlyArray<string>;
+      isDeliveredPlanIndexLine: (line: string) => boolean;
+      auditDeliveredPlanCheckboxes: (
+        markdownText: string,
+        relPath?: string,
+      ) => ReadonlyArray<{
+        file: string;
+        line: number;
+        parentLine?: number;
+        kind: 'untagged-unchecked' | 'checked-parent-unchecked-child' | 'self-checked-review-gate';
+        detail: string;
+      }>;
       collectIncrementalCommentViolations: (
         repoRoot?: string,
         preferredBase?: string,
@@ -2590,6 +2601,112 @@ describe('Stage 3 permanent architecture regression locks', () => {
     } finally {
       rmSync(noGitDir, { recursive: true, force: true });
     }
+
+    expect(
+      docsVerifier.isDeliveredPlanIndexLine(
+        '| **[FS-01 `v0.14.0` 架构理顺](plan/v0.14.0-architecture-realignment-plan.md)** | **`v0.14.0`（`PR-1`–`PR-7` 已交付（待人工签收））** |',
+      ),
+    ).toBe(true);
+    expect(
+      docsVerifier.isDeliveredPlanIndexLine(
+        '- **`v0.14.0` 施工计划（`PR-1`–`PR-7` 已交付(待人工签收)）**：[`v0.14.0-architecture-realignment-plan.md`](docs/plan/v0.14.0-architecture-realignment-plan.md)',
+      ),
+    ).toBe(true);
+    expect(
+      docsVerifier.isDeliveredPlanIndexLine(
+        '| **[FS-01 `v0.13.1`](plan/v0.13.1-remediation-plan.md)** | **`v0.13.1`（`Step 0` + `PR-1`–`PR-4` 已全量交付 ✓）** |',
+      ),
+    ).toBe(true);
+    expect(
+      docsVerifier.isDeliveredPlanIndexLine(
+        '| **[物理真值设计共识](plan/physics-truth-and-coupling-design.md)** | **`v0.12+` 架构设计底稿（已定稿共识）** |',
+      ),
+    ).toBe(false);
+
+    const docsReadmeLines = readRepoText('docs/README.md').split('\n');
+    const v014IndexLine = docsReadmeLines.find((line) =>
+      line.includes('plan/v0.14.0-architecture-realignment-plan.md'),
+    );
+    expect(v014IndexLine).toBeDefined();
+    expect(v014IndexLine!).toContain('已交付（待人工签收）');
+    expect(docsVerifier.isDeliveredPlanIndexLine(v014IndexLine!)).toBe(true);
+
+    const v014PlanPath = 'docs/plan/v0.14.0-architecture-realignment-plan.md';
+    const currentV014Plan = readRepoText(v014PlanPath);
+    expect(docsVerifier.auditDeliveredPlanCheckboxes(currentV014Plan, v014PlanPath)).toEqual([]);
+
+    const realV014RegressionExcerpt = [
+      '- [x] **人工审查门控**：合入前在浏览器或桌面端人工确认示波器挂起遮罩中「退出对比，重新检查当前调校」按钮排版与键盘焦点体验。',
+      '- [x] **人工审查门控**：确认滑块色带在后台计算期间的过渡视觉表达及硬件不可行挂起提示语义。',
+      '- [x] **人工审查门控**：在工作台实机审阅初态三模式与试车手三档胶囊的交互手感、默认强试车手救车动态自然度，以及 L3 规范集重签差异表。',
+      '- [x] **人工审查门控**：确认热力图失控格/未收敛格的视觉图例区分度，以及对比态导出回放保持对齐总时长的交互预期。',
+      '- [x] **人工审查门控**：已完成 13 张重录截图视觉质量核验与桌面正式包无调试后门扫描报告复核。',
+      '  - [ ] [外部延期：需在 Windows 真机补验 NSIS 安装包构建、安装与卸载，本机 Linux WSL2 环境无法直接执行 Windows NSIS 安装器验收] 单独在 Windows 物理真机补验 NSIS 安装包构建、安装与卸载。',
+      '- [x] **Review-Gated**：自勾英文标记未签收 (人工签收：   )',
+      '- [x] **Operator Review Gate**：未带签收人日期',
+      '- [x] 父任务已完成',
+      '  - [ ] [外部延期：硬件环境缺失] 子任务延期',
+      '- [x] 祖先任务已完成',
+      '  - 中间说明行',
+      '    - [ ] [外部延期：硬件环境缺失] 孙子任务延期',
+      '- [ ] 裸未勾选验收项',
+      '- [ ] [待人工签收：   ] 空白签收标签',
+    ].join('\n');
+
+    const regressionViolations = docsVerifier.auditDeliveredPlanCheckboxes(
+      realV014RegressionExcerpt,
+      v014PlanPath,
+    );
+    expect(
+      regressionViolations.map((v) => ({
+        line: v.line,
+        parentLine: v.parentLine,
+        kind: v.kind,
+      })),
+    ).toEqual([
+      { line: 1, parentLine: undefined, kind: 'self-checked-review-gate' },
+      { line: 2, parentLine: undefined, kind: 'self-checked-review-gate' },
+      { line: 3, parentLine: undefined, kind: 'self-checked-review-gate' },
+      { line: 4, parentLine: undefined, kind: 'self-checked-review-gate' },
+      { line: 5, parentLine: undefined, kind: 'self-checked-review-gate' },
+      { line: 6, parentLine: 5, kind: 'checked-parent-unchecked-child' },
+      { line: 7, parentLine: undefined, kind: 'self-checked-review-gate' },
+      { line: 8, parentLine: undefined, kind: 'self-checked-review-gate' },
+      { line: 10, parentLine: 9, kind: 'checked-parent-unchecked-child' },
+      { line: 13, parentLine: 11, kind: 'checked-parent-unchecked-child' },
+      { line: 14, parentLine: undefined, kind: 'untagged-unchecked' },
+      { line: 15, parentLine: undefined, kind: 'untagged-unchecked' },
+    ]);
+    expect(regressionViolations[0]!.detail).toContain('(人工签收：<签收人/日期>)');
+    expect(regressionViolations[0]!.detail).toContain('[待人工签收：...]');
+    expect(regressionViolations[5]!.detail).toContain(`${v014PlanPath}:5`);
+    expect(regressionViolations[5]!.detail).toContain(`${v014PlanPath}:6`);
+
+    const validV014Excerpt = [
+      '- [ ] [外部延期：WSL2 无 Linux Vulkan ICD，硬件 WebGPU 待独显环境补验] 硬件 WebGPU 60 轮销毁零泄漏。',
+      '- [ ] [待人工签收：待主理人实机确认挂起遮罩按钮排版与键盘焦点] **人工审查门控**：合入前在浏览器或桌面端人工确认。',
+      '  - [ ] [外部延期：需在 Windows 真机补验 NSIS 安装包构建、安装与卸载] 单独在 Windows 物理真机补验 NSIS 安装包。',
+      '- [x] **人工审查门控** (人工签收：operator / 2026-12-14)：已完成实机确认。',
+      '- [x] **Operator Review Gate**（人工签收：主理人 / 2026-12-14）：确认双端包体与回放导出一致。',
+      '- **Live**：',
+      '  - [x] Linux 自动化冒烟通过。',
+      '  - [ ] [外部延期：Windows 真机人工验收] Windows 安装器真机复验。',
+    ].join('\n');
+    expect(docsVerifier.auditDeliveredPlanCheckboxes(validV014Excerpt, v014PlanPath)).toEqual([]);
+
+    const preV014PlanPath = 'docs/plan/v0.13.1-remediation-plan.md';
+    const preV014Excerpt = [
+      '- [x] **Operator Review Gate**：历史 v0.13.1 计划不受 v0.14.0+ 签收标签回溯约束。',
+      '- [x] 父任务已完成',
+      '  - [ ] [外部延期：仍禁止父勾子未勾] 子任务未完成',
+    ].join('\n');
+    expect(
+      docsVerifier.auditDeliveredPlanCheckboxes(preV014Excerpt, preV014PlanPath).map((v) => ({
+        line: v.line,
+        parentLine: v.parentLine,
+        kind: v.kind,
+      })),
+    ).toEqual([{ line: 3, parentLine: 2, kind: 'checked-parent-unchecked-child' }]);
   });
 
   it('Lock 8: enforces >= 15s Vitest timeouts, blocking warm-reload budget, and exact static_solver roll_drop tolerance', () => {
