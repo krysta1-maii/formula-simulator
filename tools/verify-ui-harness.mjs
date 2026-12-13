@@ -1836,6 +1836,279 @@ async function main(chromePath) {
     },
   );
 
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const suspendedCompareSetup = await browser.evaluateJson(`(async () => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitForCondition = async (predicate, timeoutMs = 4000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return true;
+        await sleep(15);
+      }
+      return Boolean(predicate());
+    };
+    document.getElementById('splitterLeftOsc')?.dispatchEvent(
+      new MouseEvent('dblclick', { bubbles: true, cancelable: true }),
+    );
+    document.getElementById('splitterStageBench')?.dispatchEvent(
+      new MouseEvent('dblclick', { bubbles: true, cancelable: true }),
+    );
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+    store.setWorkspaceMode('rig');
+    store.oscilloscopeStack.clearPresetCompare();
+    store.setupTabs.resetAllToBaseline();
+    store.excitationTabs.updateBoundary({ speedKph: 200, targetLatG: 5.0 });
+    await waitForCondition(() => Boolean(document.getElementById('oscSuspendedOverlay')));
+    const nonCompareHasEscapeBtn = Boolean(document.getElementById('btnDropSuspendedCompare'));
+
+    store.excitationTabs.updateBoundary({ speedKph: 200, targetLatG: 3.5 });
+    await waitForCondition(
+      () => !store.physics.suspended() && store.physics.status() === 'ready',
+    );
+    const preCompareReady =
+      store.sourceMode?.() === 'live-single'
+      && store.physics.status() === 'ready'
+      && !store.physics.suspended();
+
+    store.oscilloscopeStack.setComparePresetIds([
+      'builtin-standard-2026',
+      'builtin-low-drag-high-speed',
+    ]);
+    await waitForCondition(
+      () =>
+        store.physics.suspended()
+        && Boolean(document.getElementById('oscSuspendedOverlay'))
+        && Boolean(document.getElementById('btnDropSuspendedCompare')),
+    );
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+    const overlay = document.getElementById('oscSuspendedOverlay');
+    const card = overlay?.querySelector('.suspended-overlay-card');
+    const btn = document.getElementById('btnDropSuspendedCompare');
+    const oscCol = document.getElementById('rightOscilloscopeColumn');
+    const overlayRect = overlay?.getBoundingClientRect() ?? null;
+    const cardRect = card?.getBoundingClientRect() ?? null;
+    const btnRect = btn?.getBoundingClientRect() ?? null;
+    const oscRect = oscCol?.getBoundingClientRect() ?? null;
+    const btnCs = btn ? getComputedStyle(btn) : null;
+    const cardOverflowX = Boolean(card && card.scrollWidth > card.clientWidth + 1);
+    const cardOverflowY = Boolean(card && card.scrollHeight > card.clientHeight + 1);
+    const docOverflowX = document.documentElement.scrollWidth > 1282;
+    const docOverflowY = document.documentElement.scrollHeight > 802;
+    const btnInsideCard = Boolean(
+      cardRect
+      && btnRect
+      && btnRect.width > 80
+      && btnRect.height >= 24
+      && btnRect.left >= cardRect.left - 1
+      && btnRect.right <= cardRect.right + 1
+      && btnRect.top >= cardRect.top - 1
+      && btnRect.bottom <= cardRect.bottom + 1,
+    );
+    const cardInsideOverlay = Boolean(
+      overlayRect
+      && cardRect
+      && cardRect.left >= overlayRect.left - 1
+      && cardRect.right <= overlayRect.right + 1
+      && cardRect.top >= overlayRect.top - 1
+      && cardRect.bottom <= overlayRect.bottom + 1,
+    );
+    const overlayInsideOsc = Boolean(
+      oscRect
+      && overlayRect
+      && overlayRect.left >= oscRect.left - 1
+      && overlayRect.right <= oscRect.right + 1
+      && overlayRect.top >= oscRect.top - 1
+      && overlayRect.bottom <= oscRect.bottom + 1,
+    );
+
+    document.getElementById('splitterLeftOsc')?.focus();
+
+    return {
+      nonCompareHasEscapeBtn,
+      preCompareReady,
+      compareSuspendedMode: store.sourceMode?.() ?? null,
+      compareSuspendedStatus: store.physics.status(),
+      comparePresetIdsWhileSuspended: [...store.oscilloscopeStack.comparePresetIds()],
+      btnTag: btn?.tagName ?? '',
+      btnType: btn?.getAttribute('type') ?? '',
+      btnText: btn?.textContent?.trim() ?? '',
+      btnDisabled: Boolean(btn?.disabled),
+      btnNotInert: Boolean(btn && !btn.closest('[inert]')),
+      btnVisible: Boolean(btnCs && btnCs.display !== 'none' && btnCs.visibility !== 'hidden'),
+      cardOverflowX,
+      cardOverflowY,
+      docOverflowX,
+      docOverflowY,
+      btnInsideCard,
+      cardInsideOverlay,
+      overlayInsideOsc,
+      btnRect: btnRect ? { x: btnRect.left, y: btnRect.top, w: btnRect.width, h: btnRect.height } : null,
+    };
+  })()`);
+
+  const visitedFocusTargets = [];
+  let tabSteps = 0;
+  let suspendedCompareFocus = {
+    activeElementId: '',
+    matchesFocusVisible: false,
+    outlineStyle: '',
+    outlineWidthPx: 0,
+    tabSteps: 0,
+    visitedFocusTargets,
+  };
+  for (let step = 1; step <= 16; step += 1) {
+    await browser.send('Input.dispatchKeyEvent', {
+      type: 'rawKeyDown',
+      key: 'Tab',
+      code: 'Tab',
+      windowsVirtualKeyCode: 9,
+      nativeVirtualKeyCode: 9,
+    });
+    await browser.send('Input.dispatchKeyEvent', {
+      type: 'keyUp',
+      key: 'Tab',
+      code: 'Tab',
+      windowsVirtualKeyCode: 9,
+      nativeVirtualKeyCode: 9,
+    });
+    await sleep(20);
+    tabSteps = step;
+    const focusProbe = await browser.evaluateJson(`(() => {
+      const active = document.activeElement;
+      const btn = document.getElementById('btnDropSuspendedCompare');
+      const cs = btn ? getComputedStyle(btn) : null;
+      return {
+        activeElementId: active?.id ?? '',
+        activeTag: active?.tagName ?? '',
+        matchesFocusVisible: Boolean(btn && btn.matches(':focus-visible')),
+        outlineStyle: cs?.outlineStyle ?? '',
+        outlineWidthPx: cs ? Number.parseFloat(cs.outlineWidth) : 0,
+      };
+    })()`);
+    visitedFocusTargets.push(focusProbe.activeElementId || focusProbe.activeTag);
+    suspendedCompareFocus = {
+      activeElementId: focusProbe.activeElementId,
+      matchesFocusVisible: focusProbe.matchesFocusVisible,
+      outlineStyle: focusProbe.outlineStyle,
+      outlineWidthPx: focusProbe.outlineWidthPx,
+      tabSteps,
+      visitedFocusTargets,
+    };
+    if (focusProbe.activeElementId === 'btnDropSuspendedCompare') {
+      break;
+    }
+  }
+
+  await browser.send('Input.dispatchKeyEvent', {
+    type: 'keyDown',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13,
+    text: '\r',
+    unmodifiedText: '\r',
+  });
+  await browser.send('Input.dispatchKeyEvent', {
+    type: 'keyUp',
+    key: 'Enter',
+    code: 'Enter',
+    windowsVirtualKeyCode: 13,
+    nativeVirtualKeyCode: 13,
+  });
+
+  const suspendedCompareRecovered = await browser.evaluateJson(`(async () => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitForCondition = async (predicate, timeoutMs = 4000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return true;
+        await sleep(15);
+      }
+      return Boolean(predicate());
+    };
+    const recovered = await waitForCondition(
+      () =>
+        !store.physics.suspended()
+        && store.physics.status() === 'ready'
+        && store.sourceMode?.() === 'live-single'
+        && !document.getElementById('oscSuspendedOverlay'),
+    );
+    const snapshot = {
+      recovered,
+      sourceModeAfter: store.sourceMode?.() ?? null,
+      statusAfter: store.physics.status(),
+      suspendedAfter: store.physics.suspended(),
+      comparePresetCountAfter: store.oscilloscopeStack.comparePresetIds().length,
+      trackCountAfter: store.physics.tracks().length,
+      overlayPresentAfter: Boolean(document.getElementById('oscSuspendedOverlay')),
+      escapeBtnPresentAfter: Boolean(document.getElementById('btnDropSuspendedCompare')),
+    };
+    store.excitationTabs.updateBoundary({ speedKph: 0, targetLatG: 0 });
+    await waitForCondition(() => !store.physics.suspended() && store.physics.status() === 'ready');
+    return snapshot;
+  })()`);
+
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await browser.evaluateJson(`(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return true;
+  })()`);
+
+  check(
+    'v0140-pr2-suspended-compare-escape-keyboard-and-1280x800-fit',
+    !suspendedCompareSetup.nonCompareHasEscapeBtn
+      && suspendedCompareSetup.preCompareReady
+      && suspendedCompareSetup.compareSuspendedMode === 'live-suspended'
+      && suspendedCompareSetup.compareSuspendedStatus === 'infeasible'
+      && suspendedCompareSetup.comparePresetIdsWhileSuspended.length === 2
+      && suspendedCompareSetup.btnTag === 'BUTTON'
+      && suspendedCompareSetup.btnType === 'button'
+      && suspendedCompareSetup.btnText === '退出对比，重新检查当前调校'
+      && !suspendedCompareSetup.btnDisabled
+      && suspendedCompareSetup.btnNotInert
+      && suspendedCompareSetup.btnVisible
+      && !suspendedCompareSetup.cardOverflowX
+      && !suspendedCompareSetup.cardOverflowY
+      && !suspendedCompareSetup.docOverflowX
+      && !suspendedCompareSetup.docOverflowY
+      && suspendedCompareSetup.btnInsideCard
+      && suspendedCompareSetup.cardInsideOverlay
+      && suspendedCompareSetup.overlayInsideOsc
+      && suspendedCompareFocus.tabSteps >= 1
+      && suspendedCompareFocus.tabSteps <= 16
+      && suspendedCompareFocus.activeElementId === 'btnDropSuspendedCompare'
+      && suspendedCompareFocus.matchesFocusVisible
+      && suspendedCompareFocus.outlineStyle === 'solid'
+      && suspendedCompareFocus.outlineWidthPx >= 2
+      && suspendedCompareRecovered.recovered
+      && suspendedCompareRecovered.sourceModeAfter === 'live-single'
+      && suspendedCompareRecovered.statusAfter === 'ready'
+      && !suspendedCompareRecovered.suspendedAfter
+      && suspendedCompareRecovered.comparePresetCountAfter === 0
+      && suspendedCompareRecovered.trackCountAfter === 1
+      && !suspendedCompareRecovered.overlayPresentAfter
+      && !suspendedCompareRecovered.escapeBtnPresentAfter,
+    {
+      setup: suspendedCompareSetup,
+      focus: suspendedCompareFocus,
+      recovered: suspendedCompareRecovered,
+    },
+  );
+
   const pageUrls = [...(browser.networkRequests ?? [])];
   const wasmNetworkReqs = pageUrls.filter((u) => /\.wasm(?:$|\?)/i.test(u));
   report.pageErrors = [...browser.pageErrors];

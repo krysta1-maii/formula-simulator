@@ -1,19 +1,28 @@
 import { createRoot, createSignal, type JSX } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
+  CORE_FRAME_OFFSETS,
   DEFAULT_BOUNDARY_CONDITION_V1,
   DEFAULT_SCENE_OVERLAYS,
   DEFAULT_SETUP_V1,
   DEFAULT_VEHICLE_SPEC_V1,
+  FRAME_PAIR_WORD_COUNT,
   SUBSYSTEM_REGISTRY,
+  TELEMETRY_SAMPLE_V6_OFFSETS,
+  TELEMETRY_SAMPLE_V6_WORD_COUNT,
+  compileTrackGeometrySnapshot,
   createDefaultCameraPoseSnapshot,
   createFeasibleReport,
   type ConstraintViolationV1,
+  type EpisodeBundleV2,
   type EpisodeSourceKind,
+  type FeasibilityEvalRequest,
   type FeasibilityReportV1,
   type PiecewiseCurveV1,
   type SubsystemId,
 } from '@fs01/protocol';
+import { encodeEpisodeBundle } from '../../../packages/protocol/src/episode-bundle';
+import { createWorkstationStore } from '../src/app/composition/workstation';
 import {
   EFFECTIVE_ZERO_SPEED_KPH,
   isEffectivelyZeroSpeedKph,
@@ -1089,5 +1098,209 @@ describe('Stage 2A UI Remediation', () => {
     expect(suspSpies.setLoop).not.toHaveBeenCalled();
     expect(suspSpies.togglePlay).not.toHaveBeenCalled();
     expect(suspSpies.step).not.toHaveBeenCalled();
+  });
+
+  it('PR2-A4: suspended compare overlay renders native #btnDropSuspendedCompare, penetrates suspended lock on activate, and recovers live-single / ready', async () => {
+    const dom = createDomRuntime();
+    dom.install();
+
+    const { store: nonCompareSusp } = createMockStore({
+      suspended: true,
+      comparePresetIds: [],
+    });
+    const nonCompareOsc = dom.renderWithStore(nonCompareSusp, () => RightOscilloscopeColumn());
+    expect(dom.findAll(nonCompareOsc, (n) => n.props.id === 'oscSuspendedOverlay')).toHaveLength(1);
+    expect(dom.findAll(nonCompareOsc, (n) => n.props.id === 'btnDropSuspendedCompare')).toHaveLength(0);
+
+    const { store: pendingCompareSusp } = createMockStore({
+      suspended: true,
+      comparePresetIds: ['baseline'],
+    });
+    const pendingOsc = dom.renderWithStore(pendingCompareSusp, () => RightOscilloscopeColumn());
+    expect(dom.findAll(pendingOsc, (n) => n.props.id === 'oscSuspendedOverlay')).toHaveLength(1);
+    expect(dom.findAll(pendingOsc, (n) => n.props.id === 'btnDropSuspendedCompare')).toHaveLength(0);
+
+    const { store: activeCompareSusp, spies: activeCompareSpies } = createMockStore({
+      suspended: true,
+      comparePresetIds: ['baseline', 'soft'],
+    });
+    const activeOsc = dom.renderWithStore(activeCompareSusp, () => RightOscilloscopeColumn());
+    const overlayNode = dom.findOne(activeOsc, (n) => n.props.id === 'oscSuspendedOverlay');
+    const underlayNode = dom.findOne(activeOsc, (n) => n.props.id === 'oscBodyUnderlay');
+    expect(underlayNode.inert).toBe(true);
+    expect(dom.findAll(underlayNode, (n) => n.props.id === 'btnDropSuspendedCompare')).toHaveLength(0);
+    const mockEscapeBtn = dom.findOne(overlayNode, (n) => n.props.id === 'btnDropSuspendedCompare');
+    expect(mockEscapeBtn.tag).toBe('button');
+    expect(mockEscapeBtn.props.type).toBe('button');
+    expect(mockEscapeBtn.disabled).toBe(false);
+    expect(dom.textOf(mockEscapeBtn)).toBe('退出对比，重新检查当前调校');
+    (mockEscapeBtn.props.onClick as () => void)();
+    expect(activeCompareSpies.clearPresetCompare).toHaveBeenCalledTimes(1);
+
+    const evaluateFeasibility = (req: FeasibilityEvalRequest): FeasibilityReportV1 => {
+      const latG = Math.abs(req.input.boundary.targetLatG);
+      const maxLatG = req.input.setup.aeroLevel < 50 ? 2.8 : 4.2;
+      const infeasible = req.input.boundary.speedKph > 0 && latG > maxLatG;
+      const slices = req.parameterRanges.map((spec) => ({
+        path: spec.path,
+        intervals: infeasible ? ([] as [number, number][]) : ([[spec.min, spec.max]] as [number, number][]),
+        bestApproachValue: (spec.min + spec.max) * 0.5,
+        minViolationMargin: infeasible ? maxLatG - latG : 0,
+      }));
+      if (infeasible) {
+        return {
+          feasible: false,
+          violations: [
+            {
+              id: 'trim-lat-grip',
+              margin: maxLatG - latG,
+              unit: 'G',
+              message: '稳态侧向加速度超出当前气动抓地极限',
+              involvedPaths: ['boundary.targetLatG', 'setup.aeroLevel'],
+            },
+          ],
+          slices,
+        };
+      }
+      return createFeasibleReport(slices);
+    };
+
+    const store = createWorkstationStore({
+      storage: null,
+      evaluateFeasibility,
+      episodeSolver: {
+        backendKind: 'custom',
+        evaluateFeasibilitySync: evaluateFeasibility,
+        solve: async (req) => {
+          const trackData = req.tracks.map((tr) => {
+            const framesF64 = new Float64Array(FRAME_PAIR_WORD_COUNT);
+            const telemetryF64 = new Float64Array(TELEMETRY_SAMPLE_V6_WORD_COUNT);
+            framesF64[CORE_FRAME_OFFSETS.frame_seq] = 1;
+            framesF64[CORE_FRAME_OFFSETS.body_quat] = 1;
+            telemetryF64[TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = 1;
+            return {
+              id: tr.id,
+              label: tr.label,
+              sampleCount: 1,
+              terminationKind: 'steady_point' as const,
+              settlingTimeS: null,
+              activeExcitationDurationS: 0,
+              totalDurationS: 0,
+              truncatedDistanceM: null,
+              divergedAtSample: null,
+              failureReason: null,
+              geometrySnapshot: compileTrackGeometrySnapshot(
+                {
+                  vehicle: tr.vehicle,
+                  setup: tr.setup,
+                  boundary: req.boundary,
+                  excitation: req.excitation,
+                },
+                { includeInputSnapshot: true },
+              ),
+              staticFeatures: null,
+              summary: null,
+              framesF64,
+              telemetryF64,
+            };
+          });
+          const encoded = encodeEpisodeBundle({
+            episodeEpoch: req.episodeEpoch,
+            mode: 'steady_trim',
+            sourceKind: 'live-experiment',
+            stepHz: req.stepHz,
+            tracks: trackData,
+          });
+          const bundle: EpisodeBundleV2 = {
+            version: 2,
+            episodeEpoch: req.episodeEpoch,
+            mode: 'steady_trim',
+            sourceKind: 'live-experiment',
+            stepHz: req.stepHz,
+            sampleHz: 100,
+            frameStride: 174,
+            telemetryStride: 84,
+            buffer: encoded,
+            byteOffset: 0,
+            byteLength: encoded.byteLength,
+            tracks: trackData,
+          };
+          return {
+            episodeEpoch: req.episodeEpoch,
+            cancelled: false,
+            status: 'ready',
+            bundle,
+          };
+        },
+        cancel: async (episodeEpoch) => ({ episodeEpoch, cancelled: true }),
+        decodeReplay: vi.fn(),
+      },
+      autoStart: false,
+    });
+
+    const uiStore: WorkstationStore = {
+      ...store,
+      oscilloscopeStack: {
+        ...store.oscilloscopeStack,
+        mountLaneCanvas: () => () => {},
+        mountFrictionCanvas: () => () => {},
+        mountGgCanvas: () => () => {},
+      },
+    };
+
+    try {
+      await store.boot();
+      store.excitationTabs.updateBoundary({ speedKph: 200, targetLatG: 3.5 });
+      await vi.waitFor(() => {
+        expect(store.sourceMode?.()).toBe('live-single');
+        expect(store.physics.status()).toBe('ready');
+      });
+
+      store.oscilloscopeStack.setComparePresetIds([
+        'builtin-standard-2026',
+        'builtin-low-drag-high-speed',
+      ]);
+      expect(store.sourceMode?.()).toBe('live-suspended');
+      expect(store.physics.suspended()).toBe(true);
+      expect(store.physics.status()).toBe('infeasible');
+      expect(store.permissions?.().canManageCompare).toBe(false);
+      expect(store.physics.compareTrackCount?.()).toBe(2);
+
+      const liveSuspendedTree = dom.renderWithStore(uiStore, () => RightOscilloscopeColumn());
+      const escapeBtn = dom.findOne(
+        liveSuspendedTree,
+        (n) => n.props.id === 'btnDropSuspendedCompare',
+      );
+      expect(escapeBtn.tag).toBe('button');
+      expect(escapeBtn.props.type).toBe('button');
+      expect(escapeBtn.disabled).toBe(false);
+      expect(dom.textOf(escapeBtn)).toBe('退出对比，重新检查当前调校');
+
+      (escapeBtn.props.onClick as () => void)();
+      await vi.waitFor(() => {
+        expect(store.sourceMode?.()).toBe('live-single');
+        expect(store.physics.status()).toBe('ready');
+        expect(store.physics.suspended()).toBe(false);
+      });
+      expect(store.oscilloscopeStack.comparePresetIds()).toEqual([]);
+      expect(store.physics.compareTrackCount?.()).toBe(0);
+      expect(store.physics.tracks()).toHaveLength(1);
+
+      const recoveredTree = dom.renderWithStore(uiStore, () => RightOscilloscopeColumn());
+      expect(dom.findAll(recoveredTree, (n) => n.props.id === 'oscSuspendedOverlay')).toHaveLength(0);
+      expect(dom.findAll(recoveredTree, (n) => n.props.id === 'btnDropSuspendedCompare')).toHaveLength(0);
+
+      store.oscilloscopeStack.setComparePresetIds(['builtin-standard-2026']);
+      store.excitationTabs.updateBoundary({ speedKph: 200, targetLatG: 5.0 });
+      expect(store.sourceMode?.()).toBe('live-suspended');
+      expect(store.physics.compareTrackCount?.()).toBe(1);
+      store.oscilloscopeStack.clearPresetCompare();
+      expect(store.oscilloscopeStack.comparePresetIds()).toEqual(['builtin-standard-2026']);
+      expect(store.physics.suspended()).toBe(true);
+      const nonCompareLiveTree = dom.renderWithStore(uiStore, () => RightOscilloscopeColumn());
+      expect(dom.findAll(nonCompareLiveTree, (n) => n.props.id === 'btnDropSuspendedCompare')).toHaveLength(0);
+    } finally {
+      await store.dispose();
+    }
   });
 });

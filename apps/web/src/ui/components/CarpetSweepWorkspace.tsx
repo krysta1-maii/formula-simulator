@@ -6,6 +6,7 @@ import {
   type SweepGridPreset,
   type SweepManeuverPresetId,
 } from '../../domain/sweep/catalog';
+import type { SelectedSweepCellKey } from '../../domain/sweep/controller';
 import { needsSweepForwardSpeedWarning } from '../../domain/rules';
 import { usePhysics, useSweep, useWorkstation } from '../../domain/workstation';
 import {
@@ -154,12 +155,16 @@ export function CarpetSweepWorkspace() {
     }
   };
 
-  const handleApplyCell = async (ix: number, iy: number) => {
-    const applied = await sw.applyCell(ix, iy);
+  const handleApplyCell = async (ix: number, iy: number, runId?: string) => {
+    const applied = runId !== undefined
+      ? await sw.applyCell(ix, iy, runId)
+      : await sw.applyCell(ix, iy);
     if (applied && !unmounted) {
       returnToRig();
     }
   };
+
+  const isRunning = () => sw.status() === 'running';
 
   const xAxisMeta = createMemo(
     () => sw.axesCatalog.find((a) => a.path === sw.xAxisPath()) ?? sw.axesCatalog[0]!,
@@ -182,11 +187,13 @@ export function CarpetSweepWorkspace() {
   });
 
   const stageXAxisMeta = createMemo(() => {
+    if (isRunning()) return xAxisMeta();
     const path = completedMeta()?.xPath;
     if (!path) return xAxisMeta();
     return sw.axesCatalog.find((a) => a.path === path) ?? xAxisMeta();
   });
   const stageYAxisMeta = createMemo(() => {
+    if (isRunning()) return yAxisMeta();
     const path = completedMeta()?.yPath;
     if (!path) return yAxisMeta();
     return sw.axesCatalog.find((a) => a.path === path) ?? yAxisMeta();
@@ -199,19 +206,34 @@ export function CarpetSweepWorkspace() {
   const showSpeedWarning = createMemo(() =>
     needsSweepForwardSpeedWarning(activeManeuverMeta(), physics.boundary()),
   );
-  const isRunning = () => sw.status() === 'running';
   const isImportedReadonly = () =>
     typeof store.sourceMode === 'function'
       ? store.sourceMode() === 'imported-readonly'
       : physics.sourceKind() === 'imported-file';
 
-  const selectedCellInfo = createMemo(() => {
+  const selectedCellKey = createMemo<SelectedSweepCellKey | null>(() => {
     const sel = sw.selectedCell();
     if (!sel) return null;
-    return sw.getCellInfo(sel.ix, sel.iy);
+    if (isRunning() && !sw.applyingCell()) return null;
+    if (typeof sel.runId === 'string') {
+      const meta = completedMeta();
+      if (!meta || sel.runId !== meta.runId) return null;
+    }
+    return sel;
   });
 
-  const activeCell = createMemo(() => sw.hoverCell() ?? selectedCellInfo());
+  const selectedCellInfo = createMemo(() => {
+    const sel = selectedCellKey();
+    if (!sel) return null;
+    return typeof sel.runId === 'string'
+      ? sw.getCellInfo(sel.ix, sel.iy, sel.runId)
+      : sw.getCellInfo(sel.ix, sel.iy);
+  });
+
+  const activeCell = createMemo(() => {
+    if (isRunning()) return null;
+    return sw.hoverCell() ?? selectedCellInfo();
+  });
 
   const progressPct = () => {
     const tot = sw.totalCells();
@@ -506,15 +528,17 @@ export function CarpetSweepWorkspace() {
               type="button"
               class="btn-primary-sq"
               style={{ flex: 1 }}
-              disabled={!sw.hasNativeSweep}
-              aria-disabled={!sw.hasNativeSweep ? 'true' : undefined}
+              disabled={!sw.hasNativeSweep || sw.applyingCell()}
+              aria-disabled={!sw.hasNativeSweep || sw.applyingCell() ? 'true' : undefined}
               title={
-                sw.hasNativeSweep
-                  ? '启动原生多核 Rayon 双参网格扫掠'
-                  : '双参网格扫掠需原生桌面端（Tauri）或本地开发扫掠桥接宿主'
+                !sw.hasNativeSweep
+                  ? '双参网格扫掠需原生桌面端（Tauri）或本地开发扫掠桥接宿主'
+                  : sw.applyingCell()
+                    ? '正在套用所选格点，完成后方可启动新一轮扫掠'
+                    : '启动原生多核 Rayon 双参网格扫掠'
               }
               onClick={() => {
-                if (sw.hasNativeSweep) void sw.startSweep();
+                if (sw.hasNativeSweep && !sw.applyingCell()) void sw.startSweep();
               }}
             >
               ▶ 开始扫掠
@@ -563,8 +587,11 @@ export function CarpetSweepWorkspace() {
             {(cell) => {
               const failedInfo = () => describeSweepCellStatus(cell().status);
               const isFailed = () => isFailedSweepCellStatus(cell().status);
-              const isDisabled = () => sw.applyingCell() || isImportedReadonly() || isFailed();
+              const isDisabled = () => isRunning() || sw.applyingCell() || isImportedReadonly() || isFailed();
               const applyTitle = () => {
+                if (isRunning()) {
+                  return '扫掠运行中，无法应用上一轮格点';
+                }
                 if (isImportedReadonly()) {
                   return '文件回放只读模式已锁定，请先克隆或退出回放后再应用格参数';
                 }
@@ -584,7 +611,13 @@ export function CarpetSweepWorkspace() {
                   aria-disabled={isDisabled() ? 'true' : undefined}
                   title={applyTitle()}
                   onClick={() => {
-                    if (!isDisabled()) void handleApplyCell(cell().ix, cell().iy);
+                    const sel = selectedCellKey();
+                    if (!sel || isDisabled()) return;
+                    void handleApplyCell(
+                      cell().ix,
+                      cell().iy,
+                      typeof sel.runId === 'string' ? sel.runId : undefined,
+                    );
                   }}
                 >
                   <Show when={sw.applyingCell()}>

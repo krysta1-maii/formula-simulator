@@ -27,6 +27,8 @@ import {
   type PiecewiseCurveV1,
   type ReplayExportResult,
   type StaticFeatures,
+  type SweepRequest,
+  type SweepResult,
 } from '@fs01/protocol';
 import { encodeEpisodeBundle } from '../../../packages/protocol/src/episode-bundle';
 import type { RendererEngine } from '@fs01/renderer';
@@ -47,6 +49,7 @@ import type {
   EpisodeSolverHost,
 } from '../src/domain/ports/episode-solver';
 import type { FileSink } from '../src/domain/ports/file-sink';
+import type { NativeSweepRunner } from '../src/domain/ports/native-sweep';
 import { createReplayIoController } from '../src/domain/replay/controller';
 import {
   CORNER_DEFAULT_SPEED_KPH,
@@ -1257,5 +1260,586 @@ describe('Stage 2A WorkstationStore integration (WR-P2-10, WB-P1-07/08/13, GA-P2
     const lastSolve = solvedRequests[solvedRequests.length - 1]!;
     expect(lastSolve.tracks).toHaveLength(1);
     expect(lastSolve.tracks[0]?.setup.aeroLevel).toBe(presetC.setup.aeroLevel);
+  });
+});
+
+function makeCompletedSweepResult(req: SweepRequest): SweepResult {
+  const nx = req.axes[0].count;
+  const ny = req.axes[1].count;
+  const total = nx * ny;
+  const xValues = Array.from(
+    { length: nx },
+    (_, i) => req.axes[0].start + ((req.axes[0].end - req.axes[0].start) * i) / (nx - 1),
+  );
+  const yValues = Array.from(
+    { length: ny },
+    (_, i) => req.axes[1].start + ((req.axes[1].end - req.axes[1].start) * i) / (ny - 1),
+  );
+  const cellStatus = new Uint16Array(total);
+  return {
+    runId: req.runId,
+    status: 'completed',
+    axes: [
+      { ...req.axes[0], values: xValues },
+      { ...req.axes[1], values: yValues },
+    ],
+    metrics: req.metrics.map((metric, mIdx) => {
+      const values = new Float64Array(total);
+      for (let i = 0; i < total; i += 1) {
+        values[i] = (mIdx + 1) * 10 + i * 0.25;
+      }
+      return { metric, values };
+    }),
+    cellStatus,
+    cellTrim: Array.from({ length: total }, () => ({
+      achievedLatG: 0,
+      maxLatG: 2.5,
+      limitAxle: null,
+    })),
+    inputHash: 'a'.repeat(64),
+    sweepRequestHash: 'b'.repeat(64),
+    stepHz: req.stepHz,
+    seed: req.seed,
+    completedCount: total,
+    error: null,
+  };
+}
+
+function makeInstantNativeSweepRunner(): NativeSweepRunner {
+  let disposed = false;
+  return {
+    get activeRunId() {
+      return null;
+    },
+    get isDisposed() {
+      return disposed;
+    },
+    async startSweep(request) {
+      return makeCompletedSweepResult(request);
+    },
+    async cancelSweep() {},
+    async releaseResult() {},
+    async exportParquet() {
+      return { saved: false, path: null, byteLength: 0 };
+    },
+    async dispose() {
+      disposed = true;
+    },
+  };
+}
+
+describe('PR-2 A1 PhysicsMachine canApplySetupPatch pre-check and workstation safe restore', () => {
+  const cleanups: Array<() => Promise<void> | void> = [];
+
+  afterEach(async () => {
+    while (cleanups.length > 0) {
+      await cleanups.pop()?.();
+    }
+  });
+
+  it('evaluates single-point feasibility with zero slices and zero side effects, allows lenient hosts, and rejects disposed/imported/compare states', async () => {
+    const lenient = createPhysicsMachine();
+    cleanups.push(() => lenient.dispose());
+    expect(lenient.canApplySetupPatch({ aeroLevel: 0, brakeBias: 52 })).toBe(true);
+    expect(lenient.canApplySetupPatch({ aeroLevel: Number.NaN })).toBe(false);
+    lenient.dispose();
+    expect(lenient.canApplySetupPatch({ aeroLevel: 50 })).toBe(false);
+
+    const evalCalls: Array<{ req: FeasibilityEvalRequest; report: FeasibilityReportV1 }> = [];
+    const solveSpy = vi.fn(async (req: EpisodeSolveRequest): Promise<EpisodeSolveHostResult> => ({
+      episodeEpoch: req.episodeEpoch,
+      cancelled: false,
+      status: 'ready',
+      bundle: makeBundle({
+        episodeEpoch: req.episodeEpoch,
+        mode: 'steady_trim',
+        tracks: req.tracks.map((tr) => ({
+          id: tr.id,
+          label: tr.label,
+          sampleCount: 1,
+          input: {
+            vehicle: tr.vehicle,
+            setup: tr.setup,
+            boundary: req.boundary,
+            excitation: req.excitation,
+          },
+        })),
+      }),
+    }));
+
+    const machine = createPhysicsMachine({
+      episodeHost: {
+        backendKind: 'custom',
+        solve: solveSpy,
+        cancel: vi.fn(async (episodeEpoch) => ({ episodeEpoch, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+      evaluateFeasibility: (req: FeasibilityEvalRequest): FeasibilityReportV1 => {
+        const infeasible =
+          req.input.boundary.speedKph >= 180
+          && Math.abs(req.input.boundary.targetLatG) >= 1.5
+          && req.input.setup.aeroLevel <= 10;
+        const report: FeasibilityReportV1 = {
+          feasible: !infeasible,
+          violations: infeasible
+            ? [
+                {
+                  id: 'trim.corner_grip_envelope',
+                  margin: 0.45,
+                  unit: 'G',
+                  message: '高速弯道下压力不足',
+                  involvedPaths: ['setup.aeroLevel', 'boundary.targetLatG'],
+                },
+              ]
+            : [],
+          slices: req.parameterRanges.map((r) => ({
+            path: r.path,
+            intervals: infeasible ? [] : [[r.min, r.max]],
+            bestApproachValue: r.min,
+            minViolationMargin: infeasible ? 0.45 : 0,
+          })),
+        };
+        evalCalls.push({ req, report });
+        return report;
+      },
+    });
+    cleanups.push(() => machine.dispose());
+
+    await machine.patchBoundary({ speedKph: 200, targetLatG: 1.8, speedHold: true }).solvePromise;
+    expect(machine.status()).toBe('ready');
+    expect(machine.suspended()).toBe(false);
+
+    const listenerSpy = vi.fn();
+    const unsub = machine.subscribe(listenerSpy);
+    const setupBefore = { ...machine.setup() };
+    const epochBefore = machine.episodeEpoch();
+    const cacheStatsBefore = { ...machine.cacheStats() };
+    const solveCallsBefore = solveSpy.mock.calls.length;
+    evalCalls.length = 0;
+
+    expect(machine.canApplySetupPatch({ aeroLevel: 0, brakeBias: 52 })).toBe(false);
+    expect(evalCalls).toHaveLength(1);
+    expect(evalCalls[0]!.req.parameterRanges).toEqual([]);
+    expect(evalCalls[0]!.report.slices).toHaveLength(0);
+    expect(evalCalls[0]!.req.input.setup.aeroLevel).toBe(0);
+    expect(evalCalls[0]!.req.input.setup.brakeBias).toBe(52);
+    expect(evalCalls[0]!.req.input.boundary.speedKph).toBe(200);
+    expect(evalCalls[0]!.req.input.boundary.targetLatG).toBe(1.8);
+    expect(machine.setup()).toEqual(setupBefore);
+    expect(machine.episodeEpoch()).toBe(epochBefore);
+    expect(machine.status()).toBe('ready');
+    expect(machine.suspended()).toBe(false);
+    expect(machine.cacheStats()).toEqual(cacheStatsBefore);
+    expect(listenerSpy).not.toHaveBeenCalled();
+    expect(solveSpy).toHaveBeenCalledTimes(solveCallsBefore);
+
+    evalCalls.length = 0;
+    expect(machine.canApplySetupPatch({ aeroLevel: 72, brakeBias: 54 })).toBe(true);
+    expect(evalCalls).toHaveLength(1);
+    expect(evalCalls[0]!.req.parameterRanges).toEqual([]);
+    expect(evalCalls[0]!.report.slices).toHaveLength(0);
+    expect(machine.setup()).toEqual(setupBefore);
+    expect(machine.episodeEpoch()).toBe(epochBefore);
+    expect(listenerSpy).not.toHaveBeenCalled();
+    unsub();
+
+    const presetA = BUILTIN_VEHICLE_PRESETS[0]!;
+    const presetB = BUILTIN_VEHICLE_PRESETS[1]!;
+    await machine.setCompareTracks([
+      { id: presetA.id, label: presetA.name, vehicle: presetA.vehicle, setup: presetA.setup },
+      { id: presetB.id, label: presetB.name, vehicle: presetB.vehicle, setup: presetB.setup },
+    ]).solvePromise;
+    expect(machine.isCompareActive()).toBe(true);
+    evalCalls.length = 0;
+    expect(machine.canApplySetupPatch({ aeroLevel: 72 })).toBe(false);
+    expect(evalCalls).toHaveLength(0);
+
+    await machine.setCompareTracks([]).solvePromise;
+    expect(machine.isCompareActive()).toBe(false);
+    expect(machine.canApplySetupPatch({ aeroLevel: 72 })).toBe(true);
+
+    const importedBundle = makeBundle({
+      episodeEpoch: 99,
+      sourceKind: 'imported-file',
+      mode: 'dynamic',
+      tracks: [{ id: 'imp', label: 'Imported', sampleCount: 10, input: machine.input() }],
+    });
+    machine.loadImportedEpisode(importedBundle, { fileName: 'readonly.fs01replay' });
+    expect(machine.sourceKind()).toBe('imported-file');
+    evalCalls.length = 0;
+    expect(machine.canApplySetupPatch({ aeroLevel: 72 })).toBe(false);
+    expect(evalCalls).toHaveLength(0);
+
+    await machine.exitImportedFile().solvePromise;
+    expect(machine.sourceKind()).toBe('live-experiment');
+    expect(machine.canApplySetupPatch({ aeroLevel: 72 })).toBe(true);
+
+    machine.dispose();
+    evalCalls.length = 0;
+    expect(machine.canApplySetupPatch({ aeroLevel: 72 })).toBe(false);
+    expect(evalCalls).toHaveLength(0);
+  });
+
+  it('rejects cross-regime infeasible sweep cell and active compare apply in workstation with zero side effects and zero slice scans', async () => {
+    const evalCalls: Array<{ req: FeasibilityEvalRequest; report: FeasibilityReportV1 }> = [];
+    const solveSpy = vi.fn(async (req: EpisodeSolveRequest): Promise<EpisodeSolveHostResult> => ({
+      episodeEpoch: req.episodeEpoch,
+      cancelled: false,
+      status: 'ready',
+      bundle: makeBundle({
+        episodeEpoch: req.episodeEpoch,
+        mode: 'steady_trim',
+        tracks: req.tracks.map((tr) => ({
+          id: tr.id,
+          label: tr.label,
+          sampleCount: 1,
+          input: {
+            vehicle: tr.vehicle,
+            setup: tr.setup,
+            boundary: req.boundary,
+            excitation: req.excitation,
+          },
+        })),
+      }),
+    }));
+
+    const store = createWorkstationStore({
+      storage: null,
+      evaluateFeasibility: (req: FeasibilityEvalRequest): FeasibilityReportV1 => {
+        const infeasible =
+          req.input.boundary.speedKph >= 180
+          && Math.abs(req.input.boundary.targetLatG) >= 1.5
+          && req.input.setup.aeroLevel <= 10;
+        const report: FeasibilityReportV1 = {
+          feasible: !infeasible,
+          violations: infeasible
+            ? [
+                {
+                  id: 'trim.corner_grip_envelope',
+                  margin: 0.4,
+                  unit: 'G',
+                  message: '高速弯道不可行',
+                  involvedPaths: ['setup.aeroLevel'],
+                },
+              ]
+            : [],
+          slices: req.parameterRanges.map((r) => ({
+            path: r.path,
+            intervals: infeasible ? [] : [[r.min, r.max]],
+            bestApproachValue: r.min,
+            minViolationMargin: infeasible ? 0.4 : 0,
+          })),
+        };
+        evalCalls.push({ req, report });
+        return report;
+      },
+      episodeSolver: {
+        backendKind: 'custom',
+        solve: solveSpy,
+        cancel: vi.fn(async (episodeEpoch) => ({ episodeEpoch, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+      sweepOptions: {
+        nativeSweepRunner: makeInstantNativeSweepRunner(),
+      },
+      autoStart: false,
+    });
+    cleanups.push(() => store.dispose());
+
+    await store.boot();
+    await store.physics.patchBoundary({ speedKph: 200, targetLatG: 1.8, speedHold: true }).solvePromise;
+    expect(store.physics.status()).toBe('ready');
+
+    store.sweep.setXAxis('setup.aeroLevel');
+    store.sweep.setYAxis('setup.brakeBias');
+    store.sweep.setXRange(0, 100);
+    store.sweep.setYRange(52, 68);
+    store.sweep.setManeuver('launch');
+    await store.sweep.startSweep();
+
+    const setupBefore = { ...store.physics.setup() };
+    const epochBefore = store.physics.episodeEpoch();
+    const solveCallsBefore = solveSpy.mock.calls.length;
+    evalCalls.length = 0;
+
+    const rejected = await store.sweep.applyCell(0, 0);
+    expect(rejected).toBeNull();
+    expect(store.toastMessage()).toContain('未套用');
+    expect(store.physics.setup()).toEqual(setupBefore);
+    expect(store.physics.episodeEpoch()).toBe(epochBefore);
+    expect(store.physics.status()).toBe('ready');
+    expect(store.physics.suspended()).toBe(false);
+    expect(solveSpy).toHaveBeenCalledTimes(solveCallsBefore);
+    expect(evalCalls).toHaveLength(1);
+    expect(evalCalls[0]!.req.parameterRanges).toEqual([]);
+    expect(evalCalls[0]!.report.slices).toHaveLength(0);
+
+    store.oscilloscopeStack.setComparePresetIds([
+      BUILTIN_VEHICLE_PRESETS[0]!.id,
+      BUILTIN_VEHICLE_PRESETS[1]!.id,
+    ]);
+    await vi.waitFor(() => expect(store.sourceMode?.()).toBe('live-compare'));
+
+    const compareSetupBefore = { ...store.physics.setup() };
+    const compareEpochBefore = store.physics.episodeEpoch();
+    const compareSolveCallsBefore = solveSpy.mock.calls.length;
+    evalCalls.length = 0;
+
+    const compareRejected = await store.sweep.applyCell(15, 15);
+    expect(compareRejected).toBeNull();
+    expect(store.toastMessage()).toContain('未套用');
+    expect(store.physics.setup()).toEqual(compareSetupBefore);
+    expect(store.physics.episodeEpoch()).toBe(compareEpochBefore);
+    expect(store.physics.status()).toBe('ready');
+    expect(solveSpy).toHaveBeenCalledTimes(compareSolveCallsBefore);
+    expect(evalCalls).toHaveLength(0);
+  });
+
+  it('safely restores original input when sweep apply settles into error or suspended with unchanged input reference', async () => {
+    const pending: Array<{
+      req: EpisodeSolveRequest;
+      resolve: (res: EpisodeSolveHostResult) => void;
+      reject: (err: Error) => void;
+    }> = [];
+
+    const store = createWorkstationStore({
+      storage: null,
+      evaluateFeasibility: (req) => ({
+        feasible: true,
+        violations: [],
+        slices: req.parameterRanges.map((r) => ({
+          path: r.path,
+          intervals: [[r.min, r.max]],
+          bestApproachValue: r.min,
+          minViolationMargin: 0,
+        })),
+      }),
+      episodeSolver: {
+        backendKind: 'custom',
+        solve: (req) =>
+          new Promise<EpisodeSolveHostResult>((resolve, reject) => {
+            pending.push({ req, resolve, reject });
+          }),
+        cancel: vi.fn(async (episodeEpoch) => ({ episodeEpoch, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+      sweepOptions: {
+        nativeSweepRunner: makeInstantNativeSweepRunner(),
+      },
+      autoStart: false,
+    });
+    cleanups.push(() => store.dispose());
+
+    const bootPromise = store.boot();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    const bootSolve = pending.shift()!;
+    bootSolve.resolve({
+      episodeEpoch: bootSolve.req.episodeEpoch,
+      cancelled: false,
+      status: 'ready',
+      bundle: makeBundle({
+        episodeEpoch: bootSolve.req.episodeEpoch,
+        mode: 'steady_trim',
+        tracks: [{ id: 'primary', label: 'Primary', sampleCount: 1, input: store.physics.input() }],
+      }),
+    });
+    await bootPromise;
+
+    const originalAero = store.physics.setup().aeroLevel;
+    const originalBias = store.physics.setup().brakeBias;
+
+    store.sweep.setXAxis('setup.aeroLevel');
+    store.sweep.setYAxis('setup.brakeBias');
+    store.sweep.setXRange(20, 80);
+    store.sweep.setYRange(52, 60);
+    await store.sweep.startSweep();
+
+    const errorApplyPromise = store.sweep.applyCell(0, 0);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    expect(store.physics.setup().aeroLevel).toBe(20);
+    expect(store.physics.setup().brakeBias).toBe(52);
+    expect(store.physics.status()).toBe('solving');
+
+    pending.shift()!.reject(new Error('solver crashed mid-flight'));
+    const errorApplyResult = await errorApplyPromise;
+    expect(errorApplyResult).toBeNull();
+    expect(store.toastMessage()).toContain('未套用');
+    expect(store.physics.setup().aeroLevel).toBe(originalAero);
+    expect(store.physics.setup().brakeBias).toBe(originalBias);
+    expect(store.physics.status()).toBe('ready');
+    expect(store.physics.suspended()).toBe(false);
+
+    const suspendedStore = createWorkstationStore({
+      storage: null,
+      evaluateFeasibility: (req) => {
+        const failFullCheck = req.parameterRanges.length > 0 && req.input.setup.aeroLevel <= 25;
+        return {
+          feasible: !failFullCheck,
+          violations: failFullCheck
+            ? [
+                {
+                  id: 'trim.full_check_infeasible',
+                  margin: 0.5,
+                  unit: 'G',
+                  message: '完整可行域校验失败',
+                  involvedPaths: ['setup.aeroLevel'],
+                },
+              ]
+            : [],
+          slices: req.parameterRanges.map((r) => ({
+            path: r.path,
+            intervals: failFullCheck ? [] : [[r.min, r.max]],
+            bestApproachValue: r.min,
+            minViolationMargin: failFullCheck ? 0.5 : 0,
+          })),
+        };
+      },
+      episodeSolver: {
+        backendKind: 'custom',
+        solve: async (req) => ({
+          episodeEpoch: req.episodeEpoch,
+          cancelled: false,
+          status: 'ready',
+          bundle: makeBundle({
+            episodeEpoch: req.episodeEpoch,
+            mode: 'steady_trim',
+            tracks: [{ id: 'primary', label: 'Primary', sampleCount: 1 }],
+          }),
+        }),
+        cancel: vi.fn(async (episodeEpoch) => ({ episodeEpoch, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+      sweepOptions: {
+        nativeSweepRunner: makeInstantNativeSweepRunner(),
+      },
+      autoStart: false,
+    });
+    cleanups.push(() => suspendedStore.dispose());
+
+    await suspendedStore.boot();
+    const origSuspendedAero = suspendedStore.physics.setup().aeroLevel;
+    const origSuspendedBias = suspendedStore.physics.setup().brakeBias;
+
+    suspendedStore.sweep.setXAxis('setup.aeroLevel');
+    suspendedStore.sweep.setYAxis('setup.brakeBias');
+    suspendedStore.sweep.setXRange(20, 80);
+    suspendedStore.sweep.setYRange(52, 60);
+    await suspendedStore.sweep.startSweep();
+
+    const suspendedApplyResult = await suspendedStore.sweep.applyCell(0, 0);
+    expect(suspendedApplyResult).toBeNull();
+    expect(suspendedStore.toastMessage()).toContain('未套用');
+    expect(suspendedStore.physics.setup().aeroLevel).toBe(origSuspendedAero);
+    expect(suspendedStore.physics.setup().brakeBias).toBe(origSuspendedBias);
+    expect(suspendedStore.physics.status()).toBe('ready');
+    expect(suspendedStore.physics.suspended()).toBe(false);
+  });
+
+  it('does not roll back when the user makes a newer edit before a failing sweep apply resolves', async () => {
+    const pending: Array<{
+      req: EpisodeSolveRequest;
+      resolve: (res: EpisodeSolveHostResult) => void;
+      reject: (err: Error) => void;
+    }> = [];
+    let allowFeasible = true;
+
+    const store = createWorkstationStore({
+      storage: null,
+      evaluateFeasibility: (req) => ({
+        feasible: allowFeasible,
+        violations: allowFeasible
+          ? []
+          : [
+              {
+                id: 'trim.user_infeasible',
+                margin: 1,
+                unit: 'G',
+                message: '用户新编辑不可行',
+                involvedPaths: ['setup.aeroLevel'],
+              },
+            ],
+        slices: req.parameterRanges.map((r) => ({
+          path: r.path,
+          intervals: allowFeasible ? [[r.min, r.max]] : [],
+          bestApproachValue: r.min,
+          minViolationMargin: allowFeasible ? 0 : 1,
+        })),
+      }),
+      episodeSolver: {
+        backendKind: 'custom',
+        solve: (req) =>
+          new Promise<EpisodeSolveHostResult>((resolve, reject) => {
+            pending.push({ req, resolve, reject });
+          }),
+        cancel: vi.fn(async (episodeEpoch) => ({ episodeEpoch, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+      sweepOptions: {
+        nativeSweepRunner: makeInstantNativeSweepRunner(),
+      },
+      autoStart: false,
+    });
+    cleanups.push(() => store.dispose());
+
+    const bootPromise = store.boot();
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    const bootSolve = pending.shift()!;
+    bootSolve.resolve({
+      episodeEpoch: bootSolve.req.episodeEpoch,
+      cancelled: false,
+      status: 'ready',
+      bundle: makeBundle({
+        episodeEpoch: bootSolve.req.episodeEpoch,
+        mode: 'steady_trim',
+        tracks: [{ id: 'primary', label: 'Primary', sampleCount: 1, input: store.physics.input() }],
+      }),
+    });
+    await bootPromise;
+
+    store.sweep.setXAxis('setup.aeroLevel');
+    store.sweep.setYAxis('setup.brakeBias');
+    store.sweep.setXRange(20, 80);
+    store.sweep.setYRange(52, 60);
+    await store.sweep.startSweep();
+
+    const applyPromise1 = store.sweep.applyCell(0, 0);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    const sweepSolve1 = pending.shift()!;
+
+    const newerEdit1 = store.physics.patchSetup({ aeroLevel: 77 });
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    const userSolve1 = pending.shift()!;
+
+    sweepSolve1.reject(new Error('preempted sweep solve error'));
+    userSolve1.resolve({
+      episodeEpoch: userSolve1.req.episodeEpoch,
+      cancelled: false,
+      status: 'ready',
+      bundle: makeBundle({
+        episodeEpoch: userSolve1.req.episodeEpoch,
+        mode: 'steady_trim',
+        tracks: [{ id: 'primary', label: 'Primary', sampleCount: 1, input: newerEdit1.input }],
+      }),
+    });
+    expect(await applyPromise1).toBeNull();
+    await newerEdit1.solvePromise;
+    expect(store.physics.setup().aeroLevel).toBe(77);
+    expect(store.physics.status()).toBe('ready');
+
+    const applyPromise2 = store.sweep.applyCell(0, 0);
+    await vi.waitFor(() => expect(pending).toHaveLength(1));
+    const sweepSolve2 = pending.shift()!;
+
+    allowFeasible = false;
+    store.physics.patchSetup({ aeroLevel: 88 });
+    expect(store.physics.status()).toBe('infeasible');
+    expect(store.physics.suspended()).toBe(true);
+    expect(store.physics.setup().aeroLevel).toBe(88);
+
+    sweepSolve2.reject(new Error('preempted sweep solve 2 error'));
+    expect(await applyPromise2).toBeNull();
+    expect(store.physics.setup().aeroLevel).toBe(88);
+    expect(store.physics.status()).toBe('infeasible');
+    expect(store.physics.suspended()).toBe(true);
   });
 });

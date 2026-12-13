@@ -223,6 +223,7 @@ export interface PhysicsMachine {
   getStage3Slot(): Stage3CacheSlot | null;
   getCommittedInputForTrack(trackId?: string | null): PhysicsInputV1 | null;
   isCompareActive(): boolean;
+  canApplySetupPatch(patch: Partial<SetupV1>): boolean;
 
   commitInput(input: PhysicsInputV1, options?: PhysicsCommitOptions): PhysicsCommitResult;
   patchVehicle(
@@ -1504,6 +1505,37 @@ export function createPhysicsMachine(
 
     isCompareActive(): boolean {
       return compareTracks.length >= 2;
+    },
+
+    canApplySetupPatch(patch: Partial<SetupV1>): boolean {
+      if (disposed || sourceKind() === 'imported-file' || compareTracks.length >= 2) {
+        return false;
+      }
+      let candidate: PhysicsInputV1;
+      try {
+        const cur = clonePhysicsInput(input());
+        candidate = validateAndClamp({
+          ...cur,
+          setup: {
+            ...cur.setup,
+            ...patch,
+          },
+        });
+      } catch {
+        return false;
+      }
+      if (!feasibilityEvaluator) {
+        return true;
+      }
+      try {
+        const report = feasibilityEvaluator({
+          input: candidate,
+          parameterRanges: [],
+        });
+        return report.feasible;
+      } catch {
+        return false;
+      }
     },
 
     commitInput,

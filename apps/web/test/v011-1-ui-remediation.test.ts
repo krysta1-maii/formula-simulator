@@ -11,6 +11,7 @@ import {
   SUBSYSTEM_REGISTRY,
   createDefaultCameraPoseSnapshot,
   createFeasibleReport,
+  type EpisodeStatus,
   type EpisodeTrackDataV2,
   type FeasibilityReportV1,
   type PiecewiseCurveV1,
@@ -280,6 +281,7 @@ function makeTrack(overrides: Partial<EpisodeTrackDataV2> = {}): EpisodeTrackDat
 interface MockStoreOverrides {
   sourceKind?: 'live' | 'imported-file';
   suspended?: boolean;
+  status?: EpisodeStatus;
   workspaceMode?: 'rig' | 'sweep';
   leftBenchMode?: 'setup' | 'excitation';
   activeSetupTab?: SubsystemId | null;
@@ -429,7 +431,7 @@ function createMockWorkstationStore(overrides: MockStoreOverrides = {}) {
       feasibilityReport: () => report,
       suspended: () => suspended,
       mode: () => (durationS > 0 ? 'dynamic_episode' : 'steady_trim'),
-      status: () => (suspended ? 'infeasible' : 'ready'),
+      status: () => overrides.status ?? (suspended ? 'infeasible' : 'ready'),
       progress: () => 1,
       solvedSampleCount: () => focusedTrack?.sampleCount ?? 0,
       totalSampleCount: () => focusedTrack?.sampleCount ?? 0,
@@ -1323,5 +1325,117 @@ describe('v0.11.1 Web UI interactive contracts, accessibility, and DOM regressio
         n.props['data-violation-jump'] !== undefined && !ancestors.some((a) => a.inert),
     );
     expect(rigJumpBtns.length).toBeGreaterThan(0);
+  });
+
+  it('PR2-C4: TimelineTransportBar renders #transportTruncatedBadge only when ready, not suspended, and terminationKind is stopped_and_settled', () => {
+    const dom = createDomRuntime();
+    dom.install();
+
+    const { store: timeoutStore } = createMockWorkstationStore({
+      status: 'ready',
+      suspended: false,
+      durationS: 60.0,
+      tracks: [
+        makeTrack({
+          sampleCount: 6001,
+          totalDurationS: 60.0,
+          terminationKind: 'global_time_cap',
+          settlingTimeS: null,
+          truncatedDistanceM: 320.4,
+        }),
+      ],
+    });
+    const timeoutTree = dom.renderWithStore(timeoutStore, () => TimelineTransportBar());
+    expect(dom.findAll(timeoutTree, (n) => n.props.id === 'transportTruncatedBadge')).toHaveLength(0);
+    expect(dom.textOf(dom.findOne(timeoutTree, (n) => n.props.id === 'transportStatusBadge'))).toBe('60s 截断');
+
+    const { store: departedStore } = createMockWorkstationStore({
+      status: 'ready',
+      suspended: false,
+      tracks: [
+        makeTrack({
+          terminationKind: 'departed_cutoff',
+          settlingTimeS: null,
+          truncatedDistanceM: 72.5,
+        }),
+      ],
+    });
+    const departedTree = dom.renderWithStore(departedStore, () => TimelineTransportBar());
+    expect(dom.findAll(departedTree, (n) => n.props.id === 'transportTruncatedBadge')).toHaveLength(0);
+    expect(dom.textOf(dom.findOne(departedTree, (n) => n.props.id === 'transportStatusBadge'))).toBe('失控终止');
+
+    const { store: settledWithDistStore } = createMockWorkstationStore({
+      status: 'ready',
+      suspended: false,
+      tracks: [
+        makeTrack({
+          terminationKind: 'settled',
+          truncatedDistanceM: 110.0,
+        }),
+      ],
+    });
+    const settledTree = dom.renderWithStore(settledWithDistStore, () => TimelineTransportBar());
+    expect(dom.findAll(settledTree, (n) => n.props.id === 'transportTruncatedBadge')).toHaveLength(0);
+
+    const { store: solvingStore } = createMockWorkstationStore({
+      status: 'solving',
+      suspended: false,
+      tracks: [
+        makeTrack({
+          terminationKind: 'stopped_and_settled',
+          truncatedDistanceM: 84.6,
+        }),
+      ],
+    });
+    const solvingTree = dom.renderWithStore(solvingStore, () => TimelineTransportBar());
+    expect(dom.findAll(solvingTree, (n) => n.props.id === 'transportTruncatedBadge')).toHaveLength(0);
+
+    const { store: suspendedStore } = createMockWorkstationStore({
+      status: 'infeasible',
+      suspended: true,
+      tracks: [
+        makeTrack({
+          terminationKind: 'stopped_and_settled',
+          truncatedDistanceM: 84.6,
+        }),
+      ],
+    });
+    const suspendedTree = dom.renderWithStore(suspendedStore, () => TimelineTransportBar());
+    expect(dom.findAll(suspendedTree, (n) => n.props.id === 'transportTruncatedBadge')).toHaveLength(0);
+
+    const { store: stoppedWithDistStore } = createMockWorkstationStore({
+      status: 'ready',
+      suspended: false,
+      tracks: [
+        makeTrack({
+          terminationKind: 'stopped_and_settled',
+          truncatedDistanceM: 84.6,
+        }),
+      ],
+    });
+    const stoppedWithDistTree = dom.renderWithStore(stoppedWithDistStore, () => TimelineTransportBar());
+    const badgeWithDist = dom.findOne(stoppedWithDistTree, (n) => n.props.id === 'transportTruncatedBadge');
+    expect(dom.textOf(badgeWithDist)).toBe('刹停截断');
+    expect(String(badgeWithDist.props.title)).toContain('84.6 m');
+
+    const { store: stoppedNoDistStore } = createMockWorkstationStore({
+      status: 'ready',
+      suspended: false,
+      tracks: [
+        makeTrack({
+          terminationKind: 'stopped_and_settled',
+          truncatedDistanceM: null,
+        }),
+      ],
+    });
+    const stoppedNoDistTree = dom.renderWithStore(stoppedNoDistStore, () => TimelineTransportBar());
+    const badgeNoDist = dom.findOne(stoppedNoDistTree, (n) => n.props.id === 'transportTruncatedBadge');
+    expect(dom.textOf(badgeNoDist)).toBe('刹停截断');
+
+    const css = readFileSync(WORKSTATION_CSS_PATH, 'utf8');
+    const escapeFocusMatch = css.match(/\.suspended-escape-btn:focus-visible\s*\{([^}]*)\}/);
+    expect(escapeFocusMatch).not.toBeNull();
+    expect(escapeFocusMatch![1]).toMatch(/outline\s*:\s*2px\s+solid\s+var\(--amber\)/);
+    expect(escapeFocusMatch![1]).toMatch(/outline-offset\s*:\s*2px/);
   });
 });

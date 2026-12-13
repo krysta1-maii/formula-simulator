@@ -390,10 +390,10 @@ export function TimelineTransportBar() {
       ? `聚焦轨 ${focusedDurationS().toFixed(2)} s / 全局 ${durationS().toFixed(2)} s`
       : `总长 ${focusedDurationS().toFixed(2)} s`;
 
-  const showStoppedBadge = () => {
-    const tk = terminationKind();
-    return !isSuspended() && (tk === 'stopped_and_settled' || truncatedDistanceM() !== null);
-  };
+  const showStoppedBadge = () =>
+    !isSuspended()
+    && physics.status() !== 'solving'
+    && terminationKind() === 'stopped_and_settled';
 
   const importedTerminationBadge = createMemo<TerminationBadgeMeta | null>(() => {
     if (!isImported() || isSuspended()) return null;

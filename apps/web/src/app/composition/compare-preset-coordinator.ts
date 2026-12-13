@@ -476,7 +476,7 @@ export function createComparePresetCoordinator(
     },
 
     clearPresetCompare(): void {
-      syncCompareTracksToPhysics([]);
+      syncCompareTracksToPhysics([], physicsMachine.isCompareActive());
     },
 
     handleEpisodeReadyTracks(bundle: EpisodeBundleV2, pinnedBaseline: boolean): void {

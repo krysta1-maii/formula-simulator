@@ -380,10 +380,44 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       getPhysicsInput: () => physicsMachine.input(),
       isReadonly: () => !sourceModeMachine.permissions().canEditSetup,
       applySetupPatch: async (patch) => {
+        if (disposed || !physicsMachine.canApplySetupPatch(patch)) {
+          return false;
+        }
+        const previousInput = clonePhysicsInput(physicsMachine.input());
         const res = physicsMachine.patchSetup(patch);
-        if (!res.accepted || !res.feasible) return false;
-        if (res.solvePromise && !(await res.solvePromise)) return false;
-        return !physicsMachine.suspended() && physicsMachine.status() !== 'error';
+        if (!res.accepted) {
+          return false;
+        }
+        const patchedInputRef = res.input;
+        const restoreOriginalIfUnchanged = async (): Promise<void> => {
+          if (
+            disposed
+            || physicsMachine.sourceKind() !== 'live-experiment'
+            || physicsMachine.input() !== patchedInputRef
+          ) {
+            return;
+          }
+          const restored = physicsMachine.commitInput(previousInput);
+          if (restored.solvePromise) {
+            await restored.solvePromise;
+          }
+        };
+        if (!res.feasible) {
+          await restoreOriginalIfUnchanged();
+          return false;
+        }
+        const solved = res.solvePromise ? await res.solvePromise : undefined;
+        if (physicsMachine.status() === 'error' || physicsMachine.suspended()) {
+          await restoreOriginalIfUnchanged();
+          return false;
+        }
+        if (disposed || physicsMachine.input() !== patchedInputRef) {
+          return false;
+        }
+        if (res.solvePromise && !solved) {
+          return false;
+        }
+        return true;
       },
       showToast: toast.show,
     },

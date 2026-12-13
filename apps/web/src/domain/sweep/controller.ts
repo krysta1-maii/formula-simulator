@@ -45,6 +45,12 @@ import {
 
 export type SweepStatus = 'idle' | 'running' | 'completed' | 'cancelled' | 'error';
 
+export interface SelectedSweepCellKey {
+  readonly runId: string;
+  readonly ix: number;
+  readonly iy: number;
+}
+
 export interface SweepApplySummary {
   readonly runId: string;
   readonly cellIndex: number;
@@ -221,7 +227,7 @@ export function createSweepController(
   const [hasResult, setHasResult] = createSignal(false);
   const [completedMeta, setCompletedMeta] = createSignal<CompletedSweepMeta | null>(null);
   const [hoverCell, setHoverCell] = createSignal<CarpetCellHover | null>(null);
-  const [selectedCell, setSelectedCell] = createSignal<{ readonly ix: number; readonly iy: number } | null>(null);
+  const [selectedCell, setSelectedCell] = createSignal<SelectedSweepCellKey | null>(null);
   const [lastApply, setLastApply] = createSignal<SweepApplySummary | null>(null);
   const [applyingCell, setApplyingCell] = createSignal(false);
   const [viewport, setViewport] = createSignal<CarpetViewportSnapshot | null>(null);
@@ -277,9 +283,21 @@ export function createSweepController(
     rafFlushId = null;
   }
 
+  const isSweepRunning = (): boolean => status() === 'running' || activeRunId() !== null;
+
+  function getActiveSelectedCell(): SelectedSweepCellKey | null {
+    if (isSweepRunning() || !lastCompleted) return null;
+    const sel = selectedCell();
+    if (!sel || sel.runId !== lastCompleted.result.runId) return null;
+    const nx = lastCompleted.xValues.length;
+    const ny = lastCompleted.yValues.length;
+    if (sel.ix < 0 || sel.ix >= nx || sel.iy < 0 || sel.iy >= ny) return null;
+    return sel;
+  }
+
   function flushPendingCells(): void {
     rafFlushId = null;
-    if (disposed || !renderer || pendingCellQueue.length === 0) {
+    if (disposed || !renderer || !isSweepRunning() || pendingCellQueue.length === 0) {
       pendingCellQueue.length = 0;
       return;
     }
@@ -379,6 +397,20 @@ export function createSweepController(
 
   function replayGridToRenderer(): void {
     if (!renderer) return;
+    if (isSweepRunning()) {
+      if (partialGrid) {
+        cancelPendingFlush();
+        pendingCellQueue.length = 0;
+        configureRendererForGrid(partialGrid.request, partialGrid.xValues, partialGrid.yValues);
+        for (const cell of partialGrid.cells.values()) {
+          renderer.setCell(cell.cellIndex, cell.metrics, cell.status);
+        }
+        renderer.setSelectedCell(null, null);
+        renderer.render();
+        setViewport(renderer.getViewportSnapshot());
+      }
+      return;
+    }
     if (lastCompleted) {
       const { request, result, xValues, yValues } = lastCompleted;
       configureRendererForGrid(request, xValues, yValues);
@@ -388,17 +420,11 @@ export function createSweepController(
         const vals = metricOrder.map((_, mi) => result.metrics[mi]!.values[idx]!);
         renderer.setCell(idx, vals, result.cellStatus[idx]!);
       }
-      const sel = selectedCell();
-      renderer.setSelectedCell(sel ? sel.ix : null, sel ? sel.iy : null);
-      renderer.render();
-      setViewport(renderer.getViewportSnapshot());
-      return;
-    }
-    if (partialGrid) {
-      configureRendererForGrid(partialGrid.request, partialGrid.xValues, partialGrid.yValues);
-      for (const cell of partialGrid.cells.values()) {
-        renderer.setCell(cell.cellIndex, cell.metrics, cell.status);
+      const sel = getActiveSelectedCell();
+      if (sel === null && selectedCell() !== null) {
+        setSelectedCell(null);
       }
+      renderer.setSelectedCell(sel ? sel.ix : null, sel ? sel.iy : null);
       renderer.render();
       setViewport(renderer.getViewportSnapshot());
     }
@@ -420,7 +446,15 @@ export function createSweepController(
       const [xLo, xHi] = computeDefaultAxisRange(path, setup);
       setXMinSignal(xLo);
       setXMaxSignal(xHi);
+      if (path !== curX) {
+        setSelectedCell(null);
+        setHoverCell(null);
+      }
     });
+    if (path !== curX && renderer) {
+      renderer.setSelectedCell(null, null);
+      renderer.render();
+    }
   }
 
   function setYAxis(path: NumericSetupPath): void {
@@ -439,7 +473,15 @@ export function createSweepController(
       const [yLo, yHi] = computeDefaultAxisRange(path, setup);
       setYMinSignal(yLo);
       setYMaxSignal(yHi);
+      if (path !== curY) {
+        setSelectedCell(null);
+        setHoverCell(null);
+      }
     });
+    if (path !== curY && renderer) {
+      renderer.setSelectedCell(null, null);
+      renderer.render();
+    }
   }
 
   function setXRange(min: number, max: number): void {
@@ -525,8 +567,21 @@ export function createSweepController(
     setStale(true);
   }
 
-  function getCellInfo(ix: number, iy: number): (CarpetCellHover & { readonly trim?: SweepTrimCell }) | null {
-    if (!lastCompleted) return null;
+  function setHoverCellGuarded(hit: CarpetCellHover | null): void {
+    if (disposed || isSweepRunning() || !lastCompleted) {
+      setHoverCell(null);
+      return;
+    }
+    setHoverCell(hit);
+  }
+
+  function getCellInfo(
+    ix: number,
+    iy: number,
+    expectedRunId?: string,
+  ): (CarpetCellHover & { readonly trim?: SweepTrimCell }) | null {
+    if (isSweepRunning() || !lastCompleted) return null;
+    if (expectedRunId !== undefined && lastCompleted.result.runId !== expectedRunId) return null;
     const { result, xValues, yValues } = lastCompleted;
     const nx = xValues.length;
     const ny = yValues.length;
@@ -579,7 +634,13 @@ export function createSweepController(
   }
 
   async function startSweep(): Promise<SweepResult | null> {
-    if (disposed || startingSweep || activeRunId() !== null || currentRunPromise !== null) {
+    if (
+      disposed
+      || startingSweep
+      || applyingCell()
+      || activeRunId() !== null
+      || currentRunPromise !== null
+    ) {
       return null;
     }
     startingSweep = true;
@@ -666,7 +727,7 @@ export function createSweepController(
                 void nativeRunner?.releaseResult(oldRunId).catch(() => {});
               }
             }
-            lastCompleted = {
+            const completedRecord: CompletedSweepRecord = {
               request,
               result,
               xValues,
@@ -674,7 +735,9 @@ export function createSweepController(
               hostBaseInput,
               maneuverId: runManeuverId,
             };
+            lastCompleted = completedRecord;
             partialGrid = null;
+            const completedStale = hasBaseConfigDrifted(completedRecord, host.getPhysicsInput());
             batch(() => {
               setStatus('completed');
               setActiveRunId(null);
@@ -689,7 +752,10 @@ export function createSweepController(
                 nx: xValues.length,
                 ny: yValues.length,
               });
-              setStale(false);
+              setStale(completedStale);
+              setStaleError(null);
+              setSelectedCell(null);
+              setHoverCell(null);
             });
             replayGridToRenderer();
           } else if (result.status === 'cancelled') {
@@ -748,15 +814,35 @@ export function createSweepController(
     }
   }
 
-  async function applyCell(ix: number, iy: number): Promise<SweepApplySummary | null> {
-    if (disposed || !lastCompleted || applyingCell() || host.isReadonly?.()) return null;
-    if (stale()) {
+  async function applyCell(
+    ix: number,
+    iy: number,
+    expectedRunId?: string,
+  ): Promise<SweepApplySummary | null> {
+    if (
+      disposed
+      || isSweepRunning()
+      || startingSweep
+      || !lastCompleted
+      || applyingCell()
+      || host.isReadonly?.()
+    ) {
+      return null;
+    }
+    const record = lastCompleted;
+    if (expectedRunId !== undefined && record.result.runId !== expectedRunId) {
+      return null;
+    }
+    if (stale() || hasBaseConfigDrifted(record, host.getPhysicsInput())) {
       const msg = 'E_STALE_REVISION: 当前调校或工况已变更，请重新运行扫掠后再应用格点';
-      setStaleError(msg);
+      batch(() => {
+        setStale(true);
+        setStaleError(msg);
+      });
       host.showToast(msg, 3200);
       return null;
     }
-    const { request, result, xValues, yValues } = lastCompleted;
+    const { request, result, xValues, yValues } = record;
     const nx = xValues.length;
     const ny = yValues.length;
     if (ix < 0 || ix >= nx || iy < 0 || iy >= ny) return null;
@@ -784,8 +870,17 @@ export function createSweepController(
         [yKey]: yValue,
       };
       const applyResult = await host.applySetupPatch(patch);
-      if (disposed) return null;
+      if (disposed || lastCompleted !== record || isSweepRunning()) return null;
       if (applyResult === false) {
+        if (hasBaseConfigDrifted(record, host.getPhysicsInput())) {
+          const msg = 'E_STALE_REVISION: 当前调校或工况已变更，请重新运行扫掠后再应用格点';
+          batch(() => {
+            setStale(true);
+            setStaleError(msg);
+          });
+          host.showToast(msg, 3200);
+          return null;
+        }
         host.showToast(
           `格点 (${SWEEP_AXIS_BY_PATH[xPath].shortLabel}=${xValue}, ${SWEEP_AXIS_BY_PATH[yPath].shortLabel}=${yValue}) 当前工况不可行或求解失败，未套用`,
           3200,
@@ -802,12 +897,21 @@ export function createSweepController(
         }
         if (applyResult.solvePromise) {
           const solved = await applyResult.solvePromise;
-          if (disposed || solved === null) {
+          if (disposed || lastCompleted !== record || isSweepRunning() || solved === null) {
             return null;
           }
         }
       }
-      if (disposed) return null;
+      if (disposed || lastCompleted !== record || isSweepRunning()) return null;
+      if (stale() || hasBaseConfigDrifted(record, host.getPhysicsInput())) {
+        const msg = 'E_STALE_REVISION: 当前调校或工况已变更，请重新运行扫掠后再应用格点';
+        batch(() => {
+          setStale(true);
+          setStaleError(msg);
+        });
+        host.showToast(msg, 3200);
+        return null;
+      }
       const cellMetrics = result.metrics.map((series) => series.values[cellIndex]!);
       const summary: SweepApplySummary = {
         runId: result.runId,
@@ -823,7 +927,8 @@ export function createSweepController(
         appliedAtIso: new Date().toISOString(),
       };
       batch(() => {
-        setSelectedCell({ ix, iy });
+        setStaleError(null);
+        setSelectedCell({ runId: result.runId, ix, iy });
         setLastApply(summary);
       });
       renderer?.setSelectedCell(ix, iy);
@@ -835,6 +940,14 @@ export function createSweepController(
       return summary;
     } finally {
       setApplyingCell(false);
+      if (
+        !disposed
+        && !isSweepRunning()
+        && lastCompleted
+        && hasBaseConfigDrifted(lastCompleted, host.getPhysicsInput())
+      ) {
+        setStale(true);
+      }
     }
   }
 
@@ -916,8 +1029,30 @@ export function createSweepController(
       renderer?.dispose();
       renderer = options.carpetRendererFactory(canvas);
       renderer.setCallbacks?.({
-        onHoverChange: (hit) => setHoverCell(hit),
-        onCellClick: (hit) => setSelectedCell({ ix: hit.ix, iy: hit.iy }),
+        onHoverChange: (hit) => {
+          setHoverCellGuarded(hit);
+        },
+        onCellClick: (hit) => {
+          if (disposed || isSweepRunning() || !lastCompleted) {
+            renderer?.setSelectedCell(null, null);
+            renderer?.render();
+            setSelectedCell(null);
+            return;
+          }
+          const nx = lastCompleted.xValues.length;
+          const ny = lastCompleted.yValues.length;
+          if (hit.ix < 0 || hit.ix >= nx || hit.iy < 0 || hit.iy >= ny) {
+            renderer?.setSelectedCell(null, null);
+            renderer?.render();
+            setSelectedCell(null);
+            return;
+          }
+          setSelectedCell({
+            runId: lastCompleted.result.runId,
+            ix: hit.ix,
+            iy: hit.iy,
+          });
+        },
       });
       detachCanvasInteraction = renderer.attachInteraction?.(canvas) ?? null;
       replayGridToRenderer();
@@ -946,6 +1081,7 @@ export function createSweepController(
         renderer?.dispose();
         renderer = null;
         mountedCanvas = null;
+        setHoverCell(null);
       }
     };
   }
@@ -1012,7 +1148,7 @@ export function createSweepController(
     hasResult: hasResult as Accessor<boolean>,
     completedMeta: completedMeta as Accessor<CompletedSweepMeta | null>,
     hoverCell: hoverCell as Accessor<CarpetCellHover | null>,
-    selectedCell: selectedCell as Accessor<{ readonly ix: number; readonly iy: number } | null>,
+    selectedCell: selectedCell as Accessor<SelectedSweepCellKey | null>,
     lastApply: lastApply as Accessor<SweepApplySummary | null>,
     applyingCell: applyingCell as Accessor<boolean>,
     viewport: viewport as Accessor<CarpetViewportSnapshot | null>,
@@ -1027,7 +1163,7 @@ export function createSweepController(
     setMetric,
     setColormap,
     setShowContours,
-    setHoverCell,
+    setHoverCell: setHoverCellGuarded,
     markConfigChanged,
     getCellInfo,
     getPerfStats: () => renderer?.getPerfStats?.() ?? null,

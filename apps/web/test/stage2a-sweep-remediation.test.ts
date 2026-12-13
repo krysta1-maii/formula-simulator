@@ -30,6 +30,7 @@ import {
 } from '../src/domain/sweep/catalog';
 import {
   createSweepController,
+  type SelectedSweepCellKey,
   type SweepControllerHost,
 } from '../src/domain/sweep/controller';
 import { WorkstationContext, type WorkstationStore } from '../src/domain/workstation';
@@ -108,6 +109,11 @@ function createFakeCarpetRenderer() {
   const setGridSpy = vi.fn();
   const setMetricSpy = vi.fn();
   const renderSpy = vi.fn();
+  const setSelectedCellSpy = vi.fn();
+  let callbacks: {
+    readonly onHoverChange?: (hover: CarpetCellHover | null) => void;
+    readonly onCellClick?: (hover: CarpetCellHover) => void;
+  } = {};
 
   const port: CarpetRendererPort = {
     setMetric(metricId) {
@@ -118,7 +124,9 @@ function createFakeCarpetRenderer() {
       currentColormap = cm;
     },
     setShowContours() {},
-    setCallbacks() {},
+    setCallbacks(next) {
+      callbacks = next;
+    },
     attachInteraction() {
       return () => {};
     },
@@ -137,7 +145,9 @@ function createFakeCarpetRenderer() {
     setCell(cellIndex, metrics, status) {
       writtenCells.set(cellIndex, { metrics: [...metrics], status });
     },
-    setSelectedCell() {},
+    setSelectedCell(ix, iy) {
+      setSelectedCellSpy(ix, iy);
+    },
     setHoveredCell() {},
     resize() {},
     render() {
@@ -167,6 +177,9 @@ function createFakeCarpetRenderer() {
     setGridSpy,
     setMetricSpy,
     renderSpy,
+    setSelectedCellSpy,
+    triggerClick: (hit: CarpetCellHover) => callbacks.onCellClick?.(hit),
+    triggerHover: (hit: CarpetCellHover | null) => callbacks.onHoverChange?.(hit),
   };
 }
 
@@ -787,6 +800,357 @@ describe('Stage 2A SweepController remediation (WB-P1-02, WB-P1-03, WB-P1-04, WB
       byteLength: 0,
     });
   });
+
+  it('PR-2 A2: marks completed grid stale immediately when a non-swept base parameter changes mid-run while ignoring swept-axis edits', async () => {
+    let liveInput = createDefaultPhysicsInputV1();
+    const appliedPatches: Partial<SetupV1>[] = [];
+    let releaseRun: ((res: SweepResult) => void) | null = null;
+    let lastReq: SweepRequest | null = null;
+
+    const nativeRunner: NativeSweepRunner = {
+      activeRunId: null,
+      isDisposed: false,
+      startSweep: vi.fn(async (req) => {
+        lastReq = req;
+        return new Promise<SweepResult>((resolve) => {
+          releaseRun = resolve;
+        });
+      }),
+      cancelSweep: vi.fn(async () => {}),
+      releaseResult: vi.fn(async () => {}),
+      exportParquet: vi.fn(async () => ({ saved: false, path: null, byteLength: 0 })),
+      dispose: vi.fn(async () => {}),
+    };
+
+    const ctrl = createSweepController(
+      {
+        getPhysicsInput: () => liveInput,
+        applySetupPatch: (patch) => {
+          appliedPatches.push(patch);
+          return true;
+        },
+        showToast: vi.fn(),
+      },
+      { nativeSweepRunnerFactory: () => nativeRunner },
+    );
+
+    const run1P = ctrl.startSweep();
+    await vi.waitFor(() => expect(releaseRun).not.toBeNull());
+    liveInput = {
+      ...clonePhysicsInput(liveInput),
+      setup: {
+        ...liveInput.setup,
+        aeroLevel: liveInput.setup.aeroLevel === 77 ? 65 : 77,
+      },
+    };
+    releaseRun!(makeSweepResult(lastReq!));
+    releaseRun = null;
+    await run1P;
+
+    expect(ctrl.status()).toBe('completed');
+    expect(ctrl.stale()).toBe(true);
+    expect(await ctrl.applyCell(2, 2)).toBeNull();
+    expect(ctrl.staleError()).toContain('E_STALE_REVISION');
+    expect(appliedPatches).toHaveLength(0);
+
+    const run2P = ctrl.startSweep();
+    await vi.waitFor(() => expect(releaseRun).not.toBeNull());
+    liveInput = {
+      ...clonePhysicsInput(liveInput),
+      setup: {
+        ...liveInput.setup,
+        torsionRateF: liveInput.setup.torsionRateF + 100,
+      },
+    };
+    releaseRun!(makeSweepResult(lastReq!));
+    releaseRun = null;
+    await run2P;
+
+    expect(ctrl.status()).toBe('completed');
+    expect(ctrl.stale()).toBe(false);
+
+    await ctrl.dispose();
+  });
+
+  it('PR-2 A2: enforces applyCell pre-check, post-check, and finally drift checks', async () => {
+    let liveInput = createDefaultPhysicsInputV1();
+    const toasts: string[] = [];
+    const appliedPatches: Partial<SetupV1>[] = [];
+    let releaseSolve: ((bundle: unknown) => void) | null = null;
+    let mode: 'deferred' | 'throw-after-drift' = 'deferred';
+
+    const nativeRunner: NativeSweepRunner = {
+      activeRunId: null,
+      isDisposed: false,
+      startSweep: vi.fn(async (req) => makeSweepResult(req)),
+      cancelSweep: vi.fn(async () => {}),
+      releaseResult: vi.fn(async () => {}),
+      exportParquet: vi.fn(async () => ({ saved: false, path: null, byteLength: 0 })),
+      dispose: vi.fn(async () => {}),
+    };
+
+    const ctrl = createSweepController(
+      {
+        getPhysicsInput: () => liveInput,
+        applySetupPatch: (patch) => {
+          appliedPatches.push(patch);
+          if (mode === 'throw-after-drift') {
+            liveInput = {
+              ...clonePhysicsInput(liveInput),
+              setup: {
+                ...liveInput.setup,
+                aeroLevel: liveInput.setup.aeroLevel + 5,
+              },
+            };
+            throw new Error('solve crash');
+          }
+          liveInput = {
+            ...clonePhysicsInput(liveInput),
+            setup: {
+              ...liveInput.setup,
+              ...patch,
+            },
+          };
+          const solvePromise = new Promise<unknown>((resolve) => {
+            releaseSolve = resolve;
+          });
+          return { accepted: true, feasible: true, solvePromise };
+        },
+        showToast: (msg) => toasts.push(msg),
+      },
+      { nativeSweepRunnerFactory: () => nativeRunner },
+    );
+
+    await ctrl.startSweep();
+    expect(ctrl.stale()).toBe(false);
+
+    liveInput = {
+      ...clonePhysicsInput(liveInput),
+      setup: {
+        ...liveInput.setup,
+        aeroLevel: liveInput.setup.aeroLevel + 3,
+      },
+    };
+    const preBlocked = await ctrl.applyCell(2, 2);
+    expect(preBlocked).toBeNull();
+    expect(appliedPatches).toHaveLength(0);
+    expect(ctrl.stale()).toBe(true);
+    expect(ctrl.staleError()).toContain('E_STALE_REVISION');
+    expect(ctrl.applyingCell()).toBe(false);
+
+    await ctrl.startSweep();
+    expect(ctrl.stale()).toBe(false);
+    const postApplyP = ctrl.applyCell(2, 3);
+    await vi.waitFor(() => expect(releaseSolve).not.toBeNull());
+    expect(ctrl.applyingCell()).toBe(true);
+    liveInput = {
+      ...clonePhysicsInput(liveInput),
+      setup: {
+        ...liveInput.setup,
+        aeroLevel: liveInput.setup.aeroLevel + 4,
+      },
+    };
+    releaseSolve!({ ok: true });
+    releaseSolve = null;
+    const postBlocked = await postApplyP;
+    expect(postBlocked).toBeNull();
+    expect(ctrl.applyingCell()).toBe(false);
+    expect(ctrl.stale()).toBe(true);
+    expect(ctrl.staleError()).toContain('E_STALE_REVISION');
+    expect(ctrl.lastApply()).toBeNull();
+    expect(toasts.some((m) => m.includes('E_STALE_REVISION'))).toBe(true);
+
+    await ctrl.startSweep();
+    expect(ctrl.stale()).toBe(false);
+    const abortApplyP = ctrl.applyCell(3, 3);
+    await vi.waitFor(() => expect(releaseSolve).not.toBeNull());
+    liveInput = {
+      ...clonePhysicsInput(liveInput),
+      boundary: {
+        ...liveInput.boundary,
+        speedKph: liveInput.boundary.speedKph + 20,
+      },
+    };
+    releaseSolve!(null);
+    releaseSolve = null;
+    expect(await abortApplyP).toBeNull();
+    expect(ctrl.applyingCell()).toBe(false);
+    expect(ctrl.stale()).toBe(true);
+
+    await ctrl.startSweep();
+    expect(ctrl.stale()).toBe(false);
+    mode = 'throw-after-drift';
+    await expect(ctrl.applyCell(3, 4)).rejects.toThrow('solve crash');
+    expect(ctrl.applyingCell()).toBe(false);
+    expect(ctrl.stale()).toBe(true);
+
+    await ctrl.dispose();
+  });
+
+  it('PR-2 A3: binds selection to (runId, ix, iy), isolates running sweeps on partialGrid across remounts, clears on axis change, and blocks startSweep during applyCell', async () => {
+    const fakeRenderer = createFakeCarpetRenderer();
+    let liveInput = createDefaultPhysicsInputV1();
+    const appliedPatches: Partial<SetupV1>[] = [];
+    let releaseSolve: ((bundle: unknown) => void) | null = null;
+    let releaseRun2: ((res: SweepResult) => void) | null = null;
+    let run2Req: SweepRequest | null = null;
+    let runCount = 0;
+
+    const nativeRunner: NativeSweepRunner = {
+      activeRunId: null,
+      isDisposed: false,
+      startSweep: vi.fn(async (req, sink?: SweepEventSink) => {
+        runCount += 1;
+        if (runCount === 1) {
+          return makeSweepResult(req);
+        }
+        if (runCount === 2) {
+          run2Req = req;
+          sink?.onCell({
+            runId: req.runId,
+            cellIndex: 0,
+            metrics: req.metrics.map(() => 42),
+            status: 0,
+          } as SweepCellEvent);
+          return new Promise<SweepResult>((resolve) => {
+            releaseRun2 = resolve;
+          });
+        }
+        return makeSweepResult(req);
+      }),
+      cancelSweep: vi.fn(async () => {}),
+      releaseResult: vi.fn(async () => {}),
+      exportParquet: vi.fn(async () => ({ saved: false, path: null, byteLength: 0 })),
+      dispose: vi.fn(async () => {}),
+    };
+
+    const ctrl = createSweepController(
+      {
+        getPhysicsInput: () => liveInput,
+        applySetupPatch: (patch) => {
+          appliedPatches.push(patch);
+          liveInput = {
+            ...clonePhysicsInput(liveInput),
+            setup: {
+              ...liveInput.setup,
+              ...patch,
+            },
+          };
+          const solvePromise = new Promise<unknown>((resolve) => {
+            releaseSolve = resolve;
+          });
+          return { accepted: true, feasible: true, solvePromise };
+        },
+        showToast: vi.fn(),
+      },
+      {
+        nativeSweepRunnerFactory: () => nativeRunner,
+        carpetRendererFactory: () => fakeRenderer.port,
+      },
+    );
+
+    const unmount1 = ctrl.mountCanvas({} as HTMLCanvasElement);
+    ctrl.setXAxis('setup.torsionRateF');
+    ctrl.setYAxis('setup.torsionRateR');
+    const res1 = await ctrl.startSweep();
+    const run1Id = res1!.runId;
+
+    const clickHit: CarpetCellHover = {
+      ix: 2,
+      iy: 3,
+      cellIndex: 2 * 16 + 3,
+      xValue: 1500,
+      yValue: 1700,
+      value: 100,
+      status: 'ok',
+      metrics: { cplvN: 100 },
+    };
+    fakeRenderer.triggerClick(clickHit);
+    expect(ctrl.selectedCell()).toEqual<SelectedSweepCellKey>({
+      runId: run1Id,
+      ix: 2,
+      iy: 3,
+    });
+
+    ctrl.setXAxis('setup.bumpStopGapF');
+    expect(ctrl.selectedCell()).toBeNull();
+    expect(fakeRenderer.setSelectedCellSpy).toHaveBeenLastCalledWith(null, null);
+
+    ctrl.setYAxis('setup.bumpStopGapR');
+    const run2P = ctrl.startSweep();
+    await vi.waitFor(() => expect(releaseRun2).not.toBeNull());
+    const run2Id = run2Req!.runId;
+
+    expect(ctrl.getCellInfo(2, 3)).toBeNull();
+    expect(ctrl.getCellInfo(2, 3, run1Id)).toBeNull();
+    fakeRenderer.triggerHover(clickHit);
+    expect(ctrl.hoverCell()).toBeNull();
+    fakeRenderer.triggerClick(clickHit);
+    expect(ctrl.selectedCell()).toBeNull();
+    expect(await ctrl.applyCell(2, 3)).toBeNull();
+    expect(await ctrl.applyCell(2, 3, run1Id)).toBeNull();
+    expect(appliedPatches).toHaveLength(0);
+
+    unmount1();
+    const unmount2 = ctrl.mountCanvas({} as HTMLCanvasElement);
+    expect(fakeRenderer.getLastGrid()?.xPath).toBe('setup.bumpStopGapF');
+    expect(fakeRenderer.getLastGrid()?.yPath).toBe('setup.bumpStopGapR');
+    expect(fakeRenderer.getWrittenCells().size).toBe(1);
+    expect(fakeRenderer.getWrittenCells().has(0)).toBe(true);
+    expect(ctrl.getCellInfo(2, 3)).toBeNull();
+    expect(await ctrl.applyCell(2, 3)).toBeNull();
+
+    releaseRun2!(makeSweepResult(run2Req!));
+    releaseRun2 = null;
+    await run2P;
+
+    expect(ctrl.selectedCell()).toBeNull();
+    expect(ctrl.getCellInfo(2, 3, run1Id)).toBeNull();
+    expect(await ctrl.applyCell(2, 3, run1Id)).toBeNull();
+    expect(appliedPatches).toHaveLength(0);
+
+    fakeRenderer.triggerClick({
+      ix: 1,
+      iy: 4,
+      cellIndex: 1 * 16 + 4,
+      xValue: 12,
+      yValue: 18,
+      value: 50,
+      status: 'ok',
+      metrics: { cplvN: 50 },
+    });
+    expect(ctrl.selectedCell()).toEqual<SelectedSweepCellKey>({
+      runId: run2Id,
+      ix: 1,
+      iy: 4,
+    });
+
+    unmount2();
+    const unmount3 = ctrl.mountCanvas({} as HTMLCanvasElement);
+    expect(fakeRenderer.getLastGrid()?.xPath).toBe('setup.bumpStopGapF');
+    expect(fakeRenderer.setSelectedCellSpy).toHaveBeenLastCalledWith(1, 4);
+
+    const applyP = ctrl.applyCell(1, 4, run2Id);
+    await vi.waitFor(() => expect(releaseSolve).not.toBeNull());
+    expect(ctrl.applyingCell()).toBe(true);
+    expect(await ctrl.startSweep()).toBeNull();
+    expect(nativeRunner.startSweep).toHaveBeenCalledTimes(2);
+
+    releaseSolve!({ ok: true });
+    releaseSolve = null;
+    const summary = await applyP;
+    expect(summary?.runId).toBe(run2Id);
+    expect(summary?.xPath).toBe('setup.bumpStopGapF');
+    expect(summary?.yPath).toBe('setup.bumpStopGapR');
+    expect(ctrl.applyingCell()).toBe(false);
+
+    const run3 = await ctrl.startSweep();
+    expect(run3?.status).toBe('completed');
+    expect(nativeRunner.startSweep).toHaveBeenCalledTimes(3);
+
+    unmount3();
+    await ctrl.dispose();
+  });
 });
 
 describe('Stage 2A CarpetSweepWorkspace UI remediation (WB-P1-12, WB-P2-14, WB-P2-15)', () => {
@@ -805,7 +1169,8 @@ describe('Stage 2A CarpetSweepWorkspace UI remediation (WB-P1-12, WB-P2-14, WB-P
     const [xMax, setXMax] = createSignal(2600);
     const [yMin, setYMin] = createSignal(1300);
     const [yMax, setYMax] = createSignal(2600);
-    const [selectedCell, setSelectedCell] = createSignal<{ readonly ix: number; readonly iy: number } | null>({
+    const [selectedCell, setSelectedCell] = createSignal<SelectedSweepCellKey | null>({
+      runId: 'sweep-run-1',
       ix: 1,
       iy: 1,
     });
@@ -942,7 +1307,7 @@ describe('Stage 2A CarpetSweepWorkspace UI remediation (WB-P1-12, WB-P2-14, WB-P
     expect(String(badge.props.title ?? '')).toContain('禁止应用');
 
     setHoverCell(null);
-    setSelectedCell({ ix: 2, iy: 2 });
+    setSelectedCell({ runId: 'sweep-run-1', ix: 2, iy: 2 });
     const okApplyBtn = dom.findOne(tree, (n) => n.props.id === 'btnSweepApplyCell');
     expect(okApplyBtn.disabled).toBe(false);
     expect(okApplyBtn.props['data-cell-status']).toBe('ok');
@@ -964,5 +1329,139 @@ describe('Stage 2A CarpetSweepWorkspace UI remediation (WB-P1-12, WB-P2-14, WB-P
     expect(prevent).toHaveBeenCalledTimes(1);
     expect(xMaxInput.value).toBe('2600');
     expect(xMaxInput.blur).toHaveBeenCalledTimes(1);
+  });
+
+  it('PR-2 A3 UI: disables #btnSweepStart while applyingCell, isolates stale runId selections, and hides previous-round cell readout while running', async () => {
+    const dom = createTestDom();
+    dom.install();
+
+    const [status, setStatus] = createSignal<'idle' | 'running' | 'completed'>('completed');
+    const [applyingCell, setApplyingCell] = createSignal(true);
+    const [selectedCell, setSelectedCell] = createSignal<SelectedSweepCellKey | null>({
+      runId: 'sweep-run-1',
+      ix: 2,
+      iy: 2,
+    });
+    const [hoverCell, setHoverCell] = createSignal<CarpetCellHover | null>(null);
+    const startSweepSpy = vi.fn(async () => null);
+    const applyCellSpy = vi.fn(async () => null);
+
+    const okCell: CarpetCellHover = {
+      ix: 2,
+      iy: 2,
+      cellIndex: 34,
+      xValue: 1600,
+      yValue: 1800,
+      value: 210.5,
+      status: 'ok',
+      metrics: { cplvN: 210.5 },
+    };
+
+    const mockStore = {
+      capabilities: () => ({ nativeFileDialog: false, nativeSweep: true, nativeParquetExport: false }),
+      setWorkspaceMode: vi.fn(),
+      physics: {
+        boundary: () => DEFAULT_BOUNDARY_CONDITION_V1,
+        sourceKind: () => 'live-experiment',
+        episodeEpoch: () => 4,
+      },
+      sweep: {
+        axesCatalog: SWEEP_AXIS_CATALOG,
+        gridPresets: SWEEP_GRID_PRESETS,
+        maneuverPresets: SWEEP_MANEUVER_PRESETS,
+        metricCatalog: SWEEP_METRIC_CATALOG,
+        metricIds: ALL_SWEEP_METRICS,
+        hasNativeSweep: true,
+        hasNativeParquetExport: false,
+        xAxisPath: () => 'setup.bumpStopGapF',
+        yAxisPath: () => 'setup.bumpStopGapR',
+        xMin: () => 5,
+        xMax: () => 25,
+        yMin: () => 5,
+        yMax: () => 25,
+        gridPresetId: () => '16x16',
+        maneuverId: () => 'kerbStrike',
+        metricId: () => 'cplvN',
+        colormap: () => 'viridis',
+        status,
+        completedCells: () => 256,
+        totalCells: () => 256,
+        elapsedMs: () => 180,
+        errorMessage: () => null,
+        stale: () => false,
+        hasResult: () => true,
+        completedMeta: () => ({
+          runId: 'sweep-run-2',
+          xPath: 'setup.torsionRateF',
+          yPath: 'setup.torsionRateR',
+          maneuverId: 'kerbStrike',
+          nx: 16,
+          ny: 16,
+        }),
+        hoverCell,
+        selectedCell,
+        applyingCell,
+        viewport: () => ({
+          width: 640,
+          height: 480,
+          nx: 16,
+          ny: 16,
+          metricId: 'cplvN',
+          colormap: 'viridis',
+          minVal: 100,
+          maxVal: 400,
+          validCount: 256,
+        }),
+        exportingParquet: () => false,
+        getCellInfo: (_ix: number, _iy: number, expectedRunId?: string) =>
+          expectedRunId === undefined || expectedRunId === 'sweep-run-2' ? okCell : null,
+        setXAxis: vi.fn(),
+        setYAxis: vi.fn(),
+        setXRange: vi.fn(),
+        setYRange: vi.fn(),
+        setGridSize: vi.fn(),
+        setManeuver: vi.fn(),
+        setMetric: vi.fn(),
+        setColormap: vi.fn(),
+        startSweep: startSweepSpy,
+        cancelSweep: vi.fn(async () => {}),
+        applyCell: applyCellSpy,
+        exportParquet: vi.fn(async () => ({ saved: false, path: null, byteLength: 0 })),
+        mountCanvas: vi.fn(() => () => {}),
+      },
+    } as unknown as WorkstationStore;
+
+    const tree = dom.renderWithStore(mockStore, () => CarpetSweepWorkspace());
+
+    const startBtnBusy = dom.findOne(tree, (n) => n.props.id === 'btnSweepStart');
+    expect(startBtnBusy.disabled).toBe(true);
+    expect(startBtnBusy.props['aria-disabled']).toBe('true');
+    (startBtnBusy.props.onClick as () => void)();
+    expect(startSweepSpy).not.toHaveBeenCalled();
+
+    expect(dom.findAll(tree, (n) => n.props.id === 'btnSweepApplyCell')).toHaveLength(0);
+    expect(dom.findAll(tree, (n) => n.props.id === 'sweepActiveCellReadout')).toHaveLength(0);
+
+    setApplyingCell(false);
+    const startBtnReady = dom.findOne(tree, (n) => n.props.id === 'btnSweepStart');
+    expect(startBtnReady.disabled).toBe(false);
+    (startBtnReady.props.onClick as () => void)();
+    expect(startSweepSpy).toHaveBeenCalledTimes(1);
+
+    setSelectedCell({ runId: 'sweep-run-2', ix: 2, iy: 2 });
+    const applyBtn = dom.findOne(tree, (n) => n.props.id === 'btnSweepApplyCell');
+    expect(applyBtn.disabled).toBe(false);
+    (applyBtn.props.onClick as () => void)();
+    expect(applyCellSpy).toHaveBeenCalledWith(2, 2, 'sweep-run-2');
+
+    setHoverCell(okCell);
+    setStatus('running');
+    expect(dom.findAll(tree, (n) => n.props.id === 'btnSweepApplyCell')).toHaveLength(0);
+    expect(dom.findAll(tree, (n) => n.props.id === 'sweepActiveCellReadout')).toHaveLength(0);
+    const runningTitle = dom.textOf(dom.findOne(tree, (n) => n.props.id === 'sweepStageTitle'));
+    const gapFLabel = SWEEP_AXIS_CATALOG.find((a) => a.path === 'setup.bumpStopGapF')!.label;
+    const gapRLabel = SWEEP_AXIS_CATALOG.find((a) => a.path === 'setup.bumpStopGapR')!.label;
+    expect(runningTitle).toContain(gapFLabel);
+    expect(runningTitle).toContain(gapRLabel);
   });
 });

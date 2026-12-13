@@ -189,14 +189,15 @@ function createSyntheticFrames(count: number, offsetScale = 1.0): Float64Array {
 
 function evaluateHarnessFeasibility(request: FeasibilityEvalRequest): FeasibilityReportV1 {
   const latG = Math.abs(request.input.boundary.targetLatG);
-  const isOverLatLimit = request.input.boundary.speedKph > 0 && latG > 4.2;
+  const maxLatG = request.input.setup.aeroLevel < 50 ? 2.8 : 4.2;
+  const isOverLatLimit = request.input.boundary.speedKph > 0 && latG > maxLatG;
   const slices = request.parameterRanges.map((spec) => {
     if (isOverLatLimit && spec.path === 'setup.torsionRateF') {
       return {
         path: spec.path,
         intervals: [] as [number, number][],
         bestApproachValue: 1737.4,
-        minViolationMargin: 4.2 - latG,
+        minViolationMargin: maxLatG - latG,
       };
     }
     return {
@@ -212,7 +213,7 @@ function evaluateHarnessFeasibility(request: FeasibilityEvalRequest): Feasibilit
       violations: [
         {
           id: 'trim-lat-grip',
-          margin: 4.2 - latG,
+          margin: maxLatG - latG,
           unit: 'G',
           message: '稳态侧向加速度需求超出当前气动与轮胎附着极限',
           involvedPaths: [

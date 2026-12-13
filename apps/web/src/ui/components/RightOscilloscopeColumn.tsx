@@ -268,7 +268,10 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
   const canManageCompare = () => permissions().canManageCompare && !osc.suspended();
   const compareChoices = createMemo(() => setupTabs.presets());
   const isCompareActive = () =>
-    !isImportedReadonly() && (osc.comparePresetIds().length >= 2 || physics.tracks().length >= 2);
+    !isImportedReadonly()
+    && (osc.comparePresetIds().length >= 2
+      || (physics.compareTrackCount?.() ?? 0) >= 2
+      || physics.tracks().length >= 2);
   const isComparePending = () =>
     !isImportedReadonly() && !isCompareActive() && osc.comparePresetIds().length === 1;
   const canUseDeltaMode = () =>
@@ -862,6 +865,19 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
               <p class="suspended-desc">
                 波形游标与状态空间图已置灰锁定。修复下列冲突约束后自动重新求解并解除挂起。
               </p>
+              <Show when={isCompareActive()}>
+                <div class="suspended-compare-actions">
+                  <button
+                    id="btnDropSuspendedCompare"
+                    type="button"
+                    class="suspended-escape-btn"
+                    title="退出当前多预设对比，重新检查当前单车调校可行域"
+                    onClick={() => osc.clearPresetCompare()}
+                  >
+                    退出对比，重新检查当前调校
+                  </button>
+                </div>
+              </Show>
               <div class="suspended-violation-list">
                 <For each={violations()}>
                   {(violation) => {
