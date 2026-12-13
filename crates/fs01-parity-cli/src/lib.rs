@@ -21,7 +21,7 @@ Usage:
   fs01-parity-cli verify-l3-canonical [--canonical-dir DIRECTORY]
   fs01-parity-cli verify-v11-canonical
   fs01-parity-cli verify-sweep
-  fs01-parity-cli benchmark-sweep [--threads N]
+  fs01-parity-cli benchmark-sweep [--threads N] [--max-overhead-pct PCT]
   fs01-parity-cli run-sweep-frames [--threads N]
 
 Without arguments, prints contract and frozen-order status.
@@ -32,6 +32,7 @@ Options:
   --canonical-dir DIRECTORY Override the L3 canonical snapshot directory
                             (default: crates/fs01-parity-cli/golden/canonical-v1).
   --threads N               Thread count for benchmark-sweep (default: 8) or run-sweep-frames.
+  --max-overhead-pct PCT    Opt-in per-step F1Benchmark overhead limit (%) for benchmark-sweep.
 "#;
 
 #[must_use]
@@ -118,8 +119,8 @@ where
             if rest.len() == 1 && (rest[0] == "--help" || rest[0] == "-h") {
                 return Ok(text_output(HELP.to_owned(), 0));
             }
-            let threads = parse_benchmark_threads(rest)?;
-            let report = sweep_parity::benchmark_with_threads(threads)?;
+            let options = parse_benchmark_options(rest)?;
+            let report = sweep_parity::benchmark_with_options(options)?;
             let exit_code = if report.status == "completed" && report.target_met {
                 0
             } else {
@@ -208,22 +209,41 @@ fn parse_l3_options(
     Ok(options)
 }
 
-fn parse_benchmark_threads(args: &[String]) -> Result<usize, String> {
-    let mut threads = 8;
+fn parse_benchmark_options(args: &[String]) -> Result<sweep_parity::SweepBenchmarkOptions, String> {
+    let mut options = sweep_parity::SweepBenchmarkOptions::default();
     let mut index = 0;
     while index < args.len() {
-        if args[index] != "--threads" || index + 1 >= args.len() {
-            return Err(format!("benchmark-sweep: invalid argument {}", args[index]));
+        let (flag, inline) = split_option(&args[index]);
+        match flag {
+            "--threads" => {
+                let raw = option_value(args, &mut index, inline, "--threads")?;
+                let threads = raw
+                    .parse::<usize>()
+                    .map_err(|_| "benchmark-sweep: --threads requires a positive integer".to_owned())?;
+                if threads == 0 {
+                    return Err("benchmark-sweep: --threads requires a positive integer".to_owned());
+                }
+                options.threads = threads;
+            }
+            "--max-overhead-pct" => {
+                let raw = option_value(args, &mut index, inline, "--max-overhead-pct")?;
+                let pct = raw.parse::<f64>().map_err(|_| {
+                    "benchmark-sweep: --max-overhead-pct requires a non-negative finite number"
+                        .to_owned()
+                })?;
+                if !pct.is_finite() || pct < 0.0 {
+                    return Err(
+                        "benchmark-sweep: --max-overhead-pct requires a non-negative finite number"
+                            .to_owned(),
+                    );
+                }
+                options.max_overhead_pct = Some(pct);
+            }
+            _ => return Err(format!("benchmark-sweep: invalid argument {}", args[index])),
         }
-        threads = args[index + 1]
-            .parse::<usize>()
-            .map_err(|_| "benchmark-sweep: --threads requires a positive integer".to_owned())?;
-        if threads == 0 {
-            return Err("benchmark-sweep: --threads requires a positive integer".to_owned());
-        }
-        index += 2;
+        index += 1;
     }
-    Ok(threads)
+    Ok(options)
 }
 
 fn split_option(argument: &str) -> (&str, Option<&str>) {
@@ -335,7 +355,22 @@ mod tests {
         assert!(run_with_status(["verify-v11-canonical", "--bogus"]).is_err());
         assert!(run_with_status(["verify-sweep", "--bogus"]).is_err());
         assert!(run_with_status(["benchmark-sweep", "--threads", "0"]).is_err());
+        assert!(run_with_status(["benchmark-sweep", "--max-overhead-pct", "-1"]).is_err());
+        assert!(run_with_status(["benchmark-sweep", "--max-overhead-pct", "abc"]).is_err());
+        assert!(run_with_status(["benchmark-sweep", "--bogus"]).is_err());
         assert!(run_with_status(["run-sweep-frames", "--threads", "0"]).is_err());
         assert!(run_with_status(["run-sweep-frames", "--bogus"]).is_err());
+    }
+
+    #[test]
+    fn parse_benchmark_options_supports_threads_and_opt_in_overhead_limit() {
+        let parsed = super::parse_benchmark_options(&[
+            "--threads".to_owned(),
+            "4".to_owned(),
+            "--max-overhead-pct=5.0".to_owned(),
+        ])
+        .expect("valid benchmark options");
+        assert_eq!(parsed.threads, 4);
+        assert_eq!(parsed.max_overhead_pct, Some(5.0));
     }
 }

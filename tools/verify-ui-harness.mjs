@@ -2196,15 +2196,20 @@ async function main(chromePath) {
     const customPanelOverflowX = Boolean(customPanelEl && customPanelEl.scrollWidth > customPanelEl.clientWidth + 2);
     const benchOverflowX = Boolean(benchEl && benchEl.scrollWidth > benchEl.clientWidth + 2);
 
+    const epochBeforeCorner = store.physics.episodeEpoch();
     document.getElementById('btnModeFlatCorner')?.click();
-    await waitFrame();
+    const cornerReady = await waitReady(epochBeforeCorner + 1);
     const cornerActive = document.getElementById('btnModeFlatCorner')?.getAttribute('data-active') === 'true'
+      && store.physics.boundary().speedKph > 0
+      && Math.abs(store.physics.boundary().targetLatG) > 0
       && store.physics.boundary().slopeDeg === 0
       && store.physics.boundary().bankDeg === 0;
+    const epochBeforeStatic = store.physics.episodeEpoch();
     document.getElementById('btnModeStatic')?.click();
-    await waitReady(store.physics.episodeEpoch());
+    const staticReady = await waitReady(epochBeforeStatic + 1);
     const staticActive = document.getElementById('btnModeStatic')?.getAttribute('data-active') === 'true'
-      && store.physics.boundary().speedKph === 0;
+      && store.physics.boundary().speedKph === 0
+      && store.physics.boundary().targetLatG === 0;
 
     const epochBeforeReset = store.physics.episodeEpoch();
     document.getElementById('btnDriverOpenLoop')?.click();
@@ -2225,7 +2230,9 @@ async function main(chromePath) {
       driverBarOverflowX,
       customPanelOverflowX,
       benchOverflowX,
+      cornerReady,
       cornerActive,
+      staticReady,
       staticActive,
       resetReady,
       resetState,
@@ -2270,13 +2277,87 @@ async function main(chromePath) {
       && !driverUiProbe.driverBarOverflowX
       && !driverUiProbe.customPanelOverflowX
       && !driverUiProbe.benchOverflowX
+      && driverUiProbe.cornerReady
       && driverUiProbe.cornerActive
+      && driverUiProbe.staticReady
       && driverUiProbe.staticActive
       && driverUiProbe.resetReady
       && driverUiProbe.resetState.mode === 'open_loop_hold'
       && driverUiProbe.resetState.openActive
       && !driverUiProbe.resetState.panelPresent,
     driverUiProbe,
+  );
+
+  const presetWrapProbe = await browser.evaluateJson(`(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const group = document.getElementById('presetCheckGroup');
+    const oscBar = document.getElementById('oscCompBar');
+    const oscCol = document.getElementById('rightOscilloscopeColumn');
+    const groupRect = group?.getBoundingClientRect() ?? null;
+    const oscRect = oscCol?.getBoundingClientRect() ?? null;
+    const buttons = Array.from(document.querySelectorAll('#presetCheckGroup [data-compare-preset]')).map((el) => {
+      const r = el.getBoundingClientRect();
+      const cs = getComputedStyle(el);
+      const visible = cs.display !== 'none' && cs.visibility !== 'hidden' && r.width > 20 && r.height >= 20;
+      const withinGroup = Boolean(
+        groupRect
+        && r.left >= groupRect.left - 1
+        && r.right <= groupRect.right + 1
+        && r.top >= groupRect.top - 1
+        && r.bottom <= groupRect.bottom + 1,
+      );
+      const withinOsc = Boolean(
+        oscRect
+        && r.left >= oscRect.left - 1
+        && r.right <= oscRect.right + 1
+        && r.right <= 1441,
+      );
+      return {
+        id: el.getAttribute('data-compare-preset'),
+        visible,
+        withinGroup,
+        withinOsc,
+        rect: {
+          left: Number(r.left.toFixed(1)),
+          right: Number(r.right.toFixed(1)),
+          top: Number(r.top.toFixed(1)),
+          bottom: Number(r.bottom.toFixed(1)),
+          width: Number(r.width.toFixed(1)),
+          height: Number(r.height.toFixed(1)),
+        },
+      };
+    });
+    return {
+      buttonCount: buttons.length,
+      groupScrollWidth: group?.scrollWidth ?? 0,
+      groupClientWidth: group?.clientWidth ?? 0,
+      groupOverflowX: Boolean(group && group.scrollWidth > group.clientWidth + 1),
+      oscBarOverflowX: Boolean(oscBar && oscBar.scrollWidth > oscBar.clientWidth + 1),
+      docOverflowX: document.documentElement.scrollWidth > 1442,
+      groupRect: groupRect
+        ? {
+            left: Number(groupRect.left.toFixed(1)),
+            right: Number(groupRect.right.toFixed(1)),
+            width: Number(groupRect.width.toFixed(1)),
+            height: Number(groupRect.height.toFixed(1)),
+          }
+        : null,
+      allVisible: buttons.length === 5 && buttons.every((b) => b.visible),
+      allWithinGroup: buttons.length === 5 && buttons.every((b) => b.withinGroup),
+      allWithinOsc: buttons.length === 5 && buttons.every((b) => b.withinOsc),
+      buttons,
+    };
+  })()`);
+  check(
+    'v0140-preset-compare-bar-wrap-all-5-visible-1440x900',
+    presetWrapProbe.buttonCount === 5
+      && !presetWrapProbe.groupOverflowX
+      && !presetWrapProbe.oscBarOverflowX
+      && !presetWrapProbe.docOverflowX
+      && presetWrapProbe.allVisible
+      && presetWrapProbe.allWithinGroup
+      && presetWrapProbe.allWithinOsc,
+    presetWrapProbe,
   );
 
   const pageUrls = [...(browser.networkRequests ?? [])];

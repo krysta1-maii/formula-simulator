@@ -87,6 +87,7 @@ async function main() {
       checks: [],
       sweep32x32: null,
       applyVerification: null,
+      modalHammerDeparted: null,
       staleRejection: null,
       pageErrors: [],
       consoleErrors: [],
@@ -529,6 +530,185 @@ async function main() {
     })()`);
     report.applyVerification = applyCheck;
     recordCheck('sweep/atomic-apply-and-static-refresh', applyCheck.ok, applyCheck);
+
+    const modalHammerCheck = await cdp.evaluate(`(async () => {
+      const store = window.__FS01_WORKSTATION__.store;
+      const sweep = window.__FS01_SWEEP__.controller;
+
+      store.setupTabs.resetAllToBaseline();
+      const baseDeadline = Date.now() + 15000;
+      while (Date.now() < baseDeadline && store.physics.status() === 'solving') {
+        await new Promise((r) => setTimeout(r, 25));
+      }
+      if (store.physics.status() === 'solving') {
+        throw new Error('modalHammerCheck resetAllToBaseline timed out after 15000ms');
+      }
+
+      sweep.setXAxis('setup.damperRateF');
+      sweep.setYAxis('setup.damperRateR');
+      sweep.setXRange(300, 2000);
+      sweep.setYRange(2000, 8000);
+      sweep.setGridSize('16x16');
+      sweep.setManeuver('modalHammer');
+      sweep.setMetric('settlingTimeS');
+      await new Promise((r) => setTimeout(r, 40));
+
+      const startedAt = performance.now();
+      document.getElementById('btnSweepStart')?.click();
+      const deadline = Date.now() + 60000;
+      while (Date.now() < deadline) {
+        const st = sweep.status();
+        if (st === 'completed' || st === 'error' || st === 'cancelled') break;
+        await new Promise((r) => setTimeout(r, 20));
+      }
+      const totalSweepMs = performance.now() - startedAt;
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+
+      const completedReq = window.__FS01_SWEEP__.getCompletedRequest();
+      const completedRes = window.__FS01_SWEEP__.getCompletedResult();
+      const outcomeArray = completedRes?.cellOutcome;
+      const settlingSeries = completedRes?.metrics?.find((m) => m.metric === 'settlingTimeS') ?? null;
+
+      const departedIndices = [];
+      let departedSettlingAllNaN = true;
+      let departedStatusAllOk = true;
+      let fullSettlingInvariantOk = Boolean(
+        completedRes
+        && completedRes.completedCount === 256
+        && outcomeArray instanceof Uint8Array
+        && outcomeArray.length === 256
+        && settlingSeries,
+      );
+      if (fullSettlingInvariantOk) {
+        for (let i = 0; i < 256; i += 1) {
+          const code = outcomeArray[i];
+          const statusCode = completedRes.cellStatus[i];
+          const val = settlingSeries.values[i];
+          if (code === 4) {
+            departedIndices.push(i);
+            if (!Number.isNaN(val)) departedSettlingAllNaN = false;
+            if (statusCode !== 0) departedStatusAllOk = false;
+          }
+          const isSettledOk = statusCode === 0 && (code === 0 || code === 1);
+          if (isSettledOk ? !Number.isFinite(val) : !Number.isNaN(val)) {
+            fullSettlingInvariantOk = false;
+          }
+        }
+      }
+
+      const outcomeSummary = sweep.outcomeSummary?.() ?? null;
+      const departedBadge = document.getElementById('sweepDepartedRateBadge');
+      const badgeHasDangerTone = Boolean(departedBadge?.classList.contains('tone-danger'));
+      const badgeCountAttr = departedBadge ? Number(departedBadge.getAttribute('data-departed-count')) : -1;
+      const badgeText = departedBadge?.textContent?.trim() ?? '';
+
+      let clickTarget = null;
+      let selectedMatches = false;
+      let cellInfoOk = false;
+      let readoutOutcomeAttr = '';
+      let readoutText = '';
+      let readoutHasDangerBadge = false;
+      if (departedIndices.length > 0) {
+        const ny = completedReq?.axes?.[1]?.count ?? 16;
+        const nx = completedReq?.axes?.[0]?.count ?? 16;
+        const firstIdx = departedIndices[0];
+        const ix = Math.floor(firstIdx / ny);
+        const iy = firstIdx % ny;
+        const canvas = document.getElementById('carpetHeatmapCanvas');
+        const vp = sweep.viewport();
+        if (canvas && vp && vp.width > 0 && vp.height > 0) {
+          const rect = canvas.getBoundingClientRect();
+          const plotX = 52;
+          const plotY = 24;
+          const plotW = Math.max(40, vp.width - 68);
+          const plotH = Math.max(40, vp.height - 58);
+          const lx = plotX + ((ix + 0.5) / nx) * plotW;
+          const ly = plotY + (1 - (iy + 0.5) / ny) * plotH;
+          const clientX = rect.left + (lx / vp.width) * rect.width;
+          const clientY = rect.top + (ly / vp.height) * rect.height;
+          canvas.dispatchEvent(
+            new MouseEvent('click', {
+              bubbles: true,
+              cancelable: true,
+              clientX,
+              clientY,
+            }),
+          );
+          await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+          const sel = sweep.selectedCell();
+          selectedMatches = Boolean(sel && sel.ix === ix && sel.iy === iy);
+          const info = sweep.getCellInfo(ix, iy);
+          cellInfoOk = Boolean(
+            info
+            && info.outcome === 'departed_cutoff'
+            && info.outcomeCode === 4
+            && info.metrics?.settlingTimeS === null
+            && Number.isNaN(info.value),
+          );
+          const readout = document.getElementById('sweepActiveCellReadout');
+          readoutOutcomeAttr = readout?.getAttribute('data-cell-outcome') ?? '';
+          readoutText = readout?.textContent?.trim() ?? '';
+          readoutHasDangerBadge = Boolean(readout?.querySelector('.hm-cell-outcome-badge.tone-danger'));
+          clickTarget = { ix, iy, cellIndex: firstIdx };
+        }
+      }
+
+      sweep.setXAxis('setup.torsionRateF');
+      sweep.setYAxis('setup.torsionRateR');
+      await new Promise((r) => setTimeout(r, 40));
+
+      return {
+        ok: sweep.status() === 'completed'
+          && sweep.completedCells() === 256
+          && fullSettlingInvariantOk
+          && departedIndices.length > 0
+          && departedSettlingAllNaN
+          && departedStatusAllOk
+          && Boolean(outcomeSummary)
+          && outcomeSummary.departedCount === departedIndices.length
+          && outcomeSummary.departedRate > 0
+          && badgeHasDangerTone
+          && badgeCountAttr === departedIndices.length
+          && badgeText.includes('失控率')
+          && selectedMatches
+          && cellInfoOk
+          && readoutOutcomeAttr === 'departed_cutoff'
+          && readoutText.includes('失控终止')
+          && readoutText.includes('—')
+          && !readoutText.includes('5.00')
+          && readoutHasDangerBadge,
+        status: sweep.status(),
+        completedCells: sweep.completedCells(),
+        totalSweepMs: Number(totalSweepMs.toFixed(1)),
+        departedCount: departedIndices.length,
+        outcomeSummary: outcomeSummary
+          ? {
+              convergedCount: outcomeSummary.convergedCount,
+              unsettledCount: outcomeSummary.unsettledCount,
+              departedCount: outcomeSummary.departedCount,
+              departedRate: outcomeSummary.departedRate,
+              unsettledRate: outcomeSummary.unsettledRate,
+            }
+          : null,
+        fullSettlingInvariantOk,
+        departedSettlingAllNaN,
+        departedStatusAllOk,
+        badgeHasDangerTone,
+        badgeCountAttr,
+        badgeText,
+        clickTarget,
+        selectedMatches,
+        cellInfoOk,
+        readoutOutcomeAttr,
+        readoutText,
+        readoutHasDangerBadge,
+      };
+    })()`);
+    report.modalHammerDeparted = modalHammerCheck;
+    console.log(
+      `[telemetry] sweep 16x16 modalHammer departed probe: wall=${modalHammerCheck.totalSweepMs}ms, departed=${modalHammerCheck.departedCount}, badge="${modalHammerCheck.badgeText}", readout="${modalHammerCheck.readoutText}"`,
+    );
+    recordCheck('sweep/modal-hammer-departed-cutoff-dom-and-click-readout', modalHammerCheck.ok, modalHammerCheck);
 
     const staleCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;

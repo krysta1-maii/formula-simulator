@@ -1011,6 +1011,20 @@ pub fn execute_cell_into_slice(
     scratch: &mut SweepStepScratch,
     metrics_out: &mut [Scalar],
 ) -> (CellStatus, SweepCellOutcome, SweepTrimCell) {
+    let (status, outcome, trim, _) =
+        execute_cell_into_slice_counted(request, grid, index, scratch, metrics_out);
+    (status, outcome, trim)
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+fn execute_cell_into_slice_counted(
+    request: &SweepRequest,
+    grid: &SweepGrid,
+    index: usize,
+    scratch: &mut SweepStepScratch,
+    metrics_out: &mut [Scalar],
+) -> (CellStatus, SweepCellOutcome, SweepTrimCell, u64) {
     let cell_input = match input_for_cell(request, grid, index) {
         Ok(input) => input,
         Err(_) => {
@@ -1019,6 +1033,7 @@ pub fn execute_cell_into_slice(
                 CellStatus::Invalid,
                 SweepCellOutcome::PlantInfeasible,
                 SweepTrimCell::pending(),
+                0,
             );
         }
     };
@@ -1028,6 +1043,7 @@ pub fn execute_cell_into_slice(
             CellStatus::Trim,
             SweepCellOutcome::PlantInfeasible,
             SweepTrimCell::pending(),
+            0,
         );
     }
     if grid.rebuilds_geometry {
@@ -1041,7 +1057,7 @@ pub fn execute_cell_into_slice(
             } else {
                 SweepCellOutcome::PlantInfeasible
             };
-            return (CellStatus::Trim, outcome, SweepTrimCell::pending());
+            return (CellStatus::Trim, outcome, SweepTrimCell::pending(), 0);
         }
     }
 
@@ -1064,6 +1080,7 @@ pub fn execute_cell_into_slice(
             CellStatus::Trim,
             SweepCellOutcome::PlantInfeasible,
             trim_cell,
+            0,
         );
     }
     if !sim_is_finite(&sim) {
@@ -1072,6 +1089,7 @@ pub fn execute_cell_into_slice(
             CellStatus::Numerics,
             SweepCellOutcome::NumericsDiverged,
             trim_cell,
+            0,
         );
     }
     if !trim.feasible
@@ -1089,7 +1107,7 @@ pub fn execute_cell_into_slice(
         } else {
             SweepCellOutcome::TrimUnreachable
         };
-        return (CellStatus::Trim, outcome, trim_cell);
+        return (CellStatus::Trim, outcome, trim_cell, 0);
     }
 
     let mut statistics = CellStatistics::new(if grid.has_active_excitation { 256 } else { 1 });
@@ -1119,7 +1137,7 @@ pub fn execute_cell_into_slice(
         } else {
             SweepCellOutcome::TrimUnreachable
         };
-        return (CellStatus::Trim, outcome, trim_cell);
+        return (CellStatus::Trim, outcome, trim_cell, 0);
     }
 
     let mut driver = DriverRegulator::from_sim(
@@ -1132,12 +1150,14 @@ pub fn execute_cell_into_slice(
             CellStatus::Numerics,
             SweepCellOutcome::NumericsDiverged,
             trim_cell,
+            0,
         );
     }
 
     let mut last_captured_actuator = sim.u0;
     let mut outcome = SweepCellOutcome::Settled;
     let mut settling_metric = 0.0;
+    let mut steps_executed = 0_u64;
     if grid.has_active_excitation {
         let t_exc_s = sim
             .program
@@ -1165,7 +1185,7 @@ pub fn execute_cell_into_slice(
             settling_opt = settle;
         } else {
             for sample_idx in 1..EPISODE_BUNDLE_MAX_SAMPLES {
-                for _ in 0..grid.sample_stride {
+                for sub_step in 0..grid.sample_stride {
                     let _ = driver.step_fast(&mut sim, grid.dt, scratch, last_captured_actuator);
                     if driver.is_open_loop() {
                         driver.observe_post_step(&sim, grid.dt);
@@ -1176,9 +1196,11 @@ pub fn execute_cell_into_slice(
                             CellStatus::Numerics,
                             SweepCellOutcome::NumericsDiverged,
                             trim_cell,
+                            steps_executed + sub_step as u64 + 1,
                         );
                     }
                 }
+                steps_executed += grid.sample_stride as u64;
                 sim.capture_fast_boundary_into(grid.dt, scratch);
                 last_captured_actuator = driver.last_actuator();
                 if !statistics.push(&sim, &scratch.boundary_eval, driver.telemetry_sample()) {
@@ -1187,6 +1209,7 @@ pub fn execute_cell_into_slice(
                         CellStatus::Numerics,
                         SweepCellOutcome::NumericsDiverged,
                         trim_cell,
+                        steps_executed,
                     );
                 }
                 scratch.has_cached = true;
@@ -1228,6 +1251,7 @@ pub fn execute_cell_into_slice(
                     CellStatus::Numerics,
                     SweepCellOutcome::NumericsDiverged,
                     trim_cell,
+                    steps_executed,
                 );
             }
         };
@@ -1249,13 +1273,14 @@ pub fn execute_cell_into_slice(
             }
         });
     if all_valid {
-        (CellStatus::Ok, outcome, trim_cell)
+        (CellStatus::Ok, outcome, trim_cell, steps_executed)
     } else {
         metrics_out.fill(Scalar::NAN);
         (
             CellStatus::Numerics,
             SweepCellOutcome::NumericsDiverged,
             trim_cell,
+            steps_executed,
         )
     }
 }
@@ -1268,13 +1293,24 @@ pub fn execute_cell_with_scratch(
     index: usize,
     scratch: &mut SweepStepScratch,
 ) -> SweepCell {
+    execute_cell_with_scratch_counted(request, grid, index, scratch).0
+}
+
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+fn execute_cell_with_scratch_counted(
+    request: &SweepRequest,
+    grid: &SweepGrid,
+    index: usize,
+    scratch: &mut SweepStepScratch,
+) -> (SweepCell, u64) {
     let mut cell = pending_cell(request, grid, index);
-    let (status, outcome, trim) =
-        execute_cell_into_slice(request, grid, index, scratch, &mut cell.metrics);
+    let (status, outcome, trim, steps) =
+        execute_cell_into_slice_counted(request, grid, index, scratch, &mut cell.metrics);
     cell.status = status;
     cell.outcome = outcome;
     cell.trim = trim;
-    cell
+    (cell, steps)
 }
 
 #[derive(Clone, Copy)]
@@ -1651,6 +1687,14 @@ pub fn run_native(
     request: &SweepRequest,
     cancellation: &CancellationToken,
 ) -> Result<SweepResult, SweepError> {
+    Ok(run_native_impl(request, cancellation, None, None)?.0)
+}
+
+#[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
+pub fn run_native_with_step_count(
+    request: &SweepRequest,
+    cancellation: &CancellationToken,
+) -> Result<(SweepResult, u64), SweepError> {
     run_native_impl(request, cancellation, None, None)
 }
 
@@ -1660,7 +1704,7 @@ pub fn run_native_with_sink(
     cancellation: &CancellationToken,
     sink: &dyn SweepEventSink,
 ) -> Result<SweepResult, SweepError> {
-    run_native_impl(request, cancellation, Some(sink), None)
+    Ok(run_native_impl(request, cancellation, Some(sink), None)?.0)
 }
 
 #[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
@@ -1669,14 +1713,14 @@ fn run_native_impl(
     cancellation: &CancellationToken,
     sink: Option<&dyn SweepEventSink>,
     expected_input_hash: Option<&str>,
-) -> Result<SweepResult, SweepError> {
+) -> Result<(SweepResult, u64), SweepError> {
     use core::sync::atomic::AtomicUsize;
     use rayon::prelude::*;
 
     let grid = SweepGrid::new_with_input_hash(request, expected_input_hash)?;
     let completed = AtomicUsize::new(0);
-    let mut cells: Vec<SweepCell> = (0..grid.len())
-        .map(|index| pending_cell(request, &grid, index))
+    let mut cells: Vec<(SweepCell, u64)> = (0..grid.len())
+        .map(|index| (pending_cell(request, &grid, index), 0_u64))
         .collect();
     cells
         .par_iter_mut()
@@ -1688,22 +1732,24 @@ fn run_native_impl(
                 if cancellation.is_cancelled() {
                     return;
                 }
-                let cell = execute_cell_with_scratch(request, &grid, index, scratch);
+                let (cell, steps) = execute_cell_with_scratch_counted(request, &grid, index, scratch);
                 if let Some(sink) = sink {
                     let count = completed.fetch_add(1, Ordering::AcqRel) + 1;
                     publish_cell(sink, request, &grid, &cell, count);
                 }
-                *slot = cell;
+                *slot = (cell, steps);
             },
         );
     let mut result = empty_result(request, &grid);
-    for cell in &cells {
+    let mut total_steps = 0_u64;
+    for (cell, steps) in &cells {
         commit_cell(&mut result, cell);
+        total_steps = total_steps.saturating_add(*steps);
     }
     if cancellation.is_cancelled() || result.completed_count != grid.len() {
         result.status = SweepRunStatus::Cancelled;
     }
-    Ok(result)
+    Ok((result, total_steps))
 }
 
 #[cfg(feature = "wire")]

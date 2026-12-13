@@ -504,10 +504,14 @@ async function main() {
         }
       };
 
+      const maxExportPackMs = ${Number((25 * ciCpuScale).toFixed(2))};
       const allPresets = store.setupTabs.presets();
-      const stiff = allPresets.find((p) => p.id === 'builtin-stiff-front-antidive') ?? allPresets[1] ?? allPresets[0];
-      const soft = allPresets.find((p) => p.id === 'builtin-high-df-street') ?? allPresets[2] ?? allPresets[0];
-      const dualPresets = [stiff.id, soft.id];
+      const shortPreset = allPresets.find((p) => p.id === 'builtin-high-df-street') ?? allPresets[2] ?? allPresets[0];
+      const longPreset = allPresets.find((p) => p.id === 'builtin-soft-arb-wet')
+        ?? allPresets.find((p) => p.id === 'builtin-stiff-front-antidive')
+        ?? allPresets[1]
+        ?? allPresets[0];
+      const dualPresets = [longPreset.id, shortPreset.id];
 
       const excPresets = store.excitationTabs.presets();
       if (excPresets[0]) {
@@ -515,17 +519,30 @@ async function main() {
         await waitSolved('excitation');
       }
 
+      store.setupTabs.applyPreset(shortPreset.id);
+      await waitSolved('solo-short-preset');
+      const soloShortTrack = store.physics.tracks()[0] ?? null;
+      const soloShortSampleCount = soloShortTrack?.sampleCount ?? 0;
+      const soloShortTerminationKind = soloShortTrack?.terminationKind ?? null;
+
       osc.setComparePresetIds(dualPresets);
       await waitSolved('dual-compare');
       store.playback.pause();
       await new Promise((r) => setTimeout(r, 40));
 
-      const focusId = dualPresets[0];
+      const focusId = shortPreset.id;
       store.playback.setFocusTrack(focusId);
+      const focusTrackIdAfterSet = store.playback.focusTrackId();
       const tracks = store.physics.tracks();
-      const focusTrack = tracks.find((t) => t.id === focusId) ?? tracks[0];
+      const focusTrack = tracks.find((t) => t.id === focusId) ?? null;
       if (!focusTrack || tracks.length !== 2) {
-        return { ok: false, reason: 'expected-2-compare-tracks', trackCount: tracks.length };
+        return {
+          ok: false,
+          reason: 'expected-2-compare-tracks',
+          trackCount: tracks.length,
+          focusId,
+          soloShortSampleCount,
+        };
       }
 
       const alignedSampleCount = focusTrack.sampleCount;
@@ -533,7 +550,7 @@ async function main() {
       const alignedTelemetry = new Float64Array(focusTrack.telemetryF64);
       const epochBeforeExport = store.physics.episodeEpoch();
       const nonDepartedTracks = tracks.filter((t) => t.terminationKind !== 'departed_cutoff');
-      const allNonDepartedAligned = nonDepartedTracks.length >= 1
+      const allNonDepartedAligned = nonDepartedTracks.length === 2
         && nonDepartedTracks.every((t) => t.sampleCount === nonDepartedTracks[0].sampleCount);
 
       const tExport0 = performance.now();
@@ -567,16 +584,21 @@ async function main() {
       await waitSolved('exit-imported');
       osc.clearPresetCompare();
       await waitSolved('clear-compare');
+      store.setupTabs.resetAllToBaseline();
+      await waitSolved('restore-baseline');
 
       return {
         ok: tracks.length === 2
-          && alignedSampleCount >= 20
+          && focusTrackIdAfterSet === shortPreset.id
+          && focusTrack.id === shortPreset.id
+          && soloShortSampleCount >= 20
+          && alignedSampleCount > soloShortSampleCount
           && allNonDepartedAligned
           && rawMagic === 'FS01RPL6'
           && rawRes.sampleCount === alignedSampleCount
           && csvLines.length === alignedSampleCount + 1
           && epochAfterExport === epochBeforeExport
-          && exportPackMs < 150
+          && exportPackMs <= maxExportPackMs
           && imported.bundle.tracks.length === 1
           && importedSampleCount === alignedSampleCount
           && durationDeltaS <= 1e-9
@@ -584,6 +606,9 @@ async function main() {
           && store.physics.sourceKind() === 'live-experiment',
         dualPresets,
         focusId,
+        focusTrackIdAfterSet,
+        soloShortSampleCount,
+        soloShortTerminationKind,
         allNonDepartedAligned,
         trackSampleCounts: tracks.map((t) => ({ id: t.id, sampleCount: t.sampleCount, terminationKind: t.terminationKind })),
         alignedSampleCount,
@@ -593,6 +618,7 @@ async function main() {
         durationDeltaS,
         csvRowCount: csvLines.length - 1,
         exportPackMs: Number(exportPackMs.toFixed(2)),
+        maxExportPackMs,
         rawByteLength: rawRes.byteLength,
         maxTelemetryDiff,
         epochBeforeExport,
@@ -601,7 +627,7 @@ async function main() {
     })()`);
     report.compareFocusReplayRoundTrip = compareFocusReplayRoundTrip;
     console.log(
-      `[telemetry] compare focus replay roundtrip: samples=${compareFocusReplayRoundTrip.alignedSampleCount} -> ${compareFocusReplayRoundTrip.importedSampleCount}, packMs=${compareFocusReplayRoundTrip.exportPackMs}ms, maxDiff=${compareFocusReplayRoundTrip.maxTelemetryDiff}`,
+      `[telemetry] compare focus replay roundtrip: soloShort=${compareFocusReplayRoundTrip.soloShortSampleCount} -> aligned=${compareFocusReplayRoundTrip.alignedSampleCount} -> imported=${compareFocusReplayRoundTrip.importedSampleCount}, packMs=${compareFocusReplayRoundTrip.exportPackMs}ms <= ${compareFocusReplayRoundTrip.maxExportPackMs}ms, maxDiff=${compareFocusReplayRoundTrip.maxTelemetryDiff}`,
     );
     recordCheck(
       'replay/compare-focus-track-zero-recompute-roundtrip',
@@ -696,9 +722,11 @@ async function main() {
 
     const longTaskFinal = await sampleLongTaskTimeline(cdp, 50);
     const swGpu = Boolean(boot.deferredNoHwGpu);
-    const stressStartIdx = typeof stressPerf.stressLongTaskStartIdx === 'number'
+    const hasStressStartIdx = typeof stressPerf.stressLongTaskStartIdx === 'number';
+    const stressStartIdx = hasStressStartIdx
       ? stressPerf.stressLongTaskStartIdx
-      : longTaskAfterReplay.count;
+      : longTaskAfterCompareReplay.count;
+    const stressStartIdxValid = hasStressStartIdx && stressStartIdx >= longTaskAfterCompareReplay.count;
     const interactiveSegments = {
       liveStreamAndLanes: summarizeLongTaskSegment(
         longTaskFinal.tasks,
@@ -751,6 +779,7 @@ async function main() {
       observerError: longTaskFinal.error,
       deferredNoHwGpu: swGpu,
       ciCpuScale,
+      stressStartIdxValid,
       coldBootLongTaskCount: longTaskAfterBoot.count,
       totalRecordedLongTasks: longTaskFinal.count,
       segments: interactiveSegments,
@@ -761,6 +790,7 @@ async function main() {
     recordCheck(
       'perf/interactive-long-task-budgets',
       longTaskFinal.supported === true
+        && stressStartIdxValid
         && Object.values(interactiveSegments).every((seg) => seg.ok),
       report.interactiveLongTasks,
     );
