@@ -6,11 +6,12 @@ use std::sync::{Arc, Mutex};
 use fs01_physics::episode::{
     decode_replay_v6_to_episode_bundle_with_label, encode_episode_bundle_binary,
     export_episode_replay_v6_from_json, parse_episode_solve_request_lite,
-    run_self_tests_from_json, solve_episode_bundle_parallel,
-    solve_episode_bundle_parallel_cancellable,
+    run_self_tests_from_json, solve_episode_bundle_parallel_cancellable,
 };
 #[cfg(test)]
-use fs01_physics::episode::solve_episode_bundle_parallel_cancellable_with_hook;
+use fs01_physics::episode::{
+    solve_episode_bundle_parallel, solve_episode_bundle_parallel_cancellable_with_hook,
+};
 use fs01_physics::json_lite;
 use fs01_physics::replay::{FS01_REPLAY_MAX_UNCOMPRESSED_BYTES, MAX_SAFE_SEED};
 use tauri::ipc::{InvokeBody, InvokeResponseBody, Request, Response};
@@ -422,6 +423,7 @@ impl EpisodeHostState {
     }
 }
 
+#[cfg(test)]
 pub fn solve_episode_bundle_raw_bytes(request_json: &str) -> Result<Vec<u8>, DesktopError> {
     let val = json_lite::parse(request_json)
         .map_err(|e| DesktopError::new("E_BAD_MESSAGE", e.message))?;

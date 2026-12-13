@@ -196,7 +196,7 @@ jobs:
             echo "Expected 1 official Tauri .deb bundle, found ${#debs[@]}" >&2
             exit 1
           fi
-          node tools/verify-r5-desktop.mjs --skip-web-build --skip-rust-tests --deb "${debs[0]}" --runs 10
+          node tools/verify-r5-desktop.mjs --skip-web-build --skip-rust-tests --require-official-deb --deb "${debs[0]}" --runs 10
       - name: Run single-round Windows WebView2 desktop-smoke gate
         if: matrix.platform == 'windows'
         run: node tools/verify-r5-desktop.mjs --windows-smoke --skip-web-build --skip-rust-tests --runs 1

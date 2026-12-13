@@ -1,4 +1,4 @@
-import { execFileSync } from 'node:child_process';
+import { spawnSync } from 'node:child_process';
 import { existsSync, readdirSync, readFileSync, realpathSync, statSync } from 'node:fs';
 import { dirname, extname, join, relative, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
@@ -702,71 +702,142 @@ export function scanAddedCommentsInDiff(diffText) {
   return violations;
 }
 
-function hasLocalGitRepo(repoRoot) {
-  if (!existsSync(join(repoRoot, '.git'))) {
-    return false;
-  }
-  try {
-    const topLevel = execFileSync('git', ['rev-parse', '--show-toplevel'], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    }).trim();
-    if (!topLevel) return false;
-    return realpathSync(topLevel) === realpathSync(repoRoot);
-  } catch {
-    return false;
-  }
+function runGitCommand(repoRoot, args, options = {}) {
+  const gitBin = options.gitBin ?? 'git';
+  const res = spawnSync(gitBin, args, {
+    cwd: repoRoot,
+    encoding: 'utf8',
+    maxBuffer: options.maxBuffer ?? 16 * 1024 * 1024,
+    env: options.gitEnv ?? process.env,
+    stdio: ['ignore', 'pipe', 'pipe'],
+  });
+  return {
+    ok: !res.error && res.status === 0,
+    status: res.status,
+    stdout: typeof res.stdout === 'string' ? res.stdout : '',
+    stderr: typeof res.stderr === 'string' ? res.stderr : '',
+    error: res.error ?? null,
+  };
 }
 
-function resolveZeroCommentBaseCommit(repoRoot, preferredCommit = ZERO_COMMENT_BASELINE_COMMIT) {
-  if (!hasLocalGitRepo(repoRoot)) {
-    return null;
+function formatGitFailure(args, result) {
+  const detail = result.error?.message
+    || result.stderr.trim()
+    || `exit status ${result.status ?? 'unknown'}`;
+  return `git ${args.join(' ')} failed: ${detail}`;
+}
+
+export function collectIncrementalCommentViolations(
+  repoRoot = REPO_ROOT,
+  preferredBase = ZERO_COMMENT_BASELINE_COMMIT,
+  options = {},
+) {
+  const auditEnv = options?.env ?? process.env;
+  const isGithubActions = auditEnv.GITHUB_ACTIONS === 'true';
+  const githubBaseRef = auditEnv.GITHUB_BASE_REF || '';
+  const gitOpts = {
+    gitBin: options?.gitBin ?? 'git',
+    gitEnv: options?.gitEnv ?? process.env,
+  };
+
+  const makeSkip = () => ({
+    baseRef: null,
+    skipped: true,
+    skipReason: 'no git base',
+    error: null,
+    violations: [],
+  });
+  const makeFail = (error) => ({
+    baseRef: null,
+    skipped: false,
+    skipReason: null,
+    error,
+    violations: [],
+  });
+
+  if (!existsSync(join(repoRoot, '.git'))) {
+    if (isGithubActions) {
+      return makeFail('GITHUB_ACTIONS=true requires a local .git checkout for code-diff-zero-new-comments');
+    }
+    return makeSkip();
   }
+
+  const topRes = runGitCommand(repoRoot, ['rev-parse', '--show-toplevel'], gitOpts);
+  if (!topRes.ok) {
+    return makeFail(formatGitFailure(['rev-parse', '--show-toplevel'], topRes));
+  }
+  const topLevel = topRes.stdout.trim();
+  if (!topLevel || !existsSync(topLevel) || realpathSync(topLevel) !== realpathSync(repoRoot)) {
+    return makeFail(`git toplevel mismatch for ${repoRoot}: got "${topLevel}"`);
+  }
+
+  const headRes = runGitCommand(repoRoot, ['cat-file', '-e', 'HEAD^{commit}'], gitOpts);
+  if (headRes.error) {
+    return makeFail(formatGitFailure(['cat-file', '-e', 'HEAD^{commit}'], headRes));
+  }
+  if (!headRes.ok) {
+    const symRes = runGitCommand(repoRoot, ['symbolic-ref', '--quiet', 'HEAD'], gitOpts);
+    if (symRes.error || !symRes.ok) {
+      return makeFail(`invalid unborn git repository (${formatGitFailure(['symbolic-ref', '--quiet', 'HEAD'], symRes)})`);
+    }
+    const statusRes = runGitCommand(repoRoot, ['status', '--porcelain'], gitOpts);
+    if (!statusRes.ok) {
+      return makeFail(formatGitFailure(['status', '--porcelain'], statusRes));
+    }
+    const isCleanUnborn = statusRes.stdout.trim().length === 0;
+    if (isCleanUnborn && !isGithubActions) {
+      return makeSkip();
+    }
+    if (isCleanUnborn) {
+      return makeFail('GITHUB_ACTIONS=true cannot skip zero-comment audit on 0-commit unborn repository');
+    }
+    return makeFail(`unborn 0-commit git repository has uncommitted changes; cannot resolve zero-comment base "${preferredBase}"`);
+  }
+
   const candidates = [
-    preferredCommit,
-    process.env.GITHUB_BASE_REF ? `origin/${process.env.GITHUB_BASE_REF}` : null,
-    'HEAD~1',
-    'HEAD',
+    preferredBase,
+    githubBaseRef ? `origin/${githubBaseRef}` : null,
   ].filter(Boolean);
 
+  let baseRef = null;
   for (const ref of candidates) {
-    try {
-      execFileSync('git', ['cat-file', '-e', `${ref}^{commit}`], {
-        cwd: repoRoot,
-        stdio: ['ignore', 'ignore', 'ignore'],
-      });
-      return ref;
-    } catch {
+    const catRes = runGitCommand(repoRoot, ['cat-file', '-e', `${ref}^{commit}`], gitOpts);
+    if (catRes.error) {
+      return makeFail(formatGitFailure(['cat-file', '-e', `${ref}^{commit}`], catRes));
+    }
+    if (catRes.ok) {
+      baseRef = ref;
+      break;
     }
   }
-  return null;
-}
-
-export function collectIncrementalCommentViolations(repoRoot = REPO_ROOT, preferredBase = ZERO_COMMENT_BASELINE_COMMIT) {
-  const baseRef = resolveZeroCommentBaseCommit(repoRoot, preferredBase);
   if (!baseRef) {
-    return { baseRef: null, skipped: true, skipReason: 'no git base', violations: [] };
+    const shallowRes = runGitCommand(repoRoot, ['rev-parse', '--is-shallow-repository'], gitOpts);
+    const isShallow = shallowRes.ok && shallowRes.stdout.trim() === 'true';
+    const shallowHint = isShallow
+      ? '; shallow clone detected (re-fetch with fetch-depth: 0 or git fetch --unshallow)'
+      : '';
+    return makeFail(
+      `unable to resolve zero-comment base commit (tried ${candidates.join(', ') || '<none>'}${shallowHint}); refusing to fall back to HEAD`,
+    );
   }
-  let diffText = '';
-  let untrackedOut = '';
-  try {
-    diffText = execFileSync('git', ['diff', '-U0', baseRef], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      maxBuffer: 128 * 1024 * 1024,
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-    untrackedOut = execFileSync('git', ['ls-files', '--others', '--exclude-standard'], {
-      cwd: repoRoot,
-      encoding: 'utf8',
-      stdio: ['ignore', 'pipe', 'ignore'],
-    });
-  } catch {
-    return { baseRef: null, skipped: true, skipReason: 'no git base', violations: [] };
+
+  const diffRes = runGitCommand(repoRoot, ['diff', '-U0', baseRef], {
+    ...gitOpts,
+    maxBuffer: options?.maxBuffer ?? 128 * 1024 * 1024,
+  });
+  if (!diffRes.ok) {
+    return makeFail(formatGitFailure(['diff', '-U0', baseRef], diffRes));
   }
-  const violations = [...scanAddedCommentsInDiff(diffText)];
-  for (const rel of untrackedOut.split('\n').map((s) => s.trim()).filter(Boolean)) {
+  const untrackedRes = runGitCommand(repoRoot, ['ls-files', '--others', '--exclude-standard'], {
+    ...gitOpts,
+    maxBuffer: options?.maxBuffer ?? 16 * 1024 * 1024,
+  });
+  if (!untrackedRes.ok) {
+    return makeFail(formatGitFailure(['ls-files', '--others', '--exclude-standard'], untrackedRes));
+  }
+
+  const violations = [...scanAddedCommentsInDiff(diffRes.stdout)];
+  for (const rel of untrackedRes.stdout.split('\n').map((s) => s.trim()).filter(Boolean)) {
     const ext = extname(rel).toLowerCase();
     if (!ZERO_COMMENT_CODE_EXTS.has(ext)) continue;
     const abs = join(repoRoot, rel);
@@ -788,10 +859,16 @@ export function collectIncrementalCommentViolations(repoRoot = REPO_ROOT, prefer
       }
     }
   }
-  return { baseRef, skipped: false, skipReason: null, violations };
+  return { baseRef, skipped: false, skipReason: null, error: null, violations };
 }
 
 export function formatCommentAuditStatus(commentAudit) {
+  if (commentAudit.error) {
+    return {
+      status: 'FAIL',
+      detail: commentAudit.error,
+    };
+  }
   if (commentAudit.skipped) {
     return {
       status: 'SKIP',

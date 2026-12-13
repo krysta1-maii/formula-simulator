@@ -1,5 +1,5 @@
 import { execFileSync } from 'node:child_process';
-import { existsSync, mkdtempSync, readdirSync, readFileSync, rmSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join, posix, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -39,6 +39,7 @@ import {
   type WorkspaceSurface,
   type WorkstationSourceMode,
 } from '../src/domain/workstation/source-mode';
+import { WEB_HEAVY_TEST_FILES } from '../vitest.config';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const REPO_ROOT = resolve(HERE, '../../..');
@@ -2255,40 +2256,89 @@ describe('Stage 3 permanent architecture regression locks', () => {
       return errors;
     };
 
+    const extractProductionRustFunctions = (
+      rustSrc: string,
+    ): ReadonlyArray<{ readonly fnName: string; readonly body: string }> => {
+      const testSplit = rustSrc.split(/#\[cfg\(test\)\]\s*mod\s+tests\b/)[0] ?? rustSrc;
+      const fnDeclRe = /((?:#\[[^\]]*\]\s*)*)(?:pub(?:\([^)]*\))?\s+)?(?:async\s+)?fn\s+([A-Za-z_][A-Za-z0-9_]*)\b/g;
+      const matches = [...testSplit.matchAll(fnDeclRe)];
+      const fns: Array<{ readonly fnName: string; readonly body: string }> = [];
+      for (let i = 0; i < matches.length; i += 1) {
+        const cur = matches[i]!;
+        const start = cur.index ?? 0;
+        const end = i + 1 < matches.length ? (matches[i + 1]!.index ?? testSplit.length) : testSplit.length;
+        const attrs = cur[1] ?? '';
+        if (/#\[cfg\(test\)\]/.test(attrs)) continue;
+        const fnName = cur[2] ?? '';
+        const slice = testSplit.slice(start, end);
+        const braceIdx = slice.indexOf('{');
+        if (braceIdx < 0) continue;
+        fns.push({ fnName, body: slice.slice(braceIdx + 1) });
+      }
+      return fns;
+    };
+
     const auditDesktopHostCancellationWiring = (hostFiles: ReadonlyMap<string, string>): string[] => {
       const errors: string[] = [];
+      const acquiresGuardRe =
+        /\bbegin_(?:compare|epoch|episode|feasibility|revision|sweep|task)(?:_for_session|_guarded|_owned)?\s*\(/;
+      const noneCancelTokenRe =
+        /\bevaluate_plant_feasibility_(?:parallel|cancellable)(?:_with_hook)?\s*\([^;]*,\s*None\s*,?\s*\)/;
       for (const [relFile, rustSrc] of hostFiles.entries()) {
         if (!rustSrc.includes('HostTaskRegistry')) continue;
-        const testSplit = rustSrc.split(/#\[cfg\(test\)\]\s*mod\s+tests\b/)[0] ?? rustSrc;
+        const productionFns = extractProductionRustFunctions(rustSrc);
+        const productionBodies = productionFns.map((f) => f.body).join('\n');
         const hasTokenForwarding =
-          /solve_episode_bundle_parallel_cancellable(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(testSplit)
-          || /run_preset_comparison_parallel_cancellable(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(testSplit)
-          || /evaluate_plant_feasibility_(?:parallel|cancellable)(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(testSplit)
-          || /run_native_with_sink\s*\([^;]*&cancel_token/.test(testSplit);
+          /solve_episode_bundle_parallel_cancellable(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(productionBodies)
+          || /run_preset_comparison_parallel_cancellable(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(productionBodies)
+          || /evaluate_plant_feasibility_(?:parallel|cancellable)(?:_with_hook)?\s*\([^;]*\.token\(\)/.test(productionBodies)
+          || /run_native_with_sink\s*\([^;]*&cancel_token/.test(productionBodies);
         if (!hasTokenForwarding) {
           errors.push(
             `${relFile}: uses HostTaskRegistry without passing task_guard.token() / cancel_token into a *_cancellable physics solver entrypoint`,
           );
         }
-        const fnBlocks = testSplit.split(/\b(?:pub\s+)?(?:async\s+)?fn\s+/);
-        for (const block of fnBlocks) {
-          const acquiresGuard = /\bbegin_(?:compare|episode|feasibility|sweep|task)(?:_for_session)?\s*\(/.test(block);
-          if (!acquiresGuard) continue;
-          if (/\brun_preset_comparison_parallel\s*\(/.test(block)) {
+        let guardedFnCount = 0;
+        for (const { fnName, body } of productionFns) {
+          const isGuarded = !fnName.startsWith('begin_') && acquiresGuardRe.test(body);
+          if (isGuarded) {
+            guardedFnCount += 1;
+          }
+          if (/\brun_preset_comparison_parallel\s*\(/.test(body)) {
             errors.push(
-              `${relFile}: calls uncancellable run_preset_comparison_parallel(...) inside a guarded host task; use run_preset_comparison_parallel_cancellable_with_hook(..., task_guard.token(), ...)`,
+              `${relFile} (${fnName}): calls uncancellable run_preset_comparison_parallel(...); use run_preset_comparison_parallel_cancellable_with_hook(..., task_guard.token(), ...)`,
             );
           }
-          if (/\bsolve_episode_bundle(?:_parallel)?\s*\(/.test(block)) {
+          if (/\bsolve_episode_bundle(?:_parallel)?\s*\(/.test(body)) {
             errors.push(
-              `${relFile}: calls uncancellable solve_episode_bundle(...) inside a guarded host task; use solve_episode_bundle_parallel_cancellable(..., task_guard.token())`,
+              `${relFile} (${fnName}): calls uncancellable solve_episode_bundle(...); use solve_episode_bundle_parallel_cancellable(..., task_guard.token())`,
             );
           }
-          if (/\bevaluate_feasibility_and_slices\s*\(/.test(block) || /\bevaluate_plant_feasibility\s*\(/.test(block)) {
+          if (/\bevaluate_feasibility_and_slices\s*\(/.test(body) || /\bevaluate_plant_feasibility\s*\(/.test(body)) {
             errors.push(
-              `${relFile}: calls uncancellable feasibility entrypoint inside a guarded host task; pass task_guard.token() into evaluate_plant_feasibility_parallel / evaluate_plant_feasibility_cancellable`,
+              `${relFile} (${fnName}): calls uncancellable feasibility entrypoint; pass task_guard.token() into evaluate_plant_feasibility_parallel / evaluate_plant_feasibility_cancellable`,
             );
           }
+          if (noneCancelTokenRe.test(body)) {
+            errors.push(
+              `${relFile} (${fnName}): passes None cancellation token into cancellable feasibility solver; pass Some(task_guard.token())`,
+            );
+          }
+          if (/\brun_sequential\s*\(/.test(body)) {
+            errors.push(
+              `${relFile} (${fnName}): calls uncancellable run_sequential(...) inside host task; use run_native_with_sink(..., &cancel_token, ...)`,
+            );
+          }
+          if (isGuarded && /\bCancellationToken::new\s*\(/.test(body)) {
+            errors.push(
+              `${relFile} (${fnName}): constructs detached CancellationToken::new() inside a guarded host task; forward task_guard.cancel_token()`,
+            );
+          }
+        }
+        if (guardedFnCount < 1) {
+          errors.push(
+            `${relFile}: uses HostTaskRegistry but matched 0 guarded production functions (check acquiresGuard pattern and host guard wiring)`,
+          );
         }
       }
       return errors;
@@ -2369,20 +2419,112 @@ describe('Stage 3 permanent architecture regression locks', () => {
       ),
     ).toBe(true);
 
-    const regressedFeasibilityHostMap = new Map(hostMap);
-    regressedFeasibilityHostMap.set(
-      'apps/desktop/src-tauri/src/feasibility_host.rs',
-      `pub struct FeasibilityHostState { registry: HostTaskRegistry<u64, ()> }
-       pub fn run_plant_feasibility(req: &str, state: &FeasibilityHostState) {
-         let Some(_task_guard) = state.begin_feasibility(1) else { return; };
-         let _ = evaluate_feasibility_and_slices(req);
-       }`,
+    const realFeasibilityHostRs = hostMap.get('apps/desktop/src-tauri/src/feasibility_host.rs')!;
+    const realEpisodeHostRs = hostMap.get('apps/desktop/src-tauri/src/episode_host.rs')!;
+    const realSweepHostRs = hostMap.get('apps/desktop/src-tauri/src/sweep_host.rs')!;
+
+    const feasibilityNoneTokenRs = realFeasibilityHostRs.replace(
+      'evaluate_plant_feasibility_parallel(request, Some(task_guard.token()))',
+      'evaluate_plant_feasibility_parallel(request, None)',
     );
+    expect(feasibilityNoneTokenRs).not.toBe(realFeasibilityHostRs);
+    const feasibilityNoneTokenMap = new Map(hostMap);
+    feasibilityNoneTokenMap.set('apps/desktop/src-tauri/src/feasibility_host.rs', feasibilityNoneTokenRs);
     expect(
-      auditDesktopHostCancellationWiring(regressedFeasibilityHostMap).some(
+      auditDesktopHostCancellationWiring(feasibilityNoneTokenMap).some(
+        (e) =>
+          e.includes('apps/desktop/src-tauri/src/feasibility_host.rs')
+          && e.includes('passes None cancellation token'),
+      ),
+    ).toBe(true);
+
+    const feasibilityUncancellableRs = realFeasibilityHostRs.replace(
+      'evaluate_plant_feasibility_parallel(request, Some(task_guard.token()))',
+      'Some(evaluate_feasibility_and_slices(request))',
+    );
+    expect(feasibilityUncancellableRs).not.toBe(realFeasibilityHostRs);
+    const feasibilityUncancellableMap = new Map(hostMap);
+    feasibilityUncancellableMap.set('apps/desktop/src-tauri/src/feasibility_host.rs', feasibilityUncancellableRs);
+    expect(
+      auditDesktopHostCancellationWiring(feasibilityUncancellableMap).some(
         (e) =>
           e.includes('apps/desktop/src-tauri/src/feasibility_host.rs')
           && e.includes('evaluate_plant_feasibility_parallel'),
+      ),
+    ).toBe(true);
+
+    const feasibilityNoGuardMatchRs = realFeasibilityHostRs.replace(
+      /\bbegin_(?:revision|task)(?:_for_session|_owned)?\s*\(/g,
+      'begin_unrecognized_guard(',
+    );
+    expect(feasibilityNoGuardMatchRs).not.toBe(realFeasibilityHostRs);
+    const feasibilityNoGuardMatchMap = new Map(hostMap);
+    feasibilityNoGuardMatchMap.set('apps/desktop/src-tauri/src/feasibility_host.rs', feasibilityNoGuardMatchRs);
+    expect(
+      auditDesktopHostCancellationWiring(feasibilityNoGuardMatchMap).some(
+        (e) =>
+          e.includes('apps/desktop/src-tauri/src/feasibility_host.rs')
+          && e.includes('matched 0 guarded production functions'),
+      ),
+    ).toBe(true);
+
+    const episodeUncancellableRs = realEpisodeHostRs.replace(
+      'solve_episode_bundle_parallel_cancellable(&req, task_guard.token())',
+      'Some(solve_episode_bundle_parallel(&req))',
+    );
+    expect(episodeUncancellableRs).not.toBe(realEpisodeHostRs);
+    const episodeUncancellableMap = new Map(hostMap);
+    episodeUncancellableMap.set('apps/desktop/src-tauri/src/episode_host.rs', episodeUncancellableRs);
+    expect(
+      auditDesktopHostCancellationWiring(episodeUncancellableMap).some(
+        (e) =>
+          e.includes('apps/desktop/src-tauri/src/episode_host.rs')
+          && e.includes('solve_episode_bundle_parallel_cancellable'),
+      ),
+    ).toBe(true);
+
+    const episodeUnguardedRawBytesRs = realEpisodeHostRs.replace(
+      '#[cfg(test)]\npub fn solve_episode_bundle_raw_bytes(',
+      'pub fn solve_episode_bundle_raw_bytes(',
+    );
+    expect(episodeUnguardedRawBytesRs).not.toBe(realEpisodeHostRs);
+    const episodeUnguardedMap = new Map(hostMap);
+    episodeUnguardedMap.set('apps/desktop/src-tauri/src/episode_host.rs', episodeUnguardedRawBytesRs);
+    expect(
+      auditDesktopHostCancellationWiring(episodeUnguardedMap).some(
+        (e) =>
+          e.includes('apps/desktop/src-tauri/src/episode_host.rs')
+          && e.includes('solve_episode_bundle_raw_bytes'),
+      ),
+    ).toBe(true);
+
+    const sweepDetachedTokenRs = realSweepHostRs.replace(
+      'let cancel_token = task_guard.cancel_token().clone();',
+      'let cancel_token = CancellationToken::new();',
+    );
+    expect(sweepDetachedTokenRs).not.toBe(realSweepHostRs);
+    const sweepDetachedTokenMap = new Map(hostMap);
+    sweepDetachedTokenMap.set('apps/desktop/src-tauri/src/sweep_host.rs', sweepDetachedTokenRs);
+    expect(
+      auditDesktopHostCancellationWiring(sweepDetachedTokenMap).some(
+        (e) =>
+          e.includes('apps/desktop/src-tauri/src/sweep_host.rs')
+          && e.includes('CancellationToken::new()'),
+      ),
+    ).toBe(true);
+
+    const sweepSequentialRs = realSweepHostRs.replace(
+      'run_native_with_sink(&request, &cancel_token, &sink)',
+      'run_sequential(&request)',
+    );
+    expect(sweepSequentialRs).not.toBe(realSweepHostRs);
+    const sweepSequentialMap = new Map(hostMap);
+    sweepSequentialMap.set('apps/desktop/src-tauri/src/sweep_host.rs', sweepSequentialRs);
+    expect(
+      auditDesktopHostCancellationWiring(sweepSequentialMap).some(
+        (e) =>
+          e.includes('apps/desktop/src-tauri/src/sweep_host.rs')
+          && e.includes('run_sequential('),
       ),
     ).toBe(true);
 
@@ -2437,16 +2579,24 @@ describe('Stage 3 permanent architecture regression locks', () => {
       collectIncrementalCommentViolations: (
         repoRoot?: string,
         preferredBase?: string,
+        options?: {
+          env?: Record<string, string | undefined>;
+          gitBin?: string;
+          gitEnv?: Record<string, string | undefined>;
+          maxBuffer?: number;
+        },
       ) => {
         baseRef: string | null;
         skipped: boolean;
         skipReason: string | null;
+        error: string | null;
         violations: ReadonlyArray<{ file: string; line: number; comment: string }>;
       };
       formatCommentAuditStatus: (audit: {
         baseRef: string | null;
         skipped: boolean;
         skipReason: string | null;
+        error: string | null;
         violations: ReadonlyArray<{ file: string; line: number; comment: string }>;
       }) => { status: 'PASS' | 'FAIL' | 'SKIP'; detail: string };
     };
@@ -2586,20 +2736,126 @@ describe('Stage 3 permanent architecture regression locks', () => {
       ),
     ).toBe(true);
 
-    const noGitDir = mkdtempSync(join(tmpdir(), 'fs01-docs-nogit-'));
+    const gitAuditRoot = mkdtempSync(join(tmpdir(), 'fs01-docs-git-audit-'));
     try {
-      const noGitAudit = docsVerifier.collectIncrementalCommentViolations(noGitDir);
+      const noGitDir = join(gitAuditRoot, 'no-git-archive');
+      mkdirSync(noGitDir);
+      const noGitAudit = docsVerifier.collectIncrementalCommentViolations(noGitDir, undefined, { env: {} });
       expect(noGitAudit).toEqual({
         baseRef: null,
         skipped: true,
         skipReason: 'no git base',
+        error: null,
         violations: [],
       });
       const noGitStatus = docsVerifier.formatCommentAuditStatus(noGitAudit);
       expect(noGitStatus.status).toBe('SKIP');
       expect(noGitStatus.detail).toContain('SKIP no git base');
+
+      const ciNoGitAudit = docsVerifier.collectIncrementalCommentViolations(noGitDir, undefined, {
+        env: { GITHUB_ACTIONS: 'true' },
+      });
+      expect(ciNoGitAudit.skipped).toBe(false);
+      expect(ciNoGitAudit.error).toContain('GITHUB_ACTIONS=true');
+      expect(docsVerifier.formatCommentAuditStatus(ciNoGitAudit).status).toBe('FAIL');
+
+      const parentGitDir = join(gitAuditRoot, 'parent-repo');
+      mkdirSync(parentGitDir);
+      execFileSync('git', ['init', '-q'], { cwd: parentGitDir });
+      execFileSync('git', ['config', 'user.email', 'test@example.com'], { cwd: parentGitDir });
+      execFileSync('git', ['config', 'user.name', 'Test'], { cwd: parentGitDir });
+      writeFileSync(join(parentGitDir, 'base.ts'), 'export const a = 1;\n');
+      execFileSync('git', ['add', 'base.ts'], { cwd: parentGitDir });
+      execFileSync('git', ['commit', '-q', '-m', 'base'], { cwd: parentGitDir });
+      const baseCommit = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: parentGitDir, encoding: 'utf8' }).trim();
+      writeFileSync(join(parentGitDir, 'dirty.ts'), `export const b = 2; ${lineCommentPrefix} committed forbidden\n`);
+      execFileSync('git', ['add', 'dirty.ts'], { cwd: parentGitDir });
+      execFileSync('git', ['commit', '-q', '-m', 'dirty'], { cwd: parentGitDir });
+
+      const nestedArchiveDir = join(parentGitDir, 'nested-archive-copy');
+      mkdirSync(nestedArchiveDir);
+      const nestedArchiveLocal = docsVerifier.collectIncrementalCommentViolations(nestedArchiveDir, baseCommit, {
+        env: {},
+      });
+      expect(nestedArchiveLocal).toEqual({
+        baseRef: null,
+        skipped: true,
+        skipReason: 'no git base',
+        error: null,
+        violations: [],
+      });
+      const nestedArchiveCi = docsVerifier.collectIncrementalCommentViolations(nestedArchiveDir, baseCommit, {
+        env: { GITHUB_ACTIONS: 'true' },
+      });
+      expect(nestedArchiveCi.skipped).toBe(false);
+      expect(nestedArchiveCi.error).toContain('GITHUB_ACTIONS=true');
+      expect(docsVerifier.formatCommentAuditStatus(nestedArchiveCi).status).toBe('FAIL');
+
+      const realRepoDirtyAudit = docsVerifier.collectIncrementalCommentViolations(parentGitDir, baseCommit, {
+        env: {},
+      });
+      expect(realRepoDirtyAudit.error).toBeNull();
+      expect(realRepoDirtyAudit.skipped).toBe(false);
+      expect(realRepoDirtyAudit.baseRef).toBe(baseCommit);
+      expect(realRepoDirtyAudit.violations.map((v) => `${v.file}:${v.line}`)).toEqual(['dirty.ts:1']);
+
+      const shallowCloneDir = join(gitAuditRoot, 'shallow-clone');
+      execFileSync('git', ['clone', '-q', '--depth', '1', `file://${parentGitDir}`, shallowCloneDir]);
+      const shallowAudit = docsVerifier.collectIncrementalCommentViolations(shallowCloneDir, baseCommit, { env: {} });
+      expect(shallowAudit.skipped).toBe(false);
+      expect(shallowAudit.baseRef).toBeNull();
+      expect(shallowAudit.error).toContain('shallow clone detected');
+      expect(shallowAudit.error).toContain('refusing to fall back to HEAD');
+      expect(docsVerifier.formatCommentAuditStatus(shallowAudit).status).toBe('FAIL');
+
+      const unbornCleanDir = join(gitAuditRoot, 'unborn-clean');
+      mkdirSync(unbornCleanDir);
+      execFileSync('git', ['init', '-q'], { cwd: unbornCleanDir });
+      const unbornCleanLocal = docsVerifier.collectIncrementalCommentViolations(unbornCleanDir, undefined, { env: {} });
+      expect(unbornCleanLocal).toEqual({
+        baseRef: null,
+        skipped: true,
+        skipReason: 'no git base',
+        error: null,
+        violations: [],
+      });
+      const unbornCleanCi = docsVerifier.collectIncrementalCommentViolations(unbornCleanDir, undefined, {
+        env: { GITHUB_ACTIONS: 'true' },
+      });
+      expect(unbornCleanCi.skipped).toBe(false);
+      expect(unbornCleanCi.error).toContain('0-commit unborn');
+      expect(docsVerifier.formatCommentAuditStatus(unbornCleanCi).status).toBe('FAIL');
+
+      writeFileSync(join(unbornCleanDir, 'new.ts'), `export const c = 3; ${lineCommentPrefix} dirty unborn\n`);
+      const unbornDirtyLocal = docsVerifier.collectIncrementalCommentViolations(unbornCleanDir, undefined, { env: {} });
+      expect(unbornDirtyLocal.skipped).toBe(false);
+      expect(unbornDirtyLocal.error).toContain('unborn 0-commit');
+      expect(docsVerifier.formatCommentAuditStatus(unbornDirtyLocal).status).toBe('FAIL');
+
+      const corruptGitDir = join(gitAuditRoot, 'corrupt-git');
+      mkdirSync(join(corruptGitDir, '.git'), { recursive: true });
+      const corruptAudit = docsVerifier.collectIncrementalCommentViolations(corruptGitDir, undefined, { env: {} });
+      expect(corruptAudit.skipped).toBe(false);
+      expect(corruptAudit.error).toContain('rev-parse --show-toplevel');
+      expect(docsVerifier.formatCommentAuditStatus(corruptAudit).status).toBe('FAIL');
+
+      const spawnErrAudit = docsVerifier.collectIncrementalCommentViolations(parentGitDir, baseCommit, {
+        env: {},
+        gitBin: 'nonexistent-fs01-git-binary',
+      });
+      expect(spawnErrAudit.skipped).toBe(false);
+      expect(spawnErrAudit.error).toContain('rev-parse --show-toplevel');
+      expect(docsVerifier.formatCommentAuditStatus(spawnErrAudit).status).toBe('FAIL');
+
+      const enobufsAudit = docsVerifier.collectIncrementalCommentViolations(parentGitDir, baseCommit, {
+        env: {},
+        maxBuffer: 1,
+      });
+      expect(enobufsAudit.skipped).toBe(false);
+      expect(enobufsAudit.error).toContain('diff -U0');
+      expect(docsVerifier.formatCommentAuditStatus(enobufsAudit).status).toBe('FAIL');
     } finally {
-      rmSync(noGitDir, { recursive: true, force: true });
+      rmSync(gitAuditRoot, { recursive: true, force: true });
     }
 
     expect(
@@ -2709,7 +2965,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
     ).toEqual([{ line: 3, parentLine: 2, kind: 'checked-parent-unchecked-child' }]);
   });
 
-  it('Lock 8: enforces >= 15s Vitest timeouts, blocking warm-reload budget, and exact static_solver roll_drop tolerance', () => {
+  it('Lock 8: enforces >= 15s Vitest timeouts, bidirectional WEB_HEAVY_TEST_FILES AST lock, blocking warm-reload budget, exact static_solver roll_drop tolerance, and GPU/deb fail-closed gates', async () => {
     const auditVitestTimeoutConfigs = (configsByPath: ReadonlyMap<string, string>): string[] => {
       const errors: string[] = [];
       for (const [relPath, text] of configsByPath.entries()) {
@@ -2885,6 +3141,397 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(hollowedGatesErrors.some((e) => e.includes('verify-r4-workbench.mjs: must enable trackLongTasks: true'))).toBe(true);
     expect(hollowedGatesErrors.some((e) => e.includes('verify-r4-oscilloscope.mjs: forbids clearLongTasks()'))).toBe(true);
     expect(hollowedGatesErrors.some((e) => e.includes('verify-r4-sweep.mjs: forbids clearLongTasks()'))).toBe(true);
+
+    const HEAVY_WASM_LOADER_IDENTIFIERS = new Set([
+      'instantiateWasmBindings',
+      'instantiateWasmModule',
+      'compileProductionWasmModule',
+      'getProductionBindings',
+    ]);
+    const HEAVY_WEBASSEMBLY_MEMBERS = new Set([
+      'instantiate',
+      'instantiateStreaming',
+      'compile',
+      'compileStreaming',
+    ]);
+
+    const resolveRelativeTestFile = (
+      fromRel: string,
+      specifier: string,
+      filesByRel: ReadonlyMap<string, string>,
+    ): string | null => {
+      if (!specifier.startsWith('.')) return null;
+      const base = posix.normalize(posix.join(posix.dirname(fromRel), specifier));
+      for (const candidate of [
+        base,
+        `${base}.ts`,
+        `${base}.tsx`,
+        posix.join(base, 'index.ts'),
+        posix.join(base, 'index.tsx'),
+      ]) {
+        if (filesByRel.has(candidate)) return candidate;
+      }
+      return null;
+    };
+
+    const classifyWebHeavyTest = (
+      entryRel: string,
+      filesByRel: ReadonlyMap<string, string>,
+    ): readonly string[] => {
+      const visited = new Set<string>();
+      const queue: string[] = [entryRel];
+      const reasons = new Set<string>();
+      while (queue.length > 0) {
+        const cur = queue.shift()!;
+        if (visited.has(cur)) continue;
+        visited.add(cur);
+        const text = filesByRel.get(cur);
+        if (text === undefined) continue;
+        const sf = ts.createSourceFile(
+          cur,
+          text,
+          ts.ScriptTarget.ESNext,
+          true,
+          cur.endsWith('.tsx') ? ts.ScriptKind.TSX : ts.ScriptKind.TS,
+        );
+        const inspectSpecifier = (spec: string, syntax: string): void => {
+          if (spec === 'vite') reasons.add(`${syntax}:vite`);
+          if (spec === 'node:child_process' || spec === 'child_process') reasons.add(`${syntax}:child_process`);
+          if (spec.includes('fs01-wasm/pkg') || spec.includes('fs01_wasm_bg')) reasons.add(`${syntax}:fs01-wasm`);
+          const resolved = resolveRelativeTestFile(cur, spec, filesByRel);
+          if (resolved && resolved.startsWith('test/')) {
+            queue.push(resolved);
+          }
+        };
+        const visit = (node: ts.Node): void => {
+          if (
+            ts.isImportDeclaration(node)
+            && !node.importClause?.isTypeOnly
+            && ts.isStringLiteralLike(node.moduleSpecifier)
+          ) {
+            inspectSpecifier(node.moduleSpecifier.text, 'import');
+            const named = node.importClause?.namedBindings;
+            if (named && ts.isNamedImports(named)) {
+              for (const el of named.elements) {
+                if (!el.isTypeOnly && HEAVY_WASM_LOADER_IDENTIFIERS.has(el.name.text)) {
+                  reasons.add(`import:${el.name.text}`);
+                }
+              }
+            }
+          } else if (
+            ts.isExportDeclaration(node)
+            && !node.isTypeOnly
+            && node.moduleSpecifier
+            && ts.isStringLiteralLike(node.moduleSpecifier)
+          ) {
+            inspectSpecifier(node.moduleSpecifier.text, 'export-from');
+          } else if (ts.isCallExpression(node)) {
+            if (
+              node.expression.kind === ts.SyntaxKind.ImportKeyword
+              && node.arguments[0]
+              && ts.isStringLiteralLike(node.arguments[0])
+            ) {
+              inspectSpecifier(node.arguments[0].text, 'dynamic-import');
+            }
+            if (ts.isIdentifier(node.expression) && HEAVY_WASM_LOADER_IDENTIFIERS.has(node.expression.text)) {
+              reasons.add(`call:${node.expression.text}`);
+            } else if (ts.isPropertyAccessExpression(node.expression)) {
+              if (HEAVY_WASM_LOADER_IDENTIFIERS.has(node.expression.name.text)) {
+                reasons.add(`call:${node.expression.name.text}`);
+              }
+              if (
+                ts.isIdentifier(node.expression.expression)
+                && node.expression.expression.text === 'WebAssembly'
+                && HEAVY_WEBASSEMBLY_MEMBERS.has(node.expression.name.text)
+              ) {
+                reasons.add(`call:WebAssembly.${node.expression.name.text}`);
+              }
+            }
+          } else if (ts.isNewExpression(node)) {
+            if (
+              ts.isPropertyAccessExpression(node.expression)
+              && ts.isIdentifier(node.expression.expression)
+              && node.expression.expression.text === 'WebAssembly'
+              && node.expression.name.text === 'Module'
+            ) {
+              reasons.add('new:WebAssembly.Module');
+            }
+          } else if (ts.isStringLiteralLike(node) || ts.isNoSubstitutionTemplateLiteral(node)) {
+            if (/fs01_wasm_bg\.(?:wasm|js)/.test(node.text)) {
+              reasons.add('literal:fs01_wasm_bg');
+            }
+          }
+          ts.forEachChild(node, visit);
+        };
+        visit(sf);
+      }
+      return [...reasons].sort();
+    };
+
+    const auditWebHeavyTestFiles = (
+      configuredHeavy: readonly string[],
+      testFilesByRel: ReadonlyMap<string, string>,
+    ): string[] => {
+      const errors: string[] = [];
+      const seen = new Set<string>();
+      const allTestEntries = new Set<string>(
+        [...testFilesByRel.keys()].filter((rel) => /\.test\.tsx?$/.test(rel)).sort(),
+      );
+      for (const item of configuredHeavy) {
+        if (seen.has(item)) {
+          errors.push(`WEB_HEAVY_TEST_FILES: duplicate entry "${item}"`);
+        }
+        seen.add(item);
+        if (!allTestEntries.has(item)) {
+          errors.push(`WEB_HEAVY_TEST_FILES: stale or non-test entry "${item}"`);
+        }
+      }
+      for (const rel of allTestEntries) {
+        const reasons = classifyWebHeavyTest(rel, testFilesByRel);
+        const isHeavy = reasons.length > 0;
+        if (isHeavy && !seen.has(rel)) {
+          errors.push(`WEB_HEAVY_TEST_FILES: heavy test "${rel}" (${reasons.join(', ')}) missing from WEB_HEAVY_TEST_FILES`);
+        } else if (!isHeavy && seen.has(rel)) {
+          errors.push(`WEB_HEAVY_TEST_FILES: light mock-only test "${rel}" should not be listed in WEB_HEAVY_TEST_FILES`);
+        }
+      }
+      return errors;
+    };
+
+    const webRootDir = join(REPO_ROOT, 'apps/web');
+    const webTestFilesMap = new Map<string, string>();
+    for (const absPath of walkTsFiles(join(webRootDir, 'test'))) {
+      const rel = relative(webRootDir, absPath).split(sep).join('/');
+      webTestFilesMap.set(rel, readFileSync(absPath, 'utf8'));
+    }
+    expect(auditWebHeavyTestFiles(WEB_HEAVY_TEST_FILES, webTestFilesMap)).toEqual([]);
+
+    const missingHeavyList = WEB_HEAVY_TEST_FILES.filter((f) => f !== 'test/episode-runtime.test.ts');
+    expect(
+      auditWebHeavyTestFiles(missingHeavyList, webTestFilesMap).some(
+        (e) => e.includes('test/episode-runtime.test.ts') && e.includes('missing from WEB_HEAVY_TEST_FILES'),
+      ),
+    ).toBe(true);
+
+    const syntheticSupportMap = new Map(webTestFilesMap);
+    syntheticSupportMap.set(
+      'test/support/synthetic-wasm-helper.ts',
+      `import { instantiateWasmBindings } from '../../src/runtime/wasm/adapter';
+       export const loadSynthetic = (bytes: Uint8Array) => instantiateWasmBindings(bytes);`,
+    );
+    syntheticSupportMap.set(
+      'test/synthetic-transitive-heavy.test.ts',
+      `import { loadSynthetic } from './support/synthetic-wasm-helper';
+       export const run = loadSynthetic;`,
+    );
+    expect(
+      auditWebHeavyTestFiles(WEB_HEAVY_TEST_FILES, syntheticSupportMap).some(
+        (e) =>
+          e.includes('test/synthetic-transitive-heavy.test.ts')
+          && e.includes('missing from WEB_HEAVY_TEST_FILES'),
+      ),
+    ).toBe(true);
+
+    expect(
+      auditWebHeavyTestFiles([...WEB_HEAVY_TEST_FILES, 'test/domain-rules.test.ts'], webTestFilesMap).some(
+        (e) => e.includes('test/domain-rules.test.ts') && e.includes('light mock-only test'),
+      ),
+    ).toBe(true);
+    expect(
+      auditWebHeavyTestFiles([...WEB_HEAVY_TEST_FILES, 'test/episode-runtime.test.ts'], webTestFilesMap).some(
+        (e) => e.includes('duplicate entry "test/episode-runtime.test.ts"'),
+      ),
+    ).toBe(true);
+    expect(
+      auditWebHeavyTestFiles([...WEB_HEAVY_TEST_FILES, 'test/nonexistent-ghost.test.ts'], webTestFilesMap).some(
+        (e) => e.includes('stale or non-test entry "test/nonexistent-ghost.test.ts"'),
+      ),
+    ).toBe(true);
+
+    const auditGpuAndStrictFlagGates = (
+      r3BrowserTs: string,
+      verifyR3Mjs: string,
+      verifyR5Mjs: string,
+      ciYml: string,
+    ): string[] => {
+      const errors: string[] = [];
+      if (!/if\s*\(\s*!isFallbackAdapter\s*&&\s*timerQuerySupported\s*\)/.test(r3BrowserTs)) {
+        errors.push(
+          'packages/renderer/test/browser/r3-browser.ts: must branch explicitly on !isFallbackAdapter && timerQuerySupported for 1080p hardware GPU gate',
+        );
+      }
+      if (!/gpuSummary1080\s*!==\s*null\s*&&\s*gpuSummary1080\.samples\s*>=\s*30/.test(r3BrowserTs)) {
+        errors.push(
+          'packages/renderer/test/browser/r3-browser.ts: must assert gpuSummary1080 !== null && gpuSummary1080.samples >= 30',
+        );
+      }
+      if (!/--require-hw-gpu/.test(verifyR3Mjs) || !/FS_REQUIRE_HW_GPU/.test(verifyR3Mjs)) {
+        errors.push(
+          'tools/verify-r3-renderer.mjs: must support --require-hw-gpu and FS_REQUIRE_HW_GPU=1 strict gate flags',
+        );
+      }
+      if (!/'r3\/require-hw-gpu'/.test(verifyR3Mjs)) {
+        errors.push('tools/verify-r3-renderer.mjs: missing r3/require-hw-gpu hard gate check');
+      }
+      if (!/--require-official-deb/.test(verifyR5Mjs)) {
+        errors.push('tools/verify-r5-desktop.mjs: must support --require-official-deb strict flag');
+      }
+      if (!/packaging\.source=\$\{debInfo\.source\}/.test(verifyR5Mjs)) {
+        errors.push('tools/verify-r5-desktop.mjs: must print packaging.source=${debInfo.source}');
+      }
+      if (!/node\s+tools\/verify-r5-desktop\.mjs[^\n]*--require-official-deb/.test(ciYml)) {
+        errors.push('.github/workflows/ci.yml: Linux desktop job must pass --require-official-deb to verify-r5-desktop.mjs');
+      }
+      return errors;
+    };
+
+    const currentR3BrowserTs = readRepoText('packages/renderer/test/browser/r3-browser.ts');
+    const currentVerifyR3Mjs = readRepoText('tools/verify-r3-renderer.mjs');
+    const currentVerifyR5Mjs = readRepoText('tools/verify-r5-desktop.mjs');
+    const currentCiYml = readRepoText('.github/workflows/ci.yml');
+    expect(
+      auditGpuAndStrictFlagGates(currentR3BrowserTs, currentVerifyR3Mjs, currentVerifyR5Mjs, currentCiYml),
+    ).toEqual([]);
+
+    const preFixR3BrowserTs = readGitOrFallback(
+      'a3058e7:packages/renderer/test/browser/r3-browser.ts',
+      'if (!isFallbackAdapter && gpuSummary1080 !== null) { assert(gpuSummary1080.p95Ms <= 3.5, "p95"); }',
+    );
+    const preFixCiYml = readGitOrFallback(
+      'a3058e7:.github/workflows/ci.yml',
+      'node tools/verify-r5-desktop.mjs --skip-web-build --skip-rust-tests --deb "${debs[0]}" --runs 10',
+    );
+    const gpuStrictRegression = auditGpuAndStrictFlagGates(
+      preFixR3BrowserTs,
+      'function parseArgs(argv) { return { fallbackOnly: false }; }',
+      'function parseArgs(argv) { return { debPath: null }; }',
+      preFixCiYml,
+    );
+    expect(gpuStrictRegression.some((e) => e.includes('!isFallbackAdapter && timerQuerySupported'))).toBe(true);
+    expect(gpuStrictRegression.some((e) => e.includes('gpuSummary1080.samples >= 30'))).toBe(true);
+    expect(gpuStrictRegression.some((e) => e.includes('--require-hw-gpu'))).toBe(true);
+    expect(gpuStrictRegression.some((e) => e.includes('--require-official-deb'))).toBe(true);
+    expect(gpuStrictRegression.some((e) => e.includes('.github/workflows/ci.yml'))).toBe(true);
+
+    const r3VerifierUrl = new URL('../../../tools/verify-r3-renderer.mjs', import.meta.url).href;
+    const r3Verifier = (await import(r3VerifierUrl)) as {
+      parseArgs: (
+        argv: readonly string[],
+        env?: Record<string, string | undefined>,
+      ) => { screenshotDir: string; fallbackOnly: boolean; requireHwGpu: boolean };
+      evaluateHardwareGpuGate: (input: {
+        requireHwGpu: boolean;
+        fallbackOnly?: boolean;
+        primaryIsSoftwareRaster?: boolean;
+        timingCheck?: {
+          ok?: boolean;
+          detail?: {
+            hardwareGpuGateStatus?: string;
+            balanced1080p?: { gpuFrame?: { samples?: number; p95Ms?: number } | null };
+          };
+        } | null;
+      }) => { ok: boolean; status: string; reason: string | null };
+    };
+    expect(r3Verifier.parseArgs([], {}).requireHwGpu).toBe(false);
+    expect(r3Verifier.parseArgs(['--require-hw-gpu'], {}).requireHwGpu).toBe(true);
+    expect(r3Verifier.parseArgs([], { FS_REQUIRE_HW_GPU: '1' }).requireHwGpu).toBe(true);
+    expect(
+      r3Verifier.evaluateHardwareGpuGate({ requireHwGpu: true, fallbackOnly: true }).ok,
+    ).toBe(false);
+    expect(
+      r3Verifier.evaluateHardwareGpuGate({ requireHwGpu: true, primaryIsSoftwareRaster: true }).ok,
+    ).toBe(false);
+    expect(
+      r3Verifier.evaluateHardwareGpuGate({
+        requireHwGpu: true,
+        primaryIsSoftwareRaster: false,
+        timingCheck: { ok: true, detail: { hardwareGpuGateStatus: 'DEFERRED_NO_HW_GPU', balanced1080p: { gpuFrame: null } } },
+      }).ok,
+    ).toBe(false);
+    expect(
+      r3Verifier.evaluateHardwareGpuGate({
+        requireHwGpu: true,
+        primaryIsSoftwareRaster: false,
+        timingCheck: { ok: true, detail: { hardwareGpuGateStatus: 'PASS', balanced1080p: { gpuFrame: { samples: 12, p95Ms: 1.5 } } } },
+      }).ok,
+    ).toBe(false);
+    expect(
+      r3Verifier.evaluateHardwareGpuGate({
+        requireHwGpu: true,
+        primaryIsSoftwareRaster: false,
+        timingCheck: { ok: true, detail: { hardwareGpuGateStatus: 'PASS', balanced1080p: { gpuFrame: { samples: 30, p95Ms: 2.1 } } } },
+      }).ok,
+    ).toBe(true);
+
+    const r5VerifierUrl = new URL('../../../tools/verify-r5-desktop.mjs', import.meta.url).href;
+    const r5Verifier = (await import(r5VerifierUrl)) as {
+      parseArgs: (
+        argv: readonly string[],
+        env?: Record<string, string | undefined>,
+      ) => { requireOfficialDeb: boolean; debPath: string | null };
+      resolveLinuxDebSelection: (input: {
+        debPath?: string | null;
+        officialDebPath?: string | null;
+        officialDebMtimeMs?: number | null;
+        binaryMtimeMs?: number;
+        requireOfficialDeb?: boolean;
+        fallbackDistDir?: string;
+        officialBundleDir?: string;
+      }) => { mode: string; debPath: string | null; source: string };
+    };
+    expect(r5Verifier.parseArgs([], {}).requireOfficialDeb).toBe(false);
+    expect(r5Verifier.parseArgs(['--require-official-deb'], {}).requireOfficialDeb).toBe(true);
+    expect(r5Verifier.parseArgs([], { FS_REQUIRE_OFFICIAL_DEB: '1' }).requireOfficialDeb).toBe(true);
+    expect(() =>
+      r5Verifier.resolveLinuxDebSelection({
+        debPath: null,
+        officialDebPath: null,
+        officialDebMtimeMs: null,
+        binaryMtimeMs: 10_000,
+        requireOfficialDeb: true,
+      }),
+    ).toThrow(/R5-G02 FAIL.*--require-official-deb/);
+    expect(() =>
+      r5Verifier.resolveLinuxDebSelection({
+        debPath: null,
+        officialDebPath: '/tmp/old.deb',
+        officialDebMtimeMs: 1_000,
+        binaryMtimeMs: 10_000,
+        requireOfficialDeb: true,
+      }),
+    ).toThrow(/R5-G02 FAIL.*stale/);
+    expect(() =>
+      r5Verifier.resolveLinuxDebSelection({
+        debPath: '/repo/apps/desktop/dist/fs01-desktop_0.14.0_amd64.deb',
+        requireOfficialDeb: true,
+        fallbackDistDir: '/repo/apps/desktop/dist',
+      }),
+    ).toThrow(/R5-G02 FAIL.*fallback/);
+    expect(
+      r5Verifier.resolveLinuxDebSelection({
+        debPath: '/repo/apps/desktop/src-tauri/target/release/bundle/deb/fs01_0.14.0_amd64.deb',
+        requireOfficialDeb: true,
+        fallbackDistDir: '/repo/apps/desktop/dist',
+      }).source,
+    ).toBe('cli-deb');
+    expect(
+      r5Verifier.resolveLinuxDebSelection({
+        debPath: null,
+        officialDebPath: '/repo/apps/desktop/src-tauri/target/release/bundle/deb/fs01_0.14.0_amd64.deb',
+        officialDebMtimeMs: 10_000,
+        binaryMtimeMs: 10_000,
+        requireOfficialDeb: true,
+      }).source,
+    ).toBe('tauri-bundle-deb');
+    expect(
+      r5Verifier.resolveLinuxDebSelection({
+        debPath: null,
+        officialDebPath: null,
+        officialDebMtimeMs: null,
+        binaryMtimeMs: 10_000,
+        requireOfficialDeb: false,
+      }).source,
+    ).toBe('fallback-dpkg-deb');
   });
 
   it('Lock 9: enforces single-host dual-core invariants (AST Worker/SharedWorker/?worker/SAB/COOP-COEP/.webmanifest bans, retired paths, single-source slim WASM exports, deb+nsis & KTX2Loader CSP)', () => {

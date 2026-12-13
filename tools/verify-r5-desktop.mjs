@@ -111,13 +111,15 @@ function assertCommandAvailable(cmd, hint) {
   }
 }
 
-function parseArgs(argv) {
-  const envHwGpu = process.env.FS_USE_HW_GPU === '1' || process.env.FS_USE_HW_GPU === 'true';
+export function parseArgs(argv, env = process.env) {
+  const envHwGpu = env.FS_USE_HW_GPU === '1' || env.FS_USE_HW_GPU === 'true';
+  const envRequireOfficialDeb = env.FS_REQUIRE_OFFICIAL_DEB === '1' || env.FS_REQUIRE_OFFICIAL_DEB === 'true';
   const args = {
     runs: 10,
     skipWebBuild: false,
     skipRustTests: false,
     debPath: null,
+    requireOfficialDeb: envRequireOfficialDeb,
     hwGpu: envHwGpu,
     requireHwGpu: false,
     forceSoftwareGpu: false,
@@ -134,6 +136,8 @@ function parseArgs(argv) {
       args.skipRustTests = true;
     } else if (a === '--deb' && argv[i + 1]) {
       args.debPath = resolve(argv[++i]);
+    } else if (a === '--require-official-deb') {
+      args.requireOfficialDeb = true;
     } else if (a === '--hw-gpu') {
       args.hwGpu = true;
       args.forceSoftwareGpu = false;
@@ -152,6 +156,42 @@ function parseArgs(argv) {
     }
   }
   return args;
+}
+
+export function resolveLinuxDebSelection({
+  debPath = null,
+  officialDebPath = null,
+  officialDebMtimeMs = null,
+  binaryMtimeMs = 0,
+  requireOfficialDeb = false,
+  fallbackDistDir = DIST_DIR,
+  officialBundleDir = TAURI_DEB_BUNDLE_DIR,
+}) {
+  if (debPath) {
+    const resolvedDeb = resolve(debPath);
+    const resolvedFallbackDir = resolve(fallbackDistDir);
+    if (
+      requireOfficialDeb
+      && (resolvedDeb === resolvedFallbackDir || resolvedDeb.startsWith(`${resolvedFallbackDir}${sep}`))
+    ) {
+      throw new Error(
+        `R5-G02 FAIL: --require-official-deb rejected fallback .deb under ${resolvedFallbackDir} (${resolvedDeb})`,
+      );
+    }
+    return { mode: 'cli-deb', debPath: resolvedDeb, source: 'cli-deb' };
+  }
+  if (officialDebPath && typeof officialDebMtimeMs === 'number' && officialDebMtimeMs + 2_000 >= binaryMtimeMs) {
+    return { mode: 'tauri-bundle-deb', debPath: resolve(officialDebPath), source: 'tauri-bundle-deb' };
+  }
+  if (requireOfficialDeb) {
+    const reason = officialDebPath
+      ? `official Tauri .deb is stale compared to release binary (${officialDebPath})`
+      : `no official Tauri .deb found under ${officialBundleDir}`;
+    throw new Error(
+      `R5-G02 FAIL: --require-official-deb refused fallback-dpkg-deb packaging (${reason})`,
+    );
+  }
+  return { mode: 'fallback-dpkg-deb', debPath: null, source: 'fallback-dpkg-deb' };
 }
 
 function buildEnv(extra = {}, stripKeys = []) {
@@ -868,6 +908,22 @@ async function main() {
   if (args.debPath && !existsSync(args.debPath)) {
     throw new Error(`--deb artifact not found at ${args.debPath}`);
   }
+  if (args.requireOfficialDeb) {
+    if (args.debPath) {
+      resolveLinuxDebSelection({
+        debPath: args.debPath,
+        requireOfficialDeb: true,
+      });
+    } else if (!findOfficialTauriDeb()) {
+      resolveLinuxDebSelection({
+        debPath: null,
+        officialDebPath: null,
+        officialDebMtimeMs: null,
+        binaryMtimeMs: 0,
+        requireOfficialDeb: true,
+      });
+    }
+  }
   if (useXvfb) {
     assertCommandAvailable('xvfb-run', 'Install xvfb (e.g. `sudo apt-get install xvfb`) or pass --hw-gpu on a live display.');
   } else if (!process.env.DISPLAY && !process.env.WAYLAND_DISPLAY) {
@@ -927,23 +983,30 @@ async function main() {
     throw new Error(`Expected release binary not found at ${binaryPath}`);
   }
 
+  const officialDeb = args.debPath ? null : findOfficialTauriDeb();
+  const officialDebMtimeMs = officialDeb ? statSync(officialDeb).mtimeMs : null;
+  const binMtime = statSync(binaryPath).mtimeMs;
+  const debSelection = resolveLinuxDebSelection({
+    debPath: args.debPath,
+    officialDebPath: officialDeb,
+    officialDebMtimeMs,
+    binaryMtimeMs: binMtime,
+    requireOfficialDeb: args.requireOfficialDeb,
+  });
+
   let debInfo;
-  if (args.debPath) {
-    console.log(`[verify-r5-desktop] Verifying caller-provided production .deb artifact (${args.debPath})...`);
-    debInfo = inspectLinuxDeb(args.debPath, binaryPath, 'cli-deb');
+  if (debSelection.mode === 'cli-deb') {
+    console.log(`[verify-r5-desktop] Verifying caller-provided production .deb artifact (${debSelection.debPath})...`);
+    debInfo = inspectLinuxDeb(debSelection.debPath, binaryPath, 'cli-deb');
+  } else if (debSelection.mode === 'tauri-bundle-deb') {
+    console.log(`[verify-r5-desktop] Reusing official Tauri .deb artifact (${debSelection.debPath})...`);
+    debInfo = inspectLinuxDeb(debSelection.debPath, binaryPath, 'tauri-bundle-deb');
   } else {
-    const officialDeb = findOfficialTauriDeb();
-    const binMtime = statSync(binaryPath).mtimeMs;
-    if (officialDeb && statSync(officialDeb).mtimeMs + 2_000 >= binMtime) {
-      console.log(`[verify-r5-desktop] Reusing official Tauri .deb artifact (${officialDeb})...`);
-      debInfo = inspectLinuxDeb(officialDeb, binaryPath, 'tauri-bundle-deb');
-    } else {
-      console.log('[verify-r5-desktop] Official Tauri .deb not found or stale; falling back to local dpkg-deb packaging...');
-      debInfo = packageFallbackLinuxDeb(binaryPath, staticConfig.version);
-    }
+    console.log('[verify-r5-desktop] Official Tauri .deb not found or stale; falling back to local dpkg-deb packaging...');
+    debInfo = packageFallbackLinuxDeb(binaryPath, staticConfig.version);
   }
   console.log(
-    `[verify-r5-desktop] Production .deb verified [${debInfo.source}]: ${debInfo.debPath} (${debInfo.debBytes} B = ${debInfo.debMegabytes} MB <= ${(DEB_SIZE_LIMIT_BYTES / 1_000_000).toFixed(3)} MB, binary=${debInfo.binaryBytes} B, stripped=${debInfo.strippedVerified}, smokeBackdoorStripped=${debInfo.smokeBackdoorStripped})`,
+    `[verify-r5-desktop] Production .deb verified [packaging.source=${debInfo.source}]: ${debInfo.debPath} (${debInfo.debBytes} B = ${debInfo.debMegabytes} MB <= ${(DEB_SIZE_LIMIT_BYTES / 1_000_000).toFixed(3)} MB, binary=${debInfo.binaryBytes} B, stripped=${debInfo.strippedVerified}, smokeBackdoorStripped=${debInfo.smokeBackdoorStripped})`,
   );
 
   const smokeRoot = mkdtempSync(join(tmpdir(), 'fs01-desktop-smoke-build-'));
@@ -1043,6 +1106,7 @@ async function main() {
       forceSoftwareGl,
       hwGpuRequested: args.hwGpu,
       requireHwGpu: args.requireHwGpu,
+      requireOfficialDeb: args.requireOfficialDeb,
     },
     staticConfig,
     packaging: debInfo,
@@ -1066,7 +1130,7 @@ async function main() {
 
   await writeJsonReport(args.reportPath, finalReport);
   console.log(
-    `[verify-r5-desktop] ALL R5-1 DESKTOP GATES PASSED (${ttiGateStatus})! Report written to ${args.reportPath}`,
+    `[verify-r5-desktop] ALL R5-1 DESKTOP GATES PASSED (${ttiGateStatus}, packaging.source=${debInfo.source})! Report written to ${args.reportPath}`,
   );
 }
 

@@ -4,7 +4,7 @@ import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
 import { build } from 'vite';
 import { launchCdpSession } from './lib/cdp.mjs';
@@ -57,20 +57,72 @@ function resolveBasisDir() {
   return dir;
 }
 
-const BASIS_DIR = resolveBasisDir();
-
-function parseArgs(argv) {
+export function parseArgs(argv, env = process.env) {
   let screenshotDir = DEFAULT_SCREENSHOT_DIR;
   let fallbackOnly = false;
+  let requireHwGpu = env.FS_REQUIRE_HW_GPU === '1' || env.FS_REQUIRE_HW_GPU === 'true';
   for (let i = 0; i < argv.length; i += 1) {
     if (argv[i] === '--screenshot-dir' && argv[i + 1]) {
       screenshotDir = resolve(argv[i + 1]);
       i += 1;
     } else if (argv[i] === '--fallback-only') {
       fallbackOnly = true;
+    } else if (argv[i] === '--require-hw-gpu') {
+      requireHwGpu = true;
     }
   }
-  return { screenshotDir, fallbackOnly };
+  return { screenshotDir, fallbackOnly, requireHwGpu };
+}
+
+export function evaluateHardwareGpuGate({
+  requireHwGpu,
+  fallbackOnly = false,
+  primaryIsSoftwareRaster = false,
+  timingCheck = null,
+}) {
+  if (!requireHwGpu) {
+    return { ok: true, status: 'NOT_REQUIRED', reason: null };
+  }
+  if (fallbackOnly) {
+    return {
+      ok: false,
+      status: 'FAIL',
+      reason: '--require-hw-gpu / FS_REQUIRE_HW_GPU=1 conflicts with --fallback-only',
+    };
+  }
+  if (primaryIsSoftwareRaster) {
+    return {
+      ok: false,
+      status: 'FAIL',
+      reason: '--require-hw-gpu / FS_REQUIRE_HW_GPU=1 rejected software rasterizer adapter',
+    };
+  }
+  const gateStatus = timingCheck?.detail?.hardwareGpuGateStatus ?? null;
+  const gpuFrame = timingCheck?.detail?.balanced1080p?.gpuFrame ?? null;
+  const samples = typeof gpuFrame?.samples === 'number' ? gpuFrame.samples : 0;
+  const p95Ms = typeof gpuFrame?.p95Ms === 'number' ? gpuFrame.p95Ms : null;
+  if (!timingCheck || timingCheck.ok !== true || gateStatus !== 'PASS') {
+    return {
+      ok: false,
+      status: 'FAIL',
+      reason: `--require-hw-gpu / FS_REQUIRE_HW_GPU=1 requires hardwareGpuGateStatus=PASS (got ${JSON.stringify(gateStatus)})`,
+    };
+  }
+  if (gpuFrame === null || samples < 30) {
+    return {
+      ok: false,
+      status: 'FAIL',
+      reason: `--require-hw-gpu / FS_REQUIRE_HW_GPU=1 requires >= 30 GPU timer-query samples (got ${samples})`,
+    };
+  }
+  if (p95Ms === null || p95Ms > 3.5) {
+    return {
+      ok: false,
+      status: 'FAIL',
+      reason: `--require-hw-gpu / FS_REQUIRE_HW_GPU=1 exceeded 3.5 ms p95 budget (got ${p95Ms} ms)`,
+    };
+  }
+  return { ok: true, status: 'PASS', reason: null };
 }
 
 function paethPredictor(a, b, c) {
@@ -774,12 +826,13 @@ async function readJsHeapAfterDualGc(session) {
 }
 
 async function prepareSite(chromePath) {
+  const basisDir = resolveBasisDir();
   assert(existsSync(chromePath), `Chrome missing at ${chromePath}`);
   assert(existsSync(WASM_PATH), `WASM missing at ${WASM_PATH}`);
   assert(existsSync(WASM_BG_JS_PATH), `WASM JS glue missing at ${WASM_BG_JS_PATH}`);
   assert(existsSync(ASSETS_DIR), `R2 assets missing at ${ASSETS_DIR}`);
   assert(existsSync(FIXTURE_HTML), `Browser test fixture missing at ${FIXTURE_HTML}`);
-  assert(existsSync(BASIS_DIR), `Three.js Basis directory missing at ${BASIS_DIR}`);
+  assert(existsSync(basisDir), `Three.js Basis directory missing at ${basisDir}`);
 
   await rm(TMP_ROOT, { recursive: true, force: true });
   await mkdir(SITE_ROOT, { recursive: true });
@@ -811,7 +864,7 @@ async function prepareSite(chromePath) {
   await copyFile(WASM_PATH, resolve(SITE_ROOT, 'fs01_wasm_bg.wasm'));
   await cp(ASSETS_DIR, resolve(SITE_ROOT, 'assets'), { recursive: true });
   await mkdir(resolve(SITE_ROOT, 'basis'), { recursive: true });
-  await cp(BASIS_DIR, resolve(SITE_ROOT, 'basis'), { recursive: true });
+  await cp(basisDir, resolve(SITE_ROOT, 'basis'), { recursive: true });
 }
 
 async function captureScreenshot(session, filePath) {
@@ -842,11 +895,14 @@ function checkCanvas2dClean(cdp) {
 }
 
 async function main() {
-  const { screenshotDir, fallbackOnly } = parseArgs(process.argv.slice(2));
+  const { screenshotDir, fallbackOnly, requireHwGpu } = parseArgs(process.argv.slice(2));
   const report = {
     ok: false,
     startedAt: new Date().toISOString(),
-    metadata: collectHostMetadata({ root: ROOT, width: 1280, height: 720, dpr: 1 }),
+    metadata: {
+      ...collectHostMetadata({ root: ROOT, width: 1280, height: 720, dpr: 1 }),
+      requireHwGpu,
+    },
     browser: null,
     checks: [],
     telemetry: [],
@@ -918,6 +974,20 @@ async function main() {
     && c.detail.xrayGpu.totalDraws > 0
   );
 
+  if (requireHwGpu && fallbackOnly) {
+    const conflict = evaluateHardwareGpuGate({ requireHwGpu, fallbackOnly });
+    check('r3/require-hw-gpu', false, conflict);
+    report.fatal = errorInfo(new Error(conflict.reason));
+    console.error('FATAL', JSON.stringify(report.fatal));
+    report.finishedAt = new Date().toISOString();
+    report.ok = false;
+    await writeJsonReport(REPORT_PATH, report, { trailingNewline: true });
+    console.log(`REPORT ${REPORT_PATH}`);
+    console.log('RESULT FAIL');
+    process.exitCode = 1;
+    return;
+  }
+
   const chromePath = browserGate('verify-r3-renderer');
   let http = null;
   let chrome = null;
@@ -931,10 +1001,11 @@ async function main() {
       cliVersion,
     };
 
+    const primaryGpuFlags = getGpuFlags(requireHwGpu ? 'webgpu-hw' : 'webgpu-auto');
     if (!fallbackOnly) {
       chrome = await launchChromeSession({
         chromePath,
-        flags: getGpuFlags('webgpu-auto'),
+        flags: primaryGpuFlags,
         width: 1280,
         height: 720,
       });
@@ -962,7 +1033,8 @@ async function main() {
       for (const c of primaryChecks) {
         const ms = typeof c.ms === 'number' ? c.ms : null;
         if (
-          primaryIsSoftwareRaster
+          !requireHwGpu
+          && primaryIsSoftwareRaster
           && !c.ok
           && c.name === 'r3-3/quality-presets-and-timing'
           && isSoftwareRasterTimingOnlyError(c.detail)
@@ -993,6 +1065,22 @@ async function main() {
             }, ms);
           }
         }
+      }
+
+      if (requireHwGpu) {
+        const timingCheck = primaryChecks.find((c) => c.name === 'r3-3/quality-presets-and-timing') ?? null;
+        const hwGate = evaluateHardwareGpuGate({
+          requireHwGpu,
+          fallbackOnly,
+          primaryIsSoftwareRaster,
+          timingCheck,
+        });
+        check('r3/require-hw-gpu', hwGate.ok, {
+          ...hwGate,
+          softwareRaster: primaryIsSoftwareRaster,
+          hardwareGpuGateStatus: timingCheck?.detail?.hardwareGpuGateStatus ?? null,
+          gpuFrame: timingCheck?.detail?.balanced1080p?.gpuFrame ?? null,
+        });
       }
 
       const shotSpecs = [
@@ -1054,7 +1142,7 @@ async function main() {
       report.metadata.lifecycleSessionJsFlags = LIFECYCLE_SESSION_JS_FLAGS;
       chrome = await launchChromeSession({
         chromePath,
-        flags: getGpuFlags('webgpu-auto'),
+        flags: primaryGpuFlags,
         extraFlags: [`--js-flags=${LIFECYCLE_SESSION_JS_FLAGS}`],
         width: 1280,
         height: 720,
@@ -1251,4 +1339,7 @@ async function main() {
   }
 }
 
-main();
+const isMain = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+if (isMain) {
+  main();
+}

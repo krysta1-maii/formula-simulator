@@ -1124,9 +1124,24 @@ async function runAll() {
     assert(tris1080 > 0, '1080p balanced rendered 0 triangles');
     assert(gpuSnap1080 !== null && gpuSnap1080.webgpu.totalDraws > 0, '1080p balanced recorded 0 GPU draws');
 
+    const timerQuerySupported = engine.getPostProcessing()?.getTimingStats()?.timerQuerySupported ?? false;
     const gpuSummary1080 = gpu1080.length > 0 ? summarizeTiming(gpu1080) : null;
     let hardwareGpuGateStatus: 'PASS' | 'DEFERRED_NO_HW_GPU';
-    if (!isFallbackAdapter && gpuSummary1080 !== null) {
+    if (!isFallbackAdapter && timerQuerySupported) {
+      assert(
+        gpuSummary1080 !== null && gpuSummary1080.samples >= 30,
+        `1080p balanced hardware GPU timer-query sample floor violated: expected >= 30 samples, got ${gpuSummary1080?.samples ?? 0}`,
+      );
+      assert(
+        gpuSummary1080.p95Ms <= 3.5,
+        `1080p balanced hardware GPU p95 ${gpuSummary1080.p95Ms} ms > 3.5 ms`,
+      );
+      hardwareGpuGateStatus = 'PASS';
+    } else if (!isFallbackAdapter && gpuSummary1080 !== null) {
+      assert(
+        gpuSummary1080.samples >= 30,
+        `1080p balanced hardware GPU timing sample floor violated: expected >= 30 samples, got ${gpuSummary1080.samples}`,
+      );
       assert(
         gpuSummary1080.p95Ms <= 3.5,
         `1080p balanced hardware GPU p95 ${gpuSummary1080.p95Ms} ms > 3.5 ms`,
@@ -1157,6 +1172,7 @@ async function runAll() {
         triangles: tris1080,
         gpuRenderPassCount: gpuSnap1080.webgpu.renderPassCount,
         gpuTotalDraws: gpuSnap1080.webgpu.totalDraws,
+        timerQuerySupported,
         cpuSubmit: summarizeTiming(cpu1080),
         gpuFrame: gpuSummary1080,
         hardwareGpuGateStatus,
