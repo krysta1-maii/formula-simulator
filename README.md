@@ -5,7 +5,7 @@
 ![FS-01 v0.14.1 桌面工作站总览](docs/assets/01-overview.png)
 
 - **权威架构与施工文档**：
-  - **`v0.14.1` 深度审查整改、闭环控制律加固与双端终验施工计划（`PR-1`–`PR-5` 已交付（待人工签收）；WSL2 硬件 GPU 与 Windows NSIS 物理真机验收标记为外部延期项）**：[`v0.14.1-remediation-plan.md`](docs/plan/v0.14.1-remediation-plan.md) · [`v0.14.0` 逐阶段只读审查与深度定性终报](docs/review/v0.14.0-code-review-2026-12-14.md)
+  - **`v0.14.1` 深度审查整改、闭环控制律加固与双端终验施工计划（`PR-1`–`PR-5` 全部已全量交付 ✓，含远端 GitHub Actions 5/5 全绿 Run `49229310117`、Windows RTX 5070 Ti 硬件 GPU `p95 = 0.534 ms`、本机 `cargo-xwin` NSIS 正式包核验与主理人签收 2026-12-14）**：[`v0.14.1-remediation-plan.md`](docs/plan/v0.14.1-remediation-plan.md) · [`v0.14.0` 逐阶段只读审查与深度定性终报](docs/review/v0.14.0-code-review-2026-12-14.md)
   - **`v0.14.0` 架构理顺、马尔可夫同源配平与试车手闭环施工计划（`PR-1`–`PR-7` 已交付（待人工签收）；WSL2 硬件 GPU 与 Windows NSIS 物理真机安装器验收标记为外部延期项）**：[`v0.14.0-architecture-realignment-plan.md`](docs/plan/v0.14.0-architecture-realignment-plan.md)
   - **`v0.13.1` 修复工程、生产无后门摇树与五包架构防回潮施工计划（`Step 0` + `PR-1`–`PR-4` 全部已交付 ✓，含远端 GitHub Actions 5/5 全绿 Run `48761262325` 与 Windows 物理真机终验签收）**：[`v0.13.1-remediation-plan.md`](docs/plan/v0.13.1-remediation-plan.md)
   - **`v0.13.0` 桌面单宿主双核收敛与精简 10 导出 WASM 施工计划（`PR-1`–`PR-5` 全部已交付 ✓）**：[`tauri-slim-wasm-execution-plan.md`](docs/plan/tauri-slim-wasm-execution-plan.md)
