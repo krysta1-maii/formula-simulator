@@ -1,6 +1,6 @@
 # Windows 首帧呈现调查证据（2026-12-15）
 
-本目录保存 2026-12-15 在 Windows 11 真机（WSL2 互操作）上对 v0.14.1 桌面端启动首帧的原始测量摘要、关键逐帧截图和 CPU 画像。完整分析与结论见 [Windows 首帧加载停滞调查报告](../../v0.14.1-first-frame-presentation-investigation-2026-12-15.md)，状态机设计讨论见 [呈现生命周期状态机初步设计讨论](../../../plan/presentation-lifecycle-design.md)。
+本目录保存 2026-12-15 在 Windows 11 真机（WSL2 互操作）上对 v0.14.1 桌面端启动首帧的原始测量摘要、关键逐帧截图和 CPU 画像。完整分析与结论见 [Windows 首帧加载停滞调查报告](../../v0.14.1-first-frame-presentation-investigation-2026-12-15.md)，状态机架构设计见 [呈现生命周期状态机与零定时器回执架构设计](../../../plan/presentation-lifecycle-design.md)。
 
 ## 运行样本
 

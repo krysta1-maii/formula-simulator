@@ -61,8 +61,8 @@
 | 文档 | 状态与范围 |
 | --- | --- |
 | [FS-01 Windows 首帧加载停滞调查报告（2026-12-15）](review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md) | **调查定稿**。三次 Windows 实测、首帧时间线、CPU 画像、跨宿主对照与复现说明；证据归档于 `review/evidence/first-frame-presentation-2026-12-15/`，探针见 `tools/first-frame-probe/`。 |
-| **[FS-01 呈现生命周期状态机与零定时器回执架构设计](plan/presentation-lifecycle-design.md)** | **架构设计定稿**。确立“呈现真值与等待反馈解耦”和“正向状态零时间推导（`Lock 11`）”两条公理，定义六态纯领域 `presentation-machine`、原地画质重配与重建 `epoch` 分流、跨后端两阶段呈现回执（GPU 栅栏 + `rAF -> MessageChannel + visibilitychange`）、WebGPU `compileAsync` 后台管线预热与 Tauri 因果亮窗契约。 |
-| **[FS-01 呈现生命周期状态机、异步管线预热与零定时器过渡施工计划](plan/presentation-lifecycle-execution-plan.md)** | **施工计划定稿（`PR-1`–`PR-4` 待进入施工）**。承接上述架构设计与前置 `Lock 11` 职责分账棘轮，分 4 个 PR 依次落地纯状态机与渲染器 GPU 栅栏/`precompileAsync`、零定时器帧屏障与两阶段回执接线（压降 `Lock 11` 遗留定时器债 `13 -> 4`）、3D 台架不透明遮罩硬化与 Tauri 零定时器因果亮窗及跨宿主真帧序列门禁。 |
+| **[FS-01 呈现生命周期状态机与零定时器回执架构设计](plan/presentation-lifecycle-design.md)** | **架构设计修订定稿**。确立“呈现真值与等待反馈解耦”和“正向状态零时间推导（`Lock 11`）”两条公理，定义带同帧揭幕事务与休眠故障记忆的六态纯领域 `presentation-machine`、全栈 `PostProcessing` 双遍异步预热 + SMAA 贴图预解码、同步热刷两阶段呈现回执（无 `rAF` 依赖跨后端 GPU 栅栏 + `rAF -> MessageChannel + visibilitychange`）与 Tauri 四分支因果亮窗契约。 |
+| **[FS-01 `v0.15.0` 呈现生命周期状态机、后处理异步预热与零定时器过渡施工计划](plan/v0.15.0-execution-plan.md)** | **`v0.15.0` 施工计划修订定稿（`PR-1`–`PR-4` 待进入施工）**。消解对抗审阅检出的 9 项设计/时序缺陷，分 4 个独立可绿 PR 依次落地纯状态机 + 全栈异步预热/同步热刷/无 `rAF` 栅栏 + `Lock 11` 自检硬化、零定时器绘制屏障与两阶段回执/R4 预算校准（压降遗留定时器债 `13 -> 4`）、遮罩移出 underlay 与四层 `z-index` 硬化，以及 Tauri 四分支因果亮窗、像素级首帧门禁与 `v0.15.0` 发版收口。 |
 
 ---
 
