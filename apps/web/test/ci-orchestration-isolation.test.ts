@@ -1,5 +1,5 @@
 import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
-import { tmpdir } from 'node:os';
+import { availableParallelism, tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { describe, expect, it } from 'vitest';
@@ -18,6 +18,7 @@ type R3ConcurrencyOptions = {
   readonly env?: EnvMap;
   readonly requireHwGpu?: boolean;
   readonly fallbackOnly?: boolean;
+  readonly cpuCount?: number;
 };
 
 type R3RendererModule = {
@@ -256,20 +257,23 @@ describe('PR-2 CI orchestration isolation: resolveR4DistDir', () => {
 });
 
 describe('PR-2 CI orchestration isolation: resolveR3SessionConcurrency', () => {
-  it('defaults to concurrency 2 in software rasterization mode and ignores explicit false/zero env values', async () => {
+  it('defaults to concurrency 2 on >= 8-core local hosts and ignores explicit false/zero env values', async () => {
     const { resolveR3SessionConcurrency } = await importToolModule<R3RendererModule>(
       '../../../tools/verify-r3-renderer.mjs',
     );
     expect(typeof resolveR3SessionConcurrency).toBe('function');
 
-    expect(resolveR3SessionConcurrency({ argv: [], env: {} })).toBe(2);
-    expect(resolveR3SessionConcurrency({ argv: ['--require-chrome'], env: {} })).toBe(2);
+    expect(resolveR3SessionConcurrency({ argv: [], env: {}, cpuCount: 8 })).toBe(2);
+    expect(resolveR3SessionConcurrency({ argv: ['--require-chrome'], env: {}, cpuCount: 16 })).toBe(2);
+    expect(resolveR3SessionConcurrency({ argv: ['--require-chrome'], env: {}, cpuCount: 20 })).toBe(2);
+    expect(resolveR3SessionConcurrency({ argv: [], env: {} })).toBe(availableParallelism() >= 8 ? 2 : 1);
     expect(
       resolveR3SessionConcurrency({
         argv: [],
         env: {},
         requireHwGpu: false,
         fallbackOnly: false,
+        cpuCount: 16,
       }),
     ).toBe(2);
     expect(
@@ -279,7 +283,10 @@ describe('PR-2 CI orchestration isolation: resolveR3SessionConcurrency', () => {
           FS_REQUIRE_HW_GPU: '0',
           FS_USE_HW_GPU: '0',
           FS01_R3_SERIAL: '0',
+          CI: '0',
+          GITHUB_ACTIONS: '0',
         },
+        cpuCount: 16,
       }),
     ).toBe(2);
     expect(
@@ -289,7 +296,10 @@ describe('PR-2 CI orchestration isolation: resolveR3SessionConcurrency', () => {
           FS_REQUIRE_HW_GPU: 'false',
           FS_USE_HW_GPU: 'false',
           FS01_R3_SERIAL: 'false',
+          CI: 'false',
+          GITHUB_ACTIONS: 'false',
         },
+        cpuCount: 8,
       }),
     ).toBe(2);
     expect(
@@ -299,7 +309,10 @@ describe('PR-2 CI orchestration isolation: resolveR3SessionConcurrency', () => {
           FS_REQUIRE_HW_GPU: 'FALSE',
           FS_USE_HW_GPU: 'False',
           FS01_R3_SERIAL: '',
+          CI: '',
+          GITHUB_ACTIONS: '',
         },
+        cpuCount: 16,
       }),
     ).toBe(2);
     expect(
@@ -309,12 +322,15 @@ describe('PR-2 CI orchestration isolation: resolveR3SessionConcurrency', () => {
           FS_REQUIRE_HW_GPU: undefined,
           FS_USE_HW_GPU: undefined,
           FS01_R3_SERIAL: undefined,
+          CI: undefined,
+          GITHUB_ACTIONS: undefined,
         },
+        cpuCount: 16,
       }),
     ).toBe(2);
   });
 
-  it('returns concurrency 1 for hardware GPU, serial override, and fallback-only modes', async () => {
+  it('returns concurrency 1 for hardware GPU, serial override, fallback-only, CI, and low-vCPU hosts', async () => {
     const { resolveR3SessionConcurrency } = await importToolModule<R3RendererModule>(
       '../../../tools/verify-r3-renderer.mjs',
     );
@@ -323,26 +339,38 @@ describe('PR-2 CI orchestration isolation: resolveR3SessionConcurrency', () => {
       readonly label: string;
       readonly options: R3ConcurrencyOptions;
     }> = [
-      { label: '--require-hw-gpu flag', options: { argv: ['--require-hw-gpu'], env: {} } },
-      { label: 'requireHwGpu option', options: { argv: [], env: {}, requireHwGpu: true } },
-      { label: 'FS_REQUIRE_HW_GPU=1', options: { argv: [], env: { FS_REQUIRE_HW_GPU: '1' } } },
-      { label: 'FS_REQUIRE_HW_GPU=true', options: { argv: [], env: { FS_REQUIRE_HW_GPU: 'true' } } },
-      { label: 'FS_REQUIRE_HW_GPU=TRUE', options: { argv: [], env: { FS_REQUIRE_HW_GPU: 'TRUE' } } },
-      { label: '--hw-gpu flag', options: { argv: ['--hw-gpu'], env: {} } },
-      { label: 'FS_USE_HW_GPU=1', options: { argv: [], env: { FS_USE_HW_GPU: '1' } } },
-      { label: 'FS_USE_HW_GPU=true', options: { argv: [], env: { FS_USE_HW_GPU: 'true' } } },
-      { label: 'FS_USE_HW_GPU=TRUE', options: { argv: [], env: { FS_USE_HW_GPU: 'TRUE' } } },
-      { label: '--serial-sessions flag', options: { argv: ['--serial-sessions'], env: {} } },
-      { label: 'FS01_R3_SERIAL=1', options: { argv: [], env: { FS01_R3_SERIAL: '1' } } },
-      { label: 'FS01_R3_SERIAL=true', options: { argv: [], env: { FS01_R3_SERIAL: 'true' } } },
-      { label: 'FS01_R3_SERIAL=TRUE', options: { argv: [], env: { FS01_R3_SERIAL: 'TRUE' } } },
-      { label: '--fallback-only flag', options: { argv: ['--fallback-only'], env: {} } },
-      { label: 'fallbackOnly option', options: { argv: [], env: {}, fallbackOnly: true } },
+      { label: '--require-hw-gpu flag', options: { argv: ['--require-hw-gpu'], env: {}, cpuCount: 16 } },
+      { label: 'requireHwGpu option', options: { argv: [], env: {}, requireHwGpu: true, cpuCount: 16 } },
+      { label: 'FS_REQUIRE_HW_GPU=1', options: { argv: [], env: { FS_REQUIRE_HW_GPU: '1' }, cpuCount: 16 } },
+      { label: 'FS_REQUIRE_HW_GPU=true', options: { argv: [], env: { FS_REQUIRE_HW_GPU: 'true' }, cpuCount: 16 } },
+      { label: 'FS_REQUIRE_HW_GPU=TRUE', options: { argv: [], env: { FS_REQUIRE_HW_GPU: 'TRUE' }, cpuCount: 16 } },
+      { label: '--hw-gpu flag', options: { argv: ['--hw-gpu'], env: {}, cpuCount: 16 } },
+      { label: 'FS_USE_HW_GPU=1', options: { argv: [], env: { FS_USE_HW_GPU: '1' }, cpuCount: 16 } },
+      { label: 'FS_USE_HW_GPU=true', options: { argv: [], env: { FS_USE_HW_GPU: 'true' }, cpuCount: 16 } },
+      { label: 'FS_USE_HW_GPU=TRUE', options: { argv: [], env: { FS_USE_HW_GPU: 'TRUE' }, cpuCount: 16 } },
+      { label: '--serial-sessions flag', options: { argv: ['--serial-sessions'], env: {}, cpuCount: 16 } },
+      { label: 'FS01_R3_SERIAL=1', options: { argv: [], env: { FS01_R3_SERIAL: '1' }, cpuCount: 16 } },
+      { label: 'FS01_R3_SERIAL=true', options: { argv: [], env: { FS01_R3_SERIAL: 'true' }, cpuCount: 16 } },
+      { label: 'FS01_R3_SERIAL=TRUE', options: { argv: [], env: { FS01_R3_SERIAL: 'TRUE' }, cpuCount: 16 } },
+      { label: '--fallback-only flag', options: { argv: ['--fallback-only'], env: {}, cpuCount: 16 } },
+      { label: 'fallbackOnly option', options: { argv: [], env: {}, fallbackOnly: true, cpuCount: 16 } },
+      { label: 'CI=true on 16-core host', options: { argv: [], env: { CI: 'true' }, cpuCount: 16 } },
+      { label: 'CI=TRUE on 16-core host', options: { argv: [], env: { CI: 'TRUE' }, cpuCount: 16 } },
+      { label: 'CI=1 on 16-core host', options: { argv: [], env: { CI: '1' }, cpuCount: 16 } },
+      { label: 'GITHUB_ACTIONS=true on 16-core host', options: { argv: [], env: { GITHUB_ACTIONS: 'true' }, cpuCount: 16 } },
+      { label: 'GITHUB_ACTIONS=1 on 16-core host', options: { argv: [], env: { GITHUB_ACTIONS: '1' }, cpuCount: 16 } },
+      { label: 'low-vCPU 4-core host', options: { argv: [], env: {}, cpuCount: 4 } },
+      { label: 'low-vCPU 7-core host', options: { argv: [], env: {}, cpuCount: 7 } },
+      { label: 'low-vCPU 1-core host', options: { argv: [], env: {}, cpuCount: 1 } },
+      { label: 'invalid cpuCount=0 fails closed', options: { argv: [], env: {}, cpuCount: 0 } },
+      { label: 'invalid cpuCount=NaN fails closed', options: { argv: [], env: {}, cpuCount: Number.NaN } },
+      { label: 'CI=true with FS01_R3_SERIAL=0 stays serial', options: { argv: [], env: { CI: 'true', FS01_R3_SERIAL: '0' }, cpuCount: 16 } },
       {
         label: '--serial-sessions overrides false env',
         options: {
           argv: ['--require-chrome', '--serial-sessions'],
           env: { FS_REQUIRE_HW_GPU: '0', FS_USE_HW_GPU: 'false' },
+          cpuCount: 16,
         },
       },
       {
@@ -350,6 +378,7 @@ describe('PR-2 CI orchestration isolation: resolveR3SessionConcurrency', () => {
         options: {
           argv: ['--require-chrome'],
           env: { FS_REQUIRE_HW_GPU: '0', FS01_R3_SERIAL: '1' },
+          cpuCount: 16,
         },
       },
     ];
@@ -357,6 +386,70 @@ describe('PR-2 CI orchestration isolation: resolveR3SessionConcurrency', () => {
     for (const testCase of serialCases) {
       expect(resolveR3SessionConcurrency(testCase.options), testCase.label).toBe(1);
     }
+  });
+
+  it('supports explicit parallel override in CI/low-vCPU while preserving hard serial constraints', async () => {
+    const { resolveR3SessionConcurrency } = await importToolModule<R3RendererModule>(
+      '../../../tools/verify-r3-renderer.mjs',
+    );
+
+    expect(
+      resolveR3SessionConcurrency({
+        argv: ['--parallel-sessions'],
+        env: { CI: 'true', GITHUB_ACTIONS: 'true' },
+        cpuCount: 4,
+      }),
+    ).toBe(2);
+    expect(
+      resolveR3SessionConcurrency({
+        argv: [],
+        env: { CI: 'true', FS01_R3_PARALLEL: '1' },
+        cpuCount: 4,
+      }),
+    ).toBe(2);
+    expect(
+      resolveR3SessionConcurrency({
+        argv: [],
+        env: { FS01_R3_PARALLEL: 'true' },
+        cpuCount: 4,
+      }),
+    ).toBe(2);
+    expect(
+      resolveR3SessionConcurrency({
+        argv: ['--parallel-sessions', '--serial-sessions'],
+        env: {},
+        cpuCount: 16,
+      }),
+    ).toBe(1);
+    expect(
+      resolveR3SessionConcurrency({
+        argv: ['--parallel-sessions'],
+        env: { FS01_R3_SERIAL: '1' },
+        cpuCount: 16,
+      }),
+    ).toBe(1);
+    expect(
+      resolveR3SessionConcurrency({
+        argv: ['--parallel-sessions', '--require-hw-gpu'],
+        env: {},
+        cpuCount: 16,
+      }),
+    ).toBe(1);
+    expect(
+      resolveR3SessionConcurrency({
+        argv: [],
+        env: { FS01_R3_PARALLEL: '1', FS_USE_HW_GPU: 'true' },
+        cpuCount: 16,
+      }),
+    ).toBe(1);
+    expect(
+      resolveR3SessionConcurrency({
+        argv: ['--parallel-sessions'],
+        env: {},
+        fallbackOnly: true,
+        cpuCount: 16,
+      }),
+    ).toBe(1);
   });
 });
 

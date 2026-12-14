@@ -35,7 +35,7 @@ export interface DesktopHostInfo {
 }
 
 export interface DesktopMilestonePayload {
-  readonly milestone: 'fs01-shell-ready' | 'fs01-app-ready';
+  readonly milestone: 'fs01-shell-ready' | 'fs01-app-ready' | `smoke-${string}`;
   readonly webElapsedMs?: number | null;
   readonly transport?: string | null;
   readonly backend?: string | null;
@@ -174,22 +174,45 @@ interface ChannelPacket<T> {
   readonly index: number;
 }
 
+const DEFAULT_CHANNEL_GAP_TIMEOUT_MS = 10_000;
+
+export interface TauriBinaryChannelOptions {
+  readonly onerror?: (error: ProtocolException) => void;
+  readonly gapTimeoutMs?: number;
+}
+
 export class TauriBinaryChannel<T = ArrayBuffer> {
   readonly id: number;
   onmessage: ((message: T) => void) | null = null;
   onend: (() => void) | null = null;
+  onerror: ((error: ProtocolException) => void) | null = null;
 
   private readonly pending = new Map<number, ChannelPacket<T>>();
+  private readonly gapTimeoutMs: number;
   private nextIndex = 0;
   private closed = false;
+  private stallError: ProtocolException | null = null;
+  private gapWatchdogSignal: AbortSignal | null = null;
+  private gapWatchdogHandler: (() => void) | null = null;
+  private gapWatchdogMissingIndex: number | null = null;
 
-  constructor(onmessage?: (message: T) => void, onend?: () => void) {
+  constructor(
+    onmessage?: (message: T) => void,
+    onend?: () => void,
+    options?: TauriBinaryChannelOptions,
+  ) {
     const internals = getTauriInternals();
     if (!internals) {
       throw new ProtocolException('E_UNSUPPORTED', 'Tauri desktop IPC unavailable for Channel');
     }
     if (onmessage) this.onmessage = onmessage;
     if (onend) this.onend = onend;
+    if (options?.onerror) this.onerror = options.onerror;
+    const rawGapTimeout = options?.gapTimeoutMs;
+    this.gapTimeoutMs =
+      typeof rawGapTimeout === 'number' && Number.isFinite(rawGapTimeout) && rawGapTimeout > 0
+        ? rawGapTimeout
+        : DEFAULT_CHANNEL_GAP_TIMEOUT_MS;
 
     this.id = internals.transformCallback((raw: unknown) => {
       if (this.closed) return;
@@ -202,26 +225,101 @@ export class TauriBinaryChannel<T = ArrayBuffer> {
         this.deliver(packet);
       } else if (packet.index > this.nextIndex) {
         this.pending.set(packet.index, packet);
+        this.syncGapWatchdog();
       }
     }, false);
   }
 
-  private deliver(packet: ChannelPacket<T>): void {
-    let current: ChannelPacket<T> | undefined = packet;
-    while (current && !this.closed) {
-      this.nextIndex += 1;
-      if (current.end) {
-        this.close();
-        this.onend?.();
+  get error(): ProtocolException | null {
+    return this.stallError;
+  }
+
+  private clearGapWatchdog(): void {
+    if (this.gapWatchdogSignal && this.gapWatchdogHandler) {
+      this.gapWatchdogSignal.removeEventListener('abort', this.gapWatchdogHandler);
+    }
+    this.gapWatchdogSignal = null;
+    this.gapWatchdogHandler = null;
+    this.gapWatchdogMissingIndex = null;
+  }
+
+  private syncGapWatchdog(): void {
+    if (this.closed || this.pending.size === 0) {
+      this.clearGapWatchdog();
+      return;
+    }
+    if (this.gapWatchdogMissingIndex === this.nextIndex && this.gapWatchdogSignal !== null) {
+      return;
+    }
+    this.clearGapWatchdog();
+    if (typeof AbortSignal === 'undefined' || typeof AbortSignal.timeout !== 'function') {
+      return;
+    }
+    const missingIndex = this.nextIndex;
+    const signal = AbortSignal.timeout(this.gapTimeoutMs);
+    const onAbort = () => {
+      if (this.closed || this.pending.size === 0 || this.nextIndex !== missingIndex) {
         return;
       }
-      if (current.message !== undefined) {
-        this.onmessage?.(current.message);
+      const pendingCount = this.pending.size;
+      let hasQueuedEnd = false;
+      for (const queued of this.pending.values()) {
+        if (queued.end) {
+          hasQueuedEnd = true;
+          break;
+        }
       }
-      current = this.pending.get(this.nextIndex);
-      if (current) {
-        this.pending.delete(this.nextIndex);
+      const err = new ProtocolException(
+        'E_INTERNAL',
+        `Tauri binary channel ${this.id} stalled waiting for packet index ${missingIndex} (${pendingCount} pending, endQueued=${hasQueuedEnd}) after ${this.gapTimeoutMs}ms`,
+        {
+          details: {
+            stalled: true,
+            channelId: this.id,
+            missingIndex,
+            pendingCount,
+            hasQueuedEnd,
+            gapTimeoutMs: this.gapTimeoutMs,
+          },
+        },
+      );
+      this.stallError = err;
+      this.close();
+      if (this.onerror) {
+        this.onerror(err);
+      } else {
+        this.onend?.();
       }
+    };
+    this.gapWatchdogSignal = signal;
+    this.gapWatchdogHandler = onAbort;
+    this.gapWatchdogMissingIndex = missingIndex;
+    signal.addEventListener('abort', onAbort, { once: true });
+  }
+
+  private deliver(packet: ChannelPacket<T>): void {
+    let current: ChannelPacket<T> | undefined = packet;
+    try {
+      while (current && !this.closed) {
+        this.nextIndex += 1;
+        if (current.end) {
+          this.close();
+          this.onend?.();
+          return;
+        }
+        if (current.message !== undefined) {
+          this.onmessage?.(current.message);
+        }
+        if (this.closed) {
+          return;
+        }
+        current = this.pending.get(this.nextIndex);
+        if (current) {
+          this.pending.delete(this.nextIndex);
+        }
+      }
+    } finally {
+      this.syncGapWatchdog();
     }
   }
 
@@ -237,6 +335,7 @@ export class TauriBinaryChannel<T = ArrayBuffer> {
     if (this.closed) return;
     this.closed = true;
     this.pending.clear();
+    this.clearGapWatchdog();
     const internals = getTauriInternals();
     try {
       internals?.unregisterCallback(this.id);
@@ -313,10 +412,13 @@ export function getDesktopHostInfo(): Promise<DesktopHostInfo | null> {
 
 export async function reportDesktopMilestone(
   payload: DesktopMilestonePayload,
+  options?: { readonly timeoutMs?: number },
 ): Promise<DesktopMilestoneRecord | null> {
   if (!isTauriDesktop()) return null;
   try {
-    return await tauriInvoke<DesktopMilestoneRecord>('fs01_report_milestone', { payload });
+    const invokeOptions: TauriInvokeCallOptions | undefined =
+      options?.timeoutMs !== undefined ? { timeoutMs: options.timeoutMs } : undefined;
+    return await tauriInvoke<DesktopMilestoneRecord>('fs01_report_milestone', { payload }, invokeOptions);
   } catch {
     return null;
   }
@@ -325,10 +427,14 @@ export async function reportDesktopMilestone(
 export async function finishDesktopSmoke(report: unknown, exitCode = 0): Promise<void> {
   if (import.meta.env.VITE_FS01_DESKTOP_SMOKE !== '1') return;
   if (!isTauriDesktop()) return;
-  await tauriInvoke('fs01_finish_smoke', {
-    reportJson: JSON.stringify(report),
-    exitCode,
-  });
+  await tauriInvoke(
+    'fs01_finish_smoke',
+    {
+      reportJson: JSON.stringify(report),
+      exitCode,
+    },
+    { timeoutMs: 10_000 },
+  );
 }
 
 let desktopSessionTokenCounter = 0;

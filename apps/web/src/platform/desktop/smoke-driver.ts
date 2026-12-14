@@ -10,6 +10,7 @@ import {
   finishDesktopSmoke,
   getDesktopHostInfo,
   isTauriDesktop,
+  reportDesktopMilestone,
 } from './tauri-ipc';
 import {
   openNativeReplayFile,
@@ -86,11 +87,74 @@ function waitUntil(
   });
 }
 
+function withStepTimeout<T>(
+  promise: Promise<T>,
+  timeoutMs: number,
+  label: string,
+): Promise<T> {
+  if (typeof AbortSignal === 'undefined' || typeof AbortSignal.timeout !== 'function') {
+    return promise;
+  }
+  const signal = AbortSignal.timeout(timeoutMs);
+  return new Promise<T>((resolve, reject) => {
+    let settled = false;
+    const onAbort = () => {
+      if (settled) return;
+      settled = true;
+      reject(new Error(`Timeout waiting for ${label} (${timeoutMs} ms)`));
+    };
+    if (signal.aborted) {
+      onAbort();
+      return;
+    }
+    signal.addEventListener('abort', onAbort, { once: true });
+    promise.then(
+      (value) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        resolve(value);
+      },
+      (err: unknown) => {
+        if (settled) return;
+        settled = true;
+        signal.removeEventListener('abort', onAbort);
+        reject(err);
+      },
+    );
+  });
+}
+
+function summarizeSmokeError(err: unknown): string {
+  const raw = err instanceof Error ? `${err.name}: ${err.message}` : String(err);
+  const singleLine = raw.replace(/\s+/g, ' ').trim();
+  if (singleLine.length === 0) return 'unknown';
+  return singleLine.length > 160 ? `${singleLine.slice(0, 157)}...` : singleLine;
+}
+
+async function reportSmokeStep(step: `smoke-${string}`): Promise<void> {
+  if (import.meta.env.VITE_FS01_DESKTOP_SMOKE !== '1') return;
+  if (!isTauriDesktop()) return;
+  const webElapsedMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+  await reportDesktopMilestone({ milestone: step, webElapsedMs }, { timeoutMs: 2_000 }).catch(() => null);
+}
+
 function joinPath(dir: string, file: string): string {
   return dir.endsWith('/') || dir.endsWith('\\') ? `${dir}${file}` : `${dir}/${file}`;
 }
 
 const SOFTWARE_GPU_RENDERER_RE = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
+const PLACEHOLDER_GPU_ADAPTER_NAMES: ReadonlySet<string> = new Set([
+  'Initializing GPU Adapter',
+  'WebGPU Adapter',
+  'WebGL2 Renderer',
+]);
+
+function hasConcreteGpuAdapterInfo(info: string | null): info is string {
+  if (typeof info !== 'string') return false;
+  const trimmed = info.trim();
+  return trimmed.length > 0 && !PLACEHOLDER_GPU_ADAPTER_NAMES.has(trimmed);
+}
 
 function probeDesktopGpuRenderer(
   milestones: SmokeBootMilestones,
@@ -100,9 +164,19 @@ function probeDesktopGpuRenderer(
   softwareGpu: boolean;
   source: string;
 } {
-  let renderer: string | null = milestones.gpuAdapterInfo ?? null;
+  const milestoneAdapter = typeof milestones.gpuAdapterInfo === 'string'
+    ? milestones.gpuAdapterInfo.trim()
+    : '';
+  let renderer: string | null = milestoneAdapter.length > 0 ? milestoneAdapter : null;
   let vendor: string | null = null;
-  let source = milestones.gpuAdapterInfo ? 'boot-milestones' : 'none';
+  let source = renderer ? 'boot-milestones' : 'none';
+
+  if (hasConcreteGpuAdapterInfo(renderer)) {
+    const softwareGpu = Boolean(
+      milestones.deferredNoHwGpu || SOFTWARE_GPU_RENDERER_RE.test(renderer),
+    );
+    return { renderer, vendor, softwareGpu, source };
+  }
 
   try {
     const canvas = document.createElement('canvas');
@@ -166,12 +240,30 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
     try {
       await waitUntil(() => store.shellReady(), 25_000, 'fs01-shell-ready');
       await waitUntil(() => store.appReady(), 45_000, 'fs01-app-ready');
+      await reportSmokeStep('smoke-after-app-ready');
 
       const milestones = store.getBootMilestones();
       const gpuProbe = probeDesktopGpuRenderer(milestones);
-      const swRegistrations = typeof navigator !== 'undefined' && 'serviceWorker' in navigator
-        ? await navigator.serviceWorker.getRegistrations().then((r) => r.length).catch(() => 0)
-        : 0;
+      await reportSmokeStep('smoke-after-gpu-probe');
+
+      let swRegistrations = 0;
+      let swCheckTimedOut = false;
+      if (typeof navigator !== 'undefined' && 'serviceWorker' in navigator) {
+        try {
+          const regs = await withStepTimeout(
+            navigator.serviceWorker.getRegistrations(),
+            3_000,
+            'serviceWorker.getRegistrations',
+          );
+          swRegistrations = regs.length;
+        } catch (err) {
+          if (err instanceof Error && err.message.startsWith('Timeout waiting for serviceWorker.getRegistrations')) {
+            swCheckTimedOut = true;
+          }
+          swRegistrations = 0;
+        }
+      }
+      await reportSmokeStep('smoke-after-sw-check');
 
       if (hostInfo.smokeMode === 'tti') {
         const report = {
@@ -185,10 +277,12 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           milestones,
           gpuProbe,
           serviceWorkerRegistrations: swRegistrations,
+          swCheckTimedOut,
           bootError: store.bootError(),
           consoleErrors,
           pageErrors,
         };
+        await reportSmokeStep('smoke-finish');
         await finishDesktopSmoke(report, report.ok ? 0 : 1);
         return;
       }
@@ -202,28 +296,46 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
         const offlineChecks = {
           protocol: window.location.protocol,
           serviceWorkerRegistrations: swRegistrations,
+          swCheckTimedOut,
           transport: milestones.transport,
           backend: milestones.backend,
           deferredNoHwGpu: milestones.deferredNoHwGpu,
         };
 
         store.sweep.setGridSize('16x16');
+        await reportSmokeStep('smoke-sweep-start');
         const sweepStartMs = performance.now();
-        const sweepRes = await store.sweep.startSweep();
+        const sweepRes = await withStepTimeout(
+          store.sweep.startSweep(),
+          45_000,
+          'store.sweep.startSweep',
+        );
         const sweepElapsedMs = performance.now() - sweepStartMs;
         if (!sweepRes || sweepRes.status !== 'completed' || sweepRes.completedCount !== 256) {
           throw new Error(`Native sweep failed: status=${sweepRes?.status}, completed=${sweepRes?.completedCount}`);
         }
-        const applied = await store.sweep.applyCell(3, 4);
+        await reportSmokeStep('smoke-sweep-done');
+
+        const applied = await withStepTimeout(
+          store.sweep.applyCell(3, 4),
+          20_000,
+          'store.sweep.applyCell',
+        );
         if (!applied) {
           throw new Error('Native sweep applyCell returned false');
         }
+        await reportSmokeStep('smoke-apply-cell-done');
 
         const parquetPath = joinPath(tempDir, 'smoke-sweep.parquet');
-        const parquetSave = await saveNativeSweepParquet(sweepRes.runId, 'smoke-sweep.parquet', parquetPath);
+        const parquetSave = await withStepTimeout(
+          saveNativeSweepParquet(sweepRes.runId, 'smoke-sweep.parquet', parquetPath),
+          20_000,
+          'saveNativeSweepParquet',
+        );
         if (!parquetSave.saved || parquetSave.byteLength <= 100) {
           throw new Error(`Parquet export failed: ${JSON.stringify(parquetSave)}`);
         }
+        await reportSmokeStep('smoke-parquet-done');
 
         const replayExport = await store.replay.exportReplayFile('fs01replay', 'gzip', false);
         const replayPath = joinPath(tempDir, 'smoke-replay.fs01replay');
@@ -236,6 +348,7 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
         const setupText = store.exportSetupJson(false);
         const setupPath = joinPath(tempDir, 'smoke-setup.json');
         const setupSave = await saveNativeBinaryFile('json', setupText, 'smoke-setup.json', setupPath);
+        await reportSmokeStep('smoke-file-io-done');
 
         const openedReplay = await openNativeReplayFile(replayPath);
         if (openedReplay.cancelled || !openedReplay.data || openedReplay.data.byteLength !== replayExport.byteLength) {
@@ -263,6 +376,7 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
         } catch (err) {
           csvOpenRejectedCode = err instanceof ProtocolException ? err.code : String(err);
         }
+        await reportSmokeStep('smoke-roundtrip-done');
 
         let presetCompareCheck: { ok: boolean; trackCount: number; minSamples: number } = {
           ok: true,
@@ -278,6 +392,7 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
             minSamples,
           };
         }
+        await reportSmokeStep('smoke-compare-done');
 
         let graphicsCheck: { ok: boolean; highPreset: string | null; restoredPreset: string | null } = {
           ok: true,
@@ -293,6 +408,7 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
             restoredPreset: bal.preset,
           };
         }
+        await reportSmokeStep('smoke-graphics-done');
 
         const report = {
           mode: 'e2e',
@@ -314,6 +430,7 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           milestones,
           gpuProbe,
           serviceWorkerRegistrations: swRegistrations,
+          swCheckTimedOut,
           offlineChecks,
           presetCompareCheck,
           graphicsCheck,
@@ -337,9 +454,11 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
           pageErrors,
         };
 
+        await reportSmokeStep('smoke-finish');
         await finishDesktopSmoke(report, report.ok ? 0 : 1);
       }
     } catch (err) {
+      await reportSmokeStep(`smoke-error:${summarizeSmokeError(err)}`);
       const report = {
         mode: hostInfo.smokeMode,
         ok: false,
@@ -351,7 +470,12 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
         consoleWarns,
         pageErrors,
       };
-      await finishDesktopSmoke(report, 1).catch(() => undefined);
+      try {
+        await finishDesktopSmoke(report, 1);
+      } catch (finishErr) {
+        origError('[fs01-smoke] finishDesktopSmoke failed:', finishErr);
+        await reportSmokeStep(`smoke-error:finish-failed:${summarizeSmokeError(finishErr)}`);
+      }
     }
   })();
 }

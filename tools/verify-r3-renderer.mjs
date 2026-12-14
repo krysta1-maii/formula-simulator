@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises';
 import { createRequire } from 'node:module';
+import { availableParallelism } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
@@ -38,6 +39,7 @@ const FIXTURE_DIR = resolve(ROOT, 'packages/renderer/test/browser');
 const FIXTURE_HTML = resolve(FIXTURE_DIR, 'index.html');
 const DEFAULT_SCREENSHOT_DIR = resolve(ROOT, 'target/.tmp-review/r3-screenshots');
 const LIFECYCLE_SESSION_JS_FLAGS = '--max-opt=1';
+const MIN_PARALLEL_SESSION_CPUS = 8;
 
 function resolveBasisDir() {
   let transcoderJs;
@@ -71,6 +73,7 @@ export function parseArgs(argv = [], env = process.env) {
   let fallbackOnly = false;
   let requireHwGpu = isTruthyEnvFlag(safeEnv.FS_REQUIRE_HW_GPU);
   let serialSessions = isTruthyEnvFlag(safeEnv.FS01_R3_SERIAL);
+  let parallelSessions = isTruthyEnvFlag(safeEnv.FS01_R3_PARALLEL);
   for (let i = 0; i < safeArgv.length; i += 1) {
     if (safeArgv[i] === '--screenshot-dir' && safeArgv[i + 1]) {
       screenshotDir = resolve(safeArgv[i + 1]);
@@ -81,9 +84,11 @@ export function parseArgs(argv = [], env = process.env) {
       requireHwGpu = true;
     } else if (safeArgv[i] === '--serial-sessions') {
       serialSessions = true;
+    } else if (safeArgv[i] === '--parallel-sessions') {
+      parallelSessions = true;
     }
   }
-  return { screenshotDir, fallbackOnly, requireHwGpu, serialSessions };
+  return { screenshotDir, fallbackOnly, requireHwGpu, serialSessions, parallelSessions };
 }
 
 export function resolveR3SessionConcurrency({
@@ -91,6 +96,7 @@ export function resolveR3SessionConcurrency({
   env = process.env,
   requireHwGpu = false,
   fallbackOnly = false,
+  cpuCount = availableParallelism(),
 } = {}) {
   const safeArgv = Array.isArray(argv) ? argv : [];
   const safeEnv = env || {};
@@ -104,6 +110,20 @@ export function resolveR3SessionConcurrency({
     || isTruthyEnvFlag(safeEnv.FS01_R3_SERIAL)
     || isTruthyEnvFlag(safeEnv.FS_REQUIRE_HW_GPU)
     || isTruthyEnvFlag(safeEnv.FS_USE_HW_GPU)
+  ) {
+    return 1;
+  }
+  if (
+    safeArgv.includes('--parallel-sessions')
+    || isTruthyEnvFlag(safeEnv.FS01_R3_PARALLEL)
+  ) {
+    return 2;
+  }
+  const effectiveCpu = Number.isFinite(cpuCount) && cpuCount > 0 ? Math.floor(cpuCount) : 1;
+  if (
+    isTruthyEnvFlag(safeEnv.CI)
+    || isTruthyEnvFlag(safeEnv.GITHUB_ACTIONS)
+    || effectiveCpu < MIN_PARALLEL_SESSION_CPUS
   ) {
     return 1;
   }
@@ -1484,6 +1504,7 @@ async function main() {
     metadata: {
       ...collectHostMetadata({ root: ROOT, width: 1280, height: 720, dpr: 1 }),
       requireHwGpu,
+      sessionConcurrency: concurrency,
     },
     browser: null,
     checks: [],
@@ -1518,6 +1539,9 @@ async function main() {
   }
 
   const chromePath = browserGate('verify-r3-renderer');
+  console.log(
+    `[R3] session concurrency=${concurrency} (cpus=${availableParallelism()}, ci=${isTruthyEnvFlag(process.env.CI) || isTruthyEnvFlag(process.env.GITHUB_ACTIONS)})`,
+  );
   const activeCleanups = new Set();
   const inFlightCleanups = new Set();
   const drainActiveCleanups = async () => {

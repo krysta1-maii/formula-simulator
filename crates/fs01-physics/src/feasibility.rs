@@ -3626,10 +3626,16 @@ pub fn evaluate_plant_feasibility_cancellable(
 }
 
 #[cfg(feature = "rayon")]
+fn plant_feasibility_thread_count(available_parallelism: usize) -> usize {
+    (available_parallelism / 2).clamp(1, 4)
+}
+
+#[cfg(feature = "rayon")]
 fn plant_feasibility_pool() -> Option<&'static rayon::ThreadPool> {
     static POOL: std::sync::OnceLock<Option<rayon::ThreadPool>> = std::sync::OnceLock::new();
     POOL.get_or_init(|| {
-        let threads = std::thread::available_parallelism().map_or(4, |n| n.get().clamp(1, 8));
+        let threads = std::thread::available_parallelism()
+            .map_or(2, |n| plant_feasibility_thread_count(n.get()));
         rayon::ThreadPoolBuilder::new()
             .num_threads(threads)
             .thread_name(|idx| format!("fs01-plant-feas-{idx}"))
@@ -4364,6 +4370,25 @@ mod tests {
         {
             assert!(evaluate_plant_feasibility_parallel(&req, Some(&cancelled)).is_none());
         }
+    }
+
+    #[cfg(feature = "rayon")]
+    #[test]
+    fn plant_feasibility_thread_count_caps_background_pool_for_ci_and_local_hosts() {
+        assert_eq!(plant_feasibility_thread_count(0), 1);
+        assert_eq!(plant_feasibility_thread_count(1), 1);
+        assert_eq!(plant_feasibility_thread_count(2), 1);
+        assert_eq!(plant_feasibility_thread_count(3), 1);
+        assert_eq!(plant_feasibility_thread_count(4), 2);
+        assert_eq!(plant_feasibility_thread_count(6), 3);
+        assert_eq!(plant_feasibility_thread_count(8), 4);
+        assert_eq!(plant_feasibility_thread_count(16), 4);
+        assert_eq!(plant_feasibility_thread_count(20), 4);
+
+        let expected = std::thread::available_parallelism()
+            .map_or(2, |n| plant_feasibility_thread_count(n.get()));
+        let pool = plant_feasibility_pool().expect("plant feasibility rayon pool builds");
+        assert_eq!(pool.current_num_threads(), expected);
     }
 
     #[cfg(feature = "rayon")]

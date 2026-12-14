@@ -42,6 +42,7 @@ import {
   isTauriDesktop,
   mapDesktopError,
   openNativeReplayFile,
+  reportDesktopMilestone,
   saveNativeBinaryFile,
   solveEpisodeBundleTauri,
   tauriListen,
@@ -258,6 +259,149 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     expect(received).toEqual([100, 150, 200]);
     expect(ended).toBe(true);
     expect(mock.callbacks.has(ch.id)).toBe(false);
+  });
+
+  it('TauriBinaryChannel surfaces explicit E_INTERNAL stall error and closes when a head-of-line gap never resolves', async () => {
+    const mock = installMockTauriInternals();
+    const received: number[] = [];
+    let ended = false;
+    let resolveErr!: (err: ProtocolException) => void;
+    const errPromise = new Promise<ProtocolException>((resolve) => {
+      resolveErr = resolve;
+    });
+    const onerror = vi.fn((err: ProtocolException) => {
+      resolveErr(err);
+    });
+
+    const ch = new TauriBinaryChannel<number>(
+      (msg) => received.push(msg),
+      () => { ended = true; },
+      { onerror, gapTimeoutMs: 40 },
+    );
+
+    mock.emitCallback(ch.id, { index: 0, message: 100 });
+    mock.emitCallback(ch.id, { index: 2, message: 200 });
+    mock.emitCallback(ch.id, { index: 3, end: true });
+    expect(received).toEqual([100]);
+    expect(ended).toBe(false);
+    expect(mock.callbacks.has(ch.id)).toBe(true);
+
+    const err = await errPromise;
+    expect(onerror).toHaveBeenCalledTimes(1);
+    expect(err).toBeInstanceOf(ProtocolException);
+    expect(err.code).toBe('E_INTERNAL');
+    expect(err.message).toContain('packet index 1');
+    expect(err.details).toMatchObject({
+      stalled: true,
+      channelId: ch.id,
+      missingIndex: 1,
+      pendingCount: 2,
+      hasQueuedEnd: true,
+      gapTimeoutMs: 40,
+    });
+    expect(ch.error).toBe(err);
+    expect(ended).toBe(false);
+    expect(mock.callbacks.has(ch.id)).toBe(false);
+
+    mock.emitCallback(ch.id, { index: 1, message: 150 });
+    expect(received).toEqual([100]);
+  });
+
+  it('TauriBinaryChannel falls back to onend and records stall error when onerror is unset', async () => {
+    const mock = installMockTauriInternals();
+    const received: number[] = [];
+    let resolveEnded!: () => void;
+    const endedPromise = new Promise<void>((resolve) => {
+      resolveEnded = resolve;
+    });
+
+    const ch = new TauriBinaryChannel<number>(
+      (msg) => received.push(msg),
+      () => { resolveEnded(); },
+      { gapTimeoutMs: 40 },
+    );
+
+    mock.emitCallback(ch.id, { index: 1, message: 200 });
+    mock.emitCallback(ch.id, { index: 2, end: true });
+
+    await endedPromise;
+    expect(received).toEqual([]);
+    expect(ch.error).toBeInstanceOf(ProtocolException);
+    expect(ch.error?.code).toBe('E_INTERNAL');
+    expect(ch.error?.details).toMatchObject({
+      stalled: true,
+      channelId: ch.id,
+      missingIndex: 0,
+      pendingCount: 2,
+      hasQueuedEnd: true,
+      gapTimeoutMs: 40,
+    });
+    expect(mock.callbacks.has(ch.id)).toBe(false);
+  });
+
+  it('TauriBinaryChannel disarms and resets its gap watchdog when missing indices arrive before timeout', async () => {
+    const mock = installMockTauriInternals();
+    const received: number[] = [];
+    let ended = false;
+    const errors: ProtocolException[] = [];
+
+    const ch = new TauriBinaryChannel<number>(
+      (msg) => received.push(msg),
+      () => { ended = true; },
+      {
+        onerror: (err) => { errors.push(err); },
+        gapTimeoutMs: 200,
+      },
+    );
+
+    mock.emitCallback(ch.id, { index: 1, message: 10 });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    mock.emitCallback(ch.id, { index: 0, message: 0 });
+    mock.emitCallback(ch.id, { index: 3, message: 30 });
+    await new Promise<void>((resolve) => setTimeout(resolve, 20));
+    mock.emitCallback(ch.id, { index: 2, message: 20 });
+    mock.emitCallback(ch.id, { index: 4, end: true });
+
+    expect(received).toEqual([0, 10, 20, 30]);
+    expect(ended).toBe(true);
+    expect(mock.callbacks.has(ch.id)).toBe(false);
+
+    await new Promise<void>((resolve) => setTimeout(resolve, 230));
+    expect(errors).toEqual([]);
+    expect(ch.error).toBeNull();
+  });
+
+  it('reportDesktopMilestone forwards smoke-* step milestones with optional timeoutMs and swallows rejections', async () => {
+    const mock = installMockTauriInternals();
+    const record = {
+      spawnToShellReadyMs: 120,
+      spawnToAppReadyMs: 240,
+      webShellReadyMs: 100,
+      webAppReadyMs: 210,
+      transport: 'tauri-hybrid',
+      backend: 'webgl2',
+      deferredNoHwGpu: true,
+      gpuAdapterInfo: 'SwiftShader',
+    };
+    mock.invokeSpy.mockResolvedValueOnce(record);
+
+    const res = await reportDesktopMilestone(
+      { milestone: 'smoke-sweep-start', webElapsedMs: 315.5 },
+      { timeoutMs: 2_000 },
+    );
+    expect(res).toEqual(record);
+    expect(mock.invokeSpy).toHaveBeenCalledWith(
+      'fs01_report_milestone',
+      { payload: { milestone: 'smoke-sweep-start', webElapsedMs: 315.5 } },
+      undefined,
+    );
+
+    mock.invokeSpy.mockRejectedValueOnce(new Error('ipc unavailable'));
+    const failed = await reportDesktopMilestone(
+      { milestone: 'smoke-error:test', webElapsedMs: 320 },
+      { timeoutMs: 2_000 },
+    );
+    expect(failed).toBeNull();
   });
 
   it('decodes binary sweep cell batch and v3 final SweepResult preserving orthogonal outcome and NaN bits', () => {

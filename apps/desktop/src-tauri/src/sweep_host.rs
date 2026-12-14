@@ -69,6 +69,40 @@ impl Drop for SweepTaskGuard<'_> {
     }
 }
 
+pub enum OwnedSweepBeginOutcome {
+    Acquired(OwnedSweepTaskGuard),
+    PreCancelled,
+}
+
+pub struct OwnedSweepTaskGuard {
+    state: Arc<SweepHostState>,
+    run_id: String,
+    generation: u64,
+    token: Arc<AtomicBool>,
+    cancel_token: CancellationToken,
+}
+
+impl OwnedSweepTaskGuard {
+    pub fn cancel_token(&self) -> &CancellationToken {
+        &self.cancel_token
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.token.load(Ordering::Acquire) || self.cancel_token.is_cancelled()
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+impl Drop for OwnedSweepTaskGuard {
+    fn drop(&mut self) {
+        self.state
+            .finish_sweep_entry(self.generation, &self.run_id, &self.token);
+    }
+}
+
 #[derive(Default)]
 struct SweepSessionState {
     active_tokens: HashMap<String, CancellationToken>,
@@ -133,15 +167,11 @@ impl SweepHostState {
         );
     }
 
-    pub fn begin_sweep(&self, run_id: &str) -> Result<SweepBeginOutcome<'_>, DesktopError> {
-        self.begin_sweep_for_session(run_id, None)
-    }
-
-    pub fn begin_sweep_for_session(
+    fn acquire_sweep_entry(
         &self,
         run_id: &str,
         session_token: Option<&str>,
-    ) -> Result<SweepBeginOutcome<'_>, DesktopError> {
+    ) -> Result<Option<(u64, Arc<AtomicBool>, CancellationToken)>, DesktopError> {
         match self.registry.acquire_task_with_state(
             run_id.to_owned(),
             session_token,
@@ -151,17 +181,53 @@ impl SweepHostState {
                 generation,
                 token,
                 value: cancel_token,
-            } => Ok(SweepBeginOutcome::Acquired(SweepTaskGuard {
-                state: self,
-                run_id: run_id.to_owned(),
-                generation,
-                token,
-                cancel_token,
-            })),
-            RegisterTaskRawOutcome::Cancelled => Ok(SweepBeginOutcome::PreCancelled),
+            } => Ok(Some((generation, token, cancel_token))),
+            RegisterTaskRawOutcome::Cancelled => Ok(None),
             RegisterTaskRawOutcome::CapacityExceeded => Err(DesktopError::busy(format!(
                 "another native sweep run is already active; cancel it before starting `{run_id}`"
             ))),
+        }
+    }
+
+    pub fn begin_sweep(&self, run_id: &str) -> Result<SweepBeginOutcome<'_>, DesktopError> {
+        self.begin_sweep_for_session(run_id, None)
+    }
+
+    pub fn begin_sweep_for_session(
+        &self,
+        run_id: &str,
+        session_token: Option<&str>,
+    ) -> Result<SweepBeginOutcome<'_>, DesktopError> {
+        match self.acquire_sweep_entry(run_id, session_token)? {
+            Some((generation, token, cancel_token)) => Ok(SweepBeginOutcome::Acquired(
+                SweepTaskGuard {
+                    state: self,
+                    run_id: run_id.to_owned(),
+                    generation,
+                    token,
+                    cancel_token,
+                },
+            )),
+            None => Ok(SweepBeginOutcome::PreCancelled),
+        }
+    }
+
+    pub fn begin_sweep_owned(
+        self: &Arc<Self>,
+        run_id: &str,
+        session_token: Option<&str>,
+    ) -> Result<OwnedSweepBeginOutcome, DesktopError> {
+        match self.acquire_sweep_entry(run_id, session_token)? {
+            Some((generation, token, cancel_token)) => Ok(OwnedSweepBeginOutcome::Acquired(
+                OwnedSweepTaskGuard {
+                    state: Arc::clone(self),
+                    run_id: run_id.to_owned(),
+                    generation,
+                    token,
+                    cancel_token,
+                },
+            )),
+            None => Ok(OwnedSweepBeginOutcome::PreCancelled),
         }
     }
 
@@ -265,13 +331,84 @@ pub fn parse_sweep_request_str(raw_json: &str) -> Result<SweepRequest, DesktopEr
     parse_sweep_request_json(raw_json).map_err(DesktopError::from)
 }
 
+#[cfg(feature = "desktop-smoke")]
+fn log_sweep_acquire_err(run_id: &str, err: &DesktopError) {
+    crate::smoke_log(&format!(
+        "sweep_start acquire err run_id={run_id} code={} msg={}",
+        err.code, err.message
+    ));
+}
+
+#[cfg(not(feature = "desktop-smoke"))]
+#[inline]
+fn log_sweep_acquire_err(_run_id: &str, _err: &DesktopError) {}
+
+#[cfg(feature = "desktop-smoke")]
+fn log_sweep_final_send(
+    run_id: &str,
+    status: &str,
+    byte_len: usize,
+    send_res: &tauri::Result<()>,
+) {
+    match send_res {
+        Ok(()) => crate::smoke_log(&format!(
+            "sweep_start final send ok run_id={run_id} status={status} bytes={byte_len}"
+        )),
+        Err(err) => crate::smoke_log(&format!(
+            "sweep_start final send err run_id={run_id} status={status} err={err}"
+        )),
+    }
+}
+
+#[cfg(not(feature = "desktop-smoke"))]
+#[inline]
+fn log_sweep_final_send(
+    _run_id: &str,
+    _status: &str,
+    _byte_len: usize,
+    _send_res: &tauri::Result<()>,
+) {
+}
+
+#[cfg(feature = "desktop-smoke")]
+fn log_parquet_export_err(run_id: &str, err: &DesktopError) {
+    crate::smoke_log(&format!(
+        "sweep_export_parquet err run_id={run_id} code={} msg={}",
+        err.code, err.message
+    ));
+}
+
+#[cfg(not(feature = "desktop-smoke"))]
+#[inline]
+fn log_parquet_export_err(_run_id: &str, _err: &DesktopError) {}
+
+#[cfg(feature = "desktop-smoke")]
+fn log_parquet_export_outcome(run_id: &str, outcome: &Result<FileSaveResponse, DesktopError>) {
+    match outcome {
+        Ok(response) => crate::smoke_log(&format!(
+            "sweep_export_parquet done run_id={run_id} saved={} bytes={}",
+            response.saved, response.byte_length
+        )),
+        Err(err) => log_parquet_export_err(run_id, err),
+    }
+}
+
+#[cfg(not(feature = "desktop-smoke"))]
+#[inline]
+fn log_parquet_export_outcome(_run_id: &str, _outcome: &Result<FileSaveResponse, DesktopError>) {}
+
 #[tauri::command]
-pub fn fs01_sweep_start(
+pub async fn fs01_sweep_start(
     request_json: String,
     on_event: Channel<InvokeResponseBody>,
     session_token: Option<String>,
     state: State<'_, Arc<SweepHostState>>,
 ) -> Result<SweepStartAck, DesktopError> {
+    #[cfg(feature = "desktop-smoke")]
+    crate::smoke_log(&format!(
+        "sweep_start entry json_bytes={}",
+        request_json.len()
+    ));
     let request = parse_sweep_request_str(&request_json)?;
     let grid = SweepGrid::new(&request)?;
     let total_cells = grid.len();
@@ -286,16 +423,23 @@ pub fn fs01_sweep_start(
         backend: "tauri-hybrid-rayon",
     };
 
-    let (ready_tx, ready_rx) = std::sync::mpsc::sync_channel::<Result<(), DesktopError>>(1);
     let state_clone = Arc::clone(state.inner());
-    tauri::async_runtime::spawn_blocking(move || {
-        let task_guard = match state_clone.begin_sweep_for_session(&run_id, session_token.as_deref()) {
-            Ok(SweepBeginOutcome::Acquired(guard)) => {
-                let _ = ready_tx.send(Ok(()));
-                guard
-            }
-            Ok(SweepBeginOutcome::PreCancelled) => {
-                let _ = ready_tx.send(Ok(()));
+    let task_guard = match state_clone
+        .begin_sweep_owned(&run_id, session_token.as_deref())
+        .inspect_err(|err| log_sweep_acquire_err(&run_id, err))?
+    {
+        OwnedSweepBeginOutcome::Acquired(guard) => {
+            #[cfg(feature = "desktop-smoke")]
+            crate::smoke_log(&format!(
+                "sweep_start session acquired run_id={run_id} total_cells={total_cells} generation={}",
+                guard.generation()
+            ));
+            guard
+        }
+        OwnedSweepBeginOutcome::PreCancelled => {
+            #[cfg(feature = "desktop-smoke")]
+            crate::smoke_log(&format!("sweep_start pre_cancelled run_id={run_id}"));
+            tauri::async_runtime::spawn_blocking(move || {
                 let cancelled = build_empty_sweep_result(
                     run_id,
                     &request,
@@ -304,21 +448,44 @@ pub fn fs01_sweep_start(
                     None,
                 );
                 if let Ok(bytes) = encode_final_result_frame(&cancelled) {
-                    let _ = on_event.send(InvokeResponseBody::Raw(bytes));
+                    let final_byte_len = bytes.len();
+                    let send_res = on_event.send(InvokeResponseBody::Raw(bytes));
+                    log_sweep_final_send(
+                        &cancelled.run_id,
+                        SweepRunStatus::Cancelled.as_str(),
+                        final_byte_len,
+                        &send_res,
+                    );
                 }
-                return;
-            }
-            Err(err) => {
-                let _ = ready_tx.send(Err(err));
-                return;
-            }
-        };
+            });
+            return Ok(ack);
+        }
+    };
 
+    tauri::async_runtime::spawn_blocking(move || {
+        #[cfg(feature = "desktop-smoke")]
+        crate::smoke_log(&format!(
+            "sweep_start worker start run_id={run_id} total_cells={total_cells}"
+        ));
         let cancel_token = task_guard.cancel_token().clone();
         let sink_channel = on_event.clone();
+        let sink_cancel_token = cancel_token.clone();
+        #[cfg(feature = "desktop-smoke")]
+        let sink_run_id = run_id.clone();
         let sink = BatchingBinarySink::new(
             move |frame| {
-                let _ = sink_channel.send(InvokeResponseBody::Raw(frame));
+                if sink_cancel_token.is_cancelled() {
+                    return;
+                }
+                if let Err(err) = sink_channel.send(InvokeResponseBody::Raw(frame)) {
+                    #[cfg(feature = "desktop-smoke")]
+                    crate::smoke_log(&format!(
+                        "sweep_start cell_batch send err run_id={sink_run_id} err={err}"
+                    ));
+                    #[cfg(not(feature = "desktop-smoke"))]
+                    let _ = err;
+                    sink_cancel_token.cancel();
+                }
             },
             total_cells,
             metric_count,
@@ -326,8 +493,9 @@ pub fn fs01_sweep_start(
         let run_res = run_native_with_sink(&request, &cancel_token, &sink);
         let flush_res = sink.flush();
 
-        let final_bytes = match (run_res, flush_res) {
+        let (final_status, final_bytes) = match (run_res, flush_res) {
             (Ok(result), Ok(())) => {
+                let status = result.status.as_str();
                 let final_frame = encode_final_result_frame(&result).ok();
                 if result.status == SweepRunStatus::Completed {
                     state_clone.store_retained_for_generation(
@@ -336,7 +504,7 @@ pub fn fs01_sweep_start(
                         result,
                     );
                 }
-                final_frame
+                (status, final_frame)
             }
             (Ok(_), Err(err)) | (Err(err), _) => {
                 let empty = build_empty_sweep_result(
@@ -346,22 +514,31 @@ pub fn fs01_sweep_start(
                     SweepRunStatus::Failed,
                     Some(err),
                 );
-                encode_final_result_frame(&empty).ok()
+                (
+                    SweepRunStatus::Failed.as_str(),
+                    encode_final_result_frame(&empty).ok(),
+                )
             }
         };
         drop(task_guard);
         if let Some(bytes) = final_bytes {
-            let _ = on_event.send(InvokeResponseBody::Raw(bytes));
+            let final_byte_len = bytes.len();
+            let send_res = on_event.send(InvokeResponseBody::Raw(bytes));
+            if send_res.is_err() {
+                cancel_token.cancel();
+            }
+            log_sweep_final_send(&request.run_id, final_status, final_byte_len, &send_res);
+        } else {
+            cancel_token.cancel();
+            #[cfg(feature = "desktop-smoke")]
+            crate::smoke_log(&format!(
+                "sweep_start final encode err run_id={} status={final_status}",
+                request.run_id
+            ));
         }
     });
 
-    match ready_rx.recv() {
-        Ok(Ok(())) => Ok(ack),
-        Ok(Err(err)) => Err(err),
-        Err(_) => Err(DesktopError::internal(
-            "sweep worker terminated before registering active task",
-        )),
-    }
+    Ok(ack)
 }
 
 #[tauri::command]
@@ -403,29 +580,39 @@ pub async fn fs01_sweep_export_parquet(
     direct_path: Option<String>,
     state: State<'_, Arc<SweepHostState>>,
 ) -> Result<FileSaveResponse, DesktopError> {
-    let result = state.get_completed_retained(&run_id)?;
+    #[cfg(feature = "desktop-smoke")]
+    crate::smoke_log(&format!(
+        "sweep_export_parquet start run_id={run_id} direct_path={}",
+        direct_path.is_some()
+    ));
+    let result = state
+        .get_completed_retained(&run_id)
+        .inspect_err(|err| log_parquet_export_err(&run_id, err))?;
 
     let default_name = suggested_name.unwrap_or_else(|| format!("fs01-sweep-{run_id}.parquet"));
     let app_clone = app.clone();
-    tauri::async_runtime::spawn_blocking(move || -> Result<FileSaveResponse, DesktopError> {
-        let Some(path) =
-            resolve_save_path(&app_clone, SaveFormat::Parquet, &default_name, direct_path)?
-        else {
-            return Ok(FileSaveResponse {
-                saved: false,
-                path: None,
-                byte_length: 0,
-            });
-        };
-        let byte_length = write_sweep_result_to_parquet_path(&result, &path)?;
-        Ok(FileSaveResponse {
-            saved: true,
-            path: Some(path.to_string_lossy().into_owned()),
-            byte_length,
+    let outcome =
+        tauri::async_runtime::spawn_blocking(move || -> Result<FileSaveResponse, DesktopError> {
+            let Some(path) =
+                resolve_save_path(&app_clone, SaveFormat::Parquet, &default_name, direct_path)?
+            else {
+                return Ok(FileSaveResponse {
+                    saved: false,
+                    path: None,
+                    byte_length: 0,
+                });
+            };
+            let byte_length = write_sweep_result_to_parquet_path(&result, &path)?;
+            Ok(FileSaveResponse {
+                saved: true,
+                path: Some(path.to_string_lossy().into_owned()),
+                byte_length,
+            })
         })
-    })
-    .await
-    .map_err(|e| DesktopError::internal(format!("parquet writer task join failed: {e}")))?
+        .await
+        .map_err(|e| DesktopError::internal(format!("parquet writer task join failed: {e}")))?;
+    log_parquet_export_outcome(&run_id, &outcome);
+    outcome
 }
 
 #[cfg(test)]
@@ -1196,5 +1383,91 @@ mod tests {
         assert!(late_worker.join().expect("late worker joins"));
         drop(guard_active);
         assert_eq!(state.active_count(), 0);
+    }
+
+    #[test]
+    fn owned_sweep_guard_enforces_registration_cancellation_shutdown_and_panic_raii() {
+        let state = Arc::new(SweepHostState::default());
+
+        assert!(!state.cancel_for_session("pre-cancelled-owned", Some("sess-owned")));
+        assert!(matches!(
+            state
+                .begin_sweep_owned("pre-cancelled-owned", Some("sess-owned"))
+                .expect("pre-cancel outcome"),
+            OwnedSweepBeginOutcome::PreCancelled
+        ));
+        assert_eq!(state.active_count(), 0);
+
+        for mode in 0..4_u8 {
+            let run_id = format!("owned-run-{mode}");
+            let session = format!("sess-owned-{mode}");
+            let guard = match state
+                .begin_sweep_owned(&run_id, Some(session.as_str()))
+                .expect("owned guard acquires before worker spawn")
+            {
+                OwnedSweepBeginOutcome::Acquired(g) => g,
+                OwnedSweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+            };
+            assert_eq!(state.active_count(), 1);
+            let concurrent_err = match state.begin_sweep_owned("concurrent-blocked", Some(session.as_str())) {
+                Err(err) => err,
+                Ok(_) => panic!("second concurrent owned sweep must be rejected"),
+            };
+            assert_eq!(concurrent_err.code, "E_BUSY");
+
+            let worker_queued = Arc::new(std::sync::Barrier::new(2));
+            let release_worker = Arc::new(std::sync::Barrier::new(2));
+            let q_bg = Arc::clone(&worker_queued);
+            let r_bg = Arc::clone(&release_worker);
+            let handle = std::thread::spawn(move || {
+                q_bg.wait();
+                r_bg.wait();
+                guard.is_cancelled() && guard.cancel_token().is_cancelled()
+            });
+
+            worker_queued.wait();
+            match mode {
+                0 => {
+                    assert!(state.cancel_for_session(&run_id, Some(session.as_str())));
+                }
+                1 => {
+                    assert_eq!(state.cancel_all(), 1);
+                }
+                2 => {
+                    assert_eq!(state.reset_session(), 1);
+                }
+                _ => {
+                    assert_eq!(state.begin_shutdown(), 1);
+                    assert!(state.is_shutting_down());
+                    assert!(matches!(
+                        state
+                            .begin_sweep_owned("after-shutdown", Some("sess-after"))
+                            .expect("shutdown returns PreCancelled"),
+                        OwnedSweepBeginOutcome::PreCancelled
+                    ));
+                }
+            }
+            release_worker.wait();
+            assert!(
+                handle.join().expect("worker joins"),
+                "owned sweep guard mode {mode} must cancel before compute"
+            );
+            assert_eq!(state.active_count(), 0);
+        }
+
+        let panic_state = Arc::new(SweepHostState::default());
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = match panic_state
+                .begin_sweep_owned("panic-owned", Some("sess-panic"))
+                .expect("acquire owned guard")
+            {
+                OwnedSweepBeginOutcome::Acquired(g) => g,
+                OwnedSweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+            };
+            assert_eq!(panic_state.active_count(), 1);
+            panic!("simulated owned sweep worker panic");
+        }));
+        assert!(panic_res.is_err());
+        assert_eq!(panic_state.active_count(), 0);
     }
 }
