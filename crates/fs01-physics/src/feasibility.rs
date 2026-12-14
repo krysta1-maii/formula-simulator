@@ -18,6 +18,7 @@ use crate::{
     },
     static_solver::{
         compute_static, compute_static_with_options, dims_from_derived, StaticReference,
+        BUMP_STOP_KNEE_M, BUMP_STOP_STIFFNESS_N_PER_M,
     },
     suspension::{
         body_normal, corner_jacobian_det, derive_axle_assembly_pose, rocker_reachability_margin_m,
@@ -143,14 +144,7 @@ fn normalize_plant_input(input: &PhysicsInputV1) -> PhysicsInputV1 {
     PhysicsInputV1 {
         vehicle: input.vehicle,
         setup: input.setup,
-        boundary: BoundaryConditionV1 {
-            speed_kph: 0.0,
-            target_lat_g: 0.0,
-            slope_deg: 0.0,
-            bank_deg: 0.0,
-            surface_grip: 1.0,
-            speed_hold: false,
-        },
+        boundary: BoundaryConditionV1::f1_2026_default(),
         excitation: None,
         driver: crate::config::DriverSpecV1::f1_2026_default(),
     }
@@ -1171,8 +1165,8 @@ fn evaluate_flat_static_plant_fast(
                     let remaining = bump_stop_gap[ci] - compression;
                     if remaining < 0.0 {
                         let pen = -remaining;
-                        let bump_ratio = pen / (pen + 0.012);
-                        f += 420000.0 * pen * bump_ratio * (mr_inst / mr0);
+                        let bump_ratio = pen / (pen + BUMP_STOP_KNEE_M);
+                        f += BUMP_STOP_STIFFNESS_N_PER_M * pen * bump_ratio * (mr_inst / mr0);
                     }
                 }
                 raw[slot] = f;
@@ -1348,8 +1342,8 @@ fn evaluate_flat_static_plant_fast(
                     let remaining = bump_stop_gap[i] - compression;
                     if remaining < 0.0 {
                         let pen = -remaining;
-                        let bump_ratio = pen / (pen + 0.012);
-                        bump[i] = 420000.0 * pen * bump_ratio * (mr_inst / mr0);
+                        let bump_ratio = pen / (pen + BUMP_STOP_KNEE_M);
+                        bump[i] = BUMP_STOP_STIFFNESS_N_PER_M * pen * bump_ratio * (mr_inst / mr0);
                     }
                 }
             }
@@ -6312,5 +6306,65 @@ mod tests {
             assert!((fast.min_ride_height_mm - ref_m.min_ride_height_mm).abs() < 1e-5);
             assert!((fast.min_bump_gap_mm - ref_m.min_bump_gap_mm).abs() < 1e-5);
         }
+    }
+
+    #[test]
+    fn plant_feasibility_evaluates_spragging_at_default_surface_grip_not_unity() {
+        let mut candidate: Option<PhysicsInputV1> = None;
+        for step in 1..=30 {
+            let dy = 0.005 * (step as Scalar);
+            let mut probe = PhysicsInputV1::default();
+            probe.setup.tire_compound = crate::config::TireCompound::C5;
+            let Some(pose) = derive_axle_assembly_pose(
+                &probe.vehicle.front_suspension,
+                probe.vehicle.wheel_radius,
+                0.0,
+                0.0,
+            ) else {
+                continue;
+            };
+            let f = &mut probe.vehicle.front_suspension;
+            f.lower_front_inner[1] += dy;
+            f.lower_rear_inner[1] += dy;
+            f.upper_front_inner[1] += dy;
+            f.upper_rear_inner[1] += dy;
+            f.tie_rod_inner[1] += dy;
+            let dist = |a: Vec3, b: [Scalar; 3]| scalar::js_hypot3(a.x - b[0], a.y - b[1], a.z - b[2]);
+            f.lower_front_len = dist(pose.lower_ball_joint_chassis, f.lower_front_inner);
+            f.lower_rear_len = dist(pose.lower_ball_joint_chassis, f.lower_rear_inner);
+            f.upper_front_len = dist(pose.upper_ball_joint_chassis, f.upper_front_inner);
+            f.upper_rear_len = dist(pose.upper_ball_joint_chassis, f.upper_rear_inner);
+            f.tie_rod_len = dist(pose.tie_rod_ball_joint_chassis, f.tie_rod_inner);
+
+            let mut at_unity = probe.clone();
+            at_unity.boundary.surface_grip = 1.0;
+            let (ok_unity, _) = evaluate_feasibility_only(&at_unity);
+
+            let mut at_default = probe.clone();
+            at_default.boundary.surface_grip = DEFAULT_SURFACE_GRIP;
+            let (ok_default, viols_default) = evaluate_feasibility_only(&at_default);
+
+            if ok_unity
+                && !ok_default
+                && viols_default
+                    .iter()
+                    .any(|v| v.id == "vehicle.frontSuspension.friction_spragging")
+            {
+                candidate = Some(at_unity);
+                break;
+            }
+        }
+        let sample = candidate.expect("must find suspension geometry feasible at mu=1.0 but spragging at DEFAULT_SURFACE_GRIP");
+        let (plant_ok, plant_viols) = evaluate_plant_feasibility_only(&sample);
+        assert!(
+            !plant_ok,
+            "evaluate_plant_feasibility_only must use DEFAULT_SURFACE_GRIP (1.75), not 1.0"
+        );
+        assert!(
+            plant_viols
+                .iter()
+                .any(|v| v.id == "vehicle.frontSuspension.friction_spragging"),
+            "expected friction_spragging violation at DEFAULT_SURFACE_GRIP, got {plant_viols:?}"
+        );
     }
 }

@@ -20,6 +20,7 @@ import {
   type SimTimeSec,
 } from '@fs01/protocol';
 import { CARPET_METRIC_CATALOG } from '../../../packages/oscilloscope/src/carpetPlot';
+import { STATIC_SPEED_KPH_EPS, STRAIGHT_LINE_LAT_G_EPS } from '../../../packages/protocol/src/schema';
 import { fpsCapToIntervalMs } from '../../../packages/renderer/src/engine';
 import {
   BOUNDARY_NUMERIC_RANGES,
@@ -1626,6 +1627,65 @@ describe('Stage 3 permanent architecture regression locks', () => {
     const topBarTsx = readRepoText('apps/web/src/ui/components/TopInstrumentBar.tsx');
     expect(topBarTsx).toContain('canExportTrajectory');
     expect(topBarTsx).toContain('canExportPoster');
+
+    const auditUiSuspendedSourceModeConvergence = (uiFiles: ReadonlyMap<string, string>): string[] => {
+      const errors: string[] = [];
+      for (const [relPath, src] of [...uiFiles.entries()].sort((a, b) => a[0].localeCompare(b[0]))) {
+        const sf = getParsedSourceFile(relPath, src);
+        const visit = (node: ts.Node): void => {
+          if (
+            ts.isCallExpression(node)
+            && ts.isPropertyAccessExpression(node.expression)
+            && node.expression.name.text === 'suspended'
+          ) {
+            const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
+            errors.push(
+              `${relPath}:${line + 1}: forbids direct *.suspended() call in UI; derive suspended state strictly from resolveStoreSourceMode(store) === 'live-suspended' or resolveStorePermissions(store)`,
+            );
+          }
+          ts.forEachChild(node, visit);
+        };
+        visit(sf);
+      }
+      for (const requiredFile of [
+        'apps/web/src/ui/components/BottomLeftBench.tsx',
+        'apps/web/src/ui/components/RightOscilloscopeColumn.tsx',
+        'apps/web/src/ui/components/TimelineTransportBar.tsx',
+        'apps/web/src/ui/components/RigStagePane.tsx',
+      ]) {
+        const src = uiFiles.get(requiredFile);
+        if (src !== undefined && !src.includes('resolveStoreSourceMode')) {
+          errors.push(`${requiredFile}: must derive suspended state via resolveStoreSourceMode(store)`);
+        }
+      }
+      return errors;
+    };
+
+    const uiFiles = readWorkspaceSourceMap(['apps/web/src/ui']);
+    expect(uiFiles.size).toBeGreaterThan(5);
+    expect(auditUiSuspendedSourceModeConvergence(uiFiles)).toEqual([]);
+
+    const badUiSnippets = [
+      "const isSuspended = () => sourceMode() === 'live-suspended' || physics.suspended();",
+      'const isSuspended = () => physics.suspended() || osc.suspended() || !permissions().canExportTrajectory;',
+      "const isSuspended = () => sourceMode() === 'live-suspended' || physics.suspended() || playback.suspended();",
+      'const canManageCompare = () => permissions().canManageCompare && !osc.suspended();',
+      'if (physics.suspended()) return;',
+    ];
+    for (const snippet of badUiSnippets) {
+      const sampleMap = new Map<string, string>([['apps/web/src/ui/components/Probe.tsx', snippet]]);
+      expect(
+        auditUiSuspendedSourceModeConvergence(sampleMap).length,
+        `expected Lock 3 AST rule to reject: ${snippet}`,
+      ).toBeGreaterThan(0);
+    }
+    const cleanSnippetMap = new Map<string, string>([
+      [
+        'apps/web/src/ui/components/Probe.tsx',
+        "const isSuspended = () => resolveStoreSourceMode(store) === 'live-suspended';",
+      ],
+    ]);
+    expect(auditUiSuspendedSourceModeConvergence(cleanSnippetMap)).toEqual([]);
   });
 
   it('Lock 4a: proves SimTimeSec and AlignedViewTimeSec are mutually unassignable at compile time', () => {
@@ -1669,12 +1729,19 @@ describe('Stage 3 permanent architecture regression locks', () => {
 
   it('Lock 4b: enforces cross-end TS <-> Rust hard-boundary constant alignment', () => {
     const parseRustConst = (src: string, name: string): number => {
-      const match = src.match(new RegExp(`pub const ${name}:\\s*Scalar\\s*=\\s*([0-9._]+)\\s*;`));
+      const match = src.match(new RegExp(`pub const ${name}:\\s*Scalar\\s*=\\s*([0-9._eE+-]+)\\s*;`));
       expect(match, `missing Rust const ${name}`).not.toBeNull();
       return Number(match![1]!.replace(/_/g, ''));
     };
 
+    const parseTsConst = (src: string, name: string): number => {
+      const match = src.match(new RegExp(`export const ${name}\\s*=\\s*([0-9._eE+-]+)\\s*;`));
+      expect(match, `missing TS const ${name}`).not.toBeNull();
+      return Number(match![1]!.replace(/_/g, ''));
+    };
+
     const rustConfig = readRepoText('crates/fs01-physics/src/config.rs');
+    const tsSchema = readRepoText('packages/protocol/src/schema.ts');
     const aeroClampMatch = rustConfig.match(
       /pub const AERO_BALANCE_PCT_CLAMP:\s*\(Scalar,\s*Scalar\)\s*=\s*\(([0-9.]+),\s*([0-9.]+)\)\s*;/,
     );
@@ -1685,6 +1752,13 @@ describe('Stage 3 permanent architecture regression locks', () => {
     const rustAeroMin = Number(aeroClampMatch![1]);
     const rustAeroMax = Number(aeroClampMatch![2]);
     const rustZeroSpeed = parseRustConst(rustConfig, 'EFFECTIVE_ZERO_SPEED_KPH');
+    const rustStaticSpeedEps = parseRustConst(rustConfig, 'STATIC_SPEED_KPH_EPS');
+    const rustStraightLatGEps = parseRustConst(rustConfig, 'STRAIGHT_LINE_LAT_G_EPS');
+
+    expect(parseTsConst(tsSchema, 'STATIC_SPEED_KPH_EPS')).toBe(rustStaticSpeedEps);
+    expect(parseTsConst(tsSchema, 'STRAIGHT_LINE_LAT_G_EPS')).toBe(rustStraightLatGEps);
+    expect(STATIC_SPEED_KPH_EPS).toBe(rustStaticSpeedEps);
+    expect(STRAIGHT_LINE_LAT_G_EPS).toBe(rustStraightLatGEps);
 
     expect(DEFAULT_BOUNDARY_CONDITION_V1.surfaceGrip).toBe(rustDefaultSurfaceGrip);
     expect(EXCITATION_ENVELOPE_LIMITS.gripScale[0]).toBe(rustMinGrip);
@@ -1907,6 +1981,40 @@ describe('Stage 3 permanent architecture regression locks', () => {
     const dupSweepErrors = auditRustProtocolSingleSource(regressedRustMap);
     expect(dupSweepErrors.some((e) => e.includes('SWEEP_FRAME_CELL_BATCH'))).toBe(true);
     expect(dupSweepErrors.some((e) => e.includes('encode_cell_batch_frame'))).toBe(true);
+
+    const rustStaticSolver = rustMap.get('crates/fs01-physics/src/static_solver.rs') ?? '';
+    expect(parseRustConst(rustStaticSolver, 'BUMP_STOP_KNEE_M')).toBe(0.012);
+    expect(parseRustConst(rustStaticSolver, 'BUMP_STOP_STIFFNESS_N_PER_M')).toBe(420000);
+    for (const relPath of ['crates/fs01-physics/src/feasibility.rs', 'crates/fs01-physics/src/dynamics.rs']) {
+      const prodSrc = (rustMap.get(relPath) ?? '').split(/#\[cfg\(test\)\]\s*mod\s+\w+\b/)[0] ?? '';
+      expect(prodSrc, `${relPath} must import BUMP_STOP_STIFFNESS_N_PER_M from static_solver`).not.toMatch(/\b420000(?:\.0)?\b/);
+    }
+
+    const rustFeasibilityProd =
+      (rustMap.get('crates/fs01-physics/src/feasibility.rs') ?? '').split(/#\[cfg\(test\)\]\s*mod\s+tests\b/)[0] ?? '';
+    expect(rustFeasibilityProd).not.toMatch(/surface_grip:\s*1\.0\b/);
+
+    const rustDynamicsProd =
+      (rustMap.get('crates/fs01-physics/src/dynamics.rs') ?? '').split(/#\[cfg\(test\)\]\s*mod\s+dynamics_tests\b/)[0] ?? '';
+    expect(rustDynamicsProd).toMatch(/\bpub\(crate\)\s+struct\s+MarkovSuspensionCache\b/);
+    expect(rustDynamicsProd).toMatch(/\bpub\(crate\)\s+fn\s+evaluate_markov_suspension_into\b/);
+    expect(rustDynamicsProd).toMatch(/\bpub\(crate\)\s+fn\s+evaluate_markov_from_suspension_into\b/);
+    expect(rustDynamicsProd).toMatch(
+      /pub\(crate\)\s+fn\s+evaluate_markov_from_suspension_into[\s\S]{0,600}debug_assert!/,
+    );
+    expect(rustDynamicsProd).not.toMatch(/\bpub\s+struct\s+MarkovSuspensionCache\b/);
+    expect(rustDynamicsProd).not.toMatch(/\bpub\s+fn\s+evaluate_markov_suspension_into\b/);
+    expect(rustDynamicsProd).not.toMatch(/\bpub\s+fn\s+evaluate_markov_from_suspension_into\b/);
+
+    const episodeClientSrc = readRepoText('apps/web/src/runtime/episode-client.ts');
+    expect(episodeClientSrc).not.toContain('evaluatePlantFeasibilityWasm');
+    expect(episodeClientSrc).not.toContain('STATIC_PLANT_BOUNDARY');
+    expect(episodeClientSrc).not.toMatch(/surfaceGrip:\s*1(?:\.0)?\b/);
+
+    const validationSrc = readRepoText('packages/protocol/src/validation.ts');
+    const replayCodecSrc = readRepoText('packages/protocol/src/replay-codec.ts');
+    expect(validationSrc).not.toContain('!Object.isFrozen(');
+    expect(replayCodecSrc).not.toContain('!Object.isFrozen(');
   });
 
   it('Lock 5: preserves GA-P2-07 single-source clusters, RA-02 skipLibCheck=false, dead-code removal, and zero always_on rules', () => {

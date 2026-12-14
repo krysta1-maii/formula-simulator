@@ -818,12 +818,12 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
     if (this.disposed) {
       throw new ProtocolException('E_DISPOSED', 'TauriNativeSweepRunner is disposed');
     }
-    validateSweepRequest(request);
+    const validated = validateSweepRequest(request);
     if (this.currentRunId) {
       throw new ProtocolException('E_BUSY', `Sweep ${this.currentRunId} is already active`);
     }
 
-    const expectedRequest = snapshotSweepRequest(request);
+    const expectedRequest = snapshotSweepRequest(validated);
     const runId = expectedRequest.runId;
     const token = Symbol(runId);
     this.currentRunId = runId;
@@ -893,7 +893,7 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
       }
 
       void tauriInvoke('fs01_sweep_start', {
-        requestJson: JSON.stringify(request),
+        requestJson: JSON.stringify(validated),
         onEvent: channel,
         sessionToken: getDesktopSessionToken(),
       }).catch((err) => {
@@ -1065,13 +1065,13 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
     if (this.disposed) {
       throw new ProtocolException('E_DISPOSED', 'HttpDevNativeSweepRunner is disposed');
     }
-    validateSweepRequest(request);
+    const validated = validateSweepRequest(request);
     if (this.currentRunId) {
       throw new ProtocolException('E_BUSY', `Sweep ${this.currentRunId} is already active`);
     }
 
     const fetchFn = this.resolveFetch();
-    const expectedRequest = snapshotSweepRequest(request);
+    const expectedRequest = snapshotSweepRequest(validated);
     const runId = expectedRequest.runId;
     const token = Symbol(runId);
     const abortController = new AbortController();
@@ -1110,7 +1110,7 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
           const response = await fetchFn(`${this.endpoint}/start`, {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(request),
+            body: JSON.stringify(validated),
             signal: abortController.signal,
           });
           if (settled) return;

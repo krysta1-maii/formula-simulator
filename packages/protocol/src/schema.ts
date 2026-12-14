@@ -492,8 +492,11 @@ export function createDefaultPhysicsInputV1(): PhysicsInputV1 {
   };
 }
 
+export const STATIC_SPEED_KPH_EPS = 1e-9;
+export const STRAIGHT_LINE_LAT_G_EPS = 1e-4;
+
 export function normalizeBoundaryCondition(condition: Readonly<BoundaryConditionV1>): BoundaryConditionV1 {
-  if (condition.speedKph === 0) {
+  if (condition.speedKph >= 0 && condition.speedKph <= STATIC_SPEED_KPH_EPS) {
     return {
       speedKph: 0,
       targetLatG: 0,
@@ -514,8 +517,8 @@ export function normalizeBoundaryCondition(condition: Readonly<BoundaryCondition
 }
 
 export function classifyBoundaryCondition(condition: Readonly<BoundaryConditionV1>): MotionClassification {
-  if (condition.speedKph <= 1e-9) return 'static';
-  if (Math.abs(condition.targetLatG) <= 1e-6) return 'cruise';
+  if (!Number.isFinite(condition.speedKph) || condition.speedKph <= STATIC_SPEED_KPH_EPS) return 'static';
+  if (!Number.isFinite(condition.targetLatG) || Math.abs(condition.targetLatG) <= STRAIGHT_LINE_LAT_G_EPS) return 'cruise';
   return 'corner';
 }
 

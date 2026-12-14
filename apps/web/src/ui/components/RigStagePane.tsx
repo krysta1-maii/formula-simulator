@@ -10,6 +10,7 @@ import {
   type SceneOverlaysV1,
 } from '@fs01/protocol';
 import {
+  resolveStoreSourceMode,
   useCamera,
   useExcitationTabs,
   usePhysics,
@@ -182,8 +183,10 @@ export function RigStagePane() {
     });
   });
 
+  const isSuspended = () => resolveStoreSourceMode(store) === 'live-suspended';
+
   const handlePointerMove = (e: PointerEvent) => {
-    if (physics.suspended()) {
+    if (isSuspended()) {
       if (viewport.hoveredSubsystem() !== null) {
         viewport.clearHover();
       }
@@ -199,7 +202,7 @@ export function RigStagePane() {
   };
 
   const handlePointerDown = (e: PointerEvent) => {
-    if (physics.suspended()) return;
+    if (isSuspended()) return;
     if (e.button === 0 && !e.shiftKey) {
       pointerDownPos = { x: e.clientX, y: e.clientY };
     }
@@ -209,7 +212,7 @@ export function RigStagePane() {
     if (e.button !== 0 || !pointerDownPos) return;
     const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
     pointerDownPos = null;
-    if (physics.suspended()) return;
+    if (isSuspended()) return;
     if (dist < 5) {
       viewport.pickAt(e.clientX, e.clientY);
     }
@@ -291,7 +294,7 @@ export function RigStagePane() {
   };
 
   return (
-    <div id="rigStagePane" class="rig-stage-pane" data-suspended={physics.suspended() ? 'true' : 'false'}>
+    <div id="rigStagePane" class="rig-stage-pane" data-suspended={isSuspended() ? 'true' : 'false'}>
       <div
         ref={(el) => {
           canvasAreaEl = el;
@@ -301,8 +304,8 @@ export function RigStagePane() {
         <div
           id="rigStageUnderlay"
           class="rig-stage-underlay"
-          inert={physics.suspended()}
-          aria-hidden={physics.suspended() ? 'true' : undefined}
+          inert={isSuspended()}
+          aria-hidden={isSuspended() ? 'true' : undefined}
         >
         <div class="rig-tl-controls">
           <button
@@ -483,7 +486,7 @@ export function RigStagePane() {
           ref={(el) => {
             viewportEl = el;
           }}
-          class={physics.suspended() ? 'rig-viewport is-suspended' : 'rig-viewport'}
+          class={isSuspended() ? 'rig-viewport is-suspended' : 'rig-viewport'}
           onPointerMove={handlePointerMove}
           onPointerDown={handlePointerDown}
           onPointerUp={handlePointerUp}
@@ -642,7 +645,7 @@ export function RigStagePane() {
         </div>
         </div>
 
-        <Show when={physics.suspended()}>
+        <Show when={isSuspended()}>
           <div
             id="rigSuspendedOverlay"
             class="suspended-overlay rig-suspended-overlay"

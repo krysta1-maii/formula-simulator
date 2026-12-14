@@ -1016,6 +1016,15 @@ pub fn execute_cell_into_slice(
     (status, outcome, trim)
 }
 
+#[inline]
+fn classify_infeasible_cell_outcome(input: &PhysicsInputV1) -> SweepCellOutcome {
+    if !evaluate_plant_feasibility_only(input).0 {
+        SweepCellOutcome::PlantInfeasible
+    } else {
+        SweepCellOutcome::TrimUnreachable
+    }
+}
+
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 #[must_use]
 fn execute_cell_into_slice_counted(
@@ -1047,16 +1056,10 @@ fn execute_cell_into_slice_counted(
         );
     }
     if grid.rebuilds_geometry {
-        let (feasible, violations) = evaluate_feasibility_only(&cell_input);
+        let (feasible, _) = evaluate_feasibility_only(&cell_input);
         if !feasible {
             metrics_out.fill(Scalar::NAN);
-            let outcome = if !violations.is_empty()
-                && violations.iter().all(|v| v.id.starts_with("trim."))
-            {
-                SweepCellOutcome::TrimUnreachable
-            } else {
-                SweepCellOutcome::PlantInfeasible
-            };
+            let outcome = classify_infeasible_cell_outcome(&cell_input);
             return (CellStatus::Trim, outcome, SweepTrimCell::pending(), 0);
         }
     }
@@ -1102,11 +1105,7 @@ fn execute_cell_into_slice_counted(
             ))
     {
         metrics_out.fill(Scalar::NAN);
-        let outcome = if !evaluate_plant_feasibility_only(&sim.reference.input).0 {
-            SweepCellOutcome::PlantInfeasible
-        } else {
-            SweepCellOutcome::TrimUnreachable
-        };
+        let outcome = classify_infeasible_cell_outcome(&sim.reference.input);
         return (CellStatus::Trim, outcome, trim_cell, 0);
     }
 
@@ -1132,11 +1131,7 @@ fn execute_cell_into_slice_counted(
             .any(|c| c.force <= 1.0 || c.remaining_gap_mm <= 0.0);
     if static_bad {
         metrics_out.fill(Scalar::NAN);
-        let outcome = if !evaluate_plant_feasibility_only(&sim.reference.input).0 {
-            SweepCellOutcome::PlantInfeasible
-        } else {
-            SweepCellOutcome::TrimUnreachable
-        };
+        let outcome = classify_infeasible_cell_outcome(&sim.reference.input);
         return (CellStatus::Trim, outcome, trim_cell, 0);
     }
 
@@ -2741,5 +2736,129 @@ mod tests {
             .expect_err("duplicate key in SweepRequest JSON must fail");
         assert_eq!(dup_err.code, "E_SWEEP_INVALID");
         assert!(dup_err.message.contains("duplicate key"));
+    }
+
+    #[test]
+    fn geometric_and_non_geometric_sweeps_agree_on_plant_infeasible_vs_trim_unreachable() {
+        let mut valid_plant_bad_boundary = PhysicsInputV1::f1_2026_default();
+        valid_plant_bad_boundary.boundary.speed_kph = 180.0;
+        valid_plant_bad_boundary.boundary.surface_grip = 0.01;
+        assert!(evaluate_plant_feasibility_only(&valid_plant_bad_boundary).0);
+
+        let token = CancellationToken::new();
+        let non_geom_req = SweepRequest {
+            run_id: "parity-non-geom-boundary".into(),
+            base: valid_plant_bad_boundary.clone(),
+            axes: [
+                SweepAxis {
+                    path: NumericSetupPath::TorsionRateF,
+                    start: valid_plant_bad_boundary.setup.torsion_rate_f,
+                    end: valid_plant_bad_boundary.setup.torsion_rate_f + 100.0,
+                    count: 2,
+                },
+                SweepAxis {
+                    path: NumericSetupPath::TorsionRateR,
+                    start: valid_plant_bad_boundary.setup.torsion_rate_r,
+                    end: valid_plant_bad_boundary.setup.torsion_rate_r + 100.0,
+                    count: 2,
+                },
+            ],
+            metrics: vec![SweepMetric::ALL[0]],
+            step_hz: 500,
+            seed: 1,
+        };
+        let geom_req = SweepRequest {
+            run_id: "parity-geom-boundary".into(),
+            base: valid_plant_bad_boundary.clone(),
+            axes: [
+                SweepAxis {
+                    path: NumericSetupPath::RodLengthDeltaMmF,
+                    start: 0.0,
+                    end: 2.0,
+                    count: 2,
+                },
+                SweepAxis {
+                    path: NumericSetupPath::TorsionRateR,
+                    start: valid_plant_bad_boundary.setup.torsion_rate_r,
+                    end: valid_plant_bad_boundary.setup.torsion_rate_r + 100.0,
+                    count: 2,
+                },
+            ],
+            metrics: vec![SweepMetric::ALL[0]],
+            step_hz: 500,
+            seed: 1,
+        };
+        assert!(!SweepGrid::new(&non_geom_req).unwrap().rebuilds_geometry);
+        assert!(SweepGrid::new(&geom_req).unwrap().rebuilds_geometry);
+
+        let non_geom_res = run_sequential(&non_geom_req, &token).expect("non-geom sweep");
+        let geom_res = run_sequential(&geom_req, &token).expect("geom sweep");
+        assert_eq!(non_geom_res.cell_status[0], CellStatus::Trim as u16);
+        assert_eq!(geom_res.cell_status[0], CellStatus::Trim as u16);
+        assert_eq!(
+            non_geom_res.cell_outcome[0],
+            SweepCellOutcome::TrimUnreachable.code()
+        );
+        assert_eq!(
+            geom_res.cell_outcome[0],
+            SweepCellOutcome::TrimUnreachable.code(),
+            "geometric sweep must classify boundary-only failure on a feasible plant as TrimUnreachable"
+        );
+
+        let mut bad_plant = PhysicsInputV1::f1_2026_default();
+        bad_plant.setup.cg_lateral = 0.60;
+        assert!(!evaluate_plant_feasibility_only(&bad_plant).0);
+        let bad_non_geom = SweepRequest {
+            run_id: "parity-non-geom-plant".into(),
+            base: bad_plant.clone(),
+            axes: [
+                SweepAxis {
+                    path: NumericSetupPath::TorsionRateF,
+                    start: bad_plant.setup.torsion_rate_f,
+                    end: bad_plant.setup.torsion_rate_f + 100.0,
+                    count: 2,
+                },
+                SweepAxis {
+                    path: NumericSetupPath::TorsionRateR,
+                    start: bad_plant.setup.torsion_rate_r,
+                    end: bad_plant.setup.torsion_rate_r + 100.0,
+                    count: 2,
+                },
+            ],
+            metrics: vec![SweepMetric::ALL[0]],
+            step_hz: 500,
+            seed: 1,
+        };
+        let bad_geom = SweepRequest {
+            run_id: "parity-geom-plant".into(),
+            base: bad_plant.clone(),
+            axes: [
+                SweepAxis {
+                    path: NumericSetupPath::RodLengthDeltaMmF,
+                    start: 0.0,
+                    end: 2.0,
+                    count: 2,
+                },
+                SweepAxis {
+                    path: NumericSetupPath::TorsionRateR,
+                    start: bad_plant.setup.torsion_rate_r,
+                    end: bad_plant.setup.torsion_rate_r + 100.0,
+                    count: 2,
+                },
+            ],
+            metrics: vec![SweepMetric::ALL[0]],
+            step_hz: 500,
+            seed: 1,
+        };
+        let bad_non_geom_res = run_sequential(&bad_non_geom, &token).expect("bad non-geom");
+        let bad_geom_res = run_sequential(&bad_geom, &token).expect("bad geom");
+        assert_eq!(
+            bad_non_geom_res.cell_outcome[0],
+            SweepCellOutcome::PlantInfeasible.code()
+        );
+        assert_eq!(
+            bad_geom_res.cell_outcome[0],
+            SweepCellOutcome::PlantInfeasible.code()
+        );
     }
 }

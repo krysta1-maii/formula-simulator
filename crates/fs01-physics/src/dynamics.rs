@@ -15,7 +15,10 @@ use crate::{
     },
     driveline::{self, BrakeDiscThermal, TorqueParams, TorqueResult, WheelStepInput},
     premapper::{build_program_distance_map, effective_initial_speed_kph, DistanceTimeMap},
-    static_solver::{compute_static, compute_static_with_suspension, SpringDesign, StaticReference},
+    static_solver::{
+        compute_static, compute_static_with_suspension, SpringDesign, StaticReference,
+        BUMP_STOP_KNEE_M, BUMP_STOP_STIFFNESS_N_PER_M, BUMP_STOP_VISCOUS_DAMPING_N_S_PER_M,
+    },
     suspension::{
         self, CornerGeometry, CornerSeed, CornerSolution, SuspensionGeometry,
         SUSP_INSTANT_RATIO_MIN, SUSP_RATIO_MAX,
@@ -664,7 +667,7 @@ pub struct MarkovState {
 }
 
 #[derive(Clone, Copy, Debug)]
-pub struct MarkovSuspensionCache {
+pub(crate) struct MarkovSuspensionCache {
     pub body_point: Vec3,
     pub cg: Vec3,
     pub q: Quat,
@@ -2309,9 +2312,9 @@ fn evaluate_suspension_stage_into(
         if remaining < 0.0 {
             let penetration = -remaining;
             let pen_dot = -corner.length_dot / mr0;
-            let bump_ratio = penetration / (penetration + 0.012);
-            let elastic = 420000.0 * penetration * bump_ratio;
-            let viscous = 4500.0 * bump_ratio * pen_dot;
+            let bump_ratio = penetration / (penetration + BUMP_STOP_KNEE_M);
+            let elastic = BUMP_STOP_STIFFNESS_N_PER_M * penetration * bump_ratio;
+            let viscous = BUMP_STOP_VISCOUS_DAMPING_N_S_PER_M * bump_ratio * pen_dot;
             corner.bump_stop_force = scalar::js_max(0.0, elastic + viscous) * (mr_inst / mr0);
         }
         corner.motion_ratio = ratio;
@@ -2632,7 +2635,7 @@ fn finalize_markov_derivatives(
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub fn evaluate_markov_suspension_into(
+pub(crate) fn evaluate_markov_suspension_into(
     reference: &StaticReference,
     heave: Scalar,
     pitch: Scalar,
@@ -2685,7 +2688,7 @@ pub fn evaluate_markov_suspension_into(
 
 #[allow(clippy::too_many_arguments)]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
-pub fn evaluate_markov_from_suspension_into(
+pub(crate) fn evaluate_markov_from_suspension_into(
     reference: &StaticReference,
     aero_eval: &aero::AeroConfig,
     susp: &MarkovSuspensionCache,
@@ -2696,6 +2699,21 @@ pub fn evaluate_markov_from_suspension_into(
     out: &mut MarkovDerivatives,
 ) {
     let omega_road = rotate(susp.q, omega_body);
+    debug_assert!(
+        !velocity.y.is_finite() || velocity.y.abs() <= 1e-9,
+        "evaluate_markov_from_suspension_into requires zero heave velocity (got velocity.y={})",
+        velocity.y
+    );
+    debug_assert!(
+        !omega_road.x.is_finite() || omega_road.x.abs() <= 1e-9,
+        "evaluate_markov_from_suspension_into requires zero roll rate (got omega_road.x={})",
+        omega_road.x
+    );
+    debug_assert!(
+        !omega_road.z.is_finite() || omega_road.z.abs() <= 1e-9,
+        "evaluate_markov_from_suspension_into requires zero pitch rate (got omega_road.z={})",
+        omega_road.z
+    );
     out.eval.corners = susp.corners;
     for i in 0..4 {
         let arm = susp.contact_local[i].sub(susp.cg);
@@ -4612,6 +4630,28 @@ mod dynamics_tests {
             eval_500.force.z.to_bits(),
             eval_2000.force.z.to_bits(),
             "capture_committed_with_dt_into must use the caller dt rather than hardcoded SIM_DT"
+        );
+    }
+
+    #[cfg(debug_assertions)]
+    #[test]
+    #[should_panic(expected = "zero heave velocity")]
+    fn markov_from_suspension_rejects_nonzero_vertical_velocity_in_debug() {
+        let input = cruise_input();
+        let sim = Sim::new(input);
+        let mut seeds = [None; 4];
+        let mut cache = MarkovSuspensionCache::default();
+        evaluate_markov_suspension_into(&sim.reference, 0.0, 0.0, 0.0, 0.0, &mut seeds, &mut cache);
+        let mut deriv = MarkovDerivatives::default();
+        evaluate_markov_from_suspension_into(
+            &sim.reference,
+            &sim.aero_eval,
+            &cache,
+            Vec3::new(40.0, 0.25, 0.0),
+            Vec3::zero(),
+            [100.0; 4],
+            ActuatorCommand::default(),
+            &mut deriv,
         );
     }
 }

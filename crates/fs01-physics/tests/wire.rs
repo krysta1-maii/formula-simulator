@@ -341,3 +341,91 @@ fn driver_spec_wire_roundtrip_defaults_and_range_validation() {
         .expect("bad lag json");
     assert!(parse_physics_input_lite(&bad_lag, "").is_err());
 }
+
+#[test]
+fn driver_spec_wire_symmetry_rejects_null_and_missing_required_fields() {
+    use fs01_physics::episode::parse_episode_solve_request_lite;
+    use fs01_physics::wire::parse_driver_lite;
+
+    let full_params = json!({
+        "previewTimeS": 0.25,
+        "yawDampingRatio": 0.85,
+        "actuatorLagS": 0.025,
+        "maxSteerRateDegS": 800.0,
+        "speedTimeConstantS": 0.60
+    });
+    let full_driver = json!({
+        "mode": "f1_benchmark",
+        "params": full_params
+    });
+
+    let valid_driver_jv = json_lite::parse(&full_driver.to_string()).unwrap();
+    let parsed_driver = parse_driver_lite(&valid_driver_jv, "driver").expect("complete driver ok");
+    assert_eq!(parsed_driver.mode, fs01_physics::config::DriverModeV1::F1Benchmark);
+
+    let invalid_driver_payloads = [
+        json!(null),
+        json!({}),
+        json!({ "mode": "f1_benchmark" }),
+        json!({ "params": full_params }),
+        json!({ "mode": "custom", "params": null }),
+        json!({ "mode": "custom", "params": {} }),
+        json!({ "mode": "custom", "params": { "previewTimeS": 0.25 } }),
+        json!({ "mode": "custom", "params": {
+            "previewTimeS": 0.25,
+            "yawDampingRatio": 0.85,
+            "actuatorLagS": 0.025,
+            "maxSteerRateDegS": 800.0
+        }}),
+    ];
+
+    for bad_driver in &invalid_driver_payloads {
+        let input_json = json!({ "driver": bad_driver }).to_string();
+        let jv = json_lite::parse(&input_json).unwrap();
+        let err = parse_physics_input_lite(&jv, "input")
+            .expect_err(&format!("parse_physics_input_lite must reject driver={bad_driver}"));
+        assert_eq!(err.code, WireErrorCode::BadConfig);
+
+        let full_strict_json = json!({
+            "vehicle": VehicleSpecV1::f1_2026_default(),
+            "setup": SetupV1::f1_2026_default(),
+            "boundary": BoundaryConditionV1::f1_2026_default(),
+            "excitation": null,
+            "driver": bad_driver
+        })
+        .to_string();
+        let strict_jv = json_lite::parse(&full_strict_json).unwrap();
+        let strict_err = parse_physics_input_strict(&strict_jv, "input")
+            .expect_err(&format!("parse_physics_input_strict must reject driver={bad_driver}"));
+        assert_eq!(strict_err.code, WireErrorCode::BadConfig);
+
+        let ep_json = json!({
+            "episodeEpoch": 1,
+            "tracks": [{ "id": "base", "label": "Base" }],
+            "boundary": BoundaryConditionV1::f1_2026_default(),
+            "excitation": null,
+            "driver": bad_driver,
+            "stepHz": 500,
+            "seed": 0
+        })
+        .to_string();
+        let ep_jv = json_lite::parse(&ep_json).unwrap();
+        let ep_err = parse_episode_solve_request_lite(&ep_jv)
+            .expect_err(&format!("parse_episode_solve_request_lite must reject driver={bad_driver}"));
+        assert_eq!(ep_err.code, "E_BAD_CONFIG");
+    }
+
+    let ep_omitted_json = json!({
+        "episodeEpoch": 1,
+        "tracks": [{ "id": "base", "label": "Base" }],
+        "boundary": BoundaryConditionV1::f1_2026_default(),
+        "excitation": null,
+        "stepHz": 500,
+        "seed": 0
+    })
+    .to_string();
+    let ep_omitted_jv = json_lite::parse(&ep_omitted_json).unwrap();
+    let ep_omitted = parse_episode_solve_request_lite(&ep_omitted_jv)
+        .expect("omitted driver in episode request must default");
+    assert_eq!(ep_omitted.driver, fs01_physics::config::DriverSpecV1::f1_2026_default());
+}

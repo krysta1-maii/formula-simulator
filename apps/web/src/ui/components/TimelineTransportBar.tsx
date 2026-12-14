@@ -315,9 +315,8 @@ export function TimelineTransportBar() {
   const permissions = () => resolveStorePermissions(store);
   const sourceMode = () => resolveStoreSourceMode(store);
   const isImported = () => sourceMode() === 'imported-readonly';
-  const isSuspended = () =>
-    sourceMode() === 'live-suspended' || physics.suspended() || playback.suspended();
-  const canManageCompare = () => permissions().canManageCompare && !playback.suspended();
+  const isSuspended = () => sourceMode() === 'live-suspended';
+  const canManageCompare = () => permissions().canManageCompare;
 
   const focusedTrack = createMemo(() => {
     const tracks = physics.tracks();

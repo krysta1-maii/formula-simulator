@@ -703,9 +703,6 @@ export function validateFeasibilityEvalRequest(
   const record = object(value, path, 'E_BAD_CONFIG');
   required(record, ['input', 'parameterRanges'], path, 'E_BAD_CONFIG');
   const normalizedInput = validatePhysicsInput(record.input, `${path}.input`, 'E_BAD_CONFIG');
-  if (normalizedInput !== record.input && !Object.isFrozen(record)) {
-    record.input = normalizedInput;
-  }
   if (!Array.isArray(record.parameterRanges)) {
     fail('E_BAD_CONFIG', `${path}.parameterRanges`, 'array required');
   }
@@ -718,7 +715,11 @@ export function validateFeasibilityEvalRequest(
     const max = finite(r.max, `${rPath}.max`, 'E_BAD_CONFIG');
     if (min > max) fail('E_BAD_CONFIG', rPath, 'min must be <= max');
   }
-  return value as FeasibilityEvalRequest;
+  return (
+    normalizedInput !== record.input
+      ? { ...record, input: normalizedInput }
+      : value
+  ) as FeasibilityEvalRequest;
 }
 
 export function validateSceneOverlays(
@@ -1026,9 +1027,6 @@ export function validateSweepRequest(value: unknown): SweepRequest {
   required(record, ['runId', 'base', 'axes', 'metrics', 'stepHz', 'seed'], 'sweepRequest', 'E_SWEEP_INVALID');
   string(record.runId, 'sweepRequest.runId', 'E_SWEEP_INVALID');
   const normalizedBase = validatePhysicsInput(record.base, 'sweepRequest.base', 'E_SWEEP_INVALID');
-  if (normalizedBase !== record.base && !Object.isFrozen(record)) {
-    record.base = normalizedBase;
-  }
   if (!Array.isArray(record.axes) || record.axes.length !== 2) {
     fail('E_SWEEP_INVALID', 'sweepRequest.axes', '2 sweep axes required');
   }
@@ -1054,7 +1052,11 @@ export function validateSweepRequest(value: unknown): SweepRequest {
     fail('E_SWEEP_INVALID', 'sweepRequest.stepHz', '500, 1000, or 2000 required');
   }
   integer(record.seed, 'sweepRequest.seed', 0, 'E_SWEEP_INVALID');
-  return value as SweepRequest;
+  return (
+    normalizedBase !== record.base
+      ? { ...record, base: normalizedBase }
+      : value
+  ) as SweepRequest;
 }
 
 export function validateSweepResult(value: unknown): SweepResult {
@@ -1254,9 +1256,6 @@ export function validateEpisodeExportReplayRequest(
   const record = object(value, path, 'E_BAD_CONFIG');
   required(record, ['input', 'stepHz', 'seed', 'format', 'compression'], path, 'E_BAD_CONFIG');
   const normalizedInput = validatePhysicsInput(record.input, `${path}.input`, 'E_BAD_CONFIG');
-  if (normalizedInput !== record.input && !Object.isFrozen(record)) {
-    record.input = normalizedInput;
-  }
   if (record.stepHz !== 500 && record.stepHz !== 1000 && record.stepHz !== 2000) {
     fail('E_BAD_CONFIG', `${path}.stepHz`, '500, 1000, or 2000 required');
   }
@@ -1272,7 +1271,11 @@ export function validateEpisodeExportReplayRequest(
   if (record.createdAt !== undefined) {
     string(record.createdAt, `${path}.createdAt`, 'E_BAD_CONFIG');
   }
-  return value as EpisodeExportReplayRequest;
+  return (
+    normalizedInput !== record.input
+      ? { ...record, input: normalizedInput }
+      : value
+  ) as EpisodeExportReplayRequest;
 }
 
 export function validateReplayHeader(
@@ -1320,9 +1323,6 @@ export function validateReplayHeader(
   if (record.sampleHz !== 100) fail('E_REPLAY_INCOMPATIBLE', `${path}.sampleHz`, '100 required');
   integer(record.seed, `${path}.seed`, 0, 'E_REPLAY_INCOMPATIBLE');
   const normalizedHeaderInput = validatePhysicsInput(record.input, `${path}.input`, 'E_REPLAY_INCOMPATIBLE');
-  if (normalizedHeaderInput !== record.input && !Object.isFrozen(record)) {
-    record.input = normalizedHeaderInput;
-  }
   hash(record.inputHash, `${path}.inputHash`, 'E_REPLAY_INCOMPATIBLE');
   enumeration(record.terminationKind, EPISODE_TERMINATION_KINDS, `${path}.terminationKind`, 'E_REPLAY_INCOMPATIBLE');
   finiteMin(record.activeExcitationDurationS, `${path}.activeExcitationDurationS`, 0, 'E_REPLAY_INCOMPATIBLE');
@@ -1356,5 +1356,9 @@ export function validateReplayHeader(
   if (record.summary !== null) {
     object(record.summary, `${path}.summary`, 'E_REPLAY_INCOMPATIBLE');
   }
-  return value as ReplayHeaderV2;
+  return (
+    normalizedHeaderInput !== record.input
+      ? { ...record, input: normalizedHeaderInput }
+      : value
+  ) as ReplayHeaderV2;
 }

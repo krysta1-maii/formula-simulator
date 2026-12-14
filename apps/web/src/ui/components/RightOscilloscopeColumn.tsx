@@ -8,6 +8,7 @@ import type {
 import {
   formatTerminationLabel,
   resolveStorePermissions,
+  resolveStoreSourceMode,
   useOscilloscopeStack,
   usePhysics,
   usePlayback,
@@ -266,8 +267,8 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
 
   const permissions = () => resolveStorePermissions(store);
   const isImportedReadonly = () => !permissions().canEditSetup;
-  const isSuspended = () => physics.suspended() || osc.suspended() || !permissions().canExportTrajectory;
-  const canManageCompare = () => permissions().canManageCompare && !osc.suspended();
+  const isSuspended = () => resolveStoreSourceMode(store) === 'live-suspended';
+  const canManageCompare = () => permissions().canManageCompare;
   const compareChoices = createMemo(() => setupTabs.presets());
   const isCompareActive = () =>
     !isImportedReadonly()

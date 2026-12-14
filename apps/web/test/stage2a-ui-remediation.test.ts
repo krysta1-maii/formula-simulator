@@ -38,6 +38,7 @@ import App from '../src/App';
 import { BottomLeftBench } from '../src/ui/components/BottomLeftBench';
 import { FanCurveEditor } from '../src/ui/components/FanCurveEditor';
 import { NumericScrubber, extractConflictInfo } from '../src/ui/components/NumericScrubber';
+import { RigStagePane } from '../src/ui/components/RigStagePane';
 import { RightOscilloscopeColumn } from '../src/ui/components/RightOscilloscopeColumn';
 import { TimelineTransportBar } from '../src/ui/components/TimelineTransportBar';
 import { TopInstrumentBar } from '../src/ui/components/TopInstrumentBar';
@@ -1302,5 +1303,49 @@ describe('Stage 2A UI Remediation', () => {
     } finally {
       await store.dispose();
     }
+  });
+
+  it('imported-readonly takes precedence over suspended across BottomLeftBench, RightOscilloscopeColumn, TimelineTransportBar, and RigStagePane', () => {
+    const dom = createDomRuntime();
+    dom.install();
+
+    const { store: importedSuspStore } = createMockStore({
+      sourceKind: 'imported-file',
+      suspended: true,
+      comparePresetIds: ['baseline', 'soft'],
+      feasibilityReport: {
+        feasible: false,
+        violations: [
+          {
+            id: 'trim.corner_grip_envelope',
+            margin: 0.5,
+            unit: 'G',
+            message: 'stale live feasibility violation',
+            involvedPaths: ['boundary.targetLatG'],
+          },
+        ],
+        slices: [],
+      },
+    });
+
+    expect(importedSuspStore.sourceMode?.()).toBe('imported-readonly');
+    expect(importedSuspStore.physics.suspended()).toBe(true);
+
+    const benchTree = dom.renderWithStore(importedSuspStore, () => BottomLeftBench());
+    expect(dom.findAll(benchTree, (n) => n.props.id === 'benchInfeasibleBanner')).toHaveLength(0);
+
+    const oscTree = dom.renderWithStore(importedSuspStore, () => RightOscilloscopeColumn());
+    const oscRoot = dom.findOne(oscTree, (n) => n.props.id === 'rightOscilloscopeColumn');
+    expect(oscRoot.props['data-suspended']).toBe('false');
+    expect(dom.findAll(oscTree, (n) => n.props.id === 'oscSuspendedOverlay')).toHaveLength(0);
+
+    const ttbTree = dom.renderWithStore(importedSuspStore, () => TimelineTransportBar());
+    const ttbRoot = dom.findOne(ttbTree, (n) => n.props.id === 'timelineTransportBar');
+    expect(ttbRoot.props['data-suspended']).toBe('false');
+
+    const rigTree = dom.renderWithStore(importedSuspStore, () => RigStagePane());
+    const rigRoot = dom.findOne(rigTree, (n) => n.props.id === 'rigStagePane');
+    expect(rigRoot.props['data-suspended']).toBe('false');
+    expect(dom.findAll(rigTree, (n) => n.props.id === 'rigSuspendedOverlay')).toHaveLength(0);
   });
 });

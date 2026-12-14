@@ -151,4 +151,41 @@ describe('public protocol type coverage and first-principles derivation', () => 
     expect(input.setup.arbRateF).toBe(446.7438641913031);
     expect(input.setup.arbRateR).toBe(566.6439660800547);
   });
+
+  it('aligns normalizeBoundaryCondition and classifyBoundaryCondition tolerances with Rust config.rs', () => {
+    const base = createDefaultBoundaryConditionV1();
+
+    const nearZeroSpeed = normalizeBoundaryCondition({
+      ...base,
+      speedKph: 5e-10,
+      targetLatG: 1.5,
+      slopeDeg: 2,
+      bankDeg: -1,
+      speedHold: true,
+    });
+    expect(nearZeroSpeed).toEqual({
+      speedKph: 0,
+      targetLatG: 0,
+      slopeDeg: 2,
+      bankDeg: -1,
+      surfaceGrip: base.surfaceGrip,
+      speedHold: false,
+    });
+
+    const slightlyMoving = normalizeBoundaryCondition({
+      ...base,
+      speedKph: 1e-6,
+      targetLatG: 1.5,
+      speedHold: true,
+    });
+    expect(slightlyMoving.speedKph).toBe(1e-6);
+    expect(slightlyMoving.targetLatG).toBe(1.5);
+    expect(slightlyMoving.speedHold).toBe(true);
+
+    expect(classifyBoundaryCondition({ ...base, speedKph: 180, targetLatG: 5e-5 })).toBe('cruise');
+    expect(classifyBoundaryCondition({ ...base, speedKph: 180, targetLatG: -1e-4 })).toBe('cruise');
+    expect(classifyBoundaryCondition({ ...base, speedKph: 180, targetLatG: 2e-4 })).toBe('corner');
+    expect(classifyBoundaryCondition({ ...base, speedKph: Number.NaN, targetLatG: 2.0 })).toBe('static');
+    expect(classifyBoundaryCondition({ ...base, speedKph: 180, targetLatG: Number.NaN })).toBe('cruise');
+  });
 });

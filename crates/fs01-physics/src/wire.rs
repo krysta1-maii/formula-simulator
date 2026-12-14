@@ -767,13 +767,10 @@ const DRIVER_PARAMS_KEYS: &[&str] = &[
 fn parse_driver_params_inner(
     val: &JVal,
     path: &str,
-    strict_required: bool,
 ) -> Result<DriverRegulatorParams, WireError> {
     let obj = require_object(val, path)?;
     check_allowed_keys(obj, DRIVER_PARAMS_KEYS, path)?;
-    if strict_required {
-        check_required_keys(obj, DRIVER_PARAMS_KEYS, path)?;
-    }
+    check_required_keys(obj, DRIVER_PARAMS_KEYS, path)?;
     let mut out = DriverRegulatorParams::f1_benchmark();
     if let Some(v) = obj_get(obj, "previewTimeS") {
         out.preview_time_s = parse_finite_range(
@@ -818,16 +815,10 @@ fn parse_driver_params_inner(
     Ok(out)
 }
 
-fn parse_driver_inner(
-    val: &JVal,
-    path: &str,
-    strict_required: bool,
-) -> Result<DriverSpecV1, WireError> {
+fn parse_driver_inner(val: &JVal, path: &str) -> Result<DriverSpecV1, WireError> {
     let obj = require_object(val, path)?;
     check_allowed_keys(obj, DRIVER_SPEC_KEYS, path)?;
-    if strict_required {
-        check_required_keys(obj, DRIVER_SPEC_KEYS, path)?;
-    }
+    check_required_keys(obj, DRIVER_SPEC_KEYS, path)?;
     let mut out = DriverSpecV1::f1_2026_default();
     if let Some(v) = obj_get(obj, "mode") {
         let s = v
@@ -837,16 +828,13 @@ fn parse_driver_inner(
             .ok_or_else(|| WireError::bad_config(field_path(path, "mode"), "unknown driver mode"))?;
     }
     if let Some(v) = obj_get(obj, "params") {
-        if !v.is_null() {
-            out.params =
-                parse_driver_params_inner(v, &field_path(path, "params"), strict_required)?;
-        }
+        out.params = parse_driver_params_inner(v, &field_path(path, "params"))?;
     }
     Ok(out)
 }
 
 pub fn parse_driver_lite(val: &JVal, path: &str) -> Result<DriverSpecV1, WireError> {
-    parse_driver_inner(val, path, false)
+    parse_driver_inner(val, path)
 }
 
 fn parse_physics_input_inner(
@@ -880,8 +868,8 @@ fn parse_physics_input_inner(
         Some(v) => Some(parse_excitation_lite(v, &field_path(path, "excitation"))?),
     };
     let driver = match obj_get(obj, "driver") {
-        None | Some(JVal::Null) => DriverSpecV1::f1_2026_default(),
-        Some(v) => parse_driver_inner(v, &field_path(path, "driver"), strict_required)?,
+        None => DriverSpecV1::f1_2026_default(),
+        Some(v) => parse_driver_inner(v, &field_path(path, "driver"))?,
     };
     Ok(PhysicsInputV1 {
         vehicle,

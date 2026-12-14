@@ -413,6 +413,12 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
       expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
     );
 
+    const legacyInputNoDriver = { ...header.input } as Record<string, unknown>;
+    delete legacyInputNoDriver.driver;
+    const legacyHeaderNoDriver = { ...header, input: legacyInputNoDriver } as Record<string, unknown>;
+    const decodedLegacy = decodeReplayContainer(buildTamperedReplay(legacyHeaderNoDriver));
+    expect(decodedLegacy.header.input.driver).toEqual(header.input.driver);
+
     const badInput = { ...header, input: { vehicle: {} } } as unknown as Record<string, unknown>;
     expect(() => decodeReplayContainer(buildTamperedReplay(badInput))).toThrowError(
       expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),

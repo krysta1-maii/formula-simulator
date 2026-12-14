@@ -1692,7 +1692,16 @@ mod tests {
                     "surfaceGrip": 1.75,
                     "speedHold": {speed_hold}
                   }},
-                  "driver": {{ "mode": "{driver_mode}" }},
+                  "driver": {{
+                    "mode": "{driver_mode}",
+                    "params": {{
+                      "previewTimeS": 0.25,
+                      "yawDampingRatio": 0.85,
+                      "actuatorLagS": 0.025,
+                      "maxSteerRateDegS": 800.0,
+                      "speedTimeConstantS": 0.60
+                    }}
+                  }},
                   "excitation": {{
                     "domain": "distance_x",
                     "span": 500.0,
@@ -1739,7 +1748,16 @@ mod tests {
                     "surfaceGrip": 1.75,
                     "speedHold": {speed_hold}
                   }},
-                  "driver": {{ "mode": "{driver_mode}" }},
+                  "driver": {{
+                    "mode": "{driver_mode}",
+                    "params": {{
+                      "previewTimeS": 0.25,
+                      "yawDampingRatio": 0.85,
+                      "actuatorLagS": 0.025,
+                      "maxSteerRateDegS": 800.0,
+                      "speedTimeConstantS": 0.60
+                    }}
+                  }},
                   "excitation": {{
                     "domain": "distance_x",
                     "span": 500.0,

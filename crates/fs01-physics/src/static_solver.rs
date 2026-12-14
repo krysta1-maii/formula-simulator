@@ -14,6 +14,9 @@ use fs01_math::{scalar, Mat3, Quat, Scalar, Vec3};
 
 pub const ARB_MAX_RATE_FRONT: Scalar = 70000.0;
 pub const ARB_MAX_RATE_REAR: Scalar = 90000.0;
+pub const BUMP_STOP_KNEE_M: Scalar = 0.012;
+pub const BUMP_STOP_STIFFNESS_N_PER_M: Scalar = 420000.0;
+pub const BUMP_STOP_VISCOUS_DAMPING_N_S_PER_M: Scalar = 4500.0;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct Dims {
@@ -413,8 +416,8 @@ fn evaluate_static(
             let remaining = gap - compression;
             if remaining < 0.0 {
                 let pen = -remaining;
-                let bump_ratio = pen / (pen + 0.012);
-                bump[i] = 420000.0 * pen * bump_ratio * (mr_inst / mr0);
+                let bump_ratio = pen / (pen + BUMP_STOP_KNEE_M);
+                bump[i] = BUMP_STOP_STIFFNESS_N_PER_M * pen * bump_ratio * (mr_inst / mr0);
             }
         }
     }

@@ -462,5 +462,119 @@ describe('L1 mathematical and structural well-posedness validation', () => {
         expect.objectContaining({ code: 'E_BAD_CONFIG' }),
       );
     }
+
+    for (const partialDriver of [
+      {},
+      { mode: 'f1_benchmark' },
+      { params: DEFAULT_F1_BENCHMARK_DRIVER_PARAMS },
+      { mode: 'custom', params: null },
+      { mode: 'custom', params: {} },
+      { mode: 'custom', params: { previewTimeS: 0.25 } },
+    ]) {
+      expect(() => validateDriverSpec(partialDriver)).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_CONFIG' }),
+      );
+      expect(() => validatePhysicsInput({ ...inputWithDriver, driver: partialDriver })).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_CONFIG' }),
+      );
+      expect(() => validateEpisodeSolveRequest({ ...solveReqWithDriver, driver: partialDriver })).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_CONFIG' }),
+      );
+    }
+  });
+
+  it('wrapper validators are pure: shallow-copy on driver backfill without mutating caller, safe on Object.freeze, and preserve identity when unchanged', () => {
+    const fullInput = createDefaultPhysicsInputV1();
+    const { driver: _omitted, ...legacyInputBase } = fullInput;
+    const expectedDriver = createDefaultDriverSpecV1();
+
+    const unfrozenFeasReq = {
+      input: { ...legacyInputBase },
+      parameterRanges: [{ path: 'setup.torsionRateF', min: 500, max: 3000 }],
+    };
+    const validatedUnfrozenFeas = validateFeasibilityEvalRequest(unfrozenFeasReq);
+    expect(validatedUnfrozenFeas).not.toBe(unfrozenFeasReq);
+    expect('driver' in unfrozenFeasReq.input).toBe(false);
+    expect(validatedUnfrozenFeas.input.driver).toEqual(expectedDriver);
+
+    const frozenFeasReq = Object.freeze({
+      input: Object.freeze({ ...legacyInputBase }),
+      parameterRanges: Object.freeze([{ path: 'setup.torsionRateF', min: 500, max: 3000 }]),
+    });
+    const validatedFrozenFeas = validateFeasibilityEvalRequest(frozenFeasReq);
+    expect(validatedFrozenFeas).not.toBe(frozenFeasReq);
+    expect('driver' in frozenFeasReq.input).toBe(false);
+    expect(validatedFrozenFeas.input.driver).toEqual(expectedDriver);
+
+    const unchangedFeasReq = Object.freeze({
+      input: fullInput,
+      parameterRanges: [{ path: 'setup.torsionRateF', min: 500, max: 3000 }],
+    });
+    expect(validateFeasibilityEvalRequest(unchangedFeasReq)).toBe(unchangedFeasReq);
+
+    const baseSweep = makeSweepRequest();
+    const unfrozenSweepReq = { ...baseSweep, base: { ...legacyInputBase } };
+    const validatedUnfrozenSweep = validateSweepRequest(unfrozenSweepReq);
+    expect(validatedUnfrozenSweep).not.toBe(unfrozenSweepReq);
+    expect('driver' in unfrozenSweepReq.base).toBe(false);
+    expect(validatedUnfrozenSweep.base.driver).toEqual(expectedDriver);
+
+    const frozenSweepReq = Object.freeze({ ...baseSweep, base: Object.freeze({ ...legacyInputBase }) });
+    const validatedFrozenSweep = validateSweepRequest(frozenSweepReq);
+    expect(validatedFrozenSweep).not.toBe(frozenSweepReq);
+    expect('driver' in frozenSweepReq.base).toBe(false);
+    expect(validatedFrozenSweep.base.driver).toEqual(expectedDriver);
+
+    const unchangedSweepReq = Object.freeze({ ...baseSweep, base: fullInput });
+    expect(validateSweepRequest(unchangedSweepReq)).toBe(unchangedSweepReq);
+
+    const unfrozenExportReq = {
+      input: { ...legacyInputBase },
+      stepHz: 500 as const,
+      seed: 0,
+      format: 'fs01replay' as const,
+      compression: 'none' as const,
+    };
+    const validatedUnfrozenExport = validateEpisodeExportReplayRequest(unfrozenExportReq);
+    expect(validatedUnfrozenExport).not.toBe(unfrozenExportReq);
+    expect('driver' in unfrozenExportReq.input).toBe(false);
+    expect(validatedUnfrozenExport.input.driver).toEqual(expectedDriver);
+
+    const frozenExportReq = Object.freeze({
+      input: Object.freeze({ ...legacyInputBase }),
+      stepHz: 500 as const,
+      seed: 0,
+      format: 'fs01replay' as const,
+      compression: 'none' as const,
+    });
+    const validatedFrozenExport = validateEpisodeExportReplayRequest(frozenExportReq);
+    expect(validatedFrozenExport).not.toBe(frozenExportReq);
+    expect('driver' in frozenExportReq.input).toBe(false);
+    expect(validatedFrozenExport.input.driver).toEqual(expectedDriver);
+
+    const unchangedExportReq = Object.freeze({
+      input: fullInput,
+      stepHz: 500 as const,
+      seed: 0,
+      format: 'fs01replay' as const,
+      compression: 'none' as const,
+    });
+    expect(validateEpisodeExportReplayRequest(unchangedExportReq)).toBe(unchangedExportReq);
+
+    const baseHeader = makeReplayHeader(15);
+    const unfrozenHeader = { ...baseHeader, input: { ...legacyInputBase } };
+    const validatedUnfrozenHeader = validateReplayHeader(unfrozenHeader);
+    expect(validatedUnfrozenHeader).not.toBe(unfrozenHeader);
+    expect('driver' in unfrozenHeader.input).toBe(false);
+    expect(validatedUnfrozenHeader.input.driver).toEqual(expectedDriver);
+
+    const frozenHeader = Object.freeze({ ...baseHeader, input: Object.freeze({ ...legacyInputBase }) });
+    const validatedFrozenHeader = validateReplayHeader(frozenHeader);
+    expect(validatedFrozenHeader).not.toBe(frozenHeader);
+    expect('driver' in frozenHeader.input).toBe(false);
+    expect(validatedFrozenHeader.input.driver).toEqual(expectedDriver);
+
+    const unchangedHeader = Object.freeze({ ...baseHeader, input: fullInput });
+    expect(validateReplayHeader(unchangedHeader)).toBe(unchangedHeader);
   });
 });

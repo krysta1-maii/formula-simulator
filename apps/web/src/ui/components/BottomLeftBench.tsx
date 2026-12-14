@@ -332,7 +332,7 @@ export function BottomLeftBench() {
   const permissions = () => resolveStorePermissions(store);
   const sourceMode = () => resolveStoreSourceMode(store);
   const isImportedReadonly = () => sourceMode() === 'imported-readonly' || !permissions().canEditSetup;
-  const isSuspended = () => sourceMode() === 'live-suspended' || physics.suspended();
+  const isSuspended = () => sourceMode() === 'live-suspended';
 
   const activeSubMeta = createMemo(() => {
     const id = setupTabs.activeTab();

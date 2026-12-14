@@ -1,4 +1,5 @@
 import {
+  DEFAULT_BOUNDARY_CONDITION_V1,
   FRAME_PAIR_WORD_COUNT,
   FS01_APP_VERSION,
   PROTOCOL_ERROR_CODES,
@@ -149,15 +150,6 @@ export interface WasmAsyncFeasibilityPort {
   }): Promise<readonly ParameterFeasibilitySliceV1[]>;
 }
 
-const STATIC_PLANT_BOUNDARY = Object.freeze({
-  speedKph: 0,
-  targetLatG: 0,
-  slopeDeg: 0,
-  bankDeg: 0,
-  surfaceGrip: 1.0,
-  speedHold: false,
-});
-
 const PLANT_SLICE_MAX_CHUNK_COUNT = 2;
 const PLANT_SLICE_GROW_THRESHOLD_MS = 2.5;
 const PLANT_SLICE_SHRINK_THRESHOLD_MS = 5.0;
@@ -275,7 +267,7 @@ export function evaluatePlantFeasibilitySyncWasm(
             ...validated,
             input: {
               ...validated.input,
-              boundary: STATIC_PLANT_BOUNDARY,
+              boundary: DEFAULT_BOUNDARY_CONDITION_V1,
             },
           }),
         );
@@ -283,15 +275,6 @@ export function evaluatePlantFeasibilitySyncWasm(
   } catch (error) {
     throw toEpisodeProtocolException(error, 'E_INTERNAL');
   }
-}
-
-export async function evaluatePlantFeasibilityWasm(
-  request: FeasibilityEvalRequest,
-  bindings?: WasmBindings,
-): Promise<FeasibilityReportV1> {
-  const validated = validateFeasibilityEvalRequest(request);
-  const wasm = bindings ?? await getProductionBindings();
-  return evaluatePlantFeasibilitySyncWasm(validated, wasm);
 }
 
 export function createWasmAsyncFeasibilityPort(

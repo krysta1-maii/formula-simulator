@@ -2137,4 +2137,91 @@ describe('D5 WASM adapter singleton binding idempotency', () => {
     const bundleBytes = b1.finish_episode_job(jobId);
     expect(bundleBytes.byteLength).toBeGreaterThan(0);
   }, 30_000);
+
+  it('TauriNativeSweepRunner and HttpDevNativeSweepRunner forward normalized validated SweepRequest on Object.freeze legacy input missing driver', async () => {
+    const fullBase = createDefaultPhysicsInputV1();
+    const { driver: _omitted, ...legacyBase } = fullBase;
+    const frozenLegacyReq = Object.freeze({
+      runId: 'frozen-legacy-driver-sweep',
+      base: Object.freeze({ ...legacyBase }),
+      axes: Object.freeze([
+        Object.freeze({ path: 'setup.torsionRateF' as const, start: 1100, end: 1900, count: 2 }),
+        Object.freeze({ path: 'setup.torsionRateR' as const, start: 1200, end: 2000, count: 2 }),
+      ]),
+      metrics: Object.freeze(['cplvN' as const]),
+      stepHz: 500 as const,
+      seed: 0,
+    }) as unknown as SweepRequest;
+
+    const totalCells = 4;
+    const finalRes: SweepResult = {
+      runId: frozenLegacyReq.runId,
+      status: 'completed',
+      axes: [
+        { ...frozenLegacyReq.axes[0], values: [1100, 1900] },
+        { ...frozenLegacyReq.axes[1], values: [1200, 2000] },
+      ],
+      metrics: [{ metric: 'cplvN', values: Float64Array.from([10, 11, 12, 13]) }],
+      cellStatus: new Uint16Array(totalCells),
+      cellOutcome: new Uint8Array(totalCells),
+      cellTrim: Array.from({ length: totalCells }, () => ({ achievedLatG: 0, maxLatG: 0, limitAxle: null })),
+      inputHash: '1'.repeat(64),
+      sweepRequestHash: '3'.repeat(64),
+      stepHz: 500,
+      seed: 0,
+      completedCount: totalCells,
+      error: null,
+    };
+
+    const mock = installMockTauriInternals();
+    let tauriSentJson = '';
+    mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'fs01_sweep_start') {
+        tauriSentJson = String(args.requestJson);
+        const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
+        setTimeout(() => {
+          mock.emitCallback(ch.id, { index: 0, message: buildFinalSweepFrameV3(finalRes) });
+          mock.emitCallback(ch.id, { index: 1, end: true });
+        }, 5);
+        return { runId: frozenLegacyReq.runId, totalCells, backend: 'tauri-hybrid-rayon' };
+      }
+      return true;
+    });
+    const tauriRunner = new TauriNativeSweepRunner();
+    await tauriRunner.startSweep(frozenLegacyReq, { onCell: () => undefined, onProgress: () => undefined });
+    await tauriRunner.dispose();
+    const tauriPayload = JSON.parse(tauriSentJson) as { base?: { driver?: unknown } };
+    expect(tauriPayload.base?.driver).toEqual(fullBase.driver);
+    expect('driver' in frozenLegacyReq.base).toBe(false);
+
+    uninstallMockTauriInternals();
+    (globalThis as unknown as { window?: Record<string, unknown> }).window = {
+      location: { protocol: 'http:', hostname: '127.0.0.1', search: '' },
+    };
+
+    let httpSentJson = '';
+    const frameBuf = buildFinalSweepFrameV3(finalRes);
+    const framed = new Uint8Array(4 + frameBuf.byteLength);
+    new DataView(framed.buffer).setUint32(0, frameBuf.byteLength, true);
+    framed.set(new Uint8Array(frameBuf), 4);
+    const fetchSpy = vi.fn<typeof fetch>(async (url, init) => {
+      if (String(url).endsWith('/start')) {
+        httpSentJson = String(init?.body ?? '');
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(framed);
+            controller.close();
+          },
+        });
+        return new Response(stream, { status: 200 });
+      }
+      return new Response(JSON.stringify({ released: true }), { status: 200 });
+    });
+    const httpRunner = new HttpDevNativeSweepRunner('/__fs01_dev_sweep', { fetchImpl: fetchSpy });
+    await httpRunner.startSweep(frozenLegacyReq, { onCell: () => undefined, onProgress: () => undefined });
+    await httpRunner.dispose();
+    const httpPayload = JSON.parse(httpSentJson) as { base?: { driver?: unknown } };
+    expect(httpPayload.base?.driver).toEqual(fullBase.driver);
+    expect('driver' in frozenLegacyReq.base).toBe(false);
+  });
 });

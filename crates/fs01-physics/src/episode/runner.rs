@@ -1230,7 +1230,7 @@ pub fn parse_episode_solve_request_lite(val: &JVal) -> Result<EpisodeSolveReques
     };
 
     let driver = match obj_get(obj, "driver") {
-        None | Some(JVal::Null) => DriverSpecV1::f1_2026_default(),
+        None => DriverSpecV1::f1_2026_default(),
         Some(v) => wire::parse_driver_lite(v, "driver")
             .map_err(|e| EpisodeError::bad_config(e.message))?,
     };

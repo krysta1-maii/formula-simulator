@@ -606,9 +606,6 @@ export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedR
   }
   assertSafeNonNegInt(rec.seed, 'replayHeader.seed', undefined, 'E_REPLAY_INCOMPATIBLE');
   const normalizedInput = validatePhysicsInput(rec.input, 'replayHeader.input', 'E_REPLAY_INCOMPATIBLE');
-  if (normalizedInput !== rec.input && !Object.isFrozen(rec)) {
-    rec.input = normalizedInput;
-  }
   if (typeof rec.inputHash !== 'string' || !/^[0-9a-f]{64}$/.test(rec.inputHash)) {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header inputHash must be SHA-256 hex');
   }
@@ -685,8 +682,14 @@ export function decodeReplayContainer(input: ArrayBuffer | Uint8Array): DecodedR
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Replay header and embedded FS02 track disagree');
   }
 
+  const header = (
+    normalizedInput !== rec.input
+      ? { ...rec, input: normalizedInput }
+      : rec
+  ) as unknown as ReplayHeaderV2;
+
   return {
-    header: rec as unknown as ReplayHeaderV2,
+    header,
     bundle,
   };
 }
