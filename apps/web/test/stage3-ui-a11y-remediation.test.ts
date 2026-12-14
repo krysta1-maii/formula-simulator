@@ -757,6 +757,7 @@ describe('Stage 3 WP-3.3 UI, layout, reduced-motion, focus-trap, and a11y remedi
     expect(wsCss).toMatch(/@container\s*\(\s*max-width\s*:\s*820px\s*\)\s*\{[^}]*\.rig-bl-subtitle/);
     expect(wsCss).toMatch(/\.osc-column\s*\{[^}]*container-type\s*:\s*inline-size/);
     expect(wsCss).toMatch(/\.osc-comp-bar\s*\{[^}]*flex-wrap\s*:\s*wrap/);
+    expect(wsCss).toMatch(/\.preset-checks\s*\{[^}]*flex-wrap\s*:\s*wrap/);
     expect(wsCss).toMatch(/\.preset-checks\s*\{[^}]*flex\s*:\s*1\s+1\s+200px/);
   });
 

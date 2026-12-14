@@ -3137,7 +3137,7 @@ body.is-pane-resizing-row * {
   align-items: center;
   flex-wrap: wrap;
   gap: 4px;
-  flex: 1 1 240px;
+  flex: 1 1 200px;
   min-width: 0;
 }
 
