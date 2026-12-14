@@ -1,7 +1,8 @@
 use std::collections::{HashMap, VecDeque};
 use std::io::BufWriter;
 use std::path::Path;
-use std::sync::{Arc, Mutex};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use fs01_physics::sweep::{
     build_empty_sweep_result, encode_final_result_frame, parse_sweep_request_json,
@@ -12,7 +13,7 @@ use serde::Serialize;
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{AppHandle, State};
 
-use crate::episode_host::{HostTaskGuard, HostTaskRegistry, RegisterTaskOutcome};
+use crate::episode_host::{HostTaskRegistry, RegisterTaskRawOutcome};
 use crate::error::DesktopError;
 use crate::file_io::{
     resolve_save_path, write_file_atomic_with, FileSaveResponse, SaveFormat,
@@ -23,15 +24,13 @@ const MAX_PRE_CANCELLED_SWEEPS: usize = 64;
 const MAX_RETAINED_RESULTS: usize = 4;
 
 pub struct SweepHostState {
-    registry: HostTaskRegistry<String, RetainedSweepStore>,
-    tokens: Mutex<HashMap<String, (u64, CancellationToken)>>,
+    registry: HostTaskRegistry<String, SweepSessionState>,
 }
 
 impl Default for SweepHostState {
     fn default() -> Self {
         Self {
             registry: HostTaskRegistry::new(MAX_PRE_CANCELLED_SWEEPS, Some(MAX_ACTIVE_SWEEPS)),
-            tokens: Mutex::new(HashMap::new()),
         }
     }
 }
@@ -44,7 +43,8 @@ pub enum SweepBeginOutcome<'a> {
 pub struct SweepTaskGuard<'a> {
     state: &'a SweepHostState,
     run_id: String,
-    guard: HostTaskGuard<'a, String, RetainedSweepStore>,
+    generation: u64,
+    token: Arc<AtomicBool>,
     cancel_token: CancellationToken,
 }
 
@@ -54,23 +54,39 @@ impl SweepTaskGuard<'_> {
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.guard.is_cancelled() || self.cancel_token.is_cancelled()
+        self.token.load(Ordering::Acquire) || self.cancel_token.is_cancelled()
     }
 
     pub fn generation(&self) -> u64 {
-        self.guard.generation()
+        self.generation
     }
 }
 
 impl Drop for SweepTaskGuard<'_> {
     fn drop(&mut self) {
-        let generation = self.guard.generation();
-        let mut tokens = self.state.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        if tokens
-            .get(&self.run_id)
-            .is_some_and(|(gen_id, _)| *gen_id == generation)
-        {
-            tokens.remove(&self.run_id);
+        self.state
+            .finish_sweep_entry(self.generation, &self.run_id, &self.token);
+    }
+}
+
+#[derive(Default)]
+struct SweepSessionState {
+    active_tokens: HashMap<String, CancellationToken>,
+    retained: RetainedSweepStore,
+}
+
+impl SweepSessionState {
+    fn insert_active_token(&mut self, run_id: String) -> CancellationToken {
+        let token = CancellationToken::new();
+        self.active_tokens.insert(run_id, token.clone());
+        token
+    }
+}
+
+impl Drop for SweepSessionState {
+    fn drop(&mut self) {
+        for token in self.active_tokens.values() {
+            token.cancel();
         }
     }
 }
@@ -106,18 +122,15 @@ impl RetainedSweepStore {
 }
 
 impl SweepHostState {
-    fn prune_stale_tokens(
-        tokens: &mut HashMap<String, (u64, CancellationToken)>,
-        current_gen: u64,
-    ) {
-        tokens.retain(|_, (gen_id, token)| {
-            if *gen_id != current_gen {
-                token.cancel();
-                false
-            } else {
-                true
-            }
-        });
+    fn finish_sweep_entry(&self, generation: u64, run_id: &str, token: &Arc<AtomicBool>) {
+        self.registry.finish_task_with_state_for_generation(
+            generation,
+            &run_id.to_owned(),
+            token,
+            |state| {
+                state.active_tokens.remove(run_id);
+            },
+        );
     }
 
     pub fn begin_sweep(&self, run_id: &str) -> Result<SweepBeginOutcome<'_>, DesktopError> {
@@ -129,27 +142,24 @@ impl SweepHostState {
         run_id: &str,
         session_token: Option<&str>,
     ) -> Result<SweepBeginOutcome<'_>, DesktopError> {
-        match self.registry.begin_task(run_id.to_owned(), session_token) {
-            RegisterTaskOutcome::Acquired(guard) => {
-                let cancel_token = CancellationToken::new();
-                let generation = guard.generation();
-                {
-                    let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-                    Self::prune_stale_tokens(&mut tokens, generation);
-                    tokens.insert(run_id.to_owned(), (generation, cancel_token.clone()));
-                }
-                if guard.is_cancelled() {
-                    cancel_token.cancel();
-                }
-                Ok(SweepBeginOutcome::Acquired(SweepTaskGuard {
-                    state: self,
-                    run_id: run_id.to_owned(),
-                    guard,
-                    cancel_token,
-                }))
-            }
-            RegisterTaskOutcome::Cancelled => Ok(SweepBeginOutcome::PreCancelled),
-            RegisterTaskOutcome::CapacityExceeded => Err(DesktopError::busy(format!(
+        match self.registry.acquire_task_with_state(
+            run_id.to_owned(),
+            session_token,
+            |state, _| Some(state.insert_active_token(run_id.to_owned())),
+        ) {
+            RegisterTaskRawOutcome::Acquired {
+                generation,
+                token,
+                value: cancel_token,
+            } => Ok(SweepBeginOutcome::Acquired(SweepTaskGuard {
+                state: self,
+                run_id: run_id.to_owned(),
+                generation,
+                token,
+                cancel_token,
+            })),
+            RegisterTaskRawOutcome::Cancelled => Ok(SweepBeginOutcome::PreCancelled),
+            RegisterTaskRawOutcome::CapacityExceeded => Err(DesktopError::busy(format!(
                 "another native sweep run is already active; cancel it before starting `{run_id}`"
             ))),
         }
@@ -160,35 +170,32 @@ impl SweepHostState {
     }
 
     pub fn cancel_for_session(&self, run_id: &str, session_token: Option<&str>) -> bool {
-        let was_active = self.registry.cancel_task(run_id.to_owned(), session_token);
-        let current_gen = self.registry.generation();
-        let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        Self::prune_stale_tokens(&mut tokens, current_gen);
-        if was_active {
-            if let Some((_, token)) = tokens.get(run_id) {
-                token.cancel();
-            }
-        }
-        was_active
+        self.registry
+            .cancel_task_with_state(run_id.to_owned(), session_token, |state, key| {
+                if let Some(token) = state.active_tokens.get(key) {
+                    token.cancel();
+                }
+            })
     }
 
     pub fn cancel_all(&self) -> usize {
-        let count = self.registry.cancel_all();
-        let tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        for (_, token) in tokens.values() {
-            token.cancel();
-        }
-        count
+        self.registry.cancel_all_with_state(|state| {
+            for token in state.active_tokens.values() {
+                token.cancel();
+            }
+        })
+    }
+
+    pub fn begin_shutdown(&self) -> usize {
+        self.registry.begin_shutdown()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.registry.is_shutting_down()
     }
 
     pub fn reset_session(&self) -> usize {
-        let count = self.registry.reset_session();
-        let mut tokens = self.tokens.lock().unwrap_or_else(|e| e.into_inner());
-        for (_, token) in tokens.values() {
-            token.cancel();
-        }
-        tokens.clear();
-        count
+        self.registry.reset_session()
     }
 
     pub fn active_count(&self) -> usize {
@@ -200,12 +207,13 @@ impl SweepHostState {
     }
 
     pub fn release(&self, run_id: &str) -> bool {
-        self.registry.with_state_mut(|store| store.remove(run_id))
+        self.registry
+            .with_state_mut(|state| state.retained.remove(run_id))
     }
 
     pub fn get_retained(&self, run_id: &str) -> Option<SweepResult> {
         self.registry
-            .with_state(|store| store.results.get(run_id).cloned())
+            .with_state(|state| state.retained.results.get(run_id).cloned())
     }
 
     pub fn get_completed_retained(&self, run_id: &str) -> Result<SweepResult, DesktopError> {
@@ -223,9 +231,10 @@ impl SweepHostState {
         Ok(result)
     }
 
+    #[cfg(test)]
     pub fn store_retained(&self, run_id: String, result: SweepResult) {
         self.registry
-            .with_state_mut(|store| store.insert(run_id, result));
+            .with_state_mut(|state| state.retained.insert(run_id, result));
     }
 
     pub fn store_retained_for_generation(
@@ -235,8 +244,8 @@ impl SweepHostState {
         result: SweepResult,
     ) -> bool {
         self.registry
-            .with_state_mut_for_generation(expected_generation, |store| {
-                store.insert(run_id, result)
+            .with_state_mut_for_generation(expected_generation, |state| {
+                state.retained.insert(run_id, result)
             })
             .unwrap_or(false)
     }
@@ -424,6 +433,7 @@ mod tests {
     use super::*;
     use std::fs::File;
     use std::io::Write;
+    use std::sync::Mutex;
     use fs01_physics::config::PhysicsInputV1;
     use fs01_physics::sweep::{
         encode_cell_batch_frame, run_native, NumericSetupPath, SweepAxis, SweepCellEvent,
@@ -896,6 +906,7 @@ mod tests {
             SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
         };
         assert!(guard_a.is_cancelled());
+        assert!(guard_a.cancel_token().is_cancelled());
         assert!(!guard_b.is_cancelled());
 
         assert!(!state.cancel_for_session("shared-run", Some("sess-a")));
@@ -1082,5 +1093,108 @@ mod tests {
                 .seed,
             20
         );
+    }
+
+    #[test]
+    fn reset_session_and_begin_sweep_never_cancel_live_next_generation_token() {
+        let state = Arc::new(SweepHostState::default());
+        let start_barrier = Arc::new(std::sync::Barrier::new(2));
+        let done_barrier = Arc::new(std::sync::Barrier::new(2));
+        let state_reset = Arc::clone(&state);
+        let start_reset = Arc::clone(&start_barrier);
+        let done_reset = Arc::clone(&done_barrier);
+
+        let rounds = 4000_usize;
+        let reset_handle = std::thread::spawn(move || {
+            for _ in 0..rounds {
+                start_reset.wait();
+                let _ = state_reset.reset_session();
+                done_reset.wait();
+            }
+        });
+
+        for _ in 0..rounds {
+            let gen_before = state.generation();
+            start_barrier.wait();
+            let outcome = state.begin_sweep("race-run");
+            done_barrier.wait();
+            let gen_after = state.generation();
+            assert_eq!(gen_after, gen_before.wrapping_add(1));
+            if let Ok(SweepBeginOutcome::Acquired(guard)) = outcome {
+                if guard.generation() == gen_after {
+                    assert!(
+                        !guard.is_cancelled() && !guard.cancel_token().is_cancelled(),
+                        "reset_session from generation {gen_before} cancelled live generation {gen_after} token"
+                    );
+                } else {
+                    assert_eq!(guard.generation(), gen_before);
+                    assert!(
+                        guard.is_cancelled() && guard.cancel_token().is_cancelled(),
+                        "reset_session failed to cancel prior generation {gen_before} token"
+                    );
+                }
+                drop(guard);
+            }
+            assert_eq!(state.active_count(), 0);
+        }
+
+        reset_handle.join().expect("reset thread joins");
+    }
+
+    #[test]
+    fn begin_shutdown_cancels_active_sweep_token_clears_retained_and_rejects_late_start() {
+        let state = Arc::new(SweepHostState::default());
+        let completed = tiny_completed_result("retained-before-shutdown", 7);
+        let guard_active = match state
+            .begin_sweep_for_session("active-before-shutdown", Some("sess-1"))
+            .expect("active sweep starts")
+        {
+            SweepBeginOutcome::Acquired(g) => g,
+            SweepBeginOutcome::PreCancelled => panic!("unexpected pre-cancel"),
+        };
+        let active_gen = guard_active.generation();
+        assert!(state.store_retained_for_generation(
+            active_gen,
+            String::from("retained-before-shutdown"),
+            completed.clone(),
+        ));
+        assert!(state.get_retained("retained-before-shutdown").is_some());
+
+        let queued = Arc::new(std::sync::Barrier::new(2));
+        let release = Arc::new(std::sync::Barrier::new(2));
+        let state_bg = Arc::clone(&state);
+        let q_bg = Arc::clone(&queued);
+        let r_bg = Arc::clone(&release);
+        let late_worker = std::thread::spawn(move || {
+            q_bg.wait();
+            r_bg.wait();
+            matches!(
+                state_bg
+                    .begin_sweep_for_session("late-after-shutdown", Some("sess-2"))
+                    .expect("shutdown returns PreCancelled"),
+                SweepBeginOutcome::PreCancelled
+            )
+        });
+
+        queued.wait();
+        assert_eq!(state.begin_shutdown(), 1);
+        assert!(state.is_shutting_down());
+        assert!(guard_active.is_cancelled());
+        assert!(guard_active.cancel_token().is_cancelled());
+        assert_eq!(state.active_count(), 0);
+        assert!(state.get_retained("retained-before-shutdown").is_none());
+        assert!(!state.store_retained_for_generation(
+            state.generation(),
+            String::from("late-retained"),
+            completed,
+        ));
+        assert_eq!(state.begin_shutdown(), 0);
+        assert_eq!(state.reset_session(), 0);
+        assert!(state.is_shutting_down());
+        release.wait();
+
+        assert!(late_worker.join().expect("late worker joins"));
+        drop(guard_active);
+        assert_eq!(state.active_count(), 0);
     }
 }

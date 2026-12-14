@@ -45,6 +45,18 @@ impl StartupWindowReveal {
     }
 }
 
+fn begin_host_shutdown(app: &AppHandle) {
+    if let Some(sweep) = app.try_state::<Arc<SweepHostState>>() {
+        sweep.begin_shutdown();
+    }
+    if let Some(episode) = app.try_state::<Arc<EpisodeHostState>>() {
+        episode.begin_shutdown();
+    }
+    if let Some(feasibility) = app.try_state::<Arc<FeasibilityHostState>>() {
+        feasibility.begin_shutdown();
+    }
+}
+
 fn reveal_main_window_once(app: &AppHandle) {
     let shutting_down = app
         .try_state::<Arc<WebviewRecoveryState>>()
@@ -378,6 +390,7 @@ fn fs01_finish_smoke(
     let _ = std::io::Write::flush(&mut std::io::stdout());
     let _ = std::io::Write::flush(&mut std::io::stderr());
     webview_recovery::begin_shutdown(&app);
+    begin_host_shutdown(&app);
     app.exit(exit_code);
     Ok(())
 }
@@ -448,16 +461,22 @@ pub fn run_with_start_time(started_at: Instant) {
                 #[cfg(feature = "desktop-smoke")]
                 smoke_log("window close-requested");
                 webview_recovery::begin_shutdown(window.app_handle());
-                sweep_for_events.cancel_all();
-                episode_for_events.cancel_all();
-                feasibility_for_events.cancel_all();
+                sweep_for_events.begin_shutdown();
+                episode_for_events.begin_shutdown();
+                feasibility_for_events.begin_shutdown();
             }
             WindowEvent::Destroyed if window.label() == "main" => {
                 #[cfg(feature = "desktop-smoke")]
                 smoke_log("window destroyed");
-                sweep_for_events.cancel_all();
-                episode_for_events.cancel_all();
-                feasibility_for_events.cancel_all();
+                if webview_recovery::is_preventing_exit(window.app_handle()) {
+                    sweep_for_events.cancel_all();
+                    episode_for_events.cancel_all();
+                    feasibility_for_events.cancel_all();
+                } else {
+                    sweep_for_events.begin_shutdown();
+                    episode_for_events.begin_shutdown();
+                    feasibility_for_events.begin_shutdown();
+                }
             }
             _ => {}
         });
@@ -514,12 +533,18 @@ pub fn run_with_start_time(started_at: Instant) {
         .build(context)
         .expect("error while building FS-01 desktop application");
 
-    app.run(|app_handle, event| {
-        if let RunEvent::ExitRequested { api, code, .. } = event {
+    app.run(|app_handle, event| match event {
+        RunEvent::ExitRequested { api, code, .. } => {
             if code.is_none() && webview_recovery::is_preventing_exit(app_handle) {
                 api.prevent_exit();
+            } else {
+                begin_host_shutdown(app_handle);
             }
         }
+        RunEvent::Exit => {
+            begin_host_shutdown(app_handle);
+        }
+        _ => {}
     });
 }
 

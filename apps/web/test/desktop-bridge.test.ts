@@ -2225,3 +2225,167 @@ describe('D5 WASM adapter singleton binding idempotency', () => {
     expect('driver' in frozenLegacyReq.base).toBe(false);
   });
 });
+
+describe('Native sweep bad-frame and premature-end backend cancellation', () => {
+  afterEach(() => {
+    uninstallMockTauriInternals();
+    vi.restoreAllMocks();
+  });
+
+  it('cancels active native sweep backend immediately on malformed 0x01 frame and premature stream end', async () => {
+    const req: SweepRequest = {
+      runId: 'bad-frame-cancel-tauri',
+      base: createDefaultPhysicsInputV1(),
+      axes: [
+        { path: 'setup.torsionRateF', start: 1100, end: 1900, count: 4 },
+        { path: 'setup.torsionRateR', start: 1200, end: 2000, count: 4 },
+      ],
+      metrics: ['cplvN'],
+      stepHz: 500,
+      seed: 0,
+    };
+
+    const mock = installMockTauriInternals();
+    const expectedSessionToken = getDesktopSessionToken();
+    const tauriCancels: Array<{ runId: unknown; sessionToken: unknown }> = [];
+    const malformedBatch = buildCellBatchFrame(1, 16, [{ cellIndex: 0, status: 7, metrics: [1.0] }]);
+    mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'fs01_sweep_start') {
+        const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
+        setTimeout(() => {
+          mock.emitCallback(ch.id, { index: 0, message: malformedBatch });
+        }, 5);
+        return { runId: req.runId, totalCells: 16, backend: 'tauri-hybrid-rayon' };
+      }
+      if (cmd === 'fs01_sweep_cancel') {
+        tauriCancels.push({ runId: args.runId, sessionToken: args.sessionToken });
+        return true;
+      }
+      return true;
+    });
+
+    const tauriRunner = new TauriNativeSweepRunner();
+    const onCell = vi.fn();
+    const onProgress = vi.fn();
+    await expect(
+      tauriRunner.startSweep(req, { onCell, onProgress }),
+    ).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_BAD_MESSAGE',
+    });
+    expect(onCell).not.toHaveBeenCalled();
+    expect(onProgress).not.toHaveBeenCalled();
+    expect(tauriRunner.activeRunId).toBeNull();
+    expect(tauriCancels).toEqual([
+      { runId: 'bad-frame-cancel-tauri', sessionToken: expectedSessionToken },
+    ]);
+
+    const tauriEndCancelsBefore = tauriCancels.length;
+    mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'fs01_sweep_start') {
+        const ch = args.onEvent as TauriBinaryChannel<ArrayBuffer>;
+        setTimeout(() => {
+          mock.emitCallback(ch.id, { index: 0, end: true });
+        }, 5);
+        return { runId: 'premature-end-tauri', totalCells: 16, backend: 'tauri-hybrid-rayon' };
+      }
+      if (cmd === 'fs01_sweep_cancel') {
+        tauriCancels.push({ runId: args.runId, sessionToken: args.sessionToken });
+        return true;
+      }
+      return true;
+    });
+    await expect(
+      tauriRunner.startSweep({ ...req, runId: 'premature-end-tauri' }, { onCell, onProgress }),
+    ).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_INTERNAL',
+    });
+    expect(tauriCancels.slice(tauriEndCancelsBefore)).toEqual([
+      { runId: 'premature-end-tauri', sessionToken: expectedSessionToken },
+    ]);
+    await tauriRunner.dispose();
+
+    uninstallMockTauriInternals();
+    (globalThis as unknown as { window?: Record<string, unknown> }).window = {
+      location: { protocol: 'http:', hostname: '127.0.0.1', origin: 'http://127.0.0.1:4173', search: '' },
+    };
+
+    const httpCancels: string[] = [];
+    let httpStartAborted = false;
+    const httpFetchSpy = vi.fn<typeof fetch>(async (url, init) => {
+      const target = String(url);
+      if (target === '/__fs01_dev_sweep/start') {
+        init?.signal?.addEventListener('abort', () => {
+          httpStartAborted = true;
+        });
+        const stream = new ReadableStream<Uint8Array>({
+          start(controller) {
+            controller.enqueue(wrapLengthPrefixedFrames([malformedBatch]));
+          },
+        });
+        return new Response(stream, {
+          status: 200,
+          headers: { 'Content-Type': 'application/octet-stream' },
+        });
+      }
+      if (target === '/__fs01_dev_sweep/cancel') {
+        const body = JSON.parse(String(init?.body)) as { runId: string };
+        httpCancels.push(body.runId);
+        return new Response(JSON.stringify({ cancelled: true }), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+
+    const httpRunner = new HttpDevNativeSweepRunner('/__fs01_dev_sweep', {
+      fetchImpl: httpFetchSpy,
+    });
+    const httpOnCell = vi.fn();
+    const httpOnProgress = vi.fn();
+    await expect(
+      httpRunner.startSweep(
+        { ...req, runId: 'bad-frame-cancel-http' },
+        { onCell: httpOnCell, onProgress: httpOnProgress },
+      ),
+    ).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_BAD_MESSAGE',
+    });
+    expect(httpOnCell).not.toHaveBeenCalled();
+    expect(httpOnProgress).not.toHaveBeenCalled();
+    expect(httpRunner.activeRunId).toBeNull();
+    expect(httpStartAborted).toBe(true);
+    expect(httpCancels).toEqual(['bad-frame-cancel-http']);
+
+    const busyHttpCancels: string[] = [];
+    const busyFetchSpy = vi.fn<typeof fetch>(async (url, init) => {
+      const target = String(url);
+      if (target === '/__fs01_dev_sweep/start') {
+        return new Response(JSON.stringify({ code: 'E_BUSY', message: 'busy' }), {
+          status: 409,
+          headers: { 'Content-Type': 'application/json' },
+        });
+      }
+      if (target === '/__fs01_dev_sweep/cancel') {
+        busyHttpCancels.push((JSON.parse(String(init?.body)) as { runId: string }).runId);
+        return new Response(JSON.stringify({ cancelled: true }), { status: 200 });
+      }
+      return new Response('not found', { status: 404 });
+    });
+    const busyHttpRunner = new HttpDevNativeSweepRunner('/__fs01_dev_sweep', {
+      fetchImpl: busyFetchSpy,
+    });
+    await expect(
+      busyHttpRunner.startSweep(
+        { ...req, runId: 'busy-start-no-cancel' },
+        { onCell: httpOnCell, onProgress: httpOnProgress },
+      ),
+    ).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_BUSY',
+    });
+    expect(busyHttpCancels).toEqual([]);
+    await httpRunner.dispose();
+    await busyHttpRunner.dispose();
+  });
+});

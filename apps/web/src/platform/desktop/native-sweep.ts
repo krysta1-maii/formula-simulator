@@ -825,6 +825,7 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
 
     const expectedRequest = snapshotSweepRequest(validated);
     const runId = expectedRequest.runId;
+    const sessionToken = getDesktopSessionToken();
     const token = Symbol(runId);
     this.currentRunId = runId;
     this.activeRunToken = token;
@@ -832,6 +833,12 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
     const runPromise = new Promise<SweepResult>((resolve, reject) => {
       let settled = false;
       let channel: TauriBinaryChannel<ArrayBuffer> | null = null;
+      const cancelBackendRun = () => {
+        void tauriInvoke<boolean>('fs01_sweep_cancel', {
+          runId,
+          sessionToken,
+        }).catch(() => false);
+      };
       const finish = (fn: () => void) => {
         if (settled) return;
         settled = true;
@@ -871,18 +878,24 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
                 finish(() => resolve(result));
               }
             } catch (err) {
-              finish(() => reject(mapDesktopError(err)));
+              const mapped = mapDesktopError(err);
+              finish(() => {
+                cancelBackendRun();
+                reject(mapped);
+              });
             }
           },
           () => {
             if (!settled) {
-              finish(() =>
+              finish(() => {
+                cancelBackendRun();
                 reject(
                   new ProtocolException(
                     'E_INTERNAL',
                     'Native sweep binary channel ended before final result',
                   ),
-                ));
+                );
+              });
             }
           },
         );
@@ -895,7 +908,7 @@ export class TauriNativeSweepRunner implements NativeSweepRunner {
       void tauriInvoke('fs01_sweep_start', {
         requestJson: JSON.stringify(validated),
         onEvent: channel,
-        sessionToken: getDesktopSessionToken(),
+        sessionToken,
       }).catch((err) => {
         finish(() => reject(mapDesktopError(err)));
       });
@@ -1081,7 +1094,12 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
 
     const runPromise = new Promise<SweepResult>((resolve, reject) => {
       let settled = false;
+      let streamOpened = false;
       let reader: ReadableStreamDefaultReader<Uint8Array> | null = null;
+      const cancelBackendRun = () => {
+        abortController.abort();
+        void this.postControl('/cancel', { runId }).catch(() => undefined);
+      };
 
       const finish = (fn: () => void) => {
         if (settled) return;
@@ -1119,6 +1137,7 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
             finish(() => reject(err));
             return;
           }
+          streamOpened = true;
 
           let stash = new Uint8Array(0);
           const consumeChunk = (chunk: Uint8Array): SweepResult | null => {
@@ -1186,7 +1205,8 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
           }
 
           if (!settled) {
-            finish(() =>
+            finish(() => {
+              cancelBackendRun();
               reject(
                 new ProtocolException(
                   'E_INTERNAL',
@@ -1194,7 +1214,8 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
                     ? 'Truncated binary sweep HTTP stream before final result'
                     : 'Native dev sweep HTTP stream ended before final result',
                 ),
-              ));
+              );
+            });
           }
         } catch (err) {
           if (settled) return;
@@ -1209,7 +1230,12 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
             return;
           }
           if (err instanceof ProtocolException) {
-            finish(() => reject(err));
+            finish(() => {
+              if (streamOpened) {
+                cancelBackendRun();
+              }
+              reject(err);
+            });
             return;
           }
           if (err && typeof err === 'object' && (err as { name?: unknown }).name === 'AbortError') {
@@ -1217,7 +1243,12 @@ export class HttpDevNativeSweepRunner implements NativeSweepRunner {
               reject(new ProtocolException('E_CANCELLED', `Dev native sweep ${runId} aborted`)));
             return;
           }
-          finish(() => reject(mapDesktopError(err)));
+          finish(() => {
+            if (streamOpened) {
+              cancelBackendRun();
+            }
+            reject(mapDesktopError(err));
+          });
         }
       })();
     });

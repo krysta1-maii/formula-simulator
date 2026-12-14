@@ -25,6 +25,7 @@ const MAX_RETIRED_SESSION_TOKENS: usize = 16;
 
 struct HostTaskRegistryInner<K, S> {
     generation: u64,
+    shutting_down: bool,
     session_token: Option<String>,
     retired_tokens: VecDeque<String>,
     active: HashMap<K, Arc<AtomicBool>>,
@@ -36,6 +37,7 @@ impl<K, S: Default> Default for HostTaskRegistryInner<K, S> {
     fn default() -> Self {
         Self {
             generation: 0,
+            shutting_down: false,
             session_token: None,
             retired_tokens: VecDeque::new(),
             active: HashMap::new(),
@@ -47,6 +49,7 @@ impl<K, S: Default> Default for HostTaskRegistryInner<K, S> {
 
 impl<K: Eq + Hash, S: Default> HostTaskRegistryInner<K, S> {
     fn reset_generation(&mut self, retire_active_token: bool) -> usize {
+        self.generation = self.generation.wrapping_add(1);
         let mut cancelled = 0;
         for flag in self.active.values() {
             flag.store(true, Ordering::Release);
@@ -55,7 +58,6 @@ impl<K: Eq + Hash, S: Default> HostTaskRegistryInner<K, S> {
         self.active.clear();
         self.pre_cancelled.clear();
         self.state = S::default();
-        self.generation = self.generation.wrapping_add(1);
         let retired = if retire_active_token {
             self.session_token.take()
         } else {
@@ -111,6 +113,16 @@ pub enum RegisterTaskOutcome<'a, K: Eq + Hash + Clone, S: Default = ()> {
     CapacityExceeded,
 }
 
+pub enum RegisterTaskRawOutcome<T = ()> {
+    Acquired {
+        generation: u64,
+        token: Arc<AtomicBool>,
+        value: T,
+    },
+    Cancelled,
+    CapacityExceeded,
+}
+
 pub struct HostTaskGuard<'a, K: Eq + Hash + Clone, S: Default = ()> {
     registry: &'a HostTaskRegistry<K, S>,
     generation: u64,
@@ -160,60 +172,117 @@ impl<K: Eq + Hash + Clone, S: Default> HostTaskRegistry<K, S> {
         }
     }
 
-    pub fn begin_task(
+    pub fn acquire_task_with_state<T>(
         &self,
         key: K,
         session_token: Option<&str>,
-    ) -> RegisterTaskOutcome<'_, K, S> {
+        admit: impl FnOnce(&mut S, &Arc<AtomicBool>) -> Option<T>,
+    ) -> RegisterTaskRawOutcome<T> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.shutting_down {
+            return RegisterTaskRawOutcome::Cancelled;
+        }
         if !guard.sync_session_token(session_token) {
-            return RegisterTaskOutcome::Cancelled;
+            return RegisterTaskRawOutcome::Cancelled;
         }
         if let Some(pos) = guard.pre_cancelled.iter().position(|existing| existing == &key) {
             guard.pre_cancelled.remove(pos);
-            return RegisterTaskOutcome::Cancelled;
+            return RegisterTaskRawOutcome::Cancelled;
         }
         if guard.active.contains_key(&key) {
-            return RegisterTaskOutcome::CapacityExceeded;
+            return RegisterTaskRawOutcome::CapacityExceeded;
         }
         if self
             .max_active
             .is_some_and(|limit| guard.active.len() >= limit)
         {
-            return RegisterTaskOutcome::CapacityExceeded;
+            return RegisterTaskRawOutcome::CapacityExceeded;
         }
         let token = Arc::new(AtomicBool::new(false));
+        let Some(value) = admit(&mut guard.state, &token) else {
+            token.store(true, Ordering::Release);
+            return RegisterTaskRawOutcome::Cancelled;
+        };
         let generation = guard.generation;
-        guard.active.insert(key.clone(), Arc::clone(&token));
-        RegisterTaskOutcome::Acquired(HostTaskGuard {
-            registry: self,
+        guard.active.insert(key, Arc::clone(&token));
+        RegisterTaskRawOutcome::Acquired {
             generation,
-            key,
             token,
-        })
+            value,
+        }
     }
 
-    pub fn cancel_task(&self, key: K, session_token: Option<&str>) -> bool {
+    pub fn begin_task(
+        &self,
+        key: K,
+        session_token: Option<&str>,
+    ) -> RegisterTaskOutcome<'_, K, S> {
+        match self.acquire_task_with_state(key.clone(), session_token, |_, _| Some(())) {
+            RegisterTaskRawOutcome::Acquired {
+                generation, token, ..
+            } => RegisterTaskOutcome::Acquired(HostTaskGuard {
+                registry: self,
+                generation,
+                key,
+                token,
+            }),
+            RegisterTaskRawOutcome::Cancelled => RegisterTaskOutcome::Cancelled,
+            RegisterTaskRawOutcome::CapacityExceeded => RegisterTaskOutcome::CapacityExceeded,
+        }
+    }
+
+    pub fn cancel_task_with_state(
+        &self,
+        key: K,
+        session_token: Option<&str>,
+        on_active: impl FnOnce(&mut S, &K),
+    ) -> bool {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.shutting_down {
+            return false;
+        }
         if !guard.sync_session_token(session_token) {
             return false;
         }
         if let Some(flag) = guard.active.get(&key) {
             flag.store(true, Ordering::Release);
+            on_active(&mut guard.state, &key);
             return true;
         }
         guard.push_pre_cancelled(key, self.max_pre_cancelled);
         false
     }
 
-    pub fn cancel_all(&self) -> usize {
-        let guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+    pub fn cancel_task(&self, key: K, session_token: Option<&str>) -> bool {
+        self.cancel_task_with_state(key, session_token, |_, _| {})
+    }
+
+    pub fn cancel_all_with_state(&self, on_cancel: impl FnOnce(&mut S)) -> usize {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         let mut count = 0;
         for flag in guard.active.values() {
             flag.store(true, Ordering::Release);
             count += 1;
         }
+        on_cancel(&mut guard.state);
         count
+    }
+
+    pub fn cancel_all(&self) -> usize {
+        self.cancel_all_with_state(|_| {})
+    }
+
+    pub fn begin_shutdown(&self) -> usize {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        guard.shutting_down = true;
+        guard.reset_generation(true)
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.inner
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .shutting_down
     }
 
     pub fn reset_session(&self) -> usize {
@@ -246,19 +315,40 @@ impl<K: Eq + Hash + Clone, S: Default> HostTaskRegistry<K, S> {
         f(&mut guard.state)
     }
 
+    pub fn with_session_state_mut<R>(
+        &self,
+        session_token: Option<&str>,
+        f: impl FnOnce(&mut S) -> R,
+    ) -> Option<R> {
+        let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.shutting_down {
+            return None;
+        }
+        if !guard.sync_session_token(session_token) {
+            return None;
+        }
+        Some(f(&mut guard.state))
+    }
+
     pub fn with_state_mut_for_generation<R>(
         &self,
         expected_generation: u64,
         f: impl FnOnce(&mut S) -> R,
     ) -> Option<R> {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
-        if guard.generation != expected_generation {
+        if guard.shutting_down || guard.generation != expected_generation {
             return None;
         }
         Some(f(&mut guard.state))
     }
 
-    fn finish_task_for_generation(&self, generation: u64, key: &K, token: &Arc<AtomicBool>) {
+    pub fn finish_task_with_state_for_generation(
+        &self,
+        generation: u64,
+        key: &K,
+        token: &Arc<AtomicBool>,
+        cleanup: impl FnOnce(&mut S),
+    ) {
         let mut guard = self.inner.lock().unwrap_or_else(|e| e.into_inner());
         if guard.generation != generation {
             return;
@@ -269,7 +359,12 @@ impl<K: Eq + Hash + Clone, S: Default> HostTaskRegistry<K, S> {
             .is_some_and(|current| Arc::ptr_eq(current, token))
         {
             guard.active.remove(key);
+            cleanup(&mut guard.state);
         }
+    }
+
+    fn finish_task_for_generation(&self, generation: u64, key: &K, token: &Arc<AtomicBool>) {
+        self.finish_task_with_state_for_generation(generation, key, token, |_| {});
     }
 }
 
@@ -301,6 +396,9 @@ impl EpisodeHostState {
             .inner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if guard.shutting_down {
+            return None;
+        }
         if !guard.sync_session_token(session_token) {
             return None;
         }
@@ -358,6 +456,9 @@ impl EpisodeHostState {
             .inner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if guard.shutting_down {
+            return false;
+        }
         if !guard.sync_session_token(session_token) {
             return false;
         }
@@ -375,6 +476,14 @@ impl EpisodeHostState {
         self.registry.cancel_all()
     }
 
+    pub fn begin_shutdown(&self) -> usize {
+        self.registry.begin_shutdown()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.registry.is_shutting_down()
+    }
+
     pub fn reset_session(&self) -> usize {
         self.registry.reset_session()
     }
@@ -389,6 +498,9 @@ impl EpisodeHostState {
             .inner
             .lock()
             .unwrap_or_else(|e| e.into_inner());
+        if guard.shutting_down {
+            return ReplayTargets(Vec::new());
+        }
         if !guard.sync_session_token(session_token) {
             return ReplayTargets(Vec::new());
         }
@@ -1521,6 +1633,69 @@ mod tests {
         assert_eq!(&retired_decoded[0..4], &EPISODE_BUNDLE_MAGIC);
         assert!(!guard_page2.is_cancelled());
         drop(guard_page2);
+        assert_eq!(state.active_count(), 0);
+    }
+
+    #[test]
+    fn begin_shutdown_cancels_active_and_permanently_rejects_late_spawn_blocking_registrations() {
+        let registry: HostTaskRegistry<String> = HostTaskRegistry::new(4, Some(2));
+        let reg_guard = match registry.begin_task(String::from("reg-active"), Some("sess-1")) {
+            RegisterTaskOutcome::Acquired(g) => g,
+            _ => panic!("expected registry acquisition"),
+        };
+        assert!(!registry.is_shutting_down());
+        assert_eq!(registry.begin_shutdown(), 1);
+        assert!(registry.is_shutting_down());
+        assert!(reg_guard.is_cancelled());
+        assert_eq!(registry.active_count(), 0);
+        assert_eq!(registry.begin_shutdown(), 0);
+        assert!(matches!(
+            registry.begin_task(String::from("reg-late"), Some("sess-2")),
+            RegisterTaskOutcome::Cancelled
+        ));
+        assert_eq!(registry.reset_session(), 0);
+        assert!(registry.is_shutting_down());
+        assert!(matches!(
+            registry.begin_task(String::from("reg-after-reset"), Some("sess-3")),
+            RegisterTaskOutcome::Cancelled
+        ));
+        drop(reg_guard);
+
+        let state = Arc::new(EpisodeHostState::default());
+        let active_guard = state
+            .begin_epoch_guarded(10, Some("sess-live"))
+            .expect("active epoch acquires before shutdown");
+        let queued = Arc::new(Barrier::new(2));
+        let release = Arc::new(Barrier::new(2));
+        let state_bg = Arc::clone(&state);
+        let q_bg = Arc::clone(&queued);
+        let r_bg = Arc::clone(&release);
+
+        let handle = std::thread::spawn(move || {
+            let req = long_four_track_request_json(11, 2.0);
+            q_bg.wait();
+            r_bg.wait();
+            let guard_opt = state_bg.begin_epoch_guarded(11, Some("late-session"));
+            let solve_res =
+                solve_episode_bundle_raw_bytes_with_session(&req, &state_bg, Some("late-session"))
+                    .expect("shutdown solve returns Ok(None)");
+            (guard_opt.is_some(), solve_res.is_some())
+        });
+
+        queued.wait();
+        assert_eq!(state.begin_shutdown(), 1);
+        assert!(state.is_shutting_down());
+        assert!(active_guard.is_cancelled());
+        assert_eq!(state.begin_shutdown(), 0);
+        assert_eq!(state.reset_session(), 0);
+        assert!(state.is_shutting_down());
+        assert!(!state.cancel_epoch_for_session(12, Some("late-session")));
+        release.wait();
+
+        let (acquired_after_close, solved_after_close) = handle.join().expect("worker joins");
+        assert!(!acquired_after_close);
+        assert!(!solved_after_close);
+        drop(active_guard);
         assert_eq!(state.active_count(), 0);
     }
 }

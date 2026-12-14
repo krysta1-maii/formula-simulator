@@ -11,7 +11,7 @@ use fs01_physics::wire;
 use serde::Serialize;
 use tauri::State;
 
-use crate::episode_host::{HostTaskGuard, HostTaskRegistry, RegisterTaskOutcome};
+use crate::episode_host::{HostTaskRegistry, RegisterTaskRawOutcome};
 use crate::error::DesktopError;
 
 const MAX_PRE_CANCELLED_REVISIONS: usize = 64;
@@ -58,33 +58,56 @@ impl Default for FeasibilityHostState {
 pub struct FeasibilityTaskGuard<'a> {
     state: &'a FeasibilityHostState,
     task_id: u64,
-    guard: HostTaskGuard<'a, u64, FeasibilitySessionState>,
+    generation: u64,
+    token: Arc<AtomicBool>,
 }
 
 impl FeasibilityTaskGuard<'_> {
     pub fn token(&self) -> &Arc<AtomicBool> {
-        self.guard.token()
+        &self.token
     }
 
     pub fn is_cancelled(&self) -> bool {
-        self.guard.is_cancelled()
+        self.token.load(Ordering::Acquire)
     }
 
     pub fn generation(&self) -> u64 {
-        self.guard.generation()
+        self.generation
     }
 }
 
 impl Drop for FeasibilityTaskGuard<'_> {
     fn drop(&mut self) {
-        let generation = self.guard.generation();
-        let task_id = self.task_id;
-        let _ = self
-            .state
-            .registry
-            .with_state_mut_for_generation(generation, |session| {
-                session.active_by_id.remove(&task_id);
-            });
+        self.state
+            .finish_revision_entry(self.generation, self.task_id, &self.token);
+    }
+}
+
+pub struct OwnedFeasibilityTaskGuard {
+    state: Arc<FeasibilityHostState>,
+    task_id: u64,
+    generation: u64,
+    token: Arc<AtomicBool>,
+}
+
+impl OwnedFeasibilityTaskGuard {
+    pub fn token(&self) -> &Arc<AtomicBool> {
+        &self.token
+    }
+
+    pub fn is_cancelled(&self) -> bool {
+        self.token.load(Ordering::Acquire)
+    }
+
+    pub fn generation(&self) -> u64 {
+        self.generation
+    }
+}
+
+impl Drop for OwnedFeasibilityTaskGuard {
+    fn drop(&mut self) {
+        self.state
+            .finish_revision_entry(self.generation, self.task_id, &self.token);
     }
 }
 
@@ -98,36 +121,23 @@ impl FeasibilityHostState {
         }
     }
 
-    pub fn begin_revision(&self, revision: u64) -> Option<FeasibilityTaskGuard<'_>> {
-        self.begin_revision_for_session(revision, None)
-    }
-
-    pub fn begin_revision_for_session(
+    fn acquire_revision_entry(
         &self,
         revision: u64,
         session_token: Option<&str>,
-    ) -> Option<FeasibilityTaskGuard<'_>> {
+    ) -> Option<(u64, u64, Arc<AtomicBool>)> {
         let task_id = self.allocate_task_id();
-        let guard = match self.registry.begin_task(task_id, session_token) {
-            RegisterTaskOutcome::Acquired(guard) => guard,
-            RegisterTaskOutcome::Cancelled | RegisterTaskOutcome::CapacityExceeded => return None,
-        };
-        let generation = guard.generation();
-        let token = Arc::clone(guard.token());
-        let accepted = self
+        match self
             .registry
-            .with_state_mut_for_generation(generation, |session| {
-                if guard.is_cancelled() || task_id <= session.cancelled_up_to_task_id {
-                    token.store(true, Ordering::Release);
-                    return false;
+            .acquire_task_with_state(task_id, session_token, |session, token| {
+                if task_id <= session.cancelled_up_to_task_id {
+                    return None;
                 }
                 if revision < session.latest_revision {
-                    token.store(true, Ordering::Release);
-                    return false;
+                    return None;
                 }
                 if session.cancelled_revisions.contains(&revision) {
-                    token.store(true, Ordering::Release);
-                    return false;
+                    return None;
                 }
                 if revision > session.latest_revision {
                     session.latest_revision = revision;
@@ -140,58 +150,57 @@ impl FeasibilityHostState {
                 }
                 session
                     .active_by_id
-                    .insert(task_id, (revision, Arc::clone(&token)));
-                true
-            })
-            .unwrap_or(false);
-        if !accepted {
-            drop(guard);
-            return None;
+                    .insert(task_id, (revision, Arc::clone(token)));
+                Some(())
+            }) {
+            RegisterTaskRawOutcome::Acquired {
+                generation, token, ..
+            } => Some((task_id, generation, token)),
+            RegisterTaskRawOutcome::Cancelled | RegisterTaskRawOutcome::CapacityExceeded => None,
         }
-        Some(FeasibilityTaskGuard {
-            state: self,
-            task_id,
-            guard,
-        })
     }
 
-    pub fn supersede_older_for_session(
+    fn finish_revision_entry(&self, generation: u64, task_id: u64, token: &Arc<AtomicBool>) {
+        self.registry.finish_task_with_state_for_generation(
+            generation,
+            &task_id,
+            token,
+            |session| {
+                session.active_by_id.remove(&task_id);
+            },
+        );
+    }
+
+    pub fn begin_revision(&self, revision: u64) -> Option<FeasibilityTaskGuard<'_>> {
+        self.begin_revision_for_session(revision, None)
+    }
+
+    pub fn begin_revision_for_session(
         &self,
         revision: u64,
         session_token: Option<&str>,
-    ) -> bool {
-        let probe_id = self.allocate_task_id();
-        let probe_guard = match self.registry.begin_task(probe_id, session_token) {
-            RegisterTaskOutcome::Acquired(guard) => guard,
-            RegisterTaskOutcome::Cancelled | RegisterTaskOutcome::CapacityExceeded => return false,
-        };
-        let generation = probe_guard.generation();
-        let allowed = self
-            .registry
-            .with_state_mut_for_generation(generation, |session| {
-                if probe_guard.is_cancelled() || probe_id <= session.cancelled_up_to_task_id {
-                    return false;
-                }
-                if revision < session.latest_revision {
-                    return false;
-                }
-                if session.cancelled_revisions.contains(&revision) {
-                    return false;
-                }
-                if revision > session.latest_revision {
-                    session.latest_revision = revision;
-                    session.prune_stale_cancelled(revision);
-                    for (active_rev, flag) in session.active_by_id.values() {
-                        if *active_rev < revision {
-                            flag.store(true, Ordering::Release);
-                        }
-                    }
-                }
-                true
-            })
-            .unwrap_or(false);
-        drop(probe_guard);
-        allowed
+    ) -> Option<FeasibilityTaskGuard<'_>> {
+        let (task_id, generation, token) = self.acquire_revision_entry(revision, session_token)?;
+        Some(FeasibilityTaskGuard {
+            state: self,
+            task_id,
+            generation,
+            token,
+        })
+    }
+
+    pub fn begin_revision_owned(
+        self: &Arc<Self>,
+        revision: u64,
+        session_token: Option<&str>,
+    ) -> Option<OwnedFeasibilityTaskGuard> {
+        let (task_id, generation, token) = self.acquire_revision_entry(revision, session_token)?;
+        Some(OwnedFeasibilityTaskGuard {
+            state: Arc::clone(self),
+            task_id,
+            generation,
+            token,
+        })
     }
 
     pub fn cancel_revision(&self, revision: Option<u64>) -> bool {
@@ -206,15 +215,9 @@ impl FeasibilityHostState {
         if revision.is_some_and(|rev| rev > MAX_SAFE_SEED) {
             return false;
         }
-        let probe_id = self.allocate_task_id();
-        let probe_guard = match self.registry.begin_task(probe_id, session_token) {
-            RegisterTaskOutcome::Acquired(guard) => guard,
-            RegisterTaskOutcome::Cancelled | RegisterTaskOutcome::CapacityExceeded => return false,
-        };
-        let generation = probe_guard.generation();
-        let cancelled_any = self
-            .registry
-            .with_state_mut_for_generation(generation, |session| match revision {
+        let cutoff_id = self.allocate_task_id();
+        self.registry
+            .with_session_state_mut(session_token, |session| match revision {
                 Some(target_rev) => {
                     let mut hit = false;
                     for (active_rev, flag) in session.active_by_id.values() {
@@ -230,7 +233,7 @@ impl FeasibilityHostState {
                 }
                 None => {
                     session.cancelled_up_to_task_id =
-                        session.cancelled_up_to_task_id.max(probe_id);
+                        session.cancelled_up_to_task_id.max(cutoff_id);
                     let mut hit = false;
                     for (_, flag) in session.active_by_id.values() {
                         flag.store(true, Ordering::Release);
@@ -239,13 +242,19 @@ impl FeasibilityHostState {
                     hit
                 }
             })
-            .unwrap_or(false);
-        drop(probe_guard);
-        cancelled_any
+            .unwrap_or(false)
     }
 
     pub fn cancel_all(&self) -> usize {
         self.registry.cancel_all()
+    }
+
+    pub fn begin_shutdown(&self) -> usize {
+        self.registry.begin_shutdown()
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.registry.is_shutting_down()
     }
 
     pub fn reset_session(&self) -> usize {
@@ -346,21 +355,38 @@ pub async fn fs01_evaluate_plant_feasibility(
         ));
     }
     let request = parse_feasibility_request_str(&request_json)?;
-    if !state.supersede_older_for_session(revision, session_token.as_deref()) {
+    let Some(task_guard) = state
+        .inner()
+        .begin_revision_owned(revision, session_token.as_deref())
+    else {
         return Ok(PlantFeasibilityResponse {
             cancelled: true,
             revision,
             report: None,
         });
-    }
-    let state_clone = Arc::clone(state.inner());
+    };
     tauri::async_runtime::spawn_blocking(move || {
-        evaluate_plant_feasibility_request_with_session(
-            revision,
-            &request,
-            &state_clone,
-            session_token.as_deref(),
-        )
+        let maybe_report =
+            evaluate_plant_feasibility_parallel(&request, Some(task_guard.token()));
+        if task_guard.is_cancelled() {
+            return Ok(PlantFeasibilityResponse {
+                cancelled: true,
+                revision,
+                report: None,
+            });
+        }
+        match maybe_report {
+            Some(report) => Ok(PlantFeasibilityResponse {
+                cancelled: false,
+                revision,
+                report: Some(report),
+            }),
+            None => Ok(PlantFeasibilityResponse {
+                cancelled: true,
+                revision,
+                report: None,
+            }),
+        }
     })
     .await
     .map_err(|e| DesktopError::internal(format!("plant feasibility evaluator panicked: {e}")))?
@@ -517,9 +543,20 @@ mod tests {
         assert_eq!(stale_resp.revision, 5);
         assert!(stale_resp.report.is_none());
 
-        assert!(!state.supersede_older_for_session(5, Some("sess-a")));
-        assert!(state.supersede_older_for_session(7, Some("sess-a")));
-        assert!(guard_6.is_cancelled());
+        let state_arc = Arc::new(FeasibilityHostState::default());
+        let owned_6 = state_arc
+            .begin_revision_owned(6, Some("sess-a"))
+            .expect("rev 6 owned acquires");
+        assert!(state_arc.begin_revision_owned(5, Some("sess-a")).is_none());
+        let owned_7 = state_arc
+            .begin_revision_owned(7, Some("sess-a"))
+            .expect("rev 7 owned supersedes rev 6");
+        assert!(owned_6.is_cancelled());
+        assert!(!owned_7.is_cancelled());
+        drop(owned_6);
+        assert_eq!(state_arc.active_count(), 1);
+        drop(owned_7);
+        assert_eq!(state_arc.active_count(), 0);
 
         drop(guard_6);
         assert_eq!(state.active_count(), 0);
@@ -654,5 +691,86 @@ mod tests {
         let bad_json_err = parse_feasibility_request_str("{not-valid-json")
             .expect_err("malformed json must fail");
         assert_eq!(bad_json_err.code, "E_BAD_MESSAGE");
+    }
+
+    #[test]
+    fn owned_guard_registered_before_spawn_blocking_is_cancelled_by_cancel_all_supersede_and_shutdown() {
+        let state = Arc::new(FeasibilityHostState::default());
+
+        for mode in 0..4_u8 {
+            let revision = u64::from(mode) * 10 + 10;
+            let task_guard = state
+                .begin_revision_owned(revision, Some("sess-queued"))
+                .expect("owned guard must register synchronously before spawn_blocking");
+            assert_eq!(state.active_count(), 1);
+
+            let worker_queued = Arc::new(std::sync::Barrier::new(2));
+            let release_worker = Arc::new(std::sync::Barrier::new(2));
+            let q_bg = Arc::clone(&worker_queued);
+            let r_bg = Arc::clone(&release_worker);
+
+            let handle = std::thread::spawn(move || {
+                let req = FeasibilityEvalRequest {
+                    input: PhysicsInputV1::f1_2026_default(),
+                    parameter_ranges: Vec::new(),
+                };
+                q_bg.wait();
+                r_bg.wait();
+                let maybe_report =
+                    evaluate_plant_feasibility_parallel(&req, Some(task_guard.token()));
+                let cancelled = task_guard.is_cancelled() || maybe_report.is_none();
+                PlantFeasibilityResponse {
+                    cancelled,
+                    revision,
+                    report: if cancelled { None } else { maybe_report },
+                }
+            });
+
+            worker_queued.wait();
+            assert_eq!(state.active_count(), 1);
+            let mut superseding_guard = None;
+            match mode {
+                0 => {
+                    assert!(state.cancel_revision_for_session(None, Some("sess-queued")));
+                }
+                1 => {
+                    assert_eq!(state.cancel_all(), 1);
+                }
+                2 => {
+                    superseding_guard = state.begin_revision_owned(revision + 1, Some("sess-queued"));
+                    assert!(superseding_guard.is_some());
+                }
+                _ => {
+                    assert_eq!(state.begin_shutdown(), 1);
+                    assert!(state.is_shutting_down());
+                    assert_eq!(state.begin_shutdown(), 0);
+                    assert_eq!(state.reset_session(), 0);
+                    assert!(state.is_shutting_down());
+                    assert!(state
+                        .begin_revision_owned(revision + 5, Some("sess-after-shutdown"))
+                        .is_none());
+                    assert!(state
+                        .begin_revision_for_session(revision + 6, Some("sess-after-shutdown"))
+                        .is_none());
+                }
+            }
+            release_worker.wait();
+            let resp = handle.join().expect("worker joins");
+            assert!(resp.cancelled, "queued mode {mode} must cancel before computing");
+            assert!(resp.report.is_none(), "queued mode {mode} must return no report");
+            drop(superseding_guard);
+            assert_eq!(state.active_count(), 0);
+        }
+
+        let panic_state = Arc::new(FeasibilityHostState::default());
+        let panic_res = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let _guard = panic_state
+                .begin_revision_owned(1, Some("sess-panic"))
+                .expect("owned guard acquires before panic");
+            assert_eq!(panic_state.active_count(), 1);
+            panic!("simulated owned guard worker panic");
+        }));
+        assert!(panic_res.is_err());
+        assert_eq!(panic_state.active_count(), 0);
     }
 }
