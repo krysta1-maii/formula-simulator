@@ -196,28 +196,140 @@ const LOCK11_TS_SOURCE_ROOTS = [
   'packages/renderer/src',
 ] as const;
 
+const LOCK11_FORBIDDEN_RUST_SLEEP_PREFIXES = [
+  'apps/desktop/src-tauri/src/lib.rs',
+  'apps/desktop/src-tauri/src/episode_host.rs',
+  'apps/desktop/src-tauri/src/feasibility_host.rs',
+  'apps/desktop/src-tauri/src/sweep_host.rs',
+  'crates/fs01-math/src/',
+  'crates/fs01-physics/src/',
+  'crates/fs01-wasm/src/',
+] as const;
+
 const LOCK11_ALLOWED_RUST_SLEEP_COUNTS: Readonly<Record<string, number>> = {
   'apps/desktop/src-tauri/src/webview_recovery.rs': 2,
   'crates/fs01-parity-cli/src/sweep_frames.rs': 1,
 };
 
-const LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS: Readonly<Record<string, number>> = {
+const LOCK11_FORBIDDEN_TS_TIMER_PREFIXES = [
+  'apps/web/src/domain/machines/',
+  'apps/web/src/domain/persistence/',
+  'apps/web/src/domain/ports/',
+  'apps/web/src/domain/rules/',
+  'apps/web/src/domain/sweep/',
+  'apps/web/src/domain/workstation/',
+  'packages/oscilloscope/src/',
+  'packages/protocol/src/',
+] as const;
+
+interface Lock11TsTimerDutyBudget {
+  readonly reverseDeadmanWatchdog?: number;
+  readonly uiCosmeticAndResourceCleanup?: number;
+  readonly legacyLifecycleDebt?: number;
+}
+
+const LOCK11_QUARANTINED_LEGACY_DEBT_CEILINGS: Readonly<Record<string, number>> = {
   'apps/web/src/app/composition/viewport-lifecycle.ts': 3,
-  'apps/web/src/app/composition/workstation-debug-bridges.ts': 3,
+  'apps/web/src/app/composition/workstation-debug-bridges.ts': 2,
   'apps/web/src/app/composition/workstation.ts': 1,
-  'apps/web/src/domain/export/poster.ts': 1,
-  'apps/web/src/domain/replay/controller.ts': 1,
-  'apps/web/src/platform/desktop/native-sweep.ts': 2,
   'apps/web/src/platform/desktop/smoke-driver.ts': 1,
-  'apps/web/src/platform/desktop/tauri-ipc.ts': 1,
   'apps/web/src/runtime/episode-client.ts': 1,
-  'apps/web/src/ui/components/param-metadata.ts': 1,
-  'apps/web/src/ui/hooks/delayed-busy.ts': 3,
+  'apps/web/src/ui/hooks/delayed-busy.ts': 1,
   'apps/web/src/ui/hooks/pane-split.ts': 1,
   'apps/web/src/ui/hooks/pointer-capture.ts': 1,
-  'packages/renderer/src/assets.ts': 1,
-  'packages/renderer/src/engine.ts': 4,
+  'packages/renderer/src/engine.ts': 2,
 };
+
+const LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET = 13;
+
+const LOCK11_TS_SETTIMEOUT_POLICY: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
+  'apps/web/src/app/composition/viewport-lifecycle.ts': {
+    legacyLifecycleDebt: 3,
+  },
+  'apps/web/src/app/composition/workstation-debug-bridges.ts': {
+    uiCosmeticAndResourceCleanup: 1,
+    legacyLifecycleDebt: 2,
+  },
+  'apps/web/src/app/composition/workstation.ts': {
+    legacyLifecycleDebt: 1,
+  },
+  'apps/web/src/domain/export/poster.ts': {
+    uiCosmeticAndResourceCleanup: 1,
+  },
+  'apps/web/src/domain/replay/controller.ts': {
+    uiCosmeticAndResourceCleanup: 1,
+  },
+  'apps/web/src/platform/desktop/native-sweep.ts': {
+    reverseDeadmanWatchdog: 2,
+  },
+  'apps/web/src/platform/desktop/smoke-driver.ts': {
+    legacyLifecycleDebt: 1,
+  },
+  'apps/web/src/platform/desktop/tauri-ipc.ts': {
+    reverseDeadmanWatchdog: 1,
+  },
+  'apps/web/src/runtime/episode-client.ts': {
+    legacyLifecycleDebt: 1,
+  },
+  'apps/web/src/ui/components/param-metadata.ts': {
+    uiCosmeticAndResourceCleanup: 1,
+  },
+  'apps/web/src/ui/hooks/delayed-busy.ts': {
+    uiCosmeticAndResourceCleanup: 2,
+    legacyLifecycleDebt: 1,
+  },
+  'apps/web/src/ui/hooks/pane-split.ts': {
+    legacyLifecycleDebt: 1,
+  },
+  'apps/web/src/ui/hooks/pointer-capture.ts': {
+    legacyLifecycleDebt: 1,
+  },
+  'packages/renderer/src/assets.ts': {
+    reverseDeadmanWatchdog: 1,
+  },
+  'packages/renderer/src/engine.ts': {
+    reverseDeadmanWatchdog: 2,
+    legacyLifecycleDebt: 2,
+  },
+};
+
+function deriveLock11AllowedTsCounts(
+  policy: Readonly<Record<string, Lock11TsTimerDutyBudget>>,
+): Readonly<Record<string, number>> {
+  const out: Record<string, number> = {};
+  for (const [relPath, budget] of Object.entries(policy)) {
+    out[relPath] =
+      (budget.reverseDeadmanWatchdog ?? 0)
+      + (budget.uiCosmeticAndResourceCleanup ?? 0)
+      + (budget.legacyLifecycleDebt ?? 0);
+  }
+  return out;
+}
+
+const LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS: Readonly<Record<string, number>> =
+  deriveLock11AllowedTsCounts(LOCK11_TS_SETTIMEOUT_POLICY);
+
+const LOCK11_FORBIDDEN_FORWARD_STATE_TIMER_SYMBOLS: ReadonlySet<string> = new Set([
+  'commitPresentationReceipt',
+  'emitBootMilestone',
+  'framePresented',
+  'markFirstEpisodeReady',
+  'markFramePresented',
+  'markShellMounted',
+  'maybeFireAppReady',
+  'onFramePresented',
+  'onViewportMounted',
+  'reportDesktopMilestone',
+  'setAppReady',
+  'setShellReady',
+  'setViewportMounted',
+  'transitionToPresenting',
+]);
+
+const LOCK11_LEGACY_PAINT_DEFERRAL_HELPERS: ReadonlySet<string> = new Set([
+  'scheduleAfterNextPaint',
+  'scheduleAfterPaintCommit',
+]);
 
 const PARSED_SOURCE_CACHE = new Map<string, { readonly text: string; readonly sf: ts.SourceFile }>();
 const FILE_PKG_REFS_CACHE = new Map<
@@ -1240,15 +1352,41 @@ function lineNumberAtOffset(text: string, offset: number): number {
   return line;
 }
 
+function isForbiddenLock11RustSleepZone(relPath: string): boolean {
+  return LOCK11_FORBIDDEN_RUST_SLEEP_PREFIXES.some((prefix) =>
+    prefix.endsWith('/') ? relPath.startsWith(prefix) : relPath === prefix,
+  );
+}
+
+function auditLock11RustPolicyInvariants(
+  allowedCounts: Readonly<Record<string, number>> = LOCK11_ALLOWED_RUST_SLEEP_COUNTS,
+): string[] {
+  const errors: string[] = [];
+  for (const [relPath, budget] of Object.entries(allowedCounts).sort(([a], [b]) => a.localeCompare(b))) {
+    if (!Number.isInteger(budget) || budget <= 0) {
+      errors.push(
+        `${relPath}: LOCK11_ALLOWED_RUST_SLEEP_COUNTS budget must be a positive integer (got ${budget})`,
+      );
+    }
+    if (isForbiddenLock11RustSleepZone(relPath)) {
+      errors.push(
+        `${relPath}: sacred zero-sleep Rust zone forbids LOCK11_ALLOWED_RUST_SLEEP_COUNTS allowlisting`,
+      );
+    }
+  }
+  return errors;
+}
+
 function auditRustProductionSleepCalls(
   filesByRelPath: ReadonlyMap<string, string>,
   allowedCounts: Readonly<Record<string, number>> = LOCK11_ALLOWED_RUST_SLEEP_COUNTS,
 ): string[] {
-  const errors: string[] = [];
+  const errors = auditLock11RustPolicyInvariants(allowedCounts);
   const qualifiedSleepRe =
-    /(?:\b(?:(?:std\s*::\s*)?thread|tokio\s*::\s*time|async_std\s*::\s*task)\s*::\s*sleep(?:_ms|_until)?|\bsleep_ms)\s*\(/g;
-  const importedSleepUseRe = /\buse\s+(?:std|core|tokio|async_std)\s*::[^;]*\bsleep(?:_ms|_until)?\b/;
-  const bareSleepRe = /(?<![:.\w])sleep(?:_ms|_until)?\s*\(/g;
+    /(?:\b(?:(?:std\s*::\s*)?thread|tokio\s*::\s*time|async_std\s*::\s*task)\s*::\s*(?:sleep(?:_ms|_until)?|park_timeout)|\bsleep_ms)\s*\(/g;
+  const importedSleepUseRe =
+    /\buse\s+(?:std|core|tokio|async_std)\s*::[^;]*\b(?:sleep(?:_ms|_until)?|park_timeout)\b/;
+  const bareSleepRe = /(?<![:.\w])(?:sleep(?:_ms|_until)?|park_timeout)\s*\(/g;
 
   for (const relPath of [...filesByRelPath.keys()].sort()) {
     const raw = filesByRelPath.get(relPath)!;
@@ -1276,11 +1414,11 @@ function auditRustProductionSleepCalls(
     if (hitLines.length > allowed) {
       const lineSummary = hitLines.join(',');
       errors.push(
-        `${relPath}:${lineSummary}: found ${hitLines.length} production Rust sleep call(s) (budget ${allowed}); forbid speculative sleep/timer workarounds — use event-driven synchronization (PageLoadEvent::Finished, fs01_report_milestone, Condvar, or webview_recovery) instead`,
+        `${relPath}:${lineSummary}: found ${hitLines.length} production Rust sleep/park_timeout call(s) (budget ${allowed}); forbid speculative sleep/timer workarounds — use event-driven synchronization (PageLoadEvent::Finished, fs01_report_milestone, Condvar, or webview_recovery) instead`,
       );
     } else if (hitLines.length < allowed) {
       errors.push(
-        `${relPath}: found ${hitLines.length} production Rust sleep call(s) below allowlist budget ${allowed}; tighten LOCK11_ALLOWED_RUST_SLEEP_COUNTS to ${hitLines.length} to lock in the reduction`,
+        `${relPath}: found ${hitLines.length} production Rust sleep/park_timeout call(s) below allowlist budget ${allowed}; tighten LOCK11_ALLOWED_RUST_SLEEP_COUNTS to ${hitLines.length} to lock in the reduction`,
       );
     }
   }
@@ -1294,6 +1432,112 @@ function auditRustProductionSleepCalls(
   }
 
   return errors;
+}
+
+function isForbiddenLock11TsTimerZone(relPath: string): boolean {
+  if (relPath.endsWith('.tsx')) return true;
+  return LOCK11_FORBIDDEN_TS_TIMER_PREFIXES.some((prefix) => relPath.startsWith(prefix));
+}
+
+function auditLock11TsPolicyInvariants(
+  policy: Readonly<Record<string, Lock11TsTimerDutyBudget>> = LOCK11_TS_SETTIMEOUT_POLICY,
+  legacyCeilings: Readonly<Record<string, number>> = LOCK11_QUARANTINED_LEGACY_DEBT_CEILINGS,
+  expectedLegacyTotal: number = LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET,
+): string[] {
+  const errors: string[] = [];
+  let legacyTotal = 0;
+
+  for (const [relPath, budget] of Object.entries(policy).sort(([a], [b]) => a.localeCompare(b))) {
+    if (isForbiddenLock11TsTimerZone(relPath)) {
+      errors.push(
+        `${relPath}: sacred zero-timer zone (state machines, domain contracts, protocol/oscilloscope, and .tsx components) forbids LOCK11_TS_SETTIMEOUT_POLICY allowlisting`,
+      );
+    }
+    const fields: Array<readonly [keyof Lock11TsTimerDutyBudget, number | undefined]> = [
+      ['reverseDeadmanWatchdog', budget.reverseDeadmanWatchdog],
+      ['uiCosmeticAndResourceCleanup', budget.uiCosmeticAndResourceCleanup],
+      ['legacyLifecycleDebt', budget.legacyLifecycleDebt],
+    ];
+    let fileSum = 0;
+    for (const [duty, count] of fields) {
+      if (count !== undefined) {
+        if (!Number.isInteger(count) || count <= 0) {
+          errors.push(
+            `${relPath}: ${duty} budget in LOCK11_TS_SETTIMEOUT_POLICY must be a positive integer (got ${count})`,
+          );
+        } else {
+          fileSum += count;
+        }
+      }
+    }
+    if (fileSum <= 0) {
+      errors.push(`${relPath}: empty duty budget in LOCK11_TS_SETTIMEOUT_POLICY; remove dead entry`);
+    }
+    if (budget.legacyLifecycleDebt !== undefined) {
+      const ceiling = legacyCeilings[relPath];
+      if (ceiling === undefined) {
+        errors.push(
+          `${relPath}: new legacyLifecycleDebt entry is forbidden; wire causal lifecycle receipts/subscriptions instead of adding timer debt`,
+        );
+      } else if (budget.legacyLifecycleDebt > ceiling) {
+        errors.push(
+          `${relPath}: legacyLifecycleDebt (${budget.legacyLifecycleDebt}) exceeds quarantined ceiling (${ceiling})`,
+        );
+      }
+      if (Number.isInteger(budget.legacyLifecycleDebt) && budget.legacyLifecycleDebt > 0) {
+        legacyTotal += budget.legacyLifecycleDebt;
+      }
+    }
+  }
+
+  for (const [legacyPath, ceiling] of Object.entries(legacyCeilings).sort(([a], [b]) => a.localeCompare(b))) {
+    const activeDebt = policy[legacyPath]?.legacyLifecycleDebt;
+    if (activeDebt === undefined) {
+      errors.push(
+        `${legacyPath}: stale LOCK11_QUARANTINED_LEGACY_DEBT_CEILINGS entry (ceiling ${ceiling}) after debt retirement; remove it to lock in zero debt`,
+      );
+    } else if (activeDebt < ceiling) {
+      errors.push(
+        `${legacyPath}: LOCK11_QUARANTINED_LEGACY_DEBT_CEILINGS (${ceiling}) exceeds active legacyLifecycleDebt (${activeDebt}); tighten ceiling to ${activeDebt}`,
+      );
+    }
+  }
+
+  if (legacyTotal > expectedLegacyTotal) {
+    errors.push(
+      `LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET exceeded: found ${legacyTotal} legacy timer(s) > ratchet ${expectedLegacyTotal}`,
+    );
+  } else if (legacyTotal < expectedLegacyTotal) {
+    errors.push(
+      `LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET (${expectedLegacyTotal}) exceeds active legacyLifecycleDebt sum (${legacyTotal}); tighten ratchet to ${legacyTotal}`,
+    );
+  }
+
+  return errors;
+}
+
+function isLock11TypeOnlyNode(node: ts.Node): boolean {
+  if (
+    ts.isTypeNode(node)
+    || ts.isInterfaceDeclaration(node)
+    || ts.isTypeAliasDeclaration(node)
+    || ts.isTypeParameterDeclaration(node)
+  ) {
+    return true;
+  }
+  if (ts.isImportDeclaration(node) && Boolean(node.importClause?.isTypeOnly)) {
+    return true;
+  }
+  if (ts.isImportSpecifier(node) && node.isTypeOnly) {
+    return true;
+  }
+  if (ts.isExportDeclaration(node) && node.isTypeOnly) {
+    return true;
+  }
+  if (ts.isExportSpecifier(node) && node.isTypeOnly) {
+    return true;
+  }
+  return false;
 }
 
 function unwrapTimerCallee(expr: ts.Expression): ts.Expression {
@@ -1310,64 +1554,340 @@ function unwrapTimerCallee(expr: ts.Expression): ts.Expression {
   return cur;
 }
 
-function resolveTimerCallee(expr: ts.Expression): 'setTimeout' | 'setInterval' | null {
-  const target = unwrapTimerCallee(expr);
-  if (ts.isIdentifier(target)) {
-    if (target.text === 'setTimeout' || target.text === 'setInterval') {
-      return target.text;
+function collectDirectTimerCallChain(
+  expr: ts.Expression,
+  consumedOut: Set<ts.Node>,
+): { readonly kind: 'setTimeout' | 'setInterval'; readonly invokeMode: 'direct' | 'call' | 'apply' } | null {
+  let cur: ts.Expression = expr;
+  while (
+    ts.isParenthesizedExpression(cur)
+    || ts.isAsExpression(cur)
+    || ts.isNonNullExpression(cur)
+    || ts.isTypeAssertionExpression(cur)
+    || ts.isSatisfiesExpression(cur)
+  ) {
+    consumedOut.add(cur);
+    cur = cur.expression;
+  }
+  if (ts.isIdentifier(cur)) {
+    if (cur.text === 'setTimeout' || cur.text === 'setInterval') {
+      consumedOut.add(cur);
+      return { kind: cur.text, invokeMode: 'direct' };
     }
     return null;
   }
-  if (ts.isPropertyAccessExpression(target)) {
-    const name = target.name.text;
+  if (ts.isPropertyAccessExpression(cur)) {
+    const name = cur.name.text;
     if (name === 'setTimeout' || name === 'setInterval') {
-      return name;
+      consumedOut.add(cur);
+      consumedOut.add(cur.name);
+      return { kind: name, invokeMode: 'direct' };
     }
-    if (name === 'call' || name === 'apply' || name === 'bind') {
-      return resolveTimerCallee(target.expression);
+    if (name === 'call' || name === 'apply') {
+      const inner = collectDirectTimerCallChain(cur.expression, consumedOut);
+      if (inner && inner.invokeMode === 'direct') {
+        consumedOut.add(cur);
+        consumedOut.add(cur.name);
+        return { kind: inner.kind, invokeMode: name };
+      }
     }
     return null;
   }
   if (
-    ts.isElementAccessExpression(target)
-    && target.argumentExpression
-    && ts.isStringLiteralLike(target.argumentExpression)
+    ts.isElementAccessExpression(cur)
+    && cur.argumentExpression
+    && ts.isStringLiteralLike(cur.argumentExpression)
   ) {
-    const name = target.argumentExpression.text;
+    const name = cur.argumentExpression.text;
     if (name === 'setTimeout' || name === 'setInterval') {
-      return name;
+      consumedOut.add(cur);
+      consumedOut.add(cur.argumentExpression);
+      return { kind: name, invokeMode: 'direct' };
     }
-    if (name === 'call' || name === 'apply' || name === 'bind') {
-      return resolveTimerCallee(target.expression);
+    if (name === 'call' || name === 'apply') {
+      const inner = collectDirectTimerCallChain(cur.expression, consumedOut);
+      if (inner && inner.invokeMode === 'direct') {
+        consumedOut.add(cur);
+        consumedOut.add(cur.argumentExpression);
+        return { kind: inner.kind, invokeMode: name };
+      }
     }
   }
   return null;
 }
 
+function extractTimerCallbackNode(
+  call: ts.CallExpression,
+  invokeMode: 'direct' | 'call' | 'apply',
+): ts.Expression | undefined {
+  if (invokeMode === 'direct') {
+    return call.arguments[0];
+  }
+  if (invokeMode === 'call') {
+    return call.arguments[1];
+  }
+  const argsArray = call.arguments[1];
+  if (argsArray && ts.isArrayLiteralExpression(argsArray)) {
+    const first = argsArray.elements[0];
+    return first && ts.isExpression(first) ? first : undefined;
+  }
+  return argsArray;
+}
+
+function collectLocalRuntimeFunctionBodies(sf: ts.SourceFile): ReadonlyMap<string, readonly ts.Node[]> {
+  const map = new Map<string, ts.Node[]>();
+  const pushBody = (name: string, body: ts.Node): void => {
+    const list = map.get(name);
+    if (list) {
+      list.push(body);
+    } else {
+      map.set(name, [body]);
+    }
+  };
+  const walk = (node: ts.Node): void => {
+    if (isLock11TypeOnlyNode(node)) return;
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      pushBody(node.name.text, node.body);
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = unwrapTimerCallee(node.initializer);
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        pushBody(node.name.text, init.body);
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(sf);
+  return map;
+}
+
+function findForbiddenForwardStateTimerHits(
+  callbackNode: ts.Node | undefined,
+  localFns: ReadonlyMap<string, readonly ts.Node[]>,
+): string[] {
+  if (!callbackNode) return [];
+  const visited = new Set<ts.Node>();
+  const hits = new Set<string>();
+
+  const walk = (node: ts.Node): void => {
+    if (visited.has(node) || isLock11TypeOnlyNode(node)) return;
+    visited.add(node);
+    if (ts.isIdentifier(node)) {
+      if (LOCK11_FORBIDDEN_FORWARD_STATE_TIMER_SYMBOLS.has(node.text)) {
+        hits.add(node.text);
+      }
+      const localBodies = localFns.get(node.text);
+      if (localBodies) {
+        for (const body of localBodies) {
+          walk(body);
+        }
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+
+  walk(callbackNode);
+  return [...hits].sort();
+}
+
+function extractCalleeTailName(expr: ts.Expression): string | null {
+  const target = unwrapTimerCallee(expr);
+  if (ts.isIdentifier(target)) return target.text;
+  if (ts.isPropertyAccessExpression(target)) return target.name.text;
+  if (
+    ts.isElementAccessExpression(target)
+    && target.argumentExpression
+    && ts.isStringLiteralLike(target.argumentExpression)
+  ) {
+    return target.argumentExpression.text;
+  }
+  return null;
+}
+
+function hasReverseWatchdogFailClosedSink(
+  callbackNode: ts.Node | undefined,
+  localFns: ReadonlyMap<string, readonly ts.Node[]>,
+): boolean {
+  if (!callbackNode) return false;
+  const visited = new Set<ts.Node>();
+  let matched = false;
+
+  const walk = (node: ts.Node): void => {
+    if (matched || visited.has(node) || isLock11TypeOnlyNode(node)) return;
+    visited.add(node);
+
+    if (ts.isThrowStatement(node)) {
+      matched = true;
+      return;
+    }
+    if (ts.isNewExpression(node)) {
+      const ctorName = extractCalleeTailName(node.expression);
+      if (ctorName && (ctorName.endsWith('Error') || ctorName.endsWith('Exception'))) {
+        matched = true;
+        return;
+      }
+    }
+    if (ts.isCallExpression(node)) {
+      const calleeName = extractCalleeTailName(node.expression);
+      if (
+        calleeName === 'reject'
+        || calleeName === 'abort'
+        || (calleeName !== null && /^fail(?:[A-Z_]|$)/.test(calleeName))
+      ) {
+        matched = true;
+        return;
+      }
+      const firstArg = node.arguments[0];
+      if (
+        firstArg
+        && ts.isStringLiteralLike(firstArg)
+        && (firstArg.text === 'timeout' || firstArg.text === 'timed_out')
+      ) {
+        matched = true;
+        return;
+      }
+    }
+    if (ts.isIdentifier(node)) {
+      const localBodies = localFns.get(node.text);
+      if (localBodies) {
+        for (const body of localBodies) {
+          walk(body);
+        }
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+
+  walk(callbackNode);
+  return matched;
+}
+
+function resolveBoundTimerPropertyName(node: ts.BindingElement): 'setTimeout' | 'setInterval' | null {
+  let name: string | null = null;
+  if (node.propertyName) {
+    if (ts.isIdentifier(node.propertyName) || ts.isStringLiteralLike(node.propertyName)) {
+      name = node.propertyName.text;
+    } else if (
+      ts.isComputedPropertyName(node.propertyName)
+      && ts.isStringLiteralLike(node.propertyName.expression)
+    ) {
+      name = node.propertyName.expression.text;
+    }
+  } else if (ts.isIdentifier(node.name)) {
+    name = node.name.text;
+  }
+  return name === 'setTimeout' || name === 'setInterval' ? name : null;
+}
+
 function auditTsProductionTimerCalls(
   filesByRelPath: ReadonlyMap<string, string>,
   allowedSetTimeoutCounts: Readonly<Record<string, number>> = LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS,
+  dutyPolicy: Readonly<Record<string, Lock11TsTimerDutyBudget>> | null =
+    allowedSetTimeoutCounts === LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS ? LOCK11_TS_SETTIMEOUT_POLICY : null,
 ): string[] {
-  const errors: string[] = [];
+  const errors: string[] = dutyPolicy ? auditLock11TsPolicyInvariants(dutyPolicy) : [];
 
   for (const relPath of [...filesByRelPath.keys()].sort()) {
     const raw = filesByRelPath.get(relPath)!;
     const sf = getParsedSourceFile(relPath, raw);
+    const localFns = collectLocalRuntimeFunctionBodies(sf);
+    const consumedTimerNodes = new Set<ts.Node>();
     const setIntervalLines: number[] = [];
-    const setTimeoutLines: number[] = [];
+    const setTimeoutCalls: Array<{ readonly line: number; readonly callback: ts.Expression | undefined }> = [];
+    const aliasedTimerHits: Array<{ readonly line: number; readonly name: string }> = [];
+    const forwardStateHits: Array<{ readonly line: number; readonly symbols: readonly string[] }> = [];
 
-    const visit = (node: ts.Node): void => {
+    const lineOf = (node: ts.Node): number =>
+      sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+
+    const visit = (node: ts.Node, parent?: ts.Node): void => {
+      if (isLock11TypeOnlyNode(node)) return;
+
       if (ts.isCallExpression(node)) {
-        const timerKind = resolveTimerCallee(node.expression);
-        if (timerKind === 'setInterval') {
-          const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-          setIntervalLines.push(line + 1);
-        } else if (timerKind === 'setTimeout') {
-          const { line } = sf.getLineAndCharacterOfPosition(node.getStart(sf));
-          setTimeoutLines.push(line + 1);
+        const chain = new Set<ts.Node>();
+        const directTimer = collectDirectTimerCallChain(node.expression, chain);
+        if (directTimer) {
+          for (const c of chain) consumedTimerNodes.add(c);
+          const line = lineOf(node);
+          if (directTimer.kind === 'setInterval') {
+            setIntervalLines.push(line);
+          } else {
+            const cb = extractTimerCallbackNode(node, directTimer.invokeMode);
+            setTimeoutCalls.push({ line, callback: cb });
+            const forbiddenForward = findForbiddenForwardStateTimerHits(cb, localFns);
+            if (forbiddenForward.length > 0) {
+              forwardStateHits.push({ line, symbols: forbiddenForward });
+            }
+          }
+        } else {
+          const calleeName = extractCalleeTailName(node.expression);
+          if (calleeName && LOCK11_LEGACY_PAINT_DEFERRAL_HELPERS.has(calleeName)) {
+            const forbiddenForward = findForbiddenForwardStateTimerHits(node.arguments[0], localFns);
+            if (forbiddenForward.length > 0) {
+              forwardStateHits.push({ line: lineOf(node), symbols: forbiddenForward });
+            }
+          }
+        }
+      } else if (ts.isImportSpecifier(node)) {
+        const imported = (node.propertyName ?? node.name).text;
+        if (imported === 'setTimeout' || imported === 'setInterval') {
+          consumedTimerNodes.add(node.name);
+          if (node.propertyName) consumedTimerNodes.add(node.propertyName);
+          aliasedTimerHits.push({ line: lineOf(node), name: imported });
+        }
+      } else if (ts.isBindingElement(node)) {
+        const boundTimer = resolveBoundTimerPropertyName(node);
+        if (boundTimer) {
+          if (ts.isIdentifier(node.name)) consumedTimerNodes.add(node.name);
+          if (node.propertyName) {
+            consumedTimerNodes.add(node.propertyName);
+            if (ts.isComputedPropertyName(node.propertyName)) {
+              consumedTimerNodes.add(node.propertyName.expression);
+            }
+          }
+          aliasedTimerHits.push({ line: lineOf(node), name: boundTimer });
+        }
+      } else if (
+        ts.isPropertyAccessExpression(node)
+        && !consumedTimerNodes.has(node)
+        && (node.name.text === 'setTimeout' || node.name.text === 'setInterval')
+      ) {
+        consumedTimerNodes.add(node);
+        consumedTimerNodes.add(node.name);
+        aliasedTimerHits.push({ line: lineOf(node), name: node.name.text });
+      } else if (
+        ts.isElementAccessExpression(node)
+        && !consumedTimerNodes.has(node)
+        && node.argumentExpression
+        && ts.isStringLiteralLike(node.argumentExpression)
+        && (node.argumentExpression.text === 'setTimeout' || node.argumentExpression.text === 'setInterval')
+      ) {
+        consumedTimerNodes.add(node);
+        consumedTimerNodes.add(node.argumentExpression);
+        aliasedTimerHits.push({ line: lineOf(node), name: node.argumentExpression.text });
+      } else if (
+        ts.isIdentifier(node)
+        && !consumedTimerNodes.has(node)
+        && (node.text === 'setTimeout' || node.text === 'setInterval')
+      ) {
+        const isNonRefName =
+          parent !== undefined
+          && (
+            (ts.isPropertyAccessExpression(parent) && parent.name === node)
+            || (ts.isPropertyAssignment(parent) && parent.name === node)
+            || (ts.isMethodDeclaration(parent) && parent.name === node)
+            || (ts.isPropertyDeclaration(parent) && parent.name === node)
+            || (ts.isGetAccessorDeclaration(parent) && parent.name === node)
+            || (ts.isSetAccessorDeclaration(parent) && parent.name === node)
+            || (ts.isEnumMember(parent) && parent.name === node)
+            || (ts.isExportSpecifier(parent) && parent.name === node)
+          );
+        if (!isNonRefName) {
+          consumedTimerNodes.add(node);
+          aliasedTimerHits.push({ line: lineOf(node), name: node.text });
         }
       }
-      ts.forEachChild(node, visit);
+
+      ts.forEachChild(node, (child) => visit(child, node));
     };
     visit(sf);
 
@@ -1377,15 +1897,48 @@ function auditTsProductionTimerCalls(
       );
     }
 
-    const allowed = allowedSetTimeoutCounts[relPath] ?? 0;
-    if (setTimeoutLines.length > allowed) {
-      const lineSummary = setTimeoutLines.join(',');
+    for (const hit of aliasedTimerHits) {
       errors.push(
-        `${relPath}:${lineSummary}: found ${setTimeoutLines.length} setTimeout(...) call(s) (budget ${allowed}); forbid un-allowlisted setTimeout workarounds — use createDelayedBusy, Solid reactive signals, onMount, PageLoadEvent::Finished, ResizeObserver, or IPC callbacks instead`,
+        `${relPath}:${hit.line}: forbids aliasing, destructuring, importing, or binding uncalled ${hit.name} references in production TS/TSX`,
       );
-    } else if (setTimeoutLines.length < allowed) {
+    }
+
+    for (const hit of forwardStateHits) {
       errors.push(
-        `${relPath}: found ${setTimeoutLines.length} setTimeout(...) call(s) below allowlist budget ${allowed}; tighten LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS to ${setTimeoutLines.length} to lock in the reduction`,
+        `${relPath}:${hit.line}: forbids driving forward readiness/presentation/milestone transitions (${hit.symbols.join(', ')}) from a timer callback; earn causal lifecycle receipts instead`,
+      );
+    }
+
+    const fileDuty = dutyPolicy?.[relPath];
+    const isPureReverseWatchdog =
+      fileDuty !== undefined
+      && (fileDuty.reverseDeadmanWatchdog ?? 0) > 0
+      && (fileDuty.uiCosmeticAndResourceCleanup ?? 0) === 0
+      && (fileDuty.legacyLifecycleDebt ?? 0) === 0;
+    if (isPureReverseWatchdog) {
+      for (const call of setTimeoutCalls) {
+        if (!hasReverseWatchdogFailClosedSink(call.callback, localFns)) {
+          errors.push(
+            `${relPath}:${call.line}: reverseDeadmanWatchdog setTimeout callback must fail-closed (reject/abort/throw/'timeout' sentinel) and never drive forward state`,
+          );
+        }
+      }
+    }
+
+    const allowed = allowedSetTimeoutCounts[relPath] ?? 0;
+    if (allowed > 0 && isForbiddenLock11TsTimerZone(relPath)) {
+      errors.push(
+        `${relPath}: sacred zero-timer zone forbids non-zero setTimeout allowlist budget (${allowed})`,
+      );
+    }
+    if (setTimeoutCalls.length > allowed) {
+      const lineSummary = setTimeoutCalls.map((c) => c.line).join(',');
+      errors.push(
+        `${relPath}:${lineSummary}: found ${setTimeoutCalls.length} setTimeout(...) call(s) (budget ${allowed}); forbid un-allowlisted setTimeout workarounds — forward state/readiness/presentation transitions must never derive from wall-clock timers; use causal lifecycle receipts, createDelayedBusy, Solid reactive signals, onMount, PageLoadEvent::Finished, ResizeObserver, or IPC callbacks instead`,
+      );
+    } else if (setTimeoutCalls.length < allowed) {
+      errors.push(
+        `${relPath}: found ${setTimeoutCalls.length} setTimeout(...) call(s) below allowlist budget ${allowed}; tighten LOCK11_TS_SETTIMEOUT_POLICY / LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS to ${setTimeoutCalls.length} to lock in the reduction`,
       );
     }
   }
@@ -4580,6 +5133,128 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(
       auditTsProductionTimerCalls(intervalRegressed).some(
         (msg) => msg.includes(episodeClientPath) && msg.includes('setInterval'),
+      ),
+    ).toBe(true);
+
+    const parkTimeoutRegressed = new Map(rustSources);
+    parkTimeoutRegressed.set(
+      libPath,
+      libOriginal.replace(
+        '#[cfg(test)]',
+        `fn __lock11_park_timeout__() { std::thread::park_timeout(std::time::Duration::from_millis(50)); }\n\n#[cfg(test)]`,
+      ),
+    );
+    expect(
+      auditRustProductionSleepCalls(parkTimeoutRegressed).some((msg) => msg.includes(libPath)),
+    ).toBe(true);
+
+    expect(
+      auditLock11RustPolicyInvariants({
+        ...LOCK11_ALLOWED_RUST_SLEEP_COUNTS,
+        'apps/desktop/src-tauri/src/lib.rs': 1,
+      }).some((msg) => msg.includes('lib.rs') && msg.includes('sacred zero-sleep Rust zone')),
+    ).toBe(true);
+
+    const machineSacredZonePolicy: Record<string, Lock11TsTimerDutyBudget> = {
+      ...LOCK11_TS_SETTIMEOUT_POLICY,
+      'apps/web/src/domain/machines/presentation-machine.ts': {
+        reverseDeadmanWatchdog: 1,
+      },
+    };
+    expect(
+      auditLock11TsPolicyInvariants(machineSacredZonePolicy).some(
+        (msg) => msg.includes('presentation-machine.ts') && msg.includes('sacred zero-timer zone'),
+      ),
+    ).toBe(true);
+
+    const tsxSacredZonePolicy: Record<string, Lock11TsTimerDutyBudget> = {
+      ...LOCK11_TS_SETTIMEOUT_POLICY,
+      'apps/web/src/ui/components/RigStagePane.tsx': {
+        uiCosmeticAndResourceCleanup: 1,
+      },
+    };
+    expect(
+      auditLock11TsPolicyInvariants(tsxSacredZonePolicy).some(
+        (msg) => msg.includes('RigStagePane.tsx') && msg.includes('sacred zero-timer zone'),
+      ),
+    ).toBe(true);
+
+    const newLegacyDebtPolicy: Record<string, Lock11TsTimerDutyBudget> = {
+      ...LOCK11_TS_SETTIMEOUT_POLICY,
+      'apps/web/src/app/composition/platform-ports.ts': {
+        legacyLifecycleDebt: 1,
+      },
+    };
+    expect(
+      auditLock11TsPolicyInvariants(newLegacyDebtPolicy).some(
+        (msg) => msg.includes('platform-ports.ts') && msg.includes('new legacyLifecycleDebt entry is forbidden'),
+      ),
+    ).toBe(true);
+
+    const cameraMachinePath = 'apps/web/src/domain/machines/camera-machine.ts';
+    const typeOnlyTimerRef = new Map(tsSources);
+    typeOnlyTimerRef.set(
+      cameraMachinePath,
+      `${tsSources.get(cameraMachinePath) ?? ''}\nexport type __Lock11TypeOnlyHandle = ReturnType<typeof setTimeout> | null;\n`,
+    );
+    expect(auditTsProductionTimerCalls(typeOnlyTimerRef)).toEqual([]);
+
+    const aliasRegressed = new Map(tsSources);
+    aliasRegressed.set(
+      cameraMachinePath,
+      `${tsSources.get(cameraMachinePath) ?? ''}\nexport function __lock11_alias__() { const defer = globalThis.setTimeout; const { setInterval: poll } = globalThis; const bound = setTimeout.bind(globalThis); return [defer, poll, bound]; }\n`,
+    );
+    const aliasErrors = auditTsProductionTimerCalls(aliasRegressed);
+    expect(
+      aliasErrors.filter((msg) => msg.includes(cameraMachinePath) && msg.includes('forbids aliasing')).length,
+    ).toBe(3);
+
+    const viewportLifecyclePath = 'apps/web/src/app/composition/viewport-lifecycle.ts';
+    const forwardStateInBudgetedTimer = new Map(tsSources);
+    forwardStateInBudgetedTimer.set(
+      viewportLifecyclePath,
+      (tsSources.get(viewportLifecyclePath) ?? '').replace(
+        'timeoutId = setTimeout(invoke, Math.max(0, maxWaitMs));',
+        'timeoutId = setTimeout(() => { setViewportMounted(true); onViewportMounted(); invoke(); }, Math.max(0, maxWaitMs));',
+      ),
+    );
+    expect(
+      auditTsProductionTimerCalls(forwardStateInBudgetedTimer).some(
+        (msg) =>
+          msg.includes(viewportLifecyclePath)
+          && msg.includes('forbids driving forward readiness/presentation/milestone transitions')
+          && msg.includes('setViewportMounted'),
+      ),
+    ).toBe(true);
+
+    const forwardStateViaPaintHelper = new Map(tsSources);
+    forwardStateViaPaintHelper.set(
+      viewportLifecyclePath,
+      `${tsSources.get(viewportLifecyclePath) ?? ''}\nexport function __lock11_paint_forward__(framePresented: () => void) { scheduleAfterNextPaint(() => framePresented(), 20); }\n`,
+    );
+    expect(
+      auditTsProductionTimerCalls(forwardStateViaPaintHelper).some(
+        (msg) =>
+          msg.includes(viewportLifecyclePath)
+          && msg.includes('forbids driving forward readiness/presentation/milestone transitions')
+          && msg.includes('framePresented'),
+      ),
+    ).toBe(true);
+
+    const tauriIpcPath = 'apps/web/src/platform/desktop/tauri-ipc.ts';
+    const watchdogForwardResolve = new Map(tsSources);
+    watchdogForwardResolve.set(
+      tauriIpcPath,
+      (tsSources.get(tauriIpcPath) ?? '').replace(
+        /const timer = setTimeout\(\(\) => \{[\s\S]*?\}, timeoutMs\);/,
+        'const timer = setTimeout(() => { if (settled) return; settled = true; resolve(undefined as unknown as T); }, timeoutMs);',
+      ),
+    );
+    expect(
+      auditTsProductionTimerCalls(watchdogForwardResolve).some(
+        (msg) =>
+          msg.includes(tauriIpcPath)
+          && msg.includes('reverseDeadmanWatchdog setTimeout callback must fail-closed'),
       ),
     ).toBe(true);
   });

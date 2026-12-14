@@ -31,10 +31,10 @@
     - **空间比例与排版呼吸感**：统筹新手稿插画卡片尺寸、双通道滑块/分段曲线编辑器密度与右侧多栏示波栈（1～6 栏 + 底部状态空间图）的版面配比，优化不同窗口尺寸与分栏比例下的阅读舒适度。
     - **调校输入与波形反馈的跨区联动**：持续顺滑从子系统参数/激励曲线调整到右侧对应关键物理通道观察、极值/收敛标尺比对的操作动线，减少视线跳跃与面板折叠切换摩擦。
 
-- [ ] **5. 首帧呈现契约与启动等待策略（调查报告已落盘，设计待冻结）**
-  - **核心设想**：把“3D 首帧真实可见”与“应用宣布就绪”重新绑定，建立带 epoch 与呈现回执的呈现生命周期，避免加载层、`appReady` 和窗口揭幕在画面真正出现前退场；同时决定 GPU 首帧等待期间的宿主反馈/窗口揭幕策略。
-  - **现状锚点**：2026-12-15 Windows 首帧实测、报告与证据见 [`首帧调查报告`](review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md) 与 [`证据目录`](review/evidence/first-frame-presentation-2026-12-15/README.md)；可复测探针见 [`tools/first-frame-probe`](../tools/first-frame-probe/README.md)；状态、剪枝、耦合与验证讨论见 [`呈现生命周期初步设计讨论`](plan/presentation-lifecycle-design.md)（未冻结）。
-  - **下一步**：先做画质档位对照并确认真实呈现回执的宿主实现，再决定是否以独立裁决/施工计划推进；当前不修改产品源码。
+- [ ] **5. 首帧呈现契约与启动等待策略（`Lock 11` 门禁已先行加固，架构设计与施工计划已落盘，待进入施工）**
+  - **核心设想**：遵循“呈现真值与等待反馈解耦”及“正向状态零时间推导”两条公理，把“3D 首帧真实可见”与遮罩退场、交互/导出门禁、`appReady` 及桌面窗口揭幕重新绑定——以六态零定时器 `presentation-machine` + 跨后端两阶段呈现回执（GPU 完成栅栏 + `rAF -> MessageChannel + visibilitychange` 合成提交屏障）消灭空白过渡帧与虚假就绪，通过 WebGPU `compileAsync`（`createRenderPipelineAsync` 后台线程编译）源头缓解 Viz 合成器饥饿，并在 Tauri 宿主采用零定时器因果亮窗。
+  - **现状锚点**：前置 `Lock 11` 职责分账棘轮、神圣零定时器区与正向转移零时间推导 AST 门禁已在 [`stage3-architecture-locks.test.ts`](../apps/web/test/stage3-architecture-locks.test.ts) 与 [`docs/ci.md`](ci.md) 落地；Windows 真机实测见 [`首帧调查报告`](review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md)、[`证据目录`](review/evidence/first-frame-presentation-2026-12-15/README.md) 与 [`tools/first-frame-probe`](../tools/first-frame-probe/README.md)；架构设计与分步计划见 [`呈现生命周期架构设计`](plan/presentation-lifecycle-design.md) 与 [`呈现生命周期施工计划`](plan/presentation-lifecycle-execution-plan.md)。
+  - **下一步**：补采 `Step 0` Windows 画质档位对照基线后，按 `PR-1`–`PR-4` 依次推进施工并将 `Lock 11` 遗留定时器债棘轮从 `13` 压降至 `4`；当前未修改运行时产品源码。
 
 ## 外部基础设施与长线跟踪项
 
