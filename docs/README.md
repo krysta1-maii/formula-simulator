@@ -10,7 +10,7 @@
 - **`docs/assets/`**：13 张 `1440×900`（含 1 张工程海报）官方高清预览图，由 `npm run docs:capture` 自动采集
 - **`docs/archive/`**：只读历史归档（`v0.8.0/` 次世代重构过程档案与 `0.2.0`–`0.7.0` 单文件时代档案；旧单文件源码封存于 Git 标签 `archive/v0.8.0-legacy`）
 
-> **当前主线基线（`v0.15.0`）**：在 `v0.14.1` 物理真值与协议 `3.0` 冻结基线之上零触碰物理载荷，按 [`docs/plan/v0.15.0-execution-plan.md`](plan/v0.15.0-execution-plan.md)（`PR-1`–`PR-3` 已合入、`PR-4` 施工收口中，视觉与双端揭幕体感待人工签收）落地纯领域零定时器六态 `presentation-machine`、`@fs01/renderer` 全链路 `PostProcessing` 双遍异步预编译 + SMAA 贴图预解码 `precompileAsync` / 同步热刷 `renderPreparedFrameSync` / 无 `rAF` 依赖跨后端 GPU 完成栅栏 `waitForGpuFrameFence` / 去重 `onContextLifecycle`、`ui/hooks/paint-commit.ts` 零定时器合成提交屏障、`.rig-stage-fallback` 移出 `#rigStageUnderlay` 与四层 `z-index`（`30 > 26 > 25 > 15`）硬化、工作区过渡胶囊退役，以及 Tauri `lib.rs` 零定时器四分支因果亮窗（覆盖 `fs01-first-frame-fence`、`fs01-app-ready`、`fs01-boot-failed` 与软光栅 `fs01-gpu-context-ready`），将 `Lock 11` 遗留定时器债棘轮从 `13` 压降至 `4`；持续维持 **15 项生产 `APP_COMMANDS`**、12 项精简 `fs01-wasm` 导出、`87 × f64` 遥测、L1（20 项）/ L2（42 项）/ L3（`golden/canonical-v1` `14/14` `FS02` v3 + 闭环 `FS01RPL6 3.0` + 29 项协议负例）与 **31/31** 内置物理自检全通。
+> **当前主线基线（`v0.15.0`）**：在 `v0.14.1` 物理真值与协议 `3.0` 冻结基线之上零触碰物理载荷，按 [`docs/plan/v0.15.0-execution-plan.md`](plan/v0.15.0-execution-plan.md)（`PR-1`–`PR-4` 已全量交付 ✓，主理人签收 2026-12-15）落地纯领域零定时器六态 `presentation-machine`、`@fs01/renderer` 全链路 `PostProcessing` 双遍异步预编译 + SMAA 贴图预解码 `precompileAsync` / 同步热刷 `renderPreparedFrameSync` / 无 `rAF` 依赖跨后端 GPU 完成栅栏 `waitForGpuFrameFence` / 去重 `onContextLifecycle`、`ui/hooks/paint-commit.ts` 零定时器合成提交屏障、`.rig-stage-fallback` 移出 `#rigStageUnderlay` 与四层 `z-index`（`30 > 26 > 25 > 15`）硬化、工作区过渡胶囊退役，以及 Tauri `lib.rs` 零定时器四分支因果亮窗（覆盖 `fs01-first-frame-fence`、`fs01-app-ready`、`fs01-boot-failed` 与软光栅 `fs01-gpu-context-ready`），将 `Lock 11` 遗留定时器债棘轮从 `13` 压降至 `4`；持续维持 **15 项生产 `APP_COMMANDS`**、12 项精简 `fs01-wasm` 导出、`87 × f64` 遥测、L1（20 项）/ L2（42 项）/ L3（`golden/canonical-v1` `14/14` `FS02` v3 + 闭环 `FS01RPL6 3.0` + 29 项协议负例）与 **31/31** 内置物理自检全通。
 
 ---
 
@@ -62,7 +62,7 @@
 | --- | --- |
 | [FS-01 Windows 首帧加载停滞调查报告（2026-12-15）](review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md) | **调查定稿**。三次 Windows 实测、首帧时间线、CPU 画像、跨宿主对照与复现说明；证据归档于 `review/evidence/first-frame-presentation-2026-12-15/`，探针见 `tools/first-frame-probe/`。 |
 | **[FS-01 呈现生命周期状态机与零定时器回执架构设计](plan/presentation-lifecycle-design.md)** | **架构设计修订定稿**。确立“呈现真值与等待反馈解耦”和“正向状态零时间推导（`Lock 11`）”两条公理，定义带同帧揭幕事务与休眠故障记忆的六态纯领域 `presentation-machine`、全栈 `PostProcessing` 双遍异步预热 + SMAA 贴图预解码、同步热刷两阶段呈现回执（无 `rAF` 依赖跨后端 GPU 栅栏 + `rAF -> MessageChannel + visibilitychange`）与 Tauri 四分支因果亮窗契约。 |
-| **[FS-01 `v0.15.0` 呈现生命周期状态机、后处理异步预热与零定时器过渡施工计划](plan/v0.15.0-execution-plan.md)** | **`v0.15.0`（`PR-1`–`PR-3` 已合入、`PR-4` 施工收口中，视觉与双端揭幕体感待人工签收）**。消解对抗审阅检出的 9 项设计/时序缺陷，分 4 个独立可绿 PR 依次落地纯状态机 + 全栈异步预热/同步热刷/无 `rAF` 栅栏 + `Lock 11` 自检硬化（`PR-1`）、零定时器绘制屏障与两阶段回执/R4 预算校准（`PR-2`，压降遗留定时器债 `13 -> 4`）、遮罩移出 underlay 与四层 `z-index` 硬化及退役工作区过渡胶囊（`PR-3`），以及 Tauri 四分支因果亮窗、像素级首帧门禁与 `v0.15.0` 发版收口（`PR-4`）。 |
+| **[FS-01 `v0.15.0` 呈现生命周期状态机、后处理异步预热与零定时器过渡施工计划](plan/v0.15.0-execution-plan.md)** | **`v0.15.0`（`PR-1`–`PR-4` 已全量交付 ✓，主理人签收 2026-12-15）**。消解对抗审阅检出的 9 项设计/时序缺陷，分 4 个独立可绿 PR 依次落地纯状态机 + 全栈异步预热/同步热刷/无 `rAF` 栅栏 + `Lock 11` 自检硬化（`PR-1` `cd63010`）、零定时器绘制屏障与两阶段回执/R4 预算校准（`PR-2` `86ce9f3`，压降遗留定时器债 `13 -> 4`）、遮罩移出 underlay 与四层 `z-index` 硬化及退役工作区过渡胶囊（`PR-3` `349d36a`），以及 Tauri 四分支因果亮窗、像素级首帧门禁与 `v0.15.0` 发版收口（`PR-4` `7dc41e7`，Windows RTX 5070 Ti 3/3 探针 `first3d = 1,954–2,070 ms` / `blank3d = 0`、Linux `ci:r5:desktop` 与全量 14/14 DAG `npm run ci` 全绿，主理人已实机复核签收）。 |
 
 ---
 
