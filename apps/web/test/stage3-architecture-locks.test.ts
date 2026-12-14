@@ -114,7 +114,6 @@ const LOCK6_TAURI_PRODUCTION_COMMAND_ALLOWLIST = {
     'fs01_run_self_tests',
   ],
   replay: [
-    'fs01_export_episode_replay',
     'fs01_decode_episode_replay',
   ],
   plantFeasibility: [

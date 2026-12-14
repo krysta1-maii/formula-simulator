@@ -11,6 +11,9 @@ import {
   createDefaultPhysicsInputV1,
   type EpisodeBundleV2,
   type EpisodeSolveRequest,
+  type FeasibilityReportV1,
+  type ParameterFeasibilitySliceV1,
+  type ParameterRangeSpecV1,
   type SweepCellOutcomeCode,
   type SweepRequest,
   type SweepResult,
@@ -25,12 +28,14 @@ import {
   TauriBinaryChannel,
   TauriNativeSweepRunner,
   cancelEpisodeBundleTauri,
+  cancelPlantFeasibilityTauri,
   createHttpDevNativeSweepRunnerFactory,
+  createTauriAsyncFeasibilityPort,
   decodeEpisodeReplayTauri,
   decodeOpenReplayBinaryResponse,
   decodeSweepCellBatchFrame,
   decodeSweepFinalResultFrame,
-  exportEpisodeReplayTauri,
+  evaluatePlantFeasibilityTauri,
   getDesktopSessionToken,
   getDevSweepEndpoint,
   hasDevSweepEndpoint,
@@ -821,7 +826,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     });
   });
 
-  it('wires Tauri v2 episode and FS01RPL6 export/decode IPC commands cleanly', async () => {
+  it('wires Tauri v2 episode and FS01RPL6 decode IPC commands cleanly', async () => {
     const mock = installMockTauriInternals();
     const input = createDefaultPhysicsInputV1();
     const fs02Buffer = encodeEpisodeBundle({
@@ -883,9 +888,6 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
       if (cmd === 'fs01_cancel_episode_bundle') {
         return true;
       }
-      if (cmd === 'fs01_export_episode_replay') {
-        return replayBuffer.slice(0);
-      }
       return null;
     });
 
@@ -906,20 +908,9 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     const cancelled = await cancelEpisodeBundleTauri(7);
     expect(cancelled).toBe(true);
 
-    const exported = await exportEpisodeReplayTauri({
-      input,
-      stepHz: 500,
-      seed: 0,
-      format: 'fs01replay',
-      compression: 'none',
-    });
-    expect(exported.format).toBe('fs01replay');
-    expect(exported.compression).toBe('none');
-    expect(new TextDecoder().decode(new Uint8Array(exported.data).slice(0, 8))).toBe('FS01RPL6');
-
     const decoded = await decodeEpisodeReplayTauri({
       episodeEpoch: 7,
-      data: exported.data,
+      data: replayBuffer.slice(0),
       fileName: 'tauri-clip.fs01replay',
     });
     expect(decoded.version).toBe(3);
@@ -2428,5 +2419,563 @@ describe('Native sweep bad-frame and premature-end backend cancellation', () => 
     expect(busyHttpCancels).toEqual([]);
     await httpRunner.dispose();
     await busyHttpRunner.dispose();
+  });
+});
+
+describe('WEB-10d: Tauri Native Plant Feasibility IPC Bridge (native-feasibility.ts)', () => {
+  afterEach(() => {
+    uninstallMockTauriInternals();
+    resetDesktopSessionTokenForTests();
+    vi.restoreAllMocks();
+  });
+
+  const makeSampleRanges = (): ParameterRangeSpecV1[] => [
+    { path: 'setup.torsionRateF', min: 600, max: 3200 },
+    { path: 'setup.torsionRateR', min: 700, max: 3400 },
+  ];
+
+  const makeSampleSlices = (): ParameterFeasibilitySliceV1[] => [
+    {
+      path: 'setup.torsionRateF',
+      intervals: [[800, 2900]],
+      bestApproachValue: 1650,
+      minViolationMargin: 0,
+    },
+    {
+      path: 'setup.torsionRateR',
+      intervals: [[900, 3100]],
+      bestApproachValue: 1850,
+      minViolationMargin: 0,
+    },
+  ];
+
+  const makeSampleReport = (
+    slices: ParameterFeasibilitySliceV1[] = makeSampleSlices(),
+  ): FeasibilityReportV1 => ({
+    feasible: true,
+    violations: [],
+    slices,
+  });
+
+  it('(a) pre-aborted AbortSignal rejects with AbortError without invoking fs01_evaluate_plant_feasibility', async () => {
+    const mock = installMockTauriInternals();
+    mock.invokeSpy.mockImplementation(async (cmd: string) => {
+      if (cmd === 'fs01_cancel_plant_feasibility') {
+        throw { code: 'E_INTERNAL', message: 'cancel transport ignored', fatal: false };
+      }
+      throw new Error(`Unexpected command ${cmd}`);
+    });
+
+    const input = createDefaultPhysicsInputV1();
+    const expectedToken = getDesktopSessionToken();
+
+    const ac1 = new AbortController();
+    ac1.abort();
+    const addSpy1 = vi.spyOn(ac1.signal, 'addEventListener');
+    await expect(
+      evaluatePlantFeasibilityTauri({
+        revision: 3,
+        input,
+        parameterRanges: makeSampleRanges(),
+        signal: ac1.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(addSpy1).not.toHaveBeenCalled();
+
+    const port = createTauriAsyncFeasibilityPort();
+    const ac2 = new AbortController();
+    ac2.abort();
+    const onSliceBatch = vi.fn();
+    await expect(
+      port.scanPlantSlices({
+        revision: 4,
+        input,
+        ranges: makeSampleRanges(),
+        signal: ac2.signal,
+        onSliceBatch,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(onSliceBatch).not.toHaveBeenCalled();
+
+    const ac3 = new AbortController();
+    ac3.abort();
+    await expect(
+      port.checkPlantPoint({
+        revision: 5,
+        input,
+        signal: ac3.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+
+    const evalCalls = mock.invokeSpy.mock.calls.filter(([cmd]) => cmd === 'fs01_evaluate_plant_feasibility');
+    expect(evalCalls).toHaveLength(0);
+
+    const cancelCalls = mock.invokeSpy.mock.calls.filter(([cmd]) => cmd === 'fs01_cancel_plant_feasibility');
+    expect(cancelCalls).toHaveLength(3);
+    expect(cancelCalls.map(([, args]) => args)).toEqual([
+      { revision: 3, sessionToken: expectedToken },
+      { revision: 4, sessionToken: expectedToken },
+      { revision: 5, sessionToken: expectedToken },
+    ]);
+  });
+
+  it('(b) mid-flight AbortController.abort() sends fs01_cancel_plant_feasibility, settles with AbortError, and cleans up abort listener', async () => {
+    const mock = installMockTauriInternals();
+    const input = createDefaultPhysicsInputV1();
+    const ranges = makeSampleRanges();
+    const expectedToken = getDesktopSessionToken();
+
+    let resolveInFlight!: (val: unknown) => void;
+    const cancelInvocations: Array<Record<string, unknown>> = [];
+
+    mock.invokeSpy.mockImplementation(async (cmd: string, args: Record<string, unknown>) => {
+      if (cmd === 'fs01_evaluate_plant_feasibility') {
+        return new Promise((resolve) => {
+          resolveInFlight = resolve;
+        });
+      }
+      if (cmd === 'fs01_cancel_plant_feasibility') {
+        cancelInvocations.push(args);
+        return true;
+      }
+      throw new Error(`Unexpected command ${cmd}`);
+    });
+
+    const ac = new AbortController();
+    const addSpy = vi.spyOn(ac.signal, 'addEventListener');
+    const removeSpy = vi.spyOn(ac.signal, 'removeEventListener');
+    const onSliceBatch = vi.fn();
+    const port = createTauriAsyncFeasibilityPort();
+
+    const pending = port.scanPlantSlices({
+      revision: 17,
+      input,
+      ranges,
+      signal: ac.signal,
+      onSliceBatch,
+    });
+
+    expect(mock.invokeSpy).toHaveBeenCalledWith(
+      'fs01_evaluate_plant_feasibility',
+      expect.objectContaining({
+        revision: 17,
+        sessionToken: expectedToken,
+        requestJson: expect.any(String),
+      }),
+      undefined,
+    );
+    const evalCallArgs = mock.invokeSpy.mock.calls.find(
+      ([cmd]) => cmd === 'fs01_evaluate_plant_feasibility',
+    )?.[1] as { requestJson: string };
+    const decodedReq = JSON.parse(evalCallArgs.requestJson) as { parameterRanges: ParameterRangeSpecV1[] };
+    expect(decodedReq.parameterRanges).toEqual(ranges);
+
+    expect(addSpy).toHaveBeenCalledTimes(1);
+    const registeredListener = addSpy.mock.calls[0]![1];
+
+    ac.abort();
+    await expect(pending).rejects.toMatchObject({ name: 'AbortError' });
+
+    expect(cancelInvocations).toEqual([{ revision: 17, sessionToken: expectedToken }]);
+    expect(removeSpy).toHaveBeenCalledWith('abort', registeredListener);
+    expect(onSliceBatch).not.toHaveBeenCalled();
+
+    resolveInFlight({
+      cancelled: false,
+      revision: 17,
+      report: makeSampleReport(),
+    });
+    await Promise.resolve();
+    await Promise.resolve();
+    expect(onSliceBatch).not.toHaveBeenCalled();
+
+    const cancelledSpecific = await cancelPlantFeasibilityTauri(42);
+    expect(cancelledSpecific).toBe(true);
+    const cancelledAll = await cancelPlantFeasibilityTauri();
+    expect(cancelledAll).toBe(true);
+    const cancelledNull = await cancelPlantFeasibilityTauri(null);
+    expect(cancelledNull).toBe(true);
+    expect(cancelInvocations.slice(1)).toEqual([
+      { revision: 42, sessionToken: expectedToken },
+      { revision: null, sessionToken: expectedToken },
+      { revision: null, sessionToken: expectedToken },
+    ]);
+
+    for (const badRev of [-1, 1.5, Number.NaN, Number.POSITIVE_INFINITY, Number.MAX_SAFE_INTEGER + 1]) {
+      await expect(cancelPlantFeasibilityTauri(badRev)).rejects.toMatchObject({
+        name: 'ProtocolError',
+        code: 'E_BAD_MESSAGE',
+      });
+    }
+  });
+
+  it('(c) handles backend { cancelled: true } response, E_CANCELLED rejection, and non-cancel backend errors cleanly', async () => {
+    const mock = installMockTauriInternals();
+    const input = createDefaultPhysicsInputV1();
+    const ranges = makeSampleRanges();
+    const port = createTauriAsyncFeasibilityPort();
+
+    mock.invokeSpy.mockResolvedValueOnce({
+      cancelled: true,
+      revision: 9,
+      report: null,
+    });
+    const ac1 = new AbortController();
+    const addSpy1 = vi.spyOn(ac1.signal, 'addEventListener');
+    const removeSpy1 = vi.spyOn(ac1.signal, 'removeEventListener');
+    const onSliceBatch1 = vi.fn();
+
+    await expect(
+      port.scanPlantSlices({
+        revision: 9,
+        input,
+        ranges,
+        signal: ac1.signal,
+        onSliceBatch: onSliceBatch1,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(onSliceBatch1).not.toHaveBeenCalled();
+    expect(removeSpy1).toHaveBeenCalledWith('abort', addSpy1.mock.calls[0]![1]);
+    expect(
+      mock.invokeSpy.mock.calls.filter(([cmd]) => cmd === 'fs01_cancel_plant_feasibility'),
+    ).toHaveLength(0);
+
+    mock.invokeSpy.mockRejectedValueOnce({
+      code: 'E_CANCELLED',
+      message: 'preempted by newer revision',
+      fatal: false,
+    });
+    const ac2 = new AbortController();
+    const addSpy2 = vi.spyOn(ac2.signal, 'addEventListener');
+    const removeSpy2 = vi.spyOn(ac2.signal, 'removeEventListener');
+    await expect(
+      evaluatePlantFeasibilityTauri({
+        revision: 10,
+        input,
+        parameterRanges: [],
+        signal: ac2.signal,
+      }),
+    ).rejects.toMatchObject({ name: 'AbortError' });
+    expect(removeSpy2).toHaveBeenCalledWith('abort', addSpy2.mock.calls[0]![1]);
+
+    mock.invokeSpy.mockRejectedValueOnce({
+      code: 'E_INTERNAL',
+      message: 'native rayon pool error',
+      fatal: false,
+    });
+    const ac3 = new AbortController();
+    const addSpy3 = vi.spyOn(ac3.signal, 'addEventListener');
+    const removeSpy3 = vi.spyOn(ac3.signal, 'removeEventListener');
+    const onSliceBatch3 = vi.fn();
+    await expect(
+      port.scanPlantSlices({
+        revision: 11,
+        input,
+        ranges,
+        signal: ac3.signal,
+        onSliceBatch: onSliceBatch3,
+      }),
+    ).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_INTERNAL',
+      message: 'native rayon pool error',
+    });
+    expect(onSliceBatch3).not.toHaveBeenCalled();
+    expect(removeSpy3).toHaveBeenCalledWith('abort', addSpy3.mock.calls[0]![1]);
+  });
+
+  it('(d) rejects revision mismatch on both completed and cancelled backend responses with E_BAD_MESSAGE', async () => {
+    const mock = installMockTauriInternals();
+    const input = createDefaultPhysicsInputV1();
+    const ranges = makeSampleRanges();
+    const port = createTauriAsyncFeasibilityPort();
+
+    mock.invokeSpy.mockResolvedValueOnce({
+      cancelled: false,
+      revision: 22,
+      report: makeSampleReport(),
+    });
+    const ac1 = new AbortController();
+    const addSpy1 = vi.spyOn(ac1.signal, 'addEventListener');
+    const removeSpy1 = vi.spyOn(ac1.signal, 'removeEventListener');
+    const onSliceBatch = vi.fn();
+
+    await expect(
+      port.scanPlantSlices({
+        revision: 21,
+        input,
+        ranges,
+        signal: ac1.signal,
+        onSliceBatch,
+      }),
+    ).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_BAD_MESSAGE',
+      message: expect.stringContaining('revision mismatch: expected 21, got 22'),
+    });
+    expect(onSliceBatch).not.toHaveBeenCalled();
+    expect(removeSpy1).toHaveBeenCalledWith('abort', addSpy1.mock.calls[0]![1]);
+
+    mock.invokeSpy.mockResolvedValueOnce({
+      cancelled: true,
+      revision: 19,
+      report: null,
+    });
+    const ac2 = new AbortController();
+    await expect(
+      evaluatePlantFeasibilityTauri({
+        revision: 21,
+        input,
+        parameterRanges: [],
+        signal: ac2.signal,
+      }),
+    ).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_BAD_MESSAGE',
+      message: expect.stringContaining('revision mismatch: expected 21, got 19'),
+    });
+
+    const ac3 = new AbortController();
+    for (const invalidRev of [-1, 3.14, Number.NaN]) {
+      await expect(
+        port.scanPlantSlices({
+          revision: invalidRev,
+          input,
+          ranges,
+          signal: ac3.signal,
+          onSliceBatch,
+        }),
+      ).rejects.toMatchObject({
+        name: 'ProtocolError',
+        code: 'E_BAD_MESSAGE',
+      });
+    }
+    expect(onSliceBatch).not.toHaveBeenCalled();
+  });
+
+  it('(e) rejects malformed IPC frames, schema-invalid reports, and bad request ranges with ProtocolException', async () => {
+    const mock = installMockTauriInternals();
+    const input = createDefaultPhysicsInputV1();
+    const ranges = makeSampleRanges();
+    const port = createTauriAsyncFeasibilityPort();
+    const onSliceBatch = vi.fn();
+
+    const malformedPayloads: readonly unknown[] = [
+      null,
+      undefined,
+      'not-an-object',
+      123,
+      { revision: 5, report: makeSampleReport() },
+      { cancelled: 'false', revision: 5, report: makeSampleReport() },
+      { cancelled: false, report: makeSampleReport() },
+      { cancelled: false, revision: -1, report: makeSampleReport() },
+      { cancelled: false, revision: 5.5, report: makeSampleReport() },
+      { cancelled: false, revision: 5, report: null },
+      { cancelled: false, revision: 5 },
+      {
+        cancelled: false,
+        revision: 5,
+        report: {
+          feasible: true,
+          violations: [
+            {
+              id: 'plant.bad',
+              margin: 1,
+              unit: 'mm',
+              message: 'contradictory violation',
+              involvedPaths: ['setup.torsionRateF'],
+            },
+          ],
+          slices: [],
+        },
+      },
+      {
+        cancelled: false,
+        revision: 5,
+        report: {
+          feasible: false,
+          violations: [],
+          slices: [],
+        },
+      },
+      {
+        cancelled: false,
+        revision: 5,
+        report: {
+          feasible: true,
+          violations: [],
+          slices: [
+            {
+              path: 'setup.torsionRateF',
+              intervals: [[2400, 1200]],
+              bestApproachValue: 1600,
+              minViolationMargin: 0,
+            },
+          ],
+        },
+      },
+      {
+        cancelled: false,
+        revision: 5,
+        report: {
+          feasible: true,
+          violations: [],
+          slices: [
+            {
+              path: 'setup.torsionRateF',
+              intervals: [[800, 2400]],
+              bestApproachValue: Number.NaN,
+              minViolationMargin: 0,
+            },
+          ],
+        },
+      },
+    ];
+
+    for (const payload of malformedPayloads) {
+      mock.invokeSpy.mockResolvedValueOnce(payload);
+      const ac = new AbortController();
+      const addSpy = vi.spyOn(ac.signal, 'addEventListener');
+      const removeSpy = vi.spyOn(ac.signal, 'removeEventListener');
+      await expect(
+        port.scanPlantSlices({
+          revision: 5,
+          input,
+          ranges,
+          signal: ac.signal,
+          onSliceBatch,
+        }),
+      ).rejects.toMatchObject({
+        name: 'ProtocolError',
+        code: 'E_BAD_MESSAGE',
+      });
+      expect(removeSpy).toHaveBeenCalledWith('abort', addSpy.mock.calls[0]![1]);
+    }
+    expect(onSliceBatch).not.toHaveBeenCalled();
+
+    const invokeCountBeforeBadReq = mock.invokeSpy.mock.calls.length;
+    const acBadReq = new AbortController();
+    await expect(
+      evaluatePlantFeasibilityTauri({
+        revision: 6,
+        input,
+        parameterRanges: [{ path: 'setup.torsionRateF', min: 3000, max: 1000 }],
+        signal: acBadReq.signal,
+      }),
+    ).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_BAD_CONFIG',
+    });
+    expect(mock.invokeSpy.mock.calls.length).toBe(invokeCountBeforeBadReq);
+  });
+
+  it('(f) delivers onSliceBatch on completion, short-circuits empty ranges, skips empty slices, and cleans up abort listeners', async () => {
+    const mock = installMockTauriInternals();
+    const input = createDefaultPhysicsInputV1();
+    const ranges = makeSampleRanges();
+    const expectedSlices = makeSampleSlices();
+    const expectedToken = getDesktopSessionToken();
+    const port = createTauriAsyncFeasibilityPort();
+
+    const emptyBatchSpy = vi.fn();
+    const acEmpty = new AbortController();
+    const emptyResult = await port.scanPlantSlices({
+      revision: 1,
+      input,
+      ranges: [],
+      signal: acEmpty.signal,
+      onSliceBatch: emptyBatchSpy,
+    });
+    expect(emptyResult).toEqual([]);
+    expect(emptyBatchSpy).not.toHaveBeenCalled();
+    expect(mock.invokeSpy).not.toHaveBeenCalled();
+
+    mock.invokeSpy.mockResolvedValueOnce({
+      cancelled: false,
+      revision: 2,
+      report: makeSampleReport([]),
+    });
+    const acPoint = new AbortController();
+    const addPointSpy = vi.spyOn(acPoint.signal, 'addEventListener');
+    const removePointSpy = vi.spyOn(acPoint.signal, 'removeEventListener');
+    const pointReport = await port.checkPlantPoint({
+      revision: 2,
+      input,
+      signal: acPoint.signal,
+    });
+    expect(pointReport.feasible).toBe(true);
+    expect(pointReport.slices).toEqual([]);
+    expect(removePointSpy).toHaveBeenCalledWith('abort', addPointSpy.mock.calls[0]![1]);
+    const pointCallArgs = mock.invokeSpy.mock.calls[0]![1] as {
+      revision: number;
+      requestJson: string;
+      sessionToken: string;
+    };
+    expect(pointCallArgs.revision).toBe(2);
+    expect(pointCallArgs.sessionToken).toBe(expectedToken);
+    expect(JSON.parse(pointCallArgs.requestJson).parameterRanges).toEqual([]);
+
+    mock.invokeSpy.mockResolvedValueOnce({
+      cancelled: false,
+      revision: 3,
+      report: makeSampleReport(expectedSlices),
+    });
+    const acScan = new AbortController();
+    const addScanSpy = vi.spyOn(acScan.signal, 'addEventListener');
+    const removeScanSpy = vi.spyOn(acScan.signal, 'removeEventListener');
+    const onSliceBatch = vi.fn();
+    const scanned = await port.scanPlantSlices({
+      revision: 3,
+      input,
+      ranges,
+      signal: acScan.signal,
+      onSliceBatch,
+    });
+    expect(scanned).toEqual(expectedSlices);
+    expect(onSliceBatch).toHaveBeenCalledTimes(1);
+    expect(onSliceBatch).toHaveBeenCalledWith(expectedSlices);
+    expect(removeScanSpy).toHaveBeenCalledWith('abort', addScanSpy.mock.calls[0]![1]);
+
+    mock.invokeSpy.mockResolvedValueOnce({
+      cancelled: false,
+      revision: 4,
+      report: makeSampleReport([]),
+    });
+    const acZeroSlices = new AbortController();
+    const zeroSliceBatchSpy = vi.fn();
+    const zeroSlices = await port.scanPlantSlices({
+      revision: 4,
+      input,
+      ranges,
+      signal: acZeroSlices.signal,
+      onSliceBatch: zeroSliceBatchSpy,
+    });
+    expect(zeroSlices).toEqual([]);
+    expect(zeroSliceBatchSpy).not.toHaveBeenCalled();
+
+    let rejectOnErr!: (err: unknown) => void;
+    mock.invokeSpy.mockImplementationOnce(
+      () => new Promise((_resolve, reject) => {
+        rejectOnErr = reject;
+      }),
+    );
+    const acErr = new AbortController();
+    const addErrSpy = vi.spyOn(acErr.signal, 'addEventListener');
+    const removeErrSpy = vi.spyOn(acErr.signal, 'removeEventListener');
+    const errBatchSpy = vi.fn();
+    const errPromise = port.scanPlantSlices({
+      revision: 5,
+      input,
+      ranges,
+      signal: acErr.signal,
+      onSliceBatch: errBatchSpy,
+    });
+    rejectOnErr(new Error('ipc channel disconnected'));
+    await expect(errPromise).rejects.toMatchObject({
+      name: 'ProtocolError',
+      code: 'E_INTERNAL',
+    });
+    expect(errBatchSpy).not.toHaveBeenCalled();
+    expect(removeErrSpy).toHaveBeenCalledWith('abort', addErrSpy.mock.calls[0]![1]);
   });
 });

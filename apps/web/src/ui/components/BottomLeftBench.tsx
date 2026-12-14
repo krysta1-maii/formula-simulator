@@ -661,6 +661,12 @@ export function BottomLeftBench() {
   const motionClass = () => classifyBoundaryCondition(boundary());
   const isFlatCornerMode = () => motionClass() === 'corner';
   const isStaticMode = () => motionClass() === 'static';
+  const isSlopeDisallowedForMode = () => !isZeroSpeed() && isFlatCornerMode();
+  const isBankDisallowedForMode = () => !isZeroSpeed() && !isStaticMode();
+  const isSlopeInputDisabled = () =>
+    isImportedReadonly() || (isSlopeDisallowedForMode() && Math.abs(boundary().slopeDeg) <= 1e-9);
+  const isBankInputDisabled = () =>
+    isImportedReadonly() || (isBankDisallowedForMode() && Math.abs(boundary().bankDeg) <= 1e-9);
   const driverSpec = () => (typeof excTabs.driver === 'function' ? excTabs.driver() : createDefaultDriverSpecV1());
   const driverMode = (): DriverRegulatorModeV1 => driverSpec().mode;
   const driverParams = () => driverSpec().params;
@@ -669,22 +675,7 @@ export function BottomLeftBench() {
 
   const applyOperatingMode = (mode: MotionClassification) => {
     if (isImportedReadonly()) return;
-    if (mode === 'static') {
-      excTabs.updateBoundary(resolveMotionPresetPatch('static', boundary()));
-      return;
-    }
-    if (mode === 'cruise') {
-      excTabs.updateBoundary({
-        ...resolveMotionPresetPatch('cruise', boundary()),
-        bankDeg: 0,
-      });
-      return;
-    }
-    excTabs.updateBoundary({
-      ...resolveMotionPresetPatch('corner', boundary()),
-      slopeDeg: 0,
-      bankDeg: 0,
-    });
+    excTabs.updateBoundary(resolveMotionPresetPatch(mode, boundary()));
   };
 
   const currentAlignedPresetId = () =>
@@ -1356,16 +1347,18 @@ export function BottomLeftBench() {
               <BoundaryNumericInput
                 id="condSlopeInput"
                 ariaLabel="纵坡角 (°)"
-                value={isFlatCornerMode() ? 0 : boundary().slopeDeg}
+                value={boundary().slopeDeg}
                 min={BOUNDARY_NUMERIC_RANGES.slopeDeg[0]}
                 max={BOUNDARY_NUMERIC_RANGES.slopeDeg[1]}
                 step={0.5}
                 decimals={1}
                 widthPx={46}
-                disabled={isFlatCornerMode() || isImportedReadonly()}
+                disabled={isSlopeInputDisabled()}
                 title={
-                  isFlatCornerMode()
-                    ? '平路定弯模式固定平路 (坡度 = 0°)'
+                  isSlopeDisallowedForMode()
+                    ? Math.abs(boundary().slopeDeg) > 1e-9
+                      ? '平路定弯模式要求坡度 = 0°，请手动清零当前非零坡度'
+                      : '平路定弯模式固定平路 (坡度 = 0°)'
                     : '纵坡角 (°)'
                 }
                 onCommit={(v) => excTabs.updateBoundary({ slopeDeg: v })}
@@ -1388,17 +1381,19 @@ export function BottomLeftBench() {
               <BoundaryNumericInput
                 id="condBankInput"
                 ariaLabel="横坡角 (°)"
-                value={isStaticMode() ? boundary().bankDeg : 0}
+                value={boundary().bankDeg}
                 min={BOUNDARY_NUMERIC_RANGES.bankDeg[0]}
                 max={BOUNDARY_NUMERIC_RANGES.bankDeg[1]}
                 step={0.5}
                 decimals={1}
                 widthPx={46}
-                disabled={!isStaticMode() || isImportedReadonly()}
+                disabled={isBankInputDisabled()}
                 title={
-                  isStaticMode()
-                    ? '原地静态横坡角 (°)'
-                    : '直线与平路定弯模式固定零倾角 (倾角 = 0°)'
+                  isBankDisallowedForMode()
+                    ? Math.abs(boundary().bankDeg) > 1e-9
+                      ? '直线与平路定弯模式要求倾角 = 0°，请手动清零当前非零倾角'
+                      : '直线与平路定弯模式固定零倾角 (倾角 = 0°)'
+                    : '原地静态横坡角 (°)'
                 }
                 onCommit={(v) => excTabs.updateBoundary({ bankDeg: v })}
               />

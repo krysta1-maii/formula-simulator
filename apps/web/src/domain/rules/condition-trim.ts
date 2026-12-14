@@ -13,6 +13,7 @@ export const CORNER_DEFAULT_SPEED_KPH = 180;
 export const CORNER_MIN_LAT_G = 0.2;
 export const CORNER_DEFAULT_LAT_G = 1.6;
 export const TARGET_LAT_G_ACTIVE_EPS = 0.05;
+const CORNER_ANGLE_LAT_G_EPS = 1e-9;
 
 export function resolveMotionPresetPatch(
   classification: MotionClassification,
@@ -22,7 +23,7 @@ export function resolveMotionPresetPatch(
     const speedKph = current.speedKph < CRUISE_MIN_SPEED_KPH
       ? CRUISE_DEFAULT_SPEED_KPH
       : current.speedKph;
-    return { speedKph, targetLatG: 0 };
+    return { speedKph, targetLatG: 0, bankDeg: 0 };
   }
   if (classification === 'corner') {
     const speedKph = current.speedKph < CORNER_MIN_SPEED_KPH
@@ -31,7 +32,7 @@ export function resolveMotionPresetPatch(
     const targetLatG = Math.abs(current.targetLatG) < CORNER_MIN_LAT_G
       ? CORNER_DEFAULT_LAT_G
       : current.targetLatG;
-    return { speedKph, targetLatG };
+    return { speedKph, targetLatG, slopeDeg: 0, bankDeg: 0 };
   }
   return { speedKph: 0, targetLatG: 0, speedHold: false };
 }
@@ -47,10 +48,22 @@ export function resolveSpeedInputPatch(
       speedHold: false,
     };
   }
+  const hasCornerLatG = Number.isFinite(current.targetLatG)
+    && Math.abs(current.targetLatG) > CORNER_ANGLE_LAT_G_EPS;
+  if (hasCornerLatG) {
+    return {
+      speedKph,
+      targetLatG: current.targetLatG,
+      speedHold: current.speedHold,
+      slopeDeg: 0,
+      bankDeg: 0,
+    };
+  }
   return {
     speedKph,
     targetLatG: current.targetLatG,
     speedHold: current.speedHold,
+    bankDeg: 0,
   };
 }
 
@@ -73,9 +86,18 @@ export function resolveTargetLatGInputPatch(
       speedHold: false,
     };
   }
+  if (Math.abs(targetLatG) > CORNER_ANGLE_LAT_G_EPS) {
+    return {
+      targetLatG,
+      speedKph: nextSpeed,
+      slopeDeg: 0,
+      bankDeg: 0,
+    };
+  }
   return {
     targetLatG,
     speedKph: nextSpeed,
+    bankDeg: 0,
   };
 }
 

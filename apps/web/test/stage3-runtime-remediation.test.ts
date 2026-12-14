@@ -251,9 +251,6 @@ describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12)', () => {
       decodeReplay: async () => {
         throw new ProtocolException('E_UNSUPPORTED', 'unused');
       },
-      exportReplay: async () => {
-        throw new ProtocolException('E_UNSUPPORTED', 'unused');
-      },
       runSelfTests: () => {
         selfTestCalls += 1;
         return new Promise<SelfTestReport>((resolve) => {
@@ -456,9 +453,6 @@ describe('Stage 3 runtime & workstation remediation (WR-P2-08/11/12)', () => {
       solve: async (req) => ({ episodeEpoch: req.episodeEpoch, cancelled: true }),
       cancel: async (epoch) => ({ episodeEpoch: epoch, cancelled: true }),
       decodeReplay: async () => {
-        throw new ProtocolException('E_UNSUPPORTED', 'unused');
-      },
-      exportReplay: async () => {
         throw new ProtocolException('E_UNSUPPORTED', 'unused');
       },
       runSelfTests: () => new Promise<SelfTestReport>((_resolve, reject) => {

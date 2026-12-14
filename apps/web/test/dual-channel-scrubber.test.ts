@@ -712,4 +712,95 @@ describe('Real DOM behavioral tests for NumericScrubber and BoundaryNumericInput
       dispose();
     });
   });
+
+  it('WEB-05b: distinguishes null non-pending slice (unknown band) from undefined (no hardware constraint) and pending scan', () => {
+    const dom = createDomRuntime();
+    dom.install();
+
+    createRoot((dispose) => {
+      const unknownTree = NumericScrubber({
+        id: 'scrubber-unknown',
+        path: 'setup.torsionRateF',
+        label: '前扭杆',
+        value: 1500,
+        min: 500,
+        max: 3600,
+        step: 10,
+        decimals: 0,
+        feasibilitySlice: null,
+        feasibilityPending: false,
+        onChange: vi.fn(),
+      });
+      const unknownBand = dom.findOne(unknownTree, (n) => n.props['data-feasibility-band'] !== undefined);
+      expect(unknownBand.props['data-feasibility-state']).toBe('unknown');
+      expect(String(unknownBand.props.class)).toContain('is-unknown');
+      const unknownZones = dom.findAll(unknownBand, (n) => n.props['data-feas-zone'] === 'unknown');
+      expect(unknownZones).toHaveLength(1);
+      expect(String(unknownZones[0]!.props.class)).toBe('scrubber-band-unknown');
+      expect(dom.findAll(unknownBand, (n) => String(n.props.class ?? '').includes('scrubber-feas-ok'))).toHaveLength(0);
+      expect(dom.findAll(unknownBand, (n) => n.props['data-feas-zone'] === 'pending')).toHaveLength(0);
+
+      const pendingTree = NumericScrubber({
+        id: 'scrubber-pending',
+        path: 'setup.torsionRateF',
+        label: '前扭杆',
+        value: 1500,
+        min: 500,
+        max: 3600,
+        step: 10,
+        decimals: 0,
+        feasibilitySlice: null,
+        feasibilityPending: true,
+        onChange: vi.fn(),
+      });
+      const pendingBand = dom.findOne(pendingTree, (n) => n.props['data-feasibility-band'] !== undefined);
+      expect(pendingBand.props['data-feasibility-state']).toBe('pending');
+      expect(String(pendingBand.props.class)).toContain('is-pending');
+      expect(dom.findAll(pendingBand, (n) => n.props['data-feas-zone'] === 'pending')).toHaveLength(1);
+      expect(dom.findAll(pendingBand, (n) => n.props['data-feas-zone'] === 'unknown')).toHaveLength(0);
+
+      const unconstrainedTree = NumericScrubber({
+        id: 'scrubber-unconstrained',
+        label: '预瞄时间',
+        value: 0.25,
+        min: 0.1,
+        max: 1.0,
+        step: 0.05,
+        decimals: 2,
+        onChange: vi.fn(),
+      });
+      const unconstrainedBand = dom.findOne(unconstrainedTree, (n) => n.props['data-feasibility-band'] !== undefined);
+      expect(unconstrainedBand.props['data-feasibility-state']).toBeUndefined();
+      expect(String(unconstrainedBand.props.class)).toBe('scrubber-feas-band');
+      expect(dom.findAll(unconstrainedBand, (n) => String(n.props.class ?? '').includes('scrubber-feas-ok'))).toHaveLength(1);
+      expect(dom.findAll(unconstrainedBand, (n) => n.props['data-feas-zone'] === 'unknown')).toHaveLength(0);
+      expect(dom.findAll(unconstrainedBand, (n) => n.props['data-feas-zone'] === 'pending')).toHaveLength(0);
+
+      const readyTree = NumericScrubber({
+        id: 'scrubber-ready',
+        path: 'setup.torsionRateF',
+        label: '前扭杆',
+        value: 1500,
+        min: 500,
+        max: 3600,
+        step: 10,
+        decimals: 0,
+        feasibilitySlice: {
+          path: 'setup.torsionRateF',
+          intervals: [[600, 3400]],
+          bestApproachValue: 1500,
+          minViolationMargin: 0,
+        },
+        feasibilityPending: true,
+        onChange: vi.fn(),
+      });
+      const readyBand = dom.findOne(readyTree, (n) => n.props['data-feasibility-band'] !== undefined);
+      expect(readyBand.props['data-feasibility-state']).toBe('ready');
+      expect(dom.findAll(readyBand, (n) => n.props['data-feas-zone'] === 'feasible')).toHaveLength(1);
+      expect(dom.findAll(readyBand, (n) => n.props['data-feas-zone'] === 'unknown')).toHaveLength(0);
+      expect(dom.findAll(readyBand, (n) => n.props['data-feas-zone'] === 'pending')).toHaveLength(0);
+
+      dispose();
+    });
+  });
 });

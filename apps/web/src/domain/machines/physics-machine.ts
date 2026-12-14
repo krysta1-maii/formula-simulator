@@ -11,6 +11,7 @@ import {
   createDefaultPhysicsInputV1,
   createFeasibleReport,
   hasActiveExcitation,
+  normalizeDriverSpec,
   validatePhysicsInput,
   type BoundaryConditionV1,
   type ConstraintViolationV1,
@@ -40,12 +41,17 @@ import {
   type TrimResult,
   type VehicleSpecV1,
 } from '@fs01/protocol';
-import type { AsyncFeasibilityPort, EpisodeSolverHost } from '../ports/episode-solver';
+import type {
+  AsyncFeasibilityPort,
+  EpisodeSolveHostResult,
+  EpisodeSolverHost,
+} from '../ports/episode-solver';
 import {
   PRODUCT_ENVELOPE_B,
   buildFeasibilityRanges,
   clampDriverSpec,
   clampToProductEnvelope,
+  cloneDriverParams,
   cloneDriverSpec,
   clonePhysicsInput,
   computePlantStage1Key,
@@ -75,7 +81,11 @@ export type SynchronousFeasibilityEvaluator = (
   request: FeasibilityEvalRequest,
 ) => FeasibilityReportV1;
 
-export type SynchronousInputHashEvaluator = (input: PhysicsInputV1) => string;
+export type SynchronousInputHashEvaluator = (
+  input: PhysicsInputV1,
+  stepHz?: StepHz,
+  seed?: number,
+) => string;
 
 export interface Stage1CacheSlot {
   readonly key: string;
@@ -247,6 +257,7 @@ export interface PhysicsMachine {
   getCommittedInputForTrack(trackId?: string | null): PhysicsInputV1 | null;
   isCompareActive(): boolean;
   canApplySetupPatch(patch: Partial<SetupV1>): boolean;
+  tryApplySetupPatch(patch: Partial<SetupV1>, options?: PhysicsCommitOptions): Promise<boolean>;
 
   commitInput(input: PhysicsInputV1, options?: PhysicsCommitOptions): PhysicsCommitResult;
   patchVehicle(
@@ -294,6 +305,9 @@ export interface PhysicsMachine {
   setFeasibilityEvaluator(
     evaluator: SynchronousFeasibilityEvaluator | null,
     options?: { readonly reevaluate?: boolean },
+  ): void;
+  setPlantPointSyncEvaluator(
+    evaluator: ((input: PhysicsInputV1) => FeasibilityReportV1) | null,
   ): void;
   setEpisodeHost(host: EpisodeSolverHost | null): void;
   setInputHashEvaluator(evaluator: SynchronousInputHashEvaluator | null): void;
@@ -709,7 +723,7 @@ export function createPhysicsMachine(
   let feasibilityEvaluator: SynchronousFeasibilityEvaluator | null =
     options.evaluateFeasibility ?? null;
   const asyncFeasibility: AsyncFeasibilityPort | null = options.asyncFeasibility ?? null;
-  const plantPointSyncEvaluator: ((input: PhysicsInputV1) => FeasibilityReportV1) | null =
+  let plantPointSyncEvaluator: ((input: PhysicsInputV1) => FeasibilityReportV1) | null =
     options.evaluatePlantPointSync ?? null;
   let inputHashEvaluator: SynchronousInputHashEvaluator | null =
     options.computeInputHash ?? null;
@@ -757,10 +771,12 @@ export function createPhysicsMachine(
   let exactCacheMisses = 0;
 
   let epochCounter = 0;
+  let hostSolveEpochCounter = 0;
   let activeSolveEpoch: number | null = null;
   let feasibilityRevision = 0;
   let activePointRevision = 0;
   let activePointAbort: AbortController | null = null;
+  let activeProbePointChecks = 0;
   let activeSliceScanRevision = 0;
   let activeSliceScanAbort: AbortController | null = null;
   let activeSliceScanStage1Key: string | null = null;
@@ -768,6 +784,17 @@ export function createPhysicsMachine(
   let liveInputBackup: PhysicsInputV1 | null = null;
   const bundleTrackHeaders = new WeakMap<EpisodeBundleV2, Readonly<Record<string, ReplayHeaderV2>>>();
   let disposed = false;
+
+  const allocateCommitEpoch = (): number => {
+    epochCounter = Math.max(epochCounter, hostSolveEpochCounter) + 1;
+    hostSolveEpochCounter = epochCounter;
+    return epochCounter;
+  };
+
+  const allocateProbeSolveEpoch = (): number => {
+    hostSolveEpochCounter = Math.max(hostSolveEpochCounter, epochCounter) + 1;
+    return hostSolveEpochCounter;
+  };
 
   interface CommittedPhysicsSnapshot {
     readonly input: PhysicsInputV1;
@@ -821,6 +848,10 @@ export function createPhysicsMachine(
   const initialInput = validateAndClamp(
     options.initialInput ? clonePhysicsInput(options.initialInput) : createDefaultPhysicsInputV1(),
   );
+  let lastCustomDriverParams: DriverRegulatorParamsV1 =
+    initialInput.driver?.mode === 'custom'
+      ? cloneDriverParams(initialInput.driver.params)
+      : cloneDriverParams(null);
 
   const initialStage1Key = computeStage1CacheKey(initialInput);
   const initialStage2Key = computeStage2CacheKey(initialStage1Key, initialInput.boundary);
@@ -1008,20 +1039,26 @@ export function createPhysicsMachine(
     solvePromise: null,
   });
 
-  const computeInputHashValue = (canonicalInput: Readonly<PhysicsInputV1>): string => {
-    if (inputHashEvaluator) {
-      const computed = inputHashEvaluator(canonicalInput);
-      if (computed) {
-        return toValidSha256Hex(computed, stableJson({ input: canonicalInput, stepHz, seed }));
+  const tryComputeRealInputHash = (
+    canonicalInput: Readonly<PhysicsInputV1>,
+    targetStepHz: StepHz = stepHz,
+    targetSeed: number = seed,
+  ): string | null => {
+    if (!inputHashEvaluator) return null;
+    try {
+      const computed = inputHashEvaluator(canonicalInput, targetStepHz, targetSeed);
+      if (typeof computed === 'string' && SHA256_HEX_RE.test(computed)) {
+        return computed;
       }
+    } catch {
     }
-    return toValidSha256Hex(null, stableJson({ input: canonicalInput, stepHz, seed }));
+    return null;
   };
 
   const buildSolvedEpisodeSnapshot = (params: {
     readonly episodeEpoch: number;
     readonly solvedInput: PhysicsInputV1;
-    readonly inputHash: string;
+    readonly inputHash: string | null;
     readonly bundle: EpisodeBundleV2;
     readonly resolvedTrackInputs?: ReadonlyMap<string, PhysicsInputV1> | null;
     readonly importedHeader?: ReplayHeaderV2 | null;
@@ -1042,11 +1079,13 @@ export function createPhysicsMachine(
         ?? cachedHeader?.input
         ?? trackImportedHeader?.input
         ?? committedCopy;
+      const authoritativeTrackHash =
+        (typeof tr.inputHash === 'string' && SHA256_HEX_RE.test(tr.inputHash) ? tr.inputHash : null)
+        ?? (cachedHeader && SHA256_HEX_RE.test(cachedHeader.inputHash) ? cachedHeader.inputHash : null)
+        ?? (trackImportedHeader && SHA256_HEX_RE.test(trackImportedHeader.inputHash) ? trackImportedHeader.inputHash : null)
+        ?? tryComputeRealInputHash(trackInput, params.bundle.stepHz, resolvedSeed);
       const trackInputHash = toValidSha256Hex(
-        tr.inputHash
-          ?? cachedHeader?.inputHash
-          ?? trackImportedHeader?.inputHash
-          ?? computeInputHashValue(trackInput),
+        authoritativeTrackHash,
         stableJson({
           trackId: tr.id,
           input: trackInput,
@@ -1071,11 +1110,57 @@ export function createPhysicsMachine(
     }
 
     const primaryTrack = params.bundle.tracks[0] ?? null;
-    const snapshotInputHash =
-      params.bundle.tracks.length === 1 && primaryTrack && frozenTrackHeaders[primaryTrack.id]
+    const primaryTrackHeaderHash =
+      primaryTrack && frozenTrackHeaders[primaryTrack.id]
         ? frozenTrackHeaders[primaryTrack.id]!.inputHash
+        : null;
+    const primaryTrackAuthoritativeHash =
+      primaryTrack
+      && (
+        (typeof primaryTrack.inputHash === 'string' && SHA256_HEX_RE.test(primaryTrack.inputHash))
+        || (cachedHeaders?.[primaryTrack.id] && SHA256_HEX_RE.test(cachedHeaders[primaryTrack.id]!.inputHash))
+        || (params.importedHeader && SHA256_HEX_RE.test(params.importedHeader.inputHash))
+      )
+        ? primaryTrackHeaderHash
+        : null;
+    let matchingCompareTrackHash: string | null = null;
+    if (params.bundle.tracks.length >= 2) {
+      const committedStage1 = computeStage1CacheKey(committedCopy);
+      for (const tr of params.bundle.tracks) {
+        const trInput = tr.geometrySnapshot.inputSnapshot ?? params.resolvedTrackInputs?.get(tr.id);
+        const trHash = frozenTrackHeaders[tr.id]?.inputHash;
+        const trAuthoritative =
+          (typeof tr.inputHash === 'string' && SHA256_HEX_RE.test(tr.inputHash))
+          || Boolean(cachedHeaders?.[tr.id] && SHA256_HEX_RE.test(cachedHeaders[tr.id]!.inputHash));
+        if (
+          trInput
+          && trHash
+          && trAuthoritative
+          && SHA256_HEX_RE.test(trHash)
+          && computeStage1CacheKey(trInput) === committedStage1
+        ) {
+          matchingCompareTrackHash = trHash;
+          break;
+        }
+      }
+    }
+    const computedSnapshotHash = tryComputeRealInputHash(
+      committedCopy,
+      params.bundle.stepHz,
+      resolvedSeed,
+    );
+    const passedAuthoritativeHash =
+      typeof params.inputHash === 'string' && SHA256_HEX_RE.test(params.inputHash)
+        ? params.inputHash
+        : null;
+    const snapshotInputHash =
+      params.bundle.tracks.length === 1 && primaryTrackHeaderHash
+        ? primaryTrackHeaderHash
         : toValidSha256Hex(
-            params.inputHash,
+            computedSnapshotHash
+              ?? passedAuthoritativeHash
+              ?? matchingCompareTrackHash
+              ?? primaryTrackAuthoritativeHash,
             stableJson({ input: committedCopy, stepHz: params.bundle.stepHz, seed: resolvedSeed }),
           );
 
@@ -1134,7 +1219,7 @@ export function createPhysicsMachine(
     stage1Key: string,
     stage2Key: string,
     stage3Key: string,
-    inputHash: string,
+    inputHash: string | null,
     fromCache: boolean,
     resetCursor: boolean,
     autoPlay: boolean,
@@ -1211,9 +1296,30 @@ export function createPhysicsMachine(
     notifyListeners();
   };
 
+  const syncLastCommittedSlices = (
+    stage1Key: string,
+    mergedSlices: ParameterFeasibilitySliceV1[],
+  ): void => {
+    if (!lastCommitted || computeStage1CacheKey(lastCommitted.input) !== stage1Key) {
+      return;
+    }
+    const updatedReport: FeasibilityReportV1 = {
+      ...lastCommitted.report,
+      slices: mergedSlices,
+    };
+    lastCommitted = {
+      ...lastCommitted,
+      report: updatedReport,
+      stage2Slot:
+        lastCommitted.stage2Slot && lastCommitted.stage2Slot.stage1Key === stage1Key
+          ? { ...lastCommitted.stage2Slot, report: updatedReport }
+          : lastCommitted.stage2Slot,
+    };
+  };
+
   const rollbackCancelledSolve = (abortedEpoch: number, bumpEpoch: boolean): void => {
     if (bumpEpoch) {
-      epochCounter += 1;
+      allocateCommitEpoch();
     }
     const nextEpoch = epochCounter;
     const prevSuspended = suspended();
@@ -1227,7 +1333,23 @@ export function createPhysicsMachine(
       : (rollbackSnapshot
         ? clonePhysicsInput(rollbackSnapshot.input)
         : clonePhysicsInput(initialInput));
-    const restoredReport = rollbackSnapshot ? rollbackSnapshot.report : initialReport;
+    const restoredStage1Key = computeStage1CacheKey(restoredInput);
+    const baseRestoredReport = rollbackSnapshot ? rollbackSnapshot.report : initialReport;
+    const cachedRestoredPlant =
+      feasibilityEvaluator === null && asyncFeasibility !== null
+        ? getPlantCacheEntry(restoredStage1Key)
+        : null;
+    const mergedRestoredSlices =
+      cachedRestoredPlant && cachedRestoredPlant.slicesByPath.size > 0
+        ? collectOrderedSlices(parameterRanges, cachedRestoredPlant.slicesByPath)
+        : baseRestoredReport.slices;
+    const restoredReport: FeasibilityReportV1 =
+      mergedRestoredSlices === baseRestoredReport.slices
+        ? baseRestoredReport
+        : {
+            ...baseRestoredReport,
+            slices: mergedRestoredSlices,
+          };
     const restoredCompareTracks = rollbackSnapshot
       ? cloneTrackSpecs(rollbackSnapshot.compareTracks, restoredInput)
       : [];
@@ -1255,9 +1377,47 @@ export function createPhysicsMachine(
 
     abortAllInFlightFeasibility();
     stage1Slot = rollbackSnapshot?.stage1Slot ? { ...rollbackSnapshot.stage1Slot } : null;
-    stage2Slot = rollbackSnapshot?.stage2Slot ? { ...rollbackSnapshot.stage2Slot } : null;
+    stage2Slot = rollbackSnapshot?.stage2Slot
+      ? { ...rollbackSnapshot.stage2Slot, report: restoredReport }
+      : null;
+    if (rollbackSnapshot) {
+      lastCommitted = {
+        ...rollbackSnapshot,
+        report: restoredReport,
+        stage2Slot: stage2Slot ? { ...stage2Slot } : rollbackSnapshot.stage2Slot,
+      };
+    }
     compareTracks = restoredCompareTracks;
-    displayedStage1Key = computeStage1CacheKey(restoredInput);
+    displayedStage1Key = restoredStage1Key;
+
+    let restartPlantEntry: PlantFeasibilityCacheEntry | null = cachedRestoredPlant;
+    if (
+      restartPlantEntry === null
+      && hasCommittedBundle
+      && feasibilityEvaluator === null
+      && asyncFeasibility !== null
+      && parameterRanges.length > 0
+      && restoredReport.feasible
+      && restoredReport.slices.length < parameterRanges.length
+    ) {
+      const seededSlices = new Map<string, ParameterFeasibilitySliceV1>();
+      for (const slice of restoredReport.slices) {
+        seededSlices.set(slice.path, slice);
+      }
+      restartPlantEntry = {
+        stage1Key: restoredStage1Key,
+        feasible: restoredReport.feasible,
+        violations: [...restoredReport.violations],
+        slicesByPath: seededSlices,
+        slicesComplete: parameterRanges.every((r) => seededSlices.has(r.path)),
+      };
+      setPlantCacheEntry(restoredStage1Key, restartPlantEntry);
+    }
+    const shouldRestartSliceScan = Boolean(
+      restartPlantEntry
+      && !restartPlantEntry.slicesComplete
+      && parameterRanges.length > 0,
+    );
 
     const restoredStaticFeatures = hasCommittedBundle
       ? (restoredCompareTracks.length >= 2
@@ -1273,6 +1433,7 @@ export function createPhysicsMachine(
       setExcitationSignal(restoredInput.excitation);
       setDriverSignal(cloneDriverSpec(restoredInput.driver));
       setFeasibilityReportSignal(restoredReport);
+      setIsFeasibilityScanningSignal(shouldRestartSliceScan);
       setAlignedSetupPresetIdSignal(restoredSetupPreset);
       setAlignedExcitationPresetIdSignal(restoredExcitationPreset);
       setCompareTrackCountSignal(restoredCompareTracks.length);
@@ -1287,6 +1448,9 @@ export function createPhysicsMachine(
       setStaticFeaturesSignal(restoredStaticFeatures);
     });
     syncSuspendedCallback(prevSuspended, nextSuspended);
+    if (shouldRestartSliceScan && restartPlantEntry) {
+      startBackgroundSliceScan(restoredStage1Key, restoredInput, restartPlantEntry, false);
+    }
     options.onEpisodeAborted?.({ episodeEpoch: abortedEpoch, reason: 'cancelled' });
     notifyListeners();
   };
@@ -1297,7 +1461,7 @@ export function createPhysicsMachine(
     readonly stage1Key: string;
     readonly stage2Key: string;
     readonly stage3Key: string;
-    readonly inputHash: string;
+    readonly inputHash: string | null;
     readonly resetCursor: boolean;
     readonly autoPlay: boolean;
     readonly activeCompareSnapshot: readonly EpisodeTrackSpec[];
@@ -1337,13 +1501,16 @@ export function createPhysicsMachine(
           rollbackCancelledSolve(res.episodeEpoch, false);
           return null;
         }
+        const solvedInputHash =
+          tryComputeRealInputHash(params.clamped, res.bundle.stepHz, res.bundle.seed ?? seed)
+          ?? params.inputHash;
         applyResolvedBundle(
           res.bundle,
           res.status,
           params.stage1Key,
           params.stage2Key,
           params.stage3Key,
-          params.inputHash,
+          solvedInputHash,
           false,
           params.resetCursor,
           params.autoPlay,
@@ -1416,7 +1583,7 @@ export function createPhysicsMachine(
     clamped: PhysicsInputV1,
     cacheEntry: PlantFeasibilityCacheEntry,
     forceAll: boolean,
-    revisionOverride?: number,
+    retryCount = 0,
   ): void => {
     if (!asyncFeasibility || parameterRanges.length === 0) {
       cacheEntry.slicesComplete = true;
@@ -1431,6 +1598,7 @@ export function createPhysicsMachine(
       !forceAll
       && activeSliceScanAbort !== null
       && activeSliceScanStage1Key === stage1Key
+      && activeSliceScanRevision >= feasibilityRevision
     ) {
       setIsFeasibilityScanningSignal(true);
       return;
@@ -1445,7 +1613,7 @@ export function createPhysicsMachine(
       return;
     }
     const orderedRanges = orderRangesWithPriority(remainingRanges, prioritySlicePaths);
-    const mySliceRev = revisionOverride ?? ++feasibilityRevision;
+    const mySliceRev = ++feasibilityRevision;
     activeSliceScanRevision = mySliceRev;
     const scanAbort = new AbortController();
     activeSliceScanAbort = scanAbort;
@@ -1479,6 +1647,7 @@ export function createPhysicsMachine(
           if (stage2Slot && stage2Slot.stage1Key === stage1Key) {
             stage2Slot = { ...stage2Slot, report: nextReport };
           }
+          syncLastCommittedSlices(stage1Key, mergedSlices);
           setFeasibilityReportSignal(nextReport);
           notifyListeners();
         },
@@ -1488,7 +1657,7 @@ export function createPhysicsMachine(
         for (const slice of finalSlices) {
           cacheEntry.slicesByPath.set(slice.path, slice);
         }
-        cacheEntry.slicesComplete = true;
+        cacheEntry.slicesComplete = parameterRanges.every((r) => cacheEntry.slicesByPath.has(r.path));
         const mergedSlices = collectOrderedSlices(parameterRanges, cacheEntry.slicesByPath);
         const currentReport = feasibilityReport();
         const nextReport: FeasibilityReportV1 = {
@@ -1498,6 +1667,7 @@ export function createPhysicsMachine(
         if (stage2Slot && stage2Slot.stage1Key === stage1Key) {
           stage2Slot = { ...stage2Slot, report: nextReport };
         }
+        syncLastCommittedSlices(stage1Key, mergedSlices);
         if (activeSliceScanAbort === scanAbort) {
           activeSliceScanAbort = null;
           activeSliceScanStage1Key = null;
@@ -1514,10 +1684,48 @@ export function createPhysicsMachine(
           activeSliceScanAbort = null;
           activeSliceScanStage1Key = null;
         }
-        if (isAbortError(error)) return;
+        if (isAbortError(error)) {
+          if (
+            !scanAbort.signal.aborted
+            && retryCount < 1
+            && !cacheEntry.slicesComplete
+            && activePointAbort === null
+            && activeProbePointChecks === 0
+          ) {
+            startBackgroundSliceScan(stage1Key, clamped, cacheEntry, false, retryCount + 1);
+            return;
+          }
+          if (activePointAbort === null && activeProbePointChecks === 0) {
+            setIsFeasibilityScanningSignal(false);
+            notifyListeners();
+          }
+          return;
+        }
         setIsFeasibilityScanningSignal(false);
         notifyListeners();
       });
+  };
+
+  const resumeInterruptedSliceScanIfNeeded = (): void => {
+    if (
+      disposed
+      || activePointAbort !== null
+      || activeProbePointChecks > 0
+      || sourceKind() !== 'live-experiment'
+      || feasibilityEvaluator !== null
+      || asyncFeasibility === null
+    ) {
+      return;
+    }
+    if (activeSliceScanAbort !== null) return;
+    const curStage1Key = displayedStage1Key;
+    const curEntry = plantCache.get(curStage1Key);
+    if (curEntry && !curEntry.slicesComplete && parameterRanges.length > 0) {
+      startBackgroundSliceScan(curStage1Key, input(), curEntry, false);
+    } else if (isFeasibilityScanning()) {
+      setIsFeasibilityScanningSignal(false);
+      notifyListeners();
+    }
   };
 
   const commitInputInternal = (
@@ -1533,6 +1741,9 @@ export function createPhysicsMachine(
     }
 
     const clamped = validateAndClamp(rawInput);
+    if (clamped.driver?.mode === 'custom') {
+      lastCustomDriverParams = cloneDriverParams(clamped.driver.params);
+    }
     const wasImported = sourceKind() === 'imported-file';
     const prevSuspended = suspended();
     const activeCompare = getActiveCompareTracks();
@@ -1681,8 +1892,7 @@ export function createPhysicsMachine(
         exactCacheMisses += 1;
 
         cancelInFlight('preempted');
-        epochCounter += 1;
-        const targetEpoch = epochCounter;
+        const targetEpoch = allocateCommitEpoch();
         feasibilityRevision += 1;
         const myRevision = feasibilityRevision;
         activePointRevision = myRevision;
@@ -1704,6 +1914,7 @@ export function createPhysicsMachine(
         const willScanSlices =
           parameterRanges.length > 0
           && !(primaryPlant !== null && !forceReeval && primaryPlant.slicesComplete);
+        const pendingSuspended = prevSuspended && !wasImported;
 
         batch(() => {
           setInputSignal(clamped);
@@ -1714,10 +1925,12 @@ export function createPhysicsMachine(
           setDriverSignal(cloneDriverSpec(clamped.driver));
           setFeasibilityReportSignal(initialPendingReport);
           setIsFeasibilityScanningSignal(willScanSlices);
-          setSuspendedSignal(false);
+          setSuspendedSignal(pendingSuspended);
           setModeSignal(nextMode);
           setEpisodeEpochSignal(targetEpoch);
-          setFailureReasonSignal(null);
+          if (!pendingSuspended) {
+            setFailureReasonSignal(null);
+          }
           setSourceKindSignal('live-experiment');
           setImportedFileNameSignal(null);
           setAlignedSetupPresetIdSignal(nextSetupPreset);
@@ -1733,7 +1946,7 @@ export function createPhysicsMachine(
           setTotalSampleCountSignal(0);
           setCacheStatsSignal(computeCacheStats());
         });
-        syncSuspendedCallback(prevSuspended, false);
+        syncSuspendedCallback(prevSuspended, pendingSuspended);
         notifyListeners();
 
         const isCurrentPointOwner = (): boolean =>
@@ -1864,7 +2077,7 @@ export function createPhysicsMachine(
             trim: null,
           };
 
-          startBackgroundSliceScan(stage1Key, clamped, primaryEntry, forceReeval, myRevision);
+          startBackgroundSliceScan(stage1Key, clamped, primaryEntry, forceReeval);
 
           if (!pointReport.feasible) {
             const curSuspended = suspended();
@@ -1883,18 +2096,30 @@ export function createPhysicsMachine(
             return null;
           }
 
-          setFeasibilityReportSignal(pointReport);
+          const curSuspended = suspended();
+          if (curSuspended) {
+            batch(() => {
+              setFeasibilityReportSignal(pointReport);
+              setSuspendedSignal(false);
+              setFailureReasonSignal(null);
+            });
+            syncSuspendedCallback(curSuspended, false);
+          } else {
+            setFeasibilityReportSignal(pointReport);
+          }
 
-          const inputHash = computeInputHashValue(clamped);
           if (!commitOptions.forceSolve && stage3Slot !== null && stage3Slot.key === stage3Key) {
             const cachedBundle = stage3Slot.bundle;
+            const hitInputHash =
+              tryComputeRealInputHash(clamped, cachedBundle.stepHz, cachedBundle.seed ?? seed)
+              ?? (stage3Slot.inputHash || null);
             applyResolvedBundle(
               cachedBundle,
               resolveBundleStatus(cachedBundle),
               stage1Key,
               stage2Key,
               stage3Key,
-              inputHash,
+              hitInputHash,
               true,
               resetCursor,
               autoPlay,
@@ -1910,13 +2135,16 @@ export function createPhysicsMachine(
           const exactHit = !commitOptions.forceSolve ? exactCache.get(stage3Key) : null;
           if (exactHit) {
             const cachedBundle = exactHit.bundle;
+            const hitInputHash =
+              tryComputeRealInputHash(clamped, cachedBundle.stepHz, cachedBundle.seed ?? seed)
+              ?? (exactHit.inputHash || null);
             applyResolvedBundle(
               cachedBundle,
               resolveBundleStatus(cachedBundle),
               stage1Key,
               stage2Key,
               stage3Key,
-              inputHash,
+              hitInputHash,
               true,
               resetCursor,
               autoPlay,
@@ -1953,7 +2181,7 @@ export function createPhysicsMachine(
             stage1Key,
             stage2Key,
             stage3Key,
-            inputHash,
+            inputHash: tryComputeRealInputHash(clamped, stepHz, seed),
             resetCursor,
             autoPlay,
             activeCompareSnapshot,
@@ -1963,7 +2191,7 @@ export function createPhysicsMachine(
         return {
           accepted: true,
           feasible: true,
-          suspended: false,
+          suspended: pendingSuspended,
           fromCache: false,
           cacheHitLayer: null,
           stage1Hit,
@@ -2057,8 +2285,7 @@ export function createPhysicsMachine(
 
     if (!report.feasible) {
       cancelInFlight('infeasible');
-      epochCounter += 1;
-      const infeasibleEpoch = epochCounter;
+      const infeasibleEpoch = allocateCommitEpoch();
       const reason = report.violations[0]?.message ?? 'Physical feasibility violated';
       if (wasImported) {
         lastCommitted = null;
@@ -2108,14 +2335,14 @@ export function createPhysicsMachine(
       };
     }
 
-    const inputHash = computeInputHashValue(clamped);
-
     if (!commitOptions.forceSolve && stage3Slot !== null && stage3Slot.key === stage3Key) {
       cancelInFlight('preempted');
       stage3Hits += 1;
-      epochCounter += 1;
-      const hitEpoch = epochCounter;
+      const hitEpoch = allocateCommitEpoch();
       const cachedBundle = stage3Slot.bundle;
+      const hitInputHash =
+        tryComputeRealInputHash(clamped, cachedBundle.stepHz, cachedBundle.seed ?? seed)
+        ?? (stage3Slot.inputHash || null);
       batch(() => {
         setInputSignal(clamped);
         setVehicleSignal(clamped.vehicle);
@@ -2139,7 +2366,7 @@ export function createPhysicsMachine(
         stage1Key,
         stage2Key,
         stage3Key,
-        inputHash,
+        hitInputHash,
         true,
         resetCursor,
         autoPlay,
@@ -2170,9 +2397,11 @@ export function createPhysicsMachine(
       cancelInFlight('preempted');
       stage3Misses += 1;
       exactCacheHits += 1;
-      epochCounter += 1;
-      const hitEpoch = epochCounter;
+      const hitEpoch = allocateCommitEpoch();
       const cachedBundle = exactHit.bundle;
+      const hitInputHash =
+        tryComputeRealInputHash(clamped, cachedBundle.stepHz, cachedBundle.seed ?? seed)
+        ?? (exactHit.inputHash || null);
       batch(() => {
         setInputSignal(clamped);
         setVehicleSignal(clamped.vehicle);
@@ -2196,7 +2425,7 @@ export function createPhysicsMachine(
         stage1Key,
         stage2Key,
         stage3Key,
-        inputHash,
+        hitInputHash,
         true,
         resetCursor,
         autoPlay,
@@ -2225,8 +2454,7 @@ export function createPhysicsMachine(
     stage3Misses += 1;
     exactCacheMisses += 1;
     cancelInFlight('preempted');
-    epochCounter += 1;
-    const targetEpoch = epochCounter;
+    const targetEpoch = allocateCommitEpoch();
 
     if (wasImported) {
       lastCommitted = null;
@@ -2322,7 +2550,7 @@ export function createPhysicsMachine(
       stage1Key,
       stage2Key,
       stage3Key,
-      inputHash,
+      inputHash: tryComputeRealInputHash(clamped, stepHz, seed),
       resetCursor,
       autoPlay,
       activeCompareSnapshot,
@@ -2342,6 +2570,32 @@ export function createPhysicsMachine(
       bundle: bundle(),
       solvePromise,
     };
+  };
+
+  const evaluateCached1DSlicePrecheck = (
+    cur: Readonly<PhysicsInputV1>,
+    candidate: Readonly<PhysicsInputV1>,
+  ): boolean | null => {
+    const changedKeys: Array<keyof SetupV1> = [];
+    for (const key of Object.keys(candidate.setup) as Array<keyof SetupV1>) {
+      if (!Object.is(cur.setup[key], candidate.setup[key])) {
+        changedKeys.push(key);
+      }
+    }
+    if (changedKeys.length !== 1) return null;
+    const changedKey = changedKeys[0]!;
+    if (changedKey === 'tireCompound') return null;
+    const slicePath = `setup.${changedKey}`;
+    const curStage1Key = computeStage1CacheKey(cur);
+    const slice =
+      plantCache.get(curStage1Key)?.slicesByPath.get(slicePath)
+      ?? (displayedStage1Key === curStage1Key
+        ? feasibilityReport().slices.find((s) => s.path === slicePath)
+        : undefined);
+    if (!slice) return null;
+    const nextValue = candidate.setup[changedKey];
+    const eps = 1e-6;
+    return slice.intervals.some(([lo, hi]) => nextValue >= lo - eps && nextValue <= hi + eps);
   };
 
   const commitInput = (
@@ -2432,9 +2686,10 @@ export function createPhysicsMachine(
       if (disposed || sourceKind() === 'imported-file' || compareTracks.length >= 2) {
         return false;
       }
+      let cur: PhysicsInputV1;
       let candidate: PhysicsInputV1;
       try {
-        const cur = clonePhysicsInput(input());
+        cur = clonePhysicsInput(input());
         candidate = validateAndClamp({
           ...cur,
           setup: {
@@ -2461,6 +2716,10 @@ export function createPhysicsMachine(
       if (cachedPlant) {
         return cachedPlant.feasible;
       }
+      const slicePrecheck = evaluateCached1DSlicePrecheck(cur, candidate);
+      if (slicePrecheck === false) {
+        return false;
+      }
       if (plantPointSyncEvaluator) {
         try {
           return plantPointSyncEvaluator(candidate).feasible;
@@ -2468,6 +2727,387 @@ export function createPhysicsMachine(
           return false;
         }
       }
+      return true;
+    },
+
+    async tryApplySetupPatch(
+      patch: Partial<SetupV1>,
+      commitOptions: PhysicsCommitOptions = {},
+    ): Promise<boolean> {
+      if (
+        disposed
+        || sourceKind() === 'imported-file'
+        || compareTracks.length >= 2
+        || activeSolveEpoch !== null
+      ) {
+        return false;
+      }
+      const startEpoch = epochCounter;
+      const startInputRef = input();
+      let startInput: PhysicsInputV1;
+      let candidate: PhysicsInputV1;
+      try {
+        startInput = clonePhysicsInput(startInputRef);
+        candidate = validateAndClamp({
+          ...startInput,
+          setup: {
+            ...startInput.setup,
+            ...patch,
+          },
+        });
+      } catch {
+        return false;
+      }
+
+      const isStillValidTarget = (): boolean =>
+        !disposed
+        && sourceKind() === 'live-experiment'
+        && compareTracks.length < 2
+        && activeSolveEpoch === null
+        && epochCounter === startEpoch
+        && input() === startInputRef;
+
+      const stage1Key = computeStage1CacheKey(candidate);
+      const stage2Key = computeStage2CacheKey(stage1Key, candidate.boundary);
+      const stage3Key = computeStage3CacheKey({
+        stage2Key,
+        excitation: candidate.excitation,
+        driver: cloneDriverSpec(candidate.driver),
+        stepHz,
+        seed,
+        compareTracks: [],
+      });
+
+      let primaryEntry: PlantFeasibilityCacheEntry | null = null;
+      let resolvedReport: FeasibilityReportV1;
+
+      if (feasibilityEvaluator !== null) {
+        try {
+          const pointReport = feasibilityEvaluator({
+            input: candidate,
+            parameterRanges: [],
+          });
+          if (!pointReport.feasible) {
+            return false;
+          }
+          resolvedReport =
+            parameterRanges.length > 0
+              ? feasibilityEvaluator({
+                  input: candidate,
+                  parameterRanges,
+                })
+              : pointReport;
+        } catch {
+          return false;
+        }
+        if (!resolvedReport.feasible) {
+          return false;
+        }
+      } else if (asyncFeasibility !== null) {
+        const cachedPlant = getPlantCacheEntry(stage1Key);
+        if (cachedPlant !== null) {
+          if (!cachedPlant.feasible) {
+            return false;
+          }
+          primaryEntry = cachedPlant;
+        } else {
+          const slicePrecheck = evaluateCached1DSlicePrecheck(startInput, candidate);
+          if (slicePrecheck === false) {
+            return false;
+          }
+          if (plantPointSyncEvaluator) {
+            try {
+              if (!plantPointSyncEvaluator(candidate).feasible) {
+                return false;
+              }
+            } catch {
+              return false;
+            }
+          }
+          const probeAbort = new AbortController();
+          let pointReport: FeasibilityReportV1 | null = null;
+          activeProbePointChecks += 1;
+          try {
+            const probeRev = ++feasibilityRevision;
+            pointReport = await asyncFeasibility.checkPlantPoint({
+              revision: probeRev,
+              input: candidate,
+              signal: probeAbort.signal,
+            });
+          } catch {
+            pointReport = null;
+          } finally {
+            activeProbePointChecks = Math.max(0, activeProbePointChecks - 1);
+          }
+          if (pointReport === null) {
+            resumeInterruptedSliceScanIfNeeded();
+            return false;
+          }
+          if (!isStillValidTarget()) {
+            resumeInterruptedSliceScanIfNeeded();
+            return false;
+          }
+          primaryEntry = {
+            stage1Key,
+            feasible: pointReport.feasible,
+            violations: [...pointReport.violations],
+            slicesByPath: new Map(),
+            slicesComplete: parameterRanges.length === 0,
+          };
+          setPlantCacheEntry(stage1Key, primaryEntry);
+          if (!pointReport.feasible) {
+            resumeInterruptedSliceScanIfNeeded();
+            return false;
+          }
+        }
+        resolvedReport = {
+          feasible: primaryEntry.feasible,
+          violations: [...primaryEntry.violations],
+          slices: collectOrderedSlices(parameterRanges, primaryEntry.slicesByPath),
+        };
+      } else {
+        resolvedReport = buildPermissiveFeasibilityReport(candidate, parameterRanges);
+      }
+
+      if (!isStillValidTarget()) {
+        resumeInterruptedSliceScanIfNeeded();
+        return false;
+      }
+
+      let probeBundle: EpisodeBundleV2 | null = null;
+      let probeStatus: 'ready' | 'partial_diverged' = 'ready';
+      let probeFromCache = false;
+      let probeHitLayer: CacheHitLayer = null;
+      let probeEpoch: number | null = null;
+      let probeTrackInputs: Map<string, PhysicsInputV1> | null = null;
+      let cachedHitHash: string | null = null;
+
+      if (!commitOptions.forceSolve && stage3Slot !== null && stage3Slot.key === stage3Key) {
+        probeBundle = stage3Slot.bundle;
+        probeStatus = resolveBundleStatus(probeBundle);
+        probeFromCache = true;
+        probeHitLayer = 'stage3';
+        cachedHitHash = stage3Slot.inputHash || null;
+      } else {
+        const exactHit = !commitOptions.forceSolve ? exactCache.get(stage3Key) : null;
+        if (exactHit) {
+          probeBundle = exactHit.bundle;
+          probeStatus = resolveBundleStatus(probeBundle);
+          probeFromCache = true;
+          probeHitLayer = 'exactHash';
+          cachedHitHash = exactHit.inputHash || null;
+        } else if (episodeHost !== null) {
+          probeEpoch = allocateProbeSolveEpoch();
+          const requestTracks: EpisodeTrackSpec[] = [
+            {
+              id: 'primary',
+              label: matchAlignedSetupPresetId(candidate.vehicle, candidate.setup, setupPresets) ?? '当前配置',
+              vehicle: clonePhysicsInput(candidate).vehicle,
+              setup: { ...candidate.setup },
+            },
+          ];
+          probeTrackInputs = buildTrackInputMap(requestTracks, candidate);
+          const solveRequest: EpisodeSolveRequest = {
+            episodeEpoch: probeEpoch,
+            tracks: requestTracks,
+            boundary: { ...candidate.boundary },
+            excitation: candidate.excitation,
+            driver: cloneDriverSpec(candidate.driver),
+            stepHz,
+            seed,
+          };
+          let solveRes: EpisodeSolveHostResult;
+          try {
+            solveRes = await episodeHost.solve(solveRequest);
+          } catch {
+            resumeInterruptedSliceScanIfNeeded();
+            return false;
+          }
+          if (!isStillValidTarget() || solveRes.cancelled) {
+            resumeInterruptedSliceScanIfNeeded();
+            return false;
+          }
+          probeBundle = solveRes.bundle;
+          probeStatus = solveRes.status;
+        }
+      }
+
+      if (!isStillValidTarget()) {
+        resumeInterruptedSliceScanIfNeeded();
+        return false;
+      }
+
+      const prevSuspended = suspended();
+      const prevDisplayedStage1Key = displayedStage1Key;
+      const stage1Changed = stage1Key !== prevDisplayedStage1Key;
+      if (stage1Changed) {
+        abortActivePointCheck();
+        abortActiveSliceScan();
+      }
+      displayedStage1Key = stage1Key;
+
+      const stage1Hit = stage1Slot !== null && stage1Slot.key === stage1Key;
+      if (stage1Hit) {
+        stage1Hits += 1;
+      } else {
+        stage1Misses += 1;
+        stage1Slot = {
+          key: stage1Key,
+          staticFeatures: null,
+          geometrySnapshot: null,
+        };
+      }
+      const stage2Hit =
+        stage2Slot !== null
+        && stage2Slot.key === stage2Key
+        && stage2Slot.rangesKey === rangesKey;
+      if (stage2Hit) {
+        stage2Hits += 1;
+      } else {
+        stage2Misses += 1;
+      }
+      stage2Slot = {
+        key: stage2Key,
+        stage1Key,
+        rangesKey,
+        report: resolvedReport,
+        trim: null,
+      };
+      if (probeHitLayer === 'stage3') {
+        stage3Hits += 1;
+      } else if (probeHitLayer === 'exactHash') {
+        stage3Misses += 1;
+        exactCacheHits += 1;
+      } else {
+        stage3Misses += 1;
+        exactCacheMisses += 1;
+      }
+
+      const commitEpoch = probeEpoch !== null ? probeEpoch : allocateCommitEpoch();
+      epochCounter = commitEpoch;
+      hostSolveEpochCounter = Math.max(hostSolveEpochCounter, commitEpoch);
+
+      const nextMode: EpisodeMode = probeBundle
+        ? probeBundle.mode
+        : (hasActiveExcitation(candidate.excitation) ? 'dynamic' : 'steady_trim');
+      const nextSetupPreset = matchAlignedSetupPresetId(
+        candidate.vehicle,
+        candidate.setup,
+        setupPresets,
+      );
+      const nextExcitationPreset = matchAlignedExcitationPresetId(
+        candidate.boundary,
+        candidate.excitation,
+        excitationPresets,
+      );
+      const resetCursor = Boolean(commitOptions.resetCursor);
+      const autoPlay = Boolean(commitOptions.autoPlay);
+      const willScanSlices = Boolean(
+        feasibilityEvaluator === null
+        && asyncFeasibility !== null
+        && primaryEntry !== null
+        && !primaryEntry.slicesComplete
+        && parameterRanges.length > 0,
+      );
+
+      let nextSnapshot: SolvedEpisodeSnapshot | null = solvedSnapshot();
+      let nextStaticFeatures: StaticFeatures | null = staticFeatures();
+      let nextSamples = solvedSampleCount();
+      let nextFailureReason: string | null = null;
+
+      if (probeBundle !== null) {
+        const primaryTrack = probeBundle.tracks[0] ?? null;
+        const sf = primaryTrack?.staticFeatures ?? null;
+        const geom = primaryTrack?.geometrySnapshot ?? null;
+        nextSamples = primaryTrack?.sampleCount ?? 0;
+        nextFailureReason = primaryTrack?.failureReason ?? null;
+        const solvedInputHash =
+          tryComputeRealInputHash(candidate, probeBundle.stepHz, probeBundle.seed ?? seed)
+          ?? cachedHitHash;
+        nextSnapshot = buildSolvedEpisodeSnapshot({
+          episodeEpoch: commitEpoch,
+          solvedInput: candidate,
+          inputHash: solvedInputHash,
+          bundle: probeBundle,
+          resolvedTrackInputs: probeTrackInputs,
+        });
+        if (stage1Slot && stage1Slot.key === stage1Key) {
+          stage1Slot = {
+            key: stage1Key,
+            staticFeatures: sf,
+            geometrySnapshot: geom,
+          };
+        }
+        nextStaticFeatures = sf;
+        const byteWeight = computeEpisodeBundleByteWeight(probeBundle);
+        stage3Slot = {
+          key: stage3Key,
+          stage2Key,
+          inputHash: nextSnapshot.inputHash,
+          bundle: probeBundle,
+          byteWeight,
+        };
+        if (!probeFromCache && probeStatus === 'ready') {
+          exactCache.set(stage3Key, nextSnapshot.inputHash, probeBundle);
+        }
+        lastCommitted = {
+          input: nextSnapshot.solvedInput,
+          report: resolvedReport,
+          compareTracks: [],
+          stage1Slot: stage1Slot ? { ...stage1Slot } : null,
+          stage2Slot: stage2Slot ? { ...stage2Slot } : null,
+        };
+      } else {
+        lastCommitted = {
+          input: clonePhysicsInput(candidate),
+          report: resolvedReport,
+          compareTracks: [],
+          stage1Slot: stage1Slot ? { ...stage1Slot } : null,
+          stage2Slot: stage2Slot ? { ...stage2Slot } : null,
+        };
+      }
+
+      batch(() => {
+        setInputSignal(candidate);
+        setVehicleSignal(candidate.vehicle);
+        setSetupSignal(candidate.setup);
+        setBoundarySignal(candidate.boundary);
+        setExcitationSignal(candidate.excitation);
+        setDriverSignal(cloneDriverSpec(candidate.driver));
+        setFeasibilityReportSignal(resolvedReport);
+        setIsFeasibilityScanningSignal(willScanSlices);
+        setSuspendedSignal(false);
+        setModeSignal(nextMode);
+        setEpisodeEpochSignal(commitEpoch);
+        setStatusSignal(probeBundle !== null ? probeStatus : 'ready');
+        setProgressSignal(1);
+        setSolvedSampleCountSignal(nextSamples);
+        setTotalSampleCountSignal(nextSamples);
+        setFailureReasonSignal(nextFailureReason);
+        if (probeBundle !== null) {
+          setSolvedSnapshotSignal(nextSnapshot);
+          setStaticFeaturesSignal(nextStaticFeatures);
+        }
+        setSourceKindSignal('live-experiment');
+        setImportedFileNameSignal(null);
+        setAlignedSetupPresetIdSignal(nextSetupPreset);
+        setAlignedExcitationPresetIdSignal(nextExcitationPreset);
+        setCompareTrackCountSignal(0);
+        setCacheStatsSignal(computeCacheStats());
+      });
+
+      syncSuspendedCallback(prevSuspended, false);
+      if (probeBundle !== null) {
+        options.onEpisodeReady?.(probeBundle, {
+          fromCache: probeFromCache,
+          resetCursor,
+          autoPlay,
+        });
+      }
+      if (willScanSlices && primaryEntry !== null) {
+        startBackgroundSliceScan(stage1Key, candidate, primaryEntry, false);
+      }
+      notifyListeners();
       return true;
     },
 
@@ -2546,10 +3186,20 @@ export function createPhysicsMachine(
       if (sourceKind() === 'imported-file') return makeRejectedResult('readonly-imported');
       const cur = clonePhysicsInput(input());
       const curDriver = cloneDriverSpec(cur.driver);
-      const nextDriver = clampDriverSpec({
-        mode: patch.mode ?? curDriver.mode,
-        params: patch.params ? { ...curDriver.params, ...patch.params } : curDriver.params,
-      });
+      if (curDriver.mode === 'custom') {
+        lastCustomDriverParams = cloneDriverParams(curDriver.params);
+      }
+      const nextMode = patch.mode ?? curDriver.mode;
+      const baseParams =
+        nextMode === 'custom' && curDriver.mode !== 'custom' && !patch.params
+          ? cloneDriverParams(lastCustomDriverParams)
+          : curDriver.params;
+      const nextDriver = normalizeDriverSpec(
+        clampDriverSpec({
+          mode: nextMode,
+          params: patch.params ? { ...baseParams, ...patch.params } : baseParams,
+        }),
+      );
       return commitInput({ ...cur, driver: nextDriver }, commitOptions);
     },
 
@@ -2561,10 +3211,17 @@ export function createPhysicsMachine(
       if (sourceKind() === 'imported-file') return makeRejectedResult('readonly-imported');
       const cur = clonePhysicsInput(input());
       const curDriver = cloneDriverSpec(cur.driver);
-      const nextDriver = clampDriverSpec({
-        mode: nextMode,
-        params: curDriver.params,
-      });
+      if (curDriver.mode === 'custom') {
+        lastCustomDriverParams = cloneDriverParams(curDriver.params);
+      }
+      const nextDriver = normalizeDriverSpec(
+        clampDriverSpec({
+          mode: nextMode,
+          params: nextMode === 'custom'
+            ? cloneDriverParams(lastCustomDriverParams)
+            : curDriver.params,
+        }),
+      );
       return commitInput({ ...cur, driver: nextDriver }, commitOptions);
     },
 
@@ -2683,14 +3340,17 @@ export function createPhysicsMachine(
         parameterRanges,
       );
 
-      epochCounter += 1;
-      const nextEpoch = epochCounter;
+      const nextEpoch = allocateCommitEpoch();
 
       const snapshotSolvedInput = projectedInput ?? clonePhysicsInput(input());
       const importedInputHash =
         importOptions?.replayHeader?.inputHash
         ?? primaryTrack?.inputHash
-        ?? computeInputHashValue(snapshotSolvedInput);
+        ?? tryComputeRealInputHash(
+          snapshotSolvedInput,
+          importedBundle.stepHz,
+          importedBundle.seed ?? seed,
+        );
       const nextSnapshot = buildSolvedEpisodeSnapshot({
         episodeEpoch: nextEpoch,
         solvedInput: snapshotSolvedInput,
@@ -2767,6 +3427,12 @@ export function createPhysicsMachine(
       if (evalOptions?.reevaluate && !disposed && sourceKind() !== 'imported-file') {
         commitInputInternal(input(), { forceFeasibilityReeval: true }, false);
       }
+    },
+
+    setPlantPointSyncEvaluator(
+      evaluator: ((input: PhysicsInputV1) => FeasibilityReportV1) | null,
+    ): void {
+      plantPointSyncEvaluator = evaluator;
     },
 
     setEpisodeHost(host: EpisodeSolverHost | null): void {

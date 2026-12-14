@@ -86,56 +86,105 @@ describe('domain/rules: boundary classification & motion preset patches', () => 
     });
   });
 
-  it('resolves motion preset patches with speed and lateral-G floor defaults', () => {
-    expect(resolveMotionPresetPatch('cruise', { speedKph: 0, targetLatG: 1.8 })).toEqual({
+  it('resolves motion preset patches with speed and lateral-G floor defaults and B1 angle auto-zeroing', () => {
+    const cruiseFromStatic = resolveMotionPresetPatch('cruise', { speedKph: 0, targetLatG: 1.8 });
+    expect(cruiseFromStatic).toEqual({
       speedKph: CRUISE_DEFAULT_SPEED_KPH,
       targetLatG: 0,
+      bankDeg: 0,
     });
+    expect('slopeDeg' in cruiseFromStatic).toBe(false);
     expect(resolveMotionPresetPatch('cruise', { speedKph: CRUISE_MIN_SPEED_KPH, targetLatG: 2 })).toEqual({
       speedKph: 20,
       targetLatG: 0,
+      bankDeg: 0,
     });
     expect(resolveMotionPresetPatch('corner', { speedKph: 10, targetLatG: 0 })).toEqual({
       speedKph: CORNER_DEFAULT_SPEED_KPH,
       targetLatG: CORNER_DEFAULT_LAT_G,
+      slopeDeg: 0,
+      bankDeg: 0,
     });
     expect(
       resolveMotionPresetPatch('corner', { speedKph: CORNER_MIN_SPEED_KPH, targetLatG: -CORNER_MIN_LAT_G }),
     ).toEqual({
       speedKph: 40,
       targetLatG: -0.2,
+      slopeDeg: 0,
+      bankDeg: 0,
     });
-    expect(resolveMotionPresetPatch('static', { speedKph: 200, targetLatG: 1.5 })).toEqual({
+    const staticPatch = resolveMotionPresetPatch('static', { speedKph: 200, targetLatG: 1.5 });
+    expect(staticPatch).toEqual({
       speedKph: 0,
       targetLatG: 0,
       speedHold: false,
     });
+    expect('slopeDeg' in staticPatch).toBe(false);
+    expect('bankDeg' in staticPatch).toBe(false);
   });
 
-  it('links speedKph and targetLatG inputs consistently without venue/regime fields', () => {
-    expect(resolveSpeedInputPatch(0, { targetLatG: 1.5, speedHold: true })).toEqual({
+  it('links speedKph and targetLatG inputs consistently and auto-zeroes disallowed road angles (WEB-07 B1)', () => {
+    const zeroSpeedPatch = resolveSpeedInputPatch(0, { targetLatG: 1.5, speedHold: true });
+    expect(zeroSpeedPatch).toEqual({
       speedKph: 0,
       targetLatG: 0,
       speedHold: false,
     });
+    expect('slopeDeg' in zeroSpeedPatch).toBe(false);
+    expect('bankDeg' in zeroSpeedPatch).toBe(false);
+
+    const straightSpeedPatch = resolveSpeedInputPatch(200, { targetLatG: 0, speedHold: true });
+    expect(straightSpeedPatch).toEqual({
+      speedKph: 200,
+      targetLatG: 0,
+      speedHold: true,
+      bankDeg: 0,
+    });
+    expect('slopeDeg' in straightSpeedPatch).toBe(false);
+
     expect(resolveSpeedInputPatch(160, { targetLatG: 1.2, speedHold: true })).toEqual({
       speedKph: 160,
       targetLatG: 1.2,
       speedHold: true,
+      slopeDeg: 0,
+      bankDeg: 0,
     });
+    expect(resolveSpeedInputPatch(180, { targetLatG: 1e-5, speedHold: false })).toEqual({
+      speedKph: 180,
+      targetLatG: 1e-5,
+      speedHold: false,
+      slopeDeg: 0,
+      bankDeg: 0,
+    });
+
     expect(resolveTargetLatGInputPatch(1.4, { speedKph: 0 })).toEqual({
       targetLatG: 1.4,
       speedKph: CORNER_DEFAULT_SPEED_KPH,
+      slopeDeg: 0,
+      bankDeg: 0,
     });
-    expect(resolveTargetLatGInputPatch(TARGET_LAT_G_ACTIVE_EPS, { speedKph: 0 })).toEqual({
+    const staticLatGPatch = resolveTargetLatGInputPatch(TARGET_LAT_G_ACTIVE_EPS, { speedKph: 0 });
+    expect(staticLatGPatch).toEqual({
       speedKph: 0,
       targetLatG: 0,
       speedHold: false,
     });
+    expect('slopeDeg' in staticLatGPatch).toBe(false);
+    expect('bankDeg' in staticLatGPatch).toBe(false);
+
     expect(resolveTargetLatGInputPatch(0.8, { speedKph: 220 })).toEqual({
       targetLatG: 0.8,
       speedKph: 220,
+      slopeDeg: 0,
+      bankDeg: 0,
     });
+    const backToStraightPatch = resolveTargetLatGInputPatch(0, { speedKph: 220 });
+    expect(backToStraightPatch).toEqual({
+      targetLatG: 0,
+      speedKph: 220,
+      bankDeg: 0,
+    });
+    expect('slopeDeg' in backToStraightPatch).toBe(false);
   });
 });
 

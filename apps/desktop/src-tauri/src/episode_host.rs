@@ -5,12 +5,13 @@ use std::sync::{Arc, Mutex};
 
 use fs01_physics::episode::{
     decode_replay_v6_to_episode_bundle_with_label, encode_episode_bundle_binary,
-    export_episode_replay_v6_from_json, parse_episode_solve_request_lite,
-    run_self_tests_from_json, solve_episode_bundle_parallel_cancellable,
+    parse_episode_solve_request_lite, run_self_tests_from_json,
+    solve_episode_bundle_parallel_cancellable,
 };
 #[cfg(test)]
 use fs01_physics::episode::{
-    solve_episode_bundle_parallel, solve_episode_bundle_parallel_cancellable_with_hook,
+    export_episode_replay_v6_from_json, solve_episode_bundle_parallel,
+    solve_episode_bundle_parallel_cancellable_with_hook,
 };
 use fs01_physics::json_lite;
 use fs01_physics::replay::{FS01_REPLAY_MAX_UNCOMPRESSED_BYTES, MAX_SAFE_SEED};
@@ -643,18 +644,9 @@ pub async fn fs01_solve_episode_bundle(
     }
 }
 
+#[cfg(test)]
 pub fn export_episode_replay_v6_raw_bytes(request_json: &str) -> Result<Vec<u8>, DesktopError> {
     Ok(export_episode_replay_v6_from_json(request_json)?.bytes)
-}
-
-#[tauri::command]
-pub async fn fs01_export_episode_replay(request_json: String) -> Result<Response, DesktopError> {
-    let bytes = tauri::async_runtime::spawn_blocking(move || {
-        export_episode_replay_v6_raw_bytes(&request_json)
-    })
-    .await
-    .map_err(|e| DesktopError::internal(format!("replay exporter panicked: {e}")))??;
-    Ok(Response::new(InvokeResponseBody::Raw(bytes)))
 }
 
 pub fn run_self_tests_json(request_json: &str) -> Result<String, DesktopError> {

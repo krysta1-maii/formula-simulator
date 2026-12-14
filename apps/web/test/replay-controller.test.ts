@@ -17,7 +17,6 @@ import {
   formatTelemetrySeriesCsv,
   type EpisodeBundleV2,
   type PhysicsInputV1,
-  type ReplayExportResult,
   type ReplayHeaderV2,
   type SolvedEpisodeSnapshot,
 } from '@fs01/protocol';
@@ -151,17 +150,6 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
     const onExit = vi.fn();
     const onClone = vi.fn();
 
-    const exportPayload = new Uint8Array([...FS01_REPLAY_MAGIC_BYTES, 1, 2, 3, 4]).buffer;
-    const exportReplaySpy = vi.fn(async (req): Promise<ReplayExportResult> => ({
-      format: req.format,
-      compression: req.compression,
-      mimeType: req.format === 'csv' ? 'text/csv' : 'application/octet-stream',
-      suggestedFileName: req.format === 'csv' ? 'run.csv' : 'run.fs01replay',
-      byteLength: exportPayload.byteLength,
-      sampleCount: 50,
-      inputHash: 'a'.repeat(64),
-      data: exportPayload.slice(0),
-    }));
     const solver: EpisodeSolverHost = {
       backendKind: 'custom',
       solve: vi.fn(),
@@ -171,13 +159,12 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
         status: 'ready' as const,
         bundle: makeMockBundle(60, 'imported-file'),
       })),
-      exportReplay: exportReplaySpy,
     };
 
     const saveBinary = vi.fn(async () => ({
       saved: true,
       path: '/tmp/run.fs01replay',
-      byteLength: exportPayload.byteLength,
+      byteLength: 16,
     }));
     const rawBytes = new Uint8Array([...FS01_REPLAY_MAGIC_BYTES, 0, 1, 2, 3]);
     const validGzipPayload = await compressDeterministicGzip(rawBytes);
@@ -194,7 +181,6 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
 
     const host: ReplayIoHost = {
       getSolverHost: () => solver,
-      getPhysicsInput: () => createDefaultPhysicsInputV1(),
       getSolvedSnapshot: () => activeSnapshot,
       getActiveBundle: () => activeBundle,
       getFocusTrackId: () => 'primary',
@@ -219,7 +205,7 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
     const exported = await ctrl.exportReplayFile('fs01replay', 'gzip', true);
     expect(exported.format).toBe('fs01replay');
     expect(exported.sampleCount).toBe(50);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solver.solve).not.toHaveBeenCalled();
     expect(saveBinary).toHaveBeenCalledTimes(1);
     const decodedExport = decodeReplayContainer(await decodeReplayContainerBytes(exported.data));
     expect(decodedExport.header.sampleCount).toBe(50);
@@ -348,7 +334,6 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
 
     const ctrl = createReplayIoController({
       getSolverHost: () => solver,
-      getPhysicsInput: () => input,
       getSolvedSnapshot: () => activeSnapshot,
       getActiveBundle: () => activeSnapshot?.bundle ?? null,
       getFocusTrackId: () => 'primary',
@@ -436,7 +421,7 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
     ctrl.dispose();
   });
 
-  it('refuses export cleanly without recomputation when solvedSnapshot is null, solving, error, or suspended, and packs compare focus track with 0 exportReplay calls', async () => {
+  it('refuses export cleanly without recomputation when solvedSnapshot is null, solving, error, or suspended, and packs compare focus track without solver calls', async () => {
     const stiffInput = createDefaultPhysicsInputV1();
     stiffInput.setup.damperRateF = 85;
     stiffInput.setup.damperRateR = 95;
@@ -456,16 +441,14 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
     let currentSuspended = false;
     let focusTrackId: string | null = 'stiff';
 
-    const exportReplaySpy = vi.fn();
+    const solveSpy = vi.fn();
     const ctrl = createReplayIoController({
       getSolverHost: () => ({
         backendKind: 'custom',
-        solve: vi.fn(),
+        solve: solveSpy,
         cancel: vi.fn(),
         decodeReplay: vi.fn(),
-        exportReplay: exportReplaySpy,
       }),
-      getPhysicsInput: () => stiffInput,
       getSolvedSnapshot: () => currentSnapshot,
       getFocusTrackId: () => focusTrackId,
       getSourceKind: () => 'live-experiment',
@@ -483,7 +466,7 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
     await expect(ctrl.exportReplayFile('csv', 'none', false)).rejects.toMatchObject({
       code: 'E_NOT_READY',
     });
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
 
     currentSnapshot = alignedSnapshot;
     currentStatus = 'solving';
@@ -504,13 +487,13 @@ describe('domain/replay/controller: FS01RPL6 I/O, Baseline A pinning, and clone/
     await expect(ctrl.exportReplayFile('fs01replay', 'none', false)).rejects.toMatchObject({
       code: 'E_INFEASIBLE',
     });
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
 
     currentSuspended = false;
     focusTrackId = 'soft';
     const replayRes = await ctrl.exportReplayFile('fs01replay', 'none', false);
     const csvRes = await ctrl.exportReplayFile('csv', 'none', false);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
     expect(replayRes.sampleCount).toBe(287);
     expect(csvRes.sampleCount).toBe(287);
     expect(replayRes.inputHash).toBe(softHash);

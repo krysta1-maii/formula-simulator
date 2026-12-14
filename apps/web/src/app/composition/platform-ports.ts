@@ -3,20 +3,18 @@ import {
   validatePhysicsInput,
   type EpisodeCancelAck,
   type EpisodeDecodeReplayRequest,
-  type EpisodeExportReplayRequest,
   type EpisodeSolveRequest,
   type FeasibilityEvalRequest,
   type FeasibilityReportV1,
   type PhysicsInputV1,
-  type ReplayExportResult,
   type SelfTestReport,
+  type StepHz,
 } from '@fs01/protocol';
 import {
   TauriNativeSweepRunner,
   cancelEpisodeBundleTauri,
   createTauriAsyncFeasibilityPort,
   decodeEpisodeReplayTauri,
-  exportEpisodeReplayTauri,
   isTauriDesktop,
   openNativeReplayFile,
   runSelfTestsTauri,
@@ -29,12 +27,13 @@ import {
   evaluateExcitationPreviewSyncWasm,
   evaluateExcitationPreviewWasm,
   evaluateFeasibilityWasm,
-  exportEpisodeReplayWasm,
   runSelfTestsWasm,
   solveEpisodeBundleWasm,
 } from '../../runtime/episode-client';
 import {
+  getCachedProductionBindings,
   getProductionBindings,
+  onProductionBindingsReady,
   type WasmBindings,
 } from '../../runtime/wasm/adapter';
 import type { ExcitationPreviewResult } from '../../domain/machines/envelope';
@@ -119,7 +118,9 @@ export function createWorkstationEpisodeSolverHost(
       && isTauriDesktop()
     );
 
-  let cachedBindings: WasmBindings | null = options.bindings ?? null;
+  const usesDefaultProductionBindings = !options.bindings && !options.loadBindings;
+  let cachedBindings: WasmBindings | null =
+    options.bindings ?? (usesDefaultProductionBindings ? getCachedProductionBindings() : null);
   let bindingsPromise: Promise<WasmBindings> | null = options.bindings
     ? Promise.resolve(options.bindings)
     : null;
@@ -128,6 +129,18 @@ export function createWorkstationEpisodeSolverHost(
   let activeTauriEpoch: number | null = null;
   let activeWasmSolve: { readonly episodeEpoch: number; readonly controller: AbortController } | null = null;
   const cancelledEpochs = new Set<number>();
+
+  const unsubscribeBindingsReady =
+    usesDefaultProductionBindings && !cachedBindings
+      ? onProductionBindingsReady((bindings) => {
+          if (!disposed && !cachedBindings) {
+            cachedBindings = bindings;
+          }
+        })
+      : null;
+
+  const resolveCachedBindings = (): WasmBindings | null =>
+    cachedBindings ?? (usesDefaultProductionBindings ? getCachedProductionBindings() : null);
 
   const ensureBindings = (): Promise<WasmBindings> => {
     if (!bindingsPromise) {
@@ -295,19 +308,6 @@ export function createWorkstationEpisodeSolverHost(
       return decodeEpisodeReplayWasm(request, bindings);
     },
 
-    async exportReplay(
-      request: EpisodeExportReplayRequest,
-    ): Promise<ReplayExportResult> {
-      if (disposed) {
-        throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
-      }
-      if (useTauri) {
-        return exportEpisodeReplayTauri(request);
-      }
-      const bindings = await ensureBindings();
-      return exportEpisodeReplayWasm(request, bindings);
-    },
-
     async evaluateFeasibility(request: FeasibilityEvalRequest): Promise<FeasibilityReportV1> {
       if (disposed) {
         throw new ProtocolException('E_DISPOSED', 'Episode solver host has been disposed');
@@ -317,8 +317,9 @@ export function createWorkstationEpisodeSolverHost(
     },
 
     evaluateExcitationPreviewSync(input: PhysicsInputV1): ExcitationPreviewResult | null {
-      if (disposed || !cachedBindings) return null;
-      return evaluateExcitationPreviewSyncWasm(input, cachedBindings);
+      const bindings = resolveCachedBindings();
+      if (disposed || !bindings) return null;
+      return evaluateExcitationPreviewSyncWasm(input, bindings);
     },
 
     async evaluateExcitationPreview(input: PhysicsInputV1): Promise<ExcitationPreviewResult> {
@@ -340,15 +341,17 @@ export function createWorkstationEpisodeSolverHost(
       return runSelfTestsWasm(input, bindings);
     },
 
-    computeInputHashSync(input: PhysicsInputV1): string {
-      if (!cachedBindings) return '';
+    computeInputHashSync(input: PhysicsInputV1, stepHz: StepHz = 500, seed = 0): string {
+      const bindings = resolveCachedBindings();
+      if (!bindings) return '';
       const validated = validatePhysicsInput(input);
-      return cachedBindings.compute_input_hash(JSON.stringify(validated), 500, 0);
+      return bindings.compute_input_hash(JSON.stringify(validated), stepHz, seed);
     },
 
     async dispose(): Promise<void> {
       if (disposed) return;
       disposed = true;
+      unsubscribeBindingsReady?.();
       const pendingTauriEpoch = activeTauriEpoch;
       activeTauriEpoch = null;
       const pendingWasm = activeWasmSolve;

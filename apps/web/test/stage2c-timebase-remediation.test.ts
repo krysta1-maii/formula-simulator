@@ -171,9 +171,6 @@ function createFakeHost(
     decodeReplay: async () => {
       throw new Error('not used');
     },
-    exportReplay: async () => {
-      throw new Error('not used');
-    },
     dispose: async () => {},
   };
 }
@@ -687,9 +684,6 @@ describe('Stage 2C Web branded timebases, G-P1-01, G-P1-05 & G-P1-08', () => {
         },
         cancel: async (episodeEpoch) => ({ episodeEpoch, cancelled: true }),
         decodeReplay: async () => {
-          throw new Error('not used');
-        },
-        exportReplay: async () => {
           throw new Error('not used');
         },
         dispose: async () => {},

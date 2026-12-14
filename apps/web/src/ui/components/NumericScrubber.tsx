@@ -497,9 +497,14 @@ export function NumericScrubber(props: NumericScrubberProps) {
     Boolean(props.feasibilityPending) && !bandModel().hasSlice,
   );
 
-  const feasibilityState = createMemo<'pending' | 'ready' | undefined>(() => {
+  const isFeasibilityUnknown = createMemo(() =>
+    props.feasibilitySlice === null && !isFeasibilityPending(),
+  );
+
+  const feasibilityState = createMemo<'pending' | 'ready' | 'unknown' | undefined>(() => {
     if (bandModel().hasSlice) return 'ready';
-    if (props.feasibilityPending) return 'pending';
+    if (isFeasibilityPending()) return 'pending';
+    if (isFeasibilityUnknown()) return 'unknown';
     return undefined;
   });
 
@@ -632,7 +637,13 @@ export function NumericScrubber(props: NumericScrubberProps) {
           </div>
 
           <div
-            class={isFeasibilityPending() ? 'scrubber-feas-band is-pending' : 'scrubber-feas-band'}
+            class={
+              isFeasibilityPending()
+                ? 'scrubber-feas-band is-pending'
+                : isFeasibilityUnknown()
+                  ? 'scrubber-feas-band is-unknown'
+                  : 'scrubber-feas-band'
+            }
             data-feasibility-band=""
             data-feasibility-state={feasibilityState()}
             aria-hidden="true"
@@ -642,7 +653,14 @@ export function NumericScrubber(props: NumericScrubberProps) {
               fallback={
                 <Show
                   when={isFeasibilityPending()}
-                  fallback={<div class="scrubber-feas-ok" style={{ left: '0%', width: '100%' }} />}
+                  fallback={
+                    <Show
+                      when={isFeasibilityUnknown()}
+                      fallback={<div class="scrubber-feas-ok" style={{ left: '0%', width: '100%' }} />}
+                    >
+                      <div class="scrubber-band-unknown" data-feas-zone="unknown" />
+                    </Show>
+                  }
                 >
                   <div class="scrubber-band-pending" data-feas-zone="pending" />
                 </Show>

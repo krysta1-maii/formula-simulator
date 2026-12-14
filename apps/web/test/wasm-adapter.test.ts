@@ -16,9 +16,12 @@ import {
   solveEpisodeBundleWasm,
 } from '../src/runtime/episode-client';
 import {
+  getCachedProductionBindings,
   instantiateWasmBindings,
+  onProductionBindingsReady,
   parseWasmJson,
   toWasmProtocolException,
+  type WasmBindings,
 } from '../src/runtime/wasm/adapter';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
@@ -148,4 +151,19 @@ describe('production direct WASM bindings with real generated fs01-wasm (v0.13.0
     expect(mapped.message).toBe('invalid parameter');
     expect(mapped.fatal).toBe(false);
   }, 30_000);
+
+  it('WEB-06: exposes getCachedProductionBindings and onProductionBindingsReady hook after instantiation', async () => {
+    const bindings = await bindingsPromise;
+    expect(getCachedProductionBindings()).toBe(bindings);
+
+    const seen: WasmBindings[] = [];
+    const unsubscribe = onProductionBindingsReady((ready) => {
+      seen.push(ready);
+    });
+    expect(seen).toEqual([bindings]);
+    expect(() => {
+      unsubscribe();
+      unsubscribe();
+    }).not.toThrow();
+  });
 });

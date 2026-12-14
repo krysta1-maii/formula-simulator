@@ -252,11 +252,14 @@ function createMockStore(overrides: {
   sourceKind?: EpisodeSourceKind;
   suspended?: boolean;
   comparePresetIds?: readonly string[];
+  compareTrackCount?: number;
+  staleTrackIds?: readonly string[];
   activeSetupTab?: SubsystemId | null;
   openSetupTabs?: readonly SubsystemId[];
   openExcTabs?: readonly ('road' | 'grip' | 'aero' | 'driver')[];
   activeExcTab?: 'road' | 'grip' | 'aero' | 'driver' | null;
   speedKph?: number;
+  boundaryOverrides?: Partial<typeof DEFAULT_BOUNDARY_CONDITION_V1>;
   setupOverrides?: Partial<typeof DEFAULT_SETUP_V1>;
   feasibilityReport?: FeasibilityReportV1;
 } = {}) {
@@ -272,7 +275,7 @@ function createMockStore(overrides: {
     sourceMachine = createWorkstationSourceModeMachine({
       sourceKind,
       suspended,
-      compareTrackCount: () => compareIds().length,
+      compareTrackCount: () => overrides.compareTrackCount ?? compareIds().length,
       surface: wsMode,
     });
   });
@@ -290,6 +293,7 @@ function createMockStore(overrides: {
   const boundary = {
     ...DEFAULT_BOUNDARY_CONDITION_V1,
     speedKph: overrides.speedKph ?? 0,
+    ...(overrides.boundaryOverrides ?? {}),
   };
 
   const setup = {
@@ -314,6 +318,7 @@ function createMockStore(overrides: {
     openExcDimension: vi.fn(),
     activateExcDimension: vi.fn(),
     closeExcDimension: vi.fn(),
+    updateBoundary: vi.fn(),
     toggleComparePreset: vi.fn(),
     clearPresetCompare: vi.fn(),
     addLane: vi.fn(),
@@ -327,20 +332,19 @@ function createMockStore(overrides: {
     showToast: vi.fn(),
   };
 
-  const tracks = compareIds().length >= 2
-    ? compareIds().map((id) => ({
-        id,
-        label: id,
-        sampleCount: 100,
-        terminationKind: 'settled',
-        settlingTimeS: 0.4,
-        activeExcitationDurationS: 0.5,
-        totalDurationS: 0.99,
-        truncatedDistanceM: null,
-        divergedAtSample: null,
-        failureReason: null,
-      }))
-    : [];
+  const trackSourceIds = overrides.staleTrackIds ?? (compareIds().length >= 2 ? compareIds() : []);
+  const tracks = trackSourceIds.map((id) => ({
+    id,
+    label: id,
+    sampleCount: 100,
+    terminationKind: 'settled',
+    settlingTimeS: 0.4,
+    activeExcitationDurationS: 0.5,
+    totalDurationS: 0.99,
+    truncatedDistanceM: null,
+    divergedAtSample: null,
+    failureReason: null,
+  }));
 
   const store = {
     workspaceMode: wsMode,
@@ -459,6 +463,9 @@ function createMockStore(overrides: {
       episodeEpoch: () => 1,
       failureReason: () => null,
       tracks: () => tracks,
+      ...(overrides.compareTrackCount !== undefined
+        ? { compareTrackCount: () => overrides.compareTrackCount! }
+        : {}),
       bundle: () => null,
       staticFeatures: () => null,
       sourceKind,
@@ -552,7 +559,7 @@ function createMockStore(overrides: {
       presets: () => presets,
       alignedPresetId: () => 'baseline',
       isExcitationActive: () => true,
-      updateBoundary: vi.fn(),
+      updateBoundary: spies.updateBoundary,
       setDomain: vi.fn(),
       setSpan: vi.fn(),
       openDimension: spies.openExcDimension,
@@ -1347,5 +1354,297 @@ describe('Stage 2A UI Remediation', () => {
     const rigRoot = dom.findOne(rigTree, (n) => n.props.id === 'rigStagePane');
     expect(rigRoot.props['data-suspended']).toBe('false');
     expect(dom.findAll(rigTree, (n) => n.props.id === 'rigSuspendedOverlay')).toHaveLength(0);
+  });
+
+  it('WEB-01: hides #btnDropSuspendedCompare and compare context bar when single-car stays suspended after exiting compare with stale 2-track snapshot', async () => {
+    const dom = createDomRuntime();
+    dom.install();
+
+    const { store: staleCompareStore } = createMockStore({
+      suspended: true,
+      comparePresetIds: [],
+      compareTrackCount: 0,
+      staleTrackIds: ['baseline', 'soft'],
+    });
+    const staleOscTree = dom.renderWithStore(staleCompareStore, () => RightOscilloscopeColumn());
+    expect(dom.findAll(staleOscTree, (n) => n.props.id === 'oscSuspendedOverlay')).toHaveLength(1);
+    expect(dom.findAll(staleOscTree, (n) => n.props.id === 'btnDropSuspendedCompare')).toHaveLength(0);
+    const staleGroup = dom.findOne(staleOscTree, (n) => n.props.id === 'presetCheckGroup');
+    expect(staleGroup.props['data-compare-active']).toBe('false');
+    expect(staleGroup.props['data-compare-state']).toBe('idle');
+
+    const staleTtbTree = dom.renderWithStore(staleCompareStore, () => TimelineTransportBar());
+    expect(dom.findAll(staleTtbTree, (n) => n.props.id === 'transportContextBar')).toHaveLength(0);
+    expect(dom.findAll(staleTtbTree, (n) => n.props.id === 'btnExitCompare')).toHaveLength(0);
+    expect(dom.findAll(staleTtbTree, (n) => n.props['data-focus-track'] !== undefined)).toHaveLength(0);
+
+    const evaluateFeasibility = (req: FeasibilityEvalRequest): FeasibilityReportV1 => {
+      const latG = Math.abs(req.input.boundary.targetLatG);
+      const infeasible = req.input.boundary.speedKph > 0 && latG > 4.0;
+      const slices = req.parameterRanges.map((spec) => ({
+        path: spec.path,
+        intervals: infeasible ? ([] as [number, number][]) : ([[spec.min, spec.max]] as [number, number][]),
+        bestApproachValue: (spec.min + spec.max) * 0.5,
+        minViolationMargin: infeasible ? 4.0 - latG : 0,
+      }));
+      if (infeasible) {
+        return {
+          feasible: false,
+          violations: [
+            {
+              id: 'trim-lat-grip',
+              margin: 4.0 - latG,
+              unit: 'G',
+              message: '单车与对比工况均不可行',
+              involvedPaths: ['boundary.targetLatG'],
+            },
+          ],
+          slices,
+        };
+      }
+      return createFeasibleReport(slices);
+    };
+
+    const store = createWorkstationStore({
+      storage: null,
+      evaluateFeasibility,
+      episodeSolver: {
+        backendKind: 'custom',
+        evaluateFeasibilitySync: evaluateFeasibility,
+        solve: async (req) => {
+          const trackData = req.tracks.map((tr) => {
+            const framesF64 = new Float64Array(FRAME_PAIR_WORD_COUNT);
+            const telemetryF64 = new Float64Array(TELEMETRY_SAMPLE_V6_WORD_COUNT);
+            framesF64[CORE_FRAME_OFFSETS.frame_seq] = 1;
+            framesF64[CORE_FRAME_OFFSETS.body_quat] = 1;
+            telemetryF64[TELEMETRY_SAMPLE_V6_OFFSETS.sample_seq] = 1;
+            return {
+              id: tr.id,
+              label: tr.label,
+              sampleCount: 1,
+              terminationKind: 'steady_point' as const,
+              settlingTimeS: null,
+              activeExcitationDurationS: 0,
+              totalDurationS: 0,
+              truncatedDistanceM: null,
+              divergedAtSample: null,
+              failureReason: null,
+              geometrySnapshot: compileTrackGeometrySnapshot(
+                {
+                  vehicle: tr.vehicle,
+                  setup: tr.setup,
+                  boundary: req.boundary,
+                  excitation: req.excitation,
+                },
+                { includeInputSnapshot: true },
+              ),
+              staticFeatures: null,
+              summary: null,
+              framesF64,
+              telemetryF64,
+            };
+          });
+          const encoded = encodeEpisodeBundle({
+            episodeEpoch: req.episodeEpoch,
+            mode: 'steady_trim',
+            sourceKind: 'live-experiment',
+            stepHz: req.stepHz,
+            tracks: trackData,
+          });
+          const bundle: EpisodeBundleV2 = {
+            version: 3,
+            episodeEpoch: req.episodeEpoch,
+            mode: 'steady_trim',
+            sourceKind: 'live-experiment',
+            stepHz: req.stepHz,
+            sampleHz: 100,
+            frameStride: 174,
+            telemetryStride: 87,
+            buffer: encoded,
+            byteOffset: 0,
+            byteLength: encoded.byteLength,
+            tracks: trackData,
+          };
+          return {
+            episodeEpoch: req.episodeEpoch,
+            cancelled: false,
+            status: 'ready',
+            bundle,
+          };
+        },
+        cancel: async (episodeEpoch) => ({ episodeEpoch, cancelled: true }),
+        decodeReplay: vi.fn(),
+      },
+      autoStart: false,
+    });
+
+    const uiStore: WorkstationStore = {
+      ...store,
+      oscilloscopeStack: {
+        ...store.oscilloscopeStack,
+        mountLaneCanvas: () => () => {},
+        mountFrictionCanvas: () => () => {},
+        mountGgCanvas: () => () => {},
+      },
+    };
+
+    try {
+      await store.boot();
+      store.excitationTabs.updateBoundary({ speedKph: 200, targetLatG: 2.0 });
+      await vi.waitFor(() => expect(store.physics.status()).toBe('ready'));
+
+      store.oscilloscopeStack.setComparePresetIds([
+        'builtin-standard-2026',
+        'builtin-low-drag-high-speed',
+      ]);
+      await vi.waitFor(() => {
+        expect(store.sourceMode?.()).toBe('live-compare');
+        expect(store.physics.tracks()).toHaveLength(2);
+      });
+
+      store.excitationTabs.updateBoundary({ speedKph: 200, targetLatG: 5.0 });
+      expect(store.sourceMode?.()).toBe('live-suspended');
+      expect(store.physics.suspended()).toBe(true);
+      expect(store.physics.compareTrackCount?.()).toBe(2);
+      expect(store.physics.tracks()).toHaveLength(2);
+
+      const suspendedCompareOsc = dom.renderWithStore(uiStore, () => RightOscilloscopeColumn());
+      const escapeBtn = dom.findOne(suspendedCompareOsc, (n) => n.props.id === 'btnDropSuspendedCompare');
+      (escapeBtn.props.onClick as () => void)();
+
+      expect(store.oscilloscopeStack.comparePresetIds()).toEqual([]);
+      expect(store.physics.compareTrackCount?.()).toBe(0);
+      expect(store.physics.suspended()).toBe(true);
+      expect(store.physics.tracks()).toHaveLength(2);
+
+      const postExitOsc = dom.renderWithStore(uiStore, () => RightOscilloscopeColumn());
+      expect(dom.findAll(postExitOsc, (n) => n.props.id === 'oscSuspendedOverlay')).toHaveLength(1);
+      expect(dom.findAll(postExitOsc, (n) => n.props.id === 'btnDropSuspendedCompare')).toHaveLength(0);
+      const postExitGroup = dom.findOne(postExitOsc, (n) => n.props.id === 'presetCheckGroup');
+      expect(postExitGroup.props['data-compare-active']).toBe('false');
+      expect(postExitGroup.props['data-compare-state']).toBe('idle');
+
+      const postExitTtb = dom.renderWithStore(uiStore, () => TimelineTransportBar());
+      expect(dom.findAll(postExitTtb, (n) => n.props.id === 'transportContextBar')).toHaveLength(0);
+      expect(dom.findAll(postExitTtb, (n) => n.props.id === 'btnExitCompare')).toHaveLength(0);
+    } finally {
+      await store.dispose();
+    }
+  });
+
+  it('WEB-07 B1: keeps straight slope editable, exposes actual non-zero disallowed angles without masking, and allows clearing them', () => {
+    const dom = createDomRuntime();
+    dom.install();
+
+    const { store: straightZeroStore, spies: straightZeroSpies } = createMockStore({
+      leftBenchMode: 'excitation',
+      boundaryOverrides: { speedKph: 240, targetLatG: 0, slopeDeg: 0, bankDeg: 0 },
+    });
+    const straightZeroTree = dom.renderWithStore(straightZeroStore, () => BottomLeftBench());
+    const straightSlopeInput = dom.findOne(straightZeroTree, (n) => n.props.id === 'condSlopeInput');
+    const straightBankInput = dom.findOne(straightZeroTree, (n) => n.props.id === 'condBankInput');
+    expect(straightSlopeInput.disabled).toBe(false);
+    expect(straightSlopeInput.value).toBe('0.0');
+    expect(straightBankInput.disabled).toBe(true);
+    expect(straightBankInput.value).toBe('0.0');
+
+    (straightSlopeInput.props.onFocus as (e: unknown) => void)({ currentTarget: straightSlopeInput });
+    straightSlopeInput.value = '6';
+    (straightSlopeInput.props.onInput as (e: unknown) => void)({ currentTarget: straightSlopeInput });
+    (straightSlopeInput.props.onKeyDown as (e: unknown) => void)({
+      key: 'Enter',
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      currentTarget: straightSlopeInput,
+    });
+    expect(straightZeroSpies.updateBoundary).toHaveBeenCalledWith({ slopeDeg: 6 });
+
+    const { store: straightDirtyBankStore, spies: straightDirtyBankSpies } = createMockStore({
+      leftBenchMode: 'excitation',
+      boundaryOverrides: { speedKph: 240, targetLatG: 0, slopeDeg: 6, bankDeg: 4.5 },
+    });
+    const straightDirtyTree = dom.renderWithStore(straightDirtyBankStore, () => BottomLeftBench());
+    const dirtyBankInput = dom.findOne(straightDirtyTree, (n) => n.props.id === 'condBankInput');
+    const slopedStraightInput = dom.findOne(straightDirtyTree, (n) => n.props.id === 'condSlopeInput');
+    expect(slopedStraightInput.disabled).toBe(false);
+    expect(slopedStraightInput.value).toBe('6.0');
+    expect(dirtyBankInput.disabled).toBe(false);
+    expect(dirtyBankInput.value).toBe('4.5');
+
+    (dirtyBankInput.props.onFocus as (e: unknown) => void)({ currentTarget: dirtyBankInput });
+    dirtyBankInput.value = '0';
+    (dirtyBankInput.props.onInput as (e: unknown) => void)({ currentTarget: dirtyBankInput });
+    (dirtyBankInput.props.onKeyDown as (e: unknown) => void)({
+      key: 'Enter',
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      currentTarget: dirtyBankInput,
+    });
+    expect(straightDirtyBankSpies.updateBoundary).toHaveBeenCalledWith({ bankDeg: 0 });
+
+    const { store: cornerZeroStore } = createMockStore({
+      leftBenchMode: 'excitation',
+      boundaryOverrides: { speedKph: 180, targetLatG: 1.6, slopeDeg: 0, bankDeg: 0 },
+    });
+    const cornerZeroTree = dom.renderWithStore(cornerZeroStore, () => BottomLeftBench());
+    expect(dom.findOne(cornerZeroTree, (n) => n.props.id === 'condSlopeInput').disabled).toBe(true);
+    expect(dom.findOne(cornerZeroTree, (n) => n.props.id === 'condBankInput').disabled).toBe(true);
+
+    const { store: cornerDirtyStore, spies: cornerDirtySpies } = createMockStore({
+      leftBenchMode: 'excitation',
+      boundaryOverrides: { speedKph: 180, targetLatG: 1.6, slopeDeg: -5.5, bankDeg: 3.0 },
+    });
+    const cornerDirtyTree = dom.renderWithStore(cornerDirtyStore, () => BottomLeftBench());
+    const cornerDirtySlope = dom.findOne(cornerDirtyTree, (n) => n.props.id === 'condSlopeInput');
+    const cornerDirtyBank = dom.findOne(cornerDirtyTree, (n) => n.props.id === 'condBankInput');
+    expect(cornerDirtySlope.disabled).toBe(false);
+    expect(cornerDirtySlope.value).toBe('-5.5');
+    expect(cornerDirtyBank.disabled).toBe(false);
+    expect(cornerDirtyBank.value).toBe('3.0');
+
+    (cornerDirtySlope.props.onFocus as (e: unknown) => void)({ currentTarget: cornerDirtySlope });
+    cornerDirtySlope.value = '0';
+    (cornerDirtySlope.props.onInput as (e: unknown) => void)({ currentTarget: cornerDirtySlope });
+    (cornerDirtySlope.props.onKeyDown as (e: unknown) => void)({
+      key: 'Enter',
+      shiftKey: false,
+      preventDefault: vi.fn(),
+      currentTarget: cornerDirtySlope,
+    });
+    expect(cornerDirtySpies.updateBoundary).toHaveBeenCalledWith({ slopeDeg: 0 });
+
+    const { store: importedDirtyStore } = createMockStore({
+      leftBenchMode: 'excitation',
+      sourceKind: 'imported-file',
+      boundaryOverrides: { speedKph: 180, targetLatG: 1.6, slopeDeg: 5.0, bankDeg: -2.5 },
+    });
+    const importedDirtyTree = dom.renderWithStore(importedDirtyStore, () => BottomLeftBench());
+    const importedSlope = dom.findOne(importedDirtyTree, (n) => n.props.id === 'condSlopeInput');
+    const importedBank = dom.findOne(importedDirtyTree, (n) => n.props.id === 'condBankInput');
+    expect(importedSlope.disabled).toBe(true);
+    expect(importedSlope.value).toBe('5.0');
+    expect(importedBank.disabled).toBe(true);
+    expect(importedBank.value).toBe('-2.5');
+
+    const { store: staticSlopedStore, spies: staticSlopedSpies } = createMockStore({
+      leftBenchMode: 'excitation',
+      boundaryOverrides: { speedKph: 0, targetLatG: 0, slopeDeg: 6.0, bankDeg: 4.0 },
+    });
+    const staticSlopedTree = dom.renderWithStore(staticSlopedStore, () => BottomLeftBench());
+    const straightBtn = dom.findOne(staticSlopedTree, (n) => n.props.id === 'btnModeStraight');
+    const cornerBtn = dom.findOne(staticSlopedTree, (n) => n.props.id === 'btnModeFlatCorner');
+    (straightBtn.props.onClick as () => void)();
+    expect(staticSlopedSpies.updateBoundary).toHaveBeenLastCalledWith({
+      speedKph: 240,
+      targetLatG: 0,
+      bankDeg: 0,
+    });
+    (cornerBtn.props.onClick as () => void)();
+    expect(staticSlopedSpies.updateBoundary).toHaveBeenLastCalledWith({
+      speedKph: 180,
+      targetLatG: 1.6,
+      slopeDeg: 0,
+      bankDeg: 0,
+    });
   });
 });

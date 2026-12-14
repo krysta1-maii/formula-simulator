@@ -215,7 +215,6 @@ describe('WP-1.4 runtime lifecycle remediation', () => {
 
     const host: ReplayIoHost = {
       getSolverHost: () => solver,
-      getPhysicsInput: () => createDefaultPhysicsInputV1(),
       getActiveBundle: () => null,
       getFocusTrackId: () => 'primary',
       getEpisodeEpoch: () => hostEpoch,

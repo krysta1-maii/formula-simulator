@@ -685,10 +685,16 @@ export function createSweepController(
 
   function setMetric(id: CarpetMetricId): void {
     if (!(id in SWEEP_METRIC_CATALOG)) return;
-    setMetricIdSignal(id);
-    if (lastCompleted && !isSweepRunning()) {
-      setOutcomeSummary(computeSweepOutcomeSummary(lastCompleted, id));
-    }
+    const currentHover = hoverCell();
+    batch(() => {
+      setMetricIdSignal(id);
+      if (lastCompleted && !isSweepRunning()) {
+        setOutcomeSummary(computeSweepOutcomeSummary(lastCompleted, id));
+        if (currentHover !== null) {
+          setHoverCell(getCellInfo(currentHover.ix, currentHover.iy));
+        }
+      }
+    });
     if (renderer) {
       renderer.setMetric(id);
       renderer.render();

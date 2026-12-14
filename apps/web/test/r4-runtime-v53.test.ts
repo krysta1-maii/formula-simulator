@@ -19,6 +19,7 @@ import {
 } from '../../../packages/protocol/src/validation';
 import { makePhysicsInput } from '../../../packages/protocol/test/fixtures';
 import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
+import { exportEpisodeReplayWasm } from '../src/runtime/episode-client';
 import { instantiateWasmBindings } from '../src/runtime/wasm/adapter';
 
 const wasmBytes = Uint8Array.from(readFileSync(new URL(
@@ -112,22 +113,28 @@ describe('Direct WASM EpisodeSolverHost & real fs01-wasm end-to-end integration'
       expect(feas.feasible).toBe(true);
 
       const fixedTimestamp = '2026-12-09T00:00:00.000Z';
-      const gz1 = await host.exportReplay!({
-        input,
-        stepHz: 500,
-        seed: 11,
-        format: 'fs01replay',
-        compression: 'gzip',
-        createdAt: fixedTimestamp,
-      });
-      const gz2 = await host.exportReplay!({
-        input,
-        stepHz: 500,
-        seed: 11,
-        format: 'fs01replay',
-        compression: 'gzip',
-        createdAt: fixedTimestamp,
-      });
+      const gz1 = await exportEpisodeReplayWasm(
+        {
+          input,
+          stepHz: 500,
+          seed: 11,
+          format: 'fs01replay',
+          compression: 'gzip',
+          createdAt: fixedTimestamp,
+        },
+        bindings,
+      );
+      const gz2 = await exportEpisodeReplayWasm(
+        {
+          input,
+          stepHz: 500,
+          seed: 11,
+          format: 'fs01replay',
+          compression: 'gzip',
+          createdAt: fixedTimestamp,
+        },
+        bindings,
+      );
       validateReplayExportResult(gz1);
       validateReplayExportResult(gz2);
       const b1 = new Uint8Array(gz1.data);

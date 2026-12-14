@@ -43,8 +43,27 @@ interface GeneratedBindings extends WasmBindings {
 
 const generated = generatedBindings as unknown as GeneratedBindings;
 let singletonBindingsPromise: Promise<WasmBindings> | null = null;
+let cachedProductionBindings: WasmBindings | null = null;
+const productionBindingsReadyListeners = new Set<(bindings: WasmBindings) => void>();
 let precompiledWasmModule: WebAssembly.Module | null = null;
 let compiledModulePromise: Promise<WebAssembly.Module> | null = null;
+
+export function getCachedProductionBindings(): WasmBindings | null {
+  return cachedProductionBindings;
+}
+
+export function onProductionBindingsReady(
+  listener: (bindings: WasmBindings) => void,
+): () => void {
+  if (cachedProductionBindings) {
+    listener(cachedProductionBindings);
+    return () => {};
+  }
+  productionBindingsReadyListeners.add(listener);
+  return () => {
+    productionBindingsReadyListeners.delete(listener);
+  };
+}
 
 export function setPrecompiledWasmModule(module: WebAssembly.Module): void {
   precompiledWasmModule = module;
@@ -87,6 +106,17 @@ function finishInstantiate(instance: WebAssembly.Instance): WasmBindings {
       'E_PROTOCOL_VERSION',
       `WASM protocol ${protocolVersion} does not match expected protocol ${PROTOCOL_VERSION}`,
     );
+  }
+  cachedProductionBindings = bindings;
+  if (productionBindingsReadyListeners.size > 0) {
+    const snapshot = [...productionBindingsReadyListeners];
+    productionBindingsReadyListeners.clear();
+    for (const listener of snapshot) {
+      try {
+        listener(bindings);
+      } catch {
+      }
+    }
   }
   return bindings;
 }

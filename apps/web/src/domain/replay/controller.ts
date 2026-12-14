@@ -20,7 +20,6 @@ import {
   type ReplayExportResult,
   type ReplayHeaderV2,
   type SolvedEpisodeSnapshot,
-  type StepHz,
 } from '@fs01/protocol';
 import { APP_VERSION } from '../persistence/defaults';
 import type { EpisodeSolverHost } from '../ports/episode-solver';
@@ -44,7 +43,6 @@ export interface ReplayImportResult {
 
 export interface ReplayIoHost<TExit = void, TClone = void> {
   readonly getSolverHost: () => EpisodeSolverHost | null;
-  readonly getPhysicsInput: () => PhysicsInputV1;
   readonly getSolvedSnapshot?: () => SolvedEpisodeSnapshot | null;
   readonly getActiveBundle?: () => EpisodeBundleV2 | null;
   readonly getFocusTrackId: () => string | null;
@@ -53,8 +51,6 @@ export interface ReplayIoHost<TExit = void, TClone = void> {
   readonly getSuspended?: () => boolean;
   readonly getEpisodeEpoch?: () => number;
   readonly computeInputHash?: (input: PhysicsInputV1) => string;
-  readonly getStepHz?: () => StepHz;
-  readonly getSeed?: () => number;
   readonly onImportedBundle: (result: ReplayImportResult) => void;
   readonly onExitImported: () => TExit;
   readonly onCloneImportedToEditable: () => TClone;

@@ -2708,6 +2708,20 @@ body.is-pane-resizing-row * {
   animation: scrubber-band-pending-pulse 1.15s ease-in-out infinite;
 }
 
+.scrubber-band-unknown {
+  position: absolute;
+  inset: 0;
+  background-color: rgba(108, 113, 123, 0.32);
+  background-image: repeating-linear-gradient(
+    90deg,
+    rgba(158, 163, 172, 0.32) 0px,
+    rgba(158, 163, 172, 0.32) 4px,
+    rgba(33, 36, 41, 0.45) 4px,
+    rgba(33, 36, 41, 0.45) 8px
+  );
+  pointer-events: none;
+}
+
 .scrubber-select {
   height: 26px;
   width: 100%;

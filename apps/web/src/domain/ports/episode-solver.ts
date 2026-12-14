@@ -2,7 +2,6 @@ import type {
   EpisodeBundleV2,
   EpisodeCancelAck,
   EpisodeDecodeReplayRequest,
-  EpisodeExportReplayRequest,
   EpisodeProgressChunk,
   EpisodeSolveRequest,
   FeasibilityEvalRequest,
@@ -10,7 +9,6 @@ import type {
   ParameterFeasibilitySliceV1,
   ParameterRangeSpecV1,
   PhysicsInputV1,
-  ReplayExportResult,
   SelfTestReport,
 } from '@fs01/protocol';
 import type { ExcitationPreviewResult } from '../machines/envelope';
@@ -66,10 +64,6 @@ export interface EpisodeSolverHost {
     request: EpisodeDecodeReplayRequest,
     timeoutMs?: number,
   ): Promise<EpisodeDecodeReplayHostResult>;
-  exportReplay?(
-    request: EpisodeExportReplayRequest,
-    timeoutMs?: number,
-  ): Promise<ReplayExportResult>;
   evaluateFeasibility?(request: FeasibilityEvalRequest): Promise<FeasibilityReportV1>;
   evaluateFeasibilitySync?(request: FeasibilityEvalRequest): FeasibilityReportV1;
   evaluateExcitationPreviewSync?(input: PhysicsInputV1): ExcitationPreviewResult | null;

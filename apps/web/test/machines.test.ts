@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import {
   CAMERA_ANCHOR_IDS,
   CAMERA_ANCHOR_SPECS,
+  DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
   F1_2026_DEFAULT_MECHANISM,
   FRAME_PAIR_WORD_COUNT,
   ProtocolException,
@@ -31,6 +32,7 @@ import {
   EPISODE_CACHE_MAX_TRACKS,
   ExactEpisodeCache,
   PRODUCT_ENVELOPE_B,
+  areDriverSpecsEqual,
   buildFeasibilityRanges,
   clampToProductEnvelope,
   computeEpisodeBundleByteWeight,
@@ -1628,6 +1630,585 @@ describe('SceneOverlaysStore & Cross-Machine Zero-Contamination', () => {
     expect(importedSnap!.bundle.tracks[0]?.sampleCount).toBe(15);
     expect(importedSnap!.trackHeaders.primary?.sampleCount).toBe(15);
     expect(machine.bundle()).toBe(importedSnap!.bundle);
+    machine.dispose();
+  });
+});
+
+describe('PR-4: WEB-02/03/05a/05b/06/09 state machine remediation', () => {
+  const flushMicrotasks = async (turns = 8): Promise<void> => {
+    for (let i = 0; i < turns; i += 1) {
+      await Promise.resolve();
+    }
+  };
+
+  const makeAbortError = (): Error => {
+    const err = new Error('Backend preempted');
+    err.name = 'AbortError';
+    return err;
+  };
+
+  it('WEB-02: recovers from same-stage1Key backend preemption and settles isFeasibilityScanning to false after at most one retry', async () => {
+    const pointQueue: Array<{
+      revision: number;
+      resolve: (report: FeasibilityReportV1) => void;
+    }> = [];
+    const scanQueue: Array<{
+      revision: number;
+      ranges: readonly ParameterRangeSpecV1[];
+      signal: AbortSignal;
+      resolve: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+      reject: (err: unknown) => void;
+    }> = [];
+
+    const machine = createPhysicsMachine({
+      asyncFeasibility: {
+        checkPlantPoint: (req) =>
+          new Promise<FeasibilityReportV1>((resolve) => {
+            pointQueue.push({ revision: req.revision, resolve });
+          }),
+        scanPlantSlices: (req) =>
+          new Promise<readonly ParameterFeasibilitySliceV1[]>((resolve, reject) => {
+            scanQueue.push({
+              revision: req.revision,
+              ranges: req.ranges,
+              signal: req.signal,
+              resolve,
+              reject,
+            });
+          }),
+      },
+      parameterRanges: buildFeasibilityRanges({
+        paths: ['setup.torsionRateF', 'setup.aeroLevel'],
+      }),
+    });
+
+    machine.commitInput(machine.input());
+    expect(pointQueue).toHaveLength(1);
+    const firstPoint = pointQueue.shift()!;
+    firstPoint.resolve({ feasible: true, violations: [], slices: [] });
+    await flushMicrotasks();
+
+    expect(scanQueue).toHaveLength(1);
+    const scan1 = scanQueue[0]!;
+    expect(scan1.revision).toBeGreaterThan(firstPoint.revision);
+    expect(machine.isFeasibilityScanning()).toBe(true);
+
+    const presetA = BUILTIN_VEHICLE_PRESETS[0]!;
+    const presetB = BUILTIN_VEHICLE_PRESETS[1]!;
+    machine.setCompareTracks([
+      { id: presetA.id, label: presetA.name, vehicle: presetA.vehicle, setup: presetA.setup },
+      { id: presetB.id, label: presetB.name, vehicle: presetB.vehicle, setup: presetB.setup },
+    ]);
+    await flushMicrotasks();
+    expect(pointQueue.length).toBeGreaterThanOrEqual(1);
+    const comparePoint = pointQueue.shift()!;
+    expect(comparePoint.revision).toBeGreaterThan(scan1.revision);
+    comparePoint.resolve({ feasible: true, violations: [], slices: [] });
+    await flushMicrotasks();
+    while (pointQueue.length > 0) {
+      pointQueue.shift()!.resolve({ feasible: true, violations: [], slices: [] });
+      await flushMicrotasks();
+    }
+
+    expect(scanQueue).toHaveLength(2);
+    expect(scan1.signal.aborted).toBe(true);
+    const scan2 = scanQueue[1]!;
+    expect(scan2.revision).toBeGreaterThan(comparePoint.revision);
+    expect(scan2.signal.aborted).toBe(false);
+
+    scan2.reject(makeAbortError());
+    await flushMicrotasks();
+
+    expect(scanQueue).toHaveLength(3);
+    const scan3 = scanQueue[2]!;
+    expect(scan3.revision).toBeGreaterThan(scan2.revision);
+    expect(machine.isFeasibilityScanning()).toBe(true);
+
+    scan3.reject(makeAbortError());
+    await flushMicrotasks();
+
+    expect(scanQueue).toHaveLength(3);
+    expect(machine.isFeasibilityScanning()).toBe(false);
+    machine.dispose();
+  });
+
+  it('WEB-03: enforces O(1) 1D-slice precheck, setPlantPointSyncEvaluator, and non-mutating atomic tryApplySetupPatch', async () => {
+    let allowPointFeasible = true;
+    let solveShouldFail = false;
+    const scanSpy = vi.fn(async (req: {
+      readonly ranges: readonly ParameterRangeSpecV1[];
+    }): Promise<readonly ParameterFeasibilitySliceV1[]> =>
+      req.ranges.map((r) => ({
+        path: r.path,
+        intervals: r.path === 'setup.torsionRateF' ? [[1000, 2000]] : [[r.min, r.max]],
+        bestApproachValue: 1500,
+        minViolationMargin: 0,
+      })),
+    );
+    const checkSpy = vi.fn(async (): Promise<FeasibilityReportV1> =>
+      allowPointFeasible
+        ? { feasible: true, violations: [], slices: [] }
+        : {
+            feasible: false,
+            violations: [
+              {
+                id: 'plant.assembly_closure',
+                margin: 0.03,
+                unit: 'm',
+                message: 'Hardware infeasible',
+                involvedPaths: ['setup.torsionRateF', 'setup.torsionRateR'],
+              },
+            ],
+            slices: [],
+          },
+    );
+    const solveSpy = vi.fn(async (req: EpisodeSolveRequest): Promise<EpisodeSolveHostResult> => {
+      if (solveShouldFail) {
+        throw new ProtocolException('E_INFEASIBLE', 'trim unreachable for candidate cell');
+      }
+      return {
+        episodeEpoch: req.episodeEpoch,
+        cancelled: false,
+        status: 'ready',
+        bundle: makeSyntheticBundle({
+          episodeEpoch: req.episodeEpoch,
+          sampleCount: 1,
+          input: {
+            vehicle: req.tracks[0]!.vehicle,
+            setup: req.tracks[0]!.setup,
+            boundary: req.boundary,
+            excitation: req.excitation,
+            ...(req.driver ? { driver: req.driver } : {}),
+          },
+        }),
+      };
+    });
+    const suspendedEvents: boolean[] = [];
+
+    const machine = createPhysicsMachine({
+      asyncFeasibility: {
+        checkPlantPoint: checkSpy,
+        scanPlantSlices: scanSpy,
+      },
+      episodeHost: {
+        backendKind: 'custom',
+        solve: solveSpy,
+        cancel: vi.fn(async (e: number) => ({ episodeEpoch: e, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+      parameterRanges: buildFeasibilityRanges({
+        paths: ['setup.torsionRateF', 'setup.torsionRateR'],
+      }),
+      onSuspendedChange: (s) => suspendedEvents.push(s),
+    });
+
+    await machine.commitInput(machine.input()).solvePromise;
+    await flushMicrotasks();
+
+    const syncEvalSpy = vi.fn((): FeasibilityReportV1 => ({
+      feasible: true,
+      violations: [],
+      slices: [],
+    }));
+    machine.setPlantPointSyncEvaluator(syncEvalSpy);
+
+    expect(machine.canApplySetupPatch({ torsionRateF: 2500 })).toBe(false);
+    expect(syncEvalSpy).toHaveBeenCalledTimes(0);
+
+    expect(machine.canApplySetupPatch({ torsionRateF: 1600, torsionRateR: 1900 })).toBe(true);
+    expect(syncEvalSpy).toHaveBeenCalledTimes(1);
+
+    machine.setPlantPointSyncEvaluator(null);
+
+    const origF = machine.setup().torsionRateF;
+    const origR = machine.setup().torsionRateR;
+    const origEpoch = machine.episodeEpoch();
+    const scanCallsBefore = scanSpy.mock.calls.length;
+    const listenerSnapshots: Array<{ f: number; suspended: boolean; status: string }> = [];
+    const unsubscribe = machine.subscribe((snap) => {
+      listenerSnapshots.push({
+        f: snap.input.setup.torsionRateF,
+        suspended: snap.suspended,
+        status: snap.status,
+      });
+    });
+
+    allowPointFeasible = false;
+    const rejectedByPlant = await machine.tryApplySetupPatch({
+      torsionRateF: 1750,
+      torsionRateR: 2050,
+    });
+    expect(rejectedByPlant).toBe(false);
+    expect(machine.setup().torsionRateF).toBe(origF);
+    expect(machine.setup().torsionRateR).toBe(origR);
+    expect(machine.suspended()).toBe(false);
+    expect(machine.episodeEpoch()).toBe(origEpoch);
+    expect(scanSpy.mock.calls.length).toBe(scanCallsBefore);
+    expect(suspendedEvents).toEqual([]);
+    expect(listenerSnapshots).toEqual([]);
+
+    allowPointFeasible = true;
+    solveShouldFail = true;
+    const rejectedBySolve = await machine.tryApplySetupPatch({
+      torsionRateF: 1760,
+      torsionRateR: 2060,
+    });
+    expect(rejectedBySolve).toBe(false);
+    expect(machine.setup().torsionRateF).toBe(origF);
+    expect(machine.setup().torsionRateR).toBe(origR);
+    expect(machine.suspended()).toBe(false);
+    expect(machine.status()).toBe('ready');
+    expect(machine.episodeEpoch()).toBe(origEpoch);
+    expect(scanSpy.mock.calls.length).toBe(scanCallsBefore);
+    expect(suspendedEvents).toEqual([]);
+    expect(listenerSnapshots).toEqual([]);
+
+    solveShouldFail = false;
+    const applied = await machine.tryApplySetupPatch({
+      torsionRateF: 1770,
+      torsionRateR: 2070,
+    });
+    expect(applied).toBe(true);
+    expect(machine.setup().torsionRateF).toBe(1770);
+    expect(machine.setup().torsionRateR).toBe(2070);
+    expect(machine.suspended()).toBe(false);
+    expect(machine.status()).toBe('ready');
+    expect(machine.solvedSnapshot()?.solvedInput.setup.torsionRateF).toBe(1770);
+    expect(listenerSnapshots[0]).toEqual({ f: 1770, suspended: false, status: 'ready' });
+    await flushMicrotasks();
+    expect(machine.isFeasibilityScanning()).toBe(false);
+
+    unsubscribe();
+    machine.dispose();
+  });
+
+  it('WEB-05a: writes completed slices back to lastCommitted.report and merges/restarts incomplete slices on cancelActiveSolve rollback', async () => {
+    const scanReqs: Array<{
+      ranges: readonly ParameterRangeSpecV1[];
+      onSliceBatch?: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+      resolve: (slices: readonly ParameterFeasibilitySliceV1[]) => void;
+    }> = [];
+    const solveReqs: Array<{
+      req: EpisodeSolveRequest;
+      resolve: (res: EpisodeSolveHostResult) => void;
+    }> = [];
+
+    const machine = createPhysicsMachine({
+      asyncFeasibility: {
+        checkPlantPoint: async () => ({ feasible: true, violations: [], slices: [] }),
+        scanPlantSlices: (req) =>
+          new Promise<readonly ParameterFeasibilitySliceV1[]>((resolve) => {
+            scanReqs.push({
+              ranges: req.ranges,
+              ...(req.onSliceBatch ? { onSliceBatch: req.onSliceBatch } : {}),
+              resolve,
+            });
+          }),
+      },
+      episodeHost: {
+        backendKind: 'custom',
+        solve: (req) =>
+          new Promise<EpisodeSolveHostResult>((resolve) => {
+            solveReqs.push({ req, resolve });
+          }),
+        cancel: vi.fn(async (e: number) => ({ episodeEpoch: e, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+      parameterRanges: buildFeasibilityRanges({
+        paths: ['setup.torsionRateF', 'setup.torsionRateR'],
+      }),
+    });
+
+    const firstCommit = machine.commitInput(machine.input());
+    await flushMicrotasks();
+    expect(solveReqs).toHaveLength(1);
+    expect(scanReqs).toHaveLength(1);
+
+    const solve1 = solveReqs.shift()!;
+    solve1.resolve({
+      episodeEpoch: solve1.req.episodeEpoch,
+      cancelled: false,
+      status: 'ready',
+      bundle: makeSyntheticBundle({
+        episodeEpoch: solve1.req.episodeEpoch,
+        sampleCount: 1,
+        input: firstCommit.input,
+      }),
+    });
+    await firstCommit.solvePromise;
+
+    const sliceF: ParameterFeasibilitySliceV1 = {
+      path: 'setup.torsionRateF',
+      intervals: [[900, 2600]],
+      bestApproachValue: 1600,
+      minViolationMargin: 0,
+    };
+    scanReqs[0]!.onSliceBatch?.([sliceF]);
+    expect(machine.getSliceForPath('setup.torsionRateF')).toEqual(sliceF);
+    expect(machine.getSliceForPath('setup.torsionRateR')).toBeNull();
+
+    const secondCommit = machine.patchSetup({ torsionRateF: 2100 });
+    await flushMicrotasks();
+    expect(solveReqs).toHaveLength(1);
+
+    await machine.cancelActiveSolve();
+    await flushMicrotasks();
+
+    expect(machine.setup().torsionRateF).toBe(firstCommit.input.setup.torsionRateF);
+    expect(machine.getSliceForPath('setup.torsionRateF')).toEqual(sliceF);
+    expect(machine.isFeasibilityScanning()).toBe(true);
+    expect(scanReqs.length).toBeGreaterThanOrEqual(2);
+
+    const resumedScan = scanReqs[scanReqs.length - 1]!;
+    expect(resumedScan.ranges.map((r) => r.path)).toEqual(['setup.torsionRateR']);
+    const sliceR: ParameterFeasibilitySliceV1 = {
+      path: 'setup.torsionRateR',
+      intervals: [[1100, 2900]],
+      bestApproachValue: 1800,
+      minViolationMargin: 0,
+    };
+    resumedScan.resolve([sliceR]);
+    await flushMicrotasks();
+
+    expect(machine.isFeasibilityScanning()).toBe(false);
+    expect(machine.getSliceForPath('setup.torsionRateF')).toEqual(sliceF);
+    expect(machine.getSliceForPath('setup.torsionRateR')).toEqual(sliceR);
+
+    void secondCommit.solvePromise;
+    machine.dispose();
+  });
+
+  it('WEB-05b: keeps suspended=true across async checkPlantPoint without overlay flicker and keeps failed slices null', async () => {
+    const pointQueue: Array<{
+      input: PhysicsInputV1;
+      resolve: (report: FeasibilityReportV1) => void;
+    }> = [];
+    const suspendedEvents: boolean[] = [];
+
+    const machine = createPhysicsMachine({
+      asyncFeasibility: {
+        checkPlantPoint: (req) =>
+          new Promise<FeasibilityReportV1>((resolve) => {
+            pointQueue.push({ input: req.input, resolve });
+          }),
+        scanPlantSlices: async () => {
+          throw new ProtocolException('E_INTERNAL', 'slice scanner failure');
+        },
+      },
+      parameterRanges: buildFeasibilityRanges({
+        paths: ['setup.rodLengthDeltaMmF', 'setup.torsionRateF'],
+      }),
+      onSuspendedChange: (s) => suspendedEvents.push(s),
+    });
+
+    const bad1 = machine.patchSetup({ rodLengthDeltaMmF: 10 });
+    pointQueue.shift()!.resolve({
+      feasible: false,
+      violations: [
+        {
+          id: 'plant.assembly_closure',
+          margin: 0.02,
+          unit: 'm',
+          message: 'Bad 1',
+          involvedPaths: ['setup.rodLengthDeltaMmF'],
+        },
+      ],
+      slices: [],
+    });
+    await bad1.solvePromise;
+    await flushMicrotasks();
+
+    expect(machine.suspended()).toBe(true);
+    expect(suspendedEvents).toEqual([true]);
+    expect(machine.isFeasibilityScanning()).toBe(false);
+    expect(machine.getSliceForPath('setup.rodLengthDeltaMmF')).toBeNull();
+    expect(machine.getSliceForPath('setup.torsionRateF')).toBeNull();
+
+    const bad2 = machine.patchSetup({ rodLengthDeltaMmF: 11 });
+    expect(bad2.suspended).toBe(true);
+    expect(machine.suspended()).toBe(true);
+    expect(suspendedEvents).toEqual([true]);
+
+    pointQueue.shift()!.resolve({
+      feasible: false,
+      violations: [
+        {
+          id: 'plant.assembly_closure',
+          margin: 0.03,
+          unit: 'm',
+          message: 'Bad 2',
+          involvedPaths: ['setup.rodLengthDeltaMmF'],
+        },
+      ],
+      slices: [],
+    });
+    await bad2.solvePromise;
+    await flushMicrotasks();
+    expect(machine.suspended()).toBe(true);
+    expect(suspendedEvents).toEqual([true]);
+
+    const recover = machine.patchSetup({ rodLengthDeltaMmF: 0 });
+    expect(recover.suspended).toBe(true);
+    expect(machine.suspended()).toBe(true);
+    expect(suspendedEvents).toEqual([true]);
+
+    pointQueue.shift()!.resolve({ feasible: true, violations: [], slices: [] });
+    await recover.solvePromise;
+    await flushMicrotasks();
+    expect(machine.suspended()).toBe(false);
+    expect(suspendedEvents).toEqual([true, false]);
+    expect(machine.isFeasibilityScanning()).toBe(false);
+    expect(machine.getSliceForPath('setup.rodLengthDeltaMmF')).toBeNull();
+    machine.dispose();
+  });
+
+  it('WEB-06: passes (input, stepHz, seed) to SynchronousInputHashEvaluator, computes SHA-256 after solve, and prefers authoritative track hash in compare mode', async () => {
+    const hashCalls: Array<{ stepHz: number | undefined; seed: number | undefined }> = [];
+    let bindingsLoaded = false;
+    const trueSingleHash = 'a1'.repeat(32);
+
+    const webMachine = createPhysicsMachine({
+      stepHz: 1000,
+      seed: 42,
+      computeInputHash: (_inp, sHz, sd) => {
+        hashCalls.push({ stepHz: sHz, seed: sd });
+        return bindingsLoaded ? trueSingleHash : '';
+      },
+      episodeHost: {
+        backendKind: 'wasm',
+        async solve(req) {
+          bindingsLoaded = true;
+          return {
+            episodeEpoch: req.episodeEpoch,
+            cancelled: false,
+            status: 'ready',
+            bundle: {
+              ...makeSyntheticBundle({ episodeEpoch: req.episodeEpoch, sampleCount: 1 }),
+              stepHz: req.stepHz,
+              seed: req.seed,
+            },
+          };
+        },
+        cancel: vi.fn(async (e: number) => ({ episodeEpoch: e, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+    });
+
+    const webCommit = webMachine.commitInput(webMachine.input(), { forceSolve: true });
+    await webCommit.solvePromise;
+
+    expect(webMachine.solvedSnapshot()?.inputHash).toBe(trueSingleHash);
+    expect(hashCalls.some((c) => c.stepHz === 1000 && c.seed === 42)).toBe(true);
+    webMachine.dispose();
+
+    const presetA = BUILTIN_VEHICLE_PRESETS[0]!;
+    const presetB = BUILTIN_VEHICLE_PRESETS[1]!;
+    const authHashA = 'b2'.repeat(32);
+    const authHashB = 'c3'.repeat(32);
+    const tauriCompareMachine = createPhysicsMachine({
+      computeInputHash: null,
+      episodeHost: {
+        backendKind: 'tauri',
+        async solve(req) {
+          const base = makeSyntheticBundle({
+            episodeEpoch: req.episodeEpoch,
+            sampleCount: 1,
+            trackCount: req.tracks.length,
+          });
+          const tracks = req.tracks.map((tr, idx) => ({
+            ...base.tracks[idx]!,
+            id: tr.id,
+            label: tr.label,
+            geometrySnapshot: compileTrackGeometrySnapshot(
+              {
+                vehicle: tr.vehicle,
+                setup: tr.setup,
+                boundary: req.boundary,
+                excitation: req.excitation,
+                ...(req.driver ? { driver: req.driver } : {}),
+              },
+              { includeInputSnapshot: true },
+            ),
+            inputHash: idx === 0 ? authHashA : authHashB,
+          }));
+          return {
+            episodeEpoch: req.episodeEpoch,
+            cancelled: false,
+            status: 'ready',
+            bundle: { ...base, tracks },
+          };
+        },
+        cancel: vi.fn(async (e: number) => ({ episodeEpoch: e, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+    });
+
+    const cmpCommit = tauriCompareMachine.setCompareTracks([
+      { id: presetA.id, label: presetA.name, vehicle: presetA.vehicle, setup: presetA.setup },
+      { id: presetB.id, label: presetB.name, vehicle: presetB.vehicle, setup: presetB.setup },
+    ]);
+    await cmpCommit.solvePromise;
+    expect(tauriCompareMachine.solvedSnapshot()?.inputHash).toBe(authHashA);
+    tauriCompareMachine.dispose();
+  });
+
+  it('WEB-09: preserves lastCustomDriverParams across mode switches and normalizes non-custom params for cache equivalence', async () => {
+    const solveSpy = vi.fn(async (req: EpisodeSolveRequest): Promise<EpisodeSolveHostResult> => ({
+      episodeEpoch: req.episodeEpoch,
+      cancelled: false,
+      status: 'ready',
+      bundle: makeSyntheticBundle({ episodeEpoch: req.episodeEpoch, sampleCount: 1 }),
+    }));
+    const machine = createPhysicsMachine({
+      episodeHost: {
+        backendKind: 'custom',
+        solve: solveSpy,
+        cancel: vi.fn(async (e: number) => ({ episodeEpoch: e, cancelled: true })),
+        decodeReplay: vi.fn(),
+      },
+    });
+
+    await machine.commitInput(machine.input(), { forceSolve: true }).solvePromise;
+    expect(solveSpy).toHaveBeenCalledTimes(1);
+
+    await machine.setDriverMode('f1_benchmark').solvePromise;
+    expect(solveSpy).toHaveBeenCalledTimes(2);
+    expect(machine.driver().params).toEqual(DEFAULT_F1_BENCHMARK_DRIVER_PARAMS);
+
+    await machine.patchDriverParams({
+      actuatorLagS: 0.14,
+      previewTimeS: 0.44,
+      yawDampingRatio: 1.15,
+    }).solvePromise;
+    expect(solveSpy).toHaveBeenCalledTimes(3);
+    expect(machine.driver().mode).toBe('custom');
+    expect(machine.driver().params.actuatorLagS).toBeCloseTo(0.14, 6);
+
+    const backToF1 = machine.setDriverMode('f1_benchmark');
+    expect(backToF1.fromCache).toBe(true);
+    expect(solveSpy).toHaveBeenCalledTimes(3);
+    expect(machine.driver().mode).toBe('f1_benchmark');
+    expect(machine.driver().params).toEqual(DEFAULT_F1_BENCHMARK_DRIVER_PARAMS);
+
+    const backToOpen = machine.setDriverMode('open_loop_hold');
+    expect(backToOpen.fromCache).toBe(true);
+    expect(solveSpy).toHaveBeenCalledTimes(3);
+    expect(machine.driver().params).toEqual(DEFAULT_F1_BENCHMARK_DRIVER_PARAMS);
+
+    const backToCustom = machine.setDriverMode('custom');
+    expect(backToCustom.fromCache).toBe(true);
+    expect(solveSpy).toHaveBeenCalledTimes(3);
+    expect(machine.driver().mode).toBe('custom');
+    expect(machine.driver().params.actuatorLagS).toBeCloseTo(0.14, 6);
+    expect(machine.driver().params.previewTimeS).toBeCloseTo(0.44, 6);
+    expect(machine.driver().params.yawDampingRatio).toBeCloseTo(1.15, 6);
+
+    expect(
+      areDriverSpecsEqual(
+        { mode: 'f1_benchmark', params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS, actuatorLagS: 0.14 } },
+        { mode: 'f1_benchmark', params: DEFAULT_F1_BENCHMARK_DRIVER_PARAMS },
+      ),
+    ).toBe(true);
     machine.dispose();
   });
 });

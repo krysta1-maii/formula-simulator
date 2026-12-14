@@ -10,6 +10,7 @@ import {
   type GraphicsSettingsV1,
   type PhysicsInputV1,
   type SelfTestReport,
+  type StepHz,
   type TransportMode,
 } from '@fs01/protocol';
 import {
@@ -77,6 +78,7 @@ export interface BootMilestoneTrackerDeps {
   readonly transportMode: Accessor<TransportMode | null>;
   readonly isViewportMounted: Accessor<boolean>;
   readonly hasViewportMountStarted: () => boolean;
+  readonly onAppReady?: () => void;
 }
 
 export interface BootMilestoneTracker {
@@ -158,6 +160,7 @@ export function createBootMilestoneTracker(
     setAppReady(true);
     appReadyMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     emitBootMilestone('fs01-app-ready', appReadyMs);
+    deps.onAppReady?.();
   };
 
   return {
@@ -279,8 +282,11 @@ export function createWorkstationBootRunner(
           if (deps.isDisposed()) {
             throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during boot');
           }
-          const hashFn: SynchronousInputHashEvaluator = (u: PhysicsInputV1) =>
-            bindings.compute_input_hash(JSON.stringify(u), 500, 0);
+          const hashFn: SynchronousInputHashEvaluator = (
+            u: PhysicsInputV1,
+            targetStepHz: StepHz = 500,
+            targetSeed = 0,
+          ) => bindings.compute_input_hash(JSON.stringify(u), targetStepHz, targetSeed);
           deps.onSyncInputHashUpdate(hashFn);
           deps.physicsMachine.setFeasibilityEvaluator((req: FeasibilityEvalRequest) => {
             const raw = bindings.evaluate_feasibility_and_slices(JSON.stringify(req));
@@ -301,10 +307,31 @@ export function createWorkstationBootRunner(
             forceSolve: true,
             forceFeasibilityReeval: true,
           });
-          if (
+          bootCommitEpoch = commit.episodeEpoch;
+          if (commit.solvePromise) {
+            await commit.solvePromise;
+          }
+          if (deps.isDisposed()) {
+            throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during boot');
+          }
+          const isStillBootCommit = deps.physicsMachine.episodeEpoch() === bootCommitEpoch;
+          const bootCommitInfeasible =
             !commit.feasible
+            || (
+              isStillBootCommit
+              && (
+                deps.physicsMachine.status() === 'infeasible'
+                || (
+                  deps.physicsMachine.suspended()
+                  && !deps.physicsMachine.feasibilityReport().feasible
+                )
+              )
+            );
+          if (
+            bootCommitInfeasible
             && bootFallbackEligible
             && preBootEpoch === 0
+            && isStillBootCommit
             && !deps.isDisposed()
             && deps.physicsMachine.sourceKind() !== 'imported-file'
           ) {
@@ -314,26 +341,57 @@ export function createWorkstationBootRunner(
               forceSolve: true,
               forceFeasibilityReeval: true,
             });
-            if (!commit.feasible) {
+            bootCommitEpoch = commit.episodeEpoch;
+            if (commit.solvePromise) {
+              await commit.solvePromise;
+            }
+            if (deps.isDisposed()) {
+              throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during boot');
+            }
+            const fallbackStillActive = deps.physicsMachine.episodeEpoch() === bootCommitEpoch;
+            const fallbackInfeasible =
+              !commit.feasible
+              || (
+                fallbackStillActive
+                && (
+                  deps.physicsMachine.status() === 'infeasible'
+                  || (
+                    deps.physicsMachine.suspended()
+                    && !deps.physicsMachine.feasibilityReport().feasible
+                  )
+                )
+              );
+            if (
+              fallbackInfeasible
+              && fallbackStillActive
+              && !deps.isDisposed()
+              && deps.physicsMachine.sourceKind() !== 'imported-file'
+            ) {
               const canonicalBaseline = createDefaultPhysicsInputV1();
               commit = deps.physicsMachine.commitInput(canonicalBaseline, {
                 forceSolve: true,
                 forceFeasibilityReeval: true,
               });
+              bootCommitEpoch = commit.episodeEpoch;
+              if (commit.solvePromise) {
+                await commit.solvePromise;
+              }
+              if (deps.isDisposed()) {
+                throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during boot');
+              }
             }
-            if (commit.feasible) {
+            const finalStillActive = deps.physicsMachine.episodeEpoch() === bootCommitEpoch;
+            const finalFeasible =
+              commit.feasible
+              && finalStillActive
+              && !deps.physicsMachine.suspended()
+              && deps.physicsMachine.feasibilityReport().feasible;
+            if (finalFeasible) {
               persistPhysicsInput(commit.input, deps.storage);
               deps.showToast('检测到不可行缓存参数，已自动回退至可行基准配置', 3600);
             }
           }
-          bootCommitEpoch = commit.episodeEpoch;
           bootFallbackEligible = false;
-          if (commit.solvePromise) {
-            await commit.solvePromise;
-          }
-          if (deps.isDisposed()) {
-            throw new ProtocolException('E_DISPOSED', 'Workstation store disposed during boot');
-          }
         }
         if (deps.physicsMachine.status() === 'error') {
           const lastAborted = deps.getLastAborted();
@@ -498,6 +556,7 @@ export interface WorkstationRuntimeOrchestratorDeps {
     readonly reason: 'cancelled' | 'error' | 'infeasible' | 'preempted' | null;
   };
   readonly onSyncInputHashUpdate: (fn: SynchronousInputHashEvaluator) => void;
+  readonly onAppReady?: () => void;
   readonly showToast: (message: string, durationMs?: number) => void;
 }
 
@@ -523,6 +582,7 @@ export function createWorkstationRuntimeOrchestrator(
     transportMode,
     isViewportMounted: deps.isViewportMounted,
     hasViewportMountStarted: deps.hasViewportMountStarted,
+    ...(deps.onAppReady ? { onAppReady: deps.onAppReady } : {}),
   });
 
   const boot = createWorkstationBootRunner({

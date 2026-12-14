@@ -278,28 +278,54 @@ describe('EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and direct WASM host preemp
       const selfTests = await host.runSelfTests!(base);
       validateSelfTestReport(selfTests);
       expect(selfTests.allPass).toBe(true);
+      expect('exportReplay' in host).toBe(false);
 
-      const exportedHost = await host.exportReplay!({
+      const exportedRaw = await exportEpisodeReplayWasm({
         input: base,
         stepHz: 500,
         seed: 0,
         format: 'fs01replay',
         compression: 'none',
-      });
-      validateReplayExportResult(exportedHost);
+      }, bindings);
+      validateReplayExportResult(exportedRaw);
       const decodedHost = await host.decodeReplay({
         episodeEpoch: 22,
-        data: exportedHost.data.slice(0),
+        data: exportedRaw.data.slice(0),
         fileName: 'direct.fs01replay',
       });
       expect(decodedHost.bundle.tracks[0]!.label).toBe('direct.fs01replay');
-      expect(decodeEpisodeBundle(exportedHost.data.slice(
-        new DataView(exportedHost.data).getUint32(12, true),
-      )).tracks[0]!.sampleCount).toBe(exportedHost.sampleCount);
+      expect(decodeEpisodeBundle(exportedRaw.data.slice(
+        new DataView(exportedRaw.data).getUint32(12, true),
+      )).tracks[0]!.sampleCount).toBe(exportedRaw.sampleCount);
     } finally {
       await host.dispose?.();
     }
   }, 30_000);
+
+  it('WEB-06: passes (input, stepHz, seed) through computeInputHashSync and reuses cached production WASM bindings before first solve', async () => {
+    const bindings = await bindingsPromise;
+    const base = makePhysicsInput();
+
+    const defaultHost = createWorkstationEpisodeSolverHost({ preferBackend: 'wasm' });
+    try {
+      const hashFn = defaultHost.computeInputHashSync as (
+        input: ReturnType<typeof makePhysicsInput>,
+        stepHz?: 500 | 1000 | 2000,
+        seed?: number,
+      ) => string;
+      const hash500 = hashFn(base, 500, 0);
+      const hash1000 = hashFn(base, 1000, 0);
+      const hashSeed7 = hashFn(base, 500, 7);
+
+      expect(hash500).toBe(bindings.compute_input_hash(JSON.stringify(base), 500, 0));
+      expect(hash1000).toBe(bindings.compute_input_hash(JSON.stringify(base), 1000, 0));
+      expect(hashSeed7).toBe(bindings.compute_input_hash(JSON.stringify(base), 500, 7));
+      expect(hash500).not.toBe(hash1000);
+      expect(hash500).not.toBe(hashSeed7);
+    } finally {
+      await defaultHost.dispose?.();
+    }
+  });
 
   it('scales computeAdaptiveWasmChunkSamples by trackCount and stepHz, enforces [4, 64] bounds, and adapts dynamically to lastStepDurationMs', () => {
     expect(computeAdaptiveWasmChunkSamples(64, 1, 500)).toBe(64);

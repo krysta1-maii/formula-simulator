@@ -1,5 +1,6 @@
 import { readFileSync } from 'node:fs';
-import { describe, expect, it } from 'vitest';
+import { createEffect, createRoot } from 'solid-js';
+import { describe, expect, it, vi } from 'vitest';
 import {
   DEFAULT_BOUNDARY_CONDITION_V1,
   TELEMETRY_SAMPLE_V6_OFFSETS,
@@ -8,6 +9,9 @@ import {
   type ExcitationFunctionsV1,
   type PhysicsInputV1,
 } from '@fs01/protocol';
+import { createWorkstationEpisodeSolverHost } from '../src/app/composition/platform-ports';
+import { createWorkstationStore } from '../src/app/composition/workstation';
+import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
 import {
   hydrateExcitationPreviewEstimate,
   type ExcitationPreviewEstimate,
@@ -232,5 +236,70 @@ describe('premapper-preview: single-source Rust evaluate_excitation_preview pari
     const solvedSpeedAtActiveEndKph =
       track.telemetryF64[activeSampleIdx * bundle.telemetryStride + TELEMETRY_SAMPLE_V6_OFFSETS.speed_kph]!;
     expect(Math.abs(preview.endSpeedKph - solvedSpeedAtActiveEndKph)).toBeLessThan(3.0);
+  });
+
+  it('WEB-08: lazily warms Tauri episodeSolver preview on excitation entry and updates reactively with parity against direct WASM', async () => {
+    const bindings = await bindingsPromise;
+    let resolveLoad!: (b: typeof bindings) => void;
+    const loadSpy = vi.fn(
+      () =>
+        new Promise<typeof bindings>((resolve) => {
+          resolveLoad = resolve;
+        }),
+    );
+    const baseHost = createWorkstationEpisodeSolverHost({
+      preferBackend: 'tauri',
+      loadBindings: loadSpy,
+    });
+    const tauriStyleHost: EpisodeSolverHost = {
+      ...baseHost,
+      solve: () => new Promise(() => {}),
+      cancel: async (episodeEpoch) => ({ episodeEpoch, cancelled: true }),
+    };
+    const store = createWorkstationStore({
+      storage: null,
+      episodeSolver: tauriStyleHost,
+      evaluateFeasibility: () => ({ feasible: true, violations: [], slices: [] }),
+      autoStart: false,
+    });
+    const disposers: Array<() => void> = [];
+    try {
+      const exc = createEmptyExcitationFunctions('distance_x', 200);
+      const bump = makeBumpCurve(20, 30, 10);
+      exc.road = { dispatchMode: 'all', corners: [bump, bump, bump, bump] };
+      store.physics.patchBoundary({ speedKph: 180, speedHold: true });
+      store.physics.patchExcitation(exc);
+
+      expect(loadSpy).toHaveBeenCalledTimes(0);
+
+      const observedDurations: Array<number | null> = [];
+      createRoot((dispose) => {
+        disposers.push(dispose);
+        createEffect(() => {
+          observedDurations.push(store.excitationTabs.preview()?.activeDurationS ?? null);
+        });
+      });
+
+      expect(observedDurations).toEqual([null]);
+      expect(loadSpy).toHaveBeenCalledTimes(1);
+
+      resolveLoad(bindings);
+      await vi.waitFor(() => {
+        expect(observedDurations.length).toBeGreaterThanOrEqual(2);
+        expect(observedDurations[observedDurations.length - 1]).not.toBeNull();
+      });
+
+      const direct = evaluateExcitationPreviewSyncWasm(store.physics.input(), bindings);
+      expect(store.excitationTabs.preview()?.activeDurationS).toBeCloseTo(
+        direct.activeDurationS,
+        9,
+      );
+    } finally {
+      for (const dispose of disposers) {
+        dispose();
+      }
+      await store.dispose();
+      await baseHost.dispose?.();
+    }
   });
 });

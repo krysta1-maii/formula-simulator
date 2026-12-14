@@ -365,6 +365,32 @@ describe('v0.11.0 Dual-Parameter Setup Carpet Sweep Catalog & Controller', () =>
     ctrl.setMetric('trimLatGAbs');
     expect(ctrl.getCellInfo(0, 0)?.value).toBe(1.4);
 
+    const departedHover = ctrl.getCellInfo(0, 0);
+    expect(departedHover).not.toBeNull();
+    ctrl.setHoverCell(departedHover);
+    expect(ctrl.hoverCell()?.value).toBe(1.4);
+
+    ctrl.setMetric('peakSteerCorrectionDeg');
+    expect(ctrl.hoverCell()?.ix).toBe(0);
+    expect(ctrl.hoverCell()?.iy).toBe(0);
+    expect(ctrl.hoverCell()?.value).toBe(12.5);
+
+    ctrl.setMetric('peakLateralDriftM');
+    expect(ctrl.hoverCell()?.value).toBe(1.85);
+
+    ctrl.setMetric('settlingTimeS');
+    expect(Number.isNaN(ctrl.hoverCell()?.value ?? 0)).toBe(true);
+
+    const settledHover = ctrl.getCellInfo(0, 6);
+    expect(settledHover).not.toBeNull();
+    ctrl.setHoverCell(settledHover);
+    expect(ctrl.hoverCell()?.value).toBeCloseTo(0.45, 9);
+
+    ctrl.setMetric('trimLatGAbs');
+    expect(ctrl.hoverCell()?.ix).toBe(0);
+    expect(ctrl.hoverCell()?.iy).toBe(6);
+    expect(ctrl.hoverCell()?.value).toBe(1.4);
+
     await ctrl.dispose();
   });
 });

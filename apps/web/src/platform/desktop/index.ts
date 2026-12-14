@@ -57,7 +57,6 @@ export {
 export {
   cancelEpisodeBundleTauri,
   decodeEpisodeReplayTauri,
-  exportEpisodeReplayTauri,
   runSelfTestsTauri,
   solveEpisodeBundleTauri,
 } from './episode-host';

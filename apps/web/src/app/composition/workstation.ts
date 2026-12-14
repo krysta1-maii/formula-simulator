@@ -43,7 +43,12 @@ import {
   evaluateExcitationPreviewSyncWasm,
   evaluatePlantFeasibilitySyncWasm,
 } from '../../runtime/episode-client';
-import { getProductionBindings, type WasmBindings } from '../../runtime/wasm/adapter';
+import {
+  getCachedProductionBindings,
+  getProductionBindings,
+  onProductionBindingsReady,
+  type WasmBindings,
+} from '../../runtime/wasm/adapter';
 import { createComparePresetCoordinator } from './compare-preset-coordinator';
 import { createExcitationTabsController } from './curve-orchestration';
 import { adaptCarpetPlotRenderer, createOscilloscopeBridge } from './oscilloscope-bridge';
@@ -152,12 +157,69 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     nativeParquetExport: options.capabilities?.nativeParquetExport ?? isNativeHost,
   };
   const ownsEpisodeSolver = options.episodeSolver === undefined;
+  const explicitSyncEvaluator =
+    options.evaluateFeasibility ?? options.episodeSolver?.evaluateFeasibilitySync ?? null;
+  let disposed = false;
+  let disposePromise: Promise<void> | null = null;
+  let cancelWorkspaceTransition: (() => void) | null = null;
+  let workspaceTransitionGen = 0;
+  let lastFeasibleInput: PhysicsInputV1 = createDefaultPhysicsInputV1();
+  let lastAbortedEpoch = -1;
+  let lastAbortedReason: 'cancelled' | 'error' | 'infeasible' | 'preempted' | null = null;
+  let detachDebugGlobals = (): void => {};
+  let physicsMachineRef: ReturnType<typeof createPhysicsMachine> | null = null;
+  let previewBindingsSetter: ((bindings: WasmBindings) => void) | null = null;
+  let solverPreviewRevisionBumper: (() => void) | null = null;
+
+  const notifyBindingsAvailable = (bindings: WasmBindings): void => {
+    if (disposed) return;
+    previewBindingsSetter?.(bindings);
+    solverPreviewRevisionBumper?.();
+    if (explicitSyncEvaluator === null) {
+      physicsMachineRef?.setPlantPointSyncEvaluator((candidate) =>
+        evaluatePlantFeasibilitySyncWasm(
+          { input: candidate, parameterRanges: [] },
+          bindings,
+        ),
+      );
+    }
+  };
+
+  let sharedCustomBindingsPromise: Promise<WasmBindings> | null = options.episodeBindings
+    ? Promise.resolve(options.episodeBindings)
+    : null;
+  const loadSharedEpisodeBindings = options.loadEpisodeBindings
+    ? (): Promise<WasmBindings> => {
+        if (!sharedCustomBindingsPromise) {
+          sharedCustomBindingsPromise = options.loadEpisodeBindings!()
+            .then((bindings) => {
+              notifyBindingsAvailable(bindings);
+              return bindings;
+            })
+            .catch((error) => {
+              sharedCustomBindingsPromise = null;
+              throw error;
+            });
+        }
+        return sharedCustomBindingsPromise;
+      }
+    : undefined;
+
   const episodeHost: EpisodeSolverHost =
     options.episodeSolver
     ?? createWorkstationEpisodeSolverHost({
       ...(options.episodeBindings ? { bindings: options.episodeBindings } : {}),
-      ...(options.loadEpisodeBindings ? { loadBindings: options.loadEpisodeBindings } : {}),
+      ...(loadSharedEpisodeBindings ? { loadBindings: loadSharedEpisodeBindings } : {}),
     });
+  const usesProductionWasmSingleton =
+    ownsEpisodeSolver
+    && !options.episodeBindings
+    && !options.loadEpisodeBindings
+    && episodeHost.backendKind !== 'custom';
+  const subscribesProductionBindingsReady =
+    !options.episodeBindings
+    && !options.loadEpisodeBindings
+    && episodeHost.backendKind !== 'custom';
 
   const [workspaceMode, setWorkspaceModeSignal] = createSignal<WorkstationWorkspaceMode>(
     persisted.state.uiLayout.workspaceMode,
@@ -169,16 +231,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [capabilities] = createSignal<WorkstationCapabilities>(capabilitiesValue);
   const toast = createToastChannel();
 
-  let disposed = false;
-  let disposePromise: Promise<void> | null = null;
-  let cancelWorkspaceTransition: (() => void) | null = null;
-  let workspaceTransitionGen = 0;
-  let lastFeasibleInput: PhysicsInputV1 = createDefaultPhysicsInputV1();
   let syncInputHashFn: SynchronousInputHashEvaluator | null =
     options.computeInputHash ?? episodeHost.computeInputHashSync ?? null;
-  let lastAbortedEpoch = -1;
-  let lastAbortedReason: 'cancelled' | 'error' | 'infeasible' | 'preempted' | null = null;
-  let detachDebugGlobals = (): void => {};
 
   const clearWorkspaceTransition = (): void => {
     workspaceTransitionGen += 1;
@@ -222,8 +276,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     storage,
   });
 
-  const explicitSyncEvaluator =
-    options.evaluateFeasibility ?? options.episodeSolver?.evaluateFeasibilitySync ?? null;
   const shouldUseAsyncFeasibility =
     explicitSyncEvaluator === null
     && !(options.loadEpisodeBindings !== undefined && options.episodeSolver?.backendKind === 'custom')
@@ -238,16 +290,18 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
           ? options.asyncFeasibility
           : createAsyncFeasibilityPort({
               ...(options.episodeBindings ? { bindings: options.episodeBindings } : {}),
-              ...(options.loadEpisodeBindings ? { loadBindings: options.loadEpisodeBindings } : {}),
+              ...(loadSharedEpisodeBindings ? { loadBindings: loadSharedEpisodeBindings } : {}),
             })
       )
     : null;
+  const initialSyncPlantBindings =
+    options.episodeBindings ?? (usesProductionWasmSingleton ? getCachedProductionBindings() : null);
   const evaluatePlantPointSync =
-    explicitSyncEvaluator === null && options.episodeBindings
+    explicitSyncEvaluator === null && initialSyncPlantBindings
       ? (candidate: PhysicsInputV1) =>
           evaluatePlantFeasibilitySyncWasm(
             { input: candidate, parameterRanges: [] },
-            options.episodeBindings!,
+            initialSyncPlantBindings,
           )
       : null;
 
@@ -298,9 +352,105 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     },
     onProgress: (chunk) => oscilloscopeBridge.handleEpisodeProgress(chunk),
   });
-  if (physicsMachine.feasibilityReport().feasible && !physicsMachine.suspended()) {
+  physicsMachineRef = physicsMachine;
+  if (
+    explicitSyncEvaluator !== null
+    && physicsMachine.feasibilityReport().feasible
+    && !physicsMachine.suspended()
+  ) {
     lastFeasibleInput = clonePhysicsInput(physicsMachine.input());
   }
+
+  const [previewBindings, setPreviewBindings] = createSignal<WasmBindings | null>(
+    options.episodeBindings
+      ?? (usesProductionWasmSingleton ? getCachedProductionBindings() : null),
+  );
+  const [solverPreviewRevision, setSolverPreviewRevision] = createSignal(0);
+  previewBindingsSetter = setPreviewBindings;
+  solverPreviewRevisionBumper = () => setSolverPreviewRevision((n) => n + 1);
+  let previewBindingsLoading = false;
+  let solverPreviewWarming = false;
+  let solverPreviewWarmed = false;
+  const customPreviewEvaluator: ExcitationPreviewEvaluator | null =
+    options.evaluateExcitationPreview ?? null;
+  const solverSyncPreviewEvaluator =
+    customPreviewEvaluator === null
+      ? (options.episodeSolver?.evaluateExcitationPreviewSync ?? null)
+      : null;
+  const solverAsyncPreviewEvaluator =
+    customPreviewEvaluator === null
+      ? (options.episodeSolver?.evaluateExcitationPreview ?? null)
+      : null;
+  const shouldLoadPreviewBindings =
+    customPreviewEvaluator === null
+    && (
+      options.episodeBindings !== undefined
+      || options.loadEpisodeBindings !== undefined
+      || episodeHost.backendKind !== 'custom'
+    );
+  const ensureSolverPreviewWarmup = (sampleInput?: PhysicsInputV1): void => {
+    if (
+      disposed
+      || !solverAsyncPreviewEvaluator
+      || solverPreviewWarming
+      || solverPreviewWarmed
+    ) {
+      return;
+    }
+    solverPreviewWarming = true;
+    const targetInput = sampleInput ?? physicsMachine.input();
+    void solverAsyncPreviewEvaluator(targetInput)
+      .then(() => {
+        solverPreviewWarming = false;
+        solverPreviewWarmed = true;
+        if (!disposed) {
+          setSolverPreviewRevision((n) => n + 1);
+        }
+      })
+      .catch(() => {
+        solverPreviewWarming = false;
+      });
+  };
+  const ensurePreviewBindings = (): void => {
+    if (disposed) return;
+    if (solverSyncPreviewEvaluator && solverAsyncPreviewEvaluator) {
+      ensureSolverPreviewWarmup();
+      return;
+    }
+    if (!shouldLoadPreviewBindings || previewBindings() || previewBindingsLoading) {
+      return;
+    }
+    previewBindingsLoading = true;
+    const loader = loadSharedEpisodeBindings
+      ? loadSharedEpisodeBindings()
+      : getProductionBindings();
+    void loader
+      .then((bindings) => {
+        previewBindingsLoading = false;
+        if (!disposed) {
+          setPreviewBindings(bindings);
+        }
+      })
+      .catch(() => {
+        previewBindingsLoading = false;
+      });
+  };
+  const unsubscribeBindingsReady =
+    subscribesProductionBindingsReady && !previewBindings()
+      ? onProductionBindingsReady((bindings) => {
+          if (usesProductionWasmSingleton) {
+            notifyBindingsAvailable(bindings);
+          } else if (!disposed) {
+            setSolverPreviewRevision((n) => n + 1);
+          }
+        })
+      : null;
+  const applyLeftBenchMode = (mode: BenchLeftMode): void => {
+    setLeftBenchModeSignal(mode);
+    if (mode === 'excitation') {
+      ensurePreviewBindings();
+    }
+  };
 
   const comparePresetCoordinator = createComparePresetCoordinator({
     storage,
@@ -313,7 +463,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     canManageCompare: () => sourceModeMachine.permissions().canManageCompare,
     hasPinnedBaseline: () => oscilloscopeBridge.replayIo.baselineA() !== null,
     disableDeltaModeIfEnabled: () => oscilloscopeBridge.disableDeltaModeIfEnabled(),
-    setLeftBenchMode: (mode) => setLeftBenchModeSignal(mode),
+    setLeftBenchMode: applyLeftBenchMode,
     persistUiState,
   });
 
@@ -380,7 +530,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     physicsMachine,
     hasEvaluateFeasibility: Boolean(explicitSyncEvaluator || asyncFeasibilityPort),
     ...(options.episodeBindings ? { episodeBindings: options.episodeBindings } : {}),
-    ...(options.loadEpisodeBindings ? { loadEpisodeBindings: options.loadEpisodeBindings } : {}),
+    ...(loadSharedEpisodeBindings ? { loadEpisodeBindings: loadSharedEpisodeBindings } : {}),
     initialBootFallbackEligible: bootFallbackEligible,
     activeBackend: viewportLifecycle.controller.activeBackend,
     graphicsTelemetry: viewportLifecycle.controller.graphicsTelemetry,
@@ -393,43 +543,18 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     onSyncInputHashUpdate: (fn) => {
       syncInputHashFn = fn;
     },
+    onAppReady: () => {
+      if (disposed) return;
+      if (leftBenchMode() === 'excitation') {
+        queueMicrotask(() => {
+          if (!disposed && leftBenchMode() === 'excitation') {
+            ensurePreviewBindings();
+          }
+        });
+      }
+    },
     showToast: toast.show,
   });
-
-  const [previewBindings, setPreviewBindings] = createSignal<WasmBindings | null>(
-    options.episodeBindings ?? null,
-  );
-  let previewBindingsLoading = false;
-  const explicitPreviewEvaluator: ExcitationPreviewEvaluator | null =
-    options.evaluateExcitationPreview
-    ?? options.episodeSolver?.evaluateExcitationPreviewSync
-    ?? null;
-  const shouldLoadPreviewBindings =
-    explicitPreviewEvaluator === null
-    && (
-      options.episodeBindings !== undefined
-      || options.loadEpisodeBindings !== undefined
-      || episodeHost.backendKind !== 'custom'
-    );
-  const ensurePreviewBindings = (): void => {
-    if (disposed || !shouldLoadPreviewBindings || previewBindings() || previewBindingsLoading) {
-      return;
-    }
-    previewBindingsLoading = true;
-    const loader = options.loadEpisodeBindings
-      ? options.loadEpisodeBindings()
-      : getProductionBindings();
-    void loader
-      .then((bindings) => {
-        previewBindingsLoading = false;
-        if (!disposed) {
-          setPreviewBindings(bindings);
-        }
-      })
-      .catch(() => {
-        previewBindingsLoading = false;
-      });
-  };
 
   const excitationTabsController = createExcitationTabsController({
     physicsMachine,
@@ -437,10 +562,38 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     initialActiveTab: persisted.state.uiLayout.activeExcitationTab,
     presetPort: comparePresetCoordinator.excitationPresetPort,
     evaluatePreview: (previewInput) => {
-      if (explicitPreviewEvaluator) {
-        return explicitPreviewEvaluator(previewInput);
+      if (customPreviewEvaluator) {
+        try {
+          return customPreviewEvaluator(previewInput);
+        } catch {
+          return null;
+        }
       }
+      solverPreviewRevision();
       const bindings = previewBindings();
+      if (solverSyncPreviewEvaluator) {
+        try {
+          const result = solverSyncPreviewEvaluator(previewInput);
+          if (result !== null) {
+            return result;
+          }
+        } catch {
+          return null;
+        }
+        if (bindings) {
+          try {
+            return evaluateExcitationPreviewSyncWasm(previewInput, bindings);
+          } catch {
+            return null;
+          }
+        }
+        if (solverAsyncPreviewEvaluator) {
+          ensureSolverPreviewWarmup(previewInput);
+        } else {
+          ensurePreviewBindings();
+        }
+        return null;
+      }
       if (bindings) {
         try {
           return evaluateExcitationPreviewSyncWasm(previewInput, bindings);
@@ -451,7 +604,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       ensurePreviewBindings();
       return null;
     },
-    setLeftBenchMode: (mode) => setLeftBenchModeSignal(mode),
+    setLeftBenchMode: applyLeftBenchMode,
     persistUiState,
   });
 
@@ -461,44 +614,10 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       getPhysicsInput: () => physicsMachine.input(),
       isReadonly: () => !sourceModeMachine.permissions().canEditSetup,
       applySetupPatch: async (patch) => {
-        if (disposed || !physicsMachine.canApplySetupPatch(patch)) {
+        if (disposed) {
           return false;
         }
-        const previousInput = clonePhysicsInput(physicsMachine.input());
-        const res = physicsMachine.patchSetup(patch);
-        if (!res.accepted) {
-          return false;
-        }
-        const patchedInputRef = res.input;
-        const restoreOriginalIfUnchanged = async (): Promise<void> => {
-          if (
-            disposed
-            || physicsMachine.sourceKind() !== 'live-experiment'
-            || physicsMachine.input() !== patchedInputRef
-          ) {
-            return;
-          }
-          const restored = physicsMachine.commitInput(previousInput);
-          if (restored.solvePromise) {
-            await restored.solvePromise;
-          }
-        };
-        if (!res.feasible) {
-          await restoreOriginalIfUnchanged();
-          return false;
-        }
-        const solved = res.solvePromise ? await res.solvePromise : undefined;
-        if (physicsMachine.status() === 'error' || physicsMachine.suspended()) {
-          await restoreOriginalIfUnchanged();
-          return false;
-        }
-        if (disposed || physicsMachine.input() !== patchedInputRef) {
-          return false;
-        }
-        if (res.solvePromise && !solved) {
-          return false;
-        }
-        return true;
+        return physicsMachine.tryApplySetupPatch(patch);
       },
       showToast: toast.show,
     },
@@ -615,14 +734,11 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       viewportLifecycle.handleWorkspaceModeChange(mode);
     },
     setLeftBenchMode(mode: BenchLeftMode): void {
-      setLeftBenchModeSignal(mode);
+      applyLeftBenchMode(mode);
       persistUiState();
     },
     markShellMounted: runtime.bootTracker.markShellMounted,
-    boot: () => {
-      ensurePreviewBindings();
-      return runtime.boot();
-    },
+    boot: () => runtime.boot(),
     runSelfTests: runtime.selfTests.run,
     setSelfTestOpen: runtime.selfTests.setOpen,
     exportPoster: (opts) => viewportLifecycle.exportPoster(opts),
@@ -631,6 +747,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     dispose(): Promise<void> {
       if (disposePromise) return disposePromise;
       disposed = true;
+      unsubscribeBindingsReady?.();
       clearWorkspaceTransition();
       disposePromise = (async (): Promise<void> => {
         disposeSourceModeRoot?.();

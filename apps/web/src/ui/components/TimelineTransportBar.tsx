@@ -325,8 +325,15 @@ export function TimelineTransportBar() {
     return tracks.find((t) => t.id === focusId) ?? tracks[0] ?? null;
   });
 
+  const isCompareActive = () =>
+    !isImported()
+    && (osc.comparePresetIds().length >= 2
+      || (physics.compareTrackCount
+        ? physics.compareTrackCount() >= 2
+        : physics.tracks().length >= 2));
+
   const compareTrackOptions = createMemo<readonly CompareTrackOption[]>(() => {
-    if (isImported()) return [];
+    if (!isCompareActive()) return [];
     const bundleTracks = physics.tracks();
     if (bundleTracks.length >= 2) {
       return bundleTracks.map((t, idx) => ({

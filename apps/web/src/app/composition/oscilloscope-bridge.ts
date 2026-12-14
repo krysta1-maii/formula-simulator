@@ -400,7 +400,6 @@ export function createOscilloscopeBridge(deps: OscilloscopeBridgeDeps): Oscillos
 
   const replayIo: WorkstationReplayController = createReplayIoController({
     getSolverHost: () => episodeHost,
-    getPhysicsInput: () => physicsMachine.input(),
     getSolvedSnapshot: () => physicsMachine.solvedSnapshot(),
     getActiveBundle: () => physicsMachine.bundle(),
     getFocusTrackId: () => playbackMachine.focusTrackId(),

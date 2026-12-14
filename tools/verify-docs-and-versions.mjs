@@ -1344,7 +1344,6 @@ export function runDocsAndVersionVerification() {
     ['apps/web/src/ui/components/TopInstrumentBar.tsx', 'v{APP_VERSION}'],
     ['apps/web/src/ui/components/SelfTestModal.tsx', 'FS-01 v{APP_VERSION}'],
     ['apps/web/src/domain/replay/controller.ts', 'appVersion: APP_VERSION'],
-    ['apps/web/src/platform/desktop/episode-host.ts', 'validated.appVersion ?? FS01_APP_VERSION'],
     ['apps/web/src/runtime/episode-client.ts', 'validated.appVersion ?? FS01_APP_VERSION'],
     ['crates/fs01-physics/src/episode/replay_v6.rs', 'None | Some(JVal::Null) => String::from(env!("CARGO_PKG_VERSION")),'],
   ];

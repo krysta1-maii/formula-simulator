@@ -24,7 +24,6 @@ import {
   type FeasibilityReportV1,
   type PhysicsInputV1,
   type PiecewiseCurveV1,
-  type ReplayExportResult,
   type ReplayHeaderV2,
   type SolvedEpisodeSnapshot,
   type StaticFeatures,
@@ -786,16 +785,6 @@ describe('Stage 2A ReplayIoController, PlaybackMachine, CurveSegment, and Condit
       });
     };
     const toasts: string[] = [];
-    const exportReplaySpy = vi.fn(async (): Promise<ReplayExportResult> => ({
-      format: 'fs01replay',
-      compression: 'none',
-      mimeType: 'application/octet-stream',
-      suggestedFileName: 'fallback.fs01replay',
-      byteLength: 8,
-      sampleCount: 1,
-      inputHash: '1'.repeat(64),
-      data: new ArrayBuffer(8),
-    }));
 
     let nativeSaveResult = { saved: false, path: null as string | null, byteLength: 0 };
     const fileSink: FileSink = {
@@ -813,9 +802,7 @@ describe('Stage 2A ReplayIoController, PlaybackMachine, CurveSegment, and Condit
           status: 'ready' as const,
           bundle,
         })),
-        exportReplay: exportReplaySpy,
       }),
-      getPhysicsInput: () => input,
       getSolvedSnapshot: () => activeSnapshot,
       getActiveBundle: () => activeSnapshot?.bundle ?? null,
       getFocusTrackId: () => activeSnapshot?.bundle.tracks[0]?.id ?? null,
@@ -874,7 +861,6 @@ describe('Stage 2A ReplayIoController, PlaybackMachine, CurveSegment, and Condit
     await expect(ctrl.exportReplayFile('fs01replay', 'gzip', false)).rejects.toMatchObject({
       code: 'E_REPLAY_INCOMPATIBLE',
     });
-    expect(exportReplaySpy).not.toHaveBeenCalled();
 
     ctrl.dispose();
   });
@@ -964,6 +950,8 @@ describe('Stage 2A ReplayIoController, PlaybackMachine, CurveSegment, and Condit
     expect(resolveTargetLatGInputPatch(1.5, { speedKph: 0 })).toEqual({
       targetLatG: 1.5,
       speedKph: CORNER_DEFAULT_SPEED_KPH,
+      slopeDeg: 0,
+      bankDeg: 0,
     });
     expect(resolveSpeedInputPatch(0.05, { targetLatG: 1.2, speedHold: true })).toEqual({
       speedKph: 0,
@@ -1741,9 +1729,13 @@ describe('PR-2 A1 PhysicsMachine canApplySetupPatch pre-check and workstation sa
 
     const errorApplyPromise = store.sweep.applyCell(0, 0);
     await vi.waitFor(() => expect(pending).toHaveLength(1));
-    expect(store.physics.setup().aeroLevel).toBe(20);
-    expect(store.physics.setup().brakeBias).toBe(52);
-    expect(store.physics.status()).toBe('solving');
+    expect(store.sweep.applyingCell()).toBe(true);
+    expect(pending[0]!.req.tracks[0]!.setup.aeroLevel).toBe(20);
+    expect(pending[0]!.req.tracks[0]!.setup.brakeBias).toBe(52);
+    expect(store.physics.setup().aeroLevel).toBe(originalAero);
+    expect(store.physics.setup().brakeBias).toBe(originalBias);
+    expect(store.physics.status()).toBe('ready');
+    expect(store.physics.suspended()).toBe(false);
 
     pending.shift()!.reject(new Error('solver crashed mid-flight'));
     const errorApplyResult = await errorApplyPromise;

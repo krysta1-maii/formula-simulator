@@ -937,10 +937,10 @@ export function cloneDriverSpec(
   if (!driver) {
     return createDefaultDriverSpecV1();
   }
-  return {
+  return normalizeDriverSpec({
     mode: driver.mode,
     params: cloneDriverParams(driver.params),
-  };
+  });
 }
 
 export function clampDriverParams(

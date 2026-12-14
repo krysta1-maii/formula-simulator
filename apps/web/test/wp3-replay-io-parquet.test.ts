@@ -25,7 +25,6 @@ import {
   type EpisodeSolveRequest,
   type EpisodeStatus,
   type PhysicsInputV1,
-  type ReplayExportResult,
   type ReplayHeaderV2,
   type SolvedEpisodeSnapshot,
   type StaticFeatures,
@@ -141,7 +140,6 @@ describe('WP-3 domain contract: FS01RPL6 replay I/O guards & Parquet export guar
           };
         }),
       }),
-      getPhysicsInput: () => createDefaultPhysicsInputV1(),
       getActiveBundle: () => null,
       getFocusTrackId: () => null,
       onImportedBundle: vi.fn(),
@@ -340,16 +338,7 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     };
     vi.stubGlobal('document', { createElement: () => mockCanvas });
 
-    const exportReplaySpy = vi.fn(async (req): Promise<ReplayExportResult> => ({
-      format: req.format,
-      compression: req.compression,
-      mimeType: 'application/octet-stream',
-      suggestedFileName: 'exported.fs01replay',
-      byteLength: 12,
-      sampleCount: 10,
-      inputHash: 'c'.repeat(64),
-      data: new Uint8Array([...FS01_REPLAY_MAGIC_BYTES, 9, 9, 9, 9]).buffer,
-    }));
+    let solveCalls = 0;
 
     const importedInput = createDefaultPhysicsInputV1();
     importedInput.setup.aeroLevel = 33;
@@ -376,65 +365,67 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
       }),
       episodeSolver: {
         backendKind: 'custom',
-        solve: async (req: EpisodeSolveRequest) => ({
-          episodeEpoch: req.episodeEpoch,
-          cancelled: false,
-          status: 'ready',
-          bundle: {
-            version: 3,
+        solve: async (req: EpisodeSolveRequest) => {
+          solveCalls += 1;
+          return {
             episodeEpoch: req.episodeEpoch,
-            mode: 'dynamic',
-            sourceKind: 'live-experiment',
-            stepHz: 500,
-            sampleHz: 100,
-            frameStride: 174,
-            telemetryStride: 87,
-            buffer: new ArrayBuffer(64),
-            byteOffset: 0,
-            byteLength: 64,
-            tracks: req.tracks.map((tr, idx) => {
-              const count = 20;
-              const framesF64 = new Float64Array(count * FRAME_PAIR_WORD_COUNT);
-              const telemetryF64 = new Float64Array(count * TELEMETRY_SAMPLE_V6_WORD_COUNT);
-              for (let i = 0; i < count; i += 1) {
-                framesF64[i * FRAME_PAIR_WORD_COUNT + CORE_FRAME_OFFSETS.body_quat] = 1;
-                telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.t] = i * 0.01;
-                telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.loads] =
-                  (idx + 1) * 1000 + i;
-              }
-              const trackInput: PhysicsInputV1 = {
-                vehicle: tr.vehicle,
-                setup: tr.setup,
-                boundary: req.boundary,
-                excitation: req.excitation,
-              };
-              return {
-                id: tr.id,
-                label: tr.label,
-                sampleCount: count,
-                terminationKind: 'settled',
-                settlingTimeS: 0.1,
-                activeExcitationDurationS: 0.1,
-                totalDurationS: 0.19,
-                truncatedDistanceM: null,
-                divergedAtSample: null,
-                failureReason: null,
-                geometrySnapshot: compileTrackGeometrySnapshot(trackInput, { includeInputSnapshot: true }),
-                staticFeatures: makeStaticFeaturesFixture(3.1 + idx * 0.9, idx === 0 ? 45.5 : 49.2),
-                summary: null,
-                framesF64,
-                telemetryF64,
-              };
-            }),
-          },
-        }),
+            cancelled: false,
+            status: 'ready',
+            bundle: {
+              version: 3,
+              episodeEpoch: req.episodeEpoch,
+              mode: 'dynamic',
+              sourceKind: 'live-experiment',
+              stepHz: 500,
+              sampleHz: 100,
+              frameStride: 174,
+              telemetryStride: 87,
+              buffer: new ArrayBuffer(64),
+              byteOffset: 0,
+              byteLength: 64,
+              tracks: req.tracks.map((tr, idx) => {
+                const count = 20;
+                const framesF64 = new Float64Array(count * FRAME_PAIR_WORD_COUNT);
+                const telemetryF64 = new Float64Array(count * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+                for (let i = 0; i < count; i += 1) {
+                  framesF64[i * FRAME_PAIR_WORD_COUNT + CORE_FRAME_OFFSETS.body_quat] = 1;
+                  telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.t] = i * 0.01;
+                  telemetryF64[i * TELEMETRY_SAMPLE_V6_WORD_COUNT + TELEMETRY_SAMPLE_V6_OFFSETS.loads] =
+                    (idx + 1) * 1000 + i;
+                }
+                const trackInput: PhysicsInputV1 = {
+                  vehicle: tr.vehicle,
+                  setup: tr.setup,
+                  boundary: req.boundary,
+                  excitation: req.excitation,
+                };
+                return {
+                  id: tr.id,
+                  label: tr.label,
+                  sampleCount: count,
+                  terminationKind: 'settled',
+                  settlingTimeS: 0.1,
+                  activeExcitationDurationS: 0.1,
+                  totalDurationS: 0.19,
+                  truncatedDistanceM: null,
+                  divergedAtSample: null,
+                  failureReason: null,
+                  geometrySnapshot: compileTrackGeometrySnapshot(trackInput, { includeInputSnapshot: true }),
+                  staticFeatures: makeStaticFeaturesFixture(3.1 + idx * 0.9, idx === 0 ? 45.5 : 49.2),
+                  summary: null,
+                  framesF64,
+                  telemetryF64,
+                };
+              }),
+            },
+          };
+        },
         cancel: async (e) => ({ episodeEpoch: e, cancelled: true }),
         decodeReplay: async () => ({
           episodeEpoch: 1,
           status: 'ready',
           bundle: importedBundle,
         }),
-        exportReplay: exportReplaySpy,
       },
       rendererFactory: async () =>
         ({
@@ -516,8 +507,9 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     expect(joinedPoster).toContain('AERO 95%');
     expect(joinedPoster).not.toContain('AERO 12%');
 
+    const solveCallsBeforeExport = solveCalls;
     const liveReplay = await store.oscilloscopeStack.exportReplayFile('fs01replay', 'none', false);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveCalls).toBe(solveCallsBeforeExport);
     const decodedLiveReplay = decodeReplayContainer(liveReplay.data);
     expect(decodedLiveReplay.header.input.setup.aeroLevel).toBe(presetB.setup.aeroLevel);
     expect(decodedLiveReplay.header.input.setup.tireCompound).toBe(presetB.setup.tireCompound);
@@ -527,7 +519,7 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     const csvLive = await store.oscilloscopeStack.exportReplayFile('csv', 'none', false);
     const csvText = new TextDecoder().decode(csvLive.data);
     expect(csvText).toContain(',2000,');
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveCalls).toBe(solveCallsBeforeExport);
 
     allowFeasible = false;
     store.physics.patchSetup({ aeroLevel: 12 });
@@ -540,18 +532,18 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     await expect(
       store.oscilloscopeStack.exportReplayFile('csv', 'none', false),
     ).rejects.toMatchObject({ code: 'E_INFEASIBLE' });
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveCalls).toBe(solveCallsBeforeExport);
 
     allowFeasible = true;
     await store.oscilloscopeStack.importReplayFile(importedRawBytes, 'external.fs01replay');
     expect(store.physics.sourceKind()).toBe('imported-file');
 
     const reExportRaw = await store.oscilloscopeStack.exportReplayFile('fs01replay', 'none', false);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveCalls).toBe(solveCallsBeforeExport);
     expect(new Uint8Array(reExportRaw.data)).toEqual(importedRawBytes);
 
     const reExportCsv = await store.oscilloscopeStack.exportReplayFile('csv', 'none', false);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveCalls).toBe(solveCallsBeforeExport);
     expect(new TextDecoder().decode(reExportCsv.data)).toContain(',4444,');
   });
 
@@ -621,7 +613,6 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
             };
           }),
         }),
-        getPhysicsInput: () => createDefaultPhysicsInputV1(),
         getActiveBundle: () => null,
         getFocusTrackId: () => null,
         getEpisodeEpoch: () => currentHostEpoch,
@@ -756,7 +747,7 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     ).rejects.toMatchObject({ code: 'E_DISPOSED' });
   });
 
-  it('serves .csv directly from committed ready WASM EpisodeBundleV2 with 0 exportReplay calls and byte-for-byte WASM equality', async () => {
+  it('serves .csv directly from committed ready WASM EpisodeBundleV2 without recomputation and with byte-for-byte WASM equality', async () => {
     const bindings = await wasmBindingsPromise;
     const rawHost = createWorkstationEpisodeSolverHost({
       preferBackend: 'wasm',
@@ -764,10 +755,10 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     });
     cleanups.push(() => rawHost.dispose?.());
 
-    const exportReplaySpy = vi.fn(rawHost.exportReplay!);
+    const solveSpy = vi.fn(rawHost.solve);
     const spiedHost = {
       ...rawHost,
-      exportReplay: exportReplaySpy,
+      solve: solveSpy,
     };
 
     const store = createWorkstationStore({
@@ -788,8 +779,9 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     expect(store.physics.status()).toBe('ready');
     expect(store.physics.bundle()?.mode).toBe('dynamic');
 
+    const solveCallsBeforeExport = solveSpy.mock.calls.length;
     const directCsv = await store.oscilloscopeStack.exportReplayFile('csv', 'none', false);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(solveCallsBeforeExport);
 
     const wasmCsv = await exportEpisodeReplayWasm(
       {
@@ -813,7 +805,7 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
 
     const replayArchive = await store.oscilloscopeStack.exportReplayFile('fs01replay', 'none', false);
     expect(replayArchive.format).toBe('fs01replay');
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(solveCallsBeforeExport);
     const decodedSingle = decodeReplayContainer(replayArchive.data);
     expect(decodedSingle.header.sampleCount).toBe(directCsv.sampleCount);
     expect(decodedSingle.header.inputHash).toBe(directCsv.inputHash);
@@ -824,7 +816,7 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     expect(new Uint8Array(reEncodedFromReplay)).toEqual(new Uint8Array(directCsv.data));
   }, 30_000);
 
-  it('PR-6 B1: round-trips compare-mode aligned focus track via .csv and .fs01replay with 0 exportReplay calls and zero tail truncation', async () => {
+  it('PR-6 B1: round-trips compare-mode aligned focus track via .csv and .fs01replay without recomputation and zero tail truncation', async () => {
     const bindings = await wasmBindingsPromise;
     const rawHost = createWorkstationEpisodeSolverHost({
       preferBackend: 'wasm',
@@ -832,10 +824,10 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     });
     cleanups.push(() => rawHost.dispose?.());
 
-    const exportReplaySpy = vi.fn(rawHost.exportReplay!);
+    const solveSpy = vi.fn(rawHost.solve);
     const spiedHost = {
       ...rawHost,
-      exportReplay: exportReplaySpy,
+      solve: solveSpy,
     };
 
     const store = createWorkstationStore({
@@ -889,11 +881,12 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     store.playback.setFocusTrack(stiffPresetId);
     expect(store.playback.focusTrackId()).toBe(stiffPresetId);
 
+    const solveCallsBeforeExport = solveSpy.mock.calls.length;
     const exportedCsv = await store.oscilloscopeStack.exportReplayFile('csv', 'none', false);
     const exportedRaw = await store.oscilloscopeStack.exportReplayFile('fs01replay', 'none', false);
     const exportedGzip = await store.oscilloscopeStack.exportReplayFile('fs01replay', 'gzip', false);
 
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(solveCallsBeforeExport);
     expect(exportedCsv.sampleCount).toBe(alignedStiffTrack.sampleCount);
     expect(exportedRaw.sampleCount).toBe(alignedStiffTrack.sampleCount);
     expect(exportedGzip.sampleCount).toBe(alignedStiffTrack.sampleCount);
@@ -921,10 +914,10 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     expect(reImported.bundle.tracks[0]!.sampleCount).toBe(alignedStiffTrack.sampleCount);
     expect(reImported.bundle.tracks[0]!.totalDurationS).toBeCloseTo(alignedStiffTrack.totalDurationS, 9);
     expect(store.physics.solvedSnapshot()?.bundle.tracks[0]?.sampleCount).toBe(alignedStiffTrack.sampleCount);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(solveCallsBeforeExport);
   }, 30_000);
 
-  it('serves .csv and .fs01replay directly on ready/partial_diverged snapshots and refuses solving/error/null snapshots with 0 exportReplay calls', async () => {
+  it('serves .csv and .fs01replay directly on ready/partial_diverged snapshots and refuses solving/error/null snapshots without solver calls', async () => {
     const bindings = await wasmBindingsPromise;
     const baseInput = makeDynamicBumpInput();
     const solvedBundle = await solveEpisodeBundleWasm(
@@ -1007,26 +1000,15 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     let activeSnapshot: SolvedEpisodeSnapshot | null = makeSnapshotForBundle(partialDivergedBundle);
     let episodeStatus: EpisodeStatus = 'partial_diverged';
 
-    const exportReplaySpy = vi.fn(async (req): Promise<ReplayExportResult> => ({
-      format: req.format,
-      compression: req.compression,
-      mimeType: req.format === 'csv' ? 'text/csv;charset=utf-8' : 'application/octet-stream',
-      suggestedFileName: req.format === 'csv' ? 'fs01-replay.csv' : 'fs01-replay.fs01replay',
-      byteLength: 16,
-      sampleCount: 1,
-      inputHash: 'd'.repeat(64),
-      data: new Uint8Array(16).buffer,
-    }));
+    const solveSpy = vi.fn();
 
     const ctrl = createReplayIoController({
       getSolverHost: () => ({
         backendKind: 'custom',
-        solve: vi.fn(),
+        solve: solveSpy,
         cancel: vi.fn(),
         decodeReplay: vi.fn(),
-        exportReplay: exportReplaySpy,
       }),
-      getPhysicsInput: () => baseInput,
       getSolvedSnapshot: () => activeSnapshot,
       getFocusTrackId: () => 'primary',
       getSourceKind: () => 'live-experiment',
@@ -1040,19 +1022,19 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     cleanups.push(() => ctrl.dispose());
 
     const partialCsv = await ctrl.exportReplayFile('csv', 'none', false);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
     expect(partialCsv.inputHash).toBe(wasmCsv.inputHash);
     expect(new Uint8Array(partialCsv.data)).toEqual(new Uint8Array(wasmCsv.data));
 
     activeSnapshot = makeSnapshotForBundle(solvedBundle);
     episodeStatus = 'ready';
     const readyCsv = await ctrl.exportReplayFile('csv', 'none', false);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
     expect(readyCsv.inputHash).toBe(wasmCsv.inputHash);
     expect(new Uint8Array(readyCsv.data)).toEqual(new Uint8Array(wasmCsv.data));
 
     const readyReplay = await ctrl.exportReplayFile('fs01replay', 'gzip', false);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
     const decodedReady = decodeReplayContainer(await decodeReplayContainerBytes(readyReplay.data));
     expect(decodedReady.header.sampleCount).toBe(solvedTrack.sampleCount);
     expect(decodedReady.header.inputHash).toBe(wasmCsv.inputHash);
@@ -1064,19 +1046,19 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     await expect(ctrl.exportReplayFile('fs01replay', 'none', false)).rejects.toMatchObject({
       code: 'E_NOT_READY',
     });
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
 
     episodeStatus = 'error';
     await expect(ctrl.exportReplayFile('csv', 'none', false)).rejects.toMatchObject({
       code: 'E_NOT_READY',
     });
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
 
     episodeStatus = 'infeasible';
     await expect(ctrl.exportReplayFile('fs01replay', 'none', false)).rejects.toMatchObject({
       code: 'E_INFEASIBLE',
     });
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
 
     episodeStatus = 'ready';
     activeSnapshot = null;
@@ -1086,11 +1068,11 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
     await expect(ctrl.exportReplayFile('fs01replay', 'none', false)).rejects.toMatchObject({
       code: 'E_NOT_READY',
     });
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
 
     activeSnapshot = makeSnapshotForBundle(solvedBundle);
     const recoveredCsv = await ctrl.exportReplayFile('csv', 'none', false);
-    expect(exportReplaySpy).toHaveBeenCalledTimes(0);
+    expect(solveSpy).toHaveBeenCalledTimes(0);
     expect(new Uint8Array(recoveredCsv.data)).toEqual(new Uint8Array(wasmCsv.data));
   }, 30_000);
 });

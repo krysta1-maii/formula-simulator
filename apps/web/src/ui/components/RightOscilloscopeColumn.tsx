@@ -273,8 +273,9 @@ export function RightOscilloscopeColumn(props: RightOscilloscopeColumnProps = {}
   const isCompareActive = () =>
     !isImportedReadonly()
     && (osc.comparePresetIds().length >= 2
-      || (physics.compareTrackCount?.() ?? 0) >= 2
-      || physics.tracks().length >= 2);
+      || (physics.compareTrackCount
+        ? physics.compareTrackCount() >= 2
+        : physics.tracks().length >= 2));
   const isComparePending = () =>
     !isImportedReadonly() && !isCompareActive() && osc.comparePresetIds().length === 1;
   const canUseDeltaMode = () =>
