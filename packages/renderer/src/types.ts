@@ -519,6 +519,9 @@ export interface PostProcessingHandle {
     options?: ContactShadowUpdateOptions,
   ): void;
   render(scene: any, camera: any): Promise<void> | void;
+  renderSync?(scene: any, camera: any): void;
+  precompileAsync?(scene?: any, camera?: any): Promise<void>;
+  abortPrecompile?(): void;
   getPendingTimestampPromise?(): Promise<void> | null;
   getTimingStats(): PostProcessingTimingStats;
   getPassCount?(): number;
@@ -562,7 +565,13 @@ export interface RenderFrameOptions {
   readonly seekDiscontinuity?: boolean | undefined;
   readonly steadyTrimFlowPreview?: boolean | undefined;
   readonly trackGeometry?: TrackGeometrySnapshot | undefined;
+  readonly force?: boolean | undefined;
 }
+
+export type RendererContextLifecycleEvent =
+  | { readonly kind: 'context-lost'; readonly backend: 'webgpu' | 'webgl2'; readonly reason: string }
+  | { readonly kind: 'recovery-ready'; readonly backend: 'webgpu' | 'webgl2'; readonly recoveryCount: number }
+  | { readonly kind: 'recovery-failed'; readonly backend: 'webgpu' | 'webgl2'; readonly reason: string };
 
 export interface FxControllerHandle {
   readonly root: any;

@@ -78,6 +78,7 @@ import type {
   ProjectedScreenPoint,
   RenderFrameOptions,
   RenderFrameStats,
+  RendererContextLifecycleEvent,
   RendererInitOptions,
   RendererOverlayVisibility,
   SceneProbeResult,
@@ -754,6 +755,7 @@ export class RendererEngine {
   private backendSwitchLock: Promise<void> = Promise.resolve();
   private pendingBackendOps = 0;
   private inFlightRender: Promise<void> | null = null;
+  private inSyncRender = false;
   private pendingDisposePromise: Promise<void> = Promise.resolve();
   private contextLost = false;
   private contextRecovering = false;
@@ -763,6 +765,9 @@ export class RendererEngine {
   private recoveringFromRenderer: any = null;
   private pendingRecovery: Promise<void> | null = null;
   private rendererRecoveryCleanup: (() => void) | null = null;
+  private readonly contextLifecycleListeners = new Set<
+    (event: RendererContextLifecycleEvent) => void
+  >();
   private sceneStructureListenerCleanup: (() => void) | null = null;
   private drawCallsDirty = true;
   private cachedMainSceneDrawCalls = 0;
@@ -1500,6 +1505,46 @@ export class RendererEngine {
     };
   }
 
+  onContextLifecycle(
+    listener: (event: RendererContextLifecycleEvent) => void,
+  ): () => void {
+    if (this.disposed || typeof listener !== 'function') {
+      return () => {};
+    }
+    this.contextLifecycleListeners.add(listener);
+    let removed = false;
+    return () => {
+      if (removed) return;
+      removed = true;
+      this.contextLifecycleListeners.delete(listener);
+    };
+  }
+
+  private emitContextLifecycle(event: RendererContextLifecycleEvent): void {
+    if (this.disposed || this.contextLifecycleListeners.size === 0) return;
+    for (const listener of [...this.contextLifecycleListeners]) {
+      try {
+        listener(event);
+      } catch {
+      }
+    }
+  }
+
+  private latchContextLost(backend: 'webgpu' | 'webgl2', reason: string): boolean {
+    const wasLost = this.contextLost;
+    this.contextLost = true;
+    if (!wasLost) {
+      this.lastContextLossReason = reason;
+      this.emitContextLifecycle({
+        kind: 'context-lost',
+        backend,
+        reason,
+      });
+      return true;
+    }
+    return false;
+  }
+
   getRenderer(): any {
     return this.renderer;
   }
@@ -1797,17 +1842,17 @@ export class RendererEngine {
       if (typeof event?.preventDefault === 'function') {
         event.preventDefault();
       }
-      this.contextLost = true;
-      this.lastContextLossReason =
-        typeof event?.statusMessage === 'string' && event.statusMessage.length > 0
-          ? event.statusMessage
-          : 'webglcontextlost';
       if ('_isDeviceLost' in renderer) {
         try {
           renderer._isDeviceLost = true;
         } catch {
         }
       }
+      const reason =
+        typeof event?.statusMessage === 'string' && event.statusMessage.length > 0
+          ? event.statusMessage
+          : 'webglcontextlost';
+      this.latchContextLost('webgl2', reason);
     };
 
     const onWebGLContextRestored = (): void => {
@@ -1847,8 +1892,7 @@ export class RendererEngine {
 
       const isWebGlLoss = api === 'webgl' || (api === null && rendererBackend === 'webgl2');
       if (isWebGlLoss) {
-        this.contextLost = true;
-        this.lastContextLossReason = lossReason;
+        this.latchContextLost('webgl2', lossReason);
         return;
       }
 
@@ -1856,8 +1900,7 @@ export class RendererEngine {
         renderer.onDeviceLost = NOOP_DEVICE_LOST;
       } catch {
       }
-      this.contextLost = true;
-      this.lastContextLossReason = lossReason;
+      this.latchContextLost('webgpu', lossReason);
       this.consecutiveWebGpuDeviceLosses += 1;
       const recoveryTarget: RenderBackend =
         this.consecutiveWebGpuDeviceLosses >= 2 ? 'webgl2' : 'auto';
@@ -1897,6 +1940,7 @@ export class RendererEngine {
     this.contextRecovering = true;
     this.recoveringFromRenderer = lostRenderer;
 
+    let recoveryOutcome: RendererContextLifecycleEvent | null = null;
     const recoveryTask = this.runSerialized(async () => {
       try {
         if (this.disposed || this.renderer !== lostRenderer) {
@@ -1913,10 +1957,26 @@ export class RendererEngine {
           if (this.activeBackend === 'webgl2') {
             this.consecutiveWebGpuDeviceLosses = 0;
           }
+          recoveryOutcome = {
+            kind: 'recovery-ready',
+            backend: this.activeBackend,
+            recoveryCount: this.contextRecoveryCount,
+          };
         }
-      } catch {
+      } catch (err) {
         if (!this.disposed) {
           this.contextLost = true;
+          const failureReason =
+            err instanceof Error && err.message.length > 0
+              ? err.message
+              : typeof err === 'string' && err.length > 0
+                ? err
+                : _reason || 'renderer-recovery-failed';
+          recoveryOutcome = {
+            kind: 'recovery-failed',
+            backend: this.activeBackend,
+            reason: failureReason,
+          };
         }
       } finally {
         if (this.recoveringFromRenderer === lostRenderer) {
@@ -1924,14 +1984,16 @@ export class RendererEngine {
           this.recoveringFromRenderer = null;
         }
       }
-    });
-
-    this.pendingRecovery = recoveryTask;
-    recoveryTask.finally(() => {
+    }).then(() => {
       if (this.pendingRecovery === recoveryTask) {
         this.pendingRecovery = null;
       }
+      if (recoveryOutcome && !this.disposed) {
+        this.emitContextLifecycle(recoveryOutcome);
+      }
     });
+
+    this.pendingRecovery = recoveryTask;
   }
 
   async setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'> {
@@ -1983,6 +2045,7 @@ export class RendererEngine {
     const prevBackend = this.activeBackend;
     const hadPostProcessing = Boolean(this.postProcessing);
 
+    this.postProcessing?.abortPrecompile?.();
     while (this.inFlightRender) {
       await this.inFlightRender.catch(() => {});
       if (this.disposed) {
@@ -2010,10 +2073,6 @@ export class RendererEngine {
       this.container.removeChild(oldDom);
     }
     await RendererEngine.disposeRendererGracefully(oldRenderer, pendingTimestamp);
-
-    if (typeof document !== 'undefined') {
-      await new Promise((resolve) => setTimeout(resolve, 50));
-    }
 
     if (this.disposed) {
       throw new Error('RendererEngine is disposed');
@@ -2725,6 +2784,207 @@ export class RendererEngine {
     }
   }
 
+  async precompileAsync(): Promise<void> {
+    if (this.disposed) {
+      return;
+    }
+
+    while (true) {
+      try {
+        await this.waitForBackendReady();
+      } catch {
+        return;
+      }
+      if (this.disposed) {
+        return;
+      }
+      if (!this.inFlightRender) {
+        break;
+      }
+      await this.inFlightRender.catch(() => {});
+      if (this.disposed) {
+        return;
+      }
+    }
+
+    if (this.disposed || this.contextLost || this.contextRecovering || !this.renderer) {
+      return;
+    }
+
+    let releasePrecompile!: () => void;
+    const precompileTurn = new Promise<void>((resolve) => {
+      releasePrecompile = resolve;
+    });
+    this.inFlightRender = precompileTurn;
+
+    try {
+      this.syncKeyLightShadow();
+      this.scene?.updateMatrixWorld?.(true);
+      this.cameraController?.camera?.updateMatrixWorld?.(true);
+
+      if (this.postProcessing?.precompileAsync) {
+        await this.postProcessing.precompileAsync(this.scene, this.cameraController.camera);
+        return;
+      }
+
+      if (
+        this.activeBackend === 'webgpu' &&
+        !this.renderer?.backend?.isWebGLBackend &&
+        this.renderer?._isDeviceLost !== true &&
+        typeof this.renderer?.compileAsync === 'function'
+      ) {
+        await this.renderer.compileAsync(this.scene, this.cameraController.camera);
+        this.renderer._nodes?.nodeFrame?.update?.();
+      }
+    } finally {
+      if (this.inFlightRender === precompileTurn) {
+        this.inFlightRender = null;
+      }
+      releasePrecompile();
+    }
+  }
+
+  renderPreparedFrameSync(
+    frame: FrameTelemetryInput | null,
+    options?: RenderFrameOptions | null,
+  ): RenderFrameStats | null {
+    if (
+      this.disposed ||
+      !this.renderer ||
+      this.pendingBackendOps > 0 ||
+      this.pendingRecovery !== null ||
+      this.inFlightRender !== null ||
+      this.inSyncRender ||
+      this.contextLost ||
+      this.contextRecovering
+    ) {
+      return null;
+    }
+    if (typeof this.renderer.hasInitialized === 'function' && !this.renderer.hasInitialized()) {
+      return null;
+    }
+    if (this.renderer._initialized === false) {
+      return null;
+    }
+
+    this.inSyncRender = true;
+    try {
+      const prepared = this.prepareFrameForSubmission(frame, 0, options);
+      this.renderCurrentSceneSync();
+      return this.finalizeRenderedFrameStats(prepared);
+    } finally {
+      this.inSyncRender = false;
+    }
+  }
+
+  async waitForGpuFrameFence(): Promise<boolean> {
+    const renderer = this.renderer;
+    const isFenceStateValid = (): boolean =>
+      !this.disposed &&
+      !this.contextLost &&
+      !this.contextRecovering &&
+      this.renderer === renderer &&
+      this.lastStats.drawCalls > 0;
+
+    if (!renderer || !isFenceStateValid()) {
+      return false;
+    }
+
+    if (this.activeBackend === 'webgpu') {
+      const queue = renderer?.backend?.device?.queue;
+      if (typeof queue?.onSubmittedWorkDone !== 'function') {
+        return false;
+      }
+      try {
+        await queue.onSubmittedWorkDone();
+      } catch {
+        return false;
+      }
+      return isFenceStateValid();
+    }
+
+    const gl = renderer?.backend?.gl;
+    if (
+      !gl ||
+      typeof gl.fenceSync !== 'function' ||
+      typeof gl.flush !== 'function' ||
+      typeof gl.clientWaitSync !== 'function' ||
+      typeof gl.deleteSync !== 'function'
+    ) {
+      return false;
+    }
+    if (typeof gl.isContextLost === 'function' && gl.isContextLost()) {
+      return false;
+    }
+
+    const syncCondition = gl.SYNC_GPU_COMMANDS_COMPLETE ?? 0x9117;
+    const signaled = typeof gl.SIGNALED === 'number' ? gl.SIGNALED : 0x9119;
+    const alreadySignaled = gl.ALREADY_SIGNALED ?? 0x911a;
+    const timeoutExpired = gl.TIMEOUT_EXPIRED ?? 0x911b;
+    const conditionSatisfied = gl.CONDITION_SATISFIED ?? 0x911c;
+    const waitFailed = gl.WAIT_FAILED ?? 0x911d;
+
+    let sync: WebGLSync | null = null;
+    const channelRef: { current: MessageChannel | null } = { current: null };
+    try {
+      sync = gl.fenceSync(syncCondition, 0);
+      if (!sync) {
+        return false;
+      }
+      gl.flush();
+
+      const yieldMacrotask = (): Promise<void> => {
+        if (typeof MessageChannel === 'undefined') {
+          return Promise.resolve();
+        }
+        if (!channelRef.current) {
+          channelRef.current = new MessageChannel();
+        }
+        const activeChannel = channelRef.current;
+        return new Promise<void>((resolve) => {
+          activeChannel.port1.onmessage = () => {
+            activeChannel.port1.onmessage = null;
+            resolve();
+          };
+          activeChannel.port2.postMessage(null);
+        });
+      };
+
+      while (true) {
+        if (!isFenceStateValid() || (typeof gl.isContextLost === 'function' && gl.isContextLost())) {
+          return false;
+        }
+        const status = gl.clientWaitSync(sync, 0, 0);
+        if (status === alreadySignaled || status === conditionSatisfied || status === signaled) {
+          return isFenceStateValid() && !(typeof gl.isContextLost === 'function' && gl.isContextLost());
+        }
+        if (status === waitFailed || status !== timeoutExpired) {
+          return false;
+        }
+        await yieldMacrotask();
+      }
+    } catch {
+      return false;
+    } finally {
+      const activeChannel = channelRef.current;
+      if (activeChannel) {
+        try {
+          activeChannel.port1.onmessage = null;
+          activeChannel.port1.close();
+          activeChannel.port2.close();
+        } catch {
+        }
+        channelRef.current = null;
+      }
+      if (sync) {
+        try {
+          gl.deleteSync(sync);
+        } catch {
+        }
+      }
+    }
+  }
+
   async renderFrame(
     frame: FrameTelemetryInput | null,
     wallDtS: number,
@@ -2761,36 +3021,20 @@ export class RendererEngine {
     }
   }
 
-  private async executeRenderFrame(
+  private prepareFrameForSubmission(
     frame: FrameTelemetryInput | null,
     wallDtS: number,
     options?: RenderFrameOptions | null,
-  ): Promise<RenderFrameStats> {
+  ): {
+    readonly t0: number;
+    readonly steadyTrimFlowPreview: boolean;
+    readonly renderedCameraRevision: number;
+    readonly renderedVisualRevision: number;
+    readonly hasInfoReset: boolean;
+    readonly preDrawCalls: number | null;
+    readonly preTriangles: number | null;
+  } {
     const renderOpts = options ?? undefined;
-
-    if (this.contextLost || this.contextRecovering || !this.renderer) {
-      this.lastStats = {
-        ...this.lastStats,
-        backend: this.activeBackend,
-        qualityPreset: this.qualityPreset,
-        drawCalls: 0,
-        mainSceneDrawCalls: 0,
-        shadowDrawCalls: 0,
-        postProcessingPasses: 0,
-        drawCallBreakdown: {
-          mainScene: 0,
-          shadow: 0,
-          postProcessing: 0,
-          total: 0,
-        },
-        triangles: 0,
-        gpuFrameMs: null,
-        cpuFrameMs: 0,
-        lifecycle: this.lifecycle.getStats(),
-      };
-      return this.lastStats;
-    }
-
     const t0 = typeof performance !== 'undefined' ? performance.now() : Date.now();
     const safeWallDtS = Number.isFinite(wallDtS) && wallDtS > 0 ? wallDtS : 0;
 
@@ -2910,13 +3154,31 @@ export class RendererEngine {
     const preTriangles =
       typeof preInfoRender?.triangles === 'number' ? preInfoRender.triangles : null;
 
-    await this.renderCurrentScene();
+    return {
+      t0,
+      steadyTrimFlowPreview,
+      renderedCameraRevision,
+      renderedVisualRevision,
+      hasInfoReset,
+      preDrawCalls,
+      preTriangles,
+    };
+  }
 
+  private finalizeRenderedFrameStats(prepared: {
+    readonly t0: number;
+    readonly steadyTrimFlowPreview: boolean;
+    readonly renderedCameraRevision: number;
+    readonly renderedVisualRevision: number;
+    readonly hasInfoReset: boolean;
+    readonly preDrawCalls: number | null;
+    readonly preTriangles: number | null;
+  }): RenderFrameStats {
     const fxStats = this.fx?.getStats() ?? DEFAULT_FX_STATS;
-    this.lastRenderedCameraRevision = renderedCameraRevision;
-    this.lastRenderedVisualRevision = renderedVisualRevision;
+    this.lastRenderedCameraRevision = prepared.renderedCameraRevision;
+    this.lastRenderedVisualRevision = prepared.renderedVisualRevision;
     this.lastSteadyTrimPreviewActive = Boolean(
-      steadyTrimFlowPreview && fxStats.activeStreamlines > 0,
+      prepared.steadyTrimFlowPreview && fxStats.activeStreamlines > 0,
     );
 
     const t1 = typeof performance !== 'undefined' ? performance.now() : Date.now();
@@ -2938,10 +3200,10 @@ export class RendererEngine {
 
     let singleFrameDrawCalls: number;
     if (typeof postInfoRender?.drawCalls === 'number') {
-      if (hasInfoReset) {
+      if (prepared.hasInfoReset) {
         singleFrameDrawCalls = postInfoRender.drawCalls;
-      } else if (preDrawCalls !== null && postInfoRender.drawCalls > preDrawCalls) {
-        singleFrameDrawCalls = postInfoRender.drawCalls - preDrawCalls;
+      } else if (prepared.preDrawCalls !== null && postInfoRender.drawCalls > prepared.preDrawCalls) {
+        singleFrameDrawCalls = postInfoRender.drawCalls - prepared.preDrawCalls;
       } else {
         singleFrameDrawCalls = postInfoRender.drawCalls;
       }
@@ -2951,10 +3213,10 @@ export class RendererEngine {
 
     let singleFrameTriangles = 0;
     if (typeof postInfoRender?.triangles === 'number') {
-      if (hasInfoReset) {
+      if (prepared.hasInfoReset) {
         singleFrameTriangles = postInfoRender.triangles;
-      } else if (preTriangles !== null && postInfoRender.triangles > preTriangles) {
-        singleFrameTriangles = postInfoRender.triangles - preTriangles;
+      } else if (prepared.preTriangles !== null && postInfoRender.triangles > prepared.preTriangles) {
+        singleFrameTriangles = postInfoRender.triangles - prepared.preTriangles;
       } else {
         singleFrameTriangles = postInfoRender.triangles;
       }
@@ -2977,11 +3239,66 @@ export class RendererEngine {
       },
       triangles: singleFrameTriangles,
       gpuFrameMs: timing?.gpuFrameMs ?? null,
-      cpuFrameMs: timing?.cpuSubmitMs ?? Math.max(0, t1 - t0),
+      cpuFrameMs: timing?.cpuSubmitMs ?? Math.max(0, t1 - prepared.t0),
       fxStats,
       lifecycle: this.lifecycle.getStats(),
     };
     return this.lastStats;
+  }
+
+  private async executeRenderFrame(
+    frame: FrameTelemetryInput | null,
+    wallDtS: number,
+    options?: RenderFrameOptions | null,
+  ): Promise<RenderFrameStats> {
+    if (this.contextLost || this.contextRecovering || !this.renderer) {
+      this.lastStats = {
+        ...this.lastStats,
+        backend: this.activeBackend,
+        qualityPreset: this.qualityPreset,
+        drawCalls: 0,
+        mainSceneDrawCalls: 0,
+        shadowDrawCalls: 0,
+        postProcessingPasses: 0,
+        drawCallBreakdown: {
+          mainScene: 0,
+          shadow: 0,
+          postProcessing: 0,
+          total: 0,
+        },
+        triangles: 0,
+        gpuFrameMs: null,
+        cpuFrameMs: 0,
+        lifecycle: this.lifecycle.getStats(),
+      };
+      return this.lastStats;
+    }
+
+    const prepared = this.prepareFrameForSubmission(frame, wallDtS, options);
+    await this.renderCurrentScene();
+    return this.finalizeRenderedFrameStats(prepared);
+  }
+
+  private renderCurrentSceneSync(): void {
+    if (this.disposed || this.contextLost || this.contextRecovering || !this.renderer) {
+      return;
+    }
+    if (this.postProcessing) {
+      if (typeof this.postProcessing.renderSync === 'function') {
+        this.postProcessing.renderSync(this.scene, this.cameraController.camera);
+      } else {
+        void this.postProcessing.render(this.scene, this.cameraController.camera);
+      }
+    } else {
+      const releaseHook = installOrthoBackgroundHook(this.renderer);
+      try {
+        if (typeof this.renderer?.render === 'function') {
+          this.renderer.render(this.scene, this.cameraController.camera);
+        }
+      } finally {
+        releaseHook();
+      }
+    }
   }
 
   private async renderCurrentScene(): Promise<void> {
@@ -3118,6 +3435,8 @@ export class RendererEngine {
   dispose(): void {
     if (this.disposed) return;
     this.disposed = true;
+    this.contextLifecycleListeners.clear();
+    this.postProcessing?.abortPrecompile?.();
     const renderer = this.renderer;
     this.detachRendererRecoveryHandlers(renderer);
     if (this.sceneStructureListenerCleanup) {

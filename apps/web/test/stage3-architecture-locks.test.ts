@@ -224,6 +224,7 @@ const LOCK11_FORBIDDEN_TS_TIMER_PREFIXES = [
 
 interface Lock11TsTimerDutyBudget {
   readonly reverseDeadmanWatchdog?: number;
+  readonly boundedDisposalDrain?: number;
   readonly uiCosmeticAndResourceCleanup?: number;
   readonly legacyLifecycleDebt?: number;
 }
@@ -237,10 +238,10 @@ const LOCK11_QUARANTINED_LEGACY_DEBT_CEILINGS: Readonly<Record<string, number>> 
   'apps/web/src/ui/hooks/delayed-busy.ts': 1,
   'apps/web/src/ui/hooks/pane-split.ts': 1,
   'apps/web/src/ui/hooks/pointer-capture.ts': 1,
-  'packages/renderer/src/engine.ts': 2,
+  'packages/renderer/src/engine.ts': 1,
 };
 
-const LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET = 13;
+const LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET = 12;
 
 const LOCK11_TS_SETTIMEOUT_POLICY: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
   'apps/web/src/app/composition/viewport-lifecycle.ts': {
@@ -288,8 +289,8 @@ const LOCK11_TS_SETTIMEOUT_POLICY: Readonly<Record<string, Lock11TsTimerDutyBudg
     reverseDeadmanWatchdog: 1,
   },
   'packages/renderer/src/engine.ts': {
-    reverseDeadmanWatchdog: 2,
-    legacyLifecycleDebt: 2,
+    boundedDisposalDrain: 2,
+    legacyLifecycleDebt: 1,
   },
 };
 
@@ -300,6 +301,7 @@ function deriveLock11AllowedTsCounts(
   for (const [relPath, budget] of Object.entries(policy)) {
     out[relPath] =
       (budget.reverseDeadmanWatchdog ?? 0)
+      + (budget.boundedDisposalDrain ?? 0)
       + (budget.uiCosmeticAndResourceCleanup ?? 0)
       + (budget.legacyLifecycleDebt ?? 0);
   }
@@ -310,13 +312,17 @@ const LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS: Readonly<Record<string, number>> =
   deriveLock11AllowedTsCounts(LOCK11_TS_SETTIMEOUT_POLICY);
 
 const LOCK11_FORBIDDEN_FORWARD_STATE_TIMER_SYMBOLS: ReadonlySet<string> = new Set([
+  'activateTarget',
+  'beginUnveil',
   'commitPresentationReceipt',
+  'commitReceipt',
   'emitBootMilestone',
   'framePresented',
   'markFirstEpisodeReady',
   'markFramePresented',
   'markShellMounted',
   'maybeFireAppReady',
+  'onFirstFrameFenceReady',
   'onFramePresented',
   'onViewportMounted',
   'reportDesktopMilestone',
@@ -327,9 +333,22 @@ const LOCK11_FORBIDDEN_FORWARD_STATE_TIMER_SYMBOLS: ReadonlySet<string> = new Se
 ]);
 
 const LOCK11_LEGACY_PAINT_DEFERRAL_HELPERS: ReadonlySet<string> = new Set([
+  'deferAfterSpinnerPaintOrHidden',
   'scheduleAfterNextPaint',
   'scheduleAfterPaintCommit',
 ]);
+
+const LOCK11_VISIBLE_PAINT_COMMIT_HELPERS: ReadonlySet<string> = new Set([
+  'waitForVisiblePaintCommit',
+]);
+
+const LOCK11_VISIBLE_PAINT_COMMIT_ALLOWED_HOOK_SYMBOLS: Readonly<Record<string, ReadonlySet<string>>> = {
+  onBeforePaintInRaf: new Set(['beginUnveil']),
+  onPaintCommitted: new Set(['commitReceipt']),
+};
+
+const LOCK11_DISPOSAL_FUNCTION_NAME_RE =
+  /^(?:dispose|teardown|destroy|cleanup|finalize)(?:[A-Z_]|$)/i;
 
 const PARSED_SOURCE_CACHE = new Map<string, { readonly text: string; readonly sf: ts.SourceFile }>();
 const FILE_PKG_REFS_CACHE = new Map<
@@ -1414,7 +1433,7 @@ function auditRustProductionSleepCalls(
     if (hitLines.length > allowed) {
       const lineSummary = hitLines.join(',');
       errors.push(
-        `${relPath}:${lineSummary}: found ${hitLines.length} production Rust sleep/park_timeout call(s) (budget ${allowed}); forbid speculative sleep/timer workarounds — use event-driven synchronization (PageLoadEvent::Finished, fs01_report_milestone, Condvar, or webview_recovery) instead`,
+        `${relPath}:${lineSummary}: found ${hitLines.length} production Rust sleep/park_timeout call(s) (budget ${allowed}); forbid speculative sleep/timer workarounds — use event-driven synchronization (fs01_report_milestone causal milestones such as fs01-first-frame-fence/fs01-app-ready/fs01-boot-failed, Condvar, or webview_recovery) instead`,
       );
     } else if (hitLines.length < allowed) {
       errors.push(
@@ -1455,6 +1474,7 @@ function auditLock11TsPolicyInvariants(
     }
     const fields: Array<readonly [keyof Lock11TsTimerDutyBudget, number | undefined]> = [
       ['reverseDeadmanWatchdog', budget.reverseDeadmanWatchdog],
+      ['boundedDisposalDrain', budget.boundedDisposalDrain],
       ['uiCosmeticAndResourceCleanup', budget.uiCosmeticAndResourceCleanup],
       ['legacyLifecycleDebt', budget.legacyLifecycleDebt],
     ];
@@ -1634,6 +1654,16 @@ function extractTimerCallbackNode(
   return argsArray;
 }
 
+function extractLock11PropertyName(name: ts.PropertyName): string | null {
+  if (ts.isIdentifier(name) || ts.isStringLiteralLike(name) || ts.isPrivateIdentifier(name)) {
+    return name.text;
+  }
+  if (ts.isComputedPropertyName(name) && ts.isStringLiteralLike(name.expression)) {
+    return name.expression.text;
+  }
+  return null;
+}
+
 function collectLocalRuntimeFunctionBodies(sf: ts.SourceFile): ReadonlyMap<string, readonly ts.Node[]> {
   const map = new Map<string, ts.Node[]>();
   const pushBody = (name: string, body: ts.Node): void => {
@@ -1653,6 +1683,50 @@ function collectLocalRuntimeFunctionBodies(sf: ts.SourceFile): ReadonlyMap<strin
       if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
         pushBody(node.name.text, init.body);
       }
+    } else if (ts.isMethodDeclaration(node) && node.body) {
+      const propName = extractLock11PropertyName(node.name);
+      if (propName) {
+        pushBody(propName, node.body);
+      }
+    } else if (ts.isPropertyDeclaration(node) && node.initializer) {
+      const init = unwrapTimerCallee(node.initializer);
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        const propName = extractLock11PropertyName(node.name);
+        if (propName) {
+          pushBody(propName, init.body);
+        }
+      }
+    } else if (ts.isPropertyAssignment(node)) {
+      const init = unwrapTimerCallee(node.initializer);
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        const propName = extractLock11PropertyName(node.name);
+        if (propName) {
+          pushBody(propName, init.body);
+        }
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(sf);
+  return map;
+}
+
+function collectLocalObjectLiterals(
+  sf: ts.SourceFile,
+): ReadonlyMap<string, readonly ts.ObjectLiteralExpression[]> {
+  const map = new Map<string, ts.ObjectLiteralExpression[]>();
+  const walk = (node: ts.Node): void => {
+    if (isLock11TypeOnlyNode(node)) return;
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = unwrapTimerCallee(node.initializer);
+      if (ts.isObjectLiteralExpression(init)) {
+        const list = map.get(node.name.text);
+        if (list) {
+          list.push(init);
+        } else {
+          map.set(node.name.text, [init]);
+        }
+      }
     }
     ts.forEachChild(node, walk);
   };
@@ -1663,30 +1737,244 @@ function collectLocalRuntimeFunctionBodies(sf: ts.SourceFile): ReadonlyMap<strin
 function findForbiddenForwardStateTimerHits(
   callbackNode: ts.Node | undefined,
   localFns: ReadonlyMap<string, readonly ts.Node[]>,
+  allowedSymbols?: ReadonlySet<string>,
 ): string[] {
   if (!callbackNode) return [];
   const visited = new Set<ts.Node>();
   const hits = new Set<string>();
 
+  const checkSymbolName = (name: string): void => {
+    if (
+      LOCK11_FORBIDDEN_FORWARD_STATE_TIMER_SYMBOLS.has(name)
+      && !allowedSymbols?.has(name)
+    ) {
+      hits.add(name);
+    }
+    const localBodies = localFns.get(name);
+    if (localBodies) {
+      for (const body of localBodies) {
+        walk(body);
+      }
+    }
+  };
+
   const walk = (node: ts.Node): void => {
     if (visited.has(node) || isLock11TypeOnlyNode(node)) return;
     visited.add(node);
-    if (ts.isIdentifier(node)) {
-      if (LOCK11_FORBIDDEN_FORWARD_STATE_TIMER_SYMBOLS.has(node.text)) {
-        hits.add(node.text);
-      }
-      const localBodies = localFns.get(node.text);
-      if (localBodies) {
-        for (const body of localBodies) {
-          walk(body);
-        }
-      }
+    if (ts.isIdentifier(node) || ts.isPrivateIdentifier(node)) {
+      checkSymbolName(node.text);
+    } else if (
+      ts.isElementAccessExpression(node)
+      && node.argumentExpression
+      && ts.isStringLiteralLike(node.argumentExpression)
+    ) {
+      checkSymbolName(node.argumentExpression.text);
     }
     ts.forEachChild(node, walk);
   };
 
   walk(callbackNode);
   return [...hits].sort();
+}
+
+function findForbiddenVisiblePaintCommitHits(
+  args: ts.NodeArray<ts.Expression>,
+  localFns: ReadonlyMap<string, readonly ts.Node[]>,
+  localObjects: ReadonlyMap<string, readonly ts.ObjectLiteralExpression[]>,
+): string[] {
+  const argNode = args[0];
+  if (!argNode) return [];
+  const hits = new Set<string>();
+  for (let i = 1; i < args.length; i += 1) {
+    for (const sym of findForbiddenForwardStateTimerHits(args[i], localFns)) {
+      hits.add(sym);
+    }
+  }
+  const unwrapped = unwrapTimerCallee(argNode);
+  let targetObjects: readonly ts.ObjectLiteralExpression[] | null = null;
+  if (ts.isObjectLiteralExpression(unwrapped)) {
+    targetObjects = [unwrapped];
+  } else if (ts.isIdentifier(unwrapped) && !localFns.has(unwrapped.text)) {
+    const bound = localObjects.get(unwrapped.text);
+    if (bound && bound.length > 0) {
+      targetObjects = bound;
+    }
+  }
+  if (!targetObjects) {
+    for (const sym of findForbiddenForwardStateTimerHits(argNode, localFns)) {
+      hits.add(sym);
+    }
+    return [...hits].sort();
+  }
+  for (const objLit of targetObjects) {
+    let hasBeforePaint = false;
+    let hasPaintCommitted = false;
+    let hasSpread = false;
+    const propEntries: Array<{ readonly key: string | null; readonly valueNode: ts.Node | undefined }> = [];
+    for (const prop of objLit.properties) {
+      if (ts.isPropertyAssignment(prop)) {
+        const key = extractLock11PropertyName(prop.name);
+        if (key === 'onBeforePaintInRaf') hasBeforePaint = true;
+        if (key === 'onPaintCommitted') hasPaintCommitted = true;
+        propEntries.push({ key, valueNode: prop.initializer });
+      } else if (ts.isShorthandPropertyAssignment(prop)) {
+        const key = prop.name.text;
+        if (key === 'onBeforePaintInRaf') hasBeforePaint = true;
+        if (key === 'onPaintCommitted') hasPaintCommitted = true;
+        propEntries.push({ key, valueNode: prop.name });
+      } else if (ts.isMethodDeclaration(prop)) {
+        const key = extractLock11PropertyName(prop.name);
+        if (key === 'onBeforePaintInRaf') hasBeforePaint = true;
+        if (key === 'onPaintCommitted') hasPaintCommitted = true;
+        propEntries.push({ key, valueNode: prop.body });
+      } else if (ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop)) {
+        const key = extractLock11PropertyName(prop.name);
+        propEntries.push({ key, valueNode: prop.body });
+      } else if (ts.isSpreadAssignment(prop)) {
+        hasSpread = true;
+        propEntries.push({ key: null, valueNode: prop.expression });
+      }
+    }
+    const isTwoStageHooksObject = hasBeforePaint && hasPaintCommitted && !hasSpread;
+    if (!isTwoStageHooksObject) {
+      for (const sym of findForbiddenForwardStateTimerHits(objLit, localFns)) {
+        hits.add(sym);
+      }
+      continue;
+    }
+    for (const entry of propEntries) {
+      const allowed = entry.key ? LOCK11_VISIBLE_PAINT_COMMIT_ALLOWED_HOOK_SYMBOLS[entry.key] : undefined;
+      for (const sym of findForbiddenForwardStateTimerHits(entry.valueNode, localFns, allowed)) {
+        hits.add(sym);
+      }
+    }
+  }
+  return [...hits].sort();
+}
+
+function isPureVoidResolveCallback(
+  callbackNode: ts.Expression | undefined,
+  resolveParamName: string,
+): boolean {
+  if (!callbackNode) return false;
+  const unwrapped = unwrapTimerCallee(callbackNode);
+  if (ts.isIdentifier(unwrapped)) {
+    return unwrapped.text === resolveParamName;
+  }
+  if (!ts.isArrowFunction(unwrapped) && !ts.isFunctionExpression(unwrapped)) {
+    return false;
+  }
+  let callsResolve = false;
+  let hasInvalidCall = false;
+  const walk = (node: ts.Node): void => {
+    if (hasInvalidCall || isLock11TypeOnlyNode(node)) return;
+    if (ts.isCallExpression(node)) {
+      const callee = unwrapTimerCallee(node.expression);
+      if (ts.isIdentifier(callee) && callee.text === resolveParamName) {
+        if (node.arguments.length === 0) {
+          callsResolve = true;
+        } else if (
+          node.arguments.length === 1
+          && ts.isIdentifier(node.arguments[0]!)
+          && node.arguments[0]!.text === 'undefined'
+        ) {
+          callsResolve = true;
+        } else {
+          hasInvalidCall = true;
+        }
+      } else {
+        hasInvalidCall = true;
+      }
+      return;
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(unwrapped.body);
+  return callsResolve && !hasInvalidCall;
+}
+
+function findEnclosingNamedFunction(
+  ancestors: readonly ts.Node[],
+  beforeIndex: number,
+): { readonly name: string; readonly body: ts.Node } | null {
+  for (let i = beforeIndex - 1; i >= 0; i -= 1) {
+    const node = ancestors[i]!;
+    if (ts.isMethodDeclaration(node) && node.body) {
+      const name = extractLock11PropertyName(node.name);
+      if (name) return { name, body: node.body };
+    } else if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      return { name: node.name.text, body: node.body };
+    } else if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      const parent = i > 0 ? ancestors[i - 1] : undefined;
+      if (parent && ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+        return { name: parent.name.text, body: node.body };
+      }
+      if (parent && (ts.isPropertyDeclaration(parent) || ts.isPropertyAssignment(parent))) {
+        const name = extractLock11PropertyName(parent.name);
+        if (name) return { name, body: node.body };
+      }
+    }
+  }
+  return null;
+}
+
+function bodyHasPromiseRaceAndClearTimeout(body: ts.Node): boolean {
+  let hasPromiseRace = false;
+  let hasClearTimeout = false;
+  const walk = (node: ts.Node): void => {
+    if ((hasPromiseRace && hasClearTimeout) || isLock11TypeOnlyNode(node)) return;
+    if (ts.isCallExpression(node)) {
+      const callee = unwrapTimerCallee(node.expression);
+      if (
+        ts.isPropertyAccessExpression(callee)
+        && ts.isIdentifier(callee.expression)
+        && callee.expression.text === 'Promise'
+        && callee.name.text === 'race'
+      ) {
+        hasPromiseRace = true;
+      } else if (extractCalleeTailName(callee) === 'clearTimeout') {
+        hasClearTimeout = true;
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(body);
+  return hasPromiseRace && hasClearTimeout;
+}
+
+function isBoundedDisposalDrainSite(
+  callbackNode: ts.Expression | undefined,
+  ancestors: readonly ts.Node[],
+): boolean {
+  let promiseNewIndex = -1;
+  let resolveParamName: string | null = null;
+  for (let i = ancestors.length - 1; i >= 1; i -= 1) {
+    const node = ancestors[i]!;
+    const parent = ancestors[i - 1]!;
+    if (
+      (ts.isArrowFunction(node) || ts.isFunctionExpression(node))
+      && ts.isNewExpression(parent)
+      && extractCalleeTailName(parent.expression) === 'Promise'
+    ) {
+      const firstParam = node.parameters[0];
+      if (firstParam && ts.isIdentifier(firstParam.name)) {
+        promiseNewIndex = i - 1;
+        resolveParamName = firstParam.name.text;
+      }
+      break;
+    }
+  }
+  if (promiseNewIndex < 0 || !resolveParamName) {
+    return false;
+  }
+  if (!isPureVoidResolveCallback(callbackNode, resolveParamName)) {
+    return false;
+  }
+  const enclosing = findEnclosingNamedFunction(ancestors, promiseNewIndex);
+  if (!enclosing || !LOCK11_DISPOSAL_FUNCTION_NAME_RE.test(enclosing.name)) {
+    return false;
+  }
+  return bodyHasPromiseRaceAndClearTimeout(enclosing.body);
 }
 
 function extractCalleeTailName(expr: ts.Expression): string | null {
@@ -1783,18 +2071,28 @@ function auditTsProductionTimerCalls(
   allowedSetTimeoutCounts: Readonly<Record<string, number>> = LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS,
   dutyPolicy: Readonly<Record<string, Lock11TsTimerDutyBudget>> | null =
     allowedSetTimeoutCounts === LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS ? LOCK11_TS_SETTIMEOUT_POLICY : null,
+  legacyCeilings: Readonly<Record<string, number>> = LOCK11_QUARANTINED_LEGACY_DEBT_CEILINGS,
+  expectedLegacyTotal: number = LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET,
 ): string[] {
-  const errors: string[] = dutyPolicy ? auditLock11TsPolicyInvariants(dutyPolicy) : [];
+  const errors: string[] = dutyPolicy
+    ? auditLock11TsPolicyInvariants(dutyPolicy, legacyCeilings, expectedLegacyTotal)
+    : [];
 
   for (const relPath of [...filesByRelPath.keys()].sort()) {
     const raw = filesByRelPath.get(relPath)!;
     const sf = getParsedSourceFile(relPath, raw);
     const localFns = collectLocalRuntimeFunctionBodies(sf);
+    const localObjects = collectLocalObjectLiterals(sf);
     const consumedTimerNodes = new Set<ts.Node>();
     const setIntervalLines: number[] = [];
-    const setTimeoutCalls: Array<{ readonly line: number; readonly callback: ts.Expression | undefined }> = [];
+    const setTimeoutCalls: Array<{
+      readonly line: number;
+      readonly callback: ts.Expression | undefined;
+      readonly ancestors: readonly ts.Node[];
+    }> = [];
     const aliasedTimerHits: Array<{ readonly line: number; readonly name: string }> = [];
     const forwardStateHits: Array<{ readonly line: number; readonly symbols: readonly string[] }> = [];
+    const ancestors: ts.Node[] = [];
 
     const lineOf = (node: ts.Node): number =>
       sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
@@ -1812,7 +2110,7 @@ function auditTsProductionTimerCalls(
             setIntervalLines.push(line);
           } else {
             const cb = extractTimerCallbackNode(node, directTimer.invokeMode);
-            setTimeoutCalls.push({ line, callback: cb });
+            setTimeoutCalls.push({ line, callback: cb, ancestors: [...ancestors] });
             const forbiddenForward = findForbiddenForwardStateTimerHits(cb, localFns);
             if (forbiddenForward.length > 0) {
               forwardStateHits.push({ line, symbols: forbiddenForward });
@@ -1822,6 +2120,15 @@ function auditTsProductionTimerCalls(
           const calleeName = extractCalleeTailName(node.expression);
           if (calleeName && LOCK11_LEGACY_PAINT_DEFERRAL_HELPERS.has(calleeName)) {
             const forbiddenForward = findForbiddenForwardStateTimerHits(node.arguments[0], localFns);
+            if (forbiddenForward.length > 0) {
+              forwardStateHits.push({ line: lineOf(node), symbols: forbiddenForward });
+            }
+          } else if (calleeName && LOCK11_VISIBLE_PAINT_COMMIT_HELPERS.has(calleeName)) {
+            const forbiddenForward = findForbiddenVisiblePaintCommitHits(
+              node.arguments,
+              localFns,
+              localObjects,
+            );
             if (forbiddenForward.length > 0) {
               forwardStateHits.push({ line: lineOf(node), symbols: forbiddenForward });
             }
@@ -1887,13 +2194,15 @@ function auditTsProductionTimerCalls(
         }
       }
 
+      ancestors.push(node);
       ts.forEachChild(node, (child) => visit(child, node));
+      ancestors.pop();
     };
     visit(sf);
 
     for (const line of setIntervalLines) {
       errors.push(
-        `${relPath}:${line}: forbids setInterval(...) polling in production TS/TSX; use event-driven alternatives (createDelayedBusy, Solid reactive signals, onMount, PageLoadEvent::Finished, ResizeObserver, or IPC callbacks) instead`,
+        `${relPath}:${line}: forbids setInterval(...) polling in production TS/TSX; use event-driven alternatives (causal lifecycle receipts, waitForVisiblePaintCommit, createDelayedBusy, Solid reactive signals, onMount, ResizeObserver, or IPC callbacks) instead`,
       );
     }
 
@@ -1910,11 +2219,28 @@ function auditTsProductionTimerCalls(
     }
 
     const fileDuty = dutyPolicy?.[relPath];
+    const reverseWatchdogBudget = fileDuty?.reverseDeadmanWatchdog ?? 0;
+    const boundedDrainBudget = fileDuty?.boundedDisposalDrain ?? 0;
+    const uiCleanupBudget = fileDuty?.uiCosmeticAndResourceCleanup ?? 0;
+    const legacyDebtBudget = fileDuty?.legacyLifecycleDebt ?? 0;
+
+    if (boundedDrainBudget > 0) {
+      const drainCount = setTimeoutCalls.filter((call) =>
+        isBoundedDisposalDrainSite(call.callback, call.ancestors),
+      ).length;
+      if (drainCount < boundedDrainBudget) {
+        errors.push(
+          `${relPath}: boundedDisposalDrain budget (${boundedDrainBudget}) requires at least ${boundedDrainBudget} raced void disposal-drain setTimeout site(s) with clearTimeout inside disposal/teardown functions (found ${drainCount})`,
+        );
+      }
+    }
+
     const isPureReverseWatchdog =
       fileDuty !== undefined
-      && (fileDuty.reverseDeadmanWatchdog ?? 0) > 0
-      && (fileDuty.uiCosmeticAndResourceCleanup ?? 0) === 0
-      && (fileDuty.legacyLifecycleDebt ?? 0) === 0;
+      && reverseWatchdogBudget > 0
+      && boundedDrainBudget === 0
+      && uiCleanupBudget === 0
+      && legacyDebtBudget === 0;
     if (isPureReverseWatchdog) {
       for (const call of setTimeoutCalls) {
         if (!hasReverseWatchdogFailClosedSink(call.callback, localFns)) {
@@ -1922,6 +2248,47 @@ function auditTsProductionTimerCalls(
             `${relPath}:${call.line}: reverseDeadmanWatchdog setTimeout callback must fail-closed (reject/abort/throw/'timeout' sentinel) and never drive forward state`,
           );
         }
+      }
+    }
+
+    const isPureBoundedDisposalDrain =
+      fileDuty !== undefined
+      && boundedDrainBudget > 0
+      && reverseWatchdogBudget === 0
+      && uiCleanupBudget === 0
+      && legacyDebtBudget === 0;
+    if (isPureBoundedDisposalDrain) {
+      for (const call of setTimeoutCalls) {
+        if (!isBoundedDisposalDrainSite(call.callback, call.ancestors)) {
+          errors.push(
+            `${relPath}:${call.line}: boundedDisposalDrain setTimeout callback must be a raced void drain resolve with clearTimeout inside a disposal/teardown function and never drive forward state`,
+          );
+        }
+      }
+    }
+
+    const isPureWatchdogOrDisposalDrain =
+      fileDuty !== undefined
+      && reverseWatchdogBudget > 0
+      && boundedDrainBudget > 0
+      && uiCleanupBudget === 0
+      && legacyDebtBudget === 0;
+    if (isPureWatchdogOrDisposalDrain) {
+      let failClosedCount = 0;
+      for (const call of setTimeoutCalls) {
+        const isFailClosed = hasReverseWatchdogFailClosedSink(call.callback, localFns);
+        const isDrain = isBoundedDisposalDrainSite(call.callback, call.ancestors);
+        if (isFailClosed) failClosedCount += 1;
+        if (!isFailClosed && !isDrain) {
+          errors.push(
+            `${relPath}:${call.line}: watchdog/disposal-drain setTimeout callback must either fail-closed (reject/abort/throw/'timeout' sentinel) or be a bounded disposal drain resolve`,
+          );
+        }
+      }
+      if (failClosedCount < reverseWatchdogBudget) {
+        errors.push(
+          `${relPath}: reverseDeadmanWatchdog budget (${reverseWatchdogBudget}) requires at least ${reverseWatchdogBudget} fail-closed watchdog setTimeout site(s) (found ${failClosedCount})`,
+        );
       }
     }
 
@@ -1934,7 +2301,7 @@ function auditTsProductionTimerCalls(
     if (setTimeoutCalls.length > allowed) {
       const lineSummary = setTimeoutCalls.map((c) => c.line).join(',');
       errors.push(
-        `${relPath}:${lineSummary}: found ${setTimeoutCalls.length} setTimeout(...) call(s) (budget ${allowed}); forbid un-allowlisted setTimeout workarounds — forward state/readiness/presentation transitions must never derive from wall-clock timers; use causal lifecycle receipts, createDelayedBusy, Solid reactive signals, onMount, PageLoadEvent::Finished, ResizeObserver, or IPC callbacks instead`,
+        `${relPath}:${lineSummary}: found ${setTimeoutCalls.length} setTimeout(...) call(s) (budget ${allowed}); forbid un-allowlisted setTimeout workarounds — forward state/readiness/presentation transitions must never derive from wall-clock timers; use causal lifecycle receipts, waitForVisiblePaintCommit, createDelayedBusy, Solid reactive signals, onMount, ResizeObserver, or IPC callbacks instead`,
       );
     } else if (setTimeoutCalls.length < allowed) {
       errors.push(
@@ -5045,8 +5412,9 @@ describe('Stage 3 permanent architecture regression locks', () => {
       libViolations.some(
         (msg) =>
           msg.includes(libPath)
-          && msg.includes('PageLoadEvent::Finished')
-          && msg.includes('fs01_report_milestone'),
+          && msg.includes('fs01_report_milestone')
+          && msg.includes('fs01-first-frame-fence')
+          && !msg.includes('PageLoadEvent::Finished'),
       ),
     ).toBe(true);
 
@@ -5094,33 +5462,49 @@ describe('Stage 3 permanent architecture regression locks', () => {
         (msg) =>
           msg.includes(rigPanePath)
           && msg.includes('createDelayedBusy')
-          && msg.includes('PageLoadEvent::Finished'),
+          && msg.includes('causal lifecycle receipts')
+          && msg.includes('waitForVisiblePaintCommit')
+          && !msg.includes('PageLoadEvent::Finished'),
       ),
     ).toBe(true);
 
-    const workstationPath = 'apps/web/src/app/composition/workstation.ts';
-    const workstationOverflow = new Map(tsSources);
-    workstationOverflow.set(
-      workstationPath,
-      `${tsSources.get(workstationPath) ?? ''}\nexport function __lock11_overflow__() { window.setTimeout(() => {}, 100); }\n`,
-    );
+    const virtualBudgetPath = 'apps/web/src/app/composition/__lock11_virtual_budget__.ts';
+    const virtualBudgetPolicy: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
+      [virtualBudgetPath]: {
+        uiCosmeticAndResourceCleanup: 1,
+      },
+    };
+    const virtualBudgetCounts = deriveLock11AllowedTsCounts(virtualBudgetPolicy);
+
+    const virtualBudgetOverflow = new Map<string, string>([
+      [
+        virtualBudgetPath,
+        `export function run(): void {\n  setTimeout(() => {}, 10);\n  window.setTimeout(() => {}, 100);\n}\n`,
+      ],
+    ]);
     expect(
-      auditTsProductionTimerCalls(workstationOverflow).some(
-        (msg) => msg.includes(workstationPath) && msg.includes('budget 1'),
-      ),
+      auditTsProductionTimerCalls(
+        virtualBudgetOverflow,
+        virtualBudgetCounts,
+        virtualBudgetPolicy,
+        {},
+        0,
+      ).some((msg) => msg.includes(virtualBudgetPath) && msg.includes('budget 1')),
     ).toBe(true);
 
-    const workstationTightened = new Map(tsSources);
-    workstationTightened.set(
-      workstationPath,
-      (tsSources.get(workstationPath) ?? '').replace(
-        'timeoutId = setTimeout(invoke, Math.max(0, maxWaitMs));',
-        'timeoutId = null;',
-      ),
-    );
+    const virtualBudgetTightened = new Map<string, string>([
+      [virtualBudgetPath, `export function run(): void {}\n`],
+    ]);
     expect(
-      auditTsProductionTimerCalls(workstationTightened).some(
-        (msg) => msg.includes(workstationPath) && msg.includes('LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS'),
+      auditTsProductionTimerCalls(
+        virtualBudgetTightened,
+        virtualBudgetCounts,
+        virtualBudgetPolicy,
+        {},
+        0,
+      ).some(
+        (msg) =>
+          msg.includes(virtualBudgetPath) && msg.includes('LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS'),
       ),
     ).toBe(true);
 
@@ -5209,52 +5593,235 @@ describe('Stage 3 permanent architecture regression locks', () => {
       aliasErrors.filter((msg) => msg.includes(cameraMachinePath) && msg.includes('forbids aliasing')).length,
     ).toBe(3);
 
-    const viewportLifecyclePath = 'apps/web/src/app/composition/viewport-lifecycle.ts';
-    const forwardStateInBudgetedTimer = new Map(tsSources);
-    forwardStateInBudgetedTimer.set(
-      viewportLifecyclePath,
-      (tsSources.get(viewportLifecyclePath) ?? '').replace(
-        'timeoutId = setTimeout(invoke, Math.max(0, maxWaitMs));',
-        'timeoutId = setTimeout(() => { setViewportMounted(true); onViewportMounted(); invoke(); }, Math.max(0, maxWaitMs));',
-      ),
-    );
+    const virtualForwardPath = 'apps/web/src/app/composition/__lock11_virtual_forward__.ts';
+    const virtualLegacyPolicy: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
+      [virtualForwardPath]: {
+        legacyLifecycleDebt: 1,
+      },
+    };
+    const virtualLegacyCounts = deriveLock11AllowedTsCounts(virtualLegacyPolicy);
+    const virtualLegacyCeilings: Readonly<Record<string, number>> = {
+      [virtualForwardPath]: 1,
+    };
+
+    const forwardStateInBudgetedTimer = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `export function boot(setViewportMounted: (v: boolean) => void, onViewportMounted: () => void, invoke: () => void): void {\n  setTimeout(() => { setViewportMounted(true); onViewportMounted(); invoke(); }, 20);\n}\n`,
+      ],
+    ]);
     expect(
-      auditTsProductionTimerCalls(forwardStateInBudgetedTimer).some(
+      auditTsProductionTimerCalls(
+        forwardStateInBudgetedTimer,
+        virtualLegacyCounts,
+        virtualLegacyPolicy,
+        virtualLegacyCeilings,
+        1,
+      ).some(
         (msg) =>
-          msg.includes(viewportLifecyclePath)
+          msg.includes(virtualForwardPath)
           && msg.includes('forbids driving forward readiness/presentation/milestone transitions')
           && msg.includes('setViewportMounted'),
       ),
     ).toBe(true);
 
-    const forwardStateViaPaintHelper = new Map(tsSources);
-    forwardStateViaPaintHelper.set(
-      viewportLifecyclePath,
-      `${tsSources.get(viewportLifecyclePath) ?? ''}\nexport function __lock11_paint_forward__(framePresented: () => void) { scheduleAfterNextPaint(() => framePresented(), 20); }\n`,
-    );
+    const commitReceiptInTimer = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `export function reveal(machine: { commitReceipt: (r: { targetId: string; epoch: number; frameToken: string }) => void }): void {\n  setTimeout(() => machine.commitReceipt({ targetId: 'rig', epoch: 1, frameToken: 'f1' }), 10);\n}\n`,
+      ],
+    ]);
     expect(
-      auditTsProductionTimerCalls(forwardStateViaPaintHelper).some(
+      auditTsProductionTimerCalls(
+        commitReceiptInTimer,
+        virtualLegacyCounts,
+        virtualLegacyPolicy,
+        virtualLegacyCeilings,
+        1,
+      ).some(
         (msg) =>
-          msg.includes(viewportLifecyclePath)
+          msg.includes(virtualForwardPath)
+          && msg.includes('forbids driving forward readiness/presentation/milestone transitions')
+          && msg.includes('commitReceipt'),
+      ),
+    ).toBe(true);
+
+    const presentationSymbolsInTimer = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `export function reveal(machine: { beginUnveil: (r: unknown) => void; activateTarget: (id: string) => void }, onFirstFrameFenceReady: () => void): void {\n  setTimeout(() => { machine.beginUnveil({}); machine.activateTarget('rig'); onFirstFrameFenceReady(); }, 10);\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        presentationSymbolsInTimer,
+        virtualLegacyCounts,
+        virtualLegacyPolicy,
+        virtualLegacyCeilings,
+        1,
+      ).some(
+        (msg) =>
+          msg.includes(virtualForwardPath)
+          && msg.includes('activateTarget')
+          && msg.includes('beginUnveil')
+          && msg.includes('onFirstFrameFenceReady'),
+      ),
+    ).toBe(true);
+
+    const objectMethodWrapperTimer = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `export function mount(machine: { commitReceipt: (r: unknown) => void; beginUnveil: (r: unknown) => void }, onFirstFrameFenceReady: () => void): void {\n  const controller = {\n    finishUnveil() { machine.commitReceipt({}); },\n    triggerFence: () => { onFirstFrameFenceReady(); },\n  };\n  setTimeout(() => { controller.finishUnveil(); controller.triggerFence(); }, 10);\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        objectMethodWrapperTimer,
+        virtualLegacyCounts,
+        virtualLegacyPolicy,
+        virtualLegacyCeilings,
+        1,
+      ).some(
+        (msg) =>
+          msg.includes(virtualForwardPath)
+          && msg.includes('forbids driving forward readiness/presentation/milestone transitions')
+          && msg.includes('commitReceipt')
+          && msg.includes('onFirstFrameFenceReady'),
+      ),
+    ).toBe(true);
+
+    const classMethodWrapperTimer = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `class LifecycleBridge {\n  constructor(private readonly machine: { beginUnveil: (r: unknown) => void; activateTarget: (id: string) => void }) {}\n  promoteReady() { this.machine.beginUnveil({}); }\n  activateLater = () => { this.machine.activateTarget('rig'); };\n  run() {\n    setTimeout(() => { this.promoteReady(); this.activateLater(); }, 10);\n  }\n}\nexport { LifecycleBridge };\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        classMethodWrapperTimer,
+        virtualLegacyCounts,
+        virtualLegacyPolicy,
+        virtualLegacyCeilings,
+        1,
+      ).some(
+        (msg) =>
+          msg.includes(virtualForwardPath)
+          && msg.includes('forbids driving forward readiness/presentation/milestone transitions')
+          && msg.includes('activateTarget')
+          && msg.includes('beginUnveil'),
+      ),
+    ).toBe(true);
+
+    const forwardStateViaPaintHelper = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `export function deferPaint(scheduleAfterNextPaint: (fn: () => void, ms: number) => void, deferAfterSpinnerPaintOrHidden: (fn: () => void) => void, framePresented: () => void, machine: { commitReceipt: (r: unknown) => void }): void {\n  scheduleAfterNextPaint(() => framePresented(), 20);\n  deferAfterSpinnerPaintOrHidden(() => machine.commitReceipt({}));\n}\n`,
+      ],
+    ]);
+    const paintHelperErrors = auditTsProductionTimerCalls(forwardStateViaPaintHelper, {}, {}, {}, 0);
+    expect(
+      paintHelperErrors.some(
+        (msg) =>
+          msg.includes(virtualForwardPath)
           && msg.includes('forbids driving forward readiness/presentation/milestone transitions')
           && msg.includes('framePresented'),
       ),
     ).toBe(true);
-
-    const tauriIpcPath = 'apps/web/src/platform/desktop/tauri-ipc.ts';
-    const watchdogForwardResolve = new Map(tsSources);
-    watchdogForwardResolve.set(
-      tauriIpcPath,
-      (tsSources.get(tauriIpcPath) ?? '').replace(
-        /const timer = setTimeout\(\(\) => \{[\s\S]*?\}, timeoutMs\);/,
-        'const timer = setTimeout(() => { if (settled) return; settled = true; resolve(undefined as unknown as T); }, timeoutMs);',
-      ),
-    );
     expect(
-      auditTsProductionTimerCalls(watchdogForwardResolve).some(
+      paintHelperErrors.some(
         (msg) =>
-          msg.includes(tauriIpcPath)
+          msg.includes(virtualForwardPath)
+          && msg.includes('forbids driving forward readiness/presentation/milestone transitions')
+          && msg.includes('commitReceipt'),
+      ),
+    ).toBe(true);
+
+    const validVisiblePaintCommit = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `export function commitVisible(waitForVisiblePaintCommit: (hooks: { onBeforePaintInRaf: () => boolean; onPaintCommitted: () => void; onAbortedBeforeCommit?: () => void }) => void, machine: { beginUnveil: (r: unknown) => void; commitReceipt: (r: unknown) => void; cancelUnveil: (e: number) => void }): void {\n  waitForVisiblePaintCommit({\n    onBeforePaintInRaf: () => { machine.beginUnveil({}); return true; },\n    onPaintCommitted: () => { machine.commitReceipt({}); },\n    onAbortedBeforeCommit: () => { machine.cancelUnveil(1); },\n  });\n}\n`,
+      ],
+    ]);
+    expect(auditTsProductionTimerCalls(validVisiblePaintCommit, {}, {}, {}, 0)).toEqual([]);
+
+    const misusedVisiblePaintCommit = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `export function badVisible(waitForVisiblePaintCommit: (hooks: unknown) => void, machine: { commitReceipt: (r: unknown) => void; beginUnveil: (r: unknown) => void }, setAppReady: (v: boolean) => void): void {\n  waitForVisiblePaintCommit(() => machine.commitReceipt({}));\n  waitForVisiblePaintCommit({ onBeforePaintInRaf: () => { machine.commitReceipt({}); return true; }, onPaintCommitted: () => { setAppReady(true); } });\n  waitForVisiblePaintCommit({ onPaintCommitted: () => { machine.commitReceipt({}); } });\n}\n`,
+      ],
+    ]);
+    const misusedVisibleErrors = auditTsProductionTimerCalls(misusedVisiblePaintCommit, {}, {}, {}, 0);
+    expect(misusedVisibleErrors.length).toBe(3);
+    expect(misusedVisibleErrors.some((msg) => msg.includes('commitReceipt'))).toBe(true);
+    expect(misusedVisibleErrors.some((msg) => msg.includes('setAppReady'))).toBe(true);
+
+    const virtualWatchdogPath = 'apps/web/src/platform/desktop/__lock11_virtual_watchdog__.ts';
+    const virtualWatchdogPolicy: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
+      [virtualWatchdogPath]: {
+        reverseDeadmanWatchdog: 1,
+      },
+    };
+    const virtualWatchdogCounts = deriveLock11AllowedTsCounts(virtualWatchdogPolicy);
+    const watchdogForwardResolve = new Map<string, string>([
+      [
+        virtualWatchdogPath,
+        `export function withInvokeTimeout<T>(timeoutMs: number): Promise<T> {\n  return new Promise<T>((resolve) => {\n    let settled = false;\n    const timer = setTimeout(() => { if (settled) return; settled = true; resolve(undefined as unknown as T); }, timeoutMs);\n    void timer;\n  });\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        watchdogForwardResolve,
+        virtualWatchdogCounts,
+        virtualWatchdogPolicy,
+        {},
+        0,
+      ).some(
+        (msg) =>
+          msg.includes(virtualWatchdogPath)
           && msg.includes('reverseDeadmanWatchdog setTimeout callback must fail-closed'),
+      ),
+    ).toBe(true);
+
+    const virtualDrainPath = 'packages/renderer/src/__lock11_virtual_drain__.ts';
+    const virtualDrainPolicy: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
+      [virtualDrainPath]: {
+        boundedDisposalDrain: 2,
+      },
+    };
+    const virtualDrainCounts = deriveLock11AllowedTsCounts(virtualDrainPolicy);
+    const validDisposalDrainEngine = new Map<string, string>([
+      [
+        virtualDrainPath,
+        `export class VirtualEngine {\n  private static disposeRendererGracefully(pending: Promise<void>): Promise<void> {\n    let timerId: ReturnType<typeof setTimeout> | null = null;\n    const timeoutPromise = new Promise<void>((resolve) => {\n      timerId = setTimeout(resolve, 500);\n    });\n    return Promise.race([pending, timeoutPromise]).finally(() => {\n      if (timerId !== null) clearTimeout(timerId);\n    });\n  }\n  dispose(pending: Promise<void>): Promise<void> {\n    let timerId: ReturnType<typeof setTimeout> | null = null;\n    const timeoutDrain = new Promise<void>((resolve) => {\n      timerId = setTimeout(resolve, 500);\n    });\n    return Promise.race([pending, timeoutDrain]).then(() => {\n      if (timerId !== null) clearTimeout(timerId);\n    });\n  }\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        validDisposalDrainEngine,
+        virtualDrainCounts,
+        virtualDrainPolicy,
+        {},
+        0,
+      ),
+    ).toEqual([]);
+
+    const invalidDisposalDrainBlindSleep = new Map<string, string>([
+      [
+        virtualDrainPath,
+        `export class VirtualEngine {\n  async rebuildRendererLocked(): Promise<void> {\n    await new Promise((resolve) => setTimeout(resolve, 50));\n  }\n  dispose(): Promise<void> {\n    return new Promise((resolve) => setTimeout(resolve, 50));\n  }\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        invalidDisposalDrainBlindSleep,
+        virtualDrainCounts,
+        virtualDrainPolicy,
+        {},
+        0,
+      ).some(
+        (msg) =>
+          msg.includes(virtualDrainPath)
+          && msg.includes('boundedDisposalDrain setTimeout callback must be a raced void drain resolve'),
       ),
     ).toBe(true);
   });

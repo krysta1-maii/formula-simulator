@@ -2,8 +2,11 @@ import {
   ACESFilmicToneMapping,
   InstancedBufferAttribute,
   InstancedMesh,
+  LinearSRGBColorSpace,
   Matrix4,
   MeshBasicNodeMaterial,
+  NoToneMapping,
+  OrthographicCamera,
   PlaneGeometry,
   PostProcessing,
   Quaternion,
@@ -578,6 +581,148 @@ interface SavedMaterialPatch {
 
 const PAD_MIN_ROAD_U_MM = 0.01;
 const RIG_DATUM_Y = 0.0;
+const QUAD_ORTHO_CAMERA = new OrthographicCamera(-1, 1, 1, -1, 0, 1);
+
+function waitForTextureImageReady(
+  tex: any,
+  isCancelled: () => boolean,
+  registerCancel: (fn: () => void) => () => void,
+): Promise<void> {
+  if (!tex || typeof tex !== 'object' || isCancelled()) {
+    return Promise.resolve();
+  }
+  const img = tex.image;
+  if (!img || typeof img !== 'object') {
+    return Promise.resolve();
+  }
+  if (typeof img.src === 'string' && img.src.length === 0) {
+    return Promise.resolve();
+  }
+
+  const markReady = (): void => {
+    if (!isCancelled()) {
+      tex.needsUpdate = true;
+    }
+  };
+
+  const hasValidDimensions = (): boolean =>
+    typeof img.naturalWidth !== 'number' || img.naturalWidth > 0;
+
+  const decodeThenMarkReady = (): Promise<void> => {
+    if (isCancelled()) return Promise.resolve();
+    if (typeof img.decode !== 'function') {
+      if (hasValidDimensions()) {
+        markReady();
+      }
+      return Promise.resolve();
+    }
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const finish = (ready: boolean): void => {
+        if (settled) return;
+        settled = true;
+        unregisterCancel();
+        if (ready && hasValidDimensions()) {
+          markReady();
+        }
+        resolve();
+      };
+      const unregisterCancel = registerCancel(() => finish(false));
+      try {
+        Promise.resolve(img.decode()).then(
+          () => finish(true),
+          () => finish(img.complete === true && hasValidDimensions()),
+        );
+      } catch {
+        finish(img.complete === true && hasValidDimensions());
+      }
+    });
+  };
+
+  if (img.complete === true) {
+    return decodeThenMarkReady();
+  }
+
+  if (typeof img.addEventListener === 'function') {
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const cleanup = (): void => {
+        if (typeof img.removeEventListener === 'function') {
+          try {
+            img.removeEventListener('load', onLoad);
+            img.removeEventListener('error', onError);
+          } catch {
+          }
+        }
+        unregisterCancel();
+      };
+      const finish = (loaded: boolean): void => {
+        if (settled) return;
+        settled = true;
+        cleanup();
+        if (!loaded || isCancelled()) {
+          resolve();
+          return;
+        }
+        void decodeThenMarkReady().then(resolve);
+      };
+      const onLoad = (): void => finish(true);
+      const onError = (): void => finish(false);
+      const unregisterCancel = registerCancel(() => finish(false));
+      img.addEventListener('load', onLoad, { once: true });
+      img.addEventListener('error', onError, { once: true });
+      if (img.complete === true) {
+        finish(hasValidDimensions());
+      }
+    });
+  }
+
+  if (typeof img.decode === 'function') {
+    return decodeThenMarkReady();
+  }
+
+  if ('onload' in img || 'onerror' in img) {
+    return new Promise<void>((resolve) => {
+      let settled = false;
+      const origOnload = img.onload;
+      const origOnerror = img.onerror;
+      const finish = (loaded: boolean): void => {
+        if (settled) return;
+        settled = true;
+        unregisterCancel();
+        if (img.onload === wrappedOnload) img.onload = origOnload;
+        if (img.onerror === wrappedOnerror) img.onerror = origOnerror;
+        if (loaded && !isCancelled() && hasValidDimensions()) {
+          markReady();
+        }
+        resolve();
+      };
+      const wrappedOnload = function (this: any, ...args: any[]): void {
+        if (typeof origOnload === 'function') {
+          origOnload.apply(this, args);
+        }
+        finish(true);
+      };
+      const wrappedOnerror = function (this: any, ...args: any[]): void {
+        if (typeof origOnerror === 'function') {
+          origOnerror.apply(this, args);
+        }
+        finish(false);
+      };
+      const unregisterCancel = registerCancel(() => finish(false));
+      img.onload = wrappedOnload;
+      img.onerror = wrappedOnerror;
+      if (img.complete === true) {
+        finish(hasValidDimensions());
+      }
+    });
+  }
+
+  if (hasValidDimensions()) {
+    markReady();
+  }
+  return Promise.resolve();
+}
 
 interface EffectivePassConfig {
   readonly gtaoEnabled: boolean;
@@ -868,6 +1013,7 @@ export function createPostProcessingPipeline(
     trackedMaterials: any[];
     trackedTextures: any[];
     trackedPasses: any[];
+    precompileCancelFns: Set<() => void>;
   }
   let activePasses: BuiltPasses | null = null;
   let lastBuiltGtaoEnabled: boolean | null = null;
@@ -1052,6 +1198,14 @@ export function createPostProcessingPipeline(
     if (!activePasses) return;
     const built = activePasses;
     activePasses = null;
+
+    for (const cancel of [...built.precompileCancelFns]) {
+      try {
+        cancel();
+      } catch {
+      }
+    }
+    built.precompileCancelFns.clear();
 
     const disposedOnce = new Set<object>();
     const severPassMaterialNodes = (mat: any): void => {
@@ -1355,6 +1509,7 @@ export function createPostProcessingPipeline(
       trackedMaterials,
       trackedTextures,
       trackedPasses,
+      precompileCancelFns: new Set<() => void>(),
     };
     trackPassResources(activePasses);
   }
@@ -1434,6 +1589,91 @@ export function createPostProcessingPipeline(
     const tf = typeof dims.trackFront === 'number' && Number.isFinite(dims.trackFront) ? dims.trackFront : currentTrackMaxM;
     const tr = typeof dims.trackRear === 'number' && Number.isFinite(dims.trackRear) ? dims.trackRear : currentTrackMaxM;
     currentTrackMaxM = Math.max(0.8, tf, tr);
+  }
+
+  function ensurePassesReady(scene: any, camera: any): void {
+    if (scene !== currentScene || camera !== currentCamera) {
+      currentScene = scene;
+      currentCamera = camera;
+      attachSceneListener(scene);
+      mountContactShadows(scene);
+      buildPasses(currentPassConfig, scene, camera);
+      applyRendererSize(currentWidth, currentHeight, currentRawDpr);
+    } else if (!activePasses) {
+      attachSceneListener(scene);
+      mountContactShadows(scene);
+      buildPasses(currentPassConfig, scene, camera);
+      applyRendererSize(currentWidth, currentHeight, currentRawDpr);
+    } else if (materialsDirty) {
+      collectAndSyncSceneMaterials(scene, activePasses.gtaoEnabled, false);
+      materialsDirty = false;
+    } else {
+      const bgMesh = renderer?._background?.get?.(scene)?.backgroundMesh;
+      if (bgMesh) {
+        patchBackgroundMeshForOrthographic(bgMesh);
+        const bgMat = bgMesh.material;
+        if (bgMat && !materialPatches.has(bgMat)) {
+          syncMaterialMrtState(bgMat, activePasses.gtaoEnabled, false);
+        }
+      }
+    }
+  }
+
+  function scheduleTimestampResolve(): void {
+    timerQuerySupported = detectTimerQuerySupport(renderer);
+    if (
+      !disposed &&
+      timerQuerySupported &&
+      !resolvingTimestamp &&
+      typeof renderer.resolveTimestampsAsync === 'function'
+    ) {
+      resolvingTimestamp = true;
+      const queue = !firstTimestampWorkDone ? renderer?.backend?.device?.queue : null;
+      const waitForFirstFrameWork =
+        !firstTimestampWorkDone && typeof queue?.onSubmittedWorkDone === 'function';
+      const runResolve = (): Promise<void> => {
+        let resolvePromise: Promise<unknown>;
+        try {
+          resolvePromise = Promise.resolve(renderer.resolveTimestampsAsync(TimestampQuery.RENDER));
+        } catch (err) {
+          return Promise.reject(err);
+        }
+        return resolvePromise.then((ms: unknown) => {
+          if (!disposed && typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) {
+            lastGpuFrameMs = ms;
+          }
+        });
+      };
+      const startResolveChain = (): Promise<void> => {
+        if (!waitForFirstFrameWork) {
+          firstTimestampWorkDone = true;
+          return runResolve();
+        }
+        let workDonePromise: Promise<unknown>;
+        try {
+          workDonePromise = Promise.resolve(queue.onSubmittedWorkDone());
+        } catch (err) {
+          return Promise.reject(err);
+        }
+        return workDonePromise.then(() => {
+          firstTimestampWorkDone = true;
+          if (disposed || !detectTimerQuerySupport(renderer)) {
+            return undefined;
+          }
+          return runResolve();
+        });
+      };
+      const pending: Promise<void> = startResolveChain()
+        .catch(() => {
+        })
+        .finally(() => {
+          resolvingTimestamp = false;
+          if (inFlightTimestampPromise === pending) {
+            inFlightTimestampPromise = null;
+          }
+        });
+      inFlightTimestampPromise = pending;
+    }
   }
 
   mountContactShadows(currentScene);
@@ -1681,31 +1921,7 @@ export function createPostProcessingPipeline(
 
     async render(scene: any, camera: any): Promise<void> {
       if (disposed || !renderer) return;
-      if (scene !== currentScene || camera !== currentCamera) {
-        currentScene = scene;
-        currentCamera = camera;
-        attachSceneListener(scene);
-        mountContactShadows(scene);
-        buildPasses(currentPassConfig, scene, camera);
-        applyRendererSize(currentWidth, currentHeight, currentRawDpr);
-      } else if (!activePasses) {
-        attachSceneListener(scene);
-        mountContactShadows(scene);
-        buildPasses(currentPassConfig, scene, camera);
-        applyRendererSize(currentWidth, currentHeight, currentRawDpr);
-      } else if (materialsDirty) {
-        collectAndSyncSceneMaterials(scene, activePasses.gtaoEnabled, false);
-        materialsDirty = false;
-      } else {
-        const bgMesh = renderer?._background?.get?.(scene)?.backgroundMesh;
-        if (bgMesh) {
-          patchBackgroundMeshForOrthographic(bgMesh);
-          const bgMat = bgMesh.material;
-          if (bgMat && !materialPatches.has(bgMat)) {
-            syncMaterialMrtState(bgMat, activePasses.gtaoEnabled, false);
-          }
-        }
-      }
+      ensurePassesReady(scene, camera);
 
       const t0 = performance.now();
       if (activePasses?.postProcessing) {
@@ -1717,61 +1933,135 @@ export function createPostProcessingPipeline(
       }
       lastCpuSubmitMs = performance.now() - t0;
       if (disposed) return;
+      scheduleTimestampResolve();
+    },
 
-      timerQuerySupported = detectTimerQuerySupport(renderer);
-      if (
-        !disposed &&
-        timerQuerySupported &&
-        !resolvingTimestamp &&
-        typeof renderer.resolveTimestampsAsync === 'function'
-      ) {
-        resolvingTimestamp = true;
-        const queue = !firstTimestampWorkDone ? renderer?.backend?.device?.queue : null;
-        const waitForFirstFrameWork =
-          !firstTimestampWorkDone && typeof queue?.onSubmittedWorkDone === 'function';
-        const runResolve = (): Promise<void> => {
-          let resolvePromise: Promise<unknown>;
-          try {
-            resolvePromise = Promise.resolve(renderer.resolveTimestampsAsync(TimestampQuery.RENDER));
-          } catch (err) {
-            return Promise.reject(err);
-          }
-          return resolvePromise.then((ms: unknown) => {
-            if (!disposed && typeof ms === 'number' && Number.isFinite(ms) && ms >= 0) {
-              lastGpuFrameMs = ms;
-            }
-          });
-        };
-        const startResolveChain = (): Promise<void> => {
-          if (!waitForFirstFrameWork) {
-            firstTimestampWorkDone = true;
-            return runResolve();
-          }
-          let workDonePromise: Promise<unknown>;
-          try {
-            workDonePromise = Promise.resolve(queue.onSubmittedWorkDone());
-          } catch (err) {
-            return Promise.reject(err);
-          }
-          return workDonePromise.then(() => {
-            firstTimestampWorkDone = true;
-            if (disposed || !detectTimerQuerySupport(renderer)) {
-              return undefined;
-            }
-            return runResolve();
-          });
-        };
-        const pending: Promise<void> = startResolveChain()
-          .catch(() => {
-          })
-          .finally(() => {
-            resolvingTimestamp = false;
-            if (inFlightTimestampPromise === pending) {
-              inFlightTimestampPromise = null;
-            }
-          });
-        inFlightTimestampPromise = pending;
+    renderSync(scene: any, camera: any): void {
+      if (disposed || !renderer) return;
+      ensurePassesReady(scene, camera);
+
+      const t0 = performance.now();
+      if (activePasses?.postProcessing) {
+        renderer._nodes?.nodeFrame?.update?.();
+        activePasses.postProcessing.render();
       }
+      lastCpuSubmitMs = performance.now() - t0;
+      if (disposed) return;
+      scheduleTimestampResolve();
+    },
+
+    async precompileAsync(scene?: any, camera?: any): Promise<void> {
+      if (disposed || !renderer) return;
+      const targetScene = scene ?? currentScene;
+      const targetCamera = camera ?? currentCamera;
+      ensurePassesReady(targetScene, targetCamera);
+      const built = activePasses;
+      if (!built || disposed) return;
+
+      targetScene?.updateMatrixWorld?.(true);
+      targetCamera?.updateMatrixWorld?.(true);
+      collectAndSyncSceneMaterials(targetScene, built.gtaoEnabled, false);
+      materialsDirty = false;
+
+      if (built.smaaPass) {
+        const isStale = (): boolean => disposed || activePasses !== built;
+        const registerCancel = (fn: () => void): (() => void) => {
+          built.precompileCancelFns.add(fn);
+          return () => {
+            built.precompileCancelFns.delete(fn);
+          };
+        };
+        await Promise.all([
+          waitForTextureImageReady(built.smaaPass._areaTexture, isStale, registerCancel),
+          waitForTextureImageReady(built.smaaPass._searchTexture, isStale, registerCancel),
+        ]);
+        if (isStale()) return;
+      }
+
+      if (renderer.backend?.isWebGLBackend || !renderer.backend?.isWebGPUBackend) {
+        return;
+      }
+      if (renderer._isDeviceLost === true || typeof renderer.compileAsync !== 'function') {
+        return;
+      }
+
+      const pp = built.postProcessing;
+      const quadMesh = pp?._quadMesh;
+      if (!pp || !quadMesh) {
+        return;
+      }
+
+      if (typeof pp._update === 'function') {
+        pp._update();
+      }
+      if (typeof pp._context?.onBeforePostProcessing === 'function') {
+        pp._context.onBeforePostProcessing();
+      }
+
+      const quadOrthoCamera = quadMesh.camera ?? QUAD_ORTHO_CAMERA;
+      const savedToneMapping = renderer.toneMapping;
+      const savedOutputColorSpace = renderer.outputColorSpace;
+      const hasXr = Boolean(renderer.xr && typeof renderer.xr === 'object');
+      const savedXrEnabled = hasXr ? renderer.xr.enabled : false;
+
+      renderer.toneMapping = NoToneMapping;
+      renderer.outputColorSpace = LinearSRGBColorSpace;
+      if (hasXr) {
+        renderer.xr.enabled = false;
+      }
+
+      const readPassMaterialVersions = (): number[] => [
+        built.aoPass?._material,
+        built.bloomPass?._highPassFilterMaterial,
+        built.bloomPass?._compositeMaterial,
+        built.smaaPass?._materialEdges,
+        built.smaaPass?._materialWeights,
+        built.smaaPass?._materialBlend,
+        built.smaaInputNode?._quadMesh?.material,
+        built.postProcessing?._quadMesh?.material,
+      ].map((m) => (typeof m?.version === 'number' ? m.version : -1));
+
+      try {
+        await renderer.compileAsync(quadMesh, quadOrthoCamera);
+        if (disposed || activePasses !== built || renderer._isDeviceLost === true) {
+          return;
+        }
+        renderer._nodes?.nodeFrame?.update?.();
+        const versionsBeforePass2 = readPassMaterialVersions();
+        await renderer.compileAsync(quadMesh, quadOrthoCamera);
+        if (disposed || activePasses !== built || renderer._isDeviceLost === true) {
+          return;
+        }
+        const versionsAfterPass2 = readPassMaterialVersions();
+        const passMaterialChanged = versionsAfterPass2.some(
+          (ver, idx) => ver !== versionsBeforePass2[idx],
+        );
+        if (passMaterialChanged) {
+          renderer._nodes?.nodeFrame?.update?.();
+          await renderer.compileAsync(quadMesh, quadOrthoCamera);
+        }
+      } finally {
+        if (hasXr) {
+          renderer.xr.enabled = savedXrEnabled;
+        }
+        renderer.toneMapping = savedToneMapping;
+        renderer.outputColorSpace = savedOutputColorSpace;
+        if (typeof pp._context?.onAfterPostProcessing === 'function') {
+          pp._context.onAfterPostProcessing();
+        }
+        renderer._nodes?.nodeFrame?.update?.();
+      }
+    },
+
+    abortPrecompile(): void {
+      if (!activePasses) return;
+      for (const cancel of [...activePasses.precompileCancelFns]) {
+        try {
+          cancel();
+        } catch {
+        }
+      }
+      activePasses.precompileCancelFns.clear();
     },
 
     getPendingTimestampPromise(): Promise<void> | null {
