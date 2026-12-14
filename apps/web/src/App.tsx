@@ -287,16 +287,6 @@ export default function App(props: AppProps = {}) {
             stateSpaceCollapsed={split.stateSpaceCollapsed()}
             onStateSpaceCollapsedChange={split.setStateSpaceCollapsed}
           />
-          <Show when={store.workspaceMode() === 'rig' && Boolean(store.workspaceTransitioning?.())}>
-            <div
-              class="fs01-busy-pill fs01-workspace-transition-pill"
-              data-workspace-transition-pill="true"
-              role="status"
-            >
-              <LoadingSpinner size="xs" tone="amber" />
-              <span>正在同步台架视口…</span>
-            </div>
-          </Show>
         </main>
 
         <Show when={store.workspaceMode() === 'sweep'}>

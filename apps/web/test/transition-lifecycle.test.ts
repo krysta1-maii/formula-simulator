@@ -1128,7 +1128,7 @@ describe('PR-2 presentation receipt, deferred graphics fence, 3D gating, and zer
     expect(harness.setTimeoutSpy).not.toHaveBeenCalled();
   });
 
-  it('retires workspaceTransitioning to false, transitions sweep <-> rig with zero timers, and cleans up handles on dispose', async () => {
+  it('transitions sweep <-> rig with zero timers and cleans up handles on dispose', async () => {
     const harness = installFakePaintHarness();
     const mock = makeMockRenderer();
     const store = createWorkstationStore({
@@ -1146,18 +1146,15 @@ describe('PR-2 presentation receipt, deferred graphics fence, 3D gating, and zer
     mock.resizeSpy.mockClear();
 
     expect(store.workspaceMode()).toBe('rig');
-    expect(store.workspaceTransitioning?.()).toBe(false);
     expect(store.viewport.presenting?.()).toBe(true);
 
     store.transitionWorkspaceMode!('sweep');
     expect(store.workspaceMode()).toBe('sweep');
-    expect(store.workspaceTransitioning?.()).toBe(false);
     expect(store.viewport.presentationState?.()).toBe('dormant');
     expect(harness.rafQueue.size).toBe(0);
 
     store.transitionWorkspaceMode!('rig');
     expect(store.workspaceMode()).toBe('rig');
-    expect(store.workspaceTransitioning?.()).toBe(false);
     expect(store.viewport.presentationState?.()).toBe('preparing');
     expect(store.viewport.presentationCause?.()).toBe('activate');
     expect(mock.resizeSpy).toHaveBeenCalledTimes(1);
@@ -1176,7 +1173,6 @@ describe('PR-2 presentation receipt, deferred graphics fence, 3D gating, and zer
 
     await store.dispose();
     expect(await cancelledExport).toBeNull();
-    expect(store.workspaceTransitioning?.()).toBe(false);
     expect(store.viewport.graphicsBusy?.()).toBe(false);
     expect(store.viewport.exportingPoster?.()).toBe(false);
     expect(harness.rafQueue.size).toBe(0);

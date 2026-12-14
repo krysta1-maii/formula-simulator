@@ -105,6 +105,68 @@ async function startStaticServer(rootDir, bridge = null) {
   });
 }
 
+function buildRigPresentationReadyScript({
+  label = 'rig presentation',
+  requireAppReady = false,
+  timeoutMs = 30000,
+  pollMs = 50,
+} = {}) {
+  return `(async () => {
+    const deadline = performance.now() + ${timeoutMs};
+    let last = null;
+    while (performance.now() < deadline) {
+      const ws = window.__FS01_WORKSTATION__;
+      const s = ws?.store;
+      if (s?.bootError?.()) {
+        throw new Error('Workstation bootError: ' + s.bootError());
+      }
+      const vp = s?.viewport;
+      const appReady = s?.appReady?.() === true;
+      const mode = typeof s?.workspaceMode === 'function' ? s.workspaceMode() : null;
+      const hasPresenting = typeof vp?.presenting === 'function';
+      const hasPresentationState = typeof vp?.presentationState === 'function';
+      const presentationState = hasPresentationState ? vp.presentationState() : null;
+      const presenting = hasPresenting
+        ? vp.presenting() === true && (!hasPresentationState || presentationState === 'presenting')
+        : (hasPresentationState ? presentationState === 'presenting' : false);
+      const stats = typeof ws?.getRendererStats === 'function' ? ws.getRendererStats() : null;
+      const drawCalls = typeof stats?.drawCalls === 'number' && Number.isFinite(stats.drawCalls) ? stats.drawCalls : 0;
+      const fallbackCount = document.querySelectorAll('.rig-stage-fallback').length;
+      const transitionPillCount = document.querySelectorAll('[data-workspace-transition-pill]').length;
+      last = {
+        appReady,
+        mode,
+        mounted: Boolean(vp?.mounted?.()),
+        presenting,
+        presentationState,
+        drawCalls,
+        fallbackCount,
+        transitionPillCount,
+      };
+      if (
+        (!${Boolean(requireAppReady)} || appReady)
+        && mode === 'rig'
+        && presenting
+        && drawCalls > 0
+        && fallbackCount === 0
+        && transitionPillCount === 0
+      ) {
+        return {
+          backend: vp.activeBackend(),
+          transport: s.transportMode(),
+          milestones: ws.getBootMilestones(),
+          presentationState: presentationState ?? 'presenting',
+          drawCalls,
+          fallbackCount,
+          transitionPillCount,
+        };
+      }
+      await new Promise((r) => setTimeout(r, ${pollMs}));
+    }
+    throw new Error('Timed out waiting for ' + ${JSON.stringify(label)} + ': ' + JSON.stringify(last));
+  })()`;
+}
+
 async function launchCdpSession(chromePath, origin, width, height, { initScript = null } = {}) {
   const session = await openCdpSession({
     chromePath,
@@ -131,28 +193,40 @@ async function launchCdpSession(chromePath, origin, width, height, { initScript 
   try {
     await send('Page.navigate', { url: `${origin}/` });
 
-    const bootState = await evaluate(`(async () => {
-      const deadline = performance.now() + 50000;
-      while (performance.now() < deadline) {
-        const ws = window.__FS01_WORKSTATION__;
-        if (ws?.store?.bootError?.()) {
-          throw new Error('Workstation bootError: ' + ws.store.bootError());
-        }
-        if (ws?.store?.appReady?.() === true) {
-          return {
-            backend: ws.store.viewport.activeBackend(),
-            transport: ws.store.transportMode(),
-            milestones: ws.getBootMilestones(),
-          };
-        }
-        await new Promise((r) => setTimeout(r, 100));
-      }
-      throw new Error('Timed out waiting for fs01-app-ready');
-    })()`, 55000);
+    const bootState = await evaluate(
+      buildRigPresentationReadyScript({
+        label: 'fs01-app-ready and rig presenting',
+        requireAppReady: true,
+        timeoutMs: 50000,
+        pollMs: 100,
+      }),
+      55000,
+    );
 
     await evaluate(`(async () => {
       for (let i = 0; i < 4; i += 1) {
         await new Promise((r) => requestAnimationFrame(r));
+      }
+      const ws = window.__FS01_WORKSTATION__;
+      const vp = ws?.store?.viewport;
+      const hasPresenting = typeof vp?.presenting === 'function';
+      const hasPresentationState = typeof vp?.presentationState === 'function';
+      const presentationState = hasPresentationState ? vp.presentationState() : null;
+      const presenting = hasPresenting
+        ? vp.presenting() === true && (!hasPresentationState || presentationState === 'presenting')
+        : (hasPresentationState ? presentationState === 'presenting' : false);
+      const stats = typeof ws?.getRendererStats === 'function' ? ws.getRendererStats() : null;
+      const drawCalls = typeof stats?.drawCalls === 'number' && Number.isFinite(stats.drawCalls) ? stats.drawCalls : 0;
+      const fallbackCount = document.querySelectorAll('.rig-stage-fallback').length;
+      const transitionPillCount = document.querySelectorAll('[data-workspace-transition-pill]').length;
+      if (!presenting || drawCalls <= 0 || fallbackCount > 0 || transitionPillCount > 0) {
+        throw new Error('3D viewport not ready after initial boot settle: ' + JSON.stringify({
+          presenting,
+          presentationState,
+          drawCalls,
+          fallbackCount,
+          transitionPillCount,
+        }));
       }
       const canvas = document.querySelector('#viewport canvas');
       if (!canvas) throw new Error('3D viewport canvas missing');
@@ -160,13 +234,44 @@ async function launchCdpSession(chromePath, origin, width, height, { initScript 
       if (rect.width < 100 || rect.height < 100) {
         throw new Error('3D viewport canvas degenerate: ' + rect.width + 'x' + rect.height);
       }
-      return { width: rect.width, height: rect.height };
+      return { width: rect.width, height: rect.height, drawCalls };
     })()`);
 
     const captureScreenshot = async (run, name, expectedTargets) => {
       await evaluate(`(async () => {
         for (let i = 0; i < 4; i += 1) {
           await new Promise((r) => requestAnimationFrame(r));
+        }
+        const ws = window.__FS01_WORKSTATION__;
+        const s = ws?.store;
+        if (s?.bootError?.()) {
+          throw new Error('Workstation bootError before capture: ' + s.bootError());
+        }
+        const transitionPillCount = document.querySelectorAll('[data-workspace-transition-pill]').length;
+        if (transitionPillCount > 0) {
+          throw new Error('Unexpected [data-workspace-transition-pill] residue before capture: ' + transitionPillCount);
+        }
+        if (s?.workspaceMode?.() === 'rig') {
+          const vp = s.viewport;
+          const hasPresenting = typeof vp?.presenting === 'function';
+          const hasPresentationState = typeof vp?.presentationState === 'function';
+          const presentationState = hasPresentationState ? vp.presentationState() : null;
+          const presenting = hasPresenting
+            ? vp.presenting() === true && (!hasPresentationState || presentationState === 'presenting')
+            : (hasPresentationState ? presentationState === 'presenting' : false);
+          const stats = typeof ws?.getRendererStats === 'function' ? ws.getRendererStats() : null;
+          const drawCalls = typeof stats?.drawCalls === 'number' && Number.isFinite(stats.drawCalls) ? stats.drawCalls : 0;
+          const fallbackCount = document.querySelectorAll('.rig-stage-fallback').length;
+          if (!presenting || drawCalls <= 0 || fallbackCount > 0) {
+            throw new Error(
+              'Rig viewport not cleanly presenting before capture ' + ${JSON.stringify(name)} + ': ' + JSON.stringify({
+                presenting,
+                presentationState,
+                drawCalls,
+                fallbackCount,
+              }),
+            );
+          }
         }
       })()`);
       const res = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
@@ -273,7 +378,9 @@ async function main() {
       initScript: bridge.buildInitScript(),
     });
     const { evaluate, captureScreenshot, bootState } = desktop;
-    console.log(`Desktop session ready: backend=${bootState.backend}, transport=${bootState.transport}`);
+    console.log(
+      `Desktop session ready: backend=${bootState.backend}, transport=${bootState.transport}, presentationState=${bootState.presentationState}, drawCalls=${bootState.drawCalls}`,
+    );
 
     const resetDefaultView = async (overlayPatch = {}) => {
       await evaluate(`(async () => {
@@ -324,6 +431,15 @@ async function main() {
         s.setupTabs.activateTab('frontTorsion');
         s.dismissToast();
       })()`);
+      await evaluate(
+        buildRigPresentationReadyScript({
+          label: 'rig presenting in resetDefaultView',
+          requireAppReady: false,
+          timeoutMs: 30000,
+          pollMs: 50,
+        }),
+        35000,
+      );
     };
 
     const record = async (name) => {
@@ -517,14 +633,16 @@ async function main() {
         `  carpet sweep ready: ${sweepSummary.completedCells}/${sweepSummary.totalCells} cells in ${sweepSummary.elapsedMs.toFixed(1)} ms`,
       );
       await record('17-nextgen-sweep.png');
-      await evaluate(`(async () => {
-        const s = window.__FS01_WORKSTATION__.store;
-        s.setWorkspaceMode('rig');
-        const deadline = performance.now() + 20000;
-        while (!s.viewport.mounted() && performance.now() < deadline) {
-          await new Promise((r) => setTimeout(r, 50));
-        }
-      })()`);
+      await evaluate(`window.__FS01_WORKSTATION__.store.setWorkspaceMode('rig')`);
+      await evaluate(
+        buildRigPresentationReadyScript({
+          label: 'rig presenting after returning from sweep',
+          requireAppReady: false,
+          timeoutMs: 30000,
+          pollMs: 50,
+        }),
+        35000,
+      );
     }
 
     if (want('04-export.png')) {
@@ -540,8 +658,20 @@ async function main() {
           await new Promise((r) => requestAnimationFrame(r));
         }
       })()`);
+      await evaluate(
+        buildRigPresentationReadyScript({
+          label: 'rig presenting before poster export',
+          requireAppReady: false,
+          timeoutMs: 15000,
+          pollMs: 50,
+        }),
+        20000,
+      );
       const posterBase64 = await evaluate(`(async () => {
         const res = await window.__FS01_WORKSTATION__.exportPoster(false);
+        if (!res || !res.blob) {
+          throw new Error('exportPoster returned null/empty result');
+        }
         const buf = await res.blob.arrayBuffer();
         const bytes = new Uint8Array(buf);
         let binary = '';

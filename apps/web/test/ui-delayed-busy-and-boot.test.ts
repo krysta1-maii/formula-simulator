@@ -12,8 +12,13 @@ import {
   createDefaultCameraPoseSnapshot,
   createFeasibleReport,
   type EpisodeBundleV2,
+  type FeasibilityReportV1,
   type SubsystemId,
 } from '@fs01/protocol';
+import type {
+  PresentationLifecycleState,
+  PresentationPrepareCause,
+} from '../src/domain/machines';
 import {
   SKETCH_PLATE_REGISTRY,
   WorkstationContext,
@@ -252,12 +257,33 @@ function createDomRuntime() {
     return parts.join('');
   };
 
+  const findDirectChildren = (parent: TestDomNode): TestDomNode[] => {
+    const out: TestDomNode[] = [];
+    const visit = (item: unknown) => {
+      if (!item) return;
+      if (typeof item === 'function') {
+        visit((item as () => unknown)());
+        return;
+      }
+      if (Array.isArray(item)) {
+        for (const child of item) visit(child);
+        return;
+      }
+      if (typeof item === 'object' && 'tag' in (item as Record<string, unknown>)) {
+        out.push(item as TestDomNode);
+      }
+    };
+    for (const child of parent.children ?? []) visit(child);
+    return out;
+  };
+
   return {
     install,
     renderStandalone,
     renderWithStore,
     findAll,
     findOne,
+    findDirectChildren,
     collectText,
   };
 }
@@ -267,6 +293,12 @@ interface MockBootStoreOptions {
   readonly appReady?: boolean;
   readonly bootError?: string | null;
   readonly bundle?: EpisodeBundleV2 | null;
+  readonly suspended?: boolean;
+  readonly violations?: FeasibilityReportV1['violations'];
+  readonly presentationState?: PresentationLifecycleState;
+  readonly presentationCause?: PresentationPrepareCause | null;
+  readonly presentationUnveiling?: boolean;
+  readonly presenting?: boolean;
 }
 
 function createMockBootStore(opts: MockBootStoreOptions = {}) {
@@ -276,15 +308,37 @@ function createMockBootStore(opts: MockBootStoreOptions = {}) {
   const [appReady, setAppReady] = createSignal<boolean>(opts.appReady ?? false);
   const [bootError, setBootError] = createSignal<string | null>(opts.bootError ?? null);
   const [bundle, setBundle] = createSignal<EpisodeBundleV2 | null>(opts.bundle ?? null);
-  const [suspended] = createSignal<boolean>(false);
+  const [suspended, setSuspended] = createSignal<boolean>(opts.suspended ?? false);
   const [sourceKind] = createSignal<'live-experiment'>('live-experiment');
   const [vehicleSummaryOpen, setVehicleSummaryOpen] = createSignal<boolean>(false);
   const [layersPopoverOpen, setLayersPopoverOpen] = createSignal<boolean>(false);
   const [graphicsPanelOpen, setGraphicsPanelOpen] = createSignal<boolean>(false);
   const [loop, setLoop] = createSignal<boolean>(false);
   const [overlaysState, setOverlaysState] = createSignal(DEFAULT_SCENE_OVERLAYS);
+  const [hoveredSubsystem, setHoveredSubsystem] = createSignal<SubsystemId | null>(null);
+  const [presentationState, setPresentationState] = createSignal<PresentationLifecycleState>(
+    opts.presentationState ?? 'booting',
+  );
+  const [presentationCause, setPresentationCause] = createSignal<PresentationPrepareCause | null>(
+    opts.presentationCause ?? null,
+  );
+  const [presentationUnveiling, setPresentationUnveiling] = createSignal<boolean>(
+    opts.presentationUnveiling ?? false,
+  );
+  const [presenting, setPresenting] = createSignal<boolean>(
+    opts.presenting ?? (opts.presentationState === 'presenting'),
+  );
 
-  const feasibilityReport = createFeasibleReport();
+  const hasPresentationLifecycle = opts.presentationState !== undefined;
+  const retryPresentation = vi.fn();
+
+  const feasibilityReport: FeasibilityReportV1 = opts.violations
+    ? {
+        feasible: !(opts.suspended ?? false),
+        violations: opts.violations,
+        slices: [],
+      }
+    : createFeasibleReport();
 
   let sourceModeMachine!: ReturnType<typeof createWorkstationSourceModeMachine>;
   createRoot((dispose) => {
@@ -382,11 +436,20 @@ function createMockBootStore(opts: MockBootStoreOptions = {}) {
     },
     viewport: {
       mounted,
+      ...(hasPresentationLifecycle
+        ? {
+            presentationState,
+            presentationCause,
+            presentationUnveiling,
+            presenting,
+            retryPresentation,
+          }
+        : {}),
       activeBackend: () => 'initializing',
       graphicsPanelOpen,
       vehicleSummaryOpen,
       layersPopoverOpen,
-      hoveredSubsystem: () => null,
+      hoveredSubsystem,
       graphics: () => ({ ...DEFAULT_GRAPHICS_SETTINGS }),
       graphicsTelemetry: () => ({
         adapterName: 'Test GPU',
@@ -522,6 +585,13 @@ function createMockBootStore(opts: MockBootStoreOptions = {}) {
     setAppReady,
     setBootError,
     setBundle,
+    setSuspended,
+    setHoveredSubsystem,
+    setPresentationState,
+    setPresentationCause,
+    setPresentationUnveiling,
+    setPresenting,
+    retryPresentation,
   };
 }
 
@@ -1402,6 +1472,250 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       const mountedCanvasArea = dom.findOne(mountedTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
       expect(dom.findAll(mountedCanvasArea, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(0);
       expect(dom.findAll(mountedCanvasArea, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(0);
+    });
+
+    it('RigStagePane keeps .rig-stage-fallback outside #rigStageUnderlay while preparing(boot) even when mounted, inerts underlay, and gates pointer hover/pick until presenting', () => {
+      const dom = createDomRuntime();
+      dom.install();
+
+      const {
+        store,
+        setHoveredSubsystem,
+        setPresentationState,
+        setPresenting,
+      } = createMockBootStore({
+        mounted: true,
+        appReady: false,
+        bootError: null,
+        presentationState: 'preparing',
+        presentationCause: 'boot',
+        presenting: false,
+        presentationUnveiling: false,
+      });
+
+      setHoveredSubsystem('frontTorsion');
+      const tree = dom.renderWithStore(store, () => RigStagePane());
+      const canvasArea = dom.findOne(tree, (n) => hasClass(n, 'rig-stage-canvas-area'));
+      const underlay = dom.findOne(canvasArea, (n) => n.props.id === 'rigStageUnderlay');
+      const directChildren = dom.findDirectChildren(canvasArea);
+
+      expect(underlay.props.inert).toBe(true);
+      expect(underlay.props['aria-hidden']).toBe('true');
+      expect(dom.findAll(underlay, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(0);
+      expect(dom.findAll(underlay, (n) => hasClass(n, 'rig-boot-error'))).toHaveLength(0);
+
+      const fallback = directChildren.find((n) => hasClass(n, 'rig-stage-fallback'));
+      expect(fallback).toBeDefined();
+      expect(dom.findAll(fallback!, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(1);
+
+      const viewportNode = dom.findOne(underlay, (n) => n.props.id === 'viewport');
+      const onPointerMove = viewportNode.props.onPointerMove as (e: PointerEvent) => void;
+      const onPointerDown = viewportNode.props.onPointerDown as (e: PointerEvent) => void;
+      const onPointerUp = viewportNode.props.onPointerUp as (e: PointerEvent) => void;
+
+      onPointerMove({ clientX: 120, clientY: 80, buttons: 0 } as PointerEvent);
+      onPointerDown({ clientX: 120, clientY: 80, button: 0, shiftKey: false } as PointerEvent);
+      onPointerUp({ clientX: 120, clientY: 80, button: 0 } as PointerEvent);
+
+      expect(store.viewport.clearHover).toHaveBeenCalledTimes(1);
+      expect(store.viewport.hoverAt).not.toHaveBeenCalled();
+      expect(store.viewport.pickAt).not.toHaveBeenCalled();
+
+      setHoveredSubsystem(null);
+      setPresentationState('presenting');
+      setPresenting(true);
+
+      const presentingTree = dom.renderWithStore(store, () => RigStagePane());
+      const presentingCanvas = dom.findOne(presentingTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
+      const presentingUnderlay = dom.findOne(presentingCanvas, (n) => n.props.id === 'rigStageUnderlay');
+      expect(presentingUnderlay.props.inert).toBe(false);
+      expect(presentingUnderlay.props['aria-hidden']).toBeUndefined();
+      expect(dom.findAll(presentingCanvas, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(0);
+
+      const liveViewport = dom.findOne(presentingUnderlay, (n) => n.props.id === 'viewport');
+      (liveViewport.props.onPointerMove as (e: PointerEvent) => void)({
+        clientX: 150,
+        clientY: 90,
+        buttons: 0,
+      } as PointerEvent);
+      (liveViewport.props.onPointerDown as (e: PointerEvent) => void)({
+        clientX: 150,
+        clientY: 90,
+        button: 0,
+        shiftKey: false,
+      } as PointerEvent);
+      (liveViewport.props.onPointerUp as (e: PointerEvent) => void)({
+        clientX: 151,
+        clientY: 91,
+        button: 0,
+      } as PointerEvent);
+
+      expect(store.viewport.hoverAt).toHaveBeenCalledWith(150, 90);
+      expect(store.viewport.pickAt).toHaveBeenCalledWith(151, 91);
+    });
+
+    it('RigStagePane unmounts .rig-stage-fallback on same-frame unveiling while keeping #rigStageUnderlay inert until presenting becomes true', () => {
+      const dom = createDomRuntime();
+      dom.install();
+
+      const {
+        store,
+        setPresentationState,
+        setPresentationCause,
+        setPresentationUnveiling,
+        setPresenting,
+      } = createMockBootStore({
+        mounted: true,
+        appReady: false,
+        bootError: null,
+        presentationState: 'preparing',
+        presentationCause: 'boot',
+        presenting: false,
+        presentationUnveiling: false,
+      });
+
+      const preparingTree = dom.renderWithStore(store, () => RigStagePane());
+      expect(dom.findAll(preparingTree, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(1);
+
+      setPresentationUnveiling(true);
+      const unveilingTree = dom.renderWithStore(store, () => RigStagePane());
+      const unveilingCanvas = dom.findOne(unveilingTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
+      const unveilingUnderlay = dom.findOne(unveilingCanvas, (n) => n.props.id === 'rigStageUnderlay');
+
+      expect(dom.findAll(unveilingCanvas, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(0);
+      expect(unveilingUnderlay.props.inert).toBe(true);
+      expect(unveilingUnderlay.props['aria-hidden']).toBe('true');
+
+      const unveilingViewport = dom.findOne(unveilingUnderlay, (n) => n.props.id === 'viewport');
+      (unveilingViewport.props.onPointerMove as (e: PointerEvent) => void)({
+        clientX: 200,
+        clientY: 140,
+        buttons: 0,
+      } as PointerEvent);
+      (unveilingViewport.props.onPointerDown as (e: PointerEvent) => void)({
+        clientX: 200,
+        clientY: 140,
+        button: 0,
+        shiftKey: false,
+      } as PointerEvent);
+      (unveilingViewport.props.onPointerUp as (e: PointerEvent) => void)({
+        clientX: 200,
+        clientY: 140,
+        button: 0,
+      } as PointerEvent);
+      expect(store.viewport.hoverAt).not.toHaveBeenCalled();
+      expect(store.viewport.pickAt).not.toHaveBeenCalled();
+
+      setPresentationUnveiling(false);
+      setPresentationCause('activate');
+      const activateTree = dom.renderWithStore(store, () => RigStagePane());
+      const activateCanvas = dom.findOne(activateTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
+      const activateUnderlay = dom.findOne(activateCanvas, (n) => n.props.id === 'rigStageUnderlay');
+      expect(dom.findAll(activateCanvas, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(0);
+      expect(activateUnderlay.props.inert).toBe(true);
+
+      setPresentationState('presenting');
+      setPresenting(true);
+      const presentedTree = dom.renderWithStore(store, () => RigStagePane());
+      const presentedUnderlay = dom.findOne(presentedTree, (n) => n.props.id === 'rigStageUnderlay');
+      expect(presentedUnderlay.props.inert).toBe(false);
+      expect(presentedUnderlay.props['aria-hidden']).toBeUndefined();
+    });
+
+    it('RigStagePane omits .rig-stage-fallback on failed + live-suspended, keeps #rigSuspendedOverlay interactive, and exposes zero-timer retry button outside #rigStageUnderlay', () => {
+      const dom = createDomRuntime();
+      dom.install();
+
+      const { store, setSuspended, retryPresentation } = createMockBootStore({
+        mounted: false,
+        appReady: false,
+        bootError: 'WebGPU & WebGL2 renderer init failed',
+        suspended: true,
+        violations: [
+          {
+            id: 'v-front-bumpstop',
+            margin: -4.2,
+            unit: 'mm',
+            message: '前静平衡压穿',
+            involvedPaths: ['setup.rodLengthDeltaMmF'],
+          },
+        ],
+        presentationState: 'failed',
+        presentationCause: 'boot',
+        presenting: false,
+        presentationUnveiling: false,
+      });
+
+      const failedSuspendedTree = dom.renderWithStore(store, () => RigStagePane());
+      const canvasArea = dom.findOne(failedSuspendedTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
+      const underlay = dom.findOne(canvasArea, (n) => n.props.id === 'rigStageUnderlay');
+      const directChildren = dom.findDirectChildren(canvasArea);
+
+      expect(underlay.props.inert).toBe(true);
+      expect(underlay.props['aria-hidden']).toBe('true');
+      expect(dom.findAll(canvasArea, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(0);
+      expect(dom.findAll(underlay, (n) => hasClass(n, 'rig-boot-error'))).toHaveLength(0);
+      expect(dom.findAll(underlay, (n) => n.props.id === 'rigSuspendedOverlay')).toHaveLength(0);
+
+      const suspendedOverlay = directChildren.find((n) => n.props.id === 'rigSuspendedOverlay');
+      expect(suspendedOverlay).toBeDefined();
+      expect(suspendedOverlay!.props.inert).toBeUndefined();
+
+      const jumpButtons = dom.findAll(
+        suspendedOverlay!,
+        (n) => n.props['data-violation-jump'] !== undefined,
+      );
+      expect(jumpButtons.length).toBeGreaterThan(0);
+      (jumpButtons[0]!.props.onClick as () => void)();
+      expect(store.setupTabs.openTab).toHaveBeenCalled();
+
+      const bootErrorBanner = directChildren.find((n) => hasClass(n, 'rig-boot-error'));
+      expect(bootErrorBanner).toBeDefined();
+      expect(bootErrorBanner!.props.role).toBe('alert');
+      expect(dom.collectText(bootErrorBanner!)).toContain('WebGPU & WebGL2 renderer init failed');
+
+      const retryBtn = dom.findOne(bootErrorBanner!, (n) => n.tag === 'button');
+      expect(dom.collectText(retryBtn)).toContain('重试初始化');
+      (retryBtn.props.onClick as () => void)();
+      expect(retryPresentation).toHaveBeenCalledTimes(1);
+
+      setSuspended(false);
+      const failedLiveTree = dom.renderWithStore(store, () => RigStagePane());
+      const failedLiveCanvas = dom.findOne(failedLiveTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
+      const failedLiveDirect = dom.findDirectChildren(failedLiveCanvas);
+      const failedFallback = failedLiveDirect.find((n) => hasClass(n, 'rig-stage-fallback'));
+      expect(failedFallback).toBeDefined();
+      expect(hasClass(failedFallback!, 'is-error')).toBe(true);
+      expect(dom.findAll(failedFallback!, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(0);
+      expect(dom.findAll(failedLiveCanvas, (n) => n.props.id === 'rigSuspendedOverlay')).toHaveLength(0);
+    });
+
+    it('workstation.css enforces opaque #111214 .rig-stage-fallback backdrop, zero blur, and 4-tier z-index hierarchy (30 > 26 > 25 > 15)', () => {
+      const workstationCss = readFileSync(resolve(STYLES_DIR, 'workstation.css'), 'utf8');
+
+      const fallbackRule = workstationCss.match(/\.rig-stage-fallback\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(fallbackRule).toContain('background-color: #111214');
+      expect(fallbackRule).toContain('pointer-events: auto');
+      expect(fallbackRule).toMatch(/backdrop-filter\s*:\s*none/i);
+      expect(fallbackRule).toContain('z-index: 25');
+      expect(fallbackRule).not.toMatch(/\btransparent\b/i);
+
+      const bootErrorRule = workstationCss.match(/\.rig-boot-error\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(bootErrorRule).toContain('z-index: 30');
+
+      const suspendedRule =
+        workstationCss.match(/#rigSuspendedOverlay[\s\S]*?\.rig-suspended-overlay\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(suspendedRule).toContain('z-index: 26');
+
+      const pickHudRule = workstationCss.match(/\.rig-pick-hud\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(pickHudRule).toContain('z-index: 15');
+
+      const camBarRule = workstationCss.match(/\.rig-cam-bar\s*\{[^}]*\}/)?.[0] ?? '';
+      expect(camBarRule).toContain('z-index: 15');
+
+      expect(workstationCss).not.toMatch(/backdrop-filter\s*:\s*blur/i);
+      expect(workstationCss).not.toMatch(/filter\s*:\s*blur/i);
+      expect(workstationCss).not.toContain('workspace-transition-pill');
     });
 
     it('RightOscilloscopeColumn shows [data-osc-boot-loading] before first bundle, hides on bootError, and unmounts on first bundle or appReady', () => {

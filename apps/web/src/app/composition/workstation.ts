@@ -187,7 +187,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [workspaceMode, setWorkspaceModeSignal] = createSignal<WorkstationWorkspaceMode>(
     persisted.state.uiLayout.workspaceMode,
   );
-  const workspaceTransitioning = (): boolean => false;
   const [leftBenchMode, setLeftBenchModeSignal] = createSignal<BenchLeftMode>(
     persisted.state.uiLayout.leftBenchMode,
   );
@@ -649,7 +648,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     oscilloscopeStack: oscilloscopeBridge.controller,
     sweep,
     workspaceMode,
-    workspaceTransitioning,
     sourceMode: sourceModeMachine.sourceMode,
     permissions: sourceModeMachine.permissions,
     leftBenchMode,

@@ -93,7 +93,16 @@ async function waitForHarnessMode(expectedMode) {
   for (let attempt = 0; attempt < 200; attempt += 1) {
     const ok = await browser
       .evaluate(
-        `Boolean(window.__FS01_UI_HARNESS__ && window.__FS01_UI_HARNESS__.ready && window.__FS01_UI_HARNESS__.mode === ${JSON.stringify(expectedMode)})`,
+        `(() => {
+          const h = window.__FS01_UI_HARNESS__;
+          if (!h || !h.ready || h.mode !== ${JSON.stringify(expectedMode)}) return false;
+          const s = h.store;
+          if (s?.appReady?.() !== true) return false;
+          const vp = s?.viewport;
+          if (typeof vp?.presenting === 'function') return vp.presenting() === true;
+          if (typeof vp?.presentationState === 'function') return vp.presentationState() === 'presenting';
+          return true;
+        })()`,
       )
       .catch(() => false);
     if (ok) return;
@@ -144,7 +153,7 @@ async function main(chromePath) {
     height: 900,
     timeoutMs: 90000,
     readyExpression:
-      'Boolean(window.__FS01_UI_HARNESS__ && window.__FS01_UI_HARNESS__.ready && window.__FS01_UI_HARNESS__.mode === "workstation")',
+      'Boolean(window.__FS01_UI_HARNESS__ && window.__FS01_UI_HARNESS__.ready && window.__FS01_UI_HARNESS__.mode === "workstation" && window.__FS01_UI_HARNESS__.store?.appReady?.() === true && (typeof window.__FS01_UI_HARNESS__.store?.viewport?.presenting === "function" ? window.__FS01_UI_HARNESS__.store.viewport.presenting() === true : (typeof window.__FS01_UI_HARNESS__.store?.viewport?.presentationState === "function" ? window.__FS01_UI_HARNESS__.store.viewport.presentationState() === "presenting" : true)))',
   });
   Object.assign(report.browser, await browser.send('Browser.getVersion'));
   await browser.send('Page.addScriptToEvaluateOnNewDocument', {
@@ -1190,6 +1199,7 @@ async function main(chromePath) {
   );
 
   const modalAndWorkspaceProbe = await browser.evaluateJson(`(async () => {
+    const store = window.__FS01_UI_HARNESS__.store;
     const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
     const waitForCondition = async (predicate, timeoutMs = 5000) => {
       const deadline = Date.now() + timeoutMs;
@@ -1206,7 +1216,10 @@ async function main(chromePath) {
     );
     document.getElementById('btnBackToRig')?.click();
     const rigRestored = await waitForCondition(
-      () => !document.getElementById('carpetSweepWorkspace') && Boolean(document.getElementById('mainWorkspace')),
+      () =>
+        !document.getElementById('carpetSweepWorkspace')
+        && Boolean(document.getElementById('mainWorkspace'))
+        && (typeof store.viewport.presenting === 'function' ? store.viewport.presenting() === true : true),
     );
 
     document.getElementById('btnGfxModal')?.click();
@@ -1395,7 +1408,13 @@ async function main(chromePath) {
     store.sweep.setXRange(origXMin, origXMax);
 
     document.getElementById('btnBackToRig')?.click();
-    await sleep(50);
+    await waitForCondition(
+      () =>
+        Boolean(mainBeforeSweep)
+        && !mainBeforeSweep.hidden
+        && !mainBeforeSweep.inert
+        && (typeof store.viewport.presenting === 'function' ? store.viewport.presenting() === true : true),
+    );
     const mainVisibleAfterReturn =
       Boolean(mainBeforeSweep)
       && !mainBeforeSweep.hidden
@@ -2358,6 +2377,392 @@ async function main(chromePath) {
       && presetWrapProbe.allWithinGroup
       && presetWrapProbe.allWithinOsc,
     presetWrapProbe,
+  );
+
+  const stageOverlayProbe1440 = await browser.evaluateJson(`(async () => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitForCondition = async (predicate, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return true;
+        await sleep(15);
+      }
+      return Boolean(predicate());
+    };
+    const scanBadBlur = () => {
+      const out = [];
+      for (const el of document.querySelectorAll('*')) {
+        for (const pseudo of [null, '::before', '::after']) {
+          const cs = getComputedStyle(el, pseudo);
+          const bf = cs.backdropFilter || cs.webkitBackdropFilter || 'none';
+          if (bf && bf !== 'none') {
+            out.push({ tag: el.tagName, id: el.id, className: el.className || '', pseudo, bf });
+          }
+        }
+      }
+      return out;
+    };
+    const parseRgbColor = (raw) => {
+      const m = String(raw || '').match(/rgba?\\(\\s*([\\d.]+)\\s*,\\s*([\\d.]+)\\s*,\\s*([\\d.]+)(?:\\s*,\\s*([\\d.]+))?\\s*\\)/i);
+      if (!m) return null;
+      return {
+        r: Number(m[1]),
+        g: Number(m[2]),
+        b: Number(m[3]),
+        a: m[4] === undefined ? 1 : Number(m[4]),
+      };
+    };
+    const readZIndex = (el) => {
+      if (!el) return null;
+      const parsed = Number.parseInt(getComputedStyle(el).zIndex, 10);
+      return Number.isFinite(parsed) ? parsed : null;
+    };
+
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const topBarEl = document.getElementById('topInstrumentBar');
+    const canvasAreaEl = document.querySelector('.rig-stage-canvas-area');
+    const underlayEl = document.getElementById('rigStageUnderlay');
+    const pickHudEl = document.getElementById('rigPickHud');
+    const camBarEl = document.querySelector('.rig-cam-bar');
+
+    const readyState = {
+      appReady: store.appReady?.() === true,
+      presenting: store.viewport.presenting?.() === true,
+      presentationState: store.viewport.presentationState?.() ?? null,
+      fallbackResidueCount: document.querySelectorAll('.rig-stage-fallback').length,
+      bootErrorResidueCount: document.querySelectorAll('.rig-boot-error').length,
+      transitionPillResidueCount: document.querySelectorAll('[data-workspace-transition-pill]').length,
+      underlayHasFallbackOrError: Boolean(underlayEl?.querySelector('.rig-stage-fallback, .rig-boot-error')),
+      underlayInert: Boolean(underlayEl?.inert),
+      pickHudInsideUnderlay: Boolean(underlayEl && pickHudEl && underlayEl.contains(pickHudEl)),
+      camBarInsideUnderlay: Boolean(underlayEl && camBarEl && underlayEl.contains(camBarEl)),
+      pickHudZ: readZIndex(pickHudEl),
+      camBarZ: readZIndex(camBarEl),
+      topBarOverflowPx1440: topBarEl ? Math.max(0, topBarEl.scrollWidth - topBarEl.clientWidth) : -1,
+      badBlurReady: scanBadBlur(),
+    };
+
+    const rebuildPromise = store.viewport.setRenderBackend('webgpu');
+    const preparingFallbackEl = document.querySelector('.rig-stage-fallback');
+    const preparingFallbackCs = preparingFallbackEl ? getComputedStyle(preparingFallbackEl) : null;
+    const fallbackColor = parseRgbColor(preparingFallbackCs?.backgroundColor ?? '');
+    const preparingState = {
+      presentationState: store.viewport.presentationState?.() ?? null,
+      presentationCause: store.viewport.presentationCause?.() ?? null,
+      fallbackMounted: Boolean(preparingFallbackEl),
+      fallbackDirectChildOfCanvasArea: Boolean(preparingFallbackEl && preparingFallbackEl.parentElement === canvasAreaEl),
+      fallbackOutsideUnderlay: Boolean(preparingFallbackEl && underlayEl && !underlayEl.contains(preparingFallbackEl)),
+      underlayContainsFallback: Boolean(underlayEl?.querySelector('.rig-stage-fallback')),
+      fallbackNotInert: Boolean(preparingFallbackEl && !preparingFallbackEl.closest('[inert]')),
+      underlayInertDuringPreparing: Boolean(underlayEl?.inert),
+      underlayAriaHiddenDuringPreparing: underlayEl?.getAttribute('aria-hidden') ?? null,
+      fallbackZ: readZIndex(preparingFallbackEl),
+      fallbackPointerEvents: preparingFallbackCs?.pointerEvents ?? '',
+      fallbackBackdropFilter: preparingFallbackCs?.backdropFilter || 'none',
+      fallbackWebkitBackdropFilter: preparingFallbackCs?.webkitBackdropFilter || 'none',
+      fallbackBackgroundColor: preparingFallbackCs?.backgroundColor ?? '',
+      fallbackColor,
+      fallbackBackgroundImage: preparingFallbackCs?.backgroundImage ?? '',
+      fallbackBackgroundSize: preparingFallbackCs?.backgroundSize ?? '',
+      fallbackHasLinearGrid: Boolean(preparingFallbackCs?.backgroundImage?.includes('linear-gradient')),
+      fallbackHasRadialBackdrop: Boolean(preparingFallbackCs?.backgroundImage?.includes('radial-gradient')),
+      fallbackHas36pxGrid: Boolean(preparingFallbackCs?.backgroundSize?.includes('36px')),
+      badBlurPreparing: scanBadBlur(),
+    };
+    await rebuildPromise;
+    const afterRebuildPresenting = await waitForCondition(
+      () => store.viewport.presenting?.() === true && document.querySelectorAll('.rig-stage-fallback').length === 0,
+    );
+    const afterRebuildState = {
+      presenting: afterRebuildPresenting,
+      fallbackResidueCount: document.querySelectorAll('.rig-stage-fallback').length,
+      transitionPillResidueCount: document.querySelectorAll('[data-workspace-transition-pill]').length,
+      underlayInert: Boolean(underlayEl?.inert),
+    };
+
+    const realViewportEl = document.getElementById('viewport');
+    let failedState = null;
+    let failedAndSuspendedState = null;
+    let retryRecoveredState = null;
+    if (realViewportEl) {
+      let failOnce = true;
+      const origAppendChild = Node.prototype.appendChild;
+      Object.defineProperty(realViewportEl, 'appendChild', {
+        configurable: true,
+        writable: true,
+        value: function (child) {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('harness-simulated-viewport-init-failure');
+          }
+          return origAppendChild.call(this, child);
+        },
+      });
+      try {
+        await store.viewport.mountViewport(realViewportEl);
+      } finally {
+        delete realViewportEl.appendChild;
+      }
+      await new Promise((r) => requestAnimationFrame(r));
+
+      const bootErrEl = document.querySelector('.rig-boot-error');
+      const bootErrCs = bootErrEl ? getComputedStyle(bootErrEl) : null;
+      const failedFallbackEl = document.querySelector('.rig-stage-fallback');
+      const retryBtnEl = document.getElementById('btnRetryPresentation') || bootErrEl?.querySelector('button') || null;
+      failedState = {
+        presentationState: store.viewport.presentationState?.() ?? null,
+        presenting: store.viewport.presenting?.() === true,
+        bootErrorText: store.bootError?.() ?? null,
+        bootErrMounted: Boolean(bootErrEl),
+        bootErrRole: bootErrEl?.getAttribute('role') ?? null,
+        bootErrDirectChildOfCanvasArea: Boolean(bootErrEl && bootErrEl.parentElement === canvasAreaEl),
+        bootErrOutsideUnderlay: Boolean(bootErrEl && underlayEl && !underlayEl.contains(bootErrEl)),
+        underlayContainsBootErr: Boolean(underlayEl?.querySelector('.rig-boot-error')),
+        bootErrNotInert: Boolean(bootErrEl && !bootErrEl.closest('[inert]')),
+        bootErrZ: readZIndex(bootErrEl),
+        bootErrPointerEvents: bootErrCs?.pointerEvents ?? '',
+        bootErrBackdropFilter: bootErrCs?.backdropFilter || 'none',
+        retryBtnPresent: Boolean(retryBtnEl),
+        retryBtnNotInert: Boolean(retryBtnEl && !retryBtnEl.closest('[inert]')),
+        failedFallbackMounted: Boolean(failedFallbackEl),
+        failedFallbackOutsideUnderlay: Boolean(failedFallbackEl && underlayEl && !underlayEl.contains(failedFallbackEl)),
+        underlayInertDuringFailed: Boolean(underlayEl?.inert),
+        badBlurFailed: scanBadBlur(),
+      };
+
+      store.excitationTabs.updateBoundary({ speedKph: 200, targetLatG: 5.0 });
+      await waitForCondition(() => Boolean(document.getElementById('rigSuspendedOverlay')));
+      await new Promise((r) => requestAnimationFrame(r));
+      const suspendedEl = document.getElementById('rigSuspendedOverlay');
+      const jumpBtn = suspendedEl?.querySelector('.suspended-jump-btn') ?? null;
+      const bootErrDuringSuspended = document.querySelector('.rig-boot-error');
+      failedAndSuspendedState = {
+        suspendedMounted: Boolean(suspendedEl),
+        suspendedDirectChildOfCanvasArea: Boolean(suspendedEl && suspendedEl.parentElement === canvasAreaEl),
+        suspendedOutsideUnderlay: Boolean(suspendedEl && underlayEl && !underlayEl.contains(suspendedEl)),
+        suspendedNotInert: Boolean(suspendedEl && !suspendedEl.closest('[inert]')),
+        suspendedZ: readZIndex(suspendedEl),
+        jumpBtnPresent: Boolean(jumpBtn),
+        jumpBtnEnabledAndNotInert: Boolean(jumpBtn && !jumpBtn.disabled && !jumpBtn.closest('[inert]')),
+        fallbackHiddenWhileSuspended: document.querySelectorAll('.rig-stage-fallback').length === 0,
+        bootErrStillOutsideUnderlay: Boolean(bootErrDuringSuspended && underlayEl && !underlayEl.contains(bootErrDuringSuspended)),
+        bootErrStillNotInert: Boolean(bootErrDuringSuspended && !bootErrDuringSuspended.closest('[inert]')),
+        badBlurSuspended: scanBadBlur(),
+      };
+
+      store.excitationTabs.updateBoundary({ speedKph: 0, targetLatG: 0 });
+      await waitForCondition(() => !store.physics.suspended() && !document.getElementById('rigSuspendedOverlay'));
+      const activeRetryBtn = document.getElementById('btnRetryPresentation') || document.querySelector('.rig-boot-error button');
+      if (activeRetryBtn) {
+        activeRetryBtn.click();
+      } else {
+        store.viewport.retryPresentation?.();
+      }
+      const recovered = await waitForCondition(
+        () =>
+          store.viewport.presenting?.() === true
+          && store.bootError?.() === null
+          && document.querySelectorAll('.rig-stage-fallback').length === 0
+          && document.querySelectorAll('.rig-boot-error').length === 0,
+      );
+      retryRecoveredState = {
+        recovered,
+        presenting: store.viewport.presenting?.() === true,
+        presentationState: store.viewport.presentationState?.() ?? null,
+        bootError: store.bootError?.() ?? null,
+        fallbackResidueCount: document.querySelectorAll('.rig-stage-fallback').length,
+        bootErrorResidueCount: document.querySelectorAll('.rig-boot-error').length,
+        transitionPillResidueCount: document.querySelectorAll('[data-workspace-transition-pill]').length,
+        underlayInert: Boolean(underlayEl?.inert),
+      };
+    }
+
+    document.getElementById('wsHeatmapBtn')?.click();
+    const enteredSweep = await waitForCondition(() => Boolean(document.getElementById('carpetSweepWorkspace')));
+    const sweepResidue = {
+      enteredSweep,
+      transitionPillCount: document.querySelectorAll('[data-workspace-transition-pill]').length,
+      fallbackCount: document.querySelectorAll('.rig-stage-fallback').length,
+    };
+    document.getElementById('btnBackToRig')?.click();
+    const returnedRig = await waitForCondition(
+      () =>
+        !document.getElementById('carpetSweepWorkspace')
+        && store.viewport.presenting?.() === true,
+    );
+    const rigReturnResidue = {
+      returnedRig,
+      presenting: store.viewport.presenting?.() === true,
+      presentationState: store.viewport.presentationState?.() ?? null,
+      transitionPillCount: document.querySelectorAll('[data-workspace-transition-pill]').length,
+      fallbackCount: document.querySelectorAll('.rig-stage-fallback').length,
+      underlayInert: Boolean(underlayEl?.inert),
+    };
+
+    return {
+      readyState,
+      preparingState,
+      afterRebuildState,
+      failedState,
+      failedAndSuspendedState,
+      retryRecoveredState,
+      sweepResidue,
+      rigReturnResidue,
+      zHierarchy: {
+        bootError: failedState?.bootErrZ ?? null,
+        suspendedOverlay: failedAndSuspendedState?.suspendedZ ?? null,
+        stageFallback: preparingState.fallbackZ,
+        pickHud: readyState.pickHudZ,
+        camBar: readyState.camBarZ,
+      },
+    };
+  })()`);
+
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1280,
+    height: 800,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  const stageOverlayProbe1280 = await browser.evaluateJson(`(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const topBarEl = document.getElementById('topInstrumentBar');
+    const badBlur1280 = [];
+    for (const el of document.querySelectorAll('*')) {
+      for (const pseudo of [null, '::before', '::after']) {
+        const cs = getComputedStyle(el, pseudo);
+        const bf = cs.backdropFilter || cs.webkitBackdropFilter || 'none';
+        if (bf && bf !== 'none') {
+          badBlur1280.push({ tag: el.tagName, id: el.id, className: el.className || '', pseudo, bf });
+        }
+      }
+    }
+    return {
+      topBarOverflowPx1280: topBarEl ? Math.max(0, topBarEl.scrollWidth - topBarEl.clientWidth) : -1,
+      fallbackResidueCount1280: document.querySelectorAll('.rig-stage-fallback').length,
+      transitionPillResidueCount1280: document.querySelectorAll('[data-workspace-transition-pill]').length,
+      badBlur1280,
+      uploadProbe: window.__FS01_UI_PROBE__?.snapshot?.() ?? null,
+    };
+  })()`);
+  await browser.send('Emulation.setDeviceMetricsOverride', {
+    width: 1440,
+    height: 900,
+    deviceScaleFactor: 1,
+    mobile: false,
+  });
+  await browser.evaluateJson(`(async () => {
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    return true;
+  })()`);
+
+  check(
+    'v0150-pr3-stage-overlay-hardening-dom-decoupling-zindex-and-zero-residue',
+    stageOverlayProbe1440.readyState.appReady
+      && stageOverlayProbe1440.readyState.presenting
+      && stageOverlayProbe1440.readyState.presentationState === 'presenting'
+      && stageOverlayProbe1440.readyState.fallbackResidueCount === 0
+      && stageOverlayProbe1440.readyState.bootErrorResidueCount === 0
+      && stageOverlayProbe1440.readyState.transitionPillResidueCount === 0
+      && !stageOverlayProbe1440.readyState.underlayHasFallbackOrError
+      && !stageOverlayProbe1440.readyState.underlayInert
+      && stageOverlayProbe1440.readyState.pickHudInsideUnderlay
+      && stageOverlayProbe1440.readyState.camBarInsideUnderlay
+      && stageOverlayProbe1440.readyState.topBarOverflowPx1440 === 0
+      && stageOverlayProbe1440.readyState.badBlurReady.length === 0
+      && stageOverlayProbe1440.preparingState.presentationState === 'preparing'
+      && stageOverlayProbe1440.preparingState.presentationCause === 'rebuild'
+      && stageOverlayProbe1440.preparingState.fallbackMounted
+      && stageOverlayProbe1440.preparingState.fallbackDirectChildOfCanvasArea
+      && stageOverlayProbe1440.preparingState.fallbackOutsideUnderlay
+      && !stageOverlayProbe1440.preparingState.underlayContainsFallback
+      && stageOverlayProbe1440.preparingState.fallbackNotInert
+      && stageOverlayProbe1440.preparingState.underlayInertDuringPreparing
+      && stageOverlayProbe1440.preparingState.underlayAriaHiddenDuringPreparing === 'true'
+      && stageOverlayProbe1440.preparingState.fallbackPointerEvents === 'auto'
+      && stageOverlayProbe1440.preparingState.fallbackBackdropFilter === 'none'
+      && stageOverlayProbe1440.preparingState.fallbackWebkitBackdropFilter === 'none'
+      && stageOverlayProbe1440.preparingState.fallbackBackgroundColor !== 'transparent'
+      && stageOverlayProbe1440.preparingState.fallbackBackgroundColor !== 'rgba(0, 0, 0, 0)'
+      && stageOverlayProbe1440.preparingState.fallbackColor !== null
+      && stageOverlayProbe1440.preparingState.fallbackColor.a === 1
+      && stageOverlayProbe1440.preparingState.fallbackColor.r === 17
+      && stageOverlayProbe1440.preparingState.fallbackColor.g === 18
+      && stageOverlayProbe1440.preparingState.fallbackColor.b === 20
+      && stageOverlayProbe1440.preparingState.fallbackHasLinearGrid
+      && stageOverlayProbe1440.preparingState.fallbackHasRadialBackdrop
+      && stageOverlayProbe1440.preparingState.fallbackHas36pxGrid
+      && stageOverlayProbe1440.preparingState.badBlurPreparing.length === 0
+      && stageOverlayProbe1440.afterRebuildState.presenting
+      && stageOverlayProbe1440.afterRebuildState.fallbackResidueCount === 0
+      && stageOverlayProbe1440.afterRebuildState.transitionPillResidueCount === 0
+      && !stageOverlayProbe1440.afterRebuildState.underlayInert
+      && stageOverlayProbe1440.failedState !== null
+      && stageOverlayProbe1440.failedState.presentationState === 'failed'
+      && !stageOverlayProbe1440.failedState.presenting
+      && stageOverlayProbe1440.failedState.bootErrMounted
+      && stageOverlayProbe1440.failedState.bootErrRole === 'alert'
+      && stageOverlayProbe1440.failedState.bootErrDirectChildOfCanvasArea
+      && stageOverlayProbe1440.failedState.bootErrOutsideUnderlay
+      && !stageOverlayProbe1440.failedState.underlayContainsBootErr
+      && stageOverlayProbe1440.failedState.bootErrNotInert
+      && stageOverlayProbe1440.failedState.bootErrPointerEvents === 'auto'
+      && stageOverlayProbe1440.failedState.bootErrBackdropFilter === 'none'
+      && stageOverlayProbe1440.failedState.retryBtnPresent
+      && stageOverlayProbe1440.failedState.retryBtnNotInert
+      && stageOverlayProbe1440.failedState.failedFallbackMounted
+      && stageOverlayProbe1440.failedState.failedFallbackOutsideUnderlay
+      && stageOverlayProbe1440.failedState.underlayInertDuringFailed
+      && stageOverlayProbe1440.failedState.badBlurFailed.length === 0
+      && stageOverlayProbe1440.failedAndSuspendedState !== null
+      && stageOverlayProbe1440.failedAndSuspendedState.suspendedMounted
+      && stageOverlayProbe1440.failedAndSuspendedState.suspendedDirectChildOfCanvasArea
+      && stageOverlayProbe1440.failedAndSuspendedState.suspendedOutsideUnderlay
+      && stageOverlayProbe1440.failedAndSuspendedState.suspendedNotInert
+      && stageOverlayProbe1440.failedAndSuspendedState.jumpBtnPresent
+      && stageOverlayProbe1440.failedAndSuspendedState.jumpBtnEnabledAndNotInert
+      && stageOverlayProbe1440.failedAndSuspendedState.fallbackHiddenWhileSuspended
+      && stageOverlayProbe1440.failedAndSuspendedState.bootErrStillOutsideUnderlay
+      && stageOverlayProbe1440.failedAndSuspendedState.bootErrStillNotInert
+      && stageOverlayProbe1440.failedAndSuspendedState.badBlurSuspended.length === 0
+      && stageOverlayProbe1440.retryRecoveredState !== null
+      && stageOverlayProbe1440.retryRecoveredState.recovered
+      && stageOverlayProbe1440.retryRecoveredState.presenting
+      && stageOverlayProbe1440.retryRecoveredState.presentationState === 'presenting'
+      && stageOverlayProbe1440.retryRecoveredState.bootError === null
+      && stageOverlayProbe1440.retryRecoveredState.fallbackResidueCount === 0
+      && stageOverlayProbe1440.retryRecoveredState.bootErrorResidueCount === 0
+      && stageOverlayProbe1440.retryRecoveredState.transitionPillResidueCount === 0
+      && !stageOverlayProbe1440.retryRecoveredState.underlayInert
+      && stageOverlayProbe1440.sweepResidue.enteredSweep
+      && stageOverlayProbe1440.sweepResidue.transitionPillCount === 0
+      && stageOverlayProbe1440.sweepResidue.fallbackCount === 0
+      && stageOverlayProbe1440.rigReturnResidue.returnedRig
+      && stageOverlayProbe1440.rigReturnResidue.presenting
+      && stageOverlayProbe1440.rigReturnResidue.presentationState === 'presenting'
+      && stageOverlayProbe1440.rigReturnResidue.transitionPillCount === 0
+      && stageOverlayProbe1440.rigReturnResidue.fallbackCount === 0
+      && !stageOverlayProbe1440.rigReturnResidue.underlayInert
+      && stageOverlayProbe1440.zHierarchy.bootError === 30
+      && stageOverlayProbe1440.zHierarchy.suspendedOverlay === 26
+      && stageOverlayProbe1440.zHierarchy.stageFallback === 25
+      && stageOverlayProbe1440.zHierarchy.pickHud === 15
+      && stageOverlayProbe1440.zHierarchy.camBar === 15
+      && stageOverlayProbe1440.zHierarchy.bootError > stageOverlayProbe1440.zHierarchy.suspendedOverlay
+      && stageOverlayProbe1440.zHierarchy.suspendedOverlay > stageOverlayProbe1440.zHierarchy.stageFallback
+      && stageOverlayProbe1440.zHierarchy.stageFallback > stageOverlayProbe1440.zHierarchy.pickHud
+      && stageOverlayProbe1440.zHierarchy.stageFallback > stageOverlayProbe1440.zHierarchy.camBar
+      && stageOverlayProbe1280.topBarOverflowPx1280 === 0
+      && stageOverlayProbe1280.fallbackResidueCount1280 === 0
+      && stageOverlayProbe1280.transitionPillResidueCount1280 === 0
+      && stageOverlayProbe1280.badBlur1280.length === 0
+      && stageOverlayProbe1280.uploadProbe !== null
+      && stageOverlayProbe1280.uploadProbe.canvas2dTextureUploads === 0,
+    {
+      at1440: stageOverlayProbe1440,
+      at1280: stageOverlayProbe1280,
+    },
   );
 
   const pageUrls = [...(browser.networkRequests ?? [])];

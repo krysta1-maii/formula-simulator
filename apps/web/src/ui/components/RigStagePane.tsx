@@ -153,8 +153,42 @@ export function RigStagePane() {
     });
   });
 
+  const isSuspended = () => resolveStoreSourceMode(store) === 'live-suspended';
+
+  const isPresenting = () => {
+    if (viewport.presentationState) {
+      return viewport.presenting
+        ? viewport.presenting()
+        : viewport.presentationState() === 'presenting';
+    }
+    return viewport.presenting ? viewport.presenting() : viewport.mounted();
+  };
+
+  const isUnderlayInert = () => isSuspended() || !isPresenting();
+  const isPresentationFailed = () => viewport.presentationState?.() === 'failed';
+  const hasStageError = () => store.bootError() !== null || isPresentationFailed();
+  const stageErrorMessage = () =>
+    store.bootError() ?? (isPresentationFailed() ? '3D 台架渲染初始化失败' : null);
+  const canRetryPresentation = () =>
+    typeof viewport.retryPresentation === 'function'
+    && (!viewport.presentationState || isPresentationFailed());
+
+  const showStageFallback = () => {
+    if (viewport.presentationState) {
+      const state = viewport.presentationState();
+      const cause = viewport.presentationCause?.() ?? null;
+      const unveiling = viewport.presentationUnveiling?.() ?? false;
+      return (
+        state === 'booting'
+        || (state === 'failed' && !isSuspended())
+        || (state === 'preparing' && cause !== 'activate' && !unveiling)
+      );
+    }
+    return !viewport.mounted();
+  };
+
   createEffect(() => {
-    if (store.workspaceMode() !== 'rig' && macroMenuOpen()) {
+    if ((store.workspaceMode() !== 'rig' || !isPresenting()) && macroMenuOpen()) {
       setMacroMenuOpen(false);
     }
   });
@@ -183,10 +217,8 @@ export function RigStagePane() {
     });
   });
 
-  const isSuspended = () => resolveStoreSourceMode(store) === 'live-suspended';
-
   const handlePointerMove = (e: PointerEvent) => {
-    if (isSuspended()) {
+    if (!isPresenting() || isSuspended()) {
       if (viewport.hoveredSubsystem() !== null) {
         viewport.clearHover();
       }
@@ -202,13 +234,20 @@ export function RigStagePane() {
   };
 
   const handlePointerDown = (e: PointerEvent) => {
-    if (isSuspended()) return;
+    if (!isPresenting() || isSuspended()) {
+      pointerDownPos = null;
+      return;
+    }
     if (e.button === 0 && !e.shiftKey) {
       pointerDownPos = { x: e.clientX, y: e.clientY };
     }
   };
 
   const handlePointerUp = (e: PointerEvent) => {
+    if (!isPresenting()) {
+      pointerDownPos = null;
+      return;
+    }
     if (e.button !== 0 || !pointerDownPos) return;
     const dist = Math.hypot(e.clientX - pointerDownPos.x, e.clientY - pointerDownPos.y);
     pointerDownPos = null;
@@ -304,8 +343,8 @@ export function RigStagePane() {
         <div
           id="rigStageUnderlay"
           class="rig-stage-underlay"
-          inert={isSuspended()}
-          aria-hidden={isSuspended() ? 'true' : undefined}
+          inert={isUnderlayInert()}
+          aria-hidden={isUnderlayInert() ? 'true' : undefined}
         >
         <div class="rig-tl-controls">
           <button
@@ -473,14 +512,6 @@ export function RigStagePane() {
           </Show>
         </div>
 
-        <Show when={store.bootError()}>
-          {(err) => (
-            <div class="rig-boot-error" role="alert">
-              内核初始化失败：{err()}
-            </div>
-          )}
-        </Show>
-
         <div
           id="viewport"
           ref={(el) => {
@@ -493,18 +524,6 @@ export function RigStagePane() {
           onPointerCancel={handlePointerCancel}
           onPointerLeave={() => viewport.clearHover()}
         />
-
-        <Show when={!viewport.mounted()}>
-          <div class={store.bootError() ? 'rig-stage-fallback is-error' : 'rig-stage-fallback'}>
-            <Show when={!store.bootError()}>
-              <LoadingSpinner size="md" tone="amber" label="正在初始化 3D 台架视口" />
-            </Show>
-            <span class="rig-stage-fallback-code">FS-01 · 3D FULL-SPHERE GRID & 7-POST RIG STAGE</span>
-            <span class="rig-stage-fallback-sub">
-              {viewport.activeBackend().toUpperCase()} · 17-OBB PICKING READY
-            </span>
-          </div>
-        </Show>
 
         <div class="rig-bl-stamp">
           <span>
@@ -645,6 +664,18 @@ export function RigStagePane() {
         </div>
         </div>
 
+        <Show when={showStageFallback()}>
+          <div class={hasStageError() ? 'rig-stage-fallback is-error' : 'rig-stage-fallback'}>
+            <Show when={!hasStageError()}>
+              <LoadingSpinner size="md" tone="amber" label="正在初始化 3D 台架视口" />
+            </Show>
+            <span class="rig-stage-fallback-code">FS-01 · 3D FULL-SPHERE GRID & 7-POST RIG STAGE</span>
+            <span class="rig-stage-fallback-sub">
+              {viewport.activeBackend().toUpperCase()} · 17-OBB PICKING READY
+            </span>
+          </div>
+        </Show>
+
         <Show when={isSuspended()}>
           <div
             id="rigSuspendedOverlay"
@@ -696,6 +727,24 @@ export function RigStagePane() {
               </div>
             </div>
           </div>
+        </Show>
+
+        <Show when={stageErrorMessage()}>
+          {(err) => (
+            <div class="rig-boot-error" role="alert">
+              <span class="rig-boot-error-text">内核初始化失败：{err()}</span>
+              <Show when={canRetryPresentation()}>
+                <button
+                  id="btnRetryPresentation"
+                  type="button"
+                  class="rig-boot-retry-btn"
+                  onClick={() => viewport.retryPresentation?.()}
+                >
+                  重试初始化
+                </button>
+              </Show>
+            </div>
+          )}
         </Show>
       </div>
 

@@ -479,7 +479,6 @@ export interface WorkstationStore {
   readonly sweep: SweepController;
 
   readonly workspaceMode: Accessor<WorkstationWorkspaceMode>;
-  readonly workspaceTransitioning?: Accessor<boolean>;
   readonly sourceMode?: Accessor<WorkstationSourceMode>;
   readonly permissions?: Accessor<WorkstationPermissions>;
   readonly leftBenchMode: Accessor<BenchLeftMode>;

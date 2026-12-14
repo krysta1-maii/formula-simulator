@@ -130,10 +130,9 @@
   border: 1px solid var(--border-strong,#3C4049); border-radius: var(--radius,2px);
 }
 
-.fs01-workspace-transition-pill, .fs01-osc-solving-pill {
+.fs01-osc-solving-pill {
   position: absolute; top: 8px; right: 10px; z-index: 12; pointer-events: none;
 }
-.fs01-workspace-transition-pill { z-index: 40; }
 
 .fs01-inline-busy, #btnSweepApplyCell { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
 #sweepStatusText { display: flex; align-items: center; gap: 5px; }

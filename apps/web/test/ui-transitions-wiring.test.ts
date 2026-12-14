@@ -9,6 +9,7 @@ import {
   DEFAULT_SCENE_OVERLAYS,
   DEFAULT_SETUP_V1,
   DEFAULT_VEHICLE_SPEC_V1,
+  STANDARD_CAMERA_ANCHOR_IDS,
   SUBSYSTEM_REGISTRY,
   createDefaultCameraPoseSnapshot,
   createFeasibleReport,
@@ -307,11 +308,11 @@ const MOCK_SELF_TEST_REPORT: SelfTestReport = {
 
 interface MockWiringStoreOptions {
   readonly workspaceMode?: WorkstationWorkspaceMode;
-  readonly workspaceTransitioning?: boolean;
   readonly omitTransitionWorkspaceMode?: boolean;
   readonly leftBenchMode?: 'setup' | 'excitation';
   readonly appReady?: boolean;
   readonly mounted?: boolean;
+  readonly presenting?: boolean;
   readonly bootError?: string | null;
   readonly bundle?: EpisodeBundleV2 | null;
   readonly physicsStatus?: EpisodeStatus;
@@ -339,10 +340,10 @@ interface MockWiringStoreOptions {
 
 function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
   const [wsMode, setWsModeSignal] = createSignal<WorkstationWorkspaceMode>(opts.workspaceMode ?? 'rig');
-  const [wsTransitioning, setWsTransitioning] = createSignal<boolean>(opts.workspaceTransitioning ?? false);
   const [leftBenchMode, setLeftBenchMode] = createSignal<'setup' | 'excitation'>(opts.leftBenchMode ?? 'setup');
   const [appReady, setAppReady] = createSignal<boolean>(opts.appReady ?? true);
   const [mounted, setMounted] = createSignal<boolean>(opts.mounted ?? true);
+  const [presenting, setPresenting] = createSignal<boolean>(opts.presenting ?? true);
   const [bootError, setBootError] = createSignal<string | null>(opts.bootError ?? null);
   const [bundle, setBundle] = createSignal<EpisodeBundleV2 | null>(
     opts.bundle !== undefined ? opts.bundle : MOCK_EPISODE_BUNDLE,
@@ -404,6 +405,18 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
     return next;
   });
   const applySweepCellSpy = vi.fn(async () => (opts.sweepApplyResult !== undefined ? opts.sweepApplyResult : null));
+  const toggleGraphicsPanelSpy = vi.fn(() => setGraphicsPanelOpen((v) => !v));
+  const showToastSpy = vi.fn();
+  const togglePlaySpy = vi.fn();
+  const resetToStartSpy = vi.fn();
+  const stepSpy = vi.fn();
+  const setLoopSpy = vi.fn();
+  const driveToAnchorSpy = vi.fn();
+  const toggleOverlaySpy = vi.fn((key: keyof typeof DEFAULT_SCENE_OVERLAYS) => {
+    const next = { ...overlaysState(), [key]: !overlaysState()[key] };
+    setOverlaysState(next);
+    return next;
+  });
 
   const okSweepCell: CarpetCellHover = {
     ix: 2,
@@ -424,6 +437,7 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
       sourceKind,
       suspended,
       compareTrackCount: () => 1,
+      rigPresenting: presenting,
     });
   });
 
@@ -431,6 +445,7 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
 
   const viewportObj: Record<string, unknown> = {
     mounted,
+    presenting,
     activeBackend: () => 'webgpu',
     graphicsPanelOpen,
     graphicsBusy,
@@ -472,7 +487,7 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
     mountViewport: vi.fn(async () => {}),
     unmountViewport: vi.fn(),
     setGraphicsPanelOpen,
-    toggleGraphicsPanel: vi.fn(() => setGraphicsPanelOpen((v) => !v)),
+    toggleGraphicsPanel: toggleGraphicsPanelSpy,
     setVehicleSummaryOpen,
     toggleVehicleSummary: vi.fn(() => setVehicleSummaryOpen((v) => !v)),
     setLayersPopoverOpen,
@@ -540,7 +555,6 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
 
   const storeObj: Record<string, unknown> = {
     workspaceMode: wsMode,
-    workspaceTransitioning: wsTransitioning,
     leftBenchMode,
     sourceMode: sourceModeMachine.sourceMode,
     permissions: sourceModeMachine.permissions,
@@ -556,7 +570,7 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
     setWorkspaceMode: setWorkspaceModeSpy,
     setLeftBenchMode,
     setSelfTestOpen,
-    showToast: vi.fn(),
+    showToast: showToastSpy,
     runSelfTests: runSelfTestsSpy,
     exportPoster: exportPosterSpy,
     physics: {
@@ -598,29 +612,25 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
       isFlagAligned: () => false,
       play: vi.fn(),
       pause: vi.fn(),
-      togglePlay: vi.fn(),
-      resetToStart: vi.fn(),
-      step: vi.fn(),
+      togglePlay: togglePlaySpy,
+      resetToStart: resetToStartSpy,
+      step: stepSpy,
       seekTime: vi.fn(),
       seekAndPause: vi.fn(),
       setRate: vi.fn(),
-      setLoop: vi.fn(),
+      setLoop: setLoopSpy,
       setFocusTrack: vi.fn(),
     },
     camera: {
       projection: () => 'perspective',
       anchorStates: () => ({ threeQuarter: 'aligned' }),
       poseSnapshot: () => createDefaultCameraPoseSnapshot(),
-      driveToAnchor: vi.fn(),
+      driveToAnchor: driveToAnchorSpy,
       setProjection: vi.fn(),
     },
     overlays: {
       overlays: overlaysState,
-      toggleOverlay: vi.fn((key: keyof typeof DEFAULT_SCENE_OVERLAYS) => {
-        const next = { ...overlaysState(), [key]: !overlaysState()[key] };
-        setOverlaysState(next);
-        return next;
-      }),
+      toggleOverlay: toggleOverlaySpy,
     },
     viewport: viewportObj,
     setupTabs: {
@@ -764,9 +774,9 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
   return {
     store: storeObj as unknown as WorkstationStore,
     setWsMode: setWsModeSignal,
-    setWsTransitioning,
     setAppReady,
     setMounted,
+    setPresenting,
     setBootError,
     setBundle,
     setPhysicsStatus,
@@ -795,6 +805,14 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
       transitionGraphicsPreset: transitionGraphicsPresetSpy,
       transitionGraphicsSettings: transitionGraphicsSettingsSpy,
       applySweepCell: applySweepCellSpy,
+      toggleGraphicsPanel: toggleGraphicsPanelSpy,
+      showToast: showToastSpy,
+      togglePlay: togglePlaySpy,
+      resetToStart: resetToStartSpy,
+      step: stepSpy,
+      setLoop: setLoopSpy,
+      driveToAnchor: driveToAnchorSpy,
+      toggleOverlay: toggleOverlaySpy,
     },
   };
 }
@@ -1312,29 +1330,26 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
     });
   });
 
-  describe('App workspace transition pill, lazy Suspense fallbacks, and keyboard routing', () => {
-    it('renders [data-workspace-transition-pill], exposes all 3 Suspense fallbacks, and routes C / Escape through transitionWorkspaceMode', () => {
+  describe('App retired transition pill, lazy Suspense fallbacks, keyboard routing, and 3D shortcut gating', () => {
+    it('omits [data-workspace-transition-pill] across workspace transitions, exposes all 3 Suspense fallbacks, and routes C / Escape through transitionWorkspaceMode', () => {
       const dom = createDomRuntime();
       dom.install();
 
-      const { store, setWsMode, setWsTransitioning, spies } = createMockWiringStore({
+      const { store, setWsMode, setPresenting, spies } = createMockWiringStore({
         workspaceMode: 'rig',
-        workspaceTransitioning: true,
+        presenting: true,
         graphicsPanelOpen: false,
         selfTestOpen: false,
       });
 
-      const rigTransitionTree = dom.renderWithStore(store, () => App({ store }));
-      const mainWorkspace = dom.findOne(rigTransitionTree, (n) => n.props.id === 'mainWorkspace');
-      const pill = dom.findOne(
-        mainWorkspace,
-        (n) => n.props['data-workspace-transition-pill'] === 'true',
-      );
-      expect(pill.props.role).toBe('status');
-      expect(hasClass(pill, 'fs01-busy-pill')).toBe(true);
-      expect(hasClass(pill, 'fs01-workspace-transition-pill')).toBe(true);
-      expect(dom.findAll(pill, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(1);
-      expect(dom.collectText(pill)).toContain('正在同步台架视口…');
+      const rigTree = dom.renderWithStore(store, () => App({ store }));
+      const mainWorkspace = dom.findOne(rigTree, (n) => n.props.id === 'mainWorkspace');
+      expect(
+        dom.findAll(mainWorkspace, (n) => n.props['data-workspace-transition-pill'] === 'true'),
+      ).toHaveLength(0);
+      expect(
+        dom.findAll(rigTree, (n) => hasClass(n, 'fs01-workspace-transition-pill')),
+      ).toHaveLength(0);
 
       const makeKeyEvent = (key: string) => ({
         key,
@@ -1363,17 +1378,20 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
       expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('rig');
       expect(spies.setWorkspaceMode).not.toHaveBeenCalled();
 
-      setWsTransitioning(false);
-      const idleTree = dom.renderWithStore(store, () => App({ store }));
+      setPresenting(false);
+      const preparingRigTree = dom.renderWithStore(store, () => App({ store }));
       expect(
-        dom.findAll(idleTree, (n) => n.props['data-workspace-transition-pill'] === 'true'),
+        dom.findAll(preparingRigTree, (n) => n.props['data-workspace-transition-pill'] === 'true'),
+      ).toHaveLength(0);
+      expect(
+        dom.findAll(preparingRigTree, (n) => hasClass(n, 'fs01-workspace-transition-pill')),
       ).toHaveLength(0);
 
       const suspenseDom = createDomRuntime();
       suspenseDom.install();
       const { store: suspenseStore } = createMockWiringStore({
         workspaceMode: 'sweep',
-        workspaceTransitioning: true,
+        presenting: false,
         graphicsPanelOpen: true,
         selfTestOpen: true,
       });
@@ -1390,6 +1408,111 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
         expect(suspenseDom.findAll(node, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(1);
         expect(suspenseDom.findAll(node, (n) => n.tag === 'canvas')).toHaveLength(0);
       }
+    });
+
+    it('blocks 3D shortcuts (1-6, R, X, W, Space, L, step) while presenting is false and enables them once presenting is true', () => {
+      const dom = createDomRuntime();
+      dom.install();
+
+      const { store, setPresenting, spies } = createMockWiringStore({
+        workspaceMode: 'rig',
+        presenting: false,
+        graphicsPanelOpen: false,
+        selfTestOpen: false,
+      });
+
+      dom.renderWithStore(store, () => App({ store }));
+      expect(store.permissions?.().canUseRigShortcuts).toBe(false);
+
+      const makeKeyEvent = (
+        key: string,
+        extra: Partial<{ code: string; shiftKey: boolean; altKey: boolean }> = {},
+      ) => ({
+        key,
+        code: extra.code ?? '',
+        repeat: false,
+        defaultPrevented: false,
+        target: null,
+        ctrlKey: false,
+        metaKey: false,
+        altKey: extra.altKey ?? false,
+        shiftKey: extra.shiftKey ?? false,
+        preventDefault: vi.fn(),
+      });
+
+      const blockedEvents = [
+        makeKeyEvent('1'),
+        makeKeyEvent('2'),
+        makeKeyEvent('3'),
+        makeKeyEvent('4'),
+        makeKeyEvent('5'),
+        makeKeyEvent('6'),
+        makeKeyEvent('r'),
+        makeKeyEvent('R', { shiftKey: true }),
+        makeKeyEvent('x'),
+        makeKeyEvent('w'),
+        makeKeyEvent('l'),
+        makeKeyEvent(' ', { code: 'Space' }),
+        makeKeyEvent('['),
+        makeKeyEvent(']'),
+        makeKeyEvent('ArrowLeft', { altKey: true }),
+        makeKeyEvent('ArrowRight', { altKey: true }),
+      ];
+
+      for (const evt of blockedEvents) {
+        dom.emitWindowEvent('keydown', evt);
+        expect(evt.preventDefault).not.toHaveBeenCalled();
+      }
+
+      expect(spies.driveToAnchor).not.toHaveBeenCalled();
+      expect(spies.toggleOverlay).not.toHaveBeenCalled();
+      expect(spies.togglePlay).not.toHaveBeenCalled();
+      expect(spies.resetToStart).not.toHaveBeenCalled();
+      expect(spies.step).not.toHaveBeenCalled();
+      expect(spies.setLoop).not.toHaveBeenCalled();
+      expect(spies.showToast).not.toHaveBeenCalled();
+
+      const gEvent = makeKeyEvent('g');
+      dom.emitWindowEvent('keydown', gEvent);
+      expect(spies.toggleGraphicsPanel).toHaveBeenCalledTimes(1);
+      expect(gEvent.preventDefault).toHaveBeenCalledTimes(1);
+      dom.emitWindowEvent('keydown', makeKeyEvent('Escape'));
+      expect(store.viewport.graphicsPanelOpen()).toBe(false);
+
+      dom.emitWindowEvent('keydown', makeKeyEvent('c'));
+      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('sweep');
+      dom.emitWindowEvent('keydown', makeKeyEvent('Escape'));
+      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('rig');
+
+      setPresenting(true);
+      expect(store.permissions?.().canUseRigShortcuts).toBe(true);
+
+      for (let i = 0; i < STANDARD_CAMERA_ANCHOR_IDS.length; i += 1) {
+        const keyEvt = makeKeyEvent(String(i + 1));
+        dom.emitWindowEvent('keydown', keyEvt);
+        expect(keyEvt.preventDefault).toHaveBeenCalledTimes(1);
+        expect(spies.driveToAnchor).toHaveBeenLastCalledWith(STANDARD_CAMERA_ANCHOR_IDS[i]);
+      }
+
+      const rEvent = makeKeyEvent('r');
+      dom.emitWindowEvent('keydown', rEvent);
+      expect(rEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(spies.driveToAnchor).toHaveBeenLastCalledWith('threeQuarter');
+
+      const xEvent = makeKeyEvent('x');
+      dom.emitWindowEvent('keydown', xEvent);
+      expect(xEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(spies.toggleOverlay).toHaveBeenCalledWith('opaqueBody');
+
+      const wEvent = makeKeyEvent('w');
+      dom.emitWindowEvent('keydown', wEvent);
+      expect(wEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(spies.toggleOverlay).toHaveBeenCalledWith('opaqueWheels');
+
+      const spaceEvent = makeKeyEvent(' ', { code: 'Space' });
+      dom.emitWindowEvent('keydown', spaceEvent);
+      expect(spaceEvent.preventDefault).toHaveBeenCalledTimes(1);
+      expect(spies.togglePlay).toHaveBeenCalledTimes(1);
     });
   });
 });
