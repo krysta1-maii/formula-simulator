@@ -712,6 +712,7 @@ pub struct Sim {
     pub step_count: usize,
     pub program: Option<ProgramRuntime>,
     pub step_override: Option<StepOverride>,
+    maneuver_prepassed: bool,
     pub full_speed_rig: bool,
     pub force_tire_branch: bool,
     pub contact: ContactState,
@@ -804,6 +805,19 @@ fn canonical_zero(value: Scalar) -> Scalar {
         0.0
     } else {
         value
+    }
+}
+
+#[inline]
+fn actuators_bits_eq(a: Option<ActuatorCommand>, b: Option<ActuatorCommand>) -> bool {
+    match (a, b) {
+        (None, None) => true,
+        (Some(x), Some(y)) => {
+            x.rack_shift_m.to_bits() == y.rack_shift_m.to_bits()
+                && x.throttle.to_bits() == y.throttle.to_bits()
+                && x.brake.to_bits() == y.brake.to_bits()
+        }
+        _ => false,
     }
 }
 
@@ -990,6 +1004,7 @@ impl Sim {
             step_count: 0,
             program: None,
             step_override: None,
+            maneuver_prepassed: false,
             full_speed_rig: false,
             force_tire_branch: false,
             contact: ContactState::default(),
@@ -1134,6 +1149,7 @@ impl Sim {
     pub fn calibrate_rack(&mut self) -> Scalar {
         self.rack_vel = 0.0;
         self.last_steer_delta_deg = None;
+        self.maneuver_prepassed = false;
         let delta = canonical_zero(self.manual_steer_deg);
         self.apply_steer_delta(delta);
         self.rack_shift
@@ -1465,6 +1481,7 @@ impl Sim {
         self.corner_ratio = [None; 4];
         self.rack_slope = None;
         self.last_steer_delta_deg = None;
+        self.maneuver_prepassed = false;
         let manual_delta = canonical_zero(self.manual_steer_deg);
         self.apply_steer_delta(manual_delta);
         if !is_static && self.reference.assembly_ok {
@@ -1509,6 +1526,7 @@ impl Sim {
     }
 
     pub fn set_excitation(&mut self, excitation: Option<Arc<ExcitationFunctionsV1>>) {
+        self.maneuver_prepassed = false;
         if let Some(exc) = excitation.filter(|e| e.has_active_channels()) {
             let prog = ProgramRuntime::new(exc, &self.reference.input);
             if prog.has_perturbation {
@@ -1524,10 +1542,12 @@ impl Sim {
         self.program = None;
         self.step_override = None;
         self.rack_vel = 0.0;
+        self.maneuver_prepassed = false;
     }
 
     pub fn set_step_override(&mut self, override_input: Option<StepOverride>) {
         self.step_override = override_input;
+        self.maneuver_prepassed = false;
     }
 
     pub fn set_manual_controls(
@@ -1546,6 +1566,7 @@ impl Sim {
         if let Some(b) = brake.filter(|v| v.is_finite()) {
             self.driver_input.brake = scalar::clamp(b, 0.0, 1.0);
         }
+        self.maneuver_prepassed = false;
     }
 
     #[must_use]
@@ -1576,6 +1597,7 @@ impl Sim {
         scratch.next_ratio = self.corner_ratio;
         scratch.rack_shift = self.rack_shift;
         scratch.rack_vel = self.rack_vel;
+        scratch.actuator = self.step_override.and_then(|ov| ov.actuator);
         self.corner_seed = seeds;
         self.corner_ratio = ratios;
     }
@@ -1590,6 +1612,7 @@ pub struct SweepStepScratch {
     pub next_ratio: [Option<Scalar>; 4],
     pub rack_shift: Scalar,
     pub rack_vel: Scalar,
+    pub actuator: Option<ActuatorCommand>,
 }
 
 impl SweepStepScratch {
@@ -1604,6 +1627,7 @@ impl SweepStepScratch {
             next_ratio: [None; 4],
             rack_shift: 0.0,
             rack_vel: 0.0,
+            actuator: None,
         }
     }
 }
@@ -3844,7 +3868,7 @@ fn apply_sliding_parking_friction(
 impl Sim {
     #[cfg_attr(target_arch = "wasm32", inline(never))]
     pub fn integrate_into(&mut self, dt: Scalar, out: &mut Evaluation) {
-        self.run_maneuver_prepass(dt);
+        self.prepass_maneuver(dt);
         evaluate_sim_into(self, dt, true, out);
         out.contact_next = self.apply_eval_step(out, dt);
     }
@@ -3854,6 +3878,15 @@ impl Sim {
         let mut evaluation = Evaluation::default();
         self.integrate_into(dt, &mut evaluation);
         evaluation
+    }
+
+    #[inline]
+    pub fn prepass_maneuver(&mut self, dt: Scalar) {
+        if self.maneuver_prepassed {
+            return;
+        }
+        self.run_maneuver_prepass(dt);
+        self.maneuver_prepassed = true;
     }
 
     #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -4156,6 +4189,7 @@ impl Sim {
             self.step_override = None;
             self.rack_vel = 0.0;
             self.time += dt;
+            self.maneuver_prepassed = false;
             self.step_count += 1;
             self.sync_previous_visual();
             return ContactState::default();
@@ -4283,6 +4317,7 @@ impl Sim {
         }
         let prev_time = self.time;
         self.time += dt;
+        self.maneuver_prepassed = false;
         self.step_count += 1;
         if let Some(runtime) = &self.program {
             let steer_releases = runtime
@@ -4318,6 +4353,7 @@ impl Sim {
         out: &mut Evaluation,
     ) {
         self.step_override = override_input;
+        self.maneuver_prepassed = false;
         self.step_into(dt, out);
         self.step_override = None;
     }
@@ -4330,10 +4366,12 @@ impl Sim {
     }
 
     pub fn step_fast(&mut self, dt: Scalar, scratch: &mut SweepStepScratch) {
-        self.run_maneuver_prepass(dt);
+        self.prepass_maneuver(dt);
+        let cur_actuator = self.step_override.and_then(|ov| ov.actuator);
         let eval_ref = if scratch.has_cached
             && scratch.rack_shift.to_bits() == self.rack_shift.to_bits()
             && scratch.rack_vel.to_bits() == self.rack_vel.to_bits()
+            && actuators_bits_eq(scratch.actuator, cur_actuator)
         {
             scratch.has_cached = false;
             self.corner_seed = scratch.next_seed;
@@ -4471,6 +4509,7 @@ impl Sim {
         self.corner_ratio = [None; 4];
         self.rack_slope = None;
         self.rack_vel = 0.0;
+        self.maneuver_prepassed = false;
         let assembly_ok = self.reference.assembly_ok;
         self.solver_degraded = !assembly_ok;
         self.solver_failed = !assembly_ok;
@@ -4891,5 +4930,59 @@ mod dynamics_tests {
         let sim_cl = Sim::new(cl_input);
         assert_eq!(sim_cl.rack_shift.to_bits(), sim_cl.u0.rack_shift_m.to_bits());
         assert_eq!(sim_cl.steer_applied.to_bits(), sim_cl.base_steer_deg.to_bits());
+    }
+
+    #[test]
+    fn step_fast_invalidates_cache_when_actuator_override_changes() {
+        let input = cruise_input();
+        let mut sim_fast = Sim::new(input.clone());
+        let mut sim_ref = Sim::new(input);
+        let mut scratch = SweepStepScratch::new();
+
+        let act_a = ActuatorCommand {
+            rack_shift_m: sim_fast.u0.rack_shift_m,
+            throttle: 0.1,
+            brake: 0.0,
+        };
+        let act_b = ActuatorCommand {
+            rack_shift_m: sim_fast.u0.rack_shift_m,
+            throttle: 0.0,
+            brake: 0.8,
+        };
+
+        sim_fast.set_step_override(Some(StepOverride {
+            actuator: Some(act_a),
+            ..StepOverride::default()
+        }));
+        sim_fast.prepass_maneuver(SIM_DT);
+        sim_fast.capture_fast_boundary_into(SIM_DT, &mut scratch);
+        scratch.has_cached = true;
+        assert_eq!(scratch.actuator, Some(act_a));
+
+        sim_fast.set_step_override(Some(StepOverride {
+            actuator: Some(act_b),
+            ..StepOverride::default()
+        }));
+        sim_fast.step_fast(SIM_DT, &mut scratch);
+
+        sim_ref.set_step_override(Some(StepOverride {
+            actuator: Some(act_b),
+            ..StepOverride::default()
+        }));
+        let mut eval_ref = Evaluation::default();
+        sim_ref.step_into(SIM_DT, &mut eval_ref);
+
+        assert_eq!(
+            sim_fast.state.velocity.x.to_bits(),
+            sim_ref.state.velocity.x.to_bits()
+        );
+        assert_eq!(
+            sim_fast.state.position.x.to_bits(),
+            sim_ref.state.position.x.to_bits()
+        );
+        assert_eq!(
+            sim_fast.state.wheel_omega[0].to_bits(),
+            sim_ref.state.wheel_omega[0].to_bits()
+        );
     }
 }

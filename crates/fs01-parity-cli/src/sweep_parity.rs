@@ -277,6 +277,10 @@ fn compare_bitwise(left: &SweepResult, right: &SweepResult) -> Result<(), String
         "completed count differs",
     )?;
     require(
+        left.total_steps == right.total_steps,
+        "total steps differs",
+    )?;
+    require(
         left.sweep_request_hash == right.sweep_request_hash,
         "request hash differs",
     )?;
@@ -499,7 +503,7 @@ fn measure_mode_benchmark(
     let token = CancellationToken::new();
     for _ in 0..warmup_runs {
         let warmup = pool
-            .install(|| sweep::run_native_with_step_count(request, &token))
+            .install(|| sweep::run_native(request, &token))
             .map_err(|error| error.message)?;
         std::hint::black_box(&warmup);
     }
@@ -509,13 +513,13 @@ fn measure_mode_benchmark(
     let mut total_steps = 0_u64;
     for _ in 0..measure_runs {
         let started = Instant::now();
-        let (result, steps) = pool
-            .install(|| sweep::run_native_with_step_count(request, &token))
+        let result = pool
+            .install(|| sweep::run_native(request, &token))
             .map_err(|error| error.message)?;
         let elapsed_ms = started.elapsed().as_secs_f64() * 1000.0;
         std::hint::black_box(&result);
         wall_runs_ms.push(elapsed_ms);
-        total_steps = steps;
+        total_steps = result.total_steps;
         last_result = Some(result);
     }
 

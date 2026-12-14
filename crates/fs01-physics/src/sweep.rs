@@ -631,6 +631,8 @@ pub struct SweepResult {
     pub step_hz: u32,
     pub seed: u64,
     pub completed_count: usize,
+    #[cfg_attr(feature = "std", serde(default))]
+    pub total_steps: u64,
     pub error: Option<ProtocolError>,
     #[cfg_attr(feature = "std", serde(default))]
     pub base_input: PhysicsInputV1,
@@ -1110,6 +1112,11 @@ fn execute_cell_into_slice_counted(
     }
 
     let mut statistics = CellStatistics::new(if grid.has_active_excitation { 256 } else { 1 });
+    let mut driver = DriverRegulator::from_sim(
+        &sim,
+        sim.reference.input.driver.to_regulator_mode(),
+    );
+    driver.latch_boundary(&mut sim, grid.dt);
     scratch.has_cached = false;
     sim.capture_fast_boundary_into(grid.dt, scratch);
     let init_rh_f = DESIGN_RIDE_HEIGHT_F
@@ -1135,10 +1142,6 @@ fn execute_cell_into_slice_counted(
         return (CellStatus::Trim, outcome, trim_cell, 0);
     }
 
-    let mut driver = DriverRegulator::from_sim(
-        &sim,
-        sim.reference.input.driver.to_regulator_mode(),
-    );
     if !statistics.push(&sim, &scratch.boundary_eval, driver.telemetry_sample()) {
         metrics_out.fill(Scalar::NAN);
         return (
@@ -1148,8 +1151,8 @@ fn execute_cell_into_slice_counted(
             0,
         );
     }
+    scratch.has_cached = true;
 
-    let mut last_captured_actuator = sim.u0;
     let mut outcome = SweepCellOutcome::Settled;
     let mut settling_metric = 0.0;
     let mut steps_executed = 0_u64;
@@ -1181,7 +1184,7 @@ fn execute_cell_into_slice_counted(
         } else {
             for sample_idx in 1..EPISODE_BUNDLE_MAX_SAMPLES {
                 for sub_step in 0..grid.sample_stride {
-                    let _ = driver.step_fast(&mut sim, grid.dt, scratch, last_captured_actuator);
+                    let _ = driver.step_fast(&mut sim, grid.dt, scratch);
                     if driver.is_open_loop() {
                         driver.observe_post_step(&sim, grid.dt);
                     }
@@ -1196,8 +1199,8 @@ fn execute_cell_into_slice_counted(
                     }
                 }
                 steps_executed += grid.sample_stride as u64;
+                driver.latch_boundary(&mut sim, grid.dt);
                 sim.capture_fast_boundary_into(grid.dt, scratch);
-                last_captured_actuator = driver.last_actuator();
                 if !statistics.push(&sim, &scratch.boundary_eval, driver.telemetry_sample()) {
                     metrics_out.fill(Scalar::NAN);
                     return (
@@ -1575,6 +1578,7 @@ fn empty_result(request: &SweepRequest, grid: &SweepGrid) -> SweepResult {
         step_hz: request.step_hz,
         seed: request.seed,
         completed_count: 0,
+        total_steps: 0,
         error: None,
         base_input: normalized_base_input(&request.base),
     }
@@ -1651,8 +1655,9 @@ fn run_sequential_impl(
         if cancellation.is_cancelled() {
             break;
         }
-        let cell = execute_cell_with_scratch(request, &grid, index, &mut scratch);
+        let (cell, steps) = execute_cell_with_scratch_counted(request, &grid, index, &mut scratch);
         commit_cell(&mut result, &cell);
+        result.total_steps = result.total_steps.saturating_add(steps);
         if let Some(sink) = sink {
             publish_cell(sink, request, &grid, &cell, result.completed_count);
         }
@@ -1741,6 +1746,7 @@ fn run_native_impl(
         commit_cell(&mut result, cell);
         total_steps = total_steps.saturating_add(*steps);
     }
+    result.total_steps = total_steps;
     if cancellation.is_cancelled() || result.completed_count != grid.len() {
         result.status = SweepRunStatus::Cancelled;
     }
@@ -1913,6 +1919,7 @@ pub fn build_empty_sweep_result(
         step_hz: request.step_hz,
         seed: request.seed,
         completed_count: 0,
+        total_steps: 0,
         error,
         base_input: normalized_base_input(&request.base),
     }
@@ -2860,5 +2867,84 @@ mod tests {
             bad_geom_res.cell_outcome[0],
             SweepCellOutcome::PlantInfeasible.code()
         );
+    }
+
+    #[test]
+    fn sweep_result_accumulates_total_steps_consistently_across_sequential_and_native() {
+        use crate::curve::{
+            CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, ExcitationDomain,
+            ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
+        };
+
+        let mut base = PhysicsInputV1::f1_2026_default();
+        base.boundary.speed_kph = 200.0;
+        base.boundary.target_lat_g = 1.8;
+        base.boundary.speed_hold = true;
+        base.driver.mode = crate::config::DriverModeV1::F1Benchmark;
+        let bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 8.0, y: 0.0 },
+                CurveKeyframeV1 { x: 11.0, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(25.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        base.excitation = Some(ExcitationFunctionsV1 {
+            domain: ExcitationDomain::DistanceX,
+            span: 25.0,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::Left),
+                corners: [Some(bump.clone()), None, Some(bump), None],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        });
+        let req = SweepRequest {
+            run_id: "total-steps-parity".into(),
+            base,
+            axes: [
+                SweepAxis {
+                    path: NumericSetupPath::TorsionRateF,
+                    start: 1300.0,
+                    end: 1600.0,
+                    count: 2,
+                },
+                SweepAxis {
+                    path: NumericSetupPath::TorsionRateR,
+                    start: 1600.0,
+                    end: 1900.0,
+                    count: 2,
+                },
+            ],
+            metrics: vec![
+                SweepMetric::PeakSteerCorrectionDeg,
+                SweepMetric::PeakLateralDriftM,
+            ],
+            step_hz: 500,
+            seed: 7,
+        };
+        let token = CancellationToken::new();
+        let seq = run_sequential(&req, &token).expect("sequential sweep");
+        assert_eq!(seq.completed_count, 4);
+        assert!(seq.total_steps > 0);
+        assert_eq!(seq.total_steps % 5, 0);
+
+        #[cfg(all(feature = "rayon", not(target_arch = "wasm32")))]
+        {
+            let nat = run_native(&req, &token).expect("native sweep");
+            assert_eq!(seq.total_steps, nat.total_steps);
+            for (s, n) in seq.metrics.iter().zip(&nat.metrics) {
+                for (&a, &b) in s.values.iter().zip(&n.values) {
+                    assert_eq!(a.to_bits(), b.to_bits());
+                }
+            }
+        }
     }
 }

@@ -350,6 +350,7 @@ impl EpisodeStepper {
                     self.record_divergence(sample_idx);
                     break;
                 }
+                self.driver.latch_boundary(&mut self.sim, self.dt);
                 self.sim
                     .capture_committed_with_dt_into(self.dt, &mut self.eval);
                 if !self.sim.flags.finite || self.sim.solver_failed {
@@ -369,6 +370,7 @@ impl EpisodeStepper {
                     self.record_divergence(sample_idx);
                     break;
                 }
+                self.driver.latch_boundary(&mut self.sim, self.dt);
                 self.sim
                     .capture_committed_with_dt_into(self.dt, &mut self.eval);
                 if !self.sim.flags.finite || self.sim.solver_failed {
@@ -1437,5 +1439,139 @@ mod tests {
         assert_eq!(track.termination_kind, EpisodeTerminationKind::DepartedCutoff);
         assert_eq!(track.settling_time_s, None);
         assert!(track.sample_count < settled_samples + 400);
+    }
+
+    #[test]
+    fn extend_to_aligned_samples_closed_loop_is_bit_exact_with_continuous_run() {
+        use crate::{
+            config::{DriverModeV1, DriverSpecV1},
+            driver::DriverRegulatorParams,
+        };
+
+        let bump = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 8.0, y: 0.0 },
+                CurveKeyframeV1 { x: 11.0, y: 0.0 },
+            ],
+            segments: vec![CurveSegmentV1 {
+                kind: CurveSegmentKind::Bump,
+                amplitude: Some(25.0),
+                cycles: None,
+                freq_start: None,
+                freq_end: None,
+            }],
+            clamp_outside: Some(false),
+        };
+        let exc = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::DistanceX,
+            span: 25.0,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::Left),
+                corners: [Some(bump.clone()), None, Some(bump), None],
+            }),
+            grip: None,
+            aero: None,
+            driver: None,
+        };
+        let boundary = BoundaryConditionV1 {
+            speed_kph: 200.0,
+            target_lat_g: 1.8,
+            speed_hold: true,
+            ..BoundaryConditionV1::default()
+        };
+        let spec = EpisodeTrackSpec {
+            id: "main".to_string(),
+            label: "Main".to_string(),
+            vehicle: VehicleSpecV1::f1_2026_default(),
+            setup: SetupV1::f1_2026_default(),
+        };
+        let custom_spec = DriverSpecV1 {
+            mode: DriverModeV1::Custom,
+            params: DriverRegulatorParams {
+                preview_time_s: 0.35,
+                yaw_damping_ratio: 1.05,
+                actuator_lag_s: 0.045,
+                max_steer_rate_deg_s: 650.0,
+                speed_time_constant_s: 0.75,
+            },
+        };
+        let f1_spec = DriverSpecV1 {
+            mode: DriverModeV1::F1Benchmark,
+            params: DriverRegulatorParams::f1_benchmark(),
+        };
+
+        for driver_spec in [f1_spec, custom_spec] {
+            let mut extended = EpisodeStepper::new_with_driver_and_seed(
+                &spec,
+                boundary,
+                Some(&exc),
+                driver_spec,
+                EpisodeMode::Dynamic,
+                500,
+                0,
+                false,
+            )
+            .unwrap();
+            while !extended.is_done() {
+                let _ = extended.step_samples(32);
+            }
+            let settled_samples = extended.solved_samples();
+            let target_samples = settled_samples + 40;
+            extended.extend_to_aligned_samples(target_samples);
+            let track_ext = extended.finish();
+
+            let mut continuous = EpisodeStepper::new_with_driver_and_seed(
+                &spec,
+                boundary,
+                Some(&exc),
+                driver_spec,
+                EpisodeMode::Dynamic,
+                500,
+                0,
+                false,
+            )
+            .unwrap();
+            assert!(continuous.begin_alignment_extension(target_samples));
+            while !continuous.is_done() {
+                let _ = continuous.step_samples(17);
+            }
+            let track_cont = continuous.finish();
+
+            assert_eq!(track_ext.sample_count, target_samples);
+            assert_eq!(track_cont.sample_count, target_samples);
+            assert_eq!(track_ext.frames_f64.len(), track_cont.frames_f64.len());
+            assert_eq!(
+                track_ext.telemetry_f64.len(),
+                track_cont.telemetry_f64.len()
+            );
+            for (idx, (&a, &b)) in track_ext
+                .frames_f64
+                .iter()
+                .zip(&track_cont.frames_f64)
+                .enumerate()
+            {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "frame word {idx} diverged after extend_to_aligned_samples for {:?}",
+                    driver_spec.mode
+                );
+            }
+            for (idx, (&a, &b)) in track_ext
+                .telemetry_f64
+                .iter()
+                .zip(&track_cont.telemetry_f64)
+                .enumerate()
+            {
+                assert_eq!(
+                    a.to_bits(),
+                    b.to_bits(),
+                    "telemetry word {idx} diverged after extend_to_aligned_samples for {:?}",
+                    driver_spec.mode
+                );
+            }
+            let summary = track_ext.summary.as_ref().expect("summary");
+            assert!(summary.peak_steer_correction_deg > 0.05);
+        }
     }
 }

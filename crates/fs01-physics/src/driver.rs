@@ -276,6 +276,10 @@ pub struct DriverRegulator {
     beta0: Scalar,
     yaw_rate_per_rack: Scalar,
     rack_slope: Scalar,
+    max_rack_rate: Scalar,
+    cached_dt_bits: u64,
+    cached_alpha_act: Scalar,
+    latched_output: Option<DriverStepOutput>,
     mass: Scalar,
     wheel_radius: Scalar,
     max_drive_torque: Scalar,
@@ -389,6 +393,8 @@ impl DriverRegulator {
         let vz0 = canonical_zero(sim.state.velocity.z);
         let speed0 = scalar::js_hypot2(vx0, vz0);
         let pedal0 = u0.throttle - u0.brake;
+        let max_rack_rate =
+            (params.max_steer_rate_deg_s / DRIVER_STEERING_WHEEL_RATIO) * DEG * rack_slope.abs();
         Self {
             mode,
             params,
@@ -405,6 +411,10 @@ impl DriverRegulator {
             beta0,
             yaw_rate_per_rack,
             rack_slope,
+            max_rack_rate,
+            cached_dt_bits: 0,
+            cached_alpha_act: 1.0,
+            latched_output: None,
             mass,
             wheel_radius,
             max_drive_torque,
@@ -457,6 +467,7 @@ impl DriverRegulator {
         let prog_sample = sim
             .program
             .as_ref()
+            .filter(|runtime| runtime.program.driver.is_some())
             .map(|runtime| runtime.evaluate(sim.time, sim.reference.dims.l));
         let steer_deg = canonical_zero(
             prog_sample
@@ -636,16 +647,22 @@ impl DriverRegulator {
             target_pedal *= lift_factor;
         }
 
-        let alpha_act = if dt.is_finite() && dt > 0.0 && self.params.actuator_lag_s > 1e-6 {
-            1.0 - scalar::exp(-dt / self.params.actuator_lag_s)
+        let dt_bits = dt.to_bits();
+        let alpha_act = if dt_bits == self.cached_dt_bits {
+            self.cached_alpha_act
         } else {
-            1.0
+            let computed = if dt.is_finite() && dt > 0.0 && self.params.actuator_lag_s > 1e-6 {
+                1.0 - scalar::exp(-dt / self.params.actuator_lag_s)
+            } else {
+                1.0
+            };
+            self.cached_dt_bits = dt_bits;
+            self.cached_alpha_act = computed;
+            computed
         };
         let rack_lagged = self.state.rack_shift_m + alpha_act * (target_rack - self.state.rack_shift_m);
-        let max_rack_rate =
-            (self.params.max_steer_rate_deg_s / DRIVER_STEERING_WHEEL_RATIO) * DEG * self.rack_slope.abs();
         let max_rack_step = if dt.is_finite() && dt > 0.0 {
-            max_rack_rate * dt
+            self.max_rack_rate * dt
         } else {
             SUSP_RACK_SCAN_RANGE
         };
@@ -728,6 +745,22 @@ impl DriverRegulator {
     }
 
     #[inline]
+    pub fn latch_boundary(&mut self, sim: &mut Sim, dt: Scalar) {
+        if self.is_open_loop() || self.latched_output.is_some() {
+            return;
+        }
+        let delta_u = Self::sample_exogenous_delta(sim);
+        let out = self.compute_command(sim, delta_u, dt);
+        sim.step_override = Some(StepOverride {
+            actuator: Some(out.actuator),
+            ..StepOverride::default()
+        });
+        sim.steer_applied = out.steer_applied_deg;
+        sim.prepass_maneuver(dt);
+        self.latched_output = Some(out);
+    }
+
+    #[inline]
     pub fn step(&mut self, sim: &mut Sim, dt: Scalar, eval: &mut crate::dynamics::Evaluation) -> DriverStepOutput {
         if self.is_open_loop() {
             sim.step_into(dt, eval);
@@ -750,8 +783,12 @@ impl DriverRegulator {
                 passive_lateral_drift_m: self.state.passive_lateral_drift_m,
             };
         }
-        let delta_u = Self::sample_exogenous_delta(sim);
-        let mut out = self.compute_command(sim, delta_u, dt);
+        let mut out = if let Some(latched) = self.latched_output.take() {
+            latched
+        } else {
+            let delta_u = Self::sample_exogenous_delta(sim);
+            self.compute_command(sim, delta_u, dt)
+        };
         sim.step_override = Some(StepOverride {
             actuator: Some(out.actuator),
             ..StepOverride::default()
@@ -770,7 +807,6 @@ impl DriverRegulator {
         sim: &mut Sim,
         dt: Scalar,
         scratch: &mut SweepStepScratch,
-        last_captured_actuator: ActuatorCommand,
     ) -> DriverStepOutput {
         if self.is_open_loop() {
             sim.step_fast(dt, scratch);
@@ -782,15 +818,12 @@ impl DriverRegulator {
                 passive_lateral_drift_m: self.state.passive_lateral_drift_m,
             };
         }
-        let delta_u = Self::sample_exogenous_delta(sim);
-        let mut out = self.compute_command(sim, delta_u, dt);
-        if scratch.has_cached
-            && (out.actuator.rack_shift_m.to_bits() != last_captured_actuator.rack_shift_m.to_bits()
-                || out.actuator.throttle.to_bits() != last_captured_actuator.throttle.to_bits()
-                || out.actuator.brake.to_bits() != last_captured_actuator.brake.to_bits())
-        {
-            scratch.has_cached = false;
-        }
+        let mut out = if let Some(latched) = self.latched_output.take() {
+            latched
+        } else {
+            let delta_u = Self::sample_exogenous_delta(sim);
+            self.compute_command(sim, delta_u, dt)
+        };
         sim.step_override = Some(StepOverride {
             actuator: Some(out.actuator),
             ..StepOverride::default()
@@ -1360,6 +1393,157 @@ mod tests {
                 "3D rack slope ({}) should refine nominal slope ({nominal})",
                 reg.rack_slope
             );
+        }
+    }
+
+    #[test]
+    fn step_fast_matches_step_into_bit_exact_across_all_three_modes() {
+        let custom_params = DriverRegulatorParams {
+            preview_time_s: 0.35,
+            yaw_damping_ratio: 1.05,
+            actuator_lag_s: 0.045,
+            max_steer_rate_deg_s: 650.0,
+            speed_time_constant_s: 0.75,
+        };
+        let cases = [
+            (
+                DriverModeV1::OpenLoopHold,
+                DriverRegulatorParams::f1_benchmark(),
+                DriverRegulatorMode::OpenLoopHold,
+            ),
+            (
+                DriverModeV1::F1Benchmark,
+                DriverRegulatorParams::f1_benchmark(),
+                DriverRegulatorMode::F1Benchmark,
+            ),
+            (
+                DriverModeV1::Custom,
+                custom_params,
+                DriverRegulatorMode::Custom(custom_params),
+            ),
+        ];
+
+        for (driver_mode, params, reg_mode) in cases {
+            let mut input = PhysicsInputV1::default();
+            input.boundary.speed_kph = 200.0;
+            input.boundary.target_lat_g = 1.8;
+            input.boundary.speed_hold = true;
+            input.driver.mode = driver_mode;
+            input.driver.params = params;
+            input.excitation = Some(make_kerb_excitation(25.0, 25.0));
+
+            let mut sim_ref = Sim::new(input.clone());
+            let mut reg_ref = DriverRegulator::from_sim(&sim_ref, reg_mode);
+            let mut eval_ref = Evaluation::default();
+
+            let mut sim_fast = Sim::new(input);
+            let mut reg_fast = DriverRegulator::from_sim(&sim_fast, reg_mode);
+            let mut scratch = SweepStepScratch::new();
+
+            reg_ref.latch_boundary(&mut sim_ref, SIM_DT);
+            sim_ref.capture_committed_with_dt_into(SIM_DT, &mut eval_ref);
+
+            reg_fast.latch_boundary(&mut sim_fast, SIM_DT);
+            sim_fast.capture_fast_boundary_into(SIM_DT, &mut scratch);
+            scratch.has_cached = true;
+
+            assert_eq!(
+                eval_ref.accel_long_g.to_bits(),
+                scratch.boundary_eval.accel_long_g.to_bits()
+            );
+            assert_eq!(
+                eval_ref.accel_lat_g.to_bits(),
+                scratch.boundary_eval.accel_lat_g.to_bits()
+            );
+
+            for sample in 1..=60 {
+                for sub_step in 0..5 {
+                    let _ = reg_ref.step(&mut sim_ref, SIM_DT, &mut eval_ref);
+                    let _ = reg_fast.step_fast(&mut sim_fast, SIM_DT, &mut scratch);
+                    if reg_fast.is_open_loop() {
+                        reg_fast.observe_post_step(&sim_fast, SIM_DT);
+                    }
+                    if sub_step == 0 {
+                        assert!(!scratch.has_cached);
+                    }
+                }
+                reg_ref.latch_boundary(&mut sim_ref, SIM_DT);
+                sim_ref.capture_committed_with_dt_into(SIM_DT, &mut eval_ref);
+
+                reg_fast.latch_boundary(&mut sim_fast, SIM_DT);
+                sim_fast.capture_fast_boundary_into(SIM_DT, &mut scratch);
+                scratch.has_cached = true;
+
+                assert_eq!(
+                    sim_ref.state.position.x.to_bits(),
+                    sim_fast.state.position.x.to_bits(),
+                    "position.x mismatch at sample {sample} mode={reg_mode:?}"
+                );
+                assert_eq!(
+                    sim_ref.state.position.y.to_bits(),
+                    sim_fast.state.position.y.to_bits(),
+                    "position.y mismatch at sample {sample} mode={reg_mode:?}"
+                );
+                assert_eq!(
+                    sim_ref.state.position.z.to_bits(),
+                    sim_fast.state.position.z.to_bits(),
+                    "position.z mismatch at sample {sample} mode={reg_mode:?}"
+                );
+                assert_eq!(
+                    sim_ref.state.velocity.x.to_bits(),
+                    sim_fast.state.velocity.x.to_bits(),
+                    "velocity.x mismatch at sample {sample} mode={reg_mode:?}"
+                );
+                assert_eq!(
+                    sim_ref.state.velocity.z.to_bits(),
+                    sim_fast.state.velocity.z.to_bits(),
+                    "velocity.z mismatch at sample {sample} mode={reg_mode:?}"
+                );
+                assert_eq!(
+                    sim_ref.state.quaternion.w.to_bits(),
+                    sim_fast.state.quaternion.w.to_bits()
+                );
+                assert_eq!(
+                    sim_ref.state.quaternion.y.to_bits(),
+                    sim_fast.state.quaternion.y.to_bits()
+                );
+                assert_eq!(
+                    sim_ref.rack_shift.to_bits(),
+                    sim_fast.rack_shift.to_bits(),
+                    "rack_shift mismatch at sample {sample} mode={reg_mode:?}"
+                );
+                assert_eq!(
+                    sim_ref.rack_vel.to_bits(),
+                    sim_fast.rack_vel.to_bits(),
+                    "rack_vel mismatch at sample {sample} mode={reg_mode:?}"
+                );
+                assert_eq!(
+                    eval_ref.accel_long_g.to_bits(),
+                    scratch.boundary_eval.accel_long_g.to_bits()
+                );
+                assert_eq!(
+                    eval_ref.accel_lat_g.to_bits(),
+                    scratch.boundary_eval.accel_lat_g.to_bits()
+                );
+                let tel_ref = reg_ref.telemetry_sample();
+                let tel_fast = reg_fast.telemetry_sample();
+                assert_eq!(
+                    tel_ref.steer_correction_deg.to_bits(),
+                    tel_fast.steer_correction_deg.to_bits()
+                );
+                assert_eq!(
+                    tel_ref.pedal_correction.to_bits(),
+                    tel_fast.pedal_correction.to_bits()
+                );
+                assert_eq!(
+                    tel_ref.passive_lateral_drift_m.to_bits(),
+                    tel_fast.passive_lateral_drift_m.to_bits()
+                );
+            }
+            if !reg_fast.is_open_loop() {
+                assert_eq!(reg_fast.cached_dt_bits, SIM_DT.to_bits());
+                assert!(reg_fast.telemetry_sample().passive_lateral_drift_m.abs() > 0.0);
+            }
         }
     }
 }
