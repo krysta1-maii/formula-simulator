@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { existsSync, readFileSync } from 'node:fs';
 import { copyFile, cp, mkdir, rm, writeFile } from 'node:fs/promises';
@@ -6,7 +7,6 @@ import { createRequire } from 'node:module';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import { inflateSync } from 'node:zlib';
-import { build } from 'vite';
 import { launchCdpSession } from './lib/cdp.mjs';
 import {
   SWIFTSHADER_WEBGL_FLAGS,
@@ -26,6 +26,7 @@ import {
 import { startStaticServer as startLocalStaticServer } from './lib/static-server.mjs';
 
 const require = createRequire(import.meta.url);
+const SCRIPT_PATH = fileURLToPath(import.meta.url);
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
 const TMP_ROOT = resolve(ROOT, 'target/.tmp-review/r3-renderer');
 const SITE_ROOT = resolve(TMP_ROOT, 'site');
@@ -57,21 +58,56 @@ function resolveBasisDir() {
   return dir;
 }
 
-export function parseArgs(argv, env = process.env) {
+function isTruthyEnvFlag(value) {
+  if (typeof value !== 'string') return false;
+  const normalized = value.trim().toLowerCase();
+  return normalized === '1' || normalized === 'true';
+}
+
+export function parseArgs(argv = [], env = process.env) {
+  const safeArgv = Array.isArray(argv) ? argv : [];
+  const safeEnv = env || {};
   let screenshotDir = DEFAULT_SCREENSHOT_DIR;
   let fallbackOnly = false;
-  let requireHwGpu = env.FS_REQUIRE_HW_GPU === '1' || env.FS_REQUIRE_HW_GPU === 'true';
-  for (let i = 0; i < argv.length; i += 1) {
-    if (argv[i] === '--screenshot-dir' && argv[i + 1]) {
-      screenshotDir = resolve(argv[i + 1]);
+  let requireHwGpu = isTruthyEnvFlag(safeEnv.FS_REQUIRE_HW_GPU);
+  let serialSessions = isTruthyEnvFlag(safeEnv.FS01_R3_SERIAL);
+  for (let i = 0; i < safeArgv.length; i += 1) {
+    if (safeArgv[i] === '--screenshot-dir' && safeArgv[i + 1]) {
+      screenshotDir = resolve(safeArgv[i + 1]);
       i += 1;
-    } else if (argv[i] === '--fallback-only') {
+    } else if (safeArgv[i] === '--fallback-only') {
       fallbackOnly = true;
-    } else if (argv[i] === '--require-hw-gpu') {
+    } else if (safeArgv[i] === '--require-hw-gpu') {
       requireHwGpu = true;
+    } else if (safeArgv[i] === '--serial-sessions') {
+      serialSessions = true;
     }
   }
-  return { screenshotDir, fallbackOnly, requireHwGpu };
+  return { screenshotDir, fallbackOnly, requireHwGpu, serialSessions };
+}
+
+export function resolveR3SessionConcurrency({
+  argv = process.argv.slice(2),
+  env = process.env,
+  requireHwGpu = false,
+  fallbackOnly = false,
+} = {}) {
+  const safeArgv = Array.isArray(argv) ? argv : [];
+  const safeEnv = env || {};
+  if (
+    requireHwGpu === true
+    || fallbackOnly === true
+    || safeArgv.includes('--serial-sessions')
+    || safeArgv.includes('--require-hw-gpu')
+    || safeArgv.includes('--hw-gpu')
+    || safeArgv.includes('--fallback-only')
+    || isTruthyEnvFlag(safeEnv.FS01_R3_SERIAL)
+    || isTruthyEnvFlag(safeEnv.FS_REQUIRE_HW_GPU)
+    || isTruthyEnvFlag(safeEnv.FS_USE_HW_GPU)
+  ) {
+    return 1;
+  }
+  return 2;
 }
 
 export function evaluateHardwareGpuGate({
@@ -760,58 +796,124 @@ async function launchChromeSession({
   width = 1280,
   height = 720,
   timeoutMs = 1500000,
+  cleanups = null,
+  onTimeout = null,
+  isAborted = null,
 }) {
+  if (isAborted && isAborted()) {
+    throw new Error('R3 session aborted before launch');
+  }
   const gpuValidationErrors = [];
-  const session = await launchCdpSession({
-    chromePath,
-    profilePrefix: 'fs-r3-chrome-',
-    width,
-    height,
-    flags,
-    extraFlags,
-    stderrLimit: 8000,
-    devToolsPortAttempts: 100,
-    targetAttempts: 80,
-    timeoutMs,
-    timeoutMessage: `FATAL R3 verifier timed out after ${timeoutMs}ms`,
-    enableRuntime: true,
-    enableLog: true,
-    enablePage: true,
-    enableNetwork: true,
-    enablePerformance: true,
-    enableHeapProfiler: true,
-    autoAttachWorkers: false,
-    emulateViewport: true,
-    emulateMobile: false,
-    mergeConsoleIntoPageErrors: true,
-    onStderrLine: (trimmed) => {
-      if (/GPUDevice:|Invalid CommandBuffer|RenderPipeline.*not compatible|Validation error/i.test(trimmed)) {
-        if (gpuValidationErrors.length < 20) gpuValidationErrors.push(trimmed);
+  let timeoutTimer = null;
+  let timeoutError = null;
+  let closePromise = null;
+  let rawSession = null;
+
+  const closeSession = () => {
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+    if (!rawSession) {
+      if (cleanups) cleanups.delete(closeSession);
+      return Promise.resolve();
+    }
+    if (!closePromise) {
+      closePromise = Promise.resolve()
+        .then(() => rawSession.close())
+        .finally(() => {
+          if (cleanups) cleanups.delete(closeSession);
+        });
+    }
+    return closePromise;
+  };
+
+  if (typeof timeoutMs === 'number' && timeoutMs > 0) {
+    timeoutTimer = setTimeout(() => {
+      timeoutError = new Error(`FATAL R3 verifier timed out after ${timeoutMs}ms`);
+      console.error(timeoutError.message);
+      if (onTimeout) {
+        onTimeout(timeoutError);
+      } else {
+        void closeSession();
       }
-      if (/error|fatal|dawn|vulkan|gpu|device|lost|crash|assert/i.test(trimmed)) {
-        console.log('[CHROME STDERR]', trimmed);
-      }
-    },
-    onEvent: (msg) => {
-      if (msg.method === 'Log.entryAdded') {
-        const e = msg.params?.entry;
-        console.log('[CHROME LOG]', e?.level, e?.source, e?.text);
-      } else if (msg.method === 'Runtime.exceptionThrown') {
-        const txt = msg.params?.exceptionDetails?.text || 'exception';
-        console.log('[CHROME EXC]', txt, msg.params?.exceptionDetails?.exception?.description || '');
-      } else if (msg.method === 'Runtime.consoleAPICalled') {
-        const text = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
-        if (msg.params?.type === 'error') {
-          console.log('[CHROME ERR]', text);
-        } else if (text.startsWith('[R3]')) {
-          console.log(text);
-        } else if (msg.params?.type === 'warning') {
-          console.log('[CHROME WARN]', text);
+    }, timeoutMs);
+  }
+
+  try {
+    rawSession = await launchCdpSession({
+      chromePath,
+      profilePrefix: 'fs-r3-chrome-',
+      width,
+      height,
+      flags,
+      extraFlags,
+      cleanups,
+      stderrLimit: 8000,
+      devToolsPortAttempts: 100,
+      targetAttempts: 80,
+      timeoutMs: null,
+      timeoutMessage: `FATAL R3 verifier timed out after ${timeoutMs}ms`,
+      enableRuntime: true,
+      enableLog: true,
+      enablePage: true,
+      enableNetwork: true,
+      enablePerformance: true,
+      enableHeapProfiler: true,
+      autoAttachWorkers: false,
+      emulateViewport: true,
+      emulateMobile: false,
+      mergeConsoleIntoPageErrors: true,
+      onStderrLine: (trimmed) => {
+        if (/GPUDevice:|Invalid CommandBuffer|RenderPipeline.*not compatible|Validation error/i.test(trimmed)) {
+          if (gpuValidationErrors.length < 20) gpuValidationErrors.push(trimmed);
         }
-      }
-    },
-  });
-  return { ...session, gpuValidationErrors };
+        if (/error|fatal|dawn|vulkan|gpu|device|lost|crash|assert/i.test(trimmed)) {
+          console.log('[CHROME STDERR]', trimmed);
+        }
+      },
+      onEvent: (msg) => {
+        if (msg.method === 'Log.entryAdded') {
+          const e = msg.params?.entry;
+          console.log('[CHROME LOG]', e?.level, e?.source, e?.text);
+        } else if (msg.method === 'Runtime.exceptionThrown') {
+          const txt = msg.params?.exceptionDetails?.text || 'exception';
+          console.log('[CHROME EXC]', txt, msg.params?.exceptionDetails?.exception?.description || '');
+        } else if (msg.method === 'Runtime.consoleAPICalled') {
+          const text = (msg.params.args || []).map((a) => a.value ?? a.description ?? '').join(' ');
+          if (msg.params?.type === 'error') {
+            console.log('[CHROME ERR]', text);
+          } else if (text.startsWith('[R3]')) {
+            console.log(text);
+          } else if (msg.params?.type === 'warning') {
+            console.log('[CHROME WARN]', text);
+          }
+        }
+      },
+    });
+  } catch (error) {
+    if (timeoutTimer) {
+      clearTimeout(timeoutTimer);
+      timeoutTimer = null;
+    }
+    throw timeoutError || error;
+  }
+
+  if (cleanups) {
+    cleanups.add(closeSession);
+  }
+
+  if (timeoutError || (isAborted && isAborted())) {
+    await closeSession();
+    throw timeoutError || new Error('R3 session aborted after launch');
+  }
+
+  return {
+    ...rawSession,
+    gpuValidationErrors,
+    close: closeSession,
+    getTimeoutError: () => timeoutError,
+  };
 }
 
 async function readJsHeapAfterDualGc(session) {
@@ -825,18 +927,8 @@ async function readJsHeapAfterDualGc(session) {
   return heapEntry.value;
 }
 
-async function prepareSite(chromePath) {
-  const basisDir = resolveBasisDir();
-  assert(existsSync(chromePath), `Chrome missing at ${chromePath}`);
-  assert(existsSync(WASM_PATH), `WASM missing at ${WASM_PATH}`);
-  assert(existsSync(WASM_BG_JS_PATH), `WASM JS glue missing at ${WASM_BG_JS_PATH}`);
-  assert(existsSync(ASSETS_DIR), `R2 assets missing at ${ASSETS_DIR}`);
-  assert(existsSync(FIXTURE_HTML), `Browser test fixture missing at ${FIXTURE_HTML}`);
-  assert(existsSync(basisDir), `Three.js Basis directory missing at ${basisDir}`);
-
-  await rm(TMP_ROOT, { recursive: true, force: true });
-  await mkdir(SITE_ROOT, { recursive: true });
-
+async function buildFixtureBundle() {
+  const { build } = await import('vite');
   await build({
     root: FIXTURE_DIR,
     base: './',
@@ -858,6 +950,53 @@ async function prepareSite(chromePath) {
     worker: { format: 'es' },
     logLevel: 'warn',
   });
+}
+
+async function runBuildSiteSubprocess() {
+  await new Promise((resolveBuild, rejectBuild) => {
+    const child = spawn(process.execPath, [SCRIPT_PATH, '--build-site-only'], {
+      cwd: ROOT,
+      stdio: 'inherit',
+    });
+    const onSigInt = () => {
+      try { child.kill('SIGTERM'); } catch {}
+    };
+    const onSigTerm = () => {
+      try { child.kill('SIGTERM'); } catch {}
+    };
+    process.once('SIGINT', onSigInt);
+    process.once('SIGTERM', onSigTerm);
+    const cleanupSignals = () => {
+      process.removeListener('SIGINT', onSigInt);
+      process.removeListener('SIGTERM', onSigTerm);
+    };
+    child.once('error', (err) => {
+      cleanupSignals();
+      rejectBuild(err);
+    });
+    child.once('exit', (code, signal) => {
+      cleanupSignals();
+      if (code === 0) {
+        resolveBuild();
+      } else {
+        rejectBuild(new Error(`R3 fixture build subprocess failed (${signal || `exit ${code}`})`));
+      }
+    });
+  });
+}
+
+async function prepareSite(chromePath) {
+  const basisDir = resolveBasisDir();
+  assert(existsSync(chromePath), `Chrome missing at ${chromePath}`);
+  assert(existsSync(WASM_PATH), `WASM missing at ${WASM_PATH}`);
+  assert(existsSync(WASM_BG_JS_PATH), `WASM JS glue missing at ${WASM_BG_JS_PATH}`);
+  assert(existsSync(ASSETS_DIR), `R2 assets missing at ${ASSETS_DIR}`);
+  assert(existsSync(FIXTURE_HTML), `Browser test fixture missing at ${FIXTURE_HTML}`);
+  assert(existsSync(basisDir), `Three.js Basis directory missing at ${basisDir}`);
+
+  await rm(TMP_ROOT, { recursive: true, force: true });
+  await mkdir(SITE_ROOT, { recursive: true });
+  await runBuildSiteSubprocess();
 
   await mkdir(resolve(SITE_ROOT, 'wasm'), { recursive: true });
   await copyFile(WASM_PATH, resolve(SITE_ROOT, 'wasm/fs01_wasm_bg.wasm'));
@@ -874,10 +1013,16 @@ async function captureScreenshot(session, filePath) {
   return filePath;
 }
 
-async function waitForR3Fixture(session) {
+async function waitForR3Fixture(session, isAborted = null) {
   for (let i = 0; i < 300; i += 1) {
+    if (isAborted && isAborted()) {
+      throw new Error('R3 session aborted while waiting for fixture');
+    }
     const ready = await session.evaluate('Boolean(window.__r3BrowserTest && window.__r3BrowserTest.ready)').catch(() => false);
     if (ready) return;
+    if (isAborted && isAborted()) {
+      throw new Error('R3 session aborted while waiting for fixture');
+    }
     await sleep(100);
   }
   throw new Error('window.__r3BrowserTest did not become ready');
@@ -894,52 +1039,30 @@ function checkCanvas2dClean(cdp) {
   );
 }
 
-async function main() {
-  const { screenshotDir, fallbackOnly, requireHwGpu } = parseArgs(process.argv.slice(2));
-  const report = {
-    ok: false,
-    startedAt: new Date().toISOString(),
-    metadata: {
-      ...collectHostMetadata({ root: ROOT, width: 1280, height: 720, dpr: 1 }),
-      requireHwGpu,
-    },
-    browser: null,
-    checks: [],
-    telemetry: [],
-    primaryRun: null,
-    fallbackRun: null,
-    screenshots: {},
-    http404Count: 0,
-    fatal: null,
-  };
+const SOFTWARE_ADAPTER_PATTERN = /swiftshader|llvmpipe|softpipe|lavapipe|microsoft basic render|warp|subzero|cpu/i;
 
-  const gate = createGateRecorder({ logDetailOnPass: false, checks: report.checks });
-  const check = gate.record;
-  const recordTelemetry = (name, withinRef, detail = null, ms = null) => {
-    const entry = { name, withinRef: Boolean(withinRef), reportOnly: true, ms, detail };
-    report.telemetry.push(entry);
-    console.log(`[telemetry] ${name} withinRef=${entry.withinRef} ${JSON.stringify(detail)}`);
-  };
-  const SOFTWARE_ADAPTER_PATTERN = /swiftshader|llvmpipe|softpipe|lavapipe|microsoft basic render|warp|subzero|cpu/i;
-  const isSoftwareRasterAdapter = (gpuInfo) => {
-    const info = gpuInfo?.adapter?.info;
-    if (info?.isFallbackAdapter === true) return true;
-    const fields = [
-      info?.vendor,
-      info?.architecture,
-      info?.device,
-      info?.description,
-      gpuInfo?.webgl2?.unmaskedRenderer,
-    ].filter((v) => typeof v === 'string' && v.length > 0).join(' ');
-    return SOFTWARE_ADAPTER_PATTERN.test(fields);
-  };
-  const isSoftwareRasterTimingOnlyError = (detail) => {
-    const msg = typeof detail === 'string'
-      ? detail
-      : JSON.stringify(detail ?? '');
-    return /hardware GPU p95 .* > 3\.5 ms/i.test(msg);
-  };
-  const isSweepHardCorrectnessOk = (c) => (
+function isSoftwareRasterAdapter(gpuInfo) {
+  const info = gpuInfo?.adapter?.info;
+  if (info?.isFallbackAdapter === true) return true;
+  const fields = [
+    info?.vendor,
+    info?.architecture,
+    info?.device,
+    info?.description,
+    gpuInfo?.webgl2?.unmaskedRenderer,
+  ].filter((v) => typeof v === 'string' && v.length > 0).join(' ');
+  return SOFTWARE_ADAPTER_PATTERN.test(fields);
+}
+
+function isSoftwareRasterTimingOnlyError(detail) {
+  const msg = typeof detail === 'string'
+    ? detail
+    : JSON.stringify(detail ?? '');
+  return /hardware GPU p95 .* > 3\.5 ms/i.test(msg);
+}
+
+function isSweepHardCorrectnessOk(c) {
+  return (
     c.ok === true
     && typeof c.detail?.geometryBuildsBefore === 'number'
     && c.detail?.geometryBuildsAfter === c.detail.geometryBuildsBefore
@@ -948,7 +1071,10 @@ async function main() {
     && c.detail.sweepGpuDraws.length > 0
     && c.detail.sweepGpuDraws.every((d) => typeof d === 'number' && d > 0)
   );
-  const isDrawCallsHardCorrectnessOk = (c) => (
+}
+
+function isDrawCallsHardCorrectnessOk(c) {
+  return (
     c.ok === true
     && typeof c.detail?.normalVisible === 'number'
     && c.detail.normalVisible > 0
@@ -973,6 +1099,409 @@ async function main() {
     && typeof c.detail?.xrayGpu?.totalDraws === 'number'
     && c.detail.xrayGpu.totalDraws > 0
   );
+}
+
+function filterExternalUrls(networkRequests, origin) {
+  return networkRequests.filter(
+    (u) => !u.startsWith(origin) && !u.startsWith('blob:' + origin) && !u.startsWith('data:') && !u.startsWith('about:'),
+  );
+}
+
+function createBufferedRecorder() {
+  const entries = [];
+  return {
+    entries,
+    check(name, ok, detail = null, ms = null) {
+      entries.push({ kind: 'check', name, ok, detail, ms });
+    },
+    telemetry(name, withinRef, detail = null, ms = null) {
+      entries.push({ kind: 'telemetry', name, withinRef, detail, ms });
+    },
+  };
+}
+
+function replayBufferedEntries(entries, check, recordTelemetry) {
+  for (const entry of entries) {
+    if (entry.kind === 'check') {
+      check(entry.name, entry.ok, entry.detail, entry.ms);
+    } else if (entry.kind === 'telemetry') {
+      recordTelemetry(entry.name, entry.withinRef, entry.detail, entry.ms);
+    }
+  }
+}
+
+async function runPrimarySession({
+  chromePath,
+  primaryGpuFlags,
+  origin,
+  screenshotDir,
+  requireHwGpu,
+  fallbackOnly,
+  activeCleanups,
+  onTimeout,
+  isAborted,
+}) {
+  const buffer = createBufferedRecorder();
+  const screenshots = {};
+  let session = null;
+  try {
+    session = await launchChromeSession({
+      chromePath,
+      flags: primaryGpuFlags,
+      width: 1280,
+      height: 720,
+      cleanups: activeCleanups,
+      onTimeout,
+      isAborted,
+    });
+    const browserVersion = await session.send('Browser.getVersion');
+    await session.send('Page.addScriptToEvaluateOnNewDocument', { source: CDP_INIT_SCRIPT });
+    await session.send('Page.navigate', { url: `${origin}/` });
+    await waitForR3Fixture(session, isAborted);
+
+    const primary = await session.evaluateJson('window.__r3BrowserTest.runAll()');
+    const primaryIsSoftwareRaster = isSoftwareRasterAdapter(primary.gpuInfo);
+    const primaryChecks = Array.isArray(primary?.checks) ? primary.checks : [];
+
+    buffer.check(
+      'r3/primary-run-ok-and-nonempty',
+      primary?.ok === true && primaryChecks.length > 0,
+      {
+        ok: primary?.ok ?? null,
+        checkCount: primaryChecks.length,
+        softwareRaster: primaryIsSoftwareRaster,
+      },
+    );
+
+    for (const c of primaryChecks) {
+      const ms = typeof c.ms === 'number' ? c.ms : null;
+      if (
+        !requireHwGpu
+        && primaryIsSoftwareRaster
+        && !c.ok
+        && c.name === 'r3-3/quality-presets-and-timing'
+        && isSoftwareRasterTimingOnlyError(c.detail)
+      ) {
+        buffer.telemetry(c.name, false, c.detail, ms);
+      } else if (c.name === 'r3-2/dynamic-dimension-sweep-zero-cpu-rebuild') {
+        buffer.check(c.name, isSweepHardCorrectnessOk(c), c.detail, ms);
+        if (c.ok && Array.isArray(c.detail?.updateTimesMs)) {
+          buffer.telemetry(`${c.name}:timing`, true, { updateTimesMs: c.detail.updateTimesMs }, ms);
+        }
+      } else if (c.name === 'r3-2/draw-calls-normal-and-xray-le-28') {
+        buffer.check(c.name, isDrawCallsHardCorrectnessOk(c), c.detail, ms);
+        if (c.ok && c.detail) {
+          buffer.telemetry(`${c.name}:breakdown`, true, {
+            normalBreakdown: c.detail.normalBreakdown ?? null,
+            xrayBreakdown: c.detail.xrayBreakdown ?? null,
+            normalGpu: c.detail.normalGpu ?? null,
+            xrayGpu: c.detail.xrayGpu ?? null,
+          }, ms);
+        }
+      } else {
+        buffer.check(c.name, c.ok, c.detail, ms);
+        if (c.ok && c.name === 'r3-3/quality-presets-and-timing' && c.detail?.balanced1080p) {
+          buffer.telemetry(`${c.name}:timing`, true, {
+            hardwareGpuGateStatus: c.detail.hardwareGpuGateStatus ?? null,
+            cpuSubmit: c.detail.balanced1080p.cpuSubmit ?? null,
+            gpuFrame: c.detail.balanced1080p.gpuFrame ?? null,
+          }, ms);
+        }
+      }
+    }
+
+    if (requireHwGpu) {
+      const timingCheck = primaryChecks.find((c) => c.name === 'r3-3/quality-presets-and-timing') ?? null;
+      const hwGate = evaluateHardwareGpuGate({
+        requireHwGpu,
+        fallbackOnly,
+        primaryIsSoftwareRaster,
+        timingCheck,
+      });
+      buffer.check('r3/require-hw-gpu', hwGate.ok, {
+        ...hwGate,
+        softwareRaster: primaryIsSoftwareRaster,
+        hardwareGpuGateStatus: timingCheck?.detail?.hardwareGpuGateStatus ?? null,
+        gpuFrame: timingCheck?.detail?.balanced1080p?.gpuFrame ?? null,
+      });
+    }
+
+    const shotSpecs = [
+      { key: 'defaultOverview', file: 'r3-default-overview.png', fn: 'showDefaultOverview' },
+      { key: 'xrayCutaway', file: 'r3-xray-cutaway.png', fn: 'showXrayCutaway' },
+      { key: 'bottomView', file: 'r3-bottom-view.png', fn: 'showBottomView' },
+      { key: 'heavyBrakeFx', file: 'r3-heavy-brake-fx.png', fn: 'showHeavyBrakeFx' },
+      { key: 'kerbSparksFx', file: 'r3-kerb-sparks-fx.png', fn: 'showKerbSparksFx' },
+    ];
+    const shotDigests = new Set();
+    for (const spec of shotSpecs) {
+      if (isAborted && isAborted()) {
+        throw new Error('R3 primary session aborted during screenshots');
+      }
+      const state = await session.evaluateJson(`window.__r3BrowserTest.${spec.fn}()`);
+      await sleep(120);
+      const outPath = join(screenshotDir, spec.file);
+      await captureScreenshot(session, outPath);
+      const pixels = analyzePngPixels(outPath);
+      shotDigests.add(pixels.pixelSha256);
+      screenshots[spec.key] = { path: outPath, state, pixels };
+      const bottomExtraOk =
+        spec.key !== 'bottomView' ||
+        (state?.projection === 'orthographic' &&
+          Array.isArray(state?.cameraPosition) &&
+          state.cameraPosition[1] < 0 &&
+          state?.gridDatumFrontSide === true &&
+          state?.shakerDiscsVisible === true &&
+          state?.contactVectorsVisible === true &&
+          pixels.nonDarkPixelRatio >= 0.03);
+      const pixelOk =
+        pixels.width === 1280 &&
+        pixels.height === 720 &&
+        pixels.lumaStdDev >= 8 &&
+        pixels.regionalContrast >= 4 &&
+        pixels.maxGridContrast >= 12 &&
+        pixels.lumaMean >= 6 &&
+        pixels.lumaMean <= 245 &&
+        (state?.triangles ?? 0) > 0 &&
+        bottomExtraOk;
+      buffer.check(`screenshot/${spec.key}`, pixelOk, { path: outPath, pixels, state });
+    }
+    buffer.check('screenshot/all-distinct', shotDigests.size === shotSpecs.length, {
+      expectedCount: shotSpecs.length,
+      uniqueDigests: Array.from(shotDigests),
+    });
+
+    const backendSwitch = await session.evaluateJson('window.__r3BrowserTest.runBackendSwitchCheck()');
+    buffer.check('r3-1/backend-switch-webgpu-webgl2-webgpu', backendSwitch?.ok === true, backendSwitch);
+
+    const cdpInst = await session.evaluateJson('window.__r3CdpInstrumentation');
+    const externalUrls = filterExternalUrls(session.networkRequests, origin);
+    const pageErrors = [...session.pageErrors];
+    const serverErrors = [...session.serverErrors];
+    const gpuValidationErrors = [...session.gpuValidationErrors];
+
+    return {
+      browserVersion,
+      primary,
+      backendSwitch,
+      screenshots,
+      cdpInst,
+      externalUrls,
+      pageErrors,
+      serverErrors,
+      gpuValidationErrors,
+      entries: buffer.entries,
+    };
+  } catch (error) {
+    throw session?.getTimeoutError?.() || error;
+  } finally {
+    if (session) await session.close().catch(() => {});
+  }
+}
+
+async function runLifecycleSession({
+  chromePath,
+  primaryGpuFlags,
+  origin,
+  activeCleanups,
+  onTimeout,
+  isAborted,
+}) {
+  const buffer = createBufferedRecorder();
+  let session = null;
+  try {
+    session = await launchChromeSession({
+      chromePath,
+      flags: primaryGpuFlags,
+      extraFlags: [`--js-flags=${LIFECYCLE_SESSION_JS_FLAGS}`],
+      width: 1280,
+      height: 720,
+      timeoutMs: 900000,
+      cleanups: activeCleanups,
+      onTimeout,
+      isAborted,
+    });
+    await session.send('Page.addScriptToEvaluateOnNewDocument', { source: CDP_INIT_SCRIPT });
+    await session.send('Page.navigate', { url: `${origin}/?lifecycle` });
+    await waitForR3Fixture(session, isAborted);
+
+    console.log(`[R3] start r3-1/lifecycle-balanced-60x-dual-gc (dedicated session --js-flags=${LIFECYCLE_SESSION_JS_FLAGS})`);
+    await session.evaluateJson('window.__r3BrowserTest.prepareLifecycleAudit()');
+    await readJsHeapAfterDualGc(session);
+    await session.evaluateJson('window.__r3BrowserTest.runLifecycleCycles(20)');
+    const heapAt20 = await readJsHeapAfterDualGc(session);
+    console.log(`[R3] lifecycle warmup 20 cycles done, M_20=${heapAt20} B`);
+    await session.evaluateJson('window.__r3BrowserTest.runLifecycleCycles(40)');
+    const heapAt60 = await readJsHeapAfterDualGc(session);
+    const lifecycleAudit = await session.evaluateJson('window.__r3BrowserTest.finishLifecycleAudit()');
+    const cdpInst = await session.evaluateJson('window.__r3CdpInstrumentation');
+    const externalUrls = filterExternalUrls(session.networkRequests, origin);
+    const pageErrors = [...session.pageErrors];
+    const serverErrors = [...session.serverErrors];
+    const gpuValidationErrors = [...session.gpuValidationErrors];
+
+    const heapDeltaBytes = heapAt60 - heapAt20;
+    const heapSlopeBytesPerCycle = Number((heapDeltaBytes / 40).toFixed(2));
+    console.log(
+      `[R3] lifecycle 60 cycles done, M_60=${heapAt60} B, slope=${heapSlopeBytesPerCycle} B/cycle`,
+    );
+    const lifecycleFull = {
+      ...lifecycleAudit,
+      lifecycleSessionJsFlags: LIFECYCLE_SESSION_JS_FLAGS,
+      heapAt20Bytes: heapAt20,
+      heapAt60Bytes: heapAt60,
+      heapDeltaBytes,
+      heapSlopeBytesPerCycle,
+    };
+    buffer.check(
+      'r3-1/lifecycle-balanced-60x-zero-leaks',
+      lifecycleAudit?.ok === true &&
+        lifecycleAudit?.maxLeak === 0 &&
+        lifecycleAudit?.protoActiveDelta?.total === 0 &&
+        lifecycleAudit?.domNodeDelta === 0 &&
+        lifecycleAudit?.eventListenerDelta === 0,
+      lifecycleFull,
+    );
+    buffer.check(
+      'r3-1/lifecycle-20-to-60-dual-gc-heap-slope-lt-512',
+      Number.isFinite(heapSlopeBytesPerCycle) && heapSlopeBytesPerCycle < 512,
+      {
+        lifecycleSessionJsFlags: LIFECYCLE_SESSION_JS_FLAGS,
+        heapAt20Bytes: heapAt20,
+        heapAt60Bytes: heapAt60,
+        heapDeltaBytes,
+        heapSlopeBytesPerCycle,
+      },
+    );
+
+    return {
+      lifecycleFull,
+      cdpInst,
+      externalUrls,
+      pageErrors,
+      serverErrors,
+      gpuValidationErrors,
+      entries: buffer.entries,
+    };
+  } catch (error) {
+    throw session?.getTimeoutError?.() || error;
+  } finally {
+    if (session) await session.close().catch(() => {});
+  }
+}
+
+async function runFallbackSession({
+  chromePath,
+  origin,
+  activeCleanups,
+  onTimeout,
+  isAborted,
+}) {
+  const buffer = createBufferedRecorder();
+  let session = null;
+  try {
+    session = await launchChromeSession({
+      chromePath,
+      flags: [...SWIFTSHADER_WEBGL_FLAGS],
+      width: 1280,
+      height: 720,
+      timeoutMs: 300000,
+      cleanups: activeCleanups,
+      onTimeout,
+      isAborted,
+    });
+    await session.send('Page.addScriptToEvaluateOnNewDocument', { source: CDP_INIT_SCRIPT });
+    await session.send('Page.navigate', { url: `${origin}/?fallback` });
+    await waitForR3Fixture(session, isAborted);
+
+    const fallback = await session.evaluateJson('window.__r3BrowserTest.runFallbackSmoke()');
+    const fallbackCdp = await session.evaluateJson('window.__r3CdpInstrumentation');
+    const fallbackPageErrors = [...session.pageErrors];
+    const fallbackServerErrors = [...session.serverErrors];
+    const fallbackIsSoftwareRaster = isSoftwareRasterAdapter(fallback.gpuInfo);
+    const fallbackChecks = Array.isArray(fallback?.checks) ? fallback.checks : [];
+
+    buffer.check(
+      'fallback/run-ok-and-nonempty',
+      fallback?.ok === true && fallbackChecks.length > 0,
+      {
+        ok: fallback?.ok ?? null,
+        checkCount: fallbackChecks.length,
+        softwareRaster: fallbackIsSoftwareRaster,
+      },
+    );
+    for (const c of fallbackChecks) {
+      if (fallbackIsSoftwareRaster && !c.ok && isSoftwareRasterTimingOnlyError(c.detail)) {
+        buffer.telemetry(`fallback/${c.name}`, false, c.detail);
+      } else {
+        buffer.check(`fallback/${c.name}`, c.ok, c.detail);
+      }
+    }
+    buffer.check('fallback/cdp-canvas2d-zero', checkCanvas2dClean(fallbackCdp), fallbackCdp);
+    buffer.check(
+      'fallback/cdp-webgl2-attributes-compliant',
+      Array.isArray(fallbackCdp.webgl2Attributes) &&
+        fallbackCdp.webgl2Attributes.length > 0 &&
+        fallbackCdp.webgl2Attributes.every((a) => a && a.alpha === false && a.preserveDrawingBuffer === false),
+      { count: fallbackCdp.webgl2Attributes?.length ?? 0, webgl2: fallbackCdp.webgl2Attributes },
+    );
+    buffer.check(
+      'fallback/zero-page-errors',
+      fallbackPageErrors.length === 0
+        && fallbackServerErrors.length === 0
+        && (fallback.windowErrors || []).length === 0,
+      {
+        cdp: fallbackPageErrors,
+        server: fallbackServerErrors,
+        window: fallback.windowErrors,
+      },
+    );
+
+    return {
+      fallback,
+      fallbackCdp,
+      entries: buffer.entries,
+    };
+  } catch (error) {
+    throw session?.getTimeoutError?.() || error;
+  } finally {
+    if (session) await session.close().catch(() => {});
+  }
+}
+
+async function main() {
+  const argv = process.argv.slice(2);
+  const { screenshotDir, fallbackOnly, requireHwGpu } = parseArgs(argv, process.env);
+  const concurrency = resolveR3SessionConcurrency({
+    argv,
+    env: process.env,
+    requireHwGpu,
+    fallbackOnly,
+  });
+  const report = {
+    ok: false,
+    startedAt: new Date().toISOString(),
+    metadata: {
+      ...collectHostMetadata({ root: ROOT, width: 1280, height: 720, dpr: 1 }),
+      requireHwGpu,
+    },
+    browser: null,
+    checks: [],
+    telemetry: [],
+    primaryRun: null,
+    fallbackRun: null,
+    screenshots: {},
+    http404Count: 0,
+    fatal: null,
+  };
+
+  const gate = createGateRecorder({ logDetailOnPass: false, checks: report.checks });
+  const check = gate.record;
+  const recordTelemetry = (name, withinRef, detail = null, ms = null) => {
+    const entry = { name, withinRef: Boolean(withinRef), reportOnly: true, ms, detail };
+    report.telemetry.push(entry);
+    console.log(`[telemetry] ${name} withinRef=${entry.withinRef} ${JSON.stringify(detail)}`);
+  };
 
   if (requireHwGpu && fallbackOnly) {
     const conflict = evaluateHardwareGpuGate({ requireHwGpu, fallbackOnly });
@@ -989,8 +1518,24 @@ async function main() {
   }
 
   const chromePath = browserGate('verify-r3-renderer');
+  const activeCleanups = new Set();
+  const inFlightCleanups = new Set();
+  const drainActiveCleanups = async () => {
+    while (activeCleanups.size > 0 || inFlightCleanups.size > 0) {
+      const batch = Array.from(activeCleanups, (fn) => {
+        activeCleanups.delete(fn);
+        const task = Promise.resolve()
+          .then(() => fn())
+          .finally(() => {
+            inFlightCleanups.delete(task);
+          });
+        inFlightCleanups.add(task);
+        return task;
+      });
+      await Promise.allSettled([...batch, ...inFlightCleanups]);
+    }
+  };
   let http = null;
-  let chrome = null;
   try {
     await prepareSite(chromePath);
     http = await startStaticServer();
@@ -1002,234 +1547,129 @@ async function main() {
     };
 
     const primaryGpuFlags = getGpuFlags(requireHwGpu ? 'webgpu-hw' : 'webgpu-auto');
-    if (!fallbackOnly) {
-      chrome = await launchChromeSession({
-        chromePath,
-        flags: primaryGpuFlags,
-        width: 1280,
-        height: 720,
-      });
-      Object.assign(report.browser, await chrome.send('Browser.getVersion'));
-      await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: CDP_INIT_SCRIPT });
-      await chrome.send('Page.navigate', { url: `${http.origin}/` });
-      await waitForR3Fixture(chrome);
-
-      const primary = await chrome.evaluateJson('window.__r3BrowserTest.runAll()');
-      report.metadata.gpuInfo = primary.gpuInfo || null;
-      report.metadata.throttling = detectEnvironmentThrottling(primary.gpuInfo || null);
-      const primaryIsSoftwareRaster = isSoftwareRasterAdapter(primary.gpuInfo);
-      const primaryChecks = Array.isArray(primary?.checks) ? primary.checks : [];
-
-      check(
-        'r3/primary-run-ok-and-nonempty',
-        primary?.ok === true && primaryChecks.length > 0,
-        {
-          ok: primary?.ok ?? null,
-          checkCount: primaryChecks.length,
-          softwareRaster: primaryIsSoftwareRaster,
-        },
-      );
-
-      for (const c of primaryChecks) {
-        const ms = typeof c.ms === 'number' ? c.ms : null;
-        if (
-          !requireHwGpu
-          && primaryIsSoftwareRaster
-          && !c.ok
-          && c.name === 'r3-3/quality-presets-and-timing'
-          && isSoftwareRasterTimingOnlyError(c.detail)
-        ) {
-          recordTelemetry(c.name, false, c.detail, ms);
-        } else if (c.name === 'r3-2/dynamic-dimension-sweep-zero-cpu-rebuild') {
-          check(c.name, isSweepHardCorrectnessOk(c), c.detail, ms);
-          if (c.ok && Array.isArray(c.detail?.updateTimesMs)) {
-            recordTelemetry(`${c.name}:timing`, true, { updateTimesMs: c.detail.updateTimesMs }, ms);
-          }
-        } else if (c.name === 'r3-2/draw-calls-normal-and-xray-le-28') {
-          check(c.name, isDrawCallsHardCorrectnessOk(c), c.detail, ms);
-          if (c.ok && c.detail) {
-            recordTelemetry(`${c.name}:breakdown`, true, {
-              normalBreakdown: c.detail.normalBreakdown ?? null,
-              xrayBreakdown: c.detail.xrayBreakdown ?? null,
-              normalGpu: c.detail.normalGpu ?? null,
-              xrayGpu: c.detail.xrayGpu ?? null,
-            }, ms);
-          }
-        } else {
-          check(c.name, c.ok, c.detail, ms);
-          if (c.ok && c.name === 'r3-3/quality-presets-and-timing' && c.detail?.balanced1080p) {
-            recordTelemetry(`${c.name}:timing`, true, {
-              hardwareGpuGateStatus: c.detail.hardwareGpuGateStatus ?? null,
-              cpuSubmit: c.detail.balanced1080p.cpuSubmit ?? null,
-              gpuFrame: c.detail.balanced1080p.gpuFrame ?? null,
-            }, ms);
-          }
+    const abortState = {
+      aborted: false,
+      error: null,
+      abort(err) {
+        if (!this.aborted) {
+          this.aborted = true;
+          this.error = err instanceof Error ? err : new Error(String(err));
         }
+      },
+      isAborted() {
+        return this.aborted;
+      },
+      throwIfAborted() {
+        if (this.aborted) {
+          throw this.error || new Error('R3 session aborted');
+        }
+      },
+    };
+    const onTimeout = (timeoutError) => {
+      abortState.abort(timeoutError);
+      void drainActiveCleanups();
+    };
+    const sessionCtx = {
+      chromePath,
+      primaryGpuFlags,
+      origin: http.origin,
+      screenshotDir,
+      requireHwGpu,
+      fallbackOnly,
+      activeCleanups,
+      onTimeout,
+      isAborted: () => abortState.isAborted(),
+    };
+
+    let primaryResult = null;
+    let lifecycleResult = null;
+    let fallbackResult = null;
+    const activeSlotPromises = [];
+
+    try {
+      if (fallbackOnly) {
+        const fallbackSlot = runFallbackSession(sessionCtx);
+        activeSlotPromises.push(fallbackSlot);
+        fallbackResult = await fallbackSlot;
+      } else if (concurrency === 2) {
+        const lifecycleSlot = runLifecycleSession(sessionCtx);
+        const primaryAndFallbackSlot = (async () => {
+          const primary = await runPrimarySession(sessionCtx);
+          abortState.throwIfAborted();
+          const fallback = await runFallbackSession(sessionCtx);
+          return { primary, fallback };
+        })();
+        activeSlotPromises.push(lifecycleSlot, primaryAndFallbackSlot);
+        const [lifecycle, primaryAndFallback] = await Promise.all([
+          lifecycleSlot,
+          primaryAndFallbackSlot,
+        ]);
+        lifecycleResult = lifecycle;
+        primaryResult = primaryAndFallback.primary;
+        fallbackResult = primaryAndFallback.fallback;
+      } else {
+        const primarySlot = runPrimarySession(sessionCtx);
+        activeSlotPromises.push(primarySlot);
+        primaryResult = await primarySlot;
+
+        const lifecycleSlot = runLifecycleSession(sessionCtx);
+        activeSlotPromises.push(lifecycleSlot);
+        lifecycleResult = await lifecycleSlot;
+
+        const fallbackSlot = runFallbackSession(sessionCtx);
+        activeSlotPromises.push(fallbackSlot);
+        fallbackResult = await fallbackSlot;
       }
-
-      if (requireHwGpu) {
-        const timingCheck = primaryChecks.find((c) => c.name === 'r3-3/quality-presets-and-timing') ?? null;
-        const hwGate = evaluateHardwareGpuGate({
-          requireHwGpu,
-          fallbackOnly,
-          primaryIsSoftwareRaster,
-          timingCheck,
-        });
-        check('r3/require-hw-gpu', hwGate.ok, {
-          ...hwGate,
-          softwareRaster: primaryIsSoftwareRaster,
-          hardwareGpuGateStatus: timingCheck?.detail?.hardwareGpuGateStatus ?? null,
-          gpuFrame: timingCheck?.detail?.balanced1080p?.gpuFrame ?? null,
-        });
+    } catch (error) {
+      abortState.abort(error);
+      await drainActiveCleanups();
+      throw abortState.error || error;
+    } finally {
+      if (activeSlotPromises.length > 0) {
+        await Promise.allSettled(activeSlotPromises);
       }
+      await drainActiveCleanups();
+    }
 
-      const shotSpecs = [
-        { key: 'defaultOverview', file: 'r3-default-overview.png', fn: 'showDefaultOverview' },
-        { key: 'xrayCutaway', file: 'r3-xray-cutaway.png', fn: 'showXrayCutaway' },
-        { key: 'bottomView', file: 'r3-bottom-view.png', fn: 'showBottomView' },
-        { key: 'heavyBrakeFx', file: 'r3-heavy-brake-fx.png', fn: 'showHeavyBrakeFx' },
-        { key: 'kerbSparksFx', file: 'r3-kerb-sparks-fx.png', fn: 'showKerbSparksFx' },
-      ];
-      const shotDigests = new Set();
-      for (const spec of shotSpecs) {
-        const state = await chrome.evaluateJson(`window.__r3BrowserTest.${spec.fn}()`);
-        await sleep(120);
-        const outPath = join(screenshotDir, spec.file);
-        await captureScreenshot(chrome, outPath);
-        const pixels = analyzePngPixels(outPath);
-        shotDigests.add(pixels.pixelSha256);
-        report.screenshots[spec.key] = { path: outPath, state, pixels };
-        const bottomExtraOk =
-          spec.key !== 'bottomView' ||
-          (state?.projection === 'orthographic' &&
-            Array.isArray(state?.cameraPosition) &&
-            state.cameraPosition[1] < 0 &&
-            state?.gridDatumFrontSide === true &&
-            state?.shakerDiscsVisible === true &&
-            state?.contactVectorsVisible === true &&
-            pixels.nonDarkPixelRatio >= 0.03);
-        const pixelOk =
-          pixels.width === 1280 &&
-          pixels.height === 720 &&
-          pixels.lumaStdDev >= 8 &&
-          pixels.regionalContrast >= 4 &&
-          pixels.maxGridContrast >= 12 &&
-          pixels.lumaMean >= 6 &&
-          pixels.lumaMean <= 245 &&
-          (state?.triangles ?? 0) > 0 &&
-          bottomExtraOk;
-        check(`screenshot/${spec.key}`, pixelOk, { path: outPath, pixels, state });
+    if (!fallbackOnly) {
+      if (primaryResult.browserVersion) {
+        Object.assign(report.browser, primaryResult.browserVersion);
       }
-      check('screenshot/all-distinct', shotDigests.size === shotSpecs.length, {
-        expectedCount: shotSpecs.length,
-        uniqueDigests: Array.from(shotDigests),
-      });
-
-      const backendSwitch = await chrome.evaluateJson('window.__r3BrowserTest.runBackendSwitchCheck()');
-      check('r3-1/backend-switch-webgpu-webgl2-webgpu', backendSwitch?.ok === true, backendSwitch);
-
-      const cdpInst = await chrome.evaluateJson('window.__r3CdpInstrumentation');
-      const primaryExternalUrls = chrome.networkRequests.filter(
-        (u) => !u.startsWith(http.origin) && !u.startsWith('blob:' + http.origin) && !u.startsWith('data:') && !u.startsWith('about:'),
-      );
-      const primaryPageErrors = [...chrome.pageErrors];
-      const primaryServerErrors = [...chrome.serverErrors];
-      const primaryGpuValidationErrors = [...chrome.gpuValidationErrors];
-
-      await chrome.close();
-      chrome = null;
+      report.metadata.gpuInfo = primaryResult.primary.gpuInfo || null;
+      report.metadata.throttling = detectEnvironmentThrottling(primaryResult.primary.gpuInfo || null);
+      Object.assign(report.screenshots, primaryResult.screenshots);
+      replayBufferedEntries(primaryResult.entries, check, recordTelemetry);
 
       report.metadata.lifecycleSessionJsFlags = LIFECYCLE_SESSION_JS_FLAGS;
-      chrome = await launchChromeSession({
-        chromePath,
-        flags: primaryGpuFlags,
-        extraFlags: [`--js-flags=${LIFECYCLE_SESSION_JS_FLAGS}`],
-        width: 1280,
-        height: 720,
-        timeoutMs: 900000,
-      });
-      await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: CDP_INIT_SCRIPT });
-      await chrome.send('Page.navigate', { url: `${http.origin}/?lifecycle` });
-      await waitForR3Fixture(chrome);
-
-      console.log(`[R3] start r3-1/lifecycle-balanced-60x-dual-gc (dedicated session --js-flags=${LIFECYCLE_SESSION_JS_FLAGS})`);
-      await chrome.evaluateJson('window.__r3BrowserTest.prepareLifecycleAudit()');
-      await readJsHeapAfterDualGc(chrome);
-      await chrome.evaluateJson('window.__r3BrowserTest.runLifecycleCycles(20)');
-      const heapAt20 = await readJsHeapAfterDualGc(chrome);
-      console.log(`[R3] lifecycle warmup 20 cycles done, M_20=${heapAt20} B`);
-      await chrome.evaluateJson('window.__r3BrowserTest.runLifecycleCycles(40)');
-      const heapAt60 = await readJsHeapAfterDualGc(chrome);
-      const lifecycleAudit = await chrome.evaluateJson('window.__r3BrowserTest.finishLifecycleAudit()');
-      const lifecycleCdpInst = await chrome.evaluateJson('window.__r3CdpInstrumentation');
-      const lifecycleExternalUrls = chrome.networkRequests.filter(
-        (u) => !u.startsWith(http.origin) && !u.startsWith('blob:' + http.origin) && !u.startsWith('data:') && !u.startsWith('about:'),
-      );
-      const lifecyclePageErrors = [...chrome.pageErrors];
-      const lifecycleServerErrors = [...chrome.serverErrors];
-      const lifecycleGpuValidationErrors = [...chrome.gpuValidationErrors];
-
-      await chrome.close();
-      chrome = null;
-
-      const heapDeltaBytes = heapAt60 - heapAt20;
-      const heapSlopeBytesPerCycle = Number((heapDeltaBytes / 40).toFixed(2));
-      console.log(
-        `[R3] lifecycle 60 cycles done, M_60=${heapAt60} B, slope=${heapSlopeBytesPerCycle} B/cycle`,
-      );
-      const lifecycleFull = {
-        ...lifecycleAudit,
-        lifecycleSessionJsFlags: LIFECYCLE_SESSION_JS_FLAGS,
-        heapAt20Bytes: heapAt20,
-        heapAt60Bytes: heapAt60,
-        heapDeltaBytes,
-        heapSlopeBytesPerCycle,
-      };
-      check(
-        'r3-1/lifecycle-balanced-60x-zero-leaks',
-        lifecycleAudit?.ok === true &&
-          lifecycleAudit?.maxLeak === 0 &&
-          lifecycleAudit?.protoActiveDelta?.total === 0 &&
-          lifecycleAudit?.domNodeDelta === 0 &&
-          lifecycleAudit?.eventListenerDelta === 0,
-        lifecycleFull,
-      );
-      check(
-        'r3-1/lifecycle-20-to-60-dual-gc-heap-slope-lt-512',
-        Number.isFinite(heapSlopeBytesPerCycle) && heapSlopeBytesPerCycle < 512,
-        {
-          lifecycleSessionJsFlags: LIFECYCLE_SESSION_JS_FLAGS,
-          heapAt20Bytes: heapAt20,
-          heapAt60Bytes: heapAt60,
-          heapDeltaBytes,
-          heapSlopeBytesPerCycle,
-        },
-      );
+      replayBufferedEntries(lifecycleResult.entries, check, recordTelemetry);
 
       report.primaryRun = {
-        result: primary,
-        backendSwitch,
-        lifecycle60x: lifecycleFull,
-        cdpInstrumentation: cdpInst,
-        lifecycleCdpInstrumentation: lifecycleCdpInst,
+        result: primaryResult.primary,
+        backendSwitch: primaryResult.backendSwitch,
+        lifecycle60x: lifecycleResult.lifecycleFull,
+        cdpInstrumentation: primaryResult.cdpInst,
+        lifecycleCdpInstrumentation: lifecycleResult.cdpInst,
       };
 
       const allWebgpuCanvasConfigs = [
-        ...(Array.isArray(cdpInst.webgpuCanvasConfigs) ? cdpInst.webgpuCanvasConfigs : []),
-        ...(Array.isArray(lifecycleCdpInst.webgpuCanvasConfigs) ? lifecycleCdpInst.webgpuCanvasConfigs : []),
+        ...(Array.isArray(primaryResult.cdpInst.webgpuCanvasConfigs) ? primaryResult.cdpInst.webgpuCanvasConfigs : []),
+        ...(Array.isArray(lifecycleResult.cdpInst.webgpuCanvasConfigs) ? lifecycleResult.cdpInst.webgpuCanvasConfigs : []),
       ];
       const allWebgl2Attributes = [
-        ...(Array.isArray(cdpInst.webgl2Attributes) ? cdpInst.webgl2Attributes : []),
-        ...(Array.isArray(lifecycleCdpInst.webgl2Attributes) ? lifecycleCdpInst.webgl2Attributes : []),
+        ...(Array.isArray(primaryResult.cdpInst.webgl2Attributes) ? primaryResult.cdpInst.webgl2Attributes : []),
+        ...(Array.isArray(lifecycleResult.cdpInst.webgl2Attributes) ? lifecycleResult.cdpInst.webgl2Attributes : []),
       ];
-      const externalUrls = [...primaryExternalUrls, ...lifecycleExternalUrls];
-      const allPageErrors = [...primaryPageErrors, ...lifecyclePageErrors];
-      const allServerErrors = [...primaryServerErrors, ...lifecycleServerErrors];
-      const allGpuValidationErrors = [...primaryGpuValidationErrors, ...lifecycleGpuValidationErrors];
+      const externalUrls = [...primaryResult.externalUrls, ...lifecycleResult.externalUrls];
+      const allPageErrors = [...primaryResult.pageErrors, ...lifecycleResult.pageErrors];
+      const allServerErrors = [...primaryResult.serverErrors, ...lifecycleResult.serverErrors];
+      const allGpuValidationErrors = [
+        ...primaryResult.gpuValidationErrors,
+        ...lifecycleResult.gpuValidationErrors,
+      ];
 
-      check('cdp/canvas2d-zero', checkCanvas2dClean(cdpInst) && checkCanvas2dClean(lifecycleCdpInst), {
-        primary: cdpInst,
-        lifecycle: lifecycleCdpInst,
+      check('cdp/canvas2d-zero', checkCanvas2dClean(primaryResult.cdpInst) && checkCanvas2dClean(lifecycleResult.cdpInst), {
+        primary: primaryResult.cdpInst,
+        lifecycle: lifecycleResult.cdpInst,
       });
       check(
         'cdp/webgpu-canvas-configs-compliant',
@@ -1249,11 +1689,11 @@ async function main() {
         'browser/zero-page-errors-primary',
         allPageErrors.length === 0
           && allServerErrors.length === 0
-          && (primary.windowErrors || []).length === 0,
+          && (primaryResult.primary.windowErrors || []).length === 0,
         {
           cdp: allPageErrors,
           server: allServerErrors,
-          window: primary.windowErrors,
+          window: primaryResult.primary.windowErrors,
         },
       );
       check('webgpu/zero-dawn-validation-errors', allGpuValidationErrors.length === 0, {
@@ -1262,57 +1702,11 @@ async function main() {
       });
     }
 
-    chrome = await launchChromeSession({
-      chromePath,
-      flags: [...SWIFTSHADER_WEBGL_FLAGS],
-      width: 1280,
-      height: 720,
-      timeoutMs: 300000,
-    });
-    await chrome.send('Page.addScriptToEvaluateOnNewDocument', { source: CDP_INIT_SCRIPT });
-    await chrome.send('Page.navigate', { url: `${http.origin}/?fallback` });
-    await waitForR3Fixture(chrome);
-
-    const fallback = await chrome.evaluateJson('window.__r3BrowserTest.runFallbackSmoke()');
-    const fallbackCdp = await chrome.evaluateJson('window.__r3CdpInstrumentation');
-    report.fallbackRun = { result: fallback, cdpInstrumentation: fallbackCdp };
-    const fallbackIsSoftwareRaster = isSoftwareRasterAdapter(fallback.gpuInfo);
-    const fallbackChecks = Array.isArray(fallback?.checks) ? fallback.checks : [];
-    check(
-      'fallback/run-ok-and-nonempty',
-      fallback?.ok === true && fallbackChecks.length > 0,
-      {
-        ok: fallback?.ok ?? null,
-        checkCount: fallbackChecks.length,
-        softwareRaster: fallbackIsSoftwareRaster,
-      },
-    );
-    for (const c of fallbackChecks) {
-      if (fallbackIsSoftwareRaster && !c.ok && isSoftwareRasterTimingOnlyError(c.detail)) {
-        recordTelemetry(`fallback/${c.name}`, false, c.detail);
-      } else {
-        check(`fallback/${c.name}`, c.ok, c.detail);
-      }
-    }
-    check('fallback/cdp-canvas2d-zero', checkCanvas2dClean(fallbackCdp), fallbackCdp);
-    check(
-      'fallback/cdp-webgl2-attributes-compliant',
-      Array.isArray(fallbackCdp.webgl2Attributes) &&
-        fallbackCdp.webgl2Attributes.length > 0 &&
-        fallbackCdp.webgl2Attributes.every((a) => a && a.alpha === false && a.preserveDrawingBuffer === false),
-      { count: fallbackCdp.webgl2Attributes?.length ?? 0, webgl2: fallbackCdp.webgl2Attributes },
-    );
-    check(
-      'fallback/zero-page-errors',
-      chrome.pageErrors.length === 0
-        && chrome.serverErrors.length === 0
-        && (fallback.windowErrors || []).length === 0,
-      {
-        cdp: chrome.pageErrors,
-        server: chrome.serverErrors,
-        window: fallback.windowErrors,
-      },
-    );
+    report.fallbackRun = {
+      result: fallbackResult.fallback,
+      cdpInstrumentation: fallbackResult.fallbackCdp,
+    };
+    replayBufferedEntries(fallbackResult.entries, check, recordTelemetry);
 
     const http404Requests = http.serverRequests.filter((r) => r.status === 404);
     report.http404Count = http404Requests.length;
@@ -1321,14 +1715,11 @@ async function main() {
       requests: http404Requests,
       serverErrors: http.serverErrors,
     });
-
-    await chrome.close();
-    chrome = null;
   } catch (error) {
     report.fatal = errorInfo(error);
     console.error('FATAL', JSON.stringify(report.fatal));
   } finally {
-    if (chrome) await chrome.close().catch(() => {});
+    await drainActiveCleanups();
     if (http) await http.close().catch(() => {});
     report.finishedAt = new Date().toISOString();
     report.ok = !report.fatal && gate.allPassed();
@@ -1341,5 +1732,12 @@ async function main() {
 
 const isMain = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
 if (isMain) {
-  main();
+  if (process.argv.slice(2).includes('--build-site-only')) {
+    buildFixtureBundle().catch((error) => {
+      console.error('FATAL', JSON.stringify(errorInfo(error)));
+      process.exitCode = 1;
+    });
+  } else {
+    main();
+  }
 }

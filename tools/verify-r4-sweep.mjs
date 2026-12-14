@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
   buildBusinessWorkerProbeScript,
   buildCanvas2dUploadProbeScript,
@@ -23,10 +23,11 @@ import {
   finalizeGateReport,
 } from './lib/gate-report.mjs';
 import { createDevSweepBridge } from './lib/dev-sweep-bridge.mjs';
+import { resolveR4DistDir } from './lib/r4-dist-dir.mjs';
 import { startStaticServer } from './lib/static-server.mjs';
 
 const ROOT = fileURLToPath(new URL('../', import.meta.url));
-const DIST_DIR = resolve(ROOT, 'apps/web/dist');
+const DIST_DIR = resolveR4DistDir(ROOT, process.env);
 const REPORT_DIR = resolve(ROOT, 'target/.tmp-review');
 const REPORT_PATH = resolve(REPORT_DIR, 'r4-sweep-report.json');
 
@@ -836,7 +837,10 @@ async function main() {
   });
 }
 
-main().catch((err) => {
-  console.error(err);
-  process.exit(1);
-});
+const isMain = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+if (isMain) {
+  main().catch((err) => {
+    console.error(err);
+    process.exit(1);
+  });
+}

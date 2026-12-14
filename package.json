@@ -10,7 +10,7 @@
     "preview": "pnpm --filter @fs01/web preview",
     "build": "pnpm -r build",
     "build:assets": "pnpm --dir packages/asset-pipeline run build:assets",
-    "build:harness": "node --input-type=module -e \"import { spawnSync } from 'node:child_process'; const env = { ...process.env, VITE_FS01_HARNESS: '1' }; delete env.VITE_FS01_TAURI_BUILD; delete env.VITE_FS01_DESKTOP_SMOKE; const r = spawnSync('pnpm', ['--filter', '@fs01/web', 'build'], { stdio: 'inherit', shell: process.platform === 'win32', env }); if (r.error) throw r.error; process.exit(r.status ?? 1);\"",
+    "build:harness": "node --input-type=module -e \"import { spawnSync } from 'node:child_process'; import { resolve } from 'node:path'; import { resolveR4DistDir } from './tools/lib/r4-dist-dir.mjs'; const root = process.cwd(); const distDir = resolveR4DistDir(root, process.env); const defaultDir = resolve(root, 'apps/web/dist'); const env = { ...process.env, VITE_FS01_HARNESS: '1' }; delete env.VITE_FS01_TAURI_BUILD; delete env.VITE_FS01_DESKTOP_SMOKE; const args = distDir === defaultDir ? ['--filter', '@fs01/web', 'build'] : ['--dir', 'apps/web', 'exec', 'vite', 'build', '--outDir', distDir, '--emptyOutDir']; const r = spawnSync('pnpm', args, { stdio: 'inherit', shell: process.platform === 'win32', env }); if (r.error) throw r.error; process.exit(r.status ?? 1);\"",
     "typecheck": "pnpm -r typecheck && pnpm exec tsc -p tools/bake-sketch-plates/tsconfig.json --noEmit",
     "test": "pnpm -r test",
     "ci:docs": "node tools/verify-docs-and-versions.mjs",
