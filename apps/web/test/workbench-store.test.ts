@@ -58,6 +58,8 @@ describe('WorkstationStore integration with direct fs01-wasm bindings', () => {
       expect(store.transportMode()).toBe('direct-wasm');
       expect(store.shellReady()).toBe(true);
       expect(store.appReady()).toBe(true);
+      expect(store.viewport.presentationState?.()).toBe('booting');
+      expect(store.workspaceTransitioning?.()).toBe(false);
       expect(store.staticFeatures()?.levelLoads).toHaveLength(4);
       expect(store.physics.status()).toBe('ready');
 

@@ -1,4 +1,4 @@
-import { createSignal } from 'solid-js';
+import { createSignal, type Accessor } from 'solid-js';
 import {
   CORE_FRAME_OFFSETS,
   CORE_FRAME_WORD_COUNT,
@@ -27,12 +27,16 @@ import {
   type PosterExportResult,
   type PosterPalette,
 } from '../../domain/export/poster';
-import type {
-  CameraExecutorPort,
-  CameraMachine,
-  PhysicsMachine,
-  PlaybackMachine,
-  SceneOverlaysStore,
+import {
+  createPresentationMachine,
+  type CameraExecutorPort,
+  type CameraMachine,
+  type PhysicsMachine,
+  type PlaybackMachine,
+  type PresentationMachine,
+  type PresentationReceipt,
+  type PresentationSnapshot,
+  type SceneOverlaysStore,
 } from '../../domain/machines';
 import type { FileSink } from '../../domain/ports/file-sink';
 import type {
@@ -47,90 +51,15 @@ import type {
   WorkstationWorkspaceMode,
 } from '../../domain/workstation';
 import {
+  deferAfterSpinnerPaintOrHidden,
+  waitForVisiblePaintCommit,
+} from '../../ui/hooks/paint-commit';
+import {
   bindViewportInteractions,
   type ViewportCameraControllerLike,
 } from '../../ui/stores/viewport-input';
 
-function scheduleAfterNextPaint(task: () => void, maxWaitMs = 20): () => void {
-  let finished = false;
-  let rafId: number | null = null;
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
-
-  const clearHandles = (): void => {
-    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(rafId);
-    }
-    rafId = null;
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
-    }
-    timeoutId = null;
-  };
-
-  const invoke = (): void => {
-    if (finished) return;
-    finished = true;
-    clearHandles();
-    task();
-  };
-
-  if (typeof requestAnimationFrame === 'function') {
-    rafId = requestAnimationFrame(() => {
-      invoke();
-    });
-  }
-  timeoutId = setTimeout(invoke, Math.max(0, maxWaitMs));
-
-  return (): void => {
-    if (finished) return;
-    finished = true;
-    clearHandles();
-  };
-}
-
-function scheduleAfterPaintCommit(task: () => void, maxWaitMs = 20): () => void {
-  let finished = false;
-  let rafId: number | null = null;
-  let postRafTimerId: ReturnType<typeof setTimeout> | null = null;
-  let fallbackTimerId: ReturnType<typeof setTimeout> | null = null;
-
-  const clearHandles = (): void => {
-    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(rafId);
-    }
-    rafId = null;
-    if (postRafTimerId !== null) {
-      clearTimeout(postRafTimerId);
-    }
-    postRafTimerId = null;
-    if (fallbackTimerId !== null) {
-      clearTimeout(fallbackTimerId);
-    }
-    fallbackTimerId = null;
-  };
-
-  const invoke = (): void => {
-    if (finished) return;
-    finished = true;
-    clearHandles();
-    task();
-  };
-
-  if (typeof requestAnimationFrame === 'function') {
-    rafId = requestAnimationFrame(() => {
-      rafId = null;
-      if (finished) return;
-      postRafTimerId = setTimeout(invoke, 0);
-    });
-  }
-  fallbackTimerId = setTimeout(invoke, Math.max(0, maxWaitMs));
-
-  return (): void => {
-    if (finished) return;
-    finished = true;
-    clearHandles();
-  };
-}
+const RIG_VIEWPORT_TARGET_ID = 'rig-viewport';
 
 function isHeavyGraphicsPatch(
   cur: GraphicsSettingsV1,
@@ -211,12 +140,16 @@ export interface ViewportLifecycleDeps {
   readonly cameraMachine: CameraMachine;
   readonly overlaysStore: SceneOverlaysStore;
   readonly sourceModeMachine: WorkstationSourceModeMachine;
+  readonly presentationMachine?: PresentationMachine;
   readonly getWorkspaceMode: () => WorkstationWorkspaceMode;
   readonly isDisposed: () => boolean;
   readonly onUnitsChange: (units: LoadUnit) => void;
   readonly onRenderOscilloscope: () => void;
   readonly onPickSubsystem: (subsystemId: SubsystemId) => void;
   readonly onViewportBootError: (message: string) => void;
+  readonly onViewportBootErrorCleared?: () => void;
+  readonly onGpuContextReady?: () => void;
+  readonly onFirstFrameFenceReady?: () => void;
   readonly onViewportMounted: () => void;
   readonly persistUiState: () => void;
 }
@@ -225,13 +158,18 @@ export interface ViewportLifecycle {
   readonly controller: ViewportController;
   readonly cameraController: CameraController;
   readonly overlaysController: SceneOverlaysController;
+  readonly presentationMachine: PresentationMachine;
+  readonly viewportMountRequested: Accessor<boolean>;
+  markShellMounted(): void;
   unmountViewport(): void;
+  dispose(): void;
   markForceRender(): void;
   applySceneOverlays(nextOverlays: SceneOverlaysV1): void;
   syncTrackGeometry(bundle: EpisodeBundleV2 | null, focusTrackId: string | null): void;
   sampleCurrentFrameIntoBuffers(): boolean;
   syncPlaybackFrame(bundle: EpisodeBundleV2 | null, pState: PlaybackStateV1): void;
   handleEpisodeReady(bundle: EpisodeBundleV2, focusTrackId: string | null): void;
+  handleSuspendedChange(isSuspended: boolean): void;
   handleWorkspaceModeChange(mode: WorkstationWorkspaceMode): void;
   exportPoster(opts?: { readonly download?: boolean }): Promise<PosterExportResult | null>;
   getLatestFrameBuffers(): { readonly core: Float64Array; readonly extension: Float64Array };
@@ -255,9 +193,15 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     onRenderOscilloscope,
     onPickSubsystem,
     onViewportBootError,
+    onViewportBootErrorCleared,
+    onGpuContextReady,
+    onFirstFrameFenceReady,
     onViewportMounted,
     persistUiState,
   } = deps;
+
+  const presentationMachine: PresentationMachine =
+    deps.presentationMachine ?? createPresentationMachine();
 
   const [displayPreferences, setDisplayPreferencesSignal] = createSignal<DisplayPreferencesV1>(
     deps.initialDisplayPreferences,
@@ -270,6 +214,10 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   const [exportingPoster, setExportingPoster] = createSignal(false);
   const [activeBackend, setActiveBackend] = createSignal<'webgpu' | 'webgl2' | 'initializing'>('initializing');
   const [viewportMounted, setViewportMounted] = createSignal(false);
+  const [viewportMountRequested, setViewportMountRequested] = createSignal(false);
+  const [presentationSnapshot, setPresentationSnapshot] = createSignal<PresentationSnapshot>(
+    presentationMachine.getSnapshot(),
+  );
   const [hoveredSubsystem, setHoveredSubsystem] = createSignal<SubsystemId | null>(null);
   const [selectedSubsystem, setSelectedSubsystem] = createSignal<SubsystemId | null>(null);
   const [vehicleSummaryOpen, setVehicleSummaryOpenSignal] = createSignal(false);
@@ -280,12 +228,18 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     raycasterCalls: 0,
   });
 
+  const presentationState = () => presentationSnapshot().state;
+  const presentationCause = () => presentationSnapshot().cause;
+  const presentationUnveiling = () => presentationSnapshot().unveiling;
+  const presenting = () => presentationSnapshot().state === 'presenting';
+
   let renderer: RendererEngine | null = null;
   let viewportContainer: HTMLElement | null = null;
   let viewportMountGen = 0;
   let viewportResizeObserver: ResizeObserver | null = null;
   let detachViewportInputs: (() => void) | null = null;
   let detachCameraExecutor: (() => void) | null = null;
+  let detachContextLifecycle: (() => void) | null = null;
   let rafHandle: number | null = null;
   let lastRafMs = Number.NaN;
   let lastRigRenderMs = Number.NaN;
@@ -298,12 +252,18 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   let viewportBootError: string | null = null;
   let activeGeometryTrackId: string | null = null;
   let activeGeometryEpoch = -1;
+  let geometryRevision = 0;
   let pendingDisplayPreferences: DisplayPreferencesV1 | null = null;
   let cancelPendingGraphicsFlush: (() => void) | null = null;
-  let flushingGraphics = false;
+  let graphicsRevision = 0;
+  let inFlightGraphicsRevision = 0;
+  let inFlightGraphicsPromise: Promise<void> | null = null;
   let backendSwitchCount = 0;
   let posterExportPromise: Promise<PosterExportResult | null> | null = null;
   let cancelPendingPosterWait: (() => void) | null = null;
+  let activeReceiptEpoch = -1;
+  let cancelPendingPaintCommit: (() => void) | null = null;
+  let firstFrameFenceReported = false;
 
   const evalCore = new Float64Array(CORE_FRAME_WORD_COUNT);
   const evalExt = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
@@ -332,6 +292,48 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     resetOverlays: () => overlaysStore.resetOverlays(),
   };
 
+  const syncViewportInputBinding = (): void => {
+    const canInteract =
+      !isDisposed()
+      && getWorkspaceMode() === 'rig'
+      && presenting()
+      && renderer !== null
+      && viewportContainer !== null;
+    if (!canInteract) {
+      if (detachViewportInputs) {
+        detachViewportInputs();
+        detachViewportInputs = null;
+      }
+      return;
+    }
+    if (!detachViewportInputs && viewportContainer && renderer) {
+      const boundEngine = renderer;
+      detachViewportInputs = bindViewportInteractions(
+        viewportContainer,
+        () => (
+          presenting() && renderer === boundEngine
+            ? (boundEngine.cameraController as unknown as ViewportCameraControllerLike | undefined)
+            : null
+        ),
+        {
+          onInteract: () => {
+            forceRigRender = true;
+          },
+        },
+      );
+    }
+  };
+
+  const unsubscribePresentation = presentationMachine.subscribe((snap) => {
+    setPresentationSnapshot(snap);
+    syncViewportInputBinding();
+    if (snap.state !== 'presenting') {
+      setHoveredSubsystem(null);
+    } else if (!isDisposed()) {
+      onViewportMounted();
+    }
+  });
+
   const syncTrackGeometry = (bundle: EpisodeBundleV2 | null, focusTrackId: string | null): void => {
     if (!renderer || !bundle || bundle.tracks.length === 0) return;
     const track = bundle.tracks.find((t) => t.id === focusTrackId) ?? bundle.tracks[0]!;
@@ -340,6 +342,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     }
     activeGeometryEpoch = bundle.episodeEpoch;
     activeGeometryTrackId = track.id;
+    geometryRevision += 1;
     renderer.setTrackGeometry(track.geometrySnapshot);
     forceRigRender = true;
   };
@@ -368,27 +371,11 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     return true;
   };
 
-  const renderRigNow = (wallDtS: number, nowMs: number): void => {
-    if (!renderer || isDisposed()) return;
-    if (posterExportPromise !== null || exportingPoster()) {
-      rigRenderPending = true;
-      return;
-    }
-    const targetInterval = computeFpsCapIntervalMs(displayPreferences().graphics.fpsCap);
-    if (!shouldRenderRigFrame(nowMs, lastRigRenderMs, targetInterval, forceRigRender || rigRenderPending)) {
-      return;
-    }
-    if (rigRenderInFlight) {
-      rigRenderPending = true;
-      return;
-    }
-    lastRigRenderMs = nowMs;
-    forceRigRender = false;
-    rigRenderPending = false;
+  const buildCurrentFrameInput = () => {
     const bundle = physicsMachine.bundle();
     syncTrackGeometry(bundle, playbackMachine.focusTrackId());
     const hasFrame = sampleCurrentFrameIntoBuffers();
-    const frameArg = hasFrame
+    return hasFrame
       ? {
           frameSeq: evalCore[CORE_FRAME_OFFSETS.frame_seq] ?? 1,
           simTime: evalCore[CORE_FRAME_OFFSETS.sim_time] ?? 0,
@@ -396,9 +383,23 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
           extension: evalExt,
         }
       : null;
-    const activeRenderer = renderer;
-    const myGen = viewportMountGen;
-    const renderResult = activeRenderer.renderFrame(frameArg, wallDtS) as unknown;
+  };
+
+  const isContentReadyForReceipt = (): boolean =>
+    physicsMachine.bundle() !== null || physicsMachine.suspended() === true;
+
+  const submitTrackedRenderFrame = (
+    activeRenderer: RendererEngine,
+    myGen: number,
+    wallDtS: number,
+    options?: { readonly force?: boolean },
+  ): Promise<void> | null => {
+    const frameArg = buildCurrentFrameInput();
+    const renderResult = (
+      options !== undefined
+        ? activeRenderer.renderFrame(frameArg, wallDtS, options)
+        : activeRenderer.renderFrame(frameArg, wallDtS)
+    ) as unknown;
     if (
       renderResult
       && (typeof renderResult === 'object' || typeof renderResult === 'function')
@@ -421,9 +422,32 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
           }
         });
       rigRenderInFlightPromise = inFlight;
-    } else if (!isDisposed() && viewportMountGen === myGen && renderer === activeRenderer) {
+      return inFlight;
+    }
+    if (!isDisposed() && viewportMountGen === myGen && renderer === activeRenderer) {
       setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
     }
+    return null;
+  };
+
+  const renderRigNow = (wallDtS: number, nowMs: number): void => {
+    if (!renderer || isDisposed()) return;
+    if (posterExportPromise !== null || exportingPoster() || inFlightGraphicsPromise !== null) {
+      rigRenderPending = true;
+      return;
+    }
+    const targetInterval = computeFpsCapIntervalMs(displayPreferences().graphics.fpsCap);
+    if (!shouldRenderRigFrame(nowMs, lastRigRenderMs, targetInterval, forceRigRender || rigRenderPending)) {
+      return;
+    }
+    if (rigRenderInFlight) {
+      rigRenderPending = true;
+      return;
+    }
+    lastRigRenderMs = nowMs;
+    forceRigRender = false;
+    rigRenderPending = false;
+    submitTrackedRenderFrame(renderer, viewportMountGen, wallDtS);
   };
 
   const stopRafLoop = (): void => {
@@ -454,7 +478,17 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       }
     }
     if (renderer) {
-      renderRigNow(wallDtS, nowMs);
+      const snap = presentationMachine.getSnapshot();
+      const receiptOwnsRenderSlot =
+        activeReceiptEpoch !== -1
+        && (
+          typeof renderer.precompileAsync === 'function'
+          || typeof renderer.waitForGpuFrameFence === 'function'
+          || typeof renderer.renderPreparedFrameSync === 'function'
+        );
+      if (!receiptOwnsRenderSlot && (snap.state === 'presenting' || isContentReadyForReceipt())) {
+        renderRigNow(wallDtS, nowMs);
+      }
     }
     onRenderOscilloscope();
 
@@ -477,6 +511,164 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     rafHandle = requestAnimationFrame(tickRaf);
   };
 
+  const cancelPendingReceipt = (): void => {
+    activeReceiptEpoch = -1;
+    const cancel = cancelPendingPaintCommit;
+    cancelPendingPaintCommit = null;
+    cancel?.();
+  };
+
+  const isReceiptStillValid = (
+    epoch: number,
+    myGen: number,
+    activeRenderer: RendererEngine,
+  ): boolean => {
+    if (isDisposed() || viewportMountGen !== myGen || renderer !== activeRenderer) {
+      return false;
+    }
+    const snap = presentationMachine.getSnapshot();
+    return (
+      snap.state === 'preparing'
+      && snap.epoch === epoch
+      && snap.activeTargetId === RIG_VIEWPORT_TARGET_ID
+    );
+  };
+
+  const buildReceiptForEpoch = (epoch: number): PresentationReceipt => {
+    const bundle = physicsMachine.bundle();
+    const contentPart = bundle !== null ? `ep-${bundle.episodeEpoch}` : 'suspended-baseline';
+    return {
+      targetId: RIG_VIEWPORT_TARGET_ID,
+      epoch,
+      frameToken: `${epoch}:${contentPart}:${geometryRevision}`,
+    };
+  };
+
+  const runPresentationReceipt = async (
+    epoch: number,
+    cause: PresentationSnapshot['cause'],
+    myGen: number,
+    activeRenderer: RendererEngine,
+  ): Promise<void> => {
+    syncTrackGeometry(physicsMachine.bundle(), playbackMachine.focusTrackId());
+    if (cause !== 'activate' && typeof activeRenderer.precompileAsync === 'function') {
+      try {
+        await activeRenderer.precompileAsync();
+      } catch {
+      }
+      if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+        return;
+      }
+    }
+
+    if (rigRenderInFlightPromise) {
+      await rigRenderInFlightPromise;
+      if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+        return;
+      }
+    }
+
+    lastRigRenderMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+    forceRigRender = false;
+    rigRenderPending = false;
+    const inFlight = submitTrackedRenderFrame(activeRenderer, myGen, 0, { force: true });
+    if (inFlight) {
+      await inFlight;
+      if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+        return;
+      }
+    }
+
+    if (typeof activeRenderer.waitForGpuFrameFence === 'function') {
+      let fenceOk = false;
+      try {
+        fenceOk = await activeRenderer.waitForGpuFrameFence();
+      } catch {
+        fenceOk = false;
+      }
+      if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+        return;
+      }
+      if (!fenceOk) {
+        if (activeReceiptEpoch === epoch) {
+          activeReceiptEpoch = -1;
+        }
+        return;
+      }
+    }
+
+    if (!firstFrameFenceReported) {
+      firstFrameFenceReported = true;
+      onFirstFrameFenceReady?.();
+    }
+
+    if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+      return;
+    }
+
+    const receipt = buildReceiptForEpoch(epoch);
+    const hasSyncHotRender = typeof activeRenderer.renderPreparedFrameSync === 'function';
+    cancelPendingPaintCommit = waitForVisiblePaintCommit({
+      onBeforePaintInRaf: () => {
+        if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+          const staleCancel = cancelPendingPaintCommit;
+          cancelPendingPaintCommit = null;
+          staleCancel?.();
+          return false;
+        }
+        if (hasSyncHotRender) {
+          const latestFrame = buildCurrentFrameInput();
+          const stats = activeRenderer.renderPreparedFrameSync(latestFrame, { force: true });
+          if (!stats || stats.drawCalls <= 0) {
+            return false;
+          }
+          setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+        }
+        presentationMachine.beginUnveil(receipt);
+        return true;
+      },
+      onPaintCommitted: () => {
+        cancelPendingPaintCommit = null;
+        if (activeReceiptEpoch === epoch) {
+          activeReceiptEpoch = -1;
+        }
+        if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+          return;
+        }
+        presentationMachine.commitReceipt(receipt);
+      },
+      onAbortedBeforeCommit: () => {
+        presentationMachine.cancelUnveil(receipt.epoch);
+      },
+    });
+  };
+
+  const schedulePresentationReceiptIfReady = (): void => {
+    if (isDisposed() || !renderer || getWorkspaceMode() !== 'rig') {
+      return;
+    }
+    const snap = presentationMachine.getSnapshot();
+    if (snap.state !== 'preparing' || snap.activeTargetId !== RIG_VIEWPORT_TARGET_ID) {
+      return;
+    }
+    if (!isContentReadyForReceipt()) {
+      return;
+    }
+    if (activeReceiptEpoch === snap.epoch) {
+      return;
+    }
+    const recovery =
+      typeof renderer.getContextRecoveryState === 'function'
+        ? renderer.getContextRecoveryState()
+        : null;
+    if (recovery?.contextLost || recovery?.recovering) {
+      return;
+    }
+    cancelPendingReceipt();
+    activeReceiptEpoch = snap.epoch;
+    void runPresentationReceipt(snap.epoch, snap.cause, viewportMountGen, renderer);
+  };
+
   const clientToViewportLocal = (clientX: number, clientY: number): readonly [number, number] | null => {
     if (!viewportContainer) return null;
     const rect = viewportContainer.getBoundingClientRect();
@@ -486,19 +678,24 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
 
   const syncGraphicsBusy = (): void => {
     setGraphicsBusy(
-      pendingDisplayPreferences !== null || flushingGraphics || backendSwitchCount > 0,
+      pendingDisplayPreferences !== null
+      || inFlightGraphicsRevision > 0
+      || backendSwitchCount > 0,
     );
   };
 
   const cancelDeferredGraphicsFlush = (): void => {
+    graphicsRevision += 1;
     const cancel = cancelPendingGraphicsFlush;
     cancelPendingGraphicsFlush = null;
     pendingDisplayPreferences = null;
+    inFlightGraphicsRevision = 0;
+    inFlightGraphicsPromise = null;
     cancel?.();
     syncGraphicsBusy();
   };
 
-  const flushPendingGraphicsPreferences = (): void => {
+  const flushPendingGraphicsPreferences = (): Promise<void> => {
     const cancel = cancelPendingGraphicsFlush;
     cancelPendingGraphicsFlush = null;
     cancel?.();
@@ -506,29 +703,112 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     pendingDisplayPreferences = null;
     if (!pending || !renderer || isDisposed()) {
       syncGraphicsBusy();
-      return;
+      return Promise.resolve();
     }
-    flushingGraphics = true;
+    const activeRenderer = renderer;
+    const myGen = viewportMountGen;
+    const myRev = graphicsRevision;
+    inFlightGraphicsRevision = myRev;
     syncGraphicsBusy();
+
     try {
-      renderer.setDisplayPreferences(pending);
-      setGraphicsTelemetry(renderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+      activeRenderer.setDisplayPreferences(pending);
+      setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
       forceRigRender = true;
-    } finally {
-      flushingGraphics = false;
+    } catch (error) {
+      if (inFlightGraphicsRevision === myRev) {
+        inFlightGraphicsRevision = 0;
+      }
       syncGraphicsBusy();
+      throw error;
     }
+
+    const canRunAsyncFence =
+      getWorkspaceMode() === 'rig'
+      && (
+        typeof activeRenderer.precompileAsync === 'function'
+        || typeof activeRenderer.waitForGpuFrameFence === 'function'
+      );
+
+    if (!canRunAsyncFence) {
+      if (inFlightGraphicsRevision === myRev) {
+        inFlightGraphicsRevision = 0;
+      }
+      syncGraphicsBusy();
+      return Promise.resolve();
+    }
+
+    let task!: Promise<void>;
+    task = (async (): Promise<void> => {
+      try {
+        if (typeof activeRenderer.precompileAsync === 'function') {
+          await activeRenderer.precompileAsync();
+          if (
+            isDisposed()
+            || viewportMountGen !== myGen
+            || renderer !== activeRenderer
+            || graphicsRevision !== myRev
+          ) {
+            return;
+          }
+        }
+        if (rigRenderInFlightPromise) {
+          await rigRenderInFlightPromise;
+          if (
+            isDisposed()
+            || viewportMountGen !== myGen
+            || renderer !== activeRenderer
+            || graphicsRevision !== myRev
+          ) {
+            return;
+          }
+        }
+        lastRigRenderMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+        forceRigRender = false;
+        rigRenderPending = false;
+        const renderPromise = submitTrackedRenderFrame(activeRenderer, myGen, 0, { force: true });
+        if (renderPromise) {
+          await renderPromise;
+          if (
+            isDisposed()
+            || viewportMountGen !== myGen
+            || renderer !== activeRenderer
+            || graphicsRevision !== myRev
+          ) {
+            return;
+          }
+        }
+        if (typeof activeRenderer.waitForGpuFrameFence === 'function') {
+          await activeRenderer.waitForGpuFrameFence().catch(() => false);
+        }
+      } finally {
+        if (inFlightGraphicsPromise === task) {
+          inFlightGraphicsPromise = null;
+        }
+        if (inFlightGraphicsRevision === myRev) {
+          inFlightGraphicsRevision = 0;
+        }
+        syncGraphicsBusy();
+        if (pendingDisplayPreferences !== null && !cancelPendingGraphicsFlush && !isDisposed()) {
+          cancelPendingGraphicsFlush = deferAfterSpinnerPaintOrHidden(() => {
+            void flushPendingGraphicsPreferences();
+          });
+        }
+      }
+    })();
+    inFlightGraphicsPromise = task;
+    return task;
   };
 
-  const waitForNextPaint = (maxWaitMs = 20): Promise<boolean> =>
+  const waitForPosterPaint = (): Promise<boolean> =>
     new Promise<boolean>((resolve) => {
       let settled = false;
-      const cancel = scheduleAfterPaintCommit(() => {
+      const cancel = deferAfterSpinnerPaintOrHidden(() => {
         if (settled) return;
         settled = true;
         cancelPendingPosterWait = null;
         resolve(true);
-      }, maxWaitMs);
+      });
       cancelPendingPosterWait = () => {
         cancel();
         if (settled) return;
@@ -560,26 +840,26 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       return next;
     }
     pendingDisplayPreferences = next;
+    graphicsRevision += 1;
     syncGraphicsBusy();
-    if (!cancelPendingGraphicsFlush) {
-      cancelPendingGraphicsFlush = scheduleAfterNextPaint(() => {
-        flushPendingGraphicsPreferences();
-      }, 20);
+    if (!cancelPendingGraphicsFlush && inFlightGraphicsPromise === null) {
+      cancelPendingGraphicsFlush = deferAfterSpinnerPaintOrHidden(() => {
+        void flushPendingGraphicsPreferences();
+      });
     }
     return next;
   };
 
-  const unmountViewport = (): void => {
-    viewportMountGen += 1;
+  const teardownRendererRuntime = (): void => {
     rigRenderInFlight = false;
     rigRenderInFlightPromise = null;
     rigRenderPending = false;
+    cancelPendingReceipt();
     cancelDeferredGraphicsFlush();
     const cancelPosterWait = cancelPendingPosterWait;
     cancelPendingPosterWait = null;
     cancelPosterWait?.();
     backendSwitchCount = 0;
-    flushingGraphics = false;
     setGraphicsBusy(false);
     posterExportPromise = null;
     setExportingPoster(false);
@@ -588,19 +868,171 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     detachViewportInputs = null;
     detachCameraExecutor?.();
     detachCameraExecutor = null;
+    detachContextLifecycle?.();
+    detachContextLifecycle = null;
     viewportResizeObserver?.disconnect();
     viewportResizeObserver = null;
     if (renderer) {
       renderer.dispose();
       renderer = null;
     }
-    viewportContainer = null;
-    viewportMountStarted = false;
-    viewportBootError = null;
     activeGeometryTrackId = null;
     activeGeometryEpoch = -1;
     setViewportMounted(false);
     setHoveredSubsystem(null);
+  };
+
+  const initializeRendererForCurrentTarget = async (
+    container: HTMLElement,
+    myGen: number,
+    expectedEpoch: number,
+  ): Promise<void> => {
+    setActiveBackend('initializing');
+
+    const width = Math.max(1, container.clientWidth || 800);
+    const height = Math.max(1, container.clientHeight || 500);
+    const prefs = displayPreferences();
+    const initOpts: RendererInitOptions = {
+      container,
+      width,
+      height,
+      graphicsSettings: prefs.graphics,
+      initialSceneOverlays: overlaysStore.getSnapshot(),
+      initialDisplayPreferences: prefs,
+      ...(deps.assetBaseUrl ? { assetBaseUrl: deps.assetBaseUrl } : {}),
+      ...(deps.basisTranscoderPath ? { basisTranscoderPath: deps.basisTranscoderPath } : {}),
+    };
+
+    let engine: RendererEngine;
+    try {
+      if (deps.rendererFactory) {
+        engine = await deps.rendererFactory(initOpts);
+      } else {
+        const mod = await import('@fs01/renderer');
+        engine = await mod.createRendererEngine(initOpts);
+      }
+    } catch (error) {
+      if (!isDisposed() && viewportMountGen === myGen && viewportContainer === container) {
+        const message = error instanceof Error ? error.message : String(error);
+        viewportMountStarted = false;
+        viewportBootError = message;
+        setViewportMounted(false);
+        const snap = presentationMachine.getSnapshot();
+        if (snap.state === 'dormant') {
+          presentationMachine.fail({ reason: message });
+        } else {
+          presentationMachine.fail({
+            epoch: expectedEpoch,
+            reason: message,
+            targetId: RIG_VIEWPORT_TARGET_ID,
+          });
+          onViewportBootError(message);
+        }
+      }
+      return;
+    }
+
+    if (isDisposed() || viewportMountGen !== myGen || viewportContainer !== container) {
+      engine.dispose();
+      return;
+    }
+    viewportBootError = null;
+
+    renderer = engine;
+    setActiveBackend(engine.getActiveBackend());
+    setViewportMounted(true);
+    setPickingStats(engine.getPickingStats());
+    setGraphicsTelemetry(engine.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+    onGpuContextReady?.();
+
+    const executor: CameraExecutorPort = {
+      driveToAnchor: (id, opts) => {
+        engine.driveToAnchor(id, opts);
+      },
+      setProjection: (mode) => {
+        engine.setCameraProjection(mode);
+      },
+      resolveAnchorPose: (id) => engine.resolveCameraAnchorPose(id),
+      getSnapshot: () => engine.getCameraPoseSnapshot(),
+      onPoseChange: (listener) => engine.onCameraPoseChange(listener),
+      reset: (immediate) => {
+        engine.resetCamera(immediate);
+      },
+    };
+    detachCameraExecutor = cameraMachine.attachExecutor(executor);
+    engine.setSceneOverlays(overlaysStore.getSnapshot());
+    engine.setDisplayPreferences(displayPreferences());
+
+    if (typeof engine.onContextLifecycle === 'function') {
+      detachContextLifecycle = engine.onContextLifecycle((event) => {
+        if (isDisposed() || viewportMountGen !== myGen || renderer !== engine) {
+          return;
+        }
+        const snap = presentationMachine.getSnapshot();
+        if (event.kind === 'context-lost') {
+          cancelPendingReceipt();
+          if (snap.state === 'dormant') {
+            presentationMachine.notifyContextLost();
+          } else if (snap.state === 'preparing' || snap.state === 'presenting') {
+            presentationMachine.beginPreparing('recover');
+          }
+          return;
+        }
+        if (event.kind === 'recovery-ready') {
+          setActiveBackend(engine.getActiveBackend());
+          setGraphicsTelemetry(engine.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+          if (snap.state === 'preparing' && getWorkspaceMode() === 'rig') {
+            schedulePresentationReceiptIfReady();
+          }
+          return;
+        }
+        if (event.kind === 'recovery-failed') {
+          cancelPendingReceipt();
+          viewportBootError = event.reason;
+          if (snap.state === 'dormant') {
+            presentationMachine.fail({ reason: event.reason });
+          } else {
+            presentationMachine.fail({
+              epoch: snap.epoch,
+              reason: event.reason,
+              targetId: RIG_VIEWPORT_TARGET_ID,
+            });
+            onViewportBootError(event.reason);
+          }
+        }
+      });
+    }
+
+    if (typeof ResizeObserver !== 'undefined') {
+      viewportResizeObserver = new ResizeObserver((entries) => {
+        const entry = entries[0];
+        if (!entry || !renderer) return;
+        const w = Math.round(entry.contentRect.width);
+        const h = Math.round(entry.contentRect.height);
+        if (w > 0 && h > 0) {
+          renderer.resize(w, h);
+          forceRigRender = true;
+        }
+      });
+      viewportResizeObserver.observe(container);
+    }
+
+    syncTrackGeometry(physicsMachine.bundle(), playbackMachine.focusTrackId());
+    if (getWorkspaceMode() === 'rig') {
+      startRafLoop();
+      schedulePresentationReceiptIfReady();
+    }
+    syncViewportInputBinding();
+  };
+
+  const unmountViewport = (): void => {
+    viewportMountGen += 1;
+    teardownRendererRuntime();
+    viewportContainer = null;
+    viewportMountStarted = false;
+    setViewportMountRequested(false);
+    viewportBootError = null;
+    presentationMachine.deactivateTarget({ engineInitialized: false });
   };
 
   const controller: ViewportController = {
@@ -614,6 +1046,10 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     exportingPoster,
     activeBackend,
     mounted: viewportMounted,
+    presentationState,
+    presentationCause,
+    presentationUnveiling,
+    presenting,
     suspended: physicsMachine.suspended,
     hoveredSubsystem,
     selectedSubsystem,
@@ -622,103 +1058,27 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     pickingStats,
 
     async mountViewport(container: HTMLElement): Promise<void> {
-      unmountViewport();
+      viewportMountGen += 1;
+      teardownRendererRuntime();
+      viewportContainer = container;
+      viewportBootError = null;
+      setViewportMountRequested(true);
+
+      if (getWorkspaceMode() !== 'rig') {
+        viewportMountStarted = false;
+        setActiveBackend('initializing');
+        presentationMachine.deactivateTarget({ engineInitialized: false });
+        return;
+      }
+
+      const currentState = presentationMachine.getSnapshot().state;
+      if (currentState !== 'booting' && currentState !== 'dormant') {
+        presentationMachine.deactivateTarget({ engineInitialized: false });
+      }
+      const nextSnap = presentationMachine.activateTarget(RIG_VIEWPORT_TARGET_ID, 'boot');
       viewportMountStarted = true;
       const myGen = viewportMountGen;
-      viewportContainer = container;
-      setActiveBackend('initializing');
-
-      const width = Math.max(1, container.clientWidth || 800);
-      const height = Math.max(1, container.clientHeight || 500);
-      const prefs = displayPreferences();
-      const initOpts: RendererInitOptions = {
-        container,
-        width,
-        height,
-        graphicsSettings: prefs.graphics,
-        initialSceneOverlays: overlaysStore.getSnapshot(),
-        initialDisplayPreferences: prefs,
-        ...(deps.assetBaseUrl ? { assetBaseUrl: deps.assetBaseUrl } : {}),
-        ...(deps.basisTranscoderPath ? { basisTranscoderPath: deps.basisTranscoderPath } : {}),
-      };
-
-      let engine: RendererEngine;
-      try {
-        if (deps.rendererFactory) {
-          engine = await deps.rendererFactory(initOpts);
-        } else {
-          const mod = await import('@fs01/renderer');
-          engine = await mod.createRendererEngine(initOpts);
-        }
-      } catch (error) {
-        if (!isDisposed() && viewportMountGen === myGen && viewportContainer === container) {
-          const message = error instanceof Error ? error.message : String(error);
-          viewportMountStarted = false;
-          viewportContainer = null;
-          viewportBootError = message;
-          setViewportMounted(false);
-          onViewportBootError(message);
-        }
-        return;
-      }
-      if (isDisposed() || viewportMountGen !== myGen || viewportContainer !== container) {
-        engine.dispose();
-        return;
-      }
-      viewportBootError = null;
-
-      renderer = engine;
-      setActiveBackend(engine.getActiveBackend());
-      setViewportMounted(true);
-      setPickingStats(engine.getPickingStats());
-      setGraphicsTelemetry(engine.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
-
-      const executor: CameraExecutorPort = {
-        driveToAnchor: (id, opts) => {
-          engine.driveToAnchor(id, opts);
-        },
-        setProjection: (mode) => {
-          engine.setCameraProjection(mode);
-        },
-        resolveAnchorPose: (id) => engine.resolveCameraAnchorPose(id),
-        getSnapshot: () => engine.getCameraPoseSnapshot(),
-        onPoseChange: (listener) => engine.onCameraPoseChange(listener),
-        reset: (immediate) => {
-          engine.resetCamera(immediate);
-        },
-      };
-      detachCameraExecutor = cameraMachine.attachExecutor(executor);
-      engine.setSceneOverlays(overlaysStore.getSnapshot());
-      engine.setDisplayPreferences(displayPreferences());
-
-      detachViewportInputs = bindViewportInteractions(
-        container,
-        () => (engine.cameraController as unknown as ViewportCameraControllerLike | undefined),
-        {
-          onInteract: () => {
-            forceRigRender = true;
-          },
-        },
-      );
-
-      if (typeof ResizeObserver !== 'undefined') {
-        viewportResizeObserver = new ResizeObserver((entries) => {
-          const entry = entries[0];
-          if (!entry || !renderer) return;
-          const w = Math.round(entry.contentRect.width);
-          const h = Math.round(entry.contentRect.height);
-          if (w > 0 && h > 0) {
-            renderer.resize(w, h);
-            forceRigRender = true;
-          }
-        });
-        viewportResizeObserver.observe(container);
-      }
-
-      syncTrackGeometry(physicsMachine.bundle(), playbackMachine.focusTrackId());
-      renderRigNow(0, typeof performance !== 'undefined' ? performance.now() : Date.now());
-      startRafLoop();
-      onViewportMounted();
+      await initializeRendererForCurrentTarget(container, myGen, nextSnap.epoch);
     },
 
     unmountViewport,
@@ -823,7 +1183,11 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       const cur = displayPreferences();
       const nextGraphics = resolveGraphicsSettings({ ...cur.graphics, ...patch });
       const nextPrefs: DisplayPreferencesV1 = { ...cur, graphics: nextGraphics };
-      if (isHeavyGraphicsPatch(cur.graphics, nextGraphics, patch) || pendingDisplayPreferences !== null) {
+      if (
+        isHeavyGraphicsPatch(cur.graphics, nextGraphics, patch)
+        || pendingDisplayPreferences !== null
+        || inFlightGraphicsPromise !== null
+      ) {
         scheduleDeferredDisplayPreferences(nextPrefs);
       } else {
         applyDisplayPreferences(nextPrefs);
@@ -843,8 +1207,10 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
         return backend === 'webgl2' ? 'webgl2' : 'webgpu';
       }
       const hadPendingPrefs = pendingDisplayPreferences !== null;
+      cancelPendingReceipt();
       cancelDeferredGraphicsFlush();
       const myGen = viewportMountGen;
+      const rebuildSnap = presentationMachine.beginPreparing('rebuild');
       backendSwitchCount += 1;
       syncGraphicsBusy();
       try {
@@ -858,13 +1224,68 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
         }
         setActiveBackend(next);
         setGraphicsTelemetry(currentRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+        if (getWorkspaceMode() === 'rig' && presentationMachine.getSnapshot().state === 'preparing') {
+          schedulePresentationReceiptIfReady();
+        }
         return next;
+      } catch (error) {
+        if (!isDisposed() && viewportMountGen === myGen && renderer === currentRenderer) {
+          const message = error instanceof Error ? error.message : String(error);
+          const canvasAlive =
+            typeof currentRenderer.getCanvas === 'function'
+              ? currentRenderer.getCanvas() !== null
+              : false;
+          if (canvasAlive) {
+            setActiveBackend(currentRenderer.getActiveBackend());
+            setGraphicsTelemetry(currentRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+            if (getWorkspaceMode() === 'rig' && presentationMachine.getSnapshot().state === 'preparing') {
+              schedulePresentationReceiptIfReady();
+            }
+          } else {
+            viewportBootError = message;
+            const snap = presentationMachine.getSnapshot();
+            if (snap.state === 'dormant') {
+              presentationMachine.fail({ reason: message });
+            } else {
+              presentationMachine.fail({
+                epoch: rebuildSnap.epoch,
+                reason: message,
+                targetId: RIG_VIEWPORT_TARGET_ID,
+              });
+              onViewportBootError(message);
+            }
+          }
+        }
+        throw error;
       } finally {
         if (viewportMountGen === myGen) {
           backendSwitchCount = Math.max(0, backendSwitchCount - 1);
           syncGraphicsBusy();
         }
       }
+    },
+
+    retryPresentation(): void {
+      if (isDisposed()) return;
+      const before = presentationMachine.getSnapshot();
+      if (before.state !== 'failed') return;
+      const targetId = before.activeTargetId ?? RIG_VIEWPORT_TARGET_ID;
+      const next = presentationMachine.retry(targetId);
+      if (next.state !== 'preparing') return;
+      viewportBootError = null;
+      onViewportBootErrorCleared?.();
+      if (getWorkspaceMode() !== 'rig') {
+        return;
+      }
+      const container = viewportContainer;
+      if (!container) {
+        return;
+      }
+      viewportMountGen += 1;
+      const myGen = viewportMountGen;
+      teardownRendererRuntime();
+      viewportMountStarted = true;
+      void initializeRendererForCurrentTarget(container, myGen, next.epoch);
     },
 
     refreshTelemetry(): GraphicsTelemetrySnapshot {
@@ -879,7 +1300,18 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     controller,
     cameraController,
     overlaysController,
+    presentationMachine,
+    viewportMountRequested,
+    markShellMounted: () => {
+      presentationMachine.markShellMounted({
+        activeTargetId: getWorkspaceMode() === 'rig' ? RIG_VIEWPORT_TARGET_ID : null,
+      });
+    },
     unmountViewport,
+    dispose: () => {
+      unmountViewport();
+      unsubscribePresentation();
+    },
     markForceRender: () => {
       forceRigRender = true;
     },
@@ -900,11 +1332,39 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       syncTrackGeometry(bundle, focusTrackId);
       sampleCurrentFrameIntoBuffers();
       forceRigRender = true;
+      schedulePresentationReceiptIfReady();
+    },
+    handleSuspendedChange: (isSuspended: boolean) => {
+      forceRigRender = true;
+      if (isSuspended) {
+        schedulePresentationReceiptIfReady();
+      }
     },
     handleWorkspaceModeChange: (mode: WorkstationWorkspaceMode) => {
       if (mode === 'rig') {
         forceRigRender = true;
         lastRafMs = Number.NaN;
+        if (viewportContainer) {
+          const snap = presentationMachine.getSnapshot();
+          if (snap.state === 'dormant') {
+            const nextSnap = presentationMachine.activateTarget(RIG_VIEWPORT_TARGET_ID, 'activate');
+            if (nextSnap.state === 'failed') {
+              viewportBootError = nextSnap.failureReason;
+              onViewportBootError(nextSnap.failureReason ?? 'Presentation failed');
+              return;
+            }
+            if (!renderer) {
+              viewportMountGen += 1;
+              viewportMountStarted = true;
+              void initializeRendererForCurrentTarget(
+                viewportContainer,
+                viewportMountGen,
+                nextSnap.epoch,
+              );
+              return;
+            }
+          }
+        }
         if (renderer && viewportContainer) {
           const w = Math.round(viewportContainer.clientWidth);
           const h = Math.round(viewportContainer.clientHeight);
@@ -914,13 +1374,20 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
         }
         if (renderer) {
           startRafLoop();
+          schedulePresentationReceiptIfReady();
         }
+        syncViewportInputBinding();
       } else {
         stopRafLoop();
+        cancelPendingReceipt();
+        if (viewportContainer !== null || renderer !== null) {
+          presentationMachine.deactivateTarget({ engineInitialized: renderer !== null });
+        }
+        syncViewportInputBinding();
       }
     },
     exportPoster(opts?: { readonly download?: boolean }): Promise<PosterExportResult | null> {
-      if (!sourceModeMachine.permissions().canExportPoster || !renderer) {
+      if (!sourceModeMachine.permissions().canExportPoster || !renderer || !presenting()) {
         return Promise.resolve(null);
       }
       if (posterExportPromise) return posterExportPromise;
@@ -928,23 +1395,30 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       setExportingPoster(true);
       const task = (async (): Promise<PosterExportResult | null> => {
         try {
-          const painted = await waitForNextPaint(20);
-          if (!painted || isDisposed() || viewportMountGen !== myGen || !renderer) {
-            return null;
-          }
-          if (rigRenderInFlightPromise) {
-            await rigRenderInFlightPromise;
-          }
-          if (isDisposed() || viewportMountGen !== myGen || !renderer) {
+          const painted = await waitForPosterPaint();
+          if (!painted || isDisposed() || viewportMountGen !== myGen || !renderer || !presenting()) {
             return null;
           }
           if (!sourceModeMachine.permissions().canExportPoster) {
             return null;
           }
-          if (pendingDisplayPreferences !== null) {
-            flushPendingGraphicsPreferences();
+          while (pendingDisplayPreferences !== null || inFlightGraphicsPromise !== null) {
+            if (pendingDisplayPreferences !== null) {
+              await flushPendingGraphicsPreferences();
+            } else if (inFlightGraphicsPromise !== null) {
+              await inFlightGraphicsPromise;
+            }
+            if (isDisposed() || viewportMountGen !== myGen || !renderer || !presenting()) {
+              return null;
+            }
           }
-          if (isDisposed() || viewportMountGen !== myGen || !renderer) {
+          if (rigRenderInFlightPromise) {
+            await rigRenderInFlightPromise;
+          }
+          if (isDisposed() || viewportMountGen !== myGen || !renderer || !presenting()) {
+            return null;
+          }
+          if (!sourceModeMachine.permissions().canExportPoster) {
             return null;
           }
           const activeRenderer = renderer;

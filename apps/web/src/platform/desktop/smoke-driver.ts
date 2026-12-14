@@ -1,3 +1,4 @@
+import { createEffect, createRoot } from 'solid-js';
 import {
   ProtocolException,
   type ReplayCompression,
@@ -68,22 +69,87 @@ function waitUntil(
   predicate: () => boolean,
   timeoutMs: number,
   label: string,
+  getBootError?: () => string | null,
 ): Promise<void> {
-  if (predicate()) return Promise.resolve();
   return new Promise<void>((resolve, reject) => {
-    const start = performance.now();
-    const tick = () => {
+    try {
       if (predicate()) {
         resolve();
         return;
       }
-      if (performance.now() - start > timeoutMs) {
-        reject(new Error(`Timeout waiting for ${label} (${timeoutMs} ms)`));
+      const initialBootError = getBootError ? getBootError() : null;
+      if (initialBootError !== null) {
+        reject(new Error(`Boot failed while waiting for ${label}: ${initialBootError}`));
         return;
       }
-      setTimeout(tick, 25);
+    } catch (err) {
+      reject(err instanceof Error ? err : new Error(String(err)));
+      return;
+    }
+
+    let settled = false;
+    let disposeRoot: (() => void) | null = null;
+    let signal: AbortSignal | null = null;
+
+    const cleanup = (): void => {
+      if (signal) {
+        signal.removeEventListener('abort', onAbort);
+        signal = null;
+      }
+      if (disposeRoot) {
+        const dispose = disposeRoot;
+        disposeRoot = null;
+        dispose();
+      }
     };
-    tick();
+
+    const finish = (err: Error | null): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (err) {
+        reject(err);
+      } else {
+        resolve();
+      }
+    };
+
+    const onAbort = (): void => {
+      finish(new Error(`Timeout waiting for ${label} (${timeoutMs} ms)`));
+    };
+
+    if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
+      signal = AbortSignal.timeout(Math.max(0, timeoutMs));
+      if (signal.aborted) {
+        onAbort();
+        return;
+      }
+      signal.addEventListener('abort', onAbort, { once: true });
+    }
+
+    createRoot((dispose) => {
+      disposeRoot = dispose;
+      createEffect(() => {
+        if (settled) return;
+        try {
+          const ready = predicate();
+          const bootErr = getBootError ? getBootError() : null;
+          if (ready) {
+            finish(null);
+            return;
+          }
+          if (bootErr !== null) {
+            finish(new Error(`Boot failed while waiting for ${label}: ${bootErr}`));
+          }
+        } catch (err) {
+          finish(err instanceof Error ? err : new Error(String(err)));
+        }
+      });
+    });
+
+    if (settled && disposeRoot) {
+      cleanup();
+    }
   });
 }
 
@@ -238,8 +304,8 @@ export function startDesktopSmokeDriverIfConfigured(store: WorkbenchSmokeHost): 
     });
 
     try {
-      await waitUntil(() => store.shellReady(), 25_000, 'fs01-shell-ready');
-      await waitUntil(() => store.appReady(), 45_000, 'fs01-app-ready');
+      await waitUntil(() => store.shellReady(), 25_000, 'fs01-shell-ready', () => store.bootError());
+      await waitUntil(() => store.appReady(), 45_000, 'fs01-app-ready', () => store.bootError());
       await reportSmokeStep('smoke-after-app-ready');
 
       const milestones = store.getBootMilestones();

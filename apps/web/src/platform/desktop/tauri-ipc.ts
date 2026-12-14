@@ -35,7 +35,13 @@ export interface DesktopHostInfo {
 }
 
 export interface DesktopMilestonePayload {
-  readonly milestone: 'fs01-shell-ready' | 'fs01-app-ready' | `smoke-${string}`;
+  readonly milestone:
+    | 'fs01-shell-ready'
+    | 'fs01-gpu-context-ready'
+    | 'fs01-first-frame-fence'
+    | 'fs01-app-ready'
+    | 'fs01-boot-failed'
+    | `smoke-${string}`;
   readonly webElapsedMs?: number | null;
   readonly transport?: string | null;
   readonly backend?: string | null;
@@ -45,9 +51,13 @@ export interface DesktopMilestonePayload {
 
 export interface DesktopMilestoneRecord {
   readonly spawnToShellReadyMs: number | null;
+  readonly spawnToGpuContextReadyMs?: number | null;
+  readonly spawnToFirstFrameFenceMs?: number | null;
   readonly spawnToAppReadyMs: number | null;
   readonly webShellReadyMs: number | null;
+  readonly webFirstFrameFenceMs?: number | null;
   readonly webAppReadyMs: number | null;
+  readonly bootFailed?: boolean;
   readonly transport: string | null;
   readonly backend: string | null;
   readonly deferredNoHwGpu: boolean;

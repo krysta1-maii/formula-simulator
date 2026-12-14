@@ -7,7 +7,6 @@ export interface DelayedBusyOptions {
 
 const DEFAULT_SHOW_DELAY_MS = 150;
 const DEFAULT_MIN_VISIBLE_MS = 220;
-const DEFAULT_NEXT_PAINT_MAX_WAIT_MS = 20;
 
 function normalizeDurationMs(value: number | undefined, fallback: number): number {
   if (value === undefined || !Number.isFinite(value)) return fallback;
@@ -110,61 +109,4 @@ export function createDelayedBusy(
   });
 
   return visible;
-}
-
-export function scheduleAfterNextPaint(
-  task: () => void,
-  maxWaitMs = DEFAULT_NEXT_PAINT_MAX_WAIT_MS,
-): () => void {
-  const safeMaxWaitMs = Number.isFinite(maxWaitMs)
-    ? Math.max(0, maxWaitMs)
-    : DEFAULT_NEXT_PAINT_MAX_WAIT_MS;
-  let settled = false;
-  let rafId: number | null = null;
-  let timerId: ReturnType<typeof setTimeout> | null = null;
-
-  const clearPending = (): void => {
-    if (rafId !== null) {
-      const id = rafId;
-      rafId = null;
-      if (typeof globalThis.cancelAnimationFrame === 'function') {
-        globalThis.cancelAnimationFrame(id);
-      }
-    }
-    if (timerId !== null) {
-      const id = timerId;
-      timerId = null;
-      clearTimeout(id);
-    }
-  };
-
-  const run = (): void => {
-    if (settled) return;
-    settled = true;
-    clearPending();
-    task();
-  };
-
-  if (typeof globalThis.requestAnimationFrame === 'function') {
-    const id = globalThis.requestAnimationFrame(() => {
-      rafId = null;
-      run();
-    });
-    if (!settled) {
-      rafId = id;
-    }
-  }
-
-  if (!settled) {
-    timerId = setTimeout(() => {
-      timerId = null;
-      run();
-    }, safeMaxWaitMs);
-  }
-
-  return () => {
-    if (settled) return;
-    settled = true;
-    clearPending();
-  };
 }

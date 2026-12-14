@@ -105,7 +105,36 @@ async function navigateAndWait(cdp, url, waitForAppReady = false, { clearCache =
     : null;
   await cdp.send('Page.navigate', { url });
   const boot = await waitForBootMilestones(cdp, { waitForAppReady, timeoutMs, pollMs: 30 });
-  return gpuDrain ? { ...boot, gpuDrain } : boot;
+  const appReadyState = waitForAppReady
+    ? await cdp.evaluate(`(() => {
+        const bootSnap = window.__FS01_BOOT__ || null;
+        const ws = window.__FS01_WORKSTATION__ || null;
+        const store = ws?.store || null;
+        const hostBoot = typeof ws?.getBootMilestones === 'function' ? ws.getBootMilestones() : null;
+        const fenceMarks = typeof performance !== 'undefined' && typeof performance.getEntriesByName === 'function'
+          ? performance.getEntriesByName('fs01-first-frame-fence')
+          : [];
+        const markFenceMs = fenceMarks.length > 0 && typeof fenceMarks[0]?.startTime === 'number'
+          ? fenceMarks[0].startTime
+          : null;
+        const rawFenceMs = typeof bootSnap?.firstFrameFenceMs === 'number'
+          ? bootSnap.firstFrameFenceMs
+          : (typeof hostBoot?.firstFrameFenceMs === 'number' ? hostBoot.firstFrameFenceMs : markFenceMs);
+        const stats = typeof ws?.getRendererStats === 'function' ? ws.getRendererStats() : null;
+        return {
+          firstFrameFenceMs: typeof rawFenceMs === 'number' && Number.isFinite(rawFenceMs) ? rawFenceMs : null,
+          appReady: Boolean(store?.appReady?.()),
+          presenting: Boolean(store?.viewport?.presenting?.()),
+          presentationState: store?.viewport?.presentationState?.() ?? null,
+          drawCalls: typeof stats?.drawCalls === 'number' && Number.isFinite(stats.drawCalls) ? stats.drawCalls : null,
+        };
+      })()`).catch(() => null)
+    : null;
+  return {
+    ...boot,
+    ...(gpuDrain ? { gpuDrain } : {}),
+    ...(appReadyState ? { firstFrameFenceMs: appReadyState.firstFrameFenceMs, appReadyState } : {}),
+  };
 }
 
 async function main() {
@@ -182,6 +211,8 @@ async function main() {
     const COLD_ROUNDS = 5;
     const shellReadySamples = [];
     let appReadyMs = null;
+    let coldFirstFrameFenceMs = null;
+    let coldAppReadyState = null;
     let deferredNoHwGpu = false;
     let activeBackend = null;
     let transportMode = null;
@@ -193,6 +224,8 @@ async function main() {
       shellReadySamples.push(boot.shellReadyMs);
       if (waitApp) {
         appReadyMs = boot.appReadyMs;
+        coldFirstFrameFenceMs = boot.firstFrameFenceMs ?? null;
+        coldAppReadyState = boot.appReadyState ?? null;
         deferredNoHwGpu = Boolean(boot.deferredNoHwGpu);
         activeBackend = boot.backend;
         transportMode = boot.transport;
@@ -217,18 +250,32 @@ async function main() {
       samplesMs: shellReadySamples.map((v) => Number(v.toFixed(2))),
       shellReadyMedianMs: Number(shellMedian.toFixed(2)),
       shellReadyP95Ms: Number(shellP95.toFixed(2)),
+      firstFrameFenceMs: coldFirstFrameFenceMs !== null ? Number(coldFirstFrameFenceMs.toFixed(2)) : null,
       appReadyMs: appReadyMs !== null ? Number(appReadyMs.toFixed(2)) : null,
+      presentingAtAppReady: coldAppReadyState?.presenting === true,
+      presentationStateAtAppReady: coldAppReadyState?.presentationState ?? null,
+      drawCallsAtAppReady: coldAppReadyState?.drawCalls ?? null,
       telemetryReportOnly: true,
       deferredNoHwGpu,
       backend: activeBackend,
       transport: transportMode,
     };
     console.log(
-      `[telemetry] boot cold-load: shell median=${report.coldBoot.shellReadyMedianMs}ms, p95=${report.coldBoot.shellReadyP95Ms}ms, app=${report.coldBoot.appReadyMs}ms (backend=${activeBackend}, transport=${transportMode}, deferredNoHwGpu=${deferredNoHwGpu})`,
+      `[telemetry] boot cold-load: shell median=${report.coldBoot.shellReadyMedianMs}ms, p95=${report.coldBoot.shellReadyP95Ms}ms, fence=${report.coldBoot.firstFrameFenceMs}ms, app=${report.coldBoot.appReadyMs}ms, presenting=${report.coldBoot.presentingAtAppReady}, drawCalls=${report.coldBoot.drawCallsAtAppReady} (backend=${activeBackend}, transport=${transportMode}, deferredNoHwGpu=${deferredNoHwGpu})`,
     );
     recordCheck(
       'boot/fs01-shell-and-app-ready-observed',
-      shellReadySamples.length === COLD_ROUNDS && Number.isFinite(shellP95) && appReadyMs !== null && Number.isFinite(appReadyMs),
+      shellReadySamples.length === COLD_ROUNDS
+        && Number.isFinite(shellP95)
+        && appReadyMs !== null
+        && Number.isFinite(appReadyMs)
+        && coldFirstFrameFenceMs !== null
+        && Number.isFinite(coldFirstFrameFenceMs)
+        && coldFirstFrameFenceMs > 0
+        && coldAppReadyState?.appReady === true
+        && coldAppReadyState?.presenting === true
+        && typeof coldAppReadyState?.drawCalls === 'number'
+        && coldAppReadyState.drawCalls > 0,
       report.coldBoot,
     );
 
@@ -237,10 +284,21 @@ async function main() {
     await navigateAndWait(cdp, server.origin + '/', true, { clearCache: false });
     const warmBoot = await navigateAndWait(cdp, server.origin + '/', true, { clearCache: false, quiesceGpu: true });
     const warmShellBudgetMs = 1500;
-    const warmAppBudgetMs = warmBoot.deferredNoHwGpu ? 3000 : 1500;
+    const warmAppBudgetMs = warmBoot.deferredNoHwGpu ? Math.round(7500 * ciCpuScale) : 2500;
+    const warmFenceMs = warmBoot.firstFrameFenceMs ?? null;
+    const warmPresented = warmFenceMs !== null
+      && Number.isFinite(warmFenceMs)
+      && warmFenceMs > 0
+      && warmBoot.appReadyState?.appReady === true
+      && warmBoot.appReadyState?.presenting === true
+      && typeof warmBoot.appReadyState?.drawCalls === 'number'
+      && warmBoot.appReadyState.drawCalls > 0;
     report.warmReload = {
       shellReadyMs: Number(warmBoot.shellReadyMs.toFixed(2)),
+      firstFrameFenceMs: warmFenceMs !== null ? Number(warmFenceMs.toFixed(2)) : null,
       appReadyMs: Number(warmBoot.appReadyMs.toFixed(2)),
+      presentingAtAppReady: warmBoot.appReadyState?.presenting === true,
+      drawCallsAtAppReady: warmBoot.appReadyState?.drawCalls ?? null,
       warmupGpuDrainMs: warmBoot.gpuDrain?.drainedMs ?? 0,
       warmupGpuPreBlankMs: warmBoot.gpuDrain?.preBlankMs ?? 0,
       warmupGpuPostBlankMs: warmBoot.gpuDrain?.postBlankMs ?? 0,
@@ -250,9 +308,6 @@ async function main() {
       deferredNoHwGpu: Boolean(warmBoot.deferredNoHwGpu),
       backend: warmBoot.backend,
     };
-    console.log(
-      `[telemetry] boot warm-reload: shell=${report.warmReload.shellReadyMs}ms (<${warmShellBudgetMs}ms), app=${report.warmReload.appReadyMs}ms (<${warmAppBudgetMs}ms), warmupGpuDrain=${report.warmReload.warmupGpuDrainMs}ms (pre=${report.warmReload.warmupGpuPreBlankMs}ms, post=${report.warmReload.warmupGpuPostBlankMs}ms)`,
-    );
     recordCheck(
       'boot/fs01-warm-reload-observed',
       Number.isFinite(warmBoot.shellReadyMs)
@@ -260,8 +315,12 @@ async function main() {
         && warmBoot.shellReadyMs < warmShellBudgetMs
         && Number.isFinite(warmBoot.appReadyMs)
         && warmBoot.appReadyMs > 0
-        && warmBoot.appReadyMs < warmAppBudgetMs,
+        && warmBoot.appReadyMs < warmAppBudgetMs
+        && warmPresented,
       report.warmReload,
+    );
+    console.log(
+      `[telemetry] boot warm-reload: shell=${report.warmReload.shellReadyMs}ms (<${warmShellBudgetMs}ms), fence=${report.warmReload.firstFrameFenceMs}ms, app=${report.warmReload.appReadyMs}ms (<${warmAppBudgetMs}ms), presenting=${report.warmReload.presentingAtAppReady}, drawCalls=${report.warmReload.drawCallsAtAppReady}, warmupGpuDrain=${report.warmReload.warmupGpuDrainMs}ms (pre=${report.warmReload.warmupGpuPreBlankMs}ms, post=${report.warmReload.warmupGpuPostBlankMs}ms)`,
     );
     await cdp.send('Network.setCacheDisabled', { cacheDisabled: true });
     server.state.cacheEnabled = false;
@@ -932,8 +991,10 @@ async function main() {
     recordCheck('e2e/v0110-transport-capsules-endogenous-settling-step-and-rate', transportCheck.ok, transportCheck);
     const longTaskAfterTransport = await sampleLongTaskTimeline(cdp, 50);
 
+    const gfxSettleTimeoutMs = warmBoot.deferredNoHwGpu ? Math.round(12000 * ciCpuScale) : 5000;
     const gfxCheck = await cdp.evaluate(`(async () => {
       const store = window.__FS01_WORKSTATION__.store;
+      const gfxSettleTimeoutMs = ${gfxSettleTimeoutMs};
       const waitForCondition = async (pred, timeoutMs = 5000) => {
         const deadline = Date.now() + timeoutMs;
         while (Date.now() < deadline) {
@@ -967,6 +1028,7 @@ async function main() {
       const highBusySettled = await waitForCondition(
         () => !store.viewport.graphicsBusy?.()
           && !document.querySelector('#gfxTelemetryStrip [data-gfx-busy-indicator="true"]'),
+        gfxSettleTimeoutMs,
       );
       await new Promise((r) => requestAnimationFrame(r));
       const highShadow = store.viewport.graphics().shadowResolution;
@@ -1002,6 +1064,7 @@ async function main() {
       const balBusySettled = await waitForCondition(
         () => !store.viewport.graphicsBusy?.()
           && !document.querySelector('#gfxTelemetryStrip [data-gfx-busy-indicator="true"]'),
+        gfxSettleTimeoutMs,
       );
       await new Promise((r) => requestAnimationFrame(r));
       const balTelemetry = store.viewport.graphicsTelemetry();

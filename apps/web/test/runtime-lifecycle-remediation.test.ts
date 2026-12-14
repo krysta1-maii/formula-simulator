@@ -368,11 +368,14 @@ describe('WP-1.4 runtime lifecycle remediation', () => {
     try {
       await storeFailViewport.viewport.mountViewport(fakeContainer);
       expect(storeFailViewport.viewport.mounted()).toBe(false);
+      expect(storeFailViewport.viewport.presentationState?.()).toBe('failed');
+      expect(storeFailViewport.viewport.presenting?.()).toBe(false);
       expect(storeFailViewport.bootError()).toContain('WebGL2 context unavailable');
 
       await storeFailViewport.boot();
       expect(storeFailViewport.bootError()).toContain('WebGL2 context unavailable');
-      expect(storeFailViewport.appReady()).toBe(true);
+      expect(storeFailViewport.viewport.presentationState?.()).toBe('failed');
+      expect(storeFailViewport.appReady()).toBe(false);
 
       storeFailViewport.excitationTabs.openDimension('driver');
       storeFailViewport.excitationTabs.addKeyframe({ dimension: 'driver', channel: 'throttle' }, 0.5, 0.8);

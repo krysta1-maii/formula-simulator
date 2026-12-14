@@ -1,4 +1,4 @@
-import { createSignal, type Accessor } from 'solid-js';
+import { createEffect, createRoot, createSignal, type Accessor } from 'solid-js';
 import {
   ProtocolException,
   TELEMETRY_SAMPLE_V6_OFFSETS,
@@ -24,6 +24,7 @@ import {
   clonePhysicsInput,
   type PhysicsMachine,
   type PlaybackMachine,
+  type PresentationLifecycleState,
   type SynchronousFeasibilityEvaluator,
   type SynchronousInputHashEvaluator,
 } from '../../domain/machines';
@@ -43,6 +44,7 @@ import type { SweepController } from '../../domain/sweep/controller';
 import type {
   VehicleTuningPreset,
   WorkstationStore,
+  WorkstationWorkspaceMode,
 } from '../../domain/workstation';
 import {
   reportDesktopMilestone,
@@ -64,7 +66,10 @@ const HARNESS_ENABLED =
 
 export interface BootMilestonesSnapshot {
   readonly shellReadyMs: number | null;
+  readonly gpuContextReadyMs: number | null;
+  readonly firstFrameFenceMs: number | null;
   readonly appReadyMs: number | null;
+  readonly bootFailed: boolean;
   readonly transport: TransportMode | null;
   readonly backend: 'webgpu' | 'webgl2' | null;
   readonly deferredNoHwGpu: boolean;
@@ -76,8 +81,13 @@ export interface BootMilestoneTrackerDeps {
   readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
   readonly graphicsTelemetry: Accessor<GraphicsTelemetrySnapshot>;
   readonly transportMode: Accessor<TransportMode | null>;
-  readonly isViewportMounted: Accessor<boolean>;
-  readonly hasViewportMountStarted: () => boolean;
+  readonly workspaceMode: Accessor<WorkstationWorkspaceMode>;
+  readonly presentationState: Accessor<PresentationLifecycleState>;
+  readonly viewportMountRequested: Accessor<boolean>;
+  readonly physicsBundle: Accessor<unknown>;
+  readonly physicsSuspended: Accessor<boolean>;
+  readonly bootError: Accessor<string | null>;
+  readonly isDisposed: () => boolean;
   readonly onAppReady?: () => void;
 }
 
@@ -87,19 +97,34 @@ export interface BootMilestoneTracker {
   getSnapshot(): BootMilestonesSnapshot;
   syncBootGlobal(): void;
   markShellMounted(): void;
+  markGpuContextReady(): void;
+  markFirstFrameFenceReady(): void;
   markFirstEpisodeReady(): void;
+  markBootFailed(): void;
   maybeFireAppReady(): void;
+  dispose(): void;
 }
+
+type BootMilestoneName =
+  | 'fs01-shell-ready'
+  | 'fs01-gpu-context-ready'
+  | 'fs01-first-frame-fence'
+  | 'fs01-app-ready'
+  | 'fs01-boot-failed';
 
 export function createBootMilestoneTracker(
   deps: BootMilestoneTrackerDeps,
 ): BootMilestoneTracker {
   const [shellReady, setShellReady] = createSignal(false);
   const [appReady, setAppReady] = createSignal(false);
+  const [firstEpisodeSettled, setFirstEpisodeSettled] = createSignal(false);
 
   let shellReadyMs: number | null = null;
+  let gpuContextReadyMs: number | null = null;
+  let firstFrameFenceMs: number | null = null;
   let appReadyMs: number | null = null;
-  let firstEpisodeReady = false;
+  let bootFailed = false;
+  let disposeTrackerRoot: (() => void) | null = null;
 
   const getSnapshot = (): BootMilestonesSnapshot => {
     const backend = deps.activeBackend();
@@ -108,7 +133,10 @@ export function createBootMilestoneTracker(
     const resolvedAdapter = isRealAdapter ? adapter : null;
     return {
       shellReadyMs,
+      gpuContextReadyMs,
+      firstFrameFenceMs,
       appReadyMs,
+      bootFailed,
       transport: deps.transportMode(),
       backend: backend === 'initializing' ? null : backend,
       deferredNoHwGpu: Boolean(resolvedAdapter && SOFTWARE_GPU_RE.test(resolvedAdapter)),
@@ -123,7 +151,7 @@ export function createBootMilestoneTracker(
   };
 
   const emitBootMilestone = (
-    milestone: 'fs01-shell-ready' | 'fs01-app-ready',
+    milestone: BootMilestoneName,
     elapsedMs: number,
   ): void => {
     if (typeof performance !== 'undefined' && typeof performance.mark === 'function') {
@@ -155,13 +183,40 @@ export function createBootMilestoneTracker(
   };
 
   const maybeFireAppReady = (): void => {
-    if (appReady() || !firstEpisodeReady) return;
-    if (deps.hasViewportMountStarted() && !deps.isViewportMounted()) return;
+    if (appReady() || deps.isDisposed()) return;
+    const rigState = deps.presentationState();
+    if (rigState === 'failed' || rigState === 'disposed') return;
+    if (deps.bootError() !== null) return;
+    const hasBundle = deps.physicsBundle() !== null;
+    const isSuspended = deps.physicsSuspended() === true;
+    const firstContentSettled = (firstEpisodeSettled() || hasBundle) && (hasBundle || isSuspended);
+    if (!firstContentSettled) return;
+    const mode = deps.workspaceMode();
+    const rigRequirementMet =
+      mode !== 'rig'
+      || (!deps.viewportMountRequested() && (rigState === 'booting' || rigState === 'dormant'))
+      || rigState === 'presenting';
+    if (!rigRequirementMet) return;
+    bootFailed = false;
     setAppReady(true);
     appReadyMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     emitBootMilestone('fs01-app-ready', appReadyMs);
     deps.onAppReady?.();
   };
+
+  createRoot((dispose) => {
+    disposeTrackerRoot = dispose;
+    createEffect(() => {
+      deps.workspaceMode();
+      deps.presentationState();
+      deps.viewportMountRequested();
+      deps.physicsBundle();
+      deps.physicsSuspended();
+      deps.bootError();
+      firstEpisodeSettled();
+      maybeFireAppReady();
+    });
+  });
 
   return {
     shellReady,
@@ -174,11 +229,38 @@ export function createBootMilestoneTracker(
       shellReadyMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
       emitBootMilestone('fs01-shell-ready', shellReadyMs);
     },
+    markGpuContextReady(): void {
+      if (gpuContextReadyMs !== null) {
+        syncBootGlobal();
+        return;
+      }
+      gpuContextReadyMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      emitBootMilestone('fs01-gpu-context-ready', gpuContextReadyMs);
+    },
+    markFirstFrameFenceReady(): void {
+      if (firstFrameFenceMs !== null) {
+        syncBootGlobal();
+        return;
+      }
+      firstFrameFenceMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      emitBootMilestone('fs01-first-frame-fence', firstFrameFenceMs);
+    },
     markFirstEpisodeReady(): void {
-      firstEpisodeReady = true;
+      setFirstEpisodeSettled(true);
       maybeFireAppReady();
     },
+    markBootFailed(): void {
+      if (appReady() || bootFailed) return;
+      bootFailed = true;
+      const elapsedMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
+      emitBootMilestone('fs01-boot-failed', elapsedMs);
+    },
     maybeFireAppReady,
+    dispose(): void {
+      const dispose = disposeTrackerRoot;
+      disposeTrackerRoot = null;
+      dispose?.();
+    },
   };
 }
 
@@ -229,6 +311,7 @@ export interface WorkstationBootRunnerDeps {
   readonly setTransportMode: (mode: TransportMode) => void;
   readonly onSyncInputHashUpdate: (fn: SynchronousInputHashEvaluator) => void;
   readonly markFirstEpisodeReady: () => void;
+  readonly markBootFailed: () => void;
   readonly showToast: (message: string, durationMs?: number) => void;
 }
 
@@ -422,6 +505,7 @@ export function createWorkstationBootRunner(
         const message = error instanceof Error ? error.message : String(error);
         if (!deps.isDisposed()) {
           deps.setBootError(message);
+          deps.markBootFailed();
         }
         bootPromise = null;
         throw error;
@@ -546,8 +630,9 @@ export interface WorkstationRuntimeOrchestratorDeps {
   readonly initialBootFallbackEligible: boolean;
   readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
   readonly graphicsTelemetry: Accessor<GraphicsTelemetrySnapshot>;
-  readonly isViewportMounted: Accessor<boolean>;
-  readonly hasViewportMountStarted: () => boolean;
+  readonly workspaceMode: Accessor<WorkstationWorkspaceMode>;
+  readonly presentationState: Accessor<PresentationLifecycleState>;
+  readonly viewportMountRequested: Accessor<boolean>;
   readonly getViewportBootError: () => string | null;
   readonly isDisposed: () => boolean;
   readonly getLastFeasibleInput: () => PhysicsInputV1;
@@ -580,8 +665,13 @@ export function createWorkstationRuntimeOrchestrator(
     activeBackend: deps.activeBackend,
     graphicsTelemetry: deps.graphicsTelemetry,
     transportMode,
-    isViewportMounted: deps.isViewportMounted,
-    hasViewportMountStarted: deps.hasViewportMountStarted,
+    workspaceMode: deps.workspaceMode,
+    presentationState: deps.presentationState,
+    viewportMountRequested: deps.viewportMountRequested,
+    physicsBundle: deps.physicsMachine.bundle,
+    physicsSuspended: deps.physicsMachine.suspended,
+    bootError,
+    isDisposed: deps.isDisposed,
     ...(deps.onAppReady ? { onAppReady: deps.onAppReady } : {}),
   });
 
@@ -601,6 +691,7 @@ export function createWorkstationRuntimeOrchestrator(
     setTransportMode,
     onSyncInputHashUpdate: deps.onSyncInputHashUpdate,
     markFirstEpisodeReady: bootTracker.markFirstEpisodeReady,
+    markBootFailed: bootTracker.markBootFailed,
     showToast: deps.showToast,
   });
 
@@ -771,6 +862,53 @@ export interface WorkstationDesktopSmokeDriverDeps {
   >;
 }
 
+function waitForPhysicsNotSolving(
+  physicsMachine: PhysicsMachine,
+  timeoutMs: number,
+): Promise<void> {
+  if (physicsMachine.status() !== 'solving') {
+    return Promise.resolve();
+  }
+  return new Promise<void>((resolve) => {
+    let settled = false;
+    let unsubscribe: (() => void) | null = null;
+    let abortSignal: AbortSignal | null = null;
+
+    const finish = (): void => {
+      if (settled) return;
+      settled = true;
+      const unsub = unsubscribe;
+      unsubscribe = null;
+      unsub?.();
+      if (abortSignal) {
+        abortSignal.removeEventListener('abort', finish);
+        abortSignal = null;
+      }
+      resolve();
+    };
+
+    unsubscribe = physicsMachine.subscribe(() => {
+      if (physicsMachine.status() !== 'solving') {
+        finish();
+      }
+    });
+
+    if (physicsMachine.status() !== 'solving') {
+      finish();
+      return;
+    }
+
+    if (
+      typeof AbortSignal !== 'undefined'
+      && typeof AbortSignal.timeout === 'function'
+      && timeoutMs > 0
+    ) {
+      abortSignal = AbortSignal.timeout(timeoutMs);
+      abortSignal.addEventListener('abort', finish, { once: true });
+    }
+  });
+}
+
 export function startWorkstationDesktopSmokeDriver(
   deps: WorkstationDesktopSmokeDriverDeps,
 ): void {
@@ -790,19 +928,13 @@ export function startWorkstationDesktopSmokeDriver(
       runPresetCompare: async () => {
         const ids = deps.vehiclePresets().slice(0, 3).map((p) => p.id);
         deps.syncCompareTracksToPhysics(ids);
-        const deadline = Date.now() + 20_000;
-        while (Date.now() < deadline && deps.physicsMachine.status() === 'solving') {
-          await new Promise((r) => setTimeout(r, 25));
-        }
+        await waitForPhysicsNotSolving(deps.physicsMachine, 20_000);
         const tracks = deps.physicsMachine.tracks().map((t) => ({
           presetId: t.id,
           sampleCount: t.sampleCount,
         }));
         deps.syncCompareTracksToPhysics([]);
-        const exitDeadline = Date.now() + 15_000;
-        while (Date.now() < exitDeadline && deps.physicsMachine.status() === 'solving') {
-          await new Promise((r) => setTimeout(r, 25));
-        }
+        await waitForPhysicsNotSolving(deps.physicsMachine, 15_000);
         return tracks;
       },
       applyGraphicsPreset: (tier) => {

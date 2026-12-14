@@ -447,6 +447,195 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
     expect(resolveStoreSourceMode(suspendedStore)).toBe('live-suspended');
     expect(resolveStorePermissions(suspendedStore).canExportTrajectory).toBe(false);
   });
+
+  it('gates canExportPoster and canUseRigShortcuts on rigPresenting while keeping setup/compare/trajectory permissions intact', () => {
+    const modes: readonly WorkstationSourceMode[] = [
+      'live-single',
+      'live-compare',
+      'live-suspended',
+      'imported-readonly',
+    ];
+    const surfaces: readonly WorkspaceSurface[] = ['rig', 'sweep'];
+
+    for (const mode of modes) {
+      for (const surface of surfaces) {
+        const omitted = deriveWorkstationPermissions(mode, surface);
+        const presenting = deriveWorkstationPermissions(mode, surface, true);
+        const notPresenting = deriveWorkstationPermissions(mode, surface, false);
+
+        expect(presenting).toEqual(omitted);
+        expect(notPresenting).toEqual({
+          canEditSetup: presenting.canEditSetup,
+          canManageCompare: presenting.canManageCompare,
+          canExportTrajectory: presenting.canExportTrajectory,
+          canExportPoster: false,
+          canUseRigShortcuts: false,
+        });
+      }
+    }
+
+    const observed: Array<{
+      rigPresenting: boolean;
+      perms: WorkstationPermissions;
+    }> = [];
+
+    let disposeRoot: (() => void) | null = null;
+    let runChecks: (() => void) | null = null;
+    createRoot((dispose) => {
+      disposeRoot = dispose;
+      const [sourceKind, setSourceKind] = createSignal<EpisodeSourceKind>('live-experiment');
+      const [suspended, setSuspended] = createSignal(false);
+      const [compareTrackCount, setCompareTrackCount] = createSignal(0);
+      const [surface, setSurface] = createSignal<WorkspaceSurface>('rig');
+      const [rigPresenting, setRigPresenting] = createSignal(false);
+
+      const gatedMachine = createWorkstationSourceModeMachine({
+        sourceKind,
+        suspended,
+        compareTrackCount,
+        surface,
+        rigPresenting,
+      });
+
+      const defaultMachine = createWorkstationSourceModeMachine({
+        sourceKind,
+        suspended,
+        compareTrackCount,
+        surface,
+      });
+
+      createEffect(() => {
+        observed.push({
+          rigPresenting: rigPresenting(),
+          perms: gatedMachine.permissions(),
+        });
+      });
+
+      runChecks = () => {
+        expect(defaultMachine.permissions()).toEqual({
+          canEditSetup: true,
+          canManageCompare: true,
+          canExportTrajectory: true,
+          canExportPoster: true,
+          canUseRigShortcuts: true,
+        });
+
+        expect(gatedMachine.permissions()).toEqual({
+          canEditSetup: true,
+          canManageCompare: true,
+          canExportTrajectory: true,
+          canExportPoster: false,
+          canUseRigShortcuts: false,
+        });
+
+        setCompareTrackCount(2);
+        expect(gatedMachine.permissions()).toEqual({
+          canEditSetup: true,
+          canManageCompare: true,
+          canExportTrajectory: true,
+          canExportPoster: false,
+          canUseRigShortcuts: false,
+        });
+
+        setSourceKind('imported-file');
+        expect(gatedMachine.permissions()).toEqual({
+          canEditSetup: false,
+          canManageCompare: false,
+          canExportTrajectory: true,
+          canExportPoster: false,
+          canUseRigShortcuts: false,
+        });
+
+        setRigPresenting(true);
+        expect(gatedMachine.permissions()).toEqual({
+          canEditSetup: false,
+          canManageCompare: false,
+          canExportTrajectory: true,
+          canExportPoster: true,
+          canUseRigShortcuts: true,
+        });
+
+        setSourceKind('live-experiment');
+        expect(gatedMachine.permissions()).toEqual({
+          canEditSetup: true,
+          canManageCompare: true,
+          canExportTrajectory: true,
+          canExportPoster: true,
+          canUseRigShortcuts: true,
+        });
+
+        setSuspended(true);
+        expect(gatedMachine.permissions()).toEqual({
+          canEditSetup: true,
+          canManageCompare: false,
+          canExportTrajectory: false,
+          canExportPoster: false,
+          canUseRigShortcuts: false,
+        });
+
+        setSuspended(false);
+        setSurface('sweep');
+        expect(gatedMachine.permissions()).toEqual({
+          canEditSetup: true,
+          canManageCompare: true,
+          canExportTrajectory: true,
+          canExportPoster: false,
+          canUseRigShortcuts: false,
+        });
+
+        setSurface('rig');
+        setRigPresenting(false);
+        expect(gatedMachine.permissions()).toEqual({
+          canEditSetup: true,
+          canManageCompare: true,
+          canExportTrajectory: true,
+          canExportPoster: false,
+          canUseRigShortcuts: false,
+        });
+
+        const baseStore = {
+          workspaceMode: surface,
+          physics: { sourceKind, suspended, compareTrackCount },
+        };
+        expect(resolveStorePermissions(baseStore)).toEqual({
+          canEditSetup: true,
+          canManageCompare: true,
+          canExportTrajectory: true,
+          canExportPoster: true,
+          canUseRigShortcuts: true,
+        });
+        expect(resolveStorePermissions({ ...baseStore, viewport: {} })).toEqual({
+          canEditSetup: true,
+          canManageCompare: true,
+          canExportTrajectory: true,
+          canExportPoster: true,
+          canUseRigShortcuts: true,
+        });
+        expect(resolveStorePermissions({ ...baseStore, viewport: { presenting: rigPresenting } })).toEqual({
+          canEditSetup: true,
+          canManageCompare: true,
+          canExportTrajectory: true,
+          canExportPoster: false,
+          canUseRigShortcuts: false,
+        });
+
+        setRigPresenting(true);
+        expect(resolveStorePermissions({ ...baseStore, viewport: { presenting: rigPresenting } })).toEqual({
+          canEditSetup: true,
+          canManageCompare: true,
+          canExportTrajectory: true,
+          canExportPoster: true,
+          canUseRigShortcuts: true,
+        });
+      };
+    });
+
+    runChecks!();
+    disposeRoot!();
+
+    expect(observed.some((entry) => !entry.rigPresenting && !entry.perms.canExportPoster)).toBe(true);
+    expect(observed.some((entry) => entry.rigPresenting && entry.perms.canExportPoster)).toBe(true);
+  });
 });
 
 describe('Stage 2A PhysicsMachine state remediation (WB-P1-05, WB-P1-06, WB-P1-07, WB-P2-01, WB-P2-02)', () => {
@@ -1283,9 +1472,26 @@ describe('Stage 2A WorkstationStore integration (WR-P2-10, WB-P1-07/08/13, GA-P2
       removeEventListener: vi.fn(),
     } as unknown as HTMLElement);
 
+    const flushRafOnce = (timestamp: number): void => {
+      const entries = [...rafQueue.entries()];
+      rafQueue.clear();
+      for (const [, cb] of entries) {
+        cb(timestamp);
+      }
+    };
+
     expect(rendererFactory).toHaveBeenCalledTimes(1);
+    expect(store.viewport.presentationState?.()).toBe('preparing');
+    expect(store.viewport.presenting?.()).toBe(false);
+    expect(store.permissions?.().canExportPoster).toBe(false);
+    expect(store.permissions?.().canUseRigShortcuts).toBe(false);
+    expect(rafQueue.size).toBe(2);
+
+    flushRafOnce(16);
+    await vi.waitFor(() => expect(store.viewport.presenting?.()).toBe(true));
     expect(rafQueue.size).toBe(1);
     expect(store.permissions?.().canExportPoster).toBe(true);
+    expect(store.permissions?.().canUseRigShortcuts).toBe(true);
 
     store.setWorkspaceMode('sweep');
     expect(store.permissions?.().canExportPoster).toBe(false);
@@ -1296,10 +1502,19 @@ describe('Stage 2A WorkstationStore integration (WR-P2-10, WB-P1-07/08/13, GA-P2
     expect(renderSpies.dispose).not.toHaveBeenCalled();
 
     store.setWorkspaceMode('rig');
-    expect(store.permissions?.().canExportPoster).toBe(true);
+    expect(store.viewport.presentationState?.()).toBe('preparing');
+    expect(store.viewport.presenting?.()).toBe(false);
+    expect(store.permissions?.().canExportPoster).toBe(false);
+    expect(store.permissions?.().canUseRigShortcuts).toBe(false);
     expect(rendererFactory).toHaveBeenCalledTimes(1);
     expect(renderSpies.dispose).not.toHaveBeenCalled();
     expect(renderSpies.resize).toHaveBeenCalledWith(800, 500);
+    await vi.waitFor(() => expect(rafQueue.size).toBe(2));
+
+    flushRafOnce(32);
+    await vi.waitFor(() => expect(store.viewport.presenting?.()).toBe(true));
+    expect(store.permissions?.().canExportPoster).toBe(true);
+    expect(store.permissions?.().canUseRigShortcuts).toBe(true);
     expect(rafQueue.size).toBe(1);
 
     store.oscilloscopeStack.setComparePresetIds([

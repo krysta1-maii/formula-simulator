@@ -15,15 +15,15 @@ const store = createWorkstationStore({
   attachGlobals: HARNESS_ENABLED,
 });
 
+if (root) {
+  root.replaceChildren();
+  render(() => <App store={store} />, root);
+  store.markShellMounted();
+}
+
 void store.boot().catch((error: unknown) => {
   if (!store.bootError()) {
     const msg = error instanceof Error ? error.message : String(error);
     store.showToast(`物理内核初始化失败：${msg}`, 5000);
   }
 });
-
-if (root) {
-  root.replaceChildren();
-  render(() => <App store={store} />, root);
-  store.markShellMounted();
-}

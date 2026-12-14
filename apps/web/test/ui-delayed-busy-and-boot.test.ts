@@ -31,9 +31,13 @@ import { RigStagePane } from '../src/ui/components/RigStagePane';
 import { RightOscilloscopeColumn } from '../src/ui/components/RightOscilloscopeColumn';
 import {
   createDelayedBusy,
-  scheduleAfterNextPaint,
   type DelayedBusyOptions,
 } from '../src/ui/hooks/delayed-busy';
+import {
+  deferAfterSpinnerPaintOrHidden,
+  waitForVisiblePaintCommit,
+  type VisiblePaintCommitHooks,
+} from '../src/ui/hooks/paint-commit';
 
 const HERE = dirname(fileURLToPath(import.meta.url));
 const WEB_DIR = resolve(HERE, '..');
@@ -746,116 +750,541 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
     });
   });
 
-  describe('scheduleAfterNextPaint', () => {
-    it('executes once via requestAnimationFrame when rAF fires before maxWaitMs', () => {
-      vi.useFakeTimers();
+  describe('waitForVisiblePaintCommit and deferAfterSpinnerPaintOrHidden', () => {
+    afterEach(() => {
+      vi.restoreAllMocks();
+    });
 
-      let nextId = 1;
+    const installPaintBarrierHarness = (initialVisibility: 'visible' | 'hidden' = 'visible') => {
+      let visibilityState: 'visible' | 'hidden' = initialVisibility;
+      const docListeners = new Map<string, Set<() => void>>();
+      const mockDoc = {
+        get visibilityState() {
+          return visibilityState;
+        },
+        addEventListener(type: string, fn: () => void) {
+          if (!docListeners.has(type)) docListeners.set(type, new Set());
+          docListeners.get(type)!.add(fn);
+        },
+        removeEventListener(type: string, fn: () => void) {
+          docListeners.get(type)?.delete(fn);
+        },
+      };
+
+      let nextRafId = 1;
       const rafQueue = new Map<number, FrameRequestCallback>();
       const requestRaf = vi.fn((cb: FrameRequestCallback) => {
-        const id = nextId++;
+        const id = nextRafId++;
         rafQueue.set(id, cb);
         return id;
       });
       const cancelRaf = vi.fn((id: number) => {
         rafQueue.delete(id);
       });
+
+      interface FakeChannelRecord {
+        readonly port1Close: ReturnType<typeof vi.fn>;
+        readonly port2Close: ReturnType<typeof vi.fn>;
+        readonly deliver: () => void;
+        delivered: boolean;
+      }
+
+      const channels: FakeChannelRecord[] = [];
+      const pendingMessages: Array<() => void> = [];
+
+      class FakeMessageChannel {
+        readonly port1: {
+          onmessage: ((ev: MessageEvent) => void) | null;
+          close: ReturnType<typeof vi.fn>;
+        };
+        readonly port2: {
+          postMessage: (data: unknown) => void;
+          close: ReturnType<typeof vi.fn>;
+        };
+
+        constructor() {
+          const port1Close = vi.fn();
+          const port2Close = vi.fn();
+          const port1 = {
+            onmessage: null as ((ev: MessageEvent) => void) | null,
+            close: port1Close,
+          };
+          const record: FakeChannelRecord = {
+            port1Close,
+            port2Close,
+            delivered: false,
+            deliver: () => {
+              if (record.delivered) return;
+              record.delivered = true;
+              port1.onmessage?.({ data: null } as MessageEvent);
+            },
+          };
+          const port2 = {
+            postMessage: () => {
+              pendingMessages.push(record.deliver);
+            },
+            close: port2Close,
+          };
+          this.port1 = port1;
+          this.port2 = port2;
+          channels.push(record);
+        }
+      }
+
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+      vi.stubGlobal('document', mockDoc);
       vi.stubGlobal('requestAnimationFrame', requestRaf);
       vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+      vi.stubGlobal('MessageChannel', FakeMessageChannel);
 
-      const task = vi.fn();
-      scheduleAfterNextPaint(task, 20);
+      const setVisibility = (next: 'visible' | 'hidden') => {
+        visibilityState = next;
+        for (const fn of [...(docListeners.get('visibilitychange') ?? [])]) {
+          fn();
+        }
+      };
 
-      expect(task).not.toHaveBeenCalled();
-      expect(requestRaf).toHaveBeenCalledTimes(1);
+      const flushNextRaf = (nowMs = 16.7): boolean => {
+        const first = rafQueue.entries().next();
+        if (first.done) return false;
+        const [id, cb] = first.value;
+        rafQueue.delete(id);
+        cb(nowMs);
+        return true;
+      };
 
-      const firstEntry = [...rafQueue.entries()][0];
-      expect(firstEntry).toBeDefined();
-      firstEntry![1](16.7);
+      const flushNextMessage = (): boolean => {
+        const next = pendingMessages.shift();
+        if (!next) return false;
+        next();
+        return true;
+      };
 
-      expect(task).toHaveBeenCalledTimes(1);
-      vi.advanceTimersByTime(100);
-      expect(task).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(0);
-    });
+      const visibilityListenerCount = (): number => docListeners.get('visibilitychange')?.size ?? 0;
 
-    it('executes once via maxWaitMs fallback timer when requestAnimationFrame is stalled', () => {
-      vi.useFakeTimers();
+      return {
+        rafQueue,
+        requestRaf,
+        cancelRaf,
+        channels,
+        pendingMessages,
+        setTimeoutSpy,
+        setIntervalSpy,
+        setVisibility,
+        flushNextRaf,
+        flushNextMessage,
+        visibilityListenerCount,
+      };
+    };
 
-      let capturedId = 0;
-      const capturedCbs: FrameRequestCallback[] = [];
-      const requestRaf = vi.fn((cb: FrameRequestCallback) => {
-        capturedId = 77;
-        capturedCbs.push(cb);
-        return capturedId;
-      });
-      const cancelRaf = vi.fn();
-      vi.stubGlobal('requestAnimationFrame', requestRaf);
-      vi.stubGlobal('cancelAnimationFrame', cancelRaf);
+    it('commits visible paint via rAF -> MessageChannel with zero setTimeout or setInterval calls', () => {
+      const h = installPaintBarrierHarness('visible');
+      const order: string[] = [];
+      const hooks: VisiblePaintCommitHooks = {
+        onBeforePaintInRaf: vi.fn(() => {
+          order.push('raf');
+          return true;
+        }),
+        onPaintCommitted: vi.fn(() => {
+          order.push('commit');
+        }),
+        onAbortedBeforeCommit: vi.fn(() => {
+          order.push('abort');
+        }),
+      };
 
-      const task = vi.fn();
-      scheduleAfterNextPaint(task, 20);
+      const cancel = waitForVisiblePaintCommit(hooks);
 
-      vi.advanceTimersByTime(19);
-      expect(task).not.toHaveBeenCalled();
+      expect(h.requestRaf).toHaveBeenCalledTimes(1);
+      expect(h.channels).toHaveLength(0);
+      expect(hooks.onBeforePaintInRaf).not.toHaveBeenCalled();
+      expect(hooks.onPaintCommitted).not.toHaveBeenCalled();
 
-      vi.advanceTimersByTime(1);
-      expect(task).toHaveBeenCalledTimes(1);
-      expect(cancelRaf).toHaveBeenCalledWith(capturedId);
+      expect(h.flushNextRaf()).toBe(true);
+      expect(hooks.onBeforePaintInRaf).toHaveBeenCalledTimes(1);
+      expect(hooks.onPaintCommitted).not.toHaveBeenCalled();
+      expect(h.channels).toHaveLength(1);
+      expect(h.pendingMessages).toHaveLength(1);
 
-      capturedCbs[0]?.(33.3);
-      expect(task).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it('falls back to the default 20ms timer when requestAnimationFrame is unavailable', () => {
-      vi.useFakeTimers();
-      vi.stubGlobal('requestAnimationFrame', undefined);
-      vi.stubGlobal('cancelAnimationFrame', undefined);
-
-      const task = vi.fn();
-      scheduleAfterNextPaint(task);
-
-      vi.advanceTimersByTime(19);
-      expect(task).not.toHaveBeenCalled();
-
-      vi.advanceTimersByTime(1);
-      expect(task).toHaveBeenCalledTimes(1);
-
-      vi.advanceTimersByTime(100);
-      expect(task).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(0);
-    });
-
-    it('provides an idempotent cancel function that prevents execution and clears rAF and timer', () => {
-      vi.useFakeTimers();
-
-      let capturedId = 0;
-      const capturedCbs: FrameRequestCallback[] = [];
-      const requestRaf = vi.fn((cb: FrameRequestCallback) => {
-        capturedId = 91;
-        capturedCbs.push(cb);
-        return capturedId;
-      });
-      const cancelRaf = vi.fn();
-      vi.stubGlobal('requestAnimationFrame', requestRaf);
-      vi.stubGlobal('cancelAnimationFrame', cancelRaf);
-
-      const task = vi.fn();
-      const cancel = scheduleAfterNextPaint(task, 20);
+      expect(h.flushNextMessage()).toBe(true);
+      expect(hooks.onPaintCommitted).toHaveBeenCalledTimes(1);
+      expect(hooks.onAbortedBeforeCommit).not.toHaveBeenCalled();
+      expect(order).toEqual(['raf', 'commit']);
+      expect(h.channels[0]!.port1Close).toHaveBeenCalledTimes(1);
+      expect(h.channels[0]!.port2Close).toHaveBeenCalledTimes(1);
+      expect(h.visibilityListenerCount()).toBe(0);
+      expect(h.setTimeoutSpy).not.toHaveBeenCalled();
+      expect(h.setIntervalSpy).not.toHaveBeenCalled();
 
       expect(() => {
         cancel();
         cancel();
       }).not.toThrow();
+      expect(hooks.onPaintCommitted).toHaveBeenCalledTimes(1);
+    });
 
-      expect(cancelRaf).toHaveBeenCalledWith(capturedId);
-      expect(cancelRaf).toHaveBeenCalledTimes(1);
-      expect(vi.getTimerCount()).toBe(0);
+    it('defers while document starts hidden and arms rAF -> MessageChannel only after becoming visible', () => {
+      const h = installPaintBarrierHarness('hidden');
+      const onBeforePaintInRaf = vi.fn(() => true);
+      const onPaintCommitted = vi.fn();
+      const onAbortedBeforeCommit = vi.fn();
 
-      capturedCbs[0]?.(16.7);
-      vi.advanceTimersByTime(100);
-      expect(task).not.toHaveBeenCalled();
+      waitForVisiblePaintCommit({
+        onBeforePaintInRaf,
+        onPaintCommitted,
+        onAbortedBeforeCommit,
+      });
+
+      expect(h.requestRaf).not.toHaveBeenCalled();
+      expect(h.channels).toHaveLength(0);
+      expect(h.visibilityListenerCount()).toBe(1);
+      expect(onBeforePaintInRaf).not.toHaveBeenCalled();
+      expect(onPaintCommitted).not.toHaveBeenCalled();
+
+      h.setVisibility('hidden');
+      expect(h.requestRaf).not.toHaveBeenCalled();
+      expect(onPaintCommitted).not.toHaveBeenCalled();
+
+      h.setVisibility('visible');
+      expect(h.requestRaf).toHaveBeenCalledTimes(1);
+      expect(onPaintCommitted).not.toHaveBeenCalled();
+
+      expect(h.flushNextRaf()).toBe(true);
+      expect(onBeforePaintInRaf).toHaveBeenCalledTimes(1);
+      expect(onPaintCommitted).not.toHaveBeenCalled();
+
+      expect(h.flushNextMessage()).toBe(true);
+      expect(onPaintCommitted).toHaveBeenCalledTimes(1);
+      expect(onAbortedBeforeCommit).not.toHaveBeenCalled();
+      expect(h.visibilityListenerCount()).toBe(0);
+      expect(h.setTimeoutSpy).not.toHaveBeenCalled();
+      expect(h.setIntervalSpy).not.toHaveBeenCalled();
+    });
+
+    it('aborts pending commit on mid-wait visibilitychange -> hidden and re-arms rAF -> MessageChannel on visible', () => {
+      const h = installPaintBarrierHarness('visible');
+      const events: string[] = [];
+      const onBeforePaintInRaf = vi.fn(() => {
+        events.push('raf');
+        return true;
+      });
+      const onPaintCommitted = vi.fn(() => {
+        events.push('commit');
+      });
+      const onAbortedBeforeCommit = vi.fn(() => {
+        events.push('abort');
+      });
+
+      waitForVisiblePaintCommit({
+        onBeforePaintInRaf,
+        onPaintCommitted,
+        onAbortedBeforeCommit,
+      });
+
+      expect(h.flushNextRaf()).toBe(true);
+      expect(onBeforePaintInRaf).toHaveBeenCalledTimes(1);
+      expect(h.channels).toHaveLength(1);
+      expect(onPaintCommitted).not.toHaveBeenCalled();
+
+      h.setVisibility('hidden');
+      expect(onAbortedBeforeCommit).toHaveBeenCalledTimes(1);
+      expect(h.channels[0]!.port1Close).toHaveBeenCalledTimes(1);
+      expect(h.channels[0]!.port2Close).toHaveBeenCalledTimes(1);
+      expect(onPaintCommitted).not.toHaveBeenCalled();
+
+      expect(h.flushNextMessage()).toBe(true);
+      expect(onPaintCommitted).not.toHaveBeenCalled();
+
+      h.setVisibility('hidden');
+      expect(onAbortedBeforeCommit).toHaveBeenCalledTimes(1);
+
+      h.setVisibility('visible');
+      expect(h.requestRaf).toHaveBeenCalledTimes(2);
+      expect(h.flushNextRaf()).toBe(true);
+      expect(onBeforePaintInRaf).toHaveBeenCalledTimes(2);
+      expect(h.channels).toHaveLength(2);
+      expect(onPaintCommitted).not.toHaveBeenCalled();
+
+      expect(h.flushNextMessage()).toBe(true);
+      expect(onPaintCommitted).toHaveBeenCalledTimes(1);
+      expect(events).toEqual(['raf', 'abort', 'raf', 'commit']);
+      expect(h.channels[1]!.port1Close).toHaveBeenCalledTimes(1);
+      expect(h.channels[1]!.port2Close).toHaveBeenCalledTimes(1);
+      expect(h.visibilityListenerCount()).toBe(0);
+      expect(h.setTimeoutSpy).not.toHaveBeenCalled();
+      expect(h.setIntervalSpy).not.toHaveBeenCalled();
+    });
+
+    it('re-requests rAF when onBeforePaintInRaf returns false until ready and handles hidden before retry', () => {
+      const h = installPaintBarrierHarness('visible');
+      let attempts = 0;
+      const onBeforePaintInRaf = vi.fn(() => {
+        attempts += 1;
+        return attempts >= 3;
+      });
+      const onPaintCommitted = vi.fn();
+      const onAbortedBeforeCommit = vi.fn();
+
+      waitForVisiblePaintCommit({
+        onBeforePaintInRaf,
+        onPaintCommitted,
+        onAbortedBeforeCommit,
+      });
+
+      expect(h.flushNextRaf()).toBe(true);
+      expect(onBeforePaintInRaf).toHaveBeenCalledTimes(1);
+      expect(h.channels).toHaveLength(0);
+      expect(h.requestRaf).toHaveBeenCalledTimes(2);
+
+      expect(h.flushNextRaf()).toBe(true);
+      expect(onBeforePaintInRaf).toHaveBeenCalledTimes(2);
+      expect(h.channels).toHaveLength(0);
+      expect(h.requestRaf).toHaveBeenCalledTimes(3);
+
+      h.setVisibility('hidden');
+      expect(h.cancelRaf).toHaveBeenCalledTimes(1);
+      expect(onAbortedBeforeCommit).not.toHaveBeenCalled();
+      expect(h.rafQueue.size).toBe(0);
+
+      h.setVisibility('visible');
+      expect(h.requestRaf).toHaveBeenCalledTimes(4);
+      expect(h.flushNextRaf()).toBe(true);
+      expect(onBeforePaintInRaf).toHaveBeenCalledTimes(3);
+      expect(h.channels).toHaveLength(1);
+
+      expect(h.flushNextMessage()).toBe(true);
+      expect(onPaintCommitted).toHaveBeenCalledTimes(1);
+      expect(onAbortedBeforeCommit).not.toHaveBeenCalled();
+      expect(h.visibilityListenerCount()).toBe(0);
+      expect(h.setTimeoutSpy).not.toHaveBeenCalled();
+      expect(h.setIntervalSpy).not.toHaveBeenCalled();
+    });
+
+    it('cancels waitForVisiblePaintCommit idempotently across rAF, MessageChannel, and hidden phases', () => {
+      const h = installPaintBarrierHarness('visible');
+
+      const rafOnBefore = vi.fn(() => true);
+      const rafOnCommit = vi.fn();
+      const cancelDuringRaf = waitForVisiblePaintCommit({
+        onBeforePaintInRaf: rafOnBefore,
+        onPaintCommitted: rafOnCommit,
+      });
+      cancelDuringRaf();
+      cancelDuringRaf();
+      expect(h.cancelRaf).toHaveBeenCalledTimes(1);
+      expect(h.visibilityListenerCount()).toBe(0);
+      expect(h.flushNextRaf()).toBe(false);
+      expect(rafOnBefore).not.toHaveBeenCalled();
+      expect(rafOnCommit).not.toHaveBeenCalled();
+
+      const mcOnBefore = vi.fn(() => true);
+      const mcOnCommit = vi.fn();
+      const mcOnAbort = vi.fn();
+      const cancelDuringMc = waitForVisiblePaintCommit({
+        onBeforePaintInRaf: mcOnBefore,
+        onPaintCommitted: mcOnCommit,
+        onAbortedBeforeCommit: mcOnAbort,
+      });
+      expect(h.flushNextRaf()).toBe(true);
+      expect(mcOnBefore).toHaveBeenCalledTimes(1);
+      expect(h.channels).toHaveLength(1);
+      cancelDuringMc();
+      cancelDuringMc();
+      expect(h.channels[0]!.port1Close).toHaveBeenCalledTimes(1);
+      expect(h.channels[0]!.port2Close).toHaveBeenCalledTimes(1);
+      expect(h.visibilityListenerCount()).toBe(0);
+      expect(h.flushNextMessage()).toBe(true);
+      expect(mcOnCommit).not.toHaveBeenCalled();
+      expect(mcOnAbort).not.toHaveBeenCalled();
+
+      h.setVisibility('hidden');
+      const hiddenOnBefore = vi.fn(() => true);
+      const hiddenOnCommit = vi.fn();
+      const cancelWhileHidden = waitForVisiblePaintCommit({
+        onBeforePaintInRaf: hiddenOnBefore,
+        onPaintCommitted: hiddenOnCommit,
+      });
+      expect(h.visibilityListenerCount()).toBe(1);
+      cancelWhileHidden();
+      expect(h.visibilityListenerCount()).toBe(0);
+      h.setVisibility('visible');
+      expect(h.rafQueue.size).toBe(0);
+      expect(hiddenOnBefore).not.toHaveBeenCalled();
+      expect(hiddenOnCommit).not.toHaveBeenCalled();
+      expect(h.setTimeoutSpy).not.toHaveBeenCalled();
+      expect(h.setIntervalSpy).not.toHaveBeenCalled();
+    });
+
+    it('supports real MessageChannel, queueMicrotask fallback, and non-DOM headless commits with zero timers', async () => {
+      const setTimeoutSpy = vi.spyOn(globalThis, 'setTimeout');
+      const setIntervalSpy = vi.spyOn(globalThis, 'setInterval');
+
+      let realRafCb: FrameRequestCallback | null = null;
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        realRafCb = cb;
+        return 1;
+      });
+      vi.stubGlobal('cancelAnimationFrame', vi.fn());
+      vi.stubGlobal('document', {
+        visibilityState: 'visible',
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      });
+
+      const realCommitDone = new Promise<void>((resolve) => {
+        waitForVisiblePaintCommit({
+          onBeforePaintInRaf: () => true,
+          onPaintCommitted: resolve,
+        });
+      });
+      expect(realRafCb).not.toBeNull();
+      realRafCb!(16.7);
+      await realCommitDone;
+
+      vi.stubGlobal('MessageChannel', undefined);
+      let fallbackRafCb: FrameRequestCallback | null = null;
+      vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
+        fallbackRafCb = cb;
+        return 2;
+      });
+      const fallbackCommit = vi.fn();
+      waitForVisiblePaintCommit({
+        onBeforePaintInRaf: () => true,
+        onPaintCommitted: fallbackCommit,
+      });
+      fallbackRafCb!(33.3);
+      expect(fallbackCommit).not.toHaveBeenCalled();
+      await Promise.resolve();
+      expect(fallbackCommit).toHaveBeenCalledTimes(1);
+
+      vi.unstubAllGlobals();
+      vi.stubGlobal('document', undefined);
+      vi.stubGlobal('requestAnimationFrame', undefined);
+      vi.stubGlobal('cancelAnimationFrame', undefined);
+
+      const headlessOrder: string[] = [];
+      const headlessDone = new Promise<void>((resolve) => {
+        waitForVisiblePaintCommit({
+          onBeforePaintInRaf: () => {
+            headlessOrder.push('before');
+            return true;
+          },
+          onPaintCommitted: () => {
+            headlessOrder.push('committed');
+            resolve();
+          },
+        });
+      });
+      await headlessDone;
+      expect(headlessOrder).toEqual(['before', 'committed']);
+      expect(setTimeoutSpy).not.toHaveBeenCalled();
+      expect(setIntervalSpy).not.toHaveBeenCalled();
+    });
+
+    it('defers spinner work across rAF -> MessageChannel when visible and flushes immediately on hidden transition', () => {
+      const h = installPaintBarrierHarness('visible');
+
+      const visibleWork = vi.fn();
+      deferAfterSpinnerPaintOrHidden(visibleWork);
+      expect(h.requestRaf).toHaveBeenCalledTimes(1);
+      expect(h.channels).toHaveLength(0);
+      expect(visibleWork).not.toHaveBeenCalled();
+
+      expect(h.flushNextRaf()).toBe(true);
+      expect(visibleWork).not.toHaveBeenCalled();
+      expect(h.channels).toHaveLength(1);
+      expect(h.visibilityListenerCount()).toBe(0);
+
+      expect(h.flushNextMessage()).toBe(true);
+      expect(visibleWork).toHaveBeenCalledTimes(1);
+      expect(h.channels[0]!.port1Close).toHaveBeenCalledTimes(1);
+      expect(h.channels[0]!.port2Close).toHaveBeenCalledTimes(1);
+
+      const midHiddenWork = vi.fn();
+      deferAfterSpinnerPaintOrHidden(midHiddenWork);
+      expect(h.requestRaf).toHaveBeenCalledTimes(2);
+      expect(h.visibilityListenerCount()).toBe(1);
+      expect(midHiddenWork).not.toHaveBeenCalled();
+
+      h.setVisibility('hidden');
+      expect(h.cancelRaf).toHaveBeenCalledTimes(1);
+      expect(h.visibilityListenerCount()).toBe(0);
+      expect(h.channels).toHaveLength(2);
+      expect(midHiddenWork).not.toHaveBeenCalled();
+
+      expect(h.flushNextMessage()).toBe(true);
+      expect(midHiddenWork).toHaveBeenCalledTimes(1);
+      expect(h.channels[1]!.port1Close).toHaveBeenCalledTimes(1);
+      expect(h.channels[1]!.port2Close).toHaveBeenCalledTimes(1);
+      expect(h.setTimeoutSpy).not.toHaveBeenCalled();
+      expect(h.setIntervalSpy).not.toHaveBeenCalled();
+    });
+
+    it('flushes deferAfterSpinnerPaintOrHidden without rAF when hidden, headless, or missing MessageChannel, and cancels cleanly', async () => {
+      const h = installPaintBarrierHarness('hidden');
+
+      const hiddenWork = vi.fn();
+      deferAfterSpinnerPaintOrHidden(hiddenWork);
+      expect(h.requestRaf).not.toHaveBeenCalled();
+      expect(h.channels).toHaveLength(1);
+      expect(h.visibilityListenerCount()).toBe(0);
+      expect(h.flushNextMessage()).toBe(true);
+      expect(hiddenWork).toHaveBeenCalledTimes(1);
+
+      const cancelledHiddenWork = vi.fn();
+      const cancelHidden = deferAfterSpinnerPaintOrHidden(cancelledHiddenWork);
+      expect(h.channels).toHaveLength(2);
+      cancelHidden();
+      cancelHidden();
+      expect(h.channels[1]!.port1Close).toHaveBeenCalledTimes(1);
+      expect(h.channels[1]!.port2Close).toHaveBeenCalledTimes(1);
+      expect(h.flushNextMessage()).toBe(true);
+      expect(cancelledHiddenWork).not.toHaveBeenCalled();
+
+      h.setVisibility('visible');
+      const cancelledRafWork = vi.fn();
+      const cancelRafWork = deferAfterSpinnerPaintOrHidden(cancelledRafWork);
+      expect(h.requestRaf).toHaveBeenCalledTimes(1);
+      expect(h.visibilityListenerCount()).toBe(1);
+      cancelRafWork();
+      cancelRafWork();
+      expect(h.cancelRaf).toHaveBeenCalledTimes(1);
+      expect(h.visibilityListenerCount()).toBe(0);
+      expect(h.flushNextRaf()).toBe(false);
+      expect(cancelledRafWork).not.toHaveBeenCalled();
+
+      const cancelledPostRafWork = vi.fn();
+      const cancelPostRaf = deferAfterSpinnerPaintOrHidden(cancelledPostRafWork);
+      expect(h.flushNextRaf()).toBe(true);
+      expect(h.channels).toHaveLength(3);
+      cancelPostRaf();
+      expect(h.channels[2]!.port1Close).toHaveBeenCalledTimes(1);
+      expect(h.channels[2]!.port2Close).toHaveBeenCalledTimes(1);
+      expect(h.flushNextMessage()).toBe(true);
+      expect(cancelledPostRafWork).not.toHaveBeenCalled();
+
+      expect(h.setTimeoutSpy).not.toHaveBeenCalled();
+      expect(h.setIntervalSpy).not.toHaveBeenCalled();
+
+      vi.stubGlobal('document', undefined);
+      vi.stubGlobal('requestAnimationFrame', undefined);
+      vi.stubGlobal('MessageChannel', undefined);
+
+      const microtaskWork = vi.fn();
+      deferAfterSpinnerPaintOrHidden(microtaskWork);
+      expect(microtaskWork).not.toHaveBeenCalled();
+      await Promise.resolve();
+      expect(microtaskWork).toHaveBeenCalledTimes(1);
+
+      const cancelledMicrotaskWork = vi.fn();
+      const cancelMicrotask = deferAfterSpinnerPaintOrHidden(cancelledMicrotaskWork);
+      cancelMicrotask();
+      await Promise.resolve();
+      expect(cancelledMicrotaskWork).not.toHaveBeenCalled();
+
+      expect(h.setTimeoutSpy).not.toHaveBeenCalled();
+      expect(h.setIntervalSpy).not.toHaveBeenCalled();
     });
   });
 

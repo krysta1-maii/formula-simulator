@@ -230,29 +230,17 @@ interface Lock11TsTimerDutyBudget {
 }
 
 const LOCK11_QUARANTINED_LEGACY_DEBT_CEILINGS: Readonly<Record<string, number>> = {
-  'apps/web/src/app/composition/viewport-lifecycle.ts': 3,
-  'apps/web/src/app/composition/workstation-debug-bridges.ts': 2,
-  'apps/web/src/app/composition/workstation.ts': 1,
-  'apps/web/src/platform/desktop/smoke-driver.ts': 1,
   'apps/web/src/runtime/episode-client.ts': 1,
-  'apps/web/src/ui/hooks/delayed-busy.ts': 1,
   'apps/web/src/ui/hooks/pane-split.ts': 1,
   'apps/web/src/ui/hooks/pointer-capture.ts': 1,
   'packages/renderer/src/engine.ts': 1,
 };
 
-const LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET = 12;
+const LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET = 4;
 
 const LOCK11_TS_SETTIMEOUT_POLICY: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
-  'apps/web/src/app/composition/viewport-lifecycle.ts': {
-    legacyLifecycleDebt: 3,
-  },
   'apps/web/src/app/composition/workstation-debug-bridges.ts': {
     uiCosmeticAndResourceCleanup: 1,
-    legacyLifecycleDebt: 2,
-  },
-  'apps/web/src/app/composition/workstation.ts': {
-    legacyLifecycleDebt: 1,
   },
   'apps/web/src/domain/export/poster.ts': {
     uiCosmeticAndResourceCleanup: 1,
@@ -262,9 +250,6 @@ const LOCK11_TS_SETTIMEOUT_POLICY: Readonly<Record<string, Lock11TsTimerDutyBudg
   },
   'apps/web/src/platform/desktop/native-sweep.ts': {
     reverseDeadmanWatchdog: 2,
-  },
-  'apps/web/src/platform/desktop/smoke-driver.ts': {
-    legacyLifecycleDebt: 1,
   },
   'apps/web/src/platform/desktop/tauri-ipc.ts': {
     reverseDeadmanWatchdog: 1,
@@ -277,7 +262,6 @@ const LOCK11_TS_SETTIMEOUT_POLICY: Readonly<Record<string, Lock11TsTimerDutyBudg
   },
   'apps/web/src/ui/hooks/delayed-busy.ts': {
     uiCosmeticAndResourceCleanup: 2,
-    legacyLifecycleDebt: 1,
   },
   'apps/web/src/ui/hooks/pane-split.ts': {
     legacyLifecycleDebt: 1,

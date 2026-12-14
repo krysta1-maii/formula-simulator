@@ -11,8 +11,10 @@ import {
   createCameraMachine,
   createPhysicsMachine,
   createPlaybackMachine,
+  createPresentationMachine,
   createSceneOverlaysStore,
   type ExcitationPreviewEvaluator,
+  type PresentationSnapshot,
   type SynchronousFeasibilityEvaluator,
   type SynchronousInputHashEvaluator,
 } from '../../domain/machines';
@@ -77,43 +79,6 @@ const HARNESS_ENABLED =
   || import.meta.env.VITE_FS01_HARNESS === '1'
   || import.meta.env.VITE_FS01_DESKTOP_SMOKE === '1';
 
-function scheduleAfterNextPaint(task: () => void, maxWaitMs = 20): () => void {
-  let finished = false;
-  let rafId: number | null = null;
-  let timeoutId: ReturnType<typeof setTimeout> | null = null;
-
-  const clearHandles = (): void => {
-    if (rafId !== null && typeof cancelAnimationFrame === 'function') {
-      cancelAnimationFrame(rafId);
-    }
-    rafId = null;
-    if (timeoutId !== null) {
-      clearTimeout(timeoutId);
-    }
-    timeoutId = null;
-  };
-
-  const invoke = (): void => {
-    if (finished) return;
-    finished = true;
-    clearHandles();
-    task();
-  };
-
-  if (typeof requestAnimationFrame === 'function') {
-    rafId = requestAnimationFrame(() => {
-      invoke();
-    });
-  }
-  timeoutId = setTimeout(invoke, Math.max(0, maxWaitMs));
-
-  return (): void => {
-    if (finished) return;
-    finished = true;
-    clearHandles();
-  };
-}
-
 export interface WorkstationSweepOptions extends SweepControllerOptions {}
 
 export interface WorkstationStoreOptions {
@@ -161,8 +126,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     options.evaluateFeasibility ?? options.episodeSolver?.evaluateFeasibilitySync ?? null;
   let disposed = false;
   let disposePromise: Promise<void> | null = null;
-  let cancelWorkspaceTransition: (() => void) | null = null;
-  let workspaceTransitionGen = 0;
   let lastFeasibleInput: PhysicsInputV1 = createDefaultPhysicsInputV1();
   let lastAbortedEpoch = -1;
   let lastAbortedReason: 'cancelled' | 'error' | 'infeasible' | 'preempted' | null = null;
@@ -224,7 +187,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
   const [workspaceMode, setWorkspaceModeSignal] = createSignal<WorkstationWorkspaceMode>(
     persisted.state.uiLayout.workspaceMode,
   );
-  const [workspaceTransitioning, setWorkspaceTransitioning] = createSignal(false);
+  const workspaceTransitioning = (): boolean => false;
   const [leftBenchMode, setLeftBenchModeSignal] = createSignal<BenchLeftMode>(
     persisted.state.uiLayout.leftBenchMode,
   );
@@ -233,14 +196,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   let syncInputHashFn: SynchronousInputHashEvaluator | null =
     options.computeInputHash ?? episodeHost.computeInputHashSync ?? null;
-
-  const clearWorkspaceTransition = (): void => {
-    workspaceTransitionGen += 1;
-    const cancel = cancelWorkspaceTransition;
-    cancelWorkspaceTransition = null;
-    cancel?.();
-    setWorkspaceTransitioning(false);
-  };
 
   const persistUiState = (): void => {
     const status = physicsMachine.status();
@@ -271,6 +226,13 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   const cameraMachine = createCameraMachine();
   const playbackMachine = createPlaybackMachine({ initialLoop: false, initialRate: 1 });
+  const presentationMachine = createPresentationMachine();
+  const [presentationSnapshot, setPresentationSnapshot] = createSignal<PresentationSnapshot>(
+    presentationMachine.getSnapshot(),
+  );
+  const unsubscribePresentation = presentationMachine.subscribe((snap) => {
+    setPresentationSnapshot(snap);
+  });
   const overlaysStore = createSceneOverlaysStore({
     initialOverlays: persisted.state.sceneOverlays,
     storage,
@@ -325,7 +287,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (isSuspended) oscilloscopeBridge.prepareSuspended();
       playbackMachine.setSuspended(isSuspended);
       oscilloscopeBridge.applySuspended(isSuspended);
-      viewportLifecycle.markForceRender();
+      viewportLifecycle.handleSuspendedChange(isSuspended);
       oscilloscopeBridge.syncSnapshots();
     },
     onEpisodeReady: (bundle, meta) => {
@@ -475,6 +437,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       suspended: physicsMachine.suspended,
       compareTrackCount: physicsMachine.compareTrackCount,
       surface: workspaceMode,
+      rigPresenting: () => presentationSnapshot().state === 'presenting',
     });
   });
 
@@ -507,6 +470,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     cameraMachine,
     overlaysStore,
     sourceModeMachine,
+    presentationMachine,
     getWorkspaceMode: workspaceMode,
     isDisposed: () => disposed,
     onUnitsChange: (units) => oscilloscopeBridge.setUnits(units),
@@ -514,7 +478,20 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     onPickSubsystem: (hit) => comparePresetCoordinator.setupTabsController.openTab(hit),
     onViewportBootError: (message) => {
       runtime.setBootError(message);
+      runtime.bootTracker.markBootFailed();
       runtime.bootTracker.syncBootGlobal();
+    },
+    onViewportBootErrorCleared: () => {
+      if (physicsMachine.status() !== 'error') {
+        runtime.setBootError(null);
+      }
+      runtime.bootTracker.syncBootGlobal();
+    },
+    onGpuContextReady: () => {
+      runtime.bootTracker.markGpuContextReady();
+    },
+    onFirstFrameFenceReady: () => {
+      runtime.bootTracker.markFirstFrameFenceReady();
     },
     onViewportMounted: () => {
       runtime.bootTracker.syncBootGlobal();
@@ -534,8 +511,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     initialBootFallbackEligible: bootFallbackEligible,
     activeBackend: viewportLifecycle.controller.activeBackend,
     graphicsTelemetry: viewportLifecycle.controller.graphicsTelemetry,
-    isViewportMounted: viewportLifecycle.controller.mounted,
-    hasViewportMountStarted: viewportLifecycle.hasMountStarted,
+    workspaceMode,
+    presentationState: () => presentationSnapshot().state,
+    viewportMountRequested: viewportLifecycle.viewportMountRequested,
     getViewportBootError: viewportLifecycle.getBootError,
     isDisposed: () => disposed,
     getLastFeasibleInput: () => lastFeasibleInput,
@@ -687,57 +665,25 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     selfTestError: runtime.selfTests.error,
     toastMessage: toast.message,
     setWorkspaceMode(mode: WorkstationWorkspaceMode): void {
-      clearWorkspaceTransition();
+      if (disposed) return;
       setWorkspaceModeSignal(mode);
       viewportLifecycle.handleWorkspaceModeChange(mode);
       persistUiState();
     },
     transitionWorkspaceMode(mode: WorkstationWorkspaceMode): void {
       if (disposed) return;
-      const prevMode = workspaceMode();
-      if (prevMode === mode && workspaceTransitioning()) {
-        return;
-      }
-      clearWorkspaceTransition();
       setWorkspaceModeSignal(mode);
-      persistUiState();
-      if (prevMode === 'sweep' && mode === 'rig') {
-        const myGen = workspaceTransitionGen;
-        setWorkspaceTransitioning(true);
-        cancelWorkspaceTransition = scheduleAfterNextPaint(() => {
-          if (disposed || workspaceTransitionGen !== myGen || workspaceMode() !== 'rig') {
-            return;
-          }
-          cancelWorkspaceTransition = null;
-          let handled = false;
-          try {
-            viewportLifecycle.handleWorkspaceModeChange('rig');
-            handled = true;
-          } finally {
-            if (!handled && !disposed && workspaceTransitionGen === myGen) {
-              setWorkspaceTransitioning(false);
-            }
-          }
-          if (disposed || workspaceTransitionGen !== myGen || workspaceMode() !== 'rig') {
-            return;
-          }
-          cancelWorkspaceTransition = scheduleAfterNextPaint(() => {
-            if (disposed || workspaceTransitionGen !== myGen) {
-              return;
-            }
-            cancelWorkspaceTransition = null;
-            setWorkspaceTransitioning(false);
-          }, 20);
-        }, 20);
-        return;
-      }
       viewportLifecycle.handleWorkspaceModeChange(mode);
+      persistUiState();
     },
     setLeftBenchMode(mode: BenchLeftMode): void {
       applyLeftBenchMode(mode);
       persistUiState();
     },
-    markShellMounted: runtime.bootTracker.markShellMounted,
+    markShellMounted(): void {
+      viewportLifecycle.markShellMounted();
+      runtime.bootTracker.markShellMounted();
+    },
     boot: () => runtime.boot(),
     runSelfTests: runtime.selfTests.run,
     setSelfTestOpen: runtime.selfTests.setOpen,
@@ -748,12 +694,14 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (disposePromise) return disposePromise;
       disposed = true;
       unsubscribeBindingsReady?.();
-      clearWorkspaceTransition();
+      unsubscribePresentation();
       disposePromise = (async (): Promise<void> => {
+        runtime.bootTracker.dispose();
         disposeSourceModeRoot?.();
         disposeSourceModeRoot = null;
         toast.dismiss();
-        viewportLifecycle.unmountViewport();
+        viewportLifecycle.dispose();
+        presentationMachine.dispose();
         oscilloscopeBridge.dispose();
         physicsMachine.dispose();
         cameraMachine.dispose();

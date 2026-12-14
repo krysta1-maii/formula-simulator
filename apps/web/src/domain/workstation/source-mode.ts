@@ -41,6 +41,7 @@ export function deriveWorkstationSourceMode(
 export function deriveWorkstationPermissions(
   sourceMode: WorkstationSourceMode,
   surface: WorkspaceSurface,
+  rigPresenting = true,
 ): WorkstationPermissions {
   const isImported = sourceMode === 'imported-readonly';
   const isSuspended = sourceMode === 'live-suspended';
@@ -49,8 +50,8 @@ export function deriveWorkstationPermissions(
     canEditSetup: !isImported,
     canManageCompare: !isImported && !isSuspended,
     canExportTrajectory: !isSuspended,
-    canExportPoster: isRig && !isSuspended,
-    canUseRigShortcuts: isRig && !isSuspended,
+    canExportPoster: isRig && !isSuspended && rigPresenting,
+    canUseRigShortcuts: isRig && !isSuspended && rigPresenting,
   };
 }
 
@@ -59,6 +60,7 @@ export interface ReactiveWorkstationSourceModeAccessors {
   readonly suspended: Accessor<boolean>;
   readonly compareTrackCount: Accessor<number>;
   readonly surface: Accessor<WorkspaceSurface>;
+  readonly rigPresenting?: Accessor<boolean>;
 }
 
 export interface WorkstationSourceModeMachine {
@@ -77,7 +79,11 @@ export function createWorkstationSourceModeMachine(
     }),
   );
   const permissions = createMemo<WorkstationPermissions>(() =>
-    deriveWorkstationPermissions(sourceMode(), accessors.surface()),
+    deriveWorkstationPermissions(
+      sourceMode(),
+      accessors.surface(),
+      accessors.rigPresenting ? accessors.rigPresenting() : true,
+    ),
   );
   return {
     sourceMode,
@@ -89,6 +95,9 @@ export interface WorkstationSourceModeReadable {
   readonly sourceMode?: Accessor<WorkstationSourceMode>;
   readonly permissions?: Accessor<WorkstationPermissions>;
   readonly workspaceMode?: Accessor<WorkspaceSurface>;
+  readonly viewport?: {
+    readonly presenting?: Accessor<boolean>;
+  };
   readonly physics: {
     readonly sourceKind: Accessor<EpisodeSourceKind>;
     readonly suspended: Accessor<boolean>;
@@ -129,5 +138,6 @@ export function resolveStorePermissions(
     return store.permissions();
   }
   const surface: WorkspaceSurface = store.workspaceMode ? store.workspaceMode() : 'rig';
-  return deriveWorkstationPermissions(resolveStoreSourceMode(store), surface);
+  const rigPresenting = store.viewport?.presenting ? store.viewport.presenting() : true;
+  return deriveWorkstationPermissions(resolveStoreSourceMode(store), surface, rigPresenting);
 }
