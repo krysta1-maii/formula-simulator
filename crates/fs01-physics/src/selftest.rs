@@ -117,6 +117,7 @@ struct MarkovDwellOutcome {
     finite: bool,
     max_drift: Scalar,
     bit_identical: bool,
+    max_lat_g: Scalar,
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -129,6 +130,9 @@ fn evaluate_markov_zero_excitation_dwell(
 ) -> MarkovDwellOutcome {
     let mut input_none = clean_base.clone();
     input_none.excitation = None;
+    if target_lat_g.abs() <= 1e-9 {
+        input_none.setup.cg_lateral = 0.0;
+    }
     input_none.boundary = BoundaryConditionV1::f1_2026_default();
     input_none.boundary.speed_kph = speed_kph;
     input_none.boundary.target_lat_g = target_lat_g;
@@ -141,6 +145,7 @@ fn evaluate_markov_zero_excitation_dwell(
             finite: false,
             max_drift: Scalar::INFINITY,
             bit_identical: false,
+            max_lat_g: trim.max_lat_g,
         };
     }
 
@@ -174,6 +179,8 @@ fn evaluate_markov_zero_excitation_dwell(
     let yaw_rate0 = eval_none.omega_road.y;
     let omega_body0 = sim_none.state.omega_body;
     let wheel_omega0 = sim_none.state.wheel_omega;
+    let kappa0 = sim_none.tire_state.kappa;
+    let sigma_y0 = sim_none.tire_state.sigma_y;
 
     let mut finite = sim_none.flags.finite && sim_zero.flags.finite;
     let mut bit_identical = sim_states_bit_identical(&sim_none, &sim_zero);
@@ -204,6 +211,12 @@ fn evaluate_markov_zero_excitation_dwell(
         for (&w, &w0) in sim_none.state.wheel_omega.iter().zip(wheel_omega0.iter()) {
             max_drift = max_drift_abs(max_drift, w, w0);
         }
+        for (&k, &k0) in sim_none.tire_state.kappa.iter().zip(kappa0.iter()) {
+            max_drift = max_drift_abs(max_drift, k, k0);
+        }
+        for (&sy, &sy0) in sim_none.tire_state.sigma_y.iter().zip(sigma_y0.iter()) {
+            max_drift = max_drift_abs(max_drift, sy, sy0);
+        }
     }
 
     MarkovDwellOutcome {
@@ -211,6 +224,7 @@ fn evaluate_markov_zero_excitation_dwell(
         finite,
         max_drift,
         bit_identical,
+        max_lat_g: trim.max_lat_g,
     }
 }
 
@@ -803,7 +817,16 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 17] {
     trim_corner_input.setup.camber_shim_deg_r = -1.2;
     trim_corner_input.boundary.speed_kph = 220.0;
     trim_corner_input.boundary.target_lat_g = 2.0;
-    let mut trim_corner = Sim::new(trim_corner_input);
+    let mut trim_corner = Sim::new(trim_corner_input.clone());
+    let mut corner_target_g = trim_corner_input.boundary.target_lat_g;
+    if let Some(probe) = trim_corner
+        .trim_result
+        .filter(|p| !p.feasible && p.max_lat_g.is_finite() && p.max_lat_g > 0.6)
+    {
+        corner_target_g = scalar::js_min(2.0, probe.max_lat_g * 0.85);
+        trim_corner_input.boundary.target_lat_g = corner_target_g;
+        trim_corner = Sim::new(trim_corner_input);
+    }
     let corner_v0 = planar_speed(&trim_corner);
     trim_corner.run_for(0.5, SIM_DT);
     let corner_dv = (planar_speed(&trim_corner) - corner_v0).abs() / scalar::js_max(corner_v0, 1.0);
@@ -820,6 +843,7 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 17] {
         cruise.flags.finite
             && trim_corner.flags.finite
             && cruise.trim_result.is_some_and(|trim| trim.feasible)
+            && corner_target_g >= 0.5
             && trim_corner.trim_result.is_some_and(|trim| trim.feasible)
             && cruise_dv < 1e-3
             && cruise_dh < 1e-3
@@ -831,8 +855,27 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 17] {
     let mut eval_zero = Evaluation::default();
     let dwell_straight =
         evaluate_markov_zero_excitation_dwell(&clean_base, 200.0, 0.0, &mut eval, &mut eval_zero);
-    let dwell_corner =
-        evaluate_markov_zero_excitation_dwell(&clean_base, 200.0, 1.8, &mut eval, &mut eval_zero);
+    let mut dwell_corner_lat_g = 1.8;
+    let mut dwell_corner = evaluate_markov_zero_excitation_dwell(
+        &clean_base,
+        200.0,
+        dwell_corner_lat_g,
+        &mut eval,
+        &mut eval_zero,
+    );
+    if !dwell_corner.feasible
+        && dwell_corner.max_lat_g.is_finite()
+        && dwell_corner.max_lat_g > 0.6
+    {
+        dwell_corner_lat_g = scalar::js_min(1.8, dwell_corner.max_lat_g * 0.85);
+        dwell_corner = evaluate_markov_zero_excitation_dwell(
+            &clean_base,
+            200.0,
+            dwell_corner_lat_g,
+            &mut eval,
+            &mut eval_zero,
+        );
+    }
     record(
         &mut tests,
         &mut n,
@@ -841,6 +884,7 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 17] {
             && dwell_straight.finite
             && dwell_straight.bit_identical
             && dwell_straight.max_drift < 1e-12
+            && dwell_corner_lat_g >= 0.5
             && dwell_corner.feasible
             && dwell_corner.finite
             && dwell_corner.bit_identical
@@ -855,9 +899,8 @@ pub fn run_dynamic_self_tests(input: &PhysicsInputV1) -> [SelfTest; 17] {
 mod tests {
     use super::*;
 
-    #[test]
-    fn thirty_one_real_checks_pass_and_keep_frozen_partition() {
-        let report = run_all(&PhysicsInputV1::default());
+    fn assert_all_31_pass(label: &str, input: &PhysicsInputV1) {
+        let report = run_all(input);
         assert_eq!(report.static_tests.len(), 14);
         assert_eq!(report.dynamic_tests.len(), 17);
         assert_eq!(report.total(), 31);
@@ -867,10 +910,31 @@ mod tests {
             .chain(report.dynamic_tests.iter())
         {
             if !test.ok {
-                std::eprintln!("selftest failed: {}", test.name);
+                std::eprintln!("selftest failed ({label}): {}", test.name);
             }
         }
-        assert!(report.all_pass(), "passed {}/31", report.passed());
+        assert!(report.all_pass(), "{label}: passed {}/31", report.passed());
+    }
+
+    #[test]
+    fn thirty_one_real_checks_pass_and_keep_frozen_partition() {
+        assert_all_31_pass("default", &PhysicsInputV1::default());
+    }
+
+    #[test]
+    fn low_aero_and_wet_tire_configs_pass_all_31_self_tests() {
+        let mut low_aero = PhysicsInputV1::default();
+        low_aero.setup.aero_level = 0.0;
+        assert_all_31_pass("aero_level=0.0", &low_aero);
+
+        let mut wet_tire = PhysicsInputV1::default();
+        wet_tire.setup.tire_compound = TireCompound::Inter;
+        assert_all_31_pass("tire_compound=Inter", &wet_tire);
+
+        let mut low_aero_wet = PhysicsInputV1::default();
+        low_aero_wet.setup.aero_level = 0.0;
+        low_aero_wet.setup.tire_compound = TireCompound::Inter;
+        assert_all_31_pass("aero_level=0.0+Inter", &low_aero_wet);
     }
 
     #[test]

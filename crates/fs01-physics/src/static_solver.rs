@@ -10,6 +10,7 @@ use crate::{
         DerivedVehicleDimensions, SuspensionGeometry,
     },
 };
+use core::sync::atomic::{AtomicBool, Ordering};
 use fs01_math::{scalar, Mat3, Quat, Scalar, Vec3};
 
 pub const ARB_MAX_RATE_FRONT: Scalar = 70000.0;
@@ -320,6 +321,44 @@ fn aero_config(input: &PhysicsInputV1, dims: &Dims, h_cg: Scalar) -> AeroConfig 
     }
 }
 
+#[inline]
+fn corner_bump_stop_force(
+    motion_ratio_0: Scalar,
+    length0: Scalar,
+    design_corner_y: Scalar,
+    bump_stop_gap: Scalar,
+    corner_y: Scalar,
+    solution: &CornerSolution,
+) -> Scalar {
+    let mr0 = if motion_ratio_0.is_finite() && motion_ratio_0.abs() > 1e-6 {
+        motion_ratio_0.abs()
+    } else {
+        0.5
+    };
+    let mr_inst = solution
+        .motion_ratio
+        .filter(|value| value.is_finite() && *value > 1e-6)
+        .unwrap_or(mr0);
+    let compression = if solution.coil_length.is_finite() {
+        scalar::js_max(0.0, (length0 - solution.coil_length) / mr0)
+    } else {
+        scalar::js_max(0.0, design_corner_y - corner_y)
+    };
+    let gap = if bump_stop_gap.is_finite() {
+        bump_stop_gap
+    } else {
+        0.05
+    };
+    let remaining = gap - compression;
+    if remaining < 0.0 {
+        let pen = -remaining;
+        let bump_ratio = pen / (pen + BUMP_STOP_KNEE_M);
+        BUMP_STOP_STIFFNESS_N_PER_M * pen * bump_ratio * (mr_inst / mr0)
+    } else {
+        0.0
+    }
+}
+
 #[derive(Clone, Copy, Debug)]
 struct StaticEvaluation {
     raw: [Scalar; 4],
@@ -394,31 +433,14 @@ fn evaluate_static(
         headings[i] = crate::tire::wheel_heading(quat, Some(solution.wheel_quat));
         spring[i] = -design[i].torsion_rate * (solution.rocker_angle - design[i].ref_angle) * s_th;
         if with_bump_stop {
-            let mr0 = if design[i].motion_ratio.is_finite() && design[i].motion_ratio.abs() > 1e-6 {
-                design[i].motion_ratio.abs()
-            } else {
-                0.5
-            };
-            let mr_inst = solution
-                .motion_ratio
-                .filter(|value| value.is_finite() && *value > 1e-6)
-                .unwrap_or(mr0);
-            let compression = if solution.coil_length.is_finite() {
-                scalar::js_max(0.0, (design[i].length0 - solution.coil_length) / mr0)
-            } else {
-                scalar::js_max(0.0, design[i].design_corner_y - corner_y[i])
-            };
-            let gap = if design[i].bump_stop_gap.is_finite() {
-                design[i].bump_stop_gap
-            } else {
-                0.05
-            };
-            let remaining = gap - compression;
-            if remaining < 0.0 {
-                let pen = -remaining;
-                let bump_ratio = pen / (pen + BUMP_STOP_KNEE_M);
-                bump[i] = BUMP_STOP_STIFFNESS_N_PER_M * pen * bump_ratio * (mr_inst / mr0);
-            }
+            bump[i] = corner_bump_stop_force(
+                design[i].motion_ratio,
+                design[i].length0,
+                design[i].design_corner_y,
+                design[i].bump_stop_gap,
+                corner_y[i],
+                &solution,
+            );
         }
     }
     let df = rocker_angles[0] - rocker_angles[1];
@@ -1644,6 +1666,618 @@ pub fn try_compute_static_with_options(
     })
 }
 
+#[derive(Clone, Copy, Debug)]
+pub struct NominalCornerDesign {
+    pub rocker_angle0: Scalar,
+    pub d_theta_dy: Scalar,
+    pub motion_ratio: Scalar,
+    pub length0: Scalar,
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct NominalDesignCache {
+    pub valid: bool,
+    pub corners: [NominalCornerDesign; 4],
+}
+
+impl NominalDesignCache {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            valid: false,
+            corners: [NominalCornerDesign {
+                rocker_angle0: 0.0,
+                d_theta_dy: 9.7,
+                motion_ratio: 0.5,
+                length0: 0.3,
+            }; 4],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+pub struct FlatStaticWarmStart {
+    pub valid: bool,
+    pub heave: Scalar,
+    pub pitch: Scalar,
+    pub roll: Scalar,
+    pub seeds: [Option<CornerSeed>; 4],
+}
+
+impl FlatStaticWarmStart {
+    #[must_use]
+    pub const fn empty() -> Self {
+        Self {
+            valid: false,
+            heave: 0.0,
+            pitch: 0.0,
+            roll: 0.0,
+            seeds: [None; 4],
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct FlatStaticMetrics {
+    pub force_error: Scalar,
+    pub moment_x_error: Scalar,
+    pub moment_z_error: Scalar,
+    pub min_raw_load: Scalar,
+    pub min_ride_height_mm: Scalar,
+    pub min_bump_gap_mm: Scalar,
+}
+
+#[inline]
+fn is_cancelled(cancel: Option<&AtomicBool>) -> bool {
+    cancel.is_some_and(|flag| flag.load(Ordering::Relaxed))
+}
+
+#[must_use]
+pub fn build_nominal_design_cache(susp: &SuspensionGeometry) -> NominalDesignCache {
+    let has_rod_delta = (susp.corners[0].design.push_len0
+        - susp.corners[0].design.nominal_push_len0)
+        .abs()
+        > 1e-12
+        || (susp.corners[2].design.push_len0 - susp.corners[2].design.nominal_push_len0).abs()
+            > 1e-12;
+    let nominal_owned;
+    let nominal_susp = if has_rod_delta {
+        nominal_owned = susp.with_rod_lengths([
+            susp.corners[0].design.nominal_push_len0,
+            susp.corners[1].design.nominal_push_len0,
+            susp.corners[2].design.nominal_push_len0,
+            susp.corners[3].design.nominal_push_len0,
+        ]);
+        &nominal_owned
+    } else {
+        susp
+    };
+    let mut corners = [NominalCornerDesign {
+        rocker_angle0: 0.0,
+        d_theta_dy: 9.7,
+        motion_ratio: 0.5,
+        length0: 0.3,
+    }; 4];
+    let nb = Vec3::new(0.0, 1.0, 0.0);
+    let q_id = Quat::identity();
+    let mut sol = CornerSolution::empty();
+    for (i, slot) in corners.iter_mut().enumerate() {
+        crate::suspension::solve_corner_into(
+            &nominal_susp.corners[i],
+            Vec3::zero(),
+            q_id,
+            nb,
+            0.0,
+            None,
+            true,
+            0.0,
+            &mut sol,
+        );
+        slot.rocker_angle0 = sol.rocker_angle;
+        slot.d_theta_dy = sol
+            .d_theta_dy
+            .filter(|v| v.is_finite() && v.abs() > 1e-3)
+            .unwrap_or(nominal_susp.corners[i].design.nominal_rocker_gain);
+        slot.motion_ratio = sol
+            .motion_ratio
+            .filter(|v| v.is_finite() && v.abs() > 1e-3)
+            .unwrap_or(0.5);
+        slot.length0 = sol.coil_length;
+    }
+    NominalDesignCache {
+        valid: true,
+        corners,
+    }
+}
+
+#[must_use]
+pub fn flat_static_metrics_from_reference(sr: &StaticReference) -> FlatStaticMetrics {
+    let corner_rh_f =
+        DESIGN_RIDE_HEIGHT_F + scalar::js_min(sr.corner_y[0], sr.corner_y[1]) * 1000.0;
+    let corner_rh_r =
+        DESIGN_RIDE_HEIGHT_R + scalar::js_min(sr.corner_y[2], sr.corner_y[3]) * 1000.0;
+    let min_ride_height_mm = scalar::js_min(
+        scalar::js_min(sr.ride_height_static_mm.front, sr.ride_height_static_mm.rear),
+        scalar::js_min(corner_rh_f, corner_rh_r),
+    );
+    let mut min_bump_gap_mm = Scalar::INFINITY;
+    for i in 0..4 {
+        let gap_mm = sr.spring_design[i].bump_stop_gap * 1000.0
+            - (sr.spring_design[i].design_corner_y - sr.corner_y[i]) * 1000.0;
+        min_bump_gap_mm = scalar::js_min(min_bump_gap_mm, gap_mm);
+    }
+    FlatStaticMetrics {
+        force_error: sr.force_error,
+        moment_x_error: sr.moment_x_error,
+        moment_z_error: sr.moment_z_error,
+        min_raw_load: sr.min_raw_load,
+        min_ride_height_mm,
+        min_bump_gap_mm,
+    }
+}
+
+#[allow(clippy::too_many_arguments)]
+#[cfg_attr(target_arch = "wasm32", inline(never))]
+#[must_use]
+pub fn solve_flat_static_equilibrium_fast(
+    input: &PhysicsInputV1,
+    susp: &SuspensionGeometry,
+    derived: &DerivedVehicleDimensions,
+    nominal_design: &NominalDesignCache,
+    warm_pose: Option<&mut FlatStaticWarmStart>,
+    cancel: Option<&AtomicBool>,
+) -> Option<FlatStaticMetrics> {
+    if is_cancelled(cancel) {
+        return None;
+    }
+    let dims = dims_from_derived(input, derived);
+    if !input.boundary.slope_deg.is_finite()
+        || !input.boundary.bank_deg.is_finite()
+        || input.boundary.slope_deg.abs() > 1e-12
+        || input.boundary.bank_deg.abs() > 1e-12
+    {
+        let sr = compute_static_with_options(input, Some((*susp, dims)), None);
+        return Some(flat_static_metrics_from_reference(&sr));
+    }
+    let wheels: [_; 4] = core::array::from_fn(|i| susp.corners[i].wheel);
+    let mass = scalar::js_max(1e-6, input.total_mass());
+    let total_weight = mass * GRAVITY;
+    let x_cg = dims.x_cg;
+    let z_cg = input.setup.cg_lateral;
+    let h_cg = input.effective_cg_height();
+    let cg_body = Vec3::new(x_cg, h_cg, z_cg);
+
+    let front_pct = input.setup.front_weight_pct / 100.0;
+    let front_axle = total_weight * front_pct;
+    let rear_axle = total_weight - front_axle;
+    let right_share_f = scalar::clamp(0.5 + z_cg / dims.tf, 0.02, 0.98);
+    let right_share_r = scalar::clamp(0.5 + z_cg / dims.tr, 0.02, 0.98);
+    let base_loads = [
+        front_axle * (1.0 - right_share_f),
+        front_axle * right_share_f,
+        rear_axle * (1.0 - right_share_r),
+        rear_axle * right_share_r,
+    ];
+
+    let bump_gap_f = if input.setup.bump_stop_gap_f.is_finite() {
+        scalar::js_max(0.0, input.setup.bump_stop_gap_f) / 1000.0
+    } else {
+        0.05
+    };
+    let bump_gap_r = if input.setup.bump_stop_gap_r.is_finite() {
+        scalar::js_max(0.0, input.setup.bump_stop_gap_r) / 1000.0
+    } else {
+        0.055
+    };
+    let bump_stop_gap = [bump_gap_f, bump_gap_f, bump_gap_r, bump_gap_r];
+
+    let k_tb_f = scalar::js_max(1e-3, input.setup.torsion_rate_f);
+    let k_tb_r = scalar::js_max(1e-3, input.setup.torsion_rate_r);
+    let torsion_rate = [k_tb_f, k_tb_f, k_tb_r, k_tb_r];
+    let ref_angle: [Scalar; 4] = core::array::from_fn(|i| {
+        nominal_design.corners[i].rocker_angle0
+            + base_loads[i] / (torsion_rate[i] * nominal_design.corners[i].d_theta_dy)
+    });
+    let arb_f = scalar::js_max(0.0, input.setup.arb_rate_f);
+    let arb_r = scalar::js_max(0.0, input.setup.arb_rate_r);
+
+    let has_rod_delta = (susp.corners[0].design.push_len0
+        - susp.corners[0].design.nominal_push_len0)
+        .abs()
+        > 1e-12
+        || (susp.corners[2].design.push_len0 - susp.corners[2].design.nominal_push_len0).abs()
+            > 1e-12;
+    let with_bump_stop = !has_rod_delta;
+
+    let mut heave = 0.0;
+    let mut pitch = 0.0;
+    let mut roll = 0.0;
+    let mut seeds: [Option<CornerSeed>; 4] = [None; 4];
+    if let Some(ws) = warm_pose.as_deref() {
+        if ws.valid {
+            heave = ws.heave;
+            pitch = ws.pitch;
+            roll = if z_cg == 0.0 { 0.0 } else { ws.roll };
+            seeds = ws.seeds;
+        }
+    }
+
+    if z_cg == 0.0 {
+        let eval_2d = |h: Scalar, p: Scalar, s_arr: &mut [Option<CornerSeed>; 4]| {
+            let quat = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), p);
+            let body_pos = Vec3::new(0.0, h, 0.0);
+            let cg_road = body_pos.add(cg_body.apply_quat(quat));
+            let nb = crate::suspension::body_normal(quat);
+            let mut sol = CornerSolution::empty();
+            let mut raw = [0.0; 2];
+            let mut contact_x = [0.0; 2];
+            let mut corner_y = [0.0; 2];
+            let mut all_ok = true;
+            for (slot, &ci) in [1_usize, 3_usize].iter().enumerate() {
+                corner_y[slot] = h + wheels[ci].x * p;
+                crate::suspension::solve_corner_into(
+                    &susp.corners[ci],
+                    body_pos,
+                    quat,
+                    nb,
+                    0.0,
+                    s_arr[ci],
+                    true,
+                    0.0,
+                    &mut sol,
+                );
+                all_ok &= sol.converged && sol.rocker.feasible;
+                s_arr[ci] = Some(sol.seed);
+                let s_th = sol
+                    .d_theta_dy
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(nominal_design.corners[ci].d_theta_dy);
+                let mut f = -torsion_rate[ci] * (sol.rocker_angle - ref_angle[ci]) * s_th;
+                if with_bump_stop {
+                    f += corner_bump_stop_force(
+                        nominal_design.corners[ci].motion_ratio,
+                        nominal_design.corners[ci].length0,
+                        0.0,
+                        bump_stop_gap[ci],
+                        corner_y[slot],
+                        &sol,
+                    );
+                }
+                raw[slot] = f;
+                contact_x[slot] = sol.contact_road.x;
+            }
+            let cf = scalar::js_max(0.0, raw[0]);
+            let cr = scalar::js_max(0.0, raw[1]);
+            let sum = 2.0 * (cf + cr);
+            let mx = 2.0 * (cf * contact_x[0] + cr * contact_x[1]);
+            let res_f = sum - total_weight;
+            let res_mx = mx - cg_road.x * sum;
+            (res_f, res_mx, raw, corner_y, all_ok)
+        };
+
+        let mut cur = eval_2d(heave, pitch, &mut seeds);
+        let mut converged = false;
+        for _ in 0..14 {
+            if is_cancelled(cancel) {
+                return None;
+            }
+            let res_max = scalar::js_max(cur.0.abs(), cur.1.abs());
+            if !res_max.is_finite() {
+                break;
+            }
+            if res_max < 1e-9 {
+                converged = true;
+                break;
+            }
+            let cur_merit = cur.0 * cur.0 + cur.1 * cur.1;
+            let h_step = 1e-5;
+            let a_step = 1e-6;
+            let base_seeds = seeds;
+            let mut probe_seeds = base_seeds;
+            let ev_h = eval_2d(heave + h_step, pitch, &mut probe_seeds);
+            probe_seeds = base_seeds;
+            let ev_p = eval_2d(heave, pitch + a_step, &mut probe_seeds);
+            let j00 = (ev_h.0 - cur.0) / h_step;
+            let j10 = (ev_h.1 - cur.1) / h_step;
+            let j01 = (ev_p.0 - cur.0) / a_step;
+            let j11 = (ev_p.1 - cur.1) / a_step;
+            let det = j00 * j11 - j01 * j10;
+            if !det.is_finite() || det.abs() < 1e-18 {
+                break;
+            }
+            let dh = (-cur.0 * j11 + cur.1 * j01) / det;
+            let dp = (-j00 * cur.1 + j10 * cur.0) / det;
+            if !dh.is_finite() || !dp.is_finite() {
+                break;
+            }
+            let mut scale = 1.0;
+            if dh.abs() > 0.04 {
+                scale = scalar::js_min(scale, 0.04 / dh.abs());
+            }
+            if dp.abs() > 0.02 {
+                scale = scalar::js_min(scale, 0.02 / dp.abs());
+            }
+            let step_h = dh * scale;
+            let step_p = dp * scale;
+            let mut accepted = false;
+            for alpha in [1.0, 0.5, 0.25, 0.125, 0.0625] {
+                let th = heave + alpha * step_h;
+                let tp = pitch + alpha * step_p;
+                let mut trial_seeds = base_seeds;
+                let trial = eval_2d(th, tp, &mut trial_seeds);
+                let trial_merit = trial.0 * trial.0 + trial.1 * trial.1;
+                if trial_merit.is_finite() && trial_merit < cur_merit && (!cur.4 || trial.4) {
+                    heave = th;
+                    pitch = tp;
+                    seeds = trial_seeds;
+                    cur = trial;
+                    accepted = true;
+                    break;
+                }
+            }
+            if !accepted {
+                break;
+            }
+        }
+        if !converged {
+            let res_max = scalar::js_max(cur.0.abs(), cur.1.abs());
+            if res_max.is_finite() && res_max < 1e-9 {
+                converged = true;
+            }
+        }
+        if converged && cur.4 {
+            if let Some(ws) = warm_pose {
+                ws.valid = true;
+                ws.heave = heave;
+                ws.pitch = pitch;
+                ws.roll = 0.0;
+                ws.seeds = seeds;
+            }
+            let corner_rh_f = DESIGN_RIDE_HEIGHT_F + cur.3[0] * 1000.0;
+            let corner_rh_r = DESIGN_RIDE_HEIGHT_R + cur.3[1] * 1000.0;
+            let min_ride_height_mm = if has_rod_delta {
+                scalar::js_min(corner_rh_f, corner_rh_r)
+            } else {
+                scalar::js_min(
+                    scalar::js_min(DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R),
+                    scalar::js_min(corner_rh_f, corner_rh_r),
+                )
+            };
+            let min_bump_gap_mm = if has_rod_delta {
+                scalar::js_min(bump_stop_gap[1], bump_stop_gap[3]) * 1000.0
+            } else {
+                scalar::js_min(bump_stop_gap[1] + cur.3[0], bump_stop_gap[3] + cur.3[1]) * 1000.0
+            };
+            return Some(FlatStaticMetrics {
+                force_error: cur.0.abs(),
+                moment_x_error: cur.1.abs(),
+                moment_z_error: 0.0,
+                min_raw_load: scalar::js_min(cur.2[0], cur.2[1]),
+                min_ride_height_mm,
+                min_bump_gap_mm,
+            });
+        }
+    } else {
+        let eval_3d = |h: Scalar, p: Scalar, r: Scalar, s_arr: &mut [Option<CornerSeed>; 4]| {
+            let quat = Quat::from_axis_angle(Vec3::new(0.0, 0.0, 1.0), p)
+                .multiply(Quat::from_axis_angle(Vec3::new(1.0, 0.0, 0.0), r));
+            let body_pos = Vec3::new(0.0, h, 0.0);
+            let cg_road = body_pos.add(cg_body.apply_quat(quat));
+            let nb = crate::suspension::body_normal(quat);
+            let mut sol = CornerSolution::empty();
+            let mut rocker_angles = [0.0; 4];
+            let mut s_theta = [0.0; 4];
+            let mut contact_x = [0.0; 4];
+            let mut contact_z = [0.0; 4];
+            let mut corner_y = [0.0; 4];
+            let mut spring = [0.0; 4];
+            let mut bump = [0.0; 4];
+            let mut all_ok = true;
+            for i in 0..4 {
+                corner_y[i] = h + wheels[i].x * p - wheels[i].z * r;
+                crate::suspension::solve_corner_into(
+                    &susp.corners[i],
+                    body_pos,
+                    quat,
+                    nb,
+                    0.0,
+                    s_arr[i],
+                    true,
+                    0.0,
+                    &mut sol,
+                );
+                all_ok &= sol.converged && sol.rocker.feasible;
+                s_arr[i] = Some(sol.seed);
+                rocker_angles[i] = sol.rocker_angle;
+                let s_th = sol
+                    .d_theta_dy
+                    .filter(|v| v.is_finite())
+                    .unwrap_or(nominal_design.corners[i].d_theta_dy);
+                s_theta[i] = s_th;
+                contact_x[i] = sol.contact_road.x;
+                contact_z[i] = sol.contact_road.z;
+                spring[i] = -torsion_rate[i] * (sol.rocker_angle - ref_angle[i]) * s_th;
+                if with_bump_stop {
+                    bump[i] = corner_bump_stop_force(
+                        nominal_design.corners[i].motion_ratio,
+                        nominal_design.corners[i].length0,
+                        0.0,
+                        bump_stop_gap[i],
+                        corner_y[i],
+                        &sol,
+                    );
+                }
+            }
+            let df = rocker_angles[0] - rocker_angles[1];
+            let dr = rocker_angles[2] - rocker_angles[3];
+            let arb = [
+                -arb_f * df * s_theta[0],
+                arb_f * df * s_theta[1],
+                -arb_r * dr * s_theta[2],
+                arb_r * dr * s_theta[3],
+            ];
+            let raw = [
+                spring[0] + arb[0] + bump[0],
+                spring[1] + arb[1] + bump[1],
+                spring[2] + arb[2] + bump[2],
+                spring[3] + arb[3] + bump[3],
+            ];
+            let clamped = [
+                scalar::js_max(0.0, raw[0]),
+                scalar::js_max(0.0, raw[1]),
+                scalar::js_max(0.0, raw[2]),
+                scalar::js_max(0.0, raw[3]),
+            ];
+            let sum = (clamped[0] + clamped[1]) + (clamped[2] + clamped[3]);
+            let mx = (clamped[0] * contact_x[0] + clamped[1] * contact_x[1])
+                + (clamped[2] * contact_x[2] + clamped[3] * contact_x[3]);
+            let mz = (clamped[0] * contact_z[0] + clamped[1] * contact_z[1])
+                + (clamped[2] * contact_z[2] + clamped[3] * contact_z[3]);
+            let res_f = sum - total_weight;
+            let res_mx = mx - cg_road.x * sum;
+            let res_mz = mz - cg_road.z * sum;
+            (res_f, res_mx, res_mz, raw, corner_y, all_ok)
+        };
+
+        let mut cur = eval_3d(heave, pitch, roll, &mut seeds);
+        let mut converged = false;
+        for _ in 0..14 {
+            if is_cancelled(cancel) {
+                return None;
+            }
+            let res_max = scalar::js_max(scalar::js_max(cur.0.abs(), cur.1.abs()), cur.2.abs());
+            if !res_max.is_finite() {
+                break;
+            }
+            if res_max < 1e-9 {
+                converged = true;
+                break;
+            }
+            let cur_merit = cur.0 * cur.0 + cur.1 * cur.1 + cur.2 * cur.2;
+            let h_step = 1e-5;
+            let a_step = 1e-6;
+            let base_seeds = seeds;
+            let mut probe_seeds = base_seeds;
+            let ev_h = eval_3d(heave + h_step, pitch, roll, &mut probe_seeds);
+            probe_seeds = base_seeds;
+            let ev_p = eval_3d(heave, pitch + a_step, roll, &mut probe_seeds);
+            probe_seeds = base_seeds;
+            let ev_r = eval_3d(heave, pitch, roll + a_step, &mut probe_seeds);
+            let j = Mat3::new([
+                [
+                    (ev_h.0 - cur.0) / h_step,
+                    (ev_p.0 - cur.0) / a_step,
+                    (ev_r.0 - cur.0) / a_step,
+                ],
+                [
+                    (ev_h.1 - cur.1) / h_step,
+                    (ev_p.1 - cur.1) / a_step,
+                    (ev_r.1 - cur.1) / a_step,
+                ],
+                [
+                    (ev_h.2 - cur.2) / h_step,
+                    (ev_p.2 - cur.2) / a_step,
+                    (ev_r.2 - cur.2) / a_step,
+                ],
+            ]);
+            let Some(delta) = j.solve_gaussian([-cur.0, -cur.1, -cur.2]) else {
+                break;
+            };
+            if !delta[0].is_finite() || !delta[1].is_finite() || !delta[2].is_finite() {
+                break;
+            }
+            let mut scale = 1.0;
+            if delta[0].abs() > 0.04 {
+                scale = scalar::js_min(scale, 0.04 / delta[0].abs());
+            }
+            if delta[1].abs() > 0.02 {
+                scale = scalar::js_min(scale, 0.02 / delta[1].abs());
+            }
+            if delta[2].abs() > 0.02 {
+                scale = scalar::js_min(scale, 0.02 / delta[2].abs());
+            }
+            let step_h = delta[0] * scale;
+            let step_p = delta[1] * scale;
+            let step_r = delta[2] * scale;
+            let mut accepted = false;
+            for alpha in [1.0, 0.5, 0.25, 0.125, 0.0625] {
+                let th = heave + alpha * step_h;
+                let tp = pitch + alpha * step_p;
+                let tr = roll + alpha * step_r;
+                let mut trial_seeds = base_seeds;
+                let trial = eval_3d(th, tp, tr, &mut trial_seeds);
+                let trial_merit = trial.0 * trial.0 + trial.1 * trial.1 + trial.2 * trial.2;
+                if trial_merit.is_finite() && trial_merit < cur_merit && (!cur.5 || trial.5) {
+                    heave = th;
+                    pitch = tp;
+                    roll = tr;
+                    seeds = trial_seeds;
+                    cur = trial;
+                    accepted = true;
+                    break;
+                }
+            }
+            if !accepted {
+                break;
+            }
+        }
+        if !converged {
+            let res_max = scalar::js_max(scalar::js_max(cur.0.abs(), cur.1.abs()), cur.2.abs());
+            if res_max.is_finite() && res_max < 1e-9 {
+                converged = true;
+            }
+        }
+        if converged && cur.5 {
+            if let Some(ws) = warm_pose {
+                ws.valid = true;
+                ws.heave = heave;
+                ws.pitch = pitch;
+                ws.roll = roll;
+                ws.seeds = seeds;
+            }
+            let min_raw_load = scalar::js_min(
+                scalar::js_min(cur.3[0], cur.3[1]),
+                scalar::js_min(cur.3[2], cur.3[3]),
+            );
+            let corner_rh_f = DESIGN_RIDE_HEIGHT_F + scalar::js_min(cur.4[0], cur.4[1]) * 1000.0;
+            let corner_rh_r = DESIGN_RIDE_HEIGHT_R + scalar::js_min(cur.4[2], cur.4[3]) * 1000.0;
+            let min_ride_height_mm = if has_rod_delta {
+                let avg_rh_f = DESIGN_RIDE_HEIGHT_F + 0.5 * (cur.4[0] + cur.4[1]) * 1000.0;
+                let avg_rh_r = DESIGN_RIDE_HEIGHT_R + 0.5 * (cur.4[2] + cur.4[3]) * 1000.0;
+                scalar::js_min(
+                    scalar::js_min(avg_rh_f, avg_rh_r),
+                    scalar::js_min(corner_rh_f, corner_rh_r),
+                )
+            } else {
+                scalar::js_min(
+                    scalar::js_min(DESIGN_RIDE_HEIGHT_F, DESIGN_RIDE_HEIGHT_R),
+                    scalar::js_min(corner_rh_f, corner_rh_r),
+                )
+            };
+            let min_bump_gap_mm = if has_rod_delta {
+                scalar::js_min(bump_stop_gap[0], bump_stop_gap[2]) * 1000.0
+            } else {
+                let mut mg = Scalar::INFINITY;
+                for i in 0..4 {
+                    mg = scalar::js_min(mg, (bump_stop_gap[i] + cur.4[i]) * 1000.0);
+                }
+                mg
+            };
+            return Some(FlatStaticMetrics {
+                force_error: cur.0.abs(),
+                moment_x_error: cur.1.abs(),
+                moment_z_error: cur.2.abs(),
+                min_raw_load,
+                min_ride_height_mm,
+                min_bump_gap_mm,
+            });
+        }
+    }
+
+    let sr = compute_static_with_options(input, Some((*susp, dims)), None);
+    Some(flat_static_metrics_from_reference(&sr))
+}
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct SelfTest {
     pub name: &'static str,
@@ -1964,5 +2598,137 @@ mod tests {
         assert!(m_delta.design_pose.roll.abs() > 1e-5);
         assert!((m_delta.spring_design[0].length0 - base.spring_design[0].length0).abs() > 1e-5);
         assert!((m_delta.spring_rates[0] - base.spring_rates[0]).abs() > 1.0);
+    }
+
+    #[test]
+    fn solve_flat_static_equilibrium_fast_matches_compute_static_within_1e9() {
+        let base = PhysicsInputV1::default();
+        let (base_susp, base_derived) =
+            suspension_build_from_spec(&base.vehicle, &base.setup).expect("default susp");
+        let nominal = build_nominal_design_cache(&base_susp);
+
+        let assert_eq_within_1e9 = |probe: &PhysicsInputV1,
+                                    susp: &SuspensionGeometry,
+                                    derived: &DerivedVehicleDimensions,
+                                    warm: &mut FlatStaticWarmStart,
+                                    require_fast_pose: bool| {
+            let fast = solve_flat_static_equilibrium_fast(
+                probe,
+                susp,
+                derived,
+                &nominal,
+                Some(warm),
+                None,
+            )
+            .expect("fast flat static must succeed");
+            let sr = compute_static(probe);
+            let ref_m = flat_static_metrics_from_reference(&sr);
+            assert!(
+                (fast.force_error - ref_m.force_error).abs() <= 1e-9,
+                "force_error mismatch: fast={} ref={}",
+                fast.force_error,
+                ref_m.force_error
+            );
+            assert!(
+                (fast.moment_x_error - ref_m.moment_x_error).abs() <= 1e-9,
+                "moment_x_error mismatch: fast={} ref={}",
+                fast.moment_x_error,
+                ref_m.moment_x_error
+            );
+            assert!(
+                (fast.moment_z_error - ref_m.moment_z_error).abs() <= 1e-9,
+                "moment_z_error mismatch: fast={} ref={}",
+                fast.moment_z_error,
+                ref_m.moment_z_error
+            );
+            assert!(
+                (fast.min_raw_load - ref_m.min_raw_load).abs() <= 1e-9,
+                "min_raw_load mismatch: fast={} ref={}",
+                fast.min_raw_load,
+                ref_m.min_raw_load
+            );
+            assert!(
+                (fast.min_ride_height_mm - ref_m.min_ride_height_mm).abs() <= 1e-9,
+                "min_ride_height_mm mismatch: fast={} ref={}",
+                fast.min_ride_height_mm,
+                ref_m.min_ride_height_mm
+            );
+            assert!(
+                (fast.min_bump_gap_mm - ref_m.min_bump_gap_mm).abs() <= 1e-9,
+                "min_bump_gap_mm mismatch: fast={} ref={}",
+                fast.min_bump_gap_mm,
+                ref_m.min_bump_gap_mm
+            );
+            if require_fast_pose {
+                assert!(warm.valid);
+                assert!((warm.heave - sr.heave).abs() <= 1e-9);
+                assert!((warm.pitch - sr.pitch).abs() <= 1e-9);
+                assert!((warm.roll - sr.roll).abs() <= 1e-9);
+            }
+        };
+
+        let mut warm_f = FlatStaticWarmStart::empty();
+        for delta in [-12.0, -6.0, -2.0, 0.0, 2.0, 6.0, 12.0] {
+            let mut probe = base.clone();
+            probe.setup.rod_length_delta_mm_f = delta;
+            let (susp, derived) =
+                suspension_build_from_spec(&probe.vehicle, &probe.setup).expect("rod f");
+            assert_eq_within_1e9(&probe, &susp, &derived, &mut warm_f, false);
+        }
+        assert!(warm_f.valid);
+
+        let mut warm_r = FlatStaticWarmStart::empty();
+        for delta in [-12.0, -6.0, -2.0, 0.0, 2.0, 6.0, 12.0] {
+            let mut probe = base.clone();
+            probe.setup.rod_length_delta_mm_r = delta;
+            let (susp, derived) =
+                suspension_build_from_spec(&probe.vehicle, &probe.setup).expect("rod r");
+            assert_eq_within_1e9(&probe, &susp, &derived, &mut warm_r, false);
+        }
+        assert!(warm_r.valid);
+
+        for delta in [-1.0, 0.0, 2.0] {
+            let mut probe_f = base.clone();
+            probe_f.setup.rod_length_delta_mm_f = delta;
+            let (susp_f, derived_f) =
+                suspension_build_from_spec(&probe_f.vehicle, &probe_f.setup).expect("cold rod f");
+            let mut cold_f = FlatStaticWarmStart::empty();
+            assert_eq_within_1e9(&probe_f, &susp_f, &derived_f, &mut cold_f, true);
+        }
+
+        for delta in [-2.0, 0.0, 1.0] {
+            let mut probe_r = base.clone();
+            probe_r.setup.rod_length_delta_mm_r = delta;
+            let (susp_r, derived_r) =
+                suspension_build_from_spec(&probe_r.vehicle, &probe_r.setup).expect("cold rod r");
+            let mut cold_r = FlatStaticWarmStart::empty();
+            assert_eq_within_1e9(&probe_r, &susp_r, &derived_r, &mut cold_r, true);
+        }
+
+        for cg_lat in [-0.12, -0.06, 0.0, 0.06, 0.12] {
+            let mut probe = base.clone();
+            probe.setup.cg_lateral = cg_lat;
+            let mut cold_lat = FlatStaticWarmStart::empty();
+            assert_eq_within_1e9(&probe, &base_susp, &base_derived, &mut cold_lat, true);
+        }
+
+        let mut combined = base.clone();
+        combined.setup.fuel_mass = 80.0;
+        combined.setup.front_weight_pct = 48.0;
+        combined.setup.rod_length_delta_mm_f = 4.0;
+        combined.setup.rod_length_delta_mm_r = -3.0;
+        combined.setup.cg_lateral = 0.05;
+        combined.setup.bump_stop_gap_f = 20.0;
+        let (comb_susp, comb_derived) =
+            suspension_build_from_spec(&combined.vehicle, &combined.setup).expect("combined");
+        let mut warm_comb = FlatStaticWarmStart::empty();
+        assert_eq_within_1e9(&combined, &comb_susp, &comb_derived, &mut warm_comb, true);
+
+        let mut bump_engaged = base;
+        bump_engaged.setup.cg_lateral = 0.08;
+        bump_engaged.setup.bump_stop_gap_f = 0.0;
+        bump_engaged.setup.bump_stop_gap_r = 0.0;
+        let mut warm_bump = FlatStaticWarmStart::empty();
+        assert_eq_within_1e9(&bump_engaged, &base_susp, &base_derived, &mut warm_bump, true);
     }
 }

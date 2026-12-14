@@ -743,12 +743,15 @@ fn sample_braking_state(
     let drag_n = scalar::js_max(0.0, fin0(s[55]));
 
     if sum_loads > 1.0 && abs_fx_sum > 1e-6 {
+        let decelerating = ax_g < -0.05 && sum_fx < 0.0;
         let trigger_force = lock_active
-            || (-sum_fx > 0.04 * sum_loads + 160.0)
-            || (-front_fx > 0.04 * front_loads + 100.0);
+            || (decelerating
+                && ((-sum_fx > 0.04 * sum_loads + 160.0)
+                    || (-front_fx > 0.04 * front_loads + 100.0)));
         let active_force = lock_active
-            || (-sum_fx > 0.03 * sum_loads + 120.0)
-            || (-front_fx > 0.03 * front_loads + 80.0);
+            || (decelerating
+                && ((-sum_fx > 0.03 * sum_loads + 120.0)
+                    || (-front_fx > 0.03 * front_loads + 80.0)));
         (spd > 5.0 && trigger_force, spd > 0.5 && active_force)
     } else if sum_loads > 1.0 && drag_n > 1e-6 {
         let static_weight = scalar::js_max(1000.0, sum_loads - downforce_n);
@@ -1594,6 +1597,54 @@ mod tests {
             summary.settle_s > 0.25 && summary.settle_s < 0.50,
             "expected settling relative to post-excitation equilibrium near 0.36 s, got {}",
             summary.settle_s
+        );
+    }
+
+    #[test]
+    fn c6_pure_throttle_launch_with_front_drag_does_not_accumulate_braking_distance() {
+        let mut launch_packed = vec![];
+        let mut pos_x = 0.0_f64;
+        for i in 0..120 {
+            let v_ms = scalar::js_min(60.0, i as f64 * 0.45);
+            pos_x += v_ms * 0.01;
+            let mut s = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+            s[1] = i as f64 * 0.01;
+            s[10] = pos_x;
+            s[12] = 1300.0;
+            s[13] = 1300.0;
+            s[14] = 3500.0;
+            s[15] = 3500.0;
+            s[44] = v_ms * 3.6;
+            s[49] = 1.15;
+            s[54] = 250.0 + i as f64 * 20.0;
+            s[55] = 120.0 + i as f64 * 6.0;
+            s[56] = -220.0;
+            s[57] = -220.0;
+            s[58] = 4800.0;
+            s[59] = 4800.0;
+            launch_packed.extend_from_slice(&s);
+        }
+        let summary = compute_maneuver_summary(&launch_packed, Some(1.20)).expect("summary");
+        assert_eq!(summary.brake_dist_m, 0.0);
+
+        let mut mild_row = [0.0_f64; TELEMETRY_SAMPLE_SCALAR_COUNT];
+        mild_row[12] = 2000.0;
+        mild_row[13] = 2000.0;
+        mild_row[14] = 2000.0;
+        mild_row[15] = 2000.0;
+        mild_row[56] = -400.0;
+        mild_row[57] = -400.0;
+        mild_row[58] = -200.0;
+        mild_row[59] = -200.0;
+        assert_eq!(sample_braking_state(&mild_row, 80.0, -0.04, 0), (false, false));
+        assert_eq!(sample_braking_state(&mild_row, 80.0, -0.50, 0), (true, true));
+
+        let mut net_drive_row = mild_row;
+        net_drive_row[58] = 500.0;
+        net_drive_row[59] = 500.0;
+        assert_eq!(
+            sample_braking_state(&net_drive_row, 80.0, -0.20, 0),
+            (false, false)
         );
     }
 }

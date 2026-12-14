@@ -805,11 +805,12 @@ fn check_markov_zero_excitation_dwell(
     id: &str,
     speed_kph: f64,
     target_lat_g: f64,
+    slope_deg: f64,
 ) -> L2CheckResult {
     let mut input_none = PhysicsInputV1::default();
     input_none.boundary.speed_kph = speed_kph;
     input_none.boundary.target_lat_g = target_lat_g;
-    input_none.boundary.slope_deg = 0.0;
+    input_none.boundary.slope_deg = slope_deg;
     input_none.boundary.bank_deg = 0.0;
     input_none.boundary.speed_hold = true;
 
@@ -822,7 +823,7 @@ fn check_markov_zero_excitation_dwell(
             f64::INFINITY,
             "1000-step 500 Hz zero-excitation max drift < 1e-12 and None === 0.0 bit-identical",
             1e-12,
-            format!("trim infeasible at speed={speed_kph}kph lat_g={target_lat_g}G"),
+            format!("trim infeasible at speed={speed_kph}kph lat_g={target_lat_g}G slope={slope_deg}deg"),
         );
     }
 
@@ -858,6 +859,8 @@ fn check_markov_zero_excitation_dwell(
     let yaw_rate0 = eval_none.omega_road.y;
     let omega_body0 = sim_none.state.omega_body;
     let wheel_omega0 = sim_none.state.wheel_omega;
+    let kappa0 = sim_none.tire_state.kappa;
+    let sigma_y0 = sim_none.tire_state.sigma_y;
 
     let mut finite = sim_none.flags.finite && sim_zero.flags.finite;
     let mut bit_identical = sim_states_bit_identical(&sim_none, &sim_zero);
@@ -869,6 +872,7 @@ fn check_markov_zero_excitation_dwell(
     let mut dspeed_max = 0.0_f64;
     let mut dyaw_rate_max = 0.0_f64;
     let mut dwheel_max = 0.0_f64;
+    let mut dtire_max = 0.0_f64;
     let mut max_drift = 0.0_f64;
 
     for _ in 0..1000 {
@@ -905,6 +909,13 @@ fn check_markov_zero_excitation_dwell(
         for (&w, &w0) in sim_none.state.wheel_omega.iter().zip(wheel_omega0.iter()) {
             dw = max_err(dw, (w - w0).abs());
         }
+        let mut dtire = 0.0_f64;
+        for (&k, &k0) in sim_none.tire_state.kappa.iter().zip(kappa0.iter()) {
+            dtire = max_err(dtire, (k - k0).abs());
+        }
+        for (&sy, &sy0) in sim_none.tire_state.sigma_y.iter().zip(sigma_y0.iter()) {
+            dtire = max_err(dtire, (sy - sy0).abs());
+        }
 
         dy_max = max_err(dy_max, dy);
         dpitch_max = max_err(dpitch_max, dpitch);
@@ -914,6 +925,7 @@ fn check_markov_zero_excitation_dwell(
         dspeed_max = max_err(dspeed_max, dspeed);
         dyaw_rate_max = max_err(dyaw_rate_max, dyaw_rate);
         dwheel_max = max_err(dwheel_max, dw);
+        dtire_max = max_err(dtire_max, dtire);
 
         max_drift = max_err(max_drift, dy);
         max_drift = max_err(max_drift, dpitch);
@@ -924,9 +936,17 @@ fn check_markov_zero_excitation_dwell(
         max_drift = max_err(max_drift, dspeed);
         max_drift = max_err(max_drift, dyaw_rate);
         max_drift = max_err(max_drift, dw);
+        max_drift = max_err(max_drift, dtire);
     }
 
-    let passed = finite && bit_identical && max_drift < 1e-12;
+    let pedal_ok = if slope_deg > 0.0 {
+        trim.u0.throttle > 0.0 && trim.u0.brake == 0.0
+    } else if slope_deg < 0.0 {
+        trim.u0.brake > 0.0 && trim.u0.throttle == 0.0
+    } else {
+        true
+    };
+    let passed = finite && bit_identical && pedal_ok && max_drift < 1e-12;
     make_check(
         id,
         "asymptotic",
@@ -935,16 +955,23 @@ fn check_markov_zero_excitation_dwell(
         "1000-step 500 Hz zero-excitation max drift < 1e-12 and None === 0.0 bit-identical",
         1e-12,
         format!(
-            "speed={speed_kph}kph lat_g={target_lat_g}G max_drift={max_drift:.3e} bit_identical={bit_identical} dy={dy_max:.3e} dpitch={dpitch_max:.3e} droll={droll_max:.3e} dvx={dvx_max:.3e} dvz={dvz_max:.3e} dspeed={dspeed_max:.3e} dyaw={dyaw_rate_max:.3e} dwheel={dwheel_max:.3e}"
+            "speed={speed_kph}kph lat_g={target_lat_g}G slope={slope_deg}deg u0=({:.4},{:.4}) max_drift={max_drift:.3e} bit_identical={bit_identical} dy={dy_max:.3e} dpitch={dpitch_max:.3e} droll={droll_max:.3e} dvx={dvx_max:.3e} dvz={dvz_max:.3e} dspeed={dspeed_max:.3e} dyaw={dyaw_rate_max:.3e} dwheel={dwheel_max:.3e} dtire={dtire_max:.3e}",
+            trim.u0.throttle, trim.u0.brake
         ),
     )
 }
 
-fn check_driver_f1_zero_error_dwell(
+fn check_driver_zero_error_dwell(
     id: &str,
     speed_kph: f64,
     target_lat_g: f64,
+    mode: DriverRegulatorMode,
 ) -> L2CheckResult {
+    let mode_label = match mode {
+        DriverRegulatorMode::OpenLoopHold => "OpenLoopHold",
+        DriverRegulatorMode::F1Benchmark => "F1Benchmark",
+        DriverRegulatorMode::Custom(_) => "Custom",
+    };
     let mut input = PhysicsInputV1::default();
     input.boundary.speed_kph = speed_kph;
     input.boundary.target_lat_g = target_lat_g;
@@ -959,7 +986,7 @@ fn check_driver_f1_zero_error_dwell(
             "asymptotic",
             false,
             f64::INFINITY,
-            "F1Benchmark 1000-step 500 Hz zero-error max drift < 1e-12 and correction < 1e-12",
+            format!("{mode_label} 1000-step 500 Hz zero-error max drift < 1e-12 and correction < 1e-12"),
             1e-12,
             format!("trim infeasible at speed={speed_kph}kph lat_g={target_lat_g}G"),
         );
@@ -967,15 +994,20 @@ fn check_driver_f1_zero_error_dwell(
 
     let mut sim = Sim::new(input);
     sim.apply_trim(&trim);
-    let mut reg = DriverRegulator::from_sim(&sim, DriverRegulatorMode::F1Benchmark);
+    let mut reg = DriverRegulator::from_sim(&sim, mode);
     let mut eval = Evaluation::default();
     sim.capture_committed_into(&mut eval);
 
     let y0 = sim.reference_point().y;
+    let pos_y0 = sim.state.position.y;
     let euler0 = euler_from_quat(sim.state.quaternion);
     let v_head0 = rotate_inverse(quat_from_euler(euler0.x, 0.0, 0.0), sim.state.velocity);
     let speed0 = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z);
     let yaw_rate0 = eval.omega_road.y;
+    let omega_body0 = sim.state.omega_body;
+    let wheel_omega0 = sim.state.wheel_omega;
+    let kappa0 = sim.tire_state.kappa;
+    let sigma_y0 = sim.tire_state.sigma_y;
 
     let mut finite = sim.flags.finite;
     let mut max_drift = 0.0_f64;
@@ -990,12 +1022,26 @@ fn check_driver_f1_zero_error_dwell(
         let speed = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z);
 
         max_drift = max_err(max_drift, (sim.reference_point().y - y0).abs());
+        max_drift = max_err(max_drift, (sim.state.position.y - pos_y0).abs());
         max_drift = max_err(max_drift, (euler.y - euler0.y).abs());
         max_drift = max_err(max_drift, (euler.z - euler0.z).abs());
         max_drift = max_err(max_drift, (v_head.x - v_head0.x).abs());
+        max_drift = max_err(max_drift, (v_head.y - v_head0.y).abs());
         max_drift = max_err(max_drift, (v_head.z - v_head0.z).abs());
         max_drift = max_err(max_drift, (speed - speed0).abs());
         max_drift = max_err(max_drift, (eval.omega_road.y - yaw_rate0).abs());
+        max_drift = max_err(max_drift, (sim.state.omega_body.x - omega_body0.x).abs());
+        max_drift = max_err(max_drift, (sim.state.omega_body.y - omega_body0.y).abs());
+        max_drift = max_err(max_drift, (sim.state.omega_body.z - omega_body0.z).abs());
+        for (&w, &w0) in sim.state.wheel_omega.iter().zip(wheel_omega0.iter()) {
+            max_drift = max_err(max_drift, (w - w0).abs());
+        }
+        for (&k, &k0) in sim.tire_state.kappa.iter().zip(kappa0.iter()) {
+            max_drift = max_err(max_drift, (k - k0).abs());
+        }
+        for (&sy, &sy0) in sim.tire_state.sigma_y.iter().zip(sigma_y0.iter()) {
+            max_drift = max_err(max_drift, (sy - sy0).abs());
+        }
         max_corr = max_err(max_corr, out.steer_correction_deg.abs());
         max_corr = max_err(max_corr, out.pedal_correction.abs());
         max_lat_drift = max_err(max_lat_drift, out.passive_lateral_drift_m.abs());
@@ -1008,10 +1054,10 @@ fn check_driver_f1_zero_error_dwell(
         "asymptotic",
         passed,
         metric,
-        "F1Benchmark 1000-step 500 Hz zero-error max drift < 1e-12 and correction < 1e-12",
+        format!("{mode_label} 1000-step 500 Hz zero-error max drift < 1e-12 and correction < 1e-12"),
         1e-12,
         format!(
-            "speed={speed_kph}kph lat_g={target_lat_g}G state_drift={max_drift:.3e} corr={max_corr:.3e} lat_drift={max_lat_drift:.3e}"
+            "mode={mode_label} speed={speed_kph}kph lat_g={target_lat_g}G state_drift={max_drift:.3e} corr={max_corr:.3e} lat_drift={max_lat_drift:.3e}"
         ),
     )
 }
@@ -2422,7 +2468,14 @@ fn check_friction_spragging_rejection_pair() -> [L2CheckResult; 2] {
 }
 
 pub fn verify() -> L2ConsistencyReport {
-    let mut asymptotic = Vec::with_capacity(9);
+    let custom_driver_params = DriverRegulatorParams {
+        preview_time_s: 0.40,
+        yaw_damping_ratio: 1.15,
+        actuator_lag_s: 0.050,
+        max_steer_rate_deg_s: 540.0,
+        speed_time_constant_s: 0.90,
+    };
+    let mut asymptotic = Vec::with_capacity(15);
     asymptotic.push(check_static_equilibrium(
         "static_level_equilibrium",
         0.0,
@@ -2442,21 +2495,49 @@ pub fn verify() -> L2ConsistencyReport {
         "markov_zero_excitation_dwell_straight_200kph",
         200.0,
         0.0,
+        0.0,
+    ));
+    asymptotic.push(check_markov_zero_excitation_dwell(
+        "markov_zero_excitation_dwell_uphill_straight_160kph_6deg",
+        160.0,
+        0.0,
+        6.0,
+    ));
+    asymptotic.push(check_markov_zero_excitation_dwell(
+        "markov_zero_excitation_dwell_downhill_straight_100kph_neg8deg",
+        100.0,
+        0.0,
+        -8.0,
     ));
     asymptotic.push(check_markov_zero_excitation_dwell(
         "markov_zero_excitation_dwell_corner_200kph_1_8g",
         200.0,
         1.8,
+        0.0,
     ));
-    asymptotic.push(check_driver_f1_zero_error_dwell(
+    asymptotic.push(check_driver_zero_error_dwell(
         "driver_f1_zero_error_dwell_straight_200kph",
         200.0,
         0.0,
+        DriverRegulatorMode::F1Benchmark,
     ));
-    asymptotic.push(check_driver_f1_zero_error_dwell(
+    asymptotic.push(check_driver_zero_error_dwell(
         "driver_f1_zero_error_dwell_corner_200kph_1_8g",
         200.0,
         1.8,
+        DriverRegulatorMode::F1Benchmark,
+    ));
+    asymptotic.push(check_driver_zero_error_dwell(
+        "driver_custom_zero_error_dwell_straight_200kph",
+        200.0,
+        0.0,
+        DriverRegulatorMode::Custom(custom_driver_params),
+    ));
+    asymptotic.push(check_driver_zero_error_dwell(
+        "driver_custom_zero_error_dwell_corner_200kph_1_8g",
+        200.0,
+        1.8,
+        DriverRegulatorMode::Custom(custom_driver_params),
     ));
 
     let mut causal = Vec::with_capacity(27);

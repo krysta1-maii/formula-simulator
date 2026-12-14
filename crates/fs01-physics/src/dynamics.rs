@@ -5,13 +5,13 @@ use alloc::sync::Arc;
 use crate::{
     aero::{self, AeroDisturbance, AeroResult},
     config::{
-        MotionClassification, PhysicsInputV1, TireCompound, DEFAULT_SURFACE_GRIP, DEG,
-        EFFECTIVE_ZERO_SPEED_KPH, GRAVITY, RAD,
+        DriverModeV1, MotionClassification, PhysicsInputV1, TireCompound, DEFAULT_SURFACE_GRIP,
+        DEG, EFFECTIVE_ZERO_SPEED_KPH, GRAVITY, RAD,
     },
     curve::{
-        ExcitationDomain, ExcitationFunctionsV1, CL_SCALE_MAX, CL_SCALE_MIN, COP_DELTA_PCT_MAX,
-        COP_DELTA_PCT_MIN, GRIP_SCALE_MAX, GRIP_SCALE_MIN, ROAD_MM_MAX, ROAD_MM_MIN,
-        STEER_DEG_MAX, STEER_DEG_MIN,
+        CurveSegmentKind, ExcitationDomain, ExcitationFunctionsV1, PiecewiseCurveV1, CL_SCALE_MAX,
+        CL_SCALE_MIN, COP_DELTA_PCT_MAX, COP_DELTA_PCT_MIN, GRIP_SCALE_MAX, GRIP_SCALE_MIN,
+        ROAD_MM_MAX, ROAD_MM_MIN, STEER_DEG_MAX, STEER_DEG_MIN,
     },
     driveline::{self, BrakeDiscThermal, TorqueParams, TorqueResult, WheelStepInput},
     premapper::{build_program_distance_map, effective_initial_speed_kph, DistanceTimeMap},
@@ -333,16 +333,96 @@ impl Default for ProgramSample {
     }
 }
 
+fn curve_has_perturbation(
+    curve: &PiecewiseCurveV1,
+    neutral: Scalar,
+    min_y: Scalar,
+    max_y: Scalar,
+) -> bool {
+    if curve.keyframes.is_empty() {
+        return false;
+    }
+    if curve
+        .keyframes
+        .iter()
+        .any(|kf| !kf.y.is_finite() || scalar::clamp(kf.y, min_y, max_y) != neutral)
+    {
+        return true;
+    }
+    curve.segments.iter().any(|seg| {
+        matches!(
+            seg.kind,
+            CurveSegmentKind::Bump | CurveSegmentKind::Sawtooth | CurveSegmentKind::Chirp
+        ) && seg.amplitude.filter(|v| v.is_finite()).unwrap_or(0.0) != 0.0
+    })
+}
+
+fn excitation_has_perturbation(program: &ExcitationFunctionsV1) -> bool {
+    if let Some(road) = &program.road {
+        if road
+            .corners
+            .iter()
+            .flatten()
+            .any(|c| curve_has_perturbation(c, 0.0, ROAD_MM_MIN, ROAD_MM_MAX))
+        {
+            return true;
+        }
+    }
+    if let Some(grip) = &program.grip {
+        if grip
+            .corners
+            .iter()
+            .flatten()
+            .any(|c| curve_has_perturbation(c, 1.0, GRIP_SCALE_MIN, GRIP_SCALE_MAX))
+        {
+            return true;
+        }
+    }
+    if let Some(aero) = &program.aero {
+        if aero
+            .cl_scale
+            .as_ref()
+            .is_some_and(|c| curve_has_perturbation(c, 1.0, CL_SCALE_MIN, CL_SCALE_MAX))
+            || aero
+                .cop_delta_pct
+                .as_ref()
+                .is_some_and(|c| curve_has_perturbation(c, 0.0, COP_DELTA_PCT_MIN, COP_DELTA_PCT_MAX))
+        {
+            return true;
+        }
+    }
+    if let Some(driver) = &program.driver {
+        if driver
+            .steer_deg
+            .as_ref()
+            .is_some_and(|c| curve_has_perturbation(c, 0.0, STEER_DEG_MIN, STEER_DEG_MAX))
+            || driver
+                .throttle
+                .as_ref()
+                .is_some_and(|c| curve_has_perturbation(c, 0.0, 0.0, 1.0))
+            || driver
+                .brake
+                .as_ref()
+                .is_some_and(|c| curve_has_perturbation(c, 0.0, 0.0, 1.0))
+        {
+            return true;
+        }
+    }
+    false
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub struct ProgramRuntime {
     pub program: Arc<ExcitationFunctionsV1>,
     pub active_duration_s: Scalar,
     pub distance_map: Option<Arc<DistanceTimeMap>>,
+    pub has_perturbation: bool,
 }
 
 impl ProgramRuntime {
     #[must_use]
     pub fn new(program: Arc<ExcitationFunctionsV1>, input: &PhysicsInputV1) -> Self {
+        let has_perturbation = excitation_has_perturbation(&program);
         match program.domain {
             ExcitationDomain::DistanceX => {
                 let map = Arc::new(build_program_distance_map(input, &program));
@@ -351,6 +431,7 @@ impl ProgramRuntime {
                     program,
                     active_duration_s,
                     distance_map: Some(map),
+                    has_perturbation,
                 }
             }
             ExcitationDomain::TimeT => {
@@ -363,6 +444,7 @@ impl ProgramRuntime {
                     program,
                     active_duration_s,
                     distance_map: None,
+                    has_perturbation,
                 }
             }
         }
@@ -950,8 +1032,13 @@ impl Sim {
             sim.apply_cruise_initial_condition();
         }
         if let Some(prog) = active_program {
-            sim.full_speed_rig = true;
+            if prog.has_perturbation {
+                sim.full_speed_rig = true;
+            }
             sim.program = Some(prog);
+            if assembly_ok && sim.reference.input.driver.mode == DriverModeV1::OpenLoopHold {
+                sim.run_maneuver_prepass(0.0);
+            }
         }
         sim.sync_previous_visual();
         sim
@@ -1423,8 +1510,11 @@ impl Sim {
 
     pub fn set_excitation(&mut self, excitation: Option<Arc<ExcitationFunctionsV1>>) {
         if let Some(exc) = excitation.filter(|e| e.has_active_channels()) {
-            self.full_speed_rig = true;
-            self.program = Some(ProgramRuntime::new(exc, &self.reference.input));
+            let prog = ProgramRuntime::new(exc, &self.reference.input);
+            if prog.has_perturbation {
+                self.full_speed_rig = true;
+            }
+            self.program = Some(prog);
         } else {
             self.program = None;
         }
@@ -2984,12 +3074,11 @@ fn evaluate_sim_into(
         );
         let base_throttle = canonical_zero(u0.throttle);
         let base_brake = canonical_zero(u0.brake);
-        let manual_throttle = canonical_zero(driver_input.throttle);
-        let manual_brake = canonical_zero(driver_input.brake);
-        (
-            scalar::clamp(base_throttle + delta_throttle + manual_throttle, 0.0, 1.0),
-            scalar::clamp(base_brake + delta_brake + manual_brake, 0.0, 1.0),
-        )
+        let exc_throttle = canonical_zero(delta_throttle + canonical_zero(driver_input.throttle));
+        let exc_brake = canonical_zero(delta_brake + canonical_zero(driver_input.brake));
+        let (open_throttle, open_brake, _) =
+            driveline::compose_exogenous_pedals(base_throttle, base_brake, exc_throttle, exc_brake);
+        (open_throttle, open_brake)
     };
     let wheel_radius = if reference.dims.r > 0.05 {
         reference.dims.r
@@ -3012,8 +3101,9 @@ fn evaluate_sim_into(
         .fold(0.0, |max, value| scalar::js_max(max, value.abs()))
         * wheel_radius;
     let classification = boundary.normalized().classification();
+    let prog_perturbed = program.as_ref().is_some_and(|rt| rt.has_perturbation);
     let use_tire = force_tire_branch
-        || program.is_some()
+        || prog_perturbed
         || classification != MotionClassification::Static
         || ov_maneuver
         || driver_throttle > 1e-6
@@ -3978,7 +4068,8 @@ impl Sim {
             next_q = quat_from_euler(evaluation.euler.x, next_pitch, next_roll);
         }
         self.state.quaternion = next_q;
-        let full_speed_bounds = self.program.is_some()
+        let prog_perturbed = self.program.as_ref().is_some_and(|rt| rt.has_perturbation);
+        let full_speed_bounds = prog_perturbed
             || self.full_speed_rig
             || self.reference.input.boundary.normalized().classification()
                 != MotionClassification::Static;
@@ -4200,7 +4291,11 @@ impl Sim {
                 .as_ref()
                 .and_then(|d| d.steer_deg.as_ref())
                 .is_some_and(|c| c.tail_hold_value().is_none());
-            if steer_releases && runtime.is_active(prev_time) && !runtime.is_active(self.time) {
+            if steer_releases
+                && self.step_override.and_then(|ov| ov.actuator).is_none()
+                && runtime.is_active(prev_time)
+                && !runtime.is_active(self.time)
+            {
                 let manual_delta = canonical_zero(self.manual_steer_deg);
                 self.apply_steer_delta(manual_delta);
             }
@@ -4653,5 +4748,148 @@ mod dynamics_tests {
             ActuatorCommand::default(),
             &mut deriv,
         );
+    }
+
+    #[test]
+    fn static_near_slip_slope_none_equals_zero_excitation_bitwise() {
+        use crate::curve::{
+            AeroDisturbanceChannelV1, DecoupledGripChannelV1, DriverInputChannelV1,
+            ExcitationDomain, ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1,
+            WheelDispatchMode,
+        };
+
+        let make_zero_exc = |span: Scalar| -> ExcitationFunctionsV1 {
+            let zero = PiecewiseCurveV1::linear(0.0, 0.0, span, 0.0);
+            let one = PiecewiseCurveV1::linear(0.0, 1.0, span, 1.0);
+            ExcitationFunctionsV1 {
+                domain: ExcitationDomain::TimeT,
+                span,
+                road: Some(RoadHeightChannelV1 {
+                    dispatch_mode: Some(WheelDispatchMode::All),
+                    corners: [
+                        Some(zero.clone()),
+                        Some(zero.clone()),
+                        Some(zero.clone()),
+                        Some(zero.clone()),
+                    ],
+                }),
+                grip: Some(DecoupledGripChannelV1 {
+                    dispatch_mode: Some(WheelDispatchMode::All),
+                    corners: [
+                        Some(one.clone()),
+                        Some(one.clone()),
+                        Some(one.clone()),
+                        Some(one.clone()),
+                    ],
+                }),
+                aero: Some(AeroDisturbanceChannelV1 {
+                    cl_scale: Some(one),
+                    cop_delta_pct: Some(zero.clone()),
+                }),
+                driver: Some(DriverInputChannelV1 {
+                    steer_deg: Some(zero.clone()),
+                    throttle: Some(zero.clone()),
+                    brake: Some(zero),
+                }),
+            }
+        };
+
+        let mut near_slip_none = PhysicsInputV1::default();
+        near_slip_none.setup.tire_compound = TireCompound::Inter;
+        near_slip_none.boundary.speed_kph = 0.0;
+        near_slip_none.boundary.slope_deg = 19.5;
+        near_slip_none.boundary.surface_grip = 0.40;
+        let mut near_slip_zero = near_slip_none.clone();
+        near_slip_zero.excitation = Some(make_zero_exc(2.0));
+
+        let mut sim_none = Sim::new(near_slip_none);
+        let mut sim_zero = Sim::new(near_slip_zero);
+        assert!(sim_zero.program.is_some());
+        assert!(!sim_zero.full_speed_rig);
+        let mut eval_none = Evaluation::default();
+        let mut eval_zero = Evaluation::default();
+        for _ in 0..200 {
+            sim_none.step_into(SIM_DT, &mut eval_none);
+            sim_zero.step_into(SIM_DT, &mut eval_zero);
+            assert_eq!(sim_none.contact.mode, ContactMode::Hold);
+            assert_eq!(sim_zero.contact.mode, ContactMode::Hold);
+            assert_eq!(eval_none.capacity.to_bits(), eval_zero.capacity.to_bits());
+            assert_eq!(
+                sim_none.state.position.x.to_bits(),
+                sim_zero.state.position.x.to_bits()
+            );
+            assert_eq!(
+                sim_none.state.velocity.x.to_bits(),
+                sim_zero.state.velocity.x.to_bits()
+            );
+        }
+
+        let mut slip_none = PhysicsInputV1::default();
+        slip_none.setup.tire_compound = TireCompound::Inter;
+        slip_none.boundary.speed_kph = 0.0;
+        slip_none.boundary.slope_deg = 32.0;
+        slip_none.boundary.surface_grip = 0.40;
+        let mut slip_zero = slip_none.clone();
+        slip_zero.excitation = Some(make_zero_exc(3.5));
+
+        let mut sim_s_none = Sim::new(slip_none);
+        let mut sim_s_zero = Sim::new(slip_zero);
+        for _ in 0..1500 {
+            sim_s_none.step_into(SIM_DT, &mut eval_none);
+            sim_s_zero.step_into(SIM_DT, &mut eval_zero);
+        }
+        assert!(sim_s_none.flags.boundary);
+        assert!(sim_s_zero.flags.boundary);
+        assert_eq!(
+            sim_s_none.state.position.x.to_bits(),
+            sim_s_zero.state.position.x.to_bits()
+        );
+        assert_eq!(
+            sim_s_none.state.velocity.x.to_bits(),
+            sim_s_zero.state.velocity.x.to_bits()
+        );
+        assert!(sim_s_zero.state.position.x.abs() <= SIM_BOUND_X + 1e-9);
+    }
+
+    #[test]
+    fn open_loop_sample0_prepass_aligns_nonzero_initial_steer_and_preserves_closed_loop() {
+        use crate::curve::{
+            DriverInputChannelV1, ExcitationDomain, ExcitationFunctionsV1, PiecewiseCurveV1,
+        };
+
+        let mut input = cruise_input();
+        input.excitation = Some(ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 1.0,
+            road: None,
+            grip: None,
+            aero: None,
+            driver: Some(DriverInputChannelV1 {
+                steer_deg: Some(PiecewiseCurveV1::linear(0.0, 5.0, 1.0, 5.0)),
+                throttle: None,
+                brake: None,
+            }),
+        });
+
+        let mut sim_ol = Sim::new(input.clone());
+        assert!((sim_ol.steer_applied - (sim_ol.base_steer_deg + 5.0)).abs() < 1e-6);
+        assert!(sim_ol.rack_shift.abs() > 0.005);
+        assert_eq!(sim_ol.rack_vel, 0.0);
+        let rack_t0 = sim_ol.rack_shift;
+        let mut eval = Evaluation::default();
+        sim_ol.step_into(SIM_DT, &mut eval);
+        assert_eq!(sim_ol.rack_vel, 0.0);
+        assert_eq!(sim_ol.rack_shift.to_bits(), rack_t0.to_bits());
+
+        let susp = sim_ol.reference.suspension;
+        let sim_ol_ws = Sim::new_with_suspension(input.clone(), susp);
+        assert_eq!(sim_ol_ws.rack_shift.to_bits(), rack_t0.to_bits());
+        assert_eq!(sim_ol_ws.rack_vel, 0.0);
+
+        let mut cl_input = input;
+        cl_input.driver.mode = DriverModeV1::F1Benchmark;
+        let sim_cl = Sim::new(cl_input);
+        assert_eq!(sim_cl.rack_shift.to_bits(), sim_cl.u0.rack_shift_m.to_bits());
+        assert_eq!(sim_cl.steer_applied.to_bits(), sim_cl.base_steer_deg.to_bits());
     }
 }

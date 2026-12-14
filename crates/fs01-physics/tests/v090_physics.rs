@@ -1,16 +1,19 @@
 use std::sync::Arc;
 
 use fs01_physics::{
-    config::{BoundaryConditionV1, PhysicsInputV1, DEFAULT_SURFACE_GRIP},
+    config::{
+        BoundaryConditionV1, DriverSpecV1, PhysicsInputV1, SetupV1, VehicleSpecV1,
+        DEFAULT_SURFACE_GRIP,
+    },
     curve::{
         AeroDisturbanceChannelV1, CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1,
         DecoupledGripChannelV1, DriverInputChannelV1, ExcitationDomain, ExcitationFunctionsV1,
         PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
     },
     dynamics::{Evaluation, Sim, SIM_DT},
-    episode::EpisodeTerminationKind,
-    preset_compare::{
-        run_preset_comparison, PresetCompareEntry, PresetCompareRequest,
+    episode::{
+        solve_episode_bundle, EpisodeJob, EpisodeSolveRequest, EpisodeTerminationKind,
+        EpisodeTrackSpec,
     },
     telemetry::{
         compute_maneuver_summary, write_telemetry_sample_into, DepartureKind,
@@ -20,15 +23,18 @@ use fs01_physics::{
 
 #[cfg(feature = "wire")]
 use fs01_physics::{
-    json_lite,
-    preset_compare::{
-        encode_preset_comparison_binary, parse_preset_comparison_request_lite,
-        PRESET_COMPARE_MAGIC, PRESET_COMPARE_VERSION,
+    episode::{
+        encode_episode_bundle_binary, parse_episode_solve_request_lite,
+        EPISODE_BUNDLE_HEADER_BYTES, EPISODE_BUNDLE_MAGIC, EPISODE_BUNDLE_VERSION,
     },
+    frame_pack::FRAME_PAIR_SCALAR_COUNT,
+    json_lite::{self, JVal},
 };
 
 #[cfg(feature = "rayon")]
-use fs01_physics::preset_compare::run_preset_comparison_parallel;
+use fs01_physics::episode::{
+    solve_episode_bundle_parallel, solve_episode_bundle_parallel_cancellable_with_hook,
+};
 
 fn make_bump_curve(x0: f64, x1: f64, amp_mm: f64) -> PiecewiseCurveV1 {
     PiecewiseCurveV1 {
@@ -313,16 +319,16 @@ fn departure_diagnosis_detects_lockup_and_rear_oversteer_spin() {
 }
 
 #[test]
-fn binary_batch_preset_comparison_runs_endogenously_and_matches_parallel() {
-    let mut soft = PhysicsInputV1::default();
-    soft.setup.torsion_rate_f = 1050.0;
-    soft.setup.torsion_rate_r = 1250.0;
+fn episode_job_batch_comparison_runs_endogenously_and_matches_parallel() {
+    let mut soft = SetupV1::f1_2026_default();
+    soft.torsion_rate_f = 1050.0;
+    soft.torsion_rate_r = 1250.0;
 
-    let base = PhysicsInputV1::default();
+    let base = SetupV1::f1_2026_default();
 
-    let mut stiff = PhysicsInputV1::default();
-    stiff.setup.torsion_rate_f = 2500.0;
-    stiff.setup.torsion_rate_r = 2800.0;
+    let mut stiff = SetupV1::f1_2026_default();
+    stiff.torsion_rate_f = 2500.0;
+    stiff.torsion_rate_r = 2800.0;
 
     let boundary = BoundaryConditionV1 {
         speed_kph: 144.0,
@@ -342,100 +348,305 @@ fn binary_batch_preset_comparison_runs_endogenously_and_matches_parallel() {
         driver: None,
     };
 
-    let req = PresetCompareRequest {
-        presets: vec![
-            PresetCompareEntry {
+    let req = EpisodeSolveRequest {
+        episode_epoch: 1,
+        tracks: vec![
+            EpisodeTrackSpec {
                 id: String::from("soft"),
                 label: String::from("Soft Springs"),
-                input: soft,
+                vehicle: VehicleSpecV1::f1_2026_default(),
+                setup: soft,
             },
-            PresetCompareEntry {
+            EpisodeTrackSpec {
                 id: String::from("base"),
                 label: String::from("Baseline"),
-                input: base,
+                vehicle: VehicleSpecV1::f1_2026_default(),
+                setup: base,
             },
-            PresetCompareEntry {
+            EpisodeTrackSpec {
                 id: String::from("stiff"),
                 label: String::from("Stiff Springs"),
-                input: stiff,
+                vehicle: VehicleSpecV1::f1_2026_default(),
+                setup: stiff,
             },
         ],
-        boundary: Some(boundary),
+        boundary,
         excitation: Some(exc),
-        duration_s: None,
+        driver: DriverSpecV1::f1_2026_default(),
         step_hz: 500,
         seed: 1,
+        chunk_samples: 64,
     };
 
-    let seq = run_preset_comparison(&req).expect("sequential batch");
-    assert_eq!(seq.stride, TELEMETRY_SAMPLE_SCALAR_COUNT);
-    assert_eq!(seq.items.len(), 3);
-    for item in &seq.items {
-        assert_eq!(item.termination_kind, EpisodeTerminationKind::Settled);
-        assert!(item.settling_time_s.is_some());
-        assert!(item.sample_count > 50);
+    let mut job = EpisodeJob::new(req.clone()).expect("episode job");
+    while !job.is_done() {
+        let _ = job.step_chunk_with(64, |_, _| {});
+    }
+    let seq = job.finish();
+    assert_eq!(seq.tracks.len(), 3);
+    assert_eq!(seq.tracks[0].sample_count, seq.tracks[1].sample_count);
+    assert_eq!(seq.tracks[1].sample_count, seq.tracks[2].sample_count);
+    assert_eq!(
+        seq.tracks[0].total_duration_s.to_bits(),
+        seq.tracks[2].total_duration_s.to_bits()
+    );
+    for track in &seq.tracks {
+        assert_eq!(track.termination_kind, EpisodeTerminationKind::Settled);
+        assert!(track.settling_time_s.is_some());
+        assert!(track.sample_count > 50);
+        assert_eq!(
+            track.telemetry_f64.len(),
+            track.sample_count * TELEMETRY_SAMPLE_SCALAR_COUNT
+        );
     }
 
-    let soft_cplv = seq.items[0].summary.as_ref().unwrap().cplv_n;
-    let stiff_cplv = seq.items[2].summary.as_ref().unwrap().cplv_n;
+    let soft_cplv = seq.tracks[0].summary.as_ref().unwrap().cplv_n;
+    let stiff_cplv = seq.tracks[2].summary.as_ref().unwrap().cplv_n;
     assert!((soft_cplv - stiff_cplv).abs() > 1.0);
 
     #[cfg(feature = "rayon")]
     {
-        let par = run_preset_comparison_parallel(&req).expect("parallel rayon batch");
-        assert_eq!(par.items.len(), 3);
-        for (a, b) in seq.items.iter().zip(&par.items) {
+        let par = solve_episode_bundle_parallel(&req).expect("parallel rayon batch");
+        assert_eq!(par.tracks.len(), 3);
+        for (a, b) in seq.tracks.iter().zip(&par.tracks) {
             assert_eq!(a.id, b.id);
             assert_eq!(a.sample_count, b.sample_count);
-            for (wa, wb) in a.words.iter().zip(&b.words) {
-                assert_eq!(wa.to_bits(), wb.to_bits());
+            assert_eq!(a.frames_f64.len(), b.frames_f64.len());
+            for (fa, fb) in a.frames_f64.iter().zip(&b.frames_f64) {
+                assert_eq!(fa.to_bits(), fb.to_bits());
+            }
+            for (ta, tb) in a.telemetry_f64.iter().zip(&b.telemetry_f64) {
+                assert_eq!(ta.to_bits(), tb.to_bits());
             }
         }
     }
 
     #[cfg(feature = "wire")]
     {
-        let bin = encode_preset_comparison_binary(&seq);
-        assert_eq!(&bin[0..4], &PRESET_COMPARE_MAGIC);
+        let bin = encode_episode_bundle_binary(&seq);
+        assert_eq!(&bin[0..4], &EPISODE_BUNDLE_MAGIC);
         let version = u32::from_le_bytes(bin[4..8].try_into().unwrap());
-        let preset_count = u32::from_le_bytes(bin[8..12].try_into().unwrap());
-        let stride = u32::from_le_bytes(bin[12..16].try_into().unwrap());
-        let meta_len = u32::from_le_bytes(bin[24..28].try_into().unwrap()) as usize;
-        let total_words = u32::from_le_bytes(bin[28..32].try_into().unwrap()) as usize;
-        assert_eq!(version, PRESET_COMPARE_VERSION);
-        assert_eq!(preset_count, 3);
-        assert_eq!(stride, TELEMETRY_SAMPLE_SCALAR_COUNT as u32);
+        let track_count = u32::from_le_bytes(bin[8..12].try_into().unwrap());
+        let frame_stride = u32::from_le_bytes(bin[12..16].try_into().unwrap());
+        let tel_stride = u32::from_le_bytes(bin[16..20].try_into().unwrap());
+        let meta_len = u32::from_le_bytes(bin[32..36].try_into().unwrap()) as usize;
+        let payload_off = u32::from_le_bytes(bin[36..40].try_into().unwrap()) as usize;
+        let total_f_words = u32::from_le_bytes(bin[40..44].try_into().unwrap()) as usize;
+        let total_t_words = u32::from_le_bytes(bin[44..48].try_into().unwrap()) as usize;
+        assert_eq!(version, EPISODE_BUNDLE_VERSION);
+        assert_eq!(track_count, 3);
+        assert_eq!(frame_stride, FRAME_PAIR_SCALAR_COUNT as u32);
+        assert_eq!(tel_stride, TELEMETRY_SAMPLE_SCALAR_COUNT as u32);
 
-        let data_offset = (32 + meta_len + 7) & !7;
-        assert_eq!(data_offset % 8, 0);
-        assert_eq!(bin.len(), data_offset + total_words * 8);
+        let expected_off = (EPISODE_BUNDLE_HEADER_BYTES + meta_len + 7) & !7;
+        assert_eq!(payload_off, expected_off);
+        assert_eq!(payload_off % 8, 0);
+        assert_eq!(bin.len(), payload_off + (total_f_words + total_t_words) * 8);
 
-        let meta_str = std::str::from_utf8(&bin[32..32 + meta_len]).expect("utf8 meta");
+        let meta_str = std::str::from_utf8(
+            &bin[EPISODE_BUNDLE_HEADER_BYTES..EPISODE_BUNDLE_HEADER_BYTES + meta_len],
+        )
+        .expect("utf8 meta");
         let meta_jval = json_lite::parse(meta_str).expect("valid meta json");
-        let meta_arr = meta_jval.as_array().expect("meta array");
-        assert_eq!(meta_arr.len(), 3);
-        assert!(
-            meta_len < 4096,
-            "metadata JSON must stay compact, got {meta_len} B"
-        );
+        let tracks_arr = meta_jval
+            .get("tracks")
+            .and_then(JVal::as_array)
+            .expect("tracks array");
+        assert_eq!(tracks_arr.len(), 3);
 
         let req_json = r#"{
-          "presets": [
-            { "id": "p1", "label": "Soft", "input": { "setup": { "torsionRateF": 1100 } } },
-            { "id": "p2", "label": "Stiff", "input": { "setup": { "torsionRateF": 2200 } } }
+          "episodeEpoch": 2,
+          "tracks": [
+            { "id": "p1", "label": "Soft", "setup": { "torsionRateF": 1100 } },
+            { "id": "p2", "label": "Stiff", "setup": { "torsionRateF": 2200 } }
           ],
           "boundary": { "speedKph": 120, "speedHold": true },
           "excitation": null,
-          "durationS": 0.5,
-          "stepHz": 500
+          "stepHz": 500,
+          "seed": 0
         }"#;
         let parsed_val = json_lite::parse(req_json).expect("parse req json");
-        let parsed_req = parse_preset_comparison_request_lite(&parsed_val).expect("parse req");
-        let parsed_res = run_preset_comparison(&parsed_req).expect("run parsed req");
-        assert_eq!(parsed_res.items.len(), 2);
-        assert_eq!(parsed_res.items[0].id, "p1");
-        assert_eq!(parsed_res.items[1].id, "p2");
+        let parsed_req = parse_episode_solve_request_lite(&parsed_val).expect("parse req");
+        let parsed_res = solve_episode_bundle(&parsed_req).expect("run parsed req");
+        assert_eq!(parsed_res.tracks.len(), 2);
+        assert_eq!(parsed_res.tracks[0].id, "p1");
+        assert_eq!(parsed_res.tracks[1].id, "p2");
     }
+}
+
+#[test]
+fn episode_job_aligns_stiff_vs_soft_damper_duration_and_matches_parallel() {
+    let bump = make_bump_curve(0.1, 0.35, 25.0);
+    let exc = ExcitationFunctionsV1 {
+        domain: ExcitationDomain::TimeT,
+        span: 0.4,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [
+                Some(bump.clone()),
+                Some(bump.clone()),
+                Some(bump.clone()),
+                Some(bump),
+            ],
+        }),
+        grip: None,
+        aero: None,
+        driver: None,
+    };
+    let mut stiff = SetupV1::f1_2026_default();
+    stiff.damper_rate_f *= 1.8;
+    stiff.damper_rate_r *= 1.8;
+    let mut soft = SetupV1::f1_2026_default();
+    soft.damper_rate_f *= 0.25;
+    soft.damper_rate_r *= 0.25;
+
+    let req = EpisodeSolveRequest {
+        episode_epoch: 3,
+        tracks: vec![
+            EpisodeTrackSpec {
+                id: String::from("stiff"),
+                label: String::from("Stiff"),
+                vehicle: VehicleSpecV1::f1_2026_default(),
+                setup: stiff,
+            },
+            EpisodeTrackSpec {
+                id: String::from("soft"),
+                label: String::from("Soft"),
+                vehicle: VehicleSpecV1::f1_2026_default(),
+                setup: soft,
+            },
+        ],
+        boundary: BoundaryConditionV1::default(),
+        excitation: Some(exc),
+        driver: DriverSpecV1::f1_2026_default(),
+        step_hz: 500,
+        seed: 0,
+        chunk_samples: 64,
+    };
+    let seq = solve_episode_bundle(&req).expect("sequential episode bundle");
+    assert_eq!(seq.tracks.len(), 2);
+    assert_eq!(seq.tracks[0].sample_count, seq.tracks[1].sample_count);
+    assert_eq!(
+        seq.tracks[0].total_duration_s.to_bits(),
+        seq.tracks[1].total_duration_s.to_bits()
+    );
+    assert!(
+        seq.tracks[0].settling_time_s.unwrap() < seq.tracks[1].settling_time_s.unwrap()
+    );
+    #[cfg(feature = "rayon")]
+    {
+        let par = solve_episode_bundle_parallel(&req).expect("parallel episode bundle");
+        assert_eq!(seq.tracks[0].sample_count, par.tracks[0].sample_count);
+        assert_eq!(seq.tracks[1].sample_count, par.tracks[1].sample_count);
+        for (a, b) in seq.tracks.iter().zip(&par.tracks) {
+            for (ta, tb) in a.telemetry_f64.iter().zip(&b.telemetry_f64) {
+                assert_eq!(ta.to_bits(), tb.to_bits());
+            }
+        }
+    }
+}
+
+#[test]
+fn episode_job_rejects_unassembled_suspension_input() {
+    let mut broken = VehicleSpecV1::f1_2026_default();
+    broken.front_suspension.lower_front_len = 0.05;
+    let req = EpisodeSolveRequest {
+        episode_epoch: 4,
+        tracks: vec![EpisodeTrackSpec {
+            id: String::from("broken"),
+            label: String::from("Broken"),
+            vehicle: broken,
+            setup: SetupV1::f1_2026_default(),
+        }],
+        boundary: BoundaryConditionV1::default(),
+        excitation: None,
+        driver: DriverSpecV1::f1_2026_default(),
+        step_hz: 500,
+        seed: 0,
+        chunk_samples: 64,
+    };
+    let err = EpisodeJob::new(req).err().expect("unassembled input must fail");
+    assert_eq!(err.code, "E_INFEASIBLE");
+}
+
+#[cfg(feature = "wire")]
+#[test]
+fn episode_solve_parser_rejects_invalid_seed_step_hz_and_proto_keys() {
+    for bad in [
+        r#"{"episodeEpoch":1,"tracks":[{"id":"a"}],"seed":-1}"#,
+        r#"{"episodeEpoch":1,"tracks":[{"id":"a"}],"seed":1.5}"#,
+        r#"{"episodeEpoch":1,"tracks":[{"id":"a"}],"seed":"abc"}"#,
+        r#"{"episodeEpoch":1,"tracks":[{"id":"a"}],"stepHz":750}"#,
+        r#"{"episodeEpoch":1,"tracks":[{"id":"a"}],"__proto__":{}}"#,
+        r#"{"episodeEpoch":1,"tracks":[{"id":""}]}"#,
+    ] {
+        let val = json_lite::parse(bad).unwrap();
+        let Err(err) = parse_episode_solve_request_lite(&val) else {
+            panic!("expected rejection for {bad}");
+        };
+        assert_eq!(err.code, "E_BAD_CONFIG", "unexpected error code for {bad}");
+    }
+}
+
+#[cfg(feature = "rayon")]
+#[test]
+fn episode_bundle_parallel_cancellable_aborts_mid_solve() {
+    use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+
+    let bump = make_bump_curve(0.1, 2.0, 20.0);
+    let exc = ExcitationFunctionsV1 {
+        domain: ExcitationDomain::TimeT,
+        span: 4.0,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::All),
+            corners: [
+                Some(bump.clone()),
+                Some(bump.clone()),
+                Some(bump.clone()),
+                Some(bump),
+            ],
+        }),
+        grip: None,
+        aero: None,
+        driver: None,
+    };
+    let req = EpisodeSolveRequest {
+        episode_epoch: 5,
+        tracks: vec![
+            EpisodeTrackSpec {
+                id: String::from("p1"),
+                label: String::from("P1"),
+                vehicle: VehicleSpecV1::f1_2026_default(),
+                setup: SetupV1::f1_2026_default(),
+            },
+            EpisodeTrackSpec {
+                id: String::from("p2"),
+                label: String::from("P2"),
+                vehicle: VehicleSpecV1::f1_2026_default(),
+                setup: SetupV1::f1_2026_default(),
+            },
+        ],
+        boundary: BoundaryConditionV1::default(),
+        excitation: Some(exc),
+        driver: DriverSpecV1::f1_2026_default(),
+        step_hz: 500,
+        seed: 0,
+        chunk_samples: 8,
+    };
+    let cancel = AtomicBool::new(false);
+    let samples_seen = AtomicUsize::new(0);
+    let res = solve_episode_bundle_parallel_cancellable_with_hook(
+        &req,
+        &cancel,
+        |_track_idx, chunk_samples| {
+            if samples_seen.fetch_add(chunk_samples, Ordering::AcqRel) >= 16 {
+                cancel.store(true, Ordering::Release);
+            }
+        },
+    )
+    .unwrap();
+    assert!(res.is_none());
+    assert!(samples_seen.load(Ordering::Acquire) < 200);
 }
 
 #[test]

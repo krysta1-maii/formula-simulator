@@ -31,7 +31,6 @@ use super::{
     MAX_SAFE_INTEGER,
 };
 
-#[cfg(feature = "wire")]
 #[derive(Clone, Debug)]
 pub struct EpisodeReplayExportRequest {
     pub input: PhysicsInputV1,
@@ -41,7 +40,6 @@ pub struct EpisodeReplayExportRequest {
     pub created_at: String,
 }
 
-#[cfg(feature = "wire")]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn parse_episode_replay_export_request_lite(
     val: &JVal,
@@ -152,7 +150,6 @@ pub fn parse_episode_replay_export_request_lite(
     })
 }
 
-#[cfg(feature = "wire")]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn export_episode_replay_v6_from_json(
     request_json: &str,
@@ -168,7 +165,6 @@ pub fn export_episode_replay_v6_from_json(
     )
 }
 
-#[cfg(feature = "wire")]
 #[derive(Clone, Debug)]
 pub struct ExportedReplayV6 {
     pub bytes: Vec<u8>,
@@ -176,7 +172,6 @@ pub struct ExportedReplayV6 {
     pub input_hash: String,
 }
 
-#[cfg(feature = "wire")]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn export_episode_replay_v6(
     input: &PhysicsInputV1,
@@ -292,7 +287,6 @@ pub fn export_episode_replay_v6(
     })
 }
 
-#[cfg(feature = "wire")]
 fn validate_replay_duration(sample_count: usize, total_duration_s: f64) -> Result<(), EpisodeError> {
     if sample_count == 0
         || sample_count > EPISODE_BUNDLE_MAX_SAMPLES
@@ -312,7 +306,6 @@ fn validate_replay_duration(sample_count: usize, total_duration_s: f64) -> Resul
     Ok(())
 }
 
-#[cfg(feature = "wire")]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn decode_replay_v6_to_episode_bundle(
     bytes: &[u8],
@@ -321,7 +314,6 @@ pub fn decode_replay_v6_to_episode_bundle(
     decode_replay_v6_to_episode_bundle_with_label(bytes, episode_epoch, None)
 }
 
-#[cfg(feature = "wire")]
 #[cfg_attr(target_arch = "wasm32", inline(never))]
 pub fn decode_replay_v6_to_episode_bundle_with_label(
     bytes: &[u8],
@@ -894,7 +886,6 @@ mod tests {
         },
     };
 
-    #[cfg(feature = "wire")]
     #[test]
     fn fs02_v2_and_fs01rpl6_roundtrip_work_end_to_end() {
         let mut input = PhysicsInputV1::default();
@@ -918,7 +909,6 @@ mod tests {
         assert_eq!(u32::from_le_bytes(decoded_fs02[28..32].try_into().unwrap()) & 2, 2);
     }
 
-    #[cfg(feature = "wire")]
     #[test]
     fn decode_replay_v6_rejects_crafted_meta_len_and_non_finite_payload_and_escapes_keys() {
         let mut input = PhysicsInputV1::default();
@@ -975,7 +965,6 @@ mod tests {
         assert_eq!(reparsed, tricky);
     }
 
-    #[cfg(feature = "wire")]
     #[test]
     fn decode_replay_v6_allows_degraded_nan_slots_hardens_metadata_and_overrides_label() {
         let mut input = PhysicsInputV1::default();
@@ -1131,7 +1120,6 @@ mod tests {
         assert_eq!(EpisodeJob::new(infeasible_req).err().unwrap().code, "E_INFEASIBLE");
     }
 
-    #[cfg(feature = "wire")]
     #[test]
     fn decode_replay_v6_enforces_duration_timebase_invariant() {
         assert!(validate_replay_duration(1, 0.0).is_ok());
@@ -1293,7 +1281,6 @@ mod tests {
         }
     }
 
-    #[cfg(feature = "wire")]
     #[test]
     fn fs02_solved_compare_bundle_carries_complete_per_track_replay_metadata() {
         let bump = PiecewiseCurveV1 {

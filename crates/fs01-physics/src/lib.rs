@@ -16,7 +16,6 @@ pub mod frame_pack;
 #[cfg(feature = "wire")]
 pub mod json_lite;
 pub mod premapper;
-pub mod preset_compare;
 pub mod replay;
 pub mod road;
 pub mod selftest;

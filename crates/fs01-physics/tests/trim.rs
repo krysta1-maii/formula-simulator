@@ -30,7 +30,7 @@ fn residual_at(input: &PhysicsInputV1, result: &TrimResult) -> f64 {
         result.x0.roll,
         result.x0.beta_rad,
         result.u0.rack_shift,
-        result.u0.throttle,
+        result.u0.throttle - result.u0.brake,
     ];
     evaluate_residual(
         &TrimInput::new(input).with_reference(&reference),
@@ -154,9 +154,9 @@ fn over_envelope_and_unsupported_inputs_return_safe_states() {
     assert_eq!(limited.limit_axle, Some(Axle::Front));
     assert!(limited.equilibrium.is_none());
     let exc = limited.limit_exceeded.expect("structured limit exceeded");
-    assert_eq!(exc.requested_lat_g, 4.2);
-    assert_eq!(exc.limiting_axle, LimitingAxle::Front);
-    assert!((exc.max_achievable_lat_g - limited.max_lat_g).abs() < 1e-12);
+    assert_eq!(exc.requested_lat_g_abs, 4.2);
+    assert_eq!(exc.limiting_axle, Some(LimitingAxle::Front));
+    assert!((exc.max_achievable_lat_g_abs - limited.max_lat_g).abs() < 1e-12);
     assert!(
         limited.limit_label.as_str().starts_with("推头饱和（前轴先达抓地极限）"),
         "label={}",
@@ -166,26 +166,69 @@ fn over_envelope_and_unsupported_inputs_return_safe_states() {
     assert!(limited.achieved_lat_g.abs() <= limited.max_lat_g);
     assert!(limited.residual.is_finite());
 
-    let mut unsupported = dynamic_input(180.0, 0.0);
-    unsupported.boundary.slope_deg = 5.0;
-    let result = compute_trim(&TrimInput::new(&unsupported));
+    let mut left_corner = corner.clone();
+    left_corner.boundary.target_lat_g = -4.2;
+    let limited_left = compute_trim(&TrimInput::new(&left_corner));
+    assert!(!limited_left.feasible);
+    assert_eq!(limited_left.reason, limited.reason);
+    assert_eq!(limited_left.limit_axle, limited.limit_axle);
+    let exc_left = limited_left
+        .limit_exceeded
+        .expect("structured left corner limit exceeded");
+    assert_eq!(exc_left.requested_lat_g_abs, 4.2);
+    assert_eq!(exc_left.limiting_axle, exc.limiting_axle);
+    assert!(
+        (exc_left.max_achievable_lat_g_abs - exc.max_achievable_lat_g_abs).abs() < 1e-12,
+        "left={} right={}",
+        exc_left.max_achievable_lat_g_abs,
+        exc.max_achievable_lat_g_abs
+    );
+    assert!(exc_left.requested_lat_g_abs > exc_left.max_achievable_lat_g_abs);
+
+    for signed_lat_g in [1.0, -1.0] {
+        let mut no_axle_corner = dynamic_input(180.0, signed_lat_g);
+        no_axle_corner.vehicle.max_drive_torque = 0.0;
+        no_axle_corner.vehicle.aero_ref_cd_a = 0.0;
+        no_axle_corner.setup.aero_level = 0.0;
+        let failed = compute_trim(&TrimInput::new(&no_axle_corner));
+        assert!(!failed.feasible);
+        assert_eq!(failed.reason, Some(TrimReason::Residual));
+        assert_eq!(failed.limit_axle, None);
+        let failed_exc = failed
+            .limit_exceeded
+            .expect("cruise failure in corner must still emit TrimLimitExceeded");
+        assert_eq!(failed_exc.requested_lat_g_abs, 1.0);
+        assert_eq!(failed_exc.max_achievable_lat_g_abs, 0.0);
+        assert_eq!(failed_exc.limiting_axle, None);
+    }
+
+    let mut banked_straight = dynamic_input(180.0, 0.0);
+    banked_straight.boundary.bank_deg = 5.0;
+    let result = compute_trim(&TrimInput::new(&banked_straight));
     assert!(!result.feasible);
     assert_eq!(result.reason, Some(TrimReason::Unsupported));
     assert_eq!(result.limit_axle, None);
     assert_eq!(
         result.limit_label.as_str(),
-        "直道巡航仅支持零坡度、零横坡且横向质心居中的平路（坡度=5.000°）"
+        "直道巡航仅支持零横坡且横向质心居中的路面（横坡=5.000°）"
     );
     assert!(result.x0.wheel_omega.into_iter().all(f64::is_finite));
 
     let mut unsupported_corner = dynamic_input(180.0, 1.0);
     unsupported_corner.boundary.slope_deg = 5.0;
+    let res_sc = compute_trim(&TrimInput::new(&unsupported_corner));
+    assert!(!res_sc.feasible);
+    assert_eq!(res_sc.reason, Some(TrimReason::Unsupported));
     assert_eq!(
-        compute_trim(&TrimInput::new(&unsupported_corner))
-            .limit_label
-            .as_str(),
+        res_sc.limit_label.as_str(),
         "定弯稳态配平仅支持零坡度、零横坡的水平路面（坡度=5.000°）"
     );
+
+    let mut banked_corner = dynamic_input(180.0, 1.0);
+    banked_corner.boundary.bank_deg = 5.0;
+    let res_bc = compute_trim(&TrimInput::new(&banked_corner));
+    assert!(!res_bc.feasible);
+    assert_eq!(res_bc.reason, Some(TrimReason::Unsupported));
 }
 
 #[test]
@@ -304,6 +347,8 @@ fn assert_markov_1000_step_zero_drift(input: PhysicsInputV1) {
     let v_lat0 = eq.speed_ms * eq.x0.beta_rad.sin();
     let r0 = eq.x0.yaw_rate;
     let om0 = sim_none.state.wheel_omega;
+    let kappa0 = sim_none.tire_state.kappa;
+    let sigma_y0 = sim_none.tire_state.sigma_y;
 
     let mut eval_none = Evaluation::default();
     let mut eval_zero = Evaluation::default();
@@ -335,6 +380,14 @@ fn assert_markov_1000_step_zero_drift(input: PhysicsInputV1) {
                 sim_none.state.wheel_omega[i].to_bits(),
                 sim_zero.state.wheel_omega[i].to_bits()
             );
+            assert_eq!(
+                sim_none.tire_state.kappa[i].to_bits(),
+                sim_zero.tire_state.kappa[i].to_bits()
+            );
+            assert_eq!(
+                sim_none.tire_state.sigma_y[i].to_bits(),
+                sim_zero.tire_state.sigma_y[i].to_bits()
+            );
         }
 
         let y = sim_none.reference_point().y;
@@ -354,14 +407,25 @@ fn assert_markov_1000_step_zero_drift(input: PhysicsInputV1) {
             ("y", (y - y0).abs()),
             ("pitch", (e.y - e0.y).abs()),
             ("roll", (e.z - e0.z).abs()),
+            ("vy", sim_none.state.velocity.y.abs()),
             ("v_long", (v_long - v_long0).abs()),
             ("v_lat", (v_lat - v_lat0).abs()),
             ("speed", (speed - eq.speed_ms).abs()),
+            ("omega_x", omega_road.x.abs()),
             ("yaw_rate", (omega_road.y - r0).abs()),
+            ("omega_z", omega_road.z.abs()),
             ("w0", (sim_none.state.wheel_omega[0] - om0[0]).abs()),
             ("w1", (sim_none.state.wheel_omega[1] - om0[1]).abs()),
             ("w2", (sim_none.state.wheel_omega[2] - om0[2]).abs()),
             ("w3", (sim_none.state.wheel_omega[3] - om0[3]).abs()),
+            ("k0", (sim_none.tire_state.kappa[0] - kappa0[0]).abs()),
+            ("k1", (sim_none.tire_state.kappa[1] - kappa0[1]).abs()),
+            ("k2", (sim_none.tire_state.kappa[2] - kappa0[2]).abs()),
+            ("k3", (sim_none.tire_state.kappa[3] - kappa0[3]).abs()),
+            ("sy0", (sim_none.tire_state.sigma_y[0] - sigma_y0[0]).abs()),
+            ("sy1", (sim_none.tire_state.sigma_y[1] - sigma_y0[1]).abs()),
+            ("sy2", (sim_none.tire_state.sigma_y[2] - sigma_y0[2]).abs()),
+            ("sy3", (sim_none.tire_state.sigma_y[3] - sigma_y0[3]).abs()),
         ];
         for (name, val) in checks {
             if val > max_drift {
@@ -387,4 +451,90 @@ fn cruise_and_corner_trim_have_sub_1e12_1000_step_drift_and_none_zero_equivalenc
     assert_markov_1000_step_zero_drift(dynamic_input(200.0, 0.0));
     assert_markov_1000_step_zero_drift(dynamic_input(200.0, 1.8));
     assert_markov_1000_step_zero_drift(dynamic_input(300.0, 0.0));
+}
+
+#[test]
+fn sloped_straight_uphill_and_downhill_trim_achieve_sub_1e12_26_state_dwell() {
+    let mut uphill = dynamic_input(120.0, 0.0);
+    uphill.boundary.slope_deg = 6.0;
+    uphill.boundary.speed_hold = true;
+    let up_trim = compute_trim(&TrimInput::new(&uphill));
+    assert!(
+        up_trim.feasible,
+        "uphill +6 deg straight trim failed: reason={:?} label={} res={:.3e}",
+        up_trim.reason,
+        up_trim.limit_label.as_str(),
+        up_trim.residual
+    );
+    assert_eq!(up_trim.classification, MotionClassification::Cruise);
+    assert!(up_trim.u0.throttle > 0.0, "uphill throttle={}", up_trim.u0.throttle);
+    assert_eq!(up_trim.u0.brake, 0.0);
+    let up_eq = up_trim.equilibrium.expect("uphill equilibrium");
+    assert_eq!(up_eq.u0.throttle, up_trim.u0.throttle);
+    assert_eq!(up_eq.u0.brake, 0.0);
+    assert!(residual_at(&uphill, &up_trim) < 1e-9);
+    assert_markov_1000_step_zero_drift(uphill);
+
+    let mut downhill = dynamic_input(100.0, 0.0);
+    downhill.boundary.slope_deg = -8.0;
+    downhill.boundary.speed_hold = true;
+    let down_trim = compute_trim(&TrimInput::new(&downhill));
+    assert!(
+        down_trim.feasible,
+        "downhill -8 deg straight trim failed: reason={:?} label={} res={:.3e}",
+        down_trim.reason,
+        down_trim.limit_label.as_str(),
+        down_trim.residual
+    );
+    assert_eq!(down_trim.classification, MotionClassification::Cruise);
+    assert_eq!(down_trim.u0.throttle, 0.0);
+    assert!(down_trim.u0.brake > 0.0, "downhill brake={}", down_trim.u0.brake);
+    let down_eq = down_trim.equilibrium.expect("downhill equilibrium");
+    assert_eq!(down_eq.u0.throttle, 0.0);
+    assert_eq!(down_eq.u0.brake, down_trim.u0.brake);
+    assert!(residual_at(&downhill, &down_trim) < 1e-9);
+    assert_markov_1000_step_zero_drift(downhill);
+
+    let mut brake_sat = dynamic_input(100.0, 0.0);
+    brake_sat.boundary.slope_deg = -8.0;
+    brake_sat.boundary.speed_hold = true;
+    brake_sat.vehicle.max_brake_torque = 100.0;
+    let sat_trim = compute_trim(&TrimInput::new(&brake_sat));
+    assert!(!sat_trim.feasible);
+    assert_eq!(sat_trim.reason, Some(TrimReason::Power));
+    assert_eq!(sat_trim.limit_axle, None);
+    assert_eq!(sat_trim.u0.throttle, 0.0);
+    assert_eq!(sat_trim.u0.brake, 1.0);
+}
+
+#[test]
+fn nine_step_bisection_achieves_sub_0_002_g_envelope_precision() {
+    let mut corner = dynamic_input(160.0, 4.5);
+    corner.setup.tire_compound = TireCompound::C3;
+    let limited = compute_trim(&TrimInput::new(&corner));
+    assert!(!limited.feasible);
+    let max_g = limited.max_lat_g;
+    assert!(max_g > 1.0 && max_g < 4.5, "unexpected max_g={max_g}");
+
+    let mut below = corner.clone();
+    below.boundary.target_lat_g = max_g - 0.002;
+    let res_below = compute_trim(&TrimInput::new(&below));
+    assert!(
+        res_below.feasible,
+        "expected max_g - 0.002 ({}) to be feasible, got reason={:?} max_g={} res={:.3e}",
+        below.boundary.target_lat_g,
+        res_below.reason,
+        res_below.max_lat_g,
+        res_below.residual
+    );
+    assert!(res_below.residual < 1e-7);
+
+    let mut above = corner;
+    above.boundary.target_lat_g = max_g + 0.0015;
+    let res_above = compute_trim(&TrimInput::new(&above));
+    assert!(
+        !res_above.feasible,
+        "expected max_g + 0.0015 ({}) to exceed 9-step envelope (step 0.00127 G)",
+        above.boundary.target_lat_g
+    );
 }

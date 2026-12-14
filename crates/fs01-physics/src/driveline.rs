@@ -8,6 +8,22 @@ pub const DRIVELINE_MAX_OMEGA: Scalar = 400.0;
 pub const DRIVELINE_LSD_DEADBAND_RAD: Scalar = 6.0;
 pub const DRIVELINE_LSD_VISCOUS: Scalar = 55.0;
 pub const DRIVELINE_LSD_MAX_SHARE: Scalar = 0.38;
+pub const BRAKE_THROTTLE_CUT_FULL: Scalar = 0.05;
+
+#[inline]
+#[must_use]
+pub fn compose_exogenous_pedals(
+    u0_throttle: Scalar,
+    u0_brake: Scalar,
+    exc_throttle: Scalar,
+    exc_brake: Scalar,
+) -> (Scalar, Scalar, Scalar) {
+    let brake_cut = scalar::clamp(1.0 - exc_brake / BRAKE_THROTTLE_CUT_FULL, 0.0, 1.0);
+    let throttle_cut = scalar::clamp(1.0 - exc_throttle / BRAKE_THROTTLE_CUT_FULL, 0.0, 1.0);
+    let open_throttle = scalar::clamp(u0_throttle * brake_cut + exc_throttle, 0.0, 1.0);
+    let open_brake = scalar::clamp(u0_brake * throttle_cut + exc_brake, 0.0, 1.0);
+    (open_throttle, open_brake, brake_cut)
+}
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TorqueParams {
@@ -338,5 +354,48 @@ impl BrakeDiscThermal {
             heat_power_w: heat,
             temperature_c: next,
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn compose_exogenous_pedals_preserves_zero_bitwise_and_cuts_opposing_trim() {
+        let u0_th = 0.2734375;
+        let u0_br = 0.140625;
+        let (th0, br0, cut0) = compose_exogenous_pedals(u0_th, 0.0, 0.0, 0.0);
+        assert_eq!(th0.to_bits(), u0_th.to_bits());
+        assert_eq!(br0.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(cut0.to_bits(), 1.0_f64.to_bits());
+
+        let (th_dh, br_dh, cut_dh) = compose_exogenous_pedals(0.0, u0_br, 0.0, 0.0);
+        assert_eq!(th_dh.to_bits(), 0.0_f64.to_bits());
+        assert_eq!(br_dh.to_bits(), u0_br.to_bits());
+        assert_eq!(cut_dh.to_bits(), 1.0_f64.to_bits());
+
+        let (th_half, br_half, cut_half) =
+            compose_exogenous_pedals(u0_th, 0.0, 0.0, 0.5 * BRAKE_THROTTLE_CUT_FULL);
+        assert!((cut_half - 0.5).abs() < 1e-15);
+        assert!((th_half - 0.5 * u0_th).abs() < 1e-15);
+        assert!((br_half - 0.5 * BRAKE_THROTTLE_CUT_FULL).abs() < 1e-15);
+
+        let (th_full, br_full, cut_full) =
+            compose_exogenous_pedals(u0_th, 0.0, 0.0, BRAKE_THROTTLE_CUT_FULL);
+        assert_eq!(cut_full, 0.0);
+        assert_eq!(th_full, 0.0);
+        assert_eq!(br_full, BRAKE_THROTTLE_CUT_FULL);
+
+        let (th_heavy, br_heavy, cut_heavy) = compose_exogenous_pedals(u0_th, 0.0, 0.0, 0.85);
+        assert_eq!(cut_heavy, 0.0);
+        assert_eq!(th_heavy, 0.0);
+        assert_eq!(br_heavy, 0.85);
+
+        let (th_acc, br_acc, cut_acc) =
+            compose_exogenous_pedals(0.0, u0_br, BRAKE_THROTTLE_CUT_FULL, 0.0);
+        assert_eq!(cut_acc, 1.0);
+        assert_eq!(th_acc, BRAKE_THROTTLE_CUT_FULL);
+        assert_eq!(br_acc, 0.0);
     }
 }

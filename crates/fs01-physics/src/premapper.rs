@@ -18,7 +18,8 @@ use crate::{
         COP_DELTA_PCT_MIN, GRIP_SCALE_MAX, GRIP_SCALE_MIN, ROAD_MM_MAX, ROAD_MM_MIN,
     },
     driveline::{
-        DRIVELINE_POWER_KNEE_RAD, DRIVELINE_ROLL_RESIST, DRIVELINE_SPIN_DAMP, WHEEL_INERTIA,
+        compose_exogenous_pedals, DRIVELINE_POWER_KNEE_RAD, DRIVELINE_ROLL_RESIST,
+        DRIVELINE_SPIN_DAMP, WHEEL_INERTIA,
     },
     suspension::derive_vehicle_dimensions_with_setup,
     tire,
@@ -221,6 +222,7 @@ struct LongitudinalModel {
     v0_kph: Scalar,
     v0: Scalar,
     u0_throttle: Scalar,
+    u0_brake: Scalar,
 }
 
 impl LongitudinalModel {
@@ -273,7 +275,7 @@ impl LongitudinalModel {
             WHEEL_INERTIA[3] * inv_r2,
         ];
 
-        let u0_throttle = if hold_cruise_pedal && v0 > EFFECTIVE_ZERO_SPEED_KPH / 3.6 {
+        let (u0_throttle, u0_brake) = if hold_cruise_pedal && v0 > EFFECTIVE_ZERO_SPEED_KPH / 3.6 {
             let q_bar0 = 0.5 * vehicle.aero.rho * v0 * v0;
             let downforce0 = q_bar0 * vehicle.aero.cl_a;
             let drag0 = q_bar0 * vehicle.aero.cd_a;
@@ -282,23 +284,31 @@ impl LongitudinalModel {
                 * (static_normal_total + downforce0)
                 * scalar::tanh(omega0 / 0.5);
             let f_spin0 = (4.0 * DRIVELINE_SPIN_DAMP * omega0) / wheel_radius;
-            let power_factor0 = if omega0 > DRIVELINE_POWER_KNEE_RAD {
-                DRIVELINE_POWER_KNEE_RAD / omega0
+            let f_req0 = drag0 + f_roll0 + f_spin0 - f_grav_x;
+            if f_req0 >= 0.0 {
+                let power_factor0 = if omega0 > DRIVELINE_POWER_KNEE_RAD {
+                    DRIVELINE_POWER_KNEE_RAD / omega0
+                } else {
+                    1.0
+                };
+                let max_drive_force0 = (vehicle.max_drive_torque * power_factor0) / wheel_radius;
+                let th = if max_drive_force0 > 1.0 {
+                    scalar::clamp(f_req0 / max_drive_force0, 0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (th, 0.0)
             } else {
-                1.0
-            };
-            let max_drive_force0 = (vehicle.max_drive_torque * power_factor0) / wheel_radius;
-            if max_drive_force0 > 1.0 {
-                scalar::clamp(
-                    scalar::js_max(0.0, drag0 + f_roll0 + f_spin0 - f_grav_x) / max_drive_force0,
-                    0.0,
-                    1.0,
-                )
-            } else {
-                0.0
+                let max_brake_force0 = vehicle.max_brake_torque / wheel_radius;
+                let br = if max_brake_force0 > 1.0 {
+                    scalar::clamp((-f_req0) / max_brake_force0, 0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (0.0, br)
             }
         } else {
-            0.0
+            (0.0, 0.0)
         };
 
         Self {
@@ -323,6 +333,7 @@ impl LongitudinalModel {
             v0_kph,
             v0,
             u0_throttle,
+            u0_brake,
         }
     }
 
@@ -364,8 +375,8 @@ impl LongitudinalModel {
         };
         let max_drive_force = (self.max_drive_torque * power_factor) / self.wheel_radius;
 
-        let throttle_eff = scalar::clamp(self.u0_throttle + throttle_cmd, 0.0, 1.0);
-        let brake_eff = scalar::clamp(brake_cmd, 0.0, 1.0);
+        let (throttle_eff, brake_eff, _) =
+            compose_exogenous_pedals(self.u0_throttle, self.u0_brake, throttle_cmd, brake_cmd);
 
         let f_drive_req = throttle_eff * max_drive_force;
         let f_brake_req_total = (brake_eff * self.max_brake_torque) / self.wheel_radius;
@@ -640,7 +651,7 @@ pub fn build_distance_time_map(
         aero_dist,
         span_m,
         max_duration_s,
-        grip.is_some(),
+        grip.is_some_and(|g| g.corners.iter().any(Option::is_some)),
     )
 }
 
@@ -796,7 +807,14 @@ pub fn build_program_distance_map(
     program: &ExcitationFunctionsV1,
 ) -> DistanceTimeMap {
     let vehicle = PremapperVehicleParams::from_input(input);
-    let extend_for_rear_axle = program.road.is_some() || program.grip.is_some();
+    let extend_for_rear_axle = program
+        .road
+        .as_ref()
+        .is_some_and(|r| r.corners.iter().any(Option::is_some))
+        || program
+            .grip
+            .as_ref()
+            .is_some_and(|g| g.corners.iter().any(Option::is_some));
     build_distance_time_map_inner(
         &input.boundary,
         &vehicle,
@@ -1835,5 +1853,71 @@ mod tests {
         let err_proto =
             evaluate_excitation_preview_from_json(r#"{"__proto__":{}}"#).unwrap_err();
         assert_eq!(err_proto.code, "E_BAD_CONFIG");
+    }
+
+    #[test]
+    fn empty_road_and_grip_channels_do_not_extend_map_by_wheelbase() {
+        let mut input = PhysicsInputV1::default();
+        input.boundary.speed_kph = 144.0;
+        input.boundary.speed_hold = true;
+        let program = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::DistanceX,
+            span: 50.0,
+            road: Some(RoadHeightChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [None, None, None, None],
+            }),
+            grip: Some(DecoupledGripChannelV1 {
+                dispatch_mode: Some(WheelDispatchMode::All),
+                corners: [None, None, None, None],
+            }),
+            aero: None,
+            driver: None,
+        };
+        let map = build_program_distance_map(&input, &program);
+        assert_eq!(map.termination, DistanceMapTermination::ReachedTarget);
+        assert!((map.target_distance_m - 50.0).abs() < 1e-9);
+        assert!((map.total_distance_m - 50.0).abs() < 1e-6);
+
+        let direct = build_distance_time_map(
+            &input.boundary,
+            &default_vehicle(),
+            None,
+            program.grip.as_ref(),
+            None,
+            50.0,
+            20.0,
+        );
+        assert!((direct.target_distance_m - 50.0).abs() < 1e-9);
+    }
+
+    #[test]
+    fn speed_hold_cruise_heavy_braking_cuts_trim_throttle_and_stops() {
+        let vehicle = default_vehicle();
+        let driver = DriverInputChannelV1 {
+            steer_deg: None,
+            throttle: None,
+            brake: Some(PiecewiseCurveV1::linear(0.0, 0.85, 300.0, 0.85)),
+        };
+        let hold_cond = BoundaryConditionV1 {
+            speed_kph: 200.0,
+            speed_hold: true,
+            ..BoundaryConditionV1::default()
+        };
+        let coast_cond = BoundaryConditionV1 {
+            speed_kph: 200.0,
+            speed_hold: false,
+            ..BoundaryConditionV1::default()
+        };
+        let hold_map =
+            build_distance_time_map(&hold_cond, &vehicle, Some(&driver), None, None, 300.0, 20.0);
+        let coast_map =
+            build_distance_time_map(&coast_cond, &vehicle, Some(&driver), None, None, 300.0, 20.0);
+        assert!(hold_map.truncated_by_stop);
+        assert!(coast_map.truncated_by_stop);
+        assert_eq!(
+            hold_map.total_distance_m.to_bits(),
+            coast_map.total_distance_m.to_bits()
+        );
     }
 }

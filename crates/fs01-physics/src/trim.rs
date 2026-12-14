@@ -34,6 +34,17 @@ fn finite_or(value: Scalar, fallback: Scalar) -> Scalar {
     }
 }
 
+#[inline]
+fn pedal_to_throttle_brake(pedal: Scalar) -> (Scalar, Scalar) {
+    if pedal > 0.0 {
+        (scalar::clamp(pedal, 0.0, 1.0), 0.0)
+    } else if pedal < 0.0 {
+        (0.0, scalar::clamp(-pedal, 0.0, 1.0))
+    } else {
+        (0.0, 0.0)
+    }
+}
+
 #[derive(Clone, Copy, Debug, Default, PartialEq)]
 pub struct ActuatorCommand {
     pub rack_shift_m: Scalar,
@@ -129,9 +140,9 @@ impl From<Axle> for LimitingAxle {
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct TrimLimitExceeded {
-    pub requested_lat_g: Scalar,
-    pub max_achievable_lat_g: Scalar,
-    pub limiting_axle: LimitingAxle,
+    pub requested_lat_g_abs: Scalar,
+    pub max_achievable_lat_g_abs: Scalar,
+    pub limiting_axle: Option<LimitingAxle>,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -525,6 +536,7 @@ struct EvalPack {
     kappas: [Scalar; 4],
     sigma_ys: [Scalar; 4],
     rear_traction_saturated: bool,
+    front_brake_saturated: bool,
     aero: aero::AeroResult,
 }
 
@@ -561,6 +573,10 @@ impl<'a> SolverContext<'a> {
         finite_or(self.reference.input.vehicle.max_drive_torque, 4200.0)
     }
 
+    fn max_brake_torque(&self) -> Scalar {
+        scalar::js_max(0.0, finite_or(self.reference.input.vehicle.max_brake_torque, 14000.0))
+    }
+
     fn eval_wheels_step(
         &mut self,
         susp: &MarkovSuspensionCache,
@@ -588,7 +604,7 @@ impl<'a> SolverContext<'a> {
         v0: Scalar,
         r0: Scalar,
         beta: Scalar,
-        throttle: Scalar,
+        pedal: Scalar,
         tight: bool,
         out: &mut EvalPack,
     ) {
@@ -596,10 +612,11 @@ impl<'a> SolverContext<'a> {
         let max_drive = self.max_drive_torque();
         let vel = Vec3::new(v0 * scalar::cos(beta), 0.0, v0 * scalar::sin(beta));
         let omega_body = rotate_inverse(susp.q, Vec3::new(0.0, r0, 0.0));
+        let (throttle_cmd, brake_cmd) = pedal_to_throttle_brake(pedal);
         let u = ActuatorCommand {
             rack_shift_m: susp.rack_shift,
-            throttle: scalar::clamp(throttle, 0.0, 1.0),
-            brake: 0.0,
+            throttle: throttle_cmd,
+            brake: brake_cmd,
         };
         let nominal = v0 / wheel_radius;
         for w in &mut self.wheel_omega {
@@ -715,6 +732,13 @@ impl<'a> SolverContext<'a> {
                 || c.tire.kappa_ss.abs() > TRIM_MAX_KAPPA - 1e-6
                 || !self.wheel_omega[i].is_finite()
         });
+        let front_sat = brake_cmd > 0.0
+            && (0..2).any(|i| {
+                let c = &self.deriv.eval.corners[i];
+                (c.force > 1e-6 && self.deriv.wheel_torque_residual[i].abs() > 1e-2)
+                    || c.tire.kappa_ss.abs() > TRIM_MAX_KAPPA - 1e-6
+                    || !self.wheel_omega[i].is_finite()
+            });
         let mut res6 = [
             self.deriv.force_residual.x,
             self.deriv.force_residual.y,
@@ -723,16 +747,16 @@ impl<'a> SolverContext<'a> {
             self.deriv.moment_residual.y,
             self.deriv.moment_residual.z,
         ];
-        if throttle > 1.0 {
+        if pedal > 1.0 {
             let avg = scalar::js_max(1.0, 0.5 * (self.wheel_omega[2] + self.wheel_omega[3]));
             let pf = if avg > DRIVELINE_POWER_KNEE_RAD {
                 DRIVELINE_POWER_KNEE_RAD / avg
             } else {
                 1.0
             };
-            res6[0] += ((throttle - 1.0) * max_drive * pf) / wheel_radius;
-        } else if throttle < 0.0 {
-            res6[0] += (throttle * max_drive) / wheel_radius;
+            res6[0] += ((pedal - 1.0) * max_drive * pf) / wheel_radius;
+        } else if pedal < -1.0 {
+            res6[0] += ((pedal + 1.0) * scalar::js_max(self.max_brake_torque(), 1.0)) / wheel_radius;
         }
         for (i, c) in self.deriv.eval.corners.iter().enumerate() {
             out.corner_rel_y[i] = c.corner_rel_y;
@@ -748,6 +772,7 @@ impl<'a> SolverContext<'a> {
         out.res6 = res6;
         out.omegas = self.wheel_omega;
         out.rear_traction_saturated = rear_sat;
+        out.front_brake_saturated = front_sat;
         out.aero = self.deriv.eval.aero;
     }
 
@@ -955,12 +980,12 @@ fn compute_yaw_rate_per_rack(
     let eps = 1e-5;
     let (base_seeds, base_omegas, base_susp) = (ctx.seeds, ctx.wheel_omega, ctx.susp);
     let beta0 = if is_corner { z[3] } else { 0.0 };
-    let thr0 = scalar::clamp(z[5], 0.0, 1.0);
+    let pedal0 = scalar::clamp(z[5], -1.0, 1.0);
     let (mut rp, mut rm) = (EvalPack::default(), EvalPack::default());
     ctx.wheel_omega = base_omegas;
-    ctx.solve_wheels_on(&base_susp, v0, r0 + eps, beta0, thr0, false, &mut rp);
+    ctx.solve_wheels_on(&base_susp, v0, r0 + eps, beta0, pedal0, false, &mut rp);
     ctx.wheel_omega = base_omegas;
-    ctx.solve_wheels_on(&base_susp, v0, r0 - eps, beta0, thr0, false, &mut rm);
+    ctx.solve_wheels_on(&base_susp, v0, r0 - eps, beta0, pedal0, false, &mut rm);
     if let Some(mut aug) = jacobian_6x6 {
         let mut rhs = core::array::from_fn(|i| -(rp.res6[i] - rm.res6[i]) / (2.0 * eps));
         ctx.wheel_omega = base_omegas;
@@ -976,9 +1001,9 @@ fn compute_yaw_rate_per_rack(
         EvalPack::default(),
     );
     ctx.wheel_omega = base_omegas;
-    ctx.solve_wheels_on(&base_susp, v0, r0, beta0 + eps, thr0, false, &mut bp);
+    ctx.solve_wheels_on(&base_susp, v0, r0, beta0 + eps, pedal0, false, &mut bp);
     ctx.wheel_omega = base_omegas;
-    ctx.solve_wheels_on(&base_susp, v0, r0, beta0 - eps, thr0, false, &mut bm);
+    ctx.solve_wheels_on(&base_susp, v0, r0, beta0 - eps, pedal0, false, &mut bm);
     let mut zs = z;
     zs[3] = beta0;
     let s0 = if is_corner { z[4] } else { 0.0 };
@@ -1013,8 +1038,10 @@ struct CruiseSolution {
     base_converged: bool,
     converged: bool,
     power_limited: bool,
+    brake_limited: bool,
     solver_failed: bool,
     rear_traction_saturated: bool,
+    front_brake_saturated: bool,
 }
 
 #[cfg_attr(target_arch = "wasm32", inline(never))]
@@ -1042,18 +1069,43 @@ fn solve_straight(
         z[0] = reference.heave - est_down / heave_k;
         z[5] = if hold_cruise_pedal {
             let est_drag = q_bar * aero.cd_a;
-            let est_roll = DRIVELINE_ROLL_RESIST * (reference.total_weight + est_down);
-            let nom_w = v0 / r;
-            let pf = if nom_w > DRIVELINE_POWER_KNEE_RAD {
-                DRIVELINE_POWER_KNEE_RAD / nom_w
+            let grav_x = reference.mass * reference.frame.gravity_local.x;
+            if grav_x == 0.0 {
+                let est_roll = DRIVELINE_ROLL_RESIST * (reference.total_weight + est_down);
+                let nom_w = v0 / r;
+                let pf = if nom_w > DRIVELINE_POWER_KNEE_RAD {
+                    DRIVELINE_POWER_KNEE_RAD / nom_w
+                } else {
+                    1.0
+                };
+                scalar::clamp(
+                    ((est_drag + est_roll) * r) / scalar::js_max(ctx.max_drive_torque() * pf, 1.0),
+                    0.01,
+                    0.99,
+                )
             } else {
-                1.0
-            };
-            scalar::clamp(
-                ((est_drag + est_roll) * r) / scalar::js_max(ctx.max_drive_torque() * pf, 1.0),
-                0.01,
-                0.99,
-            )
+                let est_roll = DRIVELINE_ROLL_RESIST * (reference.total_normal + est_down);
+                let req_fx = est_drag + est_roll - grav_x;
+                if req_fx >= 0.0 {
+                    let nom_w = v0 / r;
+                    let pf = if nom_w > DRIVELINE_POWER_KNEE_RAD {
+                        DRIVELINE_POWER_KNEE_RAD / nom_w
+                    } else {
+                        1.0
+                    };
+                    scalar::clamp(
+                        (req_fx * r) / scalar::js_max(ctx.max_drive_torque() * pf, 1.0),
+                        0.005,
+                        0.99,
+                    )
+                } else {
+                    -scalar::clamp(
+                        (-req_fx * r) / scalar::js_max(ctx.max_brake_torque(), 1.0),
+                        0.005,
+                        0.99,
+                    )
+                }
+            }
         } else {
             0.0
         };
@@ -1072,7 +1124,7 @@ fn solve_straight(
         res_idx: if hold_cruise_pedal { [0, 1, 3, 5, 0, 0] } else { [1, 3, 5, 0, 0, 0] },
         eps: [1e-5, 1e-5, 1e-5, 1e-5, 0.0, 0.0],
         max_step: [0.018, 0.02, 0.02, 0.30, 0.0, 0.0],
-        clamp_min: [-0.12, -0.18, -0.18, -0.2, 0.0, 0.0],
+        clamp_min: [-0.12, -0.18, -0.18, -1.8, 0.0, 0.0],
         clamp_max: [0.12, 0.18, 0.18, 1.8, 0.0, 0.0],
         central_odd: true,
     };
@@ -1084,9 +1136,12 @@ fn solve_straight(
         ..
     } = damped_newton_trim(ctx, v0, z, &spec);
     let power_limited = hold_cruise_pedal && z[5] > 1.0005;
+    let brake_limited = hold_cruise_pedal && z[5] < -1.0005;
     let solver_failed = !current.solver_ok;
     let rear_sat = hold_cruise_pedal && current.rear_traction_saturated;
-    let base_converged = norm < 0.5 && !power_limited && !rear_sat && !solver_failed;
+    let front_sat = hold_cruise_pedal && current.front_brake_saturated;
+    let base_converged =
+        norm < 0.5 && !power_limited && !brake_limited && !rear_sat && !front_sat && !solver_failed;
     let full_residual = if hold_cruise_pedal {
         residual_norm(&current.res6)
     } else {
@@ -1100,8 +1155,10 @@ fn solve_straight(
         base_converged,
         converged: base_converged && full_residual < 0.5,
         power_limited,
+        brake_limited,
         solver_failed,
         rear_traction_saturated: rear_sat,
+        front_brake_saturated: front_sat,
     }
 }
 
@@ -1174,6 +1231,7 @@ fn solve_corner_point(
     let power_limited = z[5] > 1.0005;
     let steer_limited = steer_deg.abs() > 17.95 || z[4].abs() >= TRIM_MAX_RACK_M - 1e-4;
     let grip_limited = max_usage >= TRIM_MAX_USAGE || current.rear_traction_saturated;
+    let feasible_norm_limit = if norm_tol < 1e-6 { 1e-7 } else { 5e-2 };
     CornerSolution {
         z,
         eval_pack: current,
@@ -1182,7 +1240,7 @@ fn solve_corner_point(
         steer_deg,
         power_limited,
         steer_limited,
-        feasible: norm < 2.0
+        feasible: norm < feasible_norm_limit
             && !power_limited
             && !steer_limited
             && !grip_limited
@@ -1212,12 +1270,28 @@ impl Failure {
 fn classify_cruise_failure(sol: &CruiseSolution) -> Failure {
     if sol.power_limited {
         Failure::new(TrimReason::Power, Some(Axle::Rear), "超出后轴动力极速上限")
-    } else if sol.rear_traction_saturated {
+    } else if sol.brake_limited {
+        Failure::new(TrimReason::Power, None, "超出整车制动扭矩上限")
+    } else if sol.front_brake_saturated {
         Failure::new(
             TrimReason::Traction,
-            Some(Axle::Rear),
-            "超出后轮驱动附着上限",
+            Some(Axle::Front),
+            "超出前轮制动附着上限",
         )
+    } else if sol.rear_traction_saturated {
+        if sol.z[5] < 0.0 {
+            Failure::new(
+                TrimReason::Traction,
+                Some(Axle::Rear),
+                "超出后轮制动附着上限",
+            )
+        } else {
+            Failure::new(
+                TrimReason::Traction,
+                Some(Axle::Rear),
+                "超出后轮驱动附着上限",
+            )
+        }
     } else if sol.solver_failed {
         if sol.eval_pack.corner_force.iter().any(|&f| f <= 1.0) {
             Failure::new(TrimReason::Lift, None, "高速巡航出现车轮卸载离地")
@@ -1256,7 +1330,8 @@ fn unsupported_failure(
     cg_lateral: Scalar,
     is_straight: bool,
 ) -> Option<Failure> {
-    let has_slope = boundary.slope_deg.is_finite() && boundary.slope_deg.abs() > 1e-9;
+    let has_slope =
+        !is_straight && boundary.slope_deg.is_finite() && boundary.slope_deg.abs() > 1e-9;
     let has_bank = boundary.bank_deg.is_finite() && boundary.bank_deg.abs() > 1e-9;
     let has_lat_cg = is_straight && cg_lateral.is_finite() && cg_lateral.abs() > 1e-9;
     if !(has_slope || has_bank || has_lat_cg) {
@@ -1264,7 +1339,7 @@ fn unsupported_failure(
     }
     let label = build_label(|out| {
         let prefix = if is_straight {
-            "直道巡航仅支持零坡度、零横坡且横向质心居中的平路（"
+            "直道巡航仅支持零横坡且横向质心居中的路面（"
         } else {
             "定弯稳态配平仅支持零坡度、零横坡的水平路面（"
         };
@@ -1338,7 +1413,7 @@ fn pack_result(
                 && out.push_str(" G")
         });
     }
-    let throttle = scalar::clamp(z[5], 0.0, 1.0);
+    let (throttle, brake) = pedal_to_throttle_brake(z[5]);
     let x0 = TrimState {
         heave: z[0],
         pitch: z[1],
@@ -1353,7 +1428,7 @@ fn pack_result(
     let u0_act = ActuatorCommand {
         rack_shift_m: z[4],
         throttle,
-        brake: 0.0,
+        brake,
     };
     TrimResult {
         classification: t.cls,
@@ -1369,7 +1444,7 @@ fn pack_result(
         u0: TrimControl {
             steer_deg: sol.steer_deg,
             throttle,
-            brake: 0.0,
+            brake,
             rack_shift: z[4],
         },
         x0,
@@ -1465,10 +1540,11 @@ pub fn evaluate_residual(
         omega_body: rotate_inverse(q, Vec3::new(0.0, r0, 0.0)),
         wheel_omega: pack.omegas,
     };
+    let (throttle, brake) = pedal_to_throttle_brake(z[5]);
     let u = ActuatorCommand {
         rack_shift_m: if is_corner { z[4] } else { 0.0 },
-        throttle: scalar::clamp(z[5], 0.0, 1.0),
-        brake: 0.0,
+        throttle,
+        brake,
     };
     let (mut deriv, mut seeds) = (MarkovDerivatives::default(), [None; 4]);
     evaluate_markov_derivatives_into(reference, &ctx.aero, &state, u, &mut seeds, &mut deriv);
@@ -1515,7 +1591,7 @@ fn warm_from_result(res: &TrimResult) -> Option<TrimWarmStart> {
             res.x0.roll,
             res.x0.beta_rad,
             res.u0.rack_shift,
-            res.u0.throttle,
+            res.u0.throttle - res.u0.brake,
         ],
         wheel_omega: res.x0.wheel_omega,
         kappa: res.x0.kappa,
@@ -1660,7 +1736,7 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
     if (is_straight && !cruise.converged) || (!is_straight && !cruise.base_converged) {
         let failure = classify_cruise_failure(&cruise);
         let mut z = cruise.z;
-        z[5] = scalar::clamp(z[5], 0.0, 1.0);
+        z[5] = scalar::clamp(z[5], -1.0, 1.0);
         let mut eval_pack = cruise.eval_pack;
         if is_straight || z[5] != cruise.z[5] {
             ctx.eval_full(v0, 0.0, z, false, true, &mut eval_pack);
@@ -1672,9 +1748,9 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
             ..CornerSolution::from_cruise(&cruise)
         };
         let exc = (!is_straight).then(|| TrimLimitExceeded {
-            requested_lat_g: target_lat_g,
-            max_achievable_lat_g: 0.0,
-            limiting_axle: failure.axle.map_or(LimitingAxle::Rear, LimitingAxle::from),
+            requested_lat_g_abs: target_lat_g.abs(),
+            max_achievable_lat_g_abs: 0.0,
+            limiting_axle: failure.axle.map(LimitingAxle::from),
         });
         return pack_result(base_target, &sol, Some(&failure), exc);
     }
@@ -1686,7 +1762,9 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
     let (direction, target_abs, step_g) = (sign(target_lat_g), target_lat_g.abs(), 0.65);
     let (mut last_ok_g, mut prev_ok_g, mut prev_ok_z) = (0.0, None::<Scalar>, cruise.z);
     let mut last_ok = CornerSolution::from_cruise(&cruise);
+    let mut prev_ok = last_ok;
     let (mut last_ok_seeds, mut last_ok_omegas) = (ctx.seeds, ctx.wheel_omega);
+    let (mut prev_ok_seeds, mut prev_ok_omegas) = (last_ok_seeds, last_ok_omegas);
     let (mut failed_g, mut failed, mut total_iterations) = (None, last_ok, cruise.iterations);
     let n_steps = ((-scalar::floor(-(target_abs / step_g))) as usize).max(1);
 
@@ -1716,33 +1794,64 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
         let sol = solve_corner_point(&mut ctx, v0, signed, warm, max_iter.min(6), 1e-3);
         total_iterations += sol.iterations;
         if sol.feasible {
-            (prev_ok_g, prev_ok_z, last_ok_g, last_ok, last_ok_seeds, last_ok_omegas) =
-                (Some(last_ok_g), last_ok.z, g_abs, sol, ctx.seeds, ctx.wheel_omega);
+            (
+                prev_ok_g,
+                prev_ok_z,
+                prev_ok,
+                prev_ok_seeds,
+                prev_ok_omegas,
+                last_ok_g,
+                last_ok,
+                last_ok_seeds,
+                last_ok_omegas,
+            ) = (
+                Some(last_ok_g),
+                last_ok.z,
+                last_ok,
+                last_ok_seeds,
+                last_ok_omegas,
+                g_abs,
+                sol,
+                ctx.seeds,
+                ctx.wheel_omega,
+            );
         } else {
             (failed_g, failed) = (Some(g_abs), sol);
             break;
         }
     }
 
-    let Some(failed_g) = failed_g else {
+    if failed_g.is_none() {
         if last_ok.residual > 5e-11 {
             (ctx.seeds, ctx.wheel_omega) = (last_ok_seeds, last_ok_omegas);
             let polished = solve_corner_point(&mut ctx, v0, target_lat_g, last_ok.z, 8, 5e-11);
             total_iterations += polished.iterations;
-            if polished.feasible && polished.residual <= last_ok.residual {
+            if polished.feasible
+                && (polished.residual <= last_ok.residual || last_ok.residual >= 1e-7)
+            {
                 last_ok = polished;
+            } else if !polished.feasible {
+                failed_g = Some(target_abs);
+                failed = polished;
+                last_ok_g = prev_ok_g.unwrap_or(0.0);
+                last_ok = prev_ok;
+                (last_ok_seeds, last_ok_omegas) = (prev_ok_seeds, prev_ok_omegas);
             }
         }
-        last_ok.iterations = total_iterations;
-        let r0 = -(target_lat_g * GRAVITY) / v0;
-        let gain = compute_yaw_rate_per_rack(&mut ctx, v0, r0, last_ok.z, true, last_ok.jacobian);
-        return finish_feasible(cls, speed_kph, target_lat_g, &last_ok, gain);
-    };
+        if failed_g.is_none() {
+            last_ok.iterations = total_iterations;
+            let r0 = -(target_lat_g * GRAVITY) / v0;
+            let gain =
+                compute_yaw_rate_per_rack(&mut ctx, v0, r0, last_ok.z, true, last_ok.jacobian);
+            return finish_feasible(cls, speed_kph, target_lat_g, &last_ok, gain);
+        }
+    }
+    let failed_g = failed_g.unwrap();
 
     let (mut low, mut high) = (last_ok_g, failed_g);
     let (mut best, mut best_seeds, mut best_omegas) = (last_ok, last_ok_seeds, last_ok_omegas);
     let mut limit = failed;
-    for _ in 0..6 {
+    for _ in 0..9 {
         let mid = 0.5 * (low + high);
         (ctx.seeds, ctx.wheel_omega) = (best_seeds, best_omegas);
         let sol = solve_corner_point(&mut ctx, v0, direction * mid, best.z, 6, 1e-3);
@@ -1765,9 +1874,9 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
     final_sol.iterations = total_iterations;
     let achieved = direction * if safe.feasible { safe_abs } else { low };
     let exc = TrimLimitExceeded {
-        requested_lat_g: target_lat_g,
-        max_achievable_lat_g: low,
-        limiting_axle: failure.axle.map_or(LimitingAxle::Front, LimitingAxle::from),
+        requested_lat_g_abs: target_abs,
+        max_achievable_lat_g_abs: low,
+        limiting_axle: failure.axle.map(LimitingAxle::from),
     };
     pack_result(
         PackTarget {
@@ -1779,4 +1888,71 @@ pub fn compute_trim(input: &TrimInput<'_>) -> TrimResult {
         Some(&failure),
         Some(exc),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn pedal_to_throttle_brake_maps_signed_pedal_cleanly() {
+        assert_eq!(pedal_to_throttle_brake(0.0), (0.0, 0.0));
+        assert_eq!(pedal_to_throttle_brake(-0.0), (0.0, 0.0));
+        assert_eq!(pedal_to_throttle_brake(0.4), (0.4, 0.0));
+        assert_eq!(pedal_to_throttle_brake(1.5), (1.0, 0.0));
+        assert_eq!(pedal_to_throttle_brake(-0.35), (0.0, 0.35));
+        assert_eq!(pedal_to_throttle_brake(-1.5), (0.0, 1.0));
+    }
+
+    #[test]
+    fn corner_solution_feasible_enforces_probe_and_polish_residual_bounds() {
+        let mut input = PhysicsInputV1::default();
+        input.boundary.speed_kph = 200.0;
+        input.boundary.target_lat_g = 1.5;
+        let reference = compute_static(&input);
+        let trim = compute_trim(&TrimInput::new(&input).with_reference(&reference));
+        assert!(trim.feasible);
+        let base_z = [
+            trim.x0.heave,
+            trim.x0.pitch,
+            trim.x0.roll,
+            trim.x0.beta_rad,
+            trim.u0.rack_shift,
+            trim.u0.throttle - trim.u0.brake,
+        ];
+        let v0 = 200.0 / 3.6;
+
+        let mut ctx = SolverContext::new(&reference);
+        ctx.wheel_omega = trim.x0.wheel_omega;
+        let mut z_coarse_bad = base_z;
+        z_coarse_bad[0] += 5e-7;
+        let probe_reject = solve_corner_point(&mut ctx, v0, 1.5, z_coarse_bad, 0, 1e-3);
+        assert!(
+            probe_reject.residual >= 5e-2 && probe_reject.residual < 2.0,
+            "expected residual in [5e-2, 2.0), got {:.3e}",
+            probe_reject.residual
+        );
+        assert!(!probe_reject.feasible);
+
+        let mut z_mid = base_z;
+        z_mid[0] += 1e-9;
+        ctx.wheel_omega = trim.x0.wheel_omega;
+        let probe_accept = solve_corner_point(&mut ctx, v0, 1.5, z_mid, 0, 1e-3);
+        assert!(
+            probe_accept.residual >= 1e-7 && probe_accept.residual < 5e-2,
+            "expected residual in [1e-7, 5e-2), got {:.3e}",
+            probe_accept.residual
+        );
+        assert!(probe_accept.feasible);
+
+        ctx.wheel_omega = trim.x0.wheel_omega;
+        let polish_reject = solve_corner_point(&mut ctx, v0, 1.5, z_mid, 0, 5e-11);
+        assert!(polish_reject.residual >= 1e-7);
+        assert!(!polish_reject.feasible);
+
+        ctx.wheel_omega = trim.x0.wheel_omega;
+        let polish_accept = solve_corner_point(&mut ctx, v0, 1.5, base_z, 0, 5e-11);
+        assert!(polish_accept.residual < 1e-7);
+        assert!(polish_accept.feasible);
+    }
 }

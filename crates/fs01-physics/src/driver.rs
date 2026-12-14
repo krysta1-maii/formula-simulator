@@ -1,9 +1,9 @@
-use fs01_math::{scalar, Quat, Scalar};
+use fs01_math::{scalar, Quat, Scalar, Vec3};
 
 use crate::{
     config::{DEG, RAD},
-    driveline::DRIVELINE_POWER_KNEE_RAD,
-    dynamics::{rotate, Sim, StepOverride, SweepStepScratch},
+    driveline::{compose_exogenous_pedals, DRIVELINE_POWER_KNEE_RAD},
+    dynamics::{quat_from_euler, rotate, ContactMode, Sim, StepOverride, SweepStepScratch},
     suspension::{self, SUSP_RACK_SCAN_RANGE},
     telemetry::DriverTelemetrySample,
     trim::{ActuatorCommand, InitialOperatingMode},
@@ -175,15 +175,77 @@ fn canonical_zero(v: Scalar) -> Scalar {
 }
 
 #[inline]
-fn wrap_pi(mut angle: Scalar) -> Scalar {
+fn wrap_pi(angle: Scalar) -> Scalar {
+    if !angle.is_finite() {
+        return 0.0;
+    }
+    if angle > -scalar::PI && angle <= scalar::PI {
+        return angle;
+    }
     let two_pi = 2.0 * scalar::PI;
-    while angle > scalar::PI {
-        angle -= two_pi;
+    let r = scalar::rem_euclid(angle, two_pi);
+    if r > scalar::PI {
+        r - two_pi
+    } else {
+        r
     }
-    while angle <= -scalar::PI {
-        angle += two_pi;
+}
+
+fn kinematic_rack_slope_at(sim: &Sim, rack_shift_m: Scalar) -> Option<Scalar> {
+    const EPS_M: Scalar = 0.00025;
+    let (heave, pitch, roll) = if let Some(eq) = sim.equilibrium {
+        (eq.x0.heave, eq.x0.pitch, eq.x0.roll)
+    } else {
+        (sim.reference.heave, sim.reference.pitch, sim.reference.roll)
+    };
+    if !heave.is_finite() || !pitch.is_finite() || !roll.is_finite() {
+        return None;
     }
-    angle
+    let body_pos = Vec3::new(0.0, heave, 0.0);
+    let body_quat = quat_from_euler(0.0, pitch, roll);
+    let r0 = scalar::clamp(rack_shift_m, -SUSP_RACK_SCAN_RANGE, SUSP_RACK_SCAN_RANGE);
+    let r_plus = scalar::clamp(r0 + EPS_M, -SUSP_RACK_SCAN_RANGE, SUSP_RACK_SCAN_RANGE);
+    let r_minus = scalar::clamp(r0 - EPS_M, -SUSP_RACK_SCAN_RANGE, SUSP_RACK_SCAN_RANGE);
+    let dr = r_plus - r_minus;
+    if dr <= 1e-9 {
+        return None;
+    }
+    let mut steer_plus = 0.0;
+    let mut steer_minus = 0.0;
+    let mut count = 0_usize;
+    for corner in &sim.reference.suspension.corners {
+        if !corner.front {
+            continue;
+        }
+        let seed = sim.corner_seed[corner.index];
+        let sol_p = suspension::solve_corner(corner, body_pos, body_quat, r_plus, seed, false, 0.0);
+        let sol_m =
+            suspension::solve_corner(corner, body_pos, body_quat, r_minus, seed, false, 0.0);
+        if !sol_p.converged || !sol_m.converged {
+            return None;
+        }
+        let a_p = suspension::wheel_steer(sol_p.wheel_quat);
+        let a_m = suspension::wheel_steer(sol_m.wheel_quat);
+        if !a_p.is_finite() || !a_m.is_finite() {
+            return None;
+        }
+        steer_plus += a_p;
+        steer_minus += a_m;
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    let d_steer = (steer_plus - steer_minus) / count as Scalar;
+    if !d_steer.is_finite() || d_steer.abs() <= 1e-12 {
+        return None;
+    }
+    let slope = dr / d_steer;
+    if slope.is_finite() && slope.abs() > 0.03 && slope.abs() < 0.35 {
+        Some(slope)
+    } else {
+        None
+    }
 }
 
 #[inline]
@@ -219,6 +281,7 @@ pub struct DriverRegulator {
     max_drive_torque: Scalar,
     max_brake_torque: Scalar,
     hold_speed_target: bool,
+    brake_latched: bool,
     heading_error_rad: Scalar,
     prev_vx: Scalar,
     prev_vz: Scalar,
@@ -255,9 +318,11 @@ impl DriverRegulator {
             brake: scalar::clamp(canonical_zero(sim.u0.brake), 0.0, 1.0),
         };
         let base_steer_deg = canonical_zero(sim.base_steer_deg);
-        let rack_slope = sim
-            .rack_slope
-            .filter(|v| v.is_finite() && v.abs() > 0.03 && v.abs() < 0.35)
+        let rack_slope = kinematic_rack_slope_at(sim, u0.rack_shift_m)
+            .or_else(|| {
+                sim.rack_slope
+                    .filter(|v| v.is_finite() && v.abs() > 0.03 && v.abs() < 0.35)
+            })
             .unwrap_or_else(|| suspension::nominal_rack_slope(&sim.reference.suspension.corners));
         let wheelbase = if sim.reference.dims.l.is_finite() && sim.reference.dims.l > 0.5 {
             sim.reference.dims.l
@@ -345,6 +410,7 @@ impl DriverRegulator {
             max_drive_torque,
             max_brake_torque,
             hold_speed_target,
+            brake_latched: false,
             heading_error_rad: 0.0,
             prev_vx: vx0,
             prev_vz: vz0,
@@ -432,8 +498,12 @@ impl DriverRegulator {
             -SUSP_RACK_SCAN_RANGE,
             SUSP_RACK_SCAN_RANGE,
         );
-        let open_throttle = scalar::clamp(self.u0.throttle + exc_throttle, 0.0, 1.0);
-        let open_brake = scalar::clamp(self.u0.brake + exc_brake, 0.0, 1.0);
+        let (open_throttle, open_brake, brake_cut) = compose_exogenous_pedals(
+            self.u0.throttle,
+            self.u0.brake,
+            exc_throttle,
+            exc_brake,
+        );
         let open_pedal = open_throttle - open_brake;
 
         if self.is_open_loop() {
@@ -475,6 +545,18 @@ impl DriverRegulator {
             r
         };
 
+        if sim.contact.mode == ContactMode::Hold {
+            self.v_star = 0.0;
+            self.r_star = 0.0;
+            if self.hold_speed_target {
+                self.brake_latched = true;
+            }
+        } else if exc_brake > 1e-6 {
+            self.v_star = scalar::js_min(self.v_star, v);
+            self.r_star = self.kappa_star * self.v_star;
+            self.brake_latched = true;
+        }
+
         let e_v = v - self.v_star;
         let e_chi_dot = chi_dot - self.kappa_star * v;
         let e_r = r - self.r_star;
@@ -496,7 +578,7 @@ impl DriverRegulator {
             SUSP_RACK_SCAN_RANGE,
         );
 
-        let delta_pedal_fb = if self.hold_speed_target && self.v_star > 0.5 {
+        let mut delta_pedal_fb = if self.hold_speed_target && self.v_star > 0.5 {
             let a_x_fb = -e_v / self.params.speed_time_constant_s;
             let omega_est = v / self.wheel_radius;
             let pf = if omega_est > DRIVELINE_POWER_KNEE_RAD {
@@ -525,9 +607,18 @@ impl DriverRegulator {
             } else {
                 a_x_fb / a_brake
             }
+        } else if self.hold_speed_target
+            && self.brake_latched
+            && open_pedal > 0.0
+            && exc_throttle <= 1e-6
+        {
+            -open_pedal
         } else {
             0.0
         };
+        if delta_pedal_fb > 0.0 {
+            delta_pedal_fb *= brake_cut;
+        }
 
         let beta_excess = e_beta.abs();
         let lift_factor = if beta_excess > REAR_SLIP_LIFT_START_RAD {
@@ -624,6 +715,13 @@ impl DriverRegulator {
             self.last_chi_dot = 0.0;
             self.has_prev_vel = false;
         }
+        if sim.contact.mode == ContactMode::Hold {
+            self.v_star = 0.0;
+            self.r_star = 0.0;
+            if self.hold_speed_target {
+                self.brake_latched = true;
+            }
+        }
         self.prev_vx = vx;
         self.prev_vz = vz;
         self.prev_speed = speed;
@@ -715,12 +813,13 @@ mod tests {
 
     use super::*;
     use crate::{
-        config::PhysicsInputV1,
+        config::{DriverModeV1, PhysicsInputV1},
         curve::{
-            CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, ExcitationDomain,
-            ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
+            CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1,
+            ExcitationDomain, ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1,
+            WheelDispatchMode,
         },
-        dynamics::{euler_from_quat, quat_from_euler, quat_mul, rotate, rotate_inverse, Evaluation, SIM_DT},
+        dynamics::{euler_from_quat, quat_mul, rotate_inverse, Evaluation, SIM_DT},
         trim::{compute_trim, TrimInput},
     };
 
@@ -770,6 +869,8 @@ mod tests {
         let v_head0 = rotate_inverse(quat_from_euler(euler0.x, 0.0, 0.0), sim.state.velocity);
         let speed0 = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z);
         let yaw_rate0 = eval.omega_road.y;
+        let kappa0 = sim.tire_state.kappa;
+        let sigma_y0 = sim.tire_state.sigma_y;
 
         let mut max_state_drift = 0.0_f64;
         let mut max_steer_corr = 0.0_f64;
@@ -789,6 +890,16 @@ mod tests {
             max_state_drift = scalar::js_max(max_state_drift, (v_head.z - v_head0.z).abs());
             max_state_drift = scalar::js_max(max_state_drift, (speed - speed0).abs());
             max_state_drift = scalar::js_max(max_state_drift, (eval.omega_road.y - yaw_rate0).abs());
+            for i in 0..4 {
+                max_state_drift = scalar::js_max(
+                    max_state_drift,
+                    (sim.tire_state.kappa[i] - kappa0[i]).abs(),
+                );
+                max_state_drift = scalar::js_max(
+                    max_state_drift,
+                    (sim.tire_state.sigma_y[i] - sigma_y0[i]).abs(),
+                );
+            }
             max_steer_corr = scalar::js_max(max_steer_corr, out.steer_correction_deg.abs());
             max_pedal_corr = scalar::js_max(max_pedal_corr, out.pedal_correction.abs());
             max_lat_drift = scalar::js_max(max_lat_drift, out.passive_lateral_drift_m.abs());
@@ -814,10 +925,19 @@ mod tests {
 
     #[test]
     fn zero_error_dwell_straight_and_corner_under_open_loop_and_f1_benchmark() {
+        let custom_params = DriverRegulatorParams {
+            preview_time_s: 0.40,
+            yaw_damping_ratio: 1.15,
+            actuator_lag_s: 0.060,
+            max_steer_rate_deg_s: 600.0,
+            speed_time_constant_s: 0.90,
+        };
         run_zero_error_dwell(200.0, 0.0, DriverRegulatorMode::OpenLoopHold);
         run_zero_error_dwell(200.0, 0.0, DriverRegulatorMode::F1Benchmark);
+        run_zero_error_dwell(200.0, 0.0, DriverRegulatorMode::Custom(custom_params));
         run_zero_error_dwell(200.0, 1.8, DriverRegulatorMode::OpenLoopHold);
         run_zero_error_dwell(200.0, 1.8, DriverRegulatorMode::F1Benchmark);
+        run_zero_error_dwell(200.0, 1.8, DriverRegulatorMode::Custom(custom_params));
     }
 
     #[test]
@@ -965,5 +1085,281 @@ mod tests {
             drift_slow > drift_fast && energy_slow > energy_fast * 1.15,
             "120 ms lag must degrade stability vs 25 ms: fast=({drift_fast:.4}, {yaw_fast:.4}, {energy_fast:.5}) slow=({drift_slow:.4}, {yaw_slow:.4}, {energy_slow:.5})"
         );
+    }
+
+    #[test]
+    fn wrap_pi_handles_non_finite_and_extreme_angles_without_looping() {
+        assert_eq!(wrap_pi(Scalar::INFINITY), 0.0);
+        assert_eq!(wrap_pi(Scalar::NEG_INFINITY), 0.0);
+        assert_eq!(wrap_pi(Scalar::NAN), 0.0);
+        assert_eq!(wrap_pi(0.0), 0.0);
+        assert_eq!(wrap_pi(scalar::PI), scalar::PI);
+        assert!((wrap_pi(-scalar::PI) - scalar::PI).abs() < 1e-15);
+        assert!((wrap_pi(3.0 * scalar::PI) - scalar::PI).abs() < 1e-15);
+        assert!((wrap_pi(-3.0 * scalar::PI) - scalar::PI).abs() < 1e-15);
+        assert!((wrap_pi(2.0 * scalar::PI + 0.5) - 0.5).abs() < 1e-14);
+        assert!((wrap_pi(-2.0 * scalar::PI - 0.5) + 0.5).abs() < 1e-14);
+        let huge = wrap_pi(1.0e12);
+        assert!(huge.is_finite() && huge > -scalar::PI && huge <= scalar::PI);
+        let max_val = wrap_pi(Scalar::MAX);
+        assert!(max_val.is_finite() && max_val > -scalar::PI && max_val <= scalar::PI);
+    }
+
+    #[test]
+    fn heavy_braking_cuts_trim_throttle_and_reaches_hold_straight_and_corner() {
+        let brake_curve = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.0, y: 0.0 },
+                CurveKeyframeV1 { x: 0.15, y: 0.82 },
+                CurveKeyframeV1 { x: 7.0, y: 0.82 },
+            ],
+            segments: vec![
+                CurveSegmentV1::new(CurveSegmentKind::Smooth),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+            ],
+            clamp_outside: Some(true),
+        };
+        let exc = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 7.0,
+            road: None,
+            grip: None,
+            aero: None,
+            driver: Some(DriverInputChannelV1 {
+                steer_deg: None,
+                throttle: None,
+                brake: Some(brake_curve),
+            }),
+        };
+
+        for (speed_kph, target_lat_g) in [(200.0, 0.0), (180.0, 1.5)] {
+            for (driver_mode, reg_mode) in [
+                (DriverModeV1::OpenLoopHold, DriverRegulatorMode::OpenLoopHold),
+                (DriverModeV1::F1Benchmark, DriverRegulatorMode::F1Benchmark),
+            ] {
+                let mut input = PhysicsInputV1::default();
+                input.boundary.speed_kph = speed_kph;
+                input.boundary.target_lat_g = target_lat_g;
+                input.boundary.speed_hold = true;
+                input.driver.mode = driver_mode;
+                input.excitation = Some(exc.clone());
+
+                let mut sim = Sim::new(input);
+                assert!(
+                    sim.u0.throttle > 0.05,
+                    "expected nonzero cruise trim throttle for speed={speed_kph} lat_g={target_lat_g}"
+                );
+                let mut reg = DriverRegulator::from_sim(&sim, reg_mode);
+                let mut eval = Evaluation::default();
+                let mut hold_streak = 0_usize;
+                let mut max_throttle_during_brake = 0.0_f64;
+
+                for step in 0..3500 {
+                    let _ = reg.step(&mut sim, SIM_DT, &mut eval);
+                    assert!(sim.flags.finite);
+                    if step >= 150 {
+                        max_throttle_during_brake =
+                            scalar::js_max(max_throttle_during_brake, eval.throttle_eff);
+                    }
+                    if sim.contact.mode == ContactMode::Hold {
+                        hold_streak += 1;
+                        if hold_streak >= 100 {
+                            break;
+                        }
+                    } else {
+                        hold_streak = 0;
+                    }
+                }
+
+                assert!(
+                    max_throttle_during_brake <= 1e-6,
+                    "throttle was not cut during heavy braking: {max_throttle_during_brake:.3e} for speed={speed_kph} lat_g={target_lat_g} mode={reg_mode:?}"
+                );
+                assert!(
+                    hold_streak >= 100,
+                    "failed to reach sustained ContactMode::Hold for speed={speed_kph} lat_g={target_lat_g} mode={reg_mode:?}, hold_streak={hold_streak}, final v={:.3}",
+                    scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z)
+                );
+                assert_eq!(sim.contact.mode, ContactMode::Hold);
+                assert_eq!(
+                    scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z),
+                    0.0
+                );
+                if matches!(reg_mode, DriverRegulatorMode::F1Benchmark) {
+                    assert_eq!(reg.v_star, 0.0);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn partial_brake_release_holds_reduced_speed_without_surging_back() {
+        let mut input = PhysicsInputV1::default();
+        input.boundary.speed_kph = 200.0;
+        input.boundary.speed_hold = true;
+        input.driver.mode = DriverModeV1::F1Benchmark;
+        input.excitation = Some(ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 3.5,
+            road: None,
+            grip: None,
+            aero: None,
+            driver: Some(DriverInputChannelV1 {
+                steer_deg: None,
+                throttle: None,
+                brake: Some(PiecewiseCurveV1 {
+                    keyframes: vec![
+                        CurveKeyframeV1 { x: 0.0, y: 0.0 },
+                        CurveKeyframeV1 { x: 0.05, y: 0.55 },
+                        CurveKeyframeV1 { x: 0.75, y: 0.55 },
+                        CurveKeyframeV1 { x: 0.85, y: 0.0 },
+                        CurveKeyframeV1 { x: 3.5, y: 0.0 },
+                    ],
+                    segments: vec![
+                        CurveSegmentV1::new(CurveSegmentKind::Linear),
+                        CurveSegmentV1::new(CurveSegmentKind::Linear),
+                        CurveSegmentV1::new(CurveSegmentKind::Linear),
+                        CurveSegmentV1::new(CurveSegmentKind::Linear),
+                    ],
+                    clamp_outside: Some(true),
+                }),
+            }),
+        });
+
+        let mut sim = Sim::new(input);
+        let v0 = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z);
+        let mut reg = DriverRegulator::from_sim(&sim, DriverRegulatorMode::F1Benchmark);
+        let mut eval = Evaluation::default();
+        let mut v_after_release = 0.0_f64;
+
+        for step in 0..1750 {
+            let _ = reg.step(&mut sim, SIM_DT, &mut eval);
+            assert!(sim.flags.finite);
+            if (100..350).contains(&step) {
+                assert!(
+                    eval.throttle_eff <= 1e-6,
+                    "throttle must be cut during partial braking, got {}",
+                    eval.throttle_eff
+                );
+            }
+            if step == 425 {
+                v_after_release = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z);
+            }
+        }
+        let v_final = scalar::js_hypot2(sim.state.velocity.x, sim.state.velocity.z);
+        assert!(
+            v_after_release < v0 - 10.0 && v_after_release > 10.0,
+            "expected partial braking to drop speed substantially: v0={v0:.2} v_rel={v_after_release:.2}"
+        );
+        assert!(
+            reg.v_star <= v_after_release + 0.5 && reg.v_star < v0 - 10.0,
+            "v_star must latch downward during braking: v_star={:.2} v_rel={v_after_release:.2}",
+            reg.v_star
+        );
+        assert!(
+            (v_final - v_after_release).abs() < 3.5 && v_final < v0 - 10.0,
+            "post-release speed must hold reduced target without surging back: v0={v0:.2} v_rel={v_after_release:.2} v_final={v_final:.2}"
+        );
+    }
+
+    #[test]
+    fn steer_releases_does_not_snap_closed_loop_rack_and_still_releases_open_loop() {
+        let steer_curve = PiecewiseCurveV1 {
+            keyframes: vec![
+                CurveKeyframeV1 { x: 0.0, y: 0.0 },
+                CurveKeyframeV1 { x: 0.10, y: 0.0 },
+                CurveKeyframeV1 { x: 0.20, y: 8.0 },
+                CurveKeyframeV1 { x: 0.25, y: 8.0 },
+            ],
+            segments: vec![
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+                CurveSegmentV1::new(CurveSegmentKind::Linear),
+            ],
+            clamp_outside: Some(false),
+        };
+        let exc = ExcitationFunctionsV1 {
+            domain: ExcitationDomain::TimeT,
+            span: 0.25,
+            road: None,
+            grip: None,
+            aero: None,
+            driver: Some(DriverInputChannelV1 {
+                steer_deg: Some(steer_curve),
+                throttle: None,
+                brake: None,
+            }),
+        };
+
+        let mut cl_input = PhysicsInputV1::default();
+        cl_input.boundary.speed_kph = 140.0;
+        cl_input.boundary.speed_hold = true;
+        cl_input.driver.mode = DriverModeV1::F1Benchmark;
+        cl_input.excitation = Some(exc.clone());
+
+        let mut sim_cl = Sim::new(cl_input);
+        let mut reg_cl = DriverRegulator::from_sim(&sim_cl, DriverRegulatorMode::F1Benchmark);
+        let max_rack_rate =
+            (reg_cl.params.max_steer_rate_deg_s / DRIVER_STEERING_WHEEL_RATIO) * DEG * reg_cl.rack_slope.abs();
+        let mut eval = Evaluation::default();
+
+        for step in 0..200 {
+            let out = reg_cl.step(&mut sim_cl, SIM_DT, &mut eval);
+            assert!(sim_cl.flags.finite);
+            assert!(
+                (sim_cl.rack_shift - out.actuator.rack_shift_m).abs() < 1e-12,
+                "closed-loop rack snapped at step {step}: sim={} driver={}",
+                sim_cl.rack_shift,
+                out.actuator.rack_shift_m
+            );
+            assert!(
+                sim_cl.rack_vel.abs() <= max_rack_rate + 1e-6,
+                "closed-loop rack_vel exceeded rate limit at step {step}: {} > {max_rack_rate}",
+                sim_cl.rack_vel.abs()
+            );
+            if step == 124 {
+                assert!(
+                    sim_cl.rack_shift.abs() > 1e-3,
+                    "closed-loop rack should remain steered on release boundary step"
+                );
+            }
+        }
+
+        let mut ol_input = PhysicsInputV1::default();
+        ol_input.boundary.speed_kph = 140.0;
+        ol_input.boundary.speed_hold = true;
+        ol_input.driver.mode = DriverModeV1::OpenLoopHold;
+        ol_input.excitation = Some(exc);
+
+        let mut sim_ol = Sim::new(ol_input);
+        let mut reg_ol = DriverRegulator::from_sim(&sim_ol, DriverRegulatorMode::OpenLoopHold);
+        for _ in 0..125 {
+            let _ = reg_ol.step(&mut sim_ol, SIM_DT, &mut eval);
+        }
+        assert!(
+            (sim_ol.rack_shift - sim_ol.u0.rack_shift_m).abs() < 1e-12,
+            "open-loop steer_releases must release rack back to u0 at end of span"
+        );
+    }
+
+    #[test]
+    fn from_sim_uses_3d_kinematic_central_difference_rack_slope() {
+        for (speed_kph, target_lat_g) in [(200.0, 0.0), (200.0, 1.8)] {
+            let mut input = PhysicsInputV1::default();
+            input.boundary.speed_kph = speed_kph;
+            input.boundary.target_lat_g = target_lat_g;
+            input.boundary.speed_hold = true;
+            let sim = Sim::new(input);
+            let reg = DriverRegulator::from_sim(&sim, DriverRegulatorMode::F1Benchmark);
+            let expected = kinematic_rack_slope_at(&sim, sim.u0.rack_shift_m)
+                .expect("3D central-difference rack slope must succeed");
+            let nominal = suspension::nominal_rack_slope(&sim.reference.suspension.corners);
+            assert!((reg.rack_slope - expected).abs() < 1e-12);
+            assert!(
+                ((reg.rack_slope - nominal).abs() / nominal.abs()) > 1e-4,
+                "3D rack slope ({}) should refine nominal slope ({nominal})",
+                reg.rack_slope
+            );
+        }
     }
 }
