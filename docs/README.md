@@ -56,6 +56,13 @@
 | [FS-01 次世代技术路线重构与分阶段施工计划](plan/rust-webgpu-refactor-plan.md) | 底层 Rust/WASM + WebGPU/TSL + 离线资产 + SolidJS + Tauri v2 核心架构总纲（`R0`–`R5` 已完成 ✓，同时作为资产分区契约漂移测试锚点保留） |
 | [FS-01 动态实验台演进与分阶段施工计划](plan/f1-test-rig-plan.md) | `P1 (0.5.0)` → `P3 (0.7.0)` → `0.8.0` 物理演进依据，以及后续 `v1.0+`（原 P4：LSD、车高敏感气动图谱、抗俯冲/抗后蹲载荷分流）高阶物理选装蓝图 |
 
+### 2.1 未冻结的专题调查与设计草案（2026-12-15）
+
+| 文档 | 状态与范围 |
+| --- | --- |
+| [FS-01 Windows 首帧加载停滞调查报告（2026-12-15）](review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md) | 调查定稿。三次 Windows 实测、首帧时间线、CPU 画像、跨宿主对照与复现说明；证据归档于 `review/evidence/first-frame-presentation-2026-12-15/`，探针见 `tools/first-frame-probe/`。 |
+| [FS-01 呈现生命周期状态机：初步设计讨论](plan/presentation-lifecycle-design.md) | 初步讨论（未冻结）。基于首帧调查收紧 `presenting` 的呈现回执语义，记录状态、剪枝、与物理/播控/镜头/工作区等现有状态机的耦合、验证计划与待决问题。 |
+
 ---
 
 ## 3. 视觉预览图集与设计规范（`docs/assets/` & `docs/design/`）

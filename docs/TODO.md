@@ -15,6 +15,7 @@
 - [x] **2. 全界面 UI 加载态与切换过渡遮掩体系（启动引导 & 转圈动效）**（已全量交付 ✓：`PR-1` `24edc67`、`PR-2` `4a425c4`、`PR-3` 收口闭环，详见 [`docs/plan/ui-transitions-execution-plan.md`](plan/ui-transitions-execution-plan.md)）
   - **交付成果**：建立覆盖应用冷启动/WebView2 崩溃重载、懒加载分包挂载、重型画质重建、工作区往返切换、动力学长求解、回放存取、海报导出与 30 项物理自检的三级纯合成器加载与过渡反馈体系（`LoadingSpinner` 纯 SVG 零模糊、`createDelayedBusy` `150/220 ms` 防闪烁滞回、`scheduleAfterNextPaint` 单帧让步刷入）。
   - **实测收口**：`pnpm --filter @fs01/web test` **47/47 文件、286/286 用例全通**（含 `Lock 1`–`Lock 10`、`ui-delayed-busy-and-boot.test.ts`、`transition-lifecycle.test.ts`、`ui-transitions-wiring.test.ts`）；无头 Chrome **6/6 浏览器门禁全绿**（`r4:workbench` 14/14 含 8/8 `interactiveSegments` 达标、`ui:harness` 16/16 验证 `1280×800` 与 `1440×900` 顶栏忙碌态零溢出、`badBlur = []`、`canvas2dTextureUploads = 0`）；生产包增量 `assets/*.js` `+10,479 B`（`<= +12,000 B`）、`assets/*.css` `+4,034 B`（`<= +6,000 B`）；`docs:capture` 13/13 官方截图零遮罩残影。
+  - **后续观察（2026-12-15）**：Windows 真机首帧调查发现，在首帧 GPU 准备期间浏览器可能完全停止产帧，加载环仍会冻结，且 `fs01-app-ready` 与加载层退场都早于可见 3D 首帧；本项交付记录保持不变，呈现语义与等待策略另立第 5 项跟踪，详见 [`首帧调查报告`](review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md)。
 
 - [ ] **3. 引入 Antigravity 生图子模型打造全套工程手稿风格插画**
   - **核心设想**：探索引入 Antigravity 内置生图子代理（`image-generator`）制作项目中全部手稿风格插画（覆盖 11 个车辆调校子系统说明图，并可延伸至四大激励维度与预设管理界面的图文卡片配图），在慢雕细琢中统一工程手绘美学。
@@ -29,6 +30,11 @@
   - **待持续打磨要点**：
     - **空间比例与排版呼吸感**：统筹新手稿插画卡片尺寸、双通道滑块/分段曲线编辑器密度与右侧多栏示波栈（1～6 栏 + 底部状态空间图）的版面配比，优化不同窗口尺寸与分栏比例下的阅读舒适度。
     - **调校输入与波形反馈的跨区联动**：持续顺滑从子系统参数/激励曲线调整到右侧对应关键物理通道观察、极值/收敛标尺比对的操作动线，减少视线跳跃与面板折叠切换摩擦。
+
+- [ ] **5. 首帧呈现契约与启动等待策略（调查报告已落盘，设计待冻结）**
+  - **核心设想**：把“3D 首帧真实可见”与“应用宣布就绪”重新绑定，建立带 epoch 与呈现回执的呈现生命周期，避免加载层、`appReady` 和窗口揭幕在画面真正出现前退场；同时决定 GPU 首帧等待期间的宿主反馈/窗口揭幕策略。
+  - **现状锚点**：2026-12-15 Windows 首帧实测、报告与证据见 [`首帧调查报告`](review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md) 与 [`证据目录`](review/evidence/first-frame-presentation-2026-12-15/README.md)；可复测探针见 [`tools/first-frame-probe`](../tools/first-frame-probe/README.md)；状态、剪枝、耦合与验证讨论见 [`呈现生命周期初步设计讨论`](plan/presentation-lifecycle-design.md)（未冻结）。
+  - **下一步**：先做画质档位对照并确认真实呈现回执的宿主实现，再决定是否以独立裁决/施工计划推进；当前不修改产品源码。
 
 ## 外部基础设施与长线跟踪项
 

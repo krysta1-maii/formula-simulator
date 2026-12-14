@@ -1,0 +1,6406 @@
+{
+  "runIndex": 1,
+  "t0NodePerf": 1456.5102,
+  "spawnEpochMs": 1797265658592,
+  "port": 5948,
+  "outcome": "captured",
+  "spawnMs": 43,
+  "errors": [],
+  "events": [
+    {
+      "ms": 376,
+      "type": "frameNavigated",
+      "url": "http://tauri.localhost/",
+      "loaderId": "EBB9A286185E7D485CA6B74EC2422D20"
+    },
+    {
+      "ms": 571,
+      "type": "loadEventFired"
+    }
+  ],
+  "navigations": [
+    {
+      "ms": 376,
+      "url": "http://tauri.localhost/",
+      "loaderId": "EBB9A286185E7D485CA6B74EC2422D20"
+    }
+  ],
+  "loadEvents": [
+    {
+      "ms": 571
+    }
+  ],
+  "consoleMessages": [],
+  "logEntries": [
+    {
+      "ms": 607,
+      "source": "rendering",
+      "level": "warning",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "url": "http://tauri.localhost/assets/fs01-renderer-9wImzup-.js"
+    },
+    {
+      "ms": 715,
+      "source": "rendering",
+      "level": "warning",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "url": "http://tauri.localhost/assets/vendor-three-webgpu-VNZvXY9Y.js"
+    },
+    {
+      "ms": 5211,
+      "source": "rendering",
+      "level": "warning",
+      "text": "The powerPreference option is currently ignored when calling requestAdapter() on Windows. See https://crbug.com/369219127",
+      "url": null
+    }
+  ],
+  "exceptions": [],
+  "polls": [
+    {
+      "sentMs": 384,
+      "recvMs": 387,
+      "rttMs": 2,
+      "pageMs": 70,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "interactive",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": null,
+      "canvases": [],
+      "marks": [],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [],
+      "agentRafGaps": [],
+      "agentLongTasks": [],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 451,
+      "recvMs": 586,
+      "rttMs": 135,
+      "pageMs": 266,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": true,
+      "fallbackSub": "INITIALIZING · 17-OBB PICKING READY",
+      "rigCanvas": null,
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [],
+      "agentRafGaps": [],
+      "agentLongTasks": [],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 655,
+      "recvMs": 677,
+      "rttMs": 22,
+      "pageMs": 353,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": true,
+      "fallbackSub": "INITIALIZING · 17-OBB PICKING READY",
+      "rigCanvas": null,
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        }
+      ],
+      "agentRafGaps": [],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 737,
+      "recvMs": 740,
+      "rttMs": 4,
+      "pageMs": 422,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": true,
+      "fallbackSub": "INITIALIZING · 17-OBB PICKING READY",
+      "rigCanvas": null,
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        }
+      ],
+      "agentRafGaps": [],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 801,
+      "recvMs": 807,
+      "rttMs": 5,
+      "pageMs": 487,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": true,
+      "fallbackSub": "INITIALIZING · 17-OBB PICKING READY",
+      "rigCanvas": null,
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        }
+      ],
+      "agentRafGaps": [],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 867,
+      "recvMs": 877,
+      "rttMs": 9,
+      "pageMs": 553,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": true,
+      "fallbackSub": "INITIALIZING · 17-OBB PICKING READY",
+      "rigCanvas": null,
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        }
+      ],
+      "agentRafGaps": [],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 945,
+      "recvMs": 1575,
+      "rttMs": 630,
+      "pageMs": 1258,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        }
+      ],
+      "agentRafGaps": [],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 1643,
+      "recvMs": 1802,
+      "rttMs": 159,
+      "pageMs": 1486,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 1863,
+      "recvMs": 1864,
+      "rttMs": 1,
+      "pageMs": 1548,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 1936,
+      "recvMs": 1937,
+      "rttMs": 1,
+      "pageMs": 1621,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2001,
+      "recvMs": 2002,
+      "rttMs": 1,
+      "pageMs": 1686,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2062,
+      "recvMs": 2064,
+      "rttMs": 2,
+      "pageMs": 1748,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2133,
+      "recvMs": 2135,
+      "rttMs": 1,
+      "pageMs": 1819,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2201,
+      "recvMs": 2202,
+      "rttMs": 1,
+      "pageMs": 1886,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2275,
+      "recvMs": 2276,
+      "rttMs": 1,
+      "pageMs": 1960,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2352,
+      "recvMs": 2353,
+      "rttMs": 1,
+      "pageMs": 2037,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2417,
+      "recvMs": 2418,
+      "rttMs": 1,
+      "pageMs": 2102,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2485,
+      "recvMs": 2486,
+      "rttMs": 1,
+      "pageMs": 2170,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2551,
+      "recvMs": 2552,
+      "rttMs": 1,
+      "pageMs": 2236,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2618,
+      "recvMs": 2620,
+      "rttMs": 1,
+      "pageMs": 2304,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2694,
+      "recvMs": 2695,
+      "rttMs": 1,
+      "pageMs": 2379,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2761,
+      "recvMs": 2762,
+      "rttMs": 1,
+      "pageMs": 2446,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2833,
+      "recvMs": 2834,
+      "rttMs": 1,
+      "pageMs": 2518,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2895,
+      "recvMs": 2896,
+      "rttMs": 1,
+      "pageMs": 2580,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 2968,
+      "recvMs": 2969,
+      "rttMs": 1,
+      "pageMs": 2653,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3044,
+      "recvMs": 3045,
+      "rttMs": 1,
+      "pageMs": 2729,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3110,
+      "recvMs": 3111,
+      "rttMs": 1,
+      "pageMs": 2795,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3175,
+      "recvMs": 3176,
+      "rttMs": 1,
+      "pageMs": 2860,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3243,
+      "recvMs": 3244,
+      "rttMs": 1,
+      "pageMs": 2928,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3310,
+      "recvMs": 3311,
+      "rttMs": 1,
+      "pageMs": 2995,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3377,
+      "recvMs": 3378,
+      "rttMs": 1,
+      "pageMs": 3062,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3449,
+      "recvMs": 3450,
+      "rttMs": 1,
+      "pageMs": 3134,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3521,
+      "recvMs": 3522,
+      "rttMs": 1,
+      "pageMs": 3206,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3584,
+      "recvMs": 3585,
+      "rttMs": 1,
+      "pageMs": 3269,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3652,
+      "recvMs": 3653,
+      "rttMs": 1,
+      "pageMs": 3337,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3716,
+      "recvMs": 3717,
+      "rttMs": 1,
+      "pageMs": 3401,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3792,
+      "recvMs": 3793,
+      "rttMs": 1,
+      "pageMs": 3477,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3860,
+      "recvMs": 3861,
+      "rttMs": 1,
+      "pageMs": 3545,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3928,
+      "recvMs": 3929,
+      "rttMs": 1,
+      "pageMs": 3613,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 3993,
+      "recvMs": 3994,
+      "rttMs": 1,
+      "pageMs": 3678,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 4060,
+      "recvMs": 4062,
+      "rttMs": 2,
+      "pageMs": 3746,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    },
+    {
+      "sentMs": 4127,
+      "recvMs": 4128,
+      "rttMs": 1,
+      "pageMs": 3812,
+      "epoch": 1797265658908,
+      "href": "http://tauri.localhost/",
+      "readyState": "complete",
+      "visibility": "visible",
+      "agent": true,
+      "fallback": false,
+      "fallbackSub": null,
+      "rigCanvas": {
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      "canvases": [
+        {
+          "id": null,
+          "cls": null,
+          "w": 2745,
+          "h": 1662,
+          "cw": 915,
+          "ch": 554
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": null,
+          "cls": null,
+          "w": 1038,
+          "h": 242,
+          "cw": 519,
+          "ch": 121
+        },
+        {
+          "id": "oscFrictionCanvas",
+          "cls": "ss-canvas",
+          "w": 1030,
+          "h": 256,
+          "cw": 515,
+          "ch": 128
+        }
+      ],
+      "marks": [
+        {
+          "n": "fs01-shell-ready",
+          "t": 252.59999999962747
+        },
+        {
+          "n": "fs01-app-ready",
+          "t": 735.5999999996275
+        }
+      ],
+      "agentInjectedAt": 63,
+      "agentTimerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "agentRafGaps": [
+        {
+          "from": 586.9,
+          "to": 1253.7,
+          "gap": 666.8000000000001
+        }
+      ],
+      "agentLongTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "agentErrors": []
+    }
+  ],
+  "screenshots": [
+    {
+      "atMs": 4750,
+      "file": "final.png"
+    }
+  ],
+  "frames": [
+    {
+      "index": 0,
+      "file": "frames/0000-000719ms.jpg",
+      "receivedMs": 719,
+      "metadataTimestamp": 1797265659.186534
+    },
+    {
+      "index": 1,
+      "file": "frames/0001-000723ms.jpg",
+      "receivedMs": 723,
+      "metadataTimestamp": 1797265659.211534
+    },
+    {
+      "index": 2,
+      "file": "frames/0002-000733ms.jpg",
+      "receivedMs": 733,
+      "metadataTimestamp": 1797265659.219883
+    },
+    {
+      "index": 3,
+      "file": "frames/0003-000737ms.jpg",
+      "receivedMs": 737,
+      "metadataTimestamp": 1797265659.319869
+    },
+    {
+      "index": 4,
+      "file": "frames/0004-000762ms.jpg",
+      "receivedMs": 762,
+      "metadataTimestamp": 1797265659.328225
+    },
+    {
+      "index": 5,
+      "file": "frames/0005-000766ms.jpg",
+      "receivedMs": 766,
+      "metadataTimestamp": 1797265659.336497
+    },
+    {
+      "index": 6,
+      "file": "frames/0006-000770ms.jpg",
+      "receivedMs": 770,
+      "metadataTimestamp": 1797265659.353138
+    },
+    {
+      "index": 7,
+      "file": "frames/0007-000793ms.jpg",
+      "receivedMs": 793,
+      "metadataTimestamp": 1797265659.369855
+    },
+    {
+      "index": 8,
+      "file": "frames/0008-000798ms.jpg",
+      "receivedMs": 798,
+      "metadataTimestamp": 1797265659.378227
+    },
+    {
+      "index": 9,
+      "file": "frames/0009-000803ms.jpg",
+      "receivedMs": 803,
+      "metadataTimestamp": 1797265659.394858
+    },
+    {
+      "index": 10,
+      "file": "frames/0010-000810ms.jpg",
+      "receivedMs": 810,
+      "metadataTimestamp": 1797265659.403176
+    },
+    {
+      "index": 11,
+      "file": "frames/0011-000820ms.jpg",
+      "receivedMs": 820,
+      "metadataTimestamp": 1797265659.411542
+    },
+    {
+      "index": 12,
+      "file": "frames/0012-000843ms.jpg",
+      "receivedMs": 843,
+      "metadataTimestamp": 1797265659.428178
+    },
+    {
+      "index": 13,
+      "file": "frames/0013-000868ms.jpg",
+      "receivedMs": 868,
+      "metadataTimestamp": 1797265659.436568
+    },
+    {
+      "index": 14,
+      "file": "frames/0014-000873ms.jpg",
+      "receivedMs": 873,
+      "metadataTimestamp": 1797265659.444896
+    },
+    {
+      "index": 15,
+      "file": "frames/0015-000886ms.jpg",
+      "receivedMs": 886,
+      "metadataTimestamp": 1797265659.453208
+    },
+    {
+      "index": 16,
+      "file": "frames/0016-000912ms.jpg",
+      "receivedMs": 912,
+      "metadataTimestamp": 1797265659.469895
+    },
+    {
+      "index": 17,
+      "file": "frames/0017-000916ms.jpg",
+      "receivedMs": 916,
+      "metadataTimestamp": 1797265659.478279
+    },
+    {
+      "index": 18,
+      "file": "frames/0018-000920ms.jpg",
+      "receivedMs": 920,
+      "metadataTimestamp": 1797265659.486585
+    },
+    {
+      "index": 19,
+      "file": "frames/0019-000946ms.jpg",
+      "receivedMs": 946,
+      "metadataTimestamp": 1797265659.503218
+    },
+    {
+      "index": 20,
+      "file": "frames/0020-000953ms.jpg",
+      "receivedMs": 953,
+      "metadataTimestamp": 1797265659.51159
+    },
+    {
+      "index": 21,
+      "file": "frames/0021-004204ms.jpg",
+      "receivedMs": 4204,
+      "metadataTimestamp": 1797265660.169938
+    },
+    {
+      "index": 22,
+      "file": "frames/0022-004249ms.jpg",
+      "receivedMs": 4249,
+      "metadataTimestamp": 1797265662.778344
+    },
+    {
+      "index": 23,
+      "file": "frames/0023-004275ms.jpg",
+      "receivedMs": 4275,
+      "metadataTimestamp": 1797265662.836647
+    },
+    {
+      "index": 24,
+      "file": "frames/0024-004280ms.jpg",
+      "receivedMs": 4280,
+      "metadataTimestamp": 1797265662.861627
+    },
+    {
+      "index": 25,
+      "file": "frames/0025-004288ms.jpg",
+      "receivedMs": 4288,
+      "metadataTimestamp": 1797265662.86999
+    },
+    {
+      "index": 26,
+      "file": "frames/0026-004295ms.jpg",
+      "receivedMs": 4295,
+      "metadataTimestamp": 1797265662.878348
+    },
+    {
+      "index": 27,
+      "file": "frames/0027-004301ms.jpg",
+      "receivedMs": 4301,
+      "metadataTimestamp": 1797265662.886631
+    },
+    {
+      "index": 28,
+      "file": "frames/0028-004751ms.jpg",
+      "receivedMs": 4751,
+      "metadataTimestamp": 1797265662.903289
+    },
+    {
+      "index": 29,
+      "file": "frames/0029-004756ms.jpg",
+      "receivedMs": 4756,
+      "metadataTimestamp": 1797265662.911638
+    },
+    {
+      "index": 30,
+      "file": "frames/0030-004760ms.jpg",
+      "receivedMs": 4760,
+      "metadataTimestamp": 1797265662.919978
+    },
+    {
+      "index": 31,
+      "file": "frames/0031-004770ms.jpg",
+      "receivedMs": 4770,
+      "metadataTimestamp": 1797265663.361667
+    },
+    {
+      "index": 32,
+      "file": "frames/0032-004785ms.jpg",
+      "receivedMs": 4785,
+      "metadataTimestamp": 1797265663.369971
+    },
+    {
+      "index": 33,
+      "file": "frames/0033-004794ms.jpg",
+      "receivedMs": 4794,
+      "metadataTimestamp": 1797265663.378523
+    },
+    {
+      "index": 34,
+      "file": "frames/0034-004807ms.jpg",
+      "receivedMs": 4807,
+      "metadataTimestamp": 1797265663.394984
+    },
+    {
+      "index": 35,
+      "file": "frames/0035-004815ms.jpg",
+      "receivedMs": 4815,
+      "metadataTimestamp": 1797265663.403303
+    },
+    {
+      "index": 36,
+      "file": "frames/0036-004825ms.jpg",
+      "receivedMs": 4825,
+      "metadataTimestamp": 1797265663.411644
+    },
+    {
+      "index": 37,
+      "file": "frames/0037-004831ms.jpg",
+      "receivedMs": 4831,
+      "metadataTimestamp": 1797265663.41999
+    },
+    {
+      "index": 38,
+      "file": "frames/0038-004849ms.jpg",
+      "receivedMs": 4849,
+      "metadataTimestamp": 1797265663.436651
+    },
+    {
+      "index": 39,
+      "file": "frames/0039-004857ms.jpg",
+      "receivedMs": 4857,
+      "metadataTimestamp": 1797265663.444992
+    },
+    {
+      "index": 40,
+      "file": "frames/0040-004866ms.jpg",
+      "receivedMs": 4866,
+      "metadataTimestamp": 1797265663.453308
+    },
+    {
+      "index": 41,
+      "file": "frames/0041-004882ms.jpg",
+      "receivedMs": 4882,
+      "metadataTimestamp": 1797265663.470005
+    },
+    {
+      "index": 42,
+      "file": "frames/0042-004891ms.jpg",
+      "receivedMs": 4891,
+      "metadataTimestamp": 1797265663.478325
+    },
+    {
+      "index": 43,
+      "file": "frames/0043-004899ms.jpg",
+      "receivedMs": 4899,
+      "metadataTimestamp": 1797265663.486661
+    },
+    {
+      "index": 44,
+      "file": "frames/0044-004915ms.jpg",
+      "receivedMs": 4915,
+      "metadataTimestamp": 1797265663.503298
+    },
+    {
+      "index": 45,
+      "file": "frames/0045-004923ms.jpg",
+      "receivedMs": 4923,
+      "metadataTimestamp": 1797265663.511659
+    },
+    {
+      "index": 46,
+      "file": "frames/0046-004932ms.jpg",
+      "receivedMs": 4932,
+      "metadataTimestamp": 1797265663.519979
+    },
+    {
+      "index": 47,
+      "file": "frames/0047-004941ms.jpg",
+      "receivedMs": 4941,
+      "metadataTimestamp": 1797265663.528322
+    },
+    {
+      "index": 48,
+      "file": "frames/0048-004957ms.jpg",
+      "receivedMs": 4957,
+      "metadataTimestamp": 1797265663.544986
+    },
+    {
+      "index": 49,
+      "file": "frames/0049-004965ms.jpg",
+      "receivedMs": 4965,
+      "metadataTimestamp": 1797265663.553307
+    },
+    {
+      "index": 50,
+      "file": "frames/0050-004973ms.jpg",
+      "receivedMs": 4973,
+      "metadataTimestamp": 1797265663.561663
+    },
+    {
+      "index": 51,
+      "file": "frames/0051-004990ms.jpg",
+      "receivedMs": 4990,
+      "metadataTimestamp": 1797265663.578316
+    },
+    {
+      "index": 52,
+      "file": "frames/0052-004998ms.jpg",
+      "receivedMs": 4998,
+      "metadataTimestamp": 1797265663.586654
+    },
+    {
+      "index": 53,
+      "file": "frames/0053-005006ms.jpg",
+      "receivedMs": 5006,
+      "metadataTimestamp": 1797265663.594994
+    },
+    {
+      "index": 54,
+      "file": "frames/0054-005024ms.jpg",
+      "receivedMs": 5024,
+      "metadataTimestamp": 1797265663.611645
+    },
+    {
+      "index": 55,
+      "file": "frames/0055-005032ms.jpg",
+      "receivedMs": 5032,
+      "metadataTimestamp": 1797265663.619974
+    },
+    {
+      "index": 56,
+      "file": "frames/0056-005040ms.jpg",
+      "receivedMs": 5040,
+      "metadataTimestamp": 1797265663.628329
+    },
+    {
+      "index": 57,
+      "file": "frames/0057-005049ms.jpg",
+      "receivedMs": 5049,
+      "metadataTimestamp": 1797265663.63667
+    },
+    {
+      "index": 58,
+      "file": "frames/0058-005065ms.jpg",
+      "receivedMs": 5065,
+      "metadataTimestamp": 1797265663.653311
+    },
+    {
+      "index": 59,
+      "file": "frames/0059-005073ms.jpg",
+      "receivedMs": 5073,
+      "metadataTimestamp": 1797265663.66167
+    },
+    {
+      "index": 60,
+      "file": "frames/0060-005082ms.jpg",
+      "receivedMs": 5082,
+      "metadataTimestamp": 1797265663.669987
+    },
+    {
+      "index": 61,
+      "file": "frames/0061-005091ms.jpg",
+      "receivedMs": 5091,
+      "metadataTimestamp": 1797265663.678324
+    },
+    {
+      "index": 62,
+      "file": "frames/0062-005107ms.jpg",
+      "receivedMs": 5107,
+      "metadataTimestamp": 1797265663.695006
+    },
+    {
+      "index": 63,
+      "file": "frames/0063-005115ms.jpg",
+      "receivedMs": 5115,
+      "metadataTimestamp": 1797265663.703339
+    },
+    {
+      "index": 64,
+      "file": "frames/0064-005123ms.jpg",
+      "receivedMs": 5123,
+      "metadataTimestamp": 1797265663.711666
+    },
+    {
+      "index": 65,
+      "file": "frames/0065-005140ms.jpg",
+      "receivedMs": 5140,
+      "metadataTimestamp": 1797265663.728321
+    },
+    {
+      "index": 66,
+      "file": "frames/0066-005148ms.jpg",
+      "receivedMs": 5148,
+      "metadataTimestamp": 1797265663.736665
+    },
+    {
+      "index": 67,
+      "file": "frames/0067-005157ms.jpg",
+      "receivedMs": 5157,
+      "metadataTimestamp": 1797265663.744996
+    },
+    {
+      "index": 68,
+      "file": "frames/0068-005165ms.jpg",
+      "receivedMs": 5165,
+      "metadataTimestamp": 1797265663.753324
+    },
+    {
+      "index": 69,
+      "file": "frames/0069-005181ms.jpg",
+      "receivedMs": 5181,
+      "metadataTimestamp": 1797265663.769985
+    },
+    {
+      "index": 70,
+      "file": "frames/0070-005190ms.jpg",
+      "receivedMs": 5190,
+      "metadataTimestamp": 1797265663.778326
+    },
+    {
+      "index": 71,
+      "file": "frames/0071-005198ms.jpg",
+      "receivedMs": 5198,
+      "metadataTimestamp": 1797265663.786659
+    },
+    {
+      "index": 72,
+      "file": "frames/0072-005207ms.jpg",
+      "receivedMs": 5207,
+      "metadataTimestamp": 1797265663.795017
+    },
+    {
+      "index": 73,
+      "file": "frames/0073-005215ms.jpg",
+      "receivedMs": 5215,
+      "metadataTimestamp": 1797265663.803321
+    },
+    {
+      "index": 74,
+      "file": "frames/0074-005221ms.jpg",
+      "receivedMs": 5221,
+      "metadataTimestamp": 1797265663.81168
+    }
+  ],
+  "agentInjectionMode": "new-document",
+  "profiler": {
+    "active": false,
+    "errors": [],
+    "starts": [
+      {
+        "ms": 404,
+        "reason": "app-page"
+      }
+    ],
+    "starting": false,
+    "startedMs": 404,
+    "reason": "app-page",
+    "stoppedMs": 4203
+  },
+  "screencast": {
+    "received": 75,
+    "dropped": 0,
+    "errors": [
+      {
+        "ms": 387,
+        "reason": "app-page",
+        "message": "Page.startScreencast: Screencast is already active"
+      },
+      {
+        "ms": 462,
+        "reason": "navigated",
+        "message": "Page.startScreencast: Screencast is already active"
+      }
+    ],
+    "starts": [
+      {
+        "ms": 384,
+        "reason": "initial"
+      }
+    ]
+  },
+  "framesDir": "target\\first-frame-probe\\latest\\run-1\\frames",
+  "profilerFile": "profile.cpuprofile",
+  "startedAt": "2026-12-14T16:27:38.605Z",
+  "pid": 42184,
+  "webviewVersion": "Edg/158.0.4370.61",
+  "browserVersion": {
+    "Browser": "Edg/158.0.4370.61",
+    "File-Path-Style": "windows",
+    "Protocol-Version": "1.3",
+    "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+    "V8-Version": "15.8.13.5",
+    "WebKit-Version": "537.36 (@933a6f1fcbadb6aa7d2048f66b7228145e38e68d)",
+    "webSocketDebuggerUrl": "ws://127.0.0.1:5948/devtools/browser/0c7b6183-7955-4d4f-8fee-3bb1e9b28f52"
+  },
+  "firstTargetSeenMs": 268,
+  "targetAtConnect": {
+    "type": "page",
+    "url": "about:blank",
+    "title": ""
+  },
+  "connectMs": 270,
+  "agentScriptId": "1",
+  "lastSummary": {
+    "at": 3811.7999999988824,
+    "epoch": 1797265658908,
+    "href": "http://tauri.localhost/",
+    "readyState": "complete",
+    "visibility": "visible",
+    "agent": true,
+    "agentInjectedAt": 63,
+    "fallback": false,
+    "fallbackSub": null,
+    "rigCanvas": {
+      "w": 2745,
+      "h": 1662,
+      "cw": 915,
+      "ch": 554
+    },
+    "canvases": [
+      {
+        "id": null,
+        "cls": null,
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      {
+        "id": null,
+        "cls": null,
+        "w": 1038,
+        "h": 242,
+        "cw": 519,
+        "ch": 121
+      },
+      {
+        "id": null,
+        "cls": null,
+        "w": 1038,
+        "h": 242,
+        "cw": 519,
+        "ch": 121
+      },
+      {
+        "id": null,
+        "cls": null,
+        "w": 1038,
+        "h": 242,
+        "cw": 519,
+        "ch": 121
+      },
+      {
+        "id": null,
+        "cls": null,
+        "w": 1038,
+        "h": 242,
+        "cw": 519,
+        "ch": 121
+      },
+      {
+        "id": "oscFrictionCanvas",
+        "cls": "ss-canvas",
+        "w": 1030,
+        "h": 256,
+        "cw": 515,
+        "ch": 128
+      }
+    ],
+    "marks": [
+      {
+        "n": "fs01-shell-ready",
+        "t": 252.59999999962747
+      },
+      {
+        "n": "fs01-app-ready",
+        "t": 735.5999999996275
+      }
+    ],
+    "agentEvents": [
+      {
+        "t": 63.19999999925494,
+        "type": "agent-installed"
+      },
+      {
+        "t": 253.2999999988824,
+        "type": "DOMContentLoaded"
+      },
+      {
+        "t": 254.5,
+        "type": "load"
+      },
+      {
+        "t": 268.09999999962747,
+        "type": "performance-mark",
+        "name": "fs01-shell-ready",
+        "startTime": 252.59999999962747
+      },
+      {
+        "t": 1258.2999999988824,
+        "type": "performance-mark",
+        "name": "fs01-app-ready",
+        "startTime": 735.5999999996275
+      }
+    ],
+    "agentTimerGaps": [
+      {
+        "from": 63.19999999925494,
+        "to": 268.2999999988824,
+        "gap": 205.09999999962747
+      },
+      {
+        "from": 564,
+        "to": 1258.5,
+        "gap": 694.5
+      },
+      {
+        "from": 1258.5,
+        "to": 1486.0999999996275,
+        "gap": 227.59999999962747
+      }
+    ],
+    "agentRafGaps": [
+      {
+        "from": 586.9,
+        "to": 1253.7,
+        "gap": 666.8000000000001
+      }
+    ],
+    "agentLongTasks": [
+      {
+        "startTime": 88,
+        "duration": 166,
+        "name": "self"
+      },
+      {
+        "startTime": 586.0999999996275,
+        "duration": 657,
+        "name": "self"
+      },
+      {
+        "startTime": 1260,
+        "duration": 225,
+        "name": "self"
+      }
+    ],
+    "agentErrors": []
+  },
+  "finalPage": {
+    "href": "http://tauri.localhost/",
+    "title": "FS-01 v0.14.1 · 桌面动力学实验工作站",
+    "readyState": "complete",
+    "visibilityState": "visible",
+    "epoch": 1797265658908,
+    "now": 3888.699999999255,
+    "marks": [
+      {
+        "name": "fs01-shell-ready",
+        "startTime": 252.59999999962747,
+        "entryType": "mark"
+      },
+      {
+        "name": "fs01-app-ready",
+        "startTime": 735.5999999996275,
+        "entryType": "mark"
+      }
+    ],
+    "paints": [
+      {
+        "name": "first-paint",
+        "startTime": 304
+      },
+      {
+        "name": "first-contentful-paint",
+        "startTime": 304
+      }
+    ],
+    "navigation": {
+      "type": "navigate",
+      "startTime": 0,
+      "fetchStart": 3.5,
+      "requestStart": 3.5,
+      "responseStart": 56.5,
+      "responseEnd": 56.5,
+      "domInteractive": 64.79999999888241,
+      "domContentLoadedEventStart": 253.2999999988824,
+      "domContentLoadedEventEnd": 253.40000000037253,
+      "loadEventStart": 254.40000000037253,
+      "loadEventEnd": 254.5,
+      "duration": 254.5
+    },
+    "resources": [
+      {
+        "name": "http://tauri.localhost/assets/index-DoE-MU4Y.js",
+        "initiatorType": "script",
+        "startTime": 60.90000000037253,
+        "duration": 8.799999998882413,
+        "responseEnd": 69.69999999925494,
+        "transferSize": 435891,
+        "encodedBodySize": 435591,
+        "decodedBodySize": 435591
+      },
+      {
+        "name": "http://tauri.localhost/assets/vendor-solid-v1FzDJhk.js",
+        "initiatorType": "other",
+        "startTime": 61,
+        "duration": 4.599999999627471,
+        "responseEnd": 65.59999999962747,
+        "transferSize": 17141,
+        "encodedBodySize": 16841,
+        "decodedBodySize": 16841
+      },
+      {
+        "name": "http://tauri.localhost/assets/index-BF9MJfEQ.css",
+        "initiatorType": "link",
+        "startTime": 61.19999999925494,
+        "duration": 5.300000000745058,
+        "responseEnd": 66.5,
+        "transferSize": 79482,
+        "encodedBodySize": 79182,
+        "decodedBodySize": 79182
+      },
+      {
+        "name": "http://tauri.localhost/assets/fs01-protocol-vxcY3xJx.js",
+        "initiatorType": "other",
+        "startTime": 61.19999999925494,
+        "duration": 6.700000001117587,
+        "responseEnd": 67.90000000037253,
+        "transferSize": 102695,
+        "encodedBodySize": 102395,
+        "decodedBodySize": 102395
+      },
+      {
+        "name": "http://tauri.localhost/assets/fs01-oscilloscope-CG5dPEgI.js",
+        "initiatorType": "other",
+        "startTime": 61.19999999925494,
+        "duration": 7.5,
+        "responseEnd": 68.69999999925494,
+        "transferSize": 281892,
+        "encodedBodySize": 281592,
+        "decodedBodySize": 281592
+      },
+      {
+        "name": "http://ipc.localhost/fs01_evaluate_plant_feasibility",
+        "initiatorType": "fetch",
+        "startTime": 99.59999999962747,
+        "duration": 174.59999999962747,
+        "responseEnd": 274.19999999925494,
+        "transferSize": 0,
+        "encodedBodySize": 0,
+        "decodedBodySize": 0
+      },
+      {
+        "name": "http://tauri.localhost/assets/SketchPlateViewer-3RqjfeQb.js",
+        "initiatorType": "script",
+        "startTime": 109,
+        "duration": 1.299999998882413,
+        "responseEnd": 110.29999999888241,
+        "transferSize": 9042,
+        "encodedBodySize": 8742,
+        "decodedBodySize": 8742
+      },
+      {
+        "name": "http://tauri.localhost/assets/fs01-renderer-9wImzup-.js",
+        "initiatorType": "script",
+        "startTime": 198.5,
+        "duration": 4.299999998882413,
+        "responseEnd": 202.7999999988824,
+        "transferSize": 309763,
+        "encodedBodySize": 309463,
+        "decodedBodySize": 309463
+      },
+      {
+        "name": "http://tauri.localhost/assets/vendor-three-addons-C8fNiaSI.js",
+        "initiatorType": "script",
+        "startTime": 198.59999999962747,
+        "duration": 5.099999999627471,
+        "responseEnd": 203.69999999925494,
+        "transferSize": 196643,
+        "encodedBodySize": 196343,
+        "decodedBodySize": 196343
+      },
+      {
+        "name": "http://tauri.localhost/assets/vendor-three-core-Dw1HnuLA.js",
+        "initiatorType": "script",
+        "startTime": 198.59999999962747,
+        "duration": 6.099999999627471,
+        "responseEnd": 204.69999999925494,
+        "transferSize": 260958,
+        "encodedBodySize": 260658,
+        "decodedBodySize": 260658
+      },
+      {
+        "name": "http://tauri.localhost/assets/vendor-three-webgpu-VNZvXY9Y.js",
+        "initiatorType": "script",
+        "startTime": 198.59999999962747,
+        "duration": 8.300000000745058,
+        "responseEnd": 206.90000000037253,
+        "transferSize": 580508,
+        "encodedBodySize": 580208,
+        "decodedBodySize": 580208
+      },
+      {
+        "name": "http://ipc.localhost/fs01_report_milestone",
+        "initiatorType": "fetch",
+        "startTime": 253,
+        "duration": 20.699999999254942,
+        "responseEnd": 273.69999999925494,
+        "transferSize": 0,
+        "encodedBodySize": 0,
+        "decodedBodySize": 0
+      },
+      {
+        "name": "http://tauri.localhost/assets/manifest.v1.json",
+        "initiatorType": "fetch",
+        "startTime": 292,
+        "duration": 1.799999998882413,
+        "responseEnd": 293.7999999988824,
+        "transferSize": 111527,
+        "encodedBodySize": 111227,
+        "decodedBodySize": 111227
+      },
+      {
+        "name": "http://ipc.localhost/fs01_evaluate_plant_feasibility",
+        "initiatorType": "fetch",
+        "startTime": 294.90000000037253,
+        "duration": 3.899999998509884,
+        "responseEnd": 298.7999999988824,
+        "transferSize": 0,
+        "encodedBodySize": 0,
+        "decodedBodySize": 0
+      },
+      {
+        "name": "http://ipc.localhost/fs01_solve_episode_bundle",
+        "initiatorType": "fetch",
+        "startTime": 296.59999999962747,
+        "duration": 17,
+        "responseEnd": 313.59999999962747,
+        "transferSize": 0,
+        "encodedBodySize": 0,
+        "decodedBodySize": 0
+      },
+      {
+        "name": "http://tauri.localhost/assets/fs01-2026-car.glb",
+        "initiatorType": "fetch",
+        "startTime": 297.59999999962747,
+        "duration": 7.599999999627471,
+        "responseEnd": 305.19999999925494,
+        "transferSize": 598068,
+        "encodedBodySize": 597768,
+        "decodedBodySize": 597768
+      },
+      {
+        "name": "http://tauri.localhost/assets/studio-env.bin",
+        "initiatorType": "fetch",
+        "startTime": 297.69999999925494,
+        "duration": 11.5,
+        "responseEnd": 309.19999999925494,
+        "transferSize": 971738,
+        "encodedBodySize": 971438,
+        "decodedBodySize": 971438
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/carbon.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 297.90000000037253,
+        "duration": 1.5,
+        "responseEnd": 299.40000000037253,
+        "transferSize": 6058,
+        "encodedBodySize": 5758,
+        "decodedBodySize": 5758
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/carbonBump.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 297.90000000037253,
+        "duration": 1.799999998882413,
+        "responseEnd": 299.69999999925494,
+        "transferSize": 6090,
+        "encodedBodySize": 5790,
+        "decodedBodySize": 5790
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/rubber.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 297.90000000037253,
+        "duration": 3.099999999627471,
+        "responseEnd": 301,
+        "transferSize": 65263,
+        "encodedBodySize": 64963,
+        "decodedBodySize": 64963
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/rubberBump.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 297.90000000037253,
+        "duration": 3.599999999627471,
+        "responseEnd": 301.5,
+        "transferSize": 73468,
+        "encodedBodySize": 73168,
+        "decodedBodySize": 73168
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/tyreSidewall.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 298,
+        "duration": 2.5,
+        "responseEnd": 300.5,
+        "transferSize": 32237,
+        "encodedBodySize": 31937,
+        "decodedBodySize": 31937
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/brakeRotor.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 298,
+        "duration": 4.699999999254942,
+        "responseEnd": 302.69999999925494,
+        "transferSize": 364519,
+        "encodedBodySize": 364219,
+        "decodedBodySize": 364219
+      },
+      {
+        "name": "http://tauri.localhost/assets/basis/basis_transcoder.js",
+        "initiatorType": "fetch",
+        "startTime": 442.09999999962747,
+        "duration": 2.5,
+        "responseEnd": 444.59999999962747,
+        "transferSize": 57829,
+        "encodedBodySize": 57529,
+        "decodedBodySize": 57529
+      },
+      {
+        "name": "http://tauri.localhost/assets/basis/basis_transcoder.wasm",
+        "initiatorType": "fetch",
+        "startTime": 442.2999999988824,
+        "duration": 6.100000001490116,
+        "responseEnd": 448.40000000037253,
+        "transferSize": 527633,
+        "encodedBodySize": 527333,
+        "decodedBodySize": 527333
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/tyreSidewallSub.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 555.1999999992549,
+        "duration": 1.599999999627471,
+        "responseEnd": 556.7999999988824,
+        "transferSize": 7428,
+        "encodedBodySize": 7128,
+        "decodedBodySize": 7128
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/torsionStripe.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 557.7999999988824,
+        "duration": 1.1000000014901161,
+        "responseEnd": 558.9000000003725,
+        "transferSize": 5000,
+        "encodedBodySize": 4700,
+        "decodedBodySize": 4700
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/vernierDial.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 557.9000000003725,
+        "duration": 2.099999999627471,
+        "responseEnd": 560,
+        "transferSize": 168848,
+        "encodedBodySize": 168548,
+        "decodedBodySize": 168548
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/steeringOled.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 560.9000000003725,
+        "duration": 2.099999999627471,
+        "responseEnd": 563,
+        "transferSize": 19586,
+        "encodedBodySize": 19286,
+        "decodedBodySize": 19286
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/radiatorCore.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 563.7999999988824,
+        "duration": 2.600000001490116,
+        "responseEnd": 566.4000000003725,
+        "transferSize": 1312,
+        "encodedBodySize": 1012,
+        "decodedBodySize": 1012
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/decalAtlas.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 566.4000000003725,
+        "duration": 1.799999998882413,
+        "responseEnd": 568.1999999992549,
+        "transferSize": 187335,
+        "encodedBodySize": 187035,
+        "decodedBodySize": 187035
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/carbonNormal.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 569.2999999988824,
+        "duration": 0.7000000011175871,
+        "responseEnd": 570,
+        "transferSize": 6154,
+        "encodedBodySize": 5854,
+        "decodedBodySize": 5854
+      },
+      {
+        "name": "http://tauri.localhost/assets/textures/carbonPbr.ktx2",
+        "initiatorType": "fetch",
+        "startTime": 571.6999999992549,
+        "duration": 0.8000000007450581,
+        "responseEnd": 572.5,
+        "transferSize": 6294,
+        "encodedBodySize": 5994,
+        "decodedBodySize": 5994
+      },
+      {
+        "name": "http://ipc.localhost/fs01_report_milestone",
+        "initiatorType": "fetch",
+        "startTime": 736.0999999996275,
+        "duration": 1.5,
+        "responseEnd": 737.5999999996275,
+        "transferSize": 0,
+        "encodedBodySize": 0,
+        "decodedBodySize": 0
+      }
+    ],
+    "fallback": false,
+    "fallbackSub": null,
+    "rigCanvas": {
+      "w": 2745,
+      "h": 1662,
+      "cw": 915,
+      "ch": 554
+    },
+    "canvases": [
+      {
+        "id": null,
+        "cls": null,
+        "w": 2745,
+        "h": 1662,
+        "cw": 915,
+        "ch": 554
+      },
+      {
+        "id": null,
+        "cls": null,
+        "w": 1038,
+        "h": 242,
+        "cw": 519,
+        "ch": 121
+      },
+      {
+        "id": null,
+        "cls": null,
+        "w": 1038,
+        "h": 242,
+        "cw": 519,
+        "ch": 121
+      },
+      {
+        "id": null,
+        "cls": null,
+        "w": 1038,
+        "h": 242,
+        "cw": 519,
+        "ch": 121
+      },
+      {
+        "id": null,
+        "cls": null,
+        "w": 1038,
+        "h": 242,
+        "cw": 519,
+        "ch": 121
+      },
+      {
+        "id": "oscFrictionCanvas",
+        "cls": "ss-canvas",
+        "w": 1030,
+        "h": 256,
+        "cw": 515,
+        "ch": 128
+      }
+    ],
+    "storage": {
+      "fs01.v011.display-preferences": {
+        "schemaVersion": 4,
+        "appVersion": "0.14.1",
+        "preferences": {
+          "showBrakeGlow": true,
+          "showSparks": true,
+          "showTireMarks": true,
+          "units": "N",
+          "graphics": {
+            "preset": "extreme",
+            "renderScalePct": 150,
+            "antiAliasing": "msaa_smaa",
+            "geometryTier": "highPoly",
+            "shadowResolution": 8192,
+            "gtaoTier": "full_32",
+            "bloomIntensity": 1,
+            "fpsCap": "vsync"
+          }
+        }
+      },
+      "fs01.v011.ui-layout": {
+        "schemaVersion": 4,
+        "layout": {
+          "workspaceMode": "rig",
+          "leftBenchMode": "setup",
+          "oscilloscopeBottomWidgetMode": "frictionCircles",
+          "activeSetupTab": "aeroWings",
+          "activeExcitationTab": "road"
+        }
+      }
+    },
+    "localStorageKeys": [
+      "fs01.v011.pane-split",
+      "fs01.v011.scene-overlays",
+      "fs01.v011.physics-input",
+      "fs01.workstation.excitation-presets.v1",
+      "fs01.workstation.vehicle-presets.v1",
+      "fs01.workstation.graphics.v1",
+      "fs01.rig.setup.v3",
+      "fs01.v011.display-preferences",
+      "fs01.rig.condition.v3",
+      "fs01.rig.view.v3",
+      "fs01.ui.pane-split.v1",
+      "fs01.v011.ui-layout"
+    ],
+    "reducedMotion": false,
+    "dpr": 2,
+    "screen": {
+      "width": 1920,
+      "height": 1080,
+      "availWidth": 1920,
+      "availHeight": 1032,
+      "colorDepth": 24
+    },
+    "ua": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+    "language": "zh-CN",
+    "hardwareConcurrency": 32,
+    "deviceMemory": 32,
+    "agent": {
+      "injectedAt": 63,
+      "hrefAtInstall": "http://tauri.localhost/",
+      "readyStateAtInstall": "loading",
+      "visibilityAtInstall": "visible",
+      "events": [
+        {
+          "t": 63.19999999925494,
+          "type": "agent-installed"
+        },
+        {
+          "t": 253.2999999988824,
+          "type": "DOMContentLoaded"
+        },
+        {
+          "t": 254.5,
+          "type": "load"
+        },
+        {
+          "t": 268.09999999962747,
+          "type": "performance-mark",
+          "name": "fs01-shell-ready",
+          "startTime": 252.59999999962747
+        },
+        {
+          "t": 1258.2999999988824,
+          "type": "performance-mark",
+          "name": "fs01-app-ready",
+          "startTime": 735.5999999996275
+        }
+      ],
+      "stateChanges": [
+        {
+          "t": 63.09999999962747,
+          "href": "http://tauri.localhost/",
+          "readyState": "loading",
+          "visibility": "visible",
+          "fallback": false,
+          "fallbackSub": null,
+          "rigCanvas": null,
+          "canvases": [],
+          "oscLoader": 0,
+          "sketchLoader": 0
+        },
+        {
+          "t": 268.2999999988824,
+          "href": "http://tauri.localhost/",
+          "readyState": "complete",
+          "visibility": "visible",
+          "fallback": true,
+          "fallbackSub": "INITIALIZING · 17-OBB PICKING READY",
+          "rigCanvas": null,
+          "canvases": [
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "oscFrictionCanvas:1030x256@515x128"
+          ],
+          "oscLoader": 1,
+          "sketchLoader": 1
+        },
+        {
+          "t": 315.69999999925494,
+          "href": "http://tauri.localhost/",
+          "readyState": "complete",
+          "visibility": "visible",
+          "fallback": true,
+          "fallbackSub": "INITIALIZING · 17-OBB PICKING READY",
+          "rigCanvas": null,
+          "canvases": [
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "oscFrictionCanvas:1030x256@515x128"
+          ],
+          "oscLoader": 1,
+          "sketchLoader": 0
+        },
+        {
+          "t": 365.09999999962747,
+          "href": "http://tauri.localhost/",
+          "readyState": "complete",
+          "visibility": "visible",
+          "fallback": true,
+          "fallbackSub": "INITIALIZING · 17-OBB PICKING READY",
+          "rigCanvas": null,
+          "canvases": [
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "oscFrictionCanvas:1030x256@515x128"
+          ],
+          "oscLoader": 0,
+          "sketchLoader": 0
+        },
+        {
+          "t": 1258.5,
+          "href": "http://tauri.localhost/",
+          "readyState": "complete",
+          "visibility": "visible",
+          "fallback": false,
+          "fallbackSub": null,
+          "rigCanvas": {
+            "w": 2745,
+            "h": 1662,
+            "cw": 915,
+            "ch": 554
+          },
+          "canvases": [
+            "canvas:2745x1662@915x554",
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "canvas:1038x242@519x121",
+            "oscFrictionCanvas:1030x256@515x128"
+          ],
+          "oscLoader": 0,
+          "sketchLoader": 0
+        }
+      ],
+      "timerGaps": [
+        {
+          "from": 63.19999999925494,
+          "to": 268.2999999988824,
+          "gap": 205.09999999962747
+        },
+        {
+          "from": 564,
+          "to": 1258.5,
+          "gap": 694.5
+        },
+        {
+          "from": 1258.5,
+          "to": 1486.0999999996275,
+          "gap": 227.59999999962747
+        }
+      ],
+      "raf": {
+        "count": 30,
+        "first": 195.3,
+        "last": 3870.4,
+        "gaps": [
+          {
+            "from": 586.9,
+            "to": 1253.7,
+            "gap": 666.8000000000001
+          },
+          {
+            "from": 1253.7,
+            "to": 3862.1,
+            "gap": 2608.3999999999996
+          }
+        ]
+      },
+      "longTasks": [
+        {
+          "startTime": 88,
+          "duration": 166,
+          "name": "self"
+        },
+        {
+          "startTime": 586.0999999996275,
+          "duration": 657,
+          "name": "self"
+        },
+        {
+          "startTime": 1260,
+          "duration": 225,
+          "name": "self"
+        }
+      ],
+      "errors": [],
+      "marksFromObserver": [
+        {
+          "name": "fs01-shell-ready",
+          "startTime": 252.59999999962747,
+          "entryType": "mark"
+        },
+        {
+          "name": "fs01-app-ready",
+          "startTime": 735.5999999996275,
+          "entryType": "mark"
+        }
+      ],
+      "markObserverError": null,
+      "longTaskObserverError": null,
+      "backendSubText": "INITIALIZING · 17-OBB PICKING READY"
+    }
+  },
+  "gfxModal": {
+    "modalVisible": true,
+    "adapterName": "nvidia blackwell",
+    "backendBadge": "WebGPU",
+    "fps": "121",
+    "frameMs": "1.0"
+  },
+  "gpu": {
+    "adapter": {
+      "vendor": "nvidia",
+      "architecture": "blackwell",
+      "device": null,
+      "description": null,
+      "isFallbackAdapter": null,
+      "features": [
+        "depth32float-stencil8",
+        "rg11b10ufloat-renderable",
+        "bgra8unorm-storage",
+        "texture-formats-tier1",
+        "texture-compression-bc",
+        "dual-source-blending",
+        "core-features-and-limits",
+        "float32-filterable",
+        "indirect-first-instance",
+        "float32-blendable",
+        "atomic-vec2u-min-max",
+        "subgroup-size-control",
+        "texture-compression-unaligned",
+        "depth-clip-control",
+        "texture-compression-bc-sliced-3d",
+        "timestamp-query",
+        "clip-distances",
+        "texture-formats-tier2",
+        "shader-f16",
+        "primitive-index",
+        "texture-component-swizzle",
+        "subgroups"
+      ]
+    },
+    "preferredCanvasFormat": "bgra8unorm",
+    "webgl2": {
+      "vendor": "WebKit",
+      "renderer": "WebKit WebGL",
+      "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+      "unmaskedVendor": "Google Inc. (NVIDIA)",
+      "unmaskedRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti (0x00002C05) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+    }
+  },
+  "performanceMetrics": {
+    "Timestamp": 16020.41379,
+    "AudioHandlers": 0,
+    "AudioWorkletProcessors": 0,
+    "Documents": 2,
+    "Frames": 1,
+    "JSEventListeners": 117,
+    "LayoutObjects": 881,
+    "MediaKeySessions": 0,
+    "MediaKeys": 0,
+    "Nodes": 2520,
+    "Resources": 15,
+    "ContextLifecycleStateObservers": 11,
+    "V8PerContextDatas": 1,
+    "WorkerGlobalScopes": 4,
+    "UACSSResources": 0,
+    "RTCPeerConnections": 0,
+    "ResourceFetchers": 6,
+    "AdSubframes": 0,
+    "DetachedScriptStates": 0,
+    "ArrayBufferContents": 976,
+    "LayoutCount": 60,
+    "RecalcStyleCount": 165,
+    "LayoutDuration": 0.116221,
+    "RecalcStyleDuration": 0.019316,
+    "DevToolsCommandDuration": 0.045893,
+    "ScriptDuration": 0.134297,
+    "V8CompileDuration": 0,
+    "TaskDuration": 1.608604,
+    "TaskOtherDuration": 1.292877,
+    "ThreadTime": 1.40258,
+    "ProcessTime": 2.91238,
+    "JSHeapUsedSize": 46958348,
+    "JSHeapTotalSize": 97517568,
+    "FirstMeaningfulPaint": 16015.813543,
+    "DomContentLoaded": 16015.763202,
+    "NavigationStart": 16015.509954
+  },
+  "exit": {
+    "code": 1,
+    "signal": null,
+    "atMs": 5374
+  },
+  "killedAtMs": 5508,
+  "marksSpawn": {
+    "shellReady": {
+      "pageMs": 253,
+      "spawnMs": 569,
+      "afterNavMs": 253
+    },
+    "appReady": {
+      "pageMs": 736,
+      "spawnMs": 1052,
+      "afterNavMs": 736
+    }
+  },
+  "agentSummary": {
+    "timerGaps": [
+      {
+        "startMs": 63,
+        "endMs": 268,
+        "gapMs": 205
+      },
+      {
+        "startMs": 564,
+        "endMs": 1259,
+        "gapMs": 695
+      },
+      {
+        "startMs": 1259,
+        "endMs": 1486,
+        "gapMs": 228
+      }
+    ],
+    "rafGaps": [
+      {
+        "startMs": 587,
+        "endMs": 1254,
+        "gapMs": 667
+      },
+      {
+        "startMs": 1254,
+        "endMs": 3862,
+        "gapMs": 2608
+      }
+    ],
+    "longTasks": [
+      {
+        "startMs": 88,
+        "durationMs": 166
+      },
+      {
+        "startMs": 586,
+        "durationMs": 657
+      },
+      {
+        "startMs": 1260,
+        "durationMs": 225
+      }
+    ],
+    "fallbackOnAtPageMs": 268,
+    "fallbackOffAtPageMs": 1259,
+    "firstRigCanvasAtPageMs": 1259,
+    "backendSubText": "INITIALIZING · 17-OBB PICKING READY",
+    "stateChanges": 5,
+    "injectedAtPageMs": 63,
+    "hrefAtInstall": "http://tauri.localhost/",
+    "readyStateAtInstall": "loading"
+  },
+  "pollSummary": {
+    "count": 42,
+    "maxRttMs": 630,
+    "slowPolls": [
+      {
+        "sentMs": 945,
+        "recvMs": 1575,
+        "rttMs": 630
+      }
+    ],
+    "serviceGaps": [],
+    "timeouts": 0
+  },
+  "backendSummary": {
+    "fallbackSub": "INITIALIZING · 17-OBB PICKING READY",
+    "gfxModal": {
+      "modalVisible": true,
+      "adapterName": "nvidia blackwell",
+      "backendBadge": "WebGPU",
+      "fps": "121",
+      "frameMs": "1.0"
+    },
+    "gpu": {
+      "adapter": {
+        "vendor": "nvidia",
+        "architecture": "blackwell",
+        "device": null,
+        "description": null,
+        "isFallbackAdapter": null,
+        "features": [
+          "depth32float-stencil8",
+          "rg11b10ufloat-renderable",
+          "bgra8unorm-storage",
+          "texture-formats-tier1",
+          "texture-compression-bc",
+          "dual-source-blending",
+          "core-features-and-limits",
+          "float32-filterable",
+          "indirect-first-instance",
+          "float32-blendable",
+          "atomic-vec2u-min-max",
+          "subgroup-size-control",
+          "texture-compression-unaligned",
+          "depth-clip-control",
+          "texture-compression-bc-sliced-3d",
+          "timestamp-query",
+          "clip-distances",
+          "texture-formats-tier2",
+          "shader-f16",
+          "primitive-index",
+          "texture-component-swizzle",
+          "subgroups"
+        ]
+      },
+      "preferredCanvasFormat": "bgra8unorm",
+      "webgl2": {
+        "vendor": "WebKit",
+        "renderer": "WebKit WebGL",
+        "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+        "unmaskedVendor": "Google Inc. (NVIDIA)",
+        "unmaskedRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti (0x00002C05) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+      }
+    },
+    "reducedMotion": false,
+    "visibility": "visible"
+  },
+  "framesSummary": {
+    "count": 75,
+    "dropped": 0,
+    "maxGapMs": 3251,
+    "firstFrameMs": 719,
+    "lastFrameMs": 5221
+  }
+}

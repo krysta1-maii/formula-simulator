@@ -1,0 +1,801 @@
+{
+  "generatedAt": "2026-12-14T16:41:34.666Z",
+  "measurementDateLocal": "2026-12-15 (Asia/Hong_Kong)",
+  "machine": {
+    "os": "Windows 11 (NT 10.0.26300)",
+    "cpu": "AMD Ryzen 9 9950X (32 logical processors visible to the app)",
+    "gpu": "NVIDIA GeForce RTX 5070 Ti",
+    "host": "WSL2 Ubuntu 26.04 / Windows interop",
+    "appVersion": "0.14.1",
+    "exe": "apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/fs01-desktop.exe",
+    "exeMtimeIso": "2026-12-14T09:41:38.741Z",
+    "exeSha256": "f316ea2ae5dd9fe5a73563bf29cb66609a3d96ab3ef0b08dd5ec0d6138429459",
+    "webview": "Edg/158.0.4370.61"
+  },
+  "notes": [
+    "Times for shellReady/appReady are spawn-relative conversions of page performance marks.",
+    "lastLoaderFrame / firstBlankFrame / firstModelFrame are exact screencast frame arrival times relative to process spawn (from report frames).",
+    "CPU profile archived only for run C.",
+    "Probe overhead and extreme graphics preset limit absolute-time interpretation."
+  ],
+  "runs": [
+    {
+      "id": "A",
+      "source": "两连跑第 1 次（evidence-2runs/run-1）",
+      "startedAt": "2026-12-14T16:26:18.493Z",
+      "outcome": "captured",
+      "environment": {
+        "webviewVersion": "Edg/158.0.4370.61",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+        "dpr": 2,
+        "screen": {
+          "width": 1920,
+          "height": 1080,
+          "availWidth": 1920,
+          "availHeight": 1032,
+          "colorDepth": 24
+        },
+        "uaPlatform": "win32"
+      },
+      "graphicsPreset": "extreme",
+      "timesMs": {
+        "connected": 321,
+        "firstTargetSeen": 318,
+        "shellReady": 625,
+        "appReady": 1149,
+        "loaderDomRemoved": 1675,
+        "lastLoaderFrame": 1062,
+        "firstBlankFrame": 4355,
+        "firstModelFrame": 4919,
+        "loaderDomAppeared": 638
+      },
+      "appReadyToFirstModelMs": 3770,
+      "zeroNewFrameWindowMs": 3293,
+      "blankToModelMs": 564,
+      "mainThreadMs": {
+        "longTasks": [
+          {
+            "startMs": 88,
+            "durationMs": 166
+          },
+          {
+            "startMs": 623,
+            "durationMs": 664
+          },
+          {
+            "startMs": 1305,
+            "durationMs": 232
+          }
+        ],
+        "timerGaps": [
+          {
+            "startMs": 72,
+            "endMs": 266,
+            "gapMs": 193
+          },
+          {
+            "startMs": 622,
+            "endMs": 1303,
+            "gapMs": 681
+          },
+          {
+            "startMs": 1303,
+            "endMs": 1538,
+            "gapMs": 235
+          }
+        ],
+        "rafGaps": [
+          {
+            "startMs": 623,
+            "endMs": 1298,
+            "gapMs": 675
+          }
+        ],
+        "pollMaxRtt": 618,
+        "slowPolls": [
+          {
+            "sentMs": 1056,
+            "recvMs": 1674,
+            "rttMs": 618
+          }
+        ]
+      },
+      "resources": {
+        "count": 34,
+        "lastResponseEndSpawnMs": 1150,
+        "sourceEntries": [
+          {
+            "name": "http://tauri.localhost/assets/fs01-2026-car.glb",
+            "sizeBytes": 597768,
+            "spawnEndMs": 722
+          },
+          {
+            "name": "http://tauri.localhost/assets/studio-env.bin",
+            "sizeBytes": 971438,
+            "spawnEndMs": 725
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbon.ktx2",
+            "sizeBytes": 5758,
+            "spawnEndMs": 715
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbonBump.ktx2",
+            "sizeBytes": 5790,
+            "spawnEndMs": 716
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/rubber.ktx2",
+            "sizeBytes": 64963,
+            "spawnEndMs": 719
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/rubberBump.ktx2",
+            "sizeBytes": 73168,
+            "spawnEndMs": 720
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/brakeRotor.ktx2",
+            "sizeBytes": 364219,
+            "spawnEndMs": 718
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/tyreSidewall.ktx2",
+            "sizeBytes": 31937,
+            "spawnEndMs": 719
+          },
+          {
+            "name": "http://tauri.localhost/assets/basis/basis_transcoder.wasm",
+            "sizeBytes": 527333,
+            "spawnEndMs": 850
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/tyreSidewallSub.ktx2",
+            "sizeBytes": 7128,
+            "spawnEndMs": 969
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/torsionStripe.ktx2",
+            "sizeBytes": 4700,
+            "spawnEndMs": 971
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/vernierDial.ktx2",
+            "sizeBytes": 168548,
+            "spawnEndMs": 975
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/steeringOled.ktx2",
+            "sizeBytes": 19286,
+            "spawnEndMs": 974
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/radiatorCore.ktx2",
+            "sizeBytes": 1012,
+            "spawnEndMs": 976
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/decalAtlas.ktx2",
+            "sizeBytes": 187035,
+            "spawnEndMs": 979
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbonNormal.ktx2",
+            "sizeBytes": 5854,
+            "spawnEndMs": 979
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbonPbr.ktx2",
+            "sizeBytes": 5994,
+            "spawnEndMs": 981
+          }
+        ]
+      },
+      "renderer": {
+        "fallbackText": null,
+        "gfxModal": {
+          "modalVisible": true,
+          "adapterName": "nvidia blackwell",
+          "backendBadge": "WebGPU",
+          "fps": "119",
+          "frameMs": "1.6"
+        },
+        "gpuAdapter": {
+          "vendor": "nvidia",
+          "architecture": "blackwell",
+          "device": null,
+          "description": null,
+          "isFallbackAdapter": null,
+          "features": [
+            "depth32float-stencil8",
+            "rg11b10ufloat-renderable",
+            "texture-formats-tier1",
+            "bgra8unorm-storage",
+            "texture-compression-bc",
+            "dual-source-blending",
+            "core-features-and-limits",
+            "float32-filterable",
+            "indirect-first-instance",
+            "float32-blendable",
+            "atomic-vec2u-min-max",
+            "subgroup-size-control",
+            "texture-compression-unaligned",
+            "depth-clip-control",
+            "texture-compression-bc-sliced-3d",
+            "shader-f16",
+            "timestamp-query",
+            "clip-distances",
+            "texture-formats-tier2",
+            "primitive-index",
+            "texture-component-swizzle",
+            "subgroups"
+          ]
+        },
+        "errors": [],
+        "console": []
+      },
+      "profiler": {
+        "file": "profile.cpuprofile",
+        "startedMs": 677,
+        "stoppedMs": 4294,
+        "errors": 1
+      },
+      "frames": {
+        "count": 79,
+        "firstFrameMs": 700,
+        "lastFrameMs": 5384,
+        "maxGapMs": 3293,
+        "screencast": {
+          "received": 79,
+          "dropped": 0,
+          "errors": [
+            {
+              "ms": 453,
+              "reason": "app-page",
+              "message": "Page.startScreencast: Screencast is already active"
+            },
+            {
+              "ms": 522,
+              "reason": "navigated",
+              "message": "Page.startScreencast: Screencast is already active"
+            }
+          ],
+          "starts": [
+            {
+              "ms": 449,
+              "reason": "initial"
+            }
+          ]
+        }
+      },
+      "artifacts": {
+        "report": "run-a/report.json",
+        "summary": "run-a/summary.txt",
+        "loader": "run-a/01-loader-1.06s.jpg",
+        "blank": "run-a/02-blank-4.36s.jpg",
+        "model": "run-a/03-first-3d-4.92s.jpg"
+      }
+    },
+    {
+      "id": "B",
+      "source": "两连跑第 2 次（evidence-2runs/run-2）",
+      "startedAt": "2026-12-14T16:26:26.126Z",
+      "outcome": "captured",
+      "environment": {
+        "webviewVersion": "Edg/158.0.4370.61",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+        "dpr": 2,
+        "screen": {
+          "width": 1920,
+          "height": 1080,
+          "availWidth": 1920,
+          "availHeight": 1032,
+          "colorDepth": 24
+        },
+        "uaPlatform": "win32"
+      },
+      "graphicsPreset": "extreme",
+      "timesMs": {
+        "connected": 221,
+        "firstTargetSeen": 220,
+        "shellReady": 656,
+        "appReady": 1135,
+        "loaderDomRemoved": 1657,
+        "lastLoaderFrame": 1073,
+        "firstBlankFrame": 4305,
+        "firstModelFrame": 4853,
+        "loaderDomAppeared": 671
+      },
+      "appReadyToFirstModelMs": 3718,
+      "zeroNewFrameWindowMs": 3232,
+      "blankToModelMs": 548,
+      "mainThreadMs": {
+        "longTasks": [
+          {
+            "startMs": 86,
+            "durationMs": 297
+          },
+          {
+            "startMs": 711,
+            "durationMs": 655
+          },
+          {
+            "startMs": 1384,
+            "durationMs": 227
+          }
+        ],
+        "timerGaps": [
+          {
+            "startMs": 68,
+            "endMs": 396,
+            "gapMs": 328
+          },
+          {
+            "startMs": 669,
+            "endMs": 1382,
+            "gapMs": 713
+          },
+          {
+            "startMs": 1382,
+            "endMs": 1611,
+            "gapMs": 229
+          }
+        ],
+        "rafGaps": [
+          {
+            "startMs": 718,
+            "endMs": 1377,
+            "gapMs": 658
+          }
+        ],
+        "pollMaxRtt": 616,
+        "slowPolls": [
+          {
+            "sentMs": 1041,
+            "recvMs": 1657,
+            "rttMs": 616
+          }
+        ]
+      },
+      "resources": {
+        "count": 34,
+        "lastResponseEndSpawnMs": 1136,
+        "sourceEntries": [
+          {
+            "name": "http://tauri.localhost/assets/fs01-2026-car.glb",
+            "sizeBytes": 597768,
+            "spawnEndMs": 711
+          },
+          {
+            "name": "http://tauri.localhost/assets/studio-env.bin",
+            "sizeBytes": 971438,
+            "spawnEndMs": 714
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbon.ktx2",
+            "sizeBytes": 5758,
+            "spawnEndMs": 703
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbonBump.ktx2",
+            "sizeBytes": 5790,
+            "spawnEndMs": 703
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/rubber.ktx2",
+            "sizeBytes": 64963,
+            "spawnEndMs": 707
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/tyreSidewall.ktx2",
+            "sizeBytes": 31937,
+            "spawnEndMs": 707
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/brakeRotor.ktx2",
+            "sizeBytes": 364219,
+            "spawnEndMs": 708
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/rubberBump.ktx2",
+            "sizeBytes": 73168,
+            "spawnEndMs": 709
+          },
+          {
+            "name": "http://tauri.localhost/assets/basis/basis_transcoder.wasm",
+            "sizeBytes": 527333,
+            "spawnEndMs": 856
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/tyreSidewallSub.ktx2",
+            "sizeBytes": 7128,
+            "spawnEndMs": 957
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/torsionStripe.ktx2",
+            "sizeBytes": 4700,
+            "spawnEndMs": 958
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/vernierDial.ktx2",
+            "sizeBytes": 168548,
+            "spawnEndMs": 960
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/steeringOled.ktx2",
+            "sizeBytes": 19286,
+            "spawnEndMs": 965
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/radiatorCore.ktx2",
+            "sizeBytes": 1012,
+            "spawnEndMs": 969
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/decalAtlas.ktx2",
+            "sizeBytes": 187035,
+            "spawnEndMs": 971
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbonNormal.ktx2",
+            "sizeBytes": 5854,
+            "spawnEndMs": 971
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbonPbr.ktx2",
+            "sizeBytes": 5994,
+            "spawnEndMs": 973
+          }
+        ]
+      },
+      "renderer": {
+        "fallbackText": null,
+        "gfxModal": {
+          "modalVisible": true,
+          "adapterName": "nvidia blackwell",
+          "backendBadge": "WebGPU",
+          "fps": "119",
+          "frameMs": "1.8"
+        },
+        "gpuAdapter": {
+          "vendor": "nvidia",
+          "architecture": "blackwell",
+          "device": null,
+          "description": null,
+          "isFallbackAdapter": null,
+          "features": [
+            "depth32float-stencil8",
+            "rg11b10ufloat-renderable",
+            "texture-formats-tier1",
+            "bgra8unorm-storage",
+            "texture-compression-bc",
+            "dual-source-blending",
+            "core-features-and-limits",
+            "float32-filterable",
+            "indirect-first-instance",
+            "float32-blendable",
+            "atomic-vec2u-min-max",
+            "subgroup-size-control",
+            "texture-compression-unaligned",
+            "depth-clip-control",
+            "texture-compression-bc-sliced-3d",
+            "timestamp-query",
+            "shader-f16",
+            "texture-formats-tier2",
+            "clip-distances",
+            "primitive-index",
+            "texture-component-swizzle",
+            "subgroups"
+          ]
+        },
+        "errors": [],
+        "console": []
+      },
+      "profiler": {
+        "file": "profile.cpuprofile",
+        "startedMs": 351,
+        "stoppedMs": 4273,
+        "errors": 0
+      },
+      "frames": {
+        "count": 76,
+        "firstFrameMs": 803,
+        "lastFrameMs": 5322,
+        "maxGapMs": 3232,
+        "screencast": {
+          "received": 76,
+          "dropped": 0,
+          "errors": [
+            {
+              "ms": 345,
+              "reason": "app-page",
+              "message": "Page.startScreencast: Screencast is already active"
+            },
+            {
+              "ms": 432,
+              "reason": "navigated",
+              "message": "Page.startScreencast: Screencast is already active"
+            }
+          ],
+          "starts": [
+            {
+              "ms": 279,
+              "reason": "initial"
+            }
+          ]
+        }
+      },
+      "artifacts": {
+        "report": "run-b/report.json",
+        "summary": "run-b/summary.txt",
+        "loader": "run-b/01-loader-1.07s.jpg",
+        "blank": "run-b/02-blank-4.31s.jpg",
+        "model": "run-b/03-first-3d-4.85s.jpg"
+      }
+    },
+    {
+      "id": "C",
+      "source": "单次复测（latest/run-1）",
+      "startedAt": "2026-12-14T16:27:38.605Z",
+      "outcome": "captured",
+      "environment": {
+        "webviewVersion": "Edg/158.0.4370.61",
+        "userAgent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/158.0.0.0 Safari/537.36 Edg/158.0.0.0",
+        "dpr": 2,
+        "screen": {
+          "width": 1920,
+          "height": 1080,
+          "availWidth": 1920,
+          "availHeight": 1032,
+          "colorDepth": 24
+        },
+        "uaPlatform": "win32"
+      },
+      "graphicsPreset": "extreme",
+      "timesMs": {
+        "connected": 270,
+        "firstTargetSeen": 268,
+        "shellReady": 569,
+        "appReady": 1052,
+        "loaderDomRemoved": 1575,
+        "lastLoaderFrame": 953,
+        "firstBlankFrame": 4204,
+        "firstModelFrame": 4751,
+        "loaderDomAppeared": 584
+      },
+      "appReadyToFirstModelMs": 3699,
+      "zeroNewFrameWindowMs": 3251,
+      "blankToModelMs": 547,
+      "mainThreadMs": {
+        "longTasks": [
+          {
+            "startMs": 88,
+            "durationMs": 166
+          },
+          {
+            "startMs": 586,
+            "durationMs": 657
+          },
+          {
+            "startMs": 1260,
+            "durationMs": 225
+          }
+        ],
+        "timerGaps": [
+          {
+            "startMs": 63,
+            "endMs": 268,
+            "gapMs": 205
+          },
+          {
+            "startMs": 564,
+            "endMs": 1259,
+            "gapMs": 695
+          },
+          {
+            "startMs": 1259,
+            "endMs": 1486,
+            "gapMs": 228
+          }
+        ],
+        "rafGaps": [
+          {
+            "startMs": 587,
+            "endMs": 1254,
+            "gapMs": 667
+          },
+          {
+            "startMs": 1254,
+            "endMs": 3862,
+            "gapMs": 2608
+          }
+        ],
+        "pollMaxRtt": 630,
+        "slowPolls": [
+          {
+            "sentMs": 945,
+            "recvMs": 1575,
+            "rttMs": 630
+          }
+        ]
+      },
+      "resources": {
+        "count": 34,
+        "lastResponseEndSpawnMs": 1054,
+        "sourceEntries": [
+          {
+            "name": "http://tauri.localhost/assets/fs01-2026-car.glb",
+            "sizeBytes": 597768,
+            "spawnEndMs": 621
+          },
+          {
+            "name": "http://tauri.localhost/assets/studio-env.bin",
+            "sizeBytes": 971438,
+            "spawnEndMs": 625
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbon.ktx2",
+            "sizeBytes": 5758,
+            "spawnEndMs": 615
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbonBump.ktx2",
+            "sizeBytes": 5790,
+            "spawnEndMs": 616
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/rubber.ktx2",
+            "sizeBytes": 64963,
+            "spawnEndMs": 617
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/rubberBump.ktx2",
+            "sizeBytes": 73168,
+            "spawnEndMs": 618
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/tyreSidewall.ktx2",
+            "sizeBytes": 31937,
+            "spawnEndMs": 617
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/brakeRotor.ktx2",
+            "sizeBytes": 364219,
+            "spawnEndMs": 619
+          },
+          {
+            "name": "http://tauri.localhost/assets/basis/basis_transcoder.wasm",
+            "sizeBytes": 527333,
+            "spawnEndMs": 764
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/tyreSidewallSub.ktx2",
+            "sizeBytes": 7128,
+            "spawnEndMs": 873
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/torsionStripe.ktx2",
+            "sizeBytes": 4700,
+            "spawnEndMs": 875
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/vernierDial.ktx2",
+            "sizeBytes": 168548,
+            "spawnEndMs": 876
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/steeringOled.ktx2",
+            "sizeBytes": 19286,
+            "spawnEndMs": 879
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/radiatorCore.ktx2",
+            "sizeBytes": 1012,
+            "spawnEndMs": 882
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/decalAtlas.ktx2",
+            "sizeBytes": 187035,
+            "spawnEndMs": 884
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbonNormal.ktx2",
+            "sizeBytes": 5854,
+            "spawnEndMs": 886
+          },
+          {
+            "name": "http://tauri.localhost/assets/textures/carbonPbr.ktx2",
+            "sizeBytes": 5994,
+            "spawnEndMs": 889
+          }
+        ]
+      },
+      "renderer": {
+        "fallbackText": null,
+        "gfxModal": {
+          "modalVisible": true,
+          "adapterName": "nvidia blackwell",
+          "backendBadge": "WebGPU",
+          "fps": "121",
+          "frameMs": "1.0"
+        },
+        "gpuAdapter": {
+          "vendor": "nvidia",
+          "architecture": "blackwell",
+          "device": null,
+          "description": null,
+          "isFallbackAdapter": null,
+          "features": [
+            "depth32float-stencil8",
+            "rg11b10ufloat-renderable",
+            "bgra8unorm-storage",
+            "texture-formats-tier1",
+            "texture-compression-bc",
+            "dual-source-blending",
+            "core-features-and-limits",
+            "float32-filterable",
+            "indirect-first-instance",
+            "float32-blendable",
+            "atomic-vec2u-min-max",
+            "subgroup-size-control",
+            "texture-compression-unaligned",
+            "depth-clip-control",
+            "texture-compression-bc-sliced-3d",
+            "timestamp-query",
+            "clip-distances",
+            "texture-formats-tier2",
+            "shader-f16",
+            "primitive-index",
+            "texture-component-swizzle",
+            "subgroups"
+          ]
+        },
+        "errors": [],
+        "console": []
+      },
+      "profiler": {
+        "file": "profile.cpuprofile",
+        "startedMs": 404,
+        "stoppedMs": 4203,
+        "errors": 0
+      },
+      "frames": {
+        "count": 75,
+        "firstFrameMs": 719,
+        "lastFrameMs": 5221,
+        "maxGapMs": 3251,
+        "screencast": {
+          "received": 75,
+          "dropped": 0,
+          "errors": [
+            {
+              "ms": 387,
+              "reason": "app-page",
+              "message": "Page.startScreencast: Screencast is already active"
+            },
+            {
+              "ms": 462,
+              "reason": "navigated",
+              "message": "Page.startScreencast: Screencast is already active"
+            }
+          ],
+          "starts": [
+            {
+              "ms": 384,
+              "reason": "initial"
+            }
+          ]
+        }
+      },
+      "artifacts": {
+        "report": "run-c/report.json",
+        "summary": "run-c/summary.txt",
+        "loader": "run-c/01-loader-0.95s.jpg",
+        "blank": "run-c/02-blank-4.20s.jpg",
+        "model": "run-c/03-first-3d-4.75s.jpg",
+        "cpuProfile": "run-c/profile.cpuprofile",
+        "finalScreenshot": "run-c/final.png"
+      }
+    }
+  ]
+}
