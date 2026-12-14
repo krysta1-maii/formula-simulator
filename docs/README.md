@@ -4,8 +4,8 @@
 
 - **根目录**：[`README.md`](../README.md)（项目总览与快速开始）、[`DESIGN.md`](../DESIGN.md)（物理与架构总纲，至 `v0.14.0`）
 - **`docs/ci.md`**：[`CI 流水线、本地门禁与发版校验手册`](ci.md)
-- **`docs/plan/`**：现行权威跨语言契约、底层架构总纲与 `v0.9.0`–`v0.14.0` / `v1.0+` 执行主册
-- **`docs/review/`**：`v0.9.0`–`v0.12.0` 实测基线、问题追踪台账与独立代码审查报告
+- **`docs/plan/`**：现行权威跨语言契约、底层架构总纲与 `v0.9.0`–`v0.14.1` / `v1.0+` 执行主册
+- **`docs/review/`**：`v0.9.0`–`v0.14.0` 实测基线、问题追踪台账与独立代码审查报告
 - **`docs/design/`**：`v0.9.0+` 工作站交互原型与 13 张官方截图人工审阅规范
 - **`docs/assets/`**：13 张 `1440×900`（含 1 张工程海报）官方高清预览图，由 `npm run docs:capture` 自动采集
 - **`docs/archive/`**：只读历史归档（`v0.8.0/` 次世代重构过程档案与 `0.2.0`–`0.7.0` 单文件时代档案；旧单文件源码封存于 Git 标签 `archive/v0.8.0-legacy`）
@@ -27,10 +27,12 @@
 
 ---
 
-## 2. 现行桌面工作站与演进文档（`v0.9.0` – `v0.14.0` & `v1.0+`）
+## 2. 现行桌面工作站与演进文档（`v0.9.0` – `v0.14.1` & `v1.0+`）
 
 | 文档 | 状态与范围 |
 | --- | --- |
+| **[FS-01 `v0.14.1` 深度审查整改、闭环控制律加固与双端终验施工计划（衔接 `/correct` 与 DAG CI 重编排）](plan/v0.14.1-remediation-plan.md)** | **`待启动规划（主理人已冻结 A1 + B1 + C1 裁决，衔接 a3058e7..2fe9927）`**。承接 `v0.14.0` 审查终报剩余 23 项整改，分 5 个 PR 依次闭环物理控制律修复（外生制动切油与锁存 `v_star`、`steer_releases`、`wrap_pi`、真纵坡直道配平、8 轮胎松弛驻留与 `static_solver`/`feasibility` 去重）、`DriverRegulator::latch_boundary` 边界缓存优化与 `<= +5%` 门限、协议 `3.0` 清晰升版与 14 场景单次 L3 统一重签、`apps/web` 异步可行域/真 SHA-256 哈希/状态机收口与 `APP_COMMANDS` `16 -> 15` 精简，以及 `v0.14.1` 原子升版、13 张官图刷新、DAG `npm run ci` 与人工签收停靠 |
+| **[Formula Simulator · FS-01 `v0.14.0` 逐阶段只读代码与纪律审查及深度定性终报（2026-12-14）](review/v0.14.0-code-review-2026-12-14.md)** | `v0.14.0`（`efd3e8a..28ed4eb`）7 阶段只读代码/纪律审查 + 5 路 `Gemini 4 Carbon (High)` 深度复核与 `2fe9927` 接棒对账终报（**2 类 P0 走捷径 + 44 项确证问题/债务**，其中 21 项已由 `/correct` 与 DAG CI 重编排闭环，剩余 23 项归入 `v0.14.1` 整改台账） |
 | **[FS-01 本地全量 CI 段内多核化与 DAG 并行重编排施工计划](plan/ci-parallel-orchestration-plan.md)** | **`PR-1`–`PR-3` 已交付 ✓**。在不削弱测试断言、保持 16 项二进制资产 `SHA-256` 逐字节全等与云端 GitHub Actions 拓扑不变的前提下，分 3 个 PR 完成 `@fs01/asset-pipeline` 有界线程池确定性烘焙（`FS01_ASSET_JOBS`）与 `fs01-wasm` 双路并行优化、`FS01_R4_DIST_DIR` 夹具产物目录隔离与 `ci:r3:browser` 单站点双槽并发会话，以及 `tools/run-ci-parallel.mjs` 三维资源感知 DAG 编排器（切换 `npm run ci`、保留 `npm run ci:serial`）、`shouldReuseExistingReleaseBinary` 新鲜编译守卫与 `default.toml` 内存快照幂等恢复 |
 | **[FS-01 `v0.14.0` 架构理顺、马尔可夫同源配平与试车手闭环施工计划](plan/v0.14.0-architecture-realignment-plan.md)** | **`v0.14.0`（`PR-1`–`PR-7` 已交付（待人工签收）；硬件 WebGPU 计时/销毁与 Windows NSIS 物理真机安装器验收在 Linux WSL2 环境下标记为外部延期）**。确立硬件构型不变量、马尔可夫同源零激励驻留不变量与单一原子输出快照三大边界，分 7 个 PR 完成运行时安全与 WebGPU 销毁排空、热图套用守卫与对比挂起解锁、硬件可行域解绑与异步可取消双宿主通道、删除 `trim.rs` 平行力学与 `Sim` 历史锁并确立严格 `0.250 s` 驻留、新增 `driver.rs` 局部旋量试车手调节器与清退 925 行前端影子物理、原子 `SolvedEpisodeSnapshot` 同源零重算导出与无损 v3 扫掠/自描述 Parquet 归档，以及 `episode/` 四子模块拆分、分层 Vitest / `bench:glb` 门禁治理与 `v0.14.0` 全量终验 |
 | **[FS-01 全界面加载态与切换过渡反馈施工计划](plan/ui-transitions-execution-plan.md)** | **`PR-1`–`PR-3` 已全量交付 ✓**。闭环 [`docs/TODO.md`](TODO.md) 第 2 项，落地冷启动双段式零遮挡揭幕、纯合成器 `LoadingSpinner` 与 `150/220 ms` 防闪烁滞回原语、画质/海报/工作区目标信号即时提交加单帧让步刷入调度，以及全工作台 `Suspense` 与异步操作内联转圈接线及 6/6 无头 Chrome 门禁收口（`47/47` 单测 `286/286` 全通、生产构建 `assets/*.js` `+10,479 B` / `assets/*.css` `+4,034 B`、`docs:capture` 13/13 零遮罩残留） |
