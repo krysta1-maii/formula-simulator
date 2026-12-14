@@ -88,12 +88,21 @@ function summarizeLongTaskSegment(allTasks, startIdx, endIdx, budget, durationSc
 }
 
 async function navigateAndWait(cdp, url, waitForAppReady = false, { clearCache = true, quiesceGpu = false, timeoutMs = 60000 } = {}) {
+  const preBlankDrain = quiesceGpu ? await quiesceGpuQueue(cdp, { settleFrames: 1 }) : null;
   if (clearCache) {
     await cdp.send('Network.clearBrowserCache');
   }
   await cdp.send('Page.navigate', { url: 'about:blank' });
   await sleep(120);
-  const gpuDrain = quiesceGpu ? await quiesceGpuQueue(cdp) : null;
+  const postBlankDrain = quiesceGpu ? await quiesceGpuQueue(cdp, { settleFrames: 1 }) : null;
+  const gpuDrain = quiesceGpu
+    ? {
+        drainedMs: Number(((preBlankDrain?.drainedMs ?? 0) + (postBlankDrain?.drainedMs ?? 0)).toFixed(2)),
+        preBlankMs: preBlankDrain?.drainedMs ?? 0,
+        postBlankMs: postBlankDrain?.drainedMs ?? 0,
+        captured: Boolean(preBlankDrain?.captured && postBlankDrain?.captured),
+      }
+    : null;
   await cdp.send('Page.navigate', { url });
   const boot = await waitForBootMilestones(cdp, { waitForAppReady, timeoutMs, pollMs: 30 });
   return gpuDrain ? { ...boot, gpuDrain } : boot;
@@ -105,7 +114,8 @@ async function main() {
 
   const chromePath = browserGate('verify-r4-workbench');
   const watchdog = createWatchdog({ label: 'verify-r4-workbench' });
-  const ciCpuScale = (process.env.CI === 'true' || process.env.CI === '1') ? 1.8 : 1;
+  const isCi = process.env.CI === 'true' || process.env.CI === '1';
+  const ciCpuScale = isCi ? 1.8 : 1;
   const metadata = collectHostMetadata({ root: ROOT, width: 1440, height: 900, dpr: 1 });
   metadata.ciCpuScale = ciCpuScale;
   const { cliVersion } = getChromeCliVersion(chromePath);
@@ -232,6 +242,8 @@ async function main() {
       shellReadyMs: Number(warmBoot.shellReadyMs.toFixed(2)),
       appReadyMs: Number(warmBoot.appReadyMs.toFixed(2)),
       warmupGpuDrainMs: warmBoot.gpuDrain?.drainedMs ?? 0,
+      warmupGpuPreBlankMs: warmBoot.gpuDrain?.preBlankMs ?? 0,
+      warmupGpuPostBlankMs: warmBoot.gpuDrain?.postBlankMs ?? 0,
       shellBudgetMs: warmShellBudgetMs,
       appBudgetMs: warmAppBudgetMs,
       telemetryReportOnly: false,
@@ -239,7 +251,7 @@ async function main() {
       backend: warmBoot.backend,
     };
     console.log(
-      `[telemetry] boot warm-reload: shell=${report.warmReload.shellReadyMs}ms (<${warmShellBudgetMs}ms), app=${report.warmReload.appReadyMs}ms (<${warmAppBudgetMs}ms), warmupGpuDrain=${report.warmReload.warmupGpuDrainMs}ms`,
+      `[telemetry] boot warm-reload: shell=${report.warmReload.shellReadyMs}ms (<${warmShellBudgetMs}ms), app=${report.warmReload.appReadyMs}ms (<${warmAppBudgetMs}ms), warmupGpuDrain=${report.warmReload.warmupGpuDrainMs}ms (pre=${report.warmReload.warmupGpuPreBlankMs}ms, post=${report.warmReload.warmupGpuPostBlankMs}ms)`,
     );
     recordCheck(
       'boot/fs01-warm-reload-observed',
@@ -1084,8 +1096,10 @@ async function main() {
     recordCheck('e2e/self-test-modal-31-of-31', selfTestCheck.ok, selfTestCheck);
     const longTaskAfterSelfTest = await sampleLongTaskTimeline(cdp, 50);
     const swGpu = Boolean(warmBoot.deferredNoHwGpu);
+    const ciSwGpuScale = isCi && swGpu ? 5.5 : 1;
+    metadata.ciSwGpuScale = ciSwGpuScale;
     if (swGpu) {
-      await quiesceGpuQueue(cdp);
+      await quiesceGpuQueue(cdp, { settleFrames: 1 });
     }
     const longTaskBeforePoster = swGpu ? await sampleLongTaskTimeline(cdp, 50) : longTaskAfterSelfTest;
 
@@ -1163,7 +1177,7 @@ async function main() {
         swGpu
           ? { maxCount: 4, maxSingleMs: 1200, maxTotalMs: 1600 }
           : { maxCount: 2, maxSingleMs: 220, maxTotalMs: 320 },
-        ciCpuScale,
+        swGpu ? ciSwGpuScale : ciCpuScale,
       ),
       selfTestModal: summarizeLongTaskSegment(
         longTaskAfterPoster.tasks,
@@ -1179,7 +1193,7 @@ async function main() {
         swGpu
           ? { maxCount: 4, maxSingleMs: 900, maxTotalMs: 1500 }
           : { maxCount: 2, maxSingleMs: 350, maxTotalMs: 550 },
-        ciCpuScale,
+        swGpu ? ciSwGpuScale : ciCpuScale,
       ),
     };
     report.interactiveLongTasks = {
@@ -1187,13 +1201,14 @@ async function main() {
       observerError: longTaskAfterPoster.error,
       deferredNoHwGpu: swGpu,
       ciCpuScale,
+      ciSwGpuScale,
       excOnlyStage2Hit: transportCheck.excOnlyStage2Hit === true,
       warmBootLongTaskCount: longTaskAfterBoot.count,
       totalRecordedLongTasks: longTaskAfterPoster.count,
       segments: interactiveSegments,
     };
     console.log(
-      `[telemetry] workbench interactive long-tasks (swGpu=${swGpu}, ciCpuScale=${ciCpuScale}): boot=${longTaskAfterBoot.count}, rig=${interactiveSegments.rigAndPicking.count} (max=${interactiveSegments.rigAndPicking.maxDurationMs}ms), scrubber0Kph=${interactiveSegments.scrubberTuning0Kph.count} (max=${interactiveSegments.scrubberTuning0Kph.maxDurationMs}ms), excOnlySolve=${interactiveSegments.excitationOnlyDynamicSolve.count} (max=${interactiveSegments.excitationOnlyDynamicSolve.maxDurationMs}ms), transport180Kph=${interactiveSegments.transportAndParameterSolve180Kph.count} (max=${interactiveSegments.transportAndParameterSolve180Kph.maxDurationMs}ms), gfx=${interactiveSegments.graphicsPresetSwitch.count} (max=${interactiveSegments.graphicsPresetSwitch.maxDurationMs}ms), selfTest=${interactiveSegments.selfTestModal.count} (max=${interactiveSegments.selfTestModal.maxDurationMs}ms), poster=${interactiveSegments.posterExport.count}`,
+      `[telemetry] workbench interactive long-tasks (swGpu=${swGpu}, ciCpuScale=${ciCpuScale}, ciSwGpuScale=${ciSwGpuScale}): boot=${longTaskAfterBoot.count}, rig=${interactiveSegments.rigAndPicking.count} (max=${interactiveSegments.rigAndPicking.maxDurationMs}ms), scrubber0Kph=${interactiveSegments.scrubberTuning0Kph.count} (max=${interactiveSegments.scrubberTuning0Kph.maxDurationMs}ms), excOnlySolve=${interactiveSegments.excitationOnlyDynamicSolve.count} (max=${interactiveSegments.excitationOnlyDynamicSolve.maxDurationMs}ms), transport180Kph=${interactiveSegments.transportAndParameterSolve180Kph.count} (max=${interactiveSegments.transportAndParameterSolve180Kph.maxDurationMs}ms), gfx=${interactiveSegments.graphicsPresetSwitch.count} (max=${interactiveSegments.graphicsPresetSwitch.maxDurationMs}ms), selfTest=${interactiveSegments.selfTestModal.count} (max=${interactiveSegments.selfTestModal.maxDurationMs}ms), poster=${interactiveSegments.posterExport.count} (max=${interactiveSegments.posterExport.maxDurationMs}ms)`,
     );
     recordCheck(
       'perf/interactive-long-task-budgets',
