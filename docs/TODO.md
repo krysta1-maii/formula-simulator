@@ -34,7 +34,7 @@
 
 - 外部发版基础设施项（商业 OS 代码签名证书与远程自动更新分发服务，`HOST-02`）登记于 [`docs/ci.md`](ci.md)。
 
-## 已完成核心里程碑（`v0.11` – `v0.14.0`）
+## 已完成核心里程碑（`v0.11` – `v0.14.1`）
 
 - [x] **物理内核耦合与三维悬挂硬点真值**：完成 `6 + 4 = 10` 自由度耦合动力学、四组合推/拉杆模板与 `L1 / L2 / L3` 三层校准基线（详见 [`docs/plan/physics-truth-and-coupling-design.md`](plan/physics-truth-and-coupling-design.md)）。
 - [x] **UI 状态控制与真值对齐**：实现按钮激活态与底层状态机目标真值严格对齐（详见 [`docs/plan/camera-playback-and-ui-alignment-design.md`](plan/camera-playback-and-ui-alignment-design.md)）。
@@ -42,4 +42,5 @@
 - [x] **工程手稿视窗底座与离线三维烘焙链路**：落地受控手稿视窗组件与离线烘焙工具 [`tools/bake-sketch-plates/bake.mjs`](../tools/bake-sketch-plates/bake.mjs)。
 - [x] **桌面单宿主双核收敛与五包架构加固（`v0.12.1` – `v0.13.1`）**：完成 166 项审阅缺陷闭环、Tauri v2 原生 Rust 单宿主 + 精简 10 导出纯 Rust WASM 微核收敛、生产包无后门摇树剥离及 `Lock 1`–`Lock 10` 门禁固化（详见 [`docs/plan/v0.12.1-remediation-plan.md`](plan/v0.12.1-remediation-plan.md)、[`docs/plan/tauri-slim-wasm-execution-plan.md`](plan/tauri-slim-wasm-execution-plan.md) 与 [`docs/plan/v0.13.1-remediation-plan.md`](plan/v0.13.1-remediation-plan.md)）。
 - [x] **全界面加载态与切换过渡反馈体系（`PR-1` – `PR-3`）**：落地冷启动双段式零遮挡揭幕、纯合成器 `LoadingSpinner` 与 `150/220 ms` 防闪烁滞回、目标信号即时提交加单帧让步刷入调度及全工作台 `Suspense` / 异步操作内联转圈与 6/6 无头 Chrome 门禁收口（详见 [`docs/plan/ui-transitions-execution-plan.md`](plan/ui-transitions-execution-plan.md)）。
-- [x] **架构理顺、马尔可夫同源配平与试车手闭环（`v0.14.0`，`PR-1` – `PR-7`）**：收敛硬件构型不变量（双宿主异步可取消可行域）、马尔可夫同源零激励驻留（无状态 `dynamics.rs` 探针 + 单源阻尼牛顿 `trim.rs` + 严格 `0.250 s` 驻留）、$\mathrm{SE}(2)$ 局部旋量试车手 `driver.rs` + 单源 Rust `evaluate_excitation_preview`（清退 925 行 TS `premapper-preview.ts`）、不可变原子快照 `SolvedEpisodeSnapshot` 零重算导出、无损 v3 扫掠帧与自描述 Parquet `fs01.sweep_manifest.v1`，以及 `episode/` 四子模块拆分与分层 Vitest / `bench:glb` 门禁治理（详见 [`docs/plan/v0.14.0-architecture-realignment-plan.md`](plan/v0.14.0-architecture-realignment-plan.md)；Windows NSIS 物理真机安装器验收在 Linux WSL2 环境下标记为外部延期）。
+- [x] **架构理顺、马尔可夫同源配平与试车手闭环（`v0.14.0`，`PR-1` – `PR-7`）**：收敛硬件构型不变量（双宿主异步可取消可行域）、马尔可夫同源零激励驻留（无状态 `dynamics.rs` 探针 + 单源阻尼牛顿 `trim.rs` + 严格 `0.250 s` 驻留）、$\mathrm{SE}(2)$ 局部旋量试车手 `driver.rs` + 单源 Rust `evaluate_excitation_preview`（清退 925 行 TS `premapper-preview.ts`）、不可变原子快照 `SolvedEpisodeSnapshot` 零重算导出、无损 v3 扫掠帧与自描述 Parquet `fs01.sweep_manifest.v1`，以及 `episode/` 四子模块拆分与分层 Vitest / `bench:glb` 门禁治理（详见 [`docs/plan/v0.14.0-architecture-realignment-plan.md`](plan/v0.14.0-architecture-realignment-plan.md)；硬件 GPU 与 Windows NSIS 物理真机验收在 Linux WSL2 环境下标记为外部延期）。
+- [x] **深度审查整改、闭环控制律加固与协议 `3.0` 升版（`v0.14.1`，`PR-1` – `PR-5`，已交付（待人工签收））**：落地外生制动切油与闭环 `v_star` 锁存（`A1`）、真纵坡直道配平与前端对齐（`B1`）、协议 `3.0 / fs01.contracts.v0.14` 与 `E_PROTOCOL_VERSION` 统一升版（`C1`）、`DriverRegulator::latch_boundary` 100 Hz 预边界缓存优化（活跃扫掠步均开销 `-4.269% <= +5.0%`）、L2 扩展至 `42/42` 与 L3 `14/14` 规范 `FS02`（新增 `c13`/`c14` 闭环场景），以及 `apps/web` 状态机/异步可行域/真 SHA-256 `inputHash`/激励预览懒加载收口与 Tauri 生产 `APP_COMMANDS` `16 -> 15` 精简（详见 [`docs/plan/v0.14.1-remediation-plan.md`](plan/v0.14.1-remediation-plan.md)；硬件 GPU 与 Windows NSIS 物理真机验收在 Linux WSL2 环境下标记为外部延期）。
