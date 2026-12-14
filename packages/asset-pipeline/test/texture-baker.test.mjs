@@ -36,6 +36,8 @@ import {
 } from '../src/raster.mjs';
 import {
   bakeTextures,
+  createAssetBakePool,
+  resolveAssetWorkerBudget,
   encodeRawKTX2,
   calculateGpuBytes,
   TEXTURE_ENVIRONMENT_BUDGET_BYTES,
@@ -43,11 +45,16 @@ import {
 } from '../src/texture-baker.mjs';
 import {
   createEnvironment,
+  createEnvironmentAsync,
+  writeCaptureRows,
+  blurHalfRows,
   readEnvironment,
   float16,
   packFloat16,
   quantizeSh9Coefficient,
   SH9_FIXED_POINT_SCALE,
+  CUBE_UV_WIDTH,
+  CUBE_UV_HEIGHT,
   CUBE_UV_SIZE_LODS,
   CUBE_UV_SIGMAS
 } from '../src/environment-baker.mjs';
@@ -453,11 +460,26 @@ test('float16 handles subnormal exact powers of two, NaN, and packFloat16 clamps
   assert.equal(view.getUint16(8, true), 0x3c00, '1.0 stays exact 0x3c00');
 });
 
-test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire protocol, WebGPU spec, and SH9 radiance', () => {
-  const a = createEnvironment();
-  const b = createEnvironment();
+test('environment is deterministic gzip CubeUV with 7-bit Float16, +Y > -Y, wire protocol, WebGPU spec, and SH9 radiance', async () => {
+  assert.equal(typeof createEnvironment, 'function');
+  const pool = await createAssetBakePool();
+  let a;
+  let b;
+  try {
+    [a, b] = await Promise.all([
+      createEnvironmentAsync({ pool }),
+      createEnvironmentAsync({ pool })
+    ]);
+  } finally {
+    await pool.close();
+  }
+  const manifest = JSON.parse(readFileSync(path.join(PACKAGE_ROOT, 'assets/manifest.v1.json'), 'utf8'));
+  const baselineEnv = manifest.artifacts.find((entry) => entry.url === 'studio-env.bin');
+  assert.ok(baselineEnv && typeof baselineEnv.sha256 === 'string', 'manifest.v1.json must contain studio-env.bin sha256');
   assert.equal(a.sha256, b.sha256);
+  assert.equal(a.sha256, baselineEnv.sha256, 'parallel studio-env.bin must match committed single-thread baseline');
   assert.equal(sha(a.data), sha(b.data));
+  assert.equal(sha(a.data), baselineEnv.sha256);
   assert.equal(a.format, 'fs01-studio-env.v1');
   assert.equal(a.compression, 'gzip');
   assert.equal(a.gpuFormat, 'RGBA16F');
@@ -614,12 +636,196 @@ test('G-P1-14: FREETYPE_PROPERTIES guard, CANVAS_TEXT_LANG lock, and pure-JS det
   assert.deepEqual([...half], [200, 100, 50, 64]);
 });
 
+test('compact synthetic 64x32 RGBA KTX2 and environment row-slice operators are byte-identical for workerCount 1 vs 3', async () => {
+  assert.equal(resolveAssetWorkerBudget({ env: {}, cpuCount: 20, concurrentBuilds: 1 }), 6);
+  assert.equal(resolveAssetWorkerBudget({ env: {}, cpuCount: 20, concurrentBuilds: 2 }), 3);
+  assert.equal(resolveAssetWorkerBudget({ env: {}, cpuCount: 4, concurrentBuilds: 1 }), 4);
+  assert.equal(resolveAssetWorkerBudget({ env: {}, cpuCount: 4, concurrentBuilds: 2 }), 2);
+  assert.equal(resolveAssetWorkerBudget({ env: {}, cpuCount: 1, concurrentBuilds: 2 }), 1);
+  assert.equal(resolveAssetWorkerBudget({ env: { FS01_ASSET_JOBS: '1' }, cpuCount: 20, concurrentBuilds: 1 }), 1);
+  assert.equal(resolveAssetWorkerBudget({ env: { FS01_ASSET_JOBS: '5' }, cpuCount: 20, concurrentBuilds: 1 }), 5);
+  assert.equal(resolveAssetWorkerBudget({ env: { FS01_ASSET_JOBS: '6' }, cpuCount: 20, concurrentBuilds: 2 }), 3);
+  assert.equal(resolveAssetWorkerBudget({ env: { FS01_ASSET_JOBS: '0' }, cpuCount: 20, concurrentBuilds: 1 }), 6);
+  assert.equal(resolveAssetWorkerBudget({ env: { FS01_ASSET_JOBS: 'invalid' }, cpuCount: 20, concurrentBuilds: 1 }), 6);
+
+  const width = 64;
+  const height = 32;
+  const makePattern = (seed, alphaMode) => {
+    const data = new Uint8Array(width * height * 4);
+    for (let y = 0; y < height; y += 1) {
+      for (let x = 0; x < width; x += 1) {
+        const i = (y * width + x) * 4;
+        data[i] = (x * 4 + seed * 37) & 0xff;
+        data[i + 1] = (y * 8 + seed * 53) & 0xff;
+        data[i + 2] = ((x ^ y) * 6 + seed * 19) & 0xff;
+        data[i + 3] = alphaMode ? (((x + y) & 7) === 0 ? 128 : 255) : 255;
+      }
+    }
+    return data;
+  };
+
+  const cases = [
+    { raster: { data: makePattern(1, true), width, height, srgb: true }, opts: { codec: 'UASTC', normal: false } },
+    { raster: { data: makePattern(2, false), width, height, srgb: false }, opts: { codec: 'UASTC', normal: true } },
+    { raster: { data: makePattern(3, false), width, height, srgb: true }, opts: { codec: 'ETC1S', normal: false } }
+  ];
+
+  const [pool1, pool3] = await Promise.all([
+    createAssetBakePool({ workerCount: 1 }),
+    createAssetBakePool({ workerCount: 3 })
+  ]);
+  try {
+    const syncKtx2 = await Promise.all(cases.map((entry) => encodeRawKTX2(entry.raster, entry.opts)));
+    const [w1Ktx2, w3Ktx2] = await Promise.all([
+      Promise.all(cases.map((entry) => pool1.encodeKtx2(entry.raster, entry.opts))),
+      Promise.all(cases.map((entry) => pool3.encodeKtx2(entry.raster, entry.opts)))
+    ]);
+    for (let i = 0; i < cases.length; i += 1) {
+      assert.equal(Buffer.compare(w1Ktx2[i], w3Ktx2[i]), 0, 'KTX2 workerCount 1 vs 3 byte-identical #' + i);
+      assert.equal(Buffer.compare(syncKtx2[i], w3Ktx2[i]), 0, 'KTX2 sync vs workerCount 3 byte-identical #' + i);
+      assert.equal(sha(w1Ktx2[i]), sha(w3Ktx2[i]));
+    }
+
+    const totalFloats = CUBE_UV_WIDTH * CUBE_UV_HEIGHT * 4;
+    const totalBytes = totalFloats * Float32Array.BYTES_PER_ELEMENT;
+    const initBuffer = (buffer) => {
+      for (let i = 3; i < buffer.length; i += 4) buffer[i] = 1;
+      const lod4Y = 4 * (512 - 32);
+      for (let y = 0; y < 64; y += 1) {
+        for (let x = 0; x < 96; x += 1) {
+          const offset = ((lod4Y + y) * CUBE_UV_WIDTH + x) * 4;
+          buffer[offset] = ((x + 1) / 96) * 2.5;
+          buffer[offset + 1] = ((y + 1) / 64) * 1.8;
+          buffer[offset + 2] = (((x + y) % 32) / 32) * 3.1;
+          buffer[offset + 3] = 1;
+        }
+      }
+      return buffer;
+    };
+
+    const syncTarget = initBuffer(new Float32Array(totalFloats));
+    const syncPingPong = initBuffer(new Float32Array(totalFloats));
+    const targetSab1 = new SharedArrayBuffer(totalBytes);
+    const pingPongSab1 = new SharedArrayBuffer(totalBytes);
+    const target1 = initBuffer(new Float32Array(targetSab1));
+    const pingPong1 = initBuffer(new Float32Array(pingPongSab1));
+    const targetSab3 = new SharedArrayBuffer(totalBytes);
+    const pingPongSab3 = new SharedArrayBuffer(totalBytes);
+    const target3 = initBuffer(new Float32Array(targetSab3));
+    const pingPong3 = initBuffer(new Float32Array(pingPongSab3));
+
+    const captureFace = 1;
+    const captureRows = 24;
+    const sigma = Math.sqrt(CUBE_UV_SIGMAS[5] ** 2 - CUBE_UV_SIGMAS[4] ** 2);
+    const poleAxis = [0, 1, 0];
+
+    writeCaptureRows(syncTarget, captureFace, 0, captureRows);
+    blurHalfRows(syncTarget, syncPingPong, 4, 5, sigma, true, poleAxis, 0, 32);
+    blurHalfRows(syncPingPong, syncTarget, 5, 5, sigma, false, poleAxis, 0, 32);
+
+    const envId1 = pool1.attachEnvBuffers(targetSab1, pingPongSab1);
+    const envId3 = pool3.attachEnvBuffers(targetSab3, pingPongSab3);
+    try {
+      await Promise.all([
+        pool1.runCaptureRows({ envId: envId1, face: captureFace, yStart: 0, yEnd: captureRows }),
+        pool3.runCaptureRows({ envId: envId3, face: captureFace, yStart: 0, yEnd: 8 }),
+        pool3.runCaptureRows({ envId: envId3, face: captureFace, yStart: 8, yEnd: 16 }),
+        pool3.runCaptureRows({ envId: envId3, face: captureFace, yStart: 16, yEnd: captureRows })
+      ]);
+      await Promise.all([
+        pool1.runBlurHalfRows({
+          envId: envId1,
+          direction: 'targetToPingPong',
+          lodIn: 4,
+          lodOut: 5,
+          sigma,
+          latitudinal: true,
+          poleAxis,
+          yStart: 0,
+          yEnd: 32
+        }),
+        ...[
+          [0, 11],
+          [11, 22],
+          [22, 32]
+        ].map(([yStart, yEnd]) =>
+          pool3.runBlurHalfRows({
+            envId: envId3,
+            direction: 'targetToPingPong',
+            lodIn: 4,
+            lodOut: 5,
+            sigma,
+            latitudinal: true,
+            poleAxis,
+            yStart,
+            yEnd
+          })
+        )
+      ]);
+      await Promise.all([
+        pool1.runBlurHalfRows({
+          envId: envId1,
+          direction: 'pingPongToTarget',
+          lodIn: 5,
+          lodOut: 5,
+          sigma,
+          latitudinal: false,
+          poleAxis,
+          yStart: 0,
+          yEnd: 32
+        }),
+        ...[
+          [0, 11],
+          [11, 22],
+          [22, 32]
+        ].map(([yStart, yEnd]) =>
+          pool3.runBlurHalfRows({
+            envId: envId3,
+            direction: 'pingPongToTarget',
+            lodIn: 5,
+            lodOut: 5,
+            sigma,
+            latitudinal: false,
+            poleAxis,
+            yStart,
+            yEnd
+          })
+        )
+      ]);
+    } finally {
+      pool1.releaseEnvBuffers(envId1);
+      pool3.releaseEnvBuffers(envId3);
+    }
+
+    const syncBytes = new Uint8Array(syncTarget.buffer);
+    const bytes1 = new Uint8Array(target1.buffer);
+    const bytes3 = new Uint8Array(target3.buffer);
+    assert.equal(Buffer.compare(bytes1, bytes3), 0, 'env row-slice workerCount 1 vs 3 target byte-identical');
+    assert.equal(Buffer.compare(syncBytes, bytes3), 0, 'env row-slice sync vs workerCount 3 target byte-identical');
+    assert.equal(
+      Buffer.compare(new Uint8Array(pingPong1.buffer), new Uint8Array(pingPong3.buffer)),
+      0,
+      'env row-slice workerCount 1 vs 3 pingPong byte-identical'
+    );
+    const captureSampleOff = (12 * CUBE_UV_WIDTH + 512 + 256) * 4;
+    const blurSampleOff = ((4 * (512 - 16) + 16) * CUBE_UV_WIDTH + 24) * 4;
+    assert.ok(target3[captureSampleOff] > 0, 'writeCaptureRows must write non-zero radiance');
+    assert.ok(target3[blurSampleOff] > 0, 'blurHalfRows must write non-zero filtered radiance');
+  } finally {
+    await Promise.all([pool1.close(), pool3.close()]);
+  }
+});
+
 test('two complete independent builds satisfy all texture gates, KTX2 pixel decode, and file hashes', { timeout: 1_200_000 }, async (t) => {
   assert.ok(RESERVED_MANIFEST_BYTES >= 120 * 1024, 'RESERVED_MANIFEST_BYTES must be >= 120 KiB');
   const temporary = await mkdtemp(path.join(tmpdir(), 'fs01-texture-baker-'));
   t.after(async () => { await rm(temporary, { recursive: true, force: true }); });
-  const a = await bakeTextures({ outputDir: path.join(temporary, 'a') });
-  const b = await bakeTextures({ outputDir: path.join(temporary, 'b') });
+  const aDir = path.join(temporary, 'a');
+  const bDir = path.join(temporary, 'b');
+  const [a, b] = await Promise.all([
+    bakeTextures({ outputDir: aDir, concurrentBuilds: 2 }),
+    bakeTextures({ outputDir: bDir, concurrentBuilds: 2 })
+  ]);
   assert.deepEqual(a, b, 'all metadata and hashes are reproducible');
   assert.equal(a.textures.length, 14);
   for (const removed of ['provingGround', 'asphalt', 'floor', 'floorGlow', 'shadow', 'baseGauge']) {

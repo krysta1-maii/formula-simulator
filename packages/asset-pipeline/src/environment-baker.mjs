@@ -219,34 +219,43 @@ function sampleLod(buffer, lod, direction) {
   return result;
 }
 
-function writeCapture(buffer) {
+const INITIAL_POLE_AXIS = Object.freeze([0, 1, 0]);
+const CAPTURE_OFFSETS = Object.freeze([[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]]);
+
+export function writeCaptureRows(buffer, face, yStart, yEnd) {
   const rect = lodRect(0);
-  const offsets = [[0.25, 0.25], [0.75, 0.25], [0.25, 0.75], [0.75, 0.75]];
-  for (let face = 0; face < 6; face += 1) {
-    const column = face % 3;
-    const row = Math.floor(face / 3);
-    for (let y = 0; y < rect.size; y += 1) {
-      for (let x = 0; x < rect.size; x += 1) {
-        const accumulated = [0, 0, 0];
-        for (const [ox, oy] of offsets) {
-          const u = (2 * (x - 0.5 + ox) - rect.size + 1) / (rect.size - 2);
-          const v = (2 * (y - 0.5 + oy) - rect.size + 1) / (rect.size - 2);
-          const color = radiance(faceDirection(face, u, v));
-          accumulated[0] += color[0] * 0.25;
-          accumulated[1] += color[1] * 0.25;
-          accumulated[2] += color[2] * 0.25;
-        }
-        const output = ((rect.y + row * rect.size + y) * WIDTH + rect.x + column * rect.size + x) * 4;
-        buffer[output] = accumulated[0];
-        buffer[output + 1] = accumulated[1];
-        buffer[output + 2] = accumulated[2];
-        buffer[output + 3] = 1;
+  const column = face % 3;
+  const row = Math.floor(face / 3);
+  const fromY = Math.max(0, yStart);
+  const toY = Math.min(rect.size, yEnd);
+  for (let y = fromY; y < toY; y += 1) {
+    for (let x = 0; x < rect.size; x += 1) {
+      const accumulated = [0, 0, 0];
+      for (const [ox, oy] of CAPTURE_OFFSETS) {
+        const u = (2 * (x - 0.5 + ox) - rect.size + 1) / (rect.size - 2);
+        const v = (2 * (y - 0.5 + oy) - rect.size + 1) / (rect.size - 2);
+        const color = radiance(faceDirection(face, u, v));
+        accumulated[0] += color[0] * 0.25;
+        accumulated[1] += color[1] * 0.25;
+        accumulated[2] += color[2] * 0.25;
       }
+      const output = ((rect.y + row * rect.size + y) * WIDTH + rect.x + column * rect.size + x) * 4;
+      buffer[output] = accumulated[0];
+      buffer[output + 1] = accumulated[1];
+      buffer[output + 2] = accumulated[2];
+      buffer[output + 3] = 1;
     }
   }
 }
 
-function blurHalf(input, output, lodIn, lodOut, sigma, latitudinal, poleAxis) {
+function writeCapture(buffer) {
+  const rect = lodRect(0);
+  for (let face = 0; face < 6; face += 1) {
+    writeCaptureRows(buffer, face, 0, rect.size);
+  }
+}
+
+export function blurHalfRows(input, output, lodIn, lodOut, sigma, latitudinal, poleAxis, yStart, yEnd) {
   const inputRect = lodRect(lodIn);
   const outputRect = lodRect(lodOut);
   const radiansPerPixel = Math.PI / (2 * (inputRect.size - 1));
@@ -263,7 +272,9 @@ function blurHalf(input, output, lodIn, lodOut, sigma, latitudinal, poleAxis) {
   }
   for (let i = 0; i < MAX_SAMPLES; i += 1) weights[i] /= sum;
   const directions = lodDirections(outputRect.size);
-  for (let y = 0; y < outputRect.height; y += 1) {
+  const fromY = Math.max(0, yStart);
+  const toY = Math.min(outputRect.height, yEnd);
+  for (let y = fromY; y < toY; y += 1) {
     for (let x = 0; x < outputRect.width; x += 1) {
       const directionOffset = (y * outputRect.width + x) * 3;
       const direction = [directions[directionOffset], directions[directionOffset + 1], directions[directionOffset + 2]];
@@ -287,7 +298,12 @@ function blurHalf(input, output, lodIn, lodOut, sigma, latitudinal, poleAxis) {
   }
 }
 
-function blur(input, output, lodIn, lodOut, sigma, poleAxis = [0, 1, 0]) {
+function blurHalf(input, output, lodIn, lodOut, sigma, latitudinal, poleAxis) {
+  const outputRect = lodRect(lodOut);
+  blurHalfRows(input, output, lodIn, lodOut, sigma, latitudinal, poleAxis, 0, outputRect.height);
+}
+
+function blur(input, output, lodIn, lodOut, sigma, poleAxis = INITIAL_POLE_AXIS) {
   blurHalf(input, output, lodIn, lodOut, sigma, true, poleAxis);
   blurHalf(output, input, lodOut, lodOut, sigma, false, poleAxis);
 }
@@ -381,15 +397,25 @@ function createCubeUvBuffer() {
   return buffer;
 }
 
-export function createEnvironment() {
-  const target = createCubeUvBuffer();
-  const pingPong = createCubeUvBuffer();
-  writeCapture(target);
-  blur(target, pingPong, 0, 0, INITIAL_SIGMA);
-  for (let lod = 1; lod < CUBE_UV_SIZE_LODS.length; lod += 1) {
-    const sigma = Math.sqrt(CUBE_UV_SIGMAS[lod] ** 2 - CUBE_UV_SIGMAS[lod - 1] ** 2);
-    blur(target, pingPong, lod - 1, lod, sigma, POLE_AXES[(CUBE_UV_SIZE_LODS.length - lod - 1) % POLE_AXES.length]);
+function createSharedCubeUvBuffer() {
+  const sab = new SharedArrayBuffer(WIDTH * HEIGHT * 4 * Float32Array.BYTES_PER_ELEMENT);
+  const buffer = new Float32Array(sab);
+  for (let i = 3; i < buffer.length; i += 4) buffer[i] = 1;
+  return { sab, buffer };
+}
+
+function splitRowRanges(totalRows, maxSlices) {
+  const count = Math.max(1, Math.min(totalRows, maxSlices));
+  const ranges = [];
+  for (let i = 0; i < count; i += 1) {
+    const yStart = Math.floor((i * totalRows) / count);
+    const yEnd = Math.floor(((i + 1) * totalRows) / count);
+    if (yEnd > yStart) ranges.push([yStart, yEnd]);
   }
+  return ranges;
+}
+
+function finalizeEnvironment(target) {
   const sh = sphericalHarmonics(target);
   const cubeUvBytes = packFloat16(target);
   const shBytes = new Uint8Array(sh.length * 4);
@@ -523,8 +549,75 @@ export function createEnvironment() {
   };
 }
 
-export async function bakeEnvironment({ outputDir }) {
-  const environment = createEnvironment();
+export function createEnvironment() {
+  const target = createCubeUvBuffer();
+  const pingPong = createCubeUvBuffer();
+  writeCapture(target);
+  blur(target, pingPong, 0, 0, INITIAL_SIGMA);
+  for (let lod = 1; lod < CUBE_UV_SIZE_LODS.length; lod += 1) {
+    const sigma = Math.sqrt(CUBE_UV_SIGMAS[lod] ** 2 - CUBE_UV_SIGMAS[lod - 1] ** 2);
+    blur(target, pingPong, lod - 1, lod, sigma, POLE_AXES[(CUBE_UV_SIZE_LODS.length - lod - 1) % POLE_AXES.length]);
+  }
+  return finalizeEnvironment(target);
+}
+
+async function blurHalfAsync(pool, envId, direction, lodIn, lodOut, sigma, latitudinal, poleAxis) {
+  const outputRect = lodRect(lodOut);
+  const sliceCount = outputRect.height >= 256 ? pool.workerCount * 2 : pool.workerCount;
+  const ranges = splitRowRanges(outputRect.height, sliceCount);
+  await Promise.all(
+    ranges.map(([yStart, yEnd]) =>
+      pool.runBlurHalfRows({
+        envId,
+        direction,
+        lodIn,
+        lodOut,
+        sigma,
+        latitudinal,
+        poleAxis,
+        yStart,
+        yEnd
+      })
+    )
+  );
+}
+
+export async function createEnvironmentAsync({ pool } = {}) {
+  if (!pool || pool.workerCount <= 1) {
+    return createEnvironment();
+  }
+  const targetState = createSharedCubeUvBuffer();
+  const pingPongState = createSharedCubeUvBuffer();
+  const envId = pool.attachEnvBuffers(targetState.sab, pingPongState.sab);
+  try {
+    const captureRect = lodRect(0);
+    const bandsPerFace = pool.workerCount > 6 ? Math.ceil(pool.workerCount / 3) : (pool.workerCount > 3 ? 2 : 1);
+    const faceRanges = splitRowRanges(captureRect.size, bandsPerFace);
+    const captureTasks = [];
+    for (let face = 0; face < 6; face += 1) {
+      for (const [yStart, yEnd] of faceRanges) {
+        captureTasks.push(pool.runCaptureRows({ envId, face, yStart, yEnd }));
+      }
+    }
+    await Promise.all(captureTasks);
+    await blurHalfAsync(pool, envId, 'targetToPingPong', 0, 0, INITIAL_SIGMA, true, INITIAL_POLE_AXIS);
+    await blurHalfAsync(pool, envId, 'pingPongToTarget', 0, 0, INITIAL_SIGMA, false, INITIAL_POLE_AXIS);
+    for (let lod = 1; lod < CUBE_UV_SIZE_LODS.length; lod += 1) {
+      const sigma = Math.sqrt(CUBE_UV_SIGMAS[lod] ** 2 - CUBE_UV_SIGMAS[lod - 1] ** 2);
+      const poleAxis = POLE_AXES[(CUBE_UV_SIZE_LODS.length - lod - 1) % POLE_AXES.length];
+      await blurHalfAsync(pool, envId, 'targetToPingPong', lod - 1, lod, sigma, true, poleAxis);
+      await blurHalfAsync(pool, envId, 'pingPongToTarget', lod, lod, sigma, false, poleAxis);
+    }
+  } finally {
+    pool.releaseEnvBuffers(envId);
+  }
+  return finalizeEnvironment(targetState.buffer);
+}
+
+export async function bakeEnvironment({ outputDir, pool } = {}) {
+  const environment = pool && pool.workerCount > 1
+    ? await createEnvironmentAsync({ pool })
+    : createEnvironment();
   await mkdir(outputDir, { recursive: true });
   const destination = path.resolve(outputDir, 'studio-env.bin');
   if (path.dirname(destination) !== path.resolve(outputDir)) throw new Error('Environment output escapes outputDir');

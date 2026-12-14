@@ -15,7 +15,7 @@ pnpm --dir packages/asset-pipeline verify:deterministic
 
 - `build`：先写入临时 staging 目录、通过验证后再原子替换正式受控产物目录。
 - `verify`：检查二进制格式、几何（含三射线奇偶量化穿透、切线正交与 81 组 GLB 读回变形对拍）、KTX2 容器与像素解码、环境包载荷、字节预算和 Meshopt 解码时间。
-- `verify:deterministic`：在两个独立目录、两个新进程中完整重建，逐文件比较双构建及仓库已提交 `assets/` 目录的 `SHA-256`（二进制逐字节确定性门禁跨 Node 22 / Node 24 LTS 全等，且仅锁定 `@fs01/asset-pipeline` 自身源码、字体与依赖闭环）。
+- `verify:deterministic`：在两个独立目录、两个独立子进程中并发完整重建（默认按 `concurrentBuilds=2` 均分 worker 预算），逐文件比较双构建及仓库已提交 `assets/` 目录的 `SHA-256`（二进制逐字节确定性门禁跨 Node 22 / Node 24 LTS 全等，且仅锁定 `@fs01/asset-pipeline` 自身源码、字体与依赖闭环）。
 - `bench:glb`：在独立进程中输出冷态首次解码与预热后 60 次测量的中位数、p95、最大值及 runner 元数据。
 - `test`：运行单元、契约漂移和损坏夹具负例测试。
 
@@ -24,6 +24,18 @@ pnpm --dir packages/asset-pipeline verify:deterministic
 ~~~sh
 node packages/asset-pipeline/src/build.mjs --output target/my-assets
 node packages/asset-pipeline/src/verify-assets.mjs --assets target/my-assets
+~~~
+
+### 确定性并行烘焙（`FS01_ASSET_JOBS`）
+
+`build` 默认使用有界 `node:worker_threads` 线程池并行编码 14 张 `.ktx2` 纹理与 `studio-env.bin` 环境行带，并与分批让出事件循环的 `bakeMesh` 并发重叠；并发度不影响编码参数、浮点归约顺序或最终二进制字节，`FS01_ASSET_JOBS=1` 与多线程产出保持 100% 逐字节 `SHA-256` 一致。
+
+- **默认预算**：未设置 `FS01_ASSET_JOBS` 时，单路构建自动采用 `Math.max(1, Math.min(availableParallelism(), 6))`（将并发 BasisU WASM 堆控制在 `<= 6` 份）；`verify:deterministic` 双子进程并发重建时，每路按 `Math.max(1, Math.floor(globalCap / 2))` 均分 worker 预算。
+- **显式覆写**：设置正整数 `FS01_ASSET_JOBS` 可固定单路构建的 worker 线程数（例如 `FS01_ASSET_JOBS=1` 强制单线程对照排查）：
+
+~~~sh
+FS01_ASSET_JOBS=1 node packages/asset-pipeline/src/build.mjs --output target/my-assets-single
+FS01_ASSET_JOBS=6 npm run build:assets
 ~~~
 
 ## 产物与 R3 消费契约

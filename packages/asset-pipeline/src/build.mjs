@@ -258,8 +258,10 @@ export async function buildAssets({ outputDir = DEFAULT_OUTPUT_DIR, verify = tru
   try {
     mkdirSync(join(stageDir, 'textures'), { recursive: true });
     const sourceHash = computeSourceHash();
-    const mesh = await bakeMesh({ outputDir: stageDir });
-    const bakedTextures = await bakeTextures({ outputDir: stageDir });
+    const [bakedTextures, mesh] = await Promise.all([
+      bakeTextures({ outputDir: stageDir }),
+      bakeMesh({ outputDir: stageDir }),
+    ]);
     const artifacts = [
       artifactRecord({
         ...mesh,

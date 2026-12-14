@@ -1,6 +1,9 @@
 import { createHash } from 'node:crypto';
-import { mkdir, writeFile } from 'node:fs/promises';
+import { mkdirSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
+import { availableParallelism } from 'node:os';
 import path from 'node:path';
+import { Worker } from 'node:worker_threads';
 import { encodeToKTX2 } from 'ktx2-encoder';
 import {
   read as readKTX2,
@@ -44,6 +47,218 @@ const ORIGINAL_ORDER = Object.freeze([
   'brakeRotor', 'tyreSidewall', 'tyreSidewallSub',
   'torsionStripe', 'vernierDial', 'steeringOled', 'radiatorCore', 'decalAtlas'
 ]);
+
+const OUTPUT_ORDER = Object.freeze([...ORIGINAL_ORDER, 'carbonNormal', 'carbonPbr']);
+const BAKE_WORKER_URL = new URL('./bake-worker.mjs', import.meta.url);
+
+function parsePositiveIntegerEnv(value) {
+  if (typeof value !== 'string') return null;
+  const trimmed = value.trim();
+  if (!/^[1-9]\d*$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  return Number.isSafeInteger(parsed) && parsed >= 1 ? parsed : null;
+}
+
+export function resolveAssetWorkerBudget({
+  env = process.env,
+  cpuCount = availableParallelism(),
+  concurrentBuilds = 1
+} = {}) {
+  const normalizedCpu = Number.isFinite(cpuCount) && cpuCount >= 1 ? Math.floor(cpuCount) : 1;
+  const normalizedConcurrent = Number.isFinite(concurrentBuilds) && concurrentBuilds >= 1
+    ? Math.floor(concurrentBuilds)
+    : 1;
+  const explicitJobs = parsePositiveIntegerEnv(env?.FS01_ASSET_JOBS);
+  const globalCap = explicitJobs ?? Math.max(1, Math.min(normalizedCpu, 6));
+  if (normalizedConcurrent >= 2) {
+    return Math.max(1, Math.floor(globalCap / normalizedConcurrent));
+  }
+  return globalCap;
+}
+
+function createPoolInstance({ workerCount = resolveAssetWorkerBudget() } = {}) {
+  const normalizedCount = Math.max(1, Math.floor(Number.isFinite(workerCount) ? workerCount : 1));
+  const slots = [];
+  const queue = [];
+  let nextTaskId = 1;
+  let nextEnvId = 1;
+  let closed = false;
+  let failedError = null;
+  let closePromise = null;
+
+  const failPool = (error) => {
+    if (!failedError) failedError = error;
+    while (queue.length > 0) {
+      const pending = queue.shift();
+      pending.reject(failedError);
+    }
+    for (const slot of slots) {
+      if (slot.currentTask) {
+        const task = slot.currentTask;
+        slot.currentTask = null;
+        slot.busy = false;
+        task.reject(failedError);
+      }
+    }
+  };
+
+  const pump = () => {
+    if (closed || failedError) return;
+    for (const slot of slots) {
+      if (queue.length === 0) break;
+      if (slot.busy || slot.exited) continue;
+      const task = queue.shift();
+      slot.busy = true;
+      slot.currentTask = task;
+      try {
+        slot.worker.postMessage(task.message);
+      } catch (error) {
+        slot.busy = false;
+        slot.currentTask = null;
+        task.reject(error);
+      }
+    }
+  };
+
+  for (let i = 0; i < normalizedCount; i += 1) {
+    const worker = new Worker(BAKE_WORKER_URL);
+    const slot = { worker, busy: false, exited: false, currentTask: null };
+    worker.on('message', (reply) => {
+      if (!reply || typeof reply !== 'object' || reply.id === undefined) return;
+      const task = slot.currentTask;
+      slot.currentTask = null;
+      slot.busy = false;
+      pump();
+      if (!task) return;
+      if (reply.ok) {
+        task.resolve(reply.bytes);
+      } else {
+        const err = new Error(reply.error?.message || 'Asset bake worker task failed');
+        if (reply.error?.stack) err.stack = reply.error.stack;
+        task.reject(err);
+      }
+    });
+    worker.on('error', (error) => {
+      slot.exited = true;
+      if (closed) return;
+      failPool(error instanceof Error ? error : new Error(String(error)));
+    });
+    worker.on('exit', (code) => {
+      slot.exited = true;
+      if (closed) return;
+      if (code !== 0 || slot.currentTask) {
+        failPool(new Error('Asset bake worker exited unexpectedly with code ' + code));
+      }
+    });
+    slots.push(slot);
+  }
+
+  const enqueue = (payload) => {
+    if (closed) return Promise.reject(new Error('AssetBakePool is closed'));
+    if (failedError) return Promise.reject(failedError);
+    return new Promise((resolve, reject) => {
+      const id = nextTaskId;
+      nextTaskId += 1;
+      queue.push({ message: { ...payload, id }, resolve, reject });
+      pump();
+    });
+  };
+
+  const attachEnvBuffers = (targetSab, pingPongSab) => {
+    if (closed) throw new Error('AssetBakePool is closed');
+    if (failedError) throw failedError;
+    const envId = nextEnvId;
+    nextEnvId += 1;
+    for (const slot of slots) {
+      if (!slot.exited) {
+        slot.worker.postMessage({ type: 'init-env', envId, targetSab, pingPongSab });
+      }
+    }
+    return envId;
+  };
+
+  const releaseEnvBuffers = (envId) => {
+    if (closed) return;
+    for (const slot of slots) {
+      if (!slot.exited) {
+        try {
+          slot.worker.postMessage({ type: 'release-env', envId });
+        } catch {
+        }
+      }
+    }
+  };
+
+  const runCaptureRows = ({ envId, face, yStart, yEnd }) =>
+    enqueue({ type: 'capture-rows', envId, face, yStart, yEnd });
+
+  const runBlurHalfRows = ({ envId, direction, lodIn, lodOut, sigma, latitudinal, poleAxis, yStart, yEnd }) =>
+    enqueue({
+      type: 'blur-half-rows',
+      envId,
+      direction,
+      lodIn,
+      lodOut,
+      sigma,
+      latitudinal,
+      poleAxis,
+      yStart,
+      yEnd
+    });
+
+  const encodeKtx2 = (raster, { codec = 'UASTC', normal = false } = {}) => {
+    if (codec !== 'UASTC' && codec !== 'ETC1S') {
+      return Promise.reject(new Error('Unknown codec: ' + codec));
+    }
+    if (!(raster.data instanceof Uint8Array) || raster.data.byteLength !== raster.width * raster.height * 4) {
+      return Promise.reject(new Error('encodeRawKTX2 requires a complete RGBA Uint8Array'));
+    }
+    return enqueue({
+      type: 'encode-ktx2',
+      data: raster.data,
+      width: raster.width,
+      height: raster.height,
+      srgb: raster.srgb,
+      codec,
+      normal
+    });
+  };
+
+  const close = () => {
+    if (closePromise) return closePromise;
+    closed = true;
+    const closedError = new Error('AssetBakePool closed');
+    while (queue.length > 0) {
+      queue.shift().reject(closedError);
+    }
+    for (const slot of slots) {
+      if (slot.currentTask) {
+        const task = slot.currentTask;
+        slot.currentTask = null;
+        slot.busy = false;
+        task.reject(closedError);
+      }
+    }
+    closePromise = Promise.allSettled(slots.map((slot) => slot.worker.terminate())).then(() => undefined);
+    return closePromise;
+  };
+
+  return {
+    workerCount: normalizedCount,
+    attachEnvBuffers,
+    releaseEnvBuffers,
+    runCaptureRows,
+    runBlurHalfRows,
+    encodeKtx2,
+    close
+  };
+}
+
+export async function createAssetBakePool({
+  workerCount = resolveAssetWorkerBudget()
+} = {}) {
+  return createPoolInstance({ workerCount });
+}
 
 function isPowerOfTwo(value) { return value > 0 && (value & (value - 1)) === 0; }
 function mipDimensions(width, height) {
@@ -122,14 +337,16 @@ function validateKTX2(bytes, raster, rule) {
   return container;
 }
 
-async function encodeOne(name, raster, outputDir) {
+async function encodeOne(name, raster, outputDir, pool = null) {
   const rule = RULES[name];
   if (!rule) throw new Error('No texture rule for ' + name);
   if (!isPowerOfTwo(raster.width) || !isPowerOfTwo(raster.height)) {
     throw new Error('NPOT output is forbidden: ' + name + ' ' + raster.width + 'x' + raster.height);
   }
   const isNormalMap = rule.normal === true;
-  const bytes = await encodeRawKTX2(raster, { codec: rule.codec, normal: isNormalMap });
+  const bytes = pool
+    ? await pool.encodeKtx2(raster, { codec: rule.codec, normal: isNormalMap })
+    : await encodeRawKTX2(raster, { codec: rule.codec, normal: isNormalMap });
   const container = validateKTX2(bytes, raster, rule);
   const destination = path.resolve(outputDir, 'textures', name + '.ktx2');
   if (path.dirname(destination) !== path.resolve(outputDir, 'textures')) throw new Error('Texture output escapes outputDir');
@@ -185,18 +402,50 @@ function reduction(rgba8Bytes, compressedBytes) {
   return rgba8Bytes === 0 ? 0 : 1 - compressedBytes / rgba8Bytes;
 }
 
-export async function bakeTextures({ outputDir }) {
+export async function bakeTextures({ outputDir, workerCount, concurrentBuilds } = {}) {
   if (typeof outputDir !== 'string' || outputDir.length === 0) throw new Error('bakeTextures requires outputDir');
   const root = path.resolve(outputDir);
-  await mkdir(path.join(root, 'textures'), { recursive: true });
+  mkdirSync(path.join(root, 'textures'), { recursive: true });
   const original = rasterizeOriginalSources();
   const atlas = makeDecalAtlas(original.decals);
   const added = createCarbonPBRMaps();
   const rasters = { ...original.scene, ...original.car, decalAtlas: atlas, ...added };
-  const textures = [];
-  for (const name of ORIGINAL_ORDER) textures.push(await encodeOne(name, rasters[name], root));
-  for (const name of ['carbonNormal', 'carbonPbr']) textures.push(await encodeOne(name, rasters[name], root));
-  const environment = await bakeEnvironment({ outputDir: root });
+  const resolvedWorkerCount = workerCount !== undefined
+    ? Math.max(1, Math.floor(Number.isFinite(workerCount) ? workerCount : 1))
+    : resolveAssetWorkerBudget({ concurrentBuilds });
+  let texturesByName;
+  let environment;
+  if (resolvedWorkerCount <= 1) {
+    texturesByName = new Map();
+    for (const name of OUTPUT_ORDER) {
+      texturesByName.set(name, await encodeOne(name, rasters[name], root));
+    }
+    environment = await bakeEnvironment({ outputDir: root });
+  } else {
+    const lptOrder = [...OUTPUT_ORDER].sort((a, b) => {
+      if (a === 'brakeRotor') return -1;
+      if (b === 'brakeRotor') return 1;
+      const areaDiff = rasters[b].width * rasters[b].height - rasters[a].width * rasters[a].height;
+      if (areaDiff !== 0) return areaDiff;
+      return OUTPUT_ORDER.indexOf(a) - OUTPUT_ORDER.indexOf(b);
+    });
+    const pool = createPoolInstance({ workerCount: resolvedWorkerCount });
+    try {
+      const environmentPromise = bakeEnvironment({ outputDir: root, pool });
+      const texturePromises = lptOrder.map((name) =>
+        encodeOne(name, rasters[name], root, pool).then((metadata) => [name, metadata])
+      );
+      const [envResult, ...textureEntries] = await Promise.all([
+        environmentPromise,
+        ...texturePromises
+      ]);
+      environment = envResult;
+      texturesByName = new Map(textureEntries);
+    } finally {
+      await pool.close();
+    }
+  }
+  const textures = OUTPUT_ORDER.map((name) => texturesByName.get(name));
   const totals = textures.reduce((sum, texture) => {
     sum.ktx2Bytes += texture.bytes;
     sum.rgba8Bytes += texture.rgba8Bytes;

@@ -1366,6 +1366,9 @@ export async function runParameterMatrix(options = {}) {
       maxima.quantizedDecalBuriedVertices = Math.max(maxima.quantizedDecalBuriedVertices, bakedGlbResult.quantizedDecalBuriedVertices);
     }
     if (typeof options.onCase === 'function') options.onCase(result);
+    if ((index + 1) % 2 === 0) {
+      await new Promise((resolve) => setImmediate(resolve));
+    }
   }
   const matrix = { cases: specs.length, steeringAnglesDeg, bakedGlbVerified: Boolean(bakedGlb), failures, maxima };
   if (options.assert !== false && failures.length > 0) {

@@ -1005,6 +1005,7 @@ export async function bakeMesh(options = {}) {
   if (!outputDir || typeof outputDir !== 'string') throw new TypeError('bakeMesh requires an existing outputDir');
   await Promise.all([MeshoptEncoder.ready, MeshoptDecoder.ready]);
   const sourceParts = options.sourceParts || buildCarAssetSourceParts();
+  await new Promise((resolve) => setImmediate(resolve));
   const sourceStats = buildSourceStats(sourceParts);
   const runtime = options.runtime || await createBodyworkRuntime(sourceParts);
   const built = runtime.build(REF_DIMS, { unmappedRef: true });
@@ -1163,8 +1164,10 @@ export async function bakeMesh(options = {}) {
   }
   await writeFile(join(outputDir, FILE_NAME), glb);
 
+  await new Promise((resolve) => setImmediate(resolve));
   const { metrics: decodeMetrics, coldDocument } = await measureDecode(glb, options.decodeIterations || 60);
   const verified = await verifyReadback(coldDocument, sources, glb);
+  await new Promise((resolve) => setImmediate(resolve));
   const parameterMatrix = await runParameterMatrix({
     runtime,
     cases: options.parameterCases,
