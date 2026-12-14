@@ -573,10 +573,16 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     expect(view.driverPassiveLateralDriftM).toBeCloseTo(0.28, 6);
 
     const readout = runA.getChannelReadoutAt('driver', 2)!;
-    expect(readout.traces.map((t) => [t.key, t.unit, t.valueB])).toEqual([
-      ['driverSteerCorrectionDeg', '°', 4.1],
-      ['driverPedalCorrection', '-', 0.15],
-      ['driverPassiveLateralDriftM', 'm', -0.72],
+    expect(OSCILLOSCOPE_CHANNEL_GROUPS.driver.unit).toBe('° / ×10 / m');
+    const pedalTrace = OSCILLOSCOPE_CHANNEL_GROUPS.driver.traces[1]!;
+    expect(pedalTrace.label).toBe('ΔPedal×10');
+    expect(pedalTrace.scale).toBe(10);
+    expect(runA.getTracePlotValueAt(pedalTrace, 2)).toBeCloseTo(1.5, 6);
+    expect(runA.getTraceRawValueAt(pedalTrace, 2)).toBeCloseTo(0.15, 6);
+    expect(readout.traces.map((t) => [t.key, t.label, t.unit, t.valueB])).toEqual([
+      ['driverSteerCorrectionDeg', 'Δδ °', '°', 4.1],
+      ['driverPedalCorrection', 'ΔPedal×10', '-', 0.15],
+      ['driverPassiveLateralDriftM', 'Drift m', 'm', -0.72],
     ]);
 
     const sumA = computeSeriesSummary(runA)!;
@@ -591,5 +597,33 @@ describe('computeSeriesSummary & computeSummaryDelta', () => {
     expect(delta.peakLateralDriftM).toBeCloseTo(-0.47, 6);
     expect(isSummaryDeltaBetter('peakSteerCorrectionDeg', delta.peakSteerCorrectionDeg)).toBe(true);
     expect(isSummaryDeltaBetter('peakLateralDriftM', delta.peakLateralDriftM)).toBe(true);
+  });
+
+  it('OSC-01: respects authoritativeBrakingDistM (> 0 returns value, <= 0 or non-finite returns null)', () => {
+    const s = new OscilloscopeSeries();
+    s.loadSeries(packSamples([
+      { t: 0.0, speedKph: 180, accelLongG: -2.0, posX: 0 },
+      { t: 0.01, speedKph: 170, accelLongG: -2.0, posX: 0.5 },
+      { t: 0.02, speedKph: 160, accelLongG: -2.0, posX: 1.0 },
+    ]));
+
+    expect(computeSeriesSummary(s, { authoritativeBrakingDistM: 47.85 })!.brakingDistM).toBeCloseTo(47.85, 6);
+    expect(computeSeriesSummary(s, { authoritativeBrakingDistM: 0 })!.brakingDistM).toBeNull();
+    expect(computeSeriesSummary(s, { authoritativeBrakingDistM: -2.5 })!.brakingDistM).toBeNull();
+    expect(computeSeriesSummary(s, { authoritativeBrakingDistM: Number.NaN })!.brakingDistM).toBeNull();
+    expect(computeSeriesSummary(s, { authoritativeBrakingDistM: Number.POSITIVE_INFINITY })!.brakingDistM).toBeNull();
+    expect(computeSeriesSummary(s, { authoritativeBrakingDistM: null })!.brakingDistM).toBeNull();
+    expect(
+      computeSeriesSummary(s, {
+        authoritativeBrakingDistM: 0,
+        brakeStates: [[true, true], [true, true], [true, true]],
+      })!.brakingDistM,
+    ).toBeNull();
+    expect(
+      computeSeriesSummary(s, {
+        authoritativeBrakingDistM: 51.2,
+        brakeStates: [[true, true], [true, true], [true, true]],
+      })!.brakingDistM,
+    ).toBeCloseTo(51.2, 6);
   });
 });

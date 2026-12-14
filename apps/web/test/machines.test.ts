@@ -108,7 +108,7 @@ function makeSyntheticBundle(params: {
     telemetryF64: new Float64Array(sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT),
   }));
   return {
-    version: 2,
+    version: 3,
     episodeEpoch: params.episodeEpoch,
     mode,
     sourceKind: 'live-experiment',
@@ -1545,7 +1545,7 @@ describe('SceneOverlaysStore & Cross-Machine Zero-Contamination', () => {
           cancelled: false,
           status: 'ready',
           bundle: {
-            version: 2,
+            version: 3,
             episodeEpoch: req.episodeEpoch,
             mode: 'dynamic',
             sourceKind: 'live-experiment',

@@ -126,6 +126,7 @@ export interface SeriesSummaryOptions {
   readonly terminationKind?: EpisodeTerminationKind | null;
   readonly settlingTimeS?: number | null;
   readonly brakeStates?: readonly (readonly [trigger: boolean, active: boolean])[] | null;
+  readonly authoritativeBrakingDistM?: number | null;
 }
 
 export interface SeriesSummary {
@@ -554,6 +555,19 @@ export function computeSeriesSummary(
   const terminationStatus = getTerminationStatusDisplay(terminationKind);
   const terminationBadge = formatTerminationStatusBadge(terminationKind, settlingTimeS);
 
+  const rawAuthoritativeBrakingDistM = options?.authoritativeBrakingDistM;
+  const hasAuthoritativeBrakingDist = rawAuthoritativeBrakingDistM !== undefined
+    && rawAuthoritativeBrakingDistM !== null;
+  const authoritativeBrakingDistM = typeof rawAuthoritativeBrakingDistM === 'number'
+    && Number.isFinite(rawAuthoritativeBrakingDistM)
+    && rawAuthoritativeBrakingDistM > 0
+    ? rawAuthoritativeBrakingDistM
+    : null;
+  const computedBrakingDistM = hasRealBrakeState && brakingOccurred && brakingDistAccumM > 0
+    ? brakingDistAccumM
+    : null;
+  const brakingDistM = hasAuthoritativeBrakingDist ? authoritativeBrakingDistM : computedBrakingDistM;
+
   return {
     sampleCount: n,
     durationSec: totalDurationSec,
@@ -576,7 +590,7 @@ export function computeSeriesSummary(
     peakRollDeg,
     peakLoadN,
     maxBumpN,
-    brakingDistM: hasRealBrakeState && brakingOccurred && brakingDistAccumM > 0 ? brakingDistAccumM : null,
+    brakingDistM,
     brakingDistProxyM: proxyBrakingOccurred && proxyBrakingDistAccumM > 0 ? proxyBrakingDistAccumM : null,
     maxSpeedKph,
     minSpeedKph: Number.isFinite(minSpeedKph) ? minSpeedKph : 0,

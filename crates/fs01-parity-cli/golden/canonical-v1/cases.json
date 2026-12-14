@@ -3199,6 +3199,723 @@
         "seed": 19,
         "chunkSamples": 64
       }
+    },
+    {
+      "id": "c13_f1_benchmark_corner_kerb_rescue",
+      "description": "200 km/h 1.8G steady corner with 22 mm DistanceX left kerb strike rescued by F1Benchmark closed-loop driver",
+      "core": true,
+      "request": {
+        "episodeEpoch": 13,
+        "tracks": [
+          {
+            "id": "base",
+            "label": "Base",
+            "vehicle": {
+              "dryMass": 798.0,
+              "inertiaScale": 1.0,
+              "wheelRadius": 0.355,
+              "tireWidthF": 0.28,
+              "tireWidthR": 0.375,
+              "maxDriveTorque": 4200.0,
+              "maxBrakeTorque": 14000.0,
+              "aeroRefClA": 3.6,
+              "aeroRefCdA": 1.1,
+              "frontSuspension": {
+                "lowerFrontInner": [
+                  1.94,
+                  0.266,
+                  0.106
+                ],
+                "lowerRearInner": [
+                  1.4,
+                  0.274,
+                  0.132
+                ],
+                "upperFrontInner": [
+                  1.8,
+                  0.386,
+                  0.12
+                ],
+                "upperRearInner": [
+                  1.38,
+                  0.362,
+                  0.156
+                ],
+                "tieRodInner": [
+                  1.58,
+                  0.318,
+                  0.092
+                ],
+                "lowerFrontLen": 0.6473586544933043,
+                "lowerRearLen": 0.6630299921402709,
+                "upperFrontLen": 0.6089947890918287,
+                "upperRearLen": 0.651448065378478,
+                "tieRodLen": 0.6039932203920942,
+                "lowerBallJoint": [
+                  0.015,
+                  -0.215,
+                  -0.105
+                ],
+                "upperBallJoint": [
+                  -0.01,
+                  0.215,
+                  -0.105
+                ],
+                "tieRodBallJoint": [
+                  -0.102,
+                  -0.0105,
+                  -0.105
+                ],
+                "rodOuterMount": [
+                  0.02,
+                  -0.175,
+                  -0.097
+                ],
+                "rodLength": 0.7073368431719602,
+                "cartridge": {
+                  "boxX": 1.425,
+                  "boxY": 0.425,
+                  "boxZ": 0.112,
+                  "actuationMode": "pushrod"
+                }
+              },
+              "rearSuspension": {
+                "lowerFrontInner": [
+                  -1.44,
+                  0.18,
+                  0.104
+                ],
+                "lowerRearInner": [
+                  -1.715,
+                  0.205,
+                  0.088
+                ],
+                "upperFrontInner": [
+                  -1.5,
+                  0.348,
+                  0.102
+                ],
+                "upperRearInner": [
+                  -1.88,
+                  0.362,
+                  0.084
+                ],
+                "tieRodInner": [
+                  -1.64,
+                  0.262,
+                  0.102
+                ],
+                "lowerFrontLen": 0.6026250774950054,
+                "lowerRearLen": 0.5696960811922475,
+                "upperFrontLen": 0.6243077033461504,
+                "upperRearLen": 0.623318574451641,
+                "tieRodLen": 0.5502705686955,
+                "lowerBallJoint": [
+                  0.015,
+                  -0.215,
+                  -0.105
+                ],
+                "upperBallJoint": [
+                  -0.01,
+                  0.215,
+                  -0.105
+                ],
+                "tieRodBallJoint": [
+                  0.065,
+                  -0.0505,
+                  -0.105
+                ],
+                "rodOuterMount": [
+                  0.0,
+                  0.212,
+                  -0.08
+                ],
+                "rodLength": 0.7287553114439199,
+                "cartridge": {
+                  "boxX": -1.46,
+                  "boxY": 0.22,
+                  "boxZ": 0.072,
+                  "actuationMode": "pullrod"
+                }
+              }
+            },
+            "setup": {
+              "fuelMass": 0.0,
+              "frontWeightPct": 45.5,
+              "cgHeight": 0.3,
+              "cgLateral": 0.0,
+              "torsionRateF": 1453.9448099993863,
+              "torsionRateR": 1732.251503009199,
+              "damperRateF": 2412.1709361161275,
+              "damperRateR": 17963.410389863555,
+              "arbRateF": 446.7438641913031,
+              "arbRateR": 566.6439660800547,
+              "bumpStopGapF": 50.0,
+              "bumpStopGapR": 55.0,
+              "rodLengthDeltaMmF": 0.0,
+              "rodLengthDeltaMmR": 0.0,
+              "tieRodDeltaMmF": 0.0,
+              "tieRodDeltaMmR": 0.0,
+              "camberShimDegF": 0.0,
+              "camberShimDegR": 0.0,
+              "tireCompound": "C3",
+              "brakeBias": 56.0,
+              "aeroLevel": 65.0,
+              "aeroBalance": 44.0
+            }
+          }
+        ],
+        "boundary": {
+          "speedKph": 200.0,
+          "targetLatG": 1.8,
+          "slopeDeg": 0.0,
+          "bankDeg": 0.0,
+          "surfaceGrip": 1.75,
+          "speedHold": true
+        },
+        "excitation": {
+          "domain": "distance_x",
+          "span": 25.0,
+          "road": {
+            "dispatchMode": "left",
+            "corners": [
+              {
+                "keyframes": [
+                  {
+                    "x": 8.0,
+                    "y": 0.0
+                  },
+                  {
+                    "x": 11.0,
+                    "y": 0.0
+                  }
+                ],
+                "segments": [
+                  {
+                    "kind": "bump",
+                    "amplitude": 22.0
+                  }
+                ],
+                "clampOutside": false
+              },
+              null,
+              {
+                "keyframes": [
+                  {
+                    "x": 8.0,
+                    "y": 0.0
+                  },
+                  {
+                    "x": 11.0,
+                    "y": 0.0
+                  }
+                ],
+                "segments": [
+                  {
+                    "kind": "bump",
+                    "amplitude": 22.0
+                  }
+                ],
+                "clampOutside": false
+              },
+              null
+            ]
+          },
+          "grip": null,
+          "aero": null,
+          "driver": null
+        },
+        "driver": {
+          "mode": "f1_benchmark",
+          "params": {
+            "previewTimeS": 0.25,
+            "yawDampingRatio": 0.85,
+            "actuatorLagS": 0.025,
+            "maxSteerRateDegS": 800.0,
+            "speedTimeConstantS": 0.6
+          }
+        },
+        "stepHz": 500,
+        "seed": 20,
+        "chunkSamples": 64
+      }
+    },
+    {
+      "id": "c14_custom_driver_dual_setup_corner",
+      "description": "Dual-track stiff vs soft custom closed-loop driver comparison in 180 km/h 1.4G corner with TimeT left kerb, steer and brake pulses",
+      "core": true,
+      "request": {
+        "episodeEpoch": 14,
+        "tracks": [
+          {
+            "id": "stiff",
+            "label": "Stiff",
+            "vehicle": {
+              "dryMass": 798.0,
+              "inertiaScale": 1.0,
+              "wheelRadius": 0.355,
+              "tireWidthF": 0.28,
+              "tireWidthR": 0.375,
+              "maxDriveTorque": 4200.0,
+              "maxBrakeTorque": 14000.0,
+              "aeroRefClA": 3.6,
+              "aeroRefCdA": 1.1,
+              "frontSuspension": {
+                "lowerFrontInner": [
+                  1.94,
+                  0.266,
+                  0.106
+                ],
+                "lowerRearInner": [
+                  1.4,
+                  0.274,
+                  0.132
+                ],
+                "upperFrontInner": [
+                  1.8,
+                  0.386,
+                  0.12
+                ],
+                "upperRearInner": [
+                  1.38,
+                  0.362,
+                  0.156
+                ],
+                "tieRodInner": [
+                  1.58,
+                  0.318,
+                  0.092
+                ],
+                "lowerFrontLen": 0.6473586544933043,
+                "lowerRearLen": 0.6630299921402709,
+                "upperFrontLen": 0.6089947890918287,
+                "upperRearLen": 0.651448065378478,
+                "tieRodLen": 0.6039932203920942,
+                "lowerBallJoint": [
+                  0.015,
+                  -0.215,
+                  -0.105
+                ],
+                "upperBallJoint": [
+                  -0.01,
+                  0.215,
+                  -0.105
+                ],
+                "tieRodBallJoint": [
+                  -0.102,
+                  -0.0105,
+                  -0.105
+                ],
+                "rodOuterMount": [
+                  0.02,
+                  -0.175,
+                  -0.097
+                ],
+                "rodLength": 0.7073368431719602,
+                "cartridge": {
+                  "boxX": 1.425,
+                  "boxY": 0.425,
+                  "boxZ": 0.112,
+                  "actuationMode": "pushrod"
+                }
+              },
+              "rearSuspension": {
+                "lowerFrontInner": [
+                  -1.44,
+                  0.18,
+                  0.104
+                ],
+                "lowerRearInner": [
+                  -1.715,
+                  0.205,
+                  0.088
+                ],
+                "upperFrontInner": [
+                  -1.5,
+                  0.348,
+                  0.102
+                ],
+                "upperRearInner": [
+                  -1.88,
+                  0.362,
+                  0.084
+                ],
+                "tieRodInner": [
+                  -1.64,
+                  0.262,
+                  0.102
+                ],
+                "lowerFrontLen": 0.6026250774950054,
+                "lowerRearLen": 0.5696960811922475,
+                "upperFrontLen": 0.6243077033461504,
+                "upperRearLen": 0.623318574451641,
+                "tieRodLen": 0.5502705686955,
+                "lowerBallJoint": [
+                  0.015,
+                  -0.215,
+                  -0.105
+                ],
+                "upperBallJoint": [
+                  -0.01,
+                  0.215,
+                  -0.105
+                ],
+                "tieRodBallJoint": [
+                  0.065,
+                  -0.0505,
+                  -0.105
+                ],
+                "rodOuterMount": [
+                  0.0,
+                  0.212,
+                  -0.08
+                ],
+                "rodLength": 0.7287553114439199,
+                "cartridge": {
+                  "boxX": -1.46,
+                  "boxY": 0.22,
+                  "boxZ": 0.072,
+                  "actuationMode": "pullrod"
+                }
+              }
+            },
+            "setup": {
+              "fuelMass": 0.0,
+              "frontWeightPct": 45.5,
+              "cgHeight": 0.3,
+              "cgLateral": 0.0,
+              "torsionRateF": 1817.4310124992328,
+              "torsionRateR": 2165.314378761499,
+              "damperRateF": 3618.256404174191,
+              "damperRateR": 26945.115584795334,
+              "arbRateF": 446.7438641913031,
+              "arbRateR": 566.6439660800547,
+              "bumpStopGapF": 50.0,
+              "bumpStopGapR": 55.0,
+              "rodLengthDeltaMmF": 0.0,
+              "rodLengthDeltaMmR": 0.0,
+              "tieRodDeltaMmF": 0.0,
+              "tieRodDeltaMmR": 0.0,
+              "camberShimDegF": 0.0,
+              "camberShimDegR": 0.0,
+              "tireCompound": "C3",
+              "brakeBias": 56.0,
+              "aeroLevel": 65.0,
+              "aeroBalance": 44.0
+            }
+          },
+          {
+            "id": "soft",
+            "label": "Soft",
+            "vehicle": {
+              "dryMass": 798.0,
+              "inertiaScale": 1.0,
+              "wheelRadius": 0.355,
+              "tireWidthF": 0.28,
+              "tireWidthR": 0.375,
+              "maxDriveTorque": 4200.0,
+              "maxBrakeTorque": 14000.0,
+              "aeroRefClA": 3.6,
+              "aeroRefCdA": 1.1,
+              "frontSuspension": {
+                "lowerFrontInner": [
+                  1.94,
+                  0.266,
+                  0.106
+                ],
+                "lowerRearInner": [
+                  1.4,
+                  0.274,
+                  0.132
+                ],
+                "upperFrontInner": [
+                  1.8,
+                  0.386,
+                  0.12
+                ],
+                "upperRearInner": [
+                  1.38,
+                  0.362,
+                  0.156
+                ],
+                "tieRodInner": [
+                  1.58,
+                  0.318,
+                  0.092
+                ],
+                "lowerFrontLen": 0.6473586544933043,
+                "lowerRearLen": 0.6630299921402709,
+                "upperFrontLen": 0.6089947890918287,
+                "upperRearLen": 0.651448065378478,
+                "tieRodLen": 0.6039932203920942,
+                "lowerBallJoint": [
+                  0.015,
+                  -0.215,
+                  -0.105
+                ],
+                "upperBallJoint": [
+                  -0.01,
+                  0.215,
+                  -0.105
+                ],
+                "tieRodBallJoint": [
+                  -0.102,
+                  -0.0105,
+                  -0.105
+                ],
+                "rodOuterMount": [
+                  0.02,
+                  -0.175,
+                  -0.097
+                ],
+                "rodLength": 0.7073368431719602,
+                "cartridge": {
+                  "boxX": 1.425,
+                  "boxY": 0.425,
+                  "boxZ": 0.112,
+                  "actuationMode": "pushrod"
+                }
+              },
+              "rearSuspension": {
+                "lowerFrontInner": [
+                  -1.44,
+                  0.18,
+                  0.104
+                ],
+                "lowerRearInner": [
+                  -1.715,
+                  0.205,
+                  0.088
+                ],
+                "upperFrontInner": [
+                  -1.5,
+                  0.348,
+                  0.102
+                ],
+                "upperRearInner": [
+                  -1.88,
+                  0.362,
+                  0.084
+                ],
+                "tieRodInner": [
+                  -1.64,
+                  0.262,
+                  0.102
+                ],
+                "lowerFrontLen": 0.6026250774950054,
+                "lowerRearLen": 0.5696960811922475,
+                "upperFrontLen": 0.6243077033461504,
+                "upperRearLen": 0.623318574451641,
+                "tieRodLen": 0.5502705686955,
+                "lowerBallJoint": [
+                  0.015,
+                  -0.215,
+                  -0.105
+                ],
+                "upperBallJoint": [
+                  -0.01,
+                  0.215,
+                  -0.105
+                ],
+                "tieRodBallJoint": [
+                  0.065,
+                  -0.0505,
+                  -0.105
+                ],
+                "rodOuterMount": [
+                  0.0,
+                  0.212,
+                  -0.08
+                ],
+                "rodLength": 0.7287553114439199,
+                "cartridge": {
+                  "boxX": -1.46,
+                  "boxY": 0.22,
+                  "boxZ": 0.072,
+                  "actuationMode": "pullrod"
+                }
+              }
+            },
+            "setup": {
+              "fuelMass": 0.0,
+              "frontWeightPct": 45.5,
+              "cgHeight": 0.3,
+              "cgLateral": 0.0,
+              "torsionRateF": 1235.8530884994784,
+              "torsionRateR": 1472.4137775578192,
+              "damperRateF": 1567.911108475483,
+              "damperRateR": 11676.21675341131,
+              "arbRateF": 446.7438641913031,
+              "arbRateR": 566.6439660800547,
+              "bumpStopGapF": 50.0,
+              "bumpStopGapR": 55.0,
+              "rodLengthDeltaMmF": 0.0,
+              "rodLengthDeltaMmR": 0.0,
+              "tieRodDeltaMmF": 0.0,
+              "tieRodDeltaMmR": 0.0,
+              "camberShimDegF": 0.0,
+              "camberShimDegR": 0.0,
+              "tireCompound": "C3",
+              "brakeBias": 56.0,
+              "aeroLevel": 65.0,
+              "aeroBalance": 44.0
+            }
+          }
+        ],
+        "boundary": {
+          "speedKph": 180.0,
+          "targetLatG": 1.4,
+          "slopeDeg": 0.0,
+          "bankDeg": 0.0,
+          "surfaceGrip": 1.75,
+          "speedHold": true
+        },
+        "excitation": {
+          "domain": "time_t",
+          "span": 0.65,
+          "road": {
+            "dispatchMode": "left",
+            "corners": [
+              {
+                "keyframes": [
+                  {
+                    "x": 0.08,
+                    "y": 0.0
+                  },
+                  {
+                    "x": 0.28,
+                    "y": 0.0
+                  }
+                ],
+                "segments": [
+                  {
+                    "kind": "bump",
+                    "amplitude": 14.0
+                  }
+                ],
+                "clampOutside": false
+              },
+              null,
+              {
+                "keyframes": [
+                  {
+                    "x": 0.08,
+                    "y": 0.0
+                  },
+                  {
+                    "x": 0.28,
+                    "y": 0.0
+                  }
+                ],
+                "segments": [
+                  {
+                    "kind": "bump",
+                    "amplitude": 14.0
+                  }
+                ],
+                "clampOutside": false
+              },
+              null
+            ]
+          },
+          "grip": null,
+          "aero": null,
+          "driver": {
+            "steerDeg": {
+              "keyframes": [
+                {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                {
+                  "x": 0.14,
+                  "y": 0.0
+                },
+                {
+                  "x": 0.28,
+                  "y": 1.0
+                },
+                {
+                  "x": 0.42,
+                  "y": 0.0
+                },
+                {
+                  "x": 0.65,
+                  "y": 0.0
+                }
+              ],
+              "segments": [
+                {
+                  "kind": "smooth"
+                },
+                {
+                  "kind": "smooth"
+                },
+                {
+                  "kind": "smooth"
+                },
+                {
+                  "kind": "smooth"
+                }
+              ],
+              "clampOutside": false
+            },
+            "throttle": null,
+            "brake": {
+              "keyframes": [
+                {
+                  "x": 0.0,
+                  "y": 0.0
+                },
+                {
+                  "x": 0.24,
+                  "y": 0.0
+                },
+                {
+                  "x": 0.36,
+                  "y": 0.18
+                },
+                {
+                  "x": 0.48,
+                  "y": 0.0
+                },
+                {
+                  "x": 0.65,
+                  "y": 0.0
+                }
+              ],
+              "segments": [
+                {
+                  "kind": "smooth"
+                },
+                {
+                  "kind": "smooth"
+                },
+                {
+                  "kind": "smooth"
+                },
+                {
+                  "kind": "smooth"
+                }
+              ],
+              "clampOutside": false
+            }
+          }
+        },
+        "driver": {
+          "mode": "custom",
+          "params": {
+            "previewTimeS": 0.35,
+            "yawDampingRatio": 1.05,
+            "actuatorLagS": 0.045,
+            "maxSteerRateDegS": 650.0,
+            "speedTimeConstantS": 0.75
+          }
+        },
+        "stepHz": 500,
+        "seed": 21,
+        "chunkSamples": 64
+      }
     }
   ],
   "replayCase": {
@@ -3358,95 +4075,59 @@
         "aeroBalance": 44.0
       },
       "boundary": {
-        "speedKph": 160.0,
-        "targetLatG": 0.0,
+        "speedKph": 200.0,
+        "targetLatG": 1.8,
         "slopeDeg": 0.0,
         "bankDeg": 0.0,
         "surfaceGrip": 1.75,
         "speedHold": true
       },
       "excitation": {
-        "domain": "time_t",
-        "span": 0.3,
+        "domain": "distance_x",
+        "span": 25.0,
         "road": {
-          "dispatchMode": "all",
+          "dispatchMode": "left",
           "corners": [
             {
               "keyframes": [
                 {
-                  "x": 0.05,
+                  "x": 8.0,
                   "y": 0.0
                 },
                 {
-                  "x": 0.25,
+                  "x": 11.0,
                   "y": 0.0
                 }
               ],
               "segments": [
                 {
                   "kind": "bump",
-                  "amplitude": 14.0
+                  "amplitude": 22.0
                 }
               ],
               "clampOutside": false
             },
+            null,
             {
               "keyframes": [
                 {
-                  "x": 0.05,
+                  "x": 8.0,
                   "y": 0.0
                 },
                 {
-                  "x": 0.25,
+                  "x": 11.0,
                   "y": 0.0
                 }
               ],
               "segments": [
                 {
                   "kind": "bump",
-                  "amplitude": 14.0
+                  "amplitude": 22.0
                 }
               ],
               "clampOutside": false
             },
-            {
-              "keyframes": [
-                {
-                  "x": 0.05,
-                  "y": 0.0
-                },
-                {
-                  "x": 0.25,
-                  "y": 0.0
-                }
-              ],
-              "segments": [
-                {
-                  "kind": "bump",
-                  "amplitude": 14.0
-                }
-              ],
-              "clampOutside": false
-            },
-            {
-              "keyframes": [
-                {
-                  "x": 0.05,
-                  "y": 0.0
-                },
-                {
-                  "x": 0.25,
-                  "y": 0.0
-                }
-              ],
-              "segments": [
-                {
-                  "kind": "bump",
-                  "amplitude": 14.0
-                }
-              ],
-              "clampOutside": false
-            }
+            null
           ]
         },
         "grip": null,
@@ -3454,7 +4135,7 @@
         "driver": null
       },
       "driver": {
-        "mode": "open_loop_hold",
+        "mode": "f1_benchmark",
         "params": {
           "previewTimeS": 0.25,
           "yawDampingRatio": 0.85,

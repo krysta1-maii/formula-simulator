@@ -13,8 +13,19 @@ impl DesktopError {
         Self {
             code: String::from(code),
             message: message.into(),
-            fatal: false,
+            fatal: matches!(
+                code,
+                "E_PROTOCOL_VERSION"
+                    | "E_WASM_INIT"
+                    | "E_BUFFER_DETACHED"
+                    | "E_NUMERICS"
+                    | "E_INTERNAL"
+            ),
         }
+    }
+
+    pub fn protocol_version(message: impl Into<String>) -> Self {
+        Self::new("E_PROTOCOL_VERSION", message)
     }
 
     pub fn bad_message(message: impl Into<String>) -> Self {

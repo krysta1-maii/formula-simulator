@@ -425,9 +425,30 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     expectBadMessage(() => decodeSweepCellBatchFrame(posInfMetric));
 
     const negInfMetric = buildCellBatchFrame(1, 4, [
-      { cellIndex: 0, status: 2, metrics: [Number.NEGATIVE_INFINITY] },
+      { cellIndex: 0, status: 2, outcome: 7, metrics: [Number.NEGATIVE_INFINITY] },
     ]);
     expectBadMessage(() => decodeSweepCellBatchFrame(negInfMetric));
+
+    for (const badPair of [
+      { status: 0, outcome: 5 },
+      { status: 0, outcome: 6 },
+      { status: 0, outcome: 7 },
+      { status: 1, outcome: 0 },
+      { status: 1, outcome: 4 },
+      { status: 1, outcome: 7 },
+      { status: 2, outcome: 0 },
+      { status: 2, outcome: 5 },
+      { status: 3, outcome: 0 },
+      { status: 4, outcome: 0 },
+      { status: 4, outcome: 5 },
+      { status: 5, outcome: 0 },
+      { status: 5, outcome: 7 },
+    ]) {
+      const badComboBatch = buildCellBatchFrame(1, 4, [
+        { cellIndex: 0, status: badPair.status, outcome: badPair.outcome, metrics: [Number.NaN] },
+      ]);
+      expectBadMessage(() => decodeSweepCellBatchFrame(badComboBatch));
+    }
 
     const progressOnly = decodeSweepCellBatchFrame(makeBatchHeader(0, 0, 4, 1));
     expect(progressOnly.completedCount).toBe(0);
@@ -600,6 +621,26 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
     const pendingOutcomeInCompleted = cloneFrame();
     new DataView(pendingOutcomeInCompleted).setUint8(outcomeOff + 2, 255);
     expectBadMessage(() => decodeSweepFinalResultFrame(pendingOutcomeInCompleted));
+
+    const okWithTrimOutcome = cloneFrame();
+    new DataView(okWithTrimOutcome).setUint8(outcomeOff + 0, 5);
+    expectBadMessage(() => decodeSweepFinalResultFrame(okWithTrimOutcome));
+
+    const trimWithSettledOutcome = cloneFrame();
+    new DataView(trimWithSettledOutcome).setUint8(outcomeOff + 2, 0);
+    expectBadMessage(() => decodeSweepFinalResultFrame(trimWithSettledOutcome));
+
+    const cancelledWithSettledOutcome = cloneFrame();
+    new DataView(cancelledWithSettledOutcome).setUint8(1, 1);
+    new DataView(cancelledWithSettledOutcome).setUint16(axesEnd + 4, 3, true);
+    new DataView(cancelledWithSettledOutcome).setUint8(outcomeOff + 2, 0);
+    expectBadMessage(() => decodeSweepFinalResultFrame(cancelledWithSettledOutcome));
+
+    const cancelledWithInvalidPending = cloneFrame();
+    new DataView(cancelledWithInvalidPending).setUint8(1, 1);
+    new DataView(cancelledWithInvalidPending).setUint16(axesEnd + 4, 4, true);
+    new DataView(cancelledWithInvalidPending).setUint8(outcomeOff + 2, 255);
+    expectBadMessage(() => decodeSweepFinalResultFrame(cancelledWithInvalidPending));
 
     const finiteSettlingOnDeparted = cloneFrame();
     new DataView(finiteSettlingOnDeparted).setFloat64(trimEnd + 4 * 8 + 1 * 8, 5.0, true);
@@ -812,7 +853,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
 
     const replayBuffer = encodeReplayContainer(
       {
-        formatMajor: 2,
+        formatMajor: 3,
         formatMinor: 0,
         contract: FS01_REPLAY_CONTRACT_ID,
         appVersion: '0.11.0',
@@ -858,7 +899,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
       chunkSamples: 32,
     };
     const bundle: EpisodeBundleV2 = await solveEpisodeBundleTauri(req);
-    expect(bundle.version).toBe(2);
+    expect(bundle.version).toBe(3);
     expect(bundle.episodeEpoch).toBe(7);
     expect(bundle.tracks[0]!.terminationKind).toBe('steady_point');
 
@@ -881,7 +922,7 @@ describe('v0.11.0 Tauri Desktop Hybrid Bridge', () => {
       data: exported.data,
       fileName: 'tauri-clip.fs01replay',
     });
-    expect(decoded.version).toBe(2);
+    expect(decoded.version).toBe(3);
     expect(decoded.episodeEpoch).toBe(7);
 
     const token = getDesktopSessionToken();

@@ -289,7 +289,7 @@ function createDomRuntime(options: { readonly videoReadyState?: number } = {}) {
   };
 }
 
-const MOCK_EPISODE_BUNDLE = { version: 2 } as unknown as EpisodeBundleV2;
+const MOCK_EPISODE_BUNDLE = { version: 3 } as unknown as EpisodeBundleV2;
 
 const MOCK_SELF_TEST_REPORT: SelfTestReport = {
   inputHash: 'a'.repeat(64),

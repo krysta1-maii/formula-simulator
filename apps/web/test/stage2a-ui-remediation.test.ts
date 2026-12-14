@@ -1213,7 +1213,7 @@ describe('Stage 2A UI Remediation', () => {
             tracks: trackData,
           });
           const bundle: EpisodeBundleV2 = {
-            version: 2,
+            version: 3,
             episodeEpoch: req.episodeEpoch,
             mode: 'steady_trim',
             sourceKind: 'live-experiment',

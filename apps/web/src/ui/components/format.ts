@@ -46,6 +46,7 @@ const LOWER_IS_BETTER_METRICS: ReadonlySet<SummaryDeltaMetric> = new Set([
   'maxBumpN',
   'brakingDistM',
   'yawDelayMs',
+  'peakSteerCorrectionDeg',
   'peakLateralDriftM',
   'settlingTimeS',
 ]);

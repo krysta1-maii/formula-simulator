@@ -86,7 +86,7 @@ function makeMockBundle(
     };
   });
   return {
-    version: 2,
+    version: 3,
     episodeEpoch: 1,
     mode: sampleCount > 1 ? 'dynamic' : 'steady_trim',
     sourceKind,

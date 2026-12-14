@@ -25,6 +25,7 @@ import {
   deriveVehicleDimensions,
   deriveWheelbase,
   normalizeBoundaryCondition,
+  normalizeDriverSpec,
   type AxleMechanismSpecV1,
   type BoundaryConditionV1,
   type DriverRegulatorParamsV1,
@@ -187,5 +188,50 @@ describe('public protocol type coverage and first-principles derivation', () => 
     expect(classifyBoundaryCondition({ ...base, speedKph: 180, targetLatG: 2e-4 })).toBe('corner');
     expect(classifyBoundaryCondition({ ...base, speedKph: Number.NaN, targetLatG: 2.0 })).toBe('static');
     expect(classifyBoundaryCondition({ ...base, speedKph: 180, targetLatG: Number.NaN })).toBe('cruise');
+  });
+
+  it('normalizes non-custom DriverSpecV1 params to cloned F1 benchmark defaults while preserving custom params (WEB-09)', () => {
+    const dirtyParams: DriverRegulatorParamsV1 = Object.freeze({
+      previewTimeS: 0.72,
+      yawDampingRatio: 1.45,
+      actuatorLagS: 0.11,
+      maxSteerRateDegS: 420,
+      speedTimeConstantS: 1.85,
+    });
+
+    const openLoopDirty: DriverSpecV1 = Object.freeze({
+      mode: 'open_loop_hold',
+      params: dirtyParams,
+    });
+    const normOpen = normalizeDriverSpec(openLoopDirty);
+    expect(normOpen).toEqual({
+      mode: 'open_loop_hold',
+      params: DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
+    });
+    expect(normOpen.params).not.toBe(DEFAULT_F1_BENCHMARK_DRIVER_PARAMS);
+    expect(normOpen.params).not.toBe(dirtyParams);
+
+    const f1Dirty: DriverSpecV1 = Object.freeze({
+      mode: 'f1_benchmark',
+      params: dirtyParams,
+    });
+    const normF1 = normalizeDriverSpec(f1Dirty);
+    expect(normF1).toEqual({
+      mode: 'f1_benchmark',
+      params: DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
+    });
+    expect(normF1.params).not.toBe(DEFAULT_F1_BENCHMARK_DRIVER_PARAMS);
+    expect(normF1.params).not.toBe(normOpen.params);
+
+    const customSpec: DriverSpecV1 = Object.freeze({
+      mode: 'custom',
+      params: dirtyParams,
+    });
+    const normCustom = normalizeDriverSpec(customSpec);
+    expect(normCustom).toEqual({
+      mode: 'custom',
+      params: dirtyParams,
+    });
+    expect(normCustom.params).not.toBe(dirtyParams);
   });
 });

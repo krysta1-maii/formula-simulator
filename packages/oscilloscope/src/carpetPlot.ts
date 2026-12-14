@@ -545,6 +545,7 @@ export interface CarpetViewportSnapshot {
   readonly colorbarTicks: readonly AxisTick[];
   readonly colorbarCssGradient: string;
   readonly completedCount: number;
+  readonly executedCount: number;
   readonly validCount: number;
   readonly failedCount: number;
   readonly totalCount: number;
@@ -1223,10 +1224,11 @@ export class CarpetPlotRenderer {
   private readonly overlayScratch: Float32Array;
   private contourVertCount = 0;
 
-  private valueMin = 0;
-  private valueMax = 1;
+  private valueMin = Number.NaN;
+  private valueMax = Number.NaN;
   private contourLevels: number[] = [];
   private completedCount = 0;
+  private executedCount = 0;
   private validCount = 0;
   private failedCount = 0;
   private convergedCount = 0;
@@ -1485,6 +1487,7 @@ export class CarpetPlotRenderer {
     this.outcomeCodes.fill(CARPET_OUTCOME_CODE_NONE, 0, total);
     this.validMask.fill(0, 0, total);
     this.completedCount = 0;
+    this.executedCount = 0;
     this.validCount = 0;
     this.failedCount = 0;
     this.convergedCount = 0;
@@ -1497,8 +1500,8 @@ export class CarpetPlotRenderer {
     this.unsettledRate = 0;
     this.metricMean = Number.NaN;
     this.bestCell = null;
-    this.valueMin = 0;
-    this.valueMax = 1;
+    this.valueMin = Number.NaN;
+    this.valueMax = Number.NaN;
     this.contourLevels = [];
     this.contourVertCount = 0;
     this.selectedCell = null;
@@ -1520,6 +1523,7 @@ export class CarpetPlotRenderer {
       ? Number.POSITIVE_INFINITY
       : Number.NEGATIVE_INFINITY;
     let completed = 0;
+    let executed = 0;
     let valid = 0;
     let failed = 0;
     let converged = 0;
@@ -1539,6 +1543,9 @@ export class CarpetPlotRenderer {
       this.activeValues[i] = val;
       if (code >= 0) {
         completed += 1;
+        if (outcomeCode <= 7 || code !== 3) {
+          executed += 1;
+        }
         if (outcomeCode === 0 || outcomeCode === 1) {
           converged += 1;
         } else if (outcomeCode === 2 || outcomeCode === 3) {
@@ -1583,6 +1590,7 @@ export class CarpetPlotRenderer {
     }
 
     this.completedCount = completed;
+    this.executedCount = executed;
     this.validCount = valid;
     this.failedCount = failed;
     this.convergedCount = converged;
@@ -1591,8 +1599,8 @@ export class CarpetPlotRenderer {
     this.trimUnreachableCount = trimUnreachable;
     this.plantInfeasibleCount = plantInfeasible;
     this.numericsDivergedCount = numericsDiverged;
-    this.departedRate = completed > 0 ? departed / completed : 0;
-    this.unsettledRate = completed > 0 ? unsettled / completed : 0;
+    this.departedRate = executed > 0 ? departed / executed : 0;
+    this.unsettledRate = executed > 0 ? unsettled / executed : 0;
     this.metricMean = valid > 0 ? validSum / valid : Number.NaN;
     if (bestIdx >= 0 && lowerIsBetter !== null) {
       const bestIx = Math.floor(bestIdx / this.ny);
@@ -1610,9 +1618,9 @@ export class CarpetPlotRenderer {
       this.bestCell = null;
     }
 
-    if (!Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
-      this.valueMin = 0;
-      this.valueMax = 1;
+    if (valid === 0 || !Number.isFinite(minVal) || !Number.isFinite(maxVal)) {
+      this.valueMin = Number.NaN;
+      this.valueMax = Number.NaN;
       this.contourLevels = [];
     } else if (Math.abs(maxVal - minVal) < 1e-9) {
       this.valueMin = minVal - 0.5;
@@ -1960,7 +1968,8 @@ export class CarpetPlotRenderer {
     this.syncDerivedCountsAndRange();
 
     const lut = COLORMAP_LUTS[this.colormap];
-    const span = Math.max(1e-9, this.valueMax - this.valueMin);
+    const rawSpan = this.valueMax - this.valueMin;
+    const span = Number.isFinite(rawSpan) && rawSpan > 1e-9 ? rawSpan : 1e-9;
     const colorTexBuf = this.colorTexScratch;
     const maskTexBuf = this.maskTexScratch;
 
@@ -2193,7 +2202,8 @@ export class CarpetPlotRenderer {
     const cellW = plot.width / this.nx;
     const cellH = plot.height / this.ny;
     const lut = COLORMAP_LUTS[this.colormap];
-    const span = Math.max(1e-9, this.valueMax - this.valueMin);
+    const rawSpan = this.valueMax - this.valueMin;
+    const span = Number.isFinite(rawSpan) && rawSpan > 1e-9 ? rawSpan : 1e-9;
 
     for (let ix = 0; ix < this.nx; ix += 1) {
       for (let iy = 0; iy < this.ny; iy += 1) {
@@ -2340,9 +2350,12 @@ export class CarpetPlotRenderer {
       valueMin: this.valueMin,
       valueMax: this.valueMax,
       contourLevels: this.contourLevels,
-      colorbarTicks: computeAxisTicks(this.valueMin, this.valueMax, 4),
+      colorbarTicks: this.validCount > 0 && Number.isFinite(this.valueMin) && Number.isFinite(this.valueMax)
+        ? computeAxisTicks(this.valueMin, this.valueMax, 4)
+        : [],
       colorbarCssGradient: buildColormapCssGradient(this.colormap, 'to top'),
       completedCount: this.completedCount,
+      executedCount: this.executedCount,
       validCount: this.validCount,
       failedCount: this.failedCount,
       totalCount: this.nx * this.ny,

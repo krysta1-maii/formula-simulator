@@ -346,8 +346,10 @@ export function encodeReplayContainer(
   if (
     header.formatMajor !== FS01_REPLAY_FORMAT_MAJOR
     || header.formatMinor !== FS01_REPLAY_FORMAT_MINOR
-    || header.contract !== FS01_REPLAY_CONTRACT_ID
   ) {
+    throw new ProtocolException('E_PROTOCOL_VERSION', 'Unsupported ReplayHeaderV2 format version');
+  }
+  if (header.contract !== FS01_REPLAY_CONTRACT_ID) {
     throw new ProtocolException('E_REPLAY_INCOMPATIBLE', 'Invalid ReplayHeaderV2 format metadata');
   }
   if (
@@ -436,6 +438,37 @@ export function packSolvedTrackToReplayContainer(
     `snapshot.trackHeaders.${track.id}`,
   );
   assertReplayDuration(header.sampleCount, header.totalDurationS);
+
+  if (snapshot.stepHz !== snapshot.bundle.stepHz) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `SolvedEpisodeSnapshot stepHz (${snapshot.stepHz}) does not match bundle stepHz (${snapshot.bundle.stepHz})`,
+    );
+  }
+  if (snapshot.bundle.seed !== undefined && snapshot.seed !== snapshot.bundle.seed) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `SolvedEpisodeSnapshot seed (${snapshot.seed}) does not match bundle seed (${snapshot.bundle.seed})`,
+    );
+  }
+  if (
+    header.stepHz !== snapshot.bundle.stepHz
+    || header.sampleHz !== snapshot.bundle.sampleHz
+    || header.seed !== snapshot.seed
+    || (snapshot.bundle.seed !== undefined && header.seed !== snapshot.bundle.seed)
+    || (track.inputHash !== undefined && header.inputHash !== track.inputHash)
+    || (track.inputHash === undefined && snapshot.bundle.tracks.length === 1 && header.inputHash !== snapshot.inputHash)
+    || header.sampleCount !== track.sampleCount
+    || header.terminationKind !== track.terminationKind
+    || header.activeExcitationDurationS !== track.activeExcitationDurationS
+    || header.totalDurationS !== track.totalDurationS
+    || header.settlingTimeS !== track.settlingTimeS
+  ) {
+    throw new ProtocolException(
+      'E_REPLAY_INCOMPATIBLE',
+      `SolvedEpisodeSnapshot ReplayHeaderV2 metadata for track "${track.id}" does not match bundle/track`,
+    );
+  }
 
   const bundleMode: EpisodeMode =
     track.terminationKind === 'steady_point' && track.sampleCount === 1

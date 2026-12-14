@@ -9,7 +9,11 @@ import type {
 } from '../src/backend';
 import { createNoDepartureDiagnosis } from '../src/departure';
 import type { ReplayHeaderV2 } from '../src/episode-bundle';
-import { FS01_REPLAY_CONTRACT_ID } from '../src/episode-bundle';
+import {
+  FS01_REPLAY_CONTRACT_ID,
+  FS01_REPLAY_FORMAT_MAJOR,
+  FS01_REPLAY_FORMAT_MINOR,
+} from '../src/episode-bundle';
 import type { FeasibilityReportV1 } from '../src/feasibility';
 import { TELEMETRY_SAMPLE_WORD_COUNT } from '../src/frame-layout';
 import { createDefaultPhysicsInputV1, type PhysicsInputV1 } from '../src/schema';
@@ -193,8 +197,8 @@ export function makeReplayExportResult(
 export function makeReplayHeader(sampleCount = 15): ReplayHeaderV2 {
   const isSteady = sampleCount === 1;
   return {
-    formatMajor: 2,
-    formatMinor: 0,
+    formatMajor: FS01_REPLAY_FORMAT_MAJOR,
+    formatMinor: FS01_REPLAY_FORMAT_MINOR,
     contract: FS01_REPLAY_CONTRACT_ID,
     appVersion: '0.11.0',
     createdAt: '2026-12-09T00:00:00Z',

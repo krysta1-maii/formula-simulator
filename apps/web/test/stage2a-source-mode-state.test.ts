@@ -141,7 +141,7 @@ function makeBundle(params: {
     tracks: trackInputs,
   });
   return {
-    version: 2,
+    version: 3,
     episodeEpoch: params.episodeEpoch,
     mode,
     sourceKind,

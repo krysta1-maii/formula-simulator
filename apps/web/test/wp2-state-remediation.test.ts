@@ -246,7 +246,7 @@ function makeSyntheticEpisodeBundle(params: {
 }): EpisodeBundleV2 {
   const mode = params.mode ?? 'dynamic';
   return {
-    version: 2,
+    version: 3,
     episodeEpoch: params.episodeEpoch,
     mode,
     sourceKind: params.sourceKind ?? 'live-experiment',

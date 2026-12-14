@@ -4,13 +4,13 @@
   "l1TruthPassed": true,
   "l1ChecksPassed": 20,
   "l2ConsistencyPassed": true,
-  "l2ChecksPassed": 38,
-  "casesSha256": "0a0a1fc42af29a2f21c7948ba9b19e3079dd5809dbea4f9327c5c3c32c7d0084",
+  "l2ChecksPassed": 42,
+  "casesSha256": "87afa72ea6fdd3051378796441f6feb79e7e66db1b983692b21ec25a4ab963f7",
   "episodeCases": [
     {
       "id": "level_static",
       "core": true,
-      "fs02Sha256": "3daa61fd1294777407b1498aae8f342bf087ff5c732fec6f7080393f2c043c2c",
+      "fs02Sha256": "06d82d400f1cab1e946ddd8eff6f2f3f9dd7aa8df26eb53b79ddacebfa7626c1",
       "fs02ByteLength": 15576,
       "mode": "steady_trim",
       "trackCount": 1,
@@ -41,7 +41,7 @@
     {
       "id": "slope_bank_parking",
       "core": true,
-      "fs02Sha256": "d6e8ee1977e072b9f091ba9a0191024cbdaa71d14d8ba2115ab2da483a29366e",
+      "fs02Sha256": "bb551e5dd21d103429f5621d1b4d7b5461056d3e30f76de25b00d384aac03e25",
       "fs02ByteLength": 15600,
       "mode": "steady_trim",
       "trackCount": 1,
@@ -72,7 +72,7 @@
     {
       "id": "high_speed_cruise_260",
       "core": true,
-      "fs02Sha256": "d9d803b76cbc57a9c929ecf0028a983e635225d12686616ac9eb2bc1ba672f6e",
+      "fs02Sha256": "2bae5b598bb50d631544c30068a7bd0aa695a423164c0aabb35d592994e1c056",
       "fs02ByteLength": 15928,
       "mode": "steady_trim",
       "trackCount": 1,
@@ -103,7 +103,7 @@
     {
       "id": "corner_curb_impact_3p5g",
       "core": true,
-      "fs02Sha256": "ad602a3a379c2b1e7dd29701ba4d7f340af8bae21f04f4d93a16a25d228ea6b0",
+      "fs02Sha256": "326108a12109faa500d19d26c97291e20ee452e2927402fa0c8086fd73bf2a41",
       "fs02ByteLength": 177288,
       "mode": "dynamic",
       "trackCount": 1,
@@ -134,7 +134,7 @@
     {
       "id": "heavy_braking_to_stop",
       "core": true,
-      "fs02Sha256": "71978d3a29ddb0a526ed8e98d9779f710079a42a909c02a1473c5e8633f43f5d",
+      "fs02Sha256": "02a15ae821b25dc71eea761cd939581754552b0d52b7e6233fc1864f7e33f038",
       "fs02ByteLength": 653408,
       "mode": "dynamic",
       "trackCount": 1,
@@ -165,7 +165,7 @@
     {
       "id": "continuous_s_curve_steer",
       "core": true,
-      "fs02Sha256": "b34c8e6f4f0bcc25de1d270472685d891a858aee6650e221847e7a28f18776d7",
+      "fs02Sha256": "db77a806ee8b23a8db0e0346c56c57d69034b2208949574d272598345a7f6055",
       "fs02ByteLength": 475720,
       "mode": "dynamic",
       "trackCount": 1,
@@ -196,7 +196,7 @@
     {
       "id": "dual_preset_stiff_vs_soft",
       "core": true,
-      "fs02Sha256": "9f87413283b18152ccb6bb87ed427a8171de9fe79c2143a29a4d836d97ab6fbe",
+      "fs02Sha256": "0e4c7dbbe32ee4ad36dfd83606e5c72e75f765ff03c2340a9f33407cc65b75bc",
       "fs02ByteLength": 688520,
       "mode": "dynamic",
       "trackCount": 2,
@@ -246,7 +246,7 @@
     {
       "id": "camber_shim_comparison",
       "core": true,
-      "fs02Sha256": "9538fa99a60305a2ab5c573459bdcb05cc343dfa8d697338ff85cd908b86078d",
+      "fs02Sha256": "11aabd95848b021188163328a818fcf0dfe441ea5258482a119a2dfeafdd5934",
       "fs02ByteLength": 425784,
       "mode": "dynamic",
       "trackCount": 2,
@@ -296,7 +296,7 @@
     {
       "id": "distance_x_curb_crossing",
       "core": true,
-      "fs02Sha256": "257b9bfbb08bb970cdb63b734006e4b0542b4acc164825d9d64980d0055c77bc",
+      "fs02Sha256": "d3b476ddc76f5c37da34ddb91147f6cb24cde2ed9a8679d77e0fcf3475ce003f",
       "fs02ByteLength": 300368,
       "mode": "dynamic",
       "trackCount": 1,
@@ -327,7 +327,7 @@
     {
       "id": "asymmetric_grip_patch_corner",
       "core": true,
-      "fs02Sha256": "be1c6b4fb9534986b73032c3f39276808f22a70737c37ff86bc424730f597b8c",
+      "fs02Sha256": "b001904aa2b64f2c2cc1aaf71c550ad0607569475bb0edf31a995ec8bc5ed1b1",
       "fs02ByteLength": 196192,
       "mode": "dynamic",
       "trackCount": 1,
@@ -358,7 +358,7 @@
     {
       "id": "aero_gust_and_cop_shift",
       "core": true,
-      "fs02Sha256": "5df4d1cd59443003082b314bb332bf6344ccac9efd5f8cf63168ab29959d6a52",
+      "fs02Sha256": "b66db51138a0bcd027198ef2705757a905f23cae6979df64a134f66888fe0bc3",
       "fs02ByteLength": 183336,
       "mode": "dynamic",
       "trackCount": 1,
@@ -389,7 +389,7 @@
     {
       "id": "pullrod_front_pushrod_rear_template",
       "core": true,
-      "fs02Sha256": "b609928c2dae187b6c346e4b45ff3c3e8edc809cfa1b19e60bd1a411f93fea08",
+      "fs02Sha256": "b6cbbd0094e4742f8fa8e645f64d5ff0b1d30d5bc4155f7a4cb7a31a389340f9",
       "fs02ByteLength": 567760,
       "mode": "dynamic",
       "trackCount": 2,
@@ -435,17 +435,98 @@
           }
         }
       ]
+    },
+    {
+      "id": "c13_f1_benchmark_corner_kerb_rescue",
+      "core": true,
+      "fs02Sha256": "6a8edc72a6b72f2466c5c2b4cf4d91ddbd46cbd0d2d920ed9a417a65df581a90",
+      "fs02ByteLength": 208640,
+      "mode": "dynamic",
+      "trackCount": 1,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "base",
+          "sampleCount": 93,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.40879992778030205,
+          "totalDurationS": 0.92,
+          "keyScalars": {
+            "t0HeaveMm": -4.742762913076792,
+            "t0PitchDeg": 0.08306296570701234,
+            "t0RollDeg": -0.08310764024515485,
+            "t0SumNormalN": 12249.317811110996,
+            "tEndSpeedKph": 199.99614414315602,
+            "peakLatG": 2.6751608714041635,
+            "peakLongG": 0.34644437758847685,
+            "peakRollDeg": 0.30376081900704854,
+            "peakPitchDeg": 0.3096005729664856,
+            "maxDownforceN": 4425.567464542036
+          }
+        }
+      ]
+    },
+    {
+      "id": "c14_custom_driver_dual_setup_corner",
+      "core": true,
+      "fs02Sha256": "bc137a6afaee0f124f49c5c9c7126aae9415b637a2040c7fec661cc52e953e34",
+      "fs02ByteLength": 518176,
+      "mode": "dynamic",
+      "trackCount": 2,
+      "sampleHz": 100,
+      "stepHz": 500,
+      "tracks": [
+        {
+          "id": "stiff",
+          "sampleCount": 117,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.32999999999999996,
+          "totalDurationS": 1.16,
+          "keyScalars": {
+            "t0HeaveMm": -3.3530917778664127,
+            "t0PitchDeg": 0.04670237094237037,
+            "t0RollDeg": -0.05383691121942061,
+            "t0SumNormalN": 11408.831700000319,
+            "tEndSpeedKph": 176.1505527734939,
+            "peakLatG": 1.6009665572928855,
+            "peakLongG": 0.8485697818591603,
+            "peakRollDeg": 0.5298893480516754,
+            "peakPitchDeg": 0.04781704124291225,
+            "maxDownforceN": 3584.2079639505087
+          }
+        },
+        {
+          "id": "soft",
+          "sampleCount": 117,
+          "terminationKind": "settled",
+          "settlingTimeS": 0.5099999999999999,
+          "totalDurationS": 1.16,
+          "keyScalars": {
+            "t0HeaveMm": -4.9842736111547215,
+            "t0PitchDeg": 0.07085004354194921,
+            "t0RollDeg": -0.07110528976873726,
+            "t0SumNormalN": 11408.831700000319,
+            "tEndSpeedKph": 176.1538483040696,
+            "peakLatG": 1.5809130818769928,
+            "peakLongG": 0.8370719244718335,
+            "peakRollDeg": 0.5738657790653736,
+            "peakPitchDeg": 0.07725223511006866,
+            "maxDownforceN": 3584.0108241302887
+          }
+        }
+      ]
     }
   ],
   "replaySummary": {
     "id": "replay_v6_roundtrip",
     "appVersion": "0.14.0",
-    "inputHash": "3d16b48a3804b1dfd62db0962cdfc83f5a495433e8c94f0c1e014115d97de8eb",
-    "sampleCount": 97,
-    "replayByteLength": 226232,
-    "replaySha256": "a7bfd4bd0b34b4d9f77b57b6191be7794cd1df2b7f1e41cb5c128180bedd3079",
-    "decodedFs02ByteLength": 217040,
-    "decodedFs02Sha256": "9b82bef1faf179ef4c158af32bc71bce82da871f117928eb8aa66a46f960919a"
+    "inputHash": "7244f15283993d6dbf45d2dcef4f3884bb373a707ef84011243ca102e4ceadfd",
+    "sampleCount": 93,
+    "replayByteLength": 217784,
+    "replaySha256": "8563fa7364e6b6203ef008cb9e7e58dbcf7cae8493dc5c21efc48a1c58a68e31",
+    "decodedFs02ByteLength": 208640,
+    "decodedFs02Sha256": "4c2fc56100c4d9a564a3bcfb76616583999ae92f08d35ac1618898662f6f551a"
   },
   "feasibilitySummary": {
     "id": "feasibility_1d_slices",

@@ -280,7 +280,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
     store.excitationTabs.applyPreset(excA.id);
     await waitUntil(() => store.physics.status() === 'ready' && store.physics.mode() === 'dynamic');
     const bundleA = store.physics.bundle()!;
-    expect(bundleA.version).toBe(2);
+    expect(bundleA.version).toBe(3);
     expect(bundleA.tracks[0]!.terminationKind).toBeTruthy();
 
     const core = new Float64Array(144);
@@ -404,7 +404,7 @@ describe('v0.11.0 M4 Three-State-Machine & Episode Workstation Matrix', () => {
         }
         const tr = request.tracks[0]!;
         const bundle: EpisodeBundleV2 = {
-          version: 2,
+          version: 3,
           episodeEpoch: request.episodeEpoch,
           sourceKind: 'live-experiment',
           mode: isDyn ? 'dynamic' : 'steady_trim',

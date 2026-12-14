@@ -5,10 +5,11 @@ use fs01_math::Scalar;
 
 use crate::{
     config::{
-        AxleMechanismSpecV1, BoundaryConditionV1, DriverSpecV1, InboardCartridgeSpecV1,
-        PhysicsInputV1, SetupV1, VehicleSpecV1,
+        AxleMechanismSpecV1, BoundaryConditionV1, DriverModeV1, DriverSpecV1,
+        InboardCartridgeSpecV1, PhysicsInputV1, SetupV1, VehicleSpecV1,
     },
     curve::{ExcitationFunctionsV1, PiecewiseCurveV1},
+    driver::DriverRegulatorParams,
 };
 
 pub const REPLAY_SAMPLE_HZ: u32 = 100;
@@ -16,9 +17,9 @@ pub const EPISODE_REPLAY_MAX_SAMPLES: usize = 6001;
 pub const MAX_SAFE_SEED: u64 = (1_u64 << 53) - 1;
 
 pub const FS01_REPLAY_MAGIC: [u8; 8] = *b"FS01RPL6";
-pub const FS01_REPLAY_FORMAT_MAJOR: u32 = 2;
+pub const FS01_REPLAY_FORMAT_MAJOR: u32 = 3;
 pub const FS01_REPLAY_FORMAT_MINOR: u32 = 0;
-pub const FS01_REPLAY_CONTRACT_ID: &str = "fs01.contracts.v0.11";
+pub const FS01_REPLAY_CONTRACT_ID: &str = "fs01.contracts.v0.14";
 pub const FS01_REPLAY_HEADER_PREFIX_BYTES: usize = 16;
 pub const FS01_REPLAY_MAX_UNCOMPRESSED_BYTES: usize = 64 * 1024 * 1024;
 pub const THERMAL_MODEL_ID: &str = "brake-disc-v1";
@@ -342,6 +343,20 @@ pub fn encode_excitation(
 }
 
 pub fn encode_driver(out: &mut Vec<u8>, d: &DriverSpecV1) -> Result<(), ReplayError> {
+    if !d.params.actuator_lag_s.is_finite()
+        || !d.params.max_steer_rate_deg_s.is_finite()
+        || !d.params.preview_time_s.is_finite()
+        || !d.params.speed_time_constant_s.is_finite()
+        || !d.params.yaw_damping_ratio.is_finite()
+    {
+        return Err(ReplayError::InvalidSnapshot);
+    }
+    let effective = match d.mode {
+        DriverModeV1::Custom => d.params,
+        DriverModeV1::OpenLoopHold | DriverModeV1::F1Benchmark => {
+            DriverRegulatorParams::f1_benchmark()
+        }
+    };
     cbor_len(out, 5, 2);
     cbor_kv_text(out, "mode", d.mode.as_str());
     cbor_text(out, "params");
@@ -350,11 +365,11 @@ pub fn encode_driver(out: &mut Vec<u8>, d: &DriverSpecV1) -> Result<(), ReplayEr
         out,
         "actuatorLagS,maxSteerRateDegS,previewTimeS,speedTimeConstantS,yawDampingRatio",
         &[
-            d.params.actuator_lag_s,
-            d.params.max_steer_rate_deg_s,
-            d.params.preview_time_s,
-            d.params.speed_time_constant_s,
-            d.params.yaw_damping_ratio,
+            effective.actuator_lag_s,
+            effective.max_steer_rate_deg_s,
+            effective.preview_time_s,
+            effective.speed_time_constant_s,
+            effective.yaw_damping_ratio,
         ],
     )
 }
@@ -603,20 +618,85 @@ mod tests {
         assert_ne!(h1, h4);
 
         let mut c = a.clone();
-        c.driver.mode = crate::config::DriverModeV1::F1Benchmark;
+        c.driver.mode = DriverModeV1::F1Benchmark;
         let h5 = physics_input_hash(&c, 500, 0).unwrap();
         assert_ne!(h1, h5);
 
         let mut d = c.clone();
-        d.driver.mode = crate::config::DriverModeV1::Custom;
+        d.driver.mode = DriverModeV1::Custom;
         d.driver.params.actuator_lag_s = 0.12;
         let h6 = physics_input_hash(&d, 500, 0).unwrap();
         assert_ne!(h5, h6);
     }
 
     #[test]
+    fn encode_driver_normalizes_non_custom_dirty_params_and_validates_finiteness() {
+        let dirty_params = DriverRegulatorParams {
+            preview_time_s: 0.42,
+            yaw_damping_ratio: 1.35,
+            actuator_lag_s: 0.12,
+            max_steer_rate_deg_s: 520.0,
+            speed_time_constant_s: 1.15,
+        };
+
+        let open_clean = PhysicsInputV1::default();
+        let mut open_dirty = open_clean.clone();
+        open_dirty.driver.params = dirty_params;
+        assert_eq!(
+            physics_input_hash(&open_clean, 500, 0).unwrap(),
+            physics_input_hash(&open_dirty, 500, 0).unwrap()
+        );
+        assert_eq!(
+            physics_input_fingerprint(&open_clean).unwrap(),
+            physics_input_fingerprint(&open_dirty).unwrap()
+        );
+
+        let mut f1_clean = open_clean.clone();
+        f1_clean.driver.mode = DriverModeV1::F1Benchmark;
+        let mut f1_dirty = f1_clean.clone();
+        f1_dirty.driver.params = dirty_params;
+        assert_eq!(
+            physics_input_hash(&f1_clean, 500, 0).unwrap(),
+            physics_input_hash(&f1_dirty, 500, 0).unwrap()
+        );
+        assert_eq!(
+            physics_input_fingerprint(&f1_clean).unwrap(),
+            physics_input_fingerprint(&f1_dirty).unwrap()
+        );
+
+        let mut custom_default = open_clean.clone();
+        custom_default.driver.mode = DriverModeV1::Custom;
+        let mut custom_dirty = custom_default.clone();
+        custom_dirty.driver.params = dirty_params;
+        let h_open = physics_input_hash(&open_clean, 500, 0).unwrap();
+        let h_f1 = physics_input_hash(&f1_clean, 500, 0).unwrap();
+        let h_custom_default = physics_input_hash(&custom_default, 500, 0).unwrap();
+        let h_custom_dirty = physics_input_hash(&custom_dirty, 500, 0).unwrap();
+        assert_ne!(h_open, h_f1);
+        assert_ne!(h_f1, h_custom_default);
+        assert_ne!(h_open, h_custom_default);
+        assert_ne!(h_custom_default, h_custom_dirty);
+
+        for mode in [
+            DriverModeV1::OpenLoopHold,
+            DriverModeV1::F1Benchmark,
+            DriverModeV1::Custom,
+        ] {
+            for bad_val in [Scalar::NAN, Scalar::INFINITY, Scalar::NEG_INFINITY] {
+                let mut bad = open_clean.clone();
+                bad.driver.mode = mode;
+                bad.driver.params.actuator_lag_s = bad_val;
+                assert_eq!(
+                    physics_input_hash(&bad, 500, 0),
+                    Err(ReplayError::InvalidSnapshot)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn fs01rpl6_wrap_and_unwrap_roundtrip_strictly() {
-        let hdr = br#"{"formatMajor":2}"#;
+        let hdr = br#"{"formatMajor":3}"#;
         let payload = b"FS02payload";
         let container = wrap_fs01_replay_v6(hdr, payload).unwrap();
         assert_eq!(&container[0..8], b"FS01RPL6");

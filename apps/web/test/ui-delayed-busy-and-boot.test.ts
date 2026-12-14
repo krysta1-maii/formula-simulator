@@ -521,7 +521,7 @@ function createMockBootStore(opts: MockBootStoreOptions = {}) {
   };
 }
 
-const MOCK_EPISODE_BUNDLE = { version: 2 } as unknown as EpisodeBundleV2;
+const MOCK_EPISODE_BUNDLE = { version: 3 } as unknown as EpisodeBundleV2;
 
 describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot overlays', () => {
   afterEach(() => {

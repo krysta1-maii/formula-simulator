@@ -20,6 +20,7 @@ export {
   createDefaultVehicleSpecV1,
   deriveVehicleDimensions,
   normalizeBoundaryCondition,
+  normalizeDriverSpec,
   type AxleMechanismSpecV1,
   type BoundaryConditionV1,
   type DriverRegulatorModeV1,
@@ -225,6 +226,7 @@ export {
   detectReplayContainerFormat,
 } from './messages';
 export {
+  isValidSweepCellStatusOutcome,
   validateBoundaryCondition,
   validateDisplayPreferences,
   validateEpisodeDecodeReplayRequest,

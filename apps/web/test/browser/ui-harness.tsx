@@ -299,7 +299,7 @@ function createHarnessEpisodeSolver(): EpisodeSolverHost {
       }
 
       const bundle: EpisodeBundleV2 = {
-        version: 2,
+        version: 3,
         episodeEpoch: request.episodeEpoch,
         sourceKind: 'live-experiment',
         mode: dynamic ? 'dynamic' : 'steady_trim',
@@ -352,7 +352,7 @@ function createHarnessEpisodeSolver(): EpisodeSolverHost {
         telemetryF64: createSyntheticTelemetrySamples(sampleCount, 1.0),
       };
       const bundle: EpisodeBundleV2 = {
-        version: 2,
+        version: 3,
         episodeEpoch: request.episodeEpoch,
         sourceKind: 'imported-file',
         mode: 'dynamic',

@@ -93,7 +93,7 @@ const CHANNEL_GROUP_META: Readonly<Record<OscilloscopeChannelGroupId, ChannelGro
   handling: { label: '横摆 · 侧偏角 β · 转向不足', unit: '° / °/s' },
   aero_balance: { label: '动态气动平衡与 G 值', unit: '% / G×10' },
   tire_forces: { label: '四轮轮胎切向力与包络', unit: 'N' },
-  driver: { label: '试车手闭环调节', unit: '° / - / m' },
+  driver: { label: '试车手闭环调节', unit: '° / ×10 / m' },
 });
 
 function dashArrayForStyle(style: OverlayDashStyle): string | undefined {

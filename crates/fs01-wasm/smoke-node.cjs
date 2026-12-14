@@ -46,7 +46,7 @@ const parseFs02 = (bytes) => {
   const payloadOff = dv.getUint32(36, true);
   const totalFrameWords = dv.getUint32(40, true);
   const totalTelemetryWords = dv.getUint32(44, true);
-  assert(version === 2, 'FS02 version must be 2');
+  assert(version === 3, 'FS02 version must be 3');
   assert(frameStride === 174 && telemetryStride === 87, 'FS02 174+87 strides');
   assert(sampleHz === 100, 'FS02 sampleHz 100');
   assert(payloadOff % 8 === 0, 'FS02 8-byte aligned payloadOff');
@@ -64,6 +64,61 @@ const parseFs02 = (bytes) => {
     totalTelemetryWords,
     meta,
   };
+};
+
+const extractTrackTelemetryF64 = (bytes, parsed, trackIdx = 0) => {
+  const tr = parsed.meta.tracks[trackIdx];
+  const start = parsed.payloadOff + tr.telemetryWordOffset * 8;
+  const end = start + tr.sampleCount * parsed.telemetryStride * 8;
+  const copy = bytes.slice(start, end);
+  return new Float64Array(copy.buffer, copy.byteOffset, tr.sampleCount * parsed.telemetryStride);
+};
+
+const assertClosedLoopDriverSlotsNonZero = (telF64, sampleCount, label) => {
+  assert(telF64.length === sampleCount * 87, `${label}: expected Float64Array(sampleCount * 87)`);
+  let maxSteer = 0;
+  let maxPedal = 0;
+  let maxDrift = 0;
+  for (let i = 0; i < sampleCount; i += 1) {
+    const base = i * 87;
+    const steer = telF64[base + 84];
+    const pedal = telF64[base + 85];
+    const drift = telF64[base + 86];
+    assert(
+      Number.isFinite(steer) && Number.isFinite(pedal) && Number.isFinite(drift),
+      `${label}: non-finite driver telemetry at sample ${i}`,
+    );
+    maxSteer = Math.max(maxSteer, Math.abs(steer));
+    maxPedal = Math.max(maxPedal, Math.abs(pedal));
+    maxDrift = Math.max(maxDrift, Math.abs(drift));
+  }
+  assert(
+    maxSteer > 1e-6 && maxPedal > 1e-6 && maxDrift > 1e-6,
+    `${label}: expected non-zero slots 84..86, got steer=${maxSteer} pedal=${maxPedal} drift=${maxDrift}`,
+  );
+};
+
+const unwrapReplayContainer = (bytes) => {
+  assert(bytes.length >= 16, 'FS01RPL6 prefix length');
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, 16);
+  const headerLen = dv.getUint32(8, true);
+  const payloadOff = dv.getUint32(12, true);
+  const headerJson = Buffer.from(bytes.slice(16, 16 + headerLen)).toString('utf8');
+  const bundleBytes = bytes.slice(payloadOff);
+  return { headerJson, bundleBytes };
+};
+
+const wrapReplayContainer = (headerJson, bundleBytes) => {
+  const hdrBuf = Buffer.from(headerJson, 'utf8');
+  const payloadOff = Math.ceil((16 + hdrBuf.length) / 8) * 8;
+  const out = new Uint8Array(payloadOff + bundleBytes.length);
+  out.set(Buffer.from('FS01RPL6', 'ascii'), 0);
+  const dv = new DataView(out.buffer, out.byteOffset, 16);
+  dv.setUint32(8, hdrBuf.length, true);
+  dv.setUint32(12, payloadOff, true);
+  out.set(hdrBuf, 16);
+  out.set(bundleBytes, payloadOff);
+  return out;
 };
 
 assert(wasm.init() === 6, 'v0.11.0 protocol version 6');
@@ -184,7 +239,7 @@ const steadyStep = JSON.parse(wasm.step_episode_job(steadyJobId, 1, steadyFrames
 assert(steadyStep.done === true && steadyStep.solvedSampleCount === 1 && steadyStep.progress === 1, 'steady episode step');
 assert(steadyFrames[0] === 1 && steadyFrames[1] === 0, 'steady frame seq=1 t=0');
 const steadyFs02 = parseFs02(wasm.finish_episode_job(steadyJobId));
-assert(steadyFs02.trackCount === 1 && steadyFs02.flags === 0, 'steady FS02 v2 flags');
+assert(steadyFs02.trackCount === 1 && steadyFs02.flags === 0, 'steady FS02 v3 flags');
 assert(steadyFs02.meta.tracks[0].terminationKind === 'steady_point', 'steady terminationKind');
 assert(steadyFs02.meta.tracks[0].settlingTimeS === null, 'steady settlingTimeS null');
 assert(steadyFs02.meta.tracks[0].geometrySnapshot.corners.length === 4, 'compiled 4 corners');
@@ -237,7 +292,7 @@ while (!dynDone) {
   dynDone = s.done === true;
 }
 const dynFs02 = parseFs02(wasm.finish_episode_job(dynJobId));
-assert(dynFs02.trackCount === 2 && dynFs02.flags === 1, 'dynamic multi-track FS02 v2');
+assert(dynFs02.trackCount === 2 && dynFs02.flags === 1, 'dynamic multi-track FS02 v3');
 assert(dynFs02.meta.tracks[0].sampleCount === dynFs02.meta.tracks[1].sampleCount, 'multi-track aligned T=max Tk');
 assert(dynFs02.meta.tracks[0].sampleCount > 1, 'dynamic sampleCount > 1');
 assert(dynFs02.meta.tracks[0].activeExcitationDurationS > 0, 'activeExcitationDurationS > 0');
@@ -274,6 +329,174 @@ assert(importedFs02.meta.tracks[0].label === 'smoke-v11.fs01replay', 'imported f
 assert(importedFs02.meta.tracks[0].geometrySnapshot.inputSnapshot.setup.torsionRateF === 1650, 'imported inputSnapshot');
 expectCode('E_REPLAY_INCOMPATIBLE', () => wasm.decode_replay_to_episode_bundle(new Uint8Array(16), 1, null), false);
 
+const { headerJson: v3ReplayHeaderJson, bundleBytes: v3ReplayBundleBytes } = unwrapReplayContainer(replayBytes);
+assert(v3ReplayHeaderJson.includes('"formatMajor":3'), 'FS01RPL6 formatMajor must be 3');
+assert(v3ReplayHeaderJson.includes('"formatMinor":0'), 'FS01RPL6 formatMinor must be 0');
+assert(v3ReplayHeaderJson.includes('"contract":"fs01.contracts.v0.14"'), 'FS01RPL6 contract must be fs01.contracts.v0.14');
+
+const legacyV2HeaderJson = v3ReplayHeaderJson
+  .replace('"formatMajor":3', '"formatMajor":2')
+  .replace('"fs01.contracts.v0.14"', '"fs01.contracts.v0.11"');
+const legacyV2Fs02Bytes = new Uint8Array(v3ReplayBundleBytes);
+const legacyFs02Dv = new DataView(legacyV2Fs02Bytes.buffer, legacyV2Fs02Bytes.byteOffset, 48);
+legacyFs02Dv.setUint32(4, 2, true);
+legacyFs02Dv.setUint32(16, 84, true);
+const legacyV2ReplayBytes = wrapReplayContainer(legacyV2HeaderJson, legacyV2Fs02Bytes);
+expectCode(
+  'E_PROTOCOL_VERSION',
+  () => wasm.decode_replay_to_episode_bundle(legacyV2ReplayBytes, 1, 'legacy-v2.fs01replay'),
+  true,
+);
+const legacyFs02InV3HeaderBytes = wrapReplayContainer(v3ReplayHeaderJson, legacyV2Fs02Bytes);
+expectCode(
+  'E_PROTOCOL_VERSION',
+  () => wasm.decode_replay_to_episode_bundle(legacyFs02InV3HeaderBytes, 1, 'legacy-fs02-v2.fs01replay'),
+  true,
+);
+
+const closedLoopKerbExcitation = {
+  domain: 'distance_x',
+  span: 25,
+  road: {
+    dispatchMode: 'left',
+    corners: [
+      { keyframes: [{ x: 8, y: 0 }, { x: 11, y: 0 }], segments: [{ kind: 'bump', amplitude: 22 }], clampOutside: false },
+      null,
+      { keyframes: [{ x: 8, y: 0 }, { x: 11, y: 0 }], segments: [{ kind: 'bump', amplitude: 22 }], clampOutside: false },
+      null,
+    ],
+  },
+  grip: null,
+  aero: null,
+  driver: null,
+};
+const closedLoopBoundary = {
+  speedKph: 200,
+  targetLatG: 1.8,
+  slopeDeg: 0,
+  bankDeg: 0,
+  surfaceGrip: 1.75,
+  speedHold: true,
+};
+const defaultDriverParams = {
+  previewTimeS: 0.25,
+  yawDampingRatio: 0.85,
+  actuatorLagS: 0.025,
+  maxSteerRateDegS: 800,
+  speedTimeConstantS: 0.6,
+};
+const customDriverParams = {
+  previewTimeS: 0.35,
+  yawDampingRatio: 1.05,
+  actuatorLagS: 0.045,
+  maxSteerRateDegS: 650,
+  speedTimeConstantS: 0.75,
+};
+
+const closedLoopModeTelemetry = [];
+for (const [modeIdx, driverSpec] of [
+  { mode: 'f1_benchmark', params: defaultDriverParams },
+  { mode: 'custom', params: customDriverParams },
+].entries()) {
+  const clJobId = wasm.create_episode_job(JSON.stringify({
+    episodeEpoch: 40 + modeIdx,
+    tracks: [{ id: 'main', label: 'Main', vehicle: {}, setup: {} }],
+    boundary: closedLoopBoundary,
+    excitation: closedLoopKerbExcitation,
+    driver: driverSpec,
+    stepHz: 500,
+    seed: 42,
+    chunkSamples: 32,
+  }));
+  const frameScratch = new Float64Array(32 * 174);
+  const telScratch = new Float64Array(32 * 87);
+  const streamedChunks = [];
+  let clDone = false;
+  while (!clDone) {
+    const step = JSON.parse(wasm.step_episode_job(clJobId, 32, frameScratch, telScratch));
+    if (step.chunkSampleCount > 0) {
+      streamedChunks.push(telScratch.slice(0, step.chunkSampleCount * 87));
+    }
+    clDone = step.done === true;
+  }
+  const clFs02Raw = wasm.finish_episode_job(clJobId);
+  const clFs02 = parseFs02(clFs02Raw);
+  const clSampleCount = clFs02.meta.tracks[0].sampleCount;
+  const clTelF64 = extractTrackTelemetryF64(clFs02Raw, clFs02, 0);
+  const streamedTel = new Float64Array(clSampleCount * 87);
+  let writeOff = 0;
+  for (const chunk of streamedChunks) {
+    streamedTel.set(chunk, writeOff);
+    writeOff += chunk.length;
+  }
+  assert(writeOff === clTelF64.length, `${driverSpec.mode}: streamed telemetry word count mismatch`);
+  assert(
+    Buffer.from(streamedTel.buffer, streamedTel.byteOffset, streamedTel.byteLength).equals(
+      Buffer.from(clTelF64.buffer, clTelF64.byteOffset, clTelF64.byteLength),
+    ),
+    `${driverSpec.mode}: streamed Float64Array(87) telemetry mismatch vs FS02`,
+  );
+  assertClosedLoopDriverSlotsNonZero(clTelF64, clSampleCount, `node-wasm:${driverSpec.mode}`);
+
+  const clReplayBytes = wasm.export_episode_replay(JSON.stringify({
+    input: {
+      vehicle: {},
+      setup: {},
+      boundary: closedLoopBoundary,
+      excitation: closedLoopKerbExcitation,
+      driver: driverSpec,
+    },
+    stepHz: 500,
+    seed: 42,
+    format: 'fs01replay',
+    compression: 'none',
+    appVersion: '0.14.0',
+    createdAt: '2026-12-14T00:00:00.000Z',
+  }));
+  const clDecodedRaw = wasm.decode_replay_to_episode_bundle(
+    clReplayBytes,
+    140 + modeIdx,
+    `closed-loop-${driverSpec.mode}.fs01replay`,
+  );
+  const clDecoded = parseFs02(clDecodedRaw);
+  const clDecodedTel = extractTrackTelemetryF64(clDecodedRaw, clDecoded, 0);
+  assert(
+    Buffer.from(clDecodedTel.buffer, clDecodedTel.byteOffset, clDecodedTel.byteLength).equals(
+      Buffer.from(clTelF64.buffer, clTelF64.byteOffset, clTelF64.byteLength),
+    ),
+    `${driverSpec.mode}: FS01RPL6 roundtrip telemetry mismatch`,
+  );
+  closedLoopModeTelemetry.push(Buffer.from(clTelF64.buffer, clTelF64.byteOffset, clTelF64.byteLength));
+}
+assert(
+  !closedLoopModeTelemetry[0].equals(closedLoopModeTelemetry[1]),
+  'f1_benchmark and custom closed-loop trajectories must differ',
+);
+
+const hashOpenClean = wasm.compute_input_hash(JSON.stringify({
+  driver: { mode: 'open_loop_hold', params: defaultDriverParams },
+}), 500, 0);
+const hashOpenDirty = wasm.compute_input_hash(JSON.stringify({
+  driver: { mode: 'open_loop_hold', params: customDriverParams },
+}), 500, 0);
+const hashF1Clean = wasm.compute_input_hash(JSON.stringify({
+  driver: { mode: 'f1_benchmark', params: defaultDriverParams },
+}), 500, 0);
+const hashF1Dirty = wasm.compute_input_hash(JSON.stringify({
+  driver: { mode: 'f1_benchmark', params: customDriverParams },
+}), 500, 0);
+const hashCustomDefault = wasm.compute_input_hash(JSON.stringify({
+  driver: { mode: 'custom', params: defaultDriverParams },
+}), 500, 0);
+const hashCustomMod = wasm.compute_input_hash(JSON.stringify({
+  driver: { mode: 'custom', params: customDriverParams },
+}), 500, 0);
+assert(hashOpenClean === hashOpenDirty, 'open_loop_hold dirty params must normalize to canonical hash');
+assert(hashF1Clean === hashF1Dirty, 'f1_benchmark dirty params must normalize to canonical hash');
+assert(hashOpenClean !== hashF1Clean, 'open_loop_hold and f1_benchmark hashes must differ');
+assert(hashF1Clean !== hashCustomDefault, 'f1_benchmark and custom hashes must differ');
+assert(hashCustomDefault !== hashCustomMod, 'custom driver params must discriminate inputHash');
+
 const selfTests = JSON.parse(wasm.run_self_tests('{}', 500, 0));
 assert(selfTests.total === 31 && selfTests.passed === 31 && selfTests.allPass === true, '31/31 self-tests');
 assert(/^[0-9a-f]{64}$/.test(selfTests.inputHash), 'self-tests inputHash');
@@ -290,8 +513,13 @@ assert(
 const manifestById = new Map(canonicalManifest.episodeCases.map((entry) => [entry.id, entry]));
 assert(
   canonicalCases.episodeCases.length === canonicalManifest.episodeCases.length
-    && canonicalCases.episodeCases.length >= 8,
-  'canonical episodeCases count mismatch',
+    && canonicalCases.episodeCases.length >= 14,
+  'canonical episodeCases count mismatch (expected >= 14)',
+);
+assert(
+  manifestById.has('c13_f1_benchmark_corner_kerb_rescue')
+    && manifestById.has('c14_custom_driver_dual_setup_corner'),
+  'canonical manifest must include c13_f1_benchmark_corner_kerb_rescue and c14_custom_driver_dual_setup_corner',
 );
 
 for (const entry of canonicalCases.episodeCases) {
@@ -314,6 +542,17 @@ for (const entry of canonicalCases.episodeCases) {
     actualSha === expected.fs02Sha256,
     `canonical ${entry.id} FS02 SHA-256 mismatch: node-wasm=${actualSha} native=${expected.fs02Sha256}`,
   );
+  const parsedCanonical = parseFs02(fs02Bytes);
+  if (entry.request.driver && entry.request.driver.mode !== 'open_loop_hold') {
+    for (let t = 0; t < parsedCanonical.trackCount; t += 1) {
+      const tel = extractTrackTelemetryF64(fs02Bytes, parsedCanonical, t);
+      assertClosedLoopDriverSlotsNonZero(
+        tel,
+        parsedCanonical.meta.tracks[t].sampleCount,
+        `canonical:${entry.id}:${parsedCanonical.meta.tracks[t].id}`,
+      );
+    }
+  }
 }
 
 const canonicalReplayBytes = wasm.export_episode_replay(JSON.stringify({
@@ -341,6 +580,13 @@ assert(
 assert(
   sha256Hex(canonicalDecodedFs02) === canonicalManifest.replaySummary.decodedFs02Sha256,
   `canonical decoded FS02 SHA-256 mismatch: node-wasm=${sha256Hex(canonicalDecodedFs02)} native=${canonicalManifest.replaySummary.decodedFs02Sha256}`,
+);
+const canonicalDecodedParsed = parseFs02(canonicalDecodedFs02);
+const canonicalDecodedTel = extractTrackTelemetryF64(canonicalDecodedFs02, canonicalDecodedParsed, 0);
+assertClosedLoopDriverSlotsNonZero(
+  canonicalDecodedTel,
+  canonicalDecodedParsed.meta.tracks[0].sampleCount,
+  'canonical:replayCase',
 );
 
 console.log(JSON.stringify({

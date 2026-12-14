@@ -1,6 +1,7 @@
 import {
   ProtocolException,
   isSettledSweepCellOutcome,
+  isValidSweepCellStatusOutcome,
   validateSweepRequest,
   validateSweepResult,
   type NumericSetupPath,
@@ -347,6 +348,12 @@ export function decodeSweepCellBatchFrame(buffer: ArrayBuffer): DecodedSweepCell
     seenCellIndices.add(cellIndex);
     const status = parseCellStatus(view.getUint16(offset + 4, true), `cell batch entry ${i}`);
     const outcome = parseCellOutcome(view.getUint8(offset + 6), `cell batch entry ${i}`);
+    if (!isValidSweepCellStatusOutcome(status, outcome, null, true)) {
+      throw new ProtocolException(
+        'E_BAD_MESSAGE',
+        `Invalid binary sweep cell (status=${status}, outcome=${outcome}) in cell batch entry ${i}`,
+      );
+    }
     offset += 8;
     const metrics = new Array<number>(metricCount);
     for (let m = 0; m < metricCount; m += 1) {
@@ -505,17 +512,10 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
 
   const cellStatus = new Uint16Array(total);
   for (let i = 0; i < total; i += 1) {
-    const statusCode = parseCellStatus(
+    cellStatus[i] = parseCellStatus(
       view.getUint16(offset + i * 2, true),
       `final result cellStatus[${i}]`,
     );
-    if (status === 'completed' && statusCode === 3) {
-      throw new ProtocolException(
-        'E_BAD_MESSAGE',
-        `Invalid cancelled cell status at cell ${i} in completed sweep final result`,
-      );
-    }
-    cellStatus[i] = statusCode;
   }
   offset += total * 2;
 
@@ -523,14 +523,10 @@ export function decodeSweepFinalResultFrame(buffer: ArrayBuffer): SweepResult {
   for (let i = 0; i < total; i += 1) {
     const outcomeCode = view.getUint8(offset + i);
     const cellStatusCode = cellStatus[i]!;
-    const isPendingOutcome =
-      outcomeCode === 255
-      && status !== 'completed'
-      && (cellStatusCode === 3 || cellStatusCode === 4 || cellStatusCode === 5);
-    if (outcomeCode > 7 && !isPendingOutcome) {
+    if (!isValidSweepCellStatusOutcome(cellStatusCode, outcomeCode, status, false)) {
       throw new ProtocolException(
         'E_BAD_MESSAGE',
-        `Invalid binary sweep cell outcome ${outcomeCode} at cell ${i} in final result`,
+        `Invalid binary sweep cell (status=${cellStatusCode}, outcome=${outcomeCode}) at cell ${i} in ${status} final result`,
       );
     }
     cellOutcome[i] = outcomeCode;

@@ -96,7 +96,7 @@ describe('GA-P2-04 protocol zero circular value imports and canonical replay cod
     const geometrySnapshot = compileTrackGeometrySnapshot(input);
     expect(() => assertTrackGeometrySnapshotFields(geometrySnapshot, 'geometrySnapshot')).not.toThrow();
     expect(geometrySnapshot.dims.wheelbase).toBeGreaterThan(0);
-    expect(EPISODE_BUNDLE_VERSION).toBe(2);
+    expect(EPISODE_BUNDLE_VERSION).toBe(3);
 
     vi.resetModules();
     const validationFirst = await import('../src/validation');
@@ -146,10 +146,10 @@ describe('GA-P2-04 protocol zero circular value imports and canonical replay cod
       ],
     });
     const header = validateReplayHeader({
-      formatMajor: 2,
+      formatMajor: 3,
       formatMinor: 0,
-      contract: 'fs01.contracts.v0.11',
-      appVersion: '0.12.0',
+      contract: 'fs01.contracts.v0.14',
+      appVersion: '0.14.0',
       createdAt: '2026-12-10T00:00:00.000Z',
       stepHz: 500,
       sampleHz: 100,

@@ -13,6 +13,10 @@ import {
   isSummaryDeltaBetter,
 } from '../src/ui/components/format';
 import {
+  resolveCarpetColorbarBounds,
+  resolveCarpetOutcomeSummaryFromViewport,
+} from '../src/ui/components/CarpetSweepWorkspace';
+import {
   FOCUSABLE_SELECTOR,
   createFocusTrapController,
   useFocusTrap,
@@ -113,11 +117,87 @@ describe('W1-1 unified number formatting (format.ts)', () => {
     expect(deltaClass('settlingTimeS', 0.25)).toBe('osc-kpi-delta is-worse');
     expect(deltaClass('brakingDistM', null)).toBe('osc-kpi-delta');
     expect(isSummaryDeltaBetter('brakingDistM', null)).toBeNull();
+    expect(isSummaryDeltaBetter('peakSteerCorrectionDeg', -1.5)).toBe(true);
+    expect(isSummaryDeltaBetter('peakSteerCorrectionDeg', 1.5)).toBe(false);
+    expect(isSummaryDeltaBetter('peakSteerCorrectionDeg', 0)).toBeNull();
+    expect(deltaClass('peakSteerCorrectionDeg', -1.5)).toBe('osc-kpi-delta is-better');
+    expect(deltaClass('peakSteerCorrectionDeg', 1.5)).toBe('osc-kpi-delta is-worse');
+    expect(deltaClass('peakSteerCorrectionDeg', 0)).toBe('osc-kpi-delta');
     expect(deltaClass('peakLateralDriftM', -0.4)).toBe('osc-kpi-delta is-better');
     expect(deltaClass('peakLateralDriftM', 0.4)).toBe('osc-kpi-delta is-worse');
     expect(formatOptionalMetric(null, 1, 'm')).toBe('—');
     expect(formatOptionalMetric(undefined, 1, 'm')).toBe('—');
     expect(formatOptionalMetric(42.36, 1, 'm')).toBe('42.4 m');
+  });
+
+  it('SWEEP-02 & SWEEP-03: renders em-dash colorbar bounds when validCount === 0 and computes fallback rates over executed cells', () => {
+    expect(
+      resolveCarpetColorbarBounds(
+        { validCount: 0, minVal: 0, maxVal: 1 },
+        null,
+        2,
+      ),
+    ).toEqual({ minText: '—', maxText: '—' });
+
+    expect(
+      resolveCarpetColorbarBounds(
+        { validCount: 0, minVal: Number.NaN, maxVal: Number.NaN },
+        { metricValidCount: 0, metricMin: null, metricMax: null },
+        2,
+      ),
+    ).toEqual({ minText: '—', maxText: '—' });
+
+    expect(
+      resolveCarpetColorbarBounds(
+        null,
+        { metricValidCount: 0, metricMin: 0, metricMax: 1 },
+        2,
+      ),
+    ).toEqual({ minText: '—', maxText: '—' });
+
+    expect(
+      resolveCarpetColorbarBounds(
+        { validCount: 16, minVal: 0.48, maxVal: 1.85 },
+        null,
+        2,
+      ),
+    ).toEqual({ minText: '0.48', maxText: '1.85' });
+
+    expect(
+      resolveCarpetColorbarBounds(
+        { validCount: 16, minVal: 0, maxVal: 1 },
+        null,
+        2,
+      ),
+    ).toEqual({ minText: '0.00', maxText: '1.00' });
+
+    const cancelledSummary = resolveCarpetOutcomeSummaryFromViewport({
+      width: 640,
+      height: 480,
+      nx: 2,
+      ny: 2,
+      metricId: 'settlingTimeS',
+      colormap: 'viridis',
+      minVal: 0,
+      maxVal: 1,
+      validCount: 0,
+      completedCount: 4,
+      totalCount: 4,
+      convergedCount: 0,
+      unsettledCount: 1,
+      departedCount: 1,
+      trimUnreachableCount: 0,
+      plantInfeasibleCount: 0,
+      numericsDivergedCount: 0,
+      metricMean: Number.NaN,
+      bestCell: null,
+    })!;
+    expect(cancelledSummary.departedRate).toBeCloseTo(0.5, 9);
+    expect(cancelledSummary.unsettledRate).toBeCloseTo(0.5, 9);
+    expect(cancelledSummary.convergedRate).toBe(0);
+    expect(cancelledSummary.metricMin).toBeNull();
+    expect(cancelledSummary.metricMax).toBeNull();
+    expect(cancelledSummary.metricMean).toBeNull();
   });
 });
 

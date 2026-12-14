@@ -18,6 +18,8 @@ import {
   isCameraAnchorId,
   isParameterValueInSlice,
   isPlaybackRate,
+  isValidSweepCellStatusOutcome,
+  normalizeDriverSpec,
   validateBoundaryCondition,
   validateDisplayPreferences,
   validateEpisodeDecodeReplayRequest,
@@ -576,5 +578,125 @@ describe('L1 mathematical and structural well-posedness validation', () => {
 
     const unchangedHeader = Object.freeze({ ...baseHeader, input: fullInput });
     expect(validateReplayHeader(unchangedHeader)).toBe(unchangedHeader);
+  });
+
+  it('enforces PROTO-06 replay header sampleCount >= 1, timebase consistency, and immediate legacy v2 E_PROTOCOL_VERSION rejection', () => {
+    const base = makeReplayHeader(15);
+    expect(validateReplayHeader(base)).toBe(base);
+
+    const withinTol = { ...base, totalDurationS: 0.14 + 5e-10 };
+    expect(validateReplayHeader(withinTol)).toBe(withinTol);
+
+    expect(() => validateReplayHeader({ ...base, sampleCount: 0, totalDurationS: 0 })).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+    expect(() => validateReplayHeader({ ...base, sampleCount: 15, totalDurationS: 0.5 })).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+    expect(() => validateReplayHeader({ ...base, sampleCount: 15, totalDurationS: 0.14 + 2e-9 })).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+    expect(() => validateReplayHeader({ ...base, sampleCount: 1, totalDurationS: 0.01 })).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    expect(() =>
+      validateReplayHeader({ ...base, formatMajor: 2, formatMinor: 0, contract: 'fs01.contracts.v0.11' }),
+    ).toThrowError(expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }));
+    expect(() => validateReplayHeader({ formatMajor: 2, formatMinor: 0 })).toThrowError(
+      expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
+    );
+
+    const normalizedFromIndex = normalizeDriverSpec({
+      mode: 'f1_benchmark',
+      params: {
+        previewTimeS: 0.9,
+        yawDampingRatio: 1.5,
+        actuatorLagS: 0.1,
+        maxSteerRateDegS: 500,
+        speedTimeConstantS: 1.4,
+      },
+    });
+    expect(normalizedFromIndex).toEqual({
+      mode: 'f1_benchmark',
+      params: DEFAULT_F1_BENCHMARK_DRIVER_PARAMS,
+    });
+  });
+
+  it('enforces SWEEP-01 cross-field (cellStatus, cellOutcome, runStatus, isBatch) matrix in isValidSweepCellStatusOutcome and validateSweepResult', () => {
+    const statuses = [-1, 0, 1, 2, 3, 4, 5, 6];
+    const outcomes = [-1, 0, 1, 2, 3, 4, 5, 6, 7, 8, 255];
+    const runStatuses: ReadonlyArray<'completed' | 'cancelled' | 'failed' | null> = [
+      'completed',
+      'cancelled',
+      'failed',
+      null,
+    ];
+    for (const isBatch of [true, false]) {
+      for (const runStatus of runStatuses) {
+        for (const cellStatus of statuses) {
+          for (const cellOutcome of outcomes) {
+            const expected =
+              (cellStatus === 0 && cellOutcome >= 0 && cellOutcome <= 4)
+              || (cellStatus === 1 && (cellOutcome === 5 || cellOutcome === 6))
+              || (cellStatus === 2 && cellOutcome === 7)
+              || (cellStatus === 3 && !isBatch && (runStatus === 'cancelled' || runStatus === 'failed') && cellOutcome === 255)
+              || (cellStatus === 4 && (cellOutcome === 6 || (!isBatch && runStatus === 'failed' && cellOutcome === 255)))
+              || (cellStatus === 5 && !isBatch && runStatus === 'failed' && cellOutcome === 255);
+            expect(isValidSweepCellStatusOutcome(cellStatus, cellOutcome, runStatus, isBatch)).toBe(expected);
+          }
+        }
+      }
+    }
+
+    const rejectCases: Array<{
+      runStatus: 'completed' | 'cancelled' | 'failed';
+      cellStatus: number;
+      cellOutcome: number;
+    }> = [
+      { runStatus: 'completed', cellStatus: 0, cellOutcome: 5 },
+      { runStatus: 'completed', cellStatus: 0, cellOutcome: 6 },
+      { runStatus: 'completed', cellStatus: 0, cellOutcome: 7 },
+      { runStatus: 'completed', cellStatus: 1, cellOutcome: 0 },
+      { runStatus: 'completed', cellStatus: 1, cellOutcome: 4 },
+      { runStatus: 'completed', cellStatus: 1, cellOutcome: 7 },
+      { runStatus: 'completed', cellStatus: 2, cellOutcome: 0 },
+      { runStatus: 'completed', cellStatus: 2, cellOutcome: 5 },
+      { runStatus: 'completed', cellStatus: 2, cellOutcome: 6 },
+      { runStatus: 'completed', cellStatus: 4, cellOutcome: 5 },
+      { runStatus: 'completed', cellStatus: 4, cellOutcome: 255 },
+      { runStatus: 'completed', cellStatus: 5, cellOutcome: 255 },
+      { runStatus: 'cancelled', cellStatus: 3, cellOutcome: 0 },
+      { runStatus: 'cancelled', cellStatus: 3, cellOutcome: 6 },
+      { runStatus: 'cancelled', cellStatus: 4, cellOutcome: 255 },
+      { runStatus: 'cancelled', cellStatus: 5, cellOutcome: 255 },
+      { runStatus: 'failed', cellStatus: 3, cellOutcome: 7 },
+      { runStatus: 'failed', cellStatus: 5, cellOutcome: 7 },
+    ];
+    for (const tc of rejectCases) {
+      const res = makeSweepResult(tc.runStatus);
+      res.cellStatus[0] = tc.cellStatus;
+      res.cellOutcome[0] = tc.cellOutcome;
+      if (tc.cellStatus !== 0) {
+        for (const m of res.metrics) m.values[0] = Number.NaN;
+        res.cellTrim[0] = { achievedLatG: Number.NaN, maxLatG: Number.NaN, limitAxle: null };
+      }
+      expect(() => validateSweepResult(res)).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+      );
+    }
+
+    const failedPending = makeSweepResult('failed');
+    for (const [idx, st] of [
+      [0, 3],
+      [1, 4],
+      [2, 5],
+    ] as const) {
+      failedPending.cellStatus[idx] = st;
+      failedPending.cellOutcome[idx] = 255;
+      for (const m of failedPending.metrics) m.values[idx] = Number.NaN;
+      failedPending.cellTrim[idx] = { achievedLatG: Number.NaN, maxLatG: Number.NaN, limitAxle: null };
+    }
+    expect(validateSweepResult(failedPending)).toBe(failedPending);
   });
 });

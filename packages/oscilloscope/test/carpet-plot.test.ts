@@ -904,4 +904,97 @@ describe('CarpetPlotRenderer streaming, interaction, lifecycle & 32x32 CPU bench
     expect(strokeStyles).toContain(CARPET_OUTCOME_VISUALS.unsettled_tail_cap.hatchHex);
     fallbackRenderer.dispose();
   });
+
+  it('SWEEP-02 & SWEEP-03: excludes cancelled/unexecuted cells from rate denominators and emits NaN bounds + empty colorbarTicks when validCount === 0', () => {
+    const mock = createMockCarpetGL(false);
+    const { canvas } = createMockCanvas(mock.gl);
+    const renderer = new CarpetPlotRenderer(canvas);
+    renderer.resize(520, 360, 1);
+
+    const initialVp = renderer.getViewportSnapshot();
+    expect(initialVp.validCount).toBe(0);
+    expect(initialVp.executedCount).toBe(0);
+    expect(Number.isNaN(initialVp.valueMin)).toBe(true);
+    expect(Number.isNaN(initialVp.valueMax)).toBe(true);
+    expect(initialVp.colorbarTicks).toEqual([]);
+
+    const cancelledNoValidSettling: SweepResult = {
+      runId: 'run-cancelled-denominator',
+      status: 'cancelled',
+      axes: [
+        { path: 'setup.torsionRateF', start: 1100, end: 1300, count: 2, values: [1100, 1300] },
+        { path: 'setup.torsionRateR', start: 1300, end: 1500, count: 2, values: [1300, 1500] },
+      ],
+      metrics: [
+        {
+          metric: 'settlingTimeS',
+          values: new Float64Array([Number.NaN, Number.NaN, Number.NaN, Number.NaN]),
+        },
+        {
+          metric: 'cplvN',
+          values: new Float64Array([140, 220, Number.NaN, Number.NaN]),
+        },
+      ],
+      cellStatus: new Uint16Array([0, 0, 3, 3]),
+      cellOutcome: new Uint8Array([4, 2, 255, 255]),
+      cellTrim: [],
+      inputHash: 'c'.repeat(64),
+      sweepRequestHash: 'd'.repeat(64),
+      stepHz: 500,
+      seed: 1,
+      completedCount: 4,
+      error: null,
+    };
+
+    renderer.applySweepResult(cancelledNoValidSettling, 'settlingTimeS');
+    renderer.render();
+
+    const emptyScaleVp = renderer.getViewportSnapshot();
+    expect(emptyScaleVp.completedCount).toBe(4);
+    expect(emptyScaleVp.executedCount).toBe(2);
+    expect(emptyScaleVp.departedCount).toBe(1);
+    expect(emptyScaleVp.unsettledCount).toBe(1);
+    expect(emptyScaleVp.departedRate).toBeCloseTo(1 / 2, 9);
+    expect(emptyScaleVp.unsettledRate).toBeCloseTo(1 / 2, 9);
+    expect(emptyScaleVp.validCount).toBe(0);
+    expect(Number.isNaN(emptyScaleVp.valueMin)).toBe(true);
+    expect(Number.isNaN(emptyScaleVp.valueMax)).toBe(true);
+    expect(Number.isNaN(emptyScaleVp.metricMean)).toBe(true);
+    expect(emptyScaleVp.colorbarTicks).toEqual([]);
+    expect(emptyScaleVp.bestCell).toBeNull();
+
+    renderer.setMetric('cplvN');
+    renderer.render();
+    const validScaleVp = renderer.getViewportSnapshot();
+    expect(validScaleVp.executedCount).toBe(2);
+    expect(validScaleVp.departedRate).toBeCloseTo(1 / 2, 9);
+    expect(validScaleVp.unsettledRate).toBeCloseTo(1 / 2, 9);
+    expect(validScaleVp.validCount).toBe(2);
+    expect(validScaleVp.valueMin).toBeCloseTo(140, 6);
+    expect(validScaleVp.valueMax).toBeCloseTo(220, 6);
+    expect(validScaleVp.colorbarTicks).toHaveLength(5);
+
+    const allCancelled: SweepResult = {
+      ...cancelledNoValidSettling,
+      runId: 'run-all-cancelled',
+      metrics: [
+        { metric: 'settlingTimeS', values: new Float64Array([Number.NaN, Number.NaN, Number.NaN, Number.NaN]) },
+      ],
+      cellStatus: new Uint16Array([3, 3, 3, 3]),
+      cellOutcome: new Uint8Array([255, 255, 255, 255]),
+    };
+    renderer.applySweepResult(allCancelled, 'settlingTimeS');
+    renderer.render();
+    const allCancelledVp = renderer.getViewportSnapshot();
+    expect(allCancelledVp.completedCount).toBe(4);
+    expect(allCancelledVp.executedCount).toBe(0);
+    expect(allCancelledVp.departedRate).toBe(0);
+    expect(allCancelledVp.unsettledRate).toBe(0);
+    expect(allCancelledVp.validCount).toBe(0);
+    expect(Number.isNaN(allCancelledVp.valueMin)).toBe(true);
+    expect(Number.isNaN(allCancelledVp.valueMax)).toBe(true);
+    expect(allCancelledVp.colorbarTicks).toEqual([]);
+
+    renderer.dispose();
+  });
 });

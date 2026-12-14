@@ -1035,6 +1035,28 @@ mod tests {
                 .code,
             "E_REPLAY_INCOMPATIBLE"
         );
+
+        let (hdr_str, bundle_slice) = fs01_physics::replay::unwrap_fs01_replay_v6(&container)
+            .expect("unwrap v3 replay");
+        let legacy_v2_hdr = hdr_str
+            .replacen("\"formatMajor\":3", "\"formatMajor\":2", 1)
+            .replacen("\"fs01.contracts.v0.14\"", "\"fs01.contracts.v0.11\"", 1);
+        let mut legacy_fs02 = bundle_slice.to_vec();
+        legacy_fs02[4..8].copy_from_slice(&2_u32.to_le_bytes());
+        legacy_fs02[16..20].copy_from_slice(&84_u32.to_le_bytes());
+        let legacy_v2_replay =
+            fs01_physics::replay::wrap_fs01_replay_v6(legacy_v2_hdr.as_bytes(), &legacy_fs02)
+                .expect("wrap legacy v2 replay");
+        let err_v2 = decode_episode_replay_v6_raw_bytes(&legacy_v2_replay, 1).unwrap_err();
+        assert_eq!(err_v2.code, "E_PROTOCOL_VERSION");
+        assert!(err_v2.fatal);
+
+        let legacy_embedded =
+            fs01_physics::replay::wrap_fs01_replay_v6(hdr_str.as_bytes(), &legacy_fs02)
+                .expect("wrap legacy embedded fs02");
+        let err_embedded = decode_episode_replay_v6_raw_bytes(&legacy_embedded, 1).unwrap_err();
+        assert_eq!(err_embedded.code, "E_PROTOCOL_VERSION");
+        assert!(err_embedded.fatal);
     }
 
     #[test]
@@ -1428,8 +1450,14 @@ mod tests {
         let manifest_cases = manifest["episodeCases"]
             .as_array()
             .expect("manifest episodeCases array");
-        assert!(episode_cases.len() >= 8);
+        assert!(episode_cases.len() >= 14);
         assert_eq!(episode_cases.len(), manifest_cases.len());
+        assert!(episode_cases
+            .iter()
+            .any(|c| c["id"].as_str() == Some("c13_f1_benchmark_corner_kerb_rescue")));
+        assert!(episode_cases
+            .iter()
+            .any(|c| c["id"].as_str() == Some("c14_custom_driver_dual_setup_corner")));
 
         for case_entry in episode_cases {
             let id = case_entry["id"].as_str().expect("case id");
@@ -1480,6 +1508,29 @@ mod tests {
             sha256_hex(&decoded_fs02),
             replay_summary["decodedFs02Sha256"].as_str().unwrap()
         );
+        assert_eq!(
+            u32::from_le_bytes(decoded_fs02[4..8].try_into().unwrap()),
+            EPISODE_BUNDLE_VERSION
+        );
+        let payload_off = u32::from_le_bytes(decoded_fs02[36..40].try_into().unwrap()) as usize;
+        let total_f_words = u32::from_le_bytes(decoded_fs02[40..44].try_into().unwrap()) as usize;
+        let total_t_words = u32::from_le_bytes(decoded_fs02[44..48].try_into().unwrap()) as usize;
+        let sample_count = total_t_words / TELEMETRY_SAMPLE_SCALAR_COUNT;
+        let tel_start = payload_off + total_f_words * 8;
+        let mut max_s = 0.0_f64;
+        let mut max_p = 0.0_f64;
+        let mut max_d = 0.0_f64;
+        for idx in 0..sample_count {
+            let base = tel_start + idx * TELEMETRY_SAMPLE_SCALAR_COUNT * 8;
+            let s = f64::from_le_bytes(decoded_fs02[base + 84 * 8..base + 85 * 8].try_into().unwrap());
+            let p = f64::from_le_bytes(decoded_fs02[base + 85 * 8..base + 86 * 8].try_into().unwrap());
+            let d = f64::from_le_bytes(decoded_fs02[base + 86 * 8..base + 87 * 8].try_into().unwrap());
+            assert!(s.is_finite() && p.is_finite() && d.is_finite());
+            max_s = max_s.max(s.abs());
+            max_p = max_p.max(p.abs());
+            max_d = max_d.max(d.abs());
+        }
+        assert!(max_s > 1e-6 && max_p > 1e-6 && max_d > 1e-6);
     }
 
     #[test]

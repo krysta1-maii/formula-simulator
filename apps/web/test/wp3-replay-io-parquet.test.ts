@@ -125,7 +125,7 @@ describe('WP-3 domain contract: FS01RPL6 replay I/O guards & Parquet export guar
             episodeEpoch: req.episodeEpoch,
             status: 'ready' as const,
             bundle: {
-              version: 2 as const,
+              version: 3 as const,
               episodeEpoch: req.episodeEpoch,
               mode: 'steady_trim' as const,
               sourceKind: 'imported-file' as const,
@@ -247,7 +247,7 @@ function makeValidFs01ReplayContainer(input: PhysicsInputV1, loadBase: number): 
     fs02Buffer,
   );
   const bundle: EpisodeBundleV2 = {
-    version: 2,
+    version: 3,
     episodeEpoch: 1,
     mode: 'dynamic',
     sourceKind: 'imported-file',
@@ -381,7 +381,7 @@ describe('v0.11.1 WP-3 behavioral regressions (IO-03, IO-04, STATE-02, RT-12, E_
           cancelled: false,
           status: 'ready',
           bundle: {
-            version: 2,
+            version: 3,
             episodeEpoch: req.episodeEpoch,
             mode: 'dynamic',
             sourceKind: 'live-experiment',

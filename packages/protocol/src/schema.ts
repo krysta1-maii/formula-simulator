@@ -482,6 +482,25 @@ export function createDefaultDriverSpecV1(): DriverSpecV1 {
   };
 }
 
+export function normalizeDriverSpec(driver: Readonly<DriverSpecV1>): DriverSpecV1 {
+  if (driver.mode !== 'custom') {
+    return {
+      mode: driver.mode,
+      params: { ...DEFAULT_F1_BENCHMARK_DRIVER_PARAMS },
+    };
+  }
+  return {
+    mode: 'custom',
+    params: {
+      previewTimeS: driver.params.previewTimeS,
+      yawDampingRatio: driver.params.yawDampingRatio,
+      actuatorLagS: driver.params.actuatorLagS,
+      maxSteerRateDegS: driver.params.maxSteerRateDegS,
+      speedTimeConstantS: driver.params.speedTimeConstantS,
+    },
+  };
+}
+
 export function createDefaultPhysicsInputV1(): PhysicsInputV1 {
   return {
     vehicle: createDefaultVehicleSpecV1(),

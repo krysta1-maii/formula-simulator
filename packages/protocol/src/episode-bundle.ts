@@ -242,7 +242,7 @@ export interface EpisodeTrackDataV2 {
 }
 
 export interface EpisodeBundleV2 {
-  version: 2;
+  version: 3;
   episodeEpoch: number;
   mode: EpisodeMode;
   sourceKind: EpisodeSourceKind;
@@ -338,7 +338,7 @@ export interface EpisodeExportReplayRequest {
 }
 
 export interface ReplayHeaderV2 {
-  formatMajor: 2;
+  formatMajor: 3;
   formatMinor: 0;
   contract: typeof FS01_REPLAY_CONTRACT_ID;
   appVersion: string;
@@ -1170,7 +1170,7 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
       0,
     );
     const totalDurationS = assertFinite(tr.totalDurationS, `${trackPath}.totalDurationS`, 0);
-    if (sampleCount >= 1 && failureReason === null) {
+    if (sampleCount >= 1) {
       const expectedDurationS = (sampleCount - 1) / EPISODE_BUNDLE_SAMPLE_HZ;
       if (!(Math.abs(totalDurationS - expectedDurationS) <= 1e-9)) {
         throw new ProtocolException(
@@ -1178,6 +1178,11 @@ export function decodeEpisodeBundle(input: ArrayBuffer | Uint8Array): EpisodeBun
           `${trackPath}.totalDurationS (${totalDurationS}) does not match sampleCount (${sampleCount}) at ${EPISODE_BUNDLE_SAMPLE_HZ} Hz`,
         );
       }
+    } else if (totalDurationS !== 0) {
+      throw new ProtocolException(
+        'E_REPLAY_INCOMPATIBLE',
+        `${trackPath}.totalDurationS (${totalDurationS}) must be 0 when sampleCount is 0`,
+      );
     }
     const truncatedDistanceM = tr.truncatedDistanceM === undefined || tr.truncatedDistanceM === null
       ? null

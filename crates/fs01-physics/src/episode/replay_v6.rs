@@ -342,7 +342,7 @@ pub fn decode_replay_v6_to_episode_bundle_with_label(
     if major != Some(u64::from(FS01_REPLAY_FORMAT_MAJOR))
         || minor != Some(u64::from(FS01_REPLAY_FORMAT_MINOR))
     {
-        return Err(EpisodeError::replay_incompatible(
+        return Err(EpisodeError::protocol_version(
             "unsupported replay format version",
         ));
     }
@@ -455,8 +455,8 @@ pub fn decode_replay_v6_to_episode_bundle_with_label(
     }
     let version = u32::from_le_bytes(bundle_slice[4..8].try_into().unwrap());
     if version != EPISODE_BUNDLE_VERSION {
-        return Err(EpisodeError::replay_incompatible(
-            "embedded FS02 bundle must be version 2",
+        return Err(EpisodeError::protocol_version(
+            "embedded FS02 bundle must be version 3",
         ));
     }
     let track_count = u32::from_le_bytes(bundle_slice[8..12].try_into().unwrap());
@@ -628,7 +628,7 @@ pub fn decode_replay_v6_to_episode_bundle_with_label(
     }
     if let Some(v) = obj_get(meta_obj, "protocolVersion") {
         if v.as_u64() != Some(u64::from(PROTOCOL_VERSION)) {
-            return Err(EpisodeError::replay_incompatible(
+            return Err(EpisodeError::protocol_version(
                 "FS02 metadata protocolVersion mismatch",
             ));
         }
@@ -887,7 +887,7 @@ mod tests {
     };
 
     #[test]
-    fn fs02_v2_and_fs01rpl6_roundtrip_work_end_to_end() {
+    fn fs02_v3_and_fs01rpl6_roundtrip_work_end_to_end() {
         let mut input = PhysicsInputV1::default();
         input.boundary.speed_kph = 150.0;
         input.boundary.speed_hold = true;
@@ -895,18 +895,97 @@ mod tests {
             &input,
             500,
             42,
-            "0.11.0",
-            "2026-12-09T00:00:00Z",
+            "0.14.0",
+            "2026-12-14T00:00:00Z",
         )
         .unwrap();
         assert_eq!(&exported.bytes[0..8], b"FS01RPL6");
         assert_eq!(exported.sample_count, 1);
         assert_eq!(exported.input_hash.len(), 64);
 
+        let (hdr_str, bundle_slice) = unwrap_fs01_replay_v6(&exported.bytes).unwrap();
+        assert!(hdr_str.contains("\"formatMajor\":3"));
+        assert!(hdr_str.contains("\"formatMinor\":0"));
+        assert!(hdr_str.contains("\"contract\":\"fs01.contracts.v0.14\""));
+
         let decoded_fs02 = decode_replay_v6_to_episode_bundle(&exported.bytes, 99).unwrap();
         assert_eq!(&decoded_fs02[0..4], b"FS02");
-        assert_eq!(u32::from_le_bytes(decoded_fs02[4..8].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_le_bytes(decoded_fs02[4..8].try_into().unwrap()),
+            EPISODE_BUNDLE_VERSION
+        );
         assert_eq!(u32::from_le_bytes(decoded_fs02[28..32].try_into().unwrap()) & 2, 2);
+
+        let legacy_hdr = hdr_str
+            .replacen("\"formatMajor\":3", "\"formatMajor\":2", 1)
+            .replacen("\"fs01.contracts.v0.14\"", "\"fs01.contracts.v0.11\"", 1);
+        let mut legacy_bundle = bundle_slice.to_vec();
+        legacy_bundle[4..8].copy_from_slice(&2_u32.to_le_bytes());
+        legacy_bundle[16..20].copy_from_slice(&84_u32.to_le_bytes());
+        let legacy_replay = wrap_fs01_replay_v6(legacy_hdr.as_bytes(), &legacy_bundle).unwrap();
+        assert_eq!(
+            decode_replay_v6_to_episode_bundle(&legacy_replay, 1)
+                .unwrap_err()
+                .code,
+            "E_PROTOCOL_VERSION"
+        );
+
+        let bad_minor_hdr = hdr_str.replacen("\"formatMinor\":0", "\"formatMinor\":1", 1);
+        let bad_minor = wrap_fs01_replay_v6(bad_minor_hdr.as_bytes(), bundle_slice).unwrap();
+        assert_eq!(
+            decode_replay_v6_to_episode_bundle(&bad_minor, 1)
+                .unwrap_err()
+                .code,
+            "E_PROTOCOL_VERSION"
+        );
+
+        let legacy_embedded_only = wrap_fs01_replay_v6(hdr_str.as_bytes(), &legacy_bundle).unwrap();
+        assert_eq!(
+            decode_replay_v6_to_episode_bundle(&legacy_embedded_only, 1)
+                .unwrap_err()
+                .code,
+            "E_PROTOCOL_VERSION"
+        );
+
+        let orig_meta_len = u32::from_le_bytes(bundle_slice[32..36].try_into().unwrap()) as usize;
+        let orig_payload_off = u32::from_le_bytes(bundle_slice[36..40].try_into().unwrap()) as usize;
+        let orig_meta_str = core::str::from_utf8(
+            &bundle_slice[EPISODE_BUNDLE_HEADER_BYTES..EPISODE_BUNDLE_HEADER_BYTES + orig_meta_len],
+        )
+        .unwrap();
+        let bad_proto_meta = orig_meta_str.replacen(
+            &format!("\"protocolVersion\":{PROTOCOL_VERSION}"),
+            "\"protocolVersion\":5",
+            1,
+        );
+        let mb = bad_proto_meta.as_bytes();
+        let new_off = (EPISODE_BUNDLE_HEADER_BYTES + mb.len() + 7) & !7;
+        let mut bad_proto_bundle =
+            Vec::with_capacity(new_off + (bundle_slice.len() - orig_payload_off));
+        bad_proto_bundle.extend_from_slice(&bundle_slice[0..32]);
+        bad_proto_bundle.extend_from_slice(&(mb.len() as u32).to_le_bytes());
+        bad_proto_bundle.extend_from_slice(&(new_off as u32).to_le_bytes());
+        bad_proto_bundle.extend_from_slice(&bundle_slice[40..48]);
+        bad_proto_bundle.extend_from_slice(mb);
+        bad_proto_bundle.resize(new_off, 0);
+        bad_proto_bundle.extend_from_slice(&bundle_slice[orig_payload_off..]);
+        let bad_proto_replay = wrap_fs01_replay_v6(hdr_str.as_bytes(), &bad_proto_bundle).unwrap();
+        assert_eq!(
+            decode_replay_v6_to_episode_bundle(&bad_proto_replay, 1)
+                .unwrap_err()
+                .code,
+            "E_PROTOCOL_VERSION"
+        );
+
+        let bad_contract_hdr =
+            hdr_str.replacen("\"fs01.contracts.v0.14\"", "\"fs01.contracts.v0.11\"", 1);
+        let bad_contract = wrap_fs01_replay_v6(bad_contract_hdr.as_bytes(), bundle_slice).unwrap();
+        assert_eq!(
+            decode_replay_v6_to_episode_bundle(&bad_contract, 1)
+                .unwrap_err()
+                .code,
+            "E_REPLAY_INCOMPATIBLE"
+        );
     }
 
     #[test]

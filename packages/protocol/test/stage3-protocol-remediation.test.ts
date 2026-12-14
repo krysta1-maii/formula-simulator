@@ -239,6 +239,17 @@ describe('Stage 3 protocol remediation (Base 6, PW-P1-03, PW-P2-02/07)', () => {
       expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
     );
 
+    const legacyV2Buf = makeRawReplayFromHeader(
+      { ...baseHeader, formatMajor: 2, formatMinor: 0, contract: 'fs01.contracts.v0.11' },
+      validBundle,
+    );
+    expect(() => decodeReplayContainer(legacyV2Buf)).toThrowError(
+      expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
+    );
+    expect(() => readReplayHeaderMeta(new Uint8Array(legacyV2Buf))).toThrowError(
+      expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
+    );
+
     expect(() => validateReplayHeader({ ...baseHeader, inputHash: 'not-a-sha256' })).toThrowError(
       expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
     );

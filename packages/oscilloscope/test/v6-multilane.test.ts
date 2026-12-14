@@ -261,10 +261,11 @@ describe('v0.14.0 87-f64 channel catalog & retired stride rejection', () => {
     expect(rr.traces.map((t) => t.wordOffset)).toEqual([O6.spring_f + 3, O6.damper_f + 3, O6.arb_f + 3, O6.bump_f + 3]);
 
     expect(OSCILLOSCOPE_CHANNEL_GROUPS.forces_all.traces).toHaveLength(16);
-    expect(OSCILLOSCOPE_CHANNEL_GROUPS.driver.traces.map((t) => [t.key, t.wordOffset, t.unit])).toEqual([
-      ['driverSteerCorrectionDeg', O6.driver_steer_correction_deg, '°'],
-      ['driverPedalCorrection', O6.driver_pedal_correction, '-'],
-      ['driverPassiveLateralDriftM', O6.driver_passive_lateral_drift_m, 'm'],
+    expect(OSCILLOSCOPE_CHANNEL_GROUPS.driver.unit).toBe('° / ×10 / m');
+    expect(OSCILLOSCOPE_CHANNEL_GROUPS.driver.traces.map((t) => [t.key, t.label, t.wordOffset, t.unit, t.scale])).toEqual([
+      ['driverSteerCorrectionDeg', 'Δδ °', O6.driver_steer_correction_deg, '°', 1],
+      ['driverPedalCorrection', 'ΔPedal×10', O6.driver_pedal_correction, '-', 10],
+      ['driverPassiveLateralDriftM', 'Drift m', O6.driver_passive_lateral_drift_m, 'm', 1],
     ]);
 
     const coveredOffsets = new Set<number>();
@@ -317,9 +318,14 @@ describe('v0.14.0 87-f64 channel catalog & retired stride rejection', () => {
     expect(view.driverPassiveLateralDriftM).toBeGreaterThan(0);
 
     const driverReadout = s87.getChannelReadoutAt('driver', 45)!;
+    const pedalTrace = OSCILLOSCOPE_CHANNEL_GROUPS.driver.traces[1]!;
     expect(driverReadout.traces).toHaveLength(3);
     expect(driverReadout.traces[0]!.valueB).toBeCloseTo(view.driverSteerCorrectionDeg, 6);
+    expect(driverReadout.traces[1]!.label).toBe('ΔPedal×10');
+    expect(driverReadout.traces[1]!.unit).toBe('-');
     expect(driverReadout.traces[1]!.valueB).toBeCloseTo(view.driverPedalCorrection, 6);
+    expect(s87.getTracePlotValueAt(pedalTrace, 45)).toBeCloseTo(view.driverPedalCorrection * 10, 6);
+    expect(s87.getTraceRawValueAt(pedalTrace, 45)).toBeCloseTo(view.driverPedalCorrection, 6);
     expect(driverReadout.traces[2]!.valueB).toBeCloseTo(view.driverPassiveLateralDriftM, 6);
 
     const autoUpgraded = new OscilloscopeSeries(100);
@@ -825,6 +831,105 @@ describe('MultiLaneOscilloscope (1..6 vertically stacked synchronized lanes)', (
     for (let i = 0; i < beforeCounts.length; i += 1) {
       expect(afterCounts[i]! - beforeCounts[i]!).toBe(1);
     }
+
+    stack.dispose();
+  });
+
+  it('OSC-01 & OSC-03: passes track.summary.brakeDistM through getFocusedTrackSummary() and keeps driver ΔPedal×10 scaled plot vs exact raw readout', () => {
+    const brakingSeries = buildV6Series(60, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 10 });
+    const accelSeries = buildV6Series(60, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 10 });
+    const noSummarySeries = buildV6Series(60, { stride: TELEMETRY_SAMPLE_V6_WORD_COUNT, excitationStartIdx: 10 });
+
+    const stack = new MultiLaneOscilloscope({
+      initialLanes: [
+        { id: 'speed', channelGroup: 'speed' },
+        { id: 'driver', channelGroup: 'driver' },
+      ],
+    });
+    stack.setEpisodeTracks(
+      [
+        {
+          id: 'braking-track',
+          label: 'Heavy Brake',
+          telemetryF64: brakingSeries.toLinearWords(),
+          sampleCount: 60,
+          activeExcitationDurationS: 0.4,
+          totalDurationS: 0.59,
+          terminationKind: 'stopped_and_settled',
+          settlingTimeS: 0.12,
+          summary: { brakeDistM: 54.75 },
+        },
+        {
+          id: 'accel-track',
+          label: 'Pure Launch',
+          telemetryF64: accelSeries.toLinearWords(),
+          sampleCount: 60,
+          activeExcitationDurationS: 0.4,
+          totalDurationS: 0.59,
+          terminationKind: 'settled',
+          settlingTimeS: 0.15,
+          summary: { brakeDistM: 0 },
+        },
+        {
+          id: 'null-summary-track',
+          label: 'No Summary',
+          telemetryF64: noSummarySeries.toLinearWords(),
+          sampleCount: 60,
+          activeExcitationDurationS: 0.4,
+          totalDurationS: 0.59,
+          terminationKind: 'settled',
+          settlingTimeS: 0.18,
+          summary: null,
+        },
+      ],
+      { focusTrackId: 'braking-track' },
+    );
+
+    const tracks = stack.getEpisodeTracks();
+    expect(tracks[0]!.brakeDistM).toBeCloseTo(54.75, 6);
+    expect(tracks[1]!.brakeDistM).toBeNull();
+    expect(tracks[2]!.brakeDistM).toBeNull();
+
+    const brakingSummary = stack.getFocusedTrackSummary()!;
+    expect(brakingSummary.brakingDistM).toBeCloseTo(54.75, 6);
+
+    stack.setFocusTrack('accel-track');
+    const accelSummary = stack.getFocusedTrackSummary()!;
+    expect(accelSummary.brakingDistM).toBeNull();
+
+    stack.setFocusTrack('null-summary-track');
+    expect(stack.getFocusedTrackSummary()!.brakingDistM).toBeNull();
+
+    stack.setFocusTrack('braking-track');
+    stack.updateEpisodeTrackProgress('braking-track', {
+      solvedSampleCount: 60,
+      summary: { brakeDistM: 49.25 },
+    });
+    expect(stack.getFocusedTrackSummary()!.brakingDistM).toBeCloseTo(49.25, 6);
+
+    stack.updateEpisodeTrackProgress('braking-track', {
+      solvedSampleCount: 60,
+      summary: { brakeDistM: 0 },
+    });
+    expect(stack.getFocusedTrackSummary()!.brakingDistM).toBeNull();
+
+    stack.setCursorIndex(25, true);
+    const driverSnap = stack.getLaneSnapshots({ includeAnnotations: false }).find((l) => l.id === 'driver')!;
+    const pedalTrace = OSCILLOSCOPE_CHANNEL_GROUPS.driver.traces[1]!;
+    const pedalReadout = driverSnap.cursorReadout!.traces[1]!;
+    const expectedRawPedal = brakingSeries.getFieldAt(25, O6.driver_pedal_correction);
+    expect(Math.abs(expectedRawPedal)).toBeGreaterThan(0);
+    expect(Math.abs(expectedRawPedal)).toBeLessThanOrEqual(1);
+    expect(pedalReadout.label).toBe('ΔPedal×10');
+    expect(pedalReadout.unit).toBe('-');
+    expect(pedalReadout.valueB).toBeCloseTo(expectedRawPedal, 6);
+    expect(brakingSeries.getTracePlotValueAt(pedalTrace, 25)).toBeCloseTo(expectedRawPedal * 10, 6);
+
+    const caliperStats = computeCaliperIntervalStats(brakingSeries, 'driver', 0.1, 0.4)!;
+    const caliperPedal = caliperStats.traces.find((t) => t.key === 'driverPedalCorrection')!;
+    expect(caliperPedal.label).toBe('ΔPedal×10');
+    expect(Math.abs(caliperPedal.max)).toBeLessThanOrEqual(1);
+    expect(Math.abs(caliperPedal.min)).toBeLessThanOrEqual(1);
 
     stack.dispose();
   });

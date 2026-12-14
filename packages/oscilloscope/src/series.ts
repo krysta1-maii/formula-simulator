@@ -708,7 +708,7 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
     driver: Object.freeze({
       id: 'driver',
       label: '试车手闭环调节',
-      unit: '° / - / m',
+      unit: '° / ×10 / m',
       category: 'chassis',
       forceUnits: false,
       zeroLine: 0,
@@ -726,10 +726,11 @@ export const OSCILLOSCOPE_CHANNEL_GROUPS: Readonly<Record<OscilloscopeChannelGro
         }),
         makeTrace({
           key: 'driverPedalCorrection',
-          label: 'ΔPedal',
+          label: 'ΔPedal×10',
           color: '#ffb042',
           wordOffset: O.driver_pedal_correction,
           unit: '-',
+          scale: 10,
           requiresV6: true,
         }),
         makeTrace({

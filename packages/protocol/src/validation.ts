@@ -19,6 +19,7 @@ import type {
 import {
   EPISODE_BUNDLE_MAX_SAMPLES,
   EPISODE_BUNDLE_MAX_TRACKS,
+  EPISODE_BUNDLE_SAMPLE_HZ,
   EPISODE_TERMINATION_KINDS,
   FS01_REPLAY_CONTRACT_ID,
   FS01_REPLAY_FORMAT_MAJOR,
@@ -1059,6 +1060,33 @@ export function validateSweepRequest(value: unknown): SweepRequest {
   ) as SweepRequest;
 }
 
+export function isValidSweepCellStatusOutcome(
+  cellStatus: number,
+  cellOutcome: number,
+  runStatus: SweepResult['status'] | null,
+  isBatch: boolean,
+): boolean {
+  if (!Number.isInteger(cellStatus) || !Number.isInteger(cellOutcome)) {
+    return false;
+  }
+  switch (cellStatus) {
+    case 0:
+      return cellOutcome >= 0 && cellOutcome <= 4;
+    case 1:
+      return cellOutcome === 5 || cellOutcome === 6;
+    case 2:
+      return cellOutcome === 7;
+    case 3:
+      return !isBatch && (runStatus === 'cancelled' || runStatus === 'failed') && cellOutcome === 255;
+    case 4:
+      return cellOutcome === 6 || (!isBatch && runStatus === 'failed' && cellOutcome === 255);
+    case 5:
+      return !isBatch && runStatus === 'failed' && cellOutcome === 255;
+    default:
+      return false;
+  }
+}
+
 export function validateSweepResult(value: unknown): SweepResult {
   const record = object(value, 'sweepResult');
   required(
@@ -1110,17 +1138,13 @@ export function validateSweepResult(value: unknown): SweepResult {
   }
   for (let index = 0; index < cells; index += 1) {
     const cellStatus = record.cellStatus[index]!;
-    if (cellStatus > 5) fail('E_BAD_MESSAGE', `sweepResult.cellStatus[${index}]`, '0..5 required');
-    if (status === 'completed' && cellStatus === 3) {
-      fail('E_BAD_MESSAGE', `sweepResult.cellStatus[${index}]`, 'cancelled cell in completed sweep');
-    }
     const cellOutcome = record.cellOutcome[index]!;
-    const isPendingOutcome =
-      cellOutcome === 255
-      && status !== 'completed'
-      && (cellStatus === 3 || cellStatus === 4 || cellStatus === 5);
-    if (cellOutcome > 7 && !isPendingOutcome) {
-      fail('E_BAD_MESSAGE', `sweepResult.cellOutcome[${index}]`, '0..7 (or 255 for unexecuted cancelled/failed cell) required');
+    if (!isValidSweepCellStatusOutcome(cellStatus, cellOutcome, status, false)) {
+      fail(
+        'E_BAD_MESSAGE',
+        `sweepResult.cellStatus[${index}]`,
+        `invalid (cellStatus=${cellStatus}, cellOutcome=${cellOutcome}) for run status "${status}"`,
+      );
     }
   }
   if (!Array.isArray(record.metrics) || record.metrics.length < 1) {
@@ -1283,11 +1307,17 @@ export function validateReplayHeader(
   path = 'replayHeader',
 ): ReplayHeaderV2 {
   const record = object(value, path, 'E_REPLAY_INCOMPATIBLE');
+  required(record, ['formatMajor', 'formatMinor'], path, 'E_REPLAY_INCOMPATIBLE');
+  if (record.formatMajor !== FS01_REPLAY_FORMAT_MAJOR || record.formatMinor !== FS01_REPLAY_FORMAT_MINOR) {
+    fail(
+      'E_PROTOCOL_VERSION',
+      `${path}.formatMajor`,
+      `${FS01_REPLAY_FORMAT_MAJOR}.${FS01_REPLAY_FORMAT_MINOR} required`,
+    );
+  }
   required(
     record,
     [
-      'formatMajor',
-      'formatMinor',
       'contract',
       'appVersion',
       'createdAt',
@@ -1309,9 +1339,6 @@ export function validateReplayHeader(
     path,
     'E_REPLAY_INCOMPATIBLE',
   );
-  if (record.formatMajor !== FS01_REPLAY_FORMAT_MAJOR || record.formatMinor !== FS01_REPLAY_FORMAT_MINOR) {
-    fail('E_PROTOCOL_VERSION', `${path}.formatMajor`, '2.0 required');
-  }
   if (record.contract !== FS01_REPLAY_CONTRACT_ID) {
     fail('E_REPLAY_INCOMPATIBLE', `${path}.contract`, `${FS01_REPLAY_CONTRACT_ID} required`);
   }
@@ -1320,19 +1347,29 @@ export function validateReplayHeader(
   if (record.stepHz !== 500 && record.stepHz !== 1000 && record.stepHz !== 2000) {
     fail('E_REPLAY_INCOMPATIBLE', `${path}.stepHz`, '500, 1000, or 2000 required');
   }
-  if (record.sampleHz !== 100) fail('E_REPLAY_INCOMPATIBLE', `${path}.sampleHz`, '100 required');
+  if (record.sampleHz !== EPISODE_BUNDLE_SAMPLE_HZ) {
+    fail('E_REPLAY_INCOMPATIBLE', `${path}.sampleHz`, `${EPISODE_BUNDLE_SAMPLE_HZ} required`);
+  }
   integer(record.seed, `${path}.seed`, 0, 'E_REPLAY_INCOMPATIBLE');
   const normalizedHeaderInput = validatePhysicsInput(record.input, `${path}.input`, 'E_REPLAY_INCOMPATIBLE');
   hash(record.inputHash, `${path}.inputHash`, 'E_REPLAY_INCOMPATIBLE');
   enumeration(record.terminationKind, EPISODE_TERMINATION_KINDS, `${path}.terminationKind`, 'E_REPLAY_INCOMPATIBLE');
   finiteMin(record.activeExcitationDurationS, `${path}.activeExcitationDurationS`, 0, 'E_REPLAY_INCOMPATIBLE');
-  finiteMin(record.totalDurationS, `${path}.totalDurationS`, 0, 'E_REPLAY_INCOMPATIBLE');
+  const totalDurationS = finiteMin(record.totalDurationS, `${path}.totalDurationS`, 0, 'E_REPLAY_INCOMPATIBLE');
   if (record.settlingTimeS !== null) {
     finiteMin(record.settlingTimeS, `${path}.settlingTimeS`, 0, 'E_REPLAY_INCOMPATIBLE');
   }
-  const sampleCount = integer(record.sampleCount, `${path}.sampleCount`, 0, 'E_REPLAY_INCOMPATIBLE');
+  const sampleCount = integer(record.sampleCount, `${path}.sampleCount`, 1, 'E_REPLAY_INCOMPATIBLE');
   if (sampleCount > EPISODE_BUNDLE_MAX_SAMPLES) {
     fail('E_REPLAY_INCOMPATIBLE', `${path}.sampleCount`, `must be <= ${EPISODE_BUNDLE_MAX_SAMPLES}`);
+  }
+  const expectedDurationS = (sampleCount - 1) / EPISODE_BUNDLE_SAMPLE_HZ;
+  if (!(Math.abs(totalDurationS - expectedDurationS) <= 1e-9)) {
+    fail(
+      'E_REPLAY_INCOMPATIBLE',
+      `${path}.totalDurationS`,
+      `duration (${totalDurationS}) must match sampleCount (${sampleCount}) at ${EPISODE_BUNDLE_SAMPLE_HZ} Hz`,
+    );
   }
   if (record.thermalModel !== 'brake-disc-v1') {
     fail('E_REPLAY_INCOMPATIBLE', `${path}.thermalModel`, 'brake-disc-v1 required');

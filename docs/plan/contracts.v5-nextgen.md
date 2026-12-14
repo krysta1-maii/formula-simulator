@@ -3,7 +3,7 @@
 | 项 | 值 |
 | --- | --- |
 | 契约 ID | `fs01.contracts.v5-nextgen` |
-| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`）；`v5.6 / v0.10.0-M0` 2026-12-07（`M0` 双状态机解耦与统一过程播控契约冻结：`FS02` 8 字节对齐纯二进制 `EpisodeBundleV1` 容器规范、零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime`、`hasActiveExcitation` 判定及 Worker 分片求解与双状态机共享类型，保持既有 `144+30` 渲染帧与 `84` 列遥测偏移 100% 不变）；`v5.7 / v0.11.0-M0` 2026-12-09（`M0` Clean Cut 规范协议重塑与三状态机契约冻结：彻底清退 `RigConfigV3`/`FlatStateV08`/`Venue`/`Regime` 输入/`turnRadiusM`/`ExcitationSpec`/`tailDurationS`/`CameraMode`/`portrait`/旧排他 `ReplayState`；确立规范四块物理输入 `PhysicsInputV1` 与第一性原理悬挂机构 `AxleMechanismSpecV1`、`SetupV1` 本体物理参数、严格 L1 数学良定性校验、L3 可行域与一维截面 `FeasibilityReportV1`、`FS02` v2 容器（单源 `TrackGeometrySnapshot` + 内生 `terminationKind`/`settlingTimeS`/`activeExcitationDurationS`）、`FS01RPL6` 去重回放容器、14 命名相机锚点与三态对齐契约、`PlaybackStateV1` + 9 布尔图层 `SceneOverlaysV1` 及 `fs01.worker.v6` 干净 RPC，100% 保持 `144+30` 渲染帧与 `84 × f64` 遥测偏移不变）；`v5.8 / v0.12.4-PR4` 2026-12-11（单宿主双核精简：退役 §6 `SharedArrayBuffer` 三重缓冲、§7 `Transferable` 双缓冲与 §17.7 `fs01.worker.v6` Worker RPC / `PhysicsBackend` / `PhysicsInit` / `TransportInit`）；`v5.9 / v0.13.1` 2026-12-11（清退残余 Worker/SAB 协议死代码：退役 `frame-view.ts`、`frame-io.ts`、`TelemetrySampleRing`、72-word V5 旧遥测布局 `TELEMETRY_SAMPLE_V5_*`、`BackendReady`/`BackendCapabilities`/`BackendKind`/`RevisionToken`/`FrameView`/`TelemetrySampleBatch`/`EpisodeEventSink`/`SweepCancelAck`/`EpisodeSolveComplete`/`EpisodeCancelRequest`、`E_SAB_UNAVAILABLE`/`E_BAD_SEQUENCE` 及对应零调用校验器，100% 保持 `144+30` 渲染帧、`84 × f64` 遥测、`FS02` v2、`FS01RPL6` 与 `PhysicsInputV1` 全部冻结锁不变）；`v5.10 / v0.14.0` 2026-12-13（架构理顺、马尔可夫同源配平、局部旋量试车手闭环与无损 v3 扫掠/自描述 Parquet 契约冻结：`100 Hz` 遥测记录尾部扩列 `84 → 87 × f64 / 696 B`（新增 `driver_steer_correction_deg` / `driver_pedal_correction` / `driver_passive_lateral_drift_m`）；冻结 `DriverRegulatorModeV1` / `DriverRegulatorParamsV1` / `DriverSpecV1` 与 `PhysicsInputV1.driver?`；同步 `FS02` v2 遥测步长至 `87` 并冻结 `SolvedEpisodeSnapshot`、`EpisodeTrackMetaV2`/`EpisodeTrackDataV2`/`EpisodeBundleMetaV2`/`EpisodeBundleV2`/`EpisodeSolveRequest` 演进字段及 `ManeuverSummaryV1` / `SweepCellEvent` / `SweepMetric` / `SweepResult`；新增 §18 硬件构型可行域 `evaluate_plant_feasibility`、单源 Rust 激励预映射 `evaluate_excitation_preview` / `ExcitationPreviewResult`、12 项瘦身 WASM 导出面、无损 `SWEEP_FINAL_FRAME_VERSION = 3`（`0x01`/`0x02`）+ `SweepCellOutcome`（`0..7`）及自描述 Parquet 元数据 `fs01.sweep_manifest.v1`；保持 `PROTOCOL_VERSION = 6`、`EPISODE_BUNDLE_VERSION = 2`、`FS01_REPLAY_CONTRACT_ID = 'fs01.contracts.v0.11'` 与 `144+30` 渲染帧偏移 100% 不变） |
+| 冻结与校准记录 | `v5.0` 2026-11-29（`R0-0` 冻结）；`v5.1` 2026-11-30（`R1.1-0` 标量扫掠与生命周期内存校准）；`v5.2` 2026-12-01（`R2-0` 离线资产预算、拓扑分类与跨阶段门禁归属校准）；`v5.3` 2026-12-01（`R4-0` `PhysicsBackend` 通道扩充、`100 Hz` 无损采样环、`.fs01replay` 确定性 gzip/Transferable、扫掠实态解耦、3D `Canvas2D` 作用域与 R4 定量门禁校准）；`v5.4` 2026-12-02（`R5-0` `tauri-hybrid` 跨引擎扫掠套用容差、原生文件 I/O 与副屏二进制桥契约、PWA 延迟注册/隔离规则、R5-3 受控资产 21+2 重锁细则及 Tauri TTI / 单架构安装包 / WASM 门禁校准）；`v5.5 / v6-ext` 2026-12-07（`M0.2` `v0.9.0` 向后兼容扩展冻结：11 逻辑子系统 `SubsystemId` 注册表、`PiecewiseCurveV1`/`ExcitationProgramV1` 四通道边界激励扩展、`DepartureDiagnosisV1` 与 `flags` bits `6..8` 失控诊断编码、`100 Hz` 遥测记录尾部扩列 `72 → 84 × f64 / 672 B` 及 `GraphicsSettingsV1`）；`v5.6 / v0.10.0-M0` 2026-12-07（`M0` 双状态机解耦与统一过程播控契约冻结：`FS02` 8 字节对齐纯二进制 `EpisodeBundleV1` 容器规范、零分配帧间姿态插值规范 `evaluateEpisodeFrameAtTime`、`hasActiveExcitation` 判定及 Worker 分片求解与双状态机共享类型，保持既有 `144+30` 渲染帧与 `84` 列遥测偏移 100% 不变）；`v5.7 / v0.11.0-M0` 2026-12-09（`M0` Clean Cut 规范协议重塑与三状态机契约冻结：彻底清退 `RigConfigV3`/`FlatStateV08`/`Venue`/`Regime` 输入/`turnRadiusM`/`ExcitationSpec`/`tailDurationS`/`CameraMode`/`portrait`/旧排他 `ReplayState`；确立规范四块物理输入 `PhysicsInputV1` 与第一性原理悬挂机构 `AxleMechanismSpecV1`、`SetupV1` 本体物理参数、严格 L1 数学良定性校验、L3 可行域与一维截面 `FeasibilityReportV1`、`FS02` v2 容器（单源 `TrackGeometrySnapshot` + 内生 `terminationKind`/`settlingTimeS`/`activeExcitationDurationS`）、`FS01RPL6` 去重回放容器、14 命名相机锚点与三态对齐契约、`PlaybackStateV1` + 9 布尔图层 `SceneOverlaysV1` 及 `fs01.worker.v6` 干净 RPC，100% 保持 `144+30` 渲染帧与 `84 × f64` 遥测偏移不变）；`v5.8 / v0.12.4-PR4` 2026-12-11（单宿主双核精简：退役 §6 `SharedArrayBuffer` 三重缓冲、§7 `Transferable` 双缓冲与 §17.7 `fs01.worker.v6` Worker RPC / `PhysicsBackend` / `PhysicsInit` / `TransportInit`）；`v5.9 / v0.13.1` 2026-12-11（清退残余 Worker/SAB 协议死代码：退役 `frame-view.ts`、`frame-io.ts`、`TelemetrySampleRing`、72-word V5 旧遥测布局 `TELEMETRY_SAMPLE_V5_*`、`BackendReady`/`BackendCapabilities`/`BackendKind`/`RevisionToken`/`FrameView`/`TelemetrySampleBatch`/`EpisodeEventSink`/`SweepCancelAck`/`EpisodeSolveComplete`/`EpisodeCancelRequest`、`E_SAB_UNAVAILABLE`/`E_BAD_SEQUENCE` 及对应零调用校验器，100% 保持 `144+30` 渲染帧、`84 × f64` 遥测、`FS02` v2、`FS01RPL6` 与 `PhysicsInputV1` 全部冻结锁不变）；`v5.10 / v0.14.0` 2026-12-13（架构理顺、马尔可夫同源配平、局部旋量试车手闭环与无损 v3 扫掠/自描述 Parquet 契约冻结：`100 Hz` 遥测记录尾部扩列 `84 → 87 × f64 / 696 B`（新增 `driver_steer_correction_deg` / `driver_pedal_correction` / `driver_passive_lateral_drift_m`）；冻结 `DriverRegulatorModeV1` / `DriverRegulatorParamsV1` / `DriverSpecV1` 与 `PhysicsInputV1.driver?`；同步 `FS02` v3 遥测步长至 `87` 并冻结 `SolvedEpisodeSnapshot`、`EpisodeTrackMetaV2`/`EpisodeTrackDataV2`/`EpisodeBundleMetaV2`/`EpisodeBundleV2`/`EpisodeSolveRequest` 演进字段及 `ManeuverSummaryV1` / `SweepCellEvent` / `SweepMetric` / `SweepResult`；新增 §18 硬件构型可行域 `evaluate_plant_feasibility`、单源 Rust 激励预映射 `evaluate_excitation_preview` / `ExcitationPreviewResult`、12 项瘦身 WASM 导出面、无损 `SWEEP_FINAL_FRAME_VERSION = 3`（`0x01`/`0x02`）+ `SweepCellOutcome`（`0..7`）及自描述 Parquet 元数据 `fs01.sweep_manifest.v1`；升版 `EPISODE_BUNDLE_VERSION = 3`、`FS01_REPLAY_FORMAT_MAJOR = 3`、`FS01_REPLAY_FORMAT_MINOR = 0`、`FS01_REPLAY_CONTRACT_ID = 'fs01.contracts.v0.14'`（旧版 `2.0 / 84-stride` 回放与 `FS02` v2 容器双端统一返回 `E_PROTOCOL_VERSION`），保持 `PROTOCOL_VERSION = 6` 与 `144+30` 渲染帧偏移 100% 不变） |
 | 物理与迁移基线 | `v0.8.0`，提交 `3ef35ad` |
 | 目标 | `v0.8.0` 架构重构收口（不升 `v1.0.0`）：Rust/WASM + TypeScript + Web/PWA + Tauri v2 |
 | 上位文件 | `rust-webgpu-refactor-plan.md`、`DESIGN.md` §20–21、`contracts.v1.md` 至 `contracts.v4.md` |
@@ -2288,14 +2288,14 @@ export interface FeasibilityEvalRequest {
 }
 ```
 
-### 17.5 升级版 `FS02` v2 容器、单源 `TrackGeometrySnapshot`、内生终止语义与 `FS01RPL6` 去重回放
+### 17.5 升级版 `FS02` v3 容器、单源 `TrackGeometrySnapshot`、内生终止语义与 `FS01RPL6` 去重回放
 
-#### `FS02` v2 固定二进制文件头（`48 B`，`12 × u32` 小端序，8 字节对齐）
+#### `FS02` v3 固定二进制文件头（`48 B`，`12 × u32` 小端序，8 字节对齐）
 
 | 字段 | byte offset | 大小 | 类型 | 规范值与不变量 |
 | --- | --- | ---: | --- | --- |
 | `magic` | 0..3 | 4 | `[u8; 4]` / `u32 LE` | ASCII `"FS02"`（LE `0x32305346`） |
-| `version` | 4..7 | 4 | `u32 LE` | `2`（非 `2` 返回 `E_PROTOCOL_VERSION`） |
+| `version` | 4..7 | 4 | `u32 LE` | `3`（非 `3` 返回 `E_PROTOCOL_VERSION`） |
 | `trackCount` | 8..11 | 4 | `u32 LE` | `1..=4` |
 | `frameStride` | 12..15 | 4 | `u32 LE` | `174`（`CORE 144 + EXTENSION 30`） |
 | `telemetryStride` | 16..19 | 4 | `u32 LE` | `87`（`TELEMETRY_SAMPLE_V6_WORD_COUNT`） |
@@ -2314,9 +2314,9 @@ export interface FeasibilityEvalRequest {
   - `0..7`：ASCII `"FS01RPL6"`（`[0x46, 0x53, 0x30, 0x31, 0x52, 0x50, 0x4c, 0x36]`）；
   - `8..11`：`u32 LE` `headerJsonByteLength`（`> 0`）；
   - `12..15`：`u32 LE` `payloadByteOffset = ((16 + headerJsonByteLength + 7) & !7)`；
-  - `16..16 + headerJsonByteLength`：UTF-8 `ReplayHeaderV2` JSON（单份完整 `PhysicsInputV1`，彻底杜绝逐帧曲线冗余）；
+  - `16..16 + headerJsonByteLength`：UTF-8 `ReplayHeaderV2` JSON（`formatMajor = 3`、`formatMinor = 0`、`contract = 'fs01.contracts.v0.14'`，旧版 `2.0` 返回 `E_PROTOCOL_VERSION`；单份完整 `PhysicsInputV1`，彻底杜绝逐帧曲线冗余）；
   - 对齐填充区（`0x00`）；
-  - `payloadByteOffset..end`：单轨 8 字节对齐 `FS02` v2 二进制载荷（零拷贝 `Float64Array` 视图）。
+  - `payloadByteOffset..end`：单轨 8 字节对齐 `FS02` v3 二进制载荷（零拷贝 `Float64Array` 视图）。
 
 ```ts
 export type EpisodeMode = 'steady_trim' | 'dynamic';
@@ -2480,7 +2480,7 @@ export interface EpisodeTrackDataV2 {
 }
 
 export interface EpisodeBundleV2 {
-  version: 2;
+  version: 3;
   episodeEpoch: number;
   mode: EpisodeMode;
   sourceKind: EpisodeSourceKind;
@@ -2543,7 +2543,7 @@ export interface EpisodeExportReplayRequest {
 }
 
 export interface ReplayHeaderV2 {
-  formatMajor: 2;
+  formatMajor: 3;
   formatMinor: 0;
   contract: typeof FS01_REPLAY_CONTRACT_ID;
   appVersion: string;
@@ -2862,7 +2862,7 @@ export type ProtocolErrorCode =
 
 ## 18. `v0.14.0` 硬件构型可行域、单源激励预映射与无损 v3 扫掠/自描述 Parquet 契约
 
-本章冻结 `v0.14.0` 新增的跨语言入口与二进制/归档规范。`v0.14.0` 保持 `PROTOCOL_VERSION = 6`、`EPISODE_BUNDLE_VERSION = 2` 与 `FS01_REPLAY_CONTRACT_ID = 'fs01.contracts.v0.11'` 不变（若未来升级协议主号或回放契约 ID，按独立版本里程碑治理）。
+本章冻结 `v0.14.0` 新增的跨语言入口与二进制/归档规范，并确立协议 `3.0` 清晰升版口径：`PROTOCOL_VERSION = 6`、`EPISODE_BUNDLE_VERSION = 3`、`FS01_REPLAY_FORMAT_MAJOR = 3`、`FS01_REPLAY_FORMAT_MINOR = 0`、`FS01_REPLAY_CONTRACT_ID = 'fs01.contracts.v0.14'`（Rust 与 TS 解码旧版 `FS02` v2 或 `FS01RPL6` `2.0 / 84-stride` 回放时均第一时间返回 `E_PROTOCOL_VERSION`）。
 
 ### 18.1 硬件构型可行域（`evaluate_plant_feasibility`）与单源激励预映射（`evaluate_excitation_preview`）
 
@@ -2916,10 +2916,10 @@ export interface ExcitationPreviewResult {
 | `compute_input_hash` | 计算规范输入 + `stepHz` + `seed` 的确定性 SHA-256 摘要 |
 | `create_episode_job` | 创建可取消/分片的单车或多轨轨迹求解作业句柄 |
 | `step_episode_job` | 分片推进求解并写入 174-word 渲染帧与 87-word 遥测视图 |
-| `finish_episode_job` | 完成作业并封包返回 8 字节对齐 `FS02` v2 二进制载荷 |
+| `finish_episode_job` | 完成作业并封包返回 8 字节对齐 `FS02` v3 二进制载荷 |
 | `cancel_episode_job` | 取消并释放指定作业句柄 |
 | `export_episode_replay` | 导出确定性 `FS01RPL6`（可选 gzip）回放容器 |
-| `decode_replay_to_episode_bundle` | 解码并校验 `FS01RPL6` 回放容器为单轨 `FS02` v2 载荷 |
+| `decode_replay_to_episode_bundle` | 解码并校验 `FS01RPL6` 回放容器为单轨 `FS02` v3 载荷 |
 | `run_self_tests` | 运行内置物理核自检套件并返回诊断 JSON |
 
 ### 18.3 无损 v3 扫掠二进制帧（`SWEEP_FINAL_FRAME_VERSION = 3`）与 `SweepCellOutcome` 终止状态编码

@@ -112,7 +112,7 @@ describe('EpisodeBundleV2 solver, FS02 v2, FS01RPL6, and direct WASM host preemp
     const bundle = await solveEpisodeBundleWasm(req, bindings);
     const elapsedMs = performance.now() - started;
 
-    expect(bundle.version).toBe(2);
+    expect(bundle.version).toBe(3);
     expect(bundle.episodeEpoch).toBe(7);
     expect(bundle.mode).toBe('steady_trim');
     expect(bundle.sourceKind).toBe('live-experiment');

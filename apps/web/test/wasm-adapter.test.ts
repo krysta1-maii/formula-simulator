@@ -86,7 +86,7 @@ describe('production direct WASM bindings with real generated fs01-wasm (v0.13.0
       seed: 0,
     };
     const bundle = await solveEpisodeBundleWasm(solveReq, bindings);
-    expect(bundle.version).toBe(2);
+    expect(bundle.version).toBe(3);
     expect(bundle.mode).toBe('steady_trim');
     expect(bundle.tracks[0]!.terminationKind).toBe('steady_point');
     expect(bundle.tracks[0]!.sampleCount).toBe(1);

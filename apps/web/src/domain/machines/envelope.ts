@@ -5,6 +5,7 @@ import {
   cloneAxleMechanismSpec,
   createDefaultDriverSpecV1,
   normalizeBoundaryCondition,
+  normalizeDriverSpec,
   type AeroDisturbanceChannelV1,
   type AxleMechanismSpecV1,
   type BoundaryConditionV1,
@@ -982,10 +983,10 @@ export function clampDriverSpec(
     || driver.mode === 'custom'
       ? driver.mode
       : 'open_loop_hold';
-  return {
+  return normalizeDriverSpec({
     mode,
     params: clampDriverParams(driver.params),
-  };
+  });
 }
 
 export function clonePhysicsInput(input: Readonly<PhysicsInputV1>): PhysicsInputV1 {

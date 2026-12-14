@@ -18,6 +18,7 @@ const TMP_REVIEW_ROOT = resolve(REPO_ROOT, 'target/.tmp-review');
 const ASSETS_DIR = resolve(REPO_ROOT, 'packages/asset-pipeline/assets');
 const WASM_NODE_DIR = resolve(REPO_ROOT, 'target/fs01-wasm-node');
 const EXPECTED_PROTOCOL_VERSION = 6;
+const EPISODE_BUNDLE_VERSION = 3;
 const CORE_FRAME_WORDS = 144;
 const EXT_FRAME_WORDS = 30;
 const FRAME_PAIR_WORDS = CORE_FRAME_WORDS + EXT_FRAME_WORDS;
@@ -221,7 +222,7 @@ function parseFs02SingleTrack(bytes, resolvedInput, sampleSelector = 'last') {
   const metaLen = dv.getUint32(32, true);
   const payloadOff = dv.getUint32(36, true);
   const totalFrameWords = dv.getUint32(40, true);
-  if (version !== 2 || trackCount < 1 || frameStride !== FRAME_PAIR_WORDS) {
+  if (version !== EPISODE_BUNDLE_VERSION || trackCount < 1 || frameStride !== FRAME_PAIR_WORDS) {
     throw new Error(`Unexpected FS02 header: version=${version}, tracks=${trackCount}, stride=${frameStride}`);
   }
   if (payloadOff % 8 !== 0 || payloadOff + totalFrameWords * 8 > bytes.byteLength) {

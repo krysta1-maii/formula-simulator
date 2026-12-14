@@ -81,6 +81,8 @@ export interface EpisodeOscilloscopeTrackInput {
   readonly truncatedDistanceM?: number | null;
   readonly divergedAtSample?: number | null;
   readonly failureReason?: string | null;
+  readonly summary?: { readonly brakeDistM?: number | null } | null;
+  readonly brakeDistM?: number | null;
   readonly color?: string;
   readonly lineStyle?: TraceLineStyle;
   readonly visible?: boolean;
@@ -103,6 +105,7 @@ export interface EpisodeTrackState {
   readonly truncatedDistanceM: number | null;
   readonly divergedAtSample: number | null;
   readonly failureReason: string | null;
+  readonly brakeDistM: number | null;
 }
 
 export interface SetEpisodeTracksOptions {
@@ -134,6 +137,8 @@ export interface EpisodeTrackProgressUpdate {
   readonly truncatedDistanceM?: number | null;
   readonly divergedAtSample?: number | null;
   readonly failureReason?: string | null;
+  readonly summary?: { readonly brakeDistM?: number | null } | null;
+  readonly brakeDistM?: number | null;
 }
 
 export interface EpisodeTrackCursorReadout {
@@ -261,6 +266,7 @@ interface InternalEpisodeTrack {
   truncatedDistanceM: number | null;
   divergedAtSample: number | null;
   failureReason: string | null;
+  brakeDistM: number | null;
 }
 
 interface EpisodePreviewState {
@@ -282,6 +288,17 @@ interface InternalLane {
 
 function clamp(v: number, lo: number, hi: number): number {
   return v < lo ? lo : v > hi ? hi : v;
+}
+
+function normalizeAuthoritativeBrakingDistM(
+  brakeDistM: number | null | undefined,
+  summaryBrakeDistM: number | null | undefined,
+): number | null {
+  const raw = brakeDistM !== undefined ? brakeDistM : summaryBrakeDistM;
+  if (raw !== undefined && raw !== null && Number.isFinite(raw) && raw > 0) {
+    return raw;
+  }
+  return null;
 }
 
 export class MultiLaneOscilloscope {
@@ -1170,6 +1187,7 @@ export class MultiLaneOscilloscope {
         totalDurationS: focused.totalDurationS,
         terminationKind: focused.terminationKind,
         settlingTimeS: focused.settlingTimeS,
+        authoritativeBrakingDistM: focused.brakeDistM,
       });
     }
     return computeSeriesSummary(this.seriesB);
@@ -1193,6 +1211,7 @@ export class MultiLaneOscilloscope {
       truncatedDistanceM: t.truncatedDistanceM,
       divergedAtSample: t.divergedAtSample,
       failureReason: t.failureReason,
+      brakeDistM: t.brakeDistM,
     };
   }
 
@@ -1409,6 +1428,7 @@ export class MultiLaneOscilloscope {
           ? Math.max(0, Math.trunc(input.divergedAtSample))
           : null,
         failureReason: input.failureReason ?? null,
+        brakeDistM: normalizeAuthoritativeBrakingDistM(input.brakeDistM, input.summary?.brakeDistM),
       };
     });
 
@@ -1598,6 +1618,7 @@ export class MultiLaneOscilloscope {
       truncatedDistanceM: null,
       divergedAtSample: null,
       failureReason: null,
+      brakeDistM: null,
     };
   }
 
@@ -1613,6 +1634,7 @@ export class MultiLaneOscilloscope {
     readonly truncatedDistanceM: number | null;
     readonly divergedAtSample: number | null;
     readonly failureReason: string | null;
+    readonly brakeDistM: number | null;
   } {
     const rawSolved = Number.isFinite(update.solvedSampleCount)
       ? Math.max(0, Math.trunc(update.solvedSampleCount))
@@ -1654,6 +1676,10 @@ export class MultiLaneOscilloscope {
       : track.divergedAtSample;
 
     const failureReason = update.failureReason !== undefined ? update.failureReason : track.failureReason;
+    const hasBrakeDistUpdate = update.brakeDistM !== undefined || update.summary !== undefined;
+    const brakeDistM = hasBrakeDistUpdate
+      ? normalizeAuthoritativeBrakingDistM(update.brakeDistM, update.summary?.brakeDistM)
+      : track.brakeDistM;
 
     return {
       nextTotal,
@@ -1664,6 +1690,7 @@ export class MultiLaneOscilloscope {
       truncatedDistanceM,
       divergedAtSample,
       failureReason,
+      brakeDistM,
     };
   }
 
@@ -1685,6 +1712,7 @@ export class MultiLaneOscilloscope {
       truncatedDistanceM: track.truncatedDistanceM,
       divergedAtSample: track.divergedAtSample,
       failureReason: track.failureReason,
+      brakeDistM: track.brakeDistM,
     };
   }
 
@@ -1705,6 +1733,7 @@ export class MultiLaneOscilloscope {
     track.truncatedDistanceM = snap.truncatedDistanceM;
     track.divergedAtSample = snap.divergedAtSample;
     track.failureReason = snap.failureReason;
+    track.brakeDistM = snap.brakeDistM;
   }
 
   private restoreCursorStateSilent(
@@ -1881,6 +1910,7 @@ export class MultiLaneOscilloscope {
         track.truncatedDistanceM = meta.truncatedDistanceM;
         track.divergedAtSample = meta.divergedAtSample;
         track.failureReason = meta.failureReason;
+        track.brakeDistM = meta.brakeDistM;
         track.solvedSampleCount = track.series.count;
         track.totalSampleCount = Math.max(track.solvedSampleCount, meta.nextTotal);
         if (update.totalDurationS !== undefined) {
@@ -2030,6 +2060,7 @@ export class MultiLaneOscilloscope {
       track.truncatedDistanceM = meta.truncatedDistanceM;
       track.divergedAtSample = meta.divergedAtSample;
       track.failureReason = meta.failureReason;
+      track.brakeDistM = meta.brakeDistM;
       track.solvedSampleCount = track.series.count;
       track.totalSampleCount = Math.max(track.solvedSampleCount, meta.nextTotal);
       if (update.totalDurationS !== undefined) {

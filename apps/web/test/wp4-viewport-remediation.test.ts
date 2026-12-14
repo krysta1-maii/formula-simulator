@@ -101,7 +101,7 @@ function makeDynamicEpisodeBundle(request: EpisodeSolveRequest, durationS = 2.0)
     };
   });
   return {
-    version: 2,
+    version: 3,
     episodeEpoch: request.episodeEpoch,
     mode: 'dynamic',
     sourceKind: 'live-experiment',

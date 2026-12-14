@@ -82,7 +82,7 @@ describe('WorkstationStore integration with direct fs01-wasm bindings', () => {
       expect(exported.data.byteLength).toBeGreaterThan(64);
 
       const imported = await store.oscilloscopeStack.importReplayFile(exported.data, 'roundtrip.fs01replay');
-      expect(imported.bundle.version).toBe(2);
+      expect(imported.bundle.version).toBe(3);
       expect(store.physics.sourceKind()).toBe('imported-file');
       expect(store.physics.importedFileName()).toBe('roundtrip.fs01replay');
 

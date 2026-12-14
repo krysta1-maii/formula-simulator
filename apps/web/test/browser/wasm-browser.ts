@@ -180,12 +180,15 @@ function makeLongDynamicInput(): PhysicsInputV1 {
 function solveDirectEpisode(
   wasm: WasmBindings,
   request: EpisodeSolveRequest,
-  onChunk?: (step: {
-    solvedSampleCount: number;
-    totalSampleCount: number;
-    chunkSampleCount: number;
-    done: boolean;
-  }) => void,
+  onChunk?: (
+    step: {
+      solvedSampleCount: number;
+      totalSampleCount: number;
+      chunkSampleCount: number;
+      done: boolean;
+    },
+    telemetryBuf: Float64Array | null,
+  ) => void,
 ): ArrayBuffer {
   const chunkSamples = request.chunkSamples ?? 64;
   const jobId = wasm.create_episode_job(JSON.stringify(request));
@@ -202,7 +205,7 @@ function solveDirectEpisode(
         done: boolean;
       };
       if (onChunk) {
-        onChunk(step);
+        onChunk(step, telBuf);
       }
       done = step.done === true;
     }
@@ -217,6 +220,82 @@ function solveDirectEpisode(
       }
     }
   }
+}
+
+function assertClosedLoopSlotsNonZero(
+  telemetryF64: Float64Array,
+  sampleCount: number,
+  label: string,
+): void {
+  assert(
+    telemetryF64.length === sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT,
+    `${label}: expected Float64Array(${sampleCount} * 87), got ${telemetryF64.length}`,
+  );
+  let maxSteer = 0;
+  let maxPedal = 0;
+  let maxDrift = 0;
+  for (let i = 0; i < sampleCount; i += 1) {
+    const base = i * TELEMETRY_SAMPLE_V6_WORD_COUNT;
+    const steer = telemetryF64[base + 84]!;
+    const pedal = telemetryF64[base + 85]!;
+    const drift = telemetryF64[base + 86]!;
+    assert(
+      Number.isFinite(steer) && Number.isFinite(pedal) && Number.isFinite(drift),
+      `${label}: non-finite driver telemetry at sample ${i}`,
+    );
+    maxSteer = Math.max(maxSteer, Math.abs(steer));
+    maxPedal = Math.max(maxPedal, Math.abs(pedal));
+    maxDrift = Math.max(maxDrift, Math.abs(drift));
+  }
+  assert(
+    maxSteer > 1e-6 && maxPedal > 1e-6 && maxDrift > 1e-6,
+    `${label}: expected non-zero slots 84..86, got steer=${maxSteer} pedal=${maxPedal} drift=${maxDrift}`,
+  );
+}
+
+function unwrapFs01Rpl6(bytes: Uint8Array): { headerJson: string; bundleBytes: Uint8Array } {
+  const dv = new DataView(bytes.buffer, bytes.byteOffset, 16);
+  const headerLen = dv.getUint32(8, true);
+  const payloadOff = dv.getUint32(12, true);
+  const headerJson = new TextDecoder().decode(bytes.subarray(16, 16 + headerLen));
+  return { headerJson, bundleBytes: bytes.slice(payloadOff) };
+}
+
+function rebuildFs01Rpl6(headerJson: string, bundleBytes: Uint8Array): Uint8Array {
+  const hdrBytes = new TextEncoder().encode(headerJson);
+  const payloadOff = Math.ceil((16 + hdrBytes.byteLength) / 8) * 8;
+  const out = new Uint8Array(payloadOff + bundleBytes.byteLength);
+  out.set(new TextEncoder().encode('FS01RPL6'), 0);
+  const dv = new DataView(out.buffer, out.byteOffset, 16);
+  dv.setUint32(8, hdrBytes.byteLength, true);
+  dv.setUint32(12, payloadOff, true);
+  out.set(hdrBytes, 16);
+  out.set(bundleBytes, payloadOff);
+  return out;
+}
+
+function expectProtocolVersion(
+  wasm: WasmBindings,
+  episodeEpoch: number,
+  rawBytes: Uint8Array,
+  fileName: string,
+): void {
+  let caught: unknown = null;
+  try {
+    wasm.decode_replay_to_episode_bundle(rawBytes, episodeEpoch, fileName);
+  } catch (error) {
+    caught = error;
+  }
+  assert(caught !== null, `${fileName} must reject with E_PROTOCOL_VERSION`);
+  const { code, fatal } = extractErrorCodeAndFatal(caught);
+  assert(
+    code === 'E_PROTOCOL_VERSION',
+    `${fileName} expected E_PROTOCOL_VERSION, got ${JSON.stringify(errorInfo(caught))}`,
+  );
+  assert(
+    fatal === true,
+    `${fileName} E_PROTOCOL_VERSION must carry fatal=true, got ${JSON.stringify(errorInfo(caught))}`,
+  );
 }
 
 async function expectReplayIncompatible(
@@ -325,7 +404,7 @@ async function runSuite(): Promise<unknown> {
       },
     );
     const steadyBundle = decodeEpisodeBundle(steadyBuffer);
-    assert(steadyBundle.version === 2, 'steady FS02 version must be 2');
+    assert(steadyBundle.version === 3, 'steady FS02 version must be 3');
     assert(steadyBundle.telemetryStride === TELEMETRY_SAMPLE_V6_WORD_COUNT, 'steady telemetryStride must be 87');
     assert(steadyBundle.tracks[0]!.sampleCount === 1, 'steady episode must have 1 sample');
     assert(steadyBundle.tracks[0]!.terminationKind === 'steady_point', 'steady terminationKind mismatch');
@@ -348,7 +427,7 @@ async function runSuite(): Promise<unknown> {
       },
     );
     const dynamicBundle = decodeEpisodeBundle(dynamicBuffer);
-    assert(dynamicBundle.version === 2, 'dynamic FS02 version must be 2');
+    assert(dynamicBundle.version === 3, 'dynamic FS02 version must be 3');
     assert(dynamicBundle.telemetryStride === TELEMETRY_SAMPLE_V6_WORD_COUNT, 'dynamic telemetryStride must be 87');
     assert(dynamicBundle.tracks[0]!.sampleCount > 40, 'dynamic episode must have > 40 samples');
     assert(dynamicChunks >= 2, 'dynamic episode must emit multiple chunks');
@@ -442,7 +521,7 @@ async function runSuite(): Promise<unknown> {
       chunkSamples: 32,
     });
     const recoveredBundle = decodeEpisodeBundle(recoveredBuffer);
-    assert(recoveredBundle.version === 2 && recoveredBundle.tracks[0]!.sampleCount > 40, 'post-cancel FS02 invalid');
+    assert(recoveredBundle.version === 3 && recoveredBundle.tracks[0]!.sampleCount > 40, 'post-cancel FS02 invalid');
 
     const feasAfter = validateFeasibilityReport(JSON.parse(wasm.evaluate_feasibility_and_slices(JSON.stringify({
       input: shortInput,
@@ -521,6 +600,148 @@ async function runSuite(): Promise<unknown> {
     };
   });
 
+  await section('direct-wasm-closed-loop-driver-parity', async () => {
+    const wasm = await getProductionBindings();
+    const baseInput = makePhysicsInput();
+    baseInput.boundary.speedKph = 200;
+    baseInput.boundary.targetLatG = 1.8;
+    baseInput.boundary.speedHold = true;
+    const kerbExc = createEmptyExcitationFunctions('distance_x', 25);
+    const kerbBump = {
+      keyframes: [{ x: 8, y: 0 }, { x: 11, y: 0 }],
+      segments: [{ kind: 'bump' as const, amplitude: 22 }],
+      clampOutside: false,
+    };
+    kerbExc.road = { dispatchMode: 'left', corners: [kerbBump, null, kerbBump, null] };
+    baseInput.excitation = kerbExc;
+
+    const defaultParams = {
+      previewTimeS: 0.25,
+      yawDampingRatio: 0.85,
+      actuatorLagS: 0.025,
+      maxSteerRateDegS: 800,
+      speedTimeConstantS: 0.6,
+    };
+    const customParams = {
+      previewTimeS: 0.35,
+      yawDampingRatio: 1.05,
+      actuatorLagS: 0.045,
+      maxSteerRateDegS: 650,
+      speedTimeConstantS: 0.75,
+    };
+
+    const modeTels: Float64Array[] = [];
+    for (const [idx, driverSpec] of [
+      { mode: 'f1_benchmark' as const, params: defaultParams },
+      { mode: 'custom' as const, params: customParams },
+    ].entries()) {
+      const streamedChunks: Float64Array[] = [];
+      const buf = solveDirectEpisode(
+        wasm,
+        {
+          episodeEpoch: 60 + idx,
+          tracks: [{ id: 'base', label: 'Base', vehicle: baseInput.vehicle, setup: baseInput.setup }],
+          boundary: baseInput.boundary,
+          excitation: baseInput.excitation,
+          driver: driverSpec,
+          stepHz: 500,
+          seed: 42,
+          chunkSamples: 32,
+        },
+        (step, telBuf) => {
+          if (step.chunkSampleCount > 0 && telBuf) {
+            streamedChunks.push(telBuf.slice(0, step.chunkSampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT));
+          }
+        },
+      );
+      const bundle = decodeEpisodeBundle(buf);
+      assert(bundle.version === 3, `${driverSpec.mode}: expected FS02 v3`);
+      assert(bundle.telemetryStride === TELEMETRY_SAMPLE_V6_WORD_COUNT, `${driverSpec.mode}: stride 87`);
+      const tr = bundle.tracks[0]!;
+      const streamed = new Float64Array(tr.sampleCount * TELEMETRY_SAMPLE_V6_WORD_COUNT);
+      let off = 0;
+      for (const ch of streamedChunks) {
+        streamed.set(ch, off);
+        off += ch.length;
+      }
+      assert(off === tr.telemetryF64.length, `${driverSpec.mode}: streamed length mismatch`);
+      for (let i = 0; i < tr.telemetryF64.length; i += 1) {
+        assert(Object.is(streamed[i], tr.telemetryF64[i]), `${driverSpec.mode}: streamed mismatch at ${i}`);
+      }
+      assertClosedLoopSlotsNonZero(tr.telemetryF64, tr.sampleCount, `chrome-wasm:${driverSpec.mode}`);
+
+      const replayBytes = wasm.export_episode_replay(JSON.stringify({
+        input: {
+          ...baseInput,
+          driver: driverSpec,
+        },
+        stepHz: 500,
+        seed: 42,
+        format: 'fs01replay',
+        compression: 'none',
+        appVersion: null,
+        createdAt: '2026-12-14T00:00:00.000Z',
+      }));
+      const decodedRaw = wasm.decode_replay_to_episode_bundle(
+        replayBytes,
+        160 + idx,
+        `browser-${driverSpec.mode}.fs01replay`,
+      );
+      const decodedBundle = decodeEpisodeBundle(decodedRaw.slice().buffer);
+      assert(decodedBundle.version === 3, `${driverSpec.mode}: decoded FS02 v3`);
+      const decodedTel = decodedBundle.tracks[0]!.telemetryF64;
+      assert(decodedTel.length === tr.telemetryF64.length, `${driverSpec.mode}: roundtrip length mismatch`);
+      for (let i = 0; i < decodedTel.length; i += 1) {
+        assert(Object.is(decodedTel[i], tr.telemetryF64[i]), `${driverSpec.mode}: roundtrip mismatch at ${i}`);
+      }
+      modeTels.push(tr.telemetryF64);
+    }
+    let differs = modeTels[0]!.length !== modeTels[1]!.length;
+    if (!differs) {
+      for (let i = 0; i < modeTels[0]!.length; i += 1) {
+        if (!Object.is(modeTels[0]![i], modeTels[1]![i])) {
+          differs = true;
+          break;
+        }
+      }
+    }
+    assert(differs, 'f1_benchmark and custom closed-loop telemetry must differ');
+
+    const hOpenClean = wasm.compute_input_hash(JSON.stringify({
+      ...baseInput,
+      driver: { mode: 'open_loop_hold', params: defaultParams },
+    }), 500, 42);
+    const hOpenDirty = wasm.compute_input_hash(JSON.stringify({
+      ...baseInput,
+      driver: { mode: 'open_loop_hold', params: customParams },
+    }), 500, 42);
+    const hF1Clean = wasm.compute_input_hash(JSON.stringify({
+      ...baseInput,
+      driver: { mode: 'f1_benchmark', params: defaultParams },
+    }), 500, 42);
+    const hF1Dirty = wasm.compute_input_hash(JSON.stringify({
+      ...baseInput,
+      driver: { mode: 'f1_benchmark', params: customParams },
+    }), 500, 42);
+    const hCustomDefault = wasm.compute_input_hash(JSON.stringify({
+      ...baseInput,
+      driver: { mode: 'custom', params: defaultParams },
+    }), 500, 42);
+    const hCustomMod = wasm.compute_input_hash(JSON.stringify({
+      ...baseInput,
+      driver: { mode: 'custom', params: customParams },
+    }), 500, 42);
+    assert(hOpenClean === hOpenDirty, 'open_loop_hold dirty params must normalize to canonical hash');
+    assert(hF1Clean === hF1Dirty, 'f1_benchmark dirty params must normalize to canonical hash');
+    assert(hOpenClean !== hF1Clean && hF1Clean !== hCustomDefault && hCustomDefault !== hCustomMod, 'driver modes and custom params must discriminate hash');
+
+    return {
+      f1Samples: modeTels[0]!.length / TELEMETRY_SAMPLE_V6_WORD_COUNT,
+      customSamples: modeTels[1]!.length / TELEMETRY_SAMPLE_V6_WORD_COUNT,
+      hashNormalizationVerified: true,
+    };
+  });
+
   await section('direct-wasm-replay-malformed-fs01rpl6-negative-cases', async () => {
     const wasm = await getProductionBindings();
     const input = makeShortDynamicInput();
@@ -581,7 +802,30 @@ async function runSuite(): Promise<unknown> {
     await expectReplayIncompatible(wasm, 28, nanPayload.buffer, 'nan-frame-payload.fs01replay');
     rejectedCases += 1;
 
-    const validDecoded = wasm.decode_replay_to_episode_bundle(validBytes, 29, 'valid-recovery.fs01replay');
+    const { headerJson: validHdrJson, bundleBytes: validFs02Bytes } = unwrapFs01Rpl6(validBytes);
+    const legacyV2HdrJson = validHdrJson
+      .replace('"formatMajor":3', '"formatMajor":2')
+      .replace('"fs01.contracts.v0.14"', '"fs01.contracts.v0.11"');
+    const legacyV2Fs02 = validFs02Bytes.slice();
+    const legacyDv = new DataView(legacyV2Fs02.buffer, legacyV2Fs02.byteOffset, 48);
+    legacyDv.setUint32(4, 2, true);
+    legacyDv.setUint32(16, 84, true);
+    expectProtocolVersion(
+      wasm,
+      29,
+      rebuildFs01Rpl6(legacyV2HdrJson, legacyV2Fs02),
+      'legacy-v2-84stride.fs01replay',
+    );
+    rejectedCases += 1;
+    expectProtocolVersion(
+      wasm,
+      30,
+      rebuildFs01Rpl6(validHdrJson, legacyV2Fs02),
+      'legacy-embedded-fs02-v2.fs01replay',
+    );
+    rejectedCases += 1;
+
+    const validDecoded = wasm.decode_replay_to_episode_bundle(validBytes, 31, 'valid-recovery.fs01replay');
     const recoveredBundle = decodeEpisodeBundle(validDecoded.slice().buffer);
     assert(
       recoveredBundle.tracks[0]!.sampleCount === expectedSamples,
@@ -777,6 +1021,13 @@ async function runCanonical(cases: CanonicalEpisodeCase[]): Promise<unknown> {
       const bundleBuffer = solveDirectEpisode(wasm, item.request);
       const actualSha256 = await sha256Hex(bundleBuffer);
       const actualByteLength = bundleBuffer.byteLength;
+      const decodedBundle = decodeEpisodeBundle(bundleBuffer);
+      assert(decodedBundle.version === 3, `${item.id}: canonical FS02 version must be 3`);
+      if (item.request.driver && item.request.driver.mode !== 'open_loop_hold') {
+        for (const tr of decodedBundle.tracks) {
+          assertClosedLoopSlotsNonZero(tr.telemetryF64, tr.sampleCount, `canonical:${item.id}:${tr.id}`);
+        }
+      }
       const ok = actualByteLength === item.expectedByteLength && actualSha256 === item.expectedSha256;
       results.push({
         id: item.id,

@@ -260,7 +260,10 @@ mod tests {
 
     fn parse_fs02_meta_and_telemetry(fs02: &[u8]) -> (Value, Vec<f64>) {
         assert_eq!(&fs02[..4], b"FS02");
-        assert_eq!(u32::from_le_bytes(fs02[4..8].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_le_bytes(fs02[4..8].try_into().unwrap()),
+            fs01_physics::episode::EPISODE_BUNDLE_VERSION
+        );
         let meta_len = u32::from_le_bytes(fs02[32..36].try_into().unwrap()) as usize;
         let payload_off = u32::from_le_bytes(fs02[36..40].try_into().unwrap()) as usize;
         assert_eq!(payload_off % 8, 0);
@@ -382,7 +385,7 @@ mod tests {
     }
 
     #[test]
-    fn chunked_multi_track_episode_and_cancel_emit_fs02_v2() {
+    fn chunked_multi_track_episode_and_cancel_emit_fs02_v3() {
         let req = json!({
             "episodeEpoch": 5,
             "tracks": [
@@ -429,7 +432,10 @@ mod tests {
         }
         let bytes = finish_episode_job(job_id).unwrap();
         assert_eq!(&bytes[0..4], b"FS02");
-        assert_eq!(u32::from_le_bytes(bytes[4..8].try_into().unwrap()), 2);
+        assert_eq!(
+            u32::from_le_bytes(bytes[4..8].try_into().unwrap()),
+            fs01_physics::episode::EPISODE_BUNDLE_VERSION
+        );
         assert_eq!(u32::from_le_bytes(bytes[8..12].try_into().unwrap()), 2);
         assert_eq!(u32::from_le_bytes(bytes[28..32].try_into().unwrap()), 1);
         let (meta, _) = parse_fs02_meta_and_telemetry(&bytes);
@@ -732,5 +738,203 @@ mod tests {
                 .code,
             "E_BAD_CONFIG"
         );
+    }
+
+    #[test]
+    fn closed_loop_driver_modes_roundtrip_hash_and_legacy_v2_protocol_version() {
+        use fs01_physics::replay::{unwrap_fs01_replay_v6, wrap_fs01_replay_v6};
+
+        let kerb_exc = json!({
+            "domain": "distance_x",
+            "span": 25.0,
+            "road": {
+                "dispatchMode": "left",
+                "corners": [
+                    { "keyframes": [{ "x": 8.0, "y": 0.0 }, { "x": 11.0, "y": 0.0 }], "segments": [{ "kind": "bump", "amplitude": 22.0 }], "clampOutside": false },
+                    null,
+                    { "keyframes": [{ "x": 8.0, "y": 0.0 }, { "x": 11.0, "y": 0.0 }], "segments": [{ "kind": "bump", "amplitude": 22.0 }], "clampOutside": false },
+                    null
+                ]
+            },
+            "grip": null,
+            "aero": null,
+            "driver": null
+        });
+        let corner_boundary = json!({
+            "speedKph": 200.0,
+            "targetLatG": 1.8,
+            "slopeDeg": 0.0,
+            "bankDeg": 0.0,
+            "surfaceGrip": 1.75,
+            "speedHold": true
+        });
+        let default_params = json!({
+            "previewTimeS": 0.25,
+            "yawDampingRatio": 0.85,
+            "actuatorLagS": 0.025,
+            "maxSteerRateDegS": 800.0,
+            "speedTimeConstantS": 0.60
+        });
+        let custom_params = json!({
+            "previewTimeS": 0.35,
+            "yawDampingRatio": 1.05,
+            "actuatorLagS": 0.045,
+            "maxSteerRateDegS": 650.0,
+            "speedTimeConstantS": 0.75
+        });
+
+        let assert_slots_84_to_86 = |words: &[f64], sample_count: usize, label: &str| {
+            assert_eq!(words.len(), sample_count * TELEMETRY_SAMPLE_SCALAR_COUNT);
+            let mut max_s = 0.0_f64;
+            let mut max_p = 0.0_f64;
+            let mut max_d = 0.0_f64;
+            for idx in 0..sample_count {
+                let base = idx * TELEMETRY_SAMPLE_SCALAR_COUNT;
+                let s = words[base + 84];
+                let p = words[base + 85];
+                let d = words[base + 86];
+                assert!(s.is_finite() && p.is_finite() && d.is_finite(), "{label} non-finite at {idx}");
+                max_s = max_s.max(s.abs());
+                max_p = max_p.max(p.abs());
+                max_d = max_d.max(d.abs());
+            }
+            assert!(
+                max_s > 1e-6 && max_p > 1e-6 && max_d > 1e-6,
+                "{label}: expected non-zero slots 84..=86, got steer={max_s:.3e} pedal={max_p:.3e} drift={max_d:.3e}"
+            );
+        };
+
+        let mut exported_replays = Vec::new();
+        let mut solved_tels = Vec::new();
+        for (idx, (label, driver_json)) in [
+            ("f1_benchmark", json!({ "mode": "f1_benchmark", "params": default_params })),
+            ("custom", json!({ "mode": "custom", "params": custom_params })),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let solve_req = json!({
+                "episodeEpoch": 50 + idx,
+                "tracks": [{ "id": "main", "label": "Main", "vehicle": {}, "setup": {} }],
+                "boundary": corner_boundary,
+                "excitation": kerb_exc,
+                "driver": driver_json,
+                "stepHz": 500,
+                "seed": 42,
+                "chunkSamples": 32
+            })
+            .to_string();
+            let job_id = create_episode_job(&solve_req).unwrap();
+            let mut frames_buf = vec![0.0_f64; 32 * FRAME_PAIR_SCALAR_COUNT];
+            let mut tel_buf = vec![0.0_f64; 32 * TELEMETRY_SAMPLE_SCALAR_COUNT];
+            let mut streamed_tel = Vec::new();
+            let mut done = false;
+            while !done {
+                let step_json =
+                    step_episode_job_into(job_id, 32, Some(&mut frames_buf), Some(&mut tel_buf))
+                        .unwrap();
+                let step: Value = serde_json::from_str(&step_json).unwrap();
+                let chunk_n = step["chunkSampleCount"].as_u64().unwrap() as usize;
+                streamed_tel.extend_from_slice(&tel_buf[..chunk_n * TELEMETRY_SAMPLE_SCALAR_COUNT]);
+                done = step["done"].as_bool().unwrap();
+            }
+            let fs02 = finish_episode_job(job_id).unwrap();
+            let (meta, tel) = parse_fs02_meta_and_telemetry(&fs02);
+            let sample_count = meta["tracks"][0]["sampleCount"].as_u64().unwrap() as usize;
+            assert_eq!(streamed_tel.len(), tel.len());
+            for (a, b) in streamed_tel.iter().zip(&tel) {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
+            assert_slots_84_to_86(&tel, sample_count, label);
+
+            let export_req = json!({
+                "input": {
+                    "vehicle": {},
+                    "setup": {},
+                    "boundary": corner_boundary,
+                    "excitation": kerb_exc,
+                    "driver": driver_json
+                },
+                "stepHz": 500,
+                "seed": 42,
+                "format": "fs01replay",
+                "compression": "none",
+                "appVersion": "0.14.0",
+                "createdAt": "2026-12-14T00:00:00.000Z"
+            })
+            .to_string();
+            let replay_bytes = export_episode_replay(&export_req).unwrap();
+            let decoded_fs02 =
+                decode_replay_to_episode_bundle(&replay_bytes, 150 + idx as u64, Some("cl.fs01replay"))
+                    .unwrap();
+            let (_, decoded_tel) = parse_fs02_meta_and_telemetry(&decoded_fs02);
+            assert_eq!(decoded_tel.len(), tel.len());
+            for (a, b) in decoded_tel.iter().zip(&tel) {
+                assert_eq!(a.to_bits(), b.to_bits());
+            }
+            exported_replays.push(replay_bytes);
+            solved_tels.push(tel);
+        }
+        assert_ne!(solved_tels[0], solved_tels[1]);
+
+        let h_open_clean = compute_input_hash(
+            &json!({ "driver": { "mode": "open_loop_hold", "params": default_params } }).to_string(),
+            500,
+            0,
+        )
+        .unwrap();
+        let h_open_dirty = compute_input_hash(
+            &json!({ "driver": { "mode": "open_loop_hold", "params": custom_params } }).to_string(),
+            500,
+            0,
+        )
+        .unwrap();
+        let h_f1_clean = compute_input_hash(
+            &json!({ "driver": { "mode": "f1_benchmark", "params": default_params } }).to_string(),
+            500,
+            0,
+        )
+        .unwrap();
+        let h_f1_dirty = compute_input_hash(
+            &json!({ "driver": { "mode": "f1_benchmark", "params": custom_params } }).to_string(),
+            500,
+            0,
+        )
+        .unwrap();
+        let h_custom_default = compute_input_hash(
+            &json!({ "driver": { "mode": "custom", "params": default_params } }).to_string(),
+            500,
+            0,
+        )
+        .unwrap();
+        let h_custom_mod = compute_input_hash(
+            &json!({ "driver": { "mode": "custom", "params": custom_params } }).to_string(),
+            500,
+            0,
+        )
+        .unwrap();
+        assert_eq!(h_open_clean, h_open_dirty);
+        assert_eq!(h_f1_clean, h_f1_dirty);
+        assert_ne!(h_open_clean, h_f1_clean);
+        assert_ne!(h_f1_clean, h_custom_default);
+        assert_ne!(h_custom_default, h_custom_mod);
+
+        let (hdr_str, bundle_slice) = unwrap_fs01_replay_v6(&exported_replays[0]).unwrap();
+        let legacy_hdr = hdr_str
+            .replacen("\"formatMajor\":3", "\"formatMajor\":2", 1)
+            .replacen("\"fs01.contracts.v0.14\"", "\"fs01.contracts.v0.11\"", 1);
+        let mut legacy_bundle = bundle_slice.to_vec();
+        legacy_bundle[4..8].copy_from_slice(&2_u32.to_le_bytes());
+        legacy_bundle[16..20].copy_from_slice(&84_u32.to_le_bytes());
+        let legacy_v2_replay = wrap_fs01_replay_v6(legacy_hdr.as_bytes(), &legacy_bundle).unwrap();
+        let err_v2 = decode_replay_to_episode_bundle(&legacy_v2_replay, 1, None).unwrap_err();
+        assert_eq!(err_v2.code, "E_PROTOCOL_VERSION");
+        assert!(err_v2.is_fatal());
+
+        let legacy_embedded_only = wrap_fs01_replay_v6(hdr_str.as_bytes(), &legacy_bundle).unwrap();
+        let err_embedded =
+            decode_replay_to_episode_bundle(&legacy_embedded_only, 1, None).unwrap_err();
+        assert_eq!(err_embedded.code, "E_PROTOCOL_VERSION");
+        assert!(err_embedded.is_fatal());
     }
 }

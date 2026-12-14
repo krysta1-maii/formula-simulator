@@ -58,7 +58,7 @@ function makeDynamicBundle(epoch: number, sampleCount: number): EpisodeBundleV2 
   }
   const input = createDefaultPhysicsInputV1();
   return {
-    version: 2,
+    version: 3,
     episodeEpoch: epoch,
     mode: 'dynamic',
     sourceKind: 'live-experiment',

@@ -57,7 +57,7 @@ function makeMockWasmBindings(overrides: Partial<WasmBindings> = {}): WasmBindin
 function makeMockBundle(episodeEpoch: number): EpisodeBundleV2 {
   const input = createDefaultPhysicsInputV1();
   return {
-    version: 2,
+    version: 3,
     episodeEpoch,
     mode: 'dynamic',
     sourceKind: 'imported-file',

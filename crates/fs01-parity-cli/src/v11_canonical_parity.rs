@@ -1,10 +1,14 @@
 use fs01_math::{Quat, Vec3};
 use fs01_physics::{
-    config::{ActuationMode, BoundaryConditionV1, PhysicsInputV1, SetupV1, VehicleSpecV1, RAD},
+    config::{
+        ActuationMode, BoundaryConditionV1, DriverModeV1, DriverSpecV1, PhysicsInputV1, SetupV1,
+        VehicleSpecV1, RAD,
+    },
     curve::{
         CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1, DriverInputChannelV1, ExcitationDomain,
         ExcitationFunctionsV1, PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
     },
+    driver::DriverRegulatorParams,
     dynamics::{Evaluation, Sim, SIM_DT},
     episode::{
         decode_replay_v6_to_episode_bundle, encode_episode_bundle_binary,
@@ -16,11 +20,14 @@ use fs01_physics::{
         evaluate_feasibility_and_slices, evaluate_feasibility_only, FeasibilityEvalRequest,
         ParameterRangeSpecV1,
     },
-    replay::{unwrap_fs01_replay_v6, wrap_fs01_replay_v6, FS01_REPLAY_MAGIC},
+    replay::{
+        physics_input_hash_hex, unwrap_fs01_replay_v6, wrap_fs01_replay_v6, FS01_REPLAY_MAGIC,
+    },
     static_solver::{compute_static, try_compute_static},
     suspension::{
         derive_axle_assembly_pose, solve_corner, suspension_build_from_spec, wheel_steer,
     },
+    telemetry::TELEMETRY_SAMPLE_SCALAR_COUNT,
 };
 use serde::Serialize;
 use sha2::{Digest, Sha256};
@@ -590,6 +597,90 @@ fn kerb_bump_excitation(span_s: f64, amplitude_mm: f64) -> ExcitationFunctionsV1
     }
 }
 
+fn closed_loop_left_kerb_excitation() -> ExcitationFunctionsV1 {
+    let bump = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 8.0, y: 0.0 },
+            CurveKeyframeV1 { x: 11.0, y: 0.0 },
+        ],
+        segments: vec![CurveSegmentV1 {
+            kind: CurveSegmentKind::Bump,
+            amplitude: Some(22.0),
+            cycles: None,
+            freq_start: None,
+            freq_end: None,
+        }],
+        clamp_outside: Some(false),
+    };
+    ExcitationFunctionsV1 {
+        domain: ExcitationDomain::DistanceX,
+        span: 25.0,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::Left),
+            corners: [Some(bump.clone()), None, Some(bump), None],
+        }),
+        grip: None,
+        aero: None,
+        driver: None,
+    }
+}
+
+fn require_closed_loop_slots_nonzero(
+    label: &str,
+    telemetry_f64: &[f64],
+    sample_count: usize,
+) -> Result<(), String> {
+    require(
+        sample_count > 1 && telemetry_f64.len() == sample_count * TELEMETRY_SAMPLE_SCALAR_COUNT,
+        format!("{label}: invalid 87-slot telemetry length"),
+    )?;
+    let mut max_steer = 0.0_f64;
+    let mut max_pedal = 0.0_f64;
+    let mut max_drift = 0.0_f64;
+    for s in 0..sample_count {
+        let base = s * TELEMETRY_SAMPLE_SCALAR_COUNT;
+        let steer = telemetry_f64[base + 84];
+        let pedal = telemetry_f64[base + 85];
+        let drift = telemetry_f64[base + 86];
+        require(
+            steer.is_finite() && pedal.is_finite() && drift.is_finite(),
+            format!("{label}: non-finite driver telemetry at sample {s}"),
+        )?;
+        max_steer = max_steer.max(steer.abs());
+        max_pedal = max_pedal.max(pedal.abs());
+        max_drift = max_drift.max(drift.abs());
+    }
+    require(
+        max_steer > 1e-6 && max_pedal > 1e-6 && max_drift > 1e-6,
+        format!(
+            "{label}: expected non-zero slots 84..=86, got steer={max_steer:.3e} pedal={max_pedal:.3e} drift={max_drift:.3e}"
+        ),
+    )
+}
+
+fn extract_fs02_single_track_telemetry(bytes: &[u8]) -> Result<Vec<f64>, String> {
+    require(
+        bytes.len() >= 48
+            && bytes[0..4] == EPISODE_BUNDLE_MAGIC
+            && u32::from_le_bytes(bytes[4..8].try_into().unwrap()) == EPISODE_BUNDLE_VERSION,
+        "invalid FS02 v3 bundle header",
+    )?;
+    let payload_off = u32::from_le_bytes(bytes[36..40].try_into().unwrap()) as usize;
+    let total_f_words = u32::from_le_bytes(bytes[40..44].try_into().unwrap()) as usize;
+    let total_t_words = u32::from_le_bytes(bytes[44..48].try_into().unwrap()) as usize;
+    let tel_start = payload_off + total_f_words * 8;
+    let tel_end = tel_start + total_t_words * 8;
+    require(
+        tel_end == bytes.len(),
+        "FS02 v3 telemetry byte range mismatch",
+    )?;
+    let mut out = Vec::with_capacity(total_t_words);
+    for chunk in bytes[tel_start..tel_end].chunks_exact(8) {
+        out.push(f64::from_le_bytes(chunk.try_into().unwrap()));
+    }
+    Ok(out)
+}
+
 fn check_episodes_replay_and_determinism() -> Result<(f64, usize, usize, usize, bool, String), String>
 {
     let corner_req = EpisodeSolveRequest {
@@ -607,7 +698,7 @@ fn check_episodes_replay_and_determinism() -> Result<(f64, usize, usize, usize, 
             ..BoundaryConditionV1::default()
         },
         excitation: Some(kerb_bump_excitation(0.35, 8.0)),
-        driver: fs01_physics::config::DriverSpecV1::f1_2026_default(),
+        driver: DriverSpecV1::f1_2026_default(),
         step_hz: 500,
         seed: 7,
         chunk_samples: 64,
@@ -654,7 +745,7 @@ fn check_episodes_replay_and_determinism() -> Result<(f64, usize, usize, usize, 
         ],
         boundary: BoundaryConditionV1::default(),
         excitation: Some(kerb_bump_excitation(0.35, 18.0)),
-        driver: fs01_physics::config::DriverSpecV1::f1_2026_default(),
+        driver: DriverSpecV1::f1_2026_default(),
         step_hz: 500,
         seed: 13,
         chunk_samples: 64,
@@ -704,12 +795,45 @@ fn check_episodes_replay_and_determinism() -> Result<(f64, usize, usize, usize, 
             && (u32::from_le_bytes(decoded[28..32].try_into().unwrap())
                 & EPISODE_BUNDLE_FLAG_IMPORTED_FILE)
                 != 0,
-        "decoded FS02 v2 bundle header invalid",
+        "decoded FS02 v3 bundle header invalid",
     )?;
 
     let (hdr_str, bundle_slice) =
         unwrap_fs01_replay_v6(&exported.bytes).map_err(|e| format!("unwrap failed: {e:?}"))?;
     let mut malformed_rejected = 0_usize;
+
+    let legacy_hdr = hdr_str
+        .replacen("\"formatMajor\":3", "\"formatMajor\":2", 1)
+        .replacen("\"fs01.contracts.v0.14\"", "\"fs01.contracts.v0.11\"", 1);
+    let mut legacy_bundle = bundle_slice.to_vec();
+    legacy_bundle[4..8].copy_from_slice(&2_u32.to_le_bytes());
+    legacy_bundle[16..20].copy_from_slice(&84_u32.to_le_bytes());
+    let wrapped_legacy_v2 = wrap_fs01_replay_v6(legacy_hdr.as_bytes(), &legacy_bundle)
+        .map_err(|e| format!("wrap legacy v2: {e:?}"))?;
+    let err_legacy_v2 = decode_replay_v6_to_episode_bundle(&wrapped_legacy_v2, 1)
+        .expect_err("legacy v2.0 replay must be rejected");
+    require(
+        err_legacy_v2.code == "E_PROTOCOL_VERSION",
+        format!(
+            "legacy v2.0 replay expected E_PROTOCOL_VERSION, got {}",
+            err_legacy_v2.code
+        ),
+    )?;
+    malformed_rejected += 1;
+
+    let wrapped_legacy_fs02 = wrap_fs01_replay_v6(hdr_str.as_bytes(), &legacy_bundle)
+        .map_err(|e| format!("wrap legacy fs02: {e:?}"))?;
+    let err_legacy_fs02 = decode_replay_v6_to_episode_bundle(&wrapped_legacy_fs02, 1)
+        .expect_err("legacy embedded FS02 v2 must be rejected");
+    require(
+        err_legacy_fs02.code == "E_PROTOCOL_VERSION",
+        format!(
+            "legacy embedded FS02 v2 expected E_PROTOCOL_VERSION, got {}",
+            err_legacy_fs02.code
+        ),
+    )?;
+    malformed_rejected += 1;
+
     for crafted_meta_len in [0xFFFF_FFC9_u32, 0xFFFF_FFD0_u32, u32::MAX] {
         let mut bad = bundle_slice.to_vec();
         bad[32..36].copy_from_slice(&crafted_meta_len.to_le_bytes());
@@ -750,6 +874,143 @@ fn check_episodes_replay_and_determinism() -> Result<(f64, usize, usize, usize, 
     let mut hasher = Sha256::new();
     hasher.update(&bytes_a);
     hasher.update(&decoded);
+
+    let custom_params = DriverRegulatorParams {
+        preview_time_s: 0.35,
+        yaw_damping_ratio: 1.05,
+        actuator_lag_s: 0.045,
+        max_steer_rate_deg_s: 650.0,
+        speed_time_constant_s: 0.75,
+    };
+    let closed_loop_boundary = BoundaryConditionV1 {
+        speed_kph: 200.0,
+        target_lat_g: 1.8,
+        speed_hold: true,
+        ..BoundaryConditionV1::default()
+    };
+    let closed_loop_exc = closed_loop_left_kerb_excitation();
+    let f1_driver = DriverSpecV1 {
+        mode: DriverModeV1::F1Benchmark,
+        params: DriverRegulatorParams::f1_benchmark(),
+    };
+    let custom_driver = DriverSpecV1 {
+        mode: DriverModeV1::Custom,
+        params: custom_params,
+    };
+
+    let mut closed_loop_hashes = Vec::new();
+    let mut closed_loop_bundles = Vec::new();
+    for (idx, (label, driver_spec)) in [
+        ("f1_benchmark", f1_driver),
+        ("custom", custom_driver),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let req = EpisodeSolveRequest {
+            episode_epoch: 20 + idx as u64,
+            tracks: vec![EpisodeTrackSpec {
+                id: "main".to_owned(),
+                label: "Main".to_owned(),
+                vehicle: VehicleSpecV1::f1_2026_default(),
+                setup: SetupV1::f1_2026_default(),
+            }],
+            boundary: closed_loop_boundary,
+            excitation: Some(closed_loop_exc.clone()),
+            driver: driver_spec,
+            step_hz: 500,
+            seed: 42,
+            chunk_samples: 64,
+        };
+        let seq_cl = solve_episode_bundle(&req)
+            .map_err(|e| format!("{label} seq solve failed: {}", e.message))?;
+        let par_cl = solve_episode_bundle_parallel(&req)
+            .map_err(|e| format!("{label} par solve failed: {}", e.message))?;
+        let seq_cl_bytes = encode_episode_bundle_binary(&seq_cl);
+        let par_cl_bytes = encode_episode_bundle_binary(&par_cl);
+        require(
+            seq_cl_bytes == par_cl_bytes,
+            format!("{label}: closed-loop sequential != parallel FS02"),
+        )?;
+        let tr = &seq_cl.tracks[0];
+        require(
+            tr.termination_kind == EpisodeTerminationKind::Settled,
+            format!("{label}: expected Settled, got {:?}", tr.termination_kind),
+        )?;
+        require_closed_loop_slots_nonzero(label, &tr.telemetry_f64, tr.sample_count)?;
+
+        let mut cl_input = PhysicsInputV1::f1_2026_default();
+        cl_input.boundary = closed_loop_boundary;
+        cl_input.excitation = Some(closed_loop_exc.clone());
+        cl_input.driver = driver_spec;
+        let cl_exported = export_episode_replay_v6(
+            &cl_input,
+            500,
+            42,
+            env!("CARGO_PKG_VERSION"),
+            "2026-12-14T00:00:00Z",
+        )
+        .map_err(|e| format!("{label} replay export failed: {}", e.message))?;
+        let cl_decoded = decode_replay_v6_to_episode_bundle(&cl_exported.bytes, 100 + idx as u64)
+            .map_err(|e| format!("{label} replay decode failed: {}", e.message))?;
+        let decoded_tel = extract_fs02_single_track_telemetry(&cl_decoded)?;
+        require(
+            decoded_tel.len() == tr.telemetry_f64.len()
+                && decoded_tel
+                    .iter()
+                    .zip(&tr.telemetry_f64)
+                    .all(|(a, b)| a.to_bits() == b.to_bits()),
+            format!("{label}: replay roundtrip telemetry mismatch"),
+        )?;
+        hasher.update(&seq_cl_bytes);
+        closed_loop_hashes.push(cl_exported.input_hash);
+        closed_loop_bundles.push(seq_cl_bytes);
+    }
+    require(
+        closed_loop_hashes[0] != closed_loop_hashes[1]
+            && closed_loop_bundles[0] != closed_loop_bundles[1],
+        "f1_benchmark and custom closed-loop runs must discriminate hash and trajectory",
+    )?;
+
+    let mut open_clean = PhysicsInputV1::f1_2026_default();
+    open_clean.boundary = closed_loop_boundary;
+    let mut open_dirty = open_clean.clone();
+    open_dirty.driver.params = custom_params;
+    let h_open_clean = physics_input_hash_hex(&open_clean, 500, 42)
+        .map_err(|e| format!("open clean hash: {}", e.message()))?;
+    let h_open_dirty = physics_input_hash_hex(&open_dirty, 500, 42)
+        .map_err(|e| format!("open dirty hash: {}", e.message()))?;
+    require(
+        h_open_clean == h_open_dirty,
+        "non-custom OpenLoopHold dirty params must hash identically to default params",
+    )?;
+
+    let mut f1_clean = open_clean.clone();
+    f1_clean.driver.mode = DriverModeV1::F1Benchmark;
+    let mut f1_dirty = f1_clean.clone();
+    f1_dirty.driver.params = custom_params;
+    let h_f1_clean = physics_input_hash_hex(&f1_clean, 500, 42)
+        .map_err(|e| format!("f1 clean hash: {}", e.message()))?;
+    let h_f1_dirty = physics_input_hash_hex(&f1_dirty, 500, 42)
+        .map_err(|e| format!("f1 dirty hash: {}", e.message()))?;
+    require(
+        h_f1_clean == h_f1_dirty && h_f1_clean != h_open_clean,
+        "non-custom F1Benchmark dirty params must normalize to canonical f1_benchmark hash",
+    )?;
+
+    let mut custom_default = open_clean.clone();
+    custom_default.driver.mode = DriverModeV1::Custom;
+    let mut custom_mod = custom_default.clone();
+    custom_mod.driver.params = custom_params;
+    let h_custom_default = physics_input_hash_hex(&custom_default, 500, 42)
+        .map_err(|e| format!("custom default hash: {}", e.message()))?;
+    let h_custom_mod = physics_input_hash_hex(&custom_mod, 500, 42)
+        .map_err(|e| format!("custom mod hash: {}", e.message()))?;
+    require(
+        h_custom_default != h_f1_clean && h_custom_default != h_custom_mod,
+        "Custom driver params must discriminate inputHash",
+    )?;
+
     let digest = hex::encode(hasher.finalize());
 
     Ok((
@@ -826,7 +1087,7 @@ mod tests {
         assert!(first.steady_corner_settling_s < 2.5);
         assert!(first.multi_track_aligned_samples > 1);
         assert!(first.replay_v6_roundtrip_samples > 1);
-        assert_eq!(first.replay_malformed_cases_rejected, 5);
+        assert_eq!(first.replay_malformed_cases_rejected, 7);
         assert!(first.cross_run_bit_exact);
         assert_eq!(first.canonical_digest_sha256.len(), 64);
         assert_eq!(first.canonical_digest_sha256, second.canonical_digest_sha256);

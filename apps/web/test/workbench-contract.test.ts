@@ -79,7 +79,7 @@ function createSyntheticEpisodeHost(): EpisodeSolverHost {
       const dynamic = hasActiveExcitation(request.excitation);
       const count = dynamic ? 101 : 1;
       const bundle: EpisodeBundleV2 = {
-        version: 2,
+        version: 3,
         episodeEpoch: request.episodeEpoch,
         sourceKind: 'live-experiment',
         mode: dynamic ? 'dynamic' : 'steady_trim',
@@ -121,7 +121,7 @@ function createSyntheticEpisodeHost(): EpisodeSolverHost {
         setup: { ...def.setup, torsionRateF: 2150 },
       };
       const bundle: EpisodeBundleV2 = {
-        version: 2,
+        version: 3,
         episodeEpoch: request.episodeEpoch,
         sourceKind: 'imported-file',
         mode: 'dynamic',

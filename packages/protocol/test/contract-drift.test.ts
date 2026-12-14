@@ -5,6 +5,9 @@ import {
   EPISODE_BUNDLE_ALIGNMENT_BYTES,
   EPISODE_BUNDLE_HEADER_BYTES,
   EPISODE_BUNDLE_VERSION,
+  FS01_REPLAY_CONTRACT_ID,
+  FS01_REPLAY_FORMAT_MAJOR,
+  FS01_REPLAY_FORMAT_MINOR,
 } from '../src/episode-bundle';
 import {
   CORE_FRAME_DISCRETE_OFFSETS,
@@ -356,8 +359,8 @@ describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v5.10 / 
     }
   });
 
-  it('matches frozen v0.11.0 FS02 v2 48 B header layout and interpolation offsets', () => {
-    const headerSection = section('#### `FS02` v2 固定二进制文件头', '#### `FS01RPL6`');
+  it('matches frozen FS02 v3 48 B header layout, Protocol 3.0 replay constants (TS/Rust/contracts parity), and interpolation offsets', () => {
+    const headerSection = section('#### `FS02` v3 固定二进制文件头', '#### `FS01RPL6`');
     const headerRows = [
       ...headerSection.matchAll(
         /^\| `([^`]+)` \| (\d+)\.\.(\d+) \| (\d+) \|/gm,
@@ -374,11 +377,32 @@ describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v5.10 / 
       expect(size).toBe(4);
       expectedOffset += size;
     }
+    expect(headerSection).toMatch(/\| `version` \| 4\.\.7 \| 4 \| `u32 LE` \| `3`/);
     expect(headerSection).toMatch(/\| `telemetryStride` \| 16\.\.19 \| 4 \| `u32 LE` \| `87`/);
     expect(headerSection).toMatch(/\| `totalTelemetryWords` \| 44\.\.47 \| 4 \| `u32 LE` \| `∑ track\[i\]\.sampleCount × 87` \|/);
     expect(expectedOffset).toBe(EPISODE_BUNDLE_HEADER_BYTES);
     expect(EPISODE_BUNDLE_HEADER_BYTES % EPISODE_BUNDLE_ALIGNMENT_BYTES).toBe(0);
-    expect(EPISODE_BUNDLE_VERSION).toBe(2);
+    expect(EPISODE_BUNDLE_VERSION).toBe(3);
+    expect(FS01_REPLAY_FORMAT_MAJOR).toBe(3);
+    expect(FS01_REPLAY_FORMAT_MINOR).toBe(0);
+    expect(FS01_REPLAY_CONTRACT_ID).toBe('fs01.contracts.v0.14');
+
+    const rustEpisodeModSrc = readFileSync(
+      new URL('../../../crates/fs01-physics/src/episode/mod.rs', import.meta.url),
+      'utf8',
+    );
+    const rustReplaySrc = readFileSync(
+      new URL('../../../crates/fs01-physics/src/replay.rs', import.meta.url),
+      'utf8',
+    );
+    expect(Number(rustEpisodeModSrc.match(/pub const EPISODE_BUNDLE_VERSION:\s*u32\s*=\s*(\d+);/)?.[1]))
+      .toBe(EPISODE_BUNDLE_VERSION);
+    expect(Number(rustReplaySrc.match(/pub const FS01_REPLAY_FORMAT_MAJOR:\s*u32\s*=\s*(\d+);/)?.[1]))
+      .toBe(FS01_REPLAY_FORMAT_MAJOR);
+    expect(Number(rustReplaySrc.match(/pub const FS01_REPLAY_FORMAT_MINOR:\s*u32\s*=\s*(\d+);/)?.[1]))
+      .toBe(FS01_REPLAY_FORMAT_MINOR);
+    expect(rustReplaySrc.match(/pub const FS01_REPLAY_CONTRACT_ID:\s*&str\s*=\s*"([^"]+)";/)?.[1])
+      .toBe(FS01_REPLAY_CONTRACT_ID);
 
     expect([...CORE_FRAME_DISCRETE_OFFSETS]).toEqual([0, 2, 3, 4, 134, 135, 136, 137]);
     expect([...CORE_FRAME_QUAT_OFFSETS]).toEqual([8, 34, 38, 42, 46]);
@@ -574,6 +598,10 @@ describe('contracts.v5-nextgen drift guards (174 + 87 binary layout and v5.10 / 
     const tsFinalVer = Number(nativeSweepSrc.match(/export const SWEEP_FINAL_FRAME_VERSION\s*=\s*(\d+);/)?.[1]);
     expect(rustFinalVer).toBe(3);
     expect(tsFinalVer).toBe(3);
+    expect(sec18).toContain('`EPISODE_BUNDLE_VERSION = 3`');
+    expect(sec18).toContain('`FS01_REPLAY_FORMAT_MAJOR = 3`');
+    expect(sec18).toContain('`FS01_REPLAY_FORMAT_MINOR = 0`');
+    expect(sec18).toContain("`FS01_REPLAY_CONTRACT_ID = 'fs01.contracts.v0.14'`");
     expect(sec18).toContain('`SWEEP_FRAME_CELL_BATCH = 0x01`');
     expect(sec18).toContain('`SWEEP_FRAME_FINAL_RESULT = 0x02`');
     expect(sec18).toContain('`SWEEP_FINAL_FRAME_VERSION = 3`');

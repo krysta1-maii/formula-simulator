@@ -123,7 +123,7 @@ function makeTrackPayload(
   };
 }
 
-describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL6 replay container', () => {
+describe('FS02 v3 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL6 replay container', () => {
   it('compiles single-source 3D hardpoints, link lengths, and inboard cartridges accurately', () => {
     const baseline = makePhysicsInput();
     const baseSnap = compileTrackGeometrySnapshot(baseline);
@@ -207,7 +207,7 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     );
   });
 
-  it('round-trips a single-track dynamic FS02 v2 episode with exact header, zero-copy views, and termination metadata', () => {
+  it('round-trips a single-track dynamic FS02 v3 episode with exact header, zero-copy views, and termination metadata', () => {
     const track = makeTrackPayload('live', 'Active Setup', 15, 0, {
       terminationKind: 'settled',
       settlingTimeS: 0.04,
@@ -246,7 +246,7 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     }
 
     const decoded = decodeEpisodeBundle(encoded);
-    expect(decoded.version).toBe(2);
+    expect(decoded.version).toBe(3);
     expect(decoded.episodeEpoch).toBe(42);
     expect(decoded.mode).toBe('dynamic');
     expect(decoded.sourceKind).toBe('live-experiment');
@@ -320,7 +320,7 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     expect(decodedSteady.tracks[0]!.settlingTimeS).toBeNull();
   });
 
-  it('rejects stale FS02 v1 bundles, non-zero padding, unaligned slices, and detached buffers', () => {
+  it('rejects stale FS02 v1/v2 (including 84-stride v2) bundles with E_PROTOCOL_VERSION, plus non-zero padding, unaligned slices, and detached buffers', () => {
     const encoded = encodeEpisodeBundle({
       episodeEpoch: 1,
       mode: 'dynamic',
@@ -332,6 +332,19 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     const v1Copy = encoded.slice(0);
     new DataView(v1Copy).setUint32(4, 1, true);
     expect(() => decodeEpisodeBundle(v1Copy)).toThrowError(
+      expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
+    );
+
+    const v2Copy = encoded.slice(0);
+    new DataView(v2Copy).setUint32(4, 2, true);
+    expect(() => decodeEpisodeBundle(v2Copy)).toThrowError(
+      expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
+    );
+
+    const v2Stride84Copy = encoded.slice(0);
+    new DataView(v2Stride84Copy).setUint32(4, 2, true);
+    new DataView(v2Stride84Copy).setUint32(16, 84, true);
+    expect(() => decodeEpisodeBundle(v2Stride84Copy)).toThrowError(
       expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
     );
 
@@ -374,7 +387,7 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
 
     const decoded = decodeReplayContainer(replayBytes);
     expect(decoded.header).toEqual(header);
-    expect(decoded.bundle.version).toBe(2);
+    expect(decoded.bundle.version).toBe(3);
     expect(decoded.bundle.sourceKind).toBe('imported-file');
     expect(decoded.bundle.tracks).toHaveLength(1);
     expect(decoded.bundle.tracks[0]!.framesF64.buffer).toBe(replayBytes);
@@ -406,6 +419,35 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
       u8.set(new Uint8Array(bundleBuffer), payloadOffset);
       return buf;
     };
+
+    const legacyV2Header = {
+      ...header,
+      formatMajor: 2,
+      formatMinor: 0,
+      contract: 'fs01.contracts.v0.11',
+    } as unknown as Record<string, unknown>;
+    const legacyV2Replay = buildTamperedReplay(legacyV2Header);
+    expect(() => decodeReplayContainer(legacyV2Replay)).toThrowError(
+      expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
+    );
+    expect(() => readReplayHeaderMeta(new Uint8Array(legacyV2Replay))).toThrowError(
+      expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
+    );
+
+    const v2InnerBundle = bundleBuffer.slice(0);
+    new DataView(v2InnerBundle).setUint32(4, 2, true);
+    new DataView(v2InnerBundle).setUint32(16, 84, true);
+    const hdrBytesForV2Inner = new TextEncoder().encode(JSON.stringify(header));
+    const v2InnerPayloadOff = Math.ceil((16 + hdrBytesForV2Inner.byteLength) / 8) * 8;
+    const v3OuterV2Inner = new ArrayBuffer(v2InnerPayloadOff + v2InnerBundle.byteLength);
+    new Uint8Array(v3OuterV2Inner).set(FS01_REPLAY_MAGIC_BYTES, 0);
+    new DataView(v3OuterV2Inner, 0, 16).setUint32(8, hdrBytesForV2Inner.byteLength, true);
+    new DataView(v3OuterV2Inner, 0, 16).setUint32(12, v2InnerPayloadOff, true);
+    new Uint8Array(v3OuterV2Inner).set(hdrBytesForV2Inner, 16);
+    new Uint8Array(v3OuterV2Inner).set(new Uint8Array(v2InnerBundle), v2InnerPayloadOff);
+    expect(() => decodeReplayContainer(v3OuterV2Inner)).toThrowError(
+      expect.objectContaining({ code: 'E_PROTOCOL_VERSION' }),
+    );
 
     const missingSummary = { ...header } as Record<string, unknown>;
     delete missingSummary.summary;
@@ -786,6 +828,187 @@ describe('FS02 v2 EpisodeBundle binary codec, TrackGeometrySnapshot, and FS01RPL
     expect(decodedDiverged.bundle.tracks[0]!.terminationKind).toBe('diverged');
     expect(decodedDiverged.bundle.tracks[0]!.sampleCount).toBe(40);
     expect(decodedDiverged.bundle.tracks[0]!.failureReason).toBe('non-finite simulation state');
+  });
+
+  it('enforces PROTO-04 unconditional duration validation for failed/diverged and zero-sample tracks', () => {
+    const failedDriftedTrack = makeTrackPayload('failed-drifted', 'Failed Drifted', 10, 0, {
+      terminationKind: 'diverged',
+      settlingTimeS: null,
+      activeExcitationDurationS: 0.05,
+      totalDurationS: 0.5,
+      divergedAtSample: 9,
+      failureReason: 'non-finite simulation state',
+    });
+    const failedDriftedBuf = encodeEpisodeBundle({
+      episodeEpoch: 1,
+      mode: 'dynamic',
+      sourceKind: 'live-experiment',
+      stepHz: 500,
+      tracks: [failedDriftedTrack],
+    });
+    expect(() => decodeEpisodeBundle(failedDriftedBuf)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+
+    const zeroSampleOkTrack = makeTrackPayload('zero-ok', 'Zero Sample OK', 0, 0, {
+      terminationKind: 'diverged',
+      settlingTimeS: null,
+      activeExcitationDurationS: 0,
+      totalDurationS: 0,
+      divergedAtSample: 0,
+      failureReason: 'infeasible initial trim',
+      summary: null,
+    });
+    const zeroSampleOkBuf = encodeEpisodeBundle({
+      episodeEpoch: 2,
+      mode: 'dynamic',
+      sourceKind: 'live-experiment',
+      stepHz: 500,
+      tracks: [zeroSampleOkTrack],
+    });
+    const decodedZeroOk = decodeEpisodeBundle(zeroSampleOkBuf);
+    expect(decodedZeroOk.tracks[0]!.sampleCount).toBe(0);
+    expect(decodedZeroOk.tracks[0]!.totalDurationS).toBe(0);
+
+    const zeroSampleBadDurationTrack = makeTrackPayload('zero-bad', 'Zero Sample Bad', 0, 0, {
+      terminationKind: 'diverged',
+      settlingTimeS: null,
+      activeExcitationDurationS: 0,
+      totalDurationS: 0.05,
+      divergedAtSample: 0,
+      failureReason: 'infeasible initial trim',
+      summary: null,
+    });
+    const zeroSampleBadBuf = encodeEpisodeBundle({
+      episodeEpoch: 3,
+      mode: 'dynamic',
+      sourceKind: 'live-experiment',
+      stepHz: 500,
+      tracks: [zeroSampleBadDurationTrack],
+    });
+    expect(() => decodeEpisodeBundle(zeroSampleBadBuf)).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+  });
+
+  it('enforces PROTO-05 pre-encode consistency assertions in packSolvedTrackToReplayContainer', () => {
+    const input = makePhysicsInput();
+    const track = makeTrackPayload('main', 'Main Track', 15, 0, {
+      geometrySnapshot: compileTrackGeometrySnapshot(input, { includeInputSnapshot: true }),
+      inputHash: HASH_A,
+      initialTrim: makeTrimResult(),
+    });
+    const bundle = decodeEpisodeBundle(
+      encodeEpisodeBundle({
+        episodeEpoch: 9,
+        mode: 'dynamic',
+        sourceKind: 'live-experiment',
+        stepHz: 500,
+        appVersion: '0.14.0',
+        protocolVersion: 6,
+        seed: 7,
+        tracks: [track],
+      }),
+    );
+    const header = {
+      ...makeReplayHeader(15),
+      appVersion: '0.14.0',
+      stepHz: 500 as const,
+      seed: 7,
+      input,
+      inputHash: HASH_A,
+      terminationKind: track.terminationKind,
+      activeExcitationDurationS: track.activeExcitationDurationS,
+      totalDurationS: track.totalDurationS,
+      settlingTimeS: track.settlingTimeS,
+      initialTrim: track.initialTrim ?? null,
+      staticFeatures: track.staticFeatures,
+      summary: track.summary,
+    };
+    const baseSnapshot: SolvedEpisodeSnapshot = {
+      episodeEpoch: 9,
+      solvedInput: input,
+      inputHash: HASH_A,
+      stepHz: 500,
+      seed: 7,
+      bundle,
+      trackHeaders: { main: header },
+    };
+
+    expect(packSolvedTrackToReplayContainer(baseSnapshot, 'main')).toBeInstanceOf(Uint8Array);
+
+    const invalidSnapshots: SolvedEpisodeSnapshot[] = [
+      { ...baseSnapshot, stepHz: 1000 },
+      { ...baseSnapshot, seed: 99 },
+      { ...baseSnapshot, trackHeaders: { main: { ...header, stepHz: 1000 } } },
+      { ...baseSnapshot, trackHeaders: { main: { ...header, sampleHz: 50 as 100 } } },
+      { ...baseSnapshot, trackHeaders: { main: { ...header, seed: 8 } } },
+      { ...baseSnapshot, trackHeaders: { main: { ...header, inputHash: HASH_B } } },
+      { ...baseSnapshot, trackHeaders: { main: { ...header, sampleCount: 14, totalDurationS: 0.13 } } },
+      { ...baseSnapshot, trackHeaders: { main: { ...header, terminationKind: 'unsettled_tail_cap' } } },
+      { ...baseSnapshot, trackHeaders: { main: { ...header, activeExcitationDurationS: 0.2 } } },
+      { ...baseSnapshot, trackHeaders: { main: { ...header, totalDurationS: 0.25 } } },
+      { ...baseSnapshot, bundle: { ...bundle, tracks: [{ ...bundle.tracks[0]!, totalDurationS: 0.25 }] } },
+      { ...baseSnapshot, trackHeaders: { main: { ...header, settlingTimeS: 0.09 } } },
+    ];
+    for (const bad of invalidSnapshots) {
+      expect(() => packSolvedTrackToReplayContainer(bad, 'main')).toThrowError(
+        expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+      );
+    }
+
+    const { inputHash: _omittedTrackHash, ...trackWithoutHash } = bundle.tracks[0]!;
+    const bundleNoTrackHash = {
+      ...bundle,
+      tracks: [trackWithoutHash],
+    };
+    const snapshotHashMismatch: SolvedEpisodeSnapshot = {
+      ...baseSnapshot,
+      bundle: bundleNoTrackHash,
+      inputHash: HASH_B,
+    };
+    expect(() => packSolvedTrackToReplayContainer(snapshotHashMismatch, 'main')).toThrowError(
+      expect.objectContaining({ code: 'E_REPLAY_INCOMPATIBLE' }),
+    );
+  });
+
+  it('enforces PROTO-07 inputSnapshot.driver validation inside assertTrackGeometrySnapshotFields', () => {
+    const input = makePhysicsInput();
+    const validSnap = compileTrackGeometrySnapshot(input, { includeInputSnapshot: true });
+    expect(() => assertTrackGeometrySnapshotFields(validSnap, 'geom')).not.toThrow();
+
+    const { driver: _omitted, ...inputNoDriver } = input;
+    const snapNoDriver = { ...validSnap, inputSnapshot: inputNoDriver };
+    expect(() => assertTrackGeometrySnapshotFields(snapNoDriver, 'geom')).not.toThrow();
+
+    const validParams = input.driver!.params;
+    const badDrivers: unknown[] = [
+      null,
+      'f1_benchmark',
+      {},
+      { mode: 'f1_benchmark' },
+      { params: validParams },
+      { mode: 'autopilot', params: validParams },
+      { mode: 'custom', params: null },
+      { mode: 'custom', params: { ...validParams, previewTimeS: 0.01 } },
+      { mode: 'custom', params: { ...validParams, previewTimeS: 2.0 } },
+      { mode: 'custom', params: { ...validParams, yawDampingRatio: Number.NaN } },
+      { mode: 'custom', params: { ...validParams, actuatorLagS: 0.001 } },
+      { mode: 'custom', params: { ...validParams, maxSteerRateDegS: 2000 } },
+      { mode: 'custom', params: { ...validParams, speedTimeConstantS: 5.0 } },
+      { mode: 'custom', params: { ...validParams, extra: 1 } },
+      { mode: 'custom', params: validParams, extra: true },
+      Object.assign(Object.create(null), { mode: 'custom', params: validParams, ['__proto__']: {} }),
+    ];
+    for (const badDriver of badDrivers) {
+      const tampered = {
+        ...validSnap,
+        inputSnapshot: { ...input, driver: badDriver },
+      };
+      expect(() => assertTrackGeometrySnapshotFields(tampered, 'geom')).toThrowError(
+        expect.objectContaining({ code: 'E_BAD_MESSAGE' }),
+      );
+    }
   });
 });
 

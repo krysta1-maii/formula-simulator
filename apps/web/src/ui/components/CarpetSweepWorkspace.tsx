@@ -4,7 +4,12 @@ import {
   type NumericSetupPath,
   type SweepCellOutcome,
 } from '@fs01/protocol';
-import type { CarpetCellStatus, CarpetColormapId, CarpetMetricId } from '../../domain/ports/viewport';
+import type {
+  CarpetCellStatus,
+  CarpetColormapId,
+  CarpetMetricId,
+  CarpetViewportSnapshot,
+} from '../../domain/ports/viewport';
 import {
   SWEEP_MANEUVER_BY_ID,
   type SweepGridPreset,
@@ -66,6 +71,90 @@ function fmtNum(val: number | null | undefined, digits = 2): string {
 function fmtPct(rate: number | null | undefined): string {
   if (rate === null || rate === undefined || !Number.isFinite(rate)) return '0.0%';
   return `${(Math.max(0, Math.min(1, rate)) * 100).toFixed(1)}%`;
+}
+
+export function resolveCarpetColorbarBounds(
+  viewport: {
+    readonly validCount?: number | undefined;
+    readonly minVal?: number | null | undefined;
+    readonly maxVal?: number | null | undefined;
+  } | null | undefined,
+  summary: {
+    readonly metricValidCount?: number | undefined;
+    readonly metricMin?: number | null | undefined;
+    readonly metricMax?: number | null | undefined;
+  } | null | undefined,
+  precision = 2,
+): { readonly minText: string; readonly maxText: string } {
+  if (viewport?.validCount === 0 || summary?.metricValidCount === 0) {
+    return { minText: '—', maxText: '—' };
+  }
+  const rawMin = viewport && typeof viewport.minVal === 'number' && Number.isFinite(viewport.minVal)
+    ? viewport.minVal
+    : summary?.metricMin;
+  const rawMax = viewport && typeof viewport.maxVal === 'number' && Number.isFinite(viewport.maxVal)
+    ? viewport.maxVal
+    : summary?.metricMax;
+  return {
+    minText: fmtNum(rawMin, precision),
+    maxText: fmtNum(rawMax, precision),
+  };
+}
+
+export function resolveCarpetOutcomeSummaryFromViewport(
+  vp: CarpetViewportSnapshot | null | undefined,
+): SweepOutcomeSummary | null {
+  if (!vp || vp.convergedCount === undefined || (vp.totalCount ?? 0) <= 0) {
+    return null;
+  }
+  const totalCount = vp.totalCount ?? vp.nx * vp.ny;
+  const completedCount = vp.completedCount ?? totalCount;
+  const convergedCount = vp.convergedCount;
+  const unsettledCount = vp.unsettledCount ?? 0;
+  const departedCount = vp.departedCount ?? 0;
+  const trimUnreachableCount = vp.trimUnreachableCount ?? 0;
+  const plantInfeasibleCount = vp.plantInfeasibleCount ?? 0;
+  const numericsDivergedCount = vp.numericsDivergedCount ?? 0;
+  const executedCount = convergedCount
+    + unsettledCount
+    + departedCount
+    + trimUnreachableCount
+    + plantInfeasibleCount
+    + numericsDivergedCount;
+  const denom = executedCount > 0 ? executedCount : 0;
+  const hasValidMetric = vp.validCount > 0;
+  return {
+    totalCount,
+    completedCount,
+    convergedCount,
+    settledCount: convergedCount,
+    stoppedAndSettledCount: 0,
+    unsettledCount,
+    unsettledTailCapCount: unsettledCount,
+    globalTimeCapCount: 0,
+    departedCount,
+    trimUnreachableCount,
+    plantInfeasibleCount,
+    numericsDivergedCount,
+    departedRate: vp.departedRate ?? (denom > 0 ? departedCount / denom : 0),
+    unsettledRate: vp.unsettledRate ?? (denom > 0 ? unsettledCount / denom : 0),
+    convergedRate: denom > 0 ? convergedCount / denom : 0,
+    countsByOutcome: {
+      settled: convergedCount,
+      stopped_and_settled: 0,
+      unsettled_tail_cap: unsettledCount,
+      global_time_cap: 0,
+      departed_cutoff: departedCount,
+      trim_unreachable: trimUnreachableCount,
+      plant_infeasible: plantInfeasibleCount,
+      numerics_diverged: numericsDivergedCount,
+    },
+    metricMean: hasValidMetric && Number.isFinite(vp.metricMean) ? (vp.metricMean as number) : null,
+    metricMin: hasValidMetric && Number.isFinite(vp.minVal) ? vp.minVal : null,
+    metricMax: hasValidMetric && Number.isFinite(vp.maxVal) ? vp.maxVal : null,
+    metricValidCount: vp.validCount,
+    bestCell: vp.bestCell ?? null,
+  };
 }
 
 export interface SweepCellOutcomeDescription {
@@ -322,52 +411,16 @@ export function CarpetSweepWorkspace() {
       const summary = sw.outcomeSummary();
       if (summary) return summary;
     }
-    const vp = sw.viewport();
-    if (vp && vp.convergedCount !== undefined && (vp.totalCount ?? 0) > 0) {
-      const totalCount = vp.totalCount ?? vp.nx * vp.ny;
-      const completedCount = vp.completedCount ?? totalCount;
-      const convergedCount = vp.convergedCount ?? 0;
-      const unsettledCount = vp.unsettledCount ?? 0;
-      const departedCount = vp.departedCount ?? 0;
-      const trimUnreachableCount = vp.trimUnreachableCount ?? 0;
-      const plantInfeasibleCount = vp.plantInfeasibleCount ?? 0;
-      const numericsDivergedCount = vp.numericsDivergedCount ?? 0;
-      const denom = completedCount > 0 ? completedCount : totalCount;
-      return {
-        totalCount,
-        completedCount,
-        convergedCount,
-        settledCount: convergedCount,
-        stoppedAndSettledCount: 0,
-        unsettledCount,
-        unsettledTailCapCount: unsettledCount,
-        globalTimeCapCount: 0,
-        departedCount,
-        trimUnreachableCount,
-        plantInfeasibleCount,
-        numericsDivergedCount,
-        departedRate: vp.departedRate ?? (denom > 0 ? departedCount / denom : 0),
-        unsettledRate: vp.unsettledRate ?? (denom > 0 ? unsettledCount / denom : 0),
-        convergedRate: denom > 0 ? convergedCount / denom : 0,
-        countsByOutcome: {
-          settled: convergedCount,
-          stopped_and_settled: 0,
-          unsettled_tail_cap: unsettledCount,
-          global_time_cap: 0,
-          departed_cutoff: departedCount,
-          trim_unreachable: trimUnreachableCount,
-          plant_infeasible: plantInfeasibleCount,
-          numerics_diverged: numericsDivergedCount,
-        },
-        metricMean: Number.isFinite(vp.metricMean) ? (vp.metricMean as number) : null,
-        metricMin: Number.isFinite(vp.minVal) ? vp.minVal : null,
-        metricMax: Number.isFinite(vp.maxVal) ? vp.maxVal : null,
-        metricValidCount: vp.validCount,
-        bestCell: vp.bestCell ?? null,
-      };
-    }
-    return null;
+    return resolveCarpetOutcomeSummaryFromViewport(sw.viewport());
   });
+
+  const colorbarBounds = createMemo(() =>
+    resolveCarpetColorbarBounds(
+      sw.viewport(),
+      resolvedOutcomeSummary(),
+      activeMetricMeta().precision,
+    ),
+  );
 
   const progressPct = () => {
     const tot = sw.totalCells();
@@ -949,21 +1002,15 @@ export function CarpetSweepWorkspace() {
             </Show>
           </div>
           <div style={{ display: 'flex', 'align-items': 'center', gap: '8px' }}>
-            <span>
-              {fmtNum(
-                sw.viewport()?.minVal ?? resolvedOutcomeSummary()?.metricMin,
-                activeMetricMeta().precision,
-              )}
+            <span data-colorbar-bound="min">
+              {colorbarBounds().minText}
             </span>
             <div
               class="hm-colorbar"
               style={{ background: buildColormapCssGradient(sw.colormap(), 'to right') }}
             />
-            <span>
-              {fmtNum(
-                sw.viewport()?.maxVal ?? resolvedOutcomeSummary()?.metricMax,
-                activeMetricMeta().precision,
-              )}
+            <span data-colorbar-bound="max">
+              {colorbarBounds().maxText}
             </span>
           </div>
         </div>

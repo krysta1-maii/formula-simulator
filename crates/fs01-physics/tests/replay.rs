@@ -91,8 +91,8 @@ fn physics_input_hash_rejects_invalid_step_hz_seed_and_nonfinite() {
 
 #[test]
 fn fs01rpl6_container_enforces_magic_alignment_and_zero_padding() {
-    let header = br#"{"formatMajor":2,"formatMinor":0}"#;
-    let payload = b"FS02\x02\x00\x00\x00payload";
+    let header = br#"{"formatMajor":3,"formatMinor":0}"#;
+    let payload = b"FS02\x03\x00\x00\x00payload";
     let container = wrap_fs01_replay_v6(header, payload).expect("wrap");
     assert_eq!(&container[0..8], &FS01_REPLAY_MAGIC);
     let payload_off = u32::from_le_bytes(container[12..16].try_into().unwrap()) as usize;
@@ -132,7 +132,12 @@ fn fs01rpl6_container_enforces_magic_alignment_and_zero_padding() {
 #[cfg(feature = "wire")]
 #[test]
 fn export_and_decode_replay_v6_roundtrip_and_reject_tampering() {
-    use fs01_physics::episode::{decode_replay_v6_to_episode_bundle, export_episode_replay_v6};
+    use fs01_physics::{
+        episode::{
+            decode_replay_v6_to_episode_bundle, export_episode_replay_v6, EPISODE_BUNDLE_VERSION,
+        },
+        replay::FS01_REPLAY_FORMAT_MAJOR,
+    };
 
     let bump = PiecewiseCurveV1 {
         keyframes: vec![
@@ -185,7 +190,7 @@ fn export_and_decode_replay_v6_roundtrip_and_reject_tampering() {
     assert_eq!(&decoded_bundle[0..4], b"FS02");
     assert_eq!(
         u32::from_le_bytes(decoded_bundle[4..8].try_into().unwrap()),
-        2
+        EPISODE_BUNDLE_VERSION
     );
     let flags = u32::from_le_bytes(decoded_bundle[28..32].try_into().unwrap());
     assert_ne!(flags & 2, 0);
@@ -194,9 +199,16 @@ fn export_and_decode_replay_v6_roundtrip_and_reject_tampering() {
     let bad_replay = wrap_fs01_replay_v6(bad_hash_header.as_bytes(), raw_bundle).unwrap();
     assert!(decode_replay_v6_to_episode_bundle(&bad_replay, 100).is_err());
 
-    let bad_major_header = header_json.replace("\"formatMajor\":2", "\"formatMajor\":1");
-    let bad_major = wrap_fs01_replay_v6(bad_major_header.as_bytes(), raw_bundle).unwrap();
-    assert!(decode_replay_v6_to_episode_bundle(&bad_major, 101).is_err());
+    let major_needle = format!("\"formatMajor\":{FS01_REPLAY_FORMAT_MAJOR}");
+    assert!(header_json.contains(&major_needle));
+    for rejected_major in [2_u32, 1_u32] {
+        let bad_major_header =
+            header_json.replace(&major_needle, &format!("\"formatMajor\":{rejected_major}"));
+        let bad_major = wrap_fs01_replay_v6(bad_major_header.as_bytes(), raw_bundle).unwrap();
+        let err = decode_replay_v6_to_episode_bundle(&bad_major, 101)
+            .expect_err("legacy major must reject");
+        assert_eq!(err.code, "E_PROTOCOL_VERSION");
+    }
 
     let mut bad_flags_bundle = raw_bundle.to_vec();
     let orig_flags = u32::from_le_bytes(bad_flags_bundle[28..32].try_into().unwrap());

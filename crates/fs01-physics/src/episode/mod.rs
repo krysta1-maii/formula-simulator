@@ -48,7 +48,7 @@ use crate::{
 use crate::{json_lite::JsonWriter, wire};
 
 pub const EPISODE_BUNDLE_MAGIC: [u8; 4] = *b"FS02";
-pub const EPISODE_BUNDLE_VERSION: u32 = 2;
+pub const EPISODE_BUNDLE_VERSION: u32 = 3;
 pub const EPISODE_BUNDLE_HEADER_BYTES: usize = 48;
 pub const EPISODE_BUNDLE_ALIGNMENT_BYTES: usize = 8;
 pub const EPISODE_BUNDLE_MAX_TRACKS: usize = 4;
@@ -569,6 +569,15 @@ impl EpisodeError {
     pub fn infeasible(message: impl Into<String>) -> Self {
         Self {
             code: "E_INFEASIBLE",
+            message: message.into(),
+        }
+    }
+
+    #[cold]
+    #[inline(never)]
+    pub fn protocol_version(message: impl Into<String>) -> Self {
+        Self {
+            code: "E_PROTOCOL_VERSION",
             message: message.into(),
         }
     }

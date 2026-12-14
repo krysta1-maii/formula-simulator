@@ -220,7 +220,12 @@ async function main(chromePath) {
         expectedByteLength: expected.fs02ByteLength,
       };
     });
-  assert(coreCases.length > 0, 'canonical manifest must include at least one core episode case');
+  assert(coreCases.length >= 14, `canonical manifest must include at least 14 core episode cases, found ${coreCases.length}`);
+  assert(
+    coreCases.some((entry) => entry.id === 'c13_f1_benchmark_corner_kerb_rescue')
+      && coreCases.some((entry) => entry.id === 'c14_custom_driver_dual_setup_corner'),
+    'canonical coreCases must include c13_f1_benchmark_corner_kerb_rescue and c14_custom_driver_dual_setup_corner',
+  );
   report.canonical = await evaluateAsyncJson(
     `window.__wasmBrowserTest.canonical(${JSON.stringify(coreCases)})`,
   );

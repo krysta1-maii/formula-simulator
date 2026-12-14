@@ -1,13 +1,14 @@
 use fs01_physics::{
     config::{
-        ActuationMode, BoundaryConditionV1, PhysicsInputV1, SetupV1, TireCompound, VehicleSpecV1,
-        DEFAULT_SURFACE_GRIP,
+        ActuationMode, BoundaryConditionV1, DriverModeV1, DriverSpecV1, PhysicsInputV1, SetupV1,
+        TireCompound, VehicleSpecV1, DEFAULT_SURFACE_GRIP,
     },
     curve::{
         AeroDisturbanceChannelV1, CurveKeyframeV1, CurveSegmentKind, CurveSegmentV1,
         DecoupledGripChannelV1, DriverInputChannelV1, ExcitationDomain, ExcitationFunctionsV1,
         PiecewiseCurveV1, RoadHeightChannelV1, WheelDispatchMode,
     },
+    driver::DriverRegulatorParams,
     episode::{
         decode_replay_v6_to_episode_bundle, encode_episode_bundle_binary,
         export_episode_replay_v6, parse_episode_solve_request_lite, solve_episode_bundle,
@@ -75,6 +76,8 @@ pub struct CanonicalEpisodeRequestJson {
     pub tracks: Vec<CanonicalEpisodeTrackSpecJson>,
     pub boundary: BoundaryConditionV1,
     pub excitation: Option<ExcitationFunctionsV1>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub driver: Option<DriverSpecV1>,
     pub step_hz: u32,
     pub seed: u64,
     pub chunk_samples: usize,
@@ -330,6 +333,26 @@ fn left_curb_excitation(span_s: f64, start_s: f64, end_s: f64, amp_mm: f64) -> E
     }
 }
 
+fn distance_left_kerb_excitation(
+    span_m: f64,
+    start_m: f64,
+    end_m: f64,
+    amp_mm: f64,
+) -> ExcitationFunctionsV1 {
+    let curve = bump_curve(start_m, end_m, amp_mm);
+    ExcitationFunctionsV1 {
+        domain: ExcitationDomain::DistanceX,
+        span: span_m,
+        road: Some(RoadHeightChannelV1 {
+            dispatch_mode: Some(WheelDispatchMode::Left),
+            corners: [Some(curve.clone()), None, Some(curve), None],
+        }),
+        grip: None,
+        aero: None,
+        driver: None,
+    }
+}
+
 pub fn default_canonical_cases_file() -> CanonicalCasesFile {
     let base_vehicle = VehicleSpecV1::f1_2026_default();
     let base_setup = SetupV1::f1_2026_default();
@@ -355,6 +378,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 speed_hold: false,
             },
             excitation: None,
+            driver: None,
             step_hz: 500,
             seed: 0,
             chunk_samples: 64,
@@ -382,6 +406,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 speed_hold: false,
             },
             excitation: None,
+            driver: None,
             step_hz: 500,
             seed: 0,
             chunk_samples: 64,
@@ -409,6 +434,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 speed_hold: true,
             },
             excitation: None,
+            driver: None,
             step_hz: 500,
             seed: 0,
             chunk_samples: 64,
@@ -442,6 +468,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 speed_hold: true,
             },
             excitation: Some(left_curb_excitation(0.35, 0.05, 0.30, 8.0)),
+            driver: None,
             step_hz: 500,
             seed: 11,
             chunk_samples: 64,
@@ -492,6 +519,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                     brake: Some(brake_curve),
                 }),
             }),
+            driver: None,
             step_hz: 500,
             seed: 12,
             chunk_samples: 64,
@@ -544,6 +572,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                     brake: None,
                 }),
             }),
+            driver: None,
             step_hz: 500,
             seed: 13,
             chunk_samples: 64,
@@ -590,6 +619,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 speed_hold: true,
             },
             excitation: Some(all_wheel_bump_excitation(0.35, 0.05, 0.30, 18.0)),
+            driver: None,
             step_hz: 500,
             seed: 14,
             chunk_samples: 64,
@@ -629,6 +659,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 speed_hold: true,
             },
             excitation: Some(all_wheel_bump_excitation(0.30, 0.05, 0.25, 12.0)),
+            driver: None,
             step_hz: 500,
             seed: 15,
             chunk_samples: 64,
@@ -667,6 +698,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 aero: None,
                 driver: None,
             }),
+            driver: None,
             step_hz: 500,
             seed: 16,
             chunk_samples: 64,
@@ -719,6 +751,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 aero: None,
                 driver: None,
             }),
+            driver: None,
             step_hz: 500,
             seed: 17,
             chunk_samples: 64,
@@ -770,6 +803,7 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 }),
                 driver: None,
             }),
+            driver: None,
             step_hz: 500,
             seed: 18,
             chunk_samples: 64,
@@ -809,16 +843,151 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
                 speed_hold: true,
             },
             excitation: Some(all_wheel_bump_excitation(0.35, 0.05, 0.30, 14.0)),
+            driver: None,
             step_hz: 500,
             seed: 19,
             chunk_samples: 64,
         },
     };
 
+    let f1_benchmark_driver = DriverSpecV1 {
+        mode: DriverModeV1::F1Benchmark,
+        params: DriverRegulatorParams::f1_benchmark(),
+    };
+    let c13_f1_benchmark_corner_kerb_rescue = CanonicalEpisodeCaseSpec {
+        id: "c13_f1_benchmark_corner_kerb_rescue".to_owned(),
+        description: "200 km/h 1.8G steady corner with 22 mm DistanceX left kerb strike rescued by F1Benchmark closed-loop driver"
+            .to_owned(),
+        core: true,
+        request: CanonicalEpisodeRequestJson {
+            episode_epoch: 13,
+            tracks: vec![CanonicalEpisodeTrackSpecJson {
+                id: "base".to_owned(),
+                label: "Base".to_owned(),
+                vehicle: base_vehicle,
+                setup: base_setup,
+            }],
+            boundary: BoundaryConditionV1 {
+                speed_kph: 200.0,
+                target_lat_g: 1.8,
+                slope_deg: 0.0,
+                bank_deg: 0.0,
+                surface_grip: DEFAULT_SURFACE_GRIP,
+                speed_hold: true,
+            },
+            excitation: Some(distance_left_kerb_excitation(25.0, 8.0, 11.0, 22.0)),
+            driver: Some(f1_benchmark_driver),
+            step_hz: 500,
+            seed: 20,
+            chunk_samples: 64,
+        },
+    };
+
+    let mut soft_corner_setup = base_setup;
+    soft_corner_setup.torsion_rate_f *= 0.85;
+    soft_corner_setup.torsion_rate_r *= 0.85;
+    soft_corner_setup.damper_rate_f *= 0.65;
+    soft_corner_setup.damper_rate_r *= 0.65;
+    let c14_kerb = bump_curve(0.08, 0.28, 14.0);
+    let c14_steer_pulse = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.0, y: 0.0 },
+            CurveKeyframeV1 { x: 0.14, y: 0.0 },
+            CurveKeyframeV1 { x: 0.28, y: 1.0 },
+            CurveKeyframeV1 { x: 0.42, y: 0.0 },
+            CurveKeyframeV1 { x: 0.65, y: 0.0 },
+        ],
+        segments: vec![
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+        ],
+        clamp_outside: Some(false),
+    };
+    let c14_brake_pulse = PiecewiseCurveV1 {
+        keyframes: vec![
+            CurveKeyframeV1 { x: 0.0, y: 0.0 },
+            CurveKeyframeV1 { x: 0.24, y: 0.0 },
+            CurveKeyframeV1 { x: 0.36, y: 0.18 },
+            CurveKeyframeV1 { x: 0.48, y: 0.0 },
+            CurveKeyframeV1 { x: 0.65, y: 0.0 },
+        ],
+        segments: vec![
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+            CurveSegmentV1::new(CurveSegmentKind::Smooth),
+        ],
+        clamp_outside: Some(false),
+    };
+    let custom_driver = DriverSpecV1 {
+        mode: DriverModeV1::Custom,
+        params: DriverRegulatorParams {
+            preview_time_s: 0.35,
+            yaw_damping_ratio: 1.05,
+            actuator_lag_s: 0.045,
+            max_steer_rate_deg_s: 650.0,
+            speed_time_constant_s: 0.75,
+        },
+    };
+    let c14_custom_driver_dual_setup_corner = CanonicalEpisodeCaseSpec {
+        id: "c14_custom_driver_dual_setup_corner".to_owned(),
+        description: "Dual-track stiff vs soft custom closed-loop driver comparison in 180 km/h 1.4G corner with TimeT left kerb, steer and brake pulses"
+            .to_owned(),
+        core: true,
+        request: CanonicalEpisodeRequestJson {
+            episode_epoch: 14,
+            tracks: vec![
+                CanonicalEpisodeTrackSpecJson {
+                    id: "stiff".to_owned(),
+                    label: "Stiff".to_owned(),
+                    vehicle: base_vehicle,
+                    setup: stiff_setup,
+                },
+                CanonicalEpisodeTrackSpecJson {
+                    id: "soft".to_owned(),
+                    label: "Soft".to_owned(),
+                    vehicle: base_vehicle,
+                    setup: soft_corner_setup,
+                },
+            ],
+            boundary: BoundaryConditionV1 {
+                speed_kph: 180.0,
+                target_lat_g: 1.4,
+                slope_deg: 0.0,
+                bank_deg: 0.0,
+                surface_grip: DEFAULT_SURFACE_GRIP,
+                speed_hold: true,
+            },
+            excitation: Some(ExcitationFunctionsV1 {
+                domain: ExcitationDomain::TimeT,
+                span: 0.65,
+                road: Some(RoadHeightChannelV1 {
+                    dispatch_mode: Some(WheelDispatchMode::Left),
+                    corners: [Some(c14_kerb.clone()), None, Some(c14_kerb), None],
+                }),
+                grip: None,
+                aero: None,
+                driver: Some(DriverInputChannelV1 {
+                    steer_deg: Some(c14_steer_pulse),
+                    throttle: None,
+                    brake: Some(c14_brake_pulse),
+                }),
+            }),
+            driver: Some(custom_driver),
+            step_hz: 500,
+            seed: 21,
+            chunk_samples: 64,
+        },
+    };
+
     let mut replay_input = PhysicsInputV1::f1_2026_default();
-    replay_input.boundary.speed_kph = 160.0;
+    replay_input.boundary.speed_kph = 200.0;
+    replay_input.boundary.target_lat_g = 1.8;
     replay_input.boundary.speed_hold = true;
-    replay_input.excitation = Some(all_wheel_bump_excitation(0.30, 0.05, 0.25, 14.0));
+    replay_input.driver = f1_benchmark_driver;
+    replay_input.excitation = Some(distance_left_kerb_excitation(25.0, 8.0, 11.0, 22.0));
     let replay_case = CanonicalReplayCaseSpec {
         id: "replay_v6_roundtrip".to_owned(),
         input: replay_input,
@@ -888,6 +1057,8 @@ pub fn default_canonical_cases_file() -> CanonicalCasesFile {
             c10_grip_patch,
             c11_aero_gust,
             c12_pull_push_template,
+            c13_f1_benchmark_corner_kerb_rescue,
+            c14_custom_driver_dual_setup_corner,
         ],
         replay_case,
         feasibility_case,
@@ -942,6 +1113,39 @@ fn extract_track_key_scalars(telemetry_f64: &[f64], sample_count: usize) -> Cano
     }
 }
 
+fn assert_closed_loop_driver_telemetry_nonzero(
+    label: &str,
+    telemetry_f64: &[f64],
+    sample_count: usize,
+) -> Result<(), String> {
+    if sample_count == 0 || telemetry_f64.len() < sample_count * TELEMETRY_SAMPLE_SCALAR_COUNT {
+        return Err(format!("{label}: telemetry slice shorter than sampleCount * 87"));
+    }
+    let mut max_abs_steer_corr = 0.0_f64;
+    let mut max_abs_pedal_corr = 0.0_f64;
+    let mut max_abs_lat_drift = 0.0_f64;
+    for sample_idx in 0..sample_count {
+        let base = sample_idx * TELEMETRY_SAMPLE_SCALAR_COUNT;
+        let steer_corr = telemetry_f64[base + 84];
+        let pedal_corr = telemetry_f64[base + 85];
+        let lat_drift = telemetry_f64[base + 86];
+        if !steer_corr.is_finite() || !pedal_corr.is_finite() || !lat_drift.is_finite() {
+            return Err(format!(
+                "{label}: non-finite closed-loop driver telemetry at sample {sample_idx}"
+            ));
+        }
+        max_abs_steer_corr = max_abs_steer_corr.max(steer_corr.abs());
+        max_abs_pedal_corr = max_abs_pedal_corr.max(pedal_corr.abs());
+        max_abs_lat_drift = max_abs_lat_drift.max(lat_drift.abs());
+    }
+    if max_abs_steer_corr <= 1e-6 || max_abs_pedal_corr <= 1e-6 || max_abs_lat_drift <= 1e-6 {
+        return Err(format!(
+            "{label}: closed-loop telemetry slots 84..=86 must be non-zero (steer={max_abs_steer_corr:.3e}, pedal={max_abs_pedal_corr:.3e}, drift={max_abs_lat_drift:.3e})"
+        ));
+    }
+    Ok(())
+}
+
 fn solve_episode_case(
     case: &CanonicalEpisodeCaseSpec,
 ) -> Result<(EpisodeBundle, Vec<u8>, bool), String> {
@@ -979,6 +1183,13 @@ fn solve_episode_case(
                 "{}/{}: unexpected termination kind {:?}",
                 case.id, tr.id, tr.termination_kind
             ));
+        }
+        if req.driver.mode != DriverModeV1::OpenLoopHold {
+            assert_closed_loop_driver_telemetry_nonzero(
+                &format!("{}/{}", case.id, tr.id),
+                &tr.telemetry_f64,
+                tr.sample_count,
+            )?;
         }
     }
     Ok((seq, seq_bytes, seq_eq_par))
@@ -1183,6 +1394,17 @@ fn evaluate_replay_case(
             }
         }
     }
+    if case.input.driver.mode == DriverModeV1::OpenLoopHold {
+        return Err(format!(
+            "{}: canonical replay_case must exercise a closed-loop driver mode",
+            case.id
+        ));
+    }
+    assert_closed_loop_driver_telemetry_nonzero(
+        &case.id,
+        &direct_track.telemetry_f64,
+        direct_track.sample_count,
+    )?;
     Ok(CanonicalReplaySummary {
         id: case.id.clone(),
         app_version: app_version.to_owned(),
@@ -1426,9 +1648,9 @@ where
             cases.schema_version
         ));
     }
-    if cases.episode_cases.len() < 8 {
+    if cases.episode_cases.len() < 14 {
         return Err(format!(
-            "cases.json must define at least 8 episodeCases, found {}",
+            "cases.json must define at least 14 episodeCases, found {}",
             cases.episode_cases.len()
         ));
     }
@@ -1730,7 +1952,7 @@ mod tests {
     fn default_canonical_cases_parse_strictly_through_json_lite_and_increasing_epochs() {
         let cases = default_canonical_cases_file();
         assert_eq!(cases.schema_version, CASES_SCHEMA_VERSION);
-        assert_eq!(cases.episode_cases.len(), 12);
+        assert_eq!(cases.episode_cases.len(), 14);
         assert!(cases
             .episode_cases
             .iter()
@@ -1749,6 +1971,26 @@ mod tests {
                     && t.vehicle.rear_suspension.cartridge.actuation_mode == ActuationMode::Pushrod
             })
         }));
+        assert!(cases.episode_cases.iter().any(|c| {
+            c.id == "c13_f1_benchmark_corner_kerb_rescue"
+                && c.request
+                    .driver
+                    .is_some_and(|d| d.mode == DriverModeV1::F1Benchmark)
+        }));
+        assert!(cases.episode_cases.iter().any(|c| {
+            c.id == "c14_custom_driver_dual_setup_corner"
+                && c.request
+                    .driver
+                    .is_some_and(|d| d.mode == DriverModeV1::Custom)
+                && c.request.tracks.len() == 2
+        }));
+        assert_eq!(cases.replay_case.input.driver.mode, DriverModeV1::F1Benchmark);
+        let (replay_feasible, replay_violations) =
+            fs01_physics::feasibility::evaluate_feasibility_only(&cases.replay_case.input);
+        assert!(
+            replay_feasible,
+            "canonical replay_case must be feasible, got {replay_violations:?}"
+        );
         let mut prev_epoch = 0_u64;
         for case in &cases.episode_cases {
             assert!(case.request.episode_epoch > prev_epoch);
@@ -1821,7 +2063,7 @@ mod tests {
         assert_eq!(manifest.schema_version, MANIFEST_SCHEMA_VERSION);
         assert!(manifest.l1_truth_passed && manifest.l2_consistency_passed);
         assert_eq!(cases.episode_cases.len(), manifest.episode_cases.len());
-        assert!(cases.episode_cases.len() >= 8);
+        assert!(cases.episode_cases.len() >= 14);
         validate_blessed_version_compatibility(
             &manifest.blessed_version,
             &manifest.replay_summary.app_version,
@@ -1868,5 +2110,7 @@ mod tests {
                 );
             }
         }
+        let _ = evaluate_replay_case(&cases.replay_case, env!("CARGO_PKG_VERSION"))
+            .unwrap_or_else(|err| panic!("canonical replay_case failed: {err}"));
     }
 }
