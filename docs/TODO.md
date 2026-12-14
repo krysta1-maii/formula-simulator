@@ -31,10 +31,10 @@
     - **空间比例与排版呼吸感**：统筹新手稿插画卡片尺寸、双通道滑块/分段曲线编辑器密度与右侧多栏示波栈（1～6 栏 + 底部状态空间图）的版面配比，优化不同窗口尺寸与分栏比例下的阅读舒适度。
     - **调校输入与波形反馈的跨区联动**：持续顺滑从子系统参数/激励曲线调整到右侧对应关键物理通道观察、极值/收敛标尺比对的操作动线，减少视线跳跃与面板折叠切换摩擦。
 
-- [ ] **5. 首帧呈现契约与启动等待策略（`Lock 11` 基线已落盘，架构设计与四阶段施工计划已完成对抗审阅修订，待进入施工）**
+- [ ] **5. 首帧呈现契约与启动等待策略（`v0.15.0` `PR-1`–`PR-4` 工程实现已收口，`[待人工签收：PR-3/PR-4 视觉层级与双端实机首帧因果揭幕体感复核]`）**
   - **核心设想**：遵循“呈现真值与等待反馈解耦”及“正向状态零时间推导”两条公理，以带同帧揭幕事务与休眠故障记忆的六态零定时器 `presentation-machine` + 跨后端两阶段呈现回执（无 `rAF` 依赖 GPU 完成栅栏 + 同帧同步热刷 `rAF -> MessageChannel + visibilitychange` 合成提交屏障）消灭空白过渡帧与虚假就绪，通过全栈 `PostProcessing` 双遍异步预编译 + SMAA 贴图预解码将首帧同步管线创建压降至 `0`，并在 Tauri 宿主落地含 `fs01-gpu-context-ready` 软光栅即时揭幕的四分支零定时器因果亮窗。
-  - **现状锚点**：前置 `Lock 11` 职责分账棘轮已在 [`stage3-architecture-locks.test.ts`](../apps/web/test/stage3-architecture-locks.test.ts) 与 [`docs/ci.md`](ci.md) 落地；Windows 真机实测见 [`首帧调查报告`](review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md)、[`证据目录`](review/evidence/first-frame-presentation-2026-12-15/README.md) 与 [`tools/first-frame-probe`](../tools/first-frame-probe/README.md)；修订后的架构设计与 `v0.15.0` 四阶段计划见 [`呈现生命周期架构设计`](plan/presentation-lifecycle-design.md) 与 [`v0.15.0 施工计划`](plan/v0.15.0-execution-plan.md)。
-  - **下一步**：补采 `Step 0` Windows 画质档位对照基线后，按 `PR-1`–`PR-4` 依次推进施工（`PR-1` 同步硬化 `Lock 11` 虚拟负例与 AST 盲区，`PR-2` 将遗留定时器债棘轮从 `13` 压降至 `4` 并同步校准 R4 首帧预算）；当前未修改运行时产品源码。
+  - **现状锚点**：`PR-1`（`cd63010`）已交付 `presentation-machine`、渲染器全链路预编译/同步热刷/无 `rAF` GPU 栅栏/去重 `onContextLifecycle` 与 `Lock 11` 自检硬化；`PR-2`（`86ce9f3`）已交付 [`paint-commit.ts`](../apps/web/src/ui/hooks/paint-commit.ts)、两阶段呈现回执与三项新桌面里程碑，将 `Lock 11` 遗留定时器债棘轮压降至 `4`；`PR-3` 已完成 `.rig-stage-fallback` 移出 `#rigStageUnderlay`、四层 `z-index`（`30 > 26 > 25 > 15`）硬化及退役工作区过渡胶囊；`PR-4` 已落地 Tauri [`lib.rs`](../apps/desktop/src-tauri/src/lib.rs) 四分支零定时器因果亮窗、顶层启动异常上报、像素级首帧探针与 `v0.15.0` 全仓版本对齐（详见 [`呈现生命周期架构设计`](plan/presentation-lifecycle-design.md) 与 [`v0.15.0 施工计划`](plan/v0.15.0-execution-plan.md)）。
+  - **待签收收口**：完成 Windows/Linux 双端实机首帧验证与全量 CI 后，由主理人复核冷启动揭幕与界面过渡体感并人工签收 `[待人工签收]`。
 
 ## 外部基础设施与长线跟踪项
 

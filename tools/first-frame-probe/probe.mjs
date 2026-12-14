@@ -1,5 +1,5 @@
 import { spawn, execFileSync } from 'node:child_process';
-import { copyFileSync, existsSync, mkdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import net from 'node:net';
@@ -13,37 +13,974 @@ const TMP_DIR = join(tmpdir(), 'fs01-first-frame-probe');
 const EXE_TMP = join(TMP_DIR, 'fs01-first-frame-probe.exe');
 const AGENT_SOURCE = readFileSync(join(HERE, 'agent.js'), 'utf8');
 const PKG = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
-let RUN_COUNT = Number(process.env.FFP_RUNS || '2');
-for (let i = 2; i < process.argv.length; i += 1) {
-  const arg = process.argv[i];
-  if (arg.startsWith('--runs=')) RUN_COUNT = Number(arg.slice('--runs='.length));
-  else if (arg === '--runs' && process.argv[i + 1]) { RUN_COUNT = Number(process.argv[i + 1]); i += 1; }
-}
-RUN_COUNT = Math.max(1, Math.min(4, Number.isFinite(RUN_COUNT) ? RUN_COUNT : 2));
+
+export const CAPTURE_TIMEOUT_MS = 18000;
+export const POST_3D_SETTLE_MS = 1500;
+export const SCREENCAST_COMMIT_SLACK_MS = 80;
+
+const TRACKED_MARK_KEYS = Object.freeze({
+  'fs01-shell-ready': 'shellReady',
+  'fs01-gpu-context-ready': 'gpuContextReady',
+  'fs01-first-frame-fence': 'firstFrameFence',
+  'fs01-app-ready': 'appReady',
+  'fs01-boot-failed': 'bootFailed',
+});
+
+const TRACKED_MARK_NAMES = Object.keys(TRACKED_MARK_KEYS);
+
 const SCREENCAST_OPTS = { format: 'jpeg', quality: 70, maxWidth: 1280, maxHeight: 800, everyNthFrame: 1 };
 const MAX_FRAMES = 400;
 const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 const el = (t0) => performance.now() - t0;
 const errText = (error) => (error && error.stack) ? String(error.stack) : String(error);
 
+const JPEG_ZIGZAG = new Uint8Array([
+  0, 1, 8, 16, 9, 2, 3, 10,
+  17, 24, 32, 25, 18, 11, 4, 5,
+  12, 19, 26, 33, 40, 48, 41, 34,
+  27, 20, 13, 6, 7, 14, 21, 28,
+  35, 42, 49, 56, 57, 50, 43, 36,
+  29, 22, 15, 23, 30, 37, 44, 51,
+  58, 59, 52, 45, 38, 31, 39, 46,
+  53, 60, 61, 54, 47, 55, 62, 63,
+]);
+
+const IDCT_COS = (() => {
+  const table = new Float64Array(64);
+  const invSqrt2 = 1 / Math.SQRT2;
+  for (let x = 0; x < 8; x += 1) {
+    for (let u = 0; u < 8; u += 1) {
+      const cu = u === 0 ? invSqrt2 : 1;
+      table[x * 8 + u] = 0.5 * cu * Math.cos(((2 * x + 1) * u * Math.PI) / 16);
+    }
+  }
+  return table;
+})();
+
+function clampByte(value) {
+  if (value <= 0) return 0;
+  if (value >= 255) return 255;
+  return value | 0;
+}
+
+function buildHuffmanTable(counts, values) {
+  const minCode = new Int32Array(17);
+  const maxCode = new Int32Array(17);
+  const valPtr = new Int32Array(17);
+  const fastVal = new Int16Array(256);
+  const fastLen = new Uint8Array(256);
+  let code = 0;
+  let idx = 0;
+  for (let len = 1; len <= 16; len += 1) {
+    minCode[len] = code;
+    valPtr[len] = idx;
+    const count = counts[len - 1];
+    for (let k = 0; k < count; k += 1) {
+      const sym = values[idx++];
+      if (len <= 8) {
+        const shift = 8 - len;
+        const base = code << shift;
+        const span = 1 << shift;
+        for (let j = 0; j < span; j += 1) {
+          fastVal[base + j] = sym;
+          fastLen[base + j] = len;
+        }
+      }
+      code += 1;
+    }
+    maxCode[len] = count > 0 ? code - 1 : -1;
+    code <<= 1;
+  }
+  return { minCode, maxCode, valPtr, values, fastVal, fastLen };
+}
+
+function idct8x8(coeffs, out, tmp) {
+  const c0 = IDCT_COS[0];
+  for (let v = 0; v < 8; v += 1) {
+    const rowOff = v * 8;
+    const f0 = coeffs[rowOff];
+    const f1 = coeffs[rowOff + 1];
+    const f2 = coeffs[rowOff + 2];
+    const f3 = coeffs[rowOff + 3];
+    const f4 = coeffs[rowOff + 4];
+    const f5 = coeffs[rowOff + 5];
+    const f6 = coeffs[rowOff + 6];
+    const f7 = coeffs[rowOff + 7];
+    if ((f1 | f2 | f3 | f4 | f5 | f6 | f7) === 0) {
+      const dc = f0 * c0;
+      tmp[rowOff] = dc;
+      tmp[rowOff + 1] = dc;
+      tmp[rowOff + 2] = dc;
+      tmp[rowOff + 3] = dc;
+      tmp[rowOff + 4] = dc;
+      tmp[rowOff + 5] = dc;
+      tmp[rowOff + 6] = dc;
+      tmp[rowOff + 7] = dc;
+    } else {
+      for (let x = 0; x < 8; x += 1) {
+        const mOff = x * 8;
+        tmp[rowOff + x] =
+          f0 * IDCT_COS[mOff]
+          + f1 * IDCT_COS[mOff + 1]
+          + f2 * IDCT_COS[mOff + 2]
+          + f3 * IDCT_COS[mOff + 3]
+          + f4 * IDCT_COS[mOff + 4]
+          + f5 * IDCT_COS[mOff + 5]
+          + f6 * IDCT_COS[mOff + 6]
+          + f7 * IDCT_COS[mOff + 7];
+      }
+    }
+  }
+  for (let x = 0; x < 8; x += 1) {
+    const t0 = tmp[x];
+    const t1 = tmp[8 + x];
+    const t2 = tmp[16 + x];
+    const t3 = tmp[24 + x];
+    const t4 = tmp[32 + x];
+    const t5 = tmp[40 + x];
+    const t6 = tmp[48 + x];
+    const t7 = tmp[56 + x];
+    for (let y = 0; y < 8; y += 1) {
+      const mOff = y * 8;
+      const sum =
+        t0 * IDCT_COS[mOff]
+        + t1 * IDCT_COS[mOff + 1]
+        + t2 * IDCT_COS[mOff + 2]
+        + t3 * IDCT_COS[mOff + 3]
+        + t4 * IDCT_COS[mOff + 4]
+        + t5 * IDCT_COS[mOff + 5]
+        + t6 * IDCT_COS[mOff + 6]
+        + t7 * IDCT_COS[mOff + 7];
+      out[y * 8 + x] = clampByte(Math.round(sum + 128));
+    }
+  }
+}
+
+export function readJpegDimensions(input) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    throw new Error('Invalid JPEG header: missing SOI');
+  }
+  let pos = 2;
+  while (pos + 1 < bytes.length) {
+    if (bytes[pos] !== 0xff) {
+      pos += 1;
+      continue;
+    }
+    while (pos < bytes.length && bytes[pos] === 0xff) pos += 1;
+    if (pos >= bytes.length) break;
+    const marker = bytes[pos++];
+    if (marker === 0xd9 || marker === 0xda) break;
+    if ((marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) continue;
+    if (pos + 1 >= bytes.length) break;
+    const len = (bytes[pos] << 8) | bytes[pos + 1];
+    if (len < 2 || pos + len > bytes.length) break;
+    if (marker === 0xc0 || marker === 0xc1 || marker === 0xc2) {
+      const height = (bytes[pos + 3] << 8) | bytes[pos + 4];
+      const width = (bytes[pos + 5] << 8) | bytes[pos + 6];
+      return { width, height, sof: marker };
+    }
+    pos += len;
+  }
+  throw new Error('JPEG missing SOF marker');
+}
+
+export function decodeJpegRgb(input, cropRect = null) {
+  const bytes = input instanceof Uint8Array ? input : new Uint8Array(input);
+  if (bytes.length < 4 || bytes[0] !== 0xff || bytes[1] !== 0xd8) {
+    throw new Error('Invalid JPEG header: missing SOI');
+  }
+  const quantTables = new Array(4).fill(null);
+  const dcTables = new Array(4).fill(null);
+  const acTables = new Array(4).fill(null);
+  let restartInterval = 0;
+  let width = 0;
+  let height = 0;
+  let components = null;
+  let scanComponents = null;
+  let scanStart = -1;
+
+  let pos = 2;
+  while (pos + 1 < bytes.length) {
+    if (bytes[pos] !== 0xff) {
+      pos += 1;
+      continue;
+    }
+    while (pos < bytes.length && bytes[pos] === 0xff) pos += 1;
+    if (pos >= bytes.length) break;
+    const marker = bytes[pos++];
+    if (marker === 0xd9) break;
+    if ((marker >= 0xd0 && marker <= 0xd7) || marker === 0x01) continue;
+    if (pos + 1 >= bytes.length) throw new Error('Truncated JPEG marker length');
+    const segLen = (bytes[pos] << 8) | bytes[pos + 1];
+    const segEnd = pos + segLen;
+    if (segLen < 2 || segEnd > bytes.length) throw new Error('Invalid JPEG segment length');
+    let p = pos + 2;
+
+    if (marker === 0xdb) {
+      while (p < segEnd) {
+        const info = bytes[p++];
+        const prec = info >> 4;
+        const id = info & 0x0f;
+        const table = new Int32Array(64);
+        if (prec === 0) {
+          for (let k = 0; k < 64; k += 1) table[k] = bytes[p++];
+        } else {
+          for (let k = 0; k < 64; k += 1) {
+            table[k] = (bytes[p] << 8) | bytes[p + 1];
+            p += 2;
+          }
+        }
+        quantTables[id] = table;
+      }
+    } else if (marker === 0xc4) {
+      while (p < segEnd) {
+        const info = bytes[p++];
+        const cls = info >> 4;
+        const id = info & 0x0f;
+        const counts = bytes.subarray(p, p + 16);
+        p += 16;
+        let total = 0;
+        for (let k = 0; k < 16; k += 1) total += counts[k];
+        const vals = bytes.subarray(p, p + total);
+        p += total;
+        const huff = buildHuffmanTable(counts, vals);
+        if (cls === 0) dcTables[id] = huff;
+        else acTables[id] = huff;
+      }
+    } else if (marker === 0xdd) {
+      restartInterval = (bytes[p] << 8) | bytes[p + 1];
+    } else if (marker === 0xc0 || marker === 0xc1) {
+      const precision = bytes[p++];
+      if (precision !== 8) throw new Error('Unsupported JPEG precision: ' + precision);
+      height = (bytes[p] << 8) | bytes[p + 1];
+      p += 2;
+      width = (bytes[p] << 8) | bytes[p + 1];
+      p += 2;
+      const nf = bytes[p++];
+      if (nf !== 1 && nf !== 3) throw new Error('Unsupported JPEG component count: ' + nf);
+      components = [];
+      for (let c = 0; c < nf; c += 1) {
+        const id = bytes[p++];
+        const hv = bytes[p++];
+        const qtId = bytes[p++];
+        components.push({ id, h: hv >> 4, v: hv & 0x0f, qtId, dcId: 0, acId: 0 });
+      }
+    } else if (marker === 0xc2) {
+      throw new Error('Progressive JPEG (SOF2) is not supported');
+    } else if (marker === 0xda) {
+      if (!components) throw new Error('JPEG SOS encountered before SOF');
+      const ns = bytes[p++];
+      scanComponents = [];
+      for (let c = 0; c < ns; c += 1) {
+        const cs = bytes[p++];
+        const tdta = bytes[p++];
+        const comp = components.find((item) => item.id === cs);
+        if (!comp) throw new Error('JPEG SOS references unknown component: ' + cs);
+        comp.dcId = tdta >> 4;
+        comp.acId = tdta & 0x0f;
+        scanComponents.push(comp);
+      }
+      scanStart = segEnd;
+      break;
+    }
+    pos = segEnd;
+  }
+
+  if (!components || !scanComponents || scanStart < 0 || width <= 0 || height <= 0) {
+    throw new Error('Incomplete JPEG frame or scan');
+  }
+
+  let maxH = 1;
+  let maxV = 1;
+  for (const comp of scanComponents) {
+    if (comp.h > maxH) maxH = comp.h;
+    if (comp.v > maxV) maxV = comp.v;
+    comp.quant = quantTables[comp.qtId];
+    comp.dcTable = dcTables[comp.dcId];
+    comp.acTable = acTables[comp.acId];
+    if (!comp.quant || !comp.dcTable || !comp.acTable) {
+      throw new Error('Missing JPEG quantization or Huffman table');
+    }
+    comp.blocks = [];
+    for (let b = 0; b < comp.h * comp.v; b += 1) comp.blocks.push(new Uint8Array(64));
+  }
+
+  const mcuW = maxH * 8;
+  const mcuH = maxV * 8;
+  const mcuCols = Math.ceil(width / mcuW);
+  const mcuRows = Math.ceil(height / mcuH);
+
+  const cropX = cropRect ? Math.max(0, Math.min(width - 1, Math.floor(cropRect.x))) : 0;
+  const cropY = cropRect ? Math.max(0, Math.min(height - 1, Math.floor(cropRect.y))) : 0;
+  const cropW = cropRect ? Math.max(1, Math.min(width - cropX, Math.ceil(cropRect.width))) : width;
+  const cropH = cropRect ? Math.max(1, Math.min(height - cropY, Math.ceil(cropRect.height))) : height;
+  const cropXEnd = cropX + cropW;
+  const cropYEnd = cropY + cropH;
+  const mcuX0 = Math.floor(cropX / mcuW);
+  const mcuX1 = Math.floor((cropXEnd - 1) / mcuW);
+  const mcuY0 = Math.floor(cropY / mcuH);
+  const mcuY1 = Math.floor((cropYEnd - 1) / mcuH);
+
+  const out = new Uint8Array(cropW * cropH * 3);
+  const coeffs = new Int32Array(64);
+  const idctTmp = new Float64Array(64);
+  const dcPred = new Int32Array(scanComponents.length);
+
+  let streamPos = scanStart;
+  let bitBuf = 0;
+  let bitCount = 0;
+  let pendingMarker = 0;
+
+  const fillBits = () => {
+    while (bitCount <= 16) {
+      if (pendingMarker !== 0 || streamPos >= bytes.length) {
+        bitBuf = (bitBuf << 8) >>> 0;
+        bitCount += 8;
+        continue;
+      }
+      const b = bytes[streamPos++];
+      if (b === 0xff) {
+        while (streamPos < bytes.length && bytes[streamPos] === 0xff) streamPos += 1;
+        if (streamPos >= bytes.length) {
+          pendingMarker = 0xd9;
+          bitBuf = (bitBuf << 8) >>> 0;
+          bitCount += 8;
+          continue;
+        }
+        const next = bytes[streamPos++];
+        if (next === 0x00) {
+          bitBuf = ((bitBuf << 8) | 0xff) >>> 0;
+          bitCount += 8;
+        } else {
+          pendingMarker = next;
+          bitBuf = (bitBuf << 8) >>> 0;
+          bitCount += 8;
+        }
+      } else {
+        bitBuf = ((bitBuf << 8) | b) >>> 0;
+        bitCount += 8;
+      }
+    }
+  };
+
+  const readBits = (n) => {
+    if (n === 0) return 0;
+    if (bitCount < n) fillBits();
+    bitCount -= n;
+    return (bitBuf >>> bitCount) & ((1 << n) - 1);
+  };
+
+  const decodeHuff = (table) => {
+    if (bitCount < 16) fillBits();
+    const peek8 = (bitBuf >>> (bitCount - 8)) & 0xff;
+    const flen = table.fastLen[peek8];
+    if (flen > 0) {
+      bitCount -= flen;
+      return table.fastVal[peek8];
+    }
+    let code = (bitBuf >>> (bitCount - 8)) & 0xff;
+    bitCount -= 8;
+    for (let len = 9; len <= 16; len += 1) {
+      if (bitCount < 1) fillBits();
+      bitCount -= 1;
+      code = (code << 1) | ((bitBuf >>> bitCount) & 1);
+      const maxC = table.maxCode[len];
+      if (maxC >= 0 && code <= maxC) {
+        return table.values[table.valPtr[len] + (code - table.minCode[len])];
+      }
+    }
+    throw new Error('Invalid JPEG Huffman code');
+  };
+
+  const consumeRestart = () => {
+    bitBuf = 0;
+    bitCount = 0;
+    dcPred.fill(0);
+    if (pendingMarker >= 0xd0 && pendingMarker <= 0xd7) {
+      pendingMarker = 0;
+      return;
+    }
+    while (streamPos + 1 < bytes.length) {
+      if (bytes[streamPos] === 0xff) {
+        while (streamPos < bytes.length && bytes[streamPos] === 0xff) streamPos += 1;
+        if (streamPos < bytes.length) {
+          const m = bytes[streamPos++];
+          if (m >= 0xd0 && m <= 0xd7) return;
+          if (m === 0xd9) {
+            pendingMarker = 0xd9;
+            return;
+          }
+        }
+      } else {
+        streamPos += 1;
+      }
+    }
+  };
+
+  let mcuCount = 0;
+  for (let my = 0; my < mcuRows; my += 1) {
+    if (my > mcuY1) break;
+    const rowInCrop = my >= mcuY0 && my <= mcuY1;
+    for (let mx = 0; mx < mcuCols; mx += 1) {
+      if (restartInterval > 0 && mcuCount > 0 && (mcuCount % restartInterval) === 0) {
+        consumeRestart();
+      }
+      const inCrop = rowInCrop && mx >= mcuX0 && mx <= mcuX1;
+      for (let ci = 0; ci < scanComponents.length; ci += 1) {
+        const comp = scanComponents[ci];
+        const quant = comp.quant;
+        const dcT = comp.dcTable;
+        const acT = comp.acTable;
+        const blockCount = comp.h * comp.v;
+        for (let bi = 0; bi < blockCount; bi += 1) {
+          const s = decodeHuff(dcT);
+          let diff = 0;
+          if (s > 0) {
+            const bits = readBits(s);
+            diff = bits < (1 << (s - 1)) ? bits - ((1 << s) - 1) : bits;
+          }
+          dcPred[ci] += diff;
+          if (inCrop) {
+            coeffs.fill(0);
+            coeffs[0] = dcPred[ci] * quant[0];
+          }
+          let k = 1;
+          while (k < 64) {
+            const rs = decodeHuff(acT);
+            const r = rs >> 4;
+            const sz = rs & 0x0f;
+            if (sz === 0) {
+              if (r === 15) {
+                k += 16;
+                continue;
+              }
+              break;
+            }
+            k += r;
+            if (k >= 64) break;
+            const bits = readBits(sz);
+            if (inCrop) {
+              const val = bits < (1 << (sz - 1)) ? bits - ((1 << sz) - 1) : bits;
+              coeffs[JPEG_ZIGZAG[k]] = val * quant[k];
+            }
+            k += 1;
+          }
+          if (inCrop) {
+            idct8x8(coeffs, comp.blocks[bi], idctTmp);
+          }
+        }
+      }
+      mcuCount += 1;
+      if (!inCrop) continue;
+
+      const baseX = mx * mcuW;
+      const baseY = my * mcuH;
+      const yStart = Math.max(baseY, cropY);
+      const yEnd = Math.min(baseY + mcuH, cropYEnd);
+      const xStart = Math.max(baseX, cropX);
+      const xEnd = Math.min(baseX + mcuW, cropXEnd);
+
+      if (scanComponents.length === 1) {
+        const c0 = scanComponents[0];
+        for (let py = yStart; py < yEnd; py += 1) {
+          const ly = py - baseY;
+          const by = (ly >> 3) * c0.h;
+          const ry = (ly & 7) * 8;
+          let outOff = ((py - cropY) * cropW + (xStart - cropX)) * 3;
+          for (let px = xStart; px < xEnd; px += 1) {
+            const lx = px - baseX;
+            const yVal = c0.blocks[by + (lx >> 3)][ry + (lx & 7)];
+            out[outOff++] = yVal;
+            out[outOff++] = yVal;
+            out[outOff++] = yVal;
+          }
+        }
+      } else {
+        const cY = scanComponents[0];
+        const cCb = scanComponents[1];
+        const cCr = scanComponents[2];
+        const fast420 = cY.h === 2 && cY.v === 2 && cCb.h === 1 && cCb.v === 1 && cCr.h === 1 && cCr.v === 1;
+        for (let py = yStart; py < yEnd; py += 1) {
+          const ly = py - baseY;
+          let outOff = ((py - cropY) * cropW + (xStart - cropX)) * 3;
+          if (fast420) {
+            const yRowBlock = (ly >> 3) * 2;
+            const yPixRow = (ly & 7) * 8;
+            const cPixRow = (ly >> 1) * 8;
+            const cbBlk = cCb.blocks[0];
+            const crBlk = cCr.blocks[0];
+            for (let px = xStart; px < xEnd; px += 1) {
+              const lx = px - baseX;
+              const yVal = cY.blocks[yRowBlock + (lx >> 3)][yPixRow + (lx & 7)];
+              const cIdx = cPixRow + (lx >> 1);
+              const cb = cbBlk[cIdx] - 128;
+              const cr = crBlk[cIdx] - 128;
+              out[outOff++] = clampByte(Math.round(yVal + 1.402 * cr));
+              out[outOff++] = clampByte(Math.round(yVal - 0.344136 * cb - 0.714136 * cr));
+              out[outOff++] = clampByte(Math.round(yVal + 1.772 * cb));
+            }
+          } else {
+            const yCy = Math.floor((ly * cY.v) / maxV);
+            const cbCy = Math.floor((ly * cCb.v) / maxV);
+            const crCy = Math.floor((ly * cCr.v) / maxV);
+            const yRowBlock = (yCy >> 3) * cY.h;
+            const cbRowBlock = (cbCy >> 3) * cCb.h;
+            const crRowBlock = (crCy >> 3) * cCr.h;
+            const yPixRow = (yCy & 7) * 8;
+            const cbPixRow = (cbCy & 7) * 8;
+            const crPixRow = (crCy & 7) * 8;
+            for (let px = xStart; px < xEnd; px += 1) {
+              const lx = px - baseX;
+              const yCx = Math.floor((lx * cY.h) / maxH);
+              const cbCx = Math.floor((lx * cCb.h) / maxH);
+              const crCx = Math.floor((lx * cCr.h) / maxH);
+              const yVal = cY.blocks[yRowBlock + (yCx >> 3)][yPixRow + (yCx & 7)];
+              const cb = cCb.blocks[cbRowBlock + (cbCx >> 3)][cbPixRow + (cbCx & 7)] - 128;
+              const cr = cCr.blocks[crRowBlock + (crCx >> 3)][crPixRow + (crCx & 7)] - 128;
+              out[outOff++] = clampByte(Math.round(yVal + 1.402 * cr));
+              out[outOff++] = clampByte(Math.round(yVal - 0.344136 * cb - 0.714136 * cr));
+              out[outOff++] = clampByte(Math.round(yVal + 1.772 * cb));
+            }
+          }
+        }
+      }
+    }
+  }
+
+  return { width, height, cropX, cropY, cropWidth: cropW, cropHeight: cropH, data: out };
+}
+
+export function resolveViewportCrop(imageWidth, imageHeight, options = {}) {
+  const winW = options.windowSize && options.windowSize.width > 0
+    ? options.windowSize.width
+    : (options.metadataDeviceWidth > 0 ? options.metadataDeviceWidth : imageWidth);
+  const winH = options.windowSize && options.windowSize.height > 0
+    ? options.windowSize.height
+    : (options.metadataDeviceHeight > 0 ? options.metadataDeviceHeight : imageHeight);
+  const scaleX = imageWidth / winW;
+  const scaleY = imageHeight / winH;
+
+  let vx;
+  let vy;
+  let vw;
+  let vh;
+  const rect = options.viewportRect;
+  if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0) {
+    vx = Math.max(0, Math.min(imageWidth - 1, Math.round(rect.x * scaleX)));
+    vy = Math.max(0, Math.min(imageHeight - 1, Math.round(rect.y * scaleY)));
+    vw = Math.max(1, Math.min(imageWidth - vx, Math.round(rect.width * scaleX)));
+    vh = Math.max(1, Math.min(imageHeight - vy, Math.round(rect.height * scaleY)));
+  } else {
+    vx = 0;
+    vy = Math.round(0.0444 * imageHeight);
+    vw = Math.round(0.6354 * imageWidth);
+    vh = Math.round(0.6156 * imageHeight);
+  }
+
+  const padX = Math.max(8, Math.round(vw * 0.02));
+  const padTop = Math.max(Math.round(48 * scaleY), Math.round(vh * 0.13));
+  const padBottom = Math.max(Math.round(48 * scaleY), Math.round(vh * 0.13));
+  let ix0 = vx + padX;
+  let ix1 = vx + vw - padX;
+  let iy0 = vy + padTop;
+  let iy1 = vy + vh - padBottom;
+  if (ix1 - ix0 < 32 || iy1 - iy0 < 32) {
+    ix0 = vx;
+    ix1 = vx + vw;
+    iy0 = vy;
+    iy1 = vy + vh;
+  }
+  return {
+    viewportCrop: { x: vx, y: vy, width: vw, height: vh },
+    innerCrop: { x: ix0, y: iy0, width: Math.max(1, ix1 - ix0), height: Math.max(1, iy1 - iy0) },
+  };
+}
+
+export function classifyRgbRegion(rgb, width, height) {
+  const totalPixels = width * height;
+  const lumArr = new Float32Array(totalPixels);
+  const hist = new Uint32Array(256);
+
+  const cx0 = Math.floor(width * 0.25);
+  const cx1 = Math.floor(width * 0.75);
+  const cy0 = Math.floor(height * 0.30);
+  const cy1 = Math.floor(height * 0.70);
+
+  let sumLum = 0;
+  let sumLumSq = 0;
+  let maxLum = 0;
+  let bright40 = 0;
+  let nonAmberBright = 0;
+  let centerCount = 0;
+  let centerSum = 0;
+  let centerSumSq = 0;
+  let centerAmber = 0;
+  let outerCount = 0;
+  let outerSum = 0;
+  let outerSumSq = 0;
+  let outerBright40 = 0;
+  let outerAmber = 0;
+
+  let pOff = 0;
+  for (let y = 0; y < height; y += 1) {
+    const inCy = y >= cy0 && y < cy1;
+    const rowOff = y * width;
+    for (let x = 0; x < width; x += 1) {
+      const r = rgb[pOff++];
+      const g = rgb[pOff++];
+      const b = rgb[pOff++];
+      const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      lumArr[rowOff + x] = lum;
+      hist[Math.min(255, Math.max(0, Math.round(lum)))] += 1;
+      sumLum += lum;
+      sumLumSq += lum * lum;
+      if (lum > maxLum) maxLum = lum;
+      if (lum > 40) bright40 += 1;
+      const rbDiff = r - b;
+      if (lum > 42 && rbDiff <= 20) nonAmberBright += 1;
+      const isAmber = rbDiff > 25 && r > 70 && g > 45;
+      const isCenter = inCy && x >= cx0 && x < cx1;
+      if (isCenter) {
+        centerCount += 1;
+        centerSum += lum;
+        centerSumSq += lum * lum;
+        if (isAmber) centerAmber += 1;
+      } else {
+        outerCount += 1;
+        outerSum += lum;
+        outerSumSq += lum * lum;
+        if (lum > 40) outerBright40 += 1;
+        if (isAmber) outerAmber += 1;
+      }
+    }
+  }
+
+  const meanLum = sumLum / Math.max(1, totalPixels);
+  const stdLum = Math.sqrt(Math.max(0, sumLumSq / Math.max(1, totalPixels) - meanLum * meanLum));
+  const centerMean = centerSum / Math.max(1, centerCount);
+  const centerStdLum = Math.sqrt(Math.max(0, centerSumSq / Math.max(1, centerCount) - centerMean * centerMean));
+  const outerMean = outerSum / Math.max(1, outerCount);
+  const outerStdLum = Math.sqrt(Math.max(0, outerSumSq / Math.max(1, outerCount) - outerMean * outerMean));
+
+  const p99Target = Math.floor(totalPixels * 0.99);
+  let p99Cum = 0;
+  let p99Lum = 0;
+  for (let bin = 0; bin < 256; bin += 1) {
+    p99Cum += hist[bin];
+    if (p99Cum >= p99Target) {
+      p99Lum = bin;
+      break;
+    }
+  }
+
+  let edgeTotal = 0;
+  let edgeStrong = 0;
+  let outerEdgeTotal = 0;
+  let outerEdgeStrong = 0;
+  let centerEdgeTotal = 0;
+  let centerEdgeStrong = 0;
+  for (let y = 0; y < height - 1; y += 1) {
+    const inCy = y >= cy0 && y < cy1;
+    const rowOff = y * width;
+    const nextRowOff = rowOff + width;
+    for (let x = 0; x < width - 1; x += 1) {
+      const cur = lumArr[rowOff + x];
+      const gx = Math.abs(lumArr[rowOff + x + 1] - cur);
+      const gy = Math.abs(lumArr[nextRowOff + x] - cur);
+      const isStrong = gx > 12 || gy > 12;
+      edgeTotal += 1;
+      if (isStrong) edgeStrong += 1;
+      if (inCy && x >= cx0 && x < cx1) {
+        centerEdgeTotal += 1;
+        if (isStrong) centerEdgeStrong += 1;
+      } else {
+        outerEdgeTotal += 1;
+        if (isStrong) outerEdgeStrong += 1;
+      }
+    }
+  }
+
+  const tileCols = 8;
+  const tileRows = 6;
+  const tw = Math.max(1, Math.floor(width / tileCols));
+  const th = Math.max(1, Math.floor(height / tileRows));
+  let activeTiles = 0;
+  let outerActiveTiles = 0;
+  for (let ty = 0; ty < tileRows; ty += 1) {
+    const y0 = ty * th;
+    const y1 = Math.min(height, y0 + th);
+    for (let tx = 0; tx < tileCols; tx += 1) {
+      const x0 = tx * tw;
+      const x1 = Math.min(width, x0 + tw);
+      let tCount = 0;
+      let tSum = 0;
+      let tSumSq = 0;
+      let tBright = 0;
+      for (let py = y0; py < y1; py += 1) {
+        const rOff = py * width;
+        for (let px = x0; px < x1; px += 1) {
+          const l = lumArr[rOff + px];
+          tCount += 1;
+          tSum += l;
+          tSumSq += l * l;
+          if (l > 42) tBright += 1;
+        }
+      }
+      const tMean = tSum / Math.max(1, tCount);
+      const tStd = Math.sqrt(Math.max(0, tSumSq / Math.max(1, tCount) - tMean * tMean));
+      if (tStd > 5.0 || (tBright / Math.max(1, tCount)) > 0.03) {
+        activeTiles += 1;
+        if (tx < 2 || tx >= 6 || ty < 2 || ty >= 4) {
+          outerActiveTiles += 1;
+        }
+      }
+    }
+  }
+
+  const bright40Ratio = bright40 / Math.max(1, totalPixels);
+  const nonAmberBrightRatio = nonAmberBright / Math.max(1, totalPixels);
+  const outerBright40Ratio = outerBright40 / Math.max(1, outerCount);
+  const centerAmberRatio = centerAmber / Math.max(1, centerCount);
+  const outerAmberRatio = outerAmber / Math.max(1, outerCount);
+  const edgeStrongRatio = edgeStrong / Math.max(1, edgeTotal);
+  const outerEdgeStrongRatio = outerEdgeStrong / Math.max(1, outerEdgeTotal);
+  const centerEdgeStrongRatio = centerEdgeStrong / Math.max(1, centerEdgeTotal);
+
+  const isRendered3dCar =
+    stdLum >= 12.0
+    && outerStdLum >= 8.0
+    && edgeStrongRatio >= 0.05
+    && outerEdgeStrongRatio >= 0.03
+    && activeTiles >= 12
+    && outerActiveTiles >= 8
+    && p99Lum >= 70
+    && bright40Ratio >= 0.04
+    && nonAmberBrightRatio >= 0.03;
+
+  const isLoaderMask =
+    !isRendered3dCar
+    && outerStdLum < 6.5
+    && outerBright40Ratio < 0.03
+    && outerEdgeStrongRatio < 0.03
+    && outerActiveTiles <= 4
+    && (centerAmberRatio >= 0.0015 || (centerEdgeStrongRatio >= 0.005 && centerStdLum >= 4.5 && maxLum >= 60));
+
+  const label = isRendered3dCar
+    ? 'rendered-3d-car'
+    : (isLoaderMask ? 'loader-mask' : 'blank-stage-floor');
+
+  return {
+    label,
+    metrics: {
+      meanLum: Number(meanLum.toFixed(2)),
+      stdLum: Number(stdLum.toFixed(2)),
+      p99Lum: Number(p99Lum.toFixed(1)),
+      maxLum: Number(maxLum.toFixed(1)),
+      bright40Ratio: Number(bright40Ratio.toFixed(4)),
+      nonAmberBrightRatio: Number(nonAmberBrightRatio.toFixed(4)),
+      outerStdLum: Number(outerStdLum.toFixed(2)),
+      outerBright40Ratio: Number(outerBright40Ratio.toFixed(4)),
+      edgeStrongRatio: Number(edgeStrongRatio.toFixed(4)),
+      outerEdgeStrongRatio: Number(outerEdgeStrongRatio.toFixed(4)),
+      centerAmberRatio: Number(centerAmberRatio.toFixed(5)),
+      outerAmberRatio: Number(outerAmberRatio.toFixed(5)),
+      activeTiles,
+      outerActiveTiles,
+    },
+  };
+}
+
+export function classifyViewportFrame(jpegBuffer, options = {}) {
+  const dims = readJpegDimensions(jpegBuffer);
+  const { viewportCrop, innerCrop } = resolveViewportCrop(dims.width, dims.height, options);
+  const decoded = decodeJpegRgb(jpegBuffer, innerCrop);
+  const classified = classifyRgbRegion(decoded.data, decoded.cropWidth, decoded.cropHeight);
+  return {
+    label: classified.label,
+    imageSize: { width: dims.width, height: dims.height },
+    viewportCrop,
+    crop: { x: decoded.cropX, y: decoded.cropY, width: decoded.cropWidth, height: decoded.cropHeight },
+    metrics: classified.metrics,
+  };
+}
+
+export function evaluateFrameTimeline(frames, marksSpawn = {}, options = {}) {
+  const slackMs = Number.isFinite(options.screencastCommitSlackMs)
+    ? options.screencastCommitSlackMs
+    : SCREENCAST_COMMIT_SLACK_MS;
+  const counts = { 'loader-mask': 0, 'blank-stage-floor': 0, 'rendered-3d-car': 0 };
+  for (const frame of frames) {
+    if (frame.classification && Object.prototype.hasOwnProperty.call(counts, frame.classification)) {
+      counts[frame.classification] += 1;
+    }
+  }
+
+  const shellReadySpawnMs = marksSpawn?.shellReady?.spawnMs ?? null;
+  const postShellFrames = frames.filter((frame) => {
+    const t = frame.compositorSpawnMs ?? frame.receivedMs;
+    return shellReadySpawnMs == null || t >= shellReadySpawnMs - 20;
+  });
+
+  const firstNonLoaderIdx = postShellFrames.findIndex((frame) => frame.classification !== 'loader-mask');
+  const postUnveilFrames = firstNonLoaderIdx >= 0 ? postShellFrames.slice(firstNonLoaderIdx) : [];
+  const blank3dFrames = postUnveilFrames.filter((frame) => frame.classification === 'blank-stage-floor');
+  const firstLoaderFrame = postShellFrames.find((frame) => frame.classification === 'loader-mask') || null;
+  let lastLoaderFrame = null;
+  for (let i = postShellFrames.length - 1; i >= 0; i -= 1) {
+    if (postShellFrames[i].classification === 'loader-mask') {
+      lastLoaderFrame = postShellFrames[i];
+      break;
+    }
+  }
+  const first3dFrame = postShellFrames.find((frame) => frame.classification === 'rendered-3d-car') || null;
+  const firstBlank3dFrame = blank3dFrames[0] || null;
+
+  let maxGapMs = null;
+  for (let i = 1; i < frames.length; i += 1) {
+    const gap = frames[i].receivedMs - frames[i - 1].receivedMs;
+    if (maxGapMs == null || gap > maxGapMs) maxGapMs = gap;
+  }
+
+  let zeroNewFrameWindowMs = 0;
+  const first3dPostShellIdx = first3dFrame ? postShellFrames.indexOf(first3dFrame) : postShellFrames.length - 1;
+  for (let i = 1; i <= first3dPostShellIdx; i += 1) {
+    const gap = postShellFrames[i].receivedMs - postShellFrames[i - 1].receivedMs;
+    if (gap > zeroNewFrameWindowMs) zeroNewFrameWindowMs = gap;
+  }
+
+  const first3dCompositorSpawnMs = first3dFrame
+    ? (first3dFrame.compositorSpawnMs ?? first3dFrame.receivedMs)
+    : null;
+  const first3dReceivedMs = first3dFrame ? first3dFrame.receivedMs : null;
+  const appReadySpawnMs = marksSpawn?.appReady?.spawnMs ?? null;
+  const appReadyPageMs = marksSpawn?.appReady?.pageMs ?? null;
+  const firstFrameFencePageMs = marksSpawn?.firstFrameFence?.pageMs ?? null;
+
+  const appReadyAfterFirstFrameFence = Boolean(
+    firstFrameFencePageMs != null
+    && appReadyPageMs != null
+    && appReadyPageMs >= firstFrameFencePageMs,
+  );
+  const appReadyToFirst3dCompositorMs = (appReadySpawnMs != null && first3dCompositorSpawnMs != null)
+    ? first3dCompositorSpawnMs - appReadySpawnMs
+    : null;
+  const appReadyToFirst3dRecvMs = (appReadySpawnMs != null && first3dReceivedMs != null)
+    ? first3dReceivedMs - appReadySpawnMs
+    : null;
+  const appReadyNotBeforeFirst3d = Boolean(
+    first3dFrame
+    && appReadySpawnMs != null
+    && appReadyAfterFirstFrameFence
+    && appReadyToFirst3dCompositorMs != null
+    && appReadyToFirst3dCompositorMs <= slackMs,
+  );
+
+  return {
+    count: frames.length,
+    postShellFrameCount: postShellFrames.length,
+    postUnveilFrameCount: postUnveilFrames.length,
+    classificationCounts: counts,
+    maxGapMs,
+    zeroNewFrameWindowMs,
+    firstFrameMs: frames.length ? frames[0].receivedMs : null,
+    lastFrameMs: frames.length ? frames[frames.length - 1].receivedMs : null,
+    firstLoaderFrameMs: firstLoaderFrame ? (firstLoaderFrame.compositorSpawnMs ?? firstLoaderFrame.receivedMs) : null,
+    lastLoaderFrameMs: lastLoaderFrame ? (lastLoaderFrame.compositorSpawnMs ?? lastLoaderFrame.receivedMs) : null,
+    firstBlank3dFrameMs: firstBlank3dFrame ? (firstBlank3dFrame.compositorSpawnMs ?? firstBlank3dFrame.receivedMs) : null,
+    blank3dFrameCount: blank3dFrames.length,
+    first3dFrameIndex: first3dFrame ? first3dFrame.index : null,
+    first3dFrameFile: first3dFrame ? first3dFrame.file : null,
+    first3dFrameMs: first3dCompositorSpawnMs,
+    first3dCompositorSpawnMs,
+    first3dReceivedMs,
+    appReadyToFirst3dCompositorMs,
+    appReadyToFirst3dRecvMs,
+    screencastCommitSlackMs: slackMs,
+    appReadyAfterFirstFrameFence,
+    appReadyNotBeforeFirst3d,
+  };
+}
+
 const SUMMARY_EXPR = `(() => {
   const a = window.__ffpAgent;
   const fb = document.querySelector('.rig-stage-fallback');
   const rig = document.querySelector('#rigStagePane canvas');
-  const marks = performance.getEntriesByType('mark').map((e) => ({ n: e.name, t: e.startTime }));
+  const vp = document.querySelector('#viewport');
+  const vpRectRaw = vp ? vp.getBoundingClientRect() : null;
+  const viewportRect = vpRectRaw ? {
+    x: Math.round(vpRectRaw.left * 100) / 100,
+    y: Math.round(vpRectRaw.top * 100) / 100,
+    width: Math.round(vpRectRaw.width * 100) / 100,
+    height: Math.round(vpRectRaw.height * 100) / 100
+  } : null;
+  const tracked = new Set(['fs01-shell-ready', 'fs01-gpu-context-ready', 'fs01-first-frame-fence', 'fs01-app-ready', 'fs01-boot-failed']);
+  const marks = performance.getEntriesByType('mark').map((e) => ({ n: e.name, t: e.startTime })).filter((m) => tracked.has(m.n));
+  const markNames = new Set(marks.map((m) => m.n));
+  const shellEl = document.querySelector('#workstationShell');
+  let workspaceMode = shellEl ? shellEl.getAttribute('data-workspace') : null;
+  try {
+    const ws = window.__FS01_WORKSTATION__;
+    if (!workspaceMode && ws && ws.store && typeof ws.store.workspaceMode === 'function') workspaceMode = ws.store.workspaceMode();
+  } catch {}
+  let persistedWorkspaceMode = 'rig';
+  try {
+    const raw = localStorage.getItem('fs01.v011.ui-layout');
+    if (raw !== null) {
+      const parsed = JSON.parse(raw);
+      persistedWorkspaceMode = parsed && typeof parsed === 'object'
+        ? (parsed.layout && typeof parsed.layout.workspaceMode === 'string'
+          ? parsed.layout.workspaceMode
+          : (typeof parsed.workspaceMode === 'string' ? parsed.workspaceMode : 'rig'))
+        : 'rig';
+    }
+  } catch { persistedWorkspaceMode = null; }
+  let presentationState = null;
+  try {
+    const ws = window.__FS01_WORKSTATION__;
+    if (ws && ws.store && ws.store.viewport && typeof ws.store.viewport.presentationState === 'function') {
+      presentationState = ws.store.viewport.presentationState();
+    }
+  } catch {}
+  if (!presentationState) {
+    const bootErrEl = document.querySelector('.rig-boot-error');
+    const fbErr = !!(fb && fb.classList && fb.classList.contains('is-error'));
+    if (markNames.has('fs01-boot-failed') || bootErrEl || fbErr) presentationState = 'failed';
+    else if (workspaceMode && workspaceMode !== 'rig') presentationState = 'dormant';
+    else {
+      const rigPane = document.querySelector('#rigStagePane');
+      if (!rigPane) presentationState = 'booting';
+      else {
+        const underlay = document.querySelector('#rigStageUnderlay');
+        const inert = !!(underlay && (underlay.hasAttribute('inert') || underlay.inert === true));
+        const suspended = rigPane.getAttribute('data-suspended') === 'true';
+        if (!fb && (!inert || (suspended && (markNames.has('fs01-first-frame-fence') || markNames.has('fs01-app-ready'))))) presentationState = 'presenting';
+        else if (fb || inert || (rig && rig.width > 0) || markNames.has('fs01-first-frame-fence')) presentationState = 'preparing';
+        else presentationState = 'booting';
+      }
+    }
+  }
+  const bootErrEl = document.querySelector('.rig-boot-error-text') || document.querySelector('.rig-boot-error');
   return {
     at: performance.now(),
     epoch: performance.timeOrigin,
     href: location.href,
     readyState: document.readyState,
     visibility: document.visibilityState,
+    dpr: window.devicePixelRatio || 1,
+    windowSize: { width: window.innerWidth, height: window.innerHeight },
+    viewportRect,
+    workspaceMode,
+    persistedWorkspaceMode,
+    presentationState,
+    bootErrorText: bootErrEl ? (bootErrEl.textContent || '').trim() : null,
     agent: !!a,
     agentInjectedAt: a ? a.injectedAt : null,
     fallback: !!fb,
     fallbackSub: fb ? ((fb.querySelector('.rig-stage-fallback-sub') || {}).textContent || '').trim() : null,
     rigCanvas: rig ? { w: rig.width, h: rig.height, cw: rig.clientWidth, ch: rig.clientHeight } : null,
     canvases: Array.from(document.querySelectorAll('canvas')).map((c) => ({ id: c.id || null, cls: c.className || null, w: c.width, h: c.height, cw: c.clientWidth, ch: c.clientHeight })),
-    marks: marks.filter((m) => m.n === 'fs01-shell-ready' || m.n === 'fs01-app-ready'),
+    marks,
     agentEvents: a ? a.events.slice(-6) : null,
     agentTimerGaps: a ? a.timerGaps.slice(-3) : null,
     agentRafGaps: a ? a.raf.gaps.slice(-3) : null,
@@ -55,15 +992,64 @@ const SUMMARY_EXPR = `(() => {
 const FINAL_EXPR = `(() => {
   const a = window.__ffpAgent;
   const marks = performance.getEntriesByType('mark').map((e) => ({ name: e.name, startTime: e.startTime, entryType: e.entryType }));
+  const markNames = new Set(marks.map((m) => m.name));
   const resources = performance.getEntriesByType('resource').map((e) => ({ name: e.name, initiatorType: e.initiatorType, startTime: e.startTime, duration: e.duration, responseEnd: e.responseEnd, transferSize: e.transferSize || 0, encodedBodySize: e.encodedBodySize || 0, decodedBodySize: e.decodedBodySize || 0 }));
   const nav = performance.getEntriesByType('navigation')[0];
   const paints = performance.getEntriesByType('paint').map((e) => ({ name: e.name, startTime: e.startTime }));
   const fb = document.querySelector('.rig-stage-fallback');
   const rig = document.querySelector('#rigStagePane canvas');
+  const vp = document.querySelector('#viewport');
+  const vpRectRaw = vp ? vp.getBoundingClientRect() : null;
+  const viewportRect = vpRectRaw ? {
+    x: Math.round(vpRectRaw.left * 100) / 100,
+    y: Math.round(vpRectRaw.top * 100) / 100,
+    width: Math.round(vpRectRaw.width * 100) / 100,
+    height: Math.round(vpRectRaw.height * 100) / 100
+  } : null;
   const storage = {};
   for (const key of ['fs01.v011.display-preferences', 'fs01.v011.ui-layout']) {
     try { storage[key] = localStorage.getItem(key) === null ? null : JSON.parse(localStorage.getItem(key)); } catch (e) { storage[key] = 'parse-error: ' + String(e); }
   }
+  const layoutEntry = storage['fs01.v011.ui-layout'];
+  const persistedWorkspaceMode = layoutEntry === null
+    ? 'rig'
+    : (layoutEntry && typeof layoutEntry === 'object'
+      ? (layoutEntry.layout && typeof layoutEntry.layout.workspaceMode === 'string'
+        ? layoutEntry.layout.workspaceMode
+        : (typeof layoutEntry.workspaceMode === 'string' ? layoutEntry.workspaceMode : 'rig'))
+      : null);
+  const shellEl = document.querySelector('#workstationShell');
+  let workspaceMode = shellEl ? shellEl.getAttribute('data-workspace') : null;
+  try {
+    const ws = window.__FS01_WORKSTATION__;
+    if (!workspaceMode && ws && ws.store && typeof ws.store.workspaceMode === 'function') workspaceMode = ws.store.workspaceMode();
+  } catch {}
+  let presentationState = null;
+  try {
+    const ws = window.__FS01_WORKSTATION__;
+    if (ws && ws.store && ws.store.viewport && typeof ws.store.viewport.presentationState === 'function') {
+      presentationState = ws.store.viewport.presentationState();
+    }
+  } catch {}
+  if (!presentationState) {
+    const bootErrEl = document.querySelector('.rig-boot-error');
+    const fbErr = !!(fb && fb.classList && fb.classList.contains('is-error'));
+    if (markNames.has('fs01-boot-failed') || bootErrEl || fbErr) presentationState = 'failed';
+    else if (workspaceMode && workspaceMode !== 'rig') presentationState = 'dormant';
+    else {
+      const rigPane = document.querySelector('#rigStagePane');
+      if (!rigPane) presentationState = 'booting';
+      else {
+        const underlay = document.querySelector('#rigStageUnderlay');
+        const inert = !!(underlay && (underlay.hasAttribute('inert') || underlay.inert === true));
+        const suspended = rigPane.getAttribute('data-suspended') === 'true';
+        if (!fb && (!inert || (suspended && (markNames.has('fs01-first-frame-fence') || markNames.has('fs01-app-ready'))))) presentationState = 'presenting';
+        else if (fb || inert || (rig && rig.width > 0) || markNames.has('fs01-first-frame-fence')) presentationState = 'preparing';
+        else presentationState = 'booting';
+      }
+    }
+  }
+  const bootErrEl = document.querySelector('.rig-boot-error-text') || document.querySelector('.rig-boot-error');
   return {
     href: location.href,
     title: document.title,
@@ -77,6 +1063,12 @@ const FINAL_EXPR = `(() => {
     resources,
     fallback: !!fb,
     fallbackSub: fb ? ((fb.querySelector('.rig-stage-fallback-sub') || {}).textContent || '').trim() : null,
+    viewportRect,
+    windowSize: { width: window.innerWidth, height: window.innerHeight },
+    workspaceMode,
+    persistedWorkspaceMode,
+    presentationState,
+    bootErrorText: bootErrEl ? (bootErrEl.textContent || '').trim() : null,
     rigCanvas: rig ? { w: rig.width, h: rig.height, cw: rig.clientWidth, ch: rig.clientHeight } : null,
     canvases: Array.from(document.querySelectorAll('canvas')).map((c) => ({ id: c.id || null, cls: c.className || null, w: c.width, h: c.height, cw: c.clientWidth, ch: c.clientHeight })),
     storage,
@@ -88,7 +1080,7 @@ const FINAL_EXPR = `(() => {
     language: navigator.language,
     hardwareConcurrency: navigator.hardwareConcurrency,
     deviceMemory: navigator.deviceMemory || null,
-    agent: a ? { injectedAt: a.injectedAt, hrefAtInstall: a.hrefAtInstall, readyStateAtInstall: a.readyStateAtInstall, visibilityAtInstall: a.visibilityAtInstall, events: a.events, stateChanges: a.stateChanges, timerGaps: a.timerGaps, raf: a.raf, longTasks: a.longTasks, errors: a.errors, marksFromObserver: a.marksFromObserver, markObserverError: a.markObserverError || null, longTaskObserverError: a.longTaskObserverError || null, backendSubText: a.backendSubText || null } : null
+    agent: a ? { injectedAt: a.injectedAt, hrefAtInstall: a.hrefAtInstall, readyStateAtInstall: a.readyStateAtInstall, visibilityAtInstall: a.visibilityAtInstall, events: a.events, stateChanges: a.stateChanges, timerGaps: a.timerGaps, raf: a.raf, longTasks: a.longTasks, errors: a.errors, marksFromObserver: a.marksFromObserver, marksByName: a.marksByName || {}, markObserverError: a.markObserverError || null, longTaskObserverError: a.longTaskObserverError || null, backendSubText: a.backendSubText || null, lastViewportRect: a.lastViewportRect || null, lastWindowSize: a.lastWindowSize || null } : null
   };
 })()`;
 
@@ -273,19 +1265,21 @@ function buildSummary(run) {
   lines.push('run ' + run.runIndex + ' · ' + run.outcome);
   lines.push('  webview: ' + (run.webviewVersion || 'unknown'));
   if (page) {
-    lines.push('  page: ' + page.href + ' | readyState=' + page.readyState + ' | visibility=' + page.visibilityState);
-    for (const mark of page.marks || []) {
-      if (mark.name === 'fs01-shell-ready' || mark.name === 'fs01-app-ready') {
+    lines.push('  page: ' + page.href + ' | readyState=' + page.readyState + ' | visibility=' + page.visibilityState + ' | workspace=' + (page.workspaceMode || 'unknown') + ' (persisted=' + (page.persistedWorkspaceMode || 'unknown') + ') | presentation=' + (page.presentationState || 'unknown') + ' | dpr=' + page.dpr);
+    for (const markName of TRACKED_MARK_NAMES) {
+      const mark = (page.marks || []).find((m) => m.name === markName);
+      if (mark) {
         lines.push('  mark ' + mark.name + ': page=' + Math.round(mark.startTime) + ' ms, spawn~' + Math.round(page.epoch + mark.startTime - t0Epoch) + ' ms');
       }
     }
   }
   if (run.marksSpawn) lines.push('  marks(spawn-relative): ' + JSON.stringify(run.marksSpawn));
+  if (run.presentationSummary) lines.push('  presentation: ' + JSON.stringify(run.presentationSummary));
   if (run.pollSummary) lines.push('  poll: ' + JSON.stringify(run.pollSummary));
   if (run.agentSummary) lines.push('  agent: ' + JSON.stringify(run.agentSummary));
   if (run.backendSummary) lines.push('  backend: ' + JSON.stringify(run.backendSummary));
   if (run.framesSummary) lines.push('  frames: ' + JSON.stringify(run.framesSummary));
-  if (run.errors && run.errors.length) lines.push('  errors: ' + run.errors.slice(0, 5).join(' | '));
+  if (run.errors && run.errors.length) lines.push('  errors: ' + run.errors.slice(0, 8).join(' | '));
   return lines.join('\n');
 }
 
@@ -294,8 +1288,13 @@ function computeDerived(run) {
   if (!page) return;
   const marks = {};
   for (const mark of page.marks || []) {
-    if (mark.name === 'fs01-shell-ready' || mark.name === 'fs01-app-ready') {
-      marks[mark.name === 'fs01-shell-ready' ? 'shellReady' : 'appReady'] = { pageMs: Math.round(mark.startTime), spawnMs: Math.round(page.epoch + mark.startTime - run.spawnEpochMs), afterNavMs: Math.round(mark.startTime) };
+    const key = TRACKED_MARK_KEYS[mark.name];
+    if (key && !marks[key]) {
+      marks[key] = {
+        pageMs: Math.round(mark.startTime),
+        spawnMs: Math.round(page.epoch + mark.startTime - run.spawnEpochMs),
+        afterNavMs: Math.round(mark.startTime),
+      };
     }
   }
   run.marksSpawn = marks;
@@ -308,6 +1307,7 @@ function computeDerived(run) {
     const fallbackOn = changes.find((s) => s.fallback === true);
     const fallbackOff = fallbackOn ? changes.find((s) => s.t >= fallbackOn.t && s.fallback === false) : null;
     const firstRigCanvas = changes.find((s) => s.rigCanvas && s.rigCanvas.w > 0);
+    const firstPresenting = changes.find((s) => s.presentationState === 'presenting');
     run.agentSummary = {
       timerGaps,
       rafGaps,
@@ -315,6 +1315,7 @@ function computeDerived(run) {
       fallbackOnAtPageMs: fallbackOn ? Math.round(fallbackOn.t) : null,
       fallbackOffAtPageMs: fallbackOff ? Math.round(fallbackOff.t) : null,
       firstRigCanvasAtPageMs: firstRigCanvas ? Math.round(firstRigCanvas.t) : null,
+      firstPresentingAtPageMs: firstPresenting ? Math.round(firstPresenting.t) : null,
       backendSubText: agent.backendSubText || null,
       stateChanges: changes.length,
       injectedAtPageMs: agent.injectedAt != null ? Math.round(agent.injectedAt) : null,
@@ -336,7 +1337,15 @@ function computeDerived(run) {
     serviceGaps: gaps,
     timeouts: polls.filter((p) => p.timeout).length
   };
-  const screens = run.screenshots || [];
+  run.presentationSummary = {
+    workspaceMode: page.workspaceMode ?? null,
+    persistedWorkspaceMode: page.persistedWorkspaceMode ?? null,
+    presentationState: page.presentationState ?? null,
+    bootErrorText: page.bootErrorText ?? null,
+    dpr: page.dpr ?? null,
+    viewportRect: page.viewportRect || (agent && agent.lastViewportRect) || null,
+    windowSize: page.windowSize || (agent && agent.lastWindowSize) || null,
+  };
   run.backendSummary = {
     fallbackSub: page.fallbackSub || (agent && agent.backendSubText) || null,
     gfxModal: run.gfxModal || null,
@@ -344,6 +1353,36 @@ function computeDerived(run) {
     reducedMotion: page.reducedMotion,
     visibility: page.visibilityState
   };
+}
+
+function classifyRunFrames(run, runDir, geometry) {
+  for (const frame of run.frames) {
+    const absPath = join(runDir, frame.file);
+    try {
+      const jpegBuf = readFileSync(absPath);
+      const result = classifyViewportFrame(jpegBuf, {
+        viewportRect: geometry.viewportRect,
+        windowSize: geometry.windowSize,
+        metadataDeviceWidth: frame.metadataDeviceWidth,
+        metadataDeviceHeight: frame.metadataDeviceHeight,
+      });
+      frame.classification = result.label;
+      frame.imageSize = result.imageSize;
+      frame.viewportCrop = result.viewportCrop;
+      frame.innerCrop = result.crop;
+      frame.metrics = result.metrics;
+    } catch (error) {
+      frame.classification = 'blank-stage-floor';
+      frame.classifyError = String(error && error.message || error);
+      run.errors.push('分类帧失败 (' + frame.file + '): ' + frame.classifyError);
+    }
+  }
+  const summary = evaluateFrameTimeline(run.frames, run.marksSpawn || {});
+  summary.dropped = run.screencast.dropped;
+  summary.viewportRect = geometry.viewportRect || null;
+  summary.windowSize = geometry.windowSize || null;
+  summary.dpr = geometry.dpr ?? null;
+  return summary;
 }
 
 async function runOnce(runIndex) {
@@ -371,8 +1410,8 @@ async function runOnce(runIndex) {
     screenshots: [],
     frames: [],
     agentInjectionMode: 'new-document',
-    profiler: { active: false, errors: [], starts: [] },
-    screencast: { received: 0, dropped: 0, errors: [], starts: [] },
+    profiler: { active: false, starting: false, startedOnce: false, errors: [], starts: [] },
+    screencast: { active: false, starting: false, received: 0, dropped: 0, errors: [], starts: [] },
     framesDir: relative(REPO_ROOT, framesDir),
     profilerFile: null,
     startedAt: new Date().toISOString()
@@ -380,6 +1419,9 @@ async function runOnce(runIndex) {
   const env = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port + ' --remote-allow-origins=*' };
   let child = null;
   let cdp = null;
+  let latestViewportRect = null;
+  let latestWindowSize = null;
+  let latestDpr = null;
   try {
     child = spawn(EXE_TMP, [], { env, stdio: 'ignore', windowsHide: false });
     run.pid = child.pid;
@@ -432,9 +1474,6 @@ async function runOnce(runIndex) {
         const entry = { ms: Math.round(el(t0)), url: frame.url || frame.urlFragment || null, loaderId: frame.loaderId || null };
         run.navigations.push(entry);
         recordEvent('frameNavigated', entry);
-        if (entry.url && !entry.url.startsWith('about:')) {
-          setTimeout(() => { void startProfiler('navigated'); void startScreencast('navigated'); }, 80);
-        }
       }
     });
     cdp.on('Page.loadEventFired', () => {
@@ -467,9 +1506,22 @@ async function runOnce(runIndex) {
       const index = run.screencast.received - 1;
       if (run.frames.length < MAX_FRAMES && params.data) {
         const filename = String(index).padStart(4, '0') + '-' + String(Math.round(receivedMs)).padStart(6, '0') + 'ms.jpg';
+        const md = params.metadata || null;
+        const metadataTimestamp = md && typeof md.timestamp === 'number' ? md.timestamp : null;
+        const metadataDeviceWidth = md && typeof md.deviceWidth === 'number' ? md.deviceWidth : null;
+        const metadataDeviceHeight = md && typeof md.deviceHeight === 'number' ? md.deviceHeight : null;
+        const compositorSpawnMs = metadataTimestamp != null ? Math.round(metadataTimestamp * 1000 - spawnEpochMs) : null;
         try {
           writeFileSync(join(framesDir, filename), Buffer.from(params.data, 'base64'));
-          run.frames.push({ index, file: 'frames/' + filename, receivedMs: Math.round(receivedMs), metadataTimestamp: params.metadata ? (params.metadata.timestamp ?? null) : null });
+          run.frames.push({
+            index,
+            file: 'frames/' + filename,
+            receivedMs: Math.round(receivedMs),
+            metadataTimestamp,
+            metadataDeviceWidth,
+            metadataDeviceHeight,
+            compositorSpawnMs,
+          });
         } catch (error) { run.errors.push('写 screencast 帧失败: ' + errText(error)); }
       } else {
         run.screencast.dropped += 1;
@@ -481,8 +1533,9 @@ async function runOnce(runIndex) {
     cdp.on('Inspector.targetCrashed', () => { run.crashedAtMs = Math.round(el(t0)); recordEvent('targetCrashed'); });
 
     async function startProfiler(reason) {
-      if (run.profiler.active || run.profiler.starting) return;
+      if (run.profiler.active || run.profiler.starting || run.profiler.startedOnce) return;
       run.profiler.starting = true;
+      run.profiler.startedOnce = true;
       try {
         await cdp.send('Profiler.enable', {}, 5000);
         await cdp.send('Profiler.setSamplingInterval', { interval: 500 }, 5000);
@@ -498,11 +1551,16 @@ async function runOnce(runIndex) {
       }
     }
     async function startScreencast(reason) {
+      if (run.screencast.active || run.screencast.starting) return;
+      run.screencast.starting = true;
       try {
         await cdp.send('Page.startScreencast', SCREENCAST_OPTS, 5000);
+        run.screencast.active = true;
         run.screencast.starts.push({ ms: Math.round(el(t0)), reason });
       } catch (error) {
         if (run.screencast.errors.length < 20) run.screencast.errors.push({ ms: Math.round(el(t0)), reason, message: String(error && error.message || error) });
+      } finally {
+        run.screencast.starting = false;
       }
     }
 
@@ -517,13 +1575,19 @@ async function runOnce(runIndex) {
 
     let lastSummary = null;
     let readySinceMs = null;
-    let profilerTriggered = false;
     let fallbackAgentInstalled = false;
     let broughtToFront = false;
     let consecutiveTimeouts = 0;
-    const captureDeadline = performance.now() + 18000;
+    let liveScannedFrameIdx = 0;
+    let liveFirst3dMs = null;
+    let captureCompleted = false;
+    const captureDeadline = performance.now() + CAPTURE_TIMEOUT_MS;
     while (performance.now() < captureDeadline) {
-      if (child.exitCode !== null) { run.outcome = 'app-exited-during-capture'; break; }
+      if (child.exitCode !== null) {
+        run.outcome = 'failed';
+        run.errors.push('桌面端进程在采样期提前退出 (exit=' + child.exitCode + ')');
+        break;
+      }
       const sentMs = el(t0);
       let result;
       let timedOut = false;
@@ -533,7 +1597,11 @@ async function runOnce(runIndex) {
         if (String(error && error.message || error).includes('timed out')) timedOut = true;
         run.polls.push({ sentMs: Math.round(sentMs), recvMs: Math.round(el(t0)), rttMs: Math.round(el(t0) - sentMs), timeout: timedOut, error: String(error && error.message || error), agent: false });
         consecutiveTimeouts += 1;
-        if (consecutiveTimeouts >= 2 || cdp.closed) break;
+        if (consecutiveTimeouts >= 2 || cdp.closed) {
+          run.outcome = 'failed';
+          run.errors.push('CDP 轮询连续超时或连接关闭: ' + String(error && error.message || error));
+          break;
+        }
         await sleep(150);
         continue;
       }
@@ -547,6 +1615,15 @@ async function runOnce(runIndex) {
       }
       if (!value) { await sleep(100); continue; }
       lastSummary = value;
+      if (value.viewportRect && value.viewportRect.width > 0 && value.viewportRect.height > 0) {
+        latestViewportRect = value.viewportRect;
+      }
+      if (value.windowSize && value.windowSize.width > 0 && value.windowSize.height > 0) {
+        latestWindowSize = value.windowSize;
+      }
+      if (typeof value.dpr === 'number' && value.dpr > 0) {
+        latestDpr = value.dpr;
+      }
       const poll = {
         sentMs: Math.round(sentMs),
         recvMs: Math.round(recvMs),
@@ -556,6 +1633,13 @@ async function runOnce(runIndex) {
         href: value.href,
         readyState: value.readyState,
         visibility: value.visibility,
+        dpr: value.dpr,
+        windowSize: value.windowSize,
+        viewportRect: value.viewportRect,
+        workspaceMode: value.workspaceMode,
+        persistedWorkspaceMode: value.persistedWorkspaceMode,
+        presentationState: value.presentationState,
+        bootErrorText: value.bootErrorText,
         agent: value.agent,
         fallback: value.fallback,
         fallbackSub: value.fallbackSub,
@@ -570,12 +1654,20 @@ async function runOnce(runIndex) {
       };
       run.polls.push(poll);
       const appPage = value.href && !value.href.startsWith('about:');
-      if (appPage && !profilerTriggered) {
-        profilerTriggered = true;
-        void startProfiler('app-page');
-        void startScreencast('app-page');
+      if (appPage) {
+        if (!run.profiler.startedOnce) {
+          void startProfiler('app-page');
+        }
+        if (!run.screencast.active && !run.screencast.starting) {
+          void startScreencast('app-page');
+        }
       }
-      if (appPage && !broughtToFront && value.readyState !== 'loading') {
+      const markSet = new Set((value.marks || []).map((m) => m.n));
+      const hasFenceMark = markSet.has('fs01-first-frame-fence');
+      const hasAppReadyMark = markSet.has('fs01-app-ready');
+      const hasBootFailedMark = markSet.has('fs01-boot-failed');
+
+      if (appPage && !broughtToFront && value.readyState !== 'loading' && (hasFenceMark || hasAppReadyMark || hasBootFailedMark || !value.fallback)) {
         broughtToFront = true;
         cdp.send('Page.bringToFront', {}, 3000).catch(() => {});
       }
@@ -584,16 +1676,83 @@ async function runOnce(runIndex) {
         run.agentInjectionMode = 'runtime-fallback';
         try { await cdp.send('Runtime.evaluate', { expression: AGENT_SOURCE, returnByValue: true }, 5000); } catch (error) { run.errors.push('fallback agent: ' + errText(error)); }
       }
-      const ready = value.readyState !== 'loading' && !value.fallback && value.rigCanvas && value.rigCanvas.w > 0 && value.rigCanvas.h > 0;
+
+      if (appPage && value.readyState !== 'loading') {
+        if (value.persistedWorkspaceMode != null && value.persistedWorkspaceMode !== 'rig') {
+          run.outcome = 'failed';
+          run.errors.push('持久化工作区模式非 rig: persistedWorkspaceMode=' + String(value.persistedWorkspaceMode));
+          break;
+        }
+        if (value.workspaceMode != null && value.workspaceMode !== 'rig') {
+          run.outcome = 'failed';
+          run.errors.push('当前工作区模式非 rig: workspaceMode=' + String(value.workspaceMode));
+          break;
+        }
+        if (hasBootFailedMark || value.presentationState === 'failed') {
+          run.outcome = 'failed';
+          run.errors.push('检测到启动失败里程碑或故障态: ' + (value.bootErrorText || 'fs01-boot-failed'));
+          break;
+        }
+      }
+
+      if (liveFirst3dMs === null && run.frames.length > liveScannedFrameIdx && latestViewportRect) {
+        const latestIdx = run.frames.length - 1;
+        for (let fi = liveScannedFrameIdx; fi <= latestIdx; fi += 1) {
+          const frame = run.frames[fi];
+          try {
+            const buf = readFileSync(join(runDir, frame.file));
+            const res = classifyViewportFrame(buf, {
+              viewportRect: latestViewportRect,
+              windowSize: latestWindowSize,
+              metadataDeviceWidth: frame.metadataDeviceWidth,
+              metadataDeviceHeight: frame.metadataDeviceHeight,
+            });
+            if (res.label === 'rendered-3d-car') {
+              liveFirst3dMs = frame.compositorSpawnMs ?? frame.receivedMs;
+              break;
+            }
+          } catch {}
+        }
+        liveScannedFrameIdx = latestIdx + 1;
+      }
+
+      const ready =
+        value.readyState !== 'loading'
+        && value.workspaceMode === 'rig'
+        && value.presentationState === 'presenting'
+        && !value.fallback
+        && value.rigCanvas
+        && value.rigCanvas.w > 0
+        && value.rigCanvas.h > 0
+        && hasAppReadyMark
+        && liveFirst3dMs !== null;
       if (ready) {
         if (readySinceMs == null) readySinceMs = recvMs;
-        if (recvMs - readySinceMs >= 2500) break;
+        if (recvMs - readySinceMs >= POST_3D_SETTLE_MS) {
+          captureCompleted = true;
+          break;
+        }
       } else {
         readySinceMs = null;
       }
       await sleep(60);
     }
-    run.outcome = run.outcome === 'started' ? 'captured' : run.outcome;
+
+    if (run.screencast.active) {
+      run.screencast.active = false;
+      try { await cdp.send('Page.stopScreencast', {}, 3000); } catch {}
+    }
+
+    if (run.outcome === 'started' && !captureCompleted) {
+      run.outcome = 'failed';
+      run.errors.push(
+        CAPTURE_TIMEOUT_MS + 'ms 超时未观测到完整首帧呈现: presentationState='
+        + String(lastSummary ? lastSummary.presentationState : null)
+        + ', workspaceMode=' + String(lastSummary ? lastSummary.workspaceMode : null)
+        + ', liveFirst3dMs=' + String(liveFirst3dMs)
+        + ', frames=' + run.frames.length,
+      );
+    }
     run.lastSummary = lastSummary;
 
     if (run.profiler.active) {
@@ -637,8 +1796,6 @@ async function runOnce(runIndex) {
       const metrics = await cdp.send('Performance.getMetrics', {}, 5000);
       run.performanceMetrics = (metrics && metrics.metrics || []).reduce((acc, m) => { acc[m.name] = m.value; return acc; }, {});
     } catch (error) { run.errors.push('performance metrics: ' + errText(error)); }
-
-    try { await cdp.send('Page.stopScreencast', {}, 3000); } catch {}
   } catch (error) {
     run.outcome = 'failed';
     run.errors.push('probe: ' + errText(error));
@@ -647,23 +1804,82 @@ async function runOnce(runIndex) {
     await killApp(child);
     run.killedAtMs = Math.round(el(t0));
   }
+
   if (run.finalPage) {
     computeDerived(run);
     run.agentSummary = run.agentSummary || null;
   }
   run.profilerFile = run.profilerFile || null;
-  run.framesSummary = { count: run.frames.length, dropped: run.screencast.dropped, maxGapMs: null, firstFrameMs: run.frames.length ? run.frames[0].receivedMs : null, lastFrameMs: run.frames.length ? run.frames[run.frames.length - 1].receivedMs : null };
-  for (let i = 1; i < run.frames.length; i += 1) {
-    const gap = run.frames[i].receivedMs - run.frames[i - 1].receivedMs;
-    if (run.framesSummary.maxGapMs == null || gap > run.framesSummary.maxGapMs) run.framesSummary.maxGapMs = gap;
+
+  const finalViewportRect = (run.finalPage && run.finalPage.viewportRect && run.finalPage.viewportRect.width > 0)
+    ? run.finalPage.viewportRect
+    : ((run.finalPage && run.finalPage.agent && run.finalPage.agent.lastViewportRect) || latestViewportRect);
+  const finalWindowSize = (run.finalPage && run.finalPage.windowSize && run.finalPage.windowSize.width > 0)
+    ? run.finalPage.windowSize
+    : ((run.finalPage && run.finalPage.agent && run.finalPage.agent.lastWindowSize) || latestWindowSize);
+  const finalDpr = (run.finalPage && run.finalPage.dpr) || latestDpr || null;
+
+  run.framesSummary = classifyRunFrames(run, runDir, {
+    viewportRect: finalViewportRect,
+    windowSize: finalWindowSize,
+    dpr: finalDpr,
+  });
+
+  const persistedMode = run.presentationSummary ? run.presentationSummary.persistedWorkspaceMode : null;
+  const liveMode = run.presentationSummary ? run.presentationSummary.workspaceMode : null;
+  if (persistedMode !== null && persistedMode !== 'rig') {
+    run.outcome = 'failed';
+    run.errors.push('持久化工作区模式非 rig: ' + String(persistedMode));
   }
+  if (liveMode !== null && liveMode !== 'rig') {
+    run.outcome = 'failed';
+    run.errors.push('最终工作区模式非 rig: ' + String(liveMode));
+  }
+  if (run.marksSpawn && run.marksSpawn.bootFailed) {
+    run.outcome = 'failed';
+    run.errors.push('记录到 fs01-boot-failed 标记 (spawn~' + run.marksSpawn.bootFailed.spawnMs + 'ms)');
+  }
+  if (run.framesSummary.first3dFrameIndex === null) {
+    run.outcome = 'failed';
+    run.errors.push('未观测到首张 rendered-3d-car 帧 (totalFrames=' + run.framesSummary.count + ')');
+  }
+  if (run.framesSummary.blank3dFrameCount !== 0) {
+    run.outcome = 'failed';
+    run.errors.push('撤罩后检测到空白 3D 帧: blank3dFrameCount=' + run.framesSummary.blank3dFrameCount + ', firstBlank3dFrameMs=' + String(run.framesSummary.firstBlank3dFrameMs));
+  }
+  if (run.framesSummary.appReadyNotBeforeFirst3d !== true) {
+    run.outcome = 'failed';
+    run.errors.push(
+      'appReady 早于首张 rendered-3d-car 帧或缺少首帧栅栏: appReadySpawnMs='
+      + String(run.marksSpawn?.appReady?.spawnMs ?? null)
+      + ', firstFrameFenceSpawnMs=' + String(run.marksSpawn?.firstFrameFence?.spawnMs ?? null)
+      + ', first3dCompositorSpawnMs=' + String(run.framesSummary.first3dCompositorSpawnMs)
+      + ', deltaMs=' + String(run.framesSummary.appReadyToFirst3dCompositorMs)
+      + ' (limit<=' + run.framesSummary.screencastCommitSlackMs + 'ms)',
+    );
+  }
+  if (run.outcome === 'started') {
+    run.outcome = 'captured';
+  }
+
   const report = { runIndex, ...run };
   writeFileSync(join(runDir, 'report.json'), JSON.stringify(report, null, 2));
   writeFileSync(join(runDir, 'summary.txt'), buildSummary(run));
   return run;
 }
 
+function parseRunCount() {
+  let runCount = Number(process.env.FFP_RUNS || '2');
+  for (let i = 2; i < process.argv.length; i += 1) {
+    const arg = process.argv[i];
+    if (arg.startsWith('--runs=')) runCount = Number(arg.slice('--runs='.length));
+    else if (arg === '--runs' && process.argv[i + 1]) { runCount = Number(process.argv[i + 1]); i += 1; }
+  }
+  return Math.max(1, Math.min(4, Number.isFinite(runCount) ? runCount : 2));
+}
+
 async function main() {
+  const RUN_COUNT = parseRunCount();
   process.stdout.write('FS-01 首帧诊断探针\n');
   process.stdout.write('将启动桌面端 ' + RUN_COUNT + ' 次（每次约 5–8 秒），期间请不要操作窗口。\n');
   if (process.platform !== 'win32') throw new Error('此探针需要用 Windows Node 运行（' + process.platform + '）');
@@ -676,7 +1892,7 @@ async function main() {
   }
   mkdirSync(OUT_DIR, { recursive: true });
   mkdirSync(TMP_DIR, { recursive: true });
-  for (const existing of (await import('node:fs')).readdirSync(OUT_DIR)) {
+  for (const existing of readdirSync(OUT_DIR)) {
     if (/^run-\d+$/.test(existing)) rmSync(join(OUT_DIR, existing), { recursive: true, force: true });
   }
   copyFileSync(EXE_SRC, EXE_TMP);
@@ -705,7 +1921,15 @@ async function main() {
     const mark = run.marksSpawn || {};
     const summaryBits = [];
     if (mark.shellReady) summaryBits.push('shellReady~' + mark.shellReady.spawnMs + 'ms');
+    if (mark.gpuContextReady) summaryBits.push('gpuReady~' + mark.gpuContextReady.spawnMs + 'ms');
+    if (mark.firstFrameFence) summaryBits.push('fence~' + mark.firstFrameFence.spawnMs + 'ms');
     if (mark.appReady) summaryBits.push('appReady~' + mark.appReady.spawnMs + 'ms');
+    if (run.framesSummary) {
+      summaryBits.push('first3d~' + String(run.framesSummary.first3dFrameMs) + 'ms');
+      summaryBits.push('blank3d=' + run.framesSummary.blank3dFrameCount);
+      summaryBits.push('appReadyOk=' + String(run.framesSummary.appReadyNotBeforeFirst3d));
+      summaryBits.push('帧 ' + run.framesSummary.count + ' 张');
+    }
     if (run.pollSummary) summaryBits.push('主线程最长轮询 ' + Math.round(run.pollSummary.maxRttMs) + 'ms');
     if (run.agentSummary) {
       const timerMax = Math.max(0, ...run.agentSummary.timerGaps.map((g) => g.gapMs));
@@ -713,22 +1937,57 @@ async function main() {
       summaryBits.push('Timer停顿 ' + timerMax + 'ms');
       summaryBits.push('rAF停顿 ' + rafMax + 'ms');
     }
-    if (run.framesSummary) summaryBits.push('帧 ' + run.framesSummary.count + ' 张');
     summaryBits.push('结果 ' + run.outcome);
     process.stdout.write('  完成: ' + summaryBits.join(' | ') + '\n');
-    if (run.outcome === 'failed') process.stdout.write('  失败: ' + (run.errors[0] || '未知') + '\n');
+    if (run.outcome === 'failed') process.stdout.write('  失败: ' + (run.errors.join(' ; ') || '未知') + '\n');
     await sleep(1500);
   }
-  const report = { meta, runs };
+  const allPassed = runs.length > 0 && runs.every((run) =>
+    run.outcome === 'captured'
+    && run.framesSummary
+    && run.framesSummary.blank3dFrameCount === 0
+    && run.framesSummary.appReadyNotBeforeFirst3d === true,
+  );
+  const report = { meta, allPassed, runs };
   writeFileSync(join(OUT_DIR, 'report.json'), JSON.stringify(report, null, 2));
-  const overall = { meta, generatedAt: new Date().toISOString(), runSummaries: runs.map((run) => ({ run: run.runIndex, outcome: run.outcome, marksSpawn: run.marksSpawn || null, pollSummary: run.pollSummary || null, agentSummary: run.agentSummary ? { ...run.agentSummary, stateChanges: undefined } : null, backendSummary: run.backendSummary || null, framesSummary: run.framesSummary || null, profilerFile: run.profilerFile || null, errors: run.errors })) };
+  const overall = {
+    meta,
+    allPassed,
+    generatedAt: new Date().toISOString(),
+    runSummaries: runs.map((run) => ({
+      run: run.runIndex,
+      outcome: run.outcome,
+      marksSpawn: run.marksSpawn || null,
+      presentationSummary: run.presentationSummary || null,
+      pollSummary: run.pollSummary || null,
+      agentSummary: run.agentSummary ? { ...run.agentSummary, stateChanges: undefined } : null,
+      backendSummary: run.backendSummary || null,
+      framesSummary: run.framesSummary || null,
+      profilerErrors: run.profiler ? run.profiler.errors.length : 0,
+      screencastErrors: run.screencast ? run.screencast.errors.length : 0,
+      profilerFile: run.profilerFile || null,
+      errors: run.errors,
+    })),
+  };
   writeFileSync(join(OUT_DIR, 'summary.json'), JSON.stringify(overall, null, 2));
   writeFileSync(join(OUT_DIR, 'summary.txt'), runs.map(buildSummary).join('\n\n'));
   process.stdout.write('\n全部完成。报告与逐帧截图已写入: ' + relative(REPO_ROOT, OUT_DIR) + '\n');
   process.stdout.write('原始产物位于 target/（Git 忽略）；需要留档时请按 tools/first-frame-probe/README.md 归档。\n');
+  if (!allPassed) {
+    process.stderr.write('首帧门禁未通过：存在失败运行、空白 3D 帧或 appReady 早于首张 rendered-3d-car 帧。\n');
+    process.exitCode = 1;
+  }
 }
 
-main().catch((error) => {
-  process.stderr.write('探针失败: ' + errText(error) + '\n');
-  process.exitCode = 1;
-});
+const isMain = Boolean(
+  process.argv[1]
+  && (process.platform === 'win32'
+    ? resolve(fileURLToPath(import.meta.url)).toLowerCase() === resolve(process.argv[1]).toLowerCase()
+    : resolve(fileURLToPath(import.meta.url)) === resolve(process.argv[1])),
+);
+if (isMain) {
+  main().catch((error) => {
+    process.stderr.write('探针失败: ' + errText(error) + '\n');
+    process.exitCode = 1;
+  });
+}

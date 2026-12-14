@@ -1,6 +1,6 @@
 {
   "schemaVersion": "fs01.l3_canonical_manifest.v1",
-  "blessedVersion": "0.14.1",
+  "blessedVersion": "0.15.0",
   "l1TruthPassed": true,
   "l1ChecksPassed": 20,
   "l2ConsistencyPassed": true,
@@ -10,7 +10,7 @@
     {
       "id": "level_static",
       "core": true,
-      "fs02Sha256": "0db4f76c1596146d7eb344be3aaea922e777126e51f9b80cadd2389c477ee11e",
+      "fs02Sha256": "6139f7896fd47427adc29edbee71c6396a31439c642cf9b309a4cb8a69969995",
       "fs02ByteLength": 15576,
       "mode": "steady_trim",
       "trackCount": 1,
@@ -41,7 +41,7 @@
     {
       "id": "slope_bank_parking",
       "core": true,
-      "fs02Sha256": "499cd95844cf932f588630756526b484151e752bf5df8ad78fe643f8da8f9e68",
+      "fs02Sha256": "6c516560185c2621a54a095c0f4a293bf285a014e8720c3e135744be5cc6b5d9",
       "fs02ByteLength": 15600,
       "mode": "steady_trim",
       "trackCount": 1,
@@ -72,7 +72,7 @@
     {
       "id": "high_speed_cruise_260",
       "core": true,
-      "fs02Sha256": "3e756fd29be28ec423d61100b4bfbef607bb89e796c5c7e905ff36780a7a2288",
+      "fs02Sha256": "4139d7c59093b85d7e6eea62c2299609a4cba46e190f7e304212b4b7dd027eef",
       "fs02ByteLength": 15928,
       "mode": "steady_trim",
       "trackCount": 1,
@@ -103,7 +103,7 @@
     {
       "id": "corner_curb_impact_3p5g",
       "core": true,
-      "fs02Sha256": "6dea4b6b97583d3cf2774d36e5586f7433b0f808868af47b6e92d9f62f471f15",
+      "fs02Sha256": "419c791fde1cc1b1db5a2d29dbf4ea2f4035b1243087e11b81de5d325954e429",
       "fs02ByteLength": 177288,
       "mode": "dynamic",
       "trackCount": 1,
@@ -134,7 +134,7 @@
     {
       "id": "heavy_braking_to_stop",
       "core": true,
-      "fs02Sha256": "454376e07dba37b14c7e3617cbc9c6269464b7c91f46a78d5de3934b7ab43ecb",
+      "fs02Sha256": "605bb93e63f3364e95cc2485f69afbf48c56bcac8dd758e7f84e9ae3dbd8091d",
       "fs02ByteLength": 653408,
       "mode": "dynamic",
       "trackCount": 1,
@@ -165,7 +165,7 @@
     {
       "id": "continuous_s_curve_steer",
       "core": true,
-      "fs02Sha256": "03b82d89ccf21d5e113d91eb683a507639479e308eec441bcef9328ffdc2ef11",
+      "fs02Sha256": "977259faa6a962b35ad1e8ebc910b02ed966a65ad84d5071992907304fa0c452",
       "fs02ByteLength": 475720,
       "mode": "dynamic",
       "trackCount": 1,
@@ -196,7 +196,7 @@
     {
       "id": "dual_preset_stiff_vs_soft",
       "core": true,
-      "fs02Sha256": "ecda559c5cbc2e7df285047601f8127e109fd953c05b158c6315b1903a600be8",
+      "fs02Sha256": "d48adac382cd247bd88998e49c357de7fee472e3fa401ec906cf0a5a674dbe09",
       "fs02ByteLength": 688520,
       "mode": "dynamic",
       "trackCount": 2,
@@ -246,7 +246,7 @@
     {
       "id": "camber_shim_comparison",
       "core": true,
-      "fs02Sha256": "9a49c87b58696d52ce069e2232d813819790e73477829fd9db1ddaee83bf45c0",
+      "fs02Sha256": "918a4cce7fc5c00133519aadee24ebca5797cf8b7a7f30ed93843f72984e529a",
       "fs02ByteLength": 425784,
       "mode": "dynamic",
       "trackCount": 2,
@@ -296,7 +296,7 @@
     {
       "id": "distance_x_curb_crossing",
       "core": true,
-      "fs02Sha256": "008ee1b7ba87bbc8bc7c659c3f1ec31f8fa419dc78e55ba7edafb3812116b77f",
+      "fs02Sha256": "ff985d6f41ae45c9206af05c94717d1b4203ae1a9b16f110978a12d5f254fd2f",
       "fs02ByteLength": 300368,
       "mode": "dynamic",
       "trackCount": 1,
@@ -327,7 +327,7 @@
     {
       "id": "asymmetric_grip_patch_corner",
       "core": true,
-      "fs02Sha256": "409908c9867274811514af2b815adaa7dbe8f6655778b962c4ae88d411a4add9",
+      "fs02Sha256": "714f6a2e5108ff41edfe8fdb446df4fae793393f1fb2808dc805ab877e1e3883",
       "fs02ByteLength": 196192,
       "mode": "dynamic",
       "trackCount": 1,
@@ -358,7 +358,7 @@
     {
       "id": "aero_gust_and_cop_shift",
       "core": true,
-      "fs02Sha256": "c41ddb3eede904e73fea08222be7e09f2a55d40809d664de8f57134a4597c2b2",
+      "fs02Sha256": "edcb11e0dcbe05144d7dcf253bb9e37809e1aa87e1f118af6e8a3db56e207b30",
       "fs02ByteLength": 183336,
       "mode": "dynamic",
       "trackCount": 1,
@@ -389,7 +389,7 @@
     {
       "id": "pullrod_front_pushrod_rear_template",
       "core": true,
-      "fs02Sha256": "32d8d9da431a78ca423e2a560a15c2e7365c8e6a24919310ff2796b1244ae986",
+      "fs02Sha256": "a21f18269872f6e28764bca8217c09047355c049e923df23530305eb58a38a21",
       "fs02ByteLength": 567760,
       "mode": "dynamic",
       "trackCount": 2,
@@ -439,7 +439,7 @@
     {
       "id": "c13_f1_benchmark_corner_kerb_rescue",
       "core": true,
-      "fs02Sha256": "3a2d76e4127a3ed0f722361056833768020c14c6eb9cbe0e9ee11995d5fb0538",
+      "fs02Sha256": "d4bdd534bcb4e1c8e922774c2f0db062c0ffde559125a2018f6cc44a2df7bb62",
       "fs02ByteLength": 208640,
       "mode": "dynamic",
       "trackCount": 1,
@@ -470,7 +470,7 @@
     {
       "id": "c14_custom_driver_dual_setup_corner",
       "core": true,
-      "fs02Sha256": "daedd28c874272055a0fd668ed68fc778e29401b5a4ceb75ad81f9be53f8ee10",
+      "fs02Sha256": "ac44dc7a8f04c80bd3559188b2ce13874fbc3eb03abe8728414854df62b77252",
       "fs02ByteLength": 518176,
       "mode": "dynamic",
       "trackCount": 2,
@@ -520,13 +520,13 @@
   ],
   "replaySummary": {
     "id": "replay_v6_roundtrip",
-    "appVersion": "0.14.1",
+    "appVersion": "0.15.0",
     "inputHash": "7244f15283993d6dbf45d2dcef4f3884bb373a707ef84011243ca102e4ceadfd",
     "sampleCount": 93,
     "replayByteLength": 217784,
-    "replaySha256": "ae71c42fa5f7eeea5447babdb4c84fc42e0aa062437352c086656eebe4ae1863",
+    "replaySha256": "89350baed5e297f935c70e771ab185e86286ee7ee72e1bc3dff44a034bed3c26",
     "decodedFs02ByteLength": 208640,
-    "decodedFs02Sha256": "7354552772abc6fb5189fec36d8e48561ed30e454cbbd6cfb3b31df9713d639f"
+    "decodedFs02Sha256": "bf8e36ea4c8b858b2c789500668ae26b009d875387a6678ae3613f8696ff4928"
   },
   "feasibilitySummary": {
     "id": "feasibility_1d_slices",

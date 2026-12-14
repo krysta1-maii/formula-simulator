@@ -1,6 +1,6 @@
 # fs01-wasm
 
-`fs01-wasm`（`v0.14.1`）将 `crates/fs01-physics` 单源物理核同时暴露为原生可调用 Rust API 与 `wasm32-unknown-unknown` `wasm-bindgen` 模块（协议版本 **`6`**，`FS02` v3（`EPISODE_BUNDLE_VERSION = 3`）与 `FS01RPL6` `3.0`（`FS01_REPLAY_FORMAT_MAJOR = 3`、`FS01_REPLAY_FORMAT_MINOR = 0`、`fs01.contracts.v0.14`；旧版 `2.0 / 84-stride` 回放与 `FS02` v2 统一返回 `E_PROTOCOL_VERSION`））。渲染帧路径固定采用 `144` 个核心 `f64` 与 `30` 个扩展 `f64`（合计 `174 × f64 = 1,392 B`），100 Hz 遥测样本固定采用 `87 × f64 = 696 B` 扁平布局；分片周期流式切片与整批容器均通过预分配 `Float64Array` 或 `FS02` / `FS01` 8 字节对齐二进制容器传输，不经过逐帧 JSON 序列化。
+`fs01-wasm`（`v0.15.0`）将 `crates/fs01-physics` 单源物理核同时暴露为原生可调用 Rust API 与 `wasm32-unknown-unknown` `wasm-bindgen` 模块（协议版本 **`6`**，`FS02` v3（`EPISODE_BUNDLE_VERSION = 3`）与 `FS01RPL6` `3.0`（`FS01_REPLAY_FORMAT_MAJOR = 3`、`FS01_REPLAY_FORMAT_MINOR = 0`、`fs01.contracts.v0.14`；旧版 `2.0 / 84-stride` 回放与 `FS02` v2 统一返回 `E_PROTOCOL_VERSION`））。渲染帧路径固定采用 `144` 个核心 `f64` 与 `30` 个扩展 `f64`（合计 `174 × f64 = 1,392 B`），100 Hz 遥测样本固定采用 `87 × f64 = 696 B` 扁平布局；分片周期流式切片与整批容器均通过预分配 `Float64Array` 或 `FS02` / `FS01` 8 字节对齐二进制容器传输，不经过逐帧 JSON 序列化。
 
 ## 构建与验证
 

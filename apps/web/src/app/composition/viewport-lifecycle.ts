@@ -55,11 +55,80 @@ import {
   waitForVisiblePaintCommit,
 } from '../../ui/hooks/paint-commit';
 import {
+  PANE_SPLIT_LEFT_COLUMN_DEFAULT,
+  PANE_SPLIT_STAGE_ROW_DEFAULT,
+  loadPaneSplitPreferences,
+} from '../../ui/hooks/pane-split';
+import {
   bindViewportInteractions,
   type ViewportCameraControllerLike,
 } from '../../ui/stores/viewport-input';
 
 const RIG_VIEWPORT_TARGET_ID = 'rig-viewport';
+const DEFAULT_FALLBACK_VIEWPORT_WIDTH = 800;
+const DEFAULT_FALLBACK_VIEWPORT_HEIGHT = 500;
+const MIN_FALLBACK_VIEWPORT_WIDTH = 320;
+const MAX_FALLBACK_VIEWPORT_WIDTH = 4096;
+const MIN_FALLBACK_VIEWPORT_HEIGHT = 200;
+const MAX_FALLBACK_VIEWPORT_HEIGHT = 2160;
+const WORKSTATION_TOP_BAR_HEIGHT_PX = 44;
+const WORKSTATION_SPLITTER_SIZE_PX = 6;
+const WORKSTATION_TIMELINE_BAR_HEIGHT_PX = 58;
+
+function clampViewportDimension(value: number, min: number, max: number): number {
+  const rounded = Math.round(value);
+  if (rounded < min) return min;
+  if (rounded > max) return max;
+  return rounded;
+}
+
+function resolveInitialViewportSize(
+  container: Pick<HTMLElement, 'clientWidth' | 'clientHeight'>,
+): { readonly width: number; readonly height: number } {
+  const hasWidth = Number.isFinite(container.clientWidth) && container.clientWidth > 0;
+  const hasHeight = Number.isFinite(container.clientHeight) && container.clientHeight > 0;
+  if (hasWidth && hasHeight) {
+    return {
+      width: Math.max(1, Math.round(container.clientWidth)),
+      height: Math.max(1, Math.round(container.clientHeight)),
+    };
+  }
+
+  const winWidth =
+    typeof window !== 'undefined' && Number.isFinite(window.innerWidth) && window.innerWidth > 0
+      ? window.innerWidth
+      : 0;
+  const winHeight =
+    typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0
+      ? window.innerHeight
+      : 0;
+  const split = winWidth > 0 || winHeight > 0 ? loadPaneSplitPreferences().preferences : null;
+
+  const width = hasWidth
+    ? Math.max(1, Math.round(container.clientWidth))
+    : winWidth > 0
+      ? clampViewportDimension(
+          (winWidth - WORKSTATION_SPLITTER_SIZE_PX)
+            * ((split?.leftColumnPct ?? PANE_SPLIT_LEFT_COLUMN_DEFAULT) / 100),
+          MIN_FALLBACK_VIEWPORT_WIDTH,
+          MAX_FALLBACK_VIEWPORT_WIDTH,
+        )
+      : DEFAULT_FALLBACK_VIEWPORT_WIDTH;
+
+  const height = hasHeight
+    ? Math.max(1, Math.round(container.clientHeight))
+    : winHeight > 0
+      ? clampViewportDimension(
+          (winHeight - WORKSTATION_TOP_BAR_HEIGHT_PX - WORKSTATION_SPLITTER_SIZE_PX)
+            * ((split?.stageRowPct ?? PANE_SPLIT_STAGE_ROW_DEFAULT) / 100)
+            - WORKSTATION_TIMELINE_BAR_HEIGHT_PX,
+          MIN_FALLBACK_VIEWPORT_HEIGHT,
+          MAX_FALLBACK_VIEWPORT_HEIGHT,
+        )
+      : DEFAULT_FALLBACK_VIEWPORT_HEIGHT;
+
+  return { width, height };
+}
 
 function isHeavyGraphicsPatch(
   cur: GraphicsSettingsV1,
@@ -889,8 +958,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   ): Promise<void> => {
     setActiveBackend('initializing');
 
-    const width = Math.max(1, container.clientWidth || 800);
-    const height = Math.max(1, container.clientHeight || 500);
+    const { width, height } = resolveInitialViewportSize(container);
     const prefs = displayPreferences();
     const initOpts: RendererInitOptions = {
       container,

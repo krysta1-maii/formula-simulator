@@ -1,10 +1,11 @@
 # Formula Simulator · FS-01 桌面动态实验台
 
-`v0.14.1`（深度审查整改、闭环控制律加固与协议 `3.0` 清晰升版：在 `v0.14.0` 三条正交架构不变量——① **硬件构型不变量** $\mathcal{I}_{\text{plant}}(\theta)$ 与双宿主异步可取消可行域、② **马尔可夫同源零激励驻留** $\mathbf{f}_{\text{sim}}(\theta, x_{\text{int},0}, u_0) = \mathbf{0}$ 与 $\mathrm{SE}(2)$ 局部旋量试车手 `driver.rs`、③ **单一不可变原子快照** `SolvedEpisodeSnapshot`——之上，落地三大冻结裁决 **A1** 外生制动切油与闭环 `v_star` 锁存、**B1** 纵坡直道真配平与前端对齐、**C1** 协议 `3.0`（`EPISODE_BUNDLE_VERSION = 3`、`FS01_REPLAY_FORMAT_MAJOR = 3`、`fs01.contracts.v0.14`，旧版 `2.0 / 84-stride` 统一返 `E_PROTOCOL_VERSION`）；叠加 `DriverRegulator::latch_boundary` 100 Hz 预边界缓存优化（活跃扫掠步均开销降至 `-4.269% <= +5.0%`）、`static_solver`/`feasibility` 去重、8 轮胎松弛态驻留、示波器 `brakingDistM`/KPI 极性/`ΔPedal×10` 与热图取消分母/空色域修正，以及 `apps/web` 状态机/异步可行域/真 SHA-256 `inputHash`/激励预览懒加载收口；完整运行于 Windows NSIS 与 Linux `.deb` Tauri v2 桌面单宿主、**15 项**生产 Rust `rayon` IPC、精简 12 导出纯 Rust `libm`/`ryu` WASM 微核、`87-f64` 100 Hz 遥测、31/31 内置自检与 `golden/canonical-v1` **14/14** `FS02` v3（含 `c13`/`c14` 闭环场景与闭环 `FS01RPL6 3.0`）`SHA-256` 逐字节全等闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 初态三模式/纵坡直道/试车手闭环与四边界激励编排 + 固定目标过程播控栏 + 87-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **Tauri v2 原生 Rust（`rayon`）单宿主 + 精简 12 导出纯 Rust（`libm`/`ryu`）WASM 微核（`FS02` v3 容器 + `FS01RPL6` `3.0` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 三状态机正交桌面工作台**，以 Windows（NSIS）正式交付与 Linux（`.deb` / `xvfb-run`）自动化冒烟底座为核心形态，同时保留本地开发预览与无头 Chrome CDP 回归测试通道。
+`v0.15.0`（呈现生命周期状态机、后处理异步预热与零定时器因果揭幕：在 `v0.14.1` 物理与协议 `3.0` 冻结基线之上零触碰物理真值与 `FS02` 载荷，落地纯领域零定时器六态 **`PresentationMachine`**（同帧 `unveiling` 事务与 `dormant` 故障记忆）、`@fs01/renderer` 全链路 `PostProcessing` 双遍异步预编译 + SMAA 贴图预解码 `precompileAsync` / 同步热刷 `renderPreparedFrameSync` / 无 `rAF` 依赖跨后端 GPU 完成栅栏 `waitForGpuFrameFence` / 去重 `onContextLifecycle`、`ui/hooks/paint-commit.ts` 零定时器合成提交屏障、`.rig-stage-fallback` 移出 `#rigStageUnderlay` 硬化 `#111214` 不透明底与四层 `z-index`（`30 > 26 > 25 > 15`）并原子退役工作区过渡胶囊、以及 Tauri `lib.rs` 零定时器四分支因果亮窗（覆盖硬件 GPU `fs01-first-frame-fence`、软光栅 `fs01-gpu-context-ready`、`sweep` 冷启 `fs01-app-ready` 与早期异常 `fs01-boot-failed`），将 `Lock 11` 遗留定时器债棘轮从 `13` 压降至 `4`；完整运行于 Windows NSIS 与 Linux `.deb` Tauri v2 桌面单宿主、**15 项**生产 Rust `rayon` IPC、精简 12 导出纯 Rust `libm`/`ryu` WASM 微核、`87-f64` 100 Hz 遥测、31/31 内置自检与 `golden/canonical-v1` **14/14** `FS02` v3（含 `c13`/`c14` 闭环场景与闭环 `FS01RPL6 3.0`）`SHA-256` 逐字节全等闭环）：面向 **2026 FIA F1** 的桌面工作站优先（Desktop-First `>= 1280×800`）、离线优先车辆动力学工程实验台（**全天球精密坐标网格与四轮激振靶盘 + 初态三模式/纵坡直道/试车手闭环与四边界激励编排 + 固定目标过程播控栏 + 87-f64 纵向多栏示波器 & 跨调校预设 3D 联动对比 + 21 轴双参调校热力图室**）。采用 **Tauri v2 原生 Rust（`rayon`）单宿主 + 精简 12 导出纯 Rust（`libm`/`ryu`）WASM 微核（`FS02` v3 容器 + `FS01RPL6` `3.0` 去重回放）+ Three.js r180 WebGPU/TSL 单源硬点纯只读观测渲染管线 + 确定性离线资产（`.glb`/`.ktx2`）+ SolidJS 四状态机正交桌面工作台**，以 Windows（NSIS）正式交付与 Linux（`.deb` / `xvfb-run`）自动化冒烟底座为核心形态，同时保留本地开发预览与无头 Chrome CDP 回归测试通道。
 
-![FS-01 v0.14.1 桌面工作站总览](docs/assets/01-overview.png)
+![FS-01 v0.15.0 桌面工作站总览](docs/assets/01-overview.png)
 
 - **权威架构与施工文档**：
+  - **`v0.15.0` 呈现生命周期状态机、后处理异步预热与零定时器过渡施工计划（`PR-1`–`PR-3` 已合入、`PR-4` 施工收口中，视觉与双端揭幕体感待人工签收）**：[`v0.15.0-execution-plan.md`](docs/plan/v0.15.0-execution-plan.md) · [`呈现生命周期状态机与零定时器回执架构设计`](docs/plan/presentation-lifecycle-design.md) · [`Windows 首帧加载停滞调查报告`](docs/review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md)
   - **`v0.14.1` 深度审查整改、闭环控制律加固与双端终验施工计划（`PR-1`–`PR-5` 全部已全量交付 ✓，含远端 GitHub Actions 5/5 全绿 Run `49229310117`、Windows RTX 5070 Ti 硬件 GPU `p95 = 0.534 ms`、本机 `cargo-xwin` NSIS 正式包核验与主理人签收 2026-12-14）**：[`v0.14.1-remediation-plan.md`](docs/plan/v0.14.1-remediation-plan.md) · [`v0.14.0` 逐阶段只读审查与深度定性终报](docs/review/v0.14.0-code-review-2026-12-14.md)
   - **`v0.14.0` 架构理顺、马尔可夫同源配平与试车手闭环施工计划（`PR-1`–`PR-7` 已交付（待人工签收）；WSL2 硬件 GPU 与 Windows NSIS 物理真机安装器验收标记为外部延期项）**：[`v0.14.0-architecture-realignment-plan.md`](docs/plan/v0.14.0-architecture-realignment-plan.md)
   - **`v0.13.1` 修复工程、生产无后门摇树与五包架构防回潮施工计划（`Step 0` + `PR-1`–`PR-4` 全部已交付 ✓，含远端 GitHub Actions 5/5 全绿 Run `48761262325` 与 Windows 物理真机终验签收）**：[`v0.13.1-remediation-plan.md`](docs/plan/v0.13.1-remediation-plan.md)
@@ -17,7 +18,7 @@
   - `v0.9.0` 产品设计总纲与工作站重塑主册（`M0`–`M6` 已交付 ✓）：[下一代工作台设计方向](docs/plan/v2-workbench-and-sketch-direction.md) · [`v0.9.0-execution-plan.md`](docs/plan/v0.9.0-execution-plan.md)
   - **`v0.9.0` 实测产物体积与运行时基线表**：[**`docs/review/v0.9.0-performance-baseline.md`**](docs/review/v0.9.0-performance-baseline.md)
   - 跨语言二进制布局与协议（`v0.11` 规范契约 + `v6` 87-`f64` 扩展 + 协议 `3.0` `FS02` v3 / `FS01RPL6 3.0` `fs01.contracts.v0.14` + v3 无损扫掠帧）：[下一代跨语言施工契约 v5](docs/plan/contracts.v5-nextgen.md)
-  - 总体物理与软件架构基线（含 **`§24` `v0.9.0`**、**`§25` `v0.10.0`**、**`§26` `v0.10.1` / `v0.10.2`**、**`§27` `v0.11.0`**、**`§28` `v0.12.0`**、**`§29` `v0.12.1`**、**`§30` `v0.13.0` / `v0.13.1`**、**`§31` `v0.14.0`** 与 **`§32` `v0.14.1` 整改闭环交付记录**）：[DESIGN.md](DESIGN.md)
+  - 总体物理与软件架构基线（含 **`§24` `v0.9.0`**、**`§25` `v0.10.0`**、**`§26` `v0.10.1` / `v0.10.2`**、**`§27` `v0.11.0`**、**`§28` `v0.12.0`**、**`§29` `v0.12.1`**、**`§30` `v0.13.0` / `v0.13.1`**、**`§31` `v0.14.0`**、**`§32` `v0.14.1`** 与 **`§33` `v0.15.0` 呈现生命周期与因果揭幕交付记录**）：[DESIGN.md](DESIGN.md)
   - **CI 流水线、本地门禁与发版校验手册**：[docs/ci.md](docs/ci.md)
   - 全仓文档索引：[docs/README.md](docs/README.md)
 
@@ -25,7 +26,7 @@
 
 ---
 
-## 核心特性（`v0.14.1` 闭环控制律加固、协议 `3.0`、三大状态不变量与三状态机正交工作站）
+## 核心特性（`v0.15.0` 呈现生命周期因果揭幕、协议 `3.0` 与正交状态机工作站）
 
 - **三大严格正交的状态机 + 平级可视分析图层（`apps/web/src/domain/machines/`）**：
   - **物理状态机（`PhysicsFunctionalMachine`）**：纯确定性泛函 $\mathcal{F}: \mathcal{U} \to \mathcal{Y} \cup \mathcal{E}_{\text{infeasible}}$，唯一持有规范正交输入 $u = (u_{\text{vehicle}}, u_{\text{setup}}, u_{\text{boundary}}, u_{\text{excitation}}, u_{\text{driver}})$；将滑块可行域收紧为纯**硬件构型不变量** $\mathcal{I}_{\text{plant}}(\theta)$（与车速/弯道/试车手解耦），通过双宿主异步可取消端口（桌面端原生 Rayon `feasibility_host.rs` / Web 端 `MessageChannel` 分片 WASM）渐进合并 30 条硬件色带并复用 Stage 1 缓存（修改 `boundary` 或 `excitation` 时零重扫，同 `stage1Key` 抢占自动复位不卡死）；提供非变异异步预检 `tryApplySetupPatch`、异步冷启动回退与回滚切片保留；初态定弯超抓地极限结构化返回 `TrimLimitExceeded`，与硬件不可行严格区分；每次求解完成封装单一不可变 **`SolvedEpisodeSnapshot`**（统一承载 `episodeEpoch`、`solvedInput`、全路径真实 64 位 Rust SHA-256 `inputHash`、`bundle` 与单轨 `trackHeaders`），供 3D 台架、示波器、播控栏与零重算 `.csv` / `.fs01replay` 导出共享，并统一收敛唯一 `WorkstationSourceMode` 派生；
@@ -45,7 +46,7 @@
   - 删除前端重复硬编码坐标表，外露叉臂/推拉杆/横拉杆、车内弹减黑盒 `internalKit`、`6×6 Plücker` 拉压杆力层与 **零 `THREE.Raycaster` 17-OBB 解析拾取** 全部统一绑定单源 `TrackGeometrySnapshot`；保留 ① 弹性储能层（外悬不淡化、`thermalMix` 严格门控）与 ② 六杆静定拉压层，以及 `GraphicsSettingsModal` 五档画质预设与 `17/17` 受控文件（14 张 `.ktx2` + `.glb` + `studio-env.bin` + `manifest.v1.json`）`SHA-256` 确定性离线资产。
 
 - **双通道可行域调参器与全界面「固定目标 · 激活即对齐」桌面工作站（`apps/web`，五层单向依赖零违规）**：
-  - **顶栏（`TopInstrumentBar`，`v0.14.1`）**：呈现品牌版本（`v0.14.1`）、全字段对齐的车辆调校/激励编排预设选择器、失控/不可行告警灯、数据存取下拉（导出 `.fs01replay` 工程回放包 / `.csv` 87 列遥测表 / 桌面端自描述 `.parquet` 扫掠归档 / `.png` 工程海报，以及载入 `.fs01replay` 本地回放文件；顶栏 UI 不设 `.json` 调校读写入口）、**31 项物理自检**、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
+  - **顶栏（`TopInstrumentBar`，`v0.15.0`）**：呈现品牌版本（`v0.15.0`）、全字段对齐的车辆调校/激励编排预设选择器、失控/不可行告警灯、数据存取下拉（导出 `.fs01replay` 工程回放包 / `.csv` 87 列遥测表 / 桌面端自描述 `.parquet` 扫掠归档 / `.png` 工程海报，以及载入 `.fs01replay` 本地回放文件；顶栏 UI 不设 `.json` 调校读写入口）、**31 项物理自检**、`[台架主工作区 | 双参热力图室]` 切换与 `⚙ 图形画质` 入口，在 `1280px` 下单行从容排布零溢出；
   - **左上 3D 台架与固定目标播控栏（`RigStagePane` + `TimelineTransportBar`）**：镜头栏提供 **整车 6 标准视角（含 `底视`）+ 8 锚点微距检视器（呈现 `idle / transitioning / aligned` 三态）+ `[透视 / 正交]` 双态分段胶囊**；底沿 `TimelineTransportBar` 取消 `[↻ 重算] / [⚡ 自动]`，统一为 **`[⏸ 暂停 / ▶ 播放]` 分段胶囊**、对齐高亮 **`[⏮ t=0]`**、**`0.1x / 0.25x / 0.5x / 1x / 2x` 固定目标倍速胶囊组**、区分激励段与内生收敛尾段的进度条及 `t_settle / 刹停截断 / 余振未收敛 / 失控终止 / 物理未闭合挂起` 状态徽章；
   - **左下双通道离散调参台（`BottomLeftBench` + `NumericScrubber` + `FanCurveEditor`）**：每个参数提供**显式可直输数值输入框**（`Enter` / `blur` 提交、方向键步进）与**独立松手提交滑块轨道**（拖拽全程 `0` 物理调用、左键 `pointerup` 提交），轨底按异步硬件可行域渐进渲染一维局部可行色带（区分未知态中性带、无约束带与斜纹禁区）与最佳减压落点 $x_k^*$，并支持一键定位关联冲突参数子系统；激励页签接入互斥初态三模式（直道模式 `#condSlopeInput` 开放真实纵坡配平并始终显示真实倾角）、三档试车手闭环胶囊（`[锁死把位 · 纯开环]` / `[F1 强试车手 · 闭环]` / `[自定义试车手]`，保留内存自定义参数且规范化非自定义 `params`）与懒预热单源 Rust 距离域预映射预览；物理不可行暂态下，左上 3D 视口与右侧示波器同步呈现半透置灰挂起遮罩、违规诊断条及对比态逃生出口 `#btnDropSuspendedCompare`（「退出对比，重新检查当前调校」）。
 
@@ -57,7 +58,7 @@
   - Tauri v2 原生 Rust 宿主（**15 项生产 `APP_COMMANDS`**，Windows NSIS + Linux `.deb`）独占多轨 Episode 求解（含跨调校预设多轨对比）、原生 Rayon 异步可取消硬件可行域扫描（`fs01_evaluate_plant_feasibility` / `fs01_cancel_plant_feasibility`）、Rayon 多核二维参数扫掠（单源 `0x01`/`0x02` v3 无损二进制帧流、会话级 `HostTaskRegistry` 缓存与边界严格核对、`InvokeResponseBody::Raw` 协作取消与 `on_page_load` 会话复位）、自描述 Parquet 导出（文件级 Key-Value Metadata 写入 `fs01.sweep_manifest.v1`）、`spawn_blocking` 原生 **31 项**物理自检（`fs01_run_self_tests`，零 WebView 主线程阻塞）、原生系统文件对话框与目录防护原子写盘（UI 导出/导入 `.fs01replay`/`.csv`/`.parquet`/`.png`，底层 `file_io.rs` 同时保留 `.json` 原生读写能力供桌面冒烟与后续预设库扩展；已求解态 `.csv` 与 `.fs01replay` 均由 `SolvedEpisodeSnapshot` 零重算直出，已原子退役冗余桌面命令 `fs01_export_episode_replay`）、最小 `1280×800` 桌面窗口配置及含 `AttachingHandlers` / `ShuttingDown` 显式状态机的 Windows WebView2 进程崩溃自动恢复；默认正式生产包通过可选 Cargo feature `desktop-smoke`、编译期静态门控 `HARNESS_ENABLED`（`VITE_FS01_HARNESS` / `VITE_FS01_DESKTOP_SMOKE`）与 `build:desktop` 彻底剥离烟雾后门、`window.__FS01_*` 调试全局对象与开发扫参端点（零 `fs01_finish_smoke` / `FS01_TEST_ALLOW_DIRECT_IO` / `__FS01_WORKSTATION__` / `__FS01_DEV_SWEEP_ENDPOINT__` / `HttpDevNativeSweepRunner` 残留）；
   - 精简 **12 导出 `fs01-wasm`** 在桌面生产期按需懒加载负责轻量单源计算（切入激励面板或 `appReady` 后微任务预热 `evaluate_excitation_preview`、`compute_input_hash` 等，冷启零预加载 WASM；30 条硬件可行域切片、多轨求解与 31 项自检全走 Tauri 原生 Rayon/后台线程），并在本地开发预览、Node Vitest 与无头 Chrome 回归测试中提供 `MessageChannel` 分片硬件可行域扫描、自适应时间片让出式进程内求解与自检（`run_self_tests`）；使用 `pnpm run build:harness`（`VITE_FS01_HARNESS=1`）构建夹具包后，无头 Chrome 扫参验证与官方截图采集按需经 `fs01-parity-cli run-sweep-frames` + `tools/lib/dev-sweep-bridge.mjs` 流式消费同源回环原生 Rayon v3 `0x01`/`0x02` 二进制帧（`nativeParquetExport` 独立门控仅在真 Tauri 桌面宿主开放）；普通 `npm run preview`（`vite preview`）预览默认无夹具生产包时不包含调试全局与原生扫参桥接；全前端零业务 Web Worker、零 `SharedArrayBuffer`、零 COOP/COEP 跨源隔离头（`tauri.conf.json` CSP 显式保留 `worker-src 'self' blob:; child-src 'self' blob:` 专供 Three.js `KTX2Loader` 转码 14 张 `.ktx2` 纹理，并收紧补齐 `object-src 'none'; base-uri 'self'; form-action 'none'; frame-ancestors 'none'`）。
 
-![v0.14.1 桌面工作站、固定目标过程播控栏与图形画质弹窗](docs/assets/15-nextgen-workbench.png)
+![v0.15.0 桌面工作站、固定目标过程播控栏与图形画质弹窗](docs/assets/15-nextgen-workbench.png)
 
 ![右侧全高多栏示波器、跨调校预设二进制对比与 G-G 包络](docs/assets/16-nextgen-oscilloscope.png)
 
@@ -203,11 +204,11 @@ npm run sketches:bake -- --list
 
 ```text
 formula-simulator/
-├── Cargo.toml                        # Rust Workspace（v0.14.1，含 exclude = ["apps/desktop/src-tauri"]）
+├── Cargo.toml                        # Rust Workspace（v0.15.0，含 exclude = ["apps/desktop/src-tauri"]）
 ├── pnpm-workspace.yaml               # 前端多包 Workspace 配置
 ├── package.json                      # 根脚本与 Node LTS 约束（>=24.0.0 <27，pnpm@12.5.1）
 ├── .nvmrc                            # CI / 参考环境锁定 Node 24.22.1
-├── DESIGN.md                         # 总体设计基线、v0.8.0（§22）、扩展口（§23）、v0.9.0（§24）、v0.10.0（§25）、v0.10.1/v0.10.2（§26）、v0.11.0（§27）、v0.12.0（§28）、v0.12.1（§29）、v0.13.0/v0.13.1（§30）、v0.14.0（§31）与 v0.14.1（§32）
+├── DESIGN.md                         # 总体设计基线、v0.8.0（§22）、扩展口（§23）、v0.9.0（§24）、v0.10.0（§25）、v0.10.1/v0.10.2（§26）、v0.11.0（§27）、v0.12.0（§28）、v0.12.1（§29）、v0.13.0/v0.13.1（§30）、v0.14.0（§31）、v0.14.1（§32）与 v0.15.0（§33）
 ├── crates/
 │   ├── fs01-math/                    # 纯 Rust（libm）确定性 f64 向量/四元数/标量数学与小规模线性求解器（零 js-sys 与 FMA 差异）
 │   ├── fs01-physics/                 # 2026 F1 6+4 自由度 U 型因果传导物理核、马尔可夫同源纵坡直道/定弯 trim.rs、局部旋量 driver.rs（latch_boundary + A1 制动切油）、纯硬件可行域、无损 v3 扫掠/自描述 Parquet 与 episode/{mod,termination,replay_v6,runner}.rs

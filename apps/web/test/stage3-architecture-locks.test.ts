@@ -3995,11 +3995,14 @@ describe('Stage 3 permanent architecture regression locks', () => {
 
     const liveContractText = readRepoText('docs/plan/contracts.v5-nextgen.md');
     expect(docsVerifier.validateContractDocVersionHeader(liveContractText, rootVersion).ok).toBe(true);
-    expect(docsVerifier.validateContractDocVersionHeader(liveContractText, '0.14.1').ok).toBe(true);
-    const futureMinorCheck = docsVerifier.validateContractDocVersionHeader(liveContractText, '0.15.0');
+    const [rootMajor = 0, rootMinor = 0, rootPatch = 0] = rootVersion.split('.').map(Number);
+    const sameMinorNextPatch = `${rootMajor}.${rootMinor}.${rootPatch + 1}`;
+    const nextMinorVersion = `${rootMajor}.${rootMinor + 1}.0`;
+    expect(docsVerifier.validateContractDocVersionHeader(liveContractText, sameMinorNextPatch).ok).toBe(true);
+    const futureMinorCheck = docsVerifier.validateContractDocVersionHeader(liveContractText, nextMinorVersion);
     expect(futureMinorCheck.ok).toBe(false);
-    expect(futureMinorCheck.detail).toContain('v0.14');
-    expect(futureMinorCheck.detail).toContain('v0.15');
+    expect(futureMinorCheck.detail).toContain(`v${rootMajor}.${rootMinor}`);
+    expect(futureMinorCheck.detail).toContain(`v${rootMajor}.${rootMinor + 1}`);
 
     const staleContractHeader = [
       '# 下一代跨语言施工契约 v5',

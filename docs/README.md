@@ -2,15 +2,15 @@
 
 本索引按**权威层级与时效**管理全仓文档：
 
-- **根目录**：[`README.md`](../README.md)（项目总览与快速开始）、[`DESIGN.md`](../DESIGN.md)（物理与架构总纲，至 `v0.14.1`）
+- **根目录**：[`README.md`](../README.md)（项目总览与快速开始）、[`DESIGN.md`](../DESIGN.md)（物理与架构总纲，至 `v0.15.0`）
 - **`docs/ci.md`**：[`CI 流水线、本地门禁与发版校验手册`](ci.md)
-- **`docs/plan/`**：现行权威跨语言契约、底层架构总纲与 `v0.9.0`–`v0.14.1` / `v1.0+` 执行主册
-- **`docs/review/`**：`v0.9.0`–`v0.14.0` 实测基线、问题追踪台账与独立代码审查报告
+- **`docs/plan/`**：现行权威跨语言契约、底层架构总纲与 `v0.9.0`–`v0.15.0` / `v1.0+` 执行主册
+- **`docs/review/`**：`v0.9.0`–`v0.14.1` 实测基线、首帧调查报告、问题追踪台账与独立代码审查报告
 - **`docs/design/`**：`v0.9.0+` 工作站交互原型与 13 张官方截图人工审阅规范
 - **`docs/assets/`**：13 张 `1440×900`（含 1 张工程海报）官方高清预览图，由 `npm run docs:capture` 自动采集
 - **`docs/archive/`**：只读历史归档（`v0.8.0/` 次世代重构过程档案与 `0.2.0`–`0.7.0` 单文件时代档案；旧单文件源码封存于 Git 标签 `archive/v0.8.0-legacy`）
 
-> **当前主线基线（`v0.14.1`）**：在 `v0.14.0` 三条正交架构不变量与 `/correct` 6 类结构化防回潮治理及本地三维资源感知 DAG CI 重编排（`a3058e7..2fe9927`）基础上，完成深度审查剩余 23 项闭环整改——落地主理人冻结三大裁决 **A1**（外生制动共享 `compose_exogenous_pedals` 平滑切油与闭环 `v_star` 锁存防反冲）、**B1**（纵坡直道真油门/制动配平及前端 `#condSlopeInput` 对齐）、**C1**（协议 `3.0`：`EPISODE_BUNDLE_VERSION = 3`、`FS01_REPLAY_FORMAT_MAJOR = 3`、`fs01.contracts.v0.14`，双端头部校验统一以 `E_PROTOCOL_VERSION` 拒收旧版 `2.0 / 84-stride`）；完成 `DriverRegulator::latch_boundary` 100 Hz 预边界缓存优化（活跃 `32×32` `F1Benchmark` 扫掠步均开销降至 `-4.269% <= +5.0%`）、`static_solver`/`feasibility` 去重、示波器 `brakingDistM`/KPI 极性/`ΔPedal×10` 与热图取消分母/空色域修正，以及 `apps/web` 状态机/异步可行域/真 SHA-256 `inputHash`/激励预览懒加载收口；原生 Rust 精简至 **15 项生产 `APP_COMMANDS`**（原子退役零调用 `fs01_export_episode_replay`），`fs01-wasm` 锁定 12 项精简导出，遥测维持 `87 × f64`，持续通过基于 Wolfram Engine 离线裁判的 **L1（20 项）/ L2（42 项）/ L3（`golden/canonical-v1` `14/14` `FS02` v3（含 `c13`/`c14` 闭环场景与闭环 `FS01RPL6 3.0`）跨宿主纯 Rust `SHA-256` 逐字节全等与 29 项协议负例核验）新三层物理校准基线**、**31/31** 内置物理自检全通、远端 GitHub Actions **5/5 全绿**（Run `49229310117`）、Windows RTX 5070 Ti 硬件 GPU 帧时实测（`samples = 30`，`p95Ms = 0.534 ms <= 3.5 ms`）、本机 `cargo-xwin` Windows NSIS 正式包核验与主理人终审签收（`2026-12-14`）。
+> **当前主线基线（`v0.15.0`）**：在 `v0.14.1` 物理真值与协议 `3.0` 冻结基线之上零触碰物理载荷，按 [`docs/plan/v0.15.0-execution-plan.md`](plan/v0.15.0-execution-plan.md)（`PR-1`–`PR-3` 已合入、`PR-4` 施工收口中，视觉与双端揭幕体感待人工签收）落地纯领域零定时器六态 `presentation-machine`、`@fs01/renderer` 全链路 `PostProcessing` 双遍异步预编译 + SMAA 贴图预解码 `precompileAsync` / 同步热刷 `renderPreparedFrameSync` / 无 `rAF` 依赖跨后端 GPU 完成栅栏 `waitForGpuFrameFence` / 去重 `onContextLifecycle`、`ui/hooks/paint-commit.ts` 零定时器合成提交屏障、`.rig-stage-fallback` 移出 `#rigStageUnderlay` 与四层 `z-index`（`30 > 26 > 25 > 15`）硬化、工作区过渡胶囊退役，以及 Tauri `lib.rs` 零定时器四分支因果亮窗（覆盖 `fs01-first-frame-fence`、`fs01-app-ready`、`fs01-boot-failed` 与软光栅 `fs01-gpu-context-ready`），将 `Lock 11` 遗留定时器债棘轮从 `13` 压降至 `4`；持续维持 **15 项生产 `APP_COMMANDS`**、12 项精简 `fs01-wasm` 导出、`87 × f64` 遥测、L1（20 项）/ L2（42 项）/ L3（`golden/canonical-v1` `14/14` `FS02` v3 + 闭环 `FS01RPL6 3.0` + 29 项协议负例）与 **31/31** 内置物理自检全通。
 
 ---
 
@@ -18,16 +18,16 @@
 
 | 文档 | 用途 |
 | --- | --- |
-| [根 README](../README.md) | `v0.14.1` 桌面工作站总览、环境与构建说明（Node LTS `>=24.0.0 <27` / `.nvmrc` `24.22.1`）、标准 `vite preview` vs `build:harness` 与 Tauri v2 桌面单宿主入口、交互说明、Windows / Linux 验证矩阵与 13 张预览图 |
-| [DESIGN](../DESIGN.md) | 总体物理与软件架构基线：§1–19 初版基线、§20 刚体与同轴扭杆动力学、§21 五层实验台裁决、§22 `v0.8.0` 次世代落地架构、§23 高阶扩展口冻结、§24 `v0.9.0` 桌面工作站、§25 `v0.10.0` 双状态机与播控、§26 `v0.10.1` 质量加固与 `v0.10.2` 渲染图层修复、§27 `v0.11.0` 三状态机正交化与第一性原理底座、§28 `v0.12.0` 新三层物理校准基线与三维 U 型因果传导、§29 `v0.12.1` 深度审阅 166 项缺陷全闭环与组合根解耦、§30 `v0.13.0` / `v0.13.1` 桌面单宿主双核收敛与五包 `Lock 1` & `Lock 10` 交付记录、§31 `v0.14.0` 三大状态不变量、马尔可夫同源配平、`driver.rs` 局部旋量试车手、异步硬件可行域、无损自描述扫掠与 `episode/` 拆分交付记录、**§32 `v0.14.1` 深度审查整改、闭环控制律加固、协议 `3.0` 升版与双端收口交付记录**（当前文档版本 `v0.14.1`） |
-| **[下一代跨语言施工契约 v5（含 `v6`、`FS02 v3` 与 `FS01RPL6 3.0` / `v5.11 / v0.14.1`）](plan/contracts.v5-nextgen.md)** | **唯一权威跨语言契约（生效中）**。冻结 `PhysicsInputV1`（含 `DriverSpecV1`）、单源机构几何、`144+30` 实时帧、`87 × f64` 100 Hz 遥测、协议 `3.0`（`FS02` v3 与 `FS01RPL6 3.0` `fs01.contracts.v0.14`）、v3 无损扫掠帧、硬件可行域截面、镜头 14 锚点/播控契约、离线资产线与 Tauri 混合宿主规则 |
+| [根 README](../README.md) | `v0.15.0` 桌面工作站总览、环境与构建说明（Node LTS `>=24.0.0 <27` / `.nvmrc` `24.22.1`）、标准 `vite preview` vs `build:harness` 与 Tauri v2 桌面单宿主入口、交互说明、Windows / Linux 验证矩阵与 13 张预览图 |
+| [DESIGN](../DESIGN.md) | 总体物理与软件架构基线：§1–19 初版基线、§20 刚体与同轴扭杆动力学、§21 五层实验台裁决、§22 `v0.8.0` 次世代落地架构、§23 高阶扩展口冻结、§24 `v0.9.0` 桌面工作站、§25 `v0.10.0` 双状态机与播控、§26 `v0.10.1` 质量加固与 `v0.10.2` 渲染图层修复、§27 `v0.11.0` 三状态机正交化与第一性原理底座、§28 `v0.12.0` 新三层物理校准基线与三维 U 型因果传导、§29 `v0.12.1` 深度审阅 166 项缺陷全闭环与组合根解耦、§30 `v0.13.0` / `v0.13.1` 桌面单宿主双核收敛与五包 `Lock 1` & `Lock 10` 交付记录、§31 `v0.14.0` 三大状态不变量、马尔可夫同源配平、`driver.rs` 局部旋量试车手、异步硬件可行域、无损自描述扫掠与 `episode/` 拆分交付记录、§32 `v0.14.1` 深度审查整改、闭环控制律加固、协议 `3.0` 升版与双端收口交付记录、**§33 `v0.15.0` 呈现生命周期状态机、后处理异步预热与零定时器四分支因果亮窗交付记录**（当前文档版本 `v0.15.0`） |
+| **[下一代跨语言施工契约 v5（含 `v6`、`FS02 v3` 与 `FS01RPL6 3.0` / `v5.12 / v0.15.0`）](plan/contracts.v5-nextgen.md)** | **唯一权威跨语言契约（生效中）**。冻结 `PhysicsInputV1`（含 `DriverSpecV1`）、单源机构几何、`144+30` 实时帧、`87 × f64` 100 Hz 遥测、协议 `3.0`（`FS02` v3 与 `FS01RPL6 3.0` `fs01.contracts.v0.14`）、v3 无损扫掠帧、硬件可行域截面、镜头 14 锚点/播控契约、离线资产线与 Tauri 混合宿主规则 |
 | **[CI 流水线、本地门禁与发版校验手册](ci.md)** | GitHub Actions 工作流拓扑（并发控制、缓存策略、4 组 Job / 5 路并行矩阵与 `.gitattributes` LF 检出约束）、根 `package.json` 全部 `ci:*` 脚本分层、本地三维资源感知 DAG 并行编排（`ci` / `ci:serial`）、分层 Vitest 与 `bench:glb` 基准治理、归档安全 `ci:docs` 守卫、Windows / Linux 桌面打包校验与 `Lock 1`–`Lock 11` 门禁映射 |
 | [`crates/fs01-wasm` 说明](../crates/fs01-wasm/README.md) | Rust→WASM 精简微核构建流程（`512 KiB` 体积守卫与 Node 冒烟）与 12 项微核/离线测试规范导出接口（协议 v6、`FS02` v3 / `FS01RPL6 3.0`、硬件可行域、单源激励预映射、输入哈希、Episode 分片求解与 31 项自检；6 项扫参导出与 `run_preset_comparison` 锁定于 29 项禁止清单，双参扫掠全量收归原生 Rust Rayon） |
 | [`packages/asset-pipeline` 说明](../packages/asset-pipeline/README.md) | 离线资产烘焙（1 `.glb` + 14 `.ktx2` + 1 `studio-env.bin` + 1 `manifest.v1.json`，共 17 项受控产物）、`fs01-zlib.wasm` 跨 Node 主版本基线硬 `SHA-256` 确定性与校验入口 |
 
 ---
 
-## 2. 现行桌面工作站与演进文档（`v0.9.0` – `v0.14.1` & `v1.0+`）
+## 2. 现行桌面工作站与演进文档（`v0.9.0` – `v0.15.0` & `v1.0+`）
 
 | 文档 | 状态与范围 |
 | --- | --- |
@@ -62,7 +62,7 @@
 | --- | --- |
 | [FS-01 Windows 首帧加载停滞调查报告（2026-12-15）](review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md) | **调查定稿**。三次 Windows 实测、首帧时间线、CPU 画像、跨宿主对照与复现说明；证据归档于 `review/evidence/first-frame-presentation-2026-12-15/`，探针见 `tools/first-frame-probe/`。 |
 | **[FS-01 呈现生命周期状态机与零定时器回执架构设计](plan/presentation-lifecycle-design.md)** | **架构设计修订定稿**。确立“呈现真值与等待反馈解耦”和“正向状态零时间推导（`Lock 11`）”两条公理，定义带同帧揭幕事务与休眠故障记忆的六态纯领域 `presentation-machine`、全栈 `PostProcessing` 双遍异步预热 + SMAA 贴图预解码、同步热刷两阶段呈现回执（无 `rAF` 依赖跨后端 GPU 栅栏 + `rAF -> MessageChannel + visibilitychange`）与 Tauri 四分支因果亮窗契约。 |
-| **[FS-01 `v0.15.0` 呈现生命周期状态机、后处理异步预热与零定时器过渡施工计划](plan/v0.15.0-execution-plan.md)** | **`v0.15.0` 施工计划修订定稿（`PR-1`–`PR-4` 待进入施工）**。消解对抗审阅检出的 9 项设计/时序缺陷，分 4 个独立可绿 PR 依次落地纯状态机 + 全栈异步预热/同步热刷/无 `rAF` 栅栏 + `Lock 11` 自检硬化、零定时器绘制屏障与两阶段回执/R4 预算校准（压降遗留定时器债 `13 -> 4`）、遮罩移出 underlay 与四层 `z-index` 硬化，以及 Tauri 四分支因果亮窗、像素级首帧门禁与 `v0.15.0` 发版收口。 |
+| **[FS-01 `v0.15.0` 呈现生命周期状态机、后处理异步预热与零定时器过渡施工计划](plan/v0.15.0-execution-plan.md)** | **`v0.15.0`（`PR-1`–`PR-3` 已合入、`PR-4` 施工收口中，视觉与双端揭幕体感待人工签收）**。消解对抗审阅检出的 9 项设计/时序缺陷，分 4 个独立可绿 PR 依次落地纯状态机 + 全栈异步预热/同步热刷/无 `rAF` 栅栏 + `Lock 11` 自检硬化（`PR-1`）、零定时器绘制屏障与两阶段回执/R4 预算校准（`PR-2`，压降遗留定时器债 `13 -> 4`）、遮罩移出 underlay 与四层 `z-index` 硬化及退役工作区过渡胶囊（`PR-3`），以及 Tauri 四分支因果亮窗、像素级首帧门禁与 `v0.15.0` 发版收口（`PR-4`）。 |
 
 ---
 

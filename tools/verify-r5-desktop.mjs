@@ -30,8 +30,8 @@ const TAURI_DEB_BUNDLE_DIR = join(CARGO_TARGET_ROOT, 'release/bundle/deb');
 const DEFAULT_REPORT_PATH = join(REPO_ROOT, 'target/.tmp-review/r5-desktop-verify-report.json');
 
 const DEB_SIZE_LIMIT_BYTES = 80_000_000;
-const SHELL_READY_P95_LIMIT_MS = 450;
-const APP_READY_P95_LIMIT_MS = 950;
+export const SHELL_READY_P95_LIMIT_MS = 450;
+export const APP_READY_P95_LIMIT_MS = 2850;
 const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
 const FORBIDDEN_PRODUCTION_MARKERS = ['fs01_finish_smoke', 'FS01_TEST_ALLOW_DIRECT_IO'];
 export const FORBIDDEN_DESKTOP_WEB_MARKERS = Object.freeze([
@@ -537,6 +537,45 @@ function assertCleanDesktopRunReport(report, label) {
   }
 }
 
+export function validateDesktopHostMilestones(hm, label) {
+  const requiredFields = [
+    'spawnToShellReadyMs',
+    'spawnToGpuContextReadyMs',
+    'spawnToFirstFrameFenceMs',
+    'spawnToAppReadyMs',
+  ];
+  for (const field of requiredFields) {
+    const val = hm?.[field];
+    if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
+      throw new Error(`${label} missing or invalid hostMilestones.${field}: ${JSON.stringify(hm)}`);
+    }
+  }
+  if (hm.bootFailed === true) {
+    throw new Error(`${label} reported hostMilestones.bootFailed=true: ${JSON.stringify(hm)}`);
+  }
+  if (
+    typeof hm.webFirstFrameFenceMs === 'number'
+    && Number.isFinite(hm.webFirstFrameFenceMs)
+    && typeof hm.webAppReadyMs === 'number'
+    && Number.isFinite(hm.webAppReadyMs)
+    && hm.webAppReadyMs < hm.webFirstFrameFenceMs
+  ) {
+    throw new Error(
+      `${label} violated causal milestone order: webAppReadyMs (${hm.webAppReadyMs}) < webFirstFrameFenceMs (${hm.webFirstFrameFenceMs})`,
+    );
+  }
+  return {
+    spawnToShellReadyMs: Number(hm.spawnToShellReadyMs.toFixed(2)),
+    spawnToGpuContextReadyMs: Number(hm.spawnToGpuContextReadyMs.toFixed(2)),
+    spawnToFirstFrameFenceMs: Number(hm.spawnToFirstFrameFenceMs.toFixed(2)),
+    spawnToAppReadyMs: Number(hm.spawnToAppReadyMs.toFixed(2)),
+    webShellReadyMs: hm.webShellReadyMs != null ? Number(hm.webShellReadyMs.toFixed(2)) : null,
+    webFirstFrameFenceMs: hm.webFirstFrameFenceMs != null ? Number(hm.webFirstFrameFenceMs.toFixed(2)) : null,
+    webAppReadyMs: hm.webAppReadyMs != null ? Number(hm.webAppReadyMs.toFixed(2)) : null,
+    bootFailed: Boolean(hm.bootFailed),
+  };
+}
+
 function spawnDesktopRun(binaryPath, mode, opts = {}) {
   const {
     useXvfb = true,
@@ -872,6 +911,10 @@ async function runWindowsSmokeGate(args) {
       );
     }
     assertCleanDesktopRunReport(e2eRun.report, 'Windows Desktop Smoke E2E');
+    const winMilestones = validateDesktopHostMilestones(e2eRun.report.hostMilestones, 'Windows Desktop Smoke E2E');
+    console.log(
+      `[verify-r5-desktop] Windows smoke milestones: shell=${winMilestones.spawnToShellReadyMs.toFixed(1)} ms, gpu=${winMilestones.spawnToGpuContextReadyMs.toFixed(1)} ms, fence=${winMilestones.spawnToFirstFrameFenceMs.toFixed(1)} ms, app=${winMilestones.spawnToAppReadyMs.toFixed(1)} ms`,
+    );
     if (!e2eRun.parquetDiskCheck?.validParquetMagic) {
       throw new Error(
         `Windows Parquet file on disk failed PAR1 magic validation: ${JSON.stringify(e2eRun.parquetDiskCheck)}`,
@@ -1014,6 +1057,8 @@ async function main() {
   const smokeRoot = mkdtempSync(join(tmpdir(), 'fs01-desktop-smoke-build-'));
   let ttiRuns;
   let shellSummary;
+  let gpuContextSummary;
+  let firstFrameFenceSummary;
   let appSummary;
   let anySoftwareGpu;
   let ttiGateStatus;
@@ -1035,16 +1080,18 @@ async function main() {
       }
       assertCleanDesktopRunReport(run.report, `TTI spawn #${i + 1}`);
       const hm = run.report.hostMilestones;
-      if (typeof hm?.spawnToShellReadyMs !== 'number' || typeof hm?.spawnToAppReadyMs !== 'number') {
-        throw new Error(`TTI spawn #${i + 1} missing hostMilestones: ${JSON.stringify(hm)}`);
-      }
+      const validated = validateDesktopHostMilestones(hm, `TTI spawn #${i + 1}`);
       const gpuDetection = detectSoftwareGpuRun(run.report, launchOpts);
       ttiRuns.push({
         runIndex: i + 1,
-        spawnToShellReadyMs: Number(hm.spawnToShellReadyMs.toFixed(2)),
-        spawnToAppReadyMs: Number(hm.spawnToAppReadyMs.toFixed(2)),
-        webShellReadyMs: hm.webShellReadyMs != null ? Number(hm.webShellReadyMs.toFixed(2)) : null,
-        webAppReadyMs: hm.webAppReadyMs != null ? Number(hm.webAppReadyMs.toFixed(2)) : null,
+        spawnToShellReadyMs: validated.spawnToShellReadyMs,
+        spawnToGpuContextReadyMs: validated.spawnToGpuContextReadyMs,
+        spawnToFirstFrameFenceMs: validated.spawnToFirstFrameFenceMs,
+        spawnToAppReadyMs: validated.spawnToAppReadyMs,
+        webShellReadyMs: validated.webShellReadyMs,
+        webFirstFrameFenceMs: validated.webFirstFrameFenceMs,
+        webAppReadyMs: validated.webAppReadyMs,
+        bootFailed: validated.bootFailed,
         transport: hm.transport,
         backend: hm.backend,
         deferredNoHwGpu: gpuDetection.softwareGpu,
@@ -1055,11 +1102,13 @@ async function main() {
         consoleErrorCount: run.report.consoleErrors.length,
       });
       console.log(
-        `  [run ${i + 1}/${args.runs}] shell=${hm.spawnToShellReadyMs.toFixed(1)} ms, app=${hm.spawnToAppReadyMs.toFixed(1)} ms, backend=${hm.backend}, transport=${hm.transport}, swGpu=${gpuDetection.softwareGpu}`,
+        `  [run ${i + 1}/${args.runs}] shell=${validated.spawnToShellReadyMs.toFixed(1)} ms, gpu=${validated.spawnToGpuContextReadyMs.toFixed(1)} ms, fence=${validated.spawnToFirstFrameFenceMs.toFixed(1)} ms, app=${validated.spawnToAppReadyMs.toFixed(1)} ms, backend=${hm.backend}, transport=${hm.transport}, swGpu=${gpuDetection.softwareGpu}`,
       );
     }
 
     shellSummary = summarizeTimings(ttiRuns.map((r) => r.spawnToShellReadyMs));
+    gpuContextSummary = summarizeTimings(ttiRuns.map((r) => r.spawnToGpuContextReadyMs));
+    firstFrameFenceSummary = summarizeTimings(ttiRuns.map((r) => r.spawnToFirstFrameFenceMs));
     appSummary = summarizeTimings(ttiRuns.map((r) => r.spawnToAppReadyMs));
     anySoftwareGpu = args.forceSoftwareGpu || ttiRuns.some((r) => r.softwareGpu);
     if (args.requireHwGpu && anySoftwareGpu) {
@@ -1072,7 +1121,7 @@ async function main() {
       ? 'DEFERRED_NO_HW_GPU'
       : (ttiWithinRef ? 'PASS' : (args.requireHwGpu ? 'FAIL' : 'TELEMETRY_REPORT_ONLY'));
     console.log(
-      `[telemetry] Tauri TTI (${args.requireHwGpu ? 'hard-gate --require-hw-gpu' : 'telemetry'}): status=${ttiGateStatus}, shell p95=${shellSummary.p95Ms}ms (limit ${SHELL_READY_P95_LIMIT_MS}ms), app p95=${appSummary.p95Ms}ms (limit ${APP_READY_P95_LIMIT_MS}ms)`,
+      `[telemetry] Tauri TTI (${args.requireHwGpu ? 'hard-gate --require-hw-gpu' : 'telemetry'}): status=${ttiGateStatus}, shell p95=${shellSummary.p95Ms}ms (limit ${SHELL_READY_P95_LIMIT_MS}ms), gpu p95=${gpuContextSummary.p95Ms}ms, fence p95=${firstFrameFenceSummary.p95Ms}ms, app p95=${appSummary.p95Ms}ms (limit ${APP_READY_P95_LIMIT_MS}ms)`,
     );
     if (args.requireHwGpu && !ttiWithinRef) {
       throw new Error(
@@ -1092,6 +1141,10 @@ async function main() {
       );
     }
     assertCleanDesktopRunReport(e2eRun.report, 'Desktop E2E');
+    const e2eMilestones = validateDesktopHostMilestones(e2eRun.report.hostMilestones, 'Desktop E2E');
+    console.log(
+      `[verify-r5-desktop] Desktop E2E milestones: shell=${e2eMilestones.spawnToShellReadyMs.toFixed(1)} ms, gpu=${e2eMilestones.spawnToGpuContextReadyMs.toFixed(1)} ms, fence=${e2eMilestones.spawnToFirstFrameFenceMs.toFixed(1)} ms, app=${e2eMilestones.spawnToAppReadyMs.toFixed(1)} ms`,
+    );
     if (!e2eRun.parquetDiskCheck?.validParquetMagic) {
       throw new Error(`Parquet file on disk failed PAR1 magic validation: ${JSON.stringify(e2eRun.parquetDiskCheck)}`);
     }
@@ -1121,6 +1174,8 @@ async function main() {
         appReadyP95Ms: APP_READY_P95_LIMIT_MS,
       },
       spawnToShellReady: shellSummary,
+      spawnToGpuContextReady: gpuContextSummary,
+      spawnToFirstFrameFence: firstFrameFenceSummary,
       spawnToAppReady: appSummary,
       samples: ttiRuns,
     },

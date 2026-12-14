@@ -45,6 +45,17 @@ impl StartupWindowReveal {
     }
 }
 
+fn should_execute_main_thread_reveal(recovery: Option<&WebviewRecoveryState>) -> bool {
+    !recovery.is_some_and(WebviewRecoveryState::is_shutting_down)
+}
+
+fn try_claim_startup_reveal(
+    reveal: &StartupWindowReveal,
+    recovery: Option<&WebviewRecoveryState>,
+) -> bool {
+    reveal.try_claim(!should_execute_main_thread_reveal(recovery))
+}
+
 fn begin_host_shutdown(app: &AppHandle) {
     if let Some(sweep) = app.try_state::<Arc<SweepHostState>>() {
         sweep.begin_shutdown();
@@ -58,21 +69,19 @@ fn begin_host_shutdown(app: &AppHandle) {
 }
 
 fn reveal_main_window_once(app: &AppHandle) {
-    let shutting_down = app
-        .try_state::<Arc<WebviewRecoveryState>>()
-        .is_some_and(|state| state.is_shutting_down());
+    let recovery = app.try_state::<Arc<WebviewRecoveryState>>();
     let claimed = app
         .try_state::<Arc<StartupWindowReveal>>()
-        .is_some_and(|reveal| reveal.try_claim(shutting_down));
+        .is_some_and(|reveal| {
+            try_claim_startup_reveal(reveal.inner(), recovery.as_deref().map(Arc::as_ref))
+        });
     if !claimed {
         return;
     }
     let app_handle = app.clone();
     let _ = app.run_on_main_thread(move || {
-        let still_shutting_down = app_handle
-            .try_state::<Arc<WebviewRecoveryState>>()
-            .is_some_and(|state| state.is_shutting_down());
-        if still_shutting_down {
+        let recovery = app_handle.try_state::<Arc<WebviewRecoveryState>>();
+        if !should_execute_main_thread_reveal(recovery.as_deref().map(Arc::as_ref)) {
             return;
         }
         if let Some(window) = app_handle.get_webview_window("main") {
@@ -88,9 +97,13 @@ fn reveal_main_window_once(app: &AppHandle) {
 #[serde(rename_all = "camelCase")]
 pub struct MilestoneRecord {
     pub spawn_to_shell_ready_ms: Option<f64>,
+    pub spawn_to_gpu_context_ready_ms: Option<f64>,
+    pub spawn_to_first_frame_fence_ms: Option<f64>,
     pub spawn_to_app_ready_ms: Option<f64>,
     pub web_shell_ready_ms: Option<f64>,
+    pub web_first_frame_fence_ms: Option<f64>,
     pub web_app_ready_ms: Option<f64>,
+    pub boot_failed: bool,
     pub transport: Option<String>,
     pub backend: Option<String>,
     pub deferred_no_hw_gpu: bool,
@@ -106,6 +119,71 @@ pub struct MilestonePayload {
     pub backend: Option<String>,
     pub deferred_no_hw_gpu: Option<bool>,
     pub gpu_adapter_info: Option<String>,
+}
+
+fn env_forces_software_gpu() -> bool {
+    std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1")
+        || std::env::var("FS01_HEADLESS_XVFB").as_deref() == Ok("1")
+}
+
+pub fn should_reveal_main_window(milestone: &str, record: &MilestoneRecord) -> bool {
+    matches!(
+        milestone,
+        "fs01-first-frame-fence" | "fs01-app-ready" | "fs01-boot-failed"
+    ) || (record.deferred_no_hw_gpu && record.spawn_to_shell_ready_ms.is_some())
+}
+
+fn record_milestone(
+    record: &mut MilestoneRecord,
+    payload: &MilestonePayload,
+    wall_ms: f64,
+    env_software_gpu: bool,
+) {
+    match payload.milestone.as_str() {
+        "fs01-shell-ready" => {
+            if record.spawn_to_shell_ready_ms.is_none() {
+                record.spawn_to_shell_ready_ms = Some(wall_ms);
+            }
+            if record.web_shell_ready_ms.is_none() {
+                record.web_shell_ready_ms = payload.web_elapsed_ms;
+            }
+        }
+        "fs01-gpu-context-ready" => {
+            if record.spawn_to_gpu_context_ready_ms.is_none() {
+                record.spawn_to_gpu_context_ready_ms = Some(wall_ms);
+            }
+        }
+        "fs01-first-frame-fence" => {
+            if record.spawn_to_first_frame_fence_ms.is_none() {
+                record.spawn_to_first_frame_fence_ms = Some(wall_ms);
+            }
+            if record.web_first_frame_fence_ms.is_none() {
+                record.web_first_frame_fence_ms = payload.web_elapsed_ms;
+            }
+        }
+        "fs01-app-ready" => {
+            if record.spawn_to_app_ready_ms.is_none() {
+                record.spawn_to_app_ready_ms = Some(wall_ms);
+            }
+            if record.web_app_ready_ms.is_none() {
+                record.web_app_ready_ms = payload.web_elapsed_ms;
+            }
+        }
+        "fs01-boot-failed" => {
+            record.boot_failed = true;
+        }
+        _ => {}
+    }
+    if let Some(transport) = &payload.transport {
+        record.transport = Some(transport.clone());
+    }
+    if let Some(backend) = &payload.backend {
+        record.backend = Some(backend.clone());
+    }
+    record.deferred_no_hw_gpu |= payload.deferred_no_hw_gpu.unwrap_or(false) || env_software_gpu;
+    if let Some(gpu_adapter_info) = &payload.gpu_adapter_info {
+        record.gpu_adapter_info = Some(gpu_adapter_info.clone());
+    }
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -286,52 +364,22 @@ fn fs01_report_milestone(
     metrics: State<'_, Arc<ProcessMetrics>>,
 ) -> MilestoneRecord {
     let wall_ms = metrics.started_at.elapsed().as_secs_f64() * 1000.0;
-    let should_reveal = matches!(
-        payload.milestone.as_str(),
-        "fs01-shell-ready" | "fs01-app-ready"
-    );
+    let env_software_gpu = env_forces_software_gpu();
     let record = {
         let mut guard = metrics.milestones.lock().unwrap_or_else(|e| e.into_inner());
-        match payload.milestone.as_str() {
-            "fs01-shell-ready" => {
-                if guard.spawn_to_shell_ready_ms.is_none() {
-                    guard.spawn_to_shell_ready_ms = Some(wall_ms);
-                }
-                guard.web_shell_ready_ms = payload.web_elapsed_ms;
-            }
-            "fs01-app-ready" => {
-                if guard.spawn_to_app_ready_ms.is_none() {
-                    guard.spawn_to_app_ready_ms = Some(wall_ms);
-                }
-                guard.web_app_ready_ms = payload.web_elapsed_ms;
-            }
-            _ => {}
-        }
-        if payload.transport.is_some() {
-            guard.transport = payload.transport;
-        }
-        if payload.backend.is_some() {
-            guard.backend = payload.backend;
-        }
-        if let Some(deferred) = payload.deferred_no_hw_gpu {
-            guard.deferred_no_hw_gpu = deferred;
-        }
-        if std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1")
-            || std::env::var("FS01_HEADLESS_XVFB").as_deref() == Ok("1")
-        {
-            guard.deferred_no_hw_gpu = true;
-        }
-        if payload.gpu_adapter_info.is_some() {
-            guard.gpu_adapter_info = payload.gpu_adapter_info;
-        }
+        record_milestone(&mut guard, &payload, wall_ms, env_software_gpu);
         #[cfg(feature = "desktop-smoke")]
         smoke_log(&format!(
-            "milestone {} wall_ms={wall_ms:.1} backend={:?} transport={:?}",
-            payload.milestone, guard.backend, guard.transport
+            "milestone {} wall_ms={wall_ms:.1} backend={:?} transport={:?} deferred_no_hw_gpu={} boot_failed={}",
+            payload.milestone,
+            guard.backend,
+            guard.transport,
+            guard.deferred_no_hw_gpu,
+            guard.boot_failed
         ));
         guard.clone()
     };
-    if should_reveal {
+    if should_reveal_main_window(payload.milestone.as_str(), &record) {
         reveal_main_window_once(&app);
     }
     record
@@ -451,8 +499,6 @@ pub fn run_with_start_time(started_at: Instant) {
                     sweep_for_page_load.reset_session();
                     episode_for_page_load.reset_session();
                     feasibility_for_page_load.reset_session();
-                } else if matches!(payload.event(), PageLoadEvent::Finished) {
-                    reveal_main_window_once(webview.app_handle());
                 }
             }
         })
@@ -605,5 +651,227 @@ mod tests {
             .expect("tauri.conf.json must define the main window");
         assert_eq!(main_window["visible"].as_bool(), Some(false));
         assert_eq!(main_window["backgroundColor"].as_str(), Some("#111214"));
+    }
+
+    fn make_milestone_payload(milestone: &str) -> MilestonePayload {
+        MilestonePayload {
+            milestone: String::from(milestone),
+            web_elapsed_ms: None,
+            transport: None,
+            backend: None,
+            deferred_no_hw_gpu: None,
+            gpu_adapter_info: None,
+        }
+    }
+
+    #[test]
+    fn causal_reveal_holds_hardware_gpu_until_first_frame_fence() {
+        let mut record = MilestoneRecord::default();
+        let mut shell = make_milestone_payload("fs01-shell-ready");
+        shell.web_elapsed_ms = Some(120.5);
+        shell.transport = Some(String::from("tauri-ipc"));
+        shell.deferred_no_hw_gpu = Some(false);
+        record_milestone(&mut record, &shell, 210.0, false);
+        assert!(!should_reveal_main_window(shell.milestone.as_str(), &record));
+
+        let mut gpu = make_milestone_payload("fs01-gpu-context-ready");
+        gpu.backend = Some(String::from("webgpu"));
+        gpu.deferred_no_hw_gpu = Some(false);
+        gpu.gpu_adapter_info = Some(String::from("NVIDIA GeForce RTX 5070 Ti"));
+        record_milestone(&mut record, &gpu, 315.0, false);
+        assert!(!should_reveal_main_window(gpu.milestone.as_str(), &record));
+        assert_eq!(record.spawn_to_gpu_context_ready_ms, Some(315.0));
+
+        let mut fence = make_milestone_payload("fs01-first-frame-fence");
+        fence.web_elapsed_ms = Some(890.0);
+        fence.backend = Some(String::from("webgpu"));
+        fence.deferred_no_hw_gpu = Some(false);
+        record_milestone(&mut record, &fence, 980.0, false);
+        assert!(should_reveal_main_window(fence.milestone.as_str(), &record));
+        assert_eq!(record.spawn_to_first_frame_fence_ms, Some(980.0));
+        assert_eq!(record.web_first_frame_fence_ms, Some(890.0));
+
+        let mut app_ready = make_milestone_payload("fs01-app-ready");
+        app_ready.web_elapsed_ms = Some(912.0);
+        record_milestone(&mut record, &app_ready, 1005.0, false);
+        assert!(should_reveal_main_window(app_ready.milestone.as_str(), &record));
+        assert_eq!(record.spawn_to_app_ready_ms, Some(1005.0));
+        assert_eq!(record.web_app_ready_ms, Some(912.0));
+        assert!(!record.boot_failed);
+    }
+
+    #[test]
+    fn causal_reveal_opens_on_app_ready_for_sweep_cold_boot_without_3d_fence() {
+        let mut record = MilestoneRecord::default();
+        let mut shell = make_milestone_payload("fs01-shell-ready");
+        shell.web_elapsed_ms = Some(95.0);
+        shell.deferred_no_hw_gpu = Some(false);
+        record_milestone(&mut record, &shell, 180.0, false);
+        assert!(!should_reveal_main_window(shell.milestone.as_str(), &record));
+
+        let mut app_ready = make_milestone_payload("fs01-app-ready");
+        app_ready.web_elapsed_ms = Some(260.0);
+        record_milestone(&mut record, &app_ready, 345.0, false);
+        assert!(record.spawn_to_first_frame_fence_ms.is_none());
+        assert!(should_reveal_main_window(app_ready.milestone.as_str(), &record));
+    }
+
+    #[test]
+    fn causal_reveal_opens_on_boot_failed_with_or_without_shell_ready() {
+        let mut early_record = MilestoneRecord::default();
+        let early_fail = make_milestone_payload("fs01-boot-failed");
+        record_milestone(&mut early_record, &early_fail, 85.0, false);
+        assert!(early_record.boot_failed);
+        assert!(early_record.spawn_to_shell_ready_ms.is_none());
+        assert!(should_reveal_main_window(early_fail.milestone.as_str(), &early_record));
+
+        let mut post_shell = MilestoneRecord::default();
+        let shell = make_milestone_payload("fs01-shell-ready");
+        record_milestone(&mut post_shell, &shell, 190.0, false);
+        assert!(!should_reveal_main_window(shell.milestone.as_str(), &post_shell));
+        let post_fail = make_milestone_payload("fs01-boot-failed");
+        record_milestone(&mut post_shell, &post_fail, 420.0, false);
+        assert!(post_shell.boot_failed);
+        assert!(should_reveal_main_window(post_fail.milestone.as_str(), &post_shell));
+    }
+
+    #[test]
+    fn causal_reveal_opens_immediately_for_software_gpu_from_env_shell_or_gpu_context() {
+        let mut env_record = MilestoneRecord::default();
+        let mut env_shell = make_milestone_payload("fs01-shell-ready");
+        env_shell.deferred_no_hw_gpu = Some(false);
+        record_milestone(&mut env_record, &env_shell, 200.0, true);
+        assert!(env_record.deferred_no_hw_gpu);
+        assert!(should_reveal_main_window(env_shell.milestone.as_str(), &env_record));
+
+        let mut shell_sw_record = MilestoneRecord::default();
+        let mut shell_sw = make_milestone_payload("fs01-shell-ready");
+        shell_sw.deferred_no_hw_gpu = Some(true);
+        record_milestone(&mut shell_sw_record, &shell_sw, 215.0, false);
+        assert!(shell_sw_record.deferred_no_hw_gpu);
+        assert!(should_reveal_main_window(shell_sw.milestone.as_str(), &shell_sw_record));
+
+        let mut gpu_sw_record = MilestoneRecord::default();
+        let mut hw_shell = make_milestone_payload("fs01-shell-ready");
+        hw_shell.deferred_no_hw_gpu = Some(false);
+        record_milestone(&mut gpu_sw_record, &hw_shell, 220.0, false);
+        assert!(!should_reveal_main_window(hw_shell.milestone.as_str(), &gpu_sw_record));
+
+        let mut gpu_sw = make_milestone_payload("fs01-gpu-context-ready");
+        gpu_sw.backend = Some(String::from("webgl2"));
+        gpu_sw.deferred_no_hw_gpu = Some(true);
+        gpu_sw.gpu_adapter_info = Some(String::from("Google SwiftShader"));
+        record_milestone(&mut gpu_sw_record, &gpu_sw, 360.0, false);
+        assert!(gpu_sw_record.deferred_no_hw_gpu);
+        assert_eq!(gpu_sw_record.spawn_to_gpu_context_ready_ms, Some(360.0));
+        assert!(should_reveal_main_window(gpu_sw.milestone.as_str(), &gpu_sw_record));
+    }
+
+    #[test]
+    fn causal_reveal_rejects_non_reveal_cases_and_software_gpu_before_shell_ready() {
+        let mut record = MilestoneRecord::default();
+        let mut early_sw_gpu = make_milestone_payload("fs01-gpu-context-ready");
+        early_sw_gpu.deferred_no_hw_gpu = Some(true);
+        record_milestone(&mut record, &early_sw_gpu, 150.0, false);
+        assert!(record.deferred_no_hw_gpu);
+        assert!(record.spawn_to_shell_ready_ms.is_none());
+        assert!(!should_reveal_main_window(early_sw_gpu.milestone.as_str(), &record));
+        assert!(!should_reveal_main_window("smoke-step-1", &record));
+        assert!(!should_reveal_main_window("unknown-milestone", &record));
+
+        let mut late_shell = make_milestone_payload("fs01-shell-ready");
+        late_shell.deferred_no_hw_gpu = Some(false);
+        record_milestone(&mut record, &late_shell, 240.0, false);
+        assert!(record.deferred_no_hw_gpu);
+        assert!(should_reveal_main_window(late_shell.milestone.as_str(), &record));
+
+        let mut hw_record = MilestoneRecord::default();
+        let hw_shell = make_milestone_payload("fs01-shell-ready");
+        record_milestone(&mut hw_record, &hw_shell, 200.0, false);
+        assert!(!should_reveal_main_window("fs01-shell-ready", &hw_record));
+        assert!(!should_reveal_main_window("fs01-gpu-context-ready", &hw_record));
+        assert!(!should_reveal_main_window("smoke-step-2", &hw_record));
+        assert!(!should_reveal_main_window("fs01-unrecognized", &hw_record));
+    }
+
+    #[test]
+    fn milestone_record_latches_first_timestamps_and_serializes_camel_case() {
+        let mut record = MilestoneRecord::default();
+
+        let mut shell1 = make_milestone_payload("fs01-shell-ready");
+        shell1.web_elapsed_ms = Some(100.0);
+        shell1.transport = Some(String::from("tauri-ipc"));
+        record_milestone(&mut record, &shell1, 200.0, false);
+
+        let mut shell2 = make_milestone_payload("fs01-shell-ready");
+        shell2.web_elapsed_ms = Some(999.0);
+        record_milestone(&mut record, &shell2, 999.0, false);
+
+        let mut gpu1 = make_milestone_payload("fs01-gpu-context-ready");
+        gpu1.backend = Some(String::from("webgpu"));
+        gpu1.deferred_no_hw_gpu = Some(true);
+        gpu1.gpu_adapter_info = Some(String::from("llvmpipe"));
+        record_milestone(&mut record, &gpu1, 300.0, false);
+
+        let mut gpu2 = make_milestone_payload("fs01-gpu-context-ready");
+        gpu2.deferred_no_hw_gpu = Some(false);
+        record_milestone(&mut record, &gpu2, 888.0, false);
+
+        let mut fence1 = make_milestone_payload("fs01-first-frame-fence");
+        fence1.web_elapsed_ms = Some(450.0);
+        record_milestone(&mut record, &fence1, 550.0, false);
+
+        let mut fence2 = make_milestone_payload("fs01-first-frame-fence");
+        fence2.web_elapsed_ms = Some(777.0);
+        record_milestone(&mut record, &fence2, 777.0, false);
+
+        let mut ready1 = make_milestone_payload("fs01-app-ready");
+        ready1.web_elapsed_ms = Some(480.0);
+        record_milestone(&mut record, &ready1, 580.0, false);
+
+        let mut ready2 = make_milestone_payload("fs01-app-ready");
+        ready2.web_elapsed_ms = Some(666.0);
+        record_milestone(&mut record, &ready2, 666.0, false);
+
+        assert_eq!(record.spawn_to_shell_ready_ms, Some(200.0));
+        assert_eq!(record.web_shell_ready_ms, Some(100.0));
+        assert_eq!(record.spawn_to_gpu_context_ready_ms, Some(300.0));
+        assert_eq!(record.spawn_to_first_frame_fence_ms, Some(550.0));
+        assert_eq!(record.web_first_frame_fence_ms, Some(450.0));
+        assert_eq!(record.spawn_to_app_ready_ms, Some(580.0));
+        assert_eq!(record.web_app_ready_ms, Some(480.0));
+        assert!(record.deferred_no_hw_gpu);
+        assert!(!record.boot_failed);
+
+        let json = serde_json::to_value(&record).expect("MilestoneRecord must serialize to JSON");
+        assert_eq!(json["spawnToShellReadyMs"].as_f64(), Some(200.0));
+        assert_eq!(json["spawnToGpuContextReadyMs"].as_f64(), Some(300.0));
+        assert_eq!(json["spawnToFirstFrameFenceMs"].as_f64(), Some(550.0));
+        assert_eq!(json["spawnToAppReadyMs"].as_f64(), Some(580.0));
+        assert_eq!(json["webShellReadyMs"].as_f64(), Some(100.0));
+        assert_eq!(json["webFirstFrameFenceMs"].as_f64(), Some(450.0));
+        assert_eq!(json["webAppReadyMs"].as_f64(), Some(480.0));
+        assert_eq!(json["bootFailed"].as_bool(), Some(false));
+        assert_eq!(json["deferredNoHwGpu"].as_bool(), Some(true));
+        assert_eq!(json["backend"].as_str(), Some("webgpu"));
+        assert_eq!(json["transport"].as_str(), Some("tauri-ipc"));
+        assert_eq!(json["gpuAdapterInfo"].as_str(), Some("llvmpipe"));
+    }
+
+    #[test]
+    fn startup_window_reveal_mutually_excludes_recovery_shutdown_latch() {
+        let recovery = WebviewRecoveryState::default();
+        let reveal_before_shutdown = StartupWindowReveal::default();
+        assert!(should_execute_main_thread_reveal(Some(&recovery)));
+        assert!(try_claim_startup_reveal(&reveal_before_shutdown, Some(&recovery)));
+        assert!(!try_claim_startup_reveal(&reveal_before_shutdown, Some(&recovery)));
+
+        let _ = recovery.begin_shutdown();
+        assert!(recovery.is_shutting_down());
+        assert!(!should_execute_main_thread_reveal(Some(&recovery)));
+
+        let reveal_after_shutdown = StartupWindowReveal::default();
+        assert!(!try_claim_startup_reveal(&reveal_after_shutdown, Some(&recovery)));
+        assert!(!try_claim_startup_reveal(&reveal_after_shutdown, Some(&recovery)));
     }
 }

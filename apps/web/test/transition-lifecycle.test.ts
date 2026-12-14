@@ -22,13 +22,14 @@ import {
   type SceneOverlaysV1,
   type TrackGeometrySnapshot,
 } from '@fs01/protocol';
-import type { RendererEngine } from '@fs01/renderer';
+import type { RendererEngine, RendererInitOptions } from '@fs01/renderer';
 import { createWorkstationStore } from '../src/app/composition/workstation';
 import {
   persistWorkstationState,
   type StorageLike,
 } from '../src/domain/persistence/storage';
 import type { EpisodeSolverHost } from '../src/domain/ports/episode-solver';
+import { FS01_PANE_SPLIT_STORAGE_KEY } from '../src/ui/hooks/pane-split';
 
 type CameraPoseChangeListener = Parameters<RendererEngine['onCameraPoseChange']>[0];
 type ContextLifecycleListener = Parameters<RendererEngine['onContextLifecycle']>[0];
@@ -1625,5 +1626,283 @@ describe('PR-2 presentation receipt, deferred graphics fence, 3D gating, and zer
     expect(failEvents).toContain('fs01-boot-failed');
     expect(failEvents).not.toContain('fs01-app-ready');
     expect(harness.setTimeoutSpy).not.toHaveBeenCalled();
+  });
+
+  it('derives hidden-window unmapped 0x0 initial canvas size proportionally from window.innerWidth/innerHeight and falls back to 800x500 only when window size is unavailable', async () => {
+    const harness = installFakePaintHarness({ initialVisibility: 'hidden' });
+
+    const mountWithDims = async (args: {
+      readonly containerWidth: number;
+      readonly containerHeight: number;
+      readonly win?: { readonly innerWidth?: number; readonly innerHeight?: number } | undefined;
+      readonly localStorage?: StorageLike;
+    }): Promise<RendererInitOptions> => {
+      vi.stubGlobal('window', args.win);
+      vi.stubGlobal('localStorage', args.localStorage);
+      let captured: RendererInitOptions | null = null;
+      const mock = makeMockRenderer();
+      const store = createWorkstationStore({
+        storage: new MemoryStorage(),
+        episodeSolver: makeEpisodeSolverHost(),
+        rendererFactory: async (opts) => {
+          captured = opts;
+          return mock.engine;
+        },
+        autoStart: false,
+      });
+      activeStores.push(store);
+      await store.viewport.mountViewport(makeMockContainer(args.containerWidth, args.containerHeight));
+      expect(captured).not.toBeNull();
+      return captured!;
+    };
+
+    const defaultTauri = await mountWithDims({
+      containerWidth: 0,
+      containerHeight: 0,
+      win: { innerWidth: 1440, innerHeight: 900 },
+    });
+    expect(defaultTauri.width).toBe(774);
+    expect(defaultTauri.height).toBe(384);
+
+    const fullHd = await mountWithDims({
+      containerWidth: 0,
+      containerHeight: 0,
+      win: { innerWidth: 1920, innerHeight: 1080 },
+    });
+    expect(fullHd.width).toBe(1034);
+    expect(fullHd.height).toBe(478);
+    expect(fullHd.width).toBeGreaterThan(defaultTauri.width!);
+    expect(fullHd.height).toBeGreaterThan(defaultTauri.height!);
+
+    const customSplitStorage = new MemoryStorage();
+    customSplitStorage.setItem(
+      FS01_PANE_SPLIT_STORAGE_KEY,
+      JSON.stringify({
+        schemaVersion: 1,
+        leftColumnPct: 63.8,
+        stageRowPct: 72,
+        stateSpaceCollapsed: false,
+      }),
+    );
+    const persistedSplit = await mountWithDims({
+      containerWidth: 0,
+      containerHeight: 0,
+      win: { innerWidth: 1440, innerHeight: 900 },
+      localStorage: customSplitStorage,
+    });
+    expect(persistedSplit.width).toBe(915);
+    expect(persistedSplit.height).toBe(554);
+
+    const clampedLow = await mountWithDims({
+      containerWidth: 0,
+      containerHeight: 0,
+      win: { innerWidth: 120, innerHeight: 80 },
+    });
+    expect(clampedLow.width).toBe(320);
+    expect(clampedLow.height).toBe(200);
+
+    const clampedHigh = await mountWithDims({
+      containerWidth: 0,
+      containerHeight: 0,
+      win: { innerWidth: 10000, innerHeight: 6000 },
+    });
+    expect(clampedHigh.width).toBe(4096);
+    expect(clampedHigh.height).toBe(2160);
+
+    const zeroWindow = await mountWithDims({
+      containerWidth: 0,
+      containerHeight: 0,
+      win: { innerWidth: 0, innerHeight: 0 },
+    });
+    expect(zeroWindow.width).toBe(800);
+    expect(zeroWindow.height).toBe(500);
+
+    const missingWindow = await mountWithDims({
+      containerWidth: 0,
+      containerHeight: 0,
+      win: undefined,
+    });
+    expect(missingWindow.width).toBe(800);
+    expect(missingWindow.height).toBe(500);
+
+    const partialContainer = await mountWithDims({
+      containerWidth: 920,
+      containerHeight: 0,
+      win: { innerWidth: 1440, innerHeight: 900 },
+    });
+    expect(partialContainer.width).toBe(920);
+    expect(partialContainer.height).toBe(384);
+
+    const mappedContainer = await mountWithDims({
+      containerWidth: 1024,
+      containerHeight: 640,
+      win: { innerWidth: 1440, innerHeight: 900 },
+    });
+    expect(mappedContainer.width).toBe(1024);
+    expect(mappedContainer.height).toBe(640);
+    expect(harness.setTimeoutSpy).not.toHaveBeenCalled();
+    expect(harness.setIntervalSpy).not.toHaveBeenCalled();
+  });
+});
+
+describe('PR-4 main.tsx top-level uncaught boot-failure milestone hook', () => {
+  afterEach(() => {
+    vi.doUnmock('solid-js/web');
+    vi.doUnmock('../src/App');
+    vi.doUnmock('../src/app/composition/workstation');
+    vi.doUnmock('../src/domain/persistence/storage');
+    vi.doUnmock('../src/platform/desktop/tauri-ipc');
+    vi.resetModules();
+  });
+
+  async function bootMainHarness(options: {
+    readonly initialAppReady?: boolean;
+    readonly renderImpl?: () => void;
+  } = {}) {
+    vi.resetModules();
+    let ready = options.initialAppReady ?? false;
+    const listeners = new Map<string, Set<() => void>>();
+    const markSpy = vi.fn();
+    const reportMilestoneSpy = vi.fn(async () => null);
+    const renderSpy = vi.fn(() => {
+      options.renderImpl?.();
+    });
+    const fakeRoot = { replaceChildren: vi.fn() };
+    const fakeStore = {
+      appReady: () => ready,
+      bootError: () => null,
+      transportMode: () => 'tauri-hybrid' as const,
+      viewport: {
+        activeBackend: () => 'webgpu' as const,
+        graphicsTelemetry: () => ({ adapterName: 'Mock RTX GPU' }),
+      },
+      markShellMounted: vi.fn(),
+      boot: vi.fn(() => Promise.resolve()),
+      showToast: vi.fn(),
+    };
+
+    vi.stubGlobal('window', {
+      addEventListener: (type: string, fn: () => void) => {
+        let set = listeners.get(type);
+        if (!set) {
+          set = new Set();
+          listeners.set(type, set);
+        }
+        set.add(fn);
+      },
+      removeEventListener: (type: string, fn: () => void) => {
+        listeners.get(type)?.delete(fn);
+      },
+    });
+    vi.stubGlobal('document', {
+      getElementById: (id: string) => (id === 'app' ? fakeRoot : null),
+    });
+    vi.stubGlobal('performance', {
+      now: () => 245.5,
+      mark: markSpy,
+    });
+
+    vi.doMock('solid-js/web', () => ({ render: renderSpy }));
+    vi.doMock('../src/App', () => ({ default: () => null }));
+    vi.doMock('../src/app/composition/workstation', () => ({
+      createWorkstationStore: () => fakeStore,
+    }));
+    vi.doMock('../src/domain/persistence/storage', () => ({
+      resolveBrowserStorage: () => null,
+    }));
+    vi.doMock('../src/platform/desktop/tauri-ipc', () => ({
+      reportDesktopMilestone: reportMilestoneSpy,
+    }));
+
+    const dispatch = (type: string) => {
+      for (const fn of [...(listeners.get(type) ?? [])]) {
+        fn();
+      }
+    };
+
+    return {
+      loadMain: () => import('../src/main'),
+      dispatch,
+      setAppReady: (next: boolean) => {
+        ready = next;
+      },
+      listenerCount: (type: string) => listeners.get(type)?.size ?? 0,
+      markSpy,
+      reportMilestoneSpy,
+      fakeStore,
+    };
+  }
+
+  it('reports fs01-boot-failed and marks performance once on uncaught window error before appReady', async () => {
+    const h = await bootMainHarness();
+    await h.loadMain();
+
+    expect(h.listenerCount('error')).toBe(1);
+    expect(h.listenerCount('unhandledrejection')).toBe(1);
+
+    h.dispatch('error');
+    h.dispatch('error');
+    h.dispatch('unhandledrejection');
+
+    expect(h.markSpy).toHaveBeenCalledTimes(1);
+    expect(h.markSpy).toHaveBeenCalledWith('fs01-boot-failed');
+    expect(h.reportMilestoneSpy).toHaveBeenCalledTimes(1);
+    expect(h.reportMilestoneSpy).toHaveBeenCalledWith({
+      milestone: 'fs01-boot-failed',
+      webElapsedMs: 245.5,
+      transport: 'tauri-hybrid',
+      backend: 'webgpu',
+      gpuAdapterInfo: 'Mock RTX GPU',
+    });
+    expect(h.listenerCount('error')).toBe(0);
+    expect(h.listenerCount('unhandledrejection')).toBe(0);
+  });
+
+  it('reports fs01-boot-failed once on unhandledrejection before appReady and never after appReady is true', async () => {
+    const h1 = await bootMainHarness();
+    await h1.loadMain();
+
+    h1.dispatch('unhandledrejection');
+    h1.dispatch('error');
+
+    expect(h1.markSpy).toHaveBeenCalledTimes(1);
+    expect(h1.markSpy).toHaveBeenCalledWith('fs01-boot-failed');
+    expect(h1.reportMilestoneSpy).toHaveBeenCalledTimes(1);
+
+    const h2 = await bootMainHarness();
+    await h2.loadMain();
+    h2.setAppReady(true);
+
+    h2.dispatch('error');
+    h2.dispatch('unhandledrejection');
+
+    expect(h2.markSpy).not.toHaveBeenCalled();
+    expect(h2.reportMilestoneSpy).not.toHaveBeenCalled();
+    expect(h2.listenerCount('error')).toBe(0);
+    expect(h2.listenerCount('unhandledrejection')).toBe(0);
+  });
+
+  it('reports fs01-boot-failed once if synchronous mount throws during cold boot', async () => {
+    const h = await bootMainHarness({
+      renderImpl: () => {
+        throw new Error('Synthetic mount crash');
+      },
+    });
+
+    await expect(h.loadMain()).rejects.toThrow('Synthetic mount crash');
+
+    h.dispatch('error');
+    h.dispatch('unhandledrejection');
+
+    expect(h.markSpy).toHaveBeenCalledTimes(1);
+    expect(h.markSpy).toHaveBeenCalledWith('fs01-boot-failed');
+    expect(h.reportMilestoneSpy).toHaveBeenCalledTimes(1);
+    expect(h.reportMilestoneSpy).toHaveBeenCalledWith({
+      milestone: 'fs01-boot-failed',
+      webElapsedMs: 245.5,
+      transport: 'tauri-hybrid',
+      backend: 'webgpu',
+      gpuAdapterInfo: 'Mock RTX GPU',
+    });
   });
 });
