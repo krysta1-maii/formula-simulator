@@ -194,6 +194,10 @@ export function resolveLinuxDebSelection({
   return { mode: 'fallback-dpkg-deb', debPath: null, source: 'fallback-dpkg-deb' };
 }
 
+export function shouldReuseExistingReleaseBinary({ debPath = null, binaryExists = false } = {}) {
+  return Boolean(typeof debPath === 'string' && debPath.trim().length > 0 && binaryExists);
+}
+
 function buildEnv(extra = {}, stripKeys = []) {
   const home = process.env.HOME || process.env.USERPROFILE || homedir() || '';
   const prepend = [
@@ -959,12 +963,10 @@ async function main() {
   }
 
   const binaryPath = join(CARGO_TARGET_ROOT, 'release/fs01-desktop');
-  const existingOfficialDeb = args.debPath || findOfficialTauriDeb();
-  const canReuseExistingBinary = Boolean(
-    existingOfficialDeb
-    && existsSync(binaryPath)
-    && (args.debPath || (args.skipWebBuild && args.skipRustTests)),
-  );
+  const canReuseExistingBinary = shouldReuseExistingReleaseBinary({
+    debPath: args.debPath,
+    binaryExists: existsSync(binaryPath),
+  });
 
   if (!canReuseExistingBinary) {
     console.log('[verify-r5-desktop] Building production release binary (`strip = "symbols"`, no smoke feature)...');
