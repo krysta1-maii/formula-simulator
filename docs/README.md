@@ -5,7 +5,7 @@
 - **根目录**：[`README.md`](../README.md)（项目总览与快速开始）、[`DESIGN.md`](../DESIGN.md)（物理与架构总纲，至 `v0.15.0`）
 - **`docs/ci.md`**：[`CI 流水线、本地门禁与发版校验手册`](ci.md)
 - **`docs/plan/`**：现行权威跨语言契约、底层架构总纲与 `v0.9.0`–`v0.15.0` / `v1.0+` 执行主册
-- **`docs/review/`**：`v0.9.0`–`v0.14.1` 实测基线、首帧调查报告、问题追踪台账与独立代码审查报告
+- **`docs/review/`**：`v0.9.0`–`v0.15.0` 实测基线、首帧调查报告、问题追踪台账与独立代码审查报告
 - **`docs/design/`**：`v0.9.0+` 工作站交互原型与 13 张官方截图人工审阅规范
 - **`docs/assets/`**：13 张 `1440×900`（含 1 张工程海报）官方高清预览图，由 `npm run docs:capture` 自动采集
 - **`docs/archive/`**：只读历史归档（`v0.8.0/` 次世代重构过程档案与 `0.2.0`–`0.7.0` 单文件时代档案；旧单文件源码封存于 Git 标签 `archive/v0.8.0-legacy`）
@@ -63,6 +63,8 @@
 | [FS-01 Windows 首帧加载停滞调查报告（2026-12-15）](review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md) | **调查定稿**。三次 Windows 实测、首帧时间线、CPU 画像、跨宿主对照与复现说明；证据归档于 `review/evidence/first-frame-presentation-2026-12-15/`，探针见 `tools/first-frame-probe/`。 |
 | **[FS-01 呈现生命周期状态机与零定时器回执架构设计](plan/presentation-lifecycle-design.md)** | **架构设计修订定稿**。确立“呈现真值与等待反馈解耦”和“正向状态零时间推导（`Lock 11`）”两条公理，定义带同帧揭幕事务与休眠故障记忆的六态纯领域 `presentation-machine`、全栈 `PostProcessing` 双遍异步预热 + SMAA 贴图预解码、同步热刷两阶段呈现回执（无 `rAF` 依赖跨后端 GPU 栅栏 + `rAF -> MessageChannel + visibilitychange`）与 Tauri 四分支因果亮窗契约。 |
 | **[FS-01 `v0.15.0` 呈现生命周期状态机、后处理异步预热与零定时器过渡施工计划](plan/v0.15.0-execution-plan.md)** | **`v0.15.0`（`PR-1`–`PR-4` 已全量交付 ✓，主理人签收 2026-12-15）**。消解对抗审阅检出的 9 项设计/时序缺陷，分 4 个独立可绿 PR 依次落地纯状态机 + 全栈异步预热/同步热刷/无 `rAF` 栅栏 + `Lock 11` 自检硬化（`PR-1` `cd63010`）、零定时器绘制屏障与两阶段回执/R4 预算校准（`PR-2` `86ce9f3`，压降遗留定时器债 `13 -> 4`）、遮罩移出 underlay 与四层 `z-index` 硬化及退役工作区过渡胶囊（`PR-3` `349d36a`），以及 Tauri 四分支因果亮窗、像素级首帧门禁与 `v0.15.0` 发版收口（`PR-4` `7dc41e7`，Windows RTX 5070 Ti 3/3 探针 `first3d = 1,954–2,070 ms` / `blank3d = 0`、Linux `ci:r5:desktop` 与全量 14/14 DAG `npm run ci` 全绿，主理人已实机复核签收）。 |
+| **[Formula Simulator · FS-01 `v0.15.0` 施工深度审阅报告：偷懒做法、捷径绕路与隐蔽缺陷台账（2026-12-15）](review/v0.15.0-code-review-2026-12-15.md)** | `v0.15.0`（`3082be9..eef0af3`）6 路并行只读审计 + 双路对抗复核与源码抽检终报（**1 `CRITICAL` + 14 `HIGH` + 13 `MEDIUM` + 6 `LOW`**，去重 25 项独立问题；含主理人冻结的三项 `v0.15.1` 整改裁决及 `/correct` vs `v0.15.1` 分工总账）。 |
+| **[FS-01 `v0.15.1` 首帧呈现加固、渲染栅栏修复与硬件 GPU 重标定施工计划（衔接 `/correct` 4 类结构化防回潮治理）](plan/v0.15.1-remediation-plan.md)** | **`v0.15.1`（待执行，前置依赖 `/correct` 4 类结构化防回潮治理合入 `main`）**。以 `/correct` 先行闭环 `Lock 11` 反换皮、判别联合状态机/必填契约、探针与门禁单测及测试桩归真为 `Step 0` 接棒前提，分 4 个串行 PR 依次闭环 `@fs01/renderer` 守卫与栅栏令牌（`PR-1`）、决策 2 方案 A 动静分治 `sweep -> rig` 与绘制屏障/UI 覆盖层（`PR-2`，Review-Gated）、决策 1 Tauri 启动反向看门狗与 `StartupWindowReveal`/`main.tsx` 启动收口（`PR-3`），以及决策 3 方案 A Windows 真机硬 GPU 重标定、`v0.15.1` 原子升版与唯一一次 DAG `npm run ci` 终验（`PR-4`，Review-Gated）。 |
 
 ---
 
