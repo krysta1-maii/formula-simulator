@@ -393,10 +393,12 @@ function makeMockRenderer(options: {
   readonly captureImpl?: () => Promise<HTMLCanvasElement>;
   readonly setRenderBackendImpl?: (backend: RenderBackend) => Promise<'webgpu' | 'webgl2'>;
   readonly precompileImpl?: () => Promise<void>;
-  readonly fenceImpl?: () => Promise<boolean>;
+  readonly fenceImpl?: (options?: { readonly signal?: AbortSignal; readonly timeoutMs?: number }) => Promise<boolean>;
   readonly renderFrameImpl?: () => Promise<RenderStats>;
   readonly renderPreparedSyncImpl?: () => RenderStats | null;
   readonly canvasAliveAfterBackendError?: boolean;
+  readonly onContextLifecycleSubscribe?: (listener: ContextLifecycleListener) => void;
+  readonly onResize?: (width: number, height: number) => void;
 } = {}) {
   let graphics: GraphicsSettingsV1 = { ...DEFAULT_GRAPHICS_SETTINGS };
   let overlays: SceneOverlaysV1 = createDefaultSceneOverlays();
@@ -502,12 +504,14 @@ function makeMockRenderer(options: {
     }
   });
 
-  const waitForGpuFrameFenceSpy = vi.fn(async (): Promise<boolean> => {
-    if (options.fenceImpl) {
-      return options.fenceImpl();
-    }
-    return true;
-  });
+  const waitForGpuFrameFenceSpy = vi.fn(
+    async (fenceOptions?: { readonly signal?: AbortSignal; readonly timeoutMs?: number }): Promise<boolean> => {
+      if (options.fenceImpl) {
+        return options.fenceImpl(fenceOptions);
+      }
+      return true;
+    },
+  );
 
   const renderPreparedFrameSyncSpy = vi.fn((): RenderStats | null => {
     if (options.renderPreparedSyncImpl) {
@@ -516,7 +520,9 @@ function makeMockRenderer(options: {
     return makeStats(24);
   });
 
-  const resizeSpy = vi.fn();
+  const resizeSpy = vi.fn((w: number, h: number) => {
+    options.onResize?.(w, h);
+  });
   const renderFrameSpy = vi.fn(async (): Promise<RenderStats> => {
     if (options.renderFrameImpl) {
       return options.renderFrameImpl();
@@ -560,6 +566,7 @@ function makeMockRenderer(options: {
     waitForGpuFrameFence: waitForGpuFrameFenceSpy,
     onContextLifecycle: (listener: ContextLifecycleListener) => {
       contextListeners.add(listener);
+      options.onContextLifecycleSubscribe?.(listener);
       return () => {
         contextListeners.delete(listener);
       };
@@ -1932,13 +1939,14 @@ describe('PR-2 presentation receipt, deferred graphics fence, 3D gating, and zer
     expect(harness.setTimeoutSpy).not.toHaveBeenCalled();
   });
 
-  it('derives hidden-window unmapped 0x0 initial canvas size proportionally from window.innerWidth/innerHeight and falls back to 800x500 only when window size is unavailable', async () => {
+  it('derives hidden-window unmapped 0x0 initial canvas size from injected storage and .app-shell min dimensions, falling back to 800x500 only when window size is unavailable', async () => {
     const harness = installFakePaintHarness({ initialVisibility: 'hidden' });
 
     const mountWithDims = async (args: {
       readonly containerWidth: number;
       readonly containerHeight: number;
       readonly win?: { readonly innerWidth?: number; readonly innerHeight?: number } | undefined;
+      readonly storage?: StorageLike;
       readonly localStorage?: StorageLike;
     }): Promise<RendererInitOptions> => {
       vi.stubGlobal('window', args.win);
@@ -1946,7 +1954,7 @@ describe('PR-2 presentation receipt, deferred graphics fence, 3D gating, and zer
       let captured: RendererInitOptions | null = null;
       const mock = makeMockRenderer();
       const store = createWorkstationStore({
-        storage: new MemoryStorage(),
+        storage: args.storage ?? new MemoryStorage(),
         episodeSolver: makeEpisodeSolverHost(),
         rendererFactory: async (opts) => {
           captured = opts;
@@ -1988,22 +1996,31 @@ describe('PR-2 presentation receipt, deferred graphics fence, 3D gating, and zer
         stateSpaceCollapsed: false,
       }),
     );
-    const persistedSplit = await mountWithDims({
+    const isolatedFromGlobal = await mountWithDims({
       containerWidth: 0,
       containerHeight: 0,
       win: { innerWidth: 1440, innerHeight: 900 },
       localStorage: customSplitStorage,
     });
+    expect(isolatedFromGlobal.width).toBe(774);
+    expect(isolatedFromGlobal.height).toBe(384);
+
+    const persistedSplit = await mountWithDims({
+      containerWidth: 0,
+      containerHeight: 0,
+      win: { innerWidth: 1440, innerHeight: 900 },
+      storage: customSplitStorage,
+    });
     expect(persistedSplit.width).toBe(915);
     expect(persistedSplit.height).toBe(554);
 
-    const clampedLow = await mountWithDims({
+    const clampedToAppShellMin = await mountWithDims({
       containerWidth: 0,
       containerHeight: 0,
       win: { innerWidth: 120, innerHeight: 80 },
     });
-    expect(clampedLow.width).toBe(320);
-    expect(clampedLow.height).toBe(200);
+    expect(clampedToAppShellMin.width).toBe(688);
+    expect(clampedToAppShellMin.height).toBe(332);
 
     const clampedHigh = await mountWithDims({
       containerWidth: 0,
@@ -2046,6 +2063,764 @@ describe('PR-2 presentation receipt, deferred graphics fence, 3D gating, and zer
     expect(mappedContainer.height).toBe(640);
     expect(harness.setTimeoutSpy).not.toHaveBeenCalled();
     expect(harness.setIntervalSpy).not.toHaveBeenCalled();
+  });
+
+  it('enforces Decision 2 Option A across all 4 sweep -> rig paths: clean same-size activate vs hidden resize/DPR, interrupted boot/rebuild, and hidden graphics/backend mutations', async () => {
+    const harness = installFakePaintHarness();
+    let fakeDpr = 1;
+    vi.stubGlobal('window', {
+      get devicePixelRatio() {
+        return fakeDpr;
+      },
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+    });
+    const mock = makeMockRenderer();
+    const container = makeMockContainer(1024, 640);
+    const mutableContainer = container as unknown as { clientWidth: number; clientHeight: number };
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => mock.engine,
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    await store.viewport.mountViewport(container);
+    store.markShellMounted();
+    await store.boot();
+    await flushMicrotasks();
+
+    store.setWorkspaceMode('sweep');
+    expect(store.viewport.presentationState()).toBe('dormant');
+
+    mock.precompileAsyncSpy.mockClear();
+    store.setWorkspaceMode('rig');
+    expect(store.viewport.presentationState()).toBe('preparing');
+    expect(store.viewport.presentationCause()).toBe('boot');
+    await harness.completeVisiblePaintCommit(16);
+    expect(mock.precompileAsyncSpy).toHaveBeenCalledTimes(1);
+    expect(store.viewport.presenting()).toBe(true);
+
+    mock.precompileAsyncSpy.mockClear();
+    store.setWorkspaceMode('sweep');
+    store.setWorkspaceMode('rig');
+    expect(store.viewport.presentationCause()).toBe('activate');
+    await harness.completeVisiblePaintCommit(32);
+    expect(mock.precompileAsyncSpy).toHaveBeenCalledTimes(0);
+    expect(store.viewport.presenting()).toBe(true);
+
+    mock.precompileAsyncSpy.mockClear();
+    store.setWorkspaceMode('sweep');
+    mutableContainer.clientWidth = 1200;
+    mutableContainer.clientHeight = 700;
+    store.setWorkspaceMode('rig');
+    expect(store.viewport.presentationCause()).toBe('rebuild');
+    await harness.completeVisiblePaintCommit(48);
+    expect(mock.precompileAsyncSpy).toHaveBeenCalledTimes(1);
+    expect(store.viewport.presenting()).toBe(true);
+
+    mock.precompileAsyncSpy.mockClear();
+    store.setWorkspaceMode('sweep');
+    fakeDpr = 2;
+    store.setWorkspaceMode('rig');
+    expect(store.viewport.presentationCause()).toBe('rebuild');
+    await harness.completeVisiblePaintCommit(64);
+    expect(mock.precompileAsyncSpy).toHaveBeenCalledTimes(1);
+    expect(store.viewport.presenting()).toBe(true);
+
+    mock.precompileAsyncSpy.mockClear();
+    mock.setDisplayPreferencesSpy.mockClear();
+    store.setWorkspaceMode('sweep');
+    store.viewport.transitionGraphicsPreset!('extreme');
+    store.setWorkspaceMode('rig');
+    expect(store.viewport.presentationCause()).toBe('rebuild');
+    await harness.completeVisiblePaintCommit(80);
+    expect(mock.setDisplayPreferencesSpy).toHaveBeenCalledTimes(1);
+    expect(mock.getGraphics().preset).toBe('extreme');
+    expect(mock.precompileAsyncSpy).toHaveBeenCalledTimes(1);
+    expect(store.viewport.presenting()).toBe(true);
+
+    mock.precompileAsyncSpy.mockClear();
+    store.setWorkspaceMode('sweep');
+    await store.viewport.setRenderBackend('webgl2');
+    store.setWorkspaceMode('rig');
+    expect(store.viewport.presentationCause()).toBe('rebuild');
+    await harness.completeVisiblePaintCommit(96);
+    expect(mock.precompileAsyncSpy).toHaveBeenCalledTimes(1);
+    expect(store.viewport.presenting()).toBe(true);
+
+    mock.precompileAsyncSpy.mockClear();
+    const pendingBackend = createDeferred<'webgpu' | 'webgl2'>();
+    mock.setRenderBackendSpy.mockImplementationOnce(() => pendingBackend.promise);
+    const switchTask = store.viewport.setRenderBackend('webgpu');
+    expect(store.viewport.presentationCause()).toBe('rebuild');
+    store.setWorkspaceMode('sweep');
+    pendingBackend.resolve('webgpu');
+    await switchTask;
+    store.setWorkspaceMode('rig');
+    expect(store.viewport.presentationCause()).toBe('rebuild');
+    await harness.completeVisiblePaintCommit(112);
+    expect(mock.precompileAsyncSpy).toHaveBeenCalledTimes(1);
+    expect(store.viewport.presenting()).toBe(true);
+    expect(harness.setTimeoutSpy).not.toHaveBeenCalled();
+  });
+
+  it('fails closed on !fenceOk, fence throw, precompileAsync rejection, and renderFrame rejection, aborts fence signal on sweep, and recovers on retryPresentation', async () => {
+    const harness = installFakePaintHarness();
+    const milestones: string[] = [];
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn((evt: Event) => {
+        milestones.push(evt.type);
+        return true;
+      }),
+    });
+
+    const fenceFalseMock = makeMockRenderer({
+      fenceImpl: async () => false,
+    });
+    const recoveredMock = makeMockRenderer();
+    let factoryIdx = 0;
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => {
+        factoryIdx += 1;
+        return factoryIdx === 1 ? fenceFalseMock.engine : recoveredMock.engine;
+      },
+      attachGlobals: true,
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    await store.viewport.mountViewport(makeMockContainer());
+    store.markShellMounted();
+    await store.boot();
+    await flushMicrotasks();
+
+    expect(store.viewport.presentationState()).toBe('failed');
+    expect(store.bootError()).toContain('fence');
+    expect(milestones).toContain('fs01-boot-failed');
+    expect(fenceFalseMock.disposeSpy).toHaveBeenCalledTimes(1);
+
+    store.viewport.retryPresentation();
+    await harness.completeVisiblePaintCommit(32);
+    expect(factoryIdx).toBe(2);
+    expect(store.viewport.presenting()).toBe(true);
+    expect(store.bootError()).toBeNull();
+
+    const precompileFailMock = makeMockRenderer({
+      precompileImpl: async () => {
+        throw new Error('PSO precompile boom');
+      },
+    });
+    const store2 = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => precompileFailMock.engine,
+      autoStart: false,
+    });
+    activeStores.push(store2);
+
+    await store2.viewport.mountViewport(makeMockContainer());
+    store2.markShellMounted();
+    await store2.boot();
+    await flushMicrotasks();
+
+    expect(store2.viewport.presentationState()).toBe('failed');
+    expect(store2.bootError()).toContain('PSO precompile boom');
+    expect(precompileFailMock.disposeSpy).toHaveBeenCalledTimes(1);
+
+    const renderFailMock = makeMockRenderer({
+      renderFrameImpl: async () => {
+        throw new Error('Render frame crash');
+      },
+    });
+    const store3 = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => renderFailMock.engine,
+      autoStart: false,
+    });
+    activeStores.push(store3);
+
+    await store3.viewport.mountViewport(makeMockContainer());
+    store3.markShellMounted();
+    await store3.boot();
+    await flushMicrotasks();
+
+    expect(store3.viewport.presentationState()).toBe('failed');
+    expect(store3.bootError()).toContain('Render frame crash');
+    expect(renderFailMock.disposeSpy).toHaveBeenCalledTimes(1);
+
+    const gatedFence = createDeferred<boolean>();
+    let observedSignal: AbortSignal | undefined;
+    const abortFenceMock = makeMockRenderer({
+      fenceImpl: (opts) => {
+        observedSignal = opts?.signal;
+        return gatedFence.promise;
+      },
+    });
+    const store4 = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => abortFenceMock.engine,
+      autoStart: false,
+    });
+    activeStores.push(store4);
+
+    await store4.viewport.mountViewport(makeMockContainer());
+    store4.markShellMounted();
+    await store4.boot();
+    await flushMicrotasks();
+    expect(observedSignal).toBeDefined();
+    expect(observedSignal?.aborted).toBe(false);
+
+    store4.setWorkspaceMode('sweep');
+    expect(observedSignal?.aborted).toBe(true);
+    gatedFence.resolve(false);
+    await flushMicrotasks();
+    expect(store4.viewport.presentationState()).toBe('dormant');
+  });
+
+  it('clears bootError on cold-boot failure -> sweep -> rig rebuild recovery and disposes dead renderer on recovery-failed without deadlocking', async () => {
+    const harness = installFakePaintHarness();
+    let coldAttempts = 0;
+    const recoveredColdMock = makeMockRenderer();
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => {
+        coldAttempts += 1;
+        if (coldAttempts === 1) {
+          throw new Error('Transient cold GPU init failure');
+        }
+        return recoveredColdMock.engine;
+      },
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    await store.viewport.mountViewport(makeMockContainer());
+    store.markShellMounted();
+    await store.boot();
+    await flushMicrotasks();
+
+    expect(store.viewport.presentationState()).toBe('failed');
+    expect(store.bootError()).toContain('Transient cold GPU init failure');
+    expect(store.appReady()).toBe(false);
+
+    store.setWorkspaceMode('sweep');
+    expect(store.viewport.presentationState()).toBe('dormant');
+
+    store.setWorkspaceMode('rig');
+    await harness.completeVisiblePaintCommit(32);
+
+    expect(coldAttempts).toBe(2);
+    expect(store.viewport.presenting()).toBe(true);
+    expect(store.bootError()).toBeNull();
+    expect(store.appReady()).toBe(true);
+
+    recoveredColdMock.emitContextEvent({
+      kind: 'recovery-failed',
+      backend: 'webgpu',
+      reason: 'Fatal TDR in rig',
+    });
+    expect(store.viewport.presentationState()).toBe('failed');
+    expect(store.bootError()).toContain('Fatal TDR in rig');
+    expect(recoveredColdMock.disposeSpy).toHaveBeenCalledTimes(1);
+
+    const firstMock = makeMockRenderer();
+    const secondMock = makeMockRenderer();
+    let idx = 0;
+    const store3 = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => {
+        idx += 1;
+        return idx === 1 ? firstMock.engine : secondMock.engine;
+      },
+      autoStart: false,
+    });
+    activeStores.push(store3);
+
+    await store3.viewport.mountViewport(makeMockContainer());
+    store3.markShellMounted();
+    await store3.boot();
+    await harness.completeVisiblePaintCommit(48);
+    expect(store3.viewport.presenting()).toBe(true);
+
+    firstMock.emitContextEvent({
+      kind: 'recovery-failed',
+      backend: 'webgpu',
+      reason: 'Fatal device lost',
+    });
+    expect(store3.viewport.presentationState()).toBe('failed');
+    expect(firstMock.disposeSpy).toHaveBeenCalledTimes(1);
+
+    store3.setWorkspaceMode('sweep');
+    store3.setWorkspaceMode('rig');
+    await harness.completeVisiblePaintCommit(64);
+    expect(idx).toBe(2);
+    expect(store3.viewport.presenting()).toBe(true);
+    expect(store3.bootError()).toBeNull();
+  });
+
+  it('syncs renderer size to live container dimensions in onBeforePaintInRaf strictly before renderPreparedFrameSync (H3)', async () => {
+    const harness = installFakePaintHarness();
+    const order: string[] = [];
+    const mock = makeMockRenderer({
+      onResize: (w, h) => {
+        order.push(`resize:${w}x${h}`);
+      },
+      renderPreparedSyncImpl: () => {
+        order.push('renderPreparedFrameSync');
+        return mock.makeStats(24);
+      },
+    });
+    const container = makeMockContainer(800, 500);
+    const mutableContainer = container as unknown as { clientWidth: number; clientHeight: number };
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => mock.engine,
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    await store.viewport.mountViewport(container);
+    store.markShellMounted();
+    await store.boot();
+    await flushMicrotasks();
+
+    order.length = 0;
+    mutableContainer.clientWidth = 1180;
+    mutableContainer.clientHeight = 700;
+
+    harness.stepRaf(16);
+    expect(order).toEqual(['resize:1180x700', 'renderPreparedFrameSync']);
+    expect(store.viewport.presentationUnveiling()).toBe(true);
+
+    harness.stepMacrotasks();
+    await flushMicrotasks();
+    expect(store.viewport.presenting()).toBe(true);
+  });
+
+  it('fails closed when onBeforePaintInRaf hits retry limit on persistent 0 drawCalls or throws (M5)', async () => {
+    const harness = installFakePaintHarness();
+    const zeroDrawMock = makeMockRenderer({
+      renderPreparedSyncImpl: () => zeroDrawMock.makeStats(0),
+    });
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => zeroDrawMock.engine,
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    await store.viewport.mountViewport(makeMockContainer());
+    store.markShellMounted();
+    await store.boot();
+    await flushMicrotasks();
+
+    for (let i = 1; i <= 120; i += 1) {
+      harness.stepRaf(i * 16);
+    }
+    await flushMicrotasks();
+
+    expect(store.viewport.presentationState()).toBe('failed');
+    expect(store.bootError()).toContain('120');
+    expect(zeroDrawMock.disposeSpy).toHaveBeenCalledTimes(1);
+
+    const throwingMock = makeMockRenderer({
+      renderPreparedSyncImpl: () => {
+        throw new Error('Sync hot render exploded');
+      },
+    });
+    const store2 = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => throwingMock.engine,
+      autoStart: false,
+    });
+    activeStores.push(store2);
+
+    await store2.viewport.mountViewport(makeMockContainer());
+    store2.markShellMounted();
+    await store2.boot();
+    await flushMicrotasks();
+
+    harness.stepRaf(16);
+    await flushMicrotasks();
+
+    expect(store2.viewport.presentationState()).toBe('failed');
+    expect(store2.bootError()).toContain('Sync hot render exploded');
+    expect(throwingMock.disposeSpy).toHaveBeenCalledTimes(1);
+
+    const callsAfterFail = throwingMock.renderPreparedFrameSyncSpy.mock.calls.length;
+    harness.setVisibility('hidden');
+    harness.setVisibility('visible');
+    harness.stepRaf(32);
+    await flushMicrotasks();
+    expect(throwingMock.renderPreparedFrameSyncSpy).toHaveBeenCalledTimes(callsAfterFail);
+  });
+
+  it('handles synchronous terminal recovery-failed replay on onContextLifecycle without leaking ResizeObserver or starting rAF (M10)', async () => {
+    const harness = installFakePaintHarness();
+    const observeSpy = vi.fn();
+    vi.stubGlobal(
+      'ResizeObserver',
+      class {
+        observe = observeSpy;
+        unobserve() {}
+        disconnect() {}
+      },
+    );
+    const earlyLostMock = makeMockRenderer({
+      onContextLifecycleSubscribe: (listener) => {
+        listener({
+          kind: 'recovery-failed',
+          backend: 'webgpu',
+          reason: 'Device lost during construction',
+        });
+      },
+    });
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => earlyLostMock.engine,
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    await store.viewport.mountViewport(makeMockContainer());
+    store.markShellMounted();
+    await store.boot();
+    await flushMicrotasks();
+
+    expect(store.viewport.presentationState()).toBe('failed');
+    expect(store.bootError()).toContain('Device lost during construction');
+    expect(earlyLostMock.disposeSpy).toHaveBeenCalledTimes(1);
+    expect(observeSpy).not.toHaveBeenCalled();
+    expect(harness.rafQueue.size).toBe(0);
+  });
+
+  it('serializes exportPoster behind active inFlightGraphicsPromise before pendingDisplayPreferences, handles precompile rejection cleanly, and guards overlapping setRenderBackend calls (M11)', async () => {
+    const harness = installFakePaintHarness();
+    const events: string[] = [];
+    let firstPrecompileGate: ReturnType<typeof createDeferred<void>> | null = null;
+    let precompileCount = 0;
+
+    const mock = makeMockRenderer({
+      onSetDisplayPreferences: (patch) => {
+        events.push(`prefs:${patch.graphics?.preset ?? 'other'}`);
+      },
+      precompileImpl: async () => {
+        precompileCount += 1;
+        events.push(`precompile:${precompileCount}:start`);
+        if (firstPrecompileGate) {
+          const gate = firstPrecompileGate;
+          firstPrecompileGate = null;
+          await gate.promise;
+        }
+        events.push(`precompile:${precompileCount}:done`);
+      },
+      captureImpl: async () => {
+        events.push('capture');
+        return { width: 1280, height: 720 } as unknown as HTMLCanvasElement;
+      },
+    });
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => mock.engine,
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    await store.viewport.mountViewport(makeMockContainer());
+    store.markShellMounted();
+    await store.boot();
+    await harness.completeVisiblePaintCommit(16);
+
+    events.length = 0;
+    precompileCount = 0;
+    const gate1 = createDeferred<void>();
+    firstPrecompileGate = gate1;
+
+    store.viewport.transitionGraphicsPreset!('high');
+    harness.stepRaf(48);
+    harness.stepMacrotasks();
+    await flushMicrotasks();
+    expect(events).toEqual(['prefs:high', 'precompile:1:start']);
+
+    store.viewport.transitionGraphicsPreset!('extreme');
+    const exportTask = store.exportPoster({ download: false });
+    harness.stepRaf(64);
+    harness.stepMacrotasks();
+    await flushMicrotasks();
+
+    expect(events).toEqual(['prefs:high', 'precompile:1:start']);
+    expect(mock.captureFrameCanvasSpy).toHaveBeenCalledTimes(0);
+
+    gate1.resolve();
+    await flushMicrotasks();
+    const exported = await exportTask;
+    expect(exported).not.toBeNull();
+    expect(events).toEqual([
+      'prefs:high',
+      'precompile:1:start',
+      'precompile:1:done',
+      'prefs:extreme',
+      'precompile:2:start',
+      'precompile:2:done',
+      'capture',
+    ]);
+
+    const gate2 = createDeferred<void>();
+    firstPrecompileGate = gate2;
+    events.length = 0;
+    precompileCount = 0;
+    store.viewport.transitionGraphicsPreset!('performance');
+    harness.stepRaf(96);
+    harness.stepMacrotasks();
+    await flushMicrotasks();
+    expect(events).toEqual(['prefs:performance', 'precompile:1:start']);
+
+    store.viewport.setGraphicsPreset('high');
+    const serializedExport = store.exportPoster({ download: false });
+    harness.stepRaf(112);
+    harness.stepMacrotasks();
+    await flushMicrotasks();
+    expect(events).not.toContain('capture');
+
+    gate2.resolve();
+    await flushMicrotasks();
+    expect(await serializedExport).not.toBeNull();
+    expect(events[events.length - 1]).toBe('capture');
+
+    mock.precompileAsyncSpy.mockRejectedValueOnce(new Error('Non-fatal graphics precompile error'));
+    store.viewport.transitionGraphicsPreset!('extreme');
+    harness.stepRaf(128);
+    harness.stepMacrotasks();
+    await flushMicrotasks();
+    expect(store.viewport.graphicsBusy?.()).toBe(false);
+
+    const firstBackendGate = createDeferred<'webgpu' | 'webgl2'>();
+    const secondBackendGate = createDeferred<'webgpu' | 'webgl2'>();
+    mock.setRenderBackendSpy
+      .mockImplementationOnce(() => firstBackendGate.promise)
+      .mockImplementationOnce(() => secondBackendGate.promise);
+
+    store.viewport.transitionGraphicsPreset!('performance');
+    const staleSwitch = store.viewport.setRenderBackend('webgl2');
+    const latestSwitch = store.viewport.setRenderBackend('webgpu');
+
+    secondBackendGate.resolve('webgpu');
+    await latestSwitch;
+    await harness.completeVisiblePaintCommit(160);
+    expect(store.viewport.presenting()).toBe(true);
+    expect(store.viewport.activeBackend()).toBe('webgpu');
+
+    firstBackendGate.reject(new Error('Stale backend switch error'));
+    await expect(staleSwitch).rejects.toThrow('Stale backend switch error');
+    expect(store.viewport.presenting()).toBe(true);
+    expect(store.bootError()).toBeNull();
+
+    mock.setDisplayPreferencesSpy.mockClear();
+    const rollbackGate = createDeferred<'webgpu' | 'webgl2'>();
+    mock.setRenderBackendSpy.mockImplementationOnce(() => rollbackGate.promise);
+    store.viewport.transitionGraphicsPreset!('high');
+    const rollbackSwitch = store.viewport.setRenderBackend('webgl2');
+    rollbackGate.reject(new Error('Transient backend rollback'));
+    await expect(rollbackSwitch).rejects.toThrow('Transient backend rollback');
+    expect(mock.setDisplayPreferencesSpy).toHaveBeenCalledTimes(1);
+    expect(mock.getGraphics().preset).toBe('high');
+    expect(store.viewport.presentationState()).toBe('preparing');
+  });
+
+  it('suppresses transient suspended receipt until async boot fallback finishes and preserves terminal disposed state and canExportPoster=false on dispose() (H12)', async () => {
+    const harness = installFakePaintHarness();
+    const milestones: string[] = [];
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn((evt: Event) => {
+        milestones.push(evt.type);
+        return true;
+      }),
+    });
+
+    const storage = new MemoryStorage();
+    const badInput = createDefaultPhysicsInputV1();
+    badInput.setup.torsionRateF = 1800;
+    persistWorkstationState({ physicsInput: badInput }, storage);
+
+    const badEvalGate = createDeferred<{ feasible: boolean; violations: Array<{ id: string; margin: number; unit: string; message: string; involvedPaths: string[] }>; slices: []; evalDurationMs: number }>();
+    const fallbackEvalGate = createDeferred<{ feasible: boolean; violations: []; slices: []; evalDurationMs: number }>();
+    const fallbackSolveGate = createDeferred<void>();
+    let evalCalls = 0;
+    const solverHost: EpisodeSolverHost = {
+      backendKind: 'custom',
+      solve: vi.fn(async (req) => {
+        await fallbackSolveGate.promise;
+        return {
+          episodeEpoch: req.episodeEpoch,
+          cancelled: false,
+          status: 'ready' as const,
+          bundle: makeSteadyBundle(req.episodeEpoch),
+        };
+      }),
+      cancel: async (episodeEpoch) => ({ episodeEpoch, cancelled: true }),
+      decodeReplay: async () => {
+        throw new Error('unused');
+      },
+      dispose: async () => undefined,
+    };
+
+    const mock = makeMockRenderer();
+    const store = createWorkstationStore({
+      storage,
+      episodeSolver: solverHost,
+      evaluateFeasibility: null,
+      asyncFeasibility: {
+        checkPlantPoint: async () => {
+          evalCalls += 1;
+          if (evalCalls === 1) {
+            return badEvalGate.promise;
+          }
+          return fallbackEvalGate.promise;
+        },
+        scanPlantSlices: async () => [],
+      },
+      rendererFactory: async () => mock.engine,
+      attachGlobals: true,
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    await store.viewport.mountViewport(makeMockContainer());
+    store.markShellMounted();
+    const bootTask = store.boot();
+    await flushMicrotasks();
+
+    badEvalGate.resolve({
+      feasible: false,
+      violations: [
+        {
+          id: 'persisted.invalid',
+          margin: -1,
+          unit: 'N/mm',
+          message: 'Corrupt persisted setup',
+          involvedPaths: ['setup.torsionRateF'],
+        },
+      ],
+      slices: [],
+      evalDurationMs: 0.1,
+    });
+    await flushMicrotasks();
+
+    expect(store.physics.suspended()).toBe(true);
+    expect(milestones).not.toContain('fs01-first-frame-fence');
+    expect(milestones).not.toContain('fs01-app-ready');
+    expect(mock.renderFrameSpy).toHaveBeenCalledTimes(0);
+
+    fallbackEvalGate.resolve({ feasible: true, violations: [], slices: [], evalDurationMs: 0.1 });
+    fallbackSolveGate.resolve();
+    await bootTask;
+    expect(evalCalls).toBeGreaterThanOrEqual(2);
+    expect(store.physics.suspended()).toBe(false);
+    expect(store.physics.bundle()).not.toBeNull();
+
+    await harness.completeVisiblePaintCommit(32);
+    expect(store.viewport.presenting()).toBe(true);
+    expect(store.permissions?.().canExportPoster).toBe(true);
+    expect(milestones).toContain('fs01-first-frame-fence');
+    expect(milestones).toContain('fs01-app-ready');
+
+    await store.dispose();
+    expect(store.viewport.presentationState()).toBe('disposed');
+    expect(store.viewport.presenting()).toBe(false);
+    expect(store.permissions?.().canExportPoster).toBe(false);
+    expect(store.permissions?.().canUseRigShortcuts).toBe(false);
+  });
+
+  it('guards retryPresentation preconditions (L3) and gates hoverAt/pickAt on presenting() (L5)', async () => {
+    const harness = installFakePaintHarness();
+    let attempts = 0;
+    const mock = makeMockRenderer();
+    (mock.engine.hoverSubsystem as ReturnType<typeof vi.fn>).mockReturnValue('frontTorsion');
+    (mock.engine.pickSubsystem as ReturnType<typeof vi.fn>).mockReturnValue('frontTorsion');
+
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => {
+        attempts += 1;
+        if (attempts === 1) {
+          throw new Error('Initial mount fail');
+        }
+        return mock.engine;
+      },
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    const container = makeMockContainer(1000, 600);
+    await store.viewport.mountViewport(container);
+    store.markShellMounted();
+    await store.boot();
+    await flushMicrotasks();
+
+    expect(store.viewport.presentationState()).toBe('failed');
+    expect(store.bootError()).toContain('Initial mount fail');
+
+    store.setWorkspaceMode('sweep');
+    store.viewport.retryPresentation();
+    expect(store.viewport.presentationState()).toBe('dormant');
+    expect(store.bootError()).toContain('Initial mount fail');
+
+    store.setWorkspaceMode('rig');
+    await harness.completeVisiblePaintCommit(16);
+    expect(store.viewport.presenting()).toBe(true);
+
+    store.viewport.unmountViewport();
+    expect(store.viewport.hoverAt(200, 200)).toBeNull();
+    expect(store.viewport.pickAt(200, 200)).toBeNull();
+
+    let failSecond = true;
+    const store2 = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => {
+        if (failSecond) {
+          failSecond = false;
+          throw new Error('Mounted fail');
+        }
+        return mock.engine;
+      },
+      autoStart: false,
+    });
+    activeStores.push(store2);
+
+    await store2.viewport.mountViewport(makeMockContainer(1000, 600));
+    store2.markShellMounted();
+    await store2.boot();
+    await flushMicrotasks();
+    expect(store2.viewport.presentationState()).toBe('failed');
+    store2.viewport.retryPresentation();
+    await flushMicrotasks();
+    expect(store2.viewport.presenting()).toBe(false);
+    expect(store2.viewport.hoverAt(200, 200)).toBeNull();
+    expect(store2.viewport.pickAt(200, 200)).toBeNull();
+
+    await harness.completeVisiblePaintCommit(32);
+    expect(store2.viewport.presenting()).toBe(true);
+    expect(store2.viewport.hoverAt(200, 200)).toBe('frontTorsion');
+    expect(store2.viewport.pickAt(200, 200)).toBe('frontTorsion');
   });
 });
 

@@ -39,6 +39,7 @@ import {
   type PresentationSnapshot,
   type SceneOverlaysStore,
 } from '../../domain/machines';
+import type { StorageLike } from '../../domain/persistence/storage';
 import type { FileSink } from '../../domain/ports/file-sink';
 import type {
   GraphicsTelemetrySnapshot,
@@ -75,6 +76,8 @@ const MAX_FALLBACK_VIEWPORT_HEIGHT = 2160;
 const WORKSTATION_TOP_BAR_HEIGHT_PX = 44;
 const WORKSTATION_SPLITTER_SIZE_PX = 6;
 const WORKSTATION_TIMELINE_BAR_HEIGHT_PX = 58;
+const APP_SHELL_MIN_WIDTH_PX = 1280;
+const APP_SHELL_MIN_HEIGHT_PX = 800;
 
 function clampViewportDimension(value: number, min: number, max: number): number {
   const rounded = Math.round(value);
@@ -85,6 +88,7 @@ function clampViewportDimension(value: number, min: number, max: number): number
 
 function resolveInitialViewportSize(
   container: Pick<HTMLElement, 'clientWidth' | 'clientHeight'>,
+  storage?: StorageLike | null,
 ): { readonly width: number; readonly height: number } {
   const hasWidth = Number.isFinite(container.clientWidth) && container.clientWidth > 0;
   const hasHeight = Number.isFinite(container.clientHeight) && container.clientHeight > 0;
@@ -103,13 +107,16 @@ function resolveInitialViewportSize(
     typeof window !== 'undefined' && Number.isFinite(window.innerHeight) && window.innerHeight > 0
       ? window.innerHeight
       : 0;
-  const split = winWidth > 0 || winHeight > 0 ? loadPaneSplitPreferences().preferences : null;
+  const shellWidth = winWidth > 0 ? Math.max(APP_SHELL_MIN_WIDTH_PX, winWidth) : 0;
+  const shellHeight = winHeight > 0 ? Math.max(APP_SHELL_MIN_HEIGHT_PX, winHeight) : 0;
+  const split =
+    shellWidth > 0 || shellHeight > 0 ? loadPaneSplitPreferences(storage).preferences : null;
 
   const width = hasWidth
     ? Math.max(1, Math.round(container.clientWidth))
-    : winWidth > 0
+    : shellWidth > 0
       ? clampViewportDimension(
-          (winWidth - WORKSTATION_SPLITTER_SIZE_PX)
+          (shellWidth - WORKSTATION_SPLITTER_SIZE_PX)
             * ((split?.leftColumnPct ?? PANE_SPLIT_LEFT_COLUMN_DEFAULT) / 100),
           MIN_FALLBACK_VIEWPORT_WIDTH,
           MAX_FALLBACK_VIEWPORT_WIDTH,
@@ -118,9 +125,9 @@ function resolveInitialViewportSize(
 
   const height = hasHeight
     ? Math.max(1, Math.round(container.clientHeight))
-    : winHeight > 0
+    : shellHeight > 0
       ? clampViewportDimension(
-          (winHeight - WORKSTATION_TOP_BAR_HEIGHT_PX - WORKSTATION_SPLITTER_SIZE_PX)
+          (shellHeight - WORKSTATION_TOP_BAR_HEIGHT_PX - WORKSTATION_SPLITTER_SIZE_PX)
             * ((split?.stageRowPct ?? PANE_SPLIT_STAGE_ROW_DEFAULT) / 100)
             - WORKSTATION_TIMELINE_BAR_HEIGHT_PX,
           MIN_FALLBACK_VIEWPORT_HEIGHT,
@@ -128,6 +135,50 @@ function resolveInitialViewportSize(
         )
       : DEFAULT_FALLBACK_VIEWPORT_HEIGHT;
 
+  return { width, height };
+}
+
+interface PresentedHotFrameState {
+  readonly renderer: RendererEngine;
+  readonly width: number;
+  readonly height: number;
+  readonly dpr: number;
+  readonly backend: 'webgpu' | 'webgl2';
+  readonly graphicsKey: string;
+}
+
+function buildHotFrameGraphicsKey(graphics: GraphicsSettingsV1): string {
+  return [
+    graphics.preset,
+    graphics.renderScalePct,
+    graphics.geometryTier,
+    graphics.shadowResolution,
+    graphics.antiAliasing,
+    graphics.gtaoTier,
+    graphics.bloomIntensity,
+  ].join('|');
+}
+
+function readCurrentDevicePixelRatio(): number {
+  if (
+    typeof window !== 'undefined'
+    && Number.isFinite(window.devicePixelRatio)
+    && window.devicePixelRatio > 0
+  ) {
+    return window.devicePixelRatio;
+  }
+  return 1;
+}
+
+function readContainerViewportSize(
+  container: Pick<HTMLElement, 'clientWidth' | 'clientHeight'> | null,
+): { readonly width: number; readonly height: number } | null {
+  if (!container) return null;
+  const width = Math.round(container.clientWidth);
+  const height = Math.round(container.clientHeight);
+  if (!Number.isFinite(width) || !Number.isFinite(height) || width <= 0 || height <= 0) {
+    return null;
+  }
   return { width, height };
 }
 
@@ -200,6 +251,7 @@ export function makeDefaultGraphicsTelemetry(settings: GraphicsSettingsV1): Grap
 
 export interface ViewportLifecycleDeps {
   readonly initialDisplayPreferences: DisplayPreferencesV1;
+  readonly storage?: StorageLike | null;
   readonly rendererFactory?: (options: RendererInitOptions) => Promise<RendererEngine>;
   readonly assetBaseUrl?: string;
   readonly basisTranscoderPath?: string;
@@ -211,6 +263,8 @@ export interface ViewportLifecycleDeps {
   readonly overlaysStore: SceneOverlaysStore;
   readonly sourceModeMachine: WorkstationSourceModeMachine;
   readonly presentationMachine?: PresentationMachine;
+  readonly presentationSnapshot?: Accessor<PresentationSnapshot>;
+  readonly isBootFallbackPending?: () => boolean;
   readonly getWorkspaceMode: () => WorkstationWorkspaceMode;
   readonly isDisposed: () => boolean;
   readonly onUnitsChange: (units: LoadUnit) => void;
@@ -285,9 +339,13 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   const [activeBackend, setActiveBackend] = createSignal<'webgpu' | 'webgl2' | 'initializing'>('initializing');
   const [viewportMounted, setViewportMounted] = createSignal(false);
   const [viewportMountRequested, setViewportMountRequested] = createSignal(false);
-  const [presentationSnapshot, setPresentationSnapshot] = createSignal<PresentationSnapshot>(
-    presentationMachine.getSnapshot(),
-  );
+  const localPresentationSignal = deps.presentationSnapshot
+    ? null
+    : createSignal<PresentationSnapshot>(presentationMachine.getSnapshot());
+  const presentationSnapshot: Accessor<PresentationSnapshot> =
+    deps.presentationSnapshot ?? localPresentationSignal![0];
+  const setLocalPresentationSnapshot = localPresentationSignal ? localPresentationSignal[1] : null;
+  const isBootFallbackPending = deps.isBootFallbackPending ?? (() => false);
   const [hoveredSubsystem, setHoveredSubsystem] = createSignal<SubsystemId | null>(null);
   const [selectedSubsystem, setSelectedSubsystem] = createSignal<SubsystemId | null>(null);
   const [vehicleSummaryOpen, setVehicleSummaryOpenSignal] = createSignal(false);
@@ -334,12 +392,16 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   let graphicsRevision = 0;
   let inFlightGraphicsRevision = 0;
   let inFlightGraphicsPromise: Promise<void> | null = null;
+  let unflushedDisplayPreferencesDirty = false;
   let backendSwitchCount = 0;
+  let backendSwitchSeq = 0;
   let posterExportPromise: Promise<PosterExportResult | null> | null = null;
   let cancelPendingPosterWait: (() => void) | null = null;
   let activeReceiptEpoch = -1;
+  let receiptAbortController: AbortController | null = null;
   let cancelPendingPaintCommit: (() => void) | null = null;
   let firstFrameFenceReported = false;
+  let presentedHotFrame: PresentedHotFrameState | null = null;
 
   const evalCore = new Float64Array(CORE_FRAME_WORD_COUNT);
   const evalExt = new Float64Array(FRAME_EXTENSION_WORD_COUNT);
@@ -401,7 +463,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   };
 
   const unsubscribePresentation = presentationMachine.subscribe((snap) => {
-    setPresentationSnapshot(snap);
+    setLocalPresentationSnapshot?.(snap);
     syncViewportInputBinding();
     if (snap.state !== 'presenting') {
       setHoveredSubsystem(null);
@@ -409,6 +471,60 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       onViewportMounted();
     }
   });
+
+  const invalidatePresentedHotFrame = (markDormantDirty: boolean): void => {
+    presentedHotFrame = null;
+    if (markDormantDirty) {
+      presentationMachine.markDormantNeedsRebuild();
+    }
+  };
+
+  const recordPresentedHotFrame = (activeRenderer: RendererEngine): void => {
+    if (isDisposed() || renderer !== activeRenderer) {
+      presentedHotFrame = null;
+      return;
+    }
+    const size = readContainerViewportSize(viewportContainer);
+    if (!size) {
+      presentedHotFrame = null;
+      return;
+    }
+    presentedHotFrame = {
+      renderer: activeRenderer,
+      width: size.width,
+      height: size.height,
+      dpr: readCurrentDevicePixelRatio(),
+      backend: activeRenderer.getActiveBackend(),
+      graphicsKey: buildHotFrameGraphicsKey(displayPreferences().graphics),
+    };
+  };
+
+  const isCleanHotFrameForContainer = (container: HTMLElement | null): boolean => {
+    if (!presentedHotFrame || !renderer || presentedHotFrame.renderer !== renderer) {
+      return false;
+    }
+    if (pendingDisplayPreferences !== null || inFlightGraphicsPromise !== null) {
+      return false;
+    }
+    const recovery =
+      typeof renderer.getContextRecoveryState === 'function'
+        ? renderer.getContextRecoveryState()
+        : null;
+    if (recovery?.contextLost || recovery?.recovering) {
+      return false;
+    }
+    const size = readContainerViewportSize(container);
+    if (!size) {
+      return false;
+    }
+    return (
+      size.width === presentedHotFrame.width
+      && size.height === presentedHotFrame.height
+      && readCurrentDevicePixelRatio() === presentedHotFrame.dpr
+      && renderer.getActiveBackend() === presentedHotFrame.backend
+      && buildHotFrameGraphicsKey(displayPreferences().graphics) === presentedHotFrame.graphicsKey
+    );
+  };
 
   const syncTrackGeometry = (bundle: EpisodeBundleV2 | null, focusTrackId: string | null): void => {
     if (!renderer || !bundle || bundle.tracks.length === 0) return;
@@ -462,7 +578,8 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   };
 
   const isContentReadyForReceipt = (): boolean =>
-    physicsMachine.bundle() !== null || physicsMachine.suspended() === true;
+    physicsMachine.bundle() !== null
+    || (physicsMachine.suspended() === true && !isBootFallbackPending());
 
   const submitTrackedRenderFrame = (
     activeRenderer: RendererEngine,
@@ -482,26 +599,43 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       && typeof (renderResult as PromiseLike<unknown>).then === 'function'
     ) {
       rigRenderInFlight = true;
-      const inFlight = Promise.resolve(renderResult)
-        .then(() => {
-          if (!isDisposed() && viewportMountGen === myGen && renderer === activeRenderer) {
-            setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+      let settledGuard!: Promise<void>;
+      const rawTask = Promise.resolve(renderResult).then(() => {
+        if (!isDisposed() && viewportMountGen === myGen && renderer === activeRenderer) {
+          setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+          if (
+            presentationMachine.getSnapshot().state === 'presenting'
+            && getWorkspaceMode() === 'rig'
+            && pendingDisplayPreferences === null
+            && inFlightGraphicsPromise === null
+          ) {
+            recordPresentedHotFrame(activeRenderer);
           }
-        })
+        }
+      });
+      settledGuard = rawTask
         .catch(() => {})
         .finally(() => {
           if (viewportMountGen === myGen) {
             rigRenderInFlight = false;
-            if (rigRenderInFlightPromise === inFlight) {
+            if (rigRenderInFlightPromise === settledGuard) {
               rigRenderInFlightPromise = null;
             }
           }
         });
-      rigRenderInFlightPromise = inFlight;
-      return inFlight;
+      rigRenderInFlightPromise = settledGuard;
+      return rawTask;
     }
     if (!isDisposed() && viewportMountGen === myGen && renderer === activeRenderer) {
       setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+      if (
+        presentationMachine.getSnapshot().state === 'presenting'
+        && getWorkspaceMode() === 'rig'
+        && pendingDisplayPreferences === null
+        && inFlightGraphicsPromise === null
+      ) {
+        recordPresentedHotFrame(activeRenderer);
+      }
     }
     return null;
   };
@@ -523,7 +657,10 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     lastRigRenderMs = nowMs;
     forceRigRender = false;
     rigRenderPending = false;
-    submitTrackedRenderFrame(renderer, viewportMountGen, wallDtS);
+    const inFlight = submitTrackedRenderFrame(renderer, viewportMountGen, wallDtS);
+    if (inFlight) {
+      void inFlight.catch(() => {});
+    }
   };
 
   const stopRafLoop = (): void => {
@@ -589,6 +726,9 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
 
   const cancelPendingReceipt = (): void => {
     activeReceiptEpoch = -1;
+    const abortCtrl = receiptAbortController;
+    receiptAbortController = null;
+    abortCtrl?.abort();
     const cancel = cancelPendingPaintCommit;
     cancelPendingPaintCommit = null;
     cancel?.();
@@ -620,17 +760,111 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     };
   };
 
+  const disposeDeadRendererForTerminalFailure = (
+    expectedEpoch: number | undefined,
+    myGen: number,
+    activeRenderer: RendererEngine,
+    reason: string,
+  ): void => {
+    if (isDisposed() || viewportMountGen !== myGen || renderer !== activeRenderer) {
+      return;
+    }
+    const snap = presentationMachine.getSnapshot();
+    if (snap.state === 'disposed' || snap.state === 'failed') {
+      return;
+    }
+    if (snap.state === 'dormant') {
+      viewportMountGen += 1;
+      teardownRendererRuntime();
+      viewportMountStarted = false;
+      viewportBootError = reason;
+      presentationMachine.fail({ reason });
+      return;
+    }
+    const next = presentationMachine.fail({
+      ...(expectedEpoch !== undefined ? { epoch: expectedEpoch } : {}),
+      reason,
+      targetId: RIG_VIEWPORT_TARGET_ID,
+    });
+    if (next.state !== 'failed') {
+      return;
+    }
+    viewportMountGen += 1;
+    teardownRendererRuntime();
+    viewportMountStarted = false;
+    viewportBootError = reason;
+    onViewportBootError(reason);
+  };
+
   const runPresentationReceipt = async (
     epoch: number,
     cause: PresentationPrepareCause,
     myGen: number,
     activeRenderer: RendererEngine,
   ): Promise<void> => {
+    const isRecoveringContext = (): boolean => {
+      const recovery =
+        typeof activeRenderer.getContextRecoveryState === 'function'
+          ? activeRenderer.getContextRecoveryState()
+          : null;
+      return Boolean(recovery?.contextLost || recovery?.recovering);
+    };
+
+    const failOrDeferRecovery = (reason: string): void => {
+      if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+        return;
+      }
+      if (isRecoveringContext()) {
+        if (activeReceiptEpoch === epoch) {
+          activeReceiptEpoch = -1;
+        }
+        return;
+      }
+      disposeDeadRendererForTerminalFailure(epoch, myGen, activeRenderer, reason);
+    };
+
+    if (inFlightGraphicsPromise) {
+      await inFlightGraphicsPromise;
+      if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+        return;
+      }
+    }
+
+    if (pendingDisplayPreferences !== null) {
+      const pending = pendingDisplayPreferences;
+      cancelDeferredGraphicsFlush();
+      unflushedDisplayPreferencesDirty = false;
+      try {
+        activeRenderer.setDisplayPreferences(pending);
+        setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+      } catch (error) {
+        failOrDeferRecovery(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+        return;
+      }
+    } else if (unflushedDisplayPreferencesDirty) {
+      unflushedDisplayPreferencesDirty = false;
+      try {
+        activeRenderer.setDisplayPreferences(displayPreferences());
+        setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+      } catch (error) {
+        failOrDeferRecovery(error instanceof Error ? error.message : String(error));
+        return;
+      }
+      if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+        return;
+      }
+    }
+
     syncTrackGeometry(physicsMachine.bundle(), playbackMachine.focusTrackId());
     if (cause !== 'activate' && typeof activeRenderer.precompileAsync === 'function') {
       try {
         await activeRenderer.precompileAsync();
-      } catch {
+      } catch (error) {
+        failOrDeferRecovery(error instanceof Error ? error.message : String(error));
+        return;
       }
       if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
         return;
@@ -647,28 +881,41 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     lastRigRenderMs = typeof performance !== 'undefined' ? performance.now() : Date.now();
     forceRigRender = false;
     rigRenderPending = false;
-    const inFlight = submitTrackedRenderFrame(activeRenderer, myGen, 0, { force: true });
-    if (inFlight) {
-      await inFlight;
-      if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
-        return;
+    try {
+      const inFlight = submitTrackedRenderFrame(activeRenderer, myGen, 0, { force: true });
+      if (inFlight) {
+        await inFlight;
       }
+    } catch (error) {
+      failOrDeferRecovery(error instanceof Error ? error.message : String(error));
+      return;
+    }
+    if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+      return;
     }
 
     if (typeof activeRenderer.waitForGpuFrameFence === 'function') {
+      const abortCtrl = typeof AbortController === 'function' ? new AbortController() : null;
+      receiptAbortController = abortCtrl;
       let fenceOk = false;
+      let fenceReason: string | null = null;
       try {
-        fenceOk = await activeRenderer.waitForGpuFrameFence();
-      } catch {
+        fenceOk = abortCtrl
+          ? await activeRenderer.waitForGpuFrameFence({ signal: abortCtrl.signal })
+          : await activeRenderer.waitForGpuFrameFence();
+      } catch (error) {
         fenceOk = false;
+        fenceReason = error instanceof Error ? error.message : String(error);
+      } finally {
+        if (receiptAbortController === abortCtrl) {
+          receiptAbortController = null;
+        }
       }
       if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
         return;
       }
       if (!fenceOk) {
-        if (activeReceiptEpoch === epoch) {
-          activeReceiptEpoch = -1;
-        }
+        failOrDeferRecovery(fenceReason ?? 'GPU first-frame fence failed or timed out');
         return;
       }
     }
@@ -684,39 +931,91 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
 
     const receipt = buildReceiptForEpoch(epoch);
     const hasSyncHotRender = typeof activeRenderer.renderPreparedFrameSync === 'function';
-    cancelPendingPaintCommit = waitForVisiblePaintCommit({
-      onBeforePaintInRaf: () => {
-        if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
-          const staleCancel = cancelPendingPaintCommit;
-          cancelPendingPaintCommit = null;
-          staleCancel?.();
-          return false;
-        }
-        if (hasSyncHotRender) {
-          const latestFrame = buildCurrentFrameInput();
-          const stats = activeRenderer.renderPreparedFrameSync(latestFrame, { force: true });
-          if (!stats || stats.drawCalls <= 0) {
-            return false;
+    type PaintCommitOutcome =
+      | 'committed'
+      | 'aborted'
+      | { readonly kind: 'failed'; readonly reason: string };
+
+    const paintOutcome = await new Promise<PaintCommitOutcome>((resolve) => {
+      let resolved = false;
+      const finish = (outcome: PaintCommitOutcome): void => {
+        if (resolved) return;
+        resolved = true;
+        resolve(outcome);
+      };
+      const stopWait = waitForVisiblePaintCommit({
+        onBeforePaintInRaf: () => {
+          if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+            cancelPendingPaintCommit = null;
+            if (activeReceiptEpoch === epoch) {
+              activeReceiptEpoch = -1;
+            }
+            finish('aborted');
+            return 'abort';
           }
-          setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
-        }
-        presentationMachine.beginUnveil(receipt);
-        return true;
-      },
-      onPaintCommitted: () => {
-        cancelPendingPaintCommit = null;
-        if (activeReceiptEpoch === epoch) {
-          activeReceiptEpoch = -1;
-        }
-        if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
-          return;
-        }
-        presentationMachine.commitReceipt(receipt);
-      },
-      onAbortedBeforeCommit: () => {
-        presentationMachine.cancelUnveil(receipt.epoch);
-      },
+          const liveSize = readContainerViewportSize(viewportContainer);
+          if (liveSize) {
+            activeRenderer.resize(liveSize.width, liveSize.height);
+          }
+          if (hasSyncHotRender) {
+            const latestFrame = buildCurrentFrameInput();
+            const stats = activeRenderer.renderPreparedFrameSync(latestFrame, { force: true });
+            if (!stats || stats.drawCalls <= 0) {
+              return 'retry';
+            }
+            setGraphicsTelemetry(activeRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+          }
+          presentationMachine.beginUnveil(receipt);
+          return 'unveil';
+        },
+        onPaintCommitted: () => {
+          cancelPendingPaintCommit = null;
+          if (activeReceiptEpoch === epoch) {
+            activeReceiptEpoch = -1;
+          }
+          if (!isReceiptStillValid(epoch, myGen, activeRenderer)) {
+            finish('aborted');
+            return;
+          }
+          presentationMachine.commitReceipt(receipt);
+          recordPresentedHotFrame(activeRenderer);
+          finish('committed');
+        },
+        onAbortedBeforeCommit: () => {
+          presentationMachine.cancelUnveil(receipt.epoch);
+        },
+        onRetryLimitExceeded: (attempts) => {
+          cancelPendingPaintCommit = null;
+          if (activeReceiptEpoch === epoch) {
+            activeReceiptEpoch = -1;
+          }
+          finish({
+            kind: 'failed',
+            reason: `3D viewport failed to produce a drawable frame after ${attempts} paint attempts`,
+          });
+        },
+        onError: (error) => {
+          cancelPendingPaintCommit = null;
+          if (activeReceiptEpoch === epoch) {
+            activeReceiptEpoch = -1;
+          }
+          finish({
+            kind: 'failed',
+            reason: error instanceof Error ? error.message : String(error),
+          });
+        },
+      });
+      if (!resolved) {
+        cancelPendingPaintCommit = () => {
+          stopWait();
+          finish('aborted');
+        };
+      }
     });
+
+    if (paintOutcome !== 'committed' && paintOutcome !== 'aborted') {
+      failOrDeferRecovery(paintOutcome.reason);
+    }
   };
 
   const schedulePresentationReceiptIfReady = (): void => {
@@ -764,9 +1063,11 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     graphicsRevision += 1;
     const cancel = cancelPendingGraphicsFlush;
     cancelPendingGraphicsFlush = null;
+    if (pendingDisplayPreferences !== null) {
+      unflushedDisplayPreferencesDirty = true;
+    }
     pendingDisplayPreferences = null;
     inFlightGraphicsRevision = 0;
-    inFlightGraphicsPromise = null;
     cancel?.();
     syncGraphicsBusy();
   };
@@ -785,6 +1086,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     const myGen = viewportMountGen;
     const myRev = graphicsRevision;
     inFlightGraphicsRevision = myRev;
+    unflushedDisplayPreferencesDirty = false;
     syncGraphicsBusy();
 
     try {
@@ -795,6 +1097,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       if (inFlightGraphicsRevision === myRev) {
         inFlightGraphicsRevision = 0;
       }
+      invalidatePresentedHotFrame(getWorkspaceMode() !== 'rig');
       syncGraphicsBusy();
       throw error;
     }
@@ -807,6 +1110,9 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       );
 
     if (!canRunAsyncFence) {
+      if (getWorkspaceMode() !== 'rig') {
+        invalidatePresentedHotFrame(true);
+      }
       if (inFlightGraphicsRevision === myRev) {
         inFlightGraphicsRevision = 0;
       }
@@ -854,9 +1160,25 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
             return;
           }
         }
+        let fenceOk = true;
         if (typeof activeRenderer.waitForGpuFrameFence === 'function') {
-          await activeRenderer.waitForGpuFrameFence().catch(() => false);
+          fenceOk = await activeRenderer.waitForGpuFrameFence().catch(() => false);
         }
+        if (
+          fenceOk
+          && !isDisposed()
+          && viewportMountGen === myGen
+          && renderer === activeRenderer
+          && graphicsRevision === myRev
+          && getWorkspaceMode() === 'rig'
+          && presentationMachine.getSnapshot().state === 'presenting'
+          && pendingDisplayPreferences === null
+        ) {
+          recordPresentedHotFrame(activeRenderer);
+        }
+      } catch {
+        invalidatePresentedHotFrame(getWorkspaceMode() !== 'rig');
+        forceRigRender = true;
       } finally {
         if (inFlightGraphicsPromise === task) {
           inFlightGraphicsPromise = null;
@@ -895,9 +1217,17 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     });
 
   const applyDisplayPreferences = (next: DisplayPreferencesV1): DisplayPreferencesV1 => {
+    const prevGraphicsKey = buildHotFrameGraphicsKey(displayPreferences().graphics);
+    const nextGraphicsKey = buildHotFrameGraphicsKey(next.graphics);
     cancelDeferredGraphicsFlush();
     setDisplayPreferencesSignal(next);
-    renderer?.setDisplayPreferences(next);
+    if (nextGraphicsKey !== prevGraphicsKey) {
+      invalidatePresentedHotFrame(getWorkspaceMode() !== 'rig');
+    }
+    if (renderer) {
+      unflushedDisplayPreferencesDirty = false;
+      renderer.setDisplayPreferences(next);
+    }
     onUnitsChange(next.units);
     if (renderer) {
       setGraphicsTelemetry(renderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
@@ -908,7 +1238,12 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   };
 
   const scheduleDeferredDisplayPreferences = (next: DisplayPreferencesV1): DisplayPreferencesV1 => {
+    const prevGraphicsKey = buildHotFrameGraphicsKey(displayPreferences().graphics);
+    const nextGraphicsKey = buildHotFrameGraphicsKey(next.graphics);
     setDisplayPreferencesSignal(next);
+    if (nextGraphicsKey !== prevGraphicsKey) {
+      invalidatePresentedHotFrame(getWorkspaceMode() !== 'rig');
+    }
     onUnitsChange(next.units);
     forceRigRender = true;
     persistUiState();
@@ -932,6 +1267,9 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     rigRenderPending = false;
     cancelPendingReceipt();
     cancelDeferredGraphicsFlush();
+    inFlightGraphicsPromise = null;
+    unflushedDisplayPreferencesDirty = false;
+    presentedHotFrame = null;
     const cancelPosterWait = cancelPendingPosterWait;
     cancelPendingPosterWait = null;
     cancelPosterWait?.();
@@ -965,7 +1303,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   ): Promise<void> => {
     setActiveBackend('initializing');
 
-    const { width, height } = resolveInitialViewportSize(container);
+    const { width, height } = resolveInitialViewportSize(container, deps.storage);
     const prefs = displayPreferences();
     const initOpts: RendererInitOptions = {
       container,
@@ -996,12 +1334,14 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
         if (snap.state === 'dormant') {
           presentationMachine.fail({ reason: message });
         } else {
-          presentationMachine.fail({
+          const failedSnap = presentationMachine.fail({
             epoch: expectedEpoch,
             reason: message,
             targetId: RIG_VIEWPORT_TARGET_ID,
           });
-          onViewportBootError(message);
+          if (failedSnap.state === 'failed') {
+            onViewportBootError(message);
+          }
         }
       }
       return;
@@ -1012,8 +1352,11 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       return;
     }
     viewportBootError = null;
+    onViewportBootErrorCleared?.();
 
     renderer = engine;
+    presentedHotFrame = null;
+    unflushedDisplayPreferencesDirty = false;
     setActiveBackend(engine.getActiveBackend());
     setViewportMounted(true);
     setPickingStats(engine.getPickingStats());
@@ -1038,44 +1381,72 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     engine.setSceneOverlays(overlaysStore.getSnapshot());
     engine.setDisplayPreferences(displayPreferences());
 
+    const handleContextLifecycleEvent = (event: {
+      readonly kind: 'context-lost' | 'recovery-ready' | 'recovery-failed';
+      readonly reason?: string;
+    }): void => {
+      if (isDisposed() || viewportMountGen !== myGen || renderer !== engine) {
+        return;
+      }
+      const snap = presentationMachine.getSnapshot();
+      if (event.kind === 'context-lost') {
+        cancelPendingReceipt();
+        invalidatePresentedHotFrame(false);
+        if (snap.state === 'dormant') {
+          presentationMachine.notifyContextLost();
+        } else if (snap.state === 'preparing' || snap.state === 'presenting') {
+          presentationMachine.beginPreparing('recover');
+        }
+        return;
+      }
+      if (event.kind === 'recovery-ready') {
+        setActiveBackend(engine.getActiveBackend());
+        setGraphicsTelemetry(engine.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
+        if (snap.state === 'preparing' && getWorkspaceMode() === 'rig') {
+          schedulePresentationReceiptIfReady();
+        }
+        return;
+      }
+      if (event.kind === 'recovery-failed') {
+        const reason = event.reason ?? 'GPU context recovery failed';
+        disposeDeadRendererForTerminalFailure(
+          snap.state === 'dormant' ? undefined : snap.epoch,
+          myGen,
+          engine,
+          reason,
+        );
+      }
+    };
+
+    let receivedContextEvent = false;
     if (typeof engine.onContextLifecycle === 'function') {
-      detachContextLifecycle = engine.onContextLifecycle((event) => {
+      const unsub = engine.onContextLifecycle((event) => {
+        receivedContextEvent = true;
+        handleContextLifecycleEvent(event);
+      });
+      if (isDisposed() || viewportMountGen !== myGen || renderer !== engine) {
+        unsub();
+        return;
+      }
+      detachContextLifecycle = unsub;
+    }
+
+    if (!receivedContextEvent && typeof engine.getContextRecoveryState === 'function') {
+      const initialRecovery = engine.getContextRecoveryState();
+      if (initialRecovery.contextLost && !initialRecovery.recovering) {
+        handleContextLifecycleEvent({
+          kind: 'recovery-failed',
+          reason: initialRecovery.lastLossReason ?? 'GPU context lost during initialization',
+        });
         if (isDisposed() || viewportMountGen !== myGen || renderer !== engine) {
           return;
         }
-        const snap = presentationMachine.getSnapshot();
-        if (event.kind === 'context-lost') {
-          cancelPendingReceipt();
-          if (snap.state === 'dormant') {
-            presentationMachine.notifyContextLost();
-          } else if (snap.state === 'preparing' || snap.state === 'presenting') {
-            presentationMachine.beginPreparing('recover');
-          }
-          return;
-        }
-        if (event.kind === 'recovery-ready') {
-          setActiveBackend(engine.getActiveBackend());
-          setGraphicsTelemetry(engine.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
-          if (snap.state === 'preparing' && getWorkspaceMode() === 'rig') {
-            schedulePresentationReceiptIfReady();
-          }
-          return;
-        }
-        if (event.kind === 'recovery-failed') {
-          cancelPendingReceipt();
-          viewportBootError = event.reason;
-          if (snap.state === 'dormant') {
-            presentationMachine.fail({ reason: event.reason });
-          } else {
-            presentationMachine.fail({
-              epoch: snap.epoch,
-              reason: event.reason,
-              targetId: RIG_VIEWPORT_TARGET_ID,
-            });
-            onViewportBootError(event.reason);
-          }
-        }
-      });
+      } else if (initialRecovery.contextLost && initialRecovery.recovering) {
+        handleContextLifecycleEvent({
+          kind: 'context-lost',
+          reason: initialRecovery.lastLossReason ?? 'GPU context lost during initialization',
+        });
+      }
     }
 
     if (typeof ResizeObserver !== 'undefined') {
@@ -1085,6 +1456,9 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
         const w = Math.round(entry.contentRect.width);
         const h = Math.round(entry.contentRect.height);
         if (w > 0 && h > 0) {
+          if (presentedHotFrame && (presentedHotFrame.width !== w || presentedHotFrame.height !== h)) {
+            invalidatePresentedHotFrame(getWorkspaceMode() !== 'rig');
+          }
           renderer.resize(w, h);
           forceRigRender = true;
         }
@@ -1137,6 +1511,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       teardownRendererRuntime();
       viewportContainer = container;
       viewportBootError = null;
+      onViewportBootErrorCleared?.();
       setViewportMountRequested(true);
 
       if (getWorkspaceMode() !== 'rig') {
@@ -1159,7 +1534,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     unmountViewport,
 
     hoverAt(clientX: number, clientY: number): SubsystemId | null {
-      if (!renderer) return null;
+      if (!renderer || !presenting() || getWorkspaceMode() !== 'rig') return null;
       const local = clientToViewportLocal(clientX, clientY);
       if (!local) return null;
       const hit = renderer.hoverSubsystem(local[0], local[1]);
@@ -1169,7 +1544,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
     },
 
     pickAt(clientX: number, clientY: number): SubsystemId | null {
-      if (!renderer) return null;
+      if (!renderer || !presenting() || getWorkspaceMode() !== 'rig') return null;
       const local = clientToViewportLocal(clientX, clientY);
       if (!local) return null;
       const hit = renderer.pickSubsystem(local[0], local[1]);
@@ -1281,19 +1656,29 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       if (!currentRenderer) {
         return backend === 'webgl2' ? 'webgl2' : 'webgpu';
       }
-      const hadPendingPrefs = pendingDisplayPreferences !== null;
+      const mySwitchSeq = ++backendSwitchSeq;
       cancelPendingReceipt();
       cancelDeferredGraphicsFlush();
       const myGen = viewportMountGen;
-      const rebuildSnap = presentationMachine.beginPreparing('rebuild');
+      const wasDormant = presentationMachine.getSnapshot().state === 'dormant';
+      invalidatePresentedHotFrame(wasDormant);
+      const rebuildSnap = wasDormant
+        ? presentationMachine.getSnapshot()
+        : presentationMachine.beginPreparing('rebuild');
       backendSwitchCount += 1;
       syncGraphicsBusy();
       try {
         const next = await currentRenderer.setRenderBackend(backend);
-        if (isDisposed() || viewportMountGen !== myGen || renderer !== currentRenderer) {
+        if (
+          isDisposed()
+          || viewportMountGen !== myGen
+          || renderer !== currentRenderer
+          || backendSwitchSeq !== mySwitchSeq
+        ) {
           return next;
         }
-        if (hadPendingPrefs && pendingDisplayPreferences === null) {
+        if (unflushedDisplayPreferencesDirty && pendingDisplayPreferences === null) {
+          unflushedDisplayPreferencesDirty = false;
           currentRenderer.setDisplayPreferences(displayPreferences());
           forceRigRender = true;
         }
@@ -1304,31 +1689,35 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
         }
         return next;
       } catch (error) {
-        if (!isDisposed() && viewportMountGen === myGen && renderer === currentRenderer) {
+        if (
+          !isDisposed()
+          && viewportMountGen === myGen
+          && renderer === currentRenderer
+          && backendSwitchSeq === mySwitchSeq
+        ) {
           const message = error instanceof Error ? error.message : String(error);
           const canvasAlive =
             typeof currentRenderer.getCanvas === 'function'
               ? currentRenderer.getCanvas() !== null
               : false;
           if (canvasAlive) {
+            if (unflushedDisplayPreferencesDirty && pendingDisplayPreferences === null) {
+              unflushedDisplayPreferencesDirty = false;
+              currentRenderer.setDisplayPreferences(displayPreferences());
+              forceRigRender = true;
+            }
             setActiveBackend(currentRenderer.getActiveBackend());
             setGraphicsTelemetry(currentRenderer.getGraphicsTelemetry() as GraphicsTelemetrySnapshot);
             if (getWorkspaceMode() === 'rig' && presentationMachine.getSnapshot().state === 'preparing') {
               schedulePresentationReceiptIfReady();
             }
           } else {
-            viewportBootError = message;
-            const snap = presentationMachine.getSnapshot();
-            if (snap.state === 'dormant') {
-              presentationMachine.fail({ reason: message });
-            } else {
-              presentationMachine.fail({
-                epoch: rebuildSnap.epoch,
-                reason: message,
-                targetId: RIG_VIEWPORT_TARGET_ID,
-              });
-              onViewportBootError(message);
-            }
+            disposeDeadRendererForTerminalFailure(
+              wasDormant ? undefined : rebuildSnap.epoch,
+              myGen,
+              currentRenderer,
+              message,
+            );
           }
         }
         throw error;
@@ -1342,13 +1731,6 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
 
     retryPresentation(): void {
       if (isDisposed()) return;
-      const before = presentationMachine.getSnapshot();
-      if (before.state !== 'failed') return;
-      const targetId = before.activeTargetId ?? RIG_VIEWPORT_TARGET_ID;
-      const next = presentationMachine.retry(targetId);
-      if (next.state !== 'preparing') return;
-      viewportBootError = null;
-      onViewportBootErrorCleared?.();
       if (getWorkspaceMode() !== 'rig') {
         return;
       }
@@ -1356,6 +1738,13 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
       if (!container) {
         return;
       }
+      const before = presentationMachine.getSnapshot();
+      if (before.state !== 'failed') return;
+      const targetId = before.activeTargetId ?? RIG_VIEWPORT_TARGET_ID;
+      const next = presentationMachine.retry(targetId);
+      if (next.state !== 'preparing') return;
+      viewportBootError = null;
+      onViewportBootErrorCleared?.();
       viewportMountGen += 1;
       const myGen = viewportMountGen;
       teardownRendererRuntime();
@@ -1422,7 +1811,11 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
         if (viewportContainer) {
           const snap = presentationMachine.getSnapshot();
           if (snap.state === 'dormant') {
-            const nextSnap = presentationMachine.activateTarget(RIG_VIEWPORT_TARGET_ID, 'activate');
+            const hotFrameClean = isCleanHotFrameForContainer(viewportContainer);
+            const nextSnap = presentationMachine.activateTarget(
+              RIG_VIEWPORT_TARGET_ID,
+              hotFrameClean ? 'activate' : 'rebuild',
+            );
             if (nextSnap.state === 'failed') {
               viewportBootError = nextSnap.failureReason;
               onViewportBootError(nextSnap.failureReason);
@@ -1456,7 +1849,11 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
         stopRafLoop();
         cancelPendingReceipt();
         if (viewportContainer !== null || renderer !== null) {
-          presentationMachine.deactivateTarget({ engineInitialized: renderer !== null });
+          const hotFrameClean = isCleanHotFrameForContainer(viewportContainer);
+          presentationMachine.deactivateTarget({
+            engineInitialized: renderer !== null,
+            hotFrameClean,
+          });
         }
         syncViewportInputBinding();
       }
@@ -1477,11 +1874,11 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
           if (!sourceModeMachine.permissions().canExportPoster) {
             return null;
           }
-          while (pendingDisplayPreferences !== null || inFlightGraphicsPromise !== null) {
-            if (pendingDisplayPreferences !== null) {
-              await flushPendingGraphicsPreferences();
-            } else if (inFlightGraphicsPromise !== null) {
+          while (inFlightGraphicsPromise !== null || pendingDisplayPreferences !== null) {
+            if (inFlightGraphicsPromise !== null) {
               await inFlightGraphicsPromise;
+            } else if (pendingDisplayPreferences !== null) {
+              await flushPendingGraphicsPreferences();
             }
             if (isDisposed() || viewportMountGen !== myGen || !renderer || !presenting()) {
               return null;

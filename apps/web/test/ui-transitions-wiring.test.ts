@@ -1496,5 +1496,42 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
       expect(spaceEvent.preventDefault).toHaveBeenCalledTimes(1);
       expect(spies.togglePlay).toHaveBeenCalledTimes(1);
     });
+
+    it('closes both vehicleSummaryOpen and layersPopoverOpen whenever presenting transitions to false even while workspaceMode stays rig', () => {
+      const dom = createDomRuntime();
+      dom.install();
+
+      const { store, setWsMode, setPresenting } = createMockWiringStore({
+        workspaceMode: 'rig',
+        presenting: true,
+      });
+
+      dom.renderWithStore(store, () => App({ store }));
+
+      store.viewport.setVehicleSummaryOpen(true);
+      store.viewport.setLayersPopoverOpen(true);
+      expect(store.viewport.vehicleSummaryOpen()).toBe(true);
+      expect(store.viewport.layersPopoverOpen()).toBe(true);
+
+      setPresenting(false);
+      expect(store.workspaceMode()).toBe('rig');
+      expect(store.viewport.vehicleSummaryOpen()).toBe(false);
+      expect(store.viewport.layersPopoverOpen()).toBe(false);
+
+      store.viewport.setVehicleSummaryOpen(true);
+      store.viewport.setLayersPopoverOpen(true);
+      expect(store.viewport.vehicleSummaryOpen()).toBe(false);
+      expect(store.viewport.layersPopoverOpen()).toBe(false);
+
+      setPresenting(true);
+      store.viewport.setVehicleSummaryOpen(true);
+      store.viewport.setLayersPopoverOpen(true);
+      expect(store.viewport.vehicleSummaryOpen()).toBe(true);
+      expect(store.viewport.layersPopoverOpen()).toBe(true);
+
+      setWsMode('sweep');
+      expect(store.viewport.vehicleSummaryOpen()).toBe(false);
+      expect(store.viewport.layersPopoverOpen()).toBe(false);
+    });
   });
 });

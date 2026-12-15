@@ -273,6 +273,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     storage,
     evaluator: explicitSyncEvaluator,
   });
+  let bootFallbackPending = bootFallbackEligible;
 
   const physicsMachine = createPhysicsMachine({
     initialInput,
@@ -287,7 +288,9 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       if (isSuspended) oscilloscopeBridge.prepareSuspended();
       playbackMachine.setSuspended(isSuspended);
       oscilloscopeBridge.applySuspended(isSuspended);
-      viewportLifecycle.handleSuspendedChange(isSuspended);
+      if (!(isSuspended && bootFallbackPending)) {
+        viewportLifecycle.handleSuspendedChange(isSuspended);
+      }
       oscilloscopeBridge.syncSnapshots();
     },
     onEpisodeReady: (bundle, meta) => {
@@ -460,6 +463,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
 
   const viewportLifecycle = createViewportLifecycle({
     initialDisplayPreferences: persisted.state.displayPreferences,
+    storage,
     ...(options.rendererFactory ? { rendererFactory: options.rendererFactory } : {}),
     ...(options.assetBaseUrl ? { assetBaseUrl: options.assetBaseUrl } : {}),
     ...(options.basisTranscoderPath ? { basisTranscoderPath: options.basisTranscoderPath } : {}),
@@ -471,6 +475,8 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     overlaysStore,
     sourceModeMachine,
     presentationMachine,
+    presentationSnapshot,
+    isBootFallbackPending: () => bootFallbackPending,
     getWorkspaceMode: workspaceMode,
     isDisposed: () => disposed,
     onUnitsChange: (units) => oscilloscopeBridge.setUnits(units),
@@ -521,6 +527,12 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     getLastAborted: () => ({ epoch: lastAbortedEpoch, reason: lastAbortedReason }),
     onSyncInputHashUpdate: (fn) => {
       syncInputHashFn = fn;
+    },
+    onBootFallbackSettled: () => {
+      bootFallbackPending = false;
+      if (!disposed && physicsMachine.suspended()) {
+        viewportLifecycle.handleSuspendedChange(true);
+      }
     },
     onAppReady: () => {
       if (disposed) return;
@@ -687,15 +699,17 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     dispose(): Promise<void> {
       if (disposePromise) return disposePromise;
       disposed = true;
+      bootFallbackPending = false;
       unsubscribeBindingsReady?.();
-      unsubscribePresentation();
       disposePromise = (async (): Promise<void> => {
         runtime.bootTracker.dispose();
+        presentationMachine.dispose();
+        sourceModeMachine.permissions();
         disposeSourceModeRoot?.();
         disposeSourceModeRoot = null;
+        unsubscribePresentation();
         toast.dismiss();
         viewportLifecycle.dispose();
-        presentationMachine.dispose();
         oscilloscopeBridge.dispose();
         physicsMachine.dispose();
         cameraMachine.dispose();

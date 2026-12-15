@@ -501,6 +501,21 @@ describe('v0.11.0 M4: WorkstationStore 3-state-machine composition & cross-machi
     expect(mockRenderer.setSceneOverlaysSpy).toHaveBeenCalled();
     expect(mockRenderer.driveToAnchorSpy.mock.calls.length).toBe(driveCountBeforeOverlay);
 
+    expect(store.viewport.presenting()).toBe(false);
+    expect(store.viewport.pickAt(400, 300)).toBeNull();
+    for (let i = 0; i < 20 && !store.viewport.presenting(); i += 1) {
+      await new Promise<void>((resolve) => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => {
+          ch.port1.close();
+          ch.port2.close();
+          resolve();
+        };
+        ch.port2.postMessage(null);
+      });
+    }
+    expect(store.viewport.presenting()).toBe(true);
+
     store.viewport.pickAt(400, 300);
     expect(store.viewport.selectedSubsystem()).toBe('frontTorsion');
     expect(store.setupTabs.activeTab()).toBe('frontTorsion');

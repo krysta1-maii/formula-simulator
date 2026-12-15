@@ -331,6 +331,24 @@ describe('VIEW-01: Local viewport picking coordinate subtraction & full-sphere c
     const container = createOffsetContainer(20, 44, 1000, 600);
     await store.viewport.mountViewport(container);
 
+    expect(store.viewport.presenting()).toBe(false);
+    expect(store.viewport.hoverAt(520, 344)).toBeNull();
+    expect(store.viewport.pickAt(270, 194)).toBeNull();
+
+    await store.boot();
+    for (let i = 0; i < 20 && !store.viewport.presenting(); i += 1) {
+      await new Promise<void>((resolve) => {
+        const ch = new MessageChannel();
+        ch.port1.onmessage = () => {
+          ch.port1.close();
+          ch.port2.close();
+          resolve();
+        };
+        ch.port2.postMessage(null);
+      });
+    }
+    expect(store.viewport.presenting()).toBe(true);
+
     const hitHover = store.viewport.hoverAt(520, 344);
     expect(hitHover).toBe('aeroWings');
     expect(mock.hoverNdcCalls[0]![0]).toBeCloseTo(500, 5);

@@ -286,6 +286,64 @@ describe('paint-commit M5 hardening', () => {
     expect(hiddenWork).toHaveBeenCalledTimes(1);
     expect(h.visibilityListenerCount()).toBe(0);
   });
+
+  it('aborts and re-arms cleanly if document becomes hidden during onBeforePaintInRaf, handles onPaintCommitted throw without leaks, and guards synchronous cancel()', () => {
+    const h = createVisibleRafHarness('visible');
+    vi.stubGlobal('MessageChannel', undefined);
+
+    const onAborted = vi.fn();
+    const onCommitted = vi.fn();
+    let hideOnce = true;
+    waitForVisiblePaintCommit({
+      onBeforePaintInRaf: () => {
+        if (hideOnce) {
+          hideOnce = false;
+          h.setVisibility('hidden');
+        }
+        return 'unveil';
+      },
+      onPaintCommitted: onCommitted,
+      onAbortedBeforeCommit: onAborted,
+    });
+
+    expect(h.flushNextRaf()).toBe(true);
+    expect(onAborted).toHaveBeenCalledTimes(1);
+    expect(onCommitted).not.toHaveBeenCalled();
+    expect(h.visibilityListenerCount()).toBe(1);
+
+    h.setVisibility('visible');
+    expect(h.flushNextRaf()).toBe(true);
+    expect(h.flushNextRaf()).toBe(true);
+    expect(onCommitted).toHaveBeenCalledTimes(1);
+    expect(h.visibilityListenerCount()).toBe(0);
+
+    const onError = vi.fn();
+    waitForVisiblePaintCommit({
+      onBeforePaintInRaf: () => 'unveil',
+      onPaintCommitted: () => {
+        throw new Error('commit-hook-boom');
+      },
+      onError,
+    });
+    expect(h.flushNextRaf()).toBe(true);
+    expect(() => h.flushNextRaf()).not.toThrow();
+    expect(onError).toHaveBeenCalledTimes(1);
+    expect(h.visibilityListenerCount()).toBe(0);
+
+    const committedAfterSelfCancel = vi.fn();
+    let cancelSelf: (() => void) | null = null;
+    cancelSelf = waitForVisiblePaintCommit({
+      onBeforePaintInRaf: () => {
+        cancelSelf?.();
+        return 'unveil';
+      },
+      onPaintCommitted: committedAfterSelfCancel,
+    });
+    expect(h.flushNextRaf()).toBe(true);
+    expect(h.rafQueue.size).toBe(0);
+    expect(committedAfterSelfCancel).not.toHaveBeenCalled();
+    expect(h.visibilityListenerCount()).toBe(0);
+  });
 });
 
 describe('waitForPhysicsNotSolving fail-closed watchdog (H9)', () => {

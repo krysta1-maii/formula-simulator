@@ -71,7 +71,7 @@ export default function App(props: AppProps = {}) {
   };
 
   createEffect(() => {
-    if (store.workspaceMode() !== 'rig') {
+    if (store.workspaceMode() !== 'rig' || !store.viewport.presenting()) {
       if (store.viewport.vehicleSummaryOpen()) {
         store.viewport.setVehicleSummaryOpen(false);
       }

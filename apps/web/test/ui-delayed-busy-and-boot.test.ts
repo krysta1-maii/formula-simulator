@@ -1648,11 +1648,33 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       expect(presentedUnderlay.props['aria-hidden']).toBeUndefined();
     });
 
-    it('RigStagePane omits .rig-stage-fallback on failed + live-suspended, keeps #rigSuspendedOverlay interactive, and exposes zero-timer retry button outside #rigStageUnderlay', () => {
+    it('RigStagePane omits .rig-stage-fallback on failed + live-suspended, keeps #rigSuspendedOverlay opaque and spaced below .rig-boot-error, and exposes zero-timer retry button outside #rigStageUnderlay', () => {
       const dom = createDomRuntime();
       dom.install();
 
-      const { store, setSuspended, retryPresentation } = createMockBootStore({
+      const observedNodes: unknown[] = [];
+      let disconnectCalls = 0;
+      vi.stubGlobal(
+        'ResizeObserver',
+        class {
+          observe(target: unknown) {
+            observedNodes.push(target);
+          }
+          unobserve() {}
+          disconnect() {
+            disconnectCalls += 1;
+          }
+        },
+      );
+
+      const {
+        store,
+        setSuspended,
+        setBootError,
+        setPresentationState,
+        setPresenting,
+        retryPresentation,
+      } = createMockBootStore({
         mounted: false,
         appReady: false,
         bootError: 'WebGPU & WebGL2 renderer init failed',
@@ -1686,6 +1708,10 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       const suspendedOverlay = directChildren.find((n) => n.props.id === 'rigSuspendedOverlay');
       expect(suspendedOverlay).toBeDefined();
       expect(suspendedOverlay!.props.inert).toBeUndefined();
+      expect(hasClass(suspendedOverlay!, 'is-opaque-backdrop')).toBe(true);
+      expect(hasClass(suspendedOverlay!, 'has-boot-error')).toBe(true);
+      expect(suspendedOverlay!.props['data-opaque-backdrop']).toBe('true');
+      expect(suspendedOverlay!.props['data-has-boot-error']).toBe('true');
 
       const jumpButtons = dom.findAll(
         suspendedOverlay!,
@@ -1698,7 +1724,9 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       const bootErrorBanner = directChildren.find((n) => hasClass(n, 'rig-boot-error'));
       expect(bootErrorBanner).toBeDefined();
       expect(bootErrorBanner!.props.role).toBe('alert');
+      expect(hasClass(bootErrorBanner!, 'is-stacked-above-suspended')).toBe(true);
       expect(dom.collectText(bootErrorBanner!)).toContain('WebGPU & WebGL2 renderer init failed');
+      expect(observedNodes).toContain(bootErrorBanner);
 
       const retryBtn = dom.findOne(bootErrorBanner!, (n) => n.tag === 'button');
       expect(dom.collectText(retryBtn)).toContain('重试初始化');
@@ -1706,6 +1734,7 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       expect(retryPresentation).toHaveBeenCalledTimes(1);
 
       setSuspended(false);
+      expect(disconnectCalls).toBeGreaterThanOrEqual(1);
       const failedLiveTree = dom.renderWithStore(store, () => RigStagePane());
       const failedLiveCanvas = dom.findOne(failedLiveTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
       const failedLiveDirect = dom.findDirectChildren(failedLiveCanvas);
@@ -1714,34 +1743,223 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       expect(hasClass(failedFallback!, 'is-error')).toBe(true);
       expect(dom.findAll(failedFallback!, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(0);
       expect(dom.findAll(failedLiveCanvas, (n) => n.props.id === 'rigSuspendedOverlay')).toHaveLength(0);
+      const failedLiveBanner = failedLiveDirect.find((n) => hasClass(n, 'rig-boot-error'));
+      expect(failedLiveBanner).toBeDefined();
+      expect(hasClass(failedLiveBanner!, 'is-stacked-above-suspended')).toBe(false);
+
+      setBootError(null);
+      setPresentationState('presenting');
+      setPresenting(true);
+      setSuspended(true);
+      const presentingSuspendedTree = dom.renderWithStore(store, () => RigStagePane());
+      const presentingSuspendedCanvas = dom.findOne(
+        presentingSuspendedTree,
+        (n) => hasClass(n, 'rig-stage-canvas-area'),
+      );
+      const presentingSuspendedOverlay = dom
+        .findDirectChildren(presentingSuspendedCanvas)
+        .find((n) => n.props.id === 'rigSuspendedOverlay');
+      expect(presentingSuspendedOverlay).toBeDefined();
+      expect(hasClass(presentingSuspendedOverlay!, 'is-opaque-backdrop')).toBe(false);
+      expect(hasClass(presentingSuspendedOverlay!, 'has-boot-error')).toBe(false);
+      expect(presentingSuspendedOverlay!.props['data-opaque-backdrop']).toBe('false');
+      expect(presentingSuspendedOverlay!.props['data-has-boot-error']).toBe('false');
+      expect(dom.findAll(presentingSuspendedCanvas, (n) => hasClass(n, 'rig-boot-error'))).toHaveLength(0);
     });
 
-    it('workstation.css enforces opaque #111214 .rig-stage-fallback backdrop, zero blur, and 4-tier z-index hierarchy (30 > 26 > 25 > 15)', () => {
+    it('workstation.css & transitions.css enforce underlay isolation, opaque backdrop, non-overlapping boot error clearance, cam-bar z-index 24, and zero dead overlay rules via multi-block CSS parsing', () => {
+      interface ParsedCssRuleBlock {
+        readonly selectors: readonly string[];
+        readonly declarations: ReadonlyMap<string, string>;
+        readonly atRule: string | null;
+      }
+
+      const normalizeSelector = (raw: string): string => raw.trim().replace(/\s+/g, ' ');
+
+      const splitSelectors = (prelude: string): string[] => {
+        const selectors: string[] = [];
+        let depth = 0;
+        let start = 0;
+        for (let i = 0; i < prelude.length; i += 1) {
+          const ch = prelude[i];
+          if (ch === '(' || ch === '[') depth += 1;
+          else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+          else if (ch === ',' && depth === 0) {
+            const token = normalizeSelector(prelude.slice(start, i));
+            if (token.length > 0) selectors.push(token);
+            start = i + 1;
+          }
+        }
+        const tail = normalizeSelector(prelude.slice(start));
+        if (tail.length > 0) selectors.push(tail);
+        return selectors;
+      };
+
+      const parseDeclarations = (body: string): Map<string, string> => {
+        const decls = new Map<string, string>();
+        let depth = 0;
+        let start = 0;
+        const pushDecl = (raw: string) => {
+          const trimmed = raw.trim();
+          if (!trimmed) return;
+          const colon = trimmed.indexOf(':');
+          if (colon <= 0) return;
+          const prop = trimmed.slice(0, colon).trim().toLowerCase();
+          const val = trimmed.slice(colon + 1).trim().replace(/\s+/g, ' ');
+          if (prop && val) decls.set(prop, val);
+        };
+        for (let i = 0; i < body.length; i += 1) {
+          const ch = body[i];
+          if (ch === '(' || ch === '[') depth += 1;
+          else if (ch === ')' || ch === ']') depth = Math.max(0, depth - 1);
+          else if (ch === ';' && depth === 0) {
+            pushDecl(body.slice(start, i));
+            start = i + 1;
+          }
+        }
+        pushDecl(body.slice(start));
+        return decls;
+      };
+
+      const parseRuleBlocks = (css: string, atRule: string | null = null): ParsedCssRuleBlock[] => {
+        const cleaned = css.replace(/\/\*[\s\S]*?\*\//g, '');
+        const rules: ParsedCssRuleBlock[] = [];
+        let i = 0;
+        while (i < cleaned.length) {
+          while (i < cleaned.length && /\s/.test(cleaned[i]!)) i += 1;
+          if (i >= cleaned.length) break;
+          const headerStart = i;
+          while (i < cleaned.length && cleaned[i] !== '{' && cleaned[i] !== ';') i += 1;
+          if (i >= cleaned.length) break;
+          if (cleaned[i] === ';') {
+            i += 1;
+            continue;
+          }
+          const header = cleaned.slice(headerStart, i).trim();
+          let depth = 1;
+          const bodyStart = i + 1;
+          i += 1;
+          while (i < cleaned.length && depth > 0) {
+            if (cleaned[i] === '{') depth += 1;
+            else if (cleaned[i] === '}') depth -= 1;
+            i += 1;
+          }
+          const body = cleaned.slice(bodyStart, i - 1);
+          if (header.startsWith('@')) {
+            if (!/^@(?:keyframes|font-face)\b/i.test(header)) {
+              rules.push(...parseRuleBlocks(body, header));
+            }
+            continue;
+          }
+          const selectors = splitSelectors(header);
+          if (selectors.length > 0) {
+            rules.push({
+              selectors,
+              declarations: parseDeclarations(body),
+              atRule,
+            });
+          }
+        }
+        return rules;
+      };
+
+      const resolveTopLevelDecls = (
+        rules: readonly ParsedCssRuleBlock[],
+        selector: string,
+      ): Map<string, string> => {
+        const target = normalizeSelector(selector);
+        const merged = new Map<string, string>();
+        for (const rule of rules) {
+          if (rule.atRule !== null) continue;
+          if (!rule.selectors.includes(target)) continue;
+          for (const [prop, val] of rule.declarations) {
+            merged.set(prop, val);
+          }
+        }
+        return merged;
+      };
+
+      const syntheticRules = parseRuleBlocks('.demo { z-index: 30; } .demo { z-index: 5; }');
+      expect(resolveTopLevelDecls(syntheticRules, '.demo').get('z-index')).toBe('5');
+
       const workstationCss = readFileSync(resolve(STYLES_DIR, 'workstation.css'), 'utf8');
+      const wsRules = parseRuleBlocks(workstationCss);
 
-      const fallbackRule = workstationCss.match(/\.rig-stage-fallback\s*\{[^}]*\}/)?.[0] ?? '';
-      expect(fallbackRule).toContain('background-color: #111214');
-      expect(fallbackRule).toContain('pointer-events: auto');
-      expect(fallbackRule).toMatch(/backdrop-filter\s*:\s*none/i);
-      expect(fallbackRule).toContain('z-index: 25');
-      expect(fallbackRule).not.toMatch(/\btransparent\b/i);
+      const underlayDecls = resolveTopLevelDecls(wsRules, '.rig-stage-underlay');
+      const fallbackDecls = resolveTopLevelDecls(wsRules, '.rig-stage-fallback');
+      const suspendedIdDecls = resolveTopLevelDecls(wsRules, '#rigSuspendedOverlay');
+      const suspendedClsDecls = resolveTopLevelDecls(wsRules, '.rig-suspended-overlay');
+      const bootErrorDecls = resolveTopLevelDecls(wsRules, '.rig-boot-error');
+      const bootErrorStackedDecls = resolveTopLevelDecls(wsRules, '.rig-boot-error.is-stacked-above-suspended');
+      const opaqueIdDecls = resolveTopLevelDecls(wsRules, '#rigSuspendedOverlay.is-opaque-backdrop');
+      const opaqueClsDecls = resolveTopLevelDecls(wsRules, '.rig-suspended-overlay.is-opaque-backdrop');
+      const clearanceIdDecls = resolveTopLevelDecls(wsRules, '#rigSuspendedOverlay.has-boot-error');
+      const clearanceClsDecls = resolveTopLevelDecls(wsRules, '.rig-suspended-overlay.has-boot-error');
+      const pickHudDecls = resolveTopLevelDecls(wsRules, '.rig-pick-hud');
+      const tlControlsDecls = resolveTopLevelDecls(wsRules, '.rig-tl-controls');
+      const camBarDecls = resolveTopLevelDecls(wsRules, '.rig-cam-bar');
 
-      const bootErrorRule = workstationCss.match(/\.rig-boot-error\s*\{[^}]*\}/)?.[0] ?? '';
-      expect(bootErrorRule).toContain('z-index: 30');
+      const underlayZ = Number(underlayDecls.get('z-index'));
+      const fallbackZ = Number(fallbackDecls.get('z-index'));
+      const suspendedIdZ = Number(suspendedIdDecls.get('z-index'));
+      const suspendedClsZ = Number(suspendedClsDecls.get('z-index'));
+      const bootErrorZ = Number(bootErrorDecls.get('z-index'));
+      const pickHudZ = Number(pickHudDecls.get('z-index'));
+      const tlControlsZ = Number(tlControlsDecls.get('z-index'));
+      const camBarZ = Number(camBarDecls.get('z-index'));
 
-      const suspendedRule =
-        workstationCss.match(/#rigSuspendedOverlay[\s\S]*?\.rig-suspended-overlay\s*\{[^}]*\}/)?.[0] ?? '';
-      expect(suspendedRule).toContain('z-index: 26');
+      expect(underlayDecls.get('position')).toBe('relative');
+      expect(underlayZ).toBe(0);
+      expect(fallbackZ).toBe(25);
+      expect(suspendedIdZ).toBe(26);
+      expect(suspendedClsZ).toBe(26);
+      expect(bootErrorZ).toBe(30);
+      expect(bootErrorZ).toBeGreaterThan(suspendedIdZ);
+      expect(suspendedIdZ).toBeGreaterThan(fallbackZ);
+      expect(fallbackZ).toBeGreaterThan(underlayZ);
 
-      const pickHudRule = workstationCss.match(/\.rig-pick-hud\s*\{[^}]*\}/)?.[0] ?? '';
-      expect(pickHudRule).toContain('z-index: 15');
+      expect(pickHudZ).toBe(15);
+      expect(tlControlsZ).toBe(20);
+      expect(camBarZ).toBe(24);
+      expect(camBarZ).toBeGreaterThan(tlControlsZ);
 
-      const camBarRule = workstationCss.match(/\.rig-cam-bar\s*\{[^}]*\}/)?.[0] ?? '';
-      expect(camBarRule).toContain('z-index: 15');
+      expect(fallbackDecls.get('background-color')).toBe('#111214');
+      expect(fallbackDecls.get('pointer-events')).toBe('auto');
+      expect(fallbackDecls.get('backdrop-filter')).toBe('none');
+      expect(fallbackDecls.get('-webkit-backdrop-filter')).toBe('none');
+      expect(fallbackDecls.get('background-color')).not.toMatch(/\btransparent\b/i);
+
+      for (const opaqueDecls of [opaqueIdDecls, opaqueClsDecls]) {
+        expect(opaqueDecls.get('background-color')).toBe('#111214');
+        expect(opaqueDecls.get('backdrop-filter')).toBe('none');
+        expect(opaqueDecls.get('-webkit-backdrop-filter')).toBe('none');
+        expect(opaqueDecls.get('background-image')).toContain('linear-gradient');
+        expect(opaqueDecls.get('background-image')).toContain('radial-gradient');
+      }
+
+      expect(bootErrorStackedDecls.get('top')).toBe('8px');
+      expect(bootErrorStackedDecls.get('max-height')).toBe('52px');
+      expect(bootErrorStackedDecls.get('overflow-y')).toBe('auto');
+
+      for (const clearanceDecls of [clearanceIdDecls, clearanceClsDecls]) {
+        expect(clearanceDecls.get('align-items')).toBe('flex-start');
+        expect(clearanceDecls.get('padding-top')).toBe('var(--rig-boot-error-clearance, 68px)');
+        expect(clearanceDecls.get('padding-bottom')).toBe('12px');
+      }
 
       expect(workstationCss).not.toMatch(/backdrop-filter\s*:\s*blur/i);
       expect(workstationCss).not.toMatch(/filter\s*:\s*blur/i);
       expect(workstationCss).not.toContain('workspace-transition-pill');
+
+      const transitionsCss = readFileSync(resolve(STYLES_DIR, 'transitions.css'), 'utf8');
+      const trRules = parseRuleBlocks(transitionsCss);
+      const busyOverlayMatches = trRules.filter((r) => r.selectors.includes('.fs01-busy-overlay'));
+      const mainWorkspaceMatches = trRules.filter((r) => r.selectors.includes('#mainWorkspace'));
+      expect(busyOverlayMatches).toHaveLength(0);
+      expect(mainWorkspaceMatches).toHaveLength(0);
+      expect(transitionsCss).not.toContain('.fs01-busy-overlay');
+      expect(transitionsCss).not.toContain('#mainWorkspace');
+      expect(transitionsCss).not.toMatch(/backdrop-filter\s*:\s*blur/i);
     });
 
     it('RightOscilloscopeColumn shows [data-osc-boot-loading] before first bundle, hides on bootError, and unmounts on first bundle or appReady', () => {

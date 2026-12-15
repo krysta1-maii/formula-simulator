@@ -312,6 +312,7 @@ export interface WorkstationBootRunnerDeps {
   readonly setBootError: (message: string | null) => void;
   readonly setTransportMode: (mode: TransportMode) => void;
   readonly onSyncInputHashUpdate: (fn: SynchronousInputHashEvaluator) => void;
+  readonly onBootFallbackSettled?: () => void;
   readonly markFirstEpisodeReady: () => void;
   readonly markBootFailed: () => void;
   readonly showToast: (message: string, durationMs?: number) => void;
@@ -322,6 +323,13 @@ export function createWorkstationBootRunner(
 ): () => Promise<void> {
   let bootPromise: Promise<void> | null = null;
   let bootFallbackEligible = deps.initialBootFallbackEligible;
+  let bootFallbackSettled = !bootFallbackEligible;
+  const settleBootFallback = (): void => {
+    if (bootFallbackSettled) return;
+    bootFallbackSettled = true;
+    bootFallbackEligible = false;
+    deps.onBootFallbackSettled?.();
+  };
 
   return async (): Promise<void> => {
     if (bootPromise) return bootPromise;
@@ -476,7 +484,9 @@ export function createWorkstationBootRunner(
               deps.showToast('检测到不可行缓存参数，已自动回退至可行基准配置', 3600);
             }
           }
-          bootFallbackEligible = false;
+          settleBootFallback();
+        } else {
+          settleBootFallback();
         }
         if (deps.physicsMachine.status() === 'error') {
           const lastAborted = deps.getLastAborted();
@@ -504,6 +514,7 @@ export function createWorkstationBootRunner(
           deps.setBootError(null);
         }
       } catch (error) {
+        settleBootFallback();
         const message = error instanceof Error ? error.message : String(error);
         if (!deps.isDisposed()) {
           deps.setBootError(message);
@@ -511,6 +522,8 @@ export function createWorkstationBootRunner(
         }
         bootPromise = null;
         throw error;
+      } finally {
+        settleBootFallback();
       }
     })();
     return bootPromise;
@@ -644,6 +657,7 @@ export interface WorkstationRuntimeOrchestratorDeps {
     readonly reason: 'cancelled' | 'error' | 'infeasible' | 'preempted' | null;
   };
   readonly onSyncInputHashUpdate: (fn: SynchronousInputHashEvaluator) => void;
+  readonly onBootFallbackSettled?: () => void;
   readonly onAppReady?: () => void;
   readonly showToast: (message: string, durationMs?: number) => void;
 }
@@ -694,6 +708,7 @@ export function createWorkstationRuntimeOrchestrator(
     setBootError,
     setTransportMode,
     onSyncInputHashUpdate: deps.onSyncInputHashUpdate,
+    ...(deps.onBootFallbackSettled ? { onBootFallbackSettled: deps.onBootFallbackSettled } : {}),
     markFirstEpisodeReady: bootTracker.markFirstEpisodeReady,
     markBootFailed: bootTracker.markBootFailed,
     showToast: deps.showToast,

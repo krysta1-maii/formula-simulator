@@ -139,6 +139,8 @@ export function RigStagePane() {
 
   const [macroMenuOpen, setMacroMenuOpen] = createSignal(false);
   const [macroMaxHeightPx, setMacroMaxHeightPx] = createSignal<number | null>(null);
+  const [bootErrorEl, setBootErrorEl] = createSignal<HTMLDivElement | null>(null);
+  const [bootErrorClearancePx, setBootErrorClearancePx] = createSignal<number | null>(null);
   let canvasAreaEl: HTMLDivElement | undefined;
   let viewportEl: HTMLDivElement | undefined;
   let macroWrapRef: HTMLDivElement | undefined;
@@ -162,6 +164,8 @@ export function RigStagePane() {
   const hasStageError = () => store.bootError() !== null || isPresentationFailed();
   const stageErrorMessage = () =>
     store.bootError() ?? (isPresentationFailed() ? '3D 台架渲染初始化失败' : null);
+  const hasBootErrorBanner = () => Boolean(stageErrorMessage());
+  const isSuspendedOpaqueBackdrop = () => !isPresenting();
   const canRetryPresentation = () => isPresentationFailed();
 
   const showStageFallback = () => {
@@ -179,6 +183,62 @@ export function RigStagePane() {
     if ((store.workspaceMode() !== 'rig' || !isPresenting()) && macroMenuOpen()) {
       setMacroMenuOpen(false);
     }
+  });
+
+  createEffect(() => {
+    const suspended = isSuspended();
+    const message = stageErrorMessage();
+    if (!suspended || !message) {
+      setBootErrorClearancePx(null);
+      return;
+    }
+    const el = bootErrorEl();
+    if (!el) {
+      setBootErrorClearancePx(null);
+      return;
+    }
+    const syncBootErrorClearance = () => {
+      const elRect = typeof el.getBoundingClientRect === 'function' ? el.getBoundingClientRect() : null;
+      const canvasRect =
+        canvasAreaEl && typeof canvasAreaEl.getBoundingClientRect === 'function'
+          ? canvasAreaEl.getBoundingClientRect()
+          : null;
+      const rectHeight = elRect && Number.isFinite(elRect.height) ? elRect.height : 0;
+      const offsetHeight = typeof el.offsetHeight === 'number' && Number.isFinite(el.offsetHeight) ? el.offsetHeight : 0;
+      const height = Math.max(rectHeight, offsetHeight);
+      if (height <= 0) {
+        setBootErrorClearancePx(null);
+        return;
+      }
+      const relativeBottom =
+        canvasRect && Number.isFinite(canvasRect.height) && canvasRect.height > 0 && elRect && rectHeight > 0
+          ? elRect.bottom - canvasRect.top
+          : 0;
+      if (Number.isFinite(relativeBottom) && relativeBottom > 0) {
+        setBootErrorClearancePx(Math.ceil(relativeBottom + 8));
+        return;
+      }
+      const topOffset =
+        typeof el.offsetTop === 'number' && Number.isFinite(el.offsetTop) && el.offsetTop > 0
+          ? el.offsetTop
+          : 8;
+      setBootErrorClearancePx(Math.ceil(topOffset + height + 8));
+    };
+    syncBootErrorClearance();
+    let observer: ResizeObserver | null = null;
+    if (typeof ResizeObserver !== 'undefined') {
+      observer = new ResizeObserver(() => syncBootErrorClearance());
+      observer.observe(el);
+    }
+    if (typeof window !== 'undefined' && typeof window.addEventListener === 'function') {
+      window.addEventListener('resize', syncBootErrorClearance);
+    }
+    onCleanup(() => {
+      observer?.disconnect();
+      if (typeof window !== 'undefined' && typeof window.removeEventListener === 'function') {
+        window.removeEventListener('resize', syncBootErrorClearance);
+      }
+    });
   });
 
   createEffect(() => {
@@ -667,7 +727,14 @@ export function RigStagePane() {
         <Show when={isSuspended()}>
           <div
             id="rigSuspendedOverlay"
-            class="suspended-overlay rig-suspended-overlay"
+            class={`suspended-overlay rig-suspended-overlay${isSuspendedOpaqueBackdrop() ? ' is-opaque-backdrop' : ''}${hasBootErrorBanner() ? ' has-boot-error' : ''}`}
+            data-opaque-backdrop={isSuspendedOpaqueBackdrop() ? 'true' : 'false'}
+            data-has-boot-error={hasBootErrorBanner() ? 'true' : 'false'}
+            style={
+              hasBootErrorBanner() && bootErrorClearancePx() !== null
+                ? { '--rig-boot-error-clearance': `${bootErrorClearancePx()}px` }
+                : undefined
+            }
             role="alert"
             aria-label="物理不可行暂态挂起遮罩"
           >
@@ -719,7 +786,13 @@ export function RigStagePane() {
 
         <Show when={stageErrorMessage()}>
           {(err) => (
-            <div class="rig-boot-error" role="alert">
+            <div
+              ref={(el) => {
+                setBootErrorEl(el);
+              }}
+              class={isSuspended() ? 'rig-boot-error is-stacked-above-suspended' : 'rig-boot-error'}
+              role="alert"
+            >
               <span class="rig-boot-error-text">内核初始化失败：{err()}</span>
               <Show when={canRetryPresentation()}>
                 <button

@@ -1153,11 +1153,119 @@ describe('presentation-machine pure domain state machine', () => {
       machine.commitReceipt({ targetId: 'rig-viewport', epoch: 1, frameToken: 'f2' }),
     ).toBe(disposed);
     expect(machine.notifyContextLost()).toBe(disposed);
+    expect(machine.markDormantNeedsRebuild()).toBe(disposed);
     expect(machine.fail({ reason: 'after dispose', targetId: 'rig-viewport' })).toBe(disposed);
     expect(machine.retry('rig-viewport')).toBe(disposed);
     expect(machine.deactivateTarget({ engineInitialized: false })).toBe(disposed);
     expect(machine.dispose()).toBe(disposed);
     unsubLate();
     expect(lateListener).not.toHaveBeenCalled();
+  });
+
+  it('supports Decision 2 Option A hot-frame dirty transitions: activateTarget rebuild, markDormantNeedsRebuild, and deactivateTarget hotFrameClean=false', () => {
+    const mRebuild = createPresentationMachine();
+    const presented = reachPresenting(mRebuild);
+    mRebuild.deactivateTarget({ engineInitialized: true, hotFrameClean: true });
+    const activatedRebuild = mRebuild.activateTarget('rig-viewport', 'rebuild');
+    expect(activatedRebuild).toEqual({
+      state: 'preparing',
+      activeTargetId: 'rig-viewport',
+      epoch: 2,
+      cause: 'rebuild',
+      unveiling: false,
+      pendingUnveilReceipt: null,
+      lastReceipt: presented.lastReceipt,
+    });
+
+    const mBootGuard = createPresentationMachine();
+    const bootPrep = mBootGuard.activateTarget('rig-viewport', 'rebuild');
+    expect(bootPrep.state).toBe('preparing');
+    if (bootPrep.state === 'preparing') {
+      expect(bootPrep.cause).toBe('boot');
+    }
+
+    const mMarkDirty = createPresentationMachine();
+    const listener = vi.fn();
+    mMarkDirty.subscribe(listener);
+    expect(mMarkDirty.markDormantNeedsRebuild().state).toBe('booting');
+    const presentedDirty = reachPresenting(mMarkDirty);
+    expect(mMarkDirty.markDormantNeedsRebuild()).toBe(presentedDirty);
+    const dormantHealthy = mMarkDirty.deactivateTarget({ engineInitialized: true });
+    expect(dormantHealthy.state).toBe('dormant');
+    if (dormantHealthy.state === 'dormant') {
+      expect(dormantHealthy.dormantHealth).toBe('healthy');
+    }
+
+    const callsBeforeMark = listener.mock.calls.length;
+    const dormantNeedsRebuild = mMarkDirty.markDormantNeedsRebuild();
+    expect(dormantNeedsRebuild).toEqual({
+      state: 'dormant',
+      activeTargetId: null,
+      epoch: 1,
+      dormantHealth: 'needs-rebuild',
+      lastReceipt: presentedDirty.lastReceipt,
+    });
+    expect(listener.mock.calls.length).toBe(callsBeforeMark + 1);
+    expect(mMarkDirty.markDormantNeedsRebuild()).toBe(dormantNeedsRebuild);
+    expect(listener.mock.calls.length).toBe(callsBeforeMark + 1);
+
+    const reactivated = mMarkDirty.activateTarget('rig-viewport', 'activate');
+    expect(reactivated.state).toBe('preparing');
+    if (reactivated.state === 'preparing') {
+      expect(reactivated.cause).toBe('rebuild');
+    }
+
+    const mContextLostGuard = createPresentationMachine();
+    reachPresenting(mContextLostGuard);
+    mContextLostGuard.deactivateTarget({ engineInitialized: true });
+    const lost = mContextLostGuard.notifyContextLost();
+    expect(mContextLostGuard.markDormantNeedsRebuild()).toBe(lost);
+    const failedDormant = mContextLostGuard.fail({ reason: 'fatal context loss' });
+    expect(mContextLostGuard.markDormantNeedsRebuild()).toBe(failedDormant);
+
+    const mDirtyFromPresenting = createPresentationMachine();
+    const p1 = reachPresenting(mDirtyFromPresenting);
+    const d1 = mDirtyFromPresenting.deactivateTarget({
+      engineInitialized: true,
+      hotFrameClean: false,
+    });
+    expect(d1).toEqual({
+      state: 'dormant',
+      activeTargetId: null,
+      epoch: 1,
+      dormantHealth: 'needs-rebuild',
+      lastReceipt: p1.lastReceipt,
+    });
+
+    const mDirtyFromPrepActivate = createPresentationMachine();
+    const p2 = reachPresenting(mDirtyFromPrepActivate);
+    mDirtyFromPrepActivate.deactivateTarget({ engineInitialized: true, hotFrameClean: true });
+    mDirtyFromPrepActivate.activateTarget('rig-viewport', 'activate');
+    const d2 = mDirtyFromPrepActivate.deactivateTarget({
+      engineInitialized: true,
+      hotFrameClean: false,
+    });
+    expect(d2).toEqual({
+      state: 'dormant',
+      activeTargetId: null,
+      epoch: 2,
+      dormantHealth: 'needs-rebuild',
+      lastReceipt: p2.lastReceipt,
+    });
+
+    const mDirtyFromDormantHealthy = createPresentationMachine();
+    const p3 = reachPresenting(mDirtyFromDormantHealthy);
+    mDirtyFromDormantHealthy.deactivateTarget({ engineInitialized: true, hotFrameClean: true });
+    const d3 = mDirtyFromDormantHealthy.deactivateTarget({
+      engineInitialized: true,
+      hotFrameClean: false,
+    });
+    expect(d3).toEqual({
+      state: 'dormant',
+      activeTargetId: null,
+      epoch: 1,
+      dormantHealth: 'needs-rebuild',
+      lastReceipt: p3.lastReceipt,
+    });
   });
 });
