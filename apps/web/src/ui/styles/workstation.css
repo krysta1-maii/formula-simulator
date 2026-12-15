@@ -1294,6 +1294,10 @@ body.is-pane-resizing-row * {
   max-width: calc(100% - 20px);
 }
 
+.rig-cam-bar.has-macro-open {
+  z-index: 28;
+}
+
 .rig-cam-group {
   display: inline-flex;
   align-items: center;

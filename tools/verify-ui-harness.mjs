@@ -559,8 +559,19 @@ async function main(chromePath) {
     const alignedAfterKey6 = store.camera.alignedAnchorId();
     const bottomStateAttr = document.querySelector('.rig-cam-bar [data-cam="bottom"]')?.getAttribute('data-cam-state');
 
+    btnLayers?.click();
+    const layersOpenBeforeMacro = Boolean(document.getElementById('layersPopover'));
     document.getElementById('btnMacroCamMenu')?.click();
+    const layersClosedByMacro = !document.getElementById('layersPopover');
+    const camBarElDuringMacro = document.querySelector('.rig-cam-bar');
+    const camBarMacroZ = camBarElDuringMacro ? Number.parseInt(getComputedStyle(camBarElDuringMacro).zIndex, 10) : null;
     const macroCount = document.querySelectorAll('#macroCamPopover [data-cam]').length;
+    const firstMacroItem = document.querySelector('#macroCamPopover [data-cam]');
+    const firstMacroRect = firstMacroItem?.getBoundingClientRect() ?? null;
+    const firstMacroHitEl = firstMacroRect && firstMacroRect.width > 0 && firstMacroRect.height > 0
+      ? document.elementFromPoint(firstMacroRect.left + firstMacroRect.width * 0.5, firstMacroRect.top + firstMacroRect.height * 0.5)
+      : null;
+    const macroFirstItemClickable = Boolean(firstMacroItem && firstMacroHitEl && (firstMacroHitEl === firstMacroItem || firstMacroItem.contains(firstMacroHitEl)));
     document.querySelector('#macroCamPopover [data-cam="macroUnderfloorDiffuser"]')?.click();
     const alignedAfterMacro = store.camera.alignedAnchorId();
     const macroTriggerState = document.getElementById('btnMacroCamMenu')?.getAttribute('data-cam-state');
@@ -591,6 +602,10 @@ async function main(chromePath) {
       alignedAfterKey2,
       alignedAfterKey6,
       bottomStateAttr,
+      layersOpenBeforeMacro,
+      layersClosedByMacro,
+      camBarMacroZ,
+      macroFirstItemClickable,
       macroCount,
       alignedAfterMacro,
       macroTriggerState,
@@ -617,6 +632,10 @@ async function main(chromePath) {
       && popoverAndCameraProbe.alignedAfterKey2 === 'front'
       && popoverAndCameraProbe.alignedAfterKey6 === 'bottom'
       && popoverAndCameraProbe.bottomStateAttr === 'aligned'
+      && popoverAndCameraProbe.layersOpenBeforeMacro
+      && popoverAndCameraProbe.layersClosedByMacro
+      && popoverAndCameraProbe.camBarMacroZ === 28
+      && popoverAndCameraProbe.macroFirstItemClickable
       && popoverAndCameraProbe.macroCount === 8
       && popoverAndCameraProbe.alignedAfterMacro === 'macroUnderfloorDiffuser'
       && popoverAndCameraProbe.macroTriggerState === 'aligned'

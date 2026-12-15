@@ -179,8 +179,27 @@ export function RigStagePane() {
     );
   };
 
+  const toggleMacroMenu = () => {
+    const next = !macroMenuOpen();
+    if (next) {
+      if (viewport.vehicleSummaryOpen()) {
+        viewport.setVehicleSummaryOpen(false);
+      }
+      if (viewport.layersPopoverOpen()) {
+        viewport.setLayersPopoverOpen(false);
+      }
+    }
+    setMacroMenuOpen(next);
+  };
+
   createEffect(() => {
     if ((store.workspaceMode() !== 'rig' || !isPresenting()) && macroMenuOpen()) {
+      setMacroMenuOpen(false);
+    }
+  });
+
+  createEffect(() => {
+    if ((viewport.vehicleSummaryOpen() || viewport.layersPopoverOpen()) && macroMenuOpen()) {
       setMacroMenuOpen(false);
     }
   });
@@ -400,7 +419,10 @@ export function RigStagePane() {
             type="button"
             class={viewport.vehicleSummaryOpen() ? 'hud-btn open' : 'hud-btn'}
             aria-expanded={viewport.vehicleSummaryOpen()}
-            onClick={() => viewport.toggleVehicleSummary()}
+            onClick={() => {
+              setMacroMenuOpen(false);
+              viewport.toggleVehicleSummary();
+            }}
           >
             ⓘ 车辆摘要
           </button>
@@ -409,7 +431,10 @@ export function RigStagePane() {
             type="button"
             class={viewport.layersPopoverOpen() ? 'hud-btn open' : 'hud-btn'}
             aria-expanded={viewport.layersPopoverOpen()}
-            onClick={() => viewport.toggleLayersPopover()}
+            onClick={() => {
+              setMacroMenuOpen(false);
+              viewport.toggleLayersPopover();
+            }}
           >
             👁 图层与标注
           </button>
@@ -588,7 +613,7 @@ export function RigStagePane() {
           </Show>
         </div>
 
-        <div class="rig-cam-bar" role="toolbar" aria-label="台架相机视角与投影控制">
+        <div class={macroMenuOpen() ? 'rig-cam-bar has-macro-open' : 'rig-cam-bar'} role="toolbar" aria-label="台架相机视角与投影控制">
           <div class="rig-cam-group" role="group" aria-label="整车六向标准视角">
             <For each={STANDARD_CAMERA_ANCHOR_IDS}>
               {(id, idx) => {
@@ -629,7 +654,7 @@ export function RigStagePane() {
                   ? `微距检视：${activeMacroSpec()!.labelZh}`
                   : '打开 8 项机械与气动微距检视锚点列表'
               }
-              onClick={() => setMacroMenuOpen((v) => !v)}
+              onClick={toggleMacroMenu}
             >
               <span>微距检视</span>
               <span class="cam-caret" aria-hidden="true">▾</span>

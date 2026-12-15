@@ -279,6 +279,7 @@ function createDomRuntime() {
 
   return {
     install,
+    docListeners,
     renderStandalone,
     renderWithStore,
     findAll,
@@ -1767,6 +1768,52 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       expect(dom.findAll(presentingSuspendedCanvas, (n) => hasClass(n, 'rig-boot-error'))).toHaveLength(0);
     });
 
+    it('RigStagePane enforces three-way mutual exclusion across summary, layers, and macro camera popovers and wires .rig-cam-bar.has-macro-open', () => {
+      const dom = createDomRuntime();
+      dom.install();
+
+      const { store } = createMockBootStore({
+        mounted: true,
+        appReady: true,
+        bootError: null,
+        bundle: MOCK_EPISODE_BUNDLE,
+        presentationState: 'presenting',
+        presenting: true,
+      });
+
+      const tree = dom.renderWithStore(store, () => RigStagePane());
+      const camBar = dom.findOne(tree, (n) => hasClass(n, 'rig-cam-bar'));
+      const macroBtn = dom.findOne(tree, (n) => n.props.id === 'btnMacroCamMenu');
+      const summaryBtn = dom.findOne(tree, (n) => n.props.id === 'btnSummaryPop');
+      const layersBtn = dom.findOne(tree, (n) => n.props.id === 'btnLayersPop');
+
+      (layersBtn.props.onClick as () => void)();
+      expect(store.viewport.layersPopoverOpen()).toBe(true);
+      expect(hasClass(camBar, 'has-macro-open')).toBe(false);
+
+      (macroBtn.props.onClick as () => void)();
+      expect(store.viewport.layersPopoverOpen()).toBe(false);
+      expect(store.viewport.vehicleSummaryOpen()).toBe(false);
+
+      (summaryBtn.props.onClick as () => void)();
+      expect(store.viewport.vehicleSummaryOpen()).toBe(true);
+
+      (macroBtn.props.onClick as () => void)();
+      expect(store.viewport.vehicleSummaryOpen()).toBe(false);
+
+      (layersBtn.props.onClick as () => void)();
+      expect(store.viewport.layersPopoverOpen()).toBe(true);
+
+      (macroBtn.props.onClick as () => void)();
+      expect(store.viewport.layersPopoverOpen()).toBe(false);
+
+      const rigStageSource = readFileSync(
+        resolve(HERE, '../src/ui/components/RigStagePane.tsx'),
+        'utf8',
+      );
+      expect(rigStageSource).toContain("macroMenuOpen() ? 'rig-cam-bar has-macro-open' : 'rig-cam-bar'");
+    });
+
     it('workstation.css & transitions.css enforce underlay isolation, opaque backdrop, non-overlapping boot error clearance, cam-bar z-index 24, and zero dead overlay rules via multi-block CSS parsing', () => {
       interface ParsedCssRuleBlock {
         readonly selectors: readonly string[];
@@ -1897,7 +1944,9 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       const clearanceClsDecls = resolveTopLevelDecls(wsRules, '.rig-suspended-overlay.has-boot-error');
       const pickHudDecls = resolveTopLevelDecls(wsRules, '.rig-pick-hud');
       const tlControlsDecls = resolveTopLevelDecls(wsRules, '.rig-tl-controls');
+      const popoverDecls = resolveTopLevelDecls(wsRules, '.rig-popover');
       const camBarDecls = resolveTopLevelDecls(wsRules, '.rig-cam-bar');
+      const camBarMacroOpenDecls = resolveTopLevelDecls(wsRules, '.rig-cam-bar.has-macro-open');
 
       const underlayZ = Number(underlayDecls.get('z-index'));
       const fallbackZ = Number(fallbackDecls.get('z-index'));
@@ -1906,7 +1955,9 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       const bootErrorZ = Number(bootErrorDecls.get('z-index'));
       const pickHudZ = Number(pickHudDecls.get('z-index'));
       const tlControlsZ = Number(tlControlsDecls.get('z-index'));
+      const popoverZ = Number(popoverDecls.get('z-index'));
       const camBarZ = Number(camBarDecls.get('z-index'));
+      const camBarMacroOpenZ = Number(camBarMacroOpenDecls.get('z-index'));
 
       expect(underlayDecls.get('position')).toBe('relative');
       expect(underlayZ).toBe(0);
@@ -1921,7 +1972,10 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       expect(pickHudZ).toBe(15);
       expect(tlControlsZ).toBe(20);
       expect(camBarZ).toBe(24);
+      expect(popoverZ).toBe(25);
+      expect(camBarMacroOpenZ).toBe(28);
       expect(camBarZ).toBeGreaterThan(tlControlsZ);
+      expect(camBarMacroOpenZ).toBeGreaterThan(popoverZ);
 
       expect(fallbackDecls.get('background-color')).toBe('#111214');
       expect(fallbackDecls.get('pointer-events')).toBe('auto');
