@@ -211,6 +211,41 @@ const LOCK11_ALLOWED_RUST_SLEEP_COUNTS: Readonly<Record<string, number>> = {
   'crates/fs01-parity-cli/src/sweep_frames.rs': 1,
 };
 
+interface Lock11RustReverseWatchdogSlot {
+  readonly maxSleepSites: number;
+  readonly requiredFunctionNameRe: RegExp;
+  readonly requiredShutdownDisarmRe: RegExp;
+  readonly requiredRevealDisarmRe: RegExp;
+  readonly requiredDiagnosticSinkRe: RegExp;
+  readonly minTimeoutSecs: number;
+  readonly maxTimeoutSecs: number;
+}
+
+const LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_ALLOWABLE_FILES: ReadonlySet<string> = new Set([
+  'apps/desktop/src-tauri/src/lib.rs',
+]);
+
+const LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_SLOTS: Readonly<
+  Record<string, Lock11RustReverseWatchdogSlot>
+> = {
+  'apps/desktop/src-tauri/src/lib.rs': {
+    maxSleepSites: 1,
+    requiredFunctionNameRe: /watchdog/i,
+    requiredShutdownDisarmRe: /\b(?:is_shutting_down|shutting_down|begin_shutdown|cancel)\b/,
+    requiredRevealDisarmRe: /\b(?:StartupWindowReveal|is_revealed|revealed|disarm|Condvar)\b/,
+    requiredDiagnosticSinkRe:
+      /\b(?:eprintln!|log::(?:warn|error)!|tracing::(?:warn|error)!|(?:boot_failed|watchdog_triggered|smoke_log)\b)/,
+    minTimeoutSecs: 10,
+    maxTimeoutSecs: 15,
+  },
+};
+
+const LOCK11_QUARANTINED_MESSAGE_CHANNEL_POLL_CEILINGS: Readonly<Record<string, number>> = {
+  'packages/renderer/src/engine.ts': 1,
+};
+
+const LOCK11_MESSAGE_CHANNEL_POLL_TOTAL_RATCHET = 1;
+
 const LOCK11_FORBIDDEN_TS_TIMER_PREFIXES = [
   'apps/web/src/domain/machines/',
   'apps/web/src/domain/persistence/',
@@ -240,6 +275,7 @@ const LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET = 4;
 
 const LOCK11_TS_SETTIMEOUT_POLICY: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
   'apps/web/src/app/composition/workstation-debug-bridges.ts': {
+    reverseDeadmanWatchdog: 1,
     uiCosmeticAndResourceCleanup: 1,
   },
   'apps/web/src/domain/export/poster.ts': {
@@ -251,8 +287,11 @@ const LOCK11_TS_SETTIMEOUT_POLICY: Readonly<Record<string, Lock11TsTimerDutyBudg
   'apps/web/src/platform/desktop/native-sweep.ts': {
     reverseDeadmanWatchdog: 2,
   },
+  'apps/web/src/platform/desktop/smoke-driver.ts': {
+    reverseDeadmanWatchdog: 2,
+  },
   'apps/web/src/platform/desktop/tauri-ipc.ts': {
-    reverseDeadmanWatchdog: 1,
+    reverseDeadmanWatchdog: 2,
   },
   'apps/web/src/runtime/episode-client.ts': {
     legacyLifecycleDebt: 1,
@@ -297,23 +336,23 @@ const LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS: Readonly<Record<string, number>> =
 
 const LOCK11_FORBIDDEN_FORWARD_STATE_TIMER_SYMBOLS: ReadonlySet<string> = new Set([
   'activateTarget',
+  'beginPreparing',
   'beginUnveil',
-  'commitPresentationReceipt',
   'commitReceipt',
   'emitBootMilestone',
-  'framePresented',
+  'markBootFailed',
   'markFirstEpisodeReady',
-  'markFramePresented',
+  'markFirstFrameFenceReady',
+  'markGpuContextReady',
   'markShellMounted',
   'maybeFireAppReady',
   'onFirstFrameFenceReady',
-  'onFramePresented',
   'onViewportMounted',
   'reportDesktopMilestone',
+  'retry',
   'setAppReady',
   'setShellReady',
   'setViewportMounted',
-  'transitionToPresenting',
 ]);
 
 const LOCK11_LEGACY_PAINT_DEFERRAL_HELPERS: ReadonlySet<string> = new Set([
@@ -1361,8 +1400,236 @@ function isForbiddenLock11RustSleepZone(relPath: string): boolean {
   );
 }
 
+function escapeRegexLiteral(text: string): string {
+  return text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+function splitTopLevelRustUseItems(body: string): string[] {
+  const parts: string[] = [];
+  let depth = 0;
+  let start = 0;
+  for (let i = 0; i < body.length; i += 1) {
+    const ch = body[i];
+    if (ch === '{') depth += 1;
+    else if (ch === '}') depth = Math.max(0, depth - 1);
+    else if (ch === ',' && depth === 0) {
+      const piece = body.slice(start, i).trim();
+      if (piece.length > 0) parts.push(piece);
+      start = i + 1;
+    }
+  }
+  const tail = body.slice(start).trim();
+  if (tail.length > 0) parts.push(tail);
+  return parts;
+}
+
+interface RustExpandedUseImport {
+  readonly fullPath: string;
+  readonly localName: string;
+  readonly isAliased: boolean;
+}
+
+function expandRustUseTree(prefix: string, rawTree: string, out: RustExpandedUseImport[]): void {
+  const tree = rawTree.trim().replace(/\s+/g, ' ');
+  if (tree.length === 0) return;
+
+  const braceStart = tree.indexOf('{');
+  if (braceStart >= 0) {
+    const braceEnd = tree.lastIndexOf('}');
+    if (braceEnd > braceStart) {
+      const head = tree.slice(0, braceStart).trim().replace(/::\s*$/, '').replace(/^::\s*/, '');
+      const nextPrefix = head.length === 0 ? prefix : prefix.length === 0 ? head : `${prefix}::${head}`;
+      const inner = tree.slice(braceStart + 1, braceEnd);
+      for (const item of splitTopLevelRustUseItems(inner)) {
+        expandRustUseTree(nextPrefix, item, out);
+      }
+      return;
+    }
+  }
+
+  const normalized = tree.replace(/\s*::\s*/g, '::').replace(/^::/, '');
+  const asMatch = normalized.match(/^(.+?)\s+as\s+([A-Za-z_][A-Za-z0-9_]*)$/);
+  const target = (asMatch ? asMatch[1]! : normalized).trim();
+  const alias = asMatch ? asMatch[2]! : null;
+
+  let fullPath: string;
+  if (target === 'self') {
+    fullPath = prefix;
+  } else if (prefix.length === 0) {
+    fullPath = target;
+  } else {
+    fullPath = `${prefix}::${target}`;
+  }
+  if (fullPath.length === 0) return;
+
+  const segments = fullPath.split('::').filter((s) => s.length > 0);
+  const tail = segments[segments.length - 1] ?? '';
+  const localName = alias ?? tail;
+  const isAliased = alias !== null && alias !== '_' && alias !== tail;
+  out.push({ fullPath, localName, isAliased });
+}
+
+interface RustSleepImportInfo {
+  readonly fnNames: ReadonlySet<string>;
+  readonly modNames: ReadonlySet<string>;
+  readonly aliasedImports: ReadonlyArray<{ readonly line: number; readonly fullPath: string; readonly localName: string }>;
+}
+
+function collectRustSleepImports(prodCode: string): RustSleepImportInfo {
+  const fnNames = new Set<string>();
+  const modNames = new Set<string>();
+  const aliasedImports: Array<{ readonly line: number; readonly fullPath: string; readonly localName: string }> = [];
+  const sleepFnPathRe =
+    /^(?:(?:std|core)::thread::(?:sleep(?:_ms)?|park_timeout)|tokio::time::sleep(?:_until)?|async_std::task::sleep)$/;
+  const sleepGlobPathRe = /^(?:(?:std|core)::thread|tokio::time|async_std::task)::\*$/;
+  const sleepModPathRe = /^(?:(?:std|core)::thread|tokio::time|async_std::task)$/;
+
+  const useStmtRe = /\buse\s+([^;]+);/g;
+  for (const m of prodCode.matchAll(useStmtRe)) {
+    const stmtOffset = m.index ?? 0;
+    const stmtLine = lineNumberAtOffset(prodCode, stmtOffset);
+    const expanded: RustExpandedUseImport[] = [];
+    expandRustUseTree('', m[1] ?? '', expanded);
+    for (const imp of expanded) {
+      if (imp.localName === '_') continue;
+      if (sleepFnPathRe.test(imp.fullPath)) {
+        fnNames.add(imp.localName);
+        if (imp.isAliased) {
+          aliasedImports.push({ line: stmtLine, fullPath: imp.fullPath, localName: imp.localName });
+        }
+      } else if (sleepGlobPathRe.test(imp.fullPath)) {
+        fnNames.add('sleep');
+        fnNames.add('sleep_ms');
+        fnNames.add('sleep_until');
+        fnNames.add('park_timeout');
+      } else if (sleepModPathRe.test(imp.fullPath)) {
+        modNames.add(imp.localName);
+        if (imp.isAliased) {
+          aliasedImports.push({ line: stmtLine, fullPath: imp.fullPath, localName: imp.localName });
+        }
+      }
+    }
+  }
+  return { fnNames, modNames, aliasedImports };
+}
+
+function findEnclosingRustFunction(
+  prodCode: string,
+  targetOffset: number,
+): { readonly name: string; readonly body: string; readonly start: number; readonly end: number } | null {
+  const fnRe = /\bfn\s+([A-Za-z_][A-Za-z0-9_]*)\b/g;
+  let best: { readonly name: string; readonly body: string; readonly start: number; readonly end: number } | null = null;
+  const n = prodCode.length;
+
+  for (const m of prodCode.matchAll(fnRe)) {
+    const fnStart = m.index ?? 0;
+    if (fnStart > targetOffset) break;
+    const name = m[1]!;
+    let pos = fnStart + m[0].length;
+    let parenDepth = 0;
+    let angleDepth = 0;
+    let braceStart = -1;
+    while (pos < n) {
+      const ch = prodCode[pos];
+      if (ch === '(') parenDepth += 1;
+      else if (ch === ')') parenDepth = Math.max(0, parenDepth - 1);
+      else if (ch === '<' && parenDepth === 0) angleDepth += 1;
+      else if (ch === '>' && parenDepth === 0) angleDepth = Math.max(0, angleDepth - 1);
+      else if (ch === ';' && parenDepth === 0 && angleDepth === 0) break;
+      else if (ch === '{' && parenDepth === 0 && angleDepth === 0) {
+        braceStart = pos;
+        break;
+      }
+      pos += 1;
+    }
+    if (braceStart < 0) continue;
+    let depth = 1;
+    let cursor = braceStart + 1;
+    while (cursor < n && depth > 0) {
+      if (prodCode[cursor] === '{') depth += 1;
+      else if (prodCode[cursor] === '}') depth -= 1;
+      cursor += 1;
+    }
+    const fnEnd = cursor;
+    if (targetOffset >= braceStart && targetOffset < fnEnd) {
+      if (!best || fnEnd - fnStart < best.end - best.start) {
+        best = {
+          name,
+          body: prodCode.slice(braceStart, fnEnd),
+          start: fnStart,
+          end: fnEnd,
+        };
+      }
+    }
+  }
+  return best;
+}
+
+function extractRustDurationMs(exprText: string, prodCode: string): number | null {
+  const parseLiteral = (text: string): number | null => {
+    const secsMatch = text.match(/Duration\s*::\s*from_secs\s*\(\s*([0-9][0-9_]*)(?:u64|u32|usize)?\s*\)/);
+    if (secsMatch) {
+      const val = Number(secsMatch[1]!.replace(/_/g, ''));
+      return Number.isFinite(val) ? val * 1000 : null;
+    }
+    const millisMatch = text.match(/Duration\s*::\s*from_millis\s*\(\s*([0-9][0-9_]*)(?:u64|u32|usize)?\s*\)/);
+    if (millisMatch) {
+      const val = Number(millisMatch[1]!.replace(/_/g, ''));
+      return Number.isFinite(val) ? val : null;
+    }
+    return null;
+  };
+
+  const inline = parseLiteral(exprText);
+  if (inline !== null) return inline;
+
+  const identMatch = exprText.trim().match(/^([A-Za-z_][A-Za-z0-9_]*)$/);
+  if (identMatch) {
+    const constRe = new RegExp(
+      `\\b(?:const|let)\\s+${escapeRegexLiteral(identMatch[1]!)}\\b[^=;]*=([^;]+);`,
+      'g',
+    );
+    for (const cm of prodCode.matchAll(constRe)) {
+      const resolved = parseLiteral(cm[1] ?? '');
+      if (resolved !== null) return resolved;
+    }
+  }
+  return null;
+}
+
+function extractRustCallArgText(prodCode: string, callStartOffset: number): string {
+  const openIdx = prodCode.indexOf('(', callStartOffset);
+  if (openIdx < 0) return '';
+  let depth = 1;
+  let pos = openIdx + 1;
+  while (pos < prodCode.length && depth > 0) {
+    if (prodCode[pos] === '(') depth += 1;
+    else if (prodCode[pos] === ')') depth -= 1;
+    pos += 1;
+  }
+  return prodCode.slice(openIdx + 1, Math.max(openIdx + 1, pos - 1));
+}
+
+function isValidRustReverseWatchdogSite(
+  prodCode: string,
+  callOffset: number,
+  slot: Lock11RustReverseWatchdogSlot,
+): boolean {
+  const enclosing = findEnclosingRustFunction(prodCode, callOffset);
+  if (!enclosing) return false;
+  if (!slot.requiredFunctionNameRe.test(enclosing.name)) return false;
+  if (!slot.requiredShutdownDisarmRe.test(enclosing.body)) return false;
+  if (!slot.requiredRevealDisarmRe.test(enclosing.body)) return false;
+  if (!slot.requiredDiagnosticSinkRe.test(enclosing.body)) return false;
+  const argText = extractRustCallArgText(prodCode, callOffset);
+  const durationMs = extractRustDurationMs(argText, prodCode);
+  if (durationMs === null) return false;
+  return durationMs >= slot.minTimeoutSecs * 1000 && durationMs <= slot.maxTimeoutSecs * 1000;
+}
+
 function auditLock11RustPolicyInvariants(
   allowedCounts: Readonly<Record<string, number>> = LOCK11_ALLOWED_RUST_SLEEP_COUNTS,
+  watchdogSlots: Readonly<Record<string, Lock11RustReverseWatchdogSlot>> = LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_SLOTS,
 ): string[] {
   const errors: string[] = [];
   for (const [relPath, budget] of Object.entries(allowedCounts).sort(([a], [b]) => a.localeCompare(b))) {
@@ -1377,42 +1644,107 @@ function auditLock11RustPolicyInvariants(
       );
     }
   }
+  for (const [relPath, slot] of Object.entries(watchdogSlots).sort(([a], [b]) => a.localeCompare(b))) {
+    if (!LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_ALLOWABLE_FILES.has(relPath)) {
+      errors.push(
+        `${relPath}: LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_SLOTS may only register approved desktop host boundary files`,
+      );
+    }
+    if (!Number.isInteger(slot.maxSleepSites) || slot.maxSleepSites <= 0) {
+      errors.push(
+        `${relPath}: reverseDeadmanWatchdog Rust slot maxSleepSites must be a positive integer (got ${slot.maxSleepSites})`,
+      );
+    }
+    if (
+      !Number.isFinite(slot.minTimeoutSecs)
+      || !Number.isFinite(slot.maxTimeoutSecs)
+      || slot.minTimeoutSecs <= 0
+      || slot.maxTimeoutSecs < slot.minTimeoutSecs
+    ) {
+      errors.push(
+        `${relPath}: reverseDeadmanWatchdog Rust slot timeout bounds [${slot.minTimeoutSecs}, ${slot.maxTimeoutSecs}] are invalid`,
+      );
+    }
+  }
   return errors;
 }
 
 function auditRustProductionSleepCalls(
   filesByRelPath: ReadonlyMap<string, string>,
   allowedCounts: Readonly<Record<string, number>> = LOCK11_ALLOWED_RUST_SLEEP_COUNTS,
+  watchdogSlots: Readonly<Record<string, Lock11RustReverseWatchdogSlot>> = LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_SLOTS,
 ): string[] {
-  const errors = auditLock11RustPolicyInvariants(allowedCounts);
+  const errors = auditLock11RustPolicyInvariants(allowedCounts, watchdogSlots);
   const qualifiedSleepRe =
     /(?:\b(?:(?:std\s*::\s*)?thread|tokio\s*::\s*time|async_std\s*::\s*task)\s*::\s*(?:sleep(?:_ms|_until)?|park_timeout)|\bsleep_ms)\s*\(/g;
-  const importedSleepUseRe =
-    /\buse\s+(?:std|core|tokio|async_std)\s*::[^;]*\b(?:sleep(?:_ms|_until)?|park_timeout)\b/;
-  const bareSleepRe = /(?<![:.\w])(?:sleep(?:_ms|_until)?|park_timeout)\s*\(/g;
 
   for (const relPath of [...filesByRelPath.keys()].sort()) {
     const raw = filesByRelPath.get(relPath)!;
     const prodCode = stripRustCfgTestItems(stripRustCommentsAndLiterals(raw));
-    const hitLines: number[] = [];
-    const seenOffsets = new Set<number>();
+    const imports = collectRustSleepImports(prodCode);
+    const hitsByOffset = new Map<number, { readonly offset: number; readonly line: number; readonly aliased: boolean }>();
+
+    const recordHit = (offset: number, aliased: boolean): void => {
+      const existing = hitsByOffset.get(offset);
+      if (!existing) {
+        hitsByOffset.set(offset, { offset, line: lineNumberAtOffset(prodCode, offset), aliased });
+      } else if (aliased && !existing.aliased) {
+        hitsByOffset.set(offset, { offset, line: existing.line, aliased: true });
+      }
+    };
 
     for (const m of prodCode.matchAll(qualifiedSleepRe)) {
-      const idx = m.index ?? 0;
-      seenOffsets.add(idx);
-      hitLines.push(lineNumberAtOffset(prodCode, idx));
+      recordHit(m.index ?? 0, false);
     }
 
-    if (importedSleepUseRe.test(prodCode)) {
-      for (const m of prodCode.matchAll(bareSleepRe)) {
-        const idx = m.index ?? 0;
-        if (!seenOffsets.has(idx)) {
-          hitLines.push(lineNumberAtOffset(prodCode, idx));
-        }
+    for (const modName of imports.modNames) {
+      const isModAlias = !['thread', 'time', 'task'].includes(modName);
+      const modSleepRe = new RegExp(
+        `\\b${escapeRegexLiteral(modName)}\\s*::\\s*(?:sleep(?:_ms|_until)?|park_timeout)\\s*\\(`,
+        'g',
+      );
+      for (const m of prodCode.matchAll(modSleepRe)) {
+        recordHit(m.index ?? 0, isModAlias);
       }
     }
 
-    hitLines.sort((a, b) => a - b);
+    for (const fnName of imports.fnNames) {
+      const isFnAlias = !['sleep', 'sleep_ms', 'sleep_until', 'park_timeout'].includes(fnName);
+      const fnCallRe = new RegExp(`(?<![:.\\w])${escapeRegexLiteral(fnName)}\\s*\\(`, 'g');
+      for (const m of prodCode.matchAll(fnCallRe)) {
+        recordHit(m.index ?? 0, isFnAlias);
+      }
+    }
+
+    for (const imp of imports.aliasedImports) {
+      errors.push(
+        `${relPath}:${imp.line}: forbids aliased Rust sleep import (${imp.fullPath} as ${imp.localName}) in production Rust code`,
+      );
+    }
+
+    const hits = [...hitsByOffset.values()].sort((a, b) => a.offset - b.offset);
+    const watchdogSlot = watchdogSlots[relPath];
+    if (watchdogSlot) {
+      const invalidWatchdogLines: number[] = [];
+      for (const hit of hits) {
+        if (hit.aliased || !isValidRustReverseWatchdogSite(prodCode, hit.offset, watchdogSlot)) {
+          invalidWatchdogLines.push(hit.line);
+        }
+      }
+      if (invalidWatchdogLines.length > 0) {
+        errors.push(
+          `${relPath}:${invalidWatchdogLines.join(',')}: found ${invalidWatchdogLines.length} unvalidated/speculative Rust sleep/park_timeout call(s) outside Decision 1 reverseDeadmanWatchdog contract (${watchdogSlot.minTimeoutSecs}-${watchdogSlot.maxTimeoutSecs}s watchdog fn with shutdown/reveal disarm and diagnostic sink); forbid speculative sleep/timer workarounds — use event-driven synchronization (fs01_report_milestone causal milestones such as fs01-first-frame-fence/fs01-app-ready/fs01-boot-failed, Condvar, or webview_recovery) instead`,
+        );
+      } else if (hits.length > watchdogSlot.maxSleepSites) {
+        const lineSummary = hits.map((h) => h.line).join(',');
+        errors.push(
+          `${relPath}:${lineSummary}: found ${hits.length} reverseDeadmanWatchdog Rust sleep call(s) exceeding reserved max budget ${watchdogSlot.maxSleepSites}`,
+        );
+      }
+      continue;
+    }
+
+    const hitLines = hits.map((h) => h.line);
     const allowed = allowedCounts[relPath] ?? 0;
     if (hitLines.length > allowed) {
       const lineSummary = hitLines.join(',');
@@ -1446,6 +1778,8 @@ function auditLock11TsPolicyInvariants(
   policy: Readonly<Record<string, Lock11TsTimerDutyBudget>> = LOCK11_TS_SETTIMEOUT_POLICY,
   legacyCeilings: Readonly<Record<string, number>> = LOCK11_QUARANTINED_LEGACY_DEBT_CEILINGS,
   expectedLegacyTotal: number = LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET,
+  mcPollCeilings: Readonly<Record<string, number>> = LOCK11_QUARANTINED_MESSAGE_CHANNEL_POLL_CEILINGS,
+  expectedMcPollTotal: number = LOCK11_MESSAGE_CHANNEL_POLL_TOTAL_RATCHET,
 ): string[] {
   const errors: string[] = [];
   let legacyTotal = 0;
@@ -1514,6 +1848,31 @@ function auditLock11TsPolicyInvariants(
   } else if (legacyTotal < expectedLegacyTotal) {
     errors.push(
       `LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET (${expectedLegacyTotal}) exceeds active legacyLifecycleDebt sum (${legacyTotal}); tighten ratchet to ${legacyTotal}`,
+    );
+  }
+
+  let mcPollTotal = 0;
+  for (const [mcPath, ceiling] of Object.entries(mcPollCeilings).sort(([a], [b]) => a.localeCompare(b))) {
+    if (isForbiddenLock11TsTimerZone(mcPath)) {
+      errors.push(
+        `${mcPath}: sacred zero-timer zone forbids LOCK11_QUARANTINED_MESSAGE_CHANNEL_POLL_CEILINGS allowlisting`,
+      );
+    }
+    if (!Number.isInteger(ceiling) || ceiling <= 0) {
+      errors.push(
+        `${mcPath}: LOCK11_QUARANTINED_MESSAGE_CHANNEL_POLL_CEILINGS budget must be a positive integer (got ${ceiling})`,
+      );
+    } else {
+      mcPollTotal += ceiling;
+    }
+  }
+  if (mcPollTotal > expectedMcPollTotal) {
+    errors.push(
+      `LOCK11_MESSAGE_CHANNEL_POLL_TOTAL_RATCHET exceeded: found ${mcPollTotal} quarantined polling loop(s) > ratchet ${expectedMcPollTotal}`,
+    );
+  } else if (mcPollTotal < expectedMcPollTotal) {
+    errors.push(
+      `LOCK11_MESSAGE_CHANNEL_POLL_TOTAL_RATCHET (${expectedMcPollTotal}) exceeds quarantined polling loop sum (${mcPollTotal}); tighten ratchet to ${mcPollTotal}`,
     );
   }
 
@@ -1761,6 +2120,47 @@ function findForbiddenForwardStateTimerHits(
   return [...hits].sort();
 }
 
+function nodeDirectlyOrTransitivelyCallsSymbol(
+  rootNode: ts.Node | undefined,
+  symbolName: string,
+  localFns: ReadonlyMap<string, readonly ts.Node[]>,
+): boolean {
+  if (!rootNode) return false;
+  const visited = new Set<ts.Node>();
+  let matched = false;
+
+  const walk = (node: ts.Node): void => {
+    if (matched || visited.has(node) || isLock11TypeOnlyNode(node)) return;
+    visited.add(node);
+    if (ts.isCallExpression(node)) {
+      const calleeName = extractCalleeTailName(node.expression);
+      if (calleeName === symbolName) {
+        matched = true;
+        return;
+      }
+      if (calleeName) {
+        const localBodies = localFns.get(calleeName);
+        if (localBodies) {
+          for (const body of localBodies) {
+            walk(body);
+          }
+        }
+      }
+    } else if (ts.isIdentifier(node)) {
+      const localBodies = localFns.get(node.text);
+      if (localBodies) {
+        for (const body of localBodies) {
+          walk(body);
+        }
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+
+  walk(rootNode);
+  return matched;
+}
+
 function findForbiddenVisiblePaintCommitHits(
   args: ts.NodeArray<ts.Expression>,
   localFns: ReadonlyMap<string, readonly ts.Node[]>,
@@ -1794,21 +2194,31 @@ function findForbiddenVisiblePaintCommitHits(
     let hasBeforePaint = false;
     let hasPaintCommitted = false;
     let hasSpread = false;
+    let beforePaintValueNode: ts.Node | undefined;
     const propEntries: Array<{ readonly key: string | null; readonly valueNode: ts.Node | undefined }> = [];
     for (const prop of objLit.properties) {
       if (ts.isPropertyAssignment(prop)) {
         const key = extractLock11PropertyName(prop.name);
-        if (key === 'onBeforePaintInRaf') hasBeforePaint = true;
+        if (key === 'onBeforePaintInRaf') {
+          hasBeforePaint = true;
+          beforePaintValueNode = prop.initializer;
+        }
         if (key === 'onPaintCommitted') hasPaintCommitted = true;
         propEntries.push({ key, valueNode: prop.initializer });
       } else if (ts.isShorthandPropertyAssignment(prop)) {
         const key = prop.name.text;
-        if (key === 'onBeforePaintInRaf') hasBeforePaint = true;
+        if (key === 'onBeforePaintInRaf') {
+          hasBeforePaint = true;
+          beforePaintValueNode = prop.name;
+        }
         if (key === 'onPaintCommitted') hasPaintCommitted = true;
         propEntries.push({ key, valueNode: prop.name });
       } else if (ts.isMethodDeclaration(prop)) {
         const key = extractLock11PropertyName(prop.name);
-        if (key === 'onBeforePaintInRaf') hasBeforePaint = true;
+        if (key === 'onBeforePaintInRaf') {
+          hasBeforePaint = true;
+          beforePaintValueNode = prop.body;
+        }
         if (key === 'onPaintCommitted') hasPaintCommitted = true;
         propEntries.push({ key, valueNode: prop.body });
       } else if (ts.isGetAccessorDeclaration(prop) || ts.isSetAccessorDeclaration(prop)) {
@@ -1819,7 +2229,15 @@ function findForbiddenVisiblePaintCommitHits(
         propEntries.push({ key: null, valueNode: prop.expression });
       }
     }
-    const isTwoStageHooksObject = hasBeforePaint && hasPaintCommitted && !hasSpread;
+    const beforePaintCallsBeginUnveil =
+      hasBeforePaint
+      && beforePaintValueNode !== undefined
+      && nodeDirectlyOrTransitivelyCallsSymbol(beforePaintValueNode, 'beginUnveil', localFns);
+    if (hasBeforePaint && !beforePaintCallsBeginUnveil) {
+      hits.add('onBeforePaintInRaf(missing beginUnveil)');
+    }
+    const isTwoStageHooksObject =
+      hasBeforePaint && hasPaintCommitted && !hasSpread && beforePaintCallsBeginUnveil;
     if (!isTwoStageHooksObject) {
       for (const sym of findForbiddenForwardStateTimerHits(objLit, localFns)) {
         hits.add(sym);
@@ -1877,6 +2295,42 @@ function isPureVoidResolveCallback(
   return callsResolve && !hasInvalidCall;
 }
 
+function extractPureTimeoutSentinelFromCallback(
+  callbackNode: ts.Expression | undefined,
+  resolveParamName: string,
+): 'timeout' | 'timed_out' | null {
+  if (!callbackNode) return null;
+  const unwrapped = unwrapTimerCallee(callbackNode);
+  if (!ts.isArrowFunction(unwrapped) && !ts.isFunctionExpression(unwrapped)) {
+    return null;
+  }
+  let sentinel: 'timeout' | 'timed_out' | null = null;
+  let hasInvalidCall = false;
+  const walk = (node: ts.Node): void => {
+    if (hasInvalidCall || isLock11TypeOnlyNode(node)) return;
+    if (ts.isCallExpression(node)) {
+      const callee = unwrapTimerCallee(node.expression);
+      const firstArg = node.arguments[0];
+      if (
+        ts.isIdentifier(callee)
+        && callee.text === resolveParamName
+        && node.arguments.length === 1
+        && firstArg
+        && ts.isStringLiteralLike(firstArg)
+        && (firstArg.text === 'timeout' || firstArg.text === 'timed_out')
+      ) {
+        sentinel = firstArg.text;
+      } else {
+        hasInvalidCall = true;
+      }
+      return;
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(unwrapped.body);
+  return !hasInvalidCall ? sentinel : null;
+}
+
 function findEnclosingNamedFunction(
   ancestors: readonly ts.Node[],
   beforeIndex: number,
@@ -1902,36 +2356,173 @@ function findEnclosingNamedFunction(
   return null;
 }
 
-function bodyHasPromiseRaceAndClearTimeout(body: ts.Node): boolean {
-  let hasPromiseRace = false;
+function findEnclosingFunctionScopeNode(ancestors: readonly ts.Node[], sf: ts.SourceFile): ts.Node {
+  let outerFn: ts.Node | null = null;
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const node = ancestors[i]!;
+    if (ts.isMethodDeclaration(node) && node.body) {
+      return node.body;
+    }
+    if (ts.isFunctionDeclaration(node) && node.body) {
+      return node.body;
+    }
+    if (ts.isArrowFunction(node) || ts.isFunctionExpression(node)) {
+      const parent = i > 0 ? ancestors[i - 1] : undefined;
+      if (
+        parent
+        && ts.isNewExpression(parent)
+        && extractCalleeTailName(parent.expression) === 'Promise'
+      ) {
+        if (!outerFn) outerFn = node.body;
+        continue;
+      }
+      return node.body;
+    }
+  }
+  return outerFn ?? sf;
+}
+
+function isPromiseRaceCallExpression(node: ts.Node): node is ts.CallExpression {
+  if (!ts.isCallExpression(node)) return false;
+  const callee = unwrapTimerCallee(node.expression);
+  return (
+    ts.isPropertyAccessExpression(callee)
+    && ts.isIdentifier(callee.expression)
+    && callee.expression.text === 'Promise'
+    && callee.name.text === 'race'
+  );
+}
+
+function findBoundPromiseVarName(ancestors: readonly ts.Node[], promiseNewIndex: number): string | null {
+  let idx = promiseNewIndex - 1;
+  while (idx >= 0) {
+    const parent = ancestors[idx]!;
+    if (
+      ts.isParenthesizedExpression(parent)
+      || ts.isAsExpression(parent)
+      || ts.isNonNullExpression(parent)
+      || ts.isTypeAssertionExpression(parent)
+      || ts.isSatisfiesExpression(parent)
+    ) {
+      idx -= 1;
+      continue;
+    }
+    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+      return parent.name.text;
+    }
+    if (
+      ts.isBinaryExpression(parent)
+      && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isIdentifier(parent.left)
+    ) {
+      return parent.left.text;
+    }
+    break;
+  }
+  return null;
+}
+
+function findDirectEnclosingPromiseRaceCall(
+  ancestors: readonly ts.Node[],
+  promiseNewIndex: number,
+): { readonly raceCall: ts.CallExpression; readonly raceIndex: number } | null {
+  let idx = promiseNewIndex - 1;
+  while (idx >= 0) {
+    const parent = ancestors[idx]!;
+    if (
+      ts.isParenthesizedExpression(parent)
+      || ts.isAsExpression(parent)
+      || ts.isNonNullExpression(parent)
+      || ts.isTypeAssertionExpression(parent)
+      || ts.isSatisfiesExpression(parent)
+    ) {
+      idx -= 1;
+      continue;
+    }
+    if (ts.isArrayLiteralExpression(parent) && parent.elements.length >= 2 && idx >= 1) {
+      const maybeCall = ancestors[idx - 1]!;
+      if (isPromiseRaceCallExpression(maybeCall) && maybeCall.arguments[0] === parent) {
+        return { raceCall: maybeCall, raceIndex: idx - 1 };
+      }
+    }
+    break;
+  }
+  return null;
+}
+
+function findAssignedTimerIdentifier(ancestors: readonly ts.Node[]): string | null {
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const parent = ancestors[i]!;
+    if (
+      ts.isParenthesizedExpression(parent)
+      || ts.isAsExpression(parent)
+      || ts.isNonNullExpression(parent)
+      || ts.isTypeAssertionExpression(parent)
+      || ts.isSatisfiesExpression(parent)
+    ) {
+      continue;
+    }
+    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+      return parent.name.text;
+    }
+    if (
+      ts.isBinaryExpression(parent)
+      && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isIdentifier(parent.left)
+    ) {
+      return parent.left.text;
+    }
+    break;
+  }
+  return null;
+}
+
+function bodyHasBoundPromiseRaceAndClearTimeout(
+  body: ts.Node,
+  boundPromiseVar: string | null,
+  directRaceCall: ts.CallExpression | null,
+  timerVarName: string | null,
+): boolean {
+  let hasBoundRace = directRaceCall !== null;
   let hasClearTimeout = false;
   const walk = (node: ts.Node): void => {
-    if ((hasPromiseRace && hasClearTimeout) || isLock11TypeOnlyNode(node)) return;
+    if ((hasBoundRace && hasClearTimeout) || isLock11TypeOnlyNode(node)) return;
     if (ts.isCallExpression(node)) {
-      const callee = unwrapTimerCallee(node.expression);
-      if (
-        ts.isPropertyAccessExpression(callee)
-        && ts.isIdentifier(callee.expression)
-        && callee.expression.text === 'Promise'
-        && callee.name.text === 'race'
-      ) {
-        hasPromiseRace = true;
-      } else if (extractCalleeTailName(callee) === 'clearTimeout') {
-        hasClearTimeout = true;
+      if (!hasBoundRace && boundPromiseVar && isPromiseRaceCallExpression(node)) {
+        const arg0 = node.arguments[0] ? unwrapTimerCallee(node.arguments[0]) : null;
+        if (arg0 && ts.isArrayLiteralExpression(arg0) && arg0.elements.length >= 2) {
+          for (const el of arg0.elements) {
+            const unwrappedEl = unwrapTimerCallee(el);
+            if (ts.isIdentifier(unwrappedEl) && unwrappedEl.text === boundPromiseVar) {
+              hasBoundRace = true;
+              break;
+            }
+          }
+        }
+      } else if (extractCalleeTailName(node.expression) === 'clearTimeout') {
+        if (!timerVarName) {
+          hasClearTimeout = true;
+        } else {
+          const arg0 = node.arguments[0] ? unwrapTimerCallee(node.arguments[0]) : null;
+          if (arg0 && ts.isIdentifier(arg0) && arg0.text === timerVarName) {
+            hasClearTimeout = true;
+          }
+        }
       }
     }
     ts.forEachChild(node, walk);
   };
   walk(body);
-  return hasPromiseRace && hasClearTimeout;
+  return hasBoundRace && hasClearTimeout;
 }
 
-function isBoundedDisposalDrainSite(
-  callbackNode: ts.Expression | undefined,
+function findEnclosingPromiseExecutorInfo(
   ancestors: readonly ts.Node[],
-): boolean {
-  let promiseNewIndex = -1;
-  let resolveParamName: string | null = null;
+): {
+  readonly promiseNewIndex: number;
+  readonly resolveParamName: string | null;
+  readonly rejectParamName: string | null;
+} | null {
   for (let i = ancestors.length - 1; i >= 1; i -= 1) {
     const node = ancestors[i]!;
     const parent = ancestors[i - 1]!;
@@ -1941,24 +2532,44 @@ function isBoundedDisposalDrainSite(
       && extractCalleeTailName(parent.expression) === 'Promise'
     ) {
       const firstParam = node.parameters[0];
-      if (firstParam && ts.isIdentifier(firstParam.name)) {
-        promiseNewIndex = i - 1;
-        resolveParamName = firstParam.name.text;
-      }
-      break;
+      const secondParam = node.parameters[1];
+      return {
+        promiseNewIndex: i - 1,
+        resolveParamName: firstParam && ts.isIdentifier(firstParam.name) ? firstParam.name.text : null,
+        rejectParamName: secondParam && ts.isIdentifier(secondParam.name) ? secondParam.name.text : null,
+      };
     }
   }
-  if (promiseNewIndex < 0 || !resolveParamName) {
+  return null;
+}
+
+function isBoundedDisposalDrainSite(
+  callbackNode: ts.Expression | undefined,
+  ancestors: readonly ts.Node[],
+): boolean {
+  const promiseInfo = findEnclosingPromiseExecutorInfo(ancestors);
+  if (!promiseInfo || !promiseInfo.resolveParamName) {
     return false;
   }
-  if (!isPureVoidResolveCallback(callbackNode, resolveParamName)) {
+  if (!isPureVoidResolveCallback(callbackNode, promiseInfo.resolveParamName)) {
     return false;
   }
-  const enclosing = findEnclosingNamedFunction(ancestors, promiseNewIndex);
+  const enclosing = findEnclosingNamedFunction(ancestors, promiseInfo.promiseNewIndex);
   if (!enclosing || !LOCK11_DISPOSAL_FUNCTION_NAME_RE.test(enclosing.name)) {
     return false;
   }
-  return bodyHasPromiseRaceAndClearTimeout(enclosing.body);
+  const directRace = findDirectEnclosingPromiseRaceCall(ancestors, promiseInfo.promiseNewIndex);
+  const boundVar = findBoundPromiseVarName(ancestors, promiseInfo.promiseNewIndex);
+  if (!directRace && !boundVar) {
+    return false;
+  }
+  const timerVarName = findAssignedTimerIdentifier(ancestors);
+  return bodyHasBoundPromiseRaceAndClearTimeout(
+    enclosing.body,
+    boundVar,
+    directRace?.raceCall ?? null,
+    timerVarName,
+  );
 }
 
 function extractCalleeTailName(expr: ts.Expression): string | null {
@@ -1975,53 +2586,385 @@ function extractCalleeTailName(expr: ts.Expression): string | null {
   return null;
 }
 
-function hasReverseWatchdogFailClosedSink(
+function extractMemberAccessParts(
+  expr: ts.Expression,
+): { readonly receiver: ts.Expression; readonly memberName: string } | null {
+  const target = unwrapTimerCallee(expr);
+  if (ts.isPropertyAccessExpression(target)) {
+    return { receiver: target.expression, memberName: target.name.text };
+  }
+  if (
+    ts.isElementAccessExpression(target)
+    && target.argumentExpression
+    && ts.isStringLiteralLike(target.argumentExpression)
+  ) {
+    return { receiver: target.expression, memberName: target.argumentExpression.text };
+  }
+  return null;
+}
+
+function isRootObjectNamed(expr: ts.Expression, expectedName: string): boolean {
+  const unwrapped = unwrapTimerCallee(expr);
+  if (ts.isIdentifier(unwrapped)) {
+    return unwrapped.text === expectedName;
+  }
+  const parts = extractMemberAccessParts(unwrapped);
+  if (!parts || parts.memberName !== expectedName) return false;
+  const root = unwrapTimerCallee(parts.receiver);
+  return (
+    ts.isIdentifier(root)
+    && (root.text === 'globalThis' || root.text === 'window' || root.text === 'self')
+  );
+}
+
+function collectDirectAbortSignalTimeoutCallChain(
+  expr: ts.Expression,
+  consumedOut: Set<ts.Node>,
+): { readonly invokeMode: 'direct' | 'call' | 'apply' } | null {
+  let cur: ts.Expression = expr;
+  while (
+    ts.isParenthesizedExpression(cur)
+    || ts.isAsExpression(cur)
+    || ts.isNonNullExpression(cur)
+    || ts.isTypeAssertionExpression(cur)
+    || ts.isSatisfiesExpression(cur)
+  ) {
+    consumedOut.add(cur);
+    cur = cur.expression;
+  }
+  const parts = extractMemberAccessParts(cur);
+  if (!parts) return null;
+  if (parts.memberName === 'timeout' && isRootObjectNamed(parts.receiver, 'AbortSignal')) {
+    consumedOut.add(cur);
+    if (ts.isPropertyAccessExpression(cur)) {
+      consumedOut.add(cur.name);
+    } else if (ts.isElementAccessExpression(cur) && cur.argumentExpression) {
+      consumedOut.add(cur.argumentExpression);
+    }
+    return { invokeMode: 'direct' };
+  }
+  if (parts.memberName === 'call' || parts.memberName === 'apply') {
+    const inner = collectDirectAbortSignalTimeoutCallChain(parts.receiver, consumedOut);
+    if (inner && inner.invokeMode === 'direct') {
+      consumedOut.add(cur);
+      if (ts.isPropertyAccessExpression(cur)) {
+        consumedOut.add(cur.name);
+      } else if (ts.isElementAccessExpression(cur) && cur.argumentExpression) {
+        consumedOut.add(cur.argumentExpression);
+      }
+      return { invokeMode: parts.memberName };
+    }
+  }
+  return null;
+}
+
+function collectDirectForbiddenApiCallChain(
+  expr: ts.Expression,
+  consumedOut: Set<ts.Node>,
+): 'scheduler.postTask' | 'Atomics.wait' | 'Atomics.waitAsync' | null {
+  let cur: ts.Expression = expr;
+  while (
+    ts.isParenthesizedExpression(cur)
+    || ts.isAsExpression(cur)
+    || ts.isNonNullExpression(cur)
+    || ts.isTypeAssertionExpression(cur)
+    || ts.isSatisfiesExpression(cur)
+  ) {
+    consumedOut.add(cur);
+    cur = cur.expression;
+  }
+  const parts = extractMemberAccessParts(cur);
+  if (!parts) return null;
+  if (parts.memberName === 'postTask' && isRootObjectNamed(parts.receiver, 'scheduler')) {
+    consumedOut.add(cur);
+    return 'scheduler.postTask';
+  }
+  if (
+    (parts.memberName === 'wait' || parts.memberName === 'waitAsync')
+    && isRootObjectNamed(parts.receiver, 'Atomics')
+  ) {
+    consumedOut.add(cur);
+    return parts.memberName === 'wait' ? 'Atomics.wait' : 'Atomics.waitAsync';
+  }
+  if (parts.memberName === 'call' || parts.memberName === 'apply') {
+    const inner = collectDirectForbiddenApiCallChain(parts.receiver, consumedOut);
+    if (inner) {
+      consumedOut.add(cur);
+      return inner;
+    }
+  }
+  return null;
+}
+
+function isInsideTypeOfExpression(ancestors: readonly ts.Node[]): boolean {
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const parent = ancestors[i]!;
+    if (ts.isParenthesizedExpression(parent)) continue;
+    return ts.isTypeOfExpression(parent);
+  }
+  return false;
+}
+
+function extractAbortSignalTimeoutCallbacks(
+  callNode: ts.CallExpression,
+  ancestors: readonly ts.Node[],
+  sf: ts.SourceFile,
+): readonly ts.Expression[] {
+  const callbacks: ts.Expression[] = [];
+
+  if (ancestors.length >= 2) {
+    let idx = ancestors.length - 1;
+    while (idx >= 0 && ts.isParenthesizedExpression(ancestors[idx]!)) idx -= 1;
+    if (idx >= 1) {
+      const maybeAccess = ancestors[idx]!;
+      const maybeCall = ancestors[idx - 1]!;
+      if (
+        ts.isPropertyAccessExpression(maybeAccess)
+        && maybeAccess.name.text === 'addEventListener'
+        && ts.isCallExpression(maybeCall)
+        && maybeCall.expression === maybeAccess
+        && maybeCall.arguments.length >= 2
+      ) {
+        const evArg = unwrapTimerCallee(maybeCall.arguments[0]!);
+        if (ts.isStringLiteralLike(evArg) && evArg.text === 'abort') {
+          callbacks.push(maybeCall.arguments[1]!);
+          return callbacks;
+        }
+      }
+    }
+  }
+
+  const trackedIdentNames = new Set<string>();
+  const trackedThisProps = new Set<string>();
+  for (let i = ancestors.length - 1; i >= 0; i -= 1) {
+    const parent = ancestors[i]!;
+    if (
+      ts.isParenthesizedExpression(parent)
+      || ts.isAsExpression(parent)
+      || ts.isNonNullExpression(parent)
+      || ts.isTypeAssertionExpression(parent)
+      || ts.isSatisfiesExpression(parent)
+    ) {
+      continue;
+    }
+    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+      trackedIdentNames.add(parent.name.text);
+    } else if (
+      ts.isBinaryExpression(parent)
+      && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      const lhs = unwrapTimerCallee(parent.left);
+      if (ts.isIdentifier(lhs)) {
+        trackedIdentNames.add(lhs.text);
+      } else if (
+        ts.isPropertyAccessExpression(lhs)
+        && lhs.expression.kind === ts.SyntaxKind.ThisKeyword
+      ) {
+        trackedThisProps.add(lhs.name.text);
+      }
+    }
+    break;
+  }
+
+  if (trackedIdentNames.size === 0 && trackedThisProps.size === 0) {
+    return callbacks;
+  }
+
+  const scopeNode = findEnclosingFunctionScopeNode(ancestors, sf);
+  const matchesTrackedSignal = (expr: ts.Expression): boolean => {
+    const target = unwrapTimerCallee(expr);
+    if (ts.isIdentifier(target) && trackedIdentNames.has(target.text)) {
+      return true;
+    }
+    if (
+      ts.isPropertyAccessExpression(target)
+      && target.expression.kind === ts.SyntaxKind.ThisKeyword
+      && trackedThisProps.has(target.name.text)
+    ) {
+      return true;
+    }
+    return false;
+  };
+
+  const collectAliases = (node: ts.Node): void => {
+    if (isLock11TypeOnlyNode(node)) return;
+    if (
+      ts.isBinaryExpression(node)
+      && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && matchesTrackedSignal(node.right)
+    ) {
+      const lhs = unwrapTimerCallee(node.left);
+      if (ts.isIdentifier(lhs)) {
+        trackedIdentNames.add(lhs.text);
+      } else if (
+        ts.isPropertyAccessExpression(lhs)
+        && lhs.expression.kind === ts.SyntaxKind.ThisKeyword
+      ) {
+        trackedThisProps.add(lhs.name.text);
+      }
+    }
+    ts.forEachChild(node, collectAliases);
+  };
+  collectAliases(scopeNode);
+
+  const scanListeners = (node: ts.Node): void => {
+    if (isLock11TypeOnlyNode(node)) return;
+    if (ts.isCallExpression(node)) {
+      const parts = extractMemberAccessParts(node.expression);
+      if (
+        parts
+        && parts.memberName === 'addEventListener'
+        && matchesTrackedSignal(parts.receiver)
+        && node.arguments.length >= 2
+      ) {
+        const evArg = unwrapTimerCallee(node.arguments[0]!);
+        if (ts.isStringLiteralLike(evArg) && evArg.text === 'abort') {
+          callbacks.push(node.arguments[1]!);
+        }
+      }
+    } else if (
+      ts.isBinaryExpression(node)
+      && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      const parts = extractMemberAccessParts(node.left);
+      if (parts && parts.memberName === 'onabort' && matchesTrackedSignal(parts.receiver)) {
+        callbacks.push(node.right);
+      }
+    }
+    ts.forEachChild(node, scanListeners);
+  };
+  scanListeners(scopeNode);
+  void callNode;
+  return callbacks;
+}
+
+function collectScopedLocalFunctionBodies(
+  scopeNode: ts.Node,
+  fileLocalFns: ReadonlyMap<string, readonly ts.Node[]>,
+): ReadonlyMap<string, readonly ts.Node[]> {
+  const localMap = new Map<string, ts.Node[]>();
+  const pushBody = (name: string, body: ts.Node): void => {
+    const list = localMap.get(name);
+    if (list) list.push(body);
+    else localMap.set(name, [body]);
+  };
+  const walk = (node: ts.Node): void => {
+    if (isLock11TypeOnlyNode(node)) return;
+    if (ts.isFunctionDeclaration(node) && node.name && node.body) {
+      pushBody(node.name.text, node.body);
+    } else if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      const init = unwrapTimerCallee(node.initializer);
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        pushBody(node.name.text, init.body);
+      }
+    } else if (ts.isPropertyAssignment(node)) {
+      const init = unwrapTimerCallee(node.initializer);
+      if (ts.isArrowFunction(init) || ts.isFunctionExpression(init)) {
+        const propName = extractLock11PropertyName(node.name);
+        if (propName) pushBody(propName, init.body);
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(scopeNode);
+
+  const merged = new Map<string, readonly ts.Node[]>(fileLocalFns);
+  for (const [k, v] of localMap) {
+    merged.set(k, v);
+  }
+  return merged;
+}
+
+function isNewErrorExpression(expr: ts.Expression): boolean {
+  const target = unwrapTimerCallee(expr);
+  if (!ts.isNewExpression(target)) return false;
+  const ctorName = extractCalleeTailName(target.expression);
+  return Boolean(ctorName && (ctorName.endsWith('Error') || ctorName.endsWith('Exception')));
+}
+
+function analyzeCallbackFailClosedSinks(
   callbackNode: ts.Node | undefined,
-  localFns: ReadonlyMap<string, readonly ts.Node[]>,
-): boolean {
-  if (!callbackNode) return false;
+  scopedFns: ReadonlyMap<string, readonly ts.Node[]>,
+  enclosingResolveParam: string | null,
+  enclosingRejectParam: string | null,
+): { readonly hasDirectFailClosedSink: boolean; readonly hasResolveCall: boolean } {
+  if (!callbackNode) {
+    return { hasDirectFailClosedSink: false, hasResolveCall: false };
+  }
   const visited = new Set<ts.Node>();
-  let matched = false;
+  const errorInitializedVars = new Set<string>();
+  let hasDirectFailClosedSink = false;
+  let hasResolveCall = false;
+
+  const collectErrorVars = (node: ts.Node): void => {
+    if (isLock11TypeOnlyNode(node)) return;
+    if (
+      ts.isVariableDeclaration(node)
+      && ts.isIdentifier(node.name)
+      && node.initializer
+      && isNewErrorExpression(node.initializer)
+    ) {
+      errorInitializedVars.add(node.name.text);
+    }
+    ts.forEachChild(node, collectErrorVars);
+  };
+  collectErrorVars(callbackNode);
 
   const walk = (node: ts.Node): void => {
-    if (matched || visited.has(node) || isLock11TypeOnlyNode(node)) return;
+    if (visited.has(node) || isLock11TypeOnlyNode(node)) return;
     visited.add(node);
 
     if (ts.isThrowStatement(node)) {
-      matched = true;
-      return;
-    }
-    if (ts.isNewExpression(node)) {
-      const ctorName = extractCalleeTailName(node.expression);
-      if (ctorName && (ctorName.endsWith('Error') || ctorName.endsWith('Exception'))) {
-        matched = true;
-        return;
-      }
-    }
-    if (ts.isCallExpression(node)) {
+      hasDirectFailClosedSink = true;
+    } else if (ts.isCallExpression(node)) {
       const calleeName = extractCalleeTailName(node.expression);
       if (
-        calleeName === 'reject'
-        || calleeName === 'abort'
-        || (calleeName !== null && /^fail(?:[A-Z_]|$)/.test(calleeName))
+        calleeName === 'resolve'
+        || calleeName === 'finishResolve'
+        || (enclosingResolveParam !== null && calleeName === enclosingResolveParam)
       ) {
-        matched = true;
-        return;
+        hasResolveCall = true;
       }
-      const firstArg = node.arguments[0];
       if (
-        firstArg
-        && ts.isStringLiteralLike(firstArg)
-        && (firstArg.text === 'timeout' || firstArg.text === 'timed_out')
+        calleeName === 'reject'
+        || (enclosingRejectParam !== null && calleeName === enclosingRejectParam)
+        || calleeName === 'abort'
+        || calleeName === 'onerror'
+        || calleeName === 'onError'
+        || (calleeName !== null && /^fail(?:[A-Z_]|$)/.test(calleeName))
+        || (calleeName !== null && /(?:^|[a-z0-9])Reject$/.test(calleeName))
+        || (calleeName !== null && /^(?:set|record|report)[A-Z]\w*Error$/.test(calleeName))
       ) {
-        matched = true;
-        return;
+        hasDirectFailClosedSink = true;
       }
-    }
-    if (ts.isIdentifier(node)) {
-      const localBodies = localFns.get(node.text);
+      if (calleeName) {
+        const localBodies = scopedFns.get(calleeName);
+        if (localBodies) {
+          for (const body of localBodies) {
+            collectErrorVars(body);
+            walk(body);
+          }
+        }
+      }
+    } else if (
+      ts.isBinaryExpression(node)
+      && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+    ) {
+      const lhsParts = extractMemberAccessParts(node.left);
+      if (lhsParts && /(?:^error$|Error$)/i.test(lhsParts.memberName)) {
+        const rhs = unwrapTimerCallee(node.right);
+        if (
+          isNewErrorExpression(rhs)
+          || (ts.isIdentifier(rhs) && errorInitializedVars.has(rhs.text))
+        ) {
+          hasDirectFailClosedSink = true;
+        }
+      }
+    } else if (ts.isIdentifier(node)) {
+      const localBodies = scopedFns.get(node.text);
       if (localBodies) {
         for (const body of localBodies) {
+          collectErrorVars(body);
           walk(body);
         }
       }
@@ -2030,7 +2973,578 @@ function hasReverseWatchdogFailClosedSink(
   };
 
   walk(callbackNode);
-  return matched;
+  return { hasDirectFailClosedSink, hasResolveCall };
+}
+
+function expressionTestsVarEqualsLiteral(
+  expr: ts.Expression,
+  varName: string,
+  literalValue: string,
+): boolean {
+  const target = unwrapTimerCallee(expr);
+  if (ts.isBinaryExpression(target)) {
+    const kind = target.operatorToken.kind;
+    if (
+      kind === ts.SyntaxKind.EqualsEqualsEqualsToken
+      || kind === ts.SyntaxKind.EqualsEqualsToken
+    ) {
+      const left = unwrapTimerCallee(target.left);
+      const right = unwrapTimerCallee(target.right);
+      if (
+        ts.isIdentifier(left)
+        && left.text === varName
+        && ts.isStringLiteralLike(right)
+        && right.text === literalValue
+      ) {
+        return true;
+      }
+      if (
+        ts.isIdentifier(right)
+        && right.text === varName
+        && ts.isStringLiteralLike(left)
+        && left.text === literalValue
+      ) {
+        return true;
+      }
+    } else if (kind === ts.SyntaxKind.AmpersandAmpersandToken) {
+      return (
+        expressionTestsVarEqualsLiteral(target.left, varName, literalValue)
+        || expressionTestsVarEqualsLiteral(target.right, varName, literalValue)
+      );
+    }
+  }
+  return false;
+}
+
+function findRaceOutcomeVarName(ancestors: readonly ts.Node[], raceIndex: number): string | null {
+  let idx = raceIndex - 1;
+  while (idx >= 0) {
+    const parent = ancestors[idx]!;
+    if (
+      ts.isAwaitExpression(parent)
+      || ts.isParenthesizedExpression(parent)
+      || ts.isAsExpression(parent)
+      || ts.isNonNullExpression(parent)
+      || ts.isTypeAssertionExpression(parent)
+      || ts.isSatisfiesExpression(parent)
+    ) {
+      idx -= 1;
+      continue;
+    }
+    if (ts.isVariableDeclaration(parent) && ts.isIdentifier(parent.name)) {
+      return parent.name.text;
+    }
+    if (
+      ts.isBinaryExpression(parent)
+      && parent.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && ts.isIdentifier(parent.left)
+    ) {
+      return parent.left.text;
+    }
+    break;
+  }
+  return null;
+}
+
+function hasVerifiedRacedTimeoutSentinelSink(
+  callbackNode: ts.Expression | undefined,
+  ancestors: readonly ts.Node[],
+  sf: ts.SourceFile,
+  fileLocalFns: ReadonlyMap<string, readonly ts.Node[]>,
+): boolean {
+  const promiseInfo = findEnclosingPromiseExecutorInfo(ancestors);
+  if (!promiseInfo || !promiseInfo.resolveParamName) return false;
+  const sentinel = extractPureTimeoutSentinelFromCallback(callbackNode, promiseInfo.resolveParamName);
+  if (!sentinel) return false;
+
+  const scopeNode = findEnclosingFunctionScopeNode(ancestors, sf);
+  let outcomeVar: string | null = null;
+  const directRace = findDirectEnclosingPromiseRaceCall(ancestors, promiseInfo.promiseNewIndex);
+  if (directRace) {
+    outcomeVar = findRaceOutcomeVarName(ancestors, directRace.raceIndex);
+  } else {
+    const boundPromiseVar = findBoundPromiseVarName(ancestors, promiseInfo.promiseNewIndex);
+    if (boundPromiseVar) {
+      const scanRace = (node: ts.Node): void => {
+        if (outcomeVar || isLock11TypeOnlyNode(node)) return;
+        if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+          let init = unwrapTimerCallee(node.initializer);
+          if (ts.isAwaitExpression(init)) init = unwrapTimerCallee(init.expression);
+          if (isPromiseRaceCallExpression(init)) {
+            const arg0 = init.arguments[0] ? unwrapTimerCallee(init.arguments[0]) : null;
+            if (arg0 && ts.isArrayLiteralExpression(arg0) && arg0.elements.length >= 2) {
+              for (const el of arg0.elements) {
+                const unwrappedEl = unwrapTimerCallee(el);
+                if (ts.isIdentifier(unwrappedEl) && unwrappedEl.text === boundPromiseVar) {
+                  outcomeVar = node.name.text;
+                  return;
+                }
+              }
+            }
+          }
+        }
+        ts.forEachChild(node, scanRace);
+      };
+      scanRace(scopeNode);
+    }
+  }
+
+  if (!outcomeVar) return false;
+  const scopedFns = collectScopedLocalFunctionBodies(scopeNode, fileLocalFns);
+  let verifiedConsumer = false;
+
+  const scanConsumer = (node: ts.Node): void => {
+    if (verifiedConsumer || isLock11TypeOnlyNode(node)) return;
+    if (ts.isIfStatement(node) && expressionTestsVarEqualsLiteral(node.expression, outcomeVar!, sentinel)) {
+      const analysis = analyzeCallbackFailClosedSinks(node.thenStatement, scopedFns, null, null);
+      if (analysis.hasDirectFailClosedSink && !analysis.hasResolveCall) {
+        verifiedConsumer = true;
+        return;
+      }
+    } else if (
+      ts.isConditionalExpression(node)
+      && expressionTestsVarEqualsLiteral(node.condition, outcomeVar!, sentinel)
+    ) {
+      const analysis = analyzeCallbackFailClosedSinks(node.whenTrue, scopedFns, null, null);
+      if (analysis.hasDirectFailClosedSink && !analysis.hasResolveCall) {
+        verifiedConsumer = true;
+        return;
+      }
+    } else if (ts.isSwitchStatement(node)) {
+      const swExpr = unwrapTimerCallee(node.expression);
+      if (ts.isIdentifier(swExpr) && swExpr.text === outcomeVar) {
+        for (const clause of node.caseBlock.clauses) {
+          if (
+            ts.isCaseClause(clause)
+            && ts.isStringLiteralLike(unwrapTimerCallee(clause.expression))
+            && (unwrapTimerCallee(clause.expression) as ts.StringLiteralLike).text === sentinel
+          ) {
+            const analysis = analyzeCallbackFailClosedSinks(clause, scopedFns, null, null);
+            if (analysis.hasDirectFailClosedSink && !analysis.hasResolveCall) {
+              verifiedConsumer = true;
+              return;
+            }
+          }
+        }
+      }
+    }
+    ts.forEachChild(node, scanConsumer);
+  };
+  scanConsumer(scopeNode);
+  return verifiedConsumer;
+}
+
+interface Lock11WallClockTimerCall {
+  readonly kind: 'setTimeout' | 'AbortSignal.timeout';
+  readonly line: number;
+  readonly callback: ts.Expression | undefined;
+  readonly abortCallbacks: readonly ts.Expression[];
+  readonly ancestors: readonly ts.Node[];
+}
+
+function isReverseWatchdogFailClosedSite(
+  call: Lock11WallClockTimerCall,
+  sf: ts.SourceFile,
+  fileLocalFns: ReadonlyMap<string, readonly ts.Node[]>,
+): boolean {
+  const scopeNode = findEnclosingFunctionScopeNode(call.ancestors, sf);
+  const scopedFns = collectScopedLocalFunctionBodies(scopeNode, fileLocalFns);
+  const promiseInfo = findEnclosingPromiseExecutorInfo(call.ancestors);
+  const resolveParam = promiseInfo?.resolveParamName ?? null;
+  const rejectParam = promiseInfo?.rejectParamName ?? null;
+
+  if (call.kind === 'AbortSignal.timeout') {
+    if (call.abortCallbacks.length === 0) return false;
+    for (const cb of call.abortCallbacks) {
+      const analysis = analyzeCallbackFailClosedSinks(cb, scopedFns, resolveParam, rejectParam);
+      if (!analysis.hasDirectFailClosedSink || analysis.hasResolveCall) {
+        return false;
+      }
+    }
+    return true;
+  }
+
+  const direct = analyzeCallbackFailClosedSinks(call.callback, scopedFns, resolveParam, rejectParam);
+  if (direct.hasDirectFailClosedSink && !direct.hasResolveCall) {
+    return true;
+  }
+  return hasVerifiedRacedTimeoutSentinelSink(call.callback, call.ancestors, sf, fileLocalFns);
+}
+
+function callSilentlyResolvesPromise(
+  call: Lock11WallClockTimerCall,
+  sf: ts.SourceFile,
+  fileLocalFns: ReadonlyMap<string, readonly ts.Node[]>,
+): boolean {
+  const scopeNode = findEnclosingFunctionScopeNode(call.ancestors, sf);
+  const scopedFns = collectScopedLocalFunctionBodies(scopeNode, fileLocalFns);
+  const promiseInfo = findEnclosingPromiseExecutorInfo(call.ancestors);
+  const resolveParam = promiseInfo?.resolveParamName ?? null;
+  const rejectParam = promiseInfo?.rejectParamName ?? null;
+
+  if (call.kind === 'AbortSignal.timeout') {
+    return call.abortCallbacks.some(
+      (cb) => analyzeCallbackFailClosedSinks(cb, scopedFns, resolveParam, rejectParam).hasResolveCall,
+    );
+  }
+  const analysis = analyzeCallbackFailClosedSinks(call.callback, scopedFns, resolveParam, rejectParam);
+  return analysis.hasResolveCall;
+}
+
+function isBoundedLoopStatement(
+  loopNode: ts.WhileStatement | ts.DoStatement | ts.ForStatement,
+): boolean {
+  let cond: ts.Expression | undefined;
+  let body: ts.Statement;
+  let incrementor: ts.Expression | undefined;
+  if (ts.isWhileStatement(loopNode) || ts.isDoStatement(loopNode)) {
+    cond = loopNode.expression;
+    body = loopNode.statement;
+  } else {
+    cond = loopNode.condition;
+    body = loopNode.statement;
+    incrementor = loopNode.incrementor;
+  }
+  if (!cond) return false;
+  const unwrapped = unwrapTimerCallee(cond);
+  if (
+    unwrapped.kind === ts.SyntaxKind.TrueKeyword
+    || (ts.isNumericLiteral(unwrapped) && Number(unwrapped.text) !== 0)
+  ) {
+    return false;
+  }
+
+  const extractBoundedCounter = (expr: ts.Expression): string | null => {
+    const cur = unwrapTimerCallee(expr);
+    if (!ts.isBinaryExpression(cur)) return null;
+    const op = cur.operatorToken.kind;
+    if (op === ts.SyntaxKind.AmpersandAmpersandToken) {
+      return extractBoundedCounter(cur.left) ?? extractBoundedCounter(cur.right);
+    }
+    if (
+      op === ts.SyntaxKind.LessThanToken
+      || op === ts.SyntaxKind.LessThanEqualsToken
+      || op === ts.SyntaxKind.GreaterThanToken
+      || op === ts.SyntaxKind.GreaterThanEqualsToken
+    ) {
+      const left = unwrapTimerCallee(cur.left);
+      const right = unwrapTimerCallee(cur.right);
+      if (ts.isIdentifier(left)) {
+        const rightTail = extractCalleeTailName(right);
+        if (
+          ts.isNumericLiteral(right)
+          || rightTail === 'length'
+          || rightTail === 'size'
+          || (ts.isIdentifier(right) && /(?:max|limit|count|total|len|end|cap)/i.test(right.text))
+        ) {
+          return left.text;
+        }
+      }
+    }
+    return null;
+  };
+
+  const counterName = extractBoundedCounter(unwrapped);
+  if (!counterName) return false;
+
+  let mutatesCounter = false;
+  const checkMutation = (node: ts.Node): void => {
+    if (mutatesCounter || isLock11TypeOnlyNode(node)) return;
+    if (
+      (ts.isPostfixUnaryExpression(node) || ts.isPrefixUnaryExpression(node))
+      && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
+      && ts.isIdentifier(node.operand)
+      && node.operand.text === counterName
+    ) {
+      mutatesCounter = true;
+      return;
+    }
+    if (
+      ts.isBinaryExpression(node)
+      && (
+        node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken
+        || node.operatorToken.kind === ts.SyntaxKind.MinusEqualsToken
+        || node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      )
+      && ts.isIdentifier(node.left)
+      && node.left.text === counterName
+    ) {
+      mutatesCounter = true;
+      return;
+    }
+    ts.forEachChild(node, checkMutation);
+  };
+  if (incrementor) checkMutation(incrementor);
+  if (!mutatesCounter) checkMutation(body);
+  return mutatesCounter;
+}
+
+function functionBodyHasBoundedRetryCap(body: ts.Node): boolean {
+  let hasCounterIncrement = false;
+  let hasCapComparison = false;
+  const walk = (node: ts.Node): void => {
+    if (isLock11TypeOnlyNode(node)) return;
+    if (
+      (ts.isPostfixUnaryExpression(node) || ts.isPrefixUnaryExpression(node))
+      && (node.operator === ts.SyntaxKind.PlusPlusToken || node.operator === ts.SyntaxKind.MinusMinusToken)
+    ) {
+      hasCounterIncrement = true;
+    } else if (
+      ts.isBinaryExpression(node)
+      && (
+        node.operatorToken.kind === ts.SyntaxKind.PlusEqualsToken
+        || node.operatorToken.kind === ts.SyntaxKind.MinusEqualsToken
+      )
+    ) {
+      hasCounterIncrement = true;
+    } else if (
+      ts.isBinaryExpression(node)
+      && (
+        node.operatorToken.kind === ts.SyntaxKind.GreaterThanEqualsToken
+        || node.operatorToken.kind === ts.SyntaxKind.GreaterThanToken
+        || node.operatorToken.kind === ts.SyntaxKind.LessThanToken
+        || node.operatorToken.kind === ts.SyntaxKind.LessThanEqualsToken
+      )
+    ) {
+      const left = unwrapTimerCallee(node.left);
+      const right = unwrapTimerCallee(node.right);
+      if (
+        ts.isNumericLiteral(left)
+        || ts.isNumericLiteral(right)
+        || (ts.isIdentifier(right) && /(?:max|limit|cap|retries|attempts|budget)/i.test(right.text))
+        || (ts.isIdentifier(left) && /(?:retries|attempts|count|remaining|depth)/i.test(left.text))
+      ) {
+        hasCapComparison = true;
+      }
+    }
+    ts.forEachChild(node, walk);
+  };
+  walk(body);
+  return hasCounterIncrement && hasCapComparison;
+}
+
+function findUnboundedMessageChannelPollSites(
+  sf: ts.SourceFile,
+  localFns: ReadonlyMap<string, readonly ts.Node[]>,
+): Array<{ readonly line: number; readonly reason: 'loop' | 'recursive' }> {
+  const hits: Array<{ readonly line: number; readonly reason: 'loop' | 'recursive' }> = [];
+  const lineOf = (node: ts.Node): number =>
+    sf.getLineAndCharacterOfPosition(node.getStart(sf)).line + 1;
+
+  const isNewMessageChannel = (node: ts.Node): boolean =>
+    ts.isNewExpression(node) && extractCalleeTailName(node.expression) === 'MessageChannel';
+
+  const mcVarNames = new Set<string>();
+  const collectMcVars = (node: ts.Node): void => {
+    if (isLock11TypeOnlyNode(node)) return;
+    if (ts.isVariableDeclaration(node) && ts.isIdentifier(node.name) && node.initializer) {
+      if (isNewMessageChannel(unwrapTimerCallee(node.initializer))) {
+        mcVarNames.add(node.name.text);
+      }
+    } else if (
+      ts.isBinaryExpression(node)
+      && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+      && isNewMessageChannel(unwrapTimerCallee(node.right))
+    ) {
+      const lhs = unwrapTimerCallee(node.left);
+      if (ts.isIdentifier(lhs)) {
+        mcVarNames.add(lhs.text);
+      } else if (ts.isPropertyAccessExpression(lhs)) {
+        const base = unwrapTimerCallee(lhs.expression);
+        if (ts.isIdentifier(base)) mcVarNames.add(base.text);
+      }
+    }
+    ts.forEachChild(node, collectMcVars);
+  };
+  collectMcVars(sf);
+
+  const isMcPortPostMessage = (node: ts.Node): boolean => {
+    if (!ts.isCallExpression(node)) return false;
+    const parts = extractMemberAccessParts(node.expression);
+    if (!parts || parts.memberName !== 'postMessage') return false;
+    const portParts = extractMemberAccessParts(parts.receiver);
+    if (!portParts || (portParts.memberName !== 'port1' && portParts.memberName !== 'port2')) {
+      return false;
+    }
+    const chExpr = unwrapTimerCallee(portParts.receiver);
+    if (ts.isIdentifier(chExpr) && (mcVarNames.has(chExpr.text) || /channel/i.test(chExpr.text))) {
+      return true;
+    }
+    const chParts = extractMemberAccessParts(chExpr);
+    if (chParts && ts.isIdentifier(unwrapTimerCallee(chParts.receiver))) {
+      const baseName = (unwrapTimerCallee(chParts.receiver) as ts.Identifier).text;
+      if (mcVarNames.has(baseName) || /channel/i.test(baseName)) {
+        return true;
+      }
+    }
+    return false;
+  };
+
+  const mcHelperNames = new Set<string>();
+  let changed = true;
+  while (changed) {
+    changed = false;
+    for (const [fnName, bodies] of localFns) {
+      if (mcHelperNames.has(fnName)) continue;
+      let usesMc = false;
+      const scan = (node: ts.Node): void => {
+        if (usesMc || isLock11TypeOnlyNode(node)) return;
+        if (isNewMessageChannel(node) || isMcPortPostMessage(node)) {
+          usesMc = true;
+          return;
+        }
+        if (ts.isCallExpression(node)) {
+          const callee = extractCalleeTailName(node.expression);
+          if (callee && mcHelperNames.has(callee)) {
+            usesMc = true;
+            return;
+          }
+        }
+        ts.forEachChild(node, scan);
+      };
+      for (const b of bodies) scan(b);
+      if (usesMc) {
+        mcHelperNames.add(fnName);
+        changed = true;
+      }
+    }
+  }
+
+  const flaggedLoopNodes = new Set<ts.Node>();
+  const loopStack: Array<ts.WhileStatement | ts.DoStatement | ts.ForStatement | 'fn-boundary'> = [];
+
+  const scanLoops = (node: ts.Node): void => {
+    if (isLock11TypeOnlyNode(node)) return;
+    const isFnBoundary =
+      ts.isFunctionDeclaration(node)
+      || ts.isFunctionExpression(node)
+      || ts.isArrowFunction(node)
+      || ts.isMethodDeclaration(node);
+    const isLoop =
+      ts.isWhileStatement(node) || ts.isDoStatement(node) || ts.isForStatement(node);
+
+    const isMcTrigger =
+      isNewMessageChannel(node)
+      || isMcPortPostMessage(node)
+      || (
+        ts.isCallExpression(node)
+        && (() => {
+          const callee = extractCalleeTailName(node.expression);
+          return callee !== null && mcHelperNames.has(callee);
+        })()
+      );
+
+    if (isMcTrigger) {
+      for (let i = loopStack.length - 1; i >= 0; i -= 1) {
+        const entry = loopStack[i]!;
+        if (entry === 'fn-boundary') break;
+        if (!isBoundedLoopStatement(entry)) {
+          if (!flaggedLoopNodes.has(entry)) {
+            flaggedLoopNodes.add(entry);
+            hits.push({ line: lineOf(node), reason: 'loop' });
+          }
+          break;
+        }
+      }
+    }
+
+    if (isFnBoundary) loopStack.push('fn-boundary');
+    else if (isLoop) loopStack.push(node);
+    ts.forEachChild(node, scanLoops);
+    if (isFnBoundary || isLoop) loopStack.pop();
+  };
+  scanLoops(sf);
+
+  const fnGraph = new Map<
+    string,
+    {
+      readonly body: ts.Node;
+      readonly directMc: boolean;
+      readonly calls: Set<string>;
+      readonly hasCap: boolean;
+    }
+  >();
+
+  for (const [fnName, bodies] of localFns) {
+    for (const body of bodies) {
+      let directMc = false;
+      const calls = new Set<string>();
+      const walkBody = (node: ts.Node): void => {
+        if (isLock11TypeOnlyNode(node)) return;
+        if (isNewMessageChannel(node) || isMcPortPostMessage(node)) {
+          directMc = true;
+        }
+        if (ts.isCallExpression(node)) {
+          const callee = extractCalleeTailName(node.expression);
+          if (callee) {
+            calls.add(callee);
+            if (mcHelperNames.has(callee)) directMc = true;
+          }
+          for (const arg of node.arguments) {
+            const unwrappedArg = unwrapTimerCallee(arg);
+            if (ts.isIdentifier(unwrappedArg) && localFns.has(unwrappedArg.text)) {
+              calls.add(unwrappedArg.text);
+            }
+          }
+        } else if (
+          ts.isBinaryExpression(node)
+          && node.operatorToken.kind === ts.SyntaxKind.EqualsToken
+        ) {
+          const lhsParts = extractMemberAccessParts(node.left);
+          if (lhsParts && lhsParts.memberName === 'onmessage') {
+            const rhs = unwrapTimerCallee(node.right);
+            if (ts.isIdentifier(rhs) && localFns.has(rhs.text)) {
+              calls.add(rhs.text);
+            }
+          }
+        }
+        ts.forEachChild(node, walkBody);
+      };
+      walkBody(body);
+      const existing = fnGraph.get(fnName);
+      if (!existing) {
+        fnGraph.set(fnName, {
+          body,
+          directMc,
+          calls,
+          hasCap: functionBodyHasBoundedRetryCap(body),
+        });
+      }
+    }
+  }
+
+  const flaggedRecursive = new Set<string>();
+  for (const [startName, startInfo] of fnGraph) {
+    if (!startInfo.directMc || flaggedRecursive.has(startName)) continue;
+    const queue: Array<{ readonly name: string; readonly cycleHasCap: boolean }> = [
+      { name: startName, cycleHasCap: startInfo.hasCap },
+    ];
+    const visitedNames = new Set<string>();
+    while (queue.length > 0) {
+      const cur = queue.shift()!;
+      const curInfo = fnGraph.get(cur.name);
+      if (!curInfo) continue;
+      for (const nextName of curInfo.calls) {
+        if (nextName === startName) {
+          if (!cur.cycleHasCap) {
+            flaggedRecursive.add(startName);
+            hits.push({ line: lineOf(startInfo.body), reason: 'recursive' });
+          }
+          queue.length = 0;
+          break;
+        }
+        if (!visitedNames.has(nextName)) {
+          visitedNames.add(nextName);
+          const nextInfo = fnGraph.get(nextName);
+          if (nextInfo) {
+            queue.push({ name: nextName, cycleHasCap: cur.cycleHasCap || nextInfo.hasCap });
+          }
+        }
+      }
+    }
+  }
+
+  return hits.sort((a, b) => a.line - b.line);
 }
 
 function resolveBoundTimerPropertyName(node: ts.BindingElement): 'setTimeout' | 'setInterval' | null {
@@ -2050,6 +3564,22 @@ function resolveBoundTimerPropertyName(node: ts.BindingElement): 'setTimeout' | 
   return name === 'setTimeout' || name === 'setInterval' ? name : null;
 }
 
+function resolveBoundPropertyNameText(node: ts.BindingElement): string | null {
+  if (node.propertyName) {
+    if (ts.isIdentifier(node.propertyName) || ts.isStringLiteralLike(node.propertyName)) {
+      return node.propertyName.text;
+    }
+    if (
+      ts.isComputedPropertyName(node.propertyName)
+      && ts.isStringLiteralLike(node.propertyName.expression)
+    ) {
+      return node.propertyName.expression.text;
+    }
+    return null;
+  }
+  return ts.isIdentifier(node.name) ? node.name.text : null;
+}
+
 function auditTsProductionTimerCalls(
   filesByRelPath: ReadonlyMap<string, string>,
   allowedSetTimeoutCounts: Readonly<Record<string, number>> = LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS,
@@ -2057,9 +3587,23 @@ function auditTsProductionTimerCalls(
     allowedSetTimeoutCounts === LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS ? LOCK11_TS_SETTIMEOUT_POLICY : null,
   legacyCeilings: Readonly<Record<string, number>> = LOCK11_QUARANTINED_LEGACY_DEBT_CEILINGS,
   expectedLegacyTotal: number = LOCK11_LEGACY_LIFECYCLE_DEBT_TOTAL_RATCHET,
+  mcPollCeilings: Readonly<Record<string, number>> =
+    allowedSetTimeoutCounts === LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS
+      ? LOCK11_QUARANTINED_MESSAGE_CHANNEL_POLL_CEILINGS
+      : {},
+  expectedMcPollTotal: number =
+    allowedSetTimeoutCounts === LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS
+      ? LOCK11_MESSAGE_CHANNEL_POLL_TOTAL_RATCHET
+      : 0,
 ): string[] {
   const errors: string[] = dutyPolicy
-    ? auditLock11TsPolicyInvariants(dutyPolicy, legacyCeilings, expectedLegacyTotal)
+    ? auditLock11TsPolicyInvariants(
+        dutyPolicy,
+        legacyCeilings,
+        expectedLegacyTotal,
+        mcPollCeilings,
+        expectedMcPollTotal,
+      )
     : [];
 
   for (const relPath of [...filesByRelPath.keys()].sort()) {
@@ -2069,11 +3613,8 @@ function auditTsProductionTimerCalls(
     const localObjects = collectLocalObjectLiterals(sf);
     const consumedTimerNodes = new Set<ts.Node>();
     const setIntervalLines: number[] = [];
-    const setTimeoutCalls: Array<{
-      readonly line: number;
-      readonly callback: ts.Expression | undefined;
-      readonly ancestors: readonly ts.Node[];
-    }> = [];
+    const forbiddenApiHits: Array<{ readonly line: number; readonly api: string }> = [];
+    const wallClockCalls: Lock11WallClockTimerCall[] = [];
     const aliasedTimerHits: Array<{ readonly line: number; readonly name: string }> = [];
     const forwardStateHits: Array<{ readonly line: number; readonly symbols: readonly string[] }> = [];
     const ancestors: ts.Node[] = [];
@@ -2094,27 +3635,75 @@ function auditTsProductionTimerCalls(
             setIntervalLines.push(line);
           } else {
             const cb = extractTimerCallbackNode(node, directTimer.invokeMode);
-            setTimeoutCalls.push({ line, callback: cb, ancestors: [...ancestors] });
+            wallClockCalls.push({
+              kind: 'setTimeout',
+              line,
+              callback: cb,
+              abortCallbacks: [],
+              ancestors: [...ancestors],
+            });
             const forbiddenForward = findForbiddenForwardStateTimerHits(cb, localFns);
             if (forbiddenForward.length > 0) {
               forwardStateHits.push({ line, symbols: forbiddenForward });
             }
           }
         } else {
-          const calleeName = extractCalleeTailName(node.expression);
-          if (calleeName && LOCK11_LEGACY_PAINT_DEFERRAL_HELPERS.has(calleeName)) {
-            const forbiddenForward = findForbiddenForwardStateTimerHits(node.arguments[0], localFns);
-            if (forbiddenForward.length > 0) {
-              forwardStateHits.push({ line: lineOf(node), symbols: forbiddenForward });
+          const abortChain = new Set<ts.Node>();
+          const directAbortTimeout = collectDirectAbortSignalTimeoutCallChain(
+            node.expression,
+            abortChain,
+          );
+          if (directAbortTimeout) {
+            for (const c of abortChain) consumedTimerNodes.add(c);
+            const line = lineOf(node);
+            const abortCallbacks = extractAbortSignalTimeoutCallbacks(node, ancestors, sf);
+            wallClockCalls.push({
+              kind: 'AbortSignal.timeout',
+              line,
+              callback: abortCallbacks[0],
+              abortCallbacks,
+              ancestors: [...ancestors],
+            });
+            const scopeNode = findEnclosingFunctionScopeNode(ancestors, sf);
+            const scopedFns = collectScopedLocalFunctionBodies(scopeNode, localFns);
+            const forwardSyms = new Set<string>();
+            for (const cb of abortCallbacks) {
+              for (const sym of findForbiddenForwardStateTimerHits(cb, scopedFns)) {
+                forwardSyms.add(sym);
+              }
             }
-          } else if (calleeName && LOCK11_VISIBLE_PAINT_COMMIT_HELPERS.has(calleeName)) {
-            const forbiddenForward = findForbiddenVisiblePaintCommitHits(
-              node.arguments,
-              localFns,
-              localObjects,
+            if (forwardSyms.size > 0) {
+              forwardStateHits.push({ line, symbols: [...forwardSyms].sort() });
+            }
+          } else {
+            const forbiddenApiChain = new Set<ts.Node>();
+            const forbiddenApi = collectDirectForbiddenApiCallChain(
+              node.expression,
+              forbiddenApiChain,
             );
-            if (forbiddenForward.length > 0) {
-              forwardStateHits.push({ line: lineOf(node), symbols: forbiddenForward });
+            if (forbiddenApi) {
+              for (const c of forbiddenApiChain) consumedTimerNodes.add(c);
+              forbiddenApiHits.push({ line: lineOf(node), api: forbiddenApi });
+            } else {
+              const calleeName = extractCalleeTailName(node.expression);
+              if (calleeName && LOCK11_LEGACY_PAINT_DEFERRAL_HELPERS.has(calleeName)) {
+                const forbiddenForward = findForbiddenForwardStateTimerHits(
+                  node.arguments[0],
+                  localFns,
+                );
+                if (forbiddenForward.length > 0) {
+                  forwardStateHits.push({ line: lineOf(node), symbols: forbiddenForward });
+                }
+              } else if (calleeName && LOCK11_VISIBLE_PAINT_COMMIT_HELPERS.has(calleeName)) {
+                const forbiddenForward = findForbiddenVisiblePaintCommitHits(
+                  node.arguments,
+                  localFns,
+                  localObjects,
+                );
+                if (forbiddenForward.length > 0) {
+                  forwardStateHits.push({ line: lineOf(node), symbols: forbiddenForward });
+                }
+              }
             }
           }
         }
@@ -2136,25 +3725,92 @@ function auditTsProductionTimerCalls(
             }
           }
           aliasedTimerHits.push({ line: lineOf(node), name: boundTimer });
+        } else if (
+          parent
+          && ts.isObjectBindingPattern(parent)
+          && ancestors.length >= 2
+          && ts.isVariableDeclaration(ancestors[ancestors.length - 2]!)
+          && (ancestors[ancestors.length - 2] as ts.VariableDeclaration).initializer
+        ) {
+          const declInit = (ancestors[ancestors.length - 2] as ts.VariableDeclaration).initializer!;
+          const propText = resolveBoundPropertyNameText(node);
+          if (propText === 'timeout' && isRootObjectNamed(declInit, 'AbortSignal')) {
+            aliasedTimerHits.push({ line: lineOf(node), name: 'AbortSignal.timeout' });
+          } else if (propText === 'postTask' && isRootObjectNamed(declInit, 'scheduler')) {
+            aliasedTimerHits.push({ line: lineOf(node), name: 'scheduler.postTask' });
+          } else if (
+            (propText === 'wait' || propText === 'waitAsync')
+            && isRootObjectNamed(declInit, 'Atomics')
+          ) {
+            aliasedTimerHits.push({ line: lineOf(node), name: `Atomics.${propText}` });
+          }
         }
-      } else if (
-        ts.isPropertyAccessExpression(node)
-        && !consumedTimerNodes.has(node)
-        && (node.name.text === 'setTimeout' || node.name.text === 'setInterval')
-      ) {
-        consumedTimerNodes.add(node);
-        consumedTimerNodes.add(node.name);
-        aliasedTimerHits.push({ line: lineOf(node), name: node.name.text });
+      } else if (ts.isPropertyAccessExpression(node) && !consumedTimerNodes.has(node)) {
+        if (node.name.text === 'setTimeout' || node.name.text === 'setInterval') {
+          consumedTimerNodes.add(node);
+          consumedTimerNodes.add(node.name);
+          aliasedTimerHits.push({ line: lineOf(node), name: node.name.text });
+        } else if (
+          node.name.text === 'timeout'
+          && isRootObjectNamed(node.expression, 'AbortSignal')
+          && !isInsideTypeOfExpression(ancestors)
+        ) {
+          consumedTimerNodes.add(node);
+          consumedTimerNodes.add(node.name);
+          aliasedTimerHits.push({ line: lineOf(node), name: 'AbortSignal.timeout' });
+        } else if (
+          node.name.text === 'postTask'
+          && isRootObjectNamed(node.expression, 'scheduler')
+          && !isInsideTypeOfExpression(ancestors)
+        ) {
+          consumedTimerNodes.add(node);
+          consumedTimerNodes.add(node.name);
+          aliasedTimerHits.push({ line: lineOf(node), name: 'scheduler.postTask' });
+        } else if (
+          (node.name.text === 'wait' || node.name.text === 'waitAsync')
+          && isRootObjectNamed(node.expression, 'Atomics')
+          && !isInsideTypeOfExpression(ancestors)
+        ) {
+          consumedTimerNodes.add(node);
+          consumedTimerNodes.add(node.name);
+          aliasedTimerHits.push({ line: lineOf(node), name: `Atomics.${node.name.text}` });
+        }
       } else if (
         ts.isElementAccessExpression(node)
         && !consumedTimerNodes.has(node)
         && node.argumentExpression
         && ts.isStringLiteralLike(node.argumentExpression)
-        && (node.argumentExpression.text === 'setTimeout' || node.argumentExpression.text === 'setInterval')
       ) {
-        consumedTimerNodes.add(node);
-        consumedTimerNodes.add(node.argumentExpression);
-        aliasedTimerHits.push({ line: lineOf(node), name: node.argumentExpression.text });
+        const key = node.argumentExpression.text;
+        if (key === 'setTimeout' || key === 'setInterval') {
+          consumedTimerNodes.add(node);
+          consumedTimerNodes.add(node.argumentExpression);
+          aliasedTimerHits.push({ line: lineOf(node), name: key });
+        } else if (
+          key === 'timeout'
+          && isRootObjectNamed(node.expression, 'AbortSignal')
+          && !isInsideTypeOfExpression(ancestors)
+        ) {
+          consumedTimerNodes.add(node);
+          consumedTimerNodes.add(node.argumentExpression);
+          aliasedTimerHits.push({ line: lineOf(node), name: 'AbortSignal.timeout' });
+        } else if (
+          key === 'postTask'
+          && isRootObjectNamed(node.expression, 'scheduler')
+          && !isInsideTypeOfExpression(ancestors)
+        ) {
+          consumedTimerNodes.add(node);
+          consumedTimerNodes.add(node.argumentExpression);
+          aliasedTimerHits.push({ line: lineOf(node), name: 'scheduler.postTask' });
+        } else if (
+          (key === 'wait' || key === 'waitAsync')
+          && isRootObjectNamed(node.expression, 'Atomics')
+          && !isInsideTypeOfExpression(ancestors)
+        ) {
+          consumedTimerNodes.add(node);
+          consumedTimerNodes.add(node.argumentExpression);
+          aliasedTimerHits.push({ line: lineOf(node), name: `Atomics.${key}` });
+        }
       } else if (
         ts.isIdentifier(node)
         && !consumedTimerNodes.has(node)
@@ -2190,6 +3846,12 @@ function auditTsProductionTimerCalls(
       );
     }
 
+    for (const hit of forbiddenApiHits) {
+      errors.push(
+        `${relPath}:${hit.line}: forbids ${hit.api}(...) timer/blocking-wait disguise in production TS/TSX`,
+      );
+    }
+
     for (const hit of aliasedTimerHits) {
       errors.push(
         `${relPath}:${hit.line}: forbids aliasing, destructuring, importing, or binding uncalled ${hit.name} references in production TS/TSX`,
@@ -2202,19 +3864,57 @@ function auditTsProductionTimerCalls(
       );
     }
 
+    const mcPollHits = findUnboundedMessageChannelPollSites(sf, localFns);
+    const allowedMcPolls = mcPollCeilings[relPath] ?? 0;
+    if (mcPollHits.length > allowedMcPolls) {
+      const lineSummary = mcPollHits.map((h) => h.line).join(',');
+      errors.push(
+        `${relPath}:${lineSummary}: found ${mcPollHits.length} unbounded MessageChannel polling loop(s) (budget ${allowedMcPolls}); forbid unbounded 0ms MessageChannel spin-wait loops in production TS/TSX`,
+      );
+    } else if (mcPollHits.length < allowedMcPolls) {
+      errors.push(
+        `${relPath}: found ${mcPollHits.length} unbounded MessageChannel polling loop(s) below quarantined ceiling ${allowedMcPolls}; tighten LOCK11_QUARANTINED_MESSAGE_CHANNEL_POLL_CEILINGS to ${mcPollHits.length}`,
+      );
+    }
+
     const fileDuty = dutyPolicy?.[relPath];
     const reverseWatchdogBudget = fileDuty?.reverseDeadmanWatchdog ?? 0;
     const boundedDrainBudget = fileDuty?.boundedDisposalDrain ?? 0;
     const uiCleanupBudget = fileDuty?.uiCosmeticAndResourceCleanup ?? 0;
     const legacyDebtBudget = fileDuty?.legacyLifecycleDebt ?? 0;
 
+    const classified = wallClockCalls.map((call) => ({
+      call,
+      isFailClosed: isReverseWatchdogFailClosedSite(call, sf, localFns),
+      isDrain:
+        call.kind === 'setTimeout' && isBoundedDisposalDrainSite(call.callback, call.ancestors),
+      silentlyResolves: callSilentlyResolvesPromise(call, sf, localFns),
+    }));
+
+    for (const entry of classified) {
+      if (entry.call.kind === 'AbortSignal.timeout' && !entry.isFailClosed) {
+        errors.push(
+          `${relPath}:${entry.call.line}: reverseDeadmanWatchdog AbortSignal.timeout callback must fail-closed (reject/abort/throw/error-state sink) and never silently resolve`,
+        );
+      }
+    }
+
     if (boundedDrainBudget > 0) {
-      const drainCount = setTimeoutCalls.filter((call) =>
-        isBoundedDisposalDrainSite(call.callback, call.ancestors),
-      ).length;
+      const drainCount = classified.filter((entry) => entry.isDrain).length;
       if (drainCount < boundedDrainBudget) {
         errors.push(
-          `${relPath}: boundedDisposalDrain budget (${boundedDrainBudget}) requires at least ${boundedDrainBudget} raced void disposal-drain setTimeout site(s) with clearTimeout inside disposal/teardown functions (found ${drainCount})`,
+          `${relPath}: boundedDisposalDrain budget (${boundedDrainBudget}) requires at least ${boundedDrainBudget} raced void disposal-drain setTimeout site(s) with bound Promise.race and clearTimeout inside disposal/teardown functions (found ${drainCount})`,
+        );
+      }
+    }
+
+    if (reverseWatchdogBudget > 0) {
+      const failClosedCount = classified.filter(
+        (entry) => entry.isFailClosed && !entry.isDrain,
+      ).length;
+      if (failClosedCount < reverseWatchdogBudget) {
+        errors.push(
+          `${relPath}: reverseDeadmanWatchdog budget (${reverseWatchdogBudget}) requires at least ${reverseWatchdogBudget} fail-closed watchdog site(s) (found ${failClosedCount})`,
         );
       }
     }
@@ -2226,10 +3926,10 @@ function auditTsProductionTimerCalls(
       && uiCleanupBudget === 0
       && legacyDebtBudget === 0;
     if (isPureReverseWatchdog) {
-      for (const call of setTimeoutCalls) {
-        if (!hasReverseWatchdogFailClosedSink(call.callback, localFns)) {
+      for (const entry of classified) {
+        if (!entry.isFailClosed) {
           errors.push(
-            `${relPath}:${call.line}: reverseDeadmanWatchdog setTimeout callback must fail-closed (reject/abort/throw/'timeout' sentinel) and never drive forward state`,
+            `${relPath}:${entry.call.line}: reverseDeadmanWatchdog ${entry.call.kind} callback must fail-closed (reject/abort/throw/error-state sink) and never drive forward state or silently resolve`,
           );
         }
       }
@@ -2242,10 +3942,10 @@ function auditTsProductionTimerCalls(
       && uiCleanupBudget === 0
       && legacyDebtBudget === 0;
     if (isPureBoundedDisposalDrain) {
-      for (const call of setTimeoutCalls) {
-        if (!isBoundedDisposalDrainSite(call.callback, call.ancestors)) {
+      for (const entry of classified) {
+        if (!entry.isDrain) {
           errors.push(
-            `${relPath}:${call.line}: boundedDisposalDrain setTimeout callback must be a raced void drain resolve with clearTimeout inside a disposal/teardown function and never drive forward state`,
+            `${relPath}:${entry.call.line}: boundedDisposalDrain setTimeout callback must be a raced void drain resolve with bound Promise.race and clearTimeout inside a disposal/teardown function and never drive forward state`,
           );
         }
       }
@@ -2258,38 +3958,44 @@ function auditTsProductionTimerCalls(
       && uiCleanupBudget === 0
       && legacyDebtBudget === 0;
     if (isPureWatchdogOrDisposalDrain) {
-      let failClosedCount = 0;
-      for (const call of setTimeoutCalls) {
-        const isFailClosed = hasReverseWatchdogFailClosedSink(call.callback, localFns);
-        const isDrain = isBoundedDisposalDrainSite(call.callback, call.ancestors);
-        if (isFailClosed) failClosedCount += 1;
-        if (!isFailClosed && !isDrain) {
+      for (const entry of classified) {
+        if (!entry.isFailClosed && !entry.isDrain) {
           errors.push(
-            `${relPath}:${call.line}: watchdog/disposal-drain setTimeout callback must either fail-closed (reject/abort/throw/'timeout' sentinel) or be a bounded disposal drain resolve`,
+            `${relPath}:${entry.call.line}: watchdog/disposal-drain ${entry.call.kind} callback must either fail-closed (reject/abort/throw/error-state sink) or be a bounded disposal drain resolve`,
           );
         }
       }
-      if (failClosedCount < reverseWatchdogBudget) {
-        errors.push(
-          `${relPath}: reverseDeadmanWatchdog budget (${reverseWatchdogBudget}) requires at least ${reverseWatchdogBudget} fail-closed watchdog setTimeout site(s) (found ${failClosedCount})`,
-        );
+    }
+
+    if (
+      fileDuty !== undefined
+      && reverseWatchdogBudget > 0
+      && (uiCleanupBudget > 0 || legacyDebtBudget > 0)
+      && legacyDebtBudget === 0
+    ) {
+      for (const entry of classified) {
+        if (!entry.isFailClosed && !entry.isDrain && entry.silentlyResolves) {
+          errors.push(
+            `${relPath}:${entry.call.line}: mixed-duty reverseDeadmanWatchdog ${entry.call.kind} callback must fail-closed and never call resolve() to pass forward`,
+          );
+        }
       }
     }
 
     const allowed = allowedSetTimeoutCounts[relPath] ?? 0;
     if (allowed > 0 && isForbiddenLock11TsTimerZone(relPath)) {
       errors.push(
-        `${relPath}: sacred zero-timer zone forbids non-zero setTimeout allowlist budget (${allowed})`,
+        `${relPath}: sacred zero-timer zone forbids non-zero setTimeout/AbortSignal.timeout allowlist budget (${allowed})`,
       );
     }
-    if (setTimeoutCalls.length > allowed) {
-      const lineSummary = setTimeoutCalls.map((c) => c.line).join(',');
+    if (wallClockCalls.length > allowed) {
+      const lineSummary = wallClockCalls.map((c) => c.line).join(',');
       errors.push(
-        `${relPath}:${lineSummary}: found ${setTimeoutCalls.length} setTimeout(...) call(s) (budget ${allowed}); forbid un-allowlisted setTimeout workarounds — forward state/readiness/presentation transitions must never derive from wall-clock timers; use causal lifecycle receipts, waitForVisiblePaintCommit, createDelayedBusy, Solid reactive signals, onMount, ResizeObserver, or IPC callbacks instead`,
+        `${relPath}:${lineSummary}: found ${wallClockCalls.length} wall-clock timer (setTimeout/AbortSignal.timeout) call(s) (budget ${allowed}); forbid un-allowlisted setTimeout workarounds — forward state/readiness/presentation transitions must never derive from wall-clock timers; use causal lifecycle receipts, waitForVisiblePaintCommit, createDelayedBusy, Solid reactive signals, onMount, ResizeObserver, or IPC callbacks instead`,
       );
-    } else if (setTimeoutCalls.length < allowed) {
+    } else if (wallClockCalls.length < allowed) {
       errors.push(
-        `${relPath}: found ${setTimeoutCalls.length} setTimeout(...) call(s) below allowlist budget ${allowed}; tighten LOCK11_TS_SETTIMEOUT_POLICY / LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS to ${setTimeoutCalls.length} to lock in the reduction`,
+        `${relPath}: found ${wallClockCalls.length} wall-clock timer (setTimeout/AbortSignal.timeout) call(s) below allowlist budget ${allowed}; tighten LOCK11_TS_SETTIMEOUT_POLICY / LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS to ${wallClockCalls.length} to lock in the reduction`,
       );
     }
   }
@@ -2298,6 +4004,14 @@ function auditTsProductionTimerCalls(
     if (!filesByRelPath.has(allowPath)) {
       errors.push(
         `${allowPath}: stale LOCK11_ALLOWED_TS_SETTIMEOUT_COUNTS entry (budget ${allowedSetTimeoutCounts[allowPath]}) references a file not present in scanned TS/TSX sources; remove it to tighten the ratchet`,
+      );
+    }
+  }
+
+  for (const mcPath of Object.keys(mcPollCeilings).sort()) {
+    if (!filesByRelPath.has(mcPath)) {
+      errors.push(
+        `${mcPath}: stale LOCK11_QUARANTINED_MESSAGE_CHANNEL_POLL_CEILINGS entry (budget ${mcPollCeilings[mcPath]}) references a file not present in scanned TS/TSX sources; remove it to tighten the ratchet`,
       );
     }
   }
@@ -5702,7 +7416,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
     const forwardStateViaPaintHelper = new Map<string, string>([
       [
         virtualForwardPath,
-        `export function deferPaint(scheduleAfterNextPaint: (fn: () => void, ms: number) => void, deferAfterSpinnerPaintOrHidden: (fn: () => void) => void, framePresented: () => void, machine: { commitReceipt: (r: unknown) => void }): void {\n  scheduleAfterNextPaint(() => framePresented(), 20);\n  deferAfterSpinnerPaintOrHidden(() => machine.commitReceipt({}));\n}\n`,
+        `export function deferPaint(scheduleAfterNextPaint: (fn: () => void, ms: number) => void, deferAfterSpinnerPaintOrHidden: (fn: () => void) => void, markFirstFrameFenceReady: () => void, machine: { commitReceipt: (r: unknown) => void }): void {\n  scheduleAfterNextPaint(() => markFirstFrameFenceReady(), 20);\n  deferAfterSpinnerPaintOrHidden(() => machine.commitReceipt({}));\n}\n`,
       ],
     ]);
     const paintHelperErrors = auditTsProductionTimerCalls(forwardStateViaPaintHelper, {}, {}, {}, 0);
@@ -5711,7 +7425,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
         (msg) =>
           msg.includes(virtualForwardPath)
           && msg.includes('forbids driving forward readiness/presentation/milestone transitions')
-          && msg.includes('framePresented'),
+          && msg.includes('markFirstFrameFenceReady'),
       ),
     ).toBe(true);
     expect(
@@ -5720,6 +7434,47 @@ describe('Stage 3 permanent architecture regression locks', () => {
           msg.includes(virtualForwardPath)
           && msg.includes('forbids driving forward readiness/presentation/milestone transitions')
           && msg.includes('commitReceipt'),
+      ),
+    ).toBe(true);
+
+    for (const sym of LOCK11_FORBIDDEN_FORWARD_STATE_TIMER_SYMBOLS) {
+      const symRe = new RegExp(`\\b${sym}\\b`);
+      expect(
+        [...tsSources.values()].some((src) => symRe.test(src)),
+        `LOCK11_FORBIDDEN_FORWARD_STATE_TIMER_SYMBOLS contains ghost symbol "${sym}"`,
+      ).toBe(true);
+    }
+    for (const ghostSym of [
+      'commitPresentationReceipt',
+      'framePresented',
+      'markFramePresented',
+      'onFramePresented',
+      'transitionToPresenting',
+    ]) {
+      expect(LOCK11_FORBIDDEN_FORWARD_STATE_TIMER_SYMBOLS.has(ghostSym)).toBe(false);
+    }
+
+    const newlyAddedForwardSymbolsInTimer = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `export function boot(tracker: { markGpuContextReady: () => void; markFirstFrameFenceReady: () => void; markBootFailed: (m: string) => void }, machine: { retry: () => void; beginPreparing: (c: string) => void }): void {\n  setTimeout(() => { tracker.markGpuContextReady(); tracker.markFirstFrameFenceReady(); tracker.markBootFailed('x'); machine.retry(); machine.beginPreparing('boot'); }, 10);\n}\n`,
+      ],
+    ]);
+    const newForwardSymErrors = auditTsProductionTimerCalls(
+      newlyAddedForwardSymbolsInTimer,
+      virtualLegacyCounts,
+      virtualLegacyPolicy,
+      virtualLegacyCeilings,
+      1,
+    );
+    expect(
+      newForwardSymErrors.some(
+        (msg) =>
+          msg.includes('markGpuContextReady')
+          && msg.includes('markFirstFrameFenceReady')
+          && msg.includes('markBootFailed')
+          && msg.includes('retry')
+          && msg.includes('beginPreparing'),
       ),
     ).toBe(true);
 
@@ -5741,6 +7496,21 @@ describe('Stage 3 permanent architecture regression locks', () => {
     expect(misusedVisibleErrors.length).toBe(3);
     expect(misusedVisibleErrors.some((msg) => msg.includes('commitReceipt'))).toBe(true);
     expect(misusedVisibleErrors.some((msg) => msg.includes('setAppReady'))).toBe(true);
+
+    const noopBeforePaintCommit = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `export function noopBeforePaint(waitForVisiblePaintCommit: (hooks: unknown) => void, machine: { commitReceipt: (r: unknown) => void; beginUnveil: (r: unknown) => void }): void {\n  waitForVisiblePaintCommit({ onBeforePaintInRaf: () => true, onPaintCommitted: () => { machine.commitReceipt({}); } });\n  waitForVisiblePaintCommit({ onBeforePaintInRaf: () => { void machine.beginUnveil; return true; }, onPaintCommitted: () => { machine.commitReceipt({}); } });\n}\n`,
+      ],
+    ]);
+    const noopBeforePaintErrors = auditTsProductionTimerCalls(noopBeforePaintCommit, {}, {}, {}, 0);
+    expect(noopBeforePaintErrors.length).toBe(2);
+    expect(
+      noopBeforePaintErrors.every(
+        (msg) =>
+          msg.includes('onBeforePaintInRaf(missing beginUnveil)') && msg.includes('commitReceipt'),
+      ),
+    ).toBe(true);
 
     const virtualWatchdogPath = 'apps/web/src/platform/desktop/__lock11_virtual_watchdog__.ts';
     const virtualWatchdogPolicy: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
@@ -5767,6 +7537,294 @@ describe('Stage 3 permanent architecture regression locks', () => {
           msg.includes(virtualWatchdogPath)
           && msg.includes('reverseDeadmanWatchdog setTimeout callback must fail-closed'),
       ),
+    ).toBe(true);
+
+    const watchdogUnusedErrorHeuristicBypass = new Map<string, string>([
+      [
+        virtualWatchdogPath,
+        `export function bypassError(timeoutMs: number): Promise<void> {\n  return new Promise<void>((resolve) => {\n    setTimeout(() => { const ignored = new Error('fake'); void ignored; resolve(); }, timeoutMs);\n  });\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        watchdogUnusedErrorHeuristicBypass,
+        virtualWatchdogCounts,
+        virtualWatchdogPolicy,
+        {},
+        0,
+      ).some(
+        (msg) =>
+          msg.includes(virtualWatchdogPath)
+          && msg.includes('reverseDeadmanWatchdog setTimeout callback must fail-closed'),
+      ),
+    ).toBe(true);
+
+    const watchdogTimeoutLiteralBypass = new Map<string, string>([
+      [
+        virtualWatchdogPath,
+        `export async function bypassSentinel(pending: Promise<string>, timeoutMs: number): Promise<string> {\n  const outcome = await Promise.race([pending, new Promise<'timeout'>((resolve) => { setTimeout(() => resolve('timeout'), timeoutMs); })]);\n  return outcome;\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        watchdogTimeoutLiteralBypass,
+        virtualWatchdogCounts,
+        virtualWatchdogPolicy,
+        {},
+        0,
+      ).some(
+        (msg) =>
+          msg.includes(virtualWatchdogPath)
+          && msg.includes('reverseDeadmanWatchdog setTimeout callback must fail-closed'),
+      ),
+    ).toBe(true);
+
+    const mixedDutyWatchdogPath = 'apps/web/src/app/composition/__lock11_mixed_duty__.ts';
+    const mixedDutyPolicy: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
+      [mixedDutyPathKey(mixedDutyWatchdogPath)]: {
+        reverseDeadmanWatchdog: 1,
+        uiCosmeticAndResourceCleanup: 1,
+      },
+    };
+    function mixedDutyPathKey(p: string): string {
+      return p;
+    }
+    const mixedDutyCounts = deriveLock11AllowedTsCounts(mixedDutyPolicy);
+    const mixedDutyResolveWatchdog = new Map<string, string>([
+      [
+        mixedDutyWatchdogPath,
+        `export function toast(clear: () => void): void {\n  setTimeout(() => clear(), 2000);\n}\nexport function waitSolving(timeoutMs: number): Promise<void> {\n  return new Promise<void>((resolve) => {\n    const sig = AbortSignal.timeout(timeoutMs);\n    sig.addEventListener('abort', () => resolve(), { once: true });\n  });\n}\n`,
+      ],
+    ]);
+    const mixedDutyErrors = auditTsProductionTimerCalls(
+      mixedDutyResolveWatchdog,
+      mixedDutyCounts,
+      mixedDutyPolicy,
+      {},
+      0,
+    );
+    expect(
+      mixedDutyErrors.some(
+        (msg) =>
+          msg.includes(mixedDutyWatchdogPath)
+          && msg.includes('AbortSignal.timeout callback must fail-closed'),
+      ),
+    ).toBe(true);
+    expect(
+      mixedDutyErrors.some(
+        (msg) =>
+          msg.includes(mixedDutyWatchdogPath)
+          && msg.includes('requires at least 1 fail-closed watchdog site(s) (found 0)'),
+      ),
+    ).toBe(true);
+
+    const mixedDutySetTimeoutResolve = new Map<string, string>([
+      [
+        mixedDutyWatchdogPath,
+        `export function toast(clear: () => void): void {\n  setTimeout(() => clear(), 2000);\n}\nexport function waitSolving(timeoutMs: number): Promise<void> {\n  return new Promise<void>((resolve) => {\n    setTimeout(() => resolve(), timeoutMs);\n  });\n}\n`,
+      ],
+    ]);
+    const mixedDutySetTimeoutErrors = auditTsProductionTimerCalls(
+      mixedDutySetTimeoutResolve,
+      mixedDutyCounts,
+      mixedDutyPolicy,
+      {},
+      0,
+    );
+    expect(
+      mixedDutySetTimeoutErrors.some(
+        (msg) =>
+          msg.includes(mixedDutyWatchdogPath)
+          && msg.includes('mixed-duty reverseDeadmanWatchdog setTimeout callback must fail-closed'),
+      ),
+    ).toBe(true);
+
+    const abortSignalUnbudgeted = new Map(tsSources);
+    abortSignalUnbudgeted.set(
+      cameraMachinePath,
+      `${tsSources.get(cameraMachinePath) ?? ''}\nexport function __lock11_abort_timeout__() { const s = AbortSignal.timeout(500); s.addEventListener('abort', () => { throw new Error('t'); }); }\n`,
+    );
+    expect(
+      auditTsProductionTimerCalls(abortSignalUnbudgeted).some(
+        (msg) => msg.includes(cameraMachinePath) && msg.includes('AbortSignal.timeout'),
+      ),
+    ).toBe(true);
+
+    const abortSignalAliasRegressed = new Map<string, string>([
+      [
+        virtualWatchdogPath,
+        `export function aliasTimeout(): unknown {\n  const { timeout } = AbortSignal;\n  const fn = AbortSignal.timeout;\n  return [timeout, fn];\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(abortSignalAliasRegressed, {}, {}, {}, 0).filter(
+        (msg) => msg.includes('forbids aliasing') && msg.includes('AbortSignal.timeout'),
+      ).length,
+    ).toBe(2);
+
+    const abortSignalForwardState = new Map<string, string>([
+      [
+        virtualWatchdogPath,
+        `export function forwardOnAbort(markFirstFrameFenceReady: () => void, timeoutMs: number): Promise<void> {\n  return new Promise<void>((_resolve, reject) => {\n    const sig = AbortSignal.timeout(timeoutMs);\n    sig.addEventListener('abort', () => { markFirstFrameFenceReady(); reject(new Error('timeout')); }, { once: true });\n  });\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        abortSignalForwardState,
+        virtualWatchdogCounts,
+        virtualWatchdogPolicy,
+        {},
+        0,
+      ).some(
+        (msg) =>
+          msg.includes(virtualWatchdogPath) && msg.includes('markFirstFrameFenceReady'),
+      ),
+    ).toBe(true);
+
+    const forbiddenApisMap = new Map<string, string>([
+      [
+        virtualForwardPath,
+        `export function disguises(arr: Int32Array, fn: () => void): void {\n  (globalThis as unknown as { scheduler: { postTask: (cb: () => void) => void } }).scheduler.postTask(fn);\n  Atomics.wait(arr, 0, 0, 50);\n  Atomics.waitAsync(arr, 0, 0, 50);\n}\n`,
+      ],
+    ]);
+    const forbiddenApiErrors = auditTsProductionTimerCalls(forbiddenApisMap, {}, {}, {}, 0);
+    expect(forbiddenApiErrors.some((msg) => msg.includes('scheduler.postTask'))).toBe(true);
+    expect(forbiddenApiErrors.some((msg) => msg.includes('Atomics.wait('))).toBe(true);
+    expect(forbiddenApiErrors.some((msg) => msg.includes('Atomics.waitAsync('))).toBe(true);
+
+    const mcLoopPollPath = 'packages/renderer/src/__lock11_mc_poll__.ts';
+    const mcWhileTruePoll = new Map<string, string>([
+      [
+        mcLoopPollPath,
+        `export async function spinWait(check: () => boolean): Promise<void> {\n  const yieldMc = (): Promise<void> => new Promise((resolve) => {\n    const ch = new MessageChannel();\n    ch.port1.onmessage = () => resolve();\n    ch.port2.postMessage(null);\n  });\n  while (true) {\n    if (check()) return;\n    await yieldMc();\n  }\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(mcWhileTruePoll, {}, {}, {}, 0).some(
+        (msg) =>
+          msg.includes(mcLoopPollPath)
+          && msg.includes('unbounded MessageChannel polling loop'),
+      ),
+    ).toBe(true);
+
+    const mcRecursivePoll = new Map<string, string>([
+      [
+        mcLoopPollPath,
+        `export function spinRecursive(check: () => boolean, done: () => void): void {\n  const ch = new MessageChannel();\n  const poll = (): void => {\n    if (check()) { done(); return; }\n    ch.port1.onmessage = poll;\n    ch.port2.postMessage(null);\n  };\n  poll();\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(mcRecursivePoll, {}, {}, {}, 0).some(
+        (msg) =>
+          msg.includes(mcLoopPollPath)
+          && msg.includes('unbounded MessageChannel polling loop'),
+      ),
+    ).toBe(true);
+
+    const mcOneShotAllowed = new Map<string, string>([
+      [
+        mcLoopPollPath,
+        `export function scheduleOnce(fn: () => void): void {\n  const ch = new MessageChannel();\n  ch.port1.onmessage = () => { ch.port1.close(); ch.port2.close(); fn(); };\n  ch.port2.postMessage(null);\n}\n`,
+      ],
+    ]);
+    expect(auditTsProductionTimerCalls(mcOneShotAllowed, {}, {}, {}, 0)).toEqual([]);
+
+    const rustAliasedSleep = new Map(rustSources);
+    rustAliasedSleep.set(
+      physicsPath,
+      `use std::thread::sleep as nap;\nfn __lock11_nap__() { nap(std::time::Duration::from_millis(50)); }\n${physicsOriginal}`,
+    );
+    const rustAliasedErrors = auditRustProductionSleepCalls(rustAliasedSleep);
+    expect(
+      rustAliasedErrors.some(
+        (msg) => msg.includes(physicsPath) && msg.includes('aliased Rust sleep import'),
+      ),
+    ).toBe(true);
+    expect(
+      rustAliasedErrors.some(
+        (msg) => msg.includes(physicsPath) && msg.includes('production Rust sleep/park_timeout'),
+      ),
+    ).toBe(true);
+
+    const rustBracedAliasSleep = new Map(rustSources);
+    rustBracedAliasSleep.set(
+      physicsPath,
+      `use std::thread::{self as th, park_timeout as snooze};\nfn __lock11_braced__() { snooze(std::time::Duration::from_millis(25)); th::sleep(std::time::Duration::from_millis(25)); }\n${physicsOriginal}`,
+    );
+    expect(
+      auditRustProductionSleepCalls(rustBracedAliasSleep).some(
+        (msg) => msg.includes(physicsPath) && msg.includes('aliased Rust sleep import'),
+      ),
+    ).toBe(true);
+
+    const rustTokioAliasSleep = new Map(rustSources);
+    rustTokioAliasSleep.set(
+      physicsPath,
+      `use tokio::time::{sleep as async_nap};\nasync fn __lock11_tokio__() { async_nap(std::time::Duration::from_millis(10)).await; }\n${physicsOriginal}`,
+    );
+    expect(
+      auditRustProductionSleepCalls(rustTokioAliasSleep).some(
+        (msg) => msg.includes(physicsPath) && msg.includes('aliased Rust sleep import'),
+      ),
+    ).toBe(true);
+
+    const libValidDecision1Watchdog = new Map(rustSources);
+    libValidDecision1Watchdog.set(
+      libPath,
+      libOriginal.replace(
+        '#[cfg(test)]',
+        `fn spawn_startup_reveal_watchdog(app_handle: AppHandle) {\n    std::thread::spawn(move || {\n        std::thread::sleep(std::time::Duration::from_secs(12));\n        let recovery = app_handle.try_state::<Arc<WebviewRecoveryState>>();\n        if recovery.as_deref().is_some_and(WebviewRecoveryState::is_shutting_down) {\n            return;\n        }\n        if let Some(reveal) = app_handle.try_state::<Arc<StartupWindowReveal>>() {\n            if reveal.try_claim(false) {\n                eprintln!("[FS-01] startup reveal watchdog triggered after 12s");\n                reveal_main_window_once(&app_handle);\n            }\n        }\n    });\n}\n\n#[cfg(test)]`,
+      ),
+    );
+    expect(auditRustProductionSleepCalls(libValidDecision1Watchdog)).toEqual([]);
+
+    const libBadWatchdogShortTimeout = new Map(rustSources);
+    libBadWatchdogShortTimeout.set(
+      libPath,
+      libOriginal.replace(
+        '#[cfg(test)]',
+        `fn spawn_startup_reveal_watchdog(app_handle: AppHandle) {\n    std::thread::spawn(move || {\n        std::thread::sleep(std::time::Duration::from_secs(2));\n        let recovery = app_handle.try_state::<Arc<WebviewRecoveryState>>();\n        if recovery.as_deref().is_some_and(WebviewRecoveryState::is_shutting_down) {\n            return;\n        }\n        if let Some(reveal) = app_handle.try_state::<Arc<StartupWindowReveal>>() {\n            eprintln!("[FS-01] short watchdog");\n            let _ = reveal;\n            reveal_main_window_once(&app_handle);\n        }\n    });\n}\n\n#[cfg(test)]`,
+      ),
+    );
+    expect(
+      auditRustProductionSleepCalls(libBadWatchdogShortTimeout).some(
+        (msg) => msg.includes(libPath) && msg.includes('Decision 1 reverseDeadmanWatchdog'),
+      ),
+    ).toBe(true);
+
+    const libBadWatchdogMissingDisarm = new Map(rustSources);
+    libBadWatchdogMissingDisarm.set(
+      libPath,
+      libOriginal.replace(
+        '#[cfg(test)]',
+        `fn spawn_startup_reveal_watchdog(app_handle: AppHandle) {\n    std::thread::spawn(move || {\n        std::thread::sleep(std::time::Duration::from_secs(12));\n        eprintln!("[FS-01] undisarmed watchdog");\n        reveal_main_window_once(&app_handle);\n    });\n}\n\n#[cfg(test)]`,
+      ),
+    );
+    expect(
+      auditRustProductionSleepCalls(libBadWatchdogMissingDisarm).some(
+        (msg) => msg.includes(libPath) && msg.includes('Decision 1 reverseDeadmanWatchdog'),
+      ),
+    ).toBe(true);
+
+    const libTwoWatchdogsOverflow = new Map(rustSources);
+    libTwoWatchdogsOverflow.set(
+      libPath,
+      libOriginal.replace(
+        '#[cfg(test)]',
+        `fn spawn_startup_reveal_watchdog(app_handle: AppHandle) {\n    std::thread::spawn(move || {\n        std::thread::sleep(std::time::Duration::from_secs(12));\n        std::thread::sleep(std::time::Duration::from_secs(12));\n        let recovery = app_handle.try_state::<Arc<WebviewRecoveryState>>();\n        if recovery.as_deref().is_some_and(WebviewRecoveryState::is_shutting_down) {\n            return;\n        }\n        if let Some(reveal) = app_handle.try_state::<Arc<StartupWindowReveal>>() {\n            if reveal.try_claim(false) {\n                eprintln!("[FS-01] dual watchdog");\n                reveal_main_window_once(&app_handle);\n            }\n        }\n    });\n}\n\n#[cfg(test)]`,
+      ),
+    );
+    expect(
+      auditRustProductionSleepCalls(libTwoWatchdogsOverflow).some(
+        (msg) => msg.includes(libPath) && msg.includes('exceeding reserved max budget 1'),
+      ),
+    ).toBe(true);
+
+    expect(
+      auditLock11RustPolicyInvariants(LOCK11_ALLOWED_RUST_SLEEP_COUNTS, {
+        ...LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_SLOTS,
+        [physicsPath]: LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_SLOTS[libPath]!,
+      }).some((msg) => msg.includes(physicsPath) && msg.includes('approved desktop host boundary')),
     ).toBe(true);
 
     const virtualDrainPath = 'packages/renderer/src/__lock11_virtual_drain__.ts';
@@ -5811,6 +7869,26 @@ describe('Stage 3 permanent architecture regression locks', () => {
           && msg.includes('boundedDisposalDrain setTimeout callback must be a raced void drain resolve'),
       ),
     ).toBe(true);
+
+    const invalidDisposalDrainUnboundRace = new Map<string, string>([
+      [
+        virtualDrainPath,
+        `export class VirtualEngine {\n  dispose(a: Promise<void>, b: Promise<void>): Promise<void> {\n    let timerId: ReturnType<typeof setTimeout> | null = null;\n    void Promise.race([a, b]);\n    const timeoutDrain = new Promise<void>((resolve) => {\n      timerId = setTimeout(resolve, 500);\n    });\n    return timeoutDrain.finally(() => { if (timerId !== null) clearTimeout(timerId); });\n  }\n  teardown(a: Promise<void>): Promise<void> {\n    let timerId: ReturnType<typeof setTimeout> | null = null;\n    const timeoutDrain = new Promise<void>((resolve) => {\n      timerId = setTimeout(resolve, 500);\n    });\n    return Promise.race([timeoutDrain]).finally(() => { if (timerId !== null) clearTimeout(timerId); void a; });\n  }\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        invalidDisposalDrainUnboundRace,
+        virtualDrainCounts,
+        virtualDrainPolicy,
+        {},
+        0,
+      ).filter(
+        (msg) =>
+          msg.includes(virtualDrainPath)
+          && msg.includes('boundedDisposalDrain setTimeout callback must be a raced void drain resolve'),
+      ).length,
+    ).toBe(2);
   });
 
   it('Lock 12: enforces PR-3 CI DAG acyclicity, wave isolation, desktop-smoke ordering, serial coverage, and fresh release binary guard', async () => {

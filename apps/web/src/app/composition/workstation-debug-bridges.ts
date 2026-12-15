@@ -862,39 +862,50 @@ export interface WorkstationDesktopSmokeDriverDeps {
   >;
 }
 
-function waitForPhysicsNotSolving(
-  physicsMachine: PhysicsMachine,
+export function waitForPhysicsNotSolving(
+  physicsMachine: Pick<PhysicsMachine, 'status' | 'subscribe'>,
   timeoutMs: number,
 ): Promise<void> {
   if (physicsMachine.status() !== 'solving') {
     return Promise.resolve();
   }
-  return new Promise<void>((resolve) => {
+  return new Promise<void>((resolve, reject) => {
     let settled = false;
     let unsubscribe: (() => void) | null = null;
     let abortSignal: AbortSignal | null = null;
 
-    const finish = (): void => {
-      if (settled) return;
-      settled = true;
+    const cleanup = (): void => {
       const unsub = unsubscribe;
       unsubscribe = null;
       unsub?.();
       if (abortSignal) {
-        abortSignal.removeEventListener('abort', finish);
+        abortSignal.removeEventListener('abort', onTimeout);
         abortSignal = null;
       }
+    };
+
+    const finishResolve = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
       resolve();
+    };
+
+    const onTimeout = (): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(new Error(`Physics solver remained in solving state past ${timeoutMs} ms`));
     };
 
     unsubscribe = physicsMachine.subscribe(() => {
       if (physicsMachine.status() !== 'solving') {
-        finish();
+        finishResolve();
       }
     });
 
     if (physicsMachine.status() !== 'solving') {
-      finish();
+      finishResolve();
       return;
     }
 
@@ -904,7 +915,11 @@ function waitForPhysicsNotSolving(
       && timeoutMs > 0
     ) {
       abortSignal = AbortSignal.timeout(timeoutMs);
-      abortSignal.addEventListener('abort', finish, { once: true });
+      if (abortSignal.aborted) {
+        onTimeout();
+        return;
+      }
+      abortSignal.addEventListener('abort', onTimeout, { once: true });
     }
   });
 }

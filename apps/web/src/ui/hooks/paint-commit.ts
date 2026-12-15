@@ -1,7 +1,14 @@
+export type BeforePaintInRafOutcome = boolean | 'unveil' | 'retry' | 'abort';
+
+export const DEFAULT_MAX_BEFORE_PAINT_RETRIES = 120;
+
 export interface VisiblePaintCommitHooks {
-  readonly onBeforePaintInRaf: () => boolean;
+  readonly onBeforePaintInRaf: () => BeforePaintInRafOutcome;
   readonly onPaintCommitted: () => void;
   readonly onAbortedBeforeCommit?: () => void;
+  readonly onRetryLimitExceeded?: (attempts: number) => void;
+  readonly onError?: (error: unknown) => void;
+  readonly maxBeforePaintRetries?: number;
 }
 
 function getDocument(): Document | null {
@@ -17,7 +24,24 @@ function isDocumentVisible(doc: Document | null): boolean {
   return state === 'visible';
 }
 
-function scheduleMacrotask(fn: () => void): () => void {
+function normalizeBeforePaintOutcome(outcome: BeforePaintInRafOutcome): 'unveil' | 'retry' | 'abort' {
+  if (outcome === true || outcome === 'unveil') return 'unveil';
+  if (outcome === 'abort') return 'abort';
+  return 'retry';
+}
+
+function resolveMaxBeforePaintRetries(value: number | undefined): number {
+  if (typeof value === 'number' && Number.isFinite(value) && value >= 1) {
+    return Math.floor(value);
+  }
+  return DEFAULT_MAX_BEFORE_PAINT_RETRIES;
+}
+
+function schedulePostPaintTask(
+  fn: () => void,
+  doc: Document | null,
+  preferSecondFrameRaf: boolean,
+): () => void {
   let active = true;
   if (typeof globalThis.MessageChannel === 'function') {
     const channel = new globalThis.MessageChannel();
@@ -43,6 +67,35 @@ function scheduleMacrotask(fn: () => void): () => void {
       closePorts();
     };
   }
+  if (
+    preferSecondFrameRaf
+    && isDocumentVisible(doc)
+    && typeof globalThis.requestAnimationFrame === 'function'
+  ) {
+    let secondRafId: number | null = null;
+    let invokedSync = false;
+    const id = globalThis.requestAnimationFrame(() => {
+      invokedSync = true;
+      secondRafId = null;
+      if (!active) return;
+      active = false;
+      fn();
+    });
+    if (!invokedSync && active) {
+      secondRafId = id;
+    }
+    return () => {
+      if (!active) return;
+      active = false;
+      if (secondRafId !== null) {
+        const pendingId = secondRafId;
+        secondRafId = null;
+        if (typeof globalThis.cancelAnimationFrame === 'function') {
+          globalThis.cancelAnimationFrame(pendingId);
+        }
+      }
+    };
+  }
   queueMicrotask(() => {
     if (!active) return;
     active = false;
@@ -55,8 +108,10 @@ function scheduleMacrotask(fn: () => void): () => void {
 
 export function waitForVisiblePaintCommit(hooks: VisiblePaintCommitHooks): () => void {
   const doc = getDocument();
+  const maxRetries = resolveMaxBeforePaintRetries(hooks.maxBeforePaintRetries);
   let settled = false;
   let unveiled = false;
+  let consecutiveRetries = 0;
   let rafId: number | null = null;
   let cancelFallbackFrame: (() => void) | null = null;
   let cancelCommitTask: (() => void) | null = null;
@@ -105,12 +160,27 @@ export function waitForVisiblePaintCommit(hooks: VisiblePaintCommitHooks): () =>
     removeVisibilityListener();
   };
 
+  const failAndCleanup = (error: unknown): void => {
+    settled = true;
+    unveiled = false;
+    cleanupAll();
+    if (hooks.onError) {
+      hooks.onError(error);
+      return;
+    }
+    throw error;
+  };
+
   const abortBeforeCommit = (): void => {
     clearPendingFrame();
     clearPendingCommit();
     if (unveiled) {
       unveiled = false;
-      hooks.onAbortedBeforeCommit?.();
+      try {
+        hooks.onAbortedBeforeCommit?.();
+      } catch (error) {
+        failAndCleanup(error);
+      }
     }
   };
 
@@ -120,9 +190,47 @@ export function waitForVisiblePaintCommit(hooks: VisiblePaintCommitHooks): () =>
       ensureVisibilityListener();
       return;
     }
-    const ready = hooks.onBeforePaintInRaf();
+    let rawOutcome: BeforePaintInRafOutcome;
+    try {
+      rawOutcome = hooks.onBeforePaintInRaf();
+    } catch (error) {
+      failAndCleanup(error);
+      return;
+    }
     if (settled) return;
-    if (!ready) {
+    const outcome = normalizeBeforePaintOutcome(rawOutcome);
+    if (outcome === 'abort') {
+      settled = true;
+      unveiled = false;
+      cleanupAll();
+      try {
+        hooks.onAbortedBeforeCommit?.();
+      } catch (error) {
+        if (hooks.onError) {
+          hooks.onError(error);
+          return;
+        }
+        throw error;
+      }
+      return;
+    }
+    if (outcome === 'retry') {
+      consecutiveRetries += 1;
+      if (consecutiveRetries >= maxRetries) {
+        settled = true;
+        unveiled = false;
+        cleanupAll();
+        try {
+          hooks.onRetryLimitExceeded?.(consecutiveRetries);
+        } catch (error) {
+          if (hooks.onError) {
+            hooks.onError(error);
+            return;
+          }
+          throw error;
+        }
+        return;
+      }
       if (isDocumentVisible(doc)) {
         armFrame();
       } else {
@@ -130,6 +238,7 @@ export function waitForVisiblePaintCommit(hooks: VisiblePaintCommitHooks): () =>
       }
       return;
     }
+    consecutiveRetries = 0;
     unveiled = true;
     if (!isDocumentVisible(doc)) {
       abortBeforeCommit();
@@ -140,22 +249,34 @@ export function waitForVisiblePaintCommit(hooks: VisiblePaintCommitHooks): () =>
     }
     ensureVisibilityListener();
     let commitInvokedSync = false;
-    const stopCommit = scheduleMacrotask(() => {
-      commitInvokedSync = true;
-      cancelCommitTask = null;
-      if (settled) return;
-      if (!isDocumentVisible(doc)) {
-        abortBeforeCommit();
-        if (!settled) {
-          ensureVisibilityListener();
+    const stopCommit = schedulePostPaintTask(
+      () => {
+        commitInvokedSync = true;
+        cancelCommitTask = null;
+        if (settled) return;
+        if (!isDocumentVisible(doc)) {
+          abortBeforeCommit();
+          if (!settled) {
+            ensureVisibilityListener();
+          }
+          return;
         }
-        return;
-      }
-      unveiled = false;
-      settled = true;
-      cleanupAll();
-      hooks.onPaintCommitted();
-    });
+        unveiled = false;
+        settled = true;
+        cleanupAll();
+        try {
+          hooks.onPaintCommitted();
+        } catch (error) {
+          if (hooks.onError) {
+            hooks.onError(error);
+            return;
+          }
+          throw error;
+        }
+      },
+      doc,
+      true,
+    );
     if (!commitInvokedSync && !settled) {
       cancelCommitTask = stopCommit;
     }
@@ -177,11 +298,15 @@ export function waitForVisiblePaintCommit(hooks: VisiblePaintCommitHooks): () =>
       return;
     }
     let fallbackInvokedSync = false;
-    const stopFallback = scheduleMacrotask(() => {
-      fallbackInvokedSync = true;
-      cancelFallbackFrame = null;
-      runBeforePaint();
-    });
+    const stopFallback = schedulePostPaintTask(
+      () => {
+        fallbackInvokedSync = true;
+        cancelFallbackFrame = null;
+        runBeforePaint();
+      },
+      doc,
+      false,
+    );
     if (!fallbackInvokedSync && !settled && cancelCommitTask === null) {
       cancelFallbackFrame = stopFallback;
     }
@@ -216,6 +341,7 @@ export function deferAfterSpinnerPaintOrHidden(runWork: () => void): () => void 
   let settled = false;
   let rafId: number | null = null;
   let cancelFlushTask: (() => void) | null = null;
+  let waitingSecondFrameRaf = false;
   let listeningVisibility = false;
 
   const clearPendingRaf = (): void => {
@@ -229,6 +355,7 @@ export function deferAfterSpinnerPaintOrHidden(runWork: () => void): () => void 
   };
 
   const clearPendingFlush = (): void => {
+    waitingSecondFrameRaf = false;
     if (cancelFlushTask !== null) {
       const stop = cancelFlushTask;
       cancelFlushTask = null;
@@ -249,19 +376,33 @@ export function deferAfterSpinnerPaintOrHidden(runWork: () => void): () => void 
     removeVisibilityListener();
   };
 
-  const scheduleFlush = (): void => {
+  const scheduleFlush = (preferSecondFrameRaf: boolean): void => {
     if (settled || cancelFlushTask !== null) return;
     clearPendingRaf();
-    removeVisibilityListener();
+    const willUseSecondFrameRaf =
+      preferSecondFrameRaf
+      && typeof globalThis.MessageChannel !== 'function'
+      && isDocumentVisible(doc)
+      && typeof globalThis.requestAnimationFrame === 'function';
+    if (!willUseSecondFrameRaf) {
+      removeVisibilityListener();
+    } else {
+      waitingSecondFrameRaf = true;
+    }
     let flushInvokedSync = false;
-    const stopFlush = scheduleMacrotask(() => {
-      flushInvokedSync = true;
-      cancelFlushTask = null;
-      if (settled) return;
-      settled = true;
-      cleanupAll();
-      runWork();
-    });
+    const stopFlush = schedulePostPaintTask(
+      () => {
+        flushInvokedSync = true;
+        waitingSecondFrameRaf = false;
+        cancelFlushTask = null;
+        if (settled) return;
+        settled = true;
+        cleanupAll();
+        runWork();
+      },
+      doc,
+      willUseSecondFrameRaf,
+    );
     if (!flushInvokedSync && !settled) {
       cancelFlushTask = stopFlush;
     }
@@ -270,7 +411,10 @@ export function deferAfterSpinnerPaintOrHidden(runWork: () => void): () => void 
   const handleVisibilityChange = (): void => {
     if (settled) return;
     if (!isDocumentVisible(doc)) {
-      scheduleFlush();
+      if (waitingSecondFrameRaf) {
+        clearPendingFlush();
+      }
+      scheduleFlush(false);
     }
   };
 
@@ -284,13 +428,13 @@ export function deferAfterSpinnerPaintOrHidden(runWork: () => void): () => void 
       invokedSync = true;
       rafId = null;
       if (settled) return;
-      scheduleFlush();
+      scheduleFlush(true);
     });
     if (!invokedSync && !settled && cancelFlushTask === null) {
       rafId = id;
     }
   } else {
-    scheduleFlush();
+    scheduleFlush(false);
   }
 
   return () => {

@@ -1213,19 +1213,23 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       await realCommitDone;
 
       vi.stubGlobal('MessageChannel', undefined);
-      let fallbackRafCb: FrameRequestCallback | null = null;
+      const fallbackRafQueue: FrameRequestCallback[] = [];
       vi.stubGlobal('requestAnimationFrame', (cb: FrameRequestCallback) => {
-        fallbackRafCb = cb;
-        return 2;
+        fallbackRafQueue.push(cb);
+        return fallbackRafQueue.length + 1;
       });
       const fallbackCommit = vi.fn();
       waitForVisiblePaintCommit({
         onBeforePaintInRaf: () => true,
         onPaintCommitted: fallbackCommit,
       });
-      fallbackRafCb!(33.3);
+      expect(fallbackRafQueue).toHaveLength(1);
+      fallbackRafQueue.shift()!(33.3);
       expect(fallbackCommit).not.toHaveBeenCalled();
       await Promise.resolve();
+      expect(fallbackCommit).not.toHaveBeenCalled();
+      expect(fallbackRafQueue).toHaveLength(1);
+      fallbackRafQueue.shift()!(50.0);
       expect(fallbackCommit).toHaveBeenCalledTimes(1);
 
       vi.unstubAllGlobals();

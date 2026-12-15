@@ -103,19 +103,22 @@ function waitUntil(
       }
     };
 
-    const finish = (err: Error | null): void => {
+    const finishResolve = (): void => {
       if (settled) return;
       settled = true;
       cleanup();
-      if (err) {
-        reject(err);
-      } else {
-        resolve();
-      }
+      resolve();
+    };
+
+    const finishReject = (err: Error): void => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      reject(err);
     };
 
     const onAbort = (): void => {
-      finish(new Error(`Timeout waiting for ${label} (${timeoutMs} ms)`));
+      finishReject(new Error(`Timeout waiting for ${label} (${timeoutMs} ms)`));
     };
 
     if (typeof AbortSignal !== 'undefined' && typeof AbortSignal.timeout === 'function') {
@@ -135,14 +138,14 @@ function waitUntil(
           const ready = predicate();
           const bootErr = getBootError ? getBootError() : null;
           if (ready) {
-            finish(null);
+            finishResolve();
             return;
           }
           if (bootErr !== null) {
-            finish(new Error(`Boot failed while waiting for ${label}: ${bootErr}`));
+            finishReject(new Error(`Boot failed while waiting for ${label}: ${bootErr}`));
           }
         } catch (err) {
-          finish(err instanceof Error ? err : new Error(String(err)));
+          finishReject(err instanceof Error ? err : new Error(String(err)));
         }
       });
     });
