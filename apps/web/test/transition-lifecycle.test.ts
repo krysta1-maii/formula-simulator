@@ -1149,12 +1149,12 @@ describe('PR-2 presentation receipt, deferred graphics fence, 3D gating, and zer
     expect(store.workspaceMode()).toBe('rig');
     expect(store.viewport.presenting?.()).toBe(true);
 
-    store.transitionWorkspaceMode!('sweep');
+    store.setWorkspaceMode('sweep');
     expect(store.workspaceMode()).toBe('sweep');
     expect(store.viewport.presentationState?.()).toBe('dormant');
     expect(harness.rafQueue.size).toBe(0);
 
-    store.transitionWorkspaceMode!('rig');
+    store.setWorkspaceMode('rig');
     expect(store.workspaceMode()).toBe('rig');
     expect(store.viewport.presentationState?.()).toBe('preparing');
     expect(store.viewport.presentationCause?.()).toBe('activate');

@@ -329,7 +329,6 @@ function createMockBootStore(opts: MockBootStoreOptions = {}) {
     opts.presenting ?? (opts.presentationState === 'presenting'),
   );
 
-  const hasPresentationLifecycle = opts.presentationState !== undefined;
   const retryPresentation = vi.fn();
 
   const feasibilityReport: FeasibilityReportV1 = opts.violations
@@ -348,6 +347,7 @@ function createMockBootStore(opts: MockBootStoreOptions = {}) {
       sourceKind,
       suspended,
       compareTrackCount: () => 1,
+      rigPresenting: presenting,
     });
   });
 
@@ -436,15 +436,11 @@ function createMockBootStore(opts: MockBootStoreOptions = {}) {
     },
     viewport: {
       mounted,
-      ...(hasPresentationLifecycle
-        ? {
-            presentationState,
-            presentationCause,
-            presentationUnveiling,
-            presenting,
-            retryPresentation,
-          }
-        : {}),
+      presentationState,
+      presentationCause,
+      presentationUnveiling,
+      presenting,
+      retryPresentation,
       activeBackend: () => 'initializing',
       graphicsPanelOpen,
       vehicleSummaryOpen,
@@ -1445,14 +1441,24 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       expect(transitionsCss).not.toMatch(/backdrop-filter\s*:\s*blur/i);
     });
 
-    it('RigStagePane shows spinner before viewport mounts, hides spinner on bootError, and unmounts fallback on mount before appReady', () => {
+    it('RigStagePane keeps .rig-stage-fallback mounted on setMounted(true) without presentation unveil, hides spinner on bootError, and unmounts only on presenting', () => {
       const dom = createDomRuntime();
       dom.install();
 
-      const { store, setMounted, setBootError } = createMockBootStore({
+      const {
+        store,
+        setMounted,
+        setBootError,
+        setPresentationState,
+        setPresenting,
+      } = createMockBootStore({
         mounted: false,
         appReady: false,
         bootError: null,
+        presentationState: 'booting',
+        presentationCause: null,
+        presentationUnveiling: false,
+        presenting: false,
       });
 
       const bootTree = dom.renderWithStore(store, () => RigStagePane());
@@ -1472,10 +1478,26 @@ describe('PR-1 delayed-busy primitives, LoadingSpinner, and dual-stage boot over
       setBootError(null);
       setMounted(true);
       expect(store.appReady()).toBe(false);
-      const mountedTree = dom.renderWithStore(store, () => RigStagePane());
-      const mountedCanvasArea = dom.findOne(mountedTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
-      expect(dom.findAll(mountedCanvasArea, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(0);
-      expect(dom.findAll(mountedCanvasArea, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(0);
+      const mountedStillBootingTree = dom.renderWithStore(store, () => RigStagePane());
+      const mountedStillBootingCanvas = dom.findOne(
+        mountedStillBootingTree,
+        (n) => hasClass(n, 'rig-stage-canvas-area'),
+      );
+      expect(dom.findAll(mountedStillBootingCanvas, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(1);
+      expect(dom.findAll(mountedStillBootingCanvas, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(1);
+
+      setPresentationState('presenting');
+      setPresenting(true);
+      const presentedTree = dom.renderWithStore(store, () => RigStagePane());
+      const presentedCanvas = dom.findOne(presentedTree, (n) => hasClass(n, 'rig-stage-canvas-area'));
+      expect(dom.findAll(presentedCanvas, (n) => hasClass(n, 'rig-stage-fallback'))).toHaveLength(0);
+      expect(dom.findAll(presentedCanvas, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(0);
+
+      const rigPaneSrc = readFileSync(
+        resolve(HERE, '../src/ui/components/RigStagePane.tsx'),
+        'utf8',
+      );
+      expect(rigPaneSrc).not.toContain('viewport.mounted()');
     });
 
     it('RigStagePane keeps .rig-stage-fallback outside #rigStageUnderlay while preparing(boot) even when mounted, inerts underlay, and gates pointer hover/pick until presenting', () => {

@@ -4223,7 +4223,7 @@ describe('Stage 3 permanent architecture regression locks', () => {
     ];
 
     for (const c of cases) {
-      expect(deriveWorkstationPermissions(c.mode, c.surface)).toEqual(c.expected);
+      expect(deriveWorkstationPermissions(c.mode, c.surface, true)).toEqual(c.expected);
     }
     expect(
       deriveWorkstationSourceMode({ sourceKind: 'imported-file', suspended: true, compareTrackCount: 3 }),

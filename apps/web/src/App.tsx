@@ -67,11 +67,7 @@ export default function App(props: AppProps = {}) {
   let leftColumnEl: HTMLElement | undefined;
 
   const switchWorkspaceMode = (mode: 'rig' | 'sweep') => {
-    if (store.transitionWorkspaceMode) {
-      store.transitionWorkspaceMode(mode);
-    } else {
-      store.setWorkspaceMode(mode);
-    }
+    store.setWorkspaceMode(mode);
   };
 
   createEffect(() => {

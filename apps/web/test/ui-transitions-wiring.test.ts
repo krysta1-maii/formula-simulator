@@ -308,7 +308,6 @@ const MOCK_SELF_TEST_REPORT: SelfTestReport = {
 
 interface MockWiringStoreOptions {
   readonly workspaceMode?: WorkstationWorkspaceMode;
-  readonly omitTransitionWorkspaceMode?: boolean;
   readonly leftBenchMode?: 'setup' | 'excitation';
   readonly appReady?: boolean;
   readonly mounted?: boolean;
@@ -379,9 +378,6 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
   const setWorkspaceModeSpy = vi.fn((mode: WorkstationWorkspaceMode) => {
     setWsModeSignal(mode);
   });
-  const transitionWorkspaceModeSpy = vi.fn((mode: WorkstationWorkspaceMode) => {
-    setWsModeSignal(mode);
-  });
   const exportPosterSpy = vi.fn(async () => null);
   const runSelfTestsSpy = vi.fn(async () => MOCK_SELF_TEST_REPORT);
   const setGraphicsPresetSpy = vi.fn((tier: BuiltinGraphicsPresetTier) => {
@@ -445,7 +441,11 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
 
   const viewportObj: Record<string, unknown> = {
     mounted,
+    presentationState: () => (presenting() ? 'presenting' : 'preparing'),
+    presentationCause: () => (presenting() ? null : 'boot'),
+    presentationUnveiling: () => false,
     presenting,
+    retryPresentation: vi.fn(),
     activeBackend: () => 'webgpu',
     graphicsPanelOpen,
     graphicsBusy,
@@ -767,10 +767,6 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
     },
   };
 
-  if (!opts.omitTransitionWorkspaceMode) {
-    storeObj.transitionWorkspaceMode = transitionWorkspaceModeSpy;
-  }
-
   return {
     store: storeObj as unknown as WorkstationStore,
     setWsMode: setWsModeSignal,
@@ -797,7 +793,6 @@ function createMockWiringStore(opts: MockWiringStoreOptions = {}) {
     setSweepSelectedCell,
     spies: {
       setWorkspaceMode: setWorkspaceModeSpy,
-      transitionWorkspaceMode: transitionWorkspaceModeSpy,
       exportPoster: exportPosterSpy,
       runSelfTests: runSelfTestsSpy,
       setGraphicsPreset: setGraphicsPresetSpy,
@@ -994,7 +989,7 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
   });
 
   describe('TopInstrumentBar ioBusy, selfTestLoading, and workspace transition routing', () => {
-    it('locks #btnReplayIo and #btnPoster with spinner on busyIo or exportingPoster, shows spinner on selfTestLoading, and routes tabs via transitionWorkspaceMode', () => {
+    it('locks #btnReplayIo and #btnPoster with spinner on busyIo or exportingPoster, shows spinner on selfTestLoading, and routes tabs via setWorkspaceMode', () => {
       const dom = createDomRuntime();
       dom.install();
 
@@ -1023,12 +1018,11 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
       const wsHeatmapBtn = dom.findOne(idleTree, (n) => n.props.id === 'wsHeatmapBtn');
       const wsMainBtn = dom.findOne(idleTree, (n) => n.props.id === 'wsMainBtn');
       (wsHeatmapBtn.props.onClick as () => void)();
-      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('sweep');
-      expect(spies.setWorkspaceMode).not.toHaveBeenCalled();
+      expect(spies.setWorkspaceMode).toHaveBeenCalledWith('sweep');
 
+      spies.setWorkspaceMode.mockClear();
       (wsMainBtn.props.onClick as () => void)();
-      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('rig');
-      expect(spies.setWorkspaceMode).not.toHaveBeenCalled();
+      expect(spies.setWorkspaceMode).toHaveBeenCalledWith('rig');
 
       setBusyIo(true);
       const ioTree = dom.renderWithStore(store, () => TopInstrumentBar());
@@ -1063,13 +1057,6 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
       expect(busySelfTest.props['aria-busy']).toBe('true');
       expect(dom.findAll(busySelfTest, (n) => hasClass(n, 'fs01-spinner'))).toHaveLength(1);
       expect(dom.collectText(busySelfTest)).toContain('自检运行中…');
-
-      const { store: fallbackStore, spies: fallbackSpies } = createMockWiringStore({
-        omitTransitionWorkspaceMode: true,
-      });
-      const fallbackTree = dom.renderWithStore(fallbackStore, () => TopInstrumentBar());
-      (dom.findOne(fallbackTree, (n) => n.props.id === 'wsHeatmapBtn').props.onClick as () => void)();
-      expect(fallbackSpies.setWorkspaceMode).toHaveBeenCalledWith('sweep');
     });
   });
 
@@ -1175,7 +1162,7 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
   });
 
   describe('CarpetSweepWorkspace running/applying spinners & rig transition return', () => {
-    it('renders running & applying spinners and returns to rig via transitionWorkspaceMode on back click and cell apply', async () => {
+    it('renders running & applying spinners and returns to rig via setWorkspaceMode on back click and cell apply', async () => {
       const dom = createDomRuntime();
       dom.install();
 
@@ -1210,10 +1197,9 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
 
       const backBtn = dom.findOne(busyTree, (n) => n.props.id === 'btnBackToRig');
       (backBtn.props.onClick as () => void)();
-      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('rig');
-      expect(spies.setWorkspaceMode).not.toHaveBeenCalled();
+      expect(spies.setWorkspaceMode).toHaveBeenCalledWith('rig');
 
-      spies.transitionWorkspaceMode.mockClear();
+      spies.setWorkspaceMode.mockClear();
       setSweepStatus('completed');
       setSweepApplyingCell(false);
       setSweepSelectedCell({ ix: 2, iy: 3 });
@@ -1232,8 +1218,7 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
       await Promise.resolve();
       await Promise.resolve();
       expect(spies.applySweepCell).toHaveBeenCalledWith(2, 3);
-      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('rig');
-      expect(spies.setWorkspaceMode).not.toHaveBeenCalled();
+      expect(spies.setWorkspaceMode).toHaveBeenCalledWith('rig');
     });
   });
 
@@ -1331,7 +1316,7 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
   });
 
   describe('App retired transition pill, lazy Suspense fallbacks, keyboard routing, and 3D shortcut gating', () => {
-    it('omits [data-workspace-transition-pill] across workspace transitions, exposes all 3 Suspense fallbacks, and routes C / Escape through transitionWorkspaceMode', () => {
+    it('omits [data-workspace-transition-pill] across workspace transitions, exposes all 3 Suspense fallbacks, and routes C / Escape through setWorkspaceMode', () => {
       const dom = createDomRuntime();
       dom.install();
 
@@ -1364,19 +1349,16 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
       });
 
       dom.emitWindowEvent('keydown', makeKeyEvent('c'));
-      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('sweep');
-      expect(spies.setWorkspaceMode).not.toHaveBeenCalled();
+      expect(spies.setWorkspaceMode).toHaveBeenCalledWith('sweep');
 
-      spies.transitionWorkspaceMode.mockClear();
+      spies.setWorkspaceMode.mockClear();
       dom.emitWindowEvent('keydown', makeKeyEvent('Escape'));
-      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('rig');
-      expect(spies.setWorkspaceMode).not.toHaveBeenCalled();
+      expect(spies.setWorkspaceMode).toHaveBeenCalledWith('rig');
 
-      spies.transitionWorkspaceMode.mockClear();
+      spies.setWorkspaceMode.mockClear();
       setWsMode('sweep');
       dom.emitWindowEvent('keydown', makeKeyEvent('c'));
-      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('rig');
-      expect(spies.setWorkspaceMode).not.toHaveBeenCalled();
+      expect(spies.setWorkspaceMode).toHaveBeenCalledWith('rig');
 
       setPresenting(false);
       const preparingRigTree = dom.renderWithStore(store, () => App({ store }));
@@ -1480,9 +1462,9 @@ describe('PR-3 workbench transitions wiring, delayed solving hysteresis, and bus
       expect(store.viewport.graphicsPanelOpen()).toBe(false);
 
       dom.emitWindowEvent('keydown', makeKeyEvent('c'));
-      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('sweep');
+      expect(spies.setWorkspaceMode).toHaveBeenCalledWith('sweep');
       dom.emitWindowEvent('keydown', makeKeyEvent('Escape'));
-      expect(spies.transitionWorkspaceMode).toHaveBeenCalledWith('rig');
+      expect(spies.setWorkspaceMode).toHaveBeenCalledWith('rig');
 
       setPresenting(true);
       expect(store.permissions?.().canUseRigShortcuts).toBe(true);

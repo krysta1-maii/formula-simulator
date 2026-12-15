@@ -316,6 +316,7 @@ function createMockStore(opts: MockStoreOptions = {}) {
       sourceKind,
       suspended,
       compareTrackCount: () => 1,
+      rigPresenting: () => true,
     });
   });
 
@@ -398,6 +399,11 @@ function createMockStore(opts: MockStoreOptions = {}) {
     },
     viewport: {
       mounted: () => false,
+      presentationState: () => 'presenting',
+      presentationCause: () => null,
+      presentationUnveiling: () => false,
+      presenting: () => true,
+      retryPresentation: vi.fn(),
       activeBackend: () => 'webgl2',
       graphicsPanelOpen,
       vehicleSummaryOpen,

@@ -89,11 +89,7 @@ export function TopInstrumentBar() {
   };
 
   const switchWorkspaceMode = (mode: 'rig' | 'sweep') => {
-    if (store.transitionWorkspaceMode) {
-      store.transitionWorkspaceMode(mode);
-    } else {
-      store.setWorkspaceMode(mode);
-    }
+    store.setWorkspaceMode(mode);
   };
 
   const handleExport = async (format: ReplayExportFormat) => {

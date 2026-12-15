@@ -162,6 +162,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
         decodeReplay: vi.fn(),
       },
       autoStart: false,
+      headlessViewport: true,
     });
     cleanups.push(() => store2.dispose());
 
@@ -205,6 +206,7 @@ describe('v0.11.1 state, boot, runtime cancellation, fpsCap, and protocol parity
       },
       attachGlobals: true,
       autoStart: false,
+      headlessViewport: true,
     });
     cleanups.push(() => store3.dispose());
 

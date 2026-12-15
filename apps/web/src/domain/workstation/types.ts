@@ -263,10 +263,10 @@ export interface ViewportController {
   readonly exportingPoster?: Accessor<boolean>;
   readonly activeBackend: Accessor<'webgpu' | 'webgl2' | 'initializing'>;
   readonly mounted: Accessor<boolean>;
-  readonly presentationState?: Accessor<PresentationLifecycleState>;
-  readonly presentationCause?: Accessor<PresentationPrepareCause | null>;
-  readonly presentationUnveiling?: Accessor<boolean>;
-  readonly presenting?: Accessor<boolean>;
+  readonly presentationState: Accessor<PresentationLifecycleState>;
+  readonly presentationCause: Accessor<PresentationPrepareCause | null>;
+  readonly presentationUnveiling: Accessor<boolean>;
+  readonly presenting: Accessor<boolean>;
   readonly suspended: Accessor<boolean>;
   readonly hoveredSubsystem: Accessor<SubsystemId | null>;
   readonly selectedSubsystem: Accessor<SubsystemId | null>;
@@ -295,7 +295,7 @@ export interface ViewportController {
   transitionGraphicsSettings?(patch: Partial<GraphicsSettingsV1>): GraphicsSettingsV1;
   resetGraphicsDefaults(): GraphicsSettingsV1;
   setRenderBackend(backend: RenderBackend): Promise<'webgpu' | 'webgl2'>;
-  readonly retryPresentation?: () => void;
+  readonly retryPresentation: () => void;
   refreshTelemetry(): GraphicsTelemetrySnapshot;
 }
 
@@ -496,7 +496,6 @@ export interface WorkstationStore {
   readonly toastMessage: Accessor<string | null>;
 
   setWorkspaceMode(mode: WorkstationWorkspaceMode): void;
-  transitionWorkspaceMode?(mode: WorkstationWorkspaceMode): void;
   setLeftBenchMode(mode: BenchLeftMode): void;
   markShellMounted(): void;
   boot(): Promise<void>;

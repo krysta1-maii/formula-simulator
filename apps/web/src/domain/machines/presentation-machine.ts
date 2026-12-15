@@ -16,6 +16,7 @@ export type PresentationPrepareCause =
 export type DormantContextHealth =
   | 'uninitialized'
   | 'healthy'
+  | 'needs-rebuild'
   | 'context-lost'
   | 'recovery-failed';
 
@@ -25,16 +26,97 @@ export interface PresentationReceipt {
   readonly frameToken: string;
 }
 
-export interface PresentationSnapshot {
-  readonly state: PresentationLifecycleState;
+export interface BootingPresentationSnapshot {
+  readonly state: 'booting';
+  readonly activeTargetId: null;
+  readonly epoch: 0;
+  readonly lastReceipt: null;
+}
+
+export interface PreparingSettlingPresentationSnapshot {
+  readonly state: 'preparing';
+  readonly activeTargetId: string;
+  readonly epoch: number;
+  readonly cause: PresentationPrepareCause;
+  readonly unveiling: false;
+  readonly pendingUnveilReceipt: null;
+  readonly lastReceipt: PresentationReceipt | null;
+}
+
+export interface PreparingUnveilingPresentationSnapshot {
+  readonly state: 'preparing';
+  readonly activeTargetId: string;
+  readonly epoch: number;
+  readonly cause: PresentationPrepareCause;
+  readonly unveiling: true;
+  readonly pendingUnveilReceipt: PresentationReceipt;
+  readonly lastReceipt: PresentationReceipt | null;
+}
+
+export type PreparingPresentationSnapshot =
+  | PreparingSettlingPresentationSnapshot
+  | PreparingUnveilingPresentationSnapshot;
+
+export interface PresentingPresentationSnapshot {
+  readonly state: 'presenting';
+  readonly activeTargetId: string;
+  readonly epoch: number;
+  readonly lastReceipt: PresentationReceipt;
+}
+
+export interface DormantHealthyPresentationSnapshot {
+  readonly state: 'dormant';
+  readonly activeTargetId: null;
+  readonly epoch: number;
+  readonly dormantHealth: 'healthy';
+  readonly lastReceipt: PresentationReceipt;
+}
+
+export interface DormantRecoverablePresentationSnapshot {
+  readonly state: 'dormant';
+  readonly activeTargetId: null;
+  readonly epoch: number;
+  readonly dormantHealth: 'uninitialized' | 'needs-rebuild' | 'context-lost';
+  readonly lastReceipt: PresentationReceipt | null;
+}
+
+export interface DormantRecoveryFailedPresentationSnapshot {
+  readonly state: 'dormant';
+  readonly activeTargetId: null;
+  readonly epoch: number;
+  readonly dormantHealth: 'recovery-failed';
+  readonly lastReceipt: PresentationReceipt | null;
+  readonly failureReason: string;
+}
+
+export type DormantPresentationSnapshot =
+  | DormantHealthyPresentationSnapshot
+  | DormantRecoverablePresentationSnapshot
+  | DormantRecoveryFailedPresentationSnapshot;
+
+export interface FailedPresentationSnapshot {
+  readonly state: 'failed';
   readonly activeTargetId: string | null;
   readonly epoch: number;
-  readonly cause: PresentationPrepareCause | null;
-  readonly unveiling: boolean;
-  readonly dormantHealth: DormantContextHealth;
+  readonly lastReceipt: PresentationReceipt | null;
+  readonly failureReason: string;
+}
+
+export interface DisposedPresentationSnapshot {
+  readonly state: 'disposed';
+  readonly activeTargetId: null;
+  readonly epoch: number;
   readonly lastReceipt: PresentationReceipt | null;
   readonly failureReason: string | null;
 }
+
+export type PresentationSnapshot =
+  | BootingPresentationSnapshot
+  | PreparingPresentationSnapshot
+  | PresentingPresentationSnapshot
+  | DormantPresentationSnapshot
+  | FailedPresentationSnapshot
+  | DisposedPresentationSnapshot;
 
 export type PresentationMachineListener = (snapshot: PresentationSnapshot) => void;
 
@@ -73,16 +155,37 @@ function receiptsEqual(a: PresentationReceipt | null, b: PresentationReceipt | n
 }
 
 function snapshotsEqual(a: PresentationSnapshot, b: PresentationSnapshot): boolean {
-  return (
-    a.state === b.state
-    && a.activeTargetId === b.activeTargetId
-    && a.epoch === b.epoch
-    && a.cause === b.cause
-    && a.unveiling === b.unveiling
-    && a.dormantHealth === b.dormantHealth
-    && a.failureReason === b.failureReason
-    && receiptsEqual(a.lastReceipt, b.lastReceipt)
-  );
+  if (
+    a.state !== b.state
+    || a.activeTargetId !== b.activeTargetId
+    || a.epoch !== b.epoch
+    || !receiptsEqual(a.lastReceipt, b.lastReceipt)
+  ) {
+    return false;
+  }
+  if (a.state === 'preparing' && b.state === 'preparing') {
+    return (
+      a.cause === b.cause
+      && a.unveiling === b.unveiling
+      && receiptsEqual(a.pendingUnveilReceipt, b.pendingUnveilReceipt)
+    );
+  }
+  if (a.state === 'dormant' && b.state === 'dormant') {
+    if (a.dormantHealth !== b.dormantHealth) {
+      return false;
+    }
+    if (a.dormantHealth === 'recovery-failed' && b.dormantHealth === 'recovery-failed') {
+      return a.failureReason === b.failureReason;
+    }
+    return true;
+  }
+  if (a.state === 'failed' && b.state === 'failed') {
+    return a.failureReason === b.failureReason;
+  }
+  if (a.state === 'disposed' && b.state === 'disposed') {
+    return a.failureReason === b.failureReason;
+  }
+  return true;
 }
 
 function freezeReceipt(receipt: PresentationReceipt): PresentationReceipt {
@@ -93,20 +196,16 @@ function freezeReceipt(receipt: PresentationReceipt): PresentationReceipt {
   });
 }
 
-function freezeSnapshot(snapshot: PresentationSnapshot): PresentationSnapshot {
+function freezeSnapshot<T extends PresentationSnapshot>(snapshot: T): T {
   return Object.freeze(snapshot);
 }
 
 export function createPresentationMachine(): PresentationMachine {
-  let snapshot: PresentationSnapshot = freezeSnapshot({
+  let snapshot: PresentationSnapshot = freezeSnapshot<BootingPresentationSnapshot>({
     state: 'booting',
     activeTargetId: null,
     epoch: 0,
-    cause: null,
-    unveiling: false,
-    dormantHealth: 'uninitialized',
     lastReceipt: null,
-    failureReason: null,
   });
 
   const listeners = new Set<PresentationMachineListener>();
@@ -152,11 +251,8 @@ export function createPresentationMachine(): PresentationMachine {
         state: 'dormant',
         activeTargetId: null,
         epoch: 0,
-        cause: null,
-        unveiling: false,
         dormantHealth: 'uninitialized',
         lastReceipt: null,
-        failureReason: null,
       });
     },
 
@@ -179,9 +275,8 @@ export function createPresentationMachine(): PresentationMachine {
           epoch: snapshot.epoch + 1,
           cause: 'boot',
           unveiling: false,
-          dormantHealth: snapshot.dormantHealth,
-          lastReceipt: snapshot.lastReceipt,
-          failureReason: null,
+          pendingUnveilReceipt: null,
+          lastReceipt: null,
         });
       }
 
@@ -191,28 +286,26 @@ export function createPresentationMachine(): PresentationMachine {
             state: 'failed',
             activeTargetId: normalizedTargetId,
             epoch: snapshot.epoch,
-            cause: null,
-            unveiling: false,
-            dormantHealth: 'recovery-failed',
             lastReceipt: snapshot.lastReceipt,
-            failureReason: snapshot.failureReason ?? DEFAULT_FAILURE_REASON,
+            failureReason: snapshot.failureReason,
           });
         }
         const resolvedCause: PresentationPrepareCause =
           snapshot.dormantHealth === 'uninitialized'
             ? 'boot'
-            : snapshot.dormantHealth === 'context-lost'
-              ? 'recover'
-              : (cause ?? 'activate');
+            : snapshot.dormantHealth === 'needs-rebuild'
+              ? 'rebuild'
+              : snapshot.dormantHealth === 'context-lost'
+                ? 'recover'
+                : (cause ?? 'activate');
         return commit({
           state: 'preparing',
           activeTargetId: normalizedTargetId,
           epoch: snapshot.epoch + 1,
           cause: resolvedCause,
           unveiling: false,
-          dormantHealth: snapshot.dormantHealth,
+          pendingUnveilReceipt: null,
           lastReceipt: snapshot.lastReceipt,
-          failureReason: null,
         });
       }
 
@@ -226,9 +319,8 @@ export function createPresentationMachine(): PresentationMachine {
         epoch: snapshot.epoch + 1,
         cause: cause ?? 'activate',
         unveiling: false,
-        dormantHealth: snapshot.dormantHealth,
+        pendingUnveilReceipt: null,
         lastReceipt: snapshot.lastReceipt,
-        failureReason: null,
       });
     },
 
@@ -242,9 +334,8 @@ export function createPresentationMachine(): PresentationMachine {
         epoch: snapshot.epoch + 1,
         cause,
         unveiling: false,
-        dormantHealth: cause === 'recover' ? 'context-lost' : snapshot.dormantHealth,
+        pendingUnveilReceipt: null,
         lastReceipt: snapshot.lastReceipt,
-        failureReason: null,
       });
     },
 
@@ -263,29 +354,40 @@ export function createPresentationMachine(): PresentationMachine {
         return snapshot;
       }
       return commit({
-        ...snapshot,
+        state: 'preparing',
+        activeTargetId: snapshot.activeTargetId,
+        epoch: snapshot.epoch,
+        cause: snapshot.cause,
         unveiling: true,
+        pendingUnveilReceipt: freezeReceipt(candidate),
+        lastReceipt: snapshot.lastReceipt,
       });
     },
 
     cancelUnveil(epoch: number): PresentationSnapshot {
-      if (snapshot.state !== 'preparing' || epoch !== snapshot.epoch || !snapshot.unveiling) {
+      if (snapshot.state !== 'preparing' || !snapshot.unveiling || epoch !== snapshot.epoch) {
         return snapshot;
       }
       return commit({
-        ...snapshot,
+        state: 'preparing',
+        activeTargetId: snapshot.activeTargetId,
+        epoch: snapshot.epoch,
+        cause: snapshot.cause,
         unveiling: false,
+        pendingUnveilReceipt: null,
+        lastReceipt: snapshot.lastReceipt,
       });
     },
 
     commitReceipt(receipt: PresentationReceipt): PresentationSnapshot {
-      if (snapshot.state !== 'preparing') {
+      if (snapshot.state !== 'preparing' || !snapshot.unveiling) {
         return snapshot;
       }
       if (
         receipt.epoch !== snapshot.epoch
         || receipt.targetId !== snapshot.activeTargetId
         || normalizeNonEmpty(receipt.frameToken) === null
+        || !receiptsEqual(snapshot.pendingUnveilReceipt, receipt)
       ) {
         return snapshot;
       }
@@ -293,11 +395,7 @@ export function createPresentationMachine(): PresentationMachine {
         state: 'presenting',
         activeTargetId: snapshot.activeTargetId,
         epoch: snapshot.epoch,
-        cause: null,
-        unveiling: false,
-        dormantHealth: 'healthy',
-        lastReceipt: freezeReceipt(receipt),
-        failureReason: null,
+        lastReceipt: snapshot.pendingUnveilReceipt,
       });
     },
 
@@ -312,8 +410,11 @@ export function createPresentationMachine(): PresentationMachine {
         return snapshot;
       }
       return commit({
-        ...snapshot,
+        state: 'dormant',
+        activeTargetId: null,
+        epoch: snapshot.epoch,
         dormantHealth: 'context-lost',
+        lastReceipt: snapshot.lastReceipt,
       });
     },
 
@@ -335,8 +436,6 @@ export function createPresentationMachine(): PresentationMachine {
           state: 'dormant',
           activeTargetId: null,
           epoch: snapshot.epoch,
-          cause: null,
-          unveiling: false,
           dormantHealth: 'recovery-failed',
           lastReceipt: snapshot.lastReceipt,
           failureReason: reason,
@@ -348,9 +447,6 @@ export function createPresentationMachine(): PresentationMachine {
         state: 'failed',
         activeTargetId: preservedTargetId,
         epoch: snapshot.epoch,
-        cause: null,
-        unveiling: false,
-        dormantHealth: snapshot.dormantHealth,
         lastReceipt: snapshot.lastReceipt,
         failureReason: reason,
       });
@@ -370,9 +466,8 @@ export function createPresentationMachine(): PresentationMachine {
         epoch: snapshot.epoch + 1,
         cause: 'retry',
         unveiling: false,
-        dormantHealth: snapshot.dormantHealth,
+        pendingUnveilReceipt: null,
         lastReceipt: snapshot.lastReceipt,
-        failureReason: null,
       });
     },
 
@@ -386,43 +481,113 @@ export function createPresentationMachine(): PresentationMachine {
             state: 'dormant',
             activeTargetId: null,
             epoch: snapshot.epoch,
-            cause: null,
-            unveiling: false,
             dormantHealth: 'uninitialized',
             lastReceipt: snapshot.lastReceipt,
-            failureReason: null,
           });
         }
         return snapshot;
       }
 
-      let nextHealth: DormantContextHealth;
+      if (snapshot.state === 'booting') {
+        return commit({
+          state: 'dormant',
+          activeTargetId: null,
+          epoch: snapshot.epoch,
+          dormantHealth: 'uninitialized',
+          lastReceipt: null,
+        });
+      }
+
       if (snapshot.state === 'presenting') {
         const engineInitialized = options?.engineInitialized ?? true;
-        nextHealth = engineInitialized ? 'healthy' : 'uninitialized';
-      } else if (snapshot.state === 'failed') {
-        nextHealth = options?.engineInitialized === true ? 'context-lost' : 'uninitialized';
-      } else if (snapshot.state === 'preparing') {
-        if (options?.engineInitialized !== true) {
-          nextHealth = 'uninitialized';
-        } else if (snapshot.cause === 'recover') {
-          nextHealth = 'context-lost';
-        } else {
-          nextHealth = 'healthy';
+        if (engineInitialized) {
+          return commit({
+            state: 'dormant',
+            activeTargetId: null,
+            epoch: snapshot.epoch,
+            dormantHealth: 'healthy',
+            lastReceipt: snapshot.lastReceipt,
+          });
         }
-      } else {
-        nextHealth = options?.engineInitialized === true ? 'healthy' : 'uninitialized';
+        return commit({
+          state: 'dormant',
+          activeTargetId: null,
+          epoch: snapshot.epoch,
+          dormantHealth: 'uninitialized',
+          lastReceipt: snapshot.lastReceipt,
+        });
+      }
+
+      if (snapshot.state === 'failed') {
+        if (options?.engineInitialized === false) {
+          return commit({
+            state: 'dormant',
+            activeTargetId: null,
+            epoch: snapshot.epoch,
+            dormantHealth: 'uninitialized',
+            lastReceipt: snapshot.lastReceipt,
+          });
+        }
+        return commit({
+          state: 'dormant',
+          activeTargetId: null,
+          epoch: snapshot.epoch,
+          dormantHealth: 'recovery-failed',
+          lastReceipt: snapshot.lastReceipt,
+          failureReason: snapshot.failureReason,
+        });
+      }
+
+      if (options?.engineInitialized !== true) {
+        return commit({
+          state: 'dormant',
+          activeTargetId: null,
+          epoch: snapshot.epoch,
+          dormantHealth: 'uninitialized',
+          lastReceipt: snapshot.lastReceipt,
+        });
+      }
+
+      if (snapshot.cause === 'recover') {
+        return commit({
+          state: 'dormant',
+          activeTargetId: null,
+          epoch: snapshot.epoch,
+          dormantHealth: 'context-lost',
+          lastReceipt: snapshot.lastReceipt,
+        });
+      }
+
+      if (
+        snapshot.cause === 'activate'
+        && snapshot.lastReceipt !== null
+        && snapshot.lastReceipt.targetId === snapshot.activeTargetId
+      ) {
+        return commit({
+          state: 'dormant',
+          activeTargetId: null,
+          epoch: snapshot.epoch,
+          dormantHealth: 'healthy',
+          lastReceipt: snapshot.lastReceipt,
+        });
+      }
+
+      if (snapshot.cause === 'rebuild' || snapshot.cause === 'retry') {
+        return commit({
+          state: 'dormant',
+          activeTargetId: null,
+          epoch: snapshot.epoch,
+          dormantHealth: 'needs-rebuild',
+          lastReceipt: snapshot.lastReceipt,
+        });
       }
 
       return commit({
         state: 'dormant',
         activeTargetId: null,
         epoch: snapshot.epoch,
-        cause: null,
-        unveiling: false,
-        dormantHealth: nextHealth,
+        dormantHealth: 'uninitialized',
         lastReceipt: snapshot.lastReceipt,
-        failureReason: null,
       });
     },
 
@@ -430,15 +595,18 @@ export function createPresentationMachine(): PresentationMachine {
       if (snapshot.state === 'disposed') {
         return snapshot;
       }
-      const frozen = freezeSnapshot({
+      const failureReason =
+        snapshot.state === 'failed'
+          ? snapshot.failureReason
+          : snapshot.state === 'dormant' && snapshot.dormantHealth === 'recovery-failed'
+            ? snapshot.failureReason
+            : null;
+      const frozen = freezeSnapshot<DisposedPresentationSnapshot>({
         state: 'disposed',
         activeTargetId: null,
         epoch: snapshot.epoch,
-        cause: null,
-        unveiling: false,
-        dormantHealth: snapshot.dormantHealth,
         lastReceipt: snapshot.lastReceipt,
-        failureReason: snapshot.failureReason,
+        failureReason,
       });
       snapshot = frozen;
       const activeListeners = [...listeners];

@@ -276,7 +276,7 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
     const surfaces: readonly WorkspaceSurface[] = ['rig', 'sweep'];
     for (const mode of modes) {
       for (const surface of surfaces) {
-        expect(deriveWorkstationPermissions(mode, surface)).toEqual(expectedTable[mode][surface]);
+        expect(deriveWorkstationPermissions(mode, surface, true)).toEqual(expectedTable[mode][surface]);
       }
     }
 
@@ -329,6 +329,7 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
         suspended,
         compareTrackCount,
         surface,
+        rigPresenting: () => true,
       });
 
       createEffect(() => {
@@ -374,6 +375,7 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
 
         const fallbackStore = {
           workspaceMode: surface,
+          viewport: { presenting: () => true },
           physics: { sourceKind, suspended },
           oscilloscopeStack: { comparePresetIds: () => (compareTrackCount() >= 2 ? ['a', 'b'] : []) },
         };
@@ -448,7 +450,7 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
     expect(resolveStorePermissions(suspendedStore).canExportTrajectory).toBe(false);
   });
 
-  it('gates canExportPoster and canUseRigShortcuts on rigPresenting while keeping setup/compare/trajectory permissions intact', () => {
+  it('gates canExportPoster and canUseRigShortcuts on rigPresenting and fails closed when omitted or false', () => {
     const modes: readonly WorkstationSourceMode[] = [
       'live-single',
       'live-compare',
@@ -459,11 +461,14 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
 
     for (const mode of modes) {
       for (const surface of surfaces) {
-        const omitted = deriveWorkstationPermissions(mode, surface);
         const presenting = deriveWorkstationPermissions(mode, surface, true);
         const notPresenting = deriveWorkstationPermissions(mode, surface, false);
+        const runtimeOmitted = deriveWorkstationPermissions(
+          mode,
+          surface,
+          undefined as unknown as boolean,
+        );
 
-        expect(presenting).toEqual(omitted);
         expect(notPresenting).toEqual({
           canEditSetup: presenting.canEditSetup,
           canManageCompare: presenting.canManageCompare,
@@ -471,6 +476,7 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
           canExportPoster: false,
           canUseRigShortcuts: false,
         });
+        expect(runtimeOmitted).toEqual(notPresenting);
       }
     }
 
@@ -497,11 +503,12 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
         rigPresenting,
       });
 
-      const defaultMachine = createWorkstationSourceModeMachine({
+      const alwaysPresentingMachine = createWorkstationSourceModeMachine({
         sourceKind,
         suspended,
         compareTrackCount,
         surface,
+        rigPresenting: () => true,
       });
 
       createEffect(() => {
@@ -512,7 +519,7 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
       });
 
       runChecks = () => {
-        expect(defaultMachine.permissions()).toEqual({
+        expect(alwaysPresentingMachine.permissions()).toEqual({
           canEditSetup: true,
           canManageCompare: true,
           canExportTrajectory: true,
@@ -601,15 +608,15 @@ describe('Stage 2A WorkstationSourceMode orthogonal state machine', () => {
           canEditSetup: true,
           canManageCompare: true,
           canExportTrajectory: true,
-          canExportPoster: true,
-          canUseRigShortcuts: true,
+          canExportPoster: false,
+          canUseRigShortcuts: false,
         });
         expect(resolveStorePermissions({ ...baseStore, viewport: {} })).toEqual({
           canEditSetup: true,
           canManageCompare: true,
           canExportTrajectory: true,
-          canExportPoster: true,
-          canUseRigShortcuts: true,
+          canExportPoster: false,
+          canUseRigShortcuts: false,
         });
         expect(resolveStorePermissions({ ...baseStore, viewport: { presenting: rigPresenting } })).toEqual({
           canEditSetup: true,

@@ -318,11 +318,7 @@ export function CarpetSweepWorkspace() {
   });
 
   const returnToRig = () => {
-    if (store.transitionWorkspaceMode) {
-      store.transitionWorkspaceMode('rig');
-    } else {
-      store.setWorkspaceMode('rig');
-    }
+    store.setWorkspaceMode('rig');
   };
 
   const handleApplyCell = async (ix: number, iy: number, runId?: string) => {

@@ -41,17 +41,18 @@ export function deriveWorkstationSourceMode(
 export function deriveWorkstationPermissions(
   sourceMode: WorkstationSourceMode,
   surface: WorkspaceSurface,
-  rigPresenting = true,
+  rigPresenting: boolean,
 ): WorkstationPermissions {
   const isImported = sourceMode === 'imported-readonly';
   const isSuspended = sourceMode === 'live-suspended';
   const isRig = surface === 'rig';
+  const isRigPresenting = rigPresenting === true;
   return {
     canEditSetup: !isImported,
     canManageCompare: !isImported && !isSuspended,
     canExportTrajectory: !isSuspended,
-    canExportPoster: isRig && !isSuspended && rigPresenting,
-    canUseRigShortcuts: isRig && !isSuspended && rigPresenting,
+    canExportPoster: isRig && !isSuspended && isRigPresenting,
+    canUseRigShortcuts: isRig && !isSuspended && isRigPresenting,
   };
 }
 
@@ -60,7 +61,7 @@ export interface ReactiveWorkstationSourceModeAccessors {
   readonly suspended: Accessor<boolean>;
   readonly compareTrackCount: Accessor<number>;
   readonly surface: Accessor<WorkspaceSurface>;
-  readonly rigPresenting?: Accessor<boolean>;
+  readonly rigPresenting: Accessor<boolean>;
 }
 
 export interface WorkstationSourceModeMachine {
@@ -82,7 +83,7 @@ export function createWorkstationSourceModeMachine(
     deriveWorkstationPermissions(
       sourceMode(),
       accessors.surface(),
-      accessors.rigPresenting ? accessors.rigPresenting() : true,
+      accessors.rigPresenting() === true,
     ),
   );
   return {
@@ -138,6 +139,6 @@ export function resolveStorePermissions(
     return store.permissions();
   }
   const surface: WorkspaceSurface = store.workspaceMode ? store.workspaceMode() : 'rig';
-  const rigPresenting = store.viewport?.presenting ? store.viewport.presenting() : true;
+  const rigPresenting = store.viewport?.presenting ? store.viewport.presenting() === true : false;
   return deriveWorkstationPermissions(resolveStoreSourceMode(store), surface, rigPresenting);
 }

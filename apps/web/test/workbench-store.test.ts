@@ -50,6 +50,7 @@ describe('WorkstationStore integration with direct fs01-wasm bindings', () => {
       storage,
       episodeBindings: bindings,
       autoStart: false,
+      headlessViewport: true,
     });
 
     try {
@@ -58,7 +59,7 @@ describe('WorkstationStore integration with direct fs01-wasm bindings', () => {
       expect(store.transportMode()).toBe('direct-wasm');
       expect(store.shellReady()).toBe(true);
       expect(store.appReady()).toBe(true);
-      expect(store.viewport.presentationState?.()).toBe('booting');
+      expect(store.viewport.presentationState()).toBe('booting');
       expect(store.staticFeatures()?.levelLoads).toHaveLength(4);
       expect(store.physics.status()).toBe('ready');
 
@@ -207,6 +208,7 @@ describe('WorkstationStore integration with direct fs01-wasm bindings', () => {
         decodeReplay: vi.fn(),
       },
       autoStart: false,
+      headlessViewport: true,
     });
 
     try {
@@ -541,6 +543,104 @@ describe('WorkstationStore integration with direct fs01-wasm bindings', () => {
       expect(store.physics.status()).toBe('ready');
     } finally {
       await store.dispose();
+    }
+  });
+
+  it('closes headless rigRequirementMet escape unless headlessViewport is explicitly true and never treats dormant rig as ready', async () => {
+    const makeReadySolver = () => ({
+      backendKind: 'custom' as const,
+      evaluateFeasibilitySync: () => ({ feasible: true, violations: [], slices: [] }),
+      solve: async (req: EpisodeSolveRequest): Promise<EpisodeSolveHostResult> => ({
+        episodeEpoch: req.episodeEpoch,
+        cancelled: false,
+        status: 'ready',
+        bundle: {
+          version: 3,
+          episodeEpoch: req.episodeEpoch,
+          mode: 'steady_trim',
+          sourceKind: 'live-experiment',
+          stepHz: 500,
+          sampleHz: 100,
+          frameStride: 174,
+          telemetryStride: 87,
+          buffer: new ArrayBuffer(64),
+          byteOffset: 0,
+          byteLength: 64,
+          tracks: [
+            {
+              id: 'primary',
+              label: 'Primary',
+              sampleCount: 1,
+              terminationKind: 'steady_point',
+              settlingTimeS: null,
+              activeExcitationDurationS: 0,
+              totalDurationS: 0,
+              truncatedDistanceM: null,
+              divergedAtSample: null,
+              failureReason: null,
+              geometrySnapshot: compileTrackGeometrySnapshot(createDefaultPhysicsInputV1(), {
+                includeInputSnapshot: true,
+              }),
+              staticFeatures: null,
+              summary: null,
+              framesF64: new Float64Array(FRAME_PAIR_WORD_COUNT),
+              telemetryF64: new Float64Array(TELEMETRY_SAMPLE_V6_WORD_COUNT),
+            },
+          ],
+        },
+      }),
+      cancel: vi.fn(async (episodeEpoch: number) => ({ episodeEpoch, cancelled: true })),
+      decodeReplay: vi.fn(),
+    });
+
+    const nonHeadlessStore = createWorkstationStore({
+      storage: null,
+      episodeSolver: makeReadySolver(),
+      autoStart: false,
+    });
+    try {
+      nonHeadlessStore.markShellMounted();
+      await nonHeadlessStore.boot();
+      expect(nonHeadlessStore.workspaceMode()).toBe('rig');
+      expect(nonHeadlessStore.viewport.presentationState()).toBe('booting');
+      expect(nonHeadlessStore.appReady()).toBe(false);
+    } finally {
+      await nonHeadlessStore.dispose();
+    }
+
+    const fakeContainer = { clientWidth: 800, clientHeight: 500 } as unknown as HTMLElement;
+    const dormantHeadlessStore = createWorkstationStore({
+      storage: null,
+      episodeSolver: makeReadySolver(),
+      rendererFactory: () => new Promise(() => {}),
+      autoStart: false,
+      headlessViewport: true,
+    });
+    try {
+      void dormantHeadlessStore.viewport.mountViewport(fakeContainer);
+      dormantHeadlessStore.viewport.unmountViewport();
+      await dormantHeadlessStore.boot();
+      expect(dormantHeadlessStore.workspaceMode()).toBe('rig');
+      expect(dormantHeadlessStore.viewport.presentationState()).toBe('dormant');
+      expect(dormantHeadlessStore.appReady()).toBe(false);
+    } finally {
+      await dormantHeadlessStore.dispose();
+    }
+
+    const explicitHeadlessStore = createWorkstationStore({
+      storage: null,
+      episodeSolver: makeReadySolver(),
+      autoStart: false,
+      headlessViewport: true,
+    });
+    try {
+      explicitHeadlessStore.markShellMounted();
+      await explicitHeadlessStore.boot();
+      expect(explicitHeadlessStore.workspaceMode()).toBe('rig');
+      expect(explicitHeadlessStore.viewport.presentationState()).toBe('booting');
+      expect(explicitHeadlessStore.appReady()).toBe(true);
+    } finally {
+      await explicitHeadlessStore.dispose();
     }
   });
 });

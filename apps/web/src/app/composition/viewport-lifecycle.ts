@@ -34,6 +34,7 @@ import {
   type PhysicsMachine,
   type PlaybackMachine,
   type PresentationMachine,
+  type PresentationPrepareCause,
   type PresentationReceipt,
   type PresentationSnapshot,
   type SceneOverlaysStore,
@@ -298,8 +299,14 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
   });
 
   const presentationState = () => presentationSnapshot().state;
-  const presentationCause = () => presentationSnapshot().cause;
-  const presentationUnveiling = () => presentationSnapshot().unveiling;
+  const presentationCause = (): PresentationPrepareCause | null => {
+    const snap = presentationSnapshot();
+    return snap.state === 'preparing' ? snap.cause : null;
+  };
+  const presentationUnveiling = (): boolean => {
+    const snap = presentationSnapshot();
+    return snap.state === 'preparing' && snap.unveiling;
+  };
   const presenting = () => presentationSnapshot().state === 'presenting';
 
   let renderer: RendererEngine | null = null;
@@ -615,7 +622,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
 
   const runPresentationReceipt = async (
     epoch: number,
-    cause: PresentationSnapshot['cause'],
+    cause: PresentationPrepareCause,
     myGen: number,
     activeRenderer: RendererEngine,
   ): Promise<void> => {
@@ -1418,7 +1425,7 @@ export function createViewportLifecycle(deps: ViewportLifecycleDeps): ViewportLi
             const nextSnap = presentationMachine.activateTarget(RIG_VIEWPORT_TARGET_ID, 'activate');
             if (nextSnap.state === 'failed') {
               viewportBootError = nextSnap.failureReason;
-              onViewportBootError(nextSnap.failureReason ?? 'Presentation failed');
+              onViewportBootError(nextSnap.failureReason);
               return;
             }
             if (!renderer) {

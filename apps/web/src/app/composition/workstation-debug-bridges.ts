@@ -84,6 +84,7 @@ export interface BootMilestoneTrackerDeps {
   readonly workspaceMode: Accessor<WorkstationWorkspaceMode>;
   readonly presentationState: Accessor<PresentationLifecycleState>;
   readonly viewportMountRequested: Accessor<boolean>;
+  readonly headlessViewport?: boolean;
   readonly physicsBundle: Accessor<unknown>;
   readonly physicsSuspended: Accessor<boolean>;
   readonly bootError: Accessor<string | null>;
@@ -192,9 +193,10 @@ export function createBootMilestoneTracker(
     const firstContentSettled = (firstEpisodeSettled() || hasBundle) && (hasBundle || isSuspended);
     if (!firstContentSettled) return;
     const mode = deps.workspaceMode();
+    const allowHeadlessViewport = deps.headlessViewport === true;
     const rigRequirementMet =
       mode !== 'rig'
-      || (!deps.viewportMountRequested() && (rigState === 'booting' || rigState === 'dormant'))
+      || (allowHeadlessViewport && !deps.viewportMountRequested() && rigState === 'booting')
       || rigState === 'presenting';
     if (!rigRequirementMet) return;
     bootFailed = false;
@@ -633,6 +635,7 @@ export interface WorkstationRuntimeOrchestratorDeps {
   readonly workspaceMode: Accessor<WorkstationWorkspaceMode>;
   readonly presentationState: Accessor<PresentationLifecycleState>;
   readonly viewportMountRequested: Accessor<boolean>;
+  readonly headlessViewport?: boolean;
   readonly getViewportBootError: () => string | null;
   readonly isDisposed: () => boolean;
   readonly getLastFeasibleInput: () => PhysicsInputV1;
@@ -668,6 +671,7 @@ export function createWorkstationRuntimeOrchestrator(
     workspaceMode: deps.workspaceMode,
     presentationState: deps.presentationState,
     viewportMountRequested: deps.viewportMountRequested,
+    headlessViewport: Boolean(deps.headlessViewport),
     physicsBundle: deps.physicsMachine.bundle,
     physicsSuspended: deps.physicsMachine.suspended,
     bootError,

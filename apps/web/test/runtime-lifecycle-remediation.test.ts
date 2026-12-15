@@ -277,6 +277,7 @@ describe('WP-1.4 runtime lifecycle remediation', () => {
       storage: null,
       episodeSolver: host,
       autoStart: false,
+      headlessViewport: true,
     });
     try {
       await expect(store.boot()).rejects.toThrow('initial solver trap');
@@ -306,6 +307,7 @@ describe('WP-1.4 runtime lifecycle remediation', () => {
         decodeReplay: vi.fn(),
       },
       autoStart: false,
+      headlessViewport: true,
     });
     try {
       await infeasibleStore.boot();
@@ -349,7 +351,8 @@ describe('WP-1.4 runtime lifecycle remediation', () => {
       const mountP = storeUnmount.viewport.mountViewport(fakeContainer);
       storeUnmount.viewport.unmountViewport();
       await storeUnmount.boot();
-      expect(storeUnmount.appReady()).toBe(true);
+      expect(storeUnmount.viewport.presentationState()).toBe('dormant');
+      expect(storeUnmount.appReady()).toBe(false);
       releaseFactory();
       await mountP;
       expect(storeUnmount.viewport.mounted()).toBe(false);
@@ -368,13 +371,13 @@ describe('WP-1.4 runtime lifecycle remediation', () => {
     try {
       await storeFailViewport.viewport.mountViewport(fakeContainer);
       expect(storeFailViewport.viewport.mounted()).toBe(false);
-      expect(storeFailViewport.viewport.presentationState?.()).toBe('failed');
-      expect(storeFailViewport.viewport.presenting?.()).toBe(false);
+      expect(storeFailViewport.viewport.presentationState()).toBe('failed');
+      expect(storeFailViewport.viewport.presenting()).toBe(false);
       expect(storeFailViewport.bootError()).toContain('WebGL2 context unavailable');
 
       await storeFailViewport.boot();
       expect(storeFailViewport.bootError()).toContain('WebGL2 context unavailable');
-      expect(storeFailViewport.viewport.presentationState?.()).toBe('failed');
+      expect(storeFailViewport.viewport.presentationState()).toBe('failed');
       expect(storeFailViewport.appReady()).toBe(false);
 
       storeFailViewport.excitationTabs.openDimension('driver');

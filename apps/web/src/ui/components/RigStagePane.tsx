@@ -155,36 +155,24 @@ export function RigStagePane() {
 
   const isSuspended = () => resolveStoreSourceMode(store) === 'live-suspended';
 
-  const isPresenting = () => {
-    if (viewport.presentationState) {
-      return viewport.presenting
-        ? viewport.presenting()
-        : viewport.presentationState() === 'presenting';
-    }
-    return viewport.presenting ? viewport.presenting() : viewport.mounted();
-  };
+  const isPresenting = () => viewport.presenting();
 
   const isUnderlayInert = () => isSuspended() || !isPresenting();
-  const isPresentationFailed = () => viewport.presentationState?.() === 'failed';
+  const isPresentationFailed = () => viewport.presentationState() === 'failed';
   const hasStageError = () => store.bootError() !== null || isPresentationFailed();
   const stageErrorMessage = () =>
     store.bootError() ?? (isPresentationFailed() ? '3D 台架渲染初始化失败' : null);
-  const canRetryPresentation = () =>
-    typeof viewport.retryPresentation === 'function'
-    && (!viewport.presentationState || isPresentationFailed());
+  const canRetryPresentation = () => isPresentationFailed();
 
   const showStageFallback = () => {
-    if (viewport.presentationState) {
-      const state = viewport.presentationState();
-      const cause = viewport.presentationCause?.() ?? null;
-      const unveiling = viewport.presentationUnveiling?.() ?? false;
-      return (
-        state === 'booting'
-        || (state === 'failed' && !isSuspended())
-        || (state === 'preparing' && cause !== 'activate' && !unveiling)
-      );
-    }
-    return !viewport.mounted();
+    const state = viewport.presentationState();
+    const cause = viewport.presentationCause();
+    const unveiling = viewport.presentationUnveiling();
+    return (
+      state === 'booting'
+      || (state === 'failed' && !isSuspended())
+      || (state === 'preparing' && cause !== 'activate' && !unveiling)
+    );
   };
 
   createEffect(() => {
@@ -738,7 +726,7 @@ export function RigStagePane() {
                   id="btnRetryPresentation"
                   type="button"
                   class="rig-boot-retry-btn"
-                  onClick={() => viewport.retryPresentation?.()}
+                  onClick={() => viewport.retryPresentation()}
                 >
                   重试初始化
                 </button>

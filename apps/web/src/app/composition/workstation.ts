@@ -95,6 +95,7 @@ export interface WorkstationStoreOptions {
   readonly basisTranscoderPath?: string;
   readonly autoStart?: boolean;
   readonly attachGlobals?: boolean;
+  readonly headlessViewport?: boolean;
   readonly sweepOptions?: WorkstationSweepOptions;
   readonly posterPalette?: PosterPalette;
   readonly capabilities?: Partial<WorkstationCapabilities>;
@@ -513,6 +514,7 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     workspaceMode,
     presentationState: () => presentationSnapshot().state,
     viewportMountRequested: viewportLifecycle.viewportMountRequested,
+    headlessViewport: Boolean(options.headlessViewport),
     getViewportBootError: viewportLifecycle.getBootError,
     isDisposed: () => disposed,
     getLastFeasibleInput: () => lastFeasibleInput,
@@ -663,12 +665,6 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
     selfTestError: runtime.selfTests.error,
     toastMessage: toast.message,
     setWorkspaceMode(mode: WorkstationWorkspaceMode): void {
-      if (disposed) return;
-      setWorkspaceModeSignal(mode);
-      viewportLifecycle.handleWorkspaceModeChange(mode);
-      persistUiState();
-    },
-    transitionWorkspaceMode(mode: WorkstationWorkspaceMode): void {
       if (disposed) return;
       setWorkspaceModeSignal(mode);
       viewportLifecycle.handleWorkspaceModeChange(mode);

@@ -277,6 +277,7 @@ function createMockStore(overrides: {
       suspended,
       compareTrackCount: () => overrides.compareTrackCount ?? compareIds().length,
       surface: wsMode,
+      rigPresenting: () => true,
     });
   });
 
@@ -403,6 +404,11 @@ function createMockStore(overrides: {
       graphicsPanelOpen: () => false,
       activeBackend: () => 'webgl2',
       mounted: () => true,
+      presentationState: () => 'presenting',
+      presentationCause: () => null,
+      presentationUnveiling: () => false,
+      presenting: () => true,
+      retryPresentation: vi.fn(),
       suspended,
       hoveredSubsystem: () => null,
       selectedSubsystem: () => null,
