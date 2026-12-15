@@ -47,15 +47,77 @@ const PRODUCTION_BUILD_STRIP_ENV_KEYS = Object.freeze([
 ]);
 const WEB_DIST_DIR = join(REPO_ROOT, 'apps/web/dist');
 const EXE_SUFFIX = process.platform === 'win32' ? '.exe' : '';
-const WINDOWS_SMOKE_WEBVIEW2_ARGS = [
-  '--use-angle=swiftshader',
-  '--enable-unsafe-swiftshader',
-  '--disable-gpu-sandbox',
+const WINDOWS_SMOKE_WEBVIEW2_BASE_ARGS = Object.freeze([
   '--disable-background-timer-throttling',
   '--disable-renderer-backgrounding',
   '--disable-backgrounding-occluded-windows',
   '--no-first-run',
-].join(' ');
+]);
+const WINDOWS_SMOKE_WEBVIEW2_SOFTWARE_GPU_ARGS = Object.freeze([
+  '--use-angle=swiftshader',
+  '--enable-unsafe-swiftshader',
+  '--disable-gpu-sandbox',
+]);
+
+export function buildWindowsSmokeWebView2Args({ forceSoftwareGl = false } = {}) {
+  return forceSoftwareGl === true
+    ? [...WINDOWS_SMOKE_WEBVIEW2_SOFTWARE_GPU_ARGS, ...WINDOWS_SMOKE_WEBVIEW2_BASE_ARGS].join(' ')
+    : WINDOWS_SMOKE_WEBVIEW2_BASE_ARGS.join(' ');
+}
+
+export function resolveWindowsSmokeSoftwareGl(args = {}, env = process.env) {
+  if (args?.forceSoftwareGpu === true) return true;
+  if (args?.hwGpu === true || args?.requireHwGpu === true) return false;
+  return env?.CI === 'true'
+    || env?.CI === '1'
+    || env?.GITHUB_ACTIONS === 'true'
+    || env?.GITHUB_ACTIONS === '1';
+}
+
+export function buildDesktopLaunchEnv({
+  platform = process.platform,
+  mode,
+  reportPath,
+  tempDir,
+  useXvfb = true,
+  forceSoftwareGl = useXvfb,
+  extraEnv = {},
+} = {}) {
+  const baseEnv = {
+    FS01_SMOKE_MODE: mode,
+    FS01_SMOKE_REPORT_PATH: reportPath,
+    FS01_SMOKE_TEMP_DIR: tempDir,
+    HTTP_PROXY: 'http://127.0.0.1:9',
+    HTTPS_PROXY: 'http://127.0.0.1:9',
+    ALL_PROXY: 'http://127.0.0.1:9',
+    NO_PROXY: 'localhost,127.0.0.1,tauri.localhost,ipc.localhost,.localhost',
+  };
+
+  let webview2UserDataDir = null;
+  if (platform === 'win32') {
+    webview2UserDataDir = join(tempDir, 'webview2-user-data');
+    baseEnv.WEBVIEW2_USER_DATA_FOLDER = webview2UserDataDir;
+    baseEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = buildWindowsSmokeWebView2Args({ forceSoftwareGl });
+  }
+
+  Object.assign(baseEnv, extraEnv);
+
+  const stripEnvKeys = [];
+  if (useXvfb || forceSoftwareGl) {
+    if (useXvfb) {
+      baseEnv.FS01_HEADLESS_XVFB = '1';
+      baseEnv.GDK_BACKEND = 'x11';
+    }
+    if (platform !== 'win32') {
+      baseEnv.WEBKIT_DISABLE_DMABUF_RENDERER = '1';
+      baseEnv.LIBGL_ALWAYS_SOFTWARE = '1';
+    }
+  } else {
+    stripEnvKeys.push('FS01_HEADLESS_XVFB', 'LIBGL_ALWAYS_SOFTWARE', 'WEBKIT_DISABLE_DMABUF_RENDERER');
+  }
+
+  return { baseEnv, stripEnvKeys, webview2UserDataDir };
+}
 
 export function formatTauriFrontendDist(
   distDir,
@@ -499,7 +561,7 @@ function packageFallbackLinuxDeb(binaryPath, version) {
   return inspectLinuxDeb(debPath, binaryPath, 'fallback-dpkg-deb');
 }
 
-function detectSoftwareGpuRun(report, launchOpts) {
+export function detectSoftwareGpuRun(report, launchOpts = {}) {
   const hm = report?.hostMilestones || {};
   const milestones = report?.milestones || {};
   const gpuProbe = report?.gpuProbe || {};
@@ -509,7 +571,7 @@ function detectSoftwareGpuRun(report, launchOpts) {
 
   const reasons = [];
   if (launchOpts.useXvfb) reasons.push('xvfb-run');
-  if (launchOpts.forceSoftwareGl) reasons.push('LIBGL_ALWAYS_SOFTWARE=1');
+  if (launchOpts.forceSoftwareGl) reasons.push('forceSoftwareGl');
   if (hm.deferredNoHwGpu === true) reasons.push('hostMilestones.deferredNoHwGpu');
   if (milestones.deferredNoHwGpu === true) reasons.push('milestones.deferredNoHwGpu');
   if (gpuProbe.softwareGpu === true) reasons.push('gpuProbe.softwareGpu');
@@ -538,14 +600,20 @@ function assertCleanDesktopRunReport(report, label) {
 }
 
 export function validateDesktopHostMilestones(hm, label) {
+  if (!hm || typeof hm !== 'object') {
+    throw new Error(`${label} missing hostMilestones object: ${JSON.stringify(hm)}`);
+  }
   const requiredFields = [
     'spawnToShellReadyMs',
     'spawnToGpuContextReadyMs',
     'spawnToFirstFrameFenceMs',
     'spawnToAppReadyMs',
+    'webShellReadyMs',
+    'webFirstFrameFenceMs',
+    'webAppReadyMs',
   ];
   for (const field of requiredFields) {
-    const val = hm?.[field];
+    const val = hm[field];
     if (typeof val !== 'number' || !Number.isFinite(val) || val <= 0) {
       throw new Error(`${label} missing or invalid hostMilestones.${field}: ${JSON.stringify(hm)}`);
     }
@@ -553,25 +621,62 @@ export function validateDesktopHostMilestones(hm, label) {
   if (hm.bootFailed === true) {
     throw new Error(`${label} reported hostMilestones.bootFailed=true: ${JSON.stringify(hm)}`);
   }
-  if (
-    typeof hm.webFirstFrameFenceMs === 'number'
-    && Number.isFinite(hm.webFirstFrameFenceMs)
-    && typeof hm.webAppReadyMs === 'number'
-    && Number.isFinite(hm.webAppReadyMs)
-    && hm.webAppReadyMs < hm.webFirstFrameFenceMs
-  ) {
+  if (hm.spawnToFirstFrameFenceMs < hm.spawnToShellReadyMs) {
     throw new Error(
-      `${label} violated causal milestone order: webAppReadyMs (${hm.webAppReadyMs}) < webFirstFrameFenceMs (${hm.webFirstFrameFenceMs})`,
+      `${label} violated host causal milestone order: spawnToFirstFrameFenceMs (${hm.spawnToFirstFrameFenceMs}) < spawnToShellReadyMs (${hm.spawnToShellReadyMs})`,
     );
+  }
+  if (hm.spawnToFirstFrameFenceMs < hm.spawnToGpuContextReadyMs) {
+    throw new Error(
+      `${label} violated host causal milestone order: spawnToFirstFrameFenceMs (${hm.spawnToFirstFrameFenceMs}) < spawnToGpuContextReadyMs (${hm.spawnToGpuContextReadyMs})`,
+    );
+  }
+  if (hm.spawnToAppReadyMs < hm.spawnToFirstFrameFenceMs) {
+    throw new Error(
+      `${label} violated host causal milestone order: spawnToAppReadyMs (${hm.spawnToAppReadyMs}) < spawnToFirstFrameFenceMs (${hm.spawnToFirstFrameFenceMs})`,
+    );
+  }
+  if (hm.webFirstFrameFenceMs < hm.webShellReadyMs) {
+    throw new Error(
+      `${label} violated web causal milestone order: webFirstFrameFenceMs (${hm.webFirstFrameFenceMs}) < webShellReadyMs (${hm.webShellReadyMs})`,
+    );
+  }
+  if (hm.webAppReadyMs < hm.webFirstFrameFenceMs) {
+    throw new Error(
+      `${label} violated web causal milestone order: webAppReadyMs (${hm.webAppReadyMs}) < webFirstFrameFenceMs (${hm.webFirstFrameFenceMs})`,
+    );
+  }
+  const hasRevealField = Object.prototype.hasOwnProperty.call(hm, 'spawnToWindowRevealedMs')
+    || Object.prototype.hasOwnProperty.call(hm, 'spawn_to_window_revealed_ms');
+  const rawRevealMs = hm.spawnToWindowRevealedMs !== undefined
+    ? hm.spawnToWindowRevealedMs
+    : hm.spawn_to_window_revealed_ms;
+  let validatedRevealMs = null;
+  if (hasRevealField && rawRevealMs !== undefined && rawRevealMs !== null) {
+    if (typeof rawRevealMs !== 'number' || !Number.isFinite(rawRevealMs) || rawRevealMs <= 0) {
+      throw new Error(`${label} invalid hostMilestones.spawnToWindowRevealedMs: ${JSON.stringify(hm)}`);
+    }
+    if (rawRevealMs < hm.spawnToShellReadyMs) {
+      throw new Error(
+        `${label} violated host window reveal order: spawnToWindowRevealedMs (${rawRevealMs}) < spawnToShellReadyMs (${hm.spawnToShellReadyMs})`,
+      );
+    }
+    if (hm.deferredNoHwGpu !== true && rawRevealMs < hm.spawnToFirstFrameFenceMs) {
+      throw new Error(
+        `${label} violated host window reveal order: spawnToWindowRevealedMs (${rawRevealMs}) < spawnToFirstFrameFenceMs (${hm.spawnToFirstFrameFenceMs})`,
+      );
+    }
+    validatedRevealMs = Number(rawRevealMs.toFixed(2));
   }
   return {
     spawnToShellReadyMs: Number(hm.spawnToShellReadyMs.toFixed(2)),
     spawnToGpuContextReadyMs: Number(hm.spawnToGpuContextReadyMs.toFixed(2)),
     spawnToFirstFrameFenceMs: Number(hm.spawnToFirstFrameFenceMs.toFixed(2)),
     spawnToAppReadyMs: Number(hm.spawnToAppReadyMs.toFixed(2)),
-    webShellReadyMs: hm.webShellReadyMs != null ? Number(hm.webShellReadyMs.toFixed(2)) : null,
-    webFirstFrameFenceMs: hm.webFirstFrameFenceMs != null ? Number(hm.webFirstFrameFenceMs.toFixed(2)) : null,
-    webAppReadyMs: hm.webAppReadyMs != null ? Number(hm.webAppReadyMs.toFixed(2)) : null,
+    spawnToWindowRevealedMs: validatedRevealMs,
+    webShellReadyMs: Number(hm.webShellReadyMs.toFixed(2)),
+    webFirstFrameFenceMs: Number(hm.webFirstFrameFenceMs.toFixed(2)),
+    webAppReadyMs: Number(hm.webAppReadyMs.toFixed(2)),
     bootFailed: Boolean(hm.bootFailed),
   };
 }
@@ -589,35 +694,17 @@ function spawnDesktopRun(binaryPath, mode, opts = {}) {
     const reportPath = join(tempDir, 'report.json');
     const t0 = performance.now();
 
-    const baseEnv = {
-      FS01_SMOKE_MODE: mode,
-      FS01_SMOKE_REPORT_PATH: reportPath,
-      FS01_SMOKE_TEMP_DIR: tempDir,
-      HTTP_PROXY: 'http://127.0.0.1:9',
-      HTTPS_PROXY: 'http://127.0.0.1:9',
-      ALL_PROXY: 'http://127.0.0.1:9',
-      NO_PROXY: 'localhost,127.0.0.1,tauri.localhost,ipc.localhost,.localhost',
-    };
-
-    if (process.platform === 'win32') {
-      const webview2UserDataDir = join(tempDir, 'webview2-user-data');
+    const { baseEnv, stripEnvKeys, webview2UserDataDir } = buildDesktopLaunchEnv({
+      platform: process.platform,
+      mode,
+      reportPath,
+      tempDir,
+      useXvfb,
+      forceSoftwareGl,
+      extraEnv,
+    });
+    if (webview2UserDataDir) {
       mkdirSync(webview2UserDataDir, { recursive: true });
-      baseEnv.WEBVIEW2_USER_DATA_FOLDER = webview2UserDataDir;
-      baseEnv.WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS = WINDOWS_SMOKE_WEBVIEW2_ARGS;
-    }
-
-    Object.assign(baseEnv, extraEnv);
-
-    const stripEnvKeys = [];
-    if (useXvfb || forceSoftwareGl) {
-      if (useXvfb) {
-        baseEnv.FS01_HEADLESS_XVFB = '1';
-        baseEnv.GDK_BACKEND = 'x11';
-      }
-      baseEnv.WEBKIT_DISABLE_DMABUF_RENDERER = '1';
-      baseEnv.LIBGL_ALWAYS_SOFTWARE = '1';
-    } else {
-      stripEnvKeys.push('FS01_HEADLESS_XVFB', 'LIBGL_ALWAYS_SOFTWARE', 'WEBKIT_DISABLE_DMABUF_RENDERER');
     }
 
     const env = buildEnv(baseEnv, stripEnvKeys);
@@ -895,13 +982,17 @@ async function runWindowsSmokeGate(args) {
 
   mkdirSync(CARGO_TARGET_ROOT, { recursive: true });
   const smokeRoot = mkdtempSync(join(CARGO_TARGET_ROOT, 'fs01-win-smoke-'));
+  const forceSoftwareGl = resolveWindowsSmokeSoftwareGl(args);
   let e2eRun;
+  let gpuDetection;
   try {
     const smokeBinaryPath = buildSmokeVerificationBinary(smokeRoot, binaryPath);
-    console.log('[verify-r5-desktop] Running single-round Windows WebView2 desktop-smoke E2E verification...');
+    console.log(
+      `[verify-r5-desktop] Running single-round Windows WebView2 desktop-smoke E2E verification (forceSoftwareGl=${forceSoftwareGl})...`,
+    );
     e2eRun = await spawnDesktopRun(smokeBinaryPath, 'e2e', {
       useXvfb: false,
-      forceSoftwareGl: false,
+      forceSoftwareGl,
       extraEnv: { FS01_TEST_ALLOW_DIRECT_IO: '1' },
       timeoutMs: 120_000,
     });
@@ -912,8 +1003,14 @@ async function runWindowsSmokeGate(args) {
     }
     assertCleanDesktopRunReport(e2eRun.report, 'Windows Desktop Smoke E2E');
     const winMilestones = validateDesktopHostMilestones(e2eRun.report.hostMilestones, 'Windows Desktop Smoke E2E');
+    gpuDetection = detectSoftwareGpuRun(e2eRun.report, { useXvfb: false, forceSoftwareGl });
+    if (args.requireHwGpu && gpuDetection.softwareGpu) {
+      throw new Error(
+        `R5-G01 FAIL: --require-hw-gpu was requested on win32 but software rasterizer was detected (${JSON.stringify(gpuDetection.reasons)})`,
+      );
+    }
     console.log(
-      `[verify-r5-desktop] Windows smoke milestones: shell=${winMilestones.spawnToShellReadyMs.toFixed(1)} ms, gpu=${winMilestones.spawnToGpuContextReadyMs.toFixed(1)} ms, fence=${winMilestones.spawnToFirstFrameFenceMs.toFixed(1)} ms, app=${winMilestones.spawnToAppReadyMs.toFixed(1)} ms`,
+      `[verify-r5-desktop] Windows smoke milestones: shell=${winMilestones.spawnToShellReadyMs.toFixed(1)} ms, gpu=${winMilestones.spawnToGpuContextReadyMs.toFixed(1)} ms, fence=${winMilestones.spawnToFirstFrameFenceMs.toFixed(1)} ms, app=${winMilestones.spawnToAppReadyMs.toFixed(1)} ms, swGpu=${gpuDetection.softwareGpu}`,
     );
     if (!e2eRun.parquetDiskCheck?.validParquetMagic) {
       throw new Error(
@@ -929,6 +1026,13 @@ async function runWindowsSmokeGate(args) {
     timestampIso: new Date().toISOString(),
     ok: true,
     platform: 'win32',
+    launchMode: {
+      useXvfb: false,
+      forceSoftwareGl,
+      hwGpuRequested: args.hwGpu,
+      requireHwGpu: args.requireHwGpu,
+    },
+    gpuDetection,
     staticConfig,
     e2e: {
       ...e2eRun.report,

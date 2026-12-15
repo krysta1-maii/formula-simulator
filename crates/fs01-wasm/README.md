@@ -16,7 +16,7 @@ bash crates/fs01-wasm/build.sh build     # wasm-release + 12 项导出静态核�
 - 脚本依次查找 `WASM_BINDGEN_BIN`、`PATH` 与 `target/wasm-tools/bin/wasm-bindgen`（版本锁定为与 `Cargo.lock` 一致的 `0.2.130`）；`wasm-opt` 依次查找 `WASM_OPT_BIN`、`PATH`、`node_modules/.bin/wasm-opt` 与 `pnpm exec wasm-opt`。缺少 `wasm32-unknown-unknown` target、Node.js、`wasm-bindgen`、`wasm-opt` 或 `gzip` 时脚本立即失败。
 - 默认 bundler 包输出至 `crates/fs01-wasm/pkg`（可用 `FS01_WASM_OUT_DIR` / `FS01_WASM_BINDGEN_TARGET` 覆盖）；Node 冒烟绑定生成于 `target/fs01-wasm-node` 并自动执行 `node crates/fs01-wasm/smoke-node.cjs`（验证 `protocolVersion = 6`、可行域截面、`FS02 v3`、`FS01RPL6 3.0` 往返与旧版 `2.0 / 84-stride` `E_PROTOCOL_VERSION` 及畸形包拒绝、`31/31` 物理自检及 L3 黄金 **14 组**规范 `FS02`（含 `c13`/`c14` 闭环场景）与闭环 `FS01RPL6` 逐字节 `SHA-256` 对拍）。
 - `crates/fs01-wasm/verify-exports.mjs` 在 `raw` 与 `bound` 两阶段静态硬核验全部 **12 个精简微核/离线测试规范导出** 存在且 29 个已退役导出（22 项 `v0.10.x` 历史接口、6 项 WASM 扫参接口 `run_sweep` / `sweep_template` / `prepare_sweep_grid` / `run_sweep_cell_into` / `dispose_sweep_grid` / `cancel_sweep` 以及已清退的 `run_preset_comparison`）零残留。
-- 构建末尾对 `fs01_wasm_bg.wasm` 执行确定性 `gzip -9 -cn` 体积检查并输出 `WASM_SIZE` JSON，超过桌面防呆上限 **`512 KiB`（`524,288 B`）** 时硬失败拦截（当前 `v0.14.1` `wasm-opt -Oz` 产物约 `513 KB`（`513,075 B`）raw / `226 KB`（`226,090 B` / `~220.8 KiB`）`gzip -9 -cn`，占预算约 `43.1%`）。
+- 构建末尾对 `fs01_wasm_bg.wasm` 执行确定性 `gzip -9 -cn` 体积检查并输出 `WASM_SIZE` JSON，超过桌面防呆上限 **`512 KiB`（`524,288 B`）** 时硬失败拦截（当前 `v0.15.0` `wasm-opt -Oz` 产物约 `513 KB`（`513,075 B`）raw / `226 KB`（`226,090 B` / `~220.8 KiB`）`gzip -9 -cn`，占预算约 `43.1%`）。
 
 ## 导出接口概览（`src/bindings.rs`，共 12 项）
 

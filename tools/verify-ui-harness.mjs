@@ -2,8 +2,7 @@
 import { existsSync } from 'node:fs';
 import { mkdir, rm } from 'node:fs/promises';
 import { resolve, sep } from 'node:path';
-import { fileURLToPath } from 'node:url';
-import { build } from 'vite';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 import { browserGate, launchBrowser, sleep } from './browser-runner.mjs';
 import { buildCanvas2dUploadProbeScript } from './lib/cdp.mjs';
 import { getChromeCliVersion } from './lib/chrome.mjs';
@@ -72,6 +71,311 @@ const REMOVED_LEGACY_IDS = [
   'mobileScrim',
 ];
 
+export function normalizeBoundingRect(rect) {
+  if (!rect || typeof rect !== 'object') return null;
+  const left = Number(rect.left);
+  const top = Number(rect.top);
+  const right = rect.right !== undefined ? Number(rect.right) : left + Number(rect.width);
+  const bottom = rect.bottom !== undefined ? Number(rect.bottom) : top + Number(rect.height);
+  const width = rect.width !== undefined ? Number(rect.width) : right - left;
+  const height = rect.height !== undefined ? Number(rect.height) : bottom - top;
+  if (
+    !Number.isFinite(left)
+    || !Number.isFinite(top)
+    || !Number.isFinite(right)
+    || !Number.isFinite(bottom)
+    || !Number.isFinite(width)
+    || !Number.isFinite(height)
+  ) {
+    return null;
+  }
+  if (width <= 0 || height <= 0 || right < left || bottom < top) {
+    return null;
+  }
+  return { left, top, right, bottom, width, height };
+}
+
+export function rectsIntersect(rectA, rectB, tolerancePx = 0) {
+  const a = normalizeBoundingRect(rectA);
+  const b = normalizeBoundingRect(rectB);
+  if (!a || !b) {
+    throw new Error('rectsIntersect requires two valid non-degenerate bounding rects');
+  }
+  const tol = Number.isFinite(tolerancePx) && tolerancePx >= 0 ? tolerancePx : 0;
+  const overlapX = Math.min(a.right, b.right) - Math.max(a.left, b.left);
+  const overlapY = Math.min(a.bottom, b.bottom) - Math.max(a.top, b.top);
+  const overlapWidth = Math.max(0, overlapX);
+  const overlapHeight = Math.max(0, overlapY);
+  const intersects = overlapX > tol && overlapY > tol;
+  return {
+    intersects,
+    overlapWidth: Number(overlapWidth.toFixed(2)),
+    overlapHeight: Number(overlapHeight.toFixed(2)),
+    overlapArea: Number((overlapWidth * overlapHeight).toFixed(2)),
+  };
+}
+
+export function validateNonOverlappingOverlayRects({
+  bootErrorRect,
+  suspendedCardRect,
+  viewportLabel = 'unknown',
+  tolerancePx = 0,
+} = {}) {
+  const errors = [];
+  const normBoot = normalizeBoundingRect(bootErrorRect);
+  const normCard = normalizeBoundingRect(suspendedCardRect);
+  if (!normBoot) {
+    errors.push(`[${viewportLabel}] missing or degenerate .rig-boot-error bounding rect`);
+  }
+  if (!normCard) {
+    errors.push(`[${viewportLabel}] missing or degenerate .suspended-overlay-card bounding rect`);
+  }
+  if (errors.length > 0) {
+    return {
+      ok: false,
+      intersects: false,
+      overlapWidth: 0,
+      overlapHeight: 0,
+      overlapArea: 0,
+      errors,
+    };
+  }
+  const intersection = rectsIntersect(normBoot, normCard, tolerancePx);
+  if (intersection.intersects) {
+    errors.push(
+      `[${viewportLabel}] .rig-boot-error (${normBoot.left},${normBoot.top}..${normBoot.right},${normBoot.bottom}) overlaps .suspended-overlay-card (${normCard.left},${normCard.top}..${normCard.right},${normCard.bottom}) by ${intersection.overlapWidth}x${intersection.overlapHeight}px`,
+    );
+  }
+  return {
+    ok: errors.length === 0,
+    ...intersection,
+    errors,
+  };
+}
+
+export function validateUnderlayStackingIsolation({
+  underlay,
+  overlays,
+  underlayChildren = null,
+} = {}) {
+  const errors = [];
+  if (!underlay || typeof underlay !== 'object') {
+    errors.push('#rigStageUnderlay stacking info is missing');
+    return {
+      ok: false,
+      createsStackingContext: false,
+      effectiveUnderlayZ: null,
+      errors,
+    };
+  }
+  const position = typeof underlay.position === 'string' ? underlay.position : 'static';
+  const isolation = typeof underlay.isolation === 'string' ? underlay.isolation : 'auto';
+  const rawZ = typeof underlay.zIndex === 'number' && Number.isFinite(underlay.zIndex)
+    ? underlay.zIndex
+    : null;
+  const createsStackingContext = (position !== 'static' && rawZ !== null) || isolation === 'isolate';
+  const effectiveUnderlayZ = rawZ !== null ? rawZ : (isolation === 'isolate' ? 0 : null);
+  if (!createsStackingContext) {
+    errors.push(
+      `#rigStageUnderlay does not establish an isolated stacking context (position=${position}, zIndex=${String(underlay.zIndex)}, isolation=${isolation})`,
+    );
+  }
+  if (effectiveUnderlayZ === null) {
+    errors.push('#rigStageUnderlay effective z-index is not finite');
+  }
+  const stageFallbackZ = overlays?.stageFallbackZ;
+  const suspendedOverlayZ = overlays?.suspendedOverlayZ;
+  const bootErrorZ = overlays?.bootErrorZ;
+  if (typeof stageFallbackZ !== 'number' || !Number.isFinite(stageFallbackZ)) {
+    errors.push(`.rig-stage-fallback z-index must be finite (got ${String(stageFallbackZ)})`);
+  }
+  if (typeof suspendedOverlayZ !== 'number' || !Number.isFinite(suspendedOverlayZ)) {
+    errors.push(`#rigSuspendedOverlay z-index must be finite (got ${String(suspendedOverlayZ)})`);
+  }
+  if (typeof bootErrorZ !== 'number' || !Number.isFinite(bootErrorZ)) {
+    errors.push(`.rig-boot-error z-index must be finite (got ${String(bootErrorZ)})`);
+  }
+  if (
+    effectiveUnderlayZ !== null
+    && typeof stageFallbackZ === 'number'
+    && Number.isFinite(stageFallbackZ)
+    && !(effectiveUnderlayZ < stageFallbackZ)
+  ) {
+    errors.push(
+      `#rigStageUnderlay z-index (${effectiveUnderlayZ}) must be strictly below .rig-stage-fallback (${stageFallbackZ})`,
+    );
+  }
+  if (
+    typeof stageFallbackZ === 'number'
+    && Number.isFinite(stageFallbackZ)
+    && typeof suspendedOverlayZ === 'number'
+    && Number.isFinite(suspendedOverlayZ)
+    && !(stageFallbackZ < suspendedOverlayZ)
+  ) {
+    errors.push(
+      `.rig-stage-fallback z-index (${stageFallbackZ}) must be strictly below #rigSuspendedOverlay (${suspendedOverlayZ})`,
+    );
+  }
+  if (
+    typeof suspendedOverlayZ === 'number'
+    && Number.isFinite(suspendedOverlayZ)
+    && typeof bootErrorZ === 'number'
+    && Number.isFinite(bootErrorZ)
+    && !(suspendedOverlayZ < bootErrorZ)
+  ) {
+    errors.push(
+      `#rigSuspendedOverlay z-index (${suspendedOverlayZ}) must be strictly below .rig-boot-error (${bootErrorZ})`,
+    );
+  }
+  if (overlays?.stageFallbackOutsideUnderlay === false) {
+    errors.push('.rig-stage-fallback must reside outside #rigStageUnderlay');
+  }
+  if (overlays?.suspendedOutsideUnderlay === false) {
+    errors.push('#rigSuspendedOverlay must reside outside #rigStageUnderlay');
+  }
+  if (overlays?.bootErrorOutsideUnderlay === false) {
+    errors.push('.rig-boot-error must reside outside #rigStageUnderlay');
+  }
+  if (overlays?.underlayHasFallbackOrError === true) {
+    errors.push('#rigStageUnderlay must not contain .rig-stage-fallback or .rig-boot-error');
+  }
+  if (underlayChildren) {
+    if (underlayChildren.pickHudInsideUnderlay === false) {
+      errors.push('#rigPickHud must remain isolated inside #rigStageUnderlay');
+    }
+    if (underlayChildren.camBarInsideUnderlay === false) {
+      errors.push('.rig-cam-bar must remain isolated inside #rigStageUnderlay');
+    }
+    if (underlayChildren.tlControlsInsideUnderlay === false) {
+      errors.push('.rig-tl-controls must remain isolated inside #rigStageUnderlay');
+    }
+  }
+  return {
+    ok: errors.length === 0,
+    createsStackingContext,
+    effectiveUnderlayZ,
+    errors,
+  };
+}
+
+export function validateOverlayHitTargets(probes) {
+  const errors = [];
+  if (!Array.isArray(probes) || probes.length === 0) {
+    return {
+      ok: false,
+      checkedCount: 0,
+      errors: ['elementFromPoint hit-target probe list must be non-empty'],
+    };
+  }
+  for (const probe of probes) {
+    const label = probe?.label || '<unnamed-probe>';
+    const mode = probe?.mode;
+    const pt = probe?.point;
+    if (!pt || !Number.isFinite(Number(pt.x)) || !Number.isFinite(Number(pt.y))) {
+      errors.push(`[${label}] missing finite elementFromPoint coordinates`);
+      continue;
+    }
+    if (probe.targetRect !== undefined && !normalizeBoundingRect(probe.targetRect)) {
+      errors.push(`[${label}] target element has missing or degenerate bounding rect`);
+      continue;
+    }
+    const hit = probe?.hit;
+    if (!hit || typeof hit.tagName !== 'string' || hit.tagName.length === 0) {
+      errors.push(`[${label}] elementFromPoint(${pt.x}, ${pt.y}) returned no element`);
+      continue;
+    }
+    const hitDesc = `${hit.tagName}${hit.id ? `#${hit.id}` : ''}${hit.className ? `.${String(hit.className).trim().replace(/\s+/g, '.')}` : ''}`;
+    if (mode === 'fallback-occludes') {
+      if (!hit.insideFallback || hit.insideUnderlay || hit.hitsTarget) {
+        errors.push(`[${label}] expected .rig-stage-fallback to intercept (${pt.x}, ${pt.y}), but hit ${hitDesc}`);
+      }
+    } else if (mode === 'overlay-occludes-underlay') {
+      const hitOverlay = Boolean(hit.insideSuspendedOverlay || hit.insideBootError || hit.insideFallback);
+      if (!hitOverlay || hit.insideUnderlay || hit.hitsTarget) {
+        errors.push(`[${label}] expected active stage overlay to occlude underlay at (${pt.x}, ${pt.y}), but hit ${hitDesc}`);
+      }
+    } else if (mode === 'target-clickable') {
+      if (!hit.hitsTarget || hit.insideFallback) {
+        errors.push(`[${label}] expected interactive target to be clickable at (${pt.x}, ${pt.y}), but hit ${hitDesc}`);
+        continue;
+      }
+      if (probe.expectContainer === 'boot-error' && !hit.insideBootError) {
+        errors.push(`[${label}] expected target inside .rig-boot-error at (${pt.x}, ${pt.y}), but hit ${hitDesc}`);
+      } else if (probe.expectContainer === 'suspended-overlay' && (!hit.insideSuspendedOverlay || hit.insideBootError)) {
+        errors.push(`[${label}] expected target inside #rigSuspendedOverlay without .rig-boot-error occlusion at (${pt.x}, ${pt.y}), but hit ${hitDesc}`);
+      } else if (probe.expectContainer === 'underlay' && (!hit.insideUnderlay || hit.insideSuspendedOverlay || hit.insideBootError)) {
+        errors.push(`[${label}] expected target inside unoccluded #rigStageUnderlay at (${pt.x}, ${pt.y}), but hit ${hitDesc}`);
+      }
+    } else if (mode === 'viewport-unoccluded') {
+      if (!hit.insideViewport || hit.insideFallback || hit.insideSuspendedOverlay || hit.insideBootError) {
+        errors.push(`[${label}] expected unoccluded #viewport at (${pt.x}, ${pt.y}), but hit ${hitDesc}`);
+      }
+    } else {
+      errors.push(`[${label}] unsupported hit-target validation mode: ${String(mode)}`);
+    }
+  }
+  return {
+    ok: errors.length === 0,
+    checkedCount: probes.length,
+    errors,
+  };
+}
+
+export function validateStageOverlayHardening({ at1440, at1280 } = {}) {
+  const errors = [];
+  const stacking1440 = validateUnderlayStackingIsolation({
+    underlay: at1440?.readyState?.underlayStacking ?? null,
+    overlays: {
+      stageFallbackZ: at1440?.zHierarchy?.stageFallback ?? null,
+      suspendedOverlayZ: at1440?.zHierarchy?.suspendedOverlay ?? null,
+      bootErrorZ: at1440?.zHierarchy?.bootError ?? null,
+      stageFallbackOutsideUnderlay: at1440?.preparingState?.fallbackOutsideUnderlay,
+      suspendedOutsideUnderlay: at1440?.failedAndSuspendedState?.suspendedOutsideUnderlay,
+      bootErrorOutsideUnderlay: at1440?.failedState?.bootErrOutsideUnderlay,
+      underlayHasFallbackOrError: at1440?.readyState?.underlayHasFallbackOrError,
+    },
+    underlayChildren: {
+      pickHudInsideUnderlay: at1440?.readyState?.pickHudInsideUnderlay,
+      camBarInsideUnderlay: at1440?.readyState?.camBarInsideUnderlay,
+      tlControlsInsideUnderlay: at1440?.readyState?.tlControlsInsideUnderlay,
+    },
+  });
+  errors.push(...stacking1440.errors);
+
+  const allProbes = [
+    ...(at1440?.readyState?.hitTargets ?? []),
+    ...(at1440?.preparingState?.hitTargets ?? []),
+    ...(at1440?.failedState?.hitTargets ?? []),
+    ...(at1440?.failedAndSuspendedState?.hitTargets ?? []),
+    ...(at1280?.failedAndSuspendedState1280?.hitTargets ?? []),
+  ];
+  const hitTargets = validateOverlayHitTargets(allProbes);
+  errors.push(...hitTargets.errors);
+
+  const nonOverlap1440 = validateNonOverlappingOverlayRects({
+    bootErrorRect: at1440?.failedAndSuspendedState?.bootErrorRect ?? null,
+    suspendedCardRect: at1440?.failedAndSuspendedState?.suspendedCardRect ?? null,
+    viewportLabel: '1440x900',
+  });
+  errors.push(...nonOverlap1440.errors);
+
+  const nonOverlap1280 = validateNonOverlappingOverlayRects({
+    bootErrorRect: at1280?.failedAndSuspendedState1280?.bootErrorRect ?? null,
+    suspendedCardRect: at1280?.failedAndSuspendedState1280?.suspendedCardRect ?? null,
+    viewportLabel: '1280x800',
+  });
+  errors.push(...nonOverlap1280.errors);
+
+  return {
+    ok: errors.length === 0,
+    stacking1440,
+    hitTargets,
+    nonOverlap1440,
+    nonOverlap1280,
+    errors,
+  };
+}
+
 const report = {
   ok: false,
   startedAt: new Date().toISOString(),
@@ -125,6 +429,7 @@ async function main(chromePath) {
   await mkdir(SITE_ROOT, { recursive: true });
   report.browser = getChromeCliVersion(chromePath);
 
+  const { build } = await import('vite');
   await build({
     root: resolve(ROOT, 'apps/web'),
     configFile: resolve(ROOT, 'apps/web/vite.config.ts'),
@@ -2418,6 +2723,62 @@ async function main(chromePath) {
       const parsed = Number.parseInt(getComputedStyle(el).zIndex, 10);
       return Number.isFinite(parsed) ? parsed : null;
     };
+    const readStackingInfo = (el) => {
+      if (!el) return null;
+      const cs = getComputedStyle(el);
+      const parsed = Number.parseInt(cs.zIndex, 10);
+      return {
+        position: cs.position || 'static',
+        zIndex: Number.isFinite(parsed) ? parsed : null,
+        isolation: cs.isolation || 'auto',
+      };
+    };
+    const readRect = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return {
+        left: Number(r.left.toFixed(2)),
+        top: Number(r.top.toFixed(2)),
+        right: Number(r.right.toFixed(2)),
+        bottom: Number(r.bottom.toFixed(2)),
+        width: Number(r.width.toFixed(2)),
+        height: Number(r.height.toFixed(2)),
+      };
+    };
+    const probePointHit = (label, mode, targetEl, expectContainer = null) => {
+      const targetRect = readRect(targetEl);
+      if (!targetRect || targetRect.width <= 0 || targetRect.height <= 0) {
+        return { label, mode, expectContainer, point: null, targetRect, hit: null };
+      }
+      const x = Number((targetRect.left + targetRect.width * 0.5).toFixed(2));
+      const y = Number((targetRect.top + targetRect.height * 0.5).toFixed(2));
+      const hitEl = document.elementFromPoint(x, y);
+      const activeFallback = document.querySelector('.rig-stage-fallback');
+      const activeBootErr = document.querySelector('.rig-boot-error');
+      const activeSuspended = document.getElementById('rigSuspendedOverlay');
+      const activeUnderlay = document.getElementById('rigStageUnderlay');
+      const activeViewport = document.getElementById('viewport');
+      return {
+        label,
+        mode,
+        expectContainer,
+        point: { x, y },
+        targetRect,
+        hit: hitEl
+          ? {
+              tagName: hitEl.tagName,
+              id: hitEl.id || '',
+              className: typeof hitEl.className === 'string' ? hitEl.className : '',
+              hitsTarget: Boolean(targetEl && (hitEl === targetEl || targetEl.contains(hitEl))),
+              insideFallback: Boolean(activeFallback && activeFallback.contains(hitEl)),
+              insideBootError: Boolean(activeBootErr && activeBootErr.contains(hitEl)),
+              insideSuspendedOverlay: Boolean(activeSuspended && activeSuspended.contains(hitEl)),
+              insideUnderlay: Boolean(activeUnderlay && activeUnderlay.contains(hitEl)),
+              insideViewport: Boolean(activeViewport && activeViewport.contains(hitEl)),
+            }
+          : null,
+      };
+    };
 
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const topBarEl = document.getElementById('topInstrumentBar');
@@ -2425,6 +2786,10 @@ async function main(chromePath) {
     const underlayEl = document.getElementById('rigStageUnderlay');
     const pickHudEl = document.getElementById('rigPickHud');
     const camBarEl = document.querySelector('.rig-cam-bar');
+    const tlControlsEl = document.querySelector('.rig-tl-controls');
+    const summaryBtnEl = document.getElementById('btnSummaryPop');
+    const camPerspectiveBtnEl = document.getElementById('btnCamPerspective');
+    const viewportNodeEl = document.getElementById('viewport');
 
     const readyState = {
       appReady: store.appReady?.() === true,
@@ -2435,10 +2800,17 @@ async function main(chromePath) {
       transitionPillResidueCount: document.querySelectorAll('[data-workspace-transition-pill]').length,
       underlayHasFallbackOrError: Boolean(underlayEl?.querySelector('.rig-stage-fallback, .rig-boot-error')),
       underlayInert: Boolean(underlayEl?.inert),
+      underlayStacking: readStackingInfo(underlayEl),
       pickHudInsideUnderlay: Boolean(underlayEl && pickHudEl && underlayEl.contains(pickHudEl)),
       camBarInsideUnderlay: Boolean(underlayEl && camBarEl && underlayEl.contains(camBarEl)),
+      tlControlsInsideUnderlay: Boolean(underlayEl && tlControlsEl && underlayEl.contains(tlControlsEl)),
       pickHudZ: readZIndex(pickHudEl),
       camBarZ: readZIndex(camBarEl),
+      hitTargets: [
+        probePointHit('ready-1440-viewport', 'viewport-unoccluded', viewportNodeEl),
+        probePointHit('ready-1440-summary-btn', 'target-clickable', summaryBtnEl, 'underlay'),
+        probePointHit('ready-1440-cam-perspective-btn', 'target-clickable', camPerspectiveBtnEl, 'underlay'),
+      ],
       topBarOverflowPx1440: topBarEl ? Math.max(0, topBarEl.scrollWidth - topBarEl.clientWidth) : -1,
       badBlurReady: scanBadBlur(),
     };
@@ -2468,6 +2840,12 @@ async function main(chromePath) {
       fallbackHasLinearGrid: Boolean(preparingFallbackCs?.backgroundImage?.includes('linear-gradient')),
       fallbackHasRadialBackdrop: Boolean(preparingFallbackCs?.backgroundImage?.includes('radial-gradient')),
       fallbackHas36pxGrid: Boolean(preparingFallbackCs?.backgroundSize?.includes('36px')),
+      hitTargets: [
+        probePointHit('preparing-1440-viewport-occluded', 'fallback-occludes', viewportNodeEl),
+        probePointHit('preparing-1440-pick-hud-occluded', 'fallback-occludes', pickHudEl),
+        probePointHit('preparing-1440-summary-btn-occluded', 'fallback-occludes', summaryBtnEl),
+        probePointHit('preparing-1440-cam-btn-occluded', 'fallback-occludes', camPerspectiveBtnEl),
+      ],
       badBlurPreparing: scanBadBlur(),
     };
     await rebuildPromise;
@@ -2528,6 +2906,11 @@ async function main(chromePath) {
         failedFallbackMounted: Boolean(failedFallbackEl),
         failedFallbackOutsideUnderlay: Boolean(failedFallbackEl && underlayEl && !underlayEl.contains(failedFallbackEl)),
         underlayInertDuringFailed: Boolean(underlayEl?.inert),
+        hitTargets: [
+          probePointHit('failed-1440-retry-btn-clickable', 'target-clickable', retryBtnEl, 'boot-error'),
+          probePointHit('failed-1440-viewport-occluded', 'fallback-occludes', viewportNodeEl),
+          probePointHit('failed-1440-cam-btn-occluded', 'fallback-occludes', camPerspectiveBtnEl),
+        ],
         badBlurFailed: scanBadBlur(),
       };
 
@@ -2535,8 +2918,10 @@ async function main(chromePath) {
       await waitForCondition(() => Boolean(document.getElementById('rigSuspendedOverlay')));
       await new Promise((r) => requestAnimationFrame(r));
       const suspendedEl = document.getElementById('rigSuspendedOverlay');
+      const suspendedCardEl = suspendedEl?.querySelector('.suspended-overlay-card') ?? null;
       const jumpBtn = suspendedEl?.querySelector('.suspended-jump-btn') ?? null;
       const bootErrDuringSuspended = document.querySelector('.rig-boot-error');
+      const retryBtnDuringSuspended = document.getElementById('btnRetryPresentation') || bootErrDuringSuspended?.querySelector('button') || null;
       failedAndSuspendedState = {
         suspendedMounted: Boolean(suspendedEl),
         suspendedDirectChildOfCanvasArea: Boolean(suspendedEl && suspendedEl.parentElement === canvasAreaEl),
@@ -2548,6 +2933,13 @@ async function main(chromePath) {
         fallbackHiddenWhileSuspended: document.querySelectorAll('.rig-stage-fallback').length === 0,
         bootErrStillOutsideUnderlay: Boolean(bootErrDuringSuspended && underlayEl && !underlayEl.contains(bootErrDuringSuspended)),
         bootErrStillNotInert: Boolean(bootErrDuringSuspended && !bootErrDuringSuspended.closest('[inert]')),
+        bootErrorRect: readRect(bootErrDuringSuspended),
+        suspendedCardRect: readRect(suspendedCardEl),
+        hitTargets: [
+          probePointHit('failed-suspended-1440-retry-btn-clickable', 'target-clickable', retryBtnDuringSuspended, 'boot-error'),
+          probePointHit('failed-suspended-1440-jump-btn-clickable', 'target-clickable', jumpBtn, 'suspended-overlay'),
+          probePointHit('failed-suspended-1440-cam-btn-occluded', 'overlay-occludes-underlay', camPerspectiveBtnEl),
+        ],
         badBlurSuspended: scanBadBlur(),
       };
 
@@ -2610,6 +3002,7 @@ async function main(chromePath) {
       sweepResidue,
       rigReturnResidue,
       zHierarchy: {
+        underlay: readyState.underlayStacking?.zIndex ?? null,
         bootError: failedState?.bootErrZ ?? null,
         suspendedOverlay: failedAndSuspendedState?.suspendedZ ?? null,
         stageFallback: preparingState.fallbackZ,
@@ -2626,8 +3019,121 @@ async function main(chromePath) {
     mobile: false,
   });
   const stageOverlayProbe1280 = await browser.evaluateJson(`(async () => {
+    const store = window.__FS01_UI_HARNESS__.store;
+    const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+    const waitForCondition = async (predicate, timeoutMs = 5000) => {
+      const deadline = Date.now() + timeoutMs;
+      while (Date.now() < deadline) {
+        if (predicate()) return true;
+        await sleep(15);
+      }
+      return Boolean(predicate());
+    };
+    const readRect = (el) => {
+      if (!el) return null;
+      const r = el.getBoundingClientRect();
+      return {
+        left: Number(r.left.toFixed(2)),
+        top: Number(r.top.toFixed(2)),
+        right: Number(r.right.toFixed(2)),
+        bottom: Number(r.bottom.toFixed(2)),
+        width: Number(r.width.toFixed(2)),
+        height: Number(r.height.toFixed(2)),
+      };
+    };
+    const probePointHit = (label, mode, targetEl, expectContainer = null) => {
+      const targetRect = readRect(targetEl);
+      if (!targetRect || targetRect.width <= 0 || targetRect.height <= 0) {
+        return { label, mode, expectContainer, point: null, targetRect, hit: null };
+      }
+      const x = Number((targetRect.left + targetRect.width * 0.5).toFixed(2));
+      const y = Number((targetRect.top + targetRect.height * 0.5).toFixed(2));
+      const hitEl = document.elementFromPoint(x, y);
+      const activeFallback = document.querySelector('.rig-stage-fallback');
+      const activeBootErr = document.querySelector('.rig-boot-error');
+      const activeSuspended = document.getElementById('rigSuspendedOverlay');
+      const activeUnderlay = document.getElementById('rigStageUnderlay');
+      const activeViewport = document.getElementById('viewport');
+      return {
+        label,
+        mode,
+        expectContainer,
+        point: { x, y },
+        targetRect,
+        hit: hitEl
+          ? {
+              tagName: hitEl.tagName,
+              id: hitEl.id || '',
+              className: typeof hitEl.className === 'string' ? hitEl.className : '',
+              hitsTarget: Boolean(targetEl && (hitEl === targetEl || targetEl.contains(hitEl))),
+              insideFallback: Boolean(activeFallback && activeFallback.contains(hitEl)),
+              insideBootError: Boolean(activeBootErr && activeBootErr.contains(hitEl)),
+              insideSuspendedOverlay: Boolean(activeSuspended && activeSuspended.contains(hitEl)),
+              insideUnderlay: Boolean(activeUnderlay && activeUnderlay.contains(hitEl)),
+              insideViewport: Boolean(activeViewport && activeViewport.contains(hitEl)),
+            }
+          : null,
+      };
+    };
     await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
     const topBarEl = document.getElementById('topInstrumentBar');
+    const realViewportEl = document.getElementById('viewport');
+    const camPerspectiveBtnEl = document.getElementById('btnCamPerspective');
+    let failedAndSuspendedState1280 = null;
+    let retryRecovered1280 = false;
+    if (realViewportEl) {
+      let failOnce = true;
+      const origAppendChild = Node.prototype.appendChild;
+      Object.defineProperty(realViewportEl, 'appendChild', {
+        configurable: true,
+        writable: true,
+        value: function (child) {
+          if (failOnce) {
+            failOnce = false;
+            throw new Error('harness-simulated-viewport-init-failure-1280');
+          }
+          return origAppendChild.call(this, child);
+        },
+      });
+      try {
+        await store.viewport.mountViewport(realViewportEl);
+      } finally {
+        delete realViewportEl.appendChild;
+      }
+      store.excitationTabs.updateBoundary({ speedKph: 200, targetLatG: 5.0 });
+      await waitForCondition(() => Boolean(document.getElementById('rigSuspendedOverlay') && document.querySelector('.rig-boot-error')));
+      await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+      const bootErrEl = document.querySelector('.rig-boot-error');
+      const suspendedEl = document.getElementById('rigSuspendedOverlay');
+      const suspendedCardEl = suspendedEl?.querySelector('.suspended-overlay-card') ?? null;
+      const retryBtnEl = document.getElementById('btnRetryPresentation') || bootErrEl?.querySelector('button') || null;
+      const jumpBtnEl = suspendedEl?.querySelector('.suspended-jump-btn') ?? null;
+      failedAndSuspendedState1280 = {
+        bootErrorRect: readRect(bootErrEl),
+        suspendedCardRect: readRect(suspendedCardEl),
+        hitTargets: [
+          probePointHit('failed-suspended-1280-retry-btn-clickable', 'target-clickable', retryBtnEl, 'boot-error'),
+          probePointHit('failed-suspended-1280-jump-btn-clickable', 'target-clickable', jumpBtnEl, 'suspended-overlay'),
+          probePointHit('failed-suspended-1280-cam-btn-occluded', 'overlay-occludes-underlay', camPerspectiveBtnEl),
+        ],
+      };
+      store.excitationTabs.updateBoundary({ speedKph: 0, targetLatG: 0 });
+      await waitForCondition(() => !store.physics.suspended() && !document.getElementById('rigSuspendedOverlay'));
+      const activeRetryBtn = document.getElementById('btnRetryPresentation') || document.querySelector('.rig-boot-error button');
+      if (activeRetryBtn) {
+        activeRetryBtn.click();
+      } else {
+        store.viewport.retryPresentation?.();
+      }
+      retryRecovered1280 = await waitForCondition(
+        () =>
+          store.viewport.presenting?.() === true
+          && store.bootError?.() === null
+          && document.querySelectorAll('.rig-stage-fallback').length === 0
+          && document.querySelectorAll('.rig-boot-error').length === 0,
+      );
+      await new Promise((r) => requestAnimationFrame(r));
+    }
     const badBlur1280 = [];
     for (const el of document.querySelectorAll('*')) {
       for (const pseudo of [null, '::before', '::after']) {
@@ -2641,7 +3147,10 @@ async function main(chromePath) {
     return {
       topBarOverflowPx1280: topBarEl ? Math.max(0, topBarEl.scrollWidth - topBarEl.clientWidth) : -1,
       fallbackResidueCount1280: document.querySelectorAll('.rig-stage-fallback').length,
+      bootErrorResidueCount1280: document.querySelectorAll('.rig-boot-error').length,
       transitionPillResidueCount1280: document.querySelectorAll('[data-workspace-transition-pill]').length,
+      failedAndSuspendedState1280,
+      retryRecovered1280,
       badBlur1280,
       uploadProbe: window.__FS01_UI_PROBE__?.snapshot?.() ?? null,
     };
@@ -2657,6 +3166,11 @@ async function main(chromePath) {
     return true;
   })()`);
 
+  const overlayHardeningValidation = validateStageOverlayHardening({
+    at1440: stageOverlayProbe1440,
+    at1280: stageOverlayProbe1280,
+  });
+
   check(
     'v0150-pr3-stage-overlay-hardening-dom-decoupling-zindex-and-zero-residue',
     stageOverlayProbe1440.readyState.appReady
@@ -2669,6 +3183,7 @@ async function main(chromePath) {
       && !stageOverlayProbe1440.readyState.underlayInert
       && stageOverlayProbe1440.readyState.pickHudInsideUnderlay
       && stageOverlayProbe1440.readyState.camBarInsideUnderlay
+      && stageOverlayProbe1440.readyState.tlControlsInsideUnderlay
       && stageOverlayProbe1440.readyState.topBarOverflowPx1440 === 0
       && stageOverlayProbe1440.readyState.badBlurReady.length === 0
       && stageOverlayProbe1440.preparingState.presentationState === 'preparing'
@@ -2747,21 +3262,19 @@ async function main(chromePath) {
       && stageOverlayProbe1440.zHierarchy.bootError === 30
       && stageOverlayProbe1440.zHierarchy.suspendedOverlay === 26
       && stageOverlayProbe1440.zHierarchy.stageFallback === 25
-      && stageOverlayProbe1440.zHierarchy.pickHud === 15
-      && stageOverlayProbe1440.zHierarchy.camBar === 15
-      && stageOverlayProbe1440.zHierarchy.bootError > stageOverlayProbe1440.zHierarchy.suspendedOverlay
-      && stageOverlayProbe1440.zHierarchy.suspendedOverlay > stageOverlayProbe1440.zHierarchy.stageFallback
-      && stageOverlayProbe1440.zHierarchy.stageFallback > stageOverlayProbe1440.zHierarchy.pickHud
-      && stageOverlayProbe1440.zHierarchy.stageFallback > stageOverlayProbe1440.zHierarchy.camBar
+      && overlayHardeningValidation.ok
       && stageOverlayProbe1280.topBarOverflowPx1280 === 0
       && stageOverlayProbe1280.fallbackResidueCount1280 === 0
+      && stageOverlayProbe1280.bootErrorResidueCount1280 === 0
       && stageOverlayProbe1280.transitionPillResidueCount1280 === 0
+      && stageOverlayProbe1280.retryRecovered1280
       && stageOverlayProbe1280.badBlur1280.length === 0
       && stageOverlayProbe1280.uploadProbe !== null
       && stageOverlayProbe1280.uploadProbe.canvas2dTextureUploads === 0,
     {
       at1440: stageOverlayProbe1440,
       at1280: stageOverlayProbe1280,
+      validation: overlayHardeningValidation,
     },
   );
 
@@ -2783,35 +3296,42 @@ async function main(chromePath) {
   );
 }
 
-const chromePath = browserGate('verify-ui-harness');
+async function runCli() {
+  const chromePath = browserGate('verify-ui-harness');
 
-try {
-  await main(chromePath);
-} catch (err) {
-  report.fatal = errorInfo(err);
-  console.error('FATAL ' + JSON.stringify(report.fatal));
-} finally {
-  if (browser) {
-    try {
-      await browser.close();
-    } catch (error) {
-      report.checks.push({ name: 'browser/close', ok: false, detail: errorInfo(error) });
+  try {
+    await main(chromePath);
+  } catch (err) {
+    report.fatal = errorInfo(err);
+    console.error('FATAL ' + JSON.stringify(report.fatal));
+  } finally {
+    if (browser) {
+      try {
+        await browser.close();
+      } catch (error) {
+        report.checks.push({ name: 'browser/close', ok: false, detail: errorInfo(error) });
+      }
     }
-  }
-  if (httpServer) {
-    try {
-      await httpServer.close();
-      if (report.server) report.server.closed = httpServer.isClosed();
-    } catch (error) {
-      report.checks.push({ name: 'http/close', ok: false, detail: errorInfo(error) });
+    if (httpServer) {
+      try {
+        await httpServer.close();
+        if (report.server) report.server.closed = httpServer.isClosed();
+      } catch (error) {
+        report.checks.push({ name: 'http/close', ok: false, detail: errorInfo(error) });
+      }
     }
+    const serverClosed = Boolean(httpServer && httpServer.isClosed());
+    report.serverClosed = serverClosed;
+    report.finishedAt = new Date().toISOString();
+    report.ok = !report.fatal && serverClosed && gate.allPassed();
+    await writeJsonReport(REPORT_PATH, report, { trailingNewline: true });
+    const passed = report.checks.filter((c) => c.ok).length;
+    console.log(`\nv0.11.0 Workstation UI Harness: ${passed}/${report.checks.length} checks ${report.ok ? 'PASS' : 'FAIL'} -> ${REPORT_PATH}`);
+    process.exitCode = report.ok ? 0 : 1;
   }
-  const serverClosed = Boolean(httpServer && httpServer.isClosed());
-  report.serverClosed = serverClosed;
-  report.finishedAt = new Date().toISOString();
-  report.ok = !report.fatal && serverClosed && gate.allPassed();
-  await writeJsonReport(REPORT_PATH, report, { trailingNewline: true });
-  const passed = report.checks.filter((c) => c.ok).length;
-  console.log(`\nv0.11.0 Workstation UI Harness: ${passed}/${report.checks.length} checks ${report.ok ? 'PASS' : 'FAIL'} -> ${REPORT_PATH}`);
-  process.exitCode = report.ok ? 0 : 1;
+}
+
+const isMain = process.argv[1] && pathToFileURL(resolve(process.argv[1])).href === import.meta.url;
+if (isMain) {
+  await runCli();
 }

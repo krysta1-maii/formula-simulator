@@ -33,7 +33,7 @@
 
 - [x] **5. 首帧呈现契约与启动等待策略（`v0.15.0` `PR-1`–`PR-4` 已全量交付 ✓，主理人签收 2026-12-15）**
   - **交付成果**：遵循“呈现真值与等待反馈解耦”及“正向状态零时间推导”两条公理，交付纯领域零定时器六态 `presentation-machine`、`@fs01/renderer` 双遍异步预编译 + SMAA 预解码 `precompileAsync` / 同步热刷 `renderPreparedFrameSync` / 无 `rAF` 依赖跨后端 `waitForGpuFrameFence` / 去重 `onContextLifecycle`（`PR-1` `cd63010`）、零定时器合成提交屏障 [`paint-commit.ts`](../apps/web/src/ui/hooks/paint-commit.ts) 与全量 3D 交互/快捷键 `presenting()` 门禁（`PR-2` `86ce9f3`，将 `Lock 11` 遗留定时器债棘轮从 `13` 压降至 `4`）、`.rig-stage-fallback` 移出 `#rigStageUnderlay` 与四层 `z-index`（`30 > 26 > 25 > 15`）硬化及退役工作区过渡胶囊（`PR-3` `349d36a`），以及 Tauri [`lib.rs`](../apps/desktop/src-tauri/src/lib.rs) 四分支零定时器因果亮窗（维持 15 项生产 `APP_COMMANDS`）、像素级首帧探针与 `v0.15.0` 全仓版本对齐（`PR-4` `7dc41e7`，详见 [`呈现生命周期架构设计`](plan/presentation-lifecycle-design.md) 与 [`v0.15.0 施工计划`](plan/v0.15.0-execution-plan.md)）。
-  - **实测收口与签收**：Windows 11 + RTX 5070 Ti + WebView2（`extreme` 2745×1662 WebGPU）`first-frame-probe` 3/3 全过（`first3d` 由 `4,751 ms` 缩至 `1,954–2,070 ms`、`blank3dFrameCount = 0`、`appReady` 提前量归零、亮窗后冻结 `0 ms`、稳态 `0.8–0.9 ms`）；Linux `ci:r5:desktop`（`5.201 MB` 洁净 `.deb`、10 轮 TTI 与原生 E2E）与本地全量 DAG `npm run ci` 14/14 全绿；主理人已于 `2026-12-15` 实机复核冷启因果揭幕、热力图切屏与画质弹窗原地切换并签收。
+  - **实测收口与签收**：Windows 11 + RTX 5070 Ti + WebView2（`extreme` 2745×1662 WebGPU）`first-frame-probe` 3/3 全过（`first3d` 由 `4,751 ms` 缩至 `1,954–2,070 ms`、`blank3dFrameCount = 0`、`appReady -> first3d` 管线延迟由 `3,699 ms` 压降至实测 `10–26 ms`、稳态 `0.8–0.9 ms`；撤罩边界零丢帧与真亮窗时序补证按 2026-12-15 审阅决策 3 纳入 `v0.15.1` 复测）；Linux `ci:r5:desktop`（`5.201 MB` 洁净 `.deb`、10 轮 TTI 与原生 E2E）与本地全量 DAG `npm run ci` 14/14 全绿；主理人已于 `2026-12-15` 实机复核冷启因果揭幕、热力图切屏与画质弹窗原地切换并签收。
 
 ## 外部基础设施与长线跟踪项
 

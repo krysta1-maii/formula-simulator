@@ -2,7 +2,7 @@
 
 | 项目 | 架构口径 |
 | :--- | :--- |
-| **文档状态** | **架构设计修订定稿（已消解对抗审阅检出的 9 项设计/时序缺陷；当前未改动运行时产品源码）** |
+| **文档状态** | **架构设计定稿（已消解对抗审阅检出的 9 项设计/时序缺陷，并随 `v0.15.0` `PR-1`–`PR-4` 落地实现；2026-12-15 深度审阅整改项纳入 `v0.15.1` 收口）** |
 | **前置基线** | `v0.14.1`（Windows 真机首帧调查 `b22d591` + `Lock 11` 职责分账基线 `c8e6b84`） |
 | **上游证据** | [`docs/review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md`](../review/v0.14.1-first-frame-presentation-investigation-2026-12-15.md) · [`evidence/first-frame-presentation-2026-12-15/`](../review/evidence/first-frame-presentation-2026-12-15/README.md) |
 | **配套施工计划** | [`docs/plan/v0.15.0-execution-plan.md`](v0.15.0-execution-plan.md)（目标版本 `v0.15.0`） |
@@ -54,7 +54,7 @@ Windows 11 + RTX 5070 Ti + WebView2（WebGPU 后端，`extreme` 画质）三次�
 
 - **`apps/web/src/domain/machines/presentation-machine.ts`（纯领域状态机，神圣零定时器区）**：零 DOM、零 WebGPU/WebGL、零 `setTimeout`/`rAF` 导入；完整编码六态生命周期、同帧揭幕 `unveiling` 事务标志与 `dormant` 期间的上下文健康记忆。
 - **`packages/renderer`（渲染引擎原语层）**：在 `RendererEngine` 实例上提供全栈后处理异步预热 `precompileAsync()`、同步热帧提交 `renderPreparedFrameSync()`、无 `rAF` 依赖跨后端 GPU 完成栅栏 `waitForGpuFrameFence()` 与单点去重上下文生命周期回调 `onContextLifecycle()`。
-- **`apps/web/src/ui/hooks/paint-commit.ts`（零定时器浏览器绘制提交原语，固定置于 `ui` 层）**：封装 `rAF + MessageChannel + visibilitychange` 屏障，同时供 `ui/hooks/delayed-busy.ts`（`ui -> ui`）与 `app/composition/viewport-lifecycle.ts`（`app -> ui`）合法共享，零跨层违规。
+- **`apps/web/src/ui/hooks/paint-commit.ts`（零定时器浏览器绘制提交原语，固定置于 `ui` 层）**：封装 `rAF + MessageChannel + visibilitychange` 屏障，当前由 `app/composition/viewport-lifecycle.ts`（`app -> ui`）直接导入使用，同时保留置于 `ui` 层以供 `ui/hooks/*`（如 `delayed-busy.ts`，当前未直接导入）同层复用且零跨层违规。
 - **`apps/web/src/app/composition/viewport-lifecycle.ts` & `workstation.ts`（唯一组合根）**：编排物理首包内容汇合、两阶段呈现回执、原地画质 `graphicsRevision` 栅栏、`setRenderBackend` 重建回执、`appReady` 响应式派生及桌面里程碑上报。
 - **`apps/web/src/ui/components/` & `apps/desktop/src-tauri/`（只读视图与宿主策略层）**：`RigStagePane.tsx` 仅消费状态机快照决定遮罩与指针门禁；Tauri `lib.rs` 仅消费里程碑与硬件事实执行四分支因果亮窗，结果绝不回写前端状态机。
 

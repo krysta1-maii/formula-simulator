@@ -1,5 +1,6 @@
 import { spawn, execFileSync } from 'node:child_process';
 import { copyFileSync, existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { writeFile } from 'node:fs/promises';
 import { dirname, join, relative, resolve } from 'node:path';
 import { tmpdir } from 'node:os';
 import net from 'node:net';
@@ -17,6 +18,8 @@ const PKG = JSON.parse(readFileSync(join(REPO_ROOT, 'package.json'), 'utf8'));
 export const CAPTURE_TIMEOUT_MS = 18000;
 export const POST_3D_SETTLE_MS = 1500;
 export const SCREENCAST_COMMIT_SLACK_MS = 80;
+export const UNVEIL_BOUNDARY_MAX_GAP_MS = 35;
+export const HOST_REVEAL_CLOCK_SKEW_MS = 5;
 
 const TRACKED_MARK_KEYS = Object.freeze({
   'fs01-shell-ready': 'shellReady',
@@ -28,8 +31,15 @@ const TRACKED_MARK_KEYS = Object.freeze({
 
 const TRACKED_MARK_NAMES = Object.keys(TRACKED_MARK_KEYS);
 
+const HOST_REVEAL_FIELDS = Object.freeze([
+  'spawnToWindowRevealedMs',
+  'spawn_to_window_revealed_ms',
+  'windowRevealedMs',
+  'win32WindowVisibleMs',
+]);
+
 const SCREENCAST_OPTS = { format: 'jpeg', quality: 70, maxWidth: 1280, maxHeight: 800, everyNthFrame: 1 };
-const MAX_FRAMES = 400;
+const MAX_FRAMES = 1500;
 const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
 const el = (t0) => performance.now() - t0;
 const errText = (error) => (error && error.stack) ? String(error.stack) : String(error);
@@ -552,14 +562,19 @@ export function decodeJpegRgb(input, cropRect = null) {
 }
 
 export function resolveViewportCrop(imageWidth, imageHeight, options = {}) {
-  const winW = options.windowSize && options.windowSize.width > 0
+  if (!Number.isFinite(imageWidth) || imageWidth <= 0 || !Number.isFinite(imageHeight) || imageHeight <= 0) {
+    throw new Error('Invalid image dimensions for viewport crop: ' + String(imageWidth) + 'x' + String(imageHeight));
+  }
+  const winW = options.windowSize && Number.isFinite(options.windowSize.width) && options.windowSize.width > 0
     ? options.windowSize.width
-    : (options.metadataDeviceWidth > 0 ? options.metadataDeviceWidth : imageWidth);
-  const winH = options.windowSize && options.windowSize.height > 0
+    : (Number.isFinite(options.metadataDeviceWidth) && options.metadataDeviceWidth > 0 ? options.metadataDeviceWidth : imageWidth);
+  const winH = options.windowSize && Number.isFinite(options.windowSize.height) && options.windowSize.height > 0
     ? options.windowSize.height
-    : (options.metadataDeviceHeight > 0 ? options.metadataDeviceHeight : imageHeight);
-  const scaleX = imageWidth / winW;
-  const scaleY = imageHeight / winH;
+    : (Number.isFinite(options.metadataDeviceHeight) && options.metadataDeviceHeight > 0 ? options.metadataDeviceHeight : imageHeight);
+  const rawScaleX = imageWidth / winW;
+  const rawScaleY = imageHeight / winH;
+  const scale = Math.min(rawScaleX, rawScaleY);
+  const anisotropicRatio = Number(Math.max(rawScaleX / rawScaleY, rawScaleY / rawScaleX).toFixed(4));
 
   let vx;
   let vy;
@@ -567,20 +582,24 @@ export function resolveViewportCrop(imageWidth, imageHeight, options = {}) {
   let vh;
   const rect = options.viewportRect;
   if (rect && Number.isFinite(rect.width) && Number.isFinite(rect.height) && rect.width > 0 && rect.height > 0) {
-    vx = Math.max(0, Math.min(imageWidth - 1, Math.round(rect.x * scaleX)));
-    vy = Math.max(0, Math.min(imageHeight - 1, Math.round(rect.y * scaleY)));
-    vw = Math.max(1, Math.min(imageWidth - vx, Math.round(rect.width * scaleX)));
-    vh = Math.max(1, Math.min(imageHeight - vy, Math.round(rect.height * scaleY)));
+    const rectX = Number.isFinite(rect.x) ? rect.x : 0;
+    const rectY = Number.isFinite(rect.y) ? rect.y : 0;
+    vx = Math.max(0, Math.min(imageWidth - 1, Math.round(rectX * scale)));
+    vy = Math.max(0, Math.min(imageHeight - 1, Math.round(rectY * scale)));
+    vw = Math.max(1, Math.min(imageWidth - vx, Math.round(rect.width * scale)));
+    vh = Math.max(1, Math.min(imageHeight - vy, Math.round(rect.height * scale)));
   } else {
+    const contentW = Math.min(imageWidth, Math.round(winW * scale));
+    const contentH = Math.min(imageHeight, Math.round(winH * scale));
     vx = 0;
-    vy = Math.round(0.0444 * imageHeight);
-    vw = Math.round(0.6354 * imageWidth);
-    vh = Math.round(0.6156 * imageHeight);
+    vy = Math.max(0, Math.min(imageHeight - 1, Math.round(0.0444 * contentH)));
+    vw = Math.max(1, Math.min(imageWidth - vx, Math.round(0.6354 * contentW)));
+    vh = Math.max(1, Math.min(imageHeight - vy, Math.round(0.6156 * contentH)));
   }
 
-  const padX = Math.max(8, Math.round(vw * 0.02));
-  const padTop = Math.max(Math.round(48 * scaleY), Math.round(vh * 0.13));
-  const padBottom = Math.max(Math.round(48 * scaleY), Math.round(vh * 0.13));
+  const padX = Math.max(Math.round(8 * scale), Math.round(vw * 0.02));
+  const padTop = Math.max(Math.round(48 * scale), Math.round(vh * 0.13));
+  const padBottom = Math.max(Math.round(48 * scale), Math.round(vh * 0.13));
   let ix0 = vx + padX;
   let ix1 = vx + vw - padX;
   let iy0 = vy + padTop;
@@ -594,6 +613,10 @@ export function resolveViewportCrop(imageWidth, imageHeight, options = {}) {
   return {
     viewportCrop: { x: vx, y: vy, width: vw, height: vh },
     innerCrop: { x: ix0, y: iy0, width: Math.max(1, ix1 - ix0), height: Math.max(1, iy1 - iy0) },
+    scale: Number(scale.toFixed(6)),
+    rawScaleX: Number(rawScaleX.toFixed(6)),
+    rawScaleY: Number(rawScaleY.toFixed(6)),
+    anisotropicRatio,
   };
 }
 
@@ -805,10 +828,108 @@ export function classifyViewportFrame(jpegBuffer, options = {}) {
   };
 }
 
+function resolveFrameTimestampMs(frame) {
+  if (frame && typeof frame.compositorSpawnMs === 'number' && Number.isFinite(frame.compositorSpawnMs)) {
+    return frame.compositorSpawnMs;
+  }
+  if (frame && typeof frame.receivedMs === 'number' && Number.isFinite(frame.receivedMs)) {
+    return frame.receivedMs;
+  }
+  return null;
+}
+
+export function shouldBringProbePageToFront(summary, options = {}) {
+  if (options.alreadyBroughtToFront) return false;
+  if (!summary || typeof summary !== 'object') return false;
+  const appPage = typeof summary.href === 'string' && summary.href.length > 0 && !summary.href.startsWith('about:');
+  if (!appPage || summary.readyState === 'loading') return false;
+  const markNames = new Set(
+    Array.isArray(summary.marks)
+      ? summary.marks
+        .map((m) => (m && typeof m === 'object' ? (m.n ?? m.name ?? null) : null))
+        .filter((name) => typeof name === 'string')
+      : [],
+  );
+  return markNames.has('fs01-first-frame-fence')
+    || markNames.has('fs01-app-ready')
+    || markNames.has('fs01-boot-failed');
+}
+
+export function createScreencastFrameCollector({
+  maxFrames = MAX_FRAMES,
+  writeFrameAsync,
+  ackFrame,
+  onError = () => {},
+  nowMs = () => performance.now(),
+  spawnEpochMs = Date.now(),
+} = {}) {
+  const frames = [];
+  const pendingWrites = [];
+  const screencast = { active: false, starting: false, received: 0, dropped: 0, errors: [], starts: [] };
+
+  const onFrame = (params) => {
+    const receivedMs = nowMs();
+    if (params && params.sessionId != null && typeof ackFrame === 'function') {
+      Promise.resolve(ackFrame(params.sessionId)).catch((error) => {
+        const message = String(error && error.message || error);
+        screencast.errors.push({ ms: Math.round(receivedMs), reason: 'ack', message });
+        onError('ack screencast 帧失败: ' + message);
+      });
+    }
+    screencast.received += 1;
+    const index = screencast.received - 1;
+    if (frames.length < maxFrames && params && params.data) {
+      const filename = String(index).padStart(4, '0') + '-' + String(Math.round(receivedMs)).padStart(6, '0') + 'ms.jpg';
+      const md = params.metadata || null;
+      const metadataTimestamp = md && typeof md.timestamp === 'number' && Number.isFinite(md.timestamp) ? md.timestamp : null;
+      const metadataDeviceWidth = md && typeof md.deviceWidth === 'number' && Number.isFinite(md.deviceWidth) ? md.deviceWidth : null;
+      const metadataDeviceHeight = md && typeof md.deviceHeight === 'number' && Number.isFinite(md.deviceHeight) ? md.deviceHeight : null;
+      const compositorSpawnMs = metadataTimestamp != null ? Math.round(metadataTimestamp * 1000 - spawnEpochMs) : null;
+      const frameEntry = {
+        index,
+        file: 'frames/' + filename,
+        receivedMs: Math.round(receivedMs),
+        metadataTimestamp,
+        metadataDeviceWidth,
+        metadataDeviceHeight,
+        compositorSpawnMs,
+      };
+      frames.push(frameEntry);
+      const payload = Buffer.from(params.data, 'base64');
+      if (typeof writeFrameAsync === 'function') {
+        const writePromise = Promise.resolve()
+          .then(() => writeFrameAsync(filename, payload))
+          .catch((error) => {
+            const message = errText(error);
+            frameEntry.writeError = message;
+            onError('写 screencast 帧失败 (' + filename + '): ' + message);
+          });
+        pendingWrites.push(writePromise);
+      }
+    } else {
+      screencast.dropped += 1;
+    }
+  };
+
+  const flush = async () => {
+    if (pendingWrites.length > 0) {
+      await Promise.allSettled(pendingWrites);
+    }
+  };
+
+  return { frames, screencast, pendingWrites, onFrame, flush };
+}
+
 export function evaluateFrameTimeline(frames, marksSpawn = {}, options = {}) {
   const slackMs = Number.isFinite(options.screencastCommitSlackMs)
     ? options.screencastCommitSlackMs
     : SCREENCAST_COMMIT_SLACK_MS;
+  const unveilBoundaryMaxGapLimitMs = Number.isFinite(options.unveilBoundaryMaxGapMs) && options.unveilBoundaryMaxGapMs >= 0
+    ? options.unveilBoundaryMaxGapMs
+    : UNVEIL_BOUNDARY_MAX_GAP_MS;
+  const rawDropped = options.dropped === undefined ? 0 : options.dropped;
+  const dropped = Number.isInteger(rawDropped) && rawDropped >= 0 ? rawDropped : -1;
+  const zeroDroppedFrames = dropped === 0;
   const counts = { 'loader-mask': 0, 'blank-stage-floor': 0, 'rendered-3d-car': 0 };
   for (const frame of frames) {
     if (frame.classification && Object.prototype.hasOwnProperty.call(counts, frame.classification)) {
@@ -816,10 +937,10 @@ export function evaluateFrameTimeline(frames, marksSpawn = {}, options = {}) {
     }
   }
 
-  const shellReadySpawnMs = marksSpawn?.shellReady?.spawnMs ?? null;
+  const shellReadySpawnMs = Number.isFinite(marksSpawn?.shellReady?.spawnMs) ? marksSpawn.shellReady.spawnMs : null;
   const postShellFrames = frames.filter((frame) => {
-    const t = frame.compositorSpawnMs ?? frame.receivedMs;
-    return shellReadySpawnMs == null || t >= shellReadySpawnMs - 20;
+    const t = resolveFrameTimestampMs(frame);
+    return shellReadySpawnMs === null || (t !== null && t >= shellReadySpawnMs - 20);
   });
 
   const firstNonLoaderIdx = postShellFrames.findIndex((frame) => frame.classification !== 'loader-mask');
@@ -827,9 +948,11 @@ export function evaluateFrameTimeline(frames, marksSpawn = {}, options = {}) {
   const blank3dFrames = postUnveilFrames.filter((frame) => frame.classification === 'blank-stage-floor');
   const firstLoaderFrame = postShellFrames.find((frame) => frame.classification === 'loader-mask') || null;
   let lastLoaderFrame = null;
+  let lastLoaderPostShellIdx = -1;
   for (let i = postShellFrames.length - 1; i >= 0; i -= 1) {
     if (postShellFrames[i].classification === 'loader-mask') {
       lastLoaderFrame = postShellFrames[i];
+      lastLoaderPostShellIdx = i;
       break;
     }
   }
@@ -837,42 +960,100 @@ export function evaluateFrameTimeline(frames, marksSpawn = {}, options = {}) {
   const firstBlank3dFrame = blank3dFrames[0] || null;
 
   let maxGapMs = null;
+  let maxReceivedGapMs = null;
   for (let i = 1; i < frames.length; i += 1) {
-    const gap = frames[i].receivedMs - frames[i - 1].receivedMs;
-    if (maxGapMs == null || gap > maxGapMs) maxGapMs = gap;
+    const curT = resolveFrameTimestampMs(frames[i]);
+    const prevT = resolveFrameTimestampMs(frames[i - 1]);
+    if (curT !== null && prevT !== null) {
+      const gap = Math.max(0, curT - prevT);
+      if (maxGapMs === null || gap > maxGapMs) maxGapMs = gap;
+    }
+    if (Number.isFinite(frames[i].receivedMs) && Number.isFinite(frames[i - 1].receivedMs)) {
+      const recvGap = Math.max(0, frames[i].receivedMs - frames[i - 1].receivedMs);
+      if (maxReceivedGapMs === null || recvGap > maxReceivedGapMs) maxReceivedGapMs = recvGap;
+    }
   }
 
   let zeroNewFrameWindowMs = 0;
-  const first3dPostShellIdx = first3dFrame ? postShellFrames.indexOf(first3dFrame) : postShellFrames.length - 1;
-  for (let i = 1; i <= first3dPostShellIdx; i += 1) {
-    const gap = postShellFrames[i].receivedMs - postShellFrames[i - 1].receivedMs;
-    if (gap > zeroNewFrameWindowMs) zeroNewFrameWindowMs = gap;
+  let receivedZeroNewFrameWindowMs = 0;
+  const first3dPostShellIdx = first3dFrame ? postShellFrames.indexOf(first3dFrame) : -1;
+  const pre3dEndIdx = first3dPostShellIdx >= 0 ? first3dPostShellIdx : postShellFrames.length - 1;
+  for (let i = 1; i <= pre3dEndIdx; i += 1) {
+    const curT = resolveFrameTimestampMs(postShellFrames[i]);
+    const prevT = resolveFrameTimestampMs(postShellFrames[i - 1]);
+    if (curT !== null && prevT !== null) {
+      const gap = Math.max(0, curT - prevT);
+      if (gap > zeroNewFrameWindowMs) zeroNewFrameWindowMs = gap;
+    }
+    if (Number.isFinite(postShellFrames[i].receivedMs) && Number.isFinite(postShellFrames[i - 1].receivedMs)) {
+      const recvGap = Math.max(0, postShellFrames[i].receivedMs - postShellFrames[i - 1].receivedMs);
+      if (recvGap > receivedZeroNewFrameWindowMs) receivedZeroNewFrameWindowMs = recvGap;
+    }
   }
 
-  const first3dCompositorSpawnMs = first3dFrame
-    ? (first3dFrame.compositorSpawnMs ?? first3dFrame.receivedMs)
+  const firstFrameFenceSpawnMs = Number.isFinite(marksSpawn?.firstFrameFence?.spawnMs)
+    ? marksSpawn.firstFrameFence.spawnMs
     : null;
+  const unveilBoundaryIndices = new Set();
+  if (lastLoaderPostShellIdx >= 0 && first3dPostShellIdx > lastLoaderPostShellIdx) {
+    for (let i = lastLoaderPostShellIdx + 1; i <= first3dPostShellIdx; i += 1) {
+      unveilBoundaryIndices.add(i);
+    }
+  }
+  if (first3dPostShellIdx >= 1) {
+    unveilBoundaryIndices.add(first3dPostShellIdx);
+  }
+  if (firstFrameFenceSpawnMs !== null) {
+    for (let i = 1; i < postShellFrames.length; i += 1) {
+      const prevT = resolveFrameTimestampMs(postShellFrames[i - 1]);
+      const curT = resolveFrameTimestampMs(postShellFrames[i]);
+      if (prevT === null || curT === null) continue;
+      if (prevT <= firstFrameFenceSpawnMs && curT >= firstFrameFenceSpawnMs) {
+        unveilBoundaryIndices.add(i);
+      } else if (first3dPostShellIdx >= 0 && i <= first3dPostShellIdx && prevT >= firstFrameFenceSpawnMs) {
+        unveilBoundaryIndices.add(i);
+      }
+    }
+  }
+
+  let unveilBoundaryMaxGapMs = null;
+  for (const idx of unveilBoundaryIndices) {
+    const prevT = resolveFrameTimestampMs(postShellFrames[idx - 1]);
+    const curT = resolveFrameTimestampMs(postShellFrames[idx]);
+    if (prevT === null || curT === null) continue;
+    const gap = Math.max(0, curT - prevT);
+    if (unveilBoundaryMaxGapMs === null || gap > unveilBoundaryMaxGapMs) {
+      unveilBoundaryMaxGapMs = gap;
+    }
+  }
+  const unveilBoundaryGapOk = Boolean(
+    first3dFrame
+    && (unveilBoundaryMaxGapMs === null || unveilBoundaryMaxGapMs <= unveilBoundaryMaxGapLimitMs),
+  );
+
+  const first3dCompositorSpawnMs = first3dFrame ? resolveFrameTimestampMs(first3dFrame) : null;
   const first3dReceivedMs = first3dFrame ? first3dFrame.receivedMs : null;
-  const appReadySpawnMs = marksSpawn?.appReady?.spawnMs ?? null;
-  const appReadyPageMs = marksSpawn?.appReady?.pageMs ?? null;
-  const firstFrameFencePageMs = marksSpawn?.firstFrameFence?.pageMs ?? null;
+  const appReadySpawnMs = Number.isFinite(marksSpawn?.appReady?.spawnMs) ? marksSpawn.appReady.spawnMs : null;
+  const appReadyPageMs = Number.isFinite(marksSpawn?.appReady?.pageMs) ? marksSpawn.appReady.pageMs : null;
+  const firstFrameFencePageMs = Number.isFinite(marksSpawn?.firstFrameFence?.pageMs) ? marksSpawn.firstFrameFence.pageMs : null;
 
   const appReadyAfterFirstFrameFence = Boolean(
-    firstFrameFencePageMs != null
-    && appReadyPageMs != null
-    && appReadyPageMs >= firstFrameFencePageMs,
+    firstFrameFencePageMs !== null
+    && appReadyPageMs !== null
+    && appReadyPageMs >= firstFrameFencePageMs
+    && (firstFrameFenceSpawnMs === null || appReadySpawnMs === null || appReadySpawnMs >= firstFrameFenceSpawnMs),
   );
-  const appReadyToFirst3dCompositorMs = (appReadySpawnMs != null && first3dCompositorSpawnMs != null)
+  const appReadyToFirst3dCompositorMs = (appReadySpawnMs !== null && first3dCompositorSpawnMs !== null)
     ? first3dCompositorSpawnMs - appReadySpawnMs
     : null;
-  const appReadyToFirst3dRecvMs = (appReadySpawnMs != null && first3dReceivedMs != null)
+  const appReadyToFirst3dRecvMs = (appReadySpawnMs !== null && first3dReceivedMs !== null)
     ? first3dReceivedMs - appReadySpawnMs
     : null;
   const appReadyNotBeforeFirst3d = Boolean(
     first3dFrame
-    && appReadySpawnMs != null
+    && appReadySpawnMs !== null
     && appReadyAfterFirstFrameFence
-    && appReadyToFirst3dCompositorMs != null
+    && appReadyToFirst3dCompositorMs !== null
     && appReadyToFirst3dCompositorMs <= slackMs,
   );
 
@@ -881,13 +1062,20 @@ export function evaluateFrameTimeline(frames, marksSpawn = {}, options = {}) {
     postShellFrameCount: postShellFrames.length,
     postUnveilFrameCount: postUnveilFrames.length,
     classificationCounts: counts,
+    dropped,
+    zeroDroppedFrames,
     maxGapMs,
+    maxReceivedGapMs,
     zeroNewFrameWindowMs,
-    firstFrameMs: frames.length ? frames[0].receivedMs : null,
-    lastFrameMs: frames.length ? frames[frames.length - 1].receivedMs : null,
-    firstLoaderFrameMs: firstLoaderFrame ? (firstLoaderFrame.compositorSpawnMs ?? firstLoaderFrame.receivedMs) : null,
-    lastLoaderFrameMs: lastLoaderFrame ? (lastLoaderFrame.compositorSpawnMs ?? lastLoaderFrame.receivedMs) : null,
-    firstBlank3dFrameMs: firstBlank3dFrame ? (firstBlank3dFrame.compositorSpawnMs ?? firstBlank3dFrame.receivedMs) : null,
+    receivedZeroNewFrameWindowMs,
+    unveilBoundaryMaxGapMs,
+    unveilBoundaryMaxGapLimitMs,
+    unveilBoundaryGapOk,
+    firstFrameMs: frames.length ? resolveFrameTimestampMs(frames[0]) : null,
+    lastFrameMs: frames.length ? resolveFrameTimestampMs(frames[frames.length - 1]) : null,
+    firstLoaderFrameMs: firstLoaderFrame ? resolveFrameTimestampMs(firstLoaderFrame) : null,
+    lastLoaderFrameMs: lastLoaderFrame ? resolveFrameTimestampMs(lastLoaderFrame) : null,
+    firstBlank3dFrameMs: firstBlank3dFrame ? resolveFrameTimestampMs(firstBlank3dFrame) : null,
     blank3dFrameCount: blank3dFrames.length,
     first3dFrameIndex: first3dFrame ? first3dFrame.index : null,
     first3dFrameFile: first3dFrame ? first3dFrame.file : null,
@@ -899,6 +1087,206 @@ export function evaluateFrameTimeline(frames, marksSpawn = {}, options = {}) {
     screencastCommitSlackMs: slackMs,
     appReadyAfterFirstFrameFence,
     appReadyNotBeforeFirst3d,
+  };
+}
+
+export function validateHostWindowRevealTiming(revealTiming, marksSpawn = {}, framesSummary = null, options = {}) {
+  const requireRevealTimestamp = Boolean(options.requireRevealTimestamp);
+  const clockSkewToleranceMs = Number.isFinite(options.clockSkewToleranceMs) && options.clockSkewToleranceMs >= 0
+    ? options.clockSkewToleranceMs
+    : HOST_REVEAL_CLOCK_SKEW_MS;
+  const maxPostRevealToFirst3dMs = Number.isFinite(options.maxPostRevealToFirst3dMs) && options.maxPostRevealToFirst3dMs >= 0
+    ? options.maxPostRevealToFirst3dMs
+    : (Number.isFinite(options.screencastCommitSlackMs) ? options.screencastCommitSlackMs : SCREENCAST_COMMIT_SLACK_MS);
+  const deferredNoHwGpu = Boolean(options.deferredNoHwGpu ?? revealTiming?.deferredNoHwGpu);
+  const errors = [];
+
+  if (revealTiming != null && typeof revealTiming !== 'object') {
+    errors.push('host window reveal payload must be an object or null');
+    return {
+      ok: false,
+      status: 'failed',
+      revealMs: null,
+      sourceField: null,
+      fenceToRevealMs: null,
+      postRevealToFirst3dMs: null,
+      errors,
+    };
+  }
+
+  const presentFields = [];
+  if (revealTiming && typeof revealTiming === 'object') {
+    for (const field of HOST_REVEAL_FIELDS) {
+      if (Object.prototype.hasOwnProperty.call(revealTiming, field) && revealTiming[field] !== undefined) {
+        presentFields.push({ field, value: revealTiming[field] });
+      }
+    }
+  }
+
+  const nonNullFields = presentFields.filter((entry) => entry.value !== null);
+  if (nonNullFields.length === 0) {
+    if (requireRevealTimestamp) {
+      errors.push('missing required host window reveal timestamp (spawnToWindowRevealedMs / windowRevealedMs / win32WindowVisibleMs)');
+    }
+    return {
+      ok: errors.length === 0,
+      status: errors.length === 0 ? 'unreported' : 'missing',
+      revealMs: null,
+      sourceField: null,
+      fenceToRevealMs: null,
+      postRevealToFirst3dMs: null,
+      errors,
+    };
+  }
+
+  let primaryRevealMs = null;
+  let primarySourceField = null;
+  const hostFenceMs = Number.isFinite(revealTiming?.spawnToFirstFrameFenceMs)
+    ? revealTiming.spawnToFirstFrameFenceMs
+    : (Number.isFinite(revealTiming?.spawn_to_first_frame_fence_ms) ? revealTiming.spawn_to_first_frame_fence_ms : null);
+  const hostShellMs = Number.isFinite(revealTiming?.spawnToShellReadyMs)
+    ? revealTiming.spawnToShellReadyMs
+    : (Number.isFinite(revealTiming?.spawn_to_shell_ready_ms) ? revealTiming.spawn_to_shell_ready_ms : null);
+  const markFenceSpawnMs = Number.isFinite(marksSpawn?.firstFrameFence?.spawnMs) ? marksSpawn.firstFrameFence.spawnMs : null;
+  const markShellSpawnMs = Number.isFinite(marksSpawn?.shellReady?.spawnMs) ? marksSpawn.shellReady.spawnMs : null;
+  const first3dMs = Number.isFinite(framesSummary?.first3dCompositorSpawnMs)
+    ? framesSummary.first3dCompositorSpawnMs
+    : (Number.isFinite(framesSummary?.first3dFrameMs) ? framesSummary.first3dFrameMs : null);
+
+  for (const { field, value } of nonNullFields) {
+    if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
+      errors.push('invalid host window reveal timestamp ' + field + '=' + String(value));
+      continue;
+    }
+    if (primaryRevealMs === null) {
+      primaryRevealMs = Number(value.toFixed(2));
+      primarySourceField = field;
+    }
+    if (hostShellMs !== null && value < hostShellMs) {
+      errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded host shellReady (' + hostShellMs + 'ms)');
+    }
+    if (markShellSpawnMs !== null && value + clockSkewToleranceMs < markShellSpawnMs) {
+      errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded shellReady (' + markShellSpawnMs + 'ms)');
+    }
+    if (!deferredNoHwGpu) {
+      if (hostFenceMs !== null && value < hostFenceMs) {
+        errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded host firstFrameFence (' + hostFenceMs + 'ms)');
+      }
+      if (markFenceSpawnMs !== null && value + clockSkewToleranceMs < markFenceSpawnMs) {
+        errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded firstFrameFence (' + markFenceSpawnMs + 'ms)');
+      }
+      if (first3dMs !== null && first3dMs - value > maxPostRevealToFirst3dMs) {
+        errors.push(
+          'post-reveal lag to first3d exceeded limit: '
+          + field + '=' + value + 'ms, first3d=' + first3dMs
+          + 'ms (delta=' + Number((first3dMs - value).toFixed(2)) + 'ms > ' + maxPostRevealToFirst3dMs + 'ms)',
+        );
+      }
+    }
+  }
+
+  const effectiveFenceMs = hostFenceMs ?? markFenceSpawnMs;
+  const fenceToRevealMs = primaryRevealMs !== null && effectiveFenceMs !== null
+    ? Number((primaryRevealMs - effectiveFenceMs).toFixed(2))
+    : null;
+  const postRevealToFirst3dMs = primaryRevealMs !== null && first3dMs !== null
+    ? Number((first3dMs - primaryRevealMs).toFixed(2))
+    : null;
+
+  return {
+    ok: errors.length === 0,
+    status: errors.length === 0 ? 'verified' : 'failed',
+    revealMs: primaryRevealMs,
+    sourceField: primarySourceField,
+    fenceToRevealMs,
+    postRevealToFirst3dMs,
+    errors,
+  };
+}
+
+export function evaluateProbeRun(run, options = {}) {
+  const failures = [];
+  if (!run || typeof run !== 'object') {
+    return {
+      ok: false,
+      outcome: 'failed',
+      failures: ['probe run payload missing'],
+      revealCheck: validateHostWindowRevealTiming(null, {}, null, options),
+    };
+  }
+  const existingErrors = Array.isArray(run.errors)
+    ? run.errors.filter((item) => typeof item === 'string' && item.trim().length > 0)
+    : [];
+  for (const err of existingErrors) {
+    failures.push(err);
+  }
+  const screencastErrors = Array.isArray(run.screencast?.errors) ? run.screencast.errors : [];
+  if (screencastErrors.length > 0) {
+    failures.push('screencast 记录到错误: count=' + screencastErrors.length);
+  }
+  const persistedMode = run.presentationSummary ? run.presentationSummary.persistedWorkspaceMode : null;
+  const liveMode = run.presentationSummary ? run.presentationSummary.workspaceMode : null;
+  if (persistedMode !== null && persistedMode !== 'rig') {
+    failures.push('持久化工作区模式非 rig: ' + String(persistedMode));
+  }
+  if (liveMode !== null && liveMode !== 'rig') {
+    failures.push('最终工作区模式非 rig: ' + String(liveMode));
+  }
+  if (run.marksSpawn && run.marksSpawn.bootFailed) {
+    failures.push('记录到 fs01-boot-failed 标记 (spawn~' + run.marksSpawn.bootFailed.spawnMs + 'ms)');
+  }
+  const fs = run.framesSummary || null;
+  if (!fs) {
+    failures.push('缺少帧时间线汇总 framesSummary');
+  } else {
+    if (fs.first3dFrameIndex === null) {
+      failures.push('未观测到首张 rendered-3d-car 帧 (totalFrames=' + fs.count + ')');
+    }
+    if (fs.blank3dFrameCount !== 0) {
+      failures.push('撤罩后检测到空白 3D 帧: blank3dFrameCount=' + fs.blank3dFrameCount + ', firstBlank3dFrameMs=' + String(fs.firstBlank3dFrameMs));
+    }
+    if (fs.zeroDroppedFrames !== true || fs.dropped !== 0) {
+      failures.push('screencast 存在丢帧: dropped=' + String(fs.dropped));
+    }
+    if (fs.unveilBoundaryGapOk !== true) {
+      failures.push(
+        '撤罩边界帧间隔过大或缺少首帧: unveilBoundaryMaxGapMs='
+        + String(fs.unveilBoundaryMaxGapMs)
+        + ' (limit<=' + String(fs.unveilBoundaryMaxGapLimitMs) + 'ms)',
+      );
+    }
+    if (fs.appReadyNotBeforeFirst3d !== true) {
+      failures.push(
+        'appReady 早于首张 rendered-3d-car 帧或缺少首帧栅栏: appReadySpawnMs='
+        + String(run.marksSpawn?.appReady?.spawnMs ?? null)
+        + ', firstFrameFenceSpawnMs=' + String(run.marksSpawn?.firstFrameFence?.spawnMs ?? null)
+        + ', first3dCompositorSpawnMs=' + String(fs.first3dCompositorSpawnMs)
+        + ', deltaMs=' + String(fs.appReadyToFirst3dCompositorMs)
+        + ' (limit<=' + fs.screencastCommitSlackMs + 'ms)',
+      );
+    }
+  }
+  const revealCheck = validateHostWindowRevealTiming(
+    run.hostWindowReveal ?? run.hostMilestones ?? null,
+    run.marksSpawn || {},
+    fs,
+    options,
+  );
+  if (!revealCheck.ok) {
+    for (const err of revealCheck.errors) {
+      failures.push(err);
+    }
+  }
+  if (run.outcome === 'failed' && failures.length === 0) {
+    failures.push('探针运行已标记为 failed');
+  }
+  const dedupedFailures = [...new Set(failures)];
+  const ok = dedupedFailures.length === 0;
+  return {
+    ok,
+    outcome: ok ? 'captured' : 'failed',
+    failures: dedupedFailures,
+    revealCheck,
   };
 }
 
@@ -1377,8 +1765,9 @@ function classifyRunFrames(run, runDir, geometry) {
       run.errors.push('分类帧失败 (' + frame.file + '): ' + frame.classifyError);
     }
   }
-  const summary = evaluateFrameTimeline(run.frames, run.marksSpawn || {});
-  summary.dropped = run.screencast.dropped;
+  const summary = evaluateFrameTimeline(run.frames, run.marksSpawn || {}, {
+    dropped: run.screencast.dropped,
+  });
   summary.viewportRect = geometry.viewportRect || null;
   summary.windowSize = geometry.windowSize || null;
   summary.dpr = geometry.dpr ?? null;
@@ -1392,6 +1781,7 @@ async function runOnce(runIndex) {
   const t0 = performance.now();
   const spawnEpochMs = Date.now();
   const port = await freePort();
+  let cdp = null;
   const run = {
     runIndex,
     t0NodePerf: t0,
@@ -1399,6 +1789,9 @@ async function runOnce(runIndex) {
     port,
     outcome: 'started',
     spawnMs: null,
+    bringToFrontMs: null,
+    hostWindowReveal: null,
+    hostRevealSummary: null,
     errors: [],
     events: [],
     navigations: [],
@@ -1411,14 +1804,23 @@ async function runOnce(runIndex) {
     frames: [],
     agentInjectionMode: 'new-document',
     profiler: { active: false, starting: false, startedOnce: false, errors: [], starts: [] },
-    screencast: { active: false, starting: false, received: 0, dropped: 0, errors: [], starts: [] },
+    screencast: null,
     framesDir: relative(REPO_ROOT, framesDir),
     profilerFile: null,
     startedAt: new Date().toISOString()
   };
+  const frameCollector = createScreencastFrameCollector({
+    maxFrames: MAX_FRAMES,
+    writeFrameAsync: (filename, payload) => writeFile(join(framesDir, filename), payload),
+    ackFrame: (sessionId) => (cdp ? cdp.send('Page.screencastFrameAck', { sessionId }, 5000) : Promise.resolve()),
+    onError: (message) => { run.errors.push(message); },
+    nowMs: () => el(t0),
+    spawnEpochMs,
+  });
+  run.frames = frameCollector.frames;
+  run.screencast = frameCollector.screencast;
   const env = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port + ' --remote-allow-origins=*' };
   let child = null;
-  let cdp = null;
   let latestViewportRect = null;
   let latestWindowSize = null;
   let latestDpr = null;
@@ -1501,34 +1903,7 @@ async function runOnce(runIndex) {
       run.exceptions.push({ ms: Math.round(el(t0)), text: String(details.text || ''), description: String(exception.description || '').slice(0, 1200), url: details.url || null, lineNumber: details.lineNumber ?? null });
     });
     cdp.on('Page.screencastFrame', (params) => {
-      const receivedMs = el(t0);
-      run.screencast.received += 1;
-      const index = run.screencast.received - 1;
-      if (run.frames.length < MAX_FRAMES && params.data) {
-        const filename = String(index).padStart(4, '0') + '-' + String(Math.round(receivedMs)).padStart(6, '0') + 'ms.jpg';
-        const md = params.metadata || null;
-        const metadataTimestamp = md && typeof md.timestamp === 'number' ? md.timestamp : null;
-        const metadataDeviceWidth = md && typeof md.deviceWidth === 'number' ? md.deviceWidth : null;
-        const metadataDeviceHeight = md && typeof md.deviceHeight === 'number' ? md.deviceHeight : null;
-        const compositorSpawnMs = metadataTimestamp != null ? Math.round(metadataTimestamp * 1000 - spawnEpochMs) : null;
-        try {
-          writeFileSync(join(framesDir, filename), Buffer.from(params.data, 'base64'));
-          run.frames.push({
-            index,
-            file: 'frames/' + filename,
-            receivedMs: Math.round(receivedMs),
-            metadataTimestamp,
-            metadataDeviceWidth,
-            metadataDeviceHeight,
-            compositorSpawnMs,
-          });
-        } catch (error) { run.errors.push('写 screencast 帧失败: ' + errText(error)); }
-      } else {
-        run.screencast.dropped += 1;
-      }
-      if (params.sessionId != null) {
-        cdp.send('Page.screencastFrameAck', { sessionId: params.sessionId }, 5000).catch(() => {});
-      }
+      frameCollector.onFrame(params);
     });
     cdp.on('Inspector.targetCrashed', () => { run.crashedAtMs = Math.round(el(t0)); recordEvent('targetCrashed'); });
 
@@ -1578,8 +1953,6 @@ async function runOnce(runIndex) {
     let fallbackAgentInstalled = false;
     let broughtToFront = false;
     let consecutiveTimeouts = 0;
-    let liveScannedFrameIdx = 0;
-    let liveFirst3dMs = null;
     let captureCompleted = false;
     const captureDeadline = performance.now() + CAPTURE_TIMEOUT_MS;
     while (performance.now() < captureDeadline) {
@@ -1663,13 +2036,15 @@ async function runOnce(runIndex) {
         }
       }
       const markSet = new Set((value.marks || []).map((m) => m.n));
-      const hasFenceMark = markSet.has('fs01-first-frame-fence');
       const hasAppReadyMark = markSet.has('fs01-app-ready');
       const hasBootFailedMark = markSet.has('fs01-boot-failed');
 
-      if (appPage && !broughtToFront && value.readyState !== 'loading' && (hasFenceMark || hasAppReadyMark || hasBootFailedMark || !value.fallback)) {
+      if (shouldBringProbePageToFront(value, { alreadyBroughtToFront: broughtToFront })) {
         broughtToFront = true;
-        cdp.send('Page.bringToFront', {}, 3000).catch(() => {});
+        run.bringToFrontMs = Math.round(recvMs);
+        cdp.send('Page.bringToFront', {}, 3000).catch((error) => {
+          run.errors.push('Page.bringToFront: ' + errText(error));
+        });
       }
       if (appPage && !value.agent && !fallbackAgentInstalled && value.readyState !== 'loading') {
         fallbackAgentInstalled = true;
@@ -1695,27 +2070,6 @@ async function runOnce(runIndex) {
         }
       }
 
-      if (liveFirst3dMs === null && run.frames.length > liveScannedFrameIdx && latestViewportRect) {
-        const latestIdx = run.frames.length - 1;
-        for (let fi = liveScannedFrameIdx; fi <= latestIdx; fi += 1) {
-          const frame = run.frames[fi];
-          try {
-            const buf = readFileSync(join(runDir, frame.file));
-            const res = classifyViewportFrame(buf, {
-              viewportRect: latestViewportRect,
-              windowSize: latestWindowSize,
-              metadataDeviceWidth: frame.metadataDeviceWidth,
-              metadataDeviceHeight: frame.metadataDeviceHeight,
-            });
-            if (res.label === 'rendered-3d-car') {
-              liveFirst3dMs = frame.compositorSpawnMs ?? frame.receivedMs;
-              break;
-            }
-          } catch {}
-        }
-        liveScannedFrameIdx = latestIdx + 1;
-      }
-
       const ready =
         value.readyState !== 'loading'
         && value.workspaceMode === 'rig'
@@ -1725,7 +2079,7 @@ async function runOnce(runIndex) {
         && value.rigCanvas.w > 0
         && value.rigCanvas.h > 0
         && hasAppReadyMark
-        && liveFirst3dMs !== null;
+        && run.frames.length > 0;
       if (ready) {
         if (readySinceMs == null) readySinceMs = recvMs;
         if (recvMs - readySinceMs >= POST_3D_SETTLE_MS) {
@@ -1740,8 +2094,9 @@ async function runOnce(runIndex) {
 
     if (run.screencast.active) {
       run.screencast.active = false;
-      try { await cdp.send('Page.stopScreencast', {}, 3000); } catch {}
+      try { await cdp.send('Page.stopScreencast', {}, 3000); } catch (error) { run.errors.push('Page.stopScreencast: ' + errText(error)); }
     }
+    await frameCollector.flush();
 
     if (run.outcome === 'started' && !captureCompleted) {
       run.outcome = 'failed';
@@ -1749,7 +2104,6 @@ async function runOnce(runIndex) {
         CAPTURE_TIMEOUT_MS + 'ms 超时未观测到完整首帧呈现: presentationState='
         + String(lastSummary ? lastSummary.presentationState : null)
         + ', workspaceMode=' + String(lastSummary ? lastSummary.workspaceMode : null)
-        + ', liveFirst3dMs=' + String(liveFirst3dMs)
         + ', frames=' + run.frames.length,
       );
     }
@@ -1800,6 +2154,7 @@ async function runOnce(runIndex) {
     run.outcome = 'failed';
     run.errors.push('probe: ' + errText(error));
   } finally {
+    await frameCollector.flush();
     try { if (cdp) cdp.close(); } catch {}
     await killApp(child);
     run.killedAtMs = Math.round(el(t0));
@@ -1825,42 +2180,14 @@ async function runOnce(runIndex) {
     dpr: finalDpr,
   });
 
-  const persistedMode = run.presentationSummary ? run.presentationSummary.persistedWorkspaceMode : null;
-  const liveMode = run.presentationSummary ? run.presentationSummary.workspaceMode : null;
-  if (persistedMode !== null && persistedMode !== 'rig') {
-    run.outcome = 'failed';
-    run.errors.push('持久化工作区模式非 rig: ' + String(persistedMode));
+  const verdict = evaluateProbeRun(run);
+  run.hostRevealSummary = verdict.revealCheck;
+  for (const failure of verdict.failures) {
+    if (!run.errors.includes(failure)) {
+      run.errors.push(failure);
+    }
   }
-  if (liveMode !== null && liveMode !== 'rig') {
-    run.outcome = 'failed';
-    run.errors.push('最终工作区模式非 rig: ' + String(liveMode));
-  }
-  if (run.marksSpawn && run.marksSpawn.bootFailed) {
-    run.outcome = 'failed';
-    run.errors.push('记录到 fs01-boot-failed 标记 (spawn~' + run.marksSpawn.bootFailed.spawnMs + 'ms)');
-  }
-  if (run.framesSummary.first3dFrameIndex === null) {
-    run.outcome = 'failed';
-    run.errors.push('未观测到首张 rendered-3d-car 帧 (totalFrames=' + run.framesSummary.count + ')');
-  }
-  if (run.framesSummary.blank3dFrameCount !== 0) {
-    run.outcome = 'failed';
-    run.errors.push('撤罩后检测到空白 3D 帧: blank3dFrameCount=' + run.framesSummary.blank3dFrameCount + ', firstBlank3dFrameMs=' + String(run.framesSummary.firstBlank3dFrameMs));
-  }
-  if (run.framesSummary.appReadyNotBeforeFirst3d !== true) {
-    run.outcome = 'failed';
-    run.errors.push(
-      'appReady 早于首张 rendered-3d-car 帧或缺少首帧栅栏: appReadySpawnMs='
-      + String(run.marksSpawn?.appReady?.spawnMs ?? null)
-      + ', firstFrameFenceSpawnMs=' + String(run.marksSpawn?.firstFrameFence?.spawnMs ?? null)
-      + ', first3dCompositorSpawnMs=' + String(run.framesSummary.first3dCompositorSpawnMs)
-      + ', deltaMs=' + String(run.framesSummary.appReadyToFirst3dCompositorMs)
-      + ' (limit<=' + run.framesSummary.screencastCommitSlackMs + 'ms)',
-    );
-  }
-  if (run.outcome === 'started') {
-    run.outcome = 'captured';
-  }
+  run.outcome = verdict.outcome;
 
   const report = { runIndex, ...run };
   writeFileSync(join(runDir, 'report.json'), JSON.stringify(report, null, 2));
@@ -1927,6 +2254,8 @@ async function main() {
     if (run.framesSummary) {
       summaryBits.push('first3d~' + String(run.framesSummary.first3dFrameMs) + 'ms');
       summaryBits.push('blank3d=' + run.framesSummary.blank3dFrameCount);
+      summaryBits.push('dropped=' + run.framesSummary.dropped);
+      summaryBits.push('unveilGap=' + String(run.framesSummary.unveilBoundaryMaxGapMs) + 'ms');
       summaryBits.push('appReadyOk=' + String(run.framesSummary.appReadyNotBeforeFirst3d));
       summaryBits.push('帧 ' + run.framesSummary.count + ' 张');
     }
@@ -1942,12 +2271,7 @@ async function main() {
     if (run.outcome === 'failed') process.stdout.write('  失败: ' + (run.errors.join(' ; ') || '未知') + '\n');
     await sleep(1500);
   }
-  const allPassed = runs.length > 0 && runs.every((run) =>
-    run.outcome === 'captured'
-    && run.framesSummary
-    && run.framesSummary.blank3dFrameCount === 0
-    && run.framesSummary.appReadyNotBeforeFirst3d === true,
-  );
+  const allPassed = runs.length > 0 && runs.every((run) => evaluateProbeRun(run).ok);
   const report = { meta, allPassed, runs };
   writeFileSync(join(OUT_DIR, 'report.json'), JSON.stringify(report, null, 2));
   const overall = {
@@ -1959,6 +2283,7 @@ async function main() {
       outcome: run.outcome,
       marksSpawn: run.marksSpawn || null,
       presentationSummary: run.presentationSummary || null,
+      hostRevealSummary: run.hostRevealSummary || null,
       pollSummary: run.pollSummary || null,
       agentSummary: run.agentSummary ? { ...run.agentSummary, stateChanges: undefined } : null,
       backendSummary: run.backendSummary || null,
@@ -1974,7 +2299,7 @@ async function main() {
   process.stdout.write('\n全部完成。报告与逐帧截图已写入: ' + relative(REPO_ROOT, OUT_DIR) + '\n');
   process.stdout.write('原始产物位于 target/（Git 忽略）；需要留档时请按 tools/first-frame-probe/README.md 归档。\n');
   if (!allPassed) {
-    process.stderr.write('首帧门禁未通过：存在失败运行、空白 3D 帧或 appReady 早于首张 rendered-3d-car 帧。\n');
+    process.stderr.write('首帧门禁未通过：存在失败运行、错误记录、丢帧、撤罩边界大间隔、宿主亮窗乱序、空白 3D 帧或 appReady 早于首张 rendered-3d-car 帧。\n');
     process.exitCode = 1;
   }
 }

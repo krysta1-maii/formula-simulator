@@ -4,6 +4,7 @@ import {
 } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
+import { inflateSync } from 'node:zlib';
 import { launchCdpSession as openCdpSession } from './lib/cdp.mjs';
 import { browserGate } from './lib/chrome.mjs';
 import { createDevSweepBridge } from './lib/dev-sweep-bridge.mjs';
@@ -32,16 +33,388 @@ export const CAPTURE_TARGETS = Object.freeze([
 
 const PNG_SIGNATURE = Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]);
 
-export function assertValidPng(filePath, minBytes = 12000) {
-  const bytes = readFileSync(filePath);
+export const DEFAULT_MIN_VIEWPORT_LUMA_STDDEV = 4.0;
+export const DEFAULT_MIN_VIEWPORT_CHANNEL_STDDEV = 4.0;
+export const DEFAULT_MIN_VIEWPORT_LUMA_RANGE = 16;
+export const DEFAULT_MIN_VIEWPORT_NON_MEAN_RATIO = 0.02;
+
+function paethPredictor(a, b, c) {
+  const p = a + b - c;
+  const pa = Math.abs(p - a);
+  const pb = Math.abs(p - b);
+  const pc = Math.abs(p - c);
+  if (pa <= pb && pa <= pc) return a;
+  if (pb <= pc) return b;
+  return c;
+}
+
+export function decodePngRgba(rawBytes) {
+  const bytes = Buffer.isBuffer(rawBytes) ? rawBytes : Buffer.from(rawBytes);
+  if (bytes.length < 45 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) {
+    throw new Error('Invalid PNG: bad signature');
+  }
+  let offset = 8;
+  let width = 0;
+  let height = 0;
+  let bitDepth = 0;
+  let colorType = -1;
+  let sawIhdr = false;
+  let sawIend = false;
+  const idatChunks = [];
+  while (offset + 12 <= bytes.length) {
+    const length = bytes.readUInt32BE(offset);
+    const type = bytes.toString('ascii', offset + 4, offset + 8);
+    const dataStart = offset + 8;
+    const dataEnd = dataStart + length;
+    if (dataEnd + 4 > bytes.length) {
+      throw new Error(`Invalid PNG: truncated ${type} chunk`);
+    }
+    const data = bytes.subarray(dataStart, dataEnd);
+    if (!sawIhdr) {
+      if (type !== 'IHDR' || length !== 13) {
+        throw new Error('Invalid PNG: missing IHDR');
+      }
+      width = data.readUInt32BE(0);
+      height = data.readUInt32BE(4);
+      bitDepth = data[8];
+      colorType = data[9];
+      const compression = data[10];
+      const filterMethod = data[11];
+      const interlace = data[12];
+      if (width <= 0 || height <= 0) {
+        throw new Error(`Invalid PNG: non-positive dimensions ${width}x${height}`);
+      }
+      if (bitDepth !== 8) {
+        throw new Error(`Unsupported PNG bit depth: ${bitDepth}`);
+      }
+      if (compression !== 0 || filterMethod !== 0 || interlace !== 0) {
+        throw new Error(`Unsupported PNG header flags: compression=${compression}, filter=${filterMethod}, interlace=${interlace}`);
+      }
+      sawIhdr = true;
+    } else if (type === 'IDAT') {
+      idatChunks.push(data);
+    } else if (type === 'IEND') {
+      if (length !== 0) {
+        throw new Error('Invalid PNG: malformed IEND chunk');
+      }
+      sawIend = true;
+      break;
+    }
+    offset = dataEnd + 4;
+  }
+  if (!sawIhdr) throw new Error('Invalid PNG: missing IHDR');
+  if (!sawIend) throw new Error('Invalid PNG: missing IEND');
+  if (idatChunks.length === 0) throw new Error('Invalid PNG: missing IDAT');
+
+  let bpp = 0;
+  if (colorType === 6) bpp = 4;
+  else if (colorType === 2) bpp = 3;
+  else if (colorType === 4) bpp = 2;
+  else if (colorType === 0) bpp = 1;
+  else throw new Error(`Unsupported PNG colorType: ${colorType}`);
+
+  const inflated = inflateSync(Buffer.concat(idatChunks));
+  const stride = width * bpp;
+  const expectedLen = height * (stride + 1);
+  if (inflated.length !== expectedLen) {
+    throw new Error(`Invalid PNG: inflated length ${inflated.length} !== expected ${expectedLen}`);
+  }
+  const reconstructed = new Uint8Array(height * stride);
+  for (let y = 0; y < height; y += 1) {
+    const srcRow = y * (stride + 1);
+    const filterType = inflated[srcRow];
+    const dstRow = y * stride;
+    for (let x = 0; x < stride; x += 1) {
+      const raw = inflated[srcRow + 1 + x];
+      const a = x >= bpp ? reconstructed[dstRow + x - bpp] : 0;
+      const b = y > 0 ? reconstructed[dstRow - stride + x] : 0;
+      const c = x >= bpp && y > 0 ? reconstructed[dstRow - stride + x - bpp] : 0;
+      let val = raw;
+      if (filterType === 0) val = raw;
+      else if (filterType === 1) val = (raw + a) & 255;
+      else if (filterType === 2) val = (raw + b) & 255;
+      else if (filterType === 3) val = (raw + ((a + b) >> 1)) & 255;
+      else if (filterType === 4) val = (raw + paethPredictor(a, b, c)) & 255;
+      else throw new Error(`Invalid PNG: unknown filter type ${filterType} at row ${y}`);
+      reconstructed[dstRow + x] = val;
+    }
+  }
+
+  const rgba = new Uint8Array(width * height * 4);
+  if (colorType === 6) {
+    rgba.set(reconstructed);
+  } else if (colorType === 2) {
+    for (let i = 0, o = 0; i < reconstructed.length; i += 3, o += 4) {
+      rgba[o] = reconstructed[i];
+      rgba[o + 1] = reconstructed[i + 1];
+      rgba[o + 2] = reconstructed[i + 2];
+      rgba[o + 3] = 255;
+    }
+  } else if (colorType === 4) {
+    for (let i = 0, o = 0; i < reconstructed.length; i += 2, o += 4) {
+      const gray = reconstructed[i];
+      rgba[o] = gray;
+      rgba[o + 1] = gray;
+      rgba[o + 2] = gray;
+      rgba[o + 3] = reconstructed[i + 1];
+    }
+  } else {
+    for (let i = 0, o = 0; i < reconstructed.length; i += 1, o += 4) {
+      const gray = reconstructed[i];
+      rgba[o] = gray;
+      rgba[o + 1] = gray;
+      rgba[o + 2] = gray;
+      rgba[o + 3] = 255;
+    }
+  }
+  return { width, height, colorType, bitDepth, rgba };
+}
+
+export function resolveViewportCropForScreenshot({
+  viewportRect,
+  cssWidth,
+  cssHeight,
+  imageWidth,
+  imageHeight,
+} = {}) {
+  if (!viewportRect || typeof viewportRect !== 'object') {
+    throw new Error('resolveViewportCropForScreenshot requires a valid viewportRect');
+  }
+  const left = Number(viewportRect.left);
+  const top = Number(viewportRect.top);
+  const vw = Number(viewportRect.width);
+  const vh = Number(viewportRect.height);
+  const cw = Number(cssWidth);
+  const ch = Number(cssHeight);
+  const iw = Number(imageWidth);
+  const ih = Number(imageHeight);
+  if (
+    !Number.isFinite(left)
+    || !Number.isFinite(top)
+    || !Number.isFinite(vw)
+    || !Number.isFinite(vh)
+    || !Number.isFinite(cw)
+    || !Number.isFinite(ch)
+    || !Number.isFinite(iw)
+    || !Number.isFinite(ih)
+    || vw <= 0
+    || vh <= 0
+    || cw <= 0
+    || ch <= 0
+    || iw <= 0
+    || ih <= 0
+  ) {
+    throw new Error('resolveViewportCropForScreenshot received non-finite or non-positive geometry');
+  }
+  const scaleX = iw / cw;
+  const scaleY = ih / ch;
+  const x0 = Math.max(0, Math.min(iw, Math.floor(left * scaleX)));
+  const y0 = Math.max(0, Math.min(ih, Math.floor(top * scaleY)));
+  const x1 = Math.max(x0, Math.min(iw, Math.ceil((left + vw) * scaleX)));
+  const y1 = Math.max(y0, Math.min(ih, Math.ceil((top + vh) * scaleY)));
+  const width = x1 - x0;
+  const height = y1 - y0;
+  if (width < 16 || height < 16) {
+    throw new Error(`resolveViewportCropForScreenshot produced degenerate crop ${width}x${height}`);
+  }
+  return { x: x0, y: y0, width, height };
+}
+
+export function computePixelVariance(rgba, width, height, crop = null, options = {}) {
+  if (!rgba || typeof rgba.length !== 'number') {
+    throw new Error('computePixelVariance requires an RGBA pixel buffer');
+  }
+  if (!Number.isInteger(width) || !Number.isInteger(height) || width <= 0 || height <= 0) {
+    throw new Error(`computePixelVariance received invalid image dimensions ${width}x${height}`);
+  }
+  if (rgba.length < width * height * 4) {
+    throw new Error(`computePixelVariance buffer length ${rgba.length} < expected ${width * height * 4}`);
+  }
+  const resolvedCrop = crop
+    ? {
+        x: Math.floor(Number(crop.x)),
+        y: Math.floor(Number(crop.y)),
+        width: Math.floor(Number(crop.width)),
+        height: Math.floor(Number(crop.height)),
+      }
+    : { x: 0, y: 0, width, height };
+  if (
+    !Number.isInteger(resolvedCrop.x)
+    || !Number.isInteger(resolvedCrop.y)
+    || !Number.isInteger(resolvedCrop.width)
+    || !Number.isInteger(resolvedCrop.height)
+    || resolvedCrop.x < 0
+    || resolvedCrop.y < 0
+    || resolvedCrop.width <= 0
+    || resolvedCrop.height <= 0
+    || resolvedCrop.x + resolvedCrop.width > width
+    || resolvedCrop.y + resolvedCrop.height > height
+  ) {
+    throw new Error(`computePixelVariance received out-of-bounds crop ${JSON.stringify(resolvedCrop)} for ${width}x${height}`);
+  }
+  const step = Number.isInteger(options.sampleStep) && options.sampleStep > 0 ? options.sampleStep : 1;
+  const meanDeltaThreshold = Number.isFinite(options.meanDeltaThreshold) && options.meanDeltaThreshold > 0
+    ? options.meanDeltaThreshold
+    : 6;
+
+  let sampleCount = 0;
+  let sumR = 0;
+  let sumG = 0;
+  let sumB = 0;
+  let sumLuma = 0;
+  let rMin = 255;
+  let rMax = 0;
+  let gMin = 255;
+  let gMax = 0;
+  let bMin = 255;
+  let bMax = 0;
+  let lumaMin = 255;
+  let lumaMax = 0;
+
+  const xEnd = resolvedCrop.x + resolvedCrop.width;
+  const yEnd = resolvedCrop.y + resolvedCrop.height;
+
+  for (let y = resolvedCrop.y; y < yEnd; y += step) {
+    const rowOffset = y * width;
+    for (let x = resolvedCrop.x; x < xEnd; x += step) {
+      const idx = (rowOffset + x) * 4;
+      const r = rgba[idx];
+      const g = rgba[idx + 1];
+      const b = rgba[idx + 2];
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      sumR += r;
+      sumG += g;
+      sumB += b;
+      sumLuma += luma;
+      if (r < rMin) rMin = r;
+      if (r > rMax) rMax = r;
+      if (g < gMin) gMin = g;
+      if (g > gMax) gMax = g;
+      if (b < bMin) bMin = b;
+      if (b > bMax) bMax = b;
+      if (luma < lumaMin) lumaMin = luma;
+      if (luma > lumaMax) lumaMax = luma;
+      sampleCount += 1;
+    }
+  }
+
+  const rMean = sumR / sampleCount;
+  const gMean = sumG / sampleCount;
+  const bMean = sumB / sampleCount;
+  const lumaMean = sumLuma / sampleCount;
+
+  let varR = 0;
+  let varG = 0;
+  let varB = 0;
+  let varLuma = 0;
+  let nonMeanCount = 0;
+
+  for (let y = resolvedCrop.y; y < yEnd; y += step) {
+    const rowOffset = y * width;
+    for (let x = resolvedCrop.x; x < xEnd; x += step) {
+      const idx = (rowOffset + x) * 4;
+      const r = rgba[idx];
+      const g = rgba[idx + 1];
+      const b = rgba[idx + 2];
+      const luma = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+      const dr = r - rMean;
+      const dg = g - gMean;
+      const db = b - bMean;
+      const dl = luma - lumaMean;
+      varR += dr * dr;
+      varG += dg * dg;
+      varB += db * db;
+      varLuma += dl * dl;
+      if (Math.max(Math.abs(dr), Math.abs(dg), Math.abs(db)) >= meanDeltaThreshold) {
+        nonMeanCount += 1;
+      }
+    }
+  }
+
+  const rStdDev = Math.sqrt(varR / sampleCount);
+  const gStdDev = Math.sqrt(varG / sampleCount);
+  const bStdDev = Math.sqrt(varB / sampleCount);
+  const lumaStdDev = Math.sqrt(varLuma / sampleCount);
+  const maxChannelStdDev = Math.max(rStdDev, gStdDev, bStdDev);
+  const lumaRange = lumaMax - lumaMin;
+  const maxChannelRange = Math.max(rMax - rMin, gMax - gMin, bMax - bMin);
+  const nonMeanRatio = nonMeanCount / sampleCount;
+
+  return {
+    sampleCount,
+    crop: resolvedCrop,
+    lumaMean: Number(lumaMean.toFixed(3)),
+    lumaStdDev: Number(lumaStdDev.toFixed(3)),
+    lumaMin: Number(lumaMin.toFixed(3)),
+    lumaMax: Number(lumaMax.toFixed(3)),
+    lumaRange: Number(lumaRange.toFixed(3)),
+    rStdDev: Number(rStdDev.toFixed(3)),
+    gStdDev: Number(gStdDev.toFixed(3)),
+    bStdDev: Number(bStdDev.toFixed(3)),
+    maxChannelStdDev: Number(maxChannelStdDev.toFixed(3)),
+    maxChannelRange: Number(maxChannelRange.toFixed(3)),
+    nonMeanRatio: Number(nonMeanRatio.toFixed(4)),
+  };
+}
+
+export function validateViewportPixelVariance(rgba, width, height, options = {}) {
+  const {
+    crop = null,
+    minLumaStdDev = DEFAULT_MIN_VIEWPORT_LUMA_STDDEV,
+    minChannelStdDev = DEFAULT_MIN_VIEWPORT_CHANNEL_STDDEV,
+    minLumaRange = DEFAULT_MIN_VIEWPORT_LUMA_RANGE,
+    minNonMeanRatio = DEFAULT_MIN_VIEWPORT_NON_MEAN_RATIO,
+    label = '#viewport',
+    sampleStep = 1,
+  } = options;
+  const stats = computePixelVariance(rgba, width, height, crop, { sampleStep });
+  const errors = [];
+  if (stats.lumaStdDev < minLumaStdDev && stats.maxChannelStdDev < minChannelStdDev) {
+    errors.push(
+      `${label} pixel stdDev too low (lumaStdDev=${stats.lumaStdDev} < ${minLumaStdDev}, maxChannelStdDev=${stats.maxChannelStdDev} < ${minChannelStdDev}; likely blank/uniform canvas)`,
+    );
+  }
+  if (stats.lumaRange < minLumaRange && stats.maxChannelRange < minLumaRange) {
+    errors.push(
+      `${label} dynamic range too flat (lumaRange=${stats.lumaRange} < ${minLumaRange}, maxChannelRange=${stats.maxChannelRange} < ${minLumaRange})`,
+    );
+  }
+  if (stats.nonMeanRatio < minNonMeanRatio) {
+    errors.push(
+      `${label} non-uniform pixel ratio too low (${stats.nonMeanRatio} < ${minNonMeanRatio})`,
+    );
+  }
+  return {
+    ok: errors.length === 0,
+    errors,
+    stats,
+  };
+}
+
+export function validatePngBuffer(rawBytes, options = {}) {
+  const bytes = Buffer.isBuffer(rawBytes) ? rawBytes : Buffer.from(rawBytes);
+  const {
+    fileLabel = '<memory>',
+    minBytes = 12000,
+    minWidth = 320,
+    minHeight = 240,
+    crop = null,
+    viewportRegion = null,
+    label = '#viewport',
+    minLumaStdDev = DEFAULT_MIN_VIEWPORT_LUMA_STDDEV,
+    minChannelStdDev = DEFAULT_MIN_VIEWPORT_CHANNEL_STDDEV,
+    minLumaRange = DEFAULT_MIN_VIEWPORT_LUMA_RANGE,
+    minNonMeanRatio = DEFAULT_MIN_VIEWPORT_NON_MEAN_RATIO,
+    sampleStep = 1,
+  } = options;
   const fail = (reason) => {
-    throw new Error(`Invalid PNG ${filePath}: ${reason}`);
+    throw new Error(`Invalid PNG ${fileLabel}: ${reason}`);
   };
   if (bytes.length < 45 || !bytes.subarray(0, 8).equals(PNG_SIGNATURE)) fail('bad signature');
   if (bytes.readUInt32BE(8) !== 13 || bytes.toString('ascii', 12, 16) !== 'IHDR') fail('missing IHDR');
   const width = bytes.readUInt32BE(16);
   const height = bytes.readUInt32BE(20);
-  if (width < 320 || height < 240) fail(`unexpected small dimensions ${width}x${height}`);
+  if (width < minWidth || height < minHeight) fail(`unexpected small dimensions ${width}x${height}`);
   const end = bytes.length - 12;
   if (bytes.readUInt32BE(end) !== 0 || bytes.toString('ascii', end + 4, end + 8) !== 'IEND') {
     fail('missing final IEND');
@@ -49,7 +422,43 @@ export function assertValidPng(filePath, minBytes = 12000) {
   if (bytes.length < minBytes) {
     fail(`suspiciously small PNG (${bytes.length} B < ${minBytes} B, likely blank screen)`);
   }
-  return { bytes: bytes.length, width, height };
+  const decoded = decodePngRgba(bytes);
+  const effectiveCrop = crop
+    ?? (viewportRegion
+      ? resolveViewportCropForScreenshot({
+          viewportRect: viewportRegion.viewportRect,
+          cssWidth: viewportRegion.cssWidth,
+          cssHeight: viewportRegion.cssHeight,
+          imageWidth: decoded.width,
+          imageHeight: decoded.height,
+        })
+      : null);
+  const varianceResult = validateViewportPixelVariance(decoded.rgba, decoded.width, decoded.height, {
+    crop: effectiveCrop,
+    minLumaStdDev,
+    minChannelStdDev,
+    minLumaRange,
+    minNonMeanRatio,
+    label,
+    sampleStep,
+  });
+  if (!varianceResult.ok) {
+    fail(varianceResult.errors.join('; '));
+  }
+  return {
+    bytes: bytes.length,
+    width: decoded.width,
+    height: decoded.height,
+    variance: varianceResult.stats,
+  };
+}
+
+export function assertValidPng(filePath, minBytesOrOptions = 12000) {
+  const bytes = readFileSync(filePath);
+  const opts = typeof minBytesOrOptions === 'number'
+    ? { minBytes: minBytesOrOptions }
+    : (minBytesOrOptions && typeof minBytesOrOptions === 'object' ? minBytesOrOptions : {});
+  return validatePngBuffer(bytes, { ...opts, fileLabel: filePath });
 }
 
 export function createCaptureRun(outputDirectory) {
@@ -57,16 +466,20 @@ export function createCaptureRun(outputDirectory) {
   return {
     directory: mkdtempSync(join(outputDirectory, '.capture-nextgen-')),
     generated: new Set(),
+    validationOptions: new Map(),
   };
 }
 
-export function saveCapture(run, name, data, expectedTargets = CAPTURE_TARGETS) {
+export function saveCapture(run, name, data, expectedTargets = CAPTURE_TARGETS, validationOptions = {}) {
   if (!expectedTargets.includes(name)) throw new Error(`Unexpected capture target: ${name}`);
   if (run.generated.has(name)) throw new Error(`Capture target generated more than once: ${name}`);
   const targetPath = join(run.directory, name);
   writeFileSync(targetPath, data);
-  const info = assertValidPng(targetPath);
+  const info = assertValidPng(targetPath, validationOptions);
   run.generated.add(name);
+  if (run.validationOptions instanceof Map) {
+    run.validationOptions.set(name, validationOptions);
+  }
   return info;
 }
 
@@ -83,7 +496,8 @@ export function validateCaptureRun(run, expectedTargets = CAPTURE_TARGETS) {
     throw new Error(`Generated targets missing on disk: ${missingOnDisk.join(', ')}`);
   }
   for (const name of expectedTargets) {
-    assertValidPng(join(run.directory, name));
+    const opts = run.validationOptions instanceof Map ? run.validationOptions.get(name) : undefined;
+    assertValidPng(join(run.directory, name), opts);
   }
   return true;
 }
@@ -238,7 +652,7 @@ async function launchCdpSession(chromePath, origin, width, height, { initScript 
     })()`);
 
     const captureScreenshot = async (run, name, expectedTargets) => {
-      await evaluate(`(async () => {
+      const captureRegion = await evaluate(`(async () => {
         for (let i = 0; i < 4; i += 1) {
           await new Promise((r) => requestAnimationFrame(r));
         }
@@ -251,7 +665,8 @@ async function launchCdpSession(chromePath, origin, width, height, { initScript 
         if (transitionPillCount > 0) {
           throw new Error('Unexpected [data-workspace-transition-pill] residue before capture: ' + transitionPillCount);
         }
-        if (s?.workspaceMode?.() === 'rig') {
+        const mode = s?.workspaceMode?.() ?? null;
+        if (mode === 'rig') {
           const vp = s.viewport;
           const hasPresenting = typeof vp?.presenting === 'function';
           const hasPresentationState = typeof vp?.presentationState === 'function';
@@ -272,11 +687,50 @@ async function launchCdpSession(chromePath, origin, width, height, { initScript 
               }),
             );
           }
+          const viewportEl = document.getElementById('viewport');
+          const canvas = document.querySelector('#viewport canvas');
+          if (!viewportEl || !canvas) {
+            throw new Error('Missing #viewport or #viewport canvas before capture ' + ${JSON.stringify(name)});
+          }
+          const r = viewportEl.getBoundingClientRect();
+          if (r.width < 100 || r.height < 100) {
+            throw new Error('Degenerate #viewport bounds before capture ' + ${JSON.stringify(name)} + ': ' + r.width + 'x' + r.height);
+          }
+          return {
+            regionLabel: '#viewport',
+            viewportRegion: {
+              viewportRect: { left: r.left, top: r.top, width: r.width, height: r.height },
+              cssWidth: window.innerWidth,
+              cssHeight: window.innerHeight,
+            },
+          };
         }
+        if (mode === 'sweep') {
+          const heatmap = document.getElementById('carpetHeatmapCanvas');
+          if (heatmap) {
+            const r = heatmap.getBoundingClientRect();
+            if (r.width >= 100 && r.height >= 100) {
+              return {
+                regionLabel: '#carpetHeatmapCanvas',
+                viewportRegion: {
+                  viewportRect: { left: r.left, top: r.top, width: r.width, height: r.height },
+                  cssWidth: window.innerWidth,
+                  cssHeight: window.innerHeight,
+                },
+              };
+            }
+          }
+        }
+        return { regionLabel: 'full-page', viewportRegion: null };
       })()`);
       const res = await send('Page.captureScreenshot', { format: 'png', fromSurface: true });
-      const info = saveCapture(run, name, Buffer.from(res.data, 'base64'), expectedTargets);
-      console.log(`  captured ${name} (${info.width}x${info.height}, ${(info.bytes / 1024).toFixed(1)} KiB)`);
+      const info = saveCapture(run, name, Buffer.from(res.data, 'base64'), expectedTargets, {
+        viewportRegion: captureRegion?.viewportRegion ?? null,
+        label: captureRegion?.regionLabel ?? '#viewport',
+      });
+      console.log(
+        `  captured ${name} (${info.width}x${info.height}, ${(info.bytes / 1024).toFixed(1)} KiB, lumaStd=${info.variance.lumaStdDev.toFixed(1)})`,
+      );
       return info;
     };
 
@@ -681,9 +1135,13 @@ async function main() {
         }
         return btoa(binary);
       })()`, 30000);
-      const info = saveCapture(run, '04-export.png', Buffer.from(posterBase64, 'base64'), targets);
+      const info = saveCapture(run, '04-export.png', Buffer.from(posterBase64, 'base64'), targets, {
+        label: 'poster canvas',
+      });
       capturedMeta.push({ name: '04-export.png', ...info });
-      console.log(`  captured 04-export.png (poster ${info.width}x${info.height}, ${(info.bytes / 1024).toFixed(1)} KiB)`);
+      console.log(
+        `  captured 04-export.png (poster ${info.width}x${info.height}, ${(info.bytes / 1024).toFixed(1)} KiB, lumaStd=${info.variance.lumaStdDev.toFixed(1)})`,
+      );
     }
 
     desktop.assertZeroErrors(`desktop v${APP_VERSION} capture`);

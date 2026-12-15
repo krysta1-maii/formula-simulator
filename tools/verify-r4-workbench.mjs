@@ -36,6 +36,126 @@ const gate = createGateRecorder({ logDetailOnPass: true });
 const checks = gate.checks;
 const recordCheck = gate.record;
 
+export function validateWorkbenchBootMilestones({
+  shellReadyMs,
+  firstFrameFenceMs,
+  appReadyMs,
+  appReadyState,
+  shellBudgetMs = null,
+  appBudgetMs = null,
+  maxFenceToAppReadyGapMs = null,
+} = {}) {
+  const errors = [];
+  const hasShell = typeof shellReadyMs === 'number' && Number.isFinite(shellReadyMs) && shellReadyMs > 0;
+  const hasFence = typeof firstFrameFenceMs === 'number' && Number.isFinite(firstFrameFenceMs) && firstFrameFenceMs > 0;
+  const hasApp = typeof appReadyMs === 'number' && Number.isFinite(appReadyMs) && appReadyMs > 0;
+
+  if (!hasShell) errors.push(`invalid shellReadyMs=${String(shellReadyMs)}`);
+  if (!hasFence) errors.push(`invalid firstFrameFenceMs=${String(firstFrameFenceMs)}`);
+  if (!hasApp) errors.push(`invalid appReadyMs=${String(appReadyMs)}`);
+
+  if (hasShell && shellBudgetMs !== null && !(shellReadyMs < shellBudgetMs)) {
+    errors.push(`shellReadyMs (${shellReadyMs}) >= shellBudgetMs (${shellBudgetMs})`);
+  }
+  if (hasApp && appBudgetMs !== null && !(appReadyMs < appBudgetMs)) {
+    errors.push(`appReadyMs (${appReadyMs}) >= appBudgetMs (${appBudgetMs})`);
+  }
+
+  let causalOrderOk = false;
+  let fenceToAppReadyMs = null;
+  if (hasShell && hasFence && hasApp) {
+    const fenceAfterShell = firstFrameFenceMs >= shellReadyMs;
+    const appAfterFence = appReadyMs >= firstFrameFenceMs;
+    fenceToAppReadyMs = Number((appReadyMs - firstFrameFenceMs).toFixed(2));
+    if (!fenceAfterShell) {
+      errors.push(`firstFrameFenceMs (${firstFrameFenceMs}) < shellReadyMs (${shellReadyMs})`);
+    }
+    if (!appAfterFence) {
+      errors.push(`appReadyMs (${appReadyMs}) < firstFrameFenceMs (${firstFrameFenceMs})`);
+    }
+    if (appAfterFence && maxFenceToAppReadyGapMs !== null && fenceToAppReadyMs > maxFenceToAppReadyGapMs) {
+      errors.push(`fenceToAppReadyMs (${fenceToAppReadyMs}) > maxFenceToAppReadyGapMs (${maxFenceToAppReadyGapMs})`);
+    }
+    causalOrderOk = fenceAfterShell && appAfterFence
+      && (maxFenceToAppReadyGapMs === null || fenceToAppReadyMs <= maxFenceToAppReadyGapMs);
+  }
+
+  const presentedOk = Boolean(
+    appReadyState?.appReady === true
+    && appReadyState?.presenting === true
+    && typeof appReadyState?.drawCalls === 'number'
+    && Number.isFinite(appReadyState.drawCalls)
+    && appReadyState.drawCalls > 0,
+  );
+  if (!presentedOk) {
+    errors.push(`invalid appReadyState=${JSON.stringify(appReadyState ?? null)}`);
+  }
+
+  return {
+    ok: errors.length === 0,
+    causalOrderOk,
+    presentedOk,
+    fenceToAppReadyMs,
+    errors,
+  };
+}
+
+export function evaluateColdBootGate({
+  shellReadySamples,
+  expectedRounds,
+  shellReadyMs,
+  firstFrameFenceMs,
+  appReadyMs,
+  appReadyState,
+  maxFenceToAppReadyGapMs = null,
+} = {}) {
+  const sampleErrors = [];
+  const validSamples = Array.isArray(shellReadySamples)
+    && shellReadySamples.length === expectedRounds
+    && shellReadySamples.every((v) => typeof v === 'number' && Number.isFinite(v) && v > 0);
+  if (!validSamples) {
+    sampleErrors.push(`invalid shellReadySamples (expected ${String(expectedRounds)} positive samples)`);
+  }
+  const effectiveShellMs = shellReadyMs !== undefined
+    ? shellReadyMs
+    : (Array.isArray(shellReadySamples) && shellReadySamples.length > 0
+      ? shellReadySamples[shellReadySamples.length - 1]
+      : null);
+  const milestoneResult = validateWorkbenchBootMilestones({
+    shellReadyMs: effectiveShellMs,
+    firstFrameFenceMs,
+    appReadyMs,
+    appReadyState,
+    maxFenceToAppReadyGapMs,
+  });
+  const errors = [...sampleErrors, ...milestoneResult.errors];
+  return {
+    ...milestoneResult,
+    ok: errors.length === 0,
+    errors,
+  };
+}
+
+export function evaluateWarmReloadGate({
+  shellReadyMs,
+  firstFrameFenceMs,
+  appReadyMs,
+  appReadyState,
+  shellBudgetMs,
+  appBudgetMs,
+  maxFenceToAppReadyGapMs = null,
+} = {}) {
+  return validateWorkbenchBootMilestones({
+    shellReadyMs,
+    firstFrameFenceMs,
+    appReadyMs,
+    appReadyState,
+    shellBudgetMs,
+    appBudgetMs,
+    maxFenceToAppReadyGapMs,
+  });
+}
+
 async function sampleLongTaskTimeline(cdp, settleMs = 60) {
   if (settleMs > 0) {
     await sleep(settleMs);
@@ -210,6 +330,7 @@ async function main() {
 
     const COLD_ROUNDS = 5;
     const shellReadySamples = [];
+    let coldShellReadyMs = null;
     let appReadyMs = null;
     let coldFirstFrameFenceMs = null;
     let coldAppReadyState = null;
@@ -223,6 +344,7 @@ async function main() {
       const boot = await navigateAndWait(cdp, server.origin + '/', waitApp, { clearCache: true });
       shellReadySamples.push(boot.shellReadyMs);
       if (waitApp) {
+        coldShellReadyMs = boot.shellReadyMs;
         appReadyMs = boot.appReadyMs;
         coldFirstFrameFenceMs = boot.firstFrameFenceMs ?? null;
         coldAppReadyState = boot.appReadyState ?? null;
@@ -245,6 +367,14 @@ async function main() {
 
     const shellP95 = percentile(shellReadySamples, 0.95);
     const shellMedian = percentile(shellReadySamples, 0.5);
+    const coldBootGate = evaluateColdBootGate({
+      shellReadySamples,
+      expectedRounds: COLD_ROUNDS,
+      shellReadyMs: coldShellReadyMs,
+      firstFrameFenceMs: coldFirstFrameFenceMs,
+      appReadyMs,
+      appReadyState: coldAppReadyState,
+    });
     report.coldBoot = {
       rounds: COLD_ROUNDS,
       samplesMs: shellReadySamples.map((v) => Number(v.toFixed(2))),
@@ -252,6 +382,8 @@ async function main() {
       shellReadyP95Ms: Number(shellP95.toFixed(2)),
       firstFrameFenceMs: coldFirstFrameFenceMs !== null ? Number(coldFirstFrameFenceMs.toFixed(2)) : null,
       appReadyMs: appReadyMs !== null ? Number(appReadyMs.toFixed(2)) : null,
+      fenceToAppReadyMs: coldBootGate.fenceToAppReadyMs,
+      causalOrderOk: coldBootGate.causalOrderOk,
       presentingAtAppReady: coldAppReadyState?.presenting === true,
       presentationStateAtAppReady: coldAppReadyState?.presentationState ?? null,
       drawCallsAtAppReady: coldAppReadyState?.drawCalls ?? null,
@@ -261,21 +393,11 @@ async function main() {
       transport: transportMode,
     };
     console.log(
-      `[telemetry] boot cold-load: shell median=${report.coldBoot.shellReadyMedianMs}ms, p95=${report.coldBoot.shellReadyP95Ms}ms, fence=${report.coldBoot.firstFrameFenceMs}ms, app=${report.coldBoot.appReadyMs}ms, presenting=${report.coldBoot.presentingAtAppReady}, drawCalls=${report.coldBoot.drawCallsAtAppReady} (backend=${activeBackend}, transport=${transportMode}, deferredNoHwGpu=${deferredNoHwGpu})`,
+      `[telemetry] boot cold-load: shell median=${report.coldBoot.shellReadyMedianMs}ms, p95=${report.coldBoot.shellReadyP95Ms}ms, fence=${report.coldBoot.firstFrameFenceMs}ms, app=${report.coldBoot.appReadyMs}ms, causal=${report.coldBoot.causalOrderOk}, presenting=${report.coldBoot.presentingAtAppReady}, drawCalls=${report.coldBoot.drawCallsAtAppReady} (backend=${activeBackend}, transport=${transportMode}, deferredNoHwGpu=${deferredNoHwGpu})`,
     );
     recordCheck(
       'boot/fs01-shell-and-app-ready-observed',
-      shellReadySamples.length === COLD_ROUNDS
-        && Number.isFinite(shellP95)
-        && appReadyMs !== null
-        && Number.isFinite(appReadyMs)
-        && coldFirstFrameFenceMs !== null
-        && Number.isFinite(coldFirstFrameFenceMs)
-        && coldFirstFrameFenceMs > 0
-        && coldAppReadyState?.appReady === true
-        && coldAppReadyState?.presenting === true
-        && typeof coldAppReadyState?.drawCalls === 'number'
-        && coldAppReadyState.drawCalls > 0,
+      coldBootGate.ok && Number.isFinite(shellP95),
       report.coldBoot,
     );
 
@@ -286,17 +408,20 @@ async function main() {
     const warmShellBudgetMs = 1500;
     const warmAppBudgetMs = warmBoot.deferredNoHwGpu ? Math.round(7500 * ciCpuScale) : 2500;
     const warmFenceMs = warmBoot.firstFrameFenceMs ?? null;
-    const warmPresented = warmFenceMs !== null
-      && Number.isFinite(warmFenceMs)
-      && warmFenceMs > 0
-      && warmBoot.appReadyState?.appReady === true
-      && warmBoot.appReadyState?.presenting === true
-      && typeof warmBoot.appReadyState?.drawCalls === 'number'
-      && warmBoot.appReadyState.drawCalls > 0;
+    const warmReloadGate = evaluateWarmReloadGate({
+      shellReadyMs: warmBoot.shellReadyMs,
+      firstFrameFenceMs: warmFenceMs,
+      appReadyMs: warmBoot.appReadyMs,
+      appReadyState: warmBoot.appReadyState,
+      shellBudgetMs: warmShellBudgetMs,
+      appBudgetMs: warmAppBudgetMs,
+    });
     report.warmReload = {
       shellReadyMs: Number(warmBoot.shellReadyMs.toFixed(2)),
       firstFrameFenceMs: warmFenceMs !== null ? Number(warmFenceMs.toFixed(2)) : null,
       appReadyMs: Number(warmBoot.appReadyMs.toFixed(2)),
+      fenceToAppReadyMs: warmReloadGate.fenceToAppReadyMs,
+      causalOrderOk: warmReloadGate.causalOrderOk,
       presentingAtAppReady: warmBoot.appReadyState?.presenting === true,
       drawCallsAtAppReady: warmBoot.appReadyState?.drawCalls ?? null,
       warmupGpuDrainMs: warmBoot.gpuDrain?.drainedMs ?? 0,
@@ -316,7 +441,7 @@ async function main() {
         && Number.isFinite(warmBoot.appReadyMs)
         && warmBoot.appReadyMs > 0
         && warmBoot.appReadyMs < warmAppBudgetMs
-        && warmPresented,
+        && warmReloadGate.ok,
       report.warmReload,
     );
     console.log(
