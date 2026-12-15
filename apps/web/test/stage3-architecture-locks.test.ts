@@ -240,11 +240,16 @@ const LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_SLOTS: Readonly<
   },
 };
 
-const LOCK11_QUARANTINED_MESSAGE_CHANNEL_POLL_CEILINGS: Readonly<Record<string, number>> = {
-  'packages/renderer/src/engine.ts': 1,
-};
+const LOCK11_QUARANTINED_MESSAGE_CHANNEL_POLL_CEILINGS: Readonly<Record<string, number>> = {};
 
-const LOCK11_MESSAGE_CHANNEL_POLL_TOTAL_RATCHET = 1;
+const LOCK11_MESSAGE_CHANNEL_POLL_TOTAL_RATCHET = 0;
+
+const LOCK11_BOUNDED_FENCE_BACKOFF_ALLOWABLE_FILES: ReadonlySet<string> = new Set([
+  'packages/renderer/src/engine.ts',
+]);
+
+const LOCK11_FENCE_BACKOFF_FUNCTION_NAME_RE =
+  /^(?:waitFor)?FenceBackoff(?:[A-Z_]|$)/i;
 
 const LOCK11_FORBIDDEN_TS_TIMER_PREFIXES = [
   'apps/web/src/domain/machines/',
@@ -259,6 +264,7 @@ const LOCK11_FORBIDDEN_TS_TIMER_PREFIXES = [
 
 interface Lock11TsTimerDutyBudget {
   readonly reverseDeadmanWatchdog?: number;
+  readonly boundedFenceBackoff?: number;
   readonly boundedDisposalDrain?: number;
   readonly uiCosmeticAndResourceCleanup?: number;
   readonly legacyLifecycleDebt?: number;
@@ -312,6 +318,8 @@ const LOCK11_TS_SETTIMEOUT_POLICY: Readonly<Record<string, Lock11TsTimerDutyBudg
     reverseDeadmanWatchdog: 1,
   },
   'packages/renderer/src/engine.ts': {
+    reverseDeadmanWatchdog: 1,
+    boundedFenceBackoff: 1,
     boundedDisposalDrain: 2,
     legacyLifecycleDebt: 1,
   },
@@ -324,6 +332,7 @@ function deriveLock11AllowedTsCounts(
   for (const [relPath, budget] of Object.entries(policy)) {
     out[relPath] =
       (budget.reverseDeadmanWatchdog ?? 0)
+      + (budget.boundedFenceBackoff ?? 0)
       + (budget.boundedDisposalDrain ?? 0)
       + (budget.uiCosmeticAndResourceCleanup ?? 0)
       + (budget.legacyLifecycleDebt ?? 0);
@@ -1792,6 +1801,7 @@ function auditLock11TsPolicyInvariants(
     }
     const fields: Array<readonly [keyof Lock11TsTimerDutyBudget, number | undefined]> = [
       ['reverseDeadmanWatchdog', budget.reverseDeadmanWatchdog],
+      ['boundedFenceBackoff', budget.boundedFenceBackoff],
       ['boundedDisposalDrain', budget.boundedDisposalDrain],
       ['uiCosmeticAndResourceCleanup', budget.uiCosmeticAndResourceCleanup],
       ['legacyLifecycleDebt', budget.legacyLifecycleDebt],
@@ -1810,6 +1820,18 @@ function auditLock11TsPolicyInvariants(
     }
     if (fileSum <= 0) {
       errors.push(`${relPath}: empty duty budget in LOCK11_TS_SETTIMEOUT_POLICY; remove dead entry`);
+    }
+    if (budget.boundedFenceBackoff !== undefined) {
+      if (!LOCK11_BOUNDED_FENCE_BACKOFF_ALLOWABLE_FILES.has(relPath)) {
+        errors.push(
+          `${relPath}: boundedFenceBackoff budget is only permitted in approved GPU fence boundary files`,
+        );
+      }
+      if (!budget.reverseDeadmanWatchdog || budget.reverseDeadmanWatchdog <= 0) {
+        errors.push(
+          `${relPath}: boundedFenceBackoff requires at least 1 accompanying reverseDeadmanWatchdog site`,
+        );
+      }
     }
     if (budget.legacyLifecycleDebt !== undefined) {
       const ceiling = legacyCeilings[relPath];
@@ -2569,6 +2591,86 @@ function isBoundedDisposalDrainSite(
     boundVar,
     directRace?.raceCall ?? null,
     timerVarName,
+  );
+}
+
+function isBoundedFenceBackoffSite(
+  callbackNode: ts.Expression | undefined,
+  ancestors: readonly ts.Node[],
+): boolean {
+  const promiseInfo = findEnclosingPromiseExecutorInfo(ancestors);
+  if (!promiseInfo || !promiseInfo.resolveParamName) {
+    return false;
+  }
+  const enclosing = findEnclosingNamedFunction(ancestors, promiseInfo.promiseNewIndex);
+  if (!enclosing || !LOCK11_FENCE_BACKOFF_FUNCTION_NAME_RE.test(enclosing.name)) {
+    return false;
+  }
+  const timerVarName = findAssignedTimerIdentifier(ancestors);
+  if (!timerVarName) {
+    return false;
+  }
+
+  let hasAbortAddListener = false;
+  let hasAbortRemoveListener = false;
+  let hasMatchingClearTimeout = false;
+  let hasAbortedCheck = false;
+  let hasFalseCancelResolution = false;
+
+  const inspectBody = (node: ts.Node): void => {
+    if (isLock11TypeOnlyNode(node)) return;
+    if (ts.isCallExpression(node)) {
+      const tail = extractCalleeTailName(node.expression);
+      const parts = extractMemberAccessParts(node.expression);
+      if (tail === 'clearTimeout') {
+        const arg0 = node.arguments[0] ? unwrapTimerCallee(node.arguments[0]) : null;
+        if (arg0 && ts.isIdentifier(arg0) && arg0.text === timerVarName) {
+          hasMatchingClearTimeout = true;
+        }
+      } else if (parts && parts.memberName === 'addEventListener' && node.arguments.length >= 2) {
+        const evArg = unwrapTimerCallee(node.arguments[0]!);
+        if (ts.isStringLiteralLike(evArg) && evArg.text === 'abort') {
+          hasAbortAddListener = true;
+        }
+      } else if (parts && parts.memberName === 'removeEventListener' && node.arguments.length >= 2) {
+        const evArg = unwrapTimerCallee(node.arguments[0]!);
+        if (ts.isStringLiteralLike(evArg) && evArg.text === 'abort') {
+          hasAbortRemoveListener = true;
+        }
+      } else if (
+        (tail === promiseInfo.resolveParamName || tail === 'finish')
+        && node.arguments.length >= 1
+        && unwrapTimerCallee(node.arguments[0]!).kind === ts.SyntaxKind.FalseKeyword
+      ) {
+        hasFalseCancelResolution = true;
+      }
+    } else if (ts.isPropertyAccessExpression(node) && node.name.text === 'aborted') {
+      hasAbortedCheck = true;
+    }
+    ts.forEachChild(node, inspectBody);
+  };
+  inspectBody(enclosing.body);
+
+  let callbackChecksAborted = false;
+  if (callbackNode) {
+    const inspectCb = (node: ts.Node): void => {
+      if (callbackChecksAborted || isLock11TypeOnlyNode(node)) return;
+      if (ts.isPropertyAccessExpression(node) && node.name.text === 'aborted') {
+        callbackChecksAborted = true;
+        return;
+      }
+      ts.forEachChild(node, inspectCb);
+    };
+    inspectCb(callbackNode);
+  }
+
+  return (
+    hasAbortAddListener
+    && hasAbortRemoveListener
+    && hasMatchingClearTimeout
+    && hasAbortedCheck
+    && hasFalseCancelResolution
+    && callbackChecksAborted
   );
 }
 
@@ -3879,6 +3981,7 @@ function auditTsProductionTimerCalls(
 
     const fileDuty = dutyPolicy?.[relPath];
     const reverseWatchdogBudget = fileDuty?.reverseDeadmanWatchdog ?? 0;
+    const boundedFenceBackoffBudget = fileDuty?.boundedFenceBackoff ?? 0;
     const boundedDrainBudget = fileDuty?.boundedDisposalDrain ?? 0;
     const uiCleanupBudget = fileDuty?.uiCosmeticAndResourceCleanup ?? 0;
     const legacyDebtBudget = fileDuty?.legacyLifecycleDebt ?? 0;
@@ -3886,6 +3989,8 @@ function auditTsProductionTimerCalls(
     const classified = wallClockCalls.map((call) => ({
       call,
       isFailClosed: isReverseWatchdogFailClosedSite(call, sf, localFns),
+      isFenceBackoff:
+        call.kind === 'setTimeout' && isBoundedFenceBackoffSite(call.callback, call.ancestors),
       isDrain:
         call.kind === 'setTimeout' && isBoundedDisposalDrainSite(call.callback, call.ancestors),
       silentlyResolves: callSilentlyResolvesPromise(call, sf, localFns),
@@ -3908,9 +4013,20 @@ function auditTsProductionTimerCalls(
       }
     }
 
+    if (boundedFenceBackoffBudget > 0) {
+      const fenceBackoffCount = classified.filter(
+        (entry) => entry.isFenceBackoff && !entry.isDrain,
+      ).length;
+      if (fenceBackoffCount < boundedFenceBackoffBudget) {
+        errors.push(
+          `${relPath}: boundedFenceBackoff budget (${boundedFenceBackoffBudget}) requires at least ${boundedFenceBackoffBudget} AbortSignal-cancellable fence-backoff setTimeout site(s) with abort listener cleanup and clearTimeout (found ${fenceBackoffCount})`,
+        );
+      }
+    }
+
     if (reverseWatchdogBudget > 0) {
       const failClosedCount = classified.filter(
-        (entry) => entry.isFailClosed && !entry.isDrain,
+        (entry) => entry.isFailClosed && !entry.isDrain && !entry.isFenceBackoff,
       ).length;
       if (failClosedCount < reverseWatchdogBudget) {
         errors.push(
@@ -3922,6 +4038,7 @@ function auditTsProductionTimerCalls(
     const isPureReverseWatchdog =
       fileDuty !== undefined
       && reverseWatchdogBudget > 0
+      && boundedFenceBackoffBudget === 0
       && boundedDrainBudget === 0
       && uiCleanupBudget === 0
       && legacyDebtBudget === 0;
@@ -3939,6 +4056,7 @@ function auditTsProductionTimerCalls(
       fileDuty !== undefined
       && boundedDrainBudget > 0
       && reverseWatchdogBudget === 0
+      && boundedFenceBackoffBudget === 0
       && uiCleanupBudget === 0
       && legacyDebtBudget === 0;
     if (isPureBoundedDisposalDrain) {
@@ -3953,15 +4071,15 @@ function auditTsProductionTimerCalls(
 
     const isPureWatchdogOrDisposalDrain =
       fileDuty !== undefined
-      && reverseWatchdogBudget > 0
-      && boundedDrainBudget > 0
+      && (reverseWatchdogBudget > 0 || boundedFenceBackoffBudget > 0)
+      && (boundedDrainBudget > 0 || boundedFenceBackoffBudget > 0)
       && uiCleanupBudget === 0
       && legacyDebtBudget === 0;
     if (isPureWatchdogOrDisposalDrain) {
       for (const entry of classified) {
-        if (!entry.isFailClosed && !entry.isDrain) {
+        if (!entry.isFailClosed && !entry.isDrain && !entry.isFenceBackoff) {
           errors.push(
-            `${relPath}:${entry.call.line}: watchdog/disposal-drain ${entry.call.kind} callback must either fail-closed (reject/abort/throw/error-state sink) or be a bounded disposal drain resolve`,
+            `${relPath}:${entry.call.line}: watchdog/disposal-drain/fence-backoff ${entry.call.kind} callback must either fail-closed (reject/abort/throw/error-state sink), be an AbortSignal-cancellable fence backoff tick, or be a bounded disposal drain resolve`,
           );
         }
       }
@@ -7889,6 +8007,107 @@ describe('Stage 3 permanent architecture regression locks', () => {
           && msg.includes('boundedDisposalDrain setTimeout callback must be a raced void drain resolve'),
       ).length,
     ).toBe(2);
+
+    expect(
+      auditLock11TsPolicyInvariants({
+        ...LOCK11_TS_SETTIMEOUT_POLICY,
+        'apps/web/src/app/composition/platform-ports.ts': {
+          reverseDeadmanWatchdog: 1,
+          boundedFenceBackoff: 1,
+        },
+      }).some(
+        (msg) =>
+          msg.includes('platform-ports.ts')
+          && msg.includes('approved GPU fence boundary files'),
+      ),
+    ).toBe(true);
+
+    expect(
+      auditLock11TsPolicyInvariants(
+        {
+          'packages/renderer/src/engine.ts': {
+            boundedFenceBackoff: 1,
+          },
+        },
+        {},
+        0,
+        {},
+        0,
+      ).some(
+        (msg) =>
+          msg.includes('engine.ts')
+          && msg.includes('requires at least 1 accompanying reverseDeadmanWatchdog site'),
+      ),
+    ).toBe(true);
+
+    const fenceBackoffPolicy: Readonly<Record<string, Lock11TsTimerDutyBudget>> = {
+      'packages/renderer/src/engine.ts': {
+        reverseDeadmanWatchdog: 1,
+        boundedFenceBackoff: 1,
+      },
+    };
+    const fenceBackoffCounts = deriveLock11AllowedTsCounts(fenceBackoffPolicy);
+    const validFenceBackoffEngine = new Map<string, string>([
+      [
+        'packages/renderer/src/engine.ts',
+        `export class FenceEngine {\n  createFenceWatchdog(timeoutMs: number): AbortController {\n    const controller = new AbortController();\n    setTimeout(() => { controller.abort(); }, timeoutMs);\n    return controller;\n  }\n  waitForFenceBackoffTick(delayMs: number, signal: AbortSignal): Promise<boolean> {\n    return new Promise<boolean>((resolve) => {\n      let timerId: ReturnType<typeof setTimeout> | null = null;\n      const finish = (ok: boolean): void => {\n        if (timerId !== null) clearTimeout(timerId);\n        signal.removeEventListener('abort', onAbort);\n        resolve(ok);\n      };\n      const onAbort = (): void => { finish(false); };\n      signal.addEventListener('abort', onAbort, { once: true });\n      timerId = setTimeout(() => { finish(!signal.aborted); }, delayMs);\n    });\n  }\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        validFenceBackoffEngine,
+        fenceBackoffCounts,
+        fenceBackoffPolicy,
+        {},
+        0,
+        {},
+        0,
+      ),
+    ).toEqual([]);
+
+    const invalidFenceBackoffUncancellable = new Map<string, string>([
+      [
+        'packages/renderer/src/engine.ts',
+        `export class FenceEngine {\n  createFenceWatchdog(timeoutMs: number): AbortController {\n    const controller = new AbortController();\n    setTimeout(() => { controller.abort(); }, timeoutMs);\n    return controller;\n  }\n  waitForFenceBackoffTick(delayMs: number): Promise<boolean> {\n    return new Promise<boolean>((resolve) => {\n      setTimeout(() => { resolve(true); }, delayMs);\n    });\n  }\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        invalidFenceBackoffUncancellable,
+        fenceBackoffCounts,
+        fenceBackoffPolicy,
+        {},
+        0,
+        {},
+        0,
+      ).some(
+        (msg) =>
+          msg.includes('engine.ts')
+          && msg.includes('AbortSignal-cancellable fence-backoff setTimeout site'),
+      ),
+    ).toBe(true);
+
+    const invalidFenceBackoffMissingClearTimeout = new Map<string, string>([
+      [
+        'packages/renderer/src/engine.ts',
+        `export class FenceEngine {\n  createFenceWatchdog(timeoutMs: number): AbortController {\n    const controller = new AbortController();\n    setTimeout(() => { controller.abort(); }, timeoutMs);\n    return controller;\n  }\n  waitForFenceBackoffTick(delayMs: number, signal: AbortSignal): Promise<boolean> {\n    return new Promise<boolean>((resolve) => {\n      const onAbort = (): void => { signal.removeEventListener('abort', onAbort); resolve(false); };\n      signal.addEventListener('abort', onAbort, { once: true });\n      let timerId: ReturnType<typeof setTimeout> | null = null;\n      timerId = setTimeout(() => { signal.removeEventListener('abort', onAbort); resolve(!signal.aborted); }, delayMs);\n      void timerId;\n    });\n  }\n}\n`,
+      ],
+    ]);
+    expect(
+      auditTsProductionTimerCalls(
+        invalidFenceBackoffMissingClearTimeout,
+        fenceBackoffCounts,
+        fenceBackoffPolicy,
+        {},
+        0,
+        {},
+        0,
+      ).some(
+        (msg) =>
+          msg.includes('engine.ts')
+          && msg.includes('AbortSignal-cancellable fence-backoff setTimeout site'),
+      ),
+    ).toBe(true);
   });
 
   it('Lock 12: enforces PR-3 CI DAG acyclicity, wave isolation, desktop-smoke ordering, serial coverage, and fresh release binary guard', async () => {

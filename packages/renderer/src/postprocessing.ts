@@ -1,5 +1,6 @@
 import {
   ACESFilmicToneMapping,
+  Color,
   InstancedBufferAttribute,
   InstancedMesh,
   LinearSRGBColorSpace,
@@ -1014,6 +1015,7 @@ export function createPostProcessingPipeline(
     trackedTextures: any[];
     trackedPasses: any[];
     precompileCancelFns: Set<() => void>;
+    precompileGen: number;
   }
   let activePasses: BuiltPasses | null = null;
   let lastBuiltGtaoEnabled: boolean | null = null;
@@ -1198,6 +1200,7 @@ export function createPostProcessingPipeline(
     if (!activePasses) return;
     const built = activePasses;
     activePasses = null;
+    built.precompileGen += 1;
 
     for (const cancel of [...built.precompileCancelFns]) {
       try {
@@ -1510,6 +1513,7 @@ export function createPostProcessingPipeline(
       trackedTextures,
       trackedPasses,
       precompileCancelFns: new Set<() => void>(),
+      precompileGen: 0,
     };
     trackPassResources(activePasses);
   }
@@ -1925,6 +1929,7 @@ export function createPostProcessingPipeline(
 
       const t0 = performance.now();
       if (activePasses?.postProcessing) {
+        renderer._nodes?.nodeFrame?.update?.();
         if (typeof activePasses.postProcessing.renderAsync === 'function') {
           await activePasses.postProcessing.renderAsync();
         } else {
@@ -1958,13 +1963,23 @@ export function createPostProcessingPipeline(
       const built = activePasses;
       if (!built || disposed) return;
 
+      const myPrecompileGen = built.precompileGen;
+      const isWebGLHidden = (): boolean =>
+        Boolean(renderer.backend?.isWebGLBackend) &&
+        (typeof document === 'undefined' || document.visibilityState !== 'visible');
+      const isStale = (): boolean =>
+        disposed ||
+        activePasses !== built ||
+        built.precompileGen !== myPrecompileGen ||
+        renderer._isDeviceLost === true;
+
       targetScene?.updateMatrixWorld?.(true);
       targetCamera?.updateMatrixWorld?.(true);
       collectAndSyncSceneMaterials(targetScene, built.gtaoEnabled, false);
       materialsDirty = false;
 
       if (built.smaaPass) {
-        const isStale = (): boolean => disposed || activePasses !== built;
+        if (isStale()) return;
         const registerCancel = (fn: () => void): (() => void) => {
           built.precompileCancelFns.add(fn);
           return () => {
@@ -1978,10 +1993,14 @@ export function createPostProcessingPipeline(
         if (isStale()) return;
       }
 
-      if (renderer.backend?.isWebGLBackend || !renderer.backend?.isWebGPUBackend) {
+      if (renderer.backend?.isWebGLBackend) {
+        if (isWebGLHidden()) {
+          return;
+        }
+      } else if (!renderer.backend?.isWebGPUBackend) {
         return;
       }
-      if (renderer._isDeviceLost === true || typeof renderer.compileAsync !== 'function') {
+      if (isStale() || typeof renderer.compileAsync !== 'function') {
         return;
       }
 
@@ -1991,70 +2010,212 @@ export function createPostProcessingPipeline(
         return;
       }
 
-      if (typeof pp._update === 'function') {
-        pp._update();
-      }
-      if (typeof pp._context?.onBeforePostProcessing === 'function') {
-        pp._context.onBeforePostProcessing();
-      }
-
       const quadOrthoCamera = quadMesh.camera ?? QUAD_ORTHO_CAMERA;
       const savedToneMapping = renderer.toneMapping;
       const savedOutputColorSpace = renderer.outputColorSpace;
       const hasXr = Boolean(renderer.xr && typeof renderer.xr === 'object');
       const savedXrEnabled = hasXr ? renderer.xr.enabled : false;
+      const backend = renderer.backend;
+      const hasTrackTimestamp = Boolean(
+        backend && typeof backend === 'object' && 'trackTimestamp' in backend,
+      );
+      const savedTrackTimestamp = hasTrackTimestamp ? backend.trackTimestamp : false;
+      const hasRenderTargetApi =
+        typeof renderer.getRenderTarget === 'function' &&
+        typeof renderer.setRenderTarget === 'function';
+      const hasRawRenderTarget = '_renderTarget' in renderer;
+      const savedRenderTarget = hasRenderTargetApi
+        ? renderer.getRenderTarget()
+        : hasRawRenderTarget
+          ? renderer._renderTarget
+          : null;
+      const savedActiveCubeFace =
+        typeof renderer.getActiveCubeFace === 'function' ? renderer.getActiveCubeFace() : 0;
+      const savedActiveMipmapLevel =
+        typeof renderer.getActiveMipmapLevel === 'function' ? renderer.getActiveMipmapLevel() : 0;
+      const hasMrtApi =
+        typeof renderer.getMRT === 'function' && typeof renderer.setMRT === 'function';
+      const hasRawMrt = '_mrt' in renderer;
+      const savedMrt = hasMrtApi ? renderer.getMRT() : hasRawMrt ? renderer._mrt : null;
+      const hadHandleObjectFunction = '_handleObjectFunction' in renderer;
+      const savedHandleObjectFunction = renderer._handleObjectFunction;
+      const hadCurrentRenderObjectFunction = '_currentRenderObjectFunction' in renderer;
+      const savedCurrentRenderObjectFunction = renderer._currentRenderObjectFunction;
+      const hadCompilationPromises = '_compilationPromises' in renderer;
+      const savedCompilationPromises = renderer._compilationPromises;
+      const hadCurrentRenderContext = '_currentRenderContext' in renderer;
+      const savedCurrentRenderContext = renderer._currentRenderContext;
+      const hasRenderObjectFunctionApi =
+        typeof renderer.getRenderObjectFunction === 'function' &&
+        typeof renderer.setRenderObjectFunction === 'function';
+      const savedRenderObjectFunction = hasRenderObjectFunctionApi
+        ? renderer.getRenderObjectFunction()
+        : null;
+      const hasAutoClear = 'autoClear' in renderer;
+      const savedAutoClear = renderer.autoClear;
+      const hasClearColorApi =
+        typeof renderer.getClearColor === 'function' &&
+        typeof renderer.getClearAlpha === 'function' &&
+        typeof renderer.setClearColor === 'function';
+      const savedClearColor = hasClearColorApi ? renderer.getClearColor(new Color()) : null;
+      const savedClearAlpha = hasClearColorApi ? renderer.getClearAlpha() : 1;
+      const nodeFrame = renderer._nodes?.nodeFrame;
+      const hasNodeFrameRenderId = Boolean(
+        nodeFrame && typeof nodeFrame === 'object' && 'renderId' in nodeFrame,
+      );
+      const savedNodeFrameRenderId = hasNodeFrameRenderId ? nodeFrame.renderId : 0;
 
-      renderer.toneMapping = NoToneMapping;
-      renderer.outputColorSpace = LinearSRGBColorSpace;
-      if (hasXr) {
-        renderer.xr.enabled = false;
-      }
-
-      const readPassMaterialVersions = (): number[] => [
-        built.aoPass?._material,
-        built.bloomPass?._highPassFilterMaterial,
-        built.bloomPass?._compositeMaterial,
-        built.smaaPass?._materialEdges,
-        built.smaaPass?._materialWeights,
-        built.smaaPass?._materialBlend,
-        built.smaaInputNode?._quadMesh?.material,
-        built.postProcessing?._quadMesh?.material,
-      ].map((m) => (typeof m?.version === 'number' ? m.version : -1));
+      const readPassMaterialVersions = (): number[] => {
+        const smaaRtt = built.smaaPass?.textureNode ?? built.smaaInputNode;
+        const materials: any[] = [
+          built.aoPass?._material,
+          built.denoisePass?.textureNode?._quadMesh?.material,
+          built.bloomPass?._highPassFilterMaterial,
+          built.bloomPass?._compositeMaterial,
+          ...(Array.isArray(built.bloomPass?._separableBlurMaterials)
+            ? built.bloomPass._separableBlurMaterials
+            : []),
+          built.smaaPass?._materialEdges,
+          built.smaaPass?._materialWeights,
+          built.smaaPass?._materialBlend,
+          smaaRtt?._quadMesh?.material,
+          built.postProcessing?._quadMesh?.material,
+        ];
+        return materials.map((m) => (typeof m?.version === 'number' ? m.version : -1));
+      };
 
       try {
+        if (typeof pp._update === 'function') {
+          pp._update();
+        }
+        if (isStale() || isWebGLHidden()) {
+          return;
+        }
+        if (typeof pp._context?.onBeforePostProcessing === 'function') {
+          pp._context.onBeforePostProcessing();
+        }
+        renderer.toneMapping = NoToneMapping;
+        renderer.outputColorSpace = LinearSRGBColorSpace;
+        if (hasXr) {
+          renderer.xr.enabled = false;
+        }
+        if (hasTrackTimestamp) {
+          backend.trackTimestamp = false;
+        }
+
+        if (isStale() || isWebGLHidden()) {
+          return;
+        }
         await renderer.compileAsync(quadMesh, quadOrthoCamera);
-        if (disposed || activePasses !== built || renderer._isDeviceLost === true) {
+        if (isStale() || isWebGLHidden()) {
           return;
         }
         renderer._nodes?.nodeFrame?.update?.();
         const versionsBeforePass2 = readPassMaterialVersions();
+        if (isStale() || isWebGLHidden()) {
+          return;
+        }
         await renderer.compileAsync(quadMesh, quadOrthoCamera);
-        if (disposed || activePasses !== built || renderer._isDeviceLost === true) {
+        if (isStale() || isWebGLHidden()) {
           return;
         }
         const versionsAfterPass2 = readPassMaterialVersions();
-        const passMaterialChanged = versionsAfterPass2.some(
-          (ver, idx) => ver !== versionsBeforePass2[idx],
-        );
+        const passMaterialChanged =
+          versionsAfterPass2.length !== versionsBeforePass2.length ||
+          versionsAfterPass2.some((ver, idx) => ver !== versionsBeforePass2[idx]);
         if (passMaterialChanged) {
           renderer._nodes?.nodeFrame?.update?.();
+          if (isStale() || isWebGLHidden()) {
+            return;
+          }
           await renderer.compileAsync(quadMesh, quadOrthoCamera);
         }
       } finally {
+        if (hasTrackTimestamp) {
+          backend.trackTimestamp = savedTrackTimestamp;
+        }
+        if (hadHandleObjectFunction) {
+          renderer._handleObjectFunction = savedHandleObjectFunction;
+        } else if ('_handleObjectFunction' in renderer) {
+          renderer._handleObjectFunction =
+            typeof renderer._renderObjectDirect === 'function'
+              ? renderer._renderObjectDirect
+              : undefined;
+        }
+        if (hadCurrentRenderObjectFunction) {
+          renderer._currentRenderObjectFunction = savedCurrentRenderObjectFunction;
+        } else if ('_currentRenderObjectFunction' in renderer) {
+          renderer._currentRenderObjectFunction = null;
+        }
+        if (hadCompilationPromises) {
+          renderer._compilationPromises = savedCompilationPromises;
+        } else if ('_compilationPromises' in renderer) {
+          renderer._compilationPromises = null;
+        }
+        if (hadCurrentRenderContext) {
+          renderer._currentRenderContext = savedCurrentRenderContext;
+        } else if ('_currentRenderContext' in renderer) {
+          renderer._currentRenderContext = null;
+        }
+        if (hasNodeFrameRenderId) {
+          nodeFrame.renderId = savedNodeFrameRenderId;
+        }
+        if (hasRenderObjectFunctionApi) {
+          try {
+            renderer.setRenderObjectFunction(savedRenderObjectFunction);
+          } catch {
+          }
+        }
+        if (hasAutoClear) {
+          renderer.autoClear = savedAutoClear;
+        }
+        if (hasClearColorApi && savedClearColor !== null) {
+          try {
+            renderer.setClearColor(savedClearColor, savedClearAlpha);
+          } catch {
+          }
+        }
+        if (hasMrtApi) {
+          try {
+            renderer.setMRT(savedMrt);
+          } catch {
+          }
+        } else if (hasRawMrt) {
+          renderer._mrt = savedMrt;
+        }
+        if (hasRenderTargetApi) {
+          try {
+            renderer.setRenderTarget(
+              savedRenderTarget,
+              savedActiveCubeFace,
+              savedActiveMipmapLevel,
+            );
+          } catch {
+          }
+        } else if (hasRawRenderTarget) {
+          renderer._renderTarget = savedRenderTarget;
+        }
         if (hasXr) {
           renderer.xr.enabled = savedXrEnabled;
         }
         renderer.toneMapping = savedToneMapping;
         renderer.outputColorSpace = savedOutputColorSpace;
         if (typeof pp._context?.onAfterPostProcessing === 'function') {
-          pp._context.onAfterPostProcessing();
+          try {
+            pp._context.onAfterPostProcessing();
+          } catch {
+          }
         }
-        renderer._nodes?.nodeFrame?.update?.();
+        try {
+          renderer._nodes?.nodeFrame?.update?.();
+        } catch {
+        }
       }
     },
 
     abortPrecompile(): void {
       if (!activePasses) return;
+      activePasses.precompileGen += 1;
       for (const cancel of [...activePasses.precompileCancelFns]) {
         try {
           cancel();

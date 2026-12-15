@@ -1449,9 +1449,15 @@ describe('v0.9.0 M2 flagship renderer upgrades', () => {
 
     setSizeSpy.mockClear();
     engine.resize(2560.4, 1440.4, 2.0);
-    expect(setSizeSpy).toHaveBeenCalledTimes(1);
-    expect(setSizeSpy).toHaveBeenCalledWith(2560, 1440, true);
+    expect(setSizeSpy).toHaveBeenCalledTimes(0);
     expect(Math.floor(2560 * mockRenderer.getPixelRatio())).toBeLessThanOrEqual(8192);
+    expect(mockRenderer.domElement.width).toBeLessThanOrEqual(8192);
+
+    setSizeSpy.mockClear();
+    engine.resize(2562.4, 1440.4, 2.0);
+    expect(setSizeSpy).toHaveBeenCalledTimes(1);
+    expect(setSizeSpy).toHaveBeenCalledWith(2562, 1440, true);
+    expect(Math.floor(2562 * mockRenderer.getPixelRatio())).toBeLessThanOrEqual(8192);
     expect(mockRenderer.domElement.width).toBeLessThanOrEqual(8192);
 
     engine.dispose();

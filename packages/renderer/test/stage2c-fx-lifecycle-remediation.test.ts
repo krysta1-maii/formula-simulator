@@ -1369,7 +1369,7 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
     assets.dispose();
   });
 
-  it('PR1-03: waitForGpuFrameFence completes rAF-free and timer-free on WebGL2 via MessageChannel fenceSync polling and honors WebGPU queue fence', async () => {
+  it('PR1-03: waitForGpuFrameFence completes rAF-free on WebGL2 via bounded exponential backoff and watchdog without MessageChannel and honors WebGPU queue fence', async () => {
     const savedRafDesc = Object.getOwnPropertyDescriptor(globalThis, 'requestAnimationFrame');
     const rafSpy = vi.fn(() => {
       throw new Error('requestAnimationFrame must not be called by waitForGpuFrameFence');
@@ -1485,7 +1485,7 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
       expect(gl.deleteSync).toHaveBeenCalledWith(syncToken);
       expect(gl.finish).not.toHaveBeenCalled();
       expect(rafSpy).not.toHaveBeenCalled();
-      expect(setTimeoutSpy).not.toHaveBeenCalled();
+      expect(setTimeoutSpy.mock.calls.map((call) => call[1])).toEqual([10_000, 1, 2]);
 
       const glFrame2 = await glEngine.renderFrame(null, 0);
       expect(glFrame2.drawCalls).toBe(5);
@@ -1963,6 +1963,1627 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
       await glEngine.getPendingDisposePromise();
       expect(glEngine.lifecycle.getStats().leakCount).toBe(0);
       assets.dispose();
+    }
+  });
+
+  it('PR1-06: abortPrecompile increments precompileGen to block compileAsync after SMAA wait and between compileAsync passes', async () => {
+    const savedImageDesc = Object.getOwnPropertyDescriptor(globalThis, 'Image');
+    const pendingImages: Array<{ readonly triggerLoad: () => void }> = [];
+
+    class AbortTestImage {
+      complete = false;
+      naturalWidth = 0;
+      naturalHeight = 0;
+      width = 0;
+      height = 0;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = '';
+      private readonly listeners = new Map<string, Set<() => void>>();
+
+      addEventListener(type: string, fn: () => void): void {
+        let set = this.listeners.get(type);
+        if (!set) {
+          set = new Set();
+          this.listeners.set(type, set);
+        }
+        set.add(fn);
+      }
+
+      removeEventListener(type: string, fn: () => void): void {
+        this.listeners.get(type)?.delete(fn);
+      }
+
+      decode(): Promise<void> {
+        return Promise.resolve();
+      }
+
+      set src(v: string) {
+        this._src = v;
+        pendingImages.push({
+          triggerLoad: () => {
+            this.complete = true;
+            this.naturalWidth = 160;
+            this.naturalHeight = 560;
+            this.width = 160;
+            this.height = 560;
+            this.onload?.();
+            for (const fn of [...(this.listeners.get('load') ?? [])]) {
+              fn();
+            }
+          },
+        });
+      }
+
+      get src(): string {
+        return this._src;
+      }
+    }
+
+    Object.defineProperty(globalThis, 'Image', {
+      value: AbortTestImage,
+      configurable: true,
+      writable: true,
+    });
+
+    const lifecycle = createLifecycleTracker();
+    try {
+      const { renderer } = makeMockWebGpuRenderer();
+      const pass1Entered = createDeferred<void>();
+      const pass1Deferred = createDeferred<void>();
+      let compileGate: Promise<void> | null = null;
+      const compileAsyncSpy = vi.fn(async () => {
+        if (compileGate) {
+          const pending = compileGate;
+          compileGate = null;
+          pass1Entered.resolve();
+          await pending;
+        }
+      });
+      renderer.compileAsync = compileAsyncSpy;
+      renderer._nodes = { nodeFrame: { update: vi.fn(), renderId: 0 } };
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
+      const pp = createPostProcessingPipeline({
+        renderer,
+        scene,
+        camera,
+        preset: 'balanced',
+        width: 640,
+        height: 360,
+        dpr: 1,
+        lifecycle,
+      });
+
+      expect(pendingImages.length).toBeGreaterThanOrEqual(2);
+      const smaaImgs = pendingImages.slice(-2);
+
+      const abortedDuringSmaa = pp.precompileAsync!(scene, camera);
+      await Promise.resolve();
+      pp.abortPrecompile?.();
+      await abortedDuringSmaa;
+      expect(compileAsyncSpy).not.toHaveBeenCalled();
+
+      smaaImgs[0]!.triggerLoad();
+      smaaImgs[1]!.triggerLoad();
+      compileGate = pass1Deferred.promise;
+
+      const abortedMidCompile = pp.precompileAsync!(scene, camera);
+      await pass1Entered.promise;
+      expect(compileAsyncSpy).toHaveBeenCalledTimes(1);
+      expect(renderer.backend.trackTimestamp).toBe(false);
+
+      pp.abortPrecompile?.();
+      pass1Deferred.resolve();
+      await abortedMidCompile;
+      expect(compileAsyncSpy).toHaveBeenCalledTimes(1);
+      expect(renderer.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+      expect(renderer.outputColorSpace).toBe(THREE.SRGBColorSpace);
+      expect(renderer.xr.enabled).toBe(false);
+      expect(renderer.backend.trackTimestamp).toBe(true);
+
+      compileAsyncSpy.mockClear();
+      await pp.precompileAsync!(scene, camera);
+      expect(compileAsyncSpy).toHaveBeenCalledTimes(2);
+
+      pp.dispose();
+      expect(lifecycle.getStats().leakCount).toBe(0);
+    } finally {
+      lifecycle.dispose();
+      if (savedImageDesc) {
+        Object.defineProperty(globalThis, 'Image', savedImageDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).Image;
+      }
+    }
+  });
+
+  it('PR1-07: precompileAsync restores Three.js internal compiler hooks, renderTarget, MRT, clear state, colorSpace, toneMapping, XR, and trackTimestamp when compileAsync throws', async () => {
+    const lifecycle = createLifecycleTracker();
+    try {
+      const origRenderObjectDirect = vi.fn();
+      const createObjectPipeline = vi.fn();
+      const renderObjectFn = vi.fn();
+      const origRenderObjHook = vi.fn();
+      const fakeContext = { id: 'leaked-context' };
+      const fakeRt = { id: 'leaked-rt' };
+      const fakeMrt = { id: 'leaked-mrt' };
+      let activeCubeFace = 2;
+      let activeMipmapLevel = 1;
+      let currentRenderObjHook: unknown = origRenderObjHook;
+      const nodeFrame = { renderId: 7, update: vi.fn() };
+
+      const { renderer } = makeMockWebGpuRenderer({
+        drawCallsPerRender: 6,
+        trianglesPerRender: 120,
+        shouldEmitDraws: () =>
+          renderer._handleObjectFunction === origRenderObjectDirect &&
+          renderer.getRenderTarget() === null &&
+          renderer.getMRT() === null,
+      });
+
+      renderer.xr.enabled = true;
+      renderer.autoClear = false;
+      renderer.setClearColor(0x0c131d, 0.75);
+      renderer.backend.trackTimestamp = true;
+      renderer._handleObjectFunction = origRenderObjectDirect;
+      renderer._renderObjectDirect = origRenderObjectDirect;
+      renderer._currentRenderObjectFunction = null;
+      renderer._compilationPromises = null;
+      renderer._currentRenderContext = null;
+      renderer._nodes = { nodeFrame };
+      renderer.getActiveCubeFace = () => activeCubeFace;
+      renderer.getActiveMipmapLevel = () => activeMipmapLevel;
+      const origSetRenderTarget = renderer.setRenderTarget;
+      renderer.setRenderTarget = vi.fn((rt: any, face = 0, mip = 0) => {
+        origSetRenderTarget(rt);
+        activeCubeFace = face;
+        activeMipmapLevel = mip;
+      });
+      renderer.getRenderObjectFunction = () => currentRenderObjHook;
+      renderer.setRenderObjectFunction = vi.fn((fn: unknown) => {
+        currentRenderObjHook = fn;
+      });
+
+      let trackTimestampInsideCompile: boolean | null = null;
+      renderer.compileAsync = vi.fn(async () => {
+        trackTimestampInsideCompile = renderer.backend.trackTimestamp;
+        renderer._handleObjectFunction = createObjectPipeline;
+        renderer._currentRenderObjectFunction = renderObjectFn;
+        renderer._compilationPromises = [Promise.resolve()];
+        renderer._currentRenderContext = fakeContext;
+        nodeFrame.renderId += 1;
+        renderer.setRenderTarget(fakeRt, 0, 0);
+        renderer.setMRT(fakeMrt);
+        renderer.setRenderObjectFunction(null);
+        renderer.setClearColor(0x000000, 1);
+        renderer.autoClear = true;
+        throw new Error('simulated-compile-throw');
+      });
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
+      const pp = createPostProcessingPipeline({
+        renderer,
+        scene,
+        camera,
+        preset: 'performance',
+        width: 640,
+        height: 360,
+        dpr: 1,
+        lifecycle,
+      });
+
+      await expect(pp.precompileAsync?.(scene, camera)).rejects.toThrow('simulated-compile-throw');
+
+      expect(trackTimestampInsideCompile).toBe(false);
+      expect(renderer.backend.trackTimestamp).toBe(true);
+      expect(renderer._handleObjectFunction).toBe(origRenderObjectDirect);
+      expect(renderer._currentRenderObjectFunction).toBeNull();
+      expect(renderer._compilationPromises).toBeNull();
+      expect(renderer._currentRenderContext).toBeNull();
+      expect(nodeFrame.renderId).toBe(7);
+      expect(renderer.getRenderTarget()).toBeNull();
+      expect(activeCubeFace).toBe(2);
+      expect(activeMipmapLevel).toBe(1);
+      expect(renderer.getMRT()).toBeNull();
+      expect(currentRenderObjHook).toBe(origRenderObjHook);
+      expect(renderer.autoClear).toBe(false);
+      expect(renderer.getClearColor(new THREE.Color()).getHex()).toBe(0x0c131d);
+      expect(renderer.getClearAlpha()).toBeCloseTo(0.75, 6);
+      expect(renderer.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+      expect(renderer.outputColorSpace).toBe(THREE.SRGBColorSpace);
+      expect(renderer.xr.enabled).toBe(true);
+
+      renderer.info.reset();
+      await pp.render(scene, camera);
+      expect(renderer.info.render.drawCalls).toBe(6);
+
+      pp.dispose();
+      expect(lifecycle.getStats().leakCount).toBe(0);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it('PR1-08: real WebGPURenderer precompileAsync with trackTimestamp: true suppresses timestamp queries during precompile, restores trackTimestamp, and renders full passes on consecutive rAF-free pp.render() calls', async () => {
+    const savedGlobals: Record<
+      string,
+      { existed: boolean; descriptor: PropertyDescriptor | undefined }
+    > = {};
+    const patchGlobal = (key: string, value: unknown): void => {
+      const existed = Object.prototype.hasOwnProperty.call(globalThis, key);
+      const descriptor = Object.getOwnPropertyDescriptor(globalThis, key);
+      savedGlobals[key] = { existed, descriptor };
+      Object.defineProperty(globalThis, key, {
+        value,
+        configurable: true,
+        writable: true,
+      });
+    };
+
+    const navExisted = typeof globalThis.navigator !== 'undefined';
+    const savedNavGpuDesc = navExisted
+      ? Object.getOwnPropertyDescriptor(globalThis.navigator, 'gpu')
+      : undefined;
+
+    class ReadyTestImage {
+      complete = true;
+      naturalWidth = 160;
+      naturalHeight = 560;
+      width = 160;
+      height = 560;
+      onload: (() => void) | null = null;
+      onerror: (() => void) | null = null;
+      private _src = '';
+      addEventListener(): void {}
+      removeEventListener(): void {}
+      decode(): Promise<void> {
+        return Promise.resolve();
+      }
+      set src(v: string) {
+        this._src = v;
+        this.onload?.();
+      }
+      get src(): string {
+        return this._src;
+      }
+    }
+
+    patchGlobal('self', globalThis);
+    patchGlobal('requestAnimationFrame', () => 1);
+    patchGlobal('cancelAnimationFrame', () => {});
+    patchGlobal('HTMLVideoElement', class {});
+    patchGlobal('VideoFrame', class {});
+    patchGlobal('HTMLCanvasElement', class {});
+    patchGlobal('OffscreenCanvas', class {});
+    patchGlobal('ImageBitmap', class {});
+    patchGlobal('Image', ReadyTestImage);
+    patchGlobal('GPUTextureUsage', {
+      COPY_SRC: 1,
+      COPY_DST: 2,
+      TEXTURE_BINDING: 4,
+      STORAGE_BINDING: 8,
+      RENDER_ATTACHMENT: 16,
+    });
+    patchGlobal('GPUBufferUsage', {
+      MAP_READ: 1,
+      MAP_WRITE: 2,
+      COPY_SRC: 4,
+      COPY_DST: 8,
+      INDEX: 16,
+      VERTEX: 32,
+      UNIFORM: 64,
+      STORAGE: 128,
+      INDIRECT: 256,
+      QUERY_RESOLVE: 512,
+    });
+    patchGlobal('GPUShaderStage', { VERTEX: 1, FRAGMENT: 2, COMPUTE: 4 });
+    patchGlobal('GPUColorWrite', { RED: 1, GREEN: 2, BLUE: 4, ALPHA: 8, ALL: 15 });
+    patchGlobal('GPUMapMode', { READ: 1, WRITE: 2 });
+    if (navExisted) {
+      Object.defineProperty(globalThis.navigator, 'gpu', {
+        value: { getPreferredCanvasFormat: () => 'bgra8unorm' },
+        configurable: true,
+      });
+    } else {
+      patchGlobal('navigator', { gpu: { getPreferredCanvasFormat: () => 'bgra8unorm' } });
+    }
+
+    const gpuCounters = {
+      syncPipelines: 0,
+      asyncPipelines: 0,
+      draws: 0,
+      swapchain: 0,
+      timestampQuerySets: 0,
+      timestampWrites: 0,
+    };
+
+    const makePassEncoder = () => ({
+      setViewport() {},
+      setScissorRect() {},
+      setBlendConstant() {},
+      setStencilReference() {},
+      setPipeline() {},
+      setBindGroup() {},
+      setVertexBuffer() {},
+      setIndexBuffer() {},
+      draw() {
+        gpuCounters.draws += 1;
+      },
+      drawIndexed() {
+        gpuCounters.draws += 1;
+      },
+      executeBundles() {},
+      end() {},
+    });
+
+    const fakeDevice: any = {
+      features: new Set<string>(['timestamp-query']),
+      limits: {
+        maxTextureDimension2D: 8192,
+        maxColorAttachments: 8,
+        maxBindGroups: 4,
+        maxUniformBufferBindingSize: 65536,
+        maxStorageBufferBindingSize: 134217728,
+        maxTextureArrayLayers: 256,
+        maxSampledTexturesPerShaderStage: 16,
+      },
+      lost: new Promise(() => {}),
+      queue: {
+        submit() {},
+        writeBuffer() {},
+        writeTexture() {},
+        copyExternalImageToTexture() {},
+        onSubmittedWorkDone: vi.fn(async () => undefined),
+      },
+      createShaderModule: (d: unknown) => ({ d }),
+      createBindGroupLayout: (d: unknown) => ({ d }),
+      createBindGroup: (d: unknown) => ({ d }),
+      createPipelineLayout: (d: unknown) => ({ d }),
+      createSampler: (d: unknown) => ({ d }),
+      createQuerySet: (d: { type?: string }) => {
+        if (d.type === 'timestamp') {
+          gpuCounters.timestampQuerySets += 1;
+        }
+        return { ...d, destroy() {} };
+      },
+      createBuffer: (d: { size: number; usage: number }) => {
+        const buf: any = {
+          size: d.size,
+          usage: d.usage,
+          mapState: 'unmapped',
+          mapAsync: async () => {
+            buf.mapState = 'mapped';
+          },
+          getMappedRange: () => new ArrayBuffer(d.size),
+          unmap() {
+            buf.mapState = 'unmapped';
+          },
+          destroy() {},
+        };
+        return buf;
+      },
+      createTexture: (d: Record<string, unknown>) => ({
+        ...d,
+        createView: () => ({}),
+        destroy() {},
+      }),
+      createRenderPipeline: (d: { label?: string }) => {
+        gpuCounters.syncPipelines += 1;
+        return { label: d.label };
+      },
+      createRenderPipelineAsync: async (d: { label?: string }) => {
+        gpuCounters.asyncPipelines += 1;
+        return { label: d.label };
+      },
+      createComputePipeline: (d: unknown) => ({ d }),
+      createComputePipelineAsync: async (d: unknown) => ({ d }),
+      createCommandEncoder: () => ({
+        beginRenderPass: (desc?: { timestampWrites?: unknown }) => {
+          if (desc?.timestampWrites) {
+            gpuCounters.timestampWrites += 1;
+          }
+          return makePassEncoder();
+        },
+        beginComputePass: () => ({
+          setPipeline() {},
+          setBindGroup() {},
+          dispatchWorkgroups() {},
+          end() {},
+        }),
+        resolveQuerySet() {},
+        copyTextureToTexture() {},
+        copyBufferToBuffer() {},
+        finish: () => ({}),
+      }),
+      destroy: vi.fn(),
+    };
+
+    const fakeCanvas: any = {
+      width: 640,
+      height: 360,
+      style: {},
+      parentNode: null,
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      getContext: () => fakeContext,
+    };
+    const fakeContext: any = {
+      canvas: fakeCanvas,
+      configure: vi.fn(),
+      unconfigure: vi.fn(),
+      getCurrentTexture: () => {
+        gpuCounters.swapchain += 1;
+        return { createView: () => ({}), destroy() {} };
+      },
+    };
+
+    const lifecycle = createLifecycleTracker();
+    let pp: ReturnType<typeof createPostProcessingPipeline> | null = null;
+    let realRenderer: any = null;
+    try {
+      realRenderer = new THREE.WebGPURenderer({
+        canvas: fakeCanvas,
+        context: fakeContext,
+        device: fakeDevice,
+        antialias: false,
+        trackTimestamp: true,
+      } as any);
+      await realRenderer.init();
+      realRenderer.setSize(640, 360, false);
+      realRenderer.toneMapping = THREE.ACESFilmicToneMapping;
+      realRenderer.outputColorSpace = THREE.SRGBColorSpace;
+      expect(realRenderer.backend.trackTimestamp).toBe(true);
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
+      camera.position.set(0, 1.5, 4.5);
+      camera.lookAt(0, 0, 0);
+      const box = new THREE.Mesh(
+        new THREE.BoxGeometry(1, 1, 1),
+        new THREE.MeshStandardNodeMaterial({ color: 0xcc2222 }),
+      );
+      lifecycle.trackGeometry(box.geometry, 'geo:pr1-08-box');
+      lifecycle.trackMaterial(box.material, 'mat:pr1-08-box');
+      scene.add(box);
+
+      pp = createPostProcessingPipeline({
+        renderer: realRenderer,
+        scene,
+        camera,
+        preset: 'ultra',
+        width: 640,
+        height: 360,
+        dpr: 1,
+        lifecycle,
+      });
+
+      await pp.precompileAsync?.(scene, camera);
+
+      expect(gpuCounters.syncPipelines).toBe(0);
+      expect(gpuCounters.asyncPipelines).toBeGreaterThan(10);
+      expect(gpuCounters.draws).toBe(0);
+      expect(gpuCounters.swapchain).toBe(0);
+      expect(gpuCounters.timestampQuerySets).toBe(0);
+      expect(gpuCounters.timestampWrites).toBe(0);
+      expect(realRenderer.backend.trackTimestamp).toBe(true);
+
+      gpuCounters.syncPipelines = 0;
+      gpuCounters.draws = 0;
+      gpuCounters.swapchain = 0;
+      const frameIdBeforeRender1 = realRenderer._nodes.nodeFrame.frameId;
+      await pp.render(scene, camera);
+      const pendingTs1 = pp.getPendingTimestampPromise?.();
+      if (pendingTs1) await pendingTs1;
+
+      expect(realRenderer._nodes.nodeFrame.frameId).toBeGreaterThan(frameIdBeforeRender1);
+      expect(gpuCounters.syncPipelines).toBe(0);
+      expect(gpuCounters.draws).toBeGreaterThan(1);
+      expect(gpuCounters.swapchain).toBe(1);
+      expect(gpuCounters.timestampQuerySets).toBe(1);
+      expect(gpuCounters.timestampWrites).toBeGreaterThan(0);
+      const frame1Draws = gpuCounters.draws;
+
+      gpuCounters.syncPipelines = 0;
+      gpuCounters.draws = 0;
+      gpuCounters.swapchain = 0;
+      const frameIdBeforeRender2 = realRenderer._nodes.nodeFrame.frameId;
+      await pp.render(scene, camera);
+      const pendingTs2 = pp.getPendingTimestampPromise?.();
+      if (pendingTs2) await pendingTs2;
+
+      expect(realRenderer._nodes.nodeFrame.frameId).toBeGreaterThan(frameIdBeforeRender2);
+      expect(gpuCounters.syncPipelines).toBe(0);
+      expect(gpuCounters.draws).toBe(frame1Draws);
+      expect(gpuCounters.draws).toBeGreaterThan(1);
+      expect(gpuCounters.swapchain).toBe(1);
+
+      pp.dispose();
+      pp = null;
+      lifecycle.dispose();
+      expect(lifecycle.getStats().leakCount).toBe(0);
+      realRenderer.dispose();
+      realRenderer = null;
+    } finally {
+      pp?.dispose();
+      lifecycle.dispose();
+      realRenderer?.dispose();
+      if (navExisted) {
+        if (savedNavGpuDesc) {
+          Object.defineProperty(globalThis.navigator, 'gpu', savedNavGpuDesc);
+        } else {
+          delete (globalThis.navigator as unknown as Record<string, unknown>).gpu;
+        }
+      }
+      for (const [key, entry] of Object.entries(savedGlobals)) {
+        if (entry.existed && entry.descriptor) {
+          Object.defineProperty(globalThis, key, entry.descriptor);
+        } else {
+          delete (globalThis as Record<string, unknown>)[key];
+        }
+      }
+    }
+  });
+
+  it('PR1-09: postProcessing.render() advances renderer._nodes.nodeFrame.update() before executing renderAsync, matching renderSync()', async () => {
+    const lifecycle = createLifecycleTracker();
+    try {
+      const order: string[] = [];
+      const { renderer } = makeMockWebGpuRenderer();
+      renderer._nodes = {
+        nodeFrame: {
+          frameId: 0,
+          update: vi.fn(() => {
+            renderer._nodes.nodeFrame.frameId += 1;
+            order.push(`update:${renderer._nodes.nodeFrame.frameId}`);
+          }),
+        },
+      };
+      renderer.renderAsync = vi.fn(async () => {
+        order.push(`renderAsync:${renderer._nodes.nodeFrame.frameId}`);
+      });
+      renderer.render = vi.fn(() => {
+        order.push(`renderSync:${renderer._nodes.nodeFrame.frameId}`);
+      });
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
+      const pp = createPostProcessingPipeline({
+        renderer,
+        scene,
+        camera,
+        preset: 'performance',
+        width: 640,
+        height: 360,
+        dpr: 1,
+        lifecycle,
+      });
+
+      await pp.render(scene, camera);
+      await pp.render(scene, camera);
+      pp.renderSync?.(scene, camera);
+
+      expect(order).toEqual([
+        'update:1',
+        'renderAsync:1',
+        'update:2',
+        'renderAsync:2',
+        'update:3',
+        'renderSync:3',
+      ]);
+
+      pp.dispose();
+      expect(lifecycle.getStats().leakCount).toBe(0);
+    } finally {
+      lifecycle.dispose();
+    }
+  });
+
+  it('PR1-10: WebGL2 precompileAsync runs compileAsync when document is visible, short-circuits when hidden, and halts if visibility turns hidden mid-precompile', async () => {
+    const savedDocDesc = Object.getOwnPropertyDescriptor(globalThis, 'document');
+    const mockDocument = { visibilityState: 'hidden' as 'hidden' | 'visible' };
+    Object.defineProperty(globalThis, 'document', {
+      value: mockDocument,
+      configurable: true,
+      writable: true,
+    });
+
+    const lifecycle = createLifecycleTracker();
+    try {
+      let flipHiddenOnFirstPass = false;
+      const compileAsyncSpy = vi.fn(async () => {
+        if (flipHiddenOnFirstPass) {
+          flipHiddenOnFirstPass = false;
+          mockDocument.visibilityState = 'hidden';
+        }
+      });
+      const glRenderer: any = {
+        isWebGPURenderer: true,
+        backend: {
+          isWebGPUBackend: false,
+          isWebGLBackend: true,
+          trackTimestamp: true,
+          parallel: { COMPLETION_STATUS_KHR: 0x91b1 },
+        },
+        xr: { enabled: false },
+        toneMapping: THREE.ACESFilmicToneMapping,
+        outputColorSpace: THREE.SRGBColorSpace,
+        _nodes: { nodeFrame: { renderId: 0, update: vi.fn() } },
+        compileAsync: compileAsyncSpy,
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        render: vi.fn(),
+        renderAsync: vi.fn(async () => undefined),
+        dispose: vi.fn(),
+      };
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
+      const pp = createPostProcessingPipeline({
+        renderer: glRenderer,
+        scene,
+        camera,
+        preset: 'performance',
+        width: 640,
+        height: 360,
+        dpr: 1,
+        lifecycle,
+      });
+
+      mockDocument.visibilityState = 'hidden';
+      await pp.precompileAsync?.(scene, camera);
+      expect(compileAsyncSpy).not.toHaveBeenCalled();
+
+      mockDocument.visibilityState = 'visible';
+      await pp.precompileAsync?.(scene, camera);
+      expect(compileAsyncSpy).toHaveBeenCalledTimes(2);
+      expect(glRenderer.toneMapping).toBe(THREE.ACESFilmicToneMapping);
+      expect(glRenderer.outputColorSpace).toBe(THREE.SRGBColorSpace);
+      expect(glRenderer.backend.trackTimestamp).toBe(true);
+
+      compileAsyncSpy.mockClear();
+      mockDocument.visibilityState = 'visible';
+      flipHiddenOnFirstPass = true;
+      await pp.precompileAsync?.(scene, camera);
+      expect(compileAsyncSpy).toHaveBeenCalledTimes(1);
+      expect(glRenderer.backend.trackTimestamp).toBe(true);
+
+      pp.dispose();
+      expect(lifecycle.getStats().leakCount).toBe(0);
+    } finally {
+      lifecycle.dispose();
+      if (savedDocDesc) {
+        Object.defineProperty(globalThis, 'document', savedDocDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).document;
+      }
+    }
+  });
+
+  it('PR1-11: readPassMaterialVersions tracks bloomPass._separableBlurMaterials and denoisePass.textureNode._quadMesh.material to trigger pass 3', async () => {
+    const innerLifecycle = createLifecycleTracker();
+    const capturedPasses: any[] = [];
+    const spyingLifecycle = {
+      ...innerLifecycle,
+      trackGeometry: innerLifecycle.trackGeometry.bind(innerLifecycle),
+      trackMaterial: innerLifecycle.trackMaterial.bind(innerLifecycle),
+      trackTexture: innerLifecycle.trackTexture.bind(innerLifecycle),
+      trackRenderTarget: innerLifecycle.trackRenderTarget.bind(innerLifecycle),
+      trackOther: innerLifecycle.trackOther.bind(innerLifecycle),
+      trackObjectTree: innerLifecycle.trackObjectTree.bind(innerLifecycle),
+      untrack: innerLifecycle.untrack.bind(innerLifecycle),
+      disposeResource: innerLifecycle.disposeResource.bind(innerLifecycle),
+      disposeTrackedOrDirect: innerLifecycle.disposeTrackedOrDirect.bind(innerLifecycle),
+      getStats: innerLifecycle.getStats.bind(innerLifecycle),
+      dispose: innerLifecycle.dispose.bind(innerLifecycle),
+      trackGpuPass<T extends { dispose?: () => void }>(pass: T, label?: string): T {
+        capturedPasses.push(pass);
+        return innerLifecycle.trackGpuPass(pass, label);
+      },
+    };
+
+    try {
+      const { renderer } = makeMockWebGpuRenderer();
+      renderer._nodes = { nodeFrame: { renderId: 0, update: vi.fn() } };
+      let passNum = 0;
+      let mode: 'none' | 'bloom-blur' | 'denoise-quad' = 'none';
+      const blurMat0 = { version: 1, dispose: vi.fn() };
+      const blurMat1 = { version: 1, dispose: vi.fn() };
+
+      const scene = new THREE.Scene();
+      const camera = new THREE.PerspectiveCamera(45, 16 / 9, 0.1, 100);
+      const pp = createPostProcessingPipeline({
+        renderer,
+        scene,
+        camera,
+        preset: 'ultra',
+        width: 640,
+        height: 360,
+        dpr: 1,
+        lifecycle: spyingLifecycle,
+      });
+
+      const bloomPass = capturedPasses.find((p) => Array.isArray(p?._separableBlurMaterials));
+      const denoisePass = capturedPasses.find((p) => p?.noiseNode && p?.lumaPhi);
+      expect(bloomPass).toBeDefined();
+      expect(denoisePass).toBeDefined();
+      const denoiseQuadMat = denoisePass.textureNode._quadMesh?.material ?? {
+        version: 1,
+        dispose: vi.fn(),
+      };
+      if (!denoisePass.textureNode._quadMesh) {
+        denoisePass.textureNode._quadMesh = { material: denoiseQuadMat };
+      }
+
+      const compileAsyncSpy = vi.fn(async () => {
+        passNum += 1;
+        if (passNum === 1 && bloomPass._separableBlurMaterials.length === 0) {
+          bloomPass._separableBlurMaterials.push(blurMat0, blurMat1);
+        } else if (passNum === 2) {
+          if (mode === 'bloom-blur') {
+            blurMat1.version += 1;
+          } else if (mode === 'denoise-quad') {
+            denoiseQuadMat.version += 1;
+          }
+        }
+      });
+      renderer.compileAsync = compileAsyncSpy;
+
+      mode = 'none';
+      passNum = 0;
+      await pp.precompileAsync?.(scene, camera);
+      expect(compileAsyncSpy).toHaveBeenCalledTimes(2);
+
+      compileAsyncSpy.mockClear();
+      mode = 'bloom-blur';
+      passNum = 0;
+      await pp.precompileAsync?.(scene, camera);
+      expect(compileAsyncSpy).toHaveBeenCalledTimes(3);
+
+      compileAsyncSpy.mockClear();
+      mode = 'denoise-quad';
+      passNum = 0;
+      await pp.precompileAsync?.(scene, camera);
+      expect(compileAsyncSpy).toHaveBeenCalledTimes(3);
+
+      pp.dispose();
+      expect(innerLifecycle.getStats().leakCount).toBe(0);
+    } finally {
+      innerLifecycle.dispose();
+    }
+  });
+
+  it('PR1-12: same-size resize() skips renderer.setSize and postProcessing.setSize while changed size, DPR, or mismatched canvas backing size still resizes', async () => {
+    const assets = makeMinimalAssets();
+    const { renderer } = makeMockWebGpuRenderer();
+    renderer._initialized = true;
+    renderer.hasInitialized = () => true;
+    const engine = await createRendererEngine({
+      container: {} as HTMLElement,
+      assets,
+      autoAssemble: false,
+      renderBackend: 'webgpu',
+      qualityPreset: 'ultra',
+      width: 640,
+      height: 360,
+      devicePixelRatio: 1,
+      rendererFactory: { create: () => renderer },
+    });
+    const ppSetSizeSpy = vi.fn();
+    const ppMock = {
+      preset: 'ultra' as const,
+      setQualityPreset: vi.fn(),
+      applyGraphicsSettings: vi.fn(),
+      setSize: ppSetSizeSpy,
+      updateContactShadows: vi.fn(),
+      render: vi.fn(async () => undefined),
+      renderSync: vi.fn(),
+      getTimingStats: () => ({ gpuFrameMs: null, cpuSubmitMs: 0, timerQuerySupported: false }),
+      getPassCount: () => 1,
+      dispose: vi.fn(),
+    };
+    engine.attachModules({ postProcessing: ppMock });
+
+    try {
+      renderer.setPixelRatio.mockClear();
+      renderer.setSize.mockClear();
+      ppSetSizeSpy.mockClear();
+
+      engine.resize(640, 360, 1);
+      engine.resize(640.4, 359.6, 1);
+      expect(renderer.setPixelRatio).not.toHaveBeenCalled();
+      expect(renderer.setSize).not.toHaveBeenCalled();
+      expect(ppSetSizeSpy).not.toHaveBeenCalled();
+
+      engine.resize(800, 450, 1);
+      expect(renderer.setPixelRatio).toHaveBeenCalledTimes(1);
+      expect(renderer.setSize).toHaveBeenCalledWith(800, 450, true);
+      expect(ppSetSizeSpy).toHaveBeenCalledWith(800, 450, 1, { skipRendererResize: true });
+
+      renderer.setPixelRatio.mockClear();
+      renderer.setSize.mockClear();
+      ppSetSizeSpy.mockClear();
+      engine.resize(800, 450, 1);
+      expect(renderer.setSize).not.toHaveBeenCalled();
+      expect(ppSetSizeSpy).not.toHaveBeenCalled();
+
+      engine.resize(800, 450, 1.5);
+      expect(renderer.setPixelRatio).toHaveBeenCalledWith(1.5);
+      expect(renderer.setSize).toHaveBeenCalledWith(800, 450, true);
+      expect(ppSetSizeSpy).toHaveBeenCalledWith(800, 450, 1.5, { skipRendererResize: true });
+
+      renderer.setPixelRatio.mockClear();
+      renderer.setSize.mockClear();
+      ppSetSizeSpy.mockClear();
+      renderer.domElement.width = 100;
+      engine.resize(800, 450, 1.5);
+      expect(renderer.setSize).toHaveBeenCalledWith(800, 450, true);
+      expect(ppSetSizeSpy).toHaveBeenCalledWith(800, 450, 1.5, { skipRendererResize: true });
+    } finally {
+      engine.dispose();
+      await engine.getPendingDisposePromise();
+      assets.dispose();
+    }
+  });
+
+  it('PR1-13: consecutive rAF-free renderFrame() calls perform full draws and honor RenderFrameOptions.force', async () => {
+    const assets = makeMinimalAssets();
+    const { renderer } = makeMockWebGpuRenderer({
+      drawCallsPerRender: 8,
+      trianglesPerRender: 320,
+    });
+    const nodeFrame = {
+      frameId: 0,
+      update: vi.fn(() => {
+        nodeFrame.frameId += 1;
+      }),
+    };
+    renderer._nodes = { nodeFrame };
+    const engine = await createRendererEngine({
+      container: {} as HTMLElement,
+      assets,
+      autoAssemble: false,
+      renderBackend: 'webgpu',
+      qualityPreset: 'performance',
+      width: 640,
+      height: 360,
+      rendererFactory: { create: () => renderer },
+    });
+    const pp = createPostProcessingPipeline({
+      renderer,
+      scene: engine.scene,
+      camera: engine.cameraController.camera,
+      preset: 'performance',
+      width: 640,
+      height: 360,
+      dpr: 1,
+      lifecycle: engine.lifecycle,
+    });
+    const markMaterialsDirtySpy = vi.spyOn(pp, 'markMaterialsDirty');
+    engine.attachModules({ postProcessing: pp });
+
+    try {
+      const frame1 = await engine.renderFrame(null, 0);
+      const frame2 = await engine.renderFrame(null, 0);
+      expect(frame1.drawCalls).toBe(8);
+      expect(frame2.drawCalls).toBe(8);
+      expect(nodeFrame.frameId).toBe(2);
+      expect(engine.isVisualSettled()).toBe(true);
+
+      markMaterialsDirtySpy.mockClear();
+      const forced = await engine.renderFrame(null, 0, { force: true });
+      expect(forced.drawCalls).toBe(8);
+      expect(nodeFrame.frameId).toBe(3);
+      expect(markMaterialsDirtySpy).toHaveBeenCalledTimes(1);
+      expect(engine.isVisualSettled()).toBe(true);
+    } finally {
+      engine.dispose();
+      await engine.getPendingDisposePromise();
+      expect(engine.lifecycle.getStats().leakCount).toBe(0);
+      assets.dispose();
+    }
+  });
+
+  it('PR1-14: submittedRenderSeq resets on quality, graphics, and backend rebuild so stale lastStats cannot pass waitForGpuFrameFence, and finalizeRenderedFrameStats returns 0 on zero delta or missing info.render.drawCalls', async () => {
+    const savedNavGpuDesc =
+      typeof globalThis.navigator !== 'undefined'
+        ? Object.getOwnPropertyDescriptor(globalThis.navigator, 'gpu')
+        : undefined;
+    if (typeof globalThis.navigator !== 'undefined') {
+      Object.defineProperty(globalThis.navigator, 'gpu', { value: {}, configurable: true });
+    }
+
+    const assets = makeMinimalAssets();
+    const onSubmittedWorkDoneSpy = vi.fn(async () => undefined);
+    const created: any[] = [];
+    const rendererFactory = {
+      create(params: Record<string, unknown>) {
+        const isWebGL = Boolean(params.forceWebGL);
+        const statsMock = createStatefulRenderStatsMock({
+          drawCallsPerRender: 5,
+          trianglesPerRender: 150,
+        });
+        const gl = isWebGL
+          ? {
+              SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+              SIGNALED: 0x9119,
+              ALREADY_SIGNALED: 0x911a,
+              TIMEOUT_EXPIRED: 0x911b,
+              CONDITION_SATISFIED: 0x911c,
+              WAIT_FAILED: 0x911d,
+              isContextLost: vi.fn(() => false),
+              fenceSync: vi.fn(() => ({ id: 'sync-pr1-14' })),
+              flush: vi.fn(),
+              clientWaitSync: vi.fn(() => 0x911a),
+              deleteSync: vi.fn(),
+            }
+          : undefined;
+        const renderer: any = {
+          isWebGPURenderer: true,
+          backend: {
+            isWebGPUBackend: !isWebGL,
+            isWebGLBackend: isWebGL,
+            ...(isWebGL
+              ? { gl }
+              : {
+                  device: {
+                    limits: { maxTextureDimension2D: 8192 },
+                    queue: { onSubmittedWorkDone: onSubmittedWorkDoneSpy },
+                    destroy: vi.fn(),
+                  },
+                }),
+          },
+          domElement: {
+            width: 640,
+            height: 360,
+            parentNode: null,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          },
+          shadowMap: { enabled: false },
+          info: statsMock.info,
+          onDeviceLost: vi.fn(),
+          init: vi.fn(async () => undefined),
+          setPixelRatio: vi.fn(),
+          setSize: vi.fn(),
+          render: vi.fn(() => statsMock.recordRenderPass()),
+          renderAsync: vi.fn(async () => statsMock.recordRenderPass()),
+          dispose: vi.fn(),
+        };
+        created.push(renderer);
+        return renderer;
+      },
+    };
+
+    const engine = await createRendererEngine({
+      container: {} as HTMLElement,
+      assets,
+      autoAssemble: false,
+      renderBackend: 'webgpu',
+      qualityPreset: 'balanced',
+      width: 640,
+      height: 360,
+      rendererFactory,
+    });
+
+    try {
+      const f1 = await engine.renderFrame(null, 0);
+      expect(f1.drawCalls).toBe(5);
+      expect(await engine.waitForGpuFrameFence()).toBe(true);
+
+      engine.setQualityPreset('ultra');
+      expect(engine.getStats().drawCalls).toBe(5);
+      expect(await engine.waitForGpuFrameFence()).toBe(false);
+
+      await engine.renderFrame(null, 0);
+      expect(await engine.waitForGpuFrameFence()).toBe(true);
+
+      engine.applyGraphicsSettings(GRAPHICS_SETTINGS_PRESETS.performance);
+      expect(engine.getStats().drawCalls).toBe(5);
+      expect(await engine.waitForGpuFrameFence()).toBe(false);
+
+      await engine.renderFrame(null, 0);
+      expect(await engine.waitForGpuFrameFence()).toBe(true);
+
+      expect(engine.getActiveBackend()).toBe('webgpu');
+      await engine.setRenderBackend('webgl2');
+      expect(engine.getActiveBackend()).toBe('webgl2');
+      expect(engine.getStats().drawCalls).toBe(0);
+      expect(await engine.waitForGpuFrameFence()).toBe(false);
+
+      const zeroDeltaRenderer: any = {
+        backend: {
+          isWebGPUBackend: true,
+          isWebGLBackend: false,
+          device: {
+            limits: { maxTextureDimension2D: 8192 },
+            queue: { onSubmittedWorkDone: vi.fn(async () => undefined) },
+            destroy: vi.fn(),
+          },
+        },
+        domElement: { width: 640, height: 360, parentNode: null },
+        shadowMap: { enabled: false },
+        info: { render: { calls: 10, drawCalls: 10, triangles: 200 } },
+        init: vi.fn(async () => undefined),
+        setPixelRatio: vi.fn(),
+        setSize: vi.fn(),
+        renderAsync: vi.fn(async () => undefined),
+        dispose: vi.fn(),
+      };
+      const zeroDeltaEngine = await createRendererEngine({
+        container: {} as HTMLElement,
+        assets,
+        autoAssemble: false,
+        renderBackend: 'webgpu',
+        width: 640,
+        height: 360,
+        rendererFactory: { create: () => zeroDeltaRenderer },
+      });
+      try {
+        const zeroDeltaStats = await zeroDeltaEngine.renderFrame(null, 0);
+        expect(zeroDeltaStats.drawCalls).toBe(0);
+        expect(zeroDeltaStats.triangles).toBe(0);
+        expect(await zeroDeltaEngine.waitForGpuFrameFence()).toBe(false);
+
+        zeroDeltaRenderer.info = { render: {} };
+        const missingInfoStats = await zeroDeltaEngine.renderFrame(null, 0);
+        expect(missingInfoStats.drawCalls).toBe(0);
+        expect(missingInfoStats.triangles).toBe(0);
+        expect(await zeroDeltaEngine.waitForGpuFrameFence()).toBe(false);
+      } finally {
+        zeroDeltaEngine.dispose();
+        await zeroDeltaEngine.getPendingDisposePromise();
+      }
+    } finally {
+      engine.dispose();
+      await engine.getPendingDisposePromise();
+      assets.dispose();
+      if (typeof globalThis.navigator !== 'undefined') {
+        if (savedNavGpuDesc) {
+          Object.defineProperty(globalThis.navigator, 'gpu', savedNavGpuDesc);
+        } else {
+          delete (globalThis.navigator as unknown as Record<string, unknown>).gpu;
+        }
+      }
+    }
+  });
+
+  it('PR1-15: WebGPU waitForGpuFrameFence races device.lost fail-closed and honors AbortSignal cancellation', async () => {
+    const assets = makeMinimalAssets();
+    const deviceLostDeferred = createDeferred<{ reason: string; message: string }>();
+    const workDoneDeferred = createDeferred<undefined>();
+    const { renderer, gpuDevice } = makeMockWebGpuRenderer({
+      drawCallsPerRender: 4,
+      trianglesPerRender: 80,
+    });
+    (gpuDevice as any).lost = deviceLostDeferred.promise;
+    (gpuDevice as any).queue = {
+      onSubmittedWorkDone: vi.fn(() => workDoneDeferred.promise),
+    };
+
+    const engine = await createRendererEngine({
+      container: {} as HTMLElement,
+      assets,
+      autoAssemble: false,
+      renderBackend: 'webgpu',
+      width: 640,
+      height: 360,
+      rendererFactory: { create: () => renderer },
+    });
+
+    try {
+      await engine.renderFrame(null, 0);
+      const ac = new AbortController();
+      const abortedFence = engine.waitForGpuFrameFence({ signal: ac.signal });
+      ac.abort();
+      expect(await abortedFence).toBe(false);
+
+      const lostRaceFence = engine.waitForGpuFrameFence();
+      deviceLostDeferred.resolve({ reason: 'unknown', message: 'gpu-tdr' });
+      expect(await lostRaceFence).toBe(false);
+
+      workDoneDeferred.resolve(undefined);
+      expect(await engine.waitForGpuFrameFence()).toBe(false);
+    } finally {
+      engine.dispose();
+      await engine.getPendingDisposePromise();
+      assets.dispose();
+    }
+  });
+
+  it('PR1-16: WebGL2 waitForGpuFrameFence honors timeoutMs watchdog and AbortSignal, deletes WebGLSync, and works without MessageChannel', async () => {
+    const savedMessageChannelDesc = Object.getOwnPropertyDescriptor(globalThis, 'MessageChannel');
+    Object.defineProperty(globalThis, 'MessageChannel', {
+      value: undefined,
+      configurable: true,
+      writable: true,
+    });
+
+    const assets = makeMinimalAssets();
+    const syncToken = { id: 'sync-pr1-16' };
+    let pollMode: 'succeed-after-3' | 'never-signal' = 'succeed-after-3';
+    let pollCalls = 0;
+    let onPoll: (() => void) | null = null;
+    const gl: any = {
+      SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+      SIGNALED: 0x9119,
+      ALREADY_SIGNALED: 0x911a,
+      TIMEOUT_EXPIRED: 0x911b,
+      CONDITION_SATISFIED: 0x911c,
+      WAIT_FAILED: 0x911d,
+      isContextLost: vi.fn(() => false),
+      fenceSync: vi.fn(() => syncToken),
+      flush: vi.fn(),
+      deleteSync: vi.fn(),
+      clientWaitSync: vi.fn(() => {
+        pollCalls += 1;
+        onPoll?.();
+        if (pollMode === 'succeed-after-3' && pollCalls >= 3) {
+          return gl.CONDITION_SATISFIED;
+        }
+        return gl.TIMEOUT_EXPIRED;
+      }),
+    };
+    const glStatsMock = createStatefulRenderStatsMock({
+      drawCallsPerRender: 5,
+      trianglesPerRender: 100,
+    });
+    const glRenderer: any = {
+      backend: { isWebGPUBackend: false, isWebGLBackend: true, gl },
+      domElement: {
+        width: 640,
+        height: 360,
+        parentNode: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      shadowMap: { enabled: false },
+      info: glStatsMock.info,
+      onDeviceLost: vi.fn(),
+      init: vi.fn(async () => undefined),
+      setPixelRatio: vi.fn(),
+      setSize: vi.fn(),
+      render: vi.fn(() => glStatsMock.recordRenderPass()),
+      dispose: vi.fn(),
+    };
+
+    const glEngine = await createRendererEngine({
+      container: {} as HTMLElement,
+      assets,
+      autoAssemble: false,
+      renderBackend: 'webgl2',
+      width: 640,
+      height: 360,
+      rendererFactory: { create: () => glRenderer },
+    });
+
+    try {
+      await glEngine.renderFrame(null, 0);
+
+      pollMode = 'succeed-after-3';
+      pollCalls = 0;
+      expect(await glEngine.waitForGpuFrameFence()).toBe(true);
+      expect(pollCalls).toBe(3);
+      expect(gl.deleteSync).toHaveBeenCalledWith(syncToken);
+
+      pollMode = 'never-signal';
+      pollCalls = 0;
+      gl.deleteSync.mockClear();
+      expect(await glEngine.waitForGpuFrameFence({ timeoutMs: 20 })).toBe(false);
+      expect(gl.deleteSync).toHaveBeenCalledWith(syncToken);
+
+      pollCalls = 0;
+      gl.deleteSync.mockClear();
+      const ac = new AbortController();
+      onPoll = () => {
+        if (pollCalls === 1) {
+          ac.abort();
+        }
+      };
+      expect(await glEngine.waitForGpuFrameFence({ signal: ac.signal, timeoutMs: 5000 })).toBe(false);
+      expect(gl.deleteSync).toHaveBeenCalledWith(syncToken);
+      onPoll = null;
+
+      gl.fenceSync.mockClear();
+      expect(await glEngine.waitForGpuFrameFence({ signal: ac.signal })).toBe(false);
+      expect(gl.fenceSync).not.toHaveBeenCalled();
+    } finally {
+      glEngine.dispose();
+      await glEngine.getPendingDisposePromise();
+      assets.dispose();
+      if (savedMessageChannelDesc) {
+        Object.defineProperty(globalThis, 'MessageChannel', savedMessageChannelDesc);
+      } else {
+        delete (globalThis as Record<string, unknown>).MessageChannel;
+      }
+    }
+  });
+
+  it('PR1-17: gl.isContextLost() and missing postProcessing.renderSync block renderPreparedFrameSync returning null', async () => {
+    const assets = makeMinimalAssets();
+    let glLost = false;
+    const gl: any = {
+      SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+      SIGNALED: 0x9119,
+      ALREADY_SIGNALED: 0x911a,
+      TIMEOUT_EXPIRED: 0x911b,
+      CONDITION_SATISFIED: 0x911c,
+      WAIT_FAILED: 0x911d,
+      isContextLost: vi.fn(() => glLost),
+      fenceSync: vi.fn(() => ({ id: 'sync-pr1-17' })),
+      flush: vi.fn(),
+      clientWaitSync: vi.fn(() => 0x911a),
+      deleteSync: vi.fn(),
+    };
+    const glStatsMock = createStatefulRenderStatsMock({
+      drawCallsPerRender: 5,
+      trianglesPerRender: 100,
+    });
+    const glRenderer: any = {
+      _initialized: true,
+      hasInitialized: () => true,
+      backend: { isWebGPUBackend: false, isWebGLBackend: true, gl },
+      domElement: {
+        width: 640,
+        height: 360,
+        parentNode: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      shadowMap: { enabled: false },
+      info: glStatsMock.info,
+      onDeviceLost: vi.fn(),
+      init: vi.fn(async () => undefined),
+      setPixelRatio: vi.fn(),
+      setSize: vi.fn(),
+      render: vi.fn(() => glStatsMock.recordRenderPass()),
+      dispose: vi.fn(),
+    };
+
+    const glEngine = await createRendererEngine({
+      container: {} as HTMLElement,
+      assets,
+      autoAssemble: false,
+      renderBackend: 'webgl2',
+      width: 640,
+      height: 360,
+      rendererFactory: { create: () => glRenderer },
+    });
+
+    try {
+      const okSync = glEngine.renderPreparedFrameSync(null, { force: true });
+      expect(okSync).not.toBeNull();
+      expect(okSync!.drawCalls).toBe(5);
+      expect(await glEngine.waitForGpuFrameFence()).toBe(true);
+
+      glLost = true;
+      glRenderer.render.mockClear();
+      expect(glEngine.renderPreparedFrameSync(null, { force: true })).toBeNull();
+      expect(glRenderer.render).not.toHaveBeenCalled();
+      expect(await glEngine.waitForGpuFrameFence()).toBe(false);
+
+      glLost = false;
+      const asyncOnlyRenderSpy = vi.fn(async () => undefined);
+      glEngine.attachModules({
+        postProcessing: {
+          preset: 'balanced',
+          setQualityPreset: vi.fn(),
+          setSize: vi.fn(),
+          updateContactShadows: vi.fn(),
+          render: asyncOnlyRenderSpy,
+          getTimingStats: () => ({ gpuFrameMs: null, cpuSubmitMs: 0, timerQuerySupported: false }),
+          dispose: vi.fn(),
+        },
+      });
+      expect(glEngine.renderPreparedFrameSync(null)).toBeNull();
+      expect(asyncOnlyRenderSpy).not.toHaveBeenCalled();
+    } finally {
+      glEngine.dispose();
+      await glEngine.getPendingDisposePromise();
+      assets.dispose();
+    }
+  });
+
+  it('PR1-18: microtask second TDR during scheduleRendererRecovery suppresses out-of-order recovery-ready and onContextLifecycle replays terminal loss to late subscribers', async () => {
+    const savedNavGpuDesc =
+      typeof globalThis.navigator !== 'undefined'
+        ? Object.getOwnPropertyDescriptor(globalThis.navigator, 'gpu')
+        : undefined;
+    if (typeof globalThis.navigator !== 'undefined') {
+      Object.defineProperty(globalThis.navigator, 'gpu', { value: {}, configurable: true });
+    }
+
+    const assets = makeMinimalAssets();
+    const created: any[] = [];
+    let failOnCreateIndex = -1;
+    let triggerImmediateSecondTdrOnIndex = -1;
+
+    const rendererFactory = {
+      create(params: Record<string, unknown>) {
+        const isWebGL = Boolean(params.forceWebGL);
+        const idx = created.length;
+        const statsMock = createStatefulRenderStatsMock({
+          drawCallsPerRender: 4,
+          trianglesPerRender: 80,
+        });
+        let installedOnDeviceLost: any = vi.fn();
+        let firedSecondTdr = false;
+        const renderer: any = {
+          domElement: {
+            width: 640,
+            height: 360,
+            parentNode: null,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          },
+          _isDeviceLost: false,
+          backend: { isWebGPUBackend: !isWebGL, isWebGLBackend: isWebGL },
+          shadowMap: { enabled: false },
+          info: statsMock.info,
+          init: vi.fn(async () => {
+            if (idx === failOnCreateIndex) {
+              throw new Error(`simulated-fail-${idx}`);
+            }
+          }),
+          setPixelRatio: vi.fn(),
+          setSize: vi.fn(),
+          render: vi.fn(() => statsMock.recordRenderPass()),
+          renderAsync: vi.fn(async () => statsMock.recordRenderPass()),
+          dispose: vi.fn(),
+        };
+        Object.defineProperty(renderer, 'onDeviceLost', {
+          configurable: true,
+          enumerable: true,
+          get() {
+            return installedOnDeviceLost;
+          },
+          set(fn: any) {
+            installedOnDeviceLost = fn;
+            if (
+              idx === triggerImmediateSecondTdrOnIndex &&
+              !firedSecondTdr &&
+              typeof fn === 'function' &&
+              fn.name === 'onDeviceLost'
+            ) {
+              firedSecondTdr = true;
+              queueMicrotask(() => {
+                renderer.onDeviceLost({
+                  api: 'WebGPU',
+                  reason: 'unknown',
+                  message: 'microtask-second-tdr',
+                });
+              });
+            }
+          },
+        });
+        created.push(renderer);
+        return renderer;
+      },
+    };
+
+    try {
+      triggerImmediateSecondTdrOnIndex = 1;
+      failOnCreateIndex = 2;
+
+      const engine = await createRendererEngine({
+        container: {} as HTMLElement,
+        assets,
+        autoAssemble: false,
+        renderBackend: 'webgpu',
+        width: 640,
+        height: 360,
+        rendererFactory,
+      });
+
+      const events: RendererContextLifecycleEvent[] = [];
+      engine.onContextLifecycle((ev) => events.push(ev));
+
+      created[0]!.onDeviceLost({
+        api: 'WebGPU',
+        reason: 'unknown',
+        message: 'first-tdr',
+      });
+
+      await engine.renderFrame(null, 0);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      expect(events.some((ev) => ev.kind === 'recovery-ready')).toBe(false);
+      expect(events[events.length - 1]).toEqual({
+        kind: 'recovery-failed',
+        backend: 'webgpu',
+        reason: 'simulated-fail-2',
+      });
+
+      const lateEvents: RendererContextLifecycleEvent[] = [];
+      const unsubLate = engine.onContextLifecycle((ev) => lateEvents.push(ev));
+      expect(lateEvents).toEqual([
+        { kind: 'recovery-failed', backend: 'webgpu', reason: 'simulated-fail-2' },
+      ]);
+      unsubLate();
+
+      failOnCreateIndex = -1;
+      triggerImmediateSecondTdrOnIndex = -1;
+      await engine.setRenderBackend('webgl2');
+
+      const postRecoveryLate: RendererContextLifecycleEvent[] = [];
+      const unsubPost = engine.onContextLifecycle((ev) => postRecoveryLate.push(ev));
+      expect(postRecoveryLate).toEqual([]);
+      unsubPost();
+
+      engine.dispose();
+      await engine.getPendingDisposePromise();
+    } finally {
+      assets.dispose();
+      if (typeof globalThis.navigator !== 'undefined') {
+        if (savedNavGpuDesc) {
+          Object.defineProperty(globalThis.navigator, 'gpu', savedNavGpuDesc);
+        } else {
+          delete (globalThis.navigator as unknown as Record<string, unknown>).gpu;
+        }
+      }
+    }
+  });
+
+  it('PR1-19: propagates isFallbackAdapter telemetry, preserves postProcessingEnabled across failed recovery + setRenderBackend(), and serializes deferred pass rebuilds after inFlightRender', async () => {
+    const savedNavGpuDesc =
+      typeof globalThis.navigator !== 'undefined'
+        ? Object.getOwnPropertyDescriptor(globalThis.navigator, 'gpu')
+        : undefined;
+    if (typeof globalThis.navigator !== 'undefined') {
+      Object.defineProperty(globalThis.navigator, 'gpu', { value: {}, configurable: true });
+    }
+
+    const assets = makeMinimalAssets();
+    let failNextInit = false;
+    let nextFallbackFlag = true;
+    const renderGateRef: { current: Promise<void> | null } = { current: null };
+    const created: any[] = [];
+
+    const rendererFactory = {
+      create(params: Record<string, unknown>) {
+        const isWebGL = Boolean(params.forceWebGL);
+        const statsMock = createStatefulRenderStatsMock({
+          drawCallsPerRender: 6,
+          trianglesPerRender: 180,
+        });
+        const fallback = nextFallbackFlag;
+        const renderer: any = {
+          isWebGPURenderer: true,
+          _isDeviceLost: false,
+          backend: {
+            isWebGPUBackend: !isWebGL,
+            isWebGLBackend: isWebGL,
+            adapter: {
+              info: {
+                device: fallback ? 'SwiftShader' : 'RTX 5070 Ti',
+                vendor: fallback ? 'Google' : 'NVIDIA',
+                architecture: fallback ? 'cpu' : 'blackwell',
+                isFallbackAdapter: fallback,
+              },
+            },
+            device: {
+              limits: { maxTextureDimension2D: 8192 },
+              queue: { onSubmittedWorkDone: vi.fn(async () => undefined) },
+              destroy: vi.fn(),
+            },
+          },
+          xr: { enabled: false },
+          toneMapping: THREE.ACESFilmicToneMapping,
+          outputColorSpace: THREE.SRGBColorSpace,
+          domElement: {
+            width: 640,
+            height: 360,
+            parentNode: null,
+            addEventListener: vi.fn(),
+            removeEventListener: vi.fn(),
+          },
+          shadowMap: { enabled: false },
+          info: statsMock.info,
+          onDeviceLost: vi.fn(),
+          init: vi.fn(async () => {
+            if (failNextInit) {
+              throw new Error('forced-recovery-failure');
+            }
+          }),
+          setPixelRatio: vi.fn(),
+          setSize: vi.fn(),
+          getSize: vi.fn((out: THREE.Vector2) => out.set(640, 360)),
+          render: vi.fn(() => statsMock.recordRenderPass()),
+          renderAsync: vi.fn(async () => {
+            if (renderGateRef.current) {
+              const gate = renderGateRef.current;
+              renderGateRef.current = null;
+              await gate;
+            }
+            statsMock.recordRenderPass();
+          }),
+          dispose: vi.fn(),
+        };
+        created.push(renderer);
+        return renderer;
+      },
+    };
+
+    try {
+      const engine = await createRendererEngine({
+        container: {} as HTMLElement,
+        assets,
+        autoAssemble: false,
+        renderBackend: 'webgpu',
+        qualityPreset: 'performance',
+        width: 640,
+        height: 360,
+        rendererFactory,
+      });
+
+      expect(engine.getGraphicsTelemetry().isFallbackAdapter).toBe(true);
+
+      const ppApplySpy = vi.fn();
+      const ppAbortSpy = vi.fn();
+      const ppDisposeSpy = vi.fn();
+      const initialPp = {
+        preset: 'performance' as const,
+        setQualityPreset: vi.fn(),
+        applyGraphicsSettings: ppApplySpy,
+        setSize: vi.fn(),
+        updateContactShadows: vi.fn(),
+        render: vi.fn(async () => {
+          await engine.getRenderer().renderAsync();
+        }),
+        renderSync: vi.fn(),
+        abortPrecompile: ppAbortSpy,
+        getTimingStats: () => ({ gpuFrameMs: null, cpuSubmitMs: 0, timerQuerySupported: false }),
+        getPassCount: () => 2,
+        dispose: ppDisposeSpy,
+      };
+      engine.attachModules({ postProcessing: initialPp });
+
+      const inFlightDeferred = createDeferred<void>();
+      renderGateRef.current = inFlightDeferred.promise;
+      const inFlightFrame = engine.renderFrame(null, 0);
+      await Promise.resolve();
+      await Promise.resolve();
+
+      engine.applyGraphicsSettings(GRAPHICS_SETTINGS_PRESETS.extreme);
+      expect(ppAbortSpy).toHaveBeenCalledTimes(1);
+      expect(ppApplySpy).not.toHaveBeenCalled();
+      expect(await engine.waitForGpuFrameFence()).toBe(false);
+
+      inFlightDeferred.resolve();
+      await inFlightFrame;
+      expect(ppApplySpy).toHaveBeenCalledTimes(1);
+
+      failNextInit = true;
+      created[0]!.onDeviceLost({
+        api: 'WebGPU',
+        reason: 'unknown',
+        message: 'fatal-loss-before-backend-switch',
+      });
+      await engine.renderFrame(null, 0);
+      expect(ppDisposeSpy).toHaveBeenCalledTimes(1);
+
+      failNextInit = false;
+      nextFallbackFlag = false;
+      await engine.setRenderBackend('webgpu');
+      expect(engine.getGraphicsTelemetry().isFallbackAdapter).toBe(false);
+      const recoveredStats = await engine.renderFrame(null, 0);
+      expect(recoveredStats.postProcessingPasses).toBeGreaterThan(0);
+
+      engine.dispose();
+      await engine.getPendingDisposePromise();
+      expect(engine.lifecycle.getStats().leakCount).toBe(0);
+    } finally {
+      assets.dispose();
+      if (typeof globalThis.navigator !== 'undefined') {
+        if (savedNavGpuDesc) {
+          Object.defineProperty(globalThis.navigator, 'gpu', savedNavGpuDesc);
+        } else {
+          delete (globalThis.navigator as unknown as Record<string, unknown>).gpu;
+        }
+      }
     }
   });
 });

@@ -70,6 +70,7 @@ export interface GraphicsTelemetryStats {
   readonly adapterName: string;
   readonly adapterVendor: string;
   readonly adapterArchitecture: string;
+  readonly isFallbackAdapter?: boolean;
   readonly maxTextureDimension2D: number;
   readonly effectiveRenderWidth: number;
   readonly effectiveRenderHeight: number;
@@ -566,6 +567,11 @@ export interface RenderFrameOptions {
   readonly steadyTrimFlowPreview?: boolean | undefined;
   readonly trackGeometry?: TrackGeometrySnapshot | undefined;
   readonly force?: boolean | undefined;
+}
+
+export interface WaitForGpuFrameFenceOptions {
+  readonly signal?: AbortSignal | undefined;
+  readonly timeoutMs?: number | undefined;
 }
 
 export type RendererContextLifecycleEvent =
