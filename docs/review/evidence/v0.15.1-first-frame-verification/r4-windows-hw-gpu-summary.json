@@ -1,0 +1,508 @@
+{
+  "schemaVersion": 1,
+  "appVersion": "0.15.1",
+  "platform": "win32",
+  "hardwareGpu": "NVIDIA GeForce RTX 5070 Ti",
+  "runs": [
+    {
+      "runIndex": 1,
+      "chromeVersion": null,
+      "gpu": {
+        "backend": "webgpu",
+        "deferredNoHwGpu": false,
+        "gpuAdapterInfo": "nvidia blackwell",
+        "webglVendor": "Google Inc. (NVIDIA)",
+        "webglRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti (0x00002C05) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+      },
+      "coldBoot": {
+        "rounds": 5,
+        "samplesMs": [
+          302.1,
+          80.1,
+          77,
+          76.8,
+          76.7
+        ],
+        "shellReadyMedianMs": 77,
+        "shellReadyP95Ms": 302.1,
+        "firstFrameFenceMs": 2076.5,
+        "appReadyMs": 2086.7,
+        "fenceToAppReadyMs": 10.2,
+        "causalOrderOk": true,
+        "presentingAtAppReady": true,
+        "presentationStateAtAppReady": "presenting",
+        "drawCallsAtAppReady": 55,
+        "telemetryReportOnly": true,
+        "deferredNoHwGpu": false,
+        "backend": "webgpu",
+        "transport": "direct-wasm"
+      },
+      "warmReload": {
+        "shellReadyMs": 150.3,
+        "firstFrameFenceMs": 1450.6,
+        "appReadyMs": 1463,
+        "fenceToAppReadyMs": 12.4,
+        "causalOrderOk": true,
+        "presentingAtAppReady": true,
+        "drawCallsAtAppReady": 55,
+        "warmupGpuDrainMs": 316.45,
+        "warmupGpuPreBlankMs": 255.8,
+        "warmupGpuPostBlankMs": 60.65,
+        "shellBudgetMs": 1500,
+        "appBudgetMs": 2500,
+        "telemetryReportOnly": false,
+        "deferredNoHwGpu": false,
+        "backend": "webgpu"
+      },
+      "passedChecks": 13,
+      "totalChecks": 14,
+      "failedChecks": [
+        {
+          "name": "perf/interactive-long-task-budgets",
+          "detail": {
+            "observerSupported": true,
+            "observerError": null,
+            "deferredNoHwGpu": false,
+            "ciCpuScale": 1,
+            "ciSwGpuScale": 1,
+            "excOnlyStage2Hit": true,
+            "warmBootLongTaskCount": 3,
+            "totalRecordedLongTasks": 8,
+            "segments": {
+              "rigAndPicking": {
+                "ok": false,
+                "startIdx": 3,
+                "endIdx": 4,
+                "count": 1,
+                "maxDurationMs": 213,
+                "totalDurationMs": 213,
+                "budget": {
+                  "maxCount": 2,
+                  "maxSingleMs": 120,
+                  "maxTotalMs": 180
+                },
+                "tasks": [
+                  {
+                    "startTime": 1881.3,
+                    "duration": 213
+                  }
+                ]
+              },
+              "scrubberTuning0Kph": {
+                "ok": true,
+                "startIdx": 4,
+                "endIdx": 4,
+                "count": 0,
+                "maxDurationMs": 0,
+                "totalDurationMs": 0,
+                "budget": {
+                  "maxCount": 4,
+                  "maxSingleMs": 450,
+                  "maxTotalMs": 1200
+                },
+                "tasks": []
+              },
+              "infeasibleEnvelopeAndExcitation180Kph": {
+                "ok": true,
+                "startIdx": 4,
+                "endIdx": 4,
+                "count": 0,
+                "maxDurationMs": 0,
+                "totalDurationMs": 0,
+                "budget": {
+                  "maxCount": 4,
+                  "maxSingleMs": 5200,
+                  "maxTotalMs": 7500
+                },
+                "tasks": []
+              },
+              "excitationOnlyDynamicSolve": {
+                "ok": true,
+                "startIdx": 4,
+                "endIdx": 4,
+                "count": 0,
+                "maxDurationMs": 0,
+                "totalDurationMs": 0,
+                "budget": {
+                  "maxCount": 0,
+                  "maxSingleMs": 0,
+                  "maxTotalMs": 0
+                },
+                "tasks": []
+              },
+              "transportAndParameterSolve180Kph": {
+                "ok": true,
+                "startIdx": 4,
+                "endIdx": 4,
+                "count": 0,
+                "maxDurationMs": 0,
+                "totalDurationMs": 0,
+                "budget": {
+                  "maxCount": 5,
+                  "maxSingleMs": 2500,
+                  "maxTotalMs": 6800
+                },
+                "tasks": []
+              },
+              "graphicsPresetSwitch": {
+                "ok": false,
+                "startIdx": 4,
+                "endIdx": 6,
+                "count": 2,
+                "maxDurationMs": 560,
+                "totalDurationMs": 630,
+                "budget": {
+                  "maxCount": 2,
+                  "maxSingleMs": 220,
+                  "maxTotalMs": 320
+                },
+                "tasks": [
+                  {
+                    "startTime": 4167.6,
+                    "duration": 70
+                  },
+                  {
+                    "startTime": 4241.1,
+                    "duration": 560
+                  }
+                ]
+              },
+              "selfTestModal": {
+                "ok": true,
+                "startIdx": 6,
+                "endIdx": 7,
+                "count": 1,
+                "maxDurationMs": 211,
+                "totalDurationMs": 211,
+                "budget": {
+                  "maxCount": 2,
+                  "maxSingleMs": 450,
+                  "maxTotalMs": 520
+                },
+                "tasks": [
+                  {
+                    "startTime": 5127,
+                    "duration": 211
+                  }
+                ]
+              },
+              "posterExport": {
+                "ok": true,
+                "startIdx": 7,
+                "endIdx": 8,
+                "count": 1,
+                "maxDurationMs": 101,
+                "totalDurationMs": 101,
+                "budget": {
+                  "maxCount": 2,
+                  "maxSingleMs": 350,
+                  "maxTotalMs": 550
+                },
+                "tasks": [
+                  {
+                    "startTime": 5499.5,
+                    "duration": 101
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "rendererStats": {
+        "backend": "webgpu",
+        "mainSceneDrawCalls": 25,
+        "shadowDrawCalls": 5,
+        "postProcessingPasses": 18,
+        "drawCalls": 55,
+        "drawCallBreakdown": {
+          "mainScene": 25,
+          "shadow": 5,
+          "postProcessing": 18,
+          "total": 55
+        },
+        "triangles": 248811,
+        "cpuFrameMs": 2.300000000745058,
+        "gpuFrameMs": 0.19497599999999998,
+        "pickingObbCount": 17
+      },
+      "graphicsModal": {
+        "ok": true,
+        "modalOpen": true,
+        "highSyncActive": true,
+        "highSyncPreset": "high",
+        "highSyncShadow": 4096,
+        "highSyncShadowBtnActive": true,
+        "highSyncBusy": true,
+        "highSyncBusyIndicator": true,
+        "highBusySettled": true,
+        "highShadow": 4096,
+        "highTelemetryShadow": 4096,
+        "highTelemetryGeometry": "highPoly",
+        "balSyncActive": true,
+        "balSyncPreset": "balanced",
+        "balSyncShadow": 2048,
+        "balSyncBusy": true,
+        "balSyncBusyIndicator": true,
+        "balBusySettled": true,
+        "balTelemetryShadow": 2048,
+        "balTelemetryGeometry": "standard",
+        "modalBadBlur": [],
+        "uploadsBefore": 0,
+        "uploadsAfter": 0,
+        "telemetryText": "nvidia blackwellWebGPU94 FPS1.6 msMaxTex 8192",
+        "modalClosed": true
+      }
+    },
+    {
+      "runIndex": 2,
+      "chromeVersion": null,
+      "gpu": {
+        "backend": "webgpu",
+        "deferredNoHwGpu": false,
+        "gpuAdapterInfo": "nvidia blackwell",
+        "webglVendor": "Google Inc. (NVIDIA)",
+        "webglRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti (0x00002C05) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+      },
+      "coldBoot": {
+        "rounds": 5,
+        "samplesMs": [
+          284.4,
+          99.8,
+          82.3,
+          80.8,
+          80.4
+        ],
+        "shellReadyMedianMs": 82.3,
+        "shellReadyP95Ms": 284.4,
+        "firstFrameFenceMs": 2057,
+        "appReadyMs": 2066.5,
+        "fenceToAppReadyMs": 9.5,
+        "causalOrderOk": true,
+        "presentingAtAppReady": true,
+        "presentationStateAtAppReady": "presenting",
+        "drawCallsAtAppReady": 55,
+        "telemetryReportOnly": true,
+        "deferredNoHwGpu": false,
+        "backend": "webgpu",
+        "transport": "direct-wasm"
+      },
+      "warmReload": {
+        "shellReadyMs": 167.2,
+        "firstFrameFenceMs": 1508.4,
+        "appReadyMs": 1516.9,
+        "fenceToAppReadyMs": 8.5,
+        "causalOrderOk": true,
+        "presentingAtAppReady": true,
+        "drawCallsAtAppReady": 55,
+        "warmupGpuDrainMs": 323.53,
+        "warmupGpuPreBlankMs": 253.78,
+        "warmupGpuPostBlankMs": 69.75,
+        "shellBudgetMs": 1500,
+        "appBudgetMs": 2500,
+        "telemetryReportOnly": false,
+        "deferredNoHwGpu": false,
+        "backend": "webgpu"
+      },
+      "passedChecks": 13,
+      "totalChecks": 14,
+      "failedChecks": [
+        {
+          "name": "perf/interactive-long-task-budgets",
+          "detail": {
+            "observerSupported": true,
+            "observerError": null,
+            "deferredNoHwGpu": false,
+            "ciCpuScale": 1,
+            "ciSwGpuScale": 1,
+            "excOnlyStage2Hit": true,
+            "warmBootLongTaskCount": 3,
+            "totalRecordedLongTasks": 8,
+            "segments": {
+              "rigAndPicking": {
+                "ok": false,
+                "startIdx": 3,
+                "endIdx": 4,
+                "count": 1,
+                "maxDurationMs": 222,
+                "totalDurationMs": 222,
+                "budget": {
+                  "maxCount": 2,
+                  "maxSingleMs": 120,
+                  "maxTotalMs": 180
+                },
+                "tasks": [
+                  {
+                    "startTime": 1926.8,
+                    "duration": 222
+                  }
+                ]
+              },
+              "scrubberTuning0Kph": {
+                "ok": true,
+                "startIdx": 4,
+                "endIdx": 4,
+                "count": 0,
+                "maxDurationMs": 0,
+                "totalDurationMs": 0,
+                "budget": {
+                  "maxCount": 4,
+                  "maxSingleMs": 450,
+                  "maxTotalMs": 1200
+                },
+                "tasks": []
+              },
+              "infeasibleEnvelopeAndExcitation180Kph": {
+                "ok": true,
+                "startIdx": 4,
+                "endIdx": 4,
+                "count": 0,
+                "maxDurationMs": 0,
+                "totalDurationMs": 0,
+                "budget": {
+                  "maxCount": 4,
+                  "maxSingleMs": 5200,
+                  "maxTotalMs": 7500
+                },
+                "tasks": []
+              },
+              "excitationOnlyDynamicSolve": {
+                "ok": true,
+                "startIdx": 4,
+                "endIdx": 4,
+                "count": 0,
+                "maxDurationMs": 0,
+                "totalDurationMs": 0,
+                "budget": {
+                  "maxCount": 0,
+                  "maxSingleMs": 0,
+                  "maxTotalMs": 0
+                },
+                "tasks": []
+              },
+              "transportAndParameterSolve180Kph": {
+                "ok": true,
+                "startIdx": 4,
+                "endIdx": 4,
+                "count": 0,
+                "maxDurationMs": 0,
+                "totalDurationMs": 0,
+                "budget": {
+                  "maxCount": 5,
+                  "maxSingleMs": 2500,
+                  "maxTotalMs": 6800
+                },
+                "tasks": []
+              },
+              "graphicsPresetSwitch": {
+                "ok": false,
+                "startIdx": 4,
+                "endIdx": 6,
+                "count": 2,
+                "maxDurationMs": 567,
+                "totalDurationMs": 641,
+                "budget": {
+                  "maxCount": 2,
+                  "maxSingleMs": 220,
+                  "maxTotalMs": 320
+                },
+                "tasks": [
+                  {
+                    "startTime": 4265.7,
+                    "duration": 74
+                  },
+                  {
+                    "startTime": 4341.8,
+                    "duration": 567
+                  }
+                ]
+              },
+              "selfTestModal": {
+                "ok": true,
+                "startIdx": 6,
+                "endIdx": 7,
+                "count": 1,
+                "maxDurationMs": 227,
+                "totalDurationMs": 227,
+                "budget": {
+                  "maxCount": 2,
+                  "maxSingleMs": 450,
+                  "maxTotalMs": 520
+                },
+                "tasks": [
+                  {
+                    "startTime": 5256,
+                    "duration": 227
+                  }
+                ]
+              },
+              "posterExport": {
+                "ok": true,
+                "startIdx": 7,
+                "endIdx": 8,
+                "count": 1,
+                "maxDurationMs": 82,
+                "totalDurationMs": 82,
+                "budget": {
+                  "maxCount": 2,
+                  "maxSingleMs": 350,
+                  "maxTotalMs": 550
+                },
+                "tasks": [
+                  {
+                    "startTime": 5637.3,
+                    "duration": 82
+                  }
+                ]
+              }
+            }
+          }
+        }
+      ],
+      "rendererStats": {
+        "backend": "webgpu",
+        "mainSceneDrawCalls": 25,
+        "shadowDrawCalls": 5,
+        "postProcessingPasses": 18,
+        "drawCalls": 55,
+        "drawCallBreakdown": {
+          "mainScene": 25,
+          "shadow": 5,
+          "postProcessing": 18,
+          "total": 55
+        },
+        "triangles": 248811,
+        "cpuFrameMs": 1.199999999254942,
+        "gpuFrameMs": 0.20048000000000002,
+        "pickingObbCount": 17
+      },
+      "graphicsModal": {
+        "ok": true,
+        "modalOpen": true,
+        "highSyncActive": true,
+        "highSyncPreset": "high",
+        "highSyncShadow": 4096,
+        "highSyncShadowBtnActive": true,
+        "highSyncBusy": true,
+        "highSyncBusyIndicator": true,
+        "highBusySettled": true,
+        "highShadow": 4096,
+        "highTelemetryShadow": 4096,
+        "highTelemetryGeometry": "highPoly",
+        "balSyncActive": true,
+        "balSyncPreset": "balanced",
+        "balSyncShadow": 2048,
+        "balSyncBusy": true,
+        "balSyncBusyIndicator": true,
+        "balBusySettled": true,
+        "balTelemetryShadow": 2048,
+        "balTelemetryGeometry": "standard",
+        "modalBadBlur": [],
+        "uploadsBefore": 0,
+        "uploadsAfter": 0,
+        "telemetryText": "nvidia blackwellWebGPU98 FPS1.4 msMaxTex 8192",
+        "modalClosed": true
+      }
+    }
+  ]
+}

@@ -32,6 +32,8 @@ const DIST_DIR = resolveR4DistDir(ROOT, process.env);
 const REPORT_DIR = resolve(ROOT, 'target/.tmp-review');
 const REPORT_PATH = resolve(REPORT_DIR, 'r4-workbench-report.json');
 
+export const WARM_RELOAD_HW_GPU_APP_BUDGET_MS = 2000;
+
 const gate = createGateRecorder({ logDetailOnPass: true });
 const checks = gate.checks;
 const recordCheck = gate.record;
@@ -406,7 +408,9 @@ async function main() {
     await navigateAndWait(cdp, server.origin + '/', true, { clearCache: false });
     const warmBoot = await navigateAndWait(cdp, server.origin + '/', true, { clearCache: false, quiesceGpu: true });
     const warmShellBudgetMs = 1500;
-    const warmAppBudgetMs = warmBoot.deferredNoHwGpu ? Math.round(7500 * ciCpuScale) : 2500;
+    const warmAppBudgetMs = warmBoot.deferredNoHwGpu
+      ? Math.round(7500 * ciCpuScale)
+      : WARM_RELOAD_HW_GPU_APP_BUDGET_MS;
     const warmFenceMs = warmBoot.firstFrameFenceMs ?? null;
     const warmReloadGate = evaluateWarmReloadGate({
       shellReadyMs: warmBoot.shellReadyMs,

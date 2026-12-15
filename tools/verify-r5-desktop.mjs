@@ -31,7 +31,7 @@ const DEFAULT_REPORT_PATH = join(REPO_ROOT, 'target/.tmp-review/r5-desktop-verif
 
 const DEB_SIZE_LIMIT_BYTES = 80_000_000;
 export const SHELL_READY_P95_LIMIT_MS = 450;
-export const APP_READY_P95_LIMIT_MS = 2850;
+export const APP_READY_P95_LIMIT_MS = 2800;
 const SOFTWARE_GPU_PATTERN = /swiftshader|llvmpipe|softpipe|software|lavapipe|microsoft basic render|warp|cpu|subzero/i;
 const FORBIDDEN_PRODUCTION_MARKERS = ['fs01_finish_smoke', 'FS01_TEST_ALLOW_DIRECT_IO'];
 export const FORBIDDEN_DESKTOP_WEB_MARKERS = Object.freeze([

@@ -70,6 +70,7 @@ type ProbeHostRevealCheck = {
   readonly status: 'verified' | 'unreported' | 'missing' | 'failed';
   readonly revealMs: number | null;
   readonly sourceField: string | null;
+  readonly hostToSpawnOffsetMs: number;
   readonly fenceToRevealMs: number | null;
   readonly postRevealToFirst3dMs: number | null;
   readonly errors: readonly string[];
@@ -166,6 +167,10 @@ type ProbeModule = {
       readonly dropped?: number;
     },
   ) => ProbeTimelineSummary;
+  readonly buildHostWindowRevealPayload: (
+    hostMilestoneRecord: Record<string, unknown> | null | undefined,
+    win32WindowVisibleMs?: number | null,
+  ) => Record<string, unknown> | null;
   readonly validateHostWindowRevealTiming: (
     revealTiming: Record<string, unknown> | null | undefined,
     marksSpawn?: Record<string, { readonly pageMs?: number; readonly spawnMs?: number }>,
@@ -241,6 +246,7 @@ type R4WorkbenchGateResult = {
 };
 
 type R4WorkbenchModule = {
+  readonly WARM_RELOAD_HW_GPU_APP_BUDGET_MS: number;
   readonly validateWorkbenchBootMilestones: (input?: {
     readonly shellReadyMs?: number | null;
     readonly firstFrameFenceMs?: number | null;
@@ -813,6 +819,142 @@ describe('Class 3A: tools/first-frame-probe/probe.mjs pure helpers and H13/M12 g
     });
     expect(withEarlyReveal.ok).toBe(false);
     expect(withEarlyReveal.failures.some((f) => f.includes('preceded firstFrameFence'))).toBe(true);
+
+    const missingRevealRequired = probe.evaluateProbeRun(
+      {
+        ...baseRun,
+        hostWindowReveal: null,
+      },
+      { requireRevealTimestamp: true },
+    );
+    expect(missingRevealRequired.ok).toBe(false);
+    expect(missingRevealRequired.outcome).toBe('failed');
+    expect(missingRevealRequired.revealCheck.status).toBe('missing');
+    expect(missingRevealRequired.failures.some((f) => f.includes('missing required host window reveal timestamp'))).toBe(true);
+
+    const partialNoRevealRequired = probe.evaluateProbeRun(
+      {
+        ...baseRun,
+        hostWindowReveal: probe.buildHostWindowRevealPayload({
+          spawnToShellReadyMs: 830,
+          spawnToFirstFrameFenceMs: 1010,
+          spawnToWindowRevealedMs: null,
+        }),
+      },
+      { requireRevealTimestamp: true },
+    );
+    expect(partialNoRevealRequired.ok).toBe(false);
+    expect(partialNoRevealRequired.revealCheck.status).toBe('missing');
+  });
+
+  it('aligns Rust host clock against Node spawn clock without masking early host or Win32 reveals', async () => {
+    const probe = await importToolModule<ProbeModule>('../../../tools/first-frame-probe/probe.mjs');
+
+    expect(probe.buildHostWindowRevealPayload(null, null)).toBeNull();
+    const mergedPayload = probe.buildHostWindowRevealPayload(
+      {
+        spawnToShellReadyMs: 530.123,
+        spawnToGpuContextReadyMs: 910.456,
+        spawnToFirstFrameFenceMs: 1960.0,
+        spawnToWindowRevealedMs: 1968.0,
+        spawnToAppReadyMs: 1982.0,
+        deferredNoHwGpu: false,
+      },
+      2042.345,
+    );
+    expect(mergedPayload).toEqual({
+      spawnToWindowRevealedMs: 1968,
+      spawnToFirstFrameFenceMs: 1960,
+      spawnToShellReadyMs: 530.12,
+      spawnToGpuContextReadyMs: 910.46,
+      spawnToAppReadyMs: 1982,
+      deferredNoHwGpu: false,
+      win32WindowVisibleMs: 2042.35,
+    });
+
+    const marks = {
+      shellReady: { pageMs: 200, spawnMs: 600 },
+      firstFrameFence: { pageMs: 1630, spawnMs: 2030 },
+      appReady: { pageMs: 1645, spawnMs: 2045 },
+    };
+    const framesSummary = { first3dCompositorSpawnMs: 2055 };
+
+    const alignedDual = probe.validateHostWindowRevealTiming(mergedPayload, marks, framesSummary, {
+      requireRevealTimestamp: true,
+    });
+    expect(alignedDual.ok).toBe(true);
+    expect(alignedDual.status).toBe('verified');
+    expect(alignedDual.hostToSpawnOffsetMs).toBe(70);
+    expect(alignedDual.fenceToRevealMs).toBe(8);
+    expect(alignedDual.postRevealToFirst3dMs).toBe(17);
+
+    const earlyRustWithOffset = probe.validateHostWindowRevealTiming(
+      {
+        spawnToShellReadyMs: 530,
+        spawnToFirstFrameFenceMs: 1960,
+        spawnToWindowRevealedMs: 1950,
+        win32WindowVisibleMs: 2042,
+      },
+      marks,
+      framesSummary,
+      { requireRevealTimestamp: true },
+    );
+    expect(earlyRustWithOffset.ok).toBe(false);
+    expect(earlyRustWithOffset.errors.some((e) => e.includes('preceded host firstFrameFence'))).toBe(true);
+
+    const earlyWin32DespiteValidRust = probe.validateHostWindowRevealTiming(
+      {
+        spawnToShellReadyMs: 530,
+        spawnToFirstFrameFenceMs: 1960,
+        spawnToWindowRevealedMs: 1968,
+        win32WindowVisibleMs: 1995,
+      },
+      marks,
+      framesSummary,
+      { requireRevealTimestamp: true },
+    );
+    expect(earlyWin32DespiteValidRust.ok).toBe(false);
+    expect(earlyWin32DespiteValidRust.errors.some((e) => e.includes('win32WindowVisibleMs'))).toBe(true);
+
+    const laggedPostReveal = probe.validateHostWindowRevealTiming(
+      mergedPayload,
+      marks,
+      { first3dCompositorSpawnMs: 2200 },
+      { requireRevealTimestamp: true },
+    );
+    expect(laggedPostReveal.ok).toBe(false);
+    expect(laggedPostReveal.errors.some((e) => e.includes('post-reveal lag'))).toBe(true);
+
+    const cleanFrames: readonly ProbeTimelineFrame[] = [
+      { index: 0, file: 'frames/0.jpg', receivedMs: 610, compositorSpawnMs: 610, classification: 'loader-mask' },
+      { index: 1, file: 'frames/1.jpg', receivedMs: 2025, compositorSpawnMs: 2025, classification: 'loader-mask' },
+      { index: 2, file: 'frames/2.jpg', receivedMs: 2055, compositorSpawnMs: 2055, classification: 'rendered-3d-car' },
+    ];
+    const cleanTimeline = probe.evaluateFrameTimeline(cleanFrames, marks, { dropped: 0 });
+    const fullVerdict = probe.evaluateProbeRun(
+      {
+        outcome: 'started',
+        errors: [],
+        screencast: { errors: [] },
+        presentationSummary: { persistedWorkspaceMode: 'rig', workspaceMode: 'rig' },
+        marksSpawn: marks,
+        framesSummary: cleanTimeline,
+        hostWindowReveal: mergedPayload,
+      },
+      { requireRevealTimestamp: true },
+    );
+    expect(fullVerdict).toMatchObject({
+      ok: true,
+      outcome: 'captured',
+      failures: [],
+      revealCheck: {
+        ok: true,
+        status: 'verified',
+        hostToSpawnOffsetMs: 70,
+        fenceToRevealMs: 8,
+        postRevealToFirst3dMs: 17,
+      },
+    });
   });
 });
 
@@ -821,7 +963,7 @@ describe('Class 3A: tools/verify-r5-desktop.mjs dual-clock milestones and win32 
     const r5 = await importToolModule<R5DesktopModule>('../../../tools/verify-r5-desktop.mjs');
 
     expect(r5.SHELL_READY_P95_LIMIT_MS).toBe(450);
-    expect(r5.APP_READY_P95_LIMIT_MS).toBe(2850);
+    expect(r5.APP_READY_P95_LIMIT_MS).toBe(2800);
 
     const valid = r5.validateDesktopHostMilestones(buildValidDesktopHostMilestones(), 'Valid R5');
     expect(valid).toEqual({
@@ -983,6 +1125,8 @@ describe('Class 3A: tools/verify-r4-workbench.mjs cold and warm causal milestone
   it('rejects appReadyMs < firstFrameFenceMs and accepts valid causal ordering on cold boot and warm reload', async () => {
     const r4 = await importToolModule<R4WorkbenchModule>('../../../tools/verify-r4-workbench.mjs');
 
+    expect(r4.WARM_RELOAD_HW_GPU_APP_BUDGET_MS).toBe(2000);
+
     const validState = { appReady: true, presenting: true, drawCalls: 19 };
 
     const validCold = r4.evaluateColdBootGate({
@@ -1015,7 +1159,7 @@ describe('Class 3A: tools/verify-r4-workbench.mjs cold and warm causal milestone
       appReadyMs: 625,
       appReadyState: validState,
       shellBudgetMs: 1500,
-      appBudgetMs: 2500,
+      appBudgetMs: r4.WARM_RELOAD_HW_GPU_APP_BUDGET_MS,
     });
     expect(validWarm.ok).toBe(true);
     expect(validWarm.causalOrderOk).toBe(true);
@@ -1027,7 +1171,7 @@ describe('Class 3A: tools/verify-r4-workbench.mjs cold and warm causal milestone
       appReadyMs: 620,
       appReadyState: validState,
       shellBudgetMs: 1500,
-      appBudgetMs: 2500,
+      appBudgetMs: r4.WARM_RELOAD_HW_GPU_APP_BUDGET_MS,
     });
     expect(invertedWarm.ok).toBe(false);
     expect(invertedWarm.causalOrderOk).toBe(false);
@@ -1060,11 +1204,11 @@ describe('Class 3A: tools/verify-r4-workbench.mjs cold and warm causal milestone
 
     const overBudgetWarm = r4.evaluateWarmReloadGate({
       shellReadyMs: 120,
-      firstFrameFenceMs: 2400,
-      appReadyMs: 2550,
+      firstFrameFenceMs: 1980,
+      appReadyMs: 2050,
       appReadyState: validState,
       shellBudgetMs: 1500,
-      appBudgetMs: 2500,
+      appBudgetMs: r4.WARM_RELOAD_HW_GPU_APP_BUDGET_MS,
     });
     expect(overBudgetWarm.ok).toBe(false);
 

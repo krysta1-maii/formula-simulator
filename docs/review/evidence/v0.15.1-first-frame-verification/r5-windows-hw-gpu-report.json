@@ -1,0 +1,313 @@
+{
+  "schemaVersion": 1,
+  "timestampIso": "2026-12-15T05:49:13.021Z",
+  "ok": true,
+  "platform": "win32",
+  "uninstrumented": true,
+  "webview2Args": "--disable-background-timer-throttling --disable-renderer-backgrounding --disable-backgrounding-occluded-windows --no-first-run",
+  "prodBinary": {
+    "path": "apps/desktop/src-tauri/target/x86_64-pc-windows-msvc/release/fs01-desktop.exe",
+    "sizeBytes": 9165824,
+    "mtimeIso": "2026-12-15T05:47:59.000Z",
+    "smokeBackdoorStripped": true
+  },
+  "tti": {
+    "rounds": 10,
+    "summary": {
+      "spawnToShellReadyMs": {
+        "count": 10,
+        "minMs": 474.27,
+        "medianMs": 505.2,
+        "p95Ms": 549.09,
+        "maxMs": 549.09
+      },
+      "spawnToGpuContextReadyMs": {
+        "count": 10,
+        "minMs": 1207.19,
+        "medianMs": 1252.38,
+        "p95Ms": 1288.06,
+        "maxMs": 1288.06
+      },
+      "spawnToFirstFrameFenceMs": {
+        "count": 10,
+        "minMs": 2296.69,
+        "medianMs": 2361.93,
+        "p95Ms": 2432.46,
+        "maxMs": 2432.46
+      },
+      "spawnToWindowRevealedMs": {
+        "count": 10,
+        "minMs": 2315.94,
+        "medianMs": 2383.78,
+        "p95Ms": 2456.94,
+        "maxMs": 2456.94
+      },
+      "spawnToAppReadyMs": {
+        "count": 10,
+        "minMs": 2316.83,
+        "medianMs": 2384.52,
+        "p95Ms": 2457.52,
+        "maxMs": 2457.52
+      },
+      "webShellReadyMs": {
+        "count": 10,
+        "minMs": 216.5,
+        "medianMs": 234.45,
+        "p95Ms": 249,
+        "maxMs": 249
+      },
+      "webFirstFrameFenceMs": {
+        "count": 10,
+        "minMs": 2007.7,
+        "medianMs": 2105.05,
+        "p95Ms": 2144,
+        "maxMs": 2144
+      },
+      "webAppReadyMs": {
+        "count": 10,
+        "minMs": 2019.6,
+        "medianMs": 2114.65,
+        "p95Ms": 2154.9,
+        "maxMs": 2154.9
+      }
+    },
+    "runs": [
+      {
+        "runIndex": 1,
+        "wallTotalMs": 2706,
+        "spawnToShellReadyMs": 534.34,
+        "spawnToGpuContextReadyMs": 1288.06,
+        "spawnToFirstFrameFenceMs": 2432.46,
+        "spawnToAppReadyMs": 2457.52,
+        "spawnToWindowRevealedMs": 2456.94,
+        "webShellReadyMs": 235.1,
+        "webFirstFrameFenceMs": 2144,
+        "webAppReadyMs": 2154.9,
+        "bootFailed": false,
+        "backend": "webgpu",
+        "transport": "tauri-hybrid",
+        "gpuAdapterInfo": "nvidia blackwell",
+        "softwareGpu": false
+      },
+      {
+        "runIndex": 2,
+        "wallTotalMs": 2608.24,
+        "spawnToShellReadyMs": 506.33,
+        "spawnToGpuContextReadyMs": 1252.59,
+        "spawnToFirstFrameFenceMs": 2368.46,
+        "spawnToAppReadyMs": 2391.5,
+        "spawnToWindowRevealedMs": 2390.71,
+        "webShellReadyMs": 240.5,
+        "webFirstFrameFenceMs": 2112.8,
+        "webAppReadyMs": 2123.8,
+        "bootFailed": false,
+        "backend": "webgpu",
+        "transport": "tauri-hybrid",
+        "gpuAdapterInfo": "nvidia blackwell",
+        "softwareGpu": false
+      },
+      {
+        "runIndex": 3,
+        "wallTotalMs": 2510.93,
+        "spawnToShellReadyMs": 549.09,
+        "spawnToGpuContextReadyMs": 1207.19,
+        "spawnToFirstFrameFenceMs": 2296.69,
+        "spawnToAppReadyMs": 2316.83,
+        "spawnToWindowRevealedMs": 2315.94,
+        "webShellReadyMs": 249,
+        "webFirstFrameFenceMs": 2007.7,
+        "webAppReadyMs": 2019.6,
+        "bootFailed": false,
+        "backend": "webgpu",
+        "transport": "tauri-hybrid",
+        "gpuAdapterInfo": "nvidia blackwell",
+        "softwareGpu": false
+      },
+      {
+        "runIndex": 4,
+        "wallTotalMs": 2594.13,
+        "spawnToShellReadyMs": 491.93,
+        "spawnToGpuContextReadyMs": 1232.92,
+        "spawnToFirstFrameFenceMs": 2355.4,
+        "spawnToAppReadyMs": 2377.53,
+        "spawnToWindowRevealedMs": 2376.84,
+        "webShellReadyMs": 231.7,
+        "webFirstFrameFenceMs": 2105,
+        "webAppReadyMs": 2113.7,
+        "bootFailed": false,
+        "backend": "webgpu",
+        "transport": "tauri-hybrid",
+        "gpuAdapterInfo": "nvidia blackwell",
+        "softwareGpu": false
+      },
+      {
+        "runIndex": 5,
+        "wallTotalMs": 2590.27,
+        "spawnToShellReadyMs": 494.06,
+        "spawnToGpuContextReadyMs": 1252.16,
+        "spawnToFirstFrameFenceMs": 2377.87,
+        "spawnToAppReadyMs": 2399.21,
+        "spawnToWindowRevealedMs": 2398.29,
+        "webShellReadyMs": 230.1,
+        "webFirstFrameFenceMs": 2124.5,
+        "webAppReadyMs": 2134.8,
+        "bootFailed": false,
+        "backend": "webgpu",
+        "transport": "tauri-hybrid",
+        "gpuAdapterInfo": "nvidia blackwell",
+        "softwareGpu": false
+      },
+      {
+        "runIndex": 6,
+        "wallTotalMs": 2554.3,
+        "spawnToShellReadyMs": 504.08,
+        "spawnToGpuContextReadyMs": 1257.11,
+        "spawnToFirstFrameFenceMs": 2330.43,
+        "spawnToAppReadyMs": 2354.08,
+        "spawnToWindowRevealedMs": 2352.57,
+        "webShellReadyMs": 236.4,
+        "webFirstFrameFenceMs": 2074,
+        "webAppReadyMs": 2085.1,
+        "bootFailed": false,
+        "backend": "webgpu",
+        "transport": "tauri-hybrid",
+        "gpuAdapterInfo": "nvidia blackwell",
+        "softwareGpu": false
+      },
+      {
+        "runIndex": 7,
+        "wallTotalMs": 2573.36,
+        "spawnToShellReadyMs": 523.3,
+        "spawnToGpuContextReadyMs": 1268.46,
+        "spawnToFirstFrameFenceMs": 2382.06,
+        "spawnToAppReadyMs": 2408,
+        "spawnToWindowRevealedMs": 2406.73,
+        "webShellReadyMs": 241.6,
+        "webFirstFrameFenceMs": 2111.6,
+        "webAppReadyMs": 2121.7,
+        "bootFailed": false,
+        "backend": "webgpu",
+        "transport": "tauri-hybrid",
+        "gpuAdapterInfo": "nvidia blackwell",
+        "softwareGpu": false
+      },
+      {
+        "runIndex": 8,
+        "wallTotalMs": 2580.46,
+        "spawnToShellReadyMs": 508.6,
+        "spawnToGpuContextReadyMs": 1268.81,
+        "spawnToFirstFrameFenceMs": 2369.15,
+        "spawnToAppReadyMs": 2392.77,
+        "spawnToWindowRevealedMs": 2391.9,
+        "webShellReadyMs": 233.8,
+        "webFirstFrameFenceMs": 2104.6,
+        "webAppReadyMs": 2110.7,
+        "bootFailed": false,
+        "backend": "webgpu",
+        "transport": "tauri-hybrid",
+        "gpuAdapterInfo": "nvidia blackwell",
+        "softwareGpu": false
+      },
+      {
+        "runIndex": 9,
+        "wallTotalMs": 2537.16,
+        "spawnToShellReadyMs": 499.09,
+        "spawnToGpuContextReadyMs": 1236.96,
+        "spawnToFirstFrameFenceMs": 2332.09,
+        "spawnToAppReadyMs": 2355.84,
+        "spawnToWindowRevealedMs": 2354.57,
+        "webShellReadyMs": 233.5,
+        "webFirstFrameFenceMs": 2076.7,
+        "webAppReadyMs": 2083.1,
+        "bootFailed": false,
+        "backend": "webgpu",
+        "transport": "tauri-hybrid",
+        "gpuAdapterInfo": "nvidia blackwell",
+        "softwareGpu": false
+      },
+      {
+        "runIndex": 10,
+        "wallTotalMs": 2573.05,
+        "spawnToShellReadyMs": 474.27,
+        "spawnToGpuContextReadyMs": 1224.54,
+        "spawnToFirstFrameFenceMs": 2352.78,
+        "spawnToAppReadyMs": 2376.02,
+        "spawnToWindowRevealedMs": 2374.87,
+        "webShellReadyMs": 216.5,
+        "webFirstFrameFenceMs": 2105.1,
+        "webAppReadyMs": 2115.6,
+        "bootFailed": false,
+        "backend": "webgpu",
+        "transport": "tauri-hybrid",
+        "gpuAdapterInfo": "nvidia blackwell",
+        "softwareGpu": false
+      }
+    ]
+  },
+  "e2e": {
+    "ok": true,
+    "wallTotalMs": 2914.54,
+    "milestones": {
+      "spawnToShellReadyMs": 494.17,
+      "spawnToGpuContextReadyMs": 1249.72,
+      "spawnToFirstFrameFenceMs": 2382.57,
+      "spawnToAppReadyMs": 2407.78,
+      "spawnToWindowRevealedMs": 2407.12,
+      "webShellReadyMs": 226.3,
+      "webFirstFrameFenceMs": 2125.4,
+      "webAppReadyMs": 2133,
+      "bootFailed": false
+    },
+    "gpuDetection": {
+      "softwareGpu": false,
+      "renderer": "nvidia blackwell",
+      "vendor": null,
+      "reasons": []
+    },
+    "hostInfo": {
+      "allowDirectIo": true,
+      "arch": "x86_64",
+      "cpuThreads": 32,
+      "os": "windows",
+      "runtimeMode": "tauri-hybrid",
+      "smokeMode": "e2e",
+      "smokeReportPath": "C:\\Users\\andyk\\AppData\\Local\\Temp\\fs01-win-r5-e2e-TuEbjW\\report.json",
+      "smokeTempDir": "C:\\Users\\andyk\\AppData\\Local\\Temp\\fs01-win-r5-e2e-TuEbjW",
+      "version": "0.15.1"
+    },
+    "offlineChecks": {
+      "backend": "webgpu",
+      "deferredNoHwGpu": false,
+      "protocol": "http:",
+      "serviceWorkerRegistrations": 0,
+      "swCheckTimedOut": false,
+      "transport": "tauri-hybrid"
+    },
+    "nativeSweep": {
+      "backend": "tauri-hybrid-rayon",
+      "completedCount": 256,
+      "elapsedMs": 135.09999999962747,
+      "runId": "sweep-1-mxoa7aza"
+    },
+    "presetCompareCheck": {
+      "minSamples": 1,
+      "ok": true,
+      "trackCount": 3
+    },
+    "graphicsCheck": {
+      "highPreset": "high",
+      "ok": true,
+      "restoredPreset": "balanced"
+    },
+    "parquetDiskCheck": {
+      "exists": true,
+      "bytes": 25467,
+      "headMagic": "PAR1",
+      "tailMagic": "PAR1",
+      "validParquetMagic": true
+    },
+    "serviceWorkerRegistrations": 0,
+    "consoleErrorCount": 0,
+    "pageErrorCount": 0
+  }
+}

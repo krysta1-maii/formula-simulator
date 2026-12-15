@@ -38,6 +38,11 @@ const HOST_REVEAL_FIELDS = Object.freeze([
   'win32WindowVisibleMs',
 ]);
 
+const HOST_CLOCK_REVEAL_FIELDS = new Set([
+  'spawnToWindowRevealedMs',
+  'spawn_to_window_revealed_ms',
+]);
+
 const SCREENCAST_OPTS = { format: 'jpeg', quality: 70, maxWidth: 1280, maxHeight: 800, everyNthFrame: 1 };
 const MAX_FRAMES = 1500;
 const sleep = (ms) => new Promise((resolvePromise) => setTimeout(resolvePromise, ms));
@@ -1090,6 +1095,28 @@ export function evaluateFrameTimeline(frames, marksSpawn = {}, options = {}) {
   };
 }
 
+export function buildHostWindowRevealPayload(hostMilestoneRecord, win32WindowVisibleMs = null) {
+  const rec = hostMilestoneRecord && typeof hostMilestoneRecord === 'object' ? hostMilestoneRecord : null;
+  const payload = {};
+  const copyFinite = (srcKey, dstKey = srcKey) => {
+    if (rec && typeof rec[srcKey] === 'number' && Number.isFinite(rec[srcKey])) {
+      payload[dstKey] = Number(rec[srcKey].toFixed(2));
+    }
+  };
+  copyFinite('spawnToWindowRevealedMs');
+  copyFinite('spawnToFirstFrameFenceMs');
+  copyFinite('spawnToShellReadyMs');
+  copyFinite('spawnToGpuContextReadyMs');
+  copyFinite('spawnToAppReadyMs');
+  if (rec && typeof rec.deferredNoHwGpu === 'boolean') {
+    payload.deferredNoHwGpu = rec.deferredNoHwGpu;
+  }
+  if (typeof win32WindowVisibleMs === 'number' && Number.isFinite(win32WindowVisibleMs)) {
+    payload.win32WindowVisibleMs = Number(win32WindowVisibleMs.toFixed(2));
+  }
+  return Object.keys(payload).length > 0 ? payload : null;
+}
+
 export function validateHostWindowRevealTiming(revealTiming, marksSpawn = {}, framesSummary = null, options = {}) {
   const requireRevealTimestamp = Boolean(options.requireRevealTimestamp);
   const clockSkewToleranceMs = Number.isFinite(options.clockSkewToleranceMs) && options.clockSkewToleranceMs >= 0
@@ -1108,6 +1135,7 @@ export function validateHostWindowRevealTiming(revealTiming, marksSpawn = {}, fr
       status: 'failed',
       revealMs: null,
       sourceField: null,
+      hostToSpawnOffsetMs: 0,
       fenceToRevealMs: null,
       postRevealToFirst3dMs: null,
       errors,
@@ -1133,6 +1161,7 @@ export function validateHostWindowRevealTiming(revealTiming, marksSpawn = {}, fr
       status: errors.length === 0 ? 'unreported' : 'missing',
       revealMs: null,
       sourceField: null,
+      hostToSpawnOffsetMs: 0,
       fenceToRevealMs: null,
       postRevealToFirst3dMs: null,
       errors,
@@ -1141,6 +1170,8 @@ export function validateHostWindowRevealTiming(revealTiming, marksSpawn = {}, fr
 
   let primaryRevealMs = null;
   let primarySourceField = null;
+  let primaryRevealIsHostClock = false;
+  let primaryRevealSpawnMs = null;
   const hostFenceMs = Number.isFinite(revealTiming?.spawnToFirstFrameFenceMs)
     ? revealTiming.spawnToFirstFrameFenceMs
     : (Number.isFinite(revealTiming?.spawn_to_first_frame_fence_ms) ? revealTiming.spawn_to_first_frame_fence_ms : null);
@@ -1152,45 +1183,73 @@ export function validateHostWindowRevealTiming(revealTiming, marksSpawn = {}, fr
   const first3dMs = Number.isFinite(framesSummary?.first3dCompositorSpawnMs)
     ? framesSummary.first3dCompositorSpawnMs
     : (Number.isFinite(framesSummary?.first3dFrameMs) ? framesSummary.first3dFrameMs : null);
+  let hostToSpawnOffsetMs = 0;
+  if (markFenceSpawnMs !== null && hostFenceMs !== null) {
+    hostToSpawnOffsetMs = Math.max(0, markFenceSpawnMs - hostFenceMs);
+  } else if (markShellSpawnMs !== null && hostShellMs !== null) {
+    hostToSpawnOffsetMs = Math.max(0, markShellSpawnMs - hostShellMs);
+  }
 
   for (const { field, value } of nonNullFields) {
     if (typeof value !== 'number' || !Number.isFinite(value) || value <= 0) {
       errors.push('invalid host window reveal timestamp ' + field + '=' + String(value));
       continue;
     }
+    const isHostClock = HOST_CLOCK_REVEAL_FIELDS.has(field);
+    const spawnClockMs = isHostClock ? value + hostToSpawnOffsetMs : value;
     if (primaryRevealMs === null) {
       primaryRevealMs = Number(value.toFixed(2));
       primarySourceField = field;
+      primaryRevealIsHostClock = isHostClock;
+      primaryRevealSpawnMs = Number(spawnClockMs.toFixed(2));
     }
-    if (hostShellMs !== null && value < hostShellMs) {
-      errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded host shellReady (' + hostShellMs + 'ms)');
+    if (hostShellMs !== null) {
+      if (isHostClock) {
+        if (value < hostShellMs) {
+          errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded host shellReady (' + hostShellMs + 'ms)');
+        }
+      } else if (value + clockSkewToleranceMs < hostShellMs + hostToSpawnOffsetMs) {
+        errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded host shellReady (' + Number((hostShellMs + hostToSpawnOffsetMs).toFixed(2)) + 'ms)');
+      }
     }
-    if (markShellSpawnMs !== null && value + clockSkewToleranceMs < markShellSpawnMs) {
+    if (markShellSpawnMs !== null && spawnClockMs + clockSkewToleranceMs < markShellSpawnMs) {
       errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded shellReady (' + markShellSpawnMs + 'ms)');
     }
     if (!deferredNoHwGpu) {
-      if (hostFenceMs !== null && value < hostFenceMs) {
-        errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded host firstFrameFence (' + hostFenceMs + 'ms)');
+      if (hostFenceMs !== null) {
+        if (isHostClock) {
+          if (value < hostFenceMs) {
+            errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded host firstFrameFence (' + hostFenceMs + 'ms)');
+          }
+        } else if (value + clockSkewToleranceMs < hostFenceMs + hostToSpawnOffsetMs) {
+          errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded host firstFrameFence (' + Number((hostFenceMs + hostToSpawnOffsetMs).toFixed(2)) + 'ms)');
+        }
       }
-      if (markFenceSpawnMs !== null && value + clockSkewToleranceMs < markFenceSpawnMs) {
+      if (markFenceSpawnMs !== null && spawnClockMs + clockSkewToleranceMs < markFenceSpawnMs) {
         errors.push('host window reveal ' + field + ' (' + value + 'ms) preceded firstFrameFence (' + markFenceSpawnMs + 'ms)');
       }
-      if (first3dMs !== null && first3dMs - value > maxPostRevealToFirst3dMs) {
+      if (first3dMs !== null && first3dMs - spawnClockMs > maxPostRevealToFirst3dMs) {
         errors.push(
           'post-reveal lag to first3d exceeded limit: '
           + field + '=' + value + 'ms, first3d=' + first3dMs
-          + 'ms (delta=' + Number((first3dMs - value).toFixed(2)) + 'ms > ' + maxPostRevealToFirst3dMs + 'ms)',
+          + 'ms (delta=' + Number((first3dMs - spawnClockMs).toFixed(2)) + 'ms > ' + maxPostRevealToFirst3dMs + 'ms)',
         );
       }
     }
   }
 
-  const effectiveFenceMs = hostFenceMs ?? markFenceSpawnMs;
-  const fenceToRevealMs = primaryRevealMs !== null && effectiveFenceMs !== null
-    ? Number((primaryRevealMs - effectiveFenceMs).toFixed(2))
-    : null;
-  const postRevealToFirst3dMs = primaryRevealMs !== null && first3dMs !== null
-    ? Number((first3dMs - primaryRevealMs).toFixed(2))
+  let fenceToRevealMs = null;
+  if (primaryRevealMs !== null) {
+    if (primaryRevealIsHostClock && hostFenceMs !== null) {
+      fenceToRevealMs = Number((primaryRevealMs - hostFenceMs).toFixed(2));
+    } else if (primaryRevealSpawnMs !== null && markFenceSpawnMs !== null) {
+      fenceToRevealMs = Number((primaryRevealSpawnMs - markFenceSpawnMs).toFixed(2));
+    } else if (primaryRevealSpawnMs !== null && hostFenceMs !== null) {
+      fenceToRevealMs = Number((primaryRevealSpawnMs - (hostFenceMs + hostToSpawnOffsetMs)).toFixed(2));
+    }
+  }
+  const postRevealToFirst3dMs = primaryRevealSpawnMs !== null && first3dMs !== null
+    ? Number((first3dMs - primaryRevealSpawnMs).toFixed(2))
     : null;
 
   return {
@@ -1198,6 +1257,7 @@ export function validateHostWindowRevealTiming(revealTiming, marksSpawn = {}, fr
     status: errors.length === 0 ? 'verified' : 'failed',
     revealMs: primaryRevealMs,
     sourceField: primarySourceField,
+    hostToSpawnOffsetMs: Number(hostToSpawnOffsetMs.toFixed(2)),
     fenceToRevealMs,
     postRevealToFirst3dMs,
     errors,
@@ -1468,8 +1528,35 @@ const FINAL_EXPR = `(() => {
     language: navigator.language,
     hardwareConcurrency: navigator.hardwareConcurrency,
     deviceMemory: navigator.deviceMemory || null,
-    agent: a ? { injectedAt: a.injectedAt, hrefAtInstall: a.hrefAtInstall, readyStateAtInstall: a.readyStateAtInstall, visibilityAtInstall: a.visibilityAtInstall, events: a.events, stateChanges: a.stateChanges, timerGaps: a.timerGaps, raf: a.raf, longTasks: a.longTasks, errors: a.errors, marksFromObserver: a.marksFromObserver, marksByName: a.marksByName || {}, markObserverError: a.markObserverError || null, longTaskObserverError: a.longTaskObserverError || null, backendSubText: a.backendSubText || null, lastViewportRect: a.lastViewportRect || null, lastWindowSize: a.lastWindowSize || null } : null
+    agent: a ? { injectedAt: a.injectedAt, hrefAtInstall: a.hrefAtInstall, readyStateAtInstall: a.readyStateAtInstall, visibilityAtInstall: a.visibilityAtInstall, events: a.events, stateChanges: a.stateChanges, timerGaps: a.timerGaps, raf: a.raf, longTasks: a.longTasks, errors: a.errors, marksFromObserver: a.marksFromObserver, marksByName: a.marksByName || {}, markObserverError: a.markObserverError || null, longTaskObserverError: a.longTaskObserverError || null, backendSubText: a.backendSubText || null, lastViewportRect: a.lastViewportRect || null, lastWindowSize: a.lastWindowSize || null, hostMilestoneRecord: a.hostMilestoneRecord || null } : null
   };
+})()`;
+
+const HOST_MILESTONE_READBACK_EXPR = `(async () => {
+  const a = window.__ffpAgent;
+  const cached = a && a.hostMilestoneRecord && typeof a.hostMilestoneRecord === 'object' ? a.hostMilestoneRecord : null;
+  if (cached && typeof cached.spawnToWindowRevealedMs === 'number' && Number.isFinite(cached.spawnToWindowRevealedMs)) {
+    return { source: 'agent-hook', record: cached };
+  }
+  const hasAppReady = performance.getEntriesByName('fs01-app-ready', 'mark').length > 0;
+  if (!hasAppReady) {
+    return { source: cached ? 'agent-hook-pre-ready' : 'unavailable', record: cached };
+  }
+  try {
+    const internals = window.__TAURI_INTERNALS__;
+    if (internals && typeof internals.invoke === 'function') {
+      const record = await internals.invoke('fs01_report_milestone', {
+        payload: { milestone: 'fs01-app-ready' },
+      });
+      if (record && typeof record === 'object') {
+        if (a) a.hostMilestoneRecord = record;
+        return { source: 'post-settle-readback', record };
+      }
+    }
+  } catch (error) {
+    return { source: 'error', record: cached, error: String(error && error.message || error) };
+  }
+  return { source: cached ? 'agent-hook-partial' : 'unavailable', record: cached };
 })()`;
 
 const GPU_EXPR = `(async () => {
@@ -1646,6 +1733,199 @@ async function killApp(child) {
   if (child.exitCode === null) { try { child.kill('SIGKILL'); } catch {} }
 }
 
+const WIN32_VISIBILITY_WATCHER_PS = [
+  "$ErrorActionPreference = 'Stop'",
+  "$src = @'",
+  'using System;',
+  'using System.Runtime.InteropServices;',
+  'public static class Fs01WinVis {',
+  '  public delegate bool EnumWindowsProc(IntPtr hWnd, IntPtr lParam);',
+  '  [StructLayout(LayoutKind.Sequential)]',
+  '  public struct RECT { public int Left; public int Top; public int Right; public int Bottom; }',
+  '  [DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, IntPtr lParam);',
+  '  [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr hWnd, out uint pid);',
+  '  [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr hWnd);',
+  '  [DllImport("user32.dll")] public static extern IntPtr GetWindow(IntPtr hWnd, uint cmd);',
+  '  [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr hWnd, out RECT rect);',
+  '  public static bool HasVisibleTopWindow(uint targetPid) {',
+  '    bool found = false;',
+  '    EnumWindows((hWnd, lParam) => {',
+  '      uint pid = 0;',
+  '      GetWindowThreadProcessId(hWnd, out pid);',
+  '      if (pid != targetPid) return true;',
+  '      if (GetWindow(hWnd, 4) != IntPtr.Zero) return true;',
+  '      if (!IsWindowVisible(hWnd)) return true;',
+  '      RECT r;',
+  '      if (!GetWindowRect(hWnd, out r)) return true;',
+  '      if ((r.Right - r.Left) < 200 || (r.Bottom - r.Top) < 150) return true;',
+  '      found = true;',
+  '      return false;',
+  '    }, IntPtr.Zero);',
+  '    return found;',
+  '  }',
+  '}',
+  "'@",
+  'Add-Type -TypeDefinition $src -Language CSharp',
+  '[Console]::Out.WriteLine("READY")',
+  '[Console]::Out.Flush()',
+  'while (($line = [Console]::In.ReadLine()) -ne $null) {',
+  '  $trimmed = $line.Trim()',
+  '  if ($trimmed -eq "EXIT") { break }',
+  '  $parts = $trimmed.Split(" ")',
+  '  if ($parts.Length -lt 2) { continue }',
+  '  $targetPid = [uint32]$parts[0]',
+  '  $deadlineMs = [int]$parts[1]',
+  '  $sw = [System.Diagnostics.Stopwatch]::StartNew()',
+  '  $visible = $false',
+  '  while ($sw.ElapsedMilliseconds -lt $deadlineMs) {',
+  '    if ([Fs01WinVis]::HasVisibleTopWindow($targetPid)) {',
+  '      [Console]::Out.WriteLine("VISIBLE " + $targetPid)',
+  '      [Console]::Out.Flush()',
+  '      $visible = $true',
+  '      break',
+  '    }',
+  '    if ($sw.ElapsedMilliseconds -gt 200) {',
+  '      $proc = $null',
+  '      try { $proc = [System.Diagnostics.Process]::GetProcessById([int]$targetPid) } catch {}',
+  '      if ($null -eq $proc -or $proc.HasExited) { break }',
+  '    }',
+  '    [System.Threading.Thread]::Sleep(5)',
+  '  }',
+  '  if (-not $visible) {',
+  '    [Console]::Out.WriteLine("DONE " + $targetPid)',
+  '    [Console]::Out.Flush()',
+  '  }',
+  '}',
+].join('\n');
+
+async function createWin32VisibilityWatcher() {
+  if (process.platform !== 'win32') return null;
+  const encoded = Buffer.from(WIN32_VISIBILITY_WATCHER_PS, 'utf16le').toString('base64');
+  const ps = spawn(
+    'powershell.exe',
+    ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', encoded],
+    { stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true },
+  );
+  let stdoutBuf = '';
+  let stderrText = '';
+  let activeWatch = null;
+  let readyResolve = null;
+  let readyReject = null;
+  const readyPromise = new Promise((resolvePromise, rejectPromise) => {
+    readyResolve = resolvePromise;
+    readyReject = rejectPromise;
+  });
+
+  const handleLine = (rawLine) => {
+    const line = rawLine.trim();
+    if (!line) return;
+    if (line === 'READY') {
+      if (readyResolve) {
+        const fn = readyResolve;
+        readyResolve = null;
+        readyReject = null;
+        fn(true);
+      }
+      return;
+    }
+    if (!activeWatch) return;
+    const parts = line.split(/\s+/);
+    const kind = parts[0];
+    const pidNum = Number(parts[1]);
+    if (pidNum !== activeWatch.pid) return;
+    const current = activeWatch;
+    activeWatch = null;
+    if (kind === 'VISIBLE') {
+      current.resolve(Number(el(current.t0).toFixed(2)));
+    } else {
+      current.resolve(null);
+    }
+  };
+
+  ps.stdout.on('data', (chunk) => {
+    stdoutBuf += chunk.toString('utf8');
+    let nl = stdoutBuf.indexOf('\n');
+    while (nl >= 0) {
+      const line = stdoutBuf.slice(0, nl);
+      stdoutBuf = stdoutBuf.slice(nl + 1);
+      handleLine(line);
+      nl = stdoutBuf.indexOf('\n');
+    }
+  });
+  ps.stderr.on('data', (chunk) => {
+    if (stderrText.length < 2000) stderrText += chunk.toString('utf8');
+  });
+  ps.on('exit', (code) => {
+    if (readyReject) {
+      const fn = readyReject;
+      readyResolve = null;
+      readyReject = null;
+      fn(new Error('Win32 visibility watcher exited before READY (code=' + String(code) + '): ' + stderrText.trim()));
+    }
+    if (activeWatch) {
+      const current = activeWatch;
+      activeWatch = null;
+      current.resolve(null);
+    }
+  });
+  ps.on('error', (error) => {
+    if (readyReject) {
+      const fn = readyReject;
+      readyResolve = null;
+      readyReject = null;
+      fn(error);
+    }
+    if (activeWatch) {
+      const current = activeWatch;
+      activeWatch = null;
+      current.resolve(null);
+    }
+  });
+
+  const readyTimer = setTimeout(() => {
+    if (readyReject) {
+      const fn = readyReject;
+      readyResolve = null;
+      readyReject = null;
+      fn(new Error('Win32 visibility watcher READY timed out: ' + stderrText.trim()));
+    }
+  }, 10000);
+  try {
+    await readyPromise;
+  } finally {
+    clearTimeout(readyTimer);
+  }
+
+  return {
+    watchPid(pid, t0, timeoutMs = CAPTURE_TIMEOUT_MS + POST_3D_SETTLE_MS + 4000) {
+      if (!pid || ps.exitCode !== null || ps.stdin.destroyed) {
+        return Promise.resolve(null);
+      }
+      return new Promise((resolvePromise) => {
+        activeWatch = { pid, t0, resolve: resolvePromise };
+        try {
+          ps.stdin.write(String(pid) + ' ' + String(Math.max(1000, Math.round(timeoutMs))) + '\n');
+        } catch {
+          activeWatch = null;
+          resolvePromise(null);
+        }
+      });
+    },
+    async close() {
+      try {
+        if (ps.exitCode === null && !ps.stdin.destroyed) {
+          ps.stdin.write('EXIT\n');
+          ps.stdin.end();
+        }
+      } catch {}
+      await waitForAppExit(ps, 1500);
+      if (ps.exitCode === null) {
+        try { ps.kill('SIGKILL'); } catch {}
+      }
+    },
+  };
+}
+
 function buildSummary(run) {
   const lines = [];
   const t0Epoch = run.spawnEpochMs;
@@ -1662,6 +1942,8 @@ function buildSummary(run) {
     }
   }
   if (run.marksSpawn) lines.push('  marks(spawn-relative): ' + JSON.stringify(run.marksSpawn));
+  if (run.hostWindowReveal) lines.push('  hostWindowReveal: ' + JSON.stringify(run.hostWindowReveal));
+  if (run.hostRevealSummary) lines.push('  hostRevealSummary: ' + JSON.stringify(run.hostRevealSummary));
   if (run.presentationSummary) lines.push('  presentation: ' + JSON.stringify(run.presentationSummary));
   if (run.pollSummary) lines.push('  poll: ' + JSON.stringify(run.pollSummary));
   if (run.agentSummary) lines.push('  agent: ' + JSON.stringify(run.agentSummary));
@@ -1774,7 +2056,7 @@ function classifyRunFrames(run, runDir, geometry) {
   return summary;
 }
 
-async function runOnce(runIndex) {
+async function runOnce(runIndex, visibilityWatcher = null) {
   const runDir = join(OUT_DIR, 'run-' + runIndex);
   const framesDir = join(runDir, 'frames');
   mkdirSync(framesDir, { recursive: true });
@@ -1821,12 +2103,23 @@ async function runOnce(runIndex) {
   run.screencast = frameCollector.screencast;
   const env = { ...process.env, WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: '--remote-debugging-port=' + port + ' --remote-allow-origins=*' };
   let child = null;
+  let win32VisiblePromise = null;
+  let win32WindowVisibleMs = null;
+  let hostMilestoneReadback = null;
   let latestViewportRect = null;
   let latestWindowSize = null;
   let latestDpr = null;
   try {
     child = spawn(EXE_TMP, [], { env, stdio: 'ignore', windowsHide: false });
     run.pid = child.pid;
+    if (visibilityWatcher && child.pid) {
+      win32VisiblePromise = visibilityWatcher.watchPid(child.pid, t0).then((ms) => {
+        if (typeof ms === 'number' && Number.isFinite(ms)) {
+          win32WindowVisibleMs = ms;
+        }
+        return ms;
+      });
+    }
     child.on('exit', (code, signal) => { run.exit = { code, signal, atMs: Math.round(el(t0)) }; });
     run.spawnMs = Math.round(el(t0));
     let browserVersion = null;
@@ -2122,6 +2415,13 @@ async function runOnce(runIndex) {
       run.profiler.active = false;
     }
 
+    if (captureCompleted) {
+      try {
+        const readback = await cdp.send('Runtime.evaluate', { expression: HOST_MILESTONE_READBACK_EXPR, returnByValue: true, awaitPromise: true }, 5000);
+        hostMilestoneReadback = readback && readback.result ? readback.result.value : null;
+      } catch (error) { run.errors.push('host milestone readback: ' + errText(error)); }
+    }
+
     try {
       const finalResult = await cdp.send('Runtime.evaluate', { expression: FINAL_EXPR, returnByValue: true }, 12000);
       run.finalPage = finalResult && finalResult.result ? finalResult.result.value : null;
@@ -2157,6 +2457,9 @@ async function runOnce(runIndex) {
     await frameCollector.flush();
     try { if (cdp) cdp.close(); } catch {}
     await killApp(child);
+    if (win32VisiblePromise) {
+      await Promise.race([win32VisiblePromise, sleep(1000)]);
+    }
     run.killedAtMs = Math.round(el(t0));
   }
 
@@ -2164,6 +2467,11 @@ async function runOnce(runIndex) {
     computeDerived(run);
     run.agentSummary = run.agentSummary || null;
   }
+  const hostMilestoneRecord =
+    (hostMilestoneReadback && hostMilestoneReadback.record)
+    || (run.finalPage && run.finalPage.agent && run.finalPage.agent.hostMilestoneRecord)
+    || null;
+  run.hostWindowReveal = buildHostWindowRevealPayload(hostMilestoneRecord, win32WindowVisibleMs);
   run.profilerFile = run.profilerFile || null;
 
   const finalViewportRect = (run.finalPage && run.finalPage.viewportRect && run.finalPage.viewportRect.width > 0)
@@ -2180,7 +2488,7 @@ async function runOnce(runIndex) {
     dpr: finalDpr,
   });
 
-  const verdict = evaluateProbeRun(run);
+  const verdict = evaluateProbeRun(run, { requireRevealTimestamp: true });
   run.hostRevealSummary = verdict.revealCheck;
   for (const failure of verdict.failures) {
     if (!run.errors.includes(failure)) {
@@ -2239,39 +2547,54 @@ async function main() {
     sourceAgent: 'agent.js'
   };
   const runs = [];
-  for (let i = 1; i <= RUN_COUNT; i += 1) {
-    try { execFileSync('taskkill', ['/IM', 'fs01-first-frame-probe.exe', '/T', '/F'], { stdio: 'ignore' }); } catch {}
-    await sleep(300);
-    process.stdout.write('\n[' + i + '/' + RUN_COUNT + '] 启动并采样…\n');
-    const run = await runOnce(i);
-    runs.push(run);
-    const mark = run.marksSpawn || {};
-    const summaryBits = [];
-    if (mark.shellReady) summaryBits.push('shellReady~' + mark.shellReady.spawnMs + 'ms');
-    if (mark.gpuContextReady) summaryBits.push('gpuReady~' + mark.gpuContextReady.spawnMs + 'ms');
-    if (mark.firstFrameFence) summaryBits.push('fence~' + mark.firstFrameFence.spawnMs + 'ms');
-    if (mark.appReady) summaryBits.push('appReady~' + mark.appReady.spawnMs + 'ms');
-    if (run.framesSummary) {
-      summaryBits.push('first3d~' + String(run.framesSummary.first3dFrameMs) + 'ms');
-      summaryBits.push('blank3d=' + run.framesSummary.blank3dFrameCount);
-      summaryBits.push('dropped=' + run.framesSummary.dropped);
-      summaryBits.push('unveilGap=' + String(run.framesSummary.unveilBoundaryMaxGapMs) + 'ms');
-      summaryBits.push('appReadyOk=' + String(run.framesSummary.appReadyNotBeforeFirst3d));
-      summaryBits.push('帧 ' + run.framesSummary.count + ' 张');
-    }
-    if (run.pollSummary) summaryBits.push('主线程最长轮询 ' + Math.round(run.pollSummary.maxRttMs) + 'ms');
-    if (run.agentSummary) {
-      const timerMax = Math.max(0, ...run.agentSummary.timerGaps.map((g) => g.gapMs));
-      const rafMax = Math.max(0, ...run.agentSummary.rafGaps.map((g) => g.gapMs));
-      summaryBits.push('Timer停顿 ' + timerMax + 'ms');
-      summaryBits.push('rAF停顿 ' + rafMax + 'ms');
-    }
-    summaryBits.push('结果 ' + run.outcome);
-    process.stdout.write('  完成: ' + summaryBits.join(' | ') + '\n');
-    if (run.outcome === 'failed') process.stdout.write('  失败: ' + (run.errors.join(' ; ') || '未知') + '\n');
-    await sleep(1500);
+  let visibilityWatcher = null;
+  try {
+    visibilityWatcher = await createWin32VisibilityWatcher();
+  } catch (error) {
+    process.stderr.write('Win32 窗口可见性监听器启动失败（将仅依赖 Rust IPC 亮窗时间戳）: ' + errText(error) + '\n');
   }
-  const allPassed = runs.length > 0 && runs.every((run) => evaluateProbeRun(run).ok);
+  try {
+    for (let i = 1; i <= RUN_COUNT; i += 1) {
+      try { execFileSync('taskkill', ['/IM', 'fs01-first-frame-probe.exe', '/T', '/F'], { stdio: 'ignore' }); } catch {}
+      await sleep(300);
+      process.stdout.write('\n[' + i + '/' + RUN_COUNT + '] 启动并采样…\n');
+      const run = await runOnce(i, visibilityWatcher);
+      runs.push(run);
+      const mark = run.marksSpawn || {};
+      const summaryBits = [];
+      if (mark.shellReady) summaryBits.push('shellReady~' + mark.shellReady.spawnMs + 'ms');
+      if (mark.gpuContextReady) summaryBits.push('gpuReady~' + mark.gpuContextReady.spawnMs + 'ms');
+      if (mark.firstFrameFence) summaryBits.push('fence~' + mark.firstFrameFence.spawnMs + 'ms');
+      if (run.hostRevealSummary && run.hostRevealSummary.revealMs != null) {
+        summaryBits.push('reveal~' + run.hostRevealSummary.revealMs + 'ms(' + run.hostRevealSummary.sourceField + ')');
+      }
+      if (mark.appReady) summaryBits.push('appReady~' + mark.appReady.spawnMs + 'ms');
+      if (run.framesSummary) {
+        summaryBits.push('first3d~' + String(run.framesSummary.first3dFrameMs) + 'ms');
+        summaryBits.push('blank3d=' + run.framesSummary.blank3dFrameCount);
+        summaryBits.push('dropped=' + run.framesSummary.dropped);
+        summaryBits.push('unveilGap=' + String(run.framesSummary.unveilBoundaryMaxGapMs) + 'ms');
+        summaryBits.push('appReadyOk=' + String(run.framesSummary.appReadyNotBeforeFirst3d));
+        summaryBits.push('帧 ' + run.framesSummary.count + ' 张');
+      }
+      if (run.pollSummary) summaryBits.push('主线程最长轮询 ' + Math.round(run.pollSummary.maxRttMs) + 'ms');
+      if (run.agentSummary) {
+        const timerMax = Math.max(0, ...run.agentSummary.timerGaps.map((g) => g.gapMs));
+        const rafMax = Math.max(0, ...run.agentSummary.rafGaps.map((g) => g.gapMs));
+        summaryBits.push('Timer停顿 ' + timerMax + 'ms');
+        summaryBits.push('rAF停顿 ' + rafMax + 'ms');
+      }
+      summaryBits.push('结果 ' + run.outcome);
+      process.stdout.write('  完成: ' + summaryBits.join(' | ') + '\n');
+      if (run.outcome === 'failed') process.stdout.write('  失败: ' + (run.errors.join(' ; ') || '未知') + '\n');
+      await sleep(1500);
+    }
+  } finally {
+    if (visibilityWatcher) {
+      await visibilityWatcher.close();
+    }
+  }
+  const allPassed = runs.length > 0 && runs.every((run) => evaluateProbeRun(run, { requireRevealTimestamp: true }).ok);
   const report = { meta, allPassed, runs };
   writeFileSync(join(OUT_DIR, 'report.json'), JSON.stringify(report, null, 2));
   const overall = {
@@ -2283,6 +2606,7 @@ async function main() {
       outcome: run.outcome,
       marksSpawn: run.marksSpawn || null,
       presentationSummary: run.presentationSummary || null,
+      hostWindowReveal: run.hostWindowReveal || null,
       hostRevealSummary: run.hostRevealSummary || null,
       pollSummary: run.pollSummary || null,
       agentSummary: run.agentSummary ? { ...run.agentSummary, stateChanges: undefined } : null,

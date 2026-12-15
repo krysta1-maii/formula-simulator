@@ -26,12 +26,40 @@
     backendSubText: null,
     lastViewportRect: null,
     lastWindowSize: null,
+    hostMilestoneRecord: null,
   };
   window.__ffpAgent = state;
   const push = (type, extra) => {
     state.events.push(Object.assign({ t: now(), type }, extra || {}));
     if (state.events.length > 400) state.events.splice(0, 100);
   };
+  let tauriInvokeHooked = false;
+  const hookTauriInvoke = () => {
+    if (tauriInvokeHooked) return;
+    try {
+      const internals = window.__TAURI_INTERNALS__;
+      if (!internals || typeof internals.invoke !== 'function') return;
+      const origInvoke = internals.invoke;
+      internals.invoke = function (cmd, args) {
+        const res = origInvoke.apply(this, arguments);
+        if (cmd === 'fs01_report_milestone' && res && typeof res.then === 'function') {
+          res.then((record) => {
+            if (record && typeof record === 'object') {
+              state.hostMilestoneRecord = record;
+              push('host-milestone-record', {
+                milestone: args && args.payload ? args.payload.milestone : null,
+                spawnToWindowRevealedMs: record.spawnToWindowRevealedMs ?? null,
+                spawnToFirstFrameFenceMs: record.spawnToFirstFrameFenceMs ?? null,
+              });
+            }
+          }).catch(() => {});
+        }
+        return res;
+      };
+      tauriInvokeHooked = true;
+    } catch {}
+  };
+  hookTauriInvoke();
   const hasMark = (name) => {
     if (state.marksByName[name] != null) return true;
     try {
@@ -145,6 +173,7 @@
     };
   };
   const recordState = (t) => {
+    hookTauriInvoke();
     const s = snap();
     const key = JSON.stringify(s);
     if (key === state.lastStateKey) return;
@@ -154,7 +183,7 @@
   };
   recordState(now());
   push('agent-installed');
-  document.addEventListener('DOMContentLoaded', () => push('DOMContentLoaded'));
+  document.addEventListener('DOMContentLoaded', () => { hookTauriInvoke(); push('DOMContentLoaded'); });
   window.addEventListener('load', () => push('load'));
   window.addEventListener('error', (event) => {
     state.errors.push({ t: now(), type: 'error', message: String(event.message || ''), source: event.filename || null, line: event.lineno || null });

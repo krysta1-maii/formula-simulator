@@ -1,0 +1,722 @@
+{
+  "meta": {
+    "generatedAt": "2026-12-15T05:45:41.068Z",
+    "node": "v24.22.1",
+    "platform": "win32",
+    "repoRoot": "\\\\wsl.localhost\\Ubuntu\\home\\andyk\\projects\\formula-simulator",
+    "appVersion": "0.15.1",
+    "exeSource": "\\\\wsl.localhost\\Ubuntu\\home\\andyk\\projects\\formula-simulator\\apps\\desktop\\src-tauri\\target\\x86_64-pc-windows-msvc\\release\\fs01-desktop.exe",
+    "exeSizeBytes": 9165824,
+    "exeMtime": "2026-12-15T05:42:46.952Z",
+    "runs": 3,
+    "webviewArgs": "remote-debugging-port + remote-allow-origins=*",
+    "sourceAgent": "agent.js"
+  },
+  "allPassed": true,
+  "generatedAt": "2026-12-15T05:46:11.845Z",
+  "runSummaries": [
+    {
+      "run": 1,
+      "outcome": "captured",
+      "marksSpawn": {
+        "shellReady": {
+          "pageMs": 222,
+          "spawnMs": 776,
+          "afterNavMs": 222
+        },
+        "gpuContextReady": {
+          "pageMs": 756,
+          "spawnMs": 1310,
+          "afterNavMs": 756
+        },
+        "firstFrameFence": {
+          "pageMs": 1990,
+          "spawnMs": 2544,
+          "afterNavMs": 1990
+        },
+        "appReady": {
+          "pageMs": 2000,
+          "spawnMs": 2554,
+          "afterNavMs": 2000
+        }
+      },
+      "presentationSummary": {
+        "workspaceMode": "rig",
+        "persistedWorkspaceMode": "rig",
+        "presentationState": "presenting",
+        "bootErrorText": null,
+        "dpr": 2,
+        "viewportRect": {
+          "x": 0,
+          "y": 44,
+          "width": 914.89,
+          "height": 554
+        },
+        "windowSize": {
+          "width": 1440,
+          "height": 900
+        }
+      },
+      "hostWindowReveal": {
+        "spawnToWindowRevealedMs": 2487.39,
+        "spawnToFirstFrameFenceMs": 2461.57,
+        "spawnToShellReadyMs": 708.08,
+        "spawnToGpuContextReadyMs": 1227.96,
+        "spawnToAppReadyMs": 2489.2,
+        "deferredNoHwGpu": false,
+        "win32WindowVisibleMs": 2562.31
+      },
+      "hostRevealSummary": {
+        "ok": true,
+        "status": "verified",
+        "revealMs": 2487.39,
+        "sourceField": "spawnToWindowRevealedMs",
+        "hostToSpawnOffsetMs": 82.43,
+        "fenceToRevealMs": 25.82,
+        "postRevealToFirst3dMs": 10.18,
+        "errors": []
+      },
+      "pollSummary": {
+        "count": 39,
+        "maxRttMs": 836,
+        "slowPolls": [
+          {
+            "sentMs": 1379,
+            "recvMs": 2215,
+            "rttMs": 836
+          }
+        ],
+        "serviceGaps": [],
+        "timeouts": 0
+      },
+      "agentSummary": {
+        "timerGaps": [
+          {
+            "startMs": 60,
+            "endMs": 236,
+            "gapMs": 176
+          },
+          {
+            "startMs": 610,
+            "endMs": 762,
+            "gapMs": 152
+          },
+          {
+            "startMs": 762,
+            "endMs": 1661,
+            "gapMs": 899
+          }
+        ],
+        "rafGaps": [
+          {
+            "startMs": 625,
+            "endMs": 759,
+            "gapMs": 133
+          },
+          {
+            "startMs": 759,
+            "endMs": 1659,
+            "gapMs": 900
+          }
+        ],
+        "longTasks": [
+          {
+            "startMs": 60,
+            "durationMs": 168
+          },
+          {
+            "startMs": 619,
+            "durationMs": 139
+          },
+          {
+            "startMs": 762,
+            "durationMs": 895
+          }
+        ],
+        "fallbackOnAtPageMs": 236,
+        "fallbackOffAtPageMs": 2013,
+        "firstRigCanvasAtPageMs": 762,
+        "firstPresentingAtPageMs": 2013,
+        "backendSubText": "WEBGPU · 17-OBB PICKING READY",
+        "injectedAtPageMs": 60,
+        "hrefAtInstall": "http://tauri.localhost/",
+        "readyStateAtInstall": "interactive"
+      },
+      "backendSummary": {
+        "fallbackSub": "WEBGPU · 17-OBB PICKING READY",
+        "gfxModal": {
+          "modalVisible": true,
+          "adapterName": "nvidia blackwell",
+          "backendBadge": "WebGPU",
+          "fps": "121",
+          "frameMs": "0.8"
+        },
+        "gpu": {
+          "adapter": {
+            "vendor": "nvidia",
+            "architecture": "blackwell",
+            "device": null,
+            "description": null,
+            "isFallbackAdapter": null,
+            "features": [
+              "depth32float-stencil8",
+              "rg11b10ufloat-renderable",
+              "texture-formats-tier1",
+              "bgra8unorm-storage",
+              "texture-compression-bc",
+              "dual-source-blending",
+              "core-features-and-limits",
+              "float32-filterable",
+              "indirect-first-instance",
+              "float32-blendable",
+              "atomic-vec2u-min-max",
+              "subgroup-size-control",
+              "texture-compression-unaligned",
+              "depth-clip-control",
+              "texture-compression-bc-sliced-3d",
+              "shader-f16",
+              "texture-formats-tier2",
+              "clip-distances",
+              "timestamp-query",
+              "primitive-index",
+              "texture-component-swizzle",
+              "subgroups"
+            ]
+          },
+          "preferredCanvasFormat": "bgra8unorm",
+          "webgl2": {
+            "vendor": "WebKit",
+            "renderer": "WebKit WebGL",
+            "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+            "unmaskedVendor": "Google Inc. (NVIDIA)",
+            "unmaskedRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti (0x00002C05) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+          }
+        },
+        "reducedMotion": false,
+        "visibility": "visible"
+      },
+      "framesSummary": {
+        "count": 204,
+        "postShellFrameCount": 204,
+        "postUnveilFrameCount": 152,
+        "classificationCounts": {
+          "loader-mask": 52,
+          "blank-stage-floor": 0,
+          "rendered-3d-car": 152
+        },
+        "dropped": 0,
+        "zeroDroppedFrames": true,
+        "maxGapMs": 900,
+        "maxReceivedGapMs": 996,
+        "zeroNewFrameWindowMs": 900,
+        "receivedZeroNewFrameWindowMs": 996,
+        "unveilBoundaryMaxGapMs": 17,
+        "unveilBoundaryMaxGapLimitMs": 35,
+        "unveilBoundaryGapOk": true,
+        "firstFrameMs": 802,
+        "lastFrameMs": 4163,
+        "firstLoaderFrameMs": 802,
+        "lastLoaderFrameMs": 2563,
+        "firstBlank3dFrameMs": null,
+        "blank3dFrameCount": 0,
+        "first3dFrameIndex": 52,
+        "first3dFrameFile": "frames/0052-002605ms.jpg",
+        "first3dFrameMs": 2580,
+        "first3dCompositorSpawnMs": 2580,
+        "first3dReceivedMs": 2605,
+        "appReadyToFirst3dCompositorMs": 26,
+        "appReadyToFirst3dRecvMs": 51,
+        "screencastCommitSlackMs": 80,
+        "appReadyAfterFirstFrameFence": true,
+        "appReadyNotBeforeFirst3d": true,
+        "viewportRect": {
+          "x": 0,
+          "y": 44,
+          "width": 914.89,
+          "height": 554
+        },
+        "windowSize": {
+          "width": 1440,
+          "height": 900
+        },
+        "dpr": 2
+      },
+      "profilerErrors": 0,
+      "screencastErrors": 0,
+      "profilerFile": "profile.cpuprofile",
+      "errors": []
+    },
+    {
+      "run": 2,
+      "outcome": "captured",
+      "marksSpawn": {
+        "shellReady": {
+          "pageMs": 395,
+          "spawnMs": 665,
+          "afterNavMs": 395
+        },
+        "gpuContextReady": {
+          "pageMs": 890,
+          "spawnMs": 1160,
+          "afterNavMs": 890
+        },
+        "firstFrameFence": {
+          "pageMs": 2110,
+          "spawnMs": 2379,
+          "afterNavMs": 2110
+        },
+        "appReady": {
+          "pageMs": 2117,
+          "spawnMs": 2387,
+          "afterNavMs": 2117
+        }
+      },
+      "presentationSummary": {
+        "workspaceMode": "rig",
+        "persistedWorkspaceMode": "rig",
+        "presentationState": "presenting",
+        "bootErrorText": null,
+        "dpr": 2,
+        "viewportRect": {
+          "x": 0,
+          "y": 44,
+          "width": 914.89,
+          "height": 554
+        },
+        "windowSize": {
+          "width": 1440,
+          "height": 900
+        }
+      },
+      "hostWindowReveal": {
+        "spawnToWindowRevealedMs": 2387.62,
+        "spawnToFirstFrameFenceMs": 2365.74,
+        "spawnToShellReadyMs": 663.38,
+        "spawnToGpuContextReadyMs": 1146.46,
+        "spawnToAppReadyMs": 2388.48,
+        "deferredNoHwGpu": false,
+        "win32WindowVisibleMs": 2388.13
+      },
+      "hostRevealSummary": {
+        "ok": true,
+        "status": "verified",
+        "revealMs": 2387.62,
+        "sourceField": "spawnToWindowRevealedMs",
+        "hostToSpawnOffsetMs": 13.26,
+        "fenceToRevealMs": 21.88,
+        "postRevealToFirst3dMs": 12.12,
+        "errors": []
+      },
+      "pollSummary": {
+        "count": 38,
+        "maxRttMs": 827,
+        "slowPolls": [
+          {
+            "sentMs": 1239,
+            "recvMs": 2065,
+            "rttMs": 827
+          }
+        ],
+        "serviceGaps": [],
+        "timeouts": 0
+      },
+      "agentSummary": {
+        "timerGaps": [
+          {
+            "startMs": 237,
+            "endMs": 417,
+            "gapMs": 180
+          },
+          {
+            "startMs": 737,
+            "endMs": 897,
+            "gapMs": 159
+          },
+          {
+            "startMs": 897,
+            "endMs": 1796,
+            "gapMs": 900
+          }
+        ],
+        "rafGaps": [
+          {
+            "startMs": 251,
+            "endMs": 401,
+            "gapMs": 150
+          },
+          {
+            "startMs": 760,
+            "endMs": 893,
+            "gapMs": 133
+          },
+          {
+            "startMs": 893,
+            "endMs": 1793,
+            "gapMs": 900
+          }
+        ],
+        "longTasks": [
+          {
+            "startMs": 247,
+            "durationMs": 154
+          },
+          {
+            "startMs": 756,
+            "durationMs": 137
+          },
+          {
+            "startMs": 897,
+            "durationMs": 895
+          }
+        ],
+        "fallbackOnAtPageMs": 417,
+        "fallbackOffAtPageMs": 2139,
+        "firstRigCanvasAtPageMs": 897,
+        "firstPresentingAtPageMs": 2139,
+        "backendSubText": "WEBGPU · 17-OBB PICKING READY",
+        "injectedAtPageMs": 41,
+        "hrefAtInstall": "http://tauri.localhost/",
+        "readyStateAtInstall": "loading"
+      },
+      "backendSummary": {
+        "fallbackSub": "WEBGPU · 17-OBB PICKING READY",
+        "gfxModal": {
+          "modalVisible": true,
+          "adapterName": "nvidia blackwell",
+          "backendBadge": "WebGPU",
+          "fps": "120",
+          "frameMs": "0.8"
+        },
+        "gpu": {
+          "adapter": {
+            "vendor": "nvidia",
+            "architecture": "blackwell",
+            "device": null,
+            "description": null,
+            "isFallbackAdapter": null,
+            "features": [
+              "depth32float-stencil8",
+              "rg11b10ufloat-renderable",
+              "bgra8unorm-storage",
+              "texture-formats-tier1",
+              "texture-compression-bc",
+              "dual-source-blending",
+              "core-features-and-limits",
+              "float32-filterable",
+              "indirect-first-instance",
+              "float32-blendable",
+              "atomic-vec2u-min-max",
+              "subgroup-size-control",
+              "texture-compression-unaligned",
+              "depth-clip-control",
+              "texture-compression-bc-sliced-3d",
+              "texture-formats-tier2",
+              "shader-f16",
+              "timestamp-query",
+              "clip-distances",
+              "primitive-index",
+              "texture-component-swizzle",
+              "subgroups"
+            ]
+          },
+          "preferredCanvasFormat": "bgra8unorm",
+          "webgl2": {
+            "vendor": "WebKit",
+            "renderer": "WebKit WebGL",
+            "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+            "unmaskedVendor": "Google Inc. (NVIDIA)",
+            "unmaskedRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti (0x00002C05) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+          }
+        },
+        "reducedMotion": false,
+        "visibility": "visible"
+      },
+      "framesSummary": {
+        "count": 200,
+        "postShellFrameCount": 198,
+        "postUnveilFrameCount": 144,
+        "classificationCounts": {
+          "loader-mask": 54,
+          "blank-stage-floor": 2,
+          "rendered-3d-car": 144
+        },
+        "dropped": 0,
+        "zeroDroppedFrames": true,
+        "maxGapMs": 900,
+        "maxReceivedGapMs": 984,
+        "zeroNewFrameWindowMs": 900,
+        "receivedZeroNewFrameWindowMs": 984,
+        "unveilBoundaryMaxGapMs": 17,
+        "unveilBoundaryMaxGapLimitMs": 35,
+        "unveilBoundaryGapOk": true,
+        "firstFrameMs": 529,
+        "lastFrameMs": 3921,
+        "firstLoaderFrameMs": 696,
+        "lastLoaderFrameMs": 2396,
+        "firstBlank3dFrameMs": null,
+        "blank3dFrameCount": 0,
+        "first3dFrameIndex": 56,
+        "first3dFrameFile": "frames/0056-002434ms.jpg",
+        "first3dFrameMs": 2413,
+        "first3dCompositorSpawnMs": 2413,
+        "first3dReceivedMs": 2434,
+        "appReadyToFirst3dCompositorMs": 26,
+        "appReadyToFirst3dRecvMs": 47,
+        "screencastCommitSlackMs": 80,
+        "appReadyAfterFirstFrameFence": true,
+        "appReadyNotBeforeFirst3d": true,
+        "viewportRect": {
+          "x": 0,
+          "y": 44,
+          "width": 914.89,
+          "height": 554
+        },
+        "windowSize": {
+          "width": 1440,
+          "height": 900
+        },
+        "dpr": 2
+      },
+      "profilerErrors": 0,
+      "screencastErrors": 0,
+      "profilerFile": "profile.cpuprofile",
+      "errors": []
+    },
+    {
+      "run": 3,
+      "outcome": "captured",
+      "marksSpawn": {
+        "shellReady": {
+          "pageMs": 386,
+          "spawnMs": 662,
+          "afterNavMs": 386
+        },
+        "gpuContextReady": {
+          "pageMs": 869,
+          "spawnMs": 1145,
+          "afterNavMs": 869
+        },
+        "firstFrameFence": {
+          "pageMs": 2081,
+          "spawnMs": 2357,
+          "afterNavMs": 2081
+        },
+        "appReady": {
+          "pageMs": 2094,
+          "spawnMs": 2370,
+          "afterNavMs": 2094
+        }
+      },
+      "presentationSummary": {
+        "workspaceMode": "rig",
+        "persistedWorkspaceMode": "rig",
+        "presentationState": "presenting",
+        "bootErrorText": null,
+        "dpr": 2,
+        "viewportRect": {
+          "x": 0,
+          "y": 44,
+          "width": 914.89,
+          "height": 554
+        },
+        "windowSize": {
+          "width": 1440,
+          "height": 900
+        }
+      },
+      "hostWindowReveal": {
+        "spawnToWindowRevealedMs": 2363.99,
+        "spawnToFirstFrameFenceMs": 2342.48,
+        "spawnToShellReadyMs": 660.81,
+        "spawnToGpuContextReadyMs": 1130.75,
+        "spawnToAppReadyMs": 2365.43,
+        "deferredNoHwGpu": false,
+        "win32WindowVisibleMs": 2360.15
+      },
+      "hostRevealSummary": {
+        "ok": true,
+        "status": "verified",
+        "revealMs": 2363.99,
+        "sourceField": "spawnToWindowRevealedMs",
+        "hostToSpawnOffsetMs": 14.52,
+        "fenceToRevealMs": 21.51,
+        "postRevealToFirst3dMs": 16.49,
+        "errors": []
+      },
+      "pollSummary": {
+        "count": 40,
+        "maxRttMs": 816,
+        "slowPolls": [
+          {
+            "sentMs": 1225,
+            "recvMs": 2041,
+            "rttMs": 816
+          }
+        ],
+        "serviceGaps": [],
+        "timeouts": 0
+      },
+      "agentSummary": {
+        "timerGaps": [
+          {
+            "startMs": 227,
+            "endMs": 399,
+            "gapMs": 173
+          },
+          {
+            "startMs": 727,
+            "endMs": 875,
+            "gapMs": 149
+          },
+          {
+            "startMs": 875,
+            "endMs": 1765,
+            "gapMs": 890
+          }
+        ],
+        "rafGaps": [
+          {
+            "startMs": 244,
+            "endMs": 394,
+            "gapMs": 150
+          },
+          {
+            "startMs": 736,
+            "endMs": 869,
+            "gapMs": 133
+          },
+          {
+            "startMs": 869,
+            "endMs": 1761,
+            "gapMs": 892
+          }
+        ],
+        "longTasks": [
+          {
+            "startMs": 237,
+            "durationMs": 156
+          },
+          {
+            "startMs": 731,
+            "durationMs": 141
+          },
+          {
+            "startMs": 876,
+            "durationMs": 886
+          }
+        ],
+        "fallbackOnAtPageMs": 399,
+        "fallbackOffAtPageMs": 2132,
+        "firstRigCanvasAtPageMs": 875,
+        "firstPresentingAtPageMs": 2132,
+        "backendSubText": "WEBGPU · 17-OBB PICKING READY",
+        "injectedAtPageMs": 47,
+        "hrefAtInstall": "http://tauri.localhost/",
+        "readyStateAtInstall": "loading"
+      },
+      "backendSummary": {
+        "fallbackSub": "WEBGPU · 17-OBB PICKING READY",
+        "gfxModal": {
+          "modalVisible": true,
+          "adapterName": "nvidia blackwell",
+          "backendBadge": "WebGPU",
+          "fps": "120",
+          "frameMs": "0.8"
+        },
+        "gpu": {
+          "adapter": {
+            "vendor": "nvidia",
+            "architecture": "blackwell",
+            "device": null,
+            "description": null,
+            "isFallbackAdapter": null,
+            "features": [
+              "depth32float-stencil8",
+              "rg11b10ufloat-renderable",
+              "bgra8unorm-storage",
+              "texture-formats-tier1",
+              "texture-compression-bc",
+              "dual-source-blending",
+              "core-features-and-limits",
+              "float32-filterable",
+              "indirect-first-instance",
+              "float32-blendable",
+              "atomic-vec2u-min-max",
+              "subgroup-size-control",
+              "texture-compression-unaligned",
+              "depth-clip-control",
+              "texture-compression-bc-sliced-3d",
+              "shader-f16",
+              "texture-formats-tier2",
+              "clip-distances",
+              "timestamp-query",
+              "primitive-index",
+              "texture-component-swizzle",
+              "subgroups"
+            ]
+          },
+          "preferredCanvasFormat": "bgra8unorm",
+          "webgl2": {
+            "vendor": "WebKit",
+            "renderer": "WebKit WebGL",
+            "version": "WebGL 2.0 (OpenGL ES 3.0 Chromium)",
+            "unmaskedVendor": "Google Inc. (NVIDIA)",
+            "unmaskedRenderer": "ANGLE (NVIDIA, NVIDIA GeForce RTX 5070 Ti (0x00002C05) Direct3D11 vs_5_0 ps_5_0, D3D11)"
+          }
+        },
+        "reducedMotion": false,
+        "visibility": "visible"
+      },
+      "framesSummary": {
+        "count": 204,
+        "postShellFrameCount": 203,
+        "postUnveilFrameCount": 151,
+        "classificationCounts": {
+          "loader-mask": 52,
+          "blank-stage-floor": 1,
+          "rendered-3d-car": 151
+        },
+        "dropped": 0,
+        "zeroDroppedFrames": true,
+        "maxGapMs": 891,
+        "maxReceivedGapMs": 980,
+        "zeroNewFrameWindowMs": 891,
+        "receivedZeroNewFrameWindowMs": 980,
+        "unveilBoundaryMaxGapMs": 17,
+        "unveilBoundaryMaxGapLimitMs": 35,
+        "unveilBoundaryGapOk": true,
+        "firstFrameMs": 529,
+        "lastFrameMs": 3954,
+        "firstLoaderFrameMs": 687,
+        "lastLoaderFrameMs": 2387,
+        "firstBlank3dFrameMs": null,
+        "blank3dFrameCount": 0,
+        "first3dFrameIndex": 53,
+        "first3dFrameFile": "frames/0053-002411ms.jpg",
+        "first3dFrameMs": 2395,
+        "first3dCompositorSpawnMs": 2395,
+        "first3dReceivedMs": 2411,
+        "appReadyToFirst3dCompositorMs": 25,
+        "appReadyToFirst3dRecvMs": 41,
+        "screencastCommitSlackMs": 80,
+        "appReadyAfterFirstFrameFence": true,
+        "appReadyNotBeforeFirst3d": true,
+        "viewportRect": {
+          "x": 0,
+          "y": 44,
+          "width": 914.89,
+          "height": 554
+        },
+        "windowSize": {
+          "width": 1440,
+          "height": 900
+        },
+        "dpr": 2
+      },
+      "profilerErrors": 0,
+      "screencastErrors": 0,
+      "profilerFile": "profile.cpuprofile",
+      "errors": []
+    }
+  ]
+}
