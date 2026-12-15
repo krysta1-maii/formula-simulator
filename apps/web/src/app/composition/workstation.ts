@@ -691,6 +691,15 @@ export function createWorkstationStore(options: WorkstationStoreOptions = {}): W
       runtime.bootTracker.markShellMounted();
     },
     boot: () => runtime.boot(),
+    reportBootFailure(message: string): void {
+      if (disposed || runtime.bootTracker.appReady()) return;
+      const cleanMessage = message.trim() || 'Unexpected startup failure';
+      if (runtime.bootError() === null) {
+        runtime.setBootError(cleanMessage);
+      }
+      runtime.bootTracker.markBootFailed();
+      runtime.bootTracker.syncBootGlobal();
+    },
     runSelfTests: runtime.selfTests.run,
     setSelfTestOpen: runtime.selfTests.setOpen,
     exportPoster: (opts) => viewportLifecycle.exportPoster(opts),

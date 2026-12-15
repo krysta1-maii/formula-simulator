@@ -1,3 +1,4 @@
+import { createSignal } from 'solid-js';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import {
   CAMERA_ANCHOR_SPECS,
@@ -389,6 +390,7 @@ function makeEpisodeSolverHost(): EpisodeSolverHost {
 
 function makeMockRenderer(options: {
   readonly adapterName?: string;
+  readonly isFallbackAdapter?: boolean;
   readonly onSetDisplayPreferences?: (patch: Partial<DisplayPreferencesV1>) => void;
   readonly captureImpl?: () => Promise<HTMLCanvasElement>;
   readonly setRenderBackendImpl?: (backend: RenderBackend) => Promise<'webgpu' | 'webgl2'>;
@@ -629,6 +631,7 @@ function makeMockRenderer(options: {
       adapterName: options.adapterName ?? 'PR2 Mock GPU',
       adapterVendor: 'mock',
       adapterArchitecture: 'mock',
+      isFallbackAdapter: options.isFallbackAdapter ?? false,
       maxTextureDimension2D: 8192,
       effectiveRenderWidth: 1000,
       effectiveRenderHeight: 600,
@@ -2822,6 +2825,73 @@ describe('PR-2 presentation receipt, deferred graphics fence, 3D gating, and zer
     expect(store2.viewport.hoverAt(200, 200)).toBe('frontTorsion');
     expect(store2.viewport.pickAt(200, 200)).toBe('frontTorsion');
   });
+
+  it('treats isFallbackAdapter === true as deferredNoHwGpu even with anonymized adapter name and routes store.reportBootFailure idempotently into bootError + fs01-boot-failed', async () => {
+    const harness = installFakePaintHarness();
+    const events: Array<{ readonly type: string; readonly detail: Record<string, unknown> }> = [];
+    const fakeWindow: Record<string, unknown> = {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn((evt: CustomEvent) => {
+        events.push({ type: evt.type, detail: evt.detail as Record<string, unknown> });
+        return true;
+      }),
+    };
+    vi.stubGlobal('window', fakeWindow);
+
+    const fallbackMock = makeMockRenderer({
+      adapterName: 'Apple GPU',
+      isFallbackAdapter: true,
+    });
+    const store = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => fallbackMock.engine,
+      attachGlobals: true,
+      autoStart: false,
+    });
+    activeStores.push(store);
+
+    await store.viewport.mountViewport(makeMockContainer());
+    store.markShellMounted();
+    await store.boot();
+    await harness.completeVisiblePaintCommit(16);
+
+    const gpuEvent = events.find((e) => e.type === 'fs01-gpu-context-ready');
+    expect(gpuEvent?.detail.gpuAdapterInfo).toBe('Apple GPU');
+    expect(gpuEvent?.detail.deferredNoHwGpu).toBe(true);
+    expect((fakeWindow.__FS01_BOOT__ as Record<string, unknown>).deferredNoHwGpu).toBe(true);
+
+    const failCountBefore = events.filter((e) => e.type === 'fs01-boot-failed').length;
+    store.reportBootFailure?.('Late post-ready noise');
+    expect(store.bootError()).toBeNull();
+    expect(events.filter((e) => e.type === 'fs01-boot-failed').length).toBe(failCountBefore);
+
+    const preReadyEvents: Array<{ readonly type: string; readonly detail: Record<string, unknown> }> = [];
+    vi.stubGlobal('window', {
+      addEventListener: vi.fn(),
+      removeEventListener: vi.fn(),
+      dispatchEvent: vi.fn((evt: CustomEvent) => {
+        preReadyEvents.push({ type: evt.type, detail: evt.detail as Record<string, unknown> });
+        return true;
+      }),
+    });
+
+    const pendingStore = createWorkstationStore({
+      storage: new MemoryStorage(),
+      episodeSolver: makeEpisodeSolverHost(),
+      rendererFactory: async () => makeMockRenderer().engine,
+      attachGlobals: true,
+      autoStart: false,
+    });
+    activeStores.push(pendingStore);
+
+    pendingStore.reportBootFailure?.('Uncaught startup exception');
+    pendingStore.reportBootFailure?.('Duplicate exception');
+
+    expect(pendingStore.bootError()).toBe('Uncaught startup exception');
+    expect(preReadyEvents.filter((e) => e.type === 'fs01-boot-failed')).toHaveLength(1);
+  });
 });
 
 describe('PR-4 main.tsx top-level uncaught boot-failure milestone hook', () => {
@@ -2837,18 +2907,22 @@ describe('PR-4 main.tsx top-level uncaught boot-failure milestone hook', () => {
   async function bootMainHarness(options: {
     readonly initialAppReady?: boolean;
     readonly renderImpl?: () => void;
+    readonly missingAppRoot?: boolean;
+    readonly provideReportBootFailure?: boolean;
   } = {}) {
     vi.resetModules();
-    let ready = options.initialAppReady ?? false;
-    const listeners = new Map<string, Set<() => void>>();
+    const [appReady, setAppReady] = createSignal<boolean>(options.initialAppReady ?? false);
+    const listeners = new Map<string, Set<(event?: unknown) => void>>();
     const markSpy = vi.fn();
     const reportMilestoneSpy = vi.fn(async () => null);
     const renderSpy = vi.fn(() => {
       options.renderImpl?.();
     });
+    const reportBootFailureSpy = vi.fn((_message: string) => {});
+    const createStoreSpy = vi.fn(() => fakeStore);
     const fakeRoot = { replaceChildren: vi.fn() };
-    const fakeStore = {
-      appReady: () => ready,
+    const fakeStore: Record<string, unknown> = {
+      appReady,
       bootError: () => null,
       transportMode: () => 'tauri-hybrid' as const,
       viewport: {
@@ -2858,10 +2932,13 @@ describe('PR-4 main.tsx top-level uncaught boot-failure milestone hook', () => {
       markShellMounted: vi.fn(),
       boot: vi.fn(() => Promise.resolve()),
       showToast: vi.fn(),
+      ...(options.provideReportBootFailure === false
+        ? {}
+        : { reportBootFailure: reportBootFailureSpy }),
     };
 
     vi.stubGlobal('window', {
-      addEventListener: (type: string, fn: () => void) => {
+      addEventListener: (type: string, fn: (event?: unknown) => void) => {
         let set = listeners.get(type);
         if (!set) {
           set = new Set();
@@ -2869,12 +2946,13 @@ describe('PR-4 main.tsx top-level uncaught boot-failure milestone hook', () => {
         }
         set.add(fn);
       },
-      removeEventListener: (type: string, fn: () => void) => {
+      removeEventListener: (type: string, fn: (event?: unknown) => void) => {
         listeners.get(type)?.delete(fn);
       },
     });
     vi.stubGlobal('document', {
-      getElementById: (id: string) => (id === 'app' ? fakeRoot : null),
+      getElementById: (id: string) =>
+        id === 'app' && !options.missingAppRoot ? fakeRoot : null,
     });
     vi.stubGlobal('performance', {
       now: () => 245.5,
@@ -2884,7 +2962,7 @@ describe('PR-4 main.tsx top-level uncaught boot-failure milestone hook', () => {
     vi.doMock('solid-js/web', () => ({ render: renderSpy }));
     vi.doMock('../src/App', () => ({ default: () => null }));
     vi.doMock('../src/app/composition/workstation', () => ({
-      createWorkstationStore: () => fakeStore,
+      createWorkstationStore: createStoreSpy,
     }));
     vi.doMock('../src/domain/persistence/storage', () => ({
       resolveBrowserStorage: () => null,
@@ -2893,75 +2971,137 @@ describe('PR-4 main.tsx top-level uncaught boot-failure milestone hook', () => {
       reportDesktopMilestone: reportMilestoneSpy,
     }));
 
-    const dispatch = (type: string) => {
+    const dispatch = (type: string, event?: Record<string, unknown>) => {
       for (const fn of [...(listeners.get(type) ?? [])]) {
-        fn();
+        fn(event);
       }
     };
 
     return {
       loadMain: () => import('../src/main'),
       dispatch,
-      setAppReady: (next: boolean) => {
-        ready = next;
-      },
+      setAppReady,
       listenerCount: (type: string) => listeners.get(type)?.size ?? 0,
       markSpy,
       reportMilestoneSpy,
+      reportBootFailureSpy,
+      createStoreSpy,
       fakeStore,
     };
   }
 
-  it('reports fs01-boot-failed and marks performance once on uncaught window error before appReady', async () => {
+  it('routes post-store uncaught error through store.reportBootFailure once without duplicate reportDesktopMilestone and falls back directly when reportBootFailure is absent', async () => {
     const h = await bootMainHarness();
     await h.loadMain();
 
     expect(h.listenerCount('error')).toBe(1);
     expect(h.listenerCount('unhandledrejection')).toBe(1);
 
-    h.dispatch('error');
-    h.dispatch('error');
-    h.dispatch('unhandledrejection');
+    h.dispatch('error', { message: 'Fatal boot crash', error: new Error('Fatal boot crash') });
+    h.dispatch('error', { message: 'Second crash' });
+    h.dispatch('unhandledrejection', { reason: new Error('Ignored after latch') });
 
-    expect(h.markSpy).toHaveBeenCalledTimes(1);
-    expect(h.markSpy).toHaveBeenCalledWith('fs01-boot-failed');
-    expect(h.reportMilestoneSpy).toHaveBeenCalledTimes(1);
-    expect(h.reportMilestoneSpy).toHaveBeenCalledWith({
+    expect(h.reportBootFailureSpy).toHaveBeenCalledTimes(1);
+    expect(h.reportBootFailureSpy).toHaveBeenCalledWith(expect.stringContaining('Fatal boot crash'));
+    expect(h.reportMilestoneSpy).not.toHaveBeenCalled();
+    expect(h.listenerCount('error')).toBe(0);
+    expect(h.listenerCount('unhandledrejection')).toBe(0);
+
+    const hFallback = await bootMainHarness({ provideReportBootFailure: false });
+    await hFallback.loadMain();
+
+    hFallback.dispatch('error', { message: 'Fallback direct crash' });
+    hFallback.dispatch('unhandledrejection', { reason: new Error('Duplicate') });
+
+    expect(hFallback.markSpy).toHaveBeenCalledTimes(1);
+    expect(hFallback.markSpy).toHaveBeenCalledWith('fs01-boot-failed');
+    expect(hFallback.reportMilestoneSpy).toHaveBeenCalledTimes(1);
+    expect(hFallback.reportMilestoneSpy).toHaveBeenCalledWith({
       milestone: 'fs01-boot-failed',
       webElapsedMs: 245.5,
       transport: 'tauri-hybrid',
       backend: 'webgpu',
       gpuAdapterInfo: 'Mock RTX GPU',
     });
+    expect(hFallback.listenerCount('error')).toBe(0);
+    expect(hFallback.listenerCount('unhandledrejection')).toBe(0);
+  });
+
+  it('immediately detaches both boot-failure window listeners when store.appReady() transitions to true', async () => {
+    const h = await bootMainHarness();
+    await h.loadMain();
+
+    expect(h.listenerCount('error')).toBe(1);
+    expect(h.listenerCount('unhandledrejection')).toBe(1);
+
+    h.setAppReady(true);
+
+    expect(h.listenerCount('error')).toBe(0);
+    expect(h.listenerCount('unhandledrejection')).toBe(0);
+    expect(h.reportBootFailureSpy).not.toHaveBeenCalled();
+    expect(h.reportMilestoneSpy).not.toHaveBeenCalled();
+    expect(h.markSpy).not.toHaveBeenCalled();
+
+    h.dispatch('error', { message: 'Post-ready error' });
+    h.dispatch('unhandledrejection', { reason: new Error('Post-ready rejection') });
+    expect(h.reportBootFailureSpy).not.toHaveBeenCalled();
+    expect(h.reportMilestoneSpy).not.toHaveBeenCalled();
+  });
+
+  it('ignores benign ResizeObserver loop and AbortError noise without emitting failure or detaching listeners', async () => {
+    const h = await bootMainHarness();
+    await h.loadMain();
+
+    h.dispatch('error', {
+      message: 'ResizeObserver loop completed with undelivered notifications.',
+    });
+    h.dispatch('error', {
+      message: 'ResizeObserver loop limit exceeded',
+    });
+    const abortErr = Object.assign(new Error('Request aborted'), { name: 'AbortError' });
+    h.dispatch('error', { message: 'AbortError', error: abortErr });
+    h.dispatch('unhandledrejection', { reason: abortErr });
+    h.dispatch('unhandledrejection', {
+      reason: { name: 'AbortError', message: 'The operation was aborted.' },
+    });
+
+    expect(h.reportBootFailureSpy).not.toHaveBeenCalled();
+    expect(h.reportMilestoneSpy).not.toHaveBeenCalled();
+    expect(h.markSpy).not.toHaveBeenCalled();
+    expect(h.listenerCount('error')).toBe(1);
+    expect(h.listenerCount('unhandledrejection')).toBe(1);
+
+    h.dispatch('unhandledrejection', { reason: new Error('Real fatal rejection') });
+    expect(h.reportBootFailureSpy).toHaveBeenCalledTimes(1);
+    expect(h.reportBootFailureSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Real fatal rejection'),
+    );
     expect(h.listenerCount('error')).toBe(0);
     expect(h.listenerCount('unhandledrejection')).toBe(0);
   });
 
-  it('reports fs01-boot-failed once on unhandledrejection before appReady and never after appReady is true', async () => {
-    const h1 = await bootMainHarness();
-    await h1.loadMain();
+  it('reports fatal fs01-boot-failed and never calls createWorkstationStore or store.boot when #app root is missing', async () => {
+    const h = await bootMainHarness({ missingAppRoot: true });
 
-    h1.dispatch('unhandledrejection');
-    h1.dispatch('error');
+    await expect(h.loadMain()).rejects.toThrow('#app');
 
-    expect(h1.markSpy).toHaveBeenCalledTimes(1);
-    expect(h1.markSpy).toHaveBeenCalledWith('fs01-boot-failed');
-    expect(h1.reportMilestoneSpy).toHaveBeenCalledTimes(1);
-
-    const h2 = await bootMainHarness();
-    await h2.loadMain();
-    h2.setAppReady(true);
-
-    h2.dispatch('error');
-    h2.dispatch('unhandledrejection');
-
-    expect(h2.markSpy).not.toHaveBeenCalled();
-    expect(h2.reportMilestoneSpy).not.toHaveBeenCalled();
-    expect(h2.listenerCount('error')).toBe(0);
-    expect(h2.listenerCount('unhandledrejection')).toBe(0);
+    expect(h.createStoreSpy).not.toHaveBeenCalled();
+    expect(h.fakeStore.boot).not.toHaveBeenCalled();
+    expect(h.markSpy).toHaveBeenCalledTimes(1);
+    expect(h.markSpy).toHaveBeenCalledWith('fs01-boot-failed');
+    expect(h.reportMilestoneSpy).toHaveBeenCalledTimes(1);
+    expect(h.reportMilestoneSpy).toHaveBeenCalledWith({
+      milestone: 'fs01-boot-failed',
+      webElapsedMs: 245.5,
+      transport: null,
+      backend: null,
+      gpuAdapterInfo: null,
+    });
+    expect(h.listenerCount('error')).toBe(0);
+    expect(h.listenerCount('unhandledrejection')).toBe(0);
   });
 
-  it('reports fs01-boot-failed once if synchronous mount throws during cold boot', async () => {
+  it('routes synchronous mount throw through store.reportBootFailure once without duplicate milestone emission', async () => {
     const h = await bootMainHarness({
       renderImpl: () => {
         throw new Error('Synthetic mount crash');
@@ -2970,18 +3110,15 @@ describe('PR-4 main.tsx top-level uncaught boot-failure milestone hook', () => {
 
     await expect(h.loadMain()).rejects.toThrow('Synthetic mount crash');
 
-    h.dispatch('error');
-    h.dispatch('unhandledrejection');
+    h.dispatch('error', { message: 'Follow-up error' });
+    h.dispatch('unhandledrejection', { reason: new Error('Follow-up rejection') });
 
-    expect(h.markSpy).toHaveBeenCalledTimes(1);
-    expect(h.markSpy).toHaveBeenCalledWith('fs01-boot-failed');
-    expect(h.reportMilestoneSpy).toHaveBeenCalledTimes(1);
-    expect(h.reportMilestoneSpy).toHaveBeenCalledWith({
-      milestone: 'fs01-boot-failed',
-      webElapsedMs: 245.5,
-      transport: 'tauri-hybrid',
-      backend: 'webgpu',
-      gpuAdapterInfo: 'Mock RTX GPU',
-    });
+    expect(h.reportBootFailureSpy).toHaveBeenCalledTimes(1);
+    expect(h.reportBootFailureSpy).toHaveBeenCalledWith(
+      expect.stringContaining('Synthetic mount crash'),
+    );
+    expect(h.reportMilestoneSpy).not.toHaveBeenCalled();
+    expect(h.listenerCount('error')).toBe(0);
+    expect(h.listenerCount('unhandledrejection')).toBe(0);
   });
 });

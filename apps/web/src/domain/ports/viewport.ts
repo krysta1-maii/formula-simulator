@@ -19,6 +19,7 @@ export interface GraphicsTelemetrySnapshot {
   readonly adapterName: string;
   readonly adapterVendor: string;
   readonly adapterArchitecture: string;
+  readonly isFallbackAdapter?: boolean;
   readonly maxTextureDimension2D: number;
   readonly effectiveRenderWidth: number;
   readonly effectiveRenderHeight: number;

@@ -499,6 +499,7 @@ export interface WorkstationStore {
   setLeftBenchMode(mode: BenchLeftMode): void;
   markShellMounted(): void;
   boot(): Promise<void>;
+  reportBootFailure?(message: string): void;
   runSelfTests(): Promise<SelfTestReport | null>;
   setSelfTestOpen(open: boolean): void;
   exportPoster(options?: { readonly download?: boolean }): Promise<PosterExportResult | null>;

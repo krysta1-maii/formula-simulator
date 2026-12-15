@@ -1778,6 +1778,89 @@ function auditRustProductionSleepCalls(
   return errors;
 }
 
+function auditRustStartupRevealCondvarWatchdog(
+  filesByRelPath: ReadonlyMap<string, string>,
+  watchdogSlots: Readonly<Record<string, Lock11RustReverseWatchdogSlot>> = LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_SLOTS,
+): string[] {
+  const errors: string[] = [];
+  const libPath = 'apps/desktop/src-tauri/src/lib.rs';
+  const slot = watchdogSlots[libPath];
+  const raw = filesByRelPath.get(libPath);
+  if (!slot || typeof raw !== 'string') {
+    errors.push(`${libPath}: missing Decision 1 startup reveal watchdog source or slot`);
+    return errors;
+  }
+
+  const prodCode = stripRustCfgTestItems(stripRustCommentsAndLiterals(raw));
+
+  const condvarWaitMatches = [...prodCode.matchAll(/\.\s*wait_timeout(?:_while)?\s*\(/g)];
+  if (condvarWaitMatches.length !== 1) {
+    errors.push(
+      `${libPath}: expected exactly 1 production Condvar wait_timeout_while site for Decision 1 startup reveal watchdog (found ${condvarWaitMatches.length})`,
+    );
+  }
+
+  const watchdogFnMatch = prodCode.match(/\bfn\s+spawn_startup_reveal_watchdog\b/);
+  if (!watchdogFnMatch || watchdogFnMatch.index === undefined) {
+    errors.push(`${libPath}: missing production fn spawn_startup_reveal_watchdog`);
+    return errors;
+  }
+
+  const fnOpenBrace = prodCode.indexOf('{', watchdogFnMatch.index);
+  const enclosingWatchdog =
+    fnOpenBrace >= 0 ? findEnclosingRustFunction(prodCode, fnOpenBrace + 1) : null;
+  if (!enclosingWatchdog || enclosingWatchdog.name !== 'spawn_startup_reveal_watchdog') {
+    errors.push(`${libPath}: failed to parse fn spawn_startup_reveal_watchdog body`);
+    return errors;
+  }
+
+  const durationMs = extractRustDurationMs('STARTUP_REVEAL_WATCHDOG_TIMEOUT', prodCode);
+  if (
+    durationMs === null
+    || durationMs < slot.minTimeoutSecs * 1000
+    || durationMs > slot.maxTimeoutSecs * 1000
+  ) {
+    errors.push(
+      `${libPath}: STARTUP_REVEAL_WATCHDOG_TIMEOUT must be a bounded Duration in [${slot.minTimeoutSecs}, ${slot.maxTimeoutSecs}]s (got ${durationMs === null ? 'missing' : `${durationMs}ms`})`,
+    );
+  }
+
+  if (!/\bSTARTUP_REVEAL_WATCHDOG_TIMEOUT\b/.test(enclosingWatchdog.body)) {
+    errors.push(
+      `${libPath}: spawn_startup_reveal_watchdog must reference bounded STARTUP_REVEAL_WATCHDOG_TIMEOUT`,
+    );
+  }
+  if (!slot.requiredShutdownDisarmRe.test(enclosingWatchdog.body)) {
+    errors.push(
+      `${libPath}: spawn_startup_reveal_watchdog must check shutdown disarm (${slot.requiredShutdownDisarmRe})`,
+    );
+  }
+  if (!slot.requiredRevealDisarmRe.test(enclosingWatchdog.body)) {
+    errors.push(
+      `${libPath}: spawn_startup_reveal_watchdog must honor reveal disarm (${slot.requiredRevealDisarmRe})`,
+    );
+  }
+  if (!/\bboot_failed\b/.test(enclosingWatchdog.body) || !/\beprintln!/.test(enclosingWatchdog.body)) {
+    errors.push(
+      `${libPath}: spawn_startup_reveal_watchdog must record fail-closed boot_failed diagnostic and eprintln! on timeout`,
+    );
+  }
+  if (!/\b(?:reveal_main_window_once|dispatch_claimed_main_thread_reveal)\b/.test(enclosingWatchdog.body)) {
+    errors.push(
+      `${libPath}: spawn_startup_reveal_watchdog must force window reveal on timeout`,
+    );
+  }
+
+  const invocationMatches = [...prodCode.matchAll(/\bspawn_startup_reveal_watchdog\s*\(/g)];
+  if (invocationMatches.length < 2) {
+    errors.push(
+      `${libPath}: spawn_startup_reveal_watchdog must be invoked during desktop host setup`,
+    );
+  }
+
+  return errors;
+}
+
 function isForbiddenLock11TsTimerZone(relPath: string): boolean {
   if (relPath.endsWith('.tsx')) return true;
   return LOCK11_FORBIDDEN_TS_TIMER_PREFIXES.some((prefix) => relPath.startsWith(prefix));
@@ -7943,6 +8026,75 @@ describe('Stage 3 permanent architecture regression locks', () => {
         ...LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_SLOTS,
         [physicsPath]: LOCK11_RUST_REVERSE_DEADMAN_WATCHDOG_SLOTS[libPath]!,
       }).some((msg) => msg.includes(physicsPath) && msg.includes('approved desktop host boundary')),
+    ).toBe(true);
+
+    expect(auditRustStartupRevealCondvarWatchdog(rustSources)).toEqual([]);
+
+    const libWatchdogBadTimeout = new Map(rustSources);
+    libWatchdogBadTimeout.set(
+      libPath,
+      libOriginal.replace(
+        /const\s+STARTUP_REVEAL_WATCHDOG_TIMEOUT[^;]+;/,
+        'const STARTUP_REVEAL_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(3);',
+      ),
+    );
+    expect(
+      auditRustStartupRevealCondvarWatchdog(libWatchdogBadTimeout).some(
+        (msg) => msg.includes('STARTUP_REVEAL_WATCHDOG_TIMEOUT'),
+      ),
+    ).toBe(true);
+
+    const libWatchdogMissingDiagnostic = new Map(rustSources);
+    libWatchdogMissingDiagnostic.set(
+      libPath,
+      libOriginal.replace(
+        /fn\s+spawn_startup_reveal_watchdog[\s\S]*?(?:reveal_main_window_once|dispatch_claimed_main_thread_reveal)\s*\([^)]*\)\s*;/,
+        'fn spawn_startup_reveal_watchdog(app_handle: AppHandle) {\n    let _ = (STARTUP_REVEAL_WATCHDOG_TIMEOUT, app_handle.try_state::<Arc<StartupWindowReveal>>(), app_handle.try_state::<Arc<WebviewRecoveryState>>().as_deref().is_some_and(WebviewRecoveryState::is_shutting_down));\n    dispatch_claimed_main_thread_reveal(&app_handle, &reveal_for_thread);',
+      ),
+    );
+    expect(
+      auditRustStartupRevealCondvarWatchdog(libWatchdogMissingDiagnostic).some(
+        (msg) => msg.includes('boot_failed diagnostic'),
+      ),
+    ).toBe(true);
+
+    const libWatchdogMissingShutdown = new Map(rustSources);
+    libWatchdogMissingShutdown.set(
+      libPath,
+      libOriginal.replace(
+        /fn\s+spawn_startup_reveal_watchdog[\s\S]*?(?:reveal_main_window_once|dispatch_claimed_main_thread_reveal)\s*\([^)]*\)\s*;/,
+        'fn spawn_startup_reveal_watchdog(app_handle: AppHandle) {\n    let _ = (STARTUP_REVEAL_WATCHDOG_TIMEOUT, app_handle.try_state::<Arc<StartupWindowReveal>>());\n    let boot_failed = true;\n    eprintln!("[FS-01] watchdog {}", boot_failed);\n    dispatch_claimed_main_thread_reveal(&app_handle, &reveal_for_thread);',
+      ),
+    );
+    expect(
+      auditRustStartupRevealCondvarWatchdog(libWatchdogMissingShutdown).some(
+        (msg) => msg.includes('shutdown disarm'),
+      ),
+    ).toBe(true);
+
+    const libWatchdogDuplicateWait = new Map(rustSources);
+    libWatchdogDuplicateWait.set(
+      libPath,
+      libOriginal.replace(
+        '#[cfg(test)]',
+        'fn __lock11_extra_wait__(c: &std::sync::Condvar, g: std::sync::MutexGuard<bool>) { let _ = c.wait_timeout_while(g, Duration::from_secs(12), |v| !*v); }\n\n#[cfg(test)]',
+      ),
+    );
+    expect(
+      auditRustStartupRevealCondvarWatchdog(libWatchdogDuplicateWait).some(
+        (msg) => msg.includes('expected exactly 1 production Condvar wait_timeout_while site'),
+      ),
+    ).toBe(true);
+
+    const libWatchdogNeverInvoked = new Map(rustSources);
+    libWatchdogNeverInvoked.set(
+      libPath,
+      libOriginal.replace(/\bspawn_startup_reveal_watchdog\s*\(\s*app\.handle\(\)\.clone\(\)\s*\)\s*;/, '();'),
+    );
+    expect(
+      auditRustStartupRevealCondvarWatchdog(libWatchdogNeverInvoked).some(
+        (msg) => msg.includes('must be invoked during desktop host setup'),
+      ),
     ).toBe(true);
 
     const virtualDrainPath = 'packages/renderer/src/__lock11_virtual_drain__.ts';

@@ -7,9 +7,8 @@ pub mod webview_recovery;
 
 #[cfg(feature = "desktop-smoke")]
 use std::path::PathBuf;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex};
-use std::time::Instant;
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 use tauri::webview::PageLoadEvent;
@@ -29,20 +28,126 @@ pub struct ProcessMetrics {
     pub milestones: Mutex<MilestoneRecord>,
 }
 
-#[derive(Default)]
+const STARTUP_REVEAL_WATCHDOG_TIMEOUT: Duration = Duration::from_secs(12);
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum RevealLatchState {
+    Hidden,
+    InProgress,
+    Revealed,
+    Disarmed,
+}
+
+struct RevealInner {
+    latch: RevealLatchState,
+    watchdog_active: bool,
+}
+
 pub struct StartupWindowReveal {
-    revealed: AtomicBool,
+    state: Mutex<RevealInner>,
+    cvar: Condvar,
+}
+
+impl Default for StartupWindowReveal {
+    fn default() -> Self {
+        Self {
+            state: Mutex::new(RevealInner {
+                latch: RevealLatchState::Hidden,
+                watchdog_active: false,
+            }),
+            cvar: Condvar::new(),
+        }
+    }
 }
 
 impl StartupWindowReveal {
-    pub fn try_claim(&self, shutting_down: bool) -> bool {
+    pub fn state(&self) -> RevealLatchState {
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).latch
+    }
+
+    pub fn is_revealed(&self) -> bool {
+        self.state() == RevealLatchState::Revealed
+    }
+
+    pub fn try_begin_reveal(&self, shutting_down: bool) -> bool {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
         if shutting_down {
+            if guard.latch != RevealLatchState::Revealed {
+                guard.latch = RevealLatchState::Disarmed;
+                self.cvar.notify_all();
+            }
             return false;
         }
-        self.revealed
-            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
-            .is_ok()
+        if guard.latch == RevealLatchState::Hidden {
+            guard.latch = RevealLatchState::InProgress;
+            true
+        } else {
+            false
+        }
     }
+
+    pub fn complete_reveal(&self) -> bool {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.latch == RevealLatchState::InProgress {
+            guard.latch = RevealLatchState::Revealed;
+            self.cvar.notify_all();
+            true
+        } else {
+            false
+        }
+    }
+
+    pub fn abort_reveal(&self, shutting_down: bool) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if shutting_down {
+            if guard.latch != RevealLatchState::Revealed {
+                guard.latch = RevealLatchState::Disarmed;
+                self.cvar.notify_all();
+            }
+        } else if guard.latch == RevealLatchState::InProgress {
+            guard.latch = RevealLatchState::Hidden;
+        }
+    }
+
+    pub fn disarm(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.latch != RevealLatchState::Revealed {
+            guard.latch = RevealLatchState::Disarmed;
+        }
+        self.cvar.notify_all();
+    }
+
+    pub fn reset_for_hidden_rebuild(&self) {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.latch != RevealLatchState::Disarmed {
+            guard.latch = RevealLatchState::Hidden;
+        }
+    }
+
+    fn try_arm_watchdog(&self) -> bool {
+        let mut guard = self.state.lock().unwrap_or_else(|e| e.into_inner());
+        if guard.watchdog_active
+            || matches!(
+                guard.latch,
+                RevealLatchState::Revealed | RevealLatchState::Disarmed
+            )
+        {
+            return false;
+        }
+        guard.watchdog_active = true;
+        true
+    }
+}
+
+fn should_continue_watchdog_wait(latch: RevealLatchState) -> bool {
+    matches!(latch, RevealLatchState::Hidden | RevealLatchState::InProgress)
+}
+
+fn is_watchdog_timed_out_state(latch: RevealLatchState) -> bool {
+    !matches!(
+        latch,
+        RevealLatchState::Revealed | RevealLatchState::Disarmed
+    )
 }
 
 fn should_execute_main_thread_reveal(recovery: Option<&WebviewRecoveryState>) -> bool {
@@ -53,10 +158,47 @@ fn try_claim_startup_reveal(
     reveal: &StartupWindowReveal,
     recovery: Option<&WebviewRecoveryState>,
 ) -> bool {
-    reveal.try_claim(!should_execute_main_thread_reveal(recovery))
+    reveal.try_begin_reveal(!should_execute_main_thread_reveal(recovery))
+}
+
+fn record_window_revealed_ms(metrics: &ProcessMetrics) {
+    let revealed_ms = metrics.started_at.elapsed().as_secs_f64() * 1000.0;
+    let mut guard = metrics.milestones.lock().unwrap_or_else(|e| e.into_inner());
+    if guard.spawn_to_window_revealed_ms.is_none() {
+        guard.spawn_to_window_revealed_ms = Some(revealed_ms);
+    }
+}
+
+fn execute_main_thread_reveal<F>(
+    reveal: &StartupWindowReveal,
+    shutting_down: bool,
+    metrics: Option<&ProcessMetrics>,
+    show_window: F,
+) -> bool
+where
+    F: FnOnce() -> Result<(), ()>,
+{
+    if shutting_down {
+        reveal.abort_reveal(true);
+        return false;
+    }
+    if show_window().is_ok() {
+        if reveal.complete_reveal() {
+            if let Some(metrics) = metrics {
+                record_window_revealed_ms(metrics);
+            }
+            return true;
+        }
+        return false;
+    }
+    reveal.abort_reveal(false);
+    false
 }
 
 fn begin_host_shutdown(app: &AppHandle) {
+    if let Some(reveal) = app.try_state::<Arc<StartupWindowReveal>>() {
+        reveal.disarm();
+    }
     if let Some(sweep) = app.try_state::<Arc<SweepHostState>>() {
         sweep.begin_shutdown();
     }
@@ -68,29 +210,118 @@ fn begin_host_shutdown(app: &AppHandle) {
     }
 }
 
-fn reveal_main_window_once(app: &AppHandle) {
-    let recovery = app.try_state::<Arc<WebviewRecoveryState>>();
-    let claimed = app
-        .try_state::<Arc<StartupWindowReveal>>()
-        .is_some_and(|reveal| {
-            try_claim_startup_reveal(reveal.inner(), recovery.as_deref().map(Arc::as_ref))
-        });
-    if !claimed {
-        return;
-    }
+fn dispatch_claimed_main_thread_reveal(app: &AppHandle, reveal: &Arc<StartupWindowReveal>) {
     let app_handle = app.clone();
-    let _ = app.run_on_main_thread(move || {
+    let reveal_for_main = Arc::clone(reveal);
+    let dispatch_res = app.run_on_main_thread(move || {
         let recovery = app_handle.try_state::<Arc<WebviewRecoveryState>>();
-        if !should_execute_main_thread_reveal(recovery.as_deref().map(Arc::as_ref)) {
-            return;
-        }
-        if let Some(window) = app_handle.get_webview_window("main") {
-            let _ = window.show();
-            let _ = window.set_focus();
-            #[cfg(feature = "desktop-smoke")]
+        let shutting_down =
+            !should_execute_main_thread_reveal(recovery.as_deref().map(Arc::as_ref));
+        let metrics = app_handle.try_state::<Arc<ProcessMetrics>>();
+        let revealed = execute_main_thread_reveal(
+            reveal_for_main.as_ref(),
+            shutting_down,
+            metrics.as_deref().map(Arc::as_ref),
+            || {
+                let Some(window) = app_handle.get_webview_window("main") else {
+                    return Err(());
+                };
+                window.show().map_err(|_| ())?;
+                let _ = window.set_focus();
+                Ok(())
+            },
+        );
+        #[cfg(feature = "desktop-smoke")]
+        if revealed {
             smoke_log("startup reveal main window shown");
         }
+        #[cfg(not(feature = "desktop-smoke"))]
+        let _ = revealed;
     });
+    if dispatch_res.is_err() {
+        let recovery = app.try_state::<Arc<WebviewRecoveryState>>();
+        let shutting_down =
+            !should_execute_main_thread_reveal(recovery.as_deref().map(Arc::as_ref));
+        reveal.abort_reveal(shutting_down);
+    }
+}
+
+fn reveal_main_window_once(app: &AppHandle) {
+    let Some(reveal) = app
+        .try_state::<Arc<StartupWindowReveal>>()
+        .map(|state| Arc::clone(state.inner()))
+    else {
+        return;
+    };
+    let recovery = app.try_state::<Arc<WebviewRecoveryState>>();
+    if !try_claim_startup_reveal(reveal.as_ref(), recovery.as_deref().map(Arc::as_ref)) {
+        return;
+    }
+    dispatch_claimed_main_thread_reveal(app, &reveal);
+}
+
+pub(crate) fn spawn_startup_reveal_watchdog(app_handle: AppHandle) {
+    let Some(reveal) = app_handle
+        .try_state::<Arc<StartupWindowReveal>>()
+        .map(|state| Arc::clone(state.inner()))
+    else {
+        return;
+    };
+    if !reveal.try_arm_watchdog() {
+        return;
+    }
+    let reveal_for_thread = Arc::clone(&reveal);
+    let spawn_res = std::thread::Builder::new()
+        .name(String::from("fs01-reveal-watchdog"))
+        .spawn(move || {
+            let timed_out = {
+                let guard = reveal_for_thread
+                    .state
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner());
+                let (mut guard, _) = reveal_for_thread
+                    .cvar
+                    .wait_timeout_while(guard, STARTUP_REVEAL_WATCHDOG_TIMEOUT, |inner| {
+                        should_continue_watchdog_wait(inner.latch)
+                    })
+                    .unwrap_or_else(|e| e.into_inner());
+                guard.watchdog_active = false;
+                is_watchdog_timed_out_state(guard.latch)
+            };
+            if !timed_out {
+                return;
+            }
+            let recovery = app_handle.try_state::<Arc<WebviewRecoveryState>>();
+            if recovery
+                .as_deref()
+                .map(Arc::as_ref)
+                .is_some_and(WebviewRecoveryState::is_shutting_down)
+            {
+                reveal_for_thread.disarm();
+                return;
+            }
+            if !try_claim_startup_reveal(
+                reveal_for_thread.as_ref(),
+                recovery.as_deref().map(Arc::as_ref),
+            ) {
+                return;
+            }
+            if let Some(metrics) = app_handle.try_state::<Arc<ProcessMetrics>>() {
+                let mut guard = metrics.milestones.lock().unwrap_or_else(|e| e.into_inner());
+                guard.boot_failed = true;
+            }
+            eprintln!(
+                "[FS-01] startup reveal watchdog triggered after {}s without causal reveal; forcing main window visible",
+                STARTUP_REVEAL_WATCHDOG_TIMEOUT.as_secs()
+            );
+            #[cfg(feature = "desktop-smoke")]
+            smoke_log("startup reveal watchdog triggered; forcing main window visible");
+            dispatch_claimed_main_thread_reveal(&app_handle, &reveal_for_thread);
+        });
+    if spawn_res.is_err() {
+        let mut guard = reveal.state.lock().unwrap_or_else(|e| e.into_inner());
+        guard.watchdog_active = false;
+    }
 }
 
 #[derive(Clone, Debug, Default, Serialize)]
@@ -100,6 +331,7 @@ pub struct MilestoneRecord {
     pub spawn_to_gpu_context_ready_ms: Option<f64>,
     pub spawn_to_first_frame_fence_ms: Option<f64>,
     pub spawn_to_app_ready_ms: Option<f64>,
+    pub spawn_to_window_revealed_ms: Option<f64>,
     pub web_shell_ready_ms: Option<f64>,
     pub web_first_frame_fence_ms: Option<f64>,
     pub web_app_ready_ms: Option<f64>,
@@ -121,9 +353,26 @@ pub struct MilestonePayload {
     pub gpu_adapter_info: Option<String>,
 }
 
+fn env_forces_software_gpu_with<F>(get_var: F) -> bool
+where
+    F: Fn(&str) -> Option<String>,
+{
+    if get_var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Some("1")
+        || get_var("FS01_HEADLESS_XVFB").as_deref() == Some("1")
+    {
+        return true;
+    }
+    if let Some(driver) = get_var("GALLIUM_DRIVER") {
+        let normalized = driver.trim().to_ascii_lowercase();
+        if matches!(normalized.as_str(), "llvmpipe" | "softpipe") {
+            return true;
+        }
+    }
+    false
+}
+
 fn env_forces_software_gpu() -> bool {
-    std::env::var("LIBGL_ALWAYS_SOFTWARE").as_deref() == Ok("1")
-        || std::env::var("FS01_HEADLESS_XVFB").as_deref() == Ok("1")
+    env_forces_software_gpu_with(|key| std::env::var(key).ok())
 }
 
 pub fn should_reveal_main_window(milestone: &str, record: &MilestoneRecord) -> bool {
@@ -457,6 +706,7 @@ pub fn run_with_start_time(started_at: Instant) {
     let sweep_for_events = Arc::clone(&sweep_state);
     let episode_for_events = Arc::clone(&episode_state);
     let feasibility_for_events = Arc::clone(&feasibility_state);
+    let startup_reveal_for_events = Arc::clone(&startup_reveal_state);
     let sweep_for_page_load = Arc::clone(&sweep_state);
     let episode_for_page_load = Arc::clone(&episode_state);
     let feasibility_for_page_load = Arc::clone(&feasibility_state);
@@ -483,6 +733,7 @@ pub fn run_with_start_time(started_at: Instant) {
                 #[cfg(feature = "desktop-smoke")]
                 smoke_log("setup main window missing");
             }
+            spawn_startup_reveal_watchdog(app.handle().clone());
             Ok(())
         })
         .on_page_load(move |webview, payload| {
@@ -506,6 +757,7 @@ pub fn run_with_start_time(started_at: Instant) {
             WindowEvent::CloseRequested { .. } if window.label() == "main" => {
                 #[cfg(feature = "desktop-smoke")]
                 smoke_log("window close-requested");
+                startup_reveal_for_events.disarm();
                 webview_recovery::begin_shutdown(window.app_handle());
                 sweep_for_events.begin_shutdown();
                 episode_for_events.begin_shutdown();
@@ -519,6 +771,7 @@ pub fn run_with_start_time(started_at: Instant) {
                     episode_for_events.cancel_all();
                     feasibility_for_events.cancel_all();
                 } else {
+                    startup_reveal_for_events.disarm();
                     sweep_for_events.begin_shutdown();
                     episode_for_events.begin_shutdown();
                     feasibility_for_events.begin_shutdown();
@@ -622,21 +875,207 @@ mod tests {
         assert_eq!(merge_smoke_browser_args("   "), WRY_DEFAULT_WINDOWS_ARGS);
     }
 
-    #[test]
-    fn startup_window_reveal_claims_once_and_is_idempotent() {
-        let reveal = StartupWindowReveal::default();
-        assert!(reveal.try_claim(false));
-        assert!(!reveal.try_claim(false));
-        assert!(!reveal.try_claim(false));
+    fn wait_reveal_watchdog_for_test(reveal: &StartupWindowReveal, timeout: Duration) -> bool {
+        let guard = reveal.state.lock().unwrap_or_else(|e| e.into_inner());
+        let (guard, _) = reveal
+            .cvar
+            .wait_timeout_while(guard, timeout, |inner| {
+                should_continue_watchdog_wait(inner.latch)
+            })
+            .unwrap_or_else(|e| e.into_inner());
+        is_watchdog_timed_out_state(guard.latch)
     }
 
     #[test]
-    fn startup_window_reveal_skips_while_shutting_down() {
+    fn startup_window_reveal_claims_once_and_latches_only_after_show_ok() {
         let reveal = StartupWindowReveal::default();
-        assert!(!reveal.try_claim(true));
-        assert!(!reveal.try_claim(true));
-        assert!(reveal.try_claim(false));
-        assert!(!reveal.try_claim(true));
+        let metrics = ProcessMetrics {
+            started_at: Instant::now(),
+            milestones: Mutex::new(MilestoneRecord::default()),
+        };
+
+        assert_eq!(reveal.state(), RevealLatchState::Hidden);
+        assert!(reveal.try_begin_reveal(false));
+        assert_eq!(reveal.state(), RevealLatchState::InProgress);
+        assert!(!reveal.try_begin_reveal(false));
+
+        assert!(execute_main_thread_reveal(
+            &reveal,
+            false,
+            Some(&metrics),
+            || Ok(())
+        ));
+        assert!(reveal.is_revealed());
+        assert_eq!(reveal.state(), RevealLatchState::Revealed);
+        assert!(!reveal.try_begin_reveal(false));
+        assert!(!reveal.complete_reveal());
+
+        let first_ts = metrics
+            .milestones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spawn_to_window_revealed_ms;
+        assert!(first_ts.is_some_and(|v| v.is_finite() && v >= 0.0));
+    }
+
+    #[test]
+    fn startup_window_reveal_rolls_back_on_show_error_or_missing_window() {
+        let reveal = StartupWindowReveal::default();
+        let metrics = ProcessMetrics {
+            started_at: Instant::now(),
+            milestones: Mutex::new(MilestoneRecord::default()),
+        };
+
+        assert!(reveal.try_begin_reveal(false));
+        assert!(!execute_main_thread_reveal(
+            &reveal,
+            false,
+            Some(&metrics),
+            || Err(())
+        ));
+        assert_eq!(reveal.state(), RevealLatchState::Hidden);
+        assert!(!reveal.is_revealed());
+        assert!(metrics
+            .milestones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spawn_to_window_revealed_ms
+            .is_none());
+
+        assert!(reveal.try_begin_reveal(false));
+        assert!(execute_main_thread_reveal(
+            &reveal,
+            false,
+            Some(&metrics),
+            || Ok(())
+        ));
+        assert!(reveal.is_revealed());
+        assert!(metrics
+            .milestones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .spawn_to_window_revealed_ms
+            .is_some());
+    }
+
+    #[test]
+    fn startup_window_reveal_skips_and_disarms_while_shutting_down() {
+        let reveal = StartupWindowReveal::default();
+        assert!(!reveal.try_begin_reveal(true));
+        assert_eq!(reveal.state(), RevealLatchState::Disarmed);
+        assert!(!reveal.try_begin_reveal(false));
+        assert!(!reveal.is_revealed());
+
+        let reveal_inflight = StartupWindowReveal::default();
+        assert!(reveal_inflight.try_begin_reveal(false));
+        assert!(!execute_main_thread_reveal(
+            &reveal_inflight,
+            true,
+            None,
+            || Ok(())
+        ));
+        assert_eq!(reveal_inflight.state(), RevealLatchState::Disarmed);
+        assert!(!reveal_inflight.try_begin_reveal(false));
+    }
+
+    #[test]
+    fn startup_window_reveal_reset_for_hidden_rebuild_rearms_unshut_latch() {
+        let reveal = StartupWindowReveal::default();
+        assert!(reveal.try_begin_reveal(false));
+        assert!(reveal.complete_reveal());
+        assert!(reveal.is_revealed());
+
+        reveal.reset_for_hidden_rebuild();
+        assert_eq!(reveal.state(), RevealLatchState::Hidden);
+        assert!(reveal.try_begin_reveal(false));
+        assert!(reveal.complete_reveal());
+        assert!(reveal.is_revealed());
+
+        let disarmed = StartupWindowReveal::default();
+        disarmed.disarm();
+        assert_eq!(disarmed.state(), RevealLatchState::Disarmed);
+        disarmed.reset_for_hidden_rebuild();
+        assert_eq!(disarmed.state(), RevealLatchState::Disarmed);
+    }
+
+    #[test]
+    fn startup_reveal_watchdog_wakes_immediately_on_reveal_and_shutdown_disarm() {
+        let reveal_ok = Arc::new(StartupWindowReveal::default());
+        let reveal_ok_bg = Arc::clone(&reveal_ok);
+        let t0 = Instant::now();
+        let waiter = std::thread::spawn(move || {
+            wait_reveal_watchdog_for_test(&reveal_ok_bg, Duration::from_secs(5))
+        });
+        assert!(reveal_ok.try_begin_reveal(false));
+        assert!(reveal_ok.complete_reveal());
+        let timed_out = waiter.join().expect("watchdog waiter thread must join");
+        assert!(!timed_out);
+        assert!(t0.elapsed() < Duration::from_secs(1));
+
+        let reveal_shutdown = Arc::new(StartupWindowReveal::default());
+        let reveal_shutdown_bg = Arc::clone(&reveal_shutdown);
+        let t1 = Instant::now();
+        let waiter2 = std::thread::spawn(move || {
+            wait_reveal_watchdog_for_test(&reveal_shutdown_bg, Duration::from_secs(5))
+        });
+        reveal_shutdown.disarm();
+        let timed_out2 = waiter2.join().expect("shutdown waiter thread must join");
+        assert!(!timed_out2);
+        assert!(t1.elapsed() < Duration::from_secs(1));
+    }
+
+    #[test]
+    fn startup_reveal_watchdog_times_out_when_unrevealed_and_forces_reveal() {
+        let reveal = StartupWindowReveal::default();
+        let metrics = ProcessMetrics {
+            started_at: Instant::now(),
+            milestones: Mutex::new(MilestoneRecord::default()),
+        };
+        let timed_out = wait_reveal_watchdog_for_test(&reveal, Duration::from_millis(20));
+        assert!(timed_out);
+        assert_eq!(reveal.state(), RevealLatchState::Hidden);
+
+        assert!(try_claim_startup_reveal(&reveal, None));
+        {
+            let mut guard = metrics.milestones.lock().unwrap_or_else(|e| e.into_inner());
+            guard.boot_failed = true;
+        }
+        assert!(execute_main_thread_reveal(
+            &reveal,
+            false,
+            Some(&metrics),
+            || Ok(())
+        ));
+        let snapshot = metrics
+            .milestones
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone();
+        assert!(snapshot.boot_failed);
+        assert!(snapshot.spawn_to_window_revealed_ms.is_some());
+    }
+
+    #[test]
+    fn env_forces_software_gpu_detects_gallium_llvmpipe_and_softpipe() {
+        assert!(!env_forces_software_gpu_with(|_| None));
+        assert!(env_forces_software_gpu_with(|k| {
+            (k == "LIBGL_ALWAYS_SOFTWARE").then(|| String::from("1"))
+        }));
+        assert!(env_forces_software_gpu_with(|k| {
+            (k == "FS01_HEADLESS_XVFB").then(|| String::from("1"))
+        }));
+        assert!(env_forces_software_gpu_with(|k| {
+            (k == "GALLIUM_DRIVER").then(|| String::from("llvmpipe"))
+        }));
+        assert!(env_forces_software_gpu_with(|k| {
+            (k == "GALLIUM_DRIVER").then(|| String::from("  SoftPipe "))
+        }));
+        assert!(!env_forces_software_gpu_with(|k| {
+            (k == "GALLIUM_DRIVER").then(|| String::from("radeonsi"))
+        }));
+        assert!(!env_forces_software_gpu_with(|k| {
+            (k == "GALLIUM_DRIVER").then(|| String::from("iris"))
+        }));
     }
 
     #[test]
@@ -848,6 +1287,11 @@ mod tests {
         assert_eq!(json["spawnToGpuContextReadyMs"].as_f64(), Some(300.0));
         assert_eq!(json["spawnToFirstFrameFenceMs"].as_f64(), Some(550.0));
         assert_eq!(json["spawnToAppReadyMs"].as_f64(), Some(580.0));
+        assert!(json["spawnToWindowRevealedMs"].is_null());
+        record.spawn_to_window_revealed_ms = Some(562.5);
+        let json_with_reveal =
+            serde_json::to_value(&record).expect("MilestoneRecord with reveal must serialize");
+        assert_eq!(json_with_reveal["spawnToWindowRevealedMs"].as_f64(), Some(562.5));
         assert_eq!(json["webShellReadyMs"].as_f64(), Some(100.0));
         assert_eq!(json["webFirstFrameFenceMs"].as_f64(), Some(450.0));
         assert_eq!(json["webAppReadyMs"].as_f64(), Some(480.0));

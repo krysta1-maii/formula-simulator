@@ -231,6 +231,7 @@ export function makeDefaultGraphicsTelemetry(settings: GraphicsSettingsV1): Grap
     adapterName: 'Initializing GPU Adapter',
     adapterVendor: '',
     adapterArchitecture: '',
+    isFallbackAdapter: false,
     maxTextureDimension2D: 8192,
     effectiveRenderWidth: 0,
     effectiveRenderHeight: 0,

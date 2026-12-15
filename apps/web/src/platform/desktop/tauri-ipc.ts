@@ -53,6 +53,7 @@ export interface DesktopMilestoneRecord {
   readonly spawnToShellReadyMs: number | null;
   readonly spawnToGpuContextReadyMs?: number | null;
   readonly spawnToFirstFrameFenceMs?: number | null;
+  readonly spawnToWindowRevealedMs?: number | null;
   readonly spawnToAppReadyMs: number | null;
   readonly webShellReadyMs: number | null;
   readonly webFirstFrameFenceMs?: number | null;

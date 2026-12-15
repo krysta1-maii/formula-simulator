@@ -129,7 +129,8 @@ export function createBootMilestoneTracker(
 
   const getSnapshot = (): BootMilestonesSnapshot => {
     const backend = deps.activeBackend();
-    const adapter = deps.graphicsTelemetry().adapterName || null;
+    const telemetry = deps.graphicsTelemetry();
+    const adapter = telemetry.adapterName || null;
     const isRealAdapter = adapter !== null && adapter !== 'Initializing GPU Adapter';
     const resolvedAdapter = isRealAdapter ? adapter : null;
     return {
@@ -140,7 +141,9 @@ export function createBootMilestoneTracker(
       bootFailed,
       transport: deps.transportMode(),
       backend: backend === 'initializing' ? null : backend,
-      deferredNoHwGpu: Boolean(resolvedAdapter && SOFTWARE_GPU_RE.test(resolvedAdapter)),
+      deferredNoHwGpu:
+        telemetry.isFallbackAdapter === true
+        || Boolean(resolvedAdapter && SOFTWARE_GPU_RE.test(resolvedAdapter)),
       gpuAdapterInfo: resolvedAdapter,
     };
   };

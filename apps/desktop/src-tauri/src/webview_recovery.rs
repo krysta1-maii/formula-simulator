@@ -1093,6 +1093,12 @@ mod windows_impl {
                     let _ = new_window.destroy();
                     return Err(None);
                 }
+                if !snapshot.visible {
+                    if let Some(reveal) = app.try_state::<Arc<crate::StartupWindowReveal>>() {
+                        reveal.reset_for_hidden_rebuild();
+                    }
+                    crate::spawn_startup_reveal_watchdog(app.clone());
+                }
                 install(app, &new_window);
                 if is_shutting_down(app) {
                     let _ = new_window.destroy();
