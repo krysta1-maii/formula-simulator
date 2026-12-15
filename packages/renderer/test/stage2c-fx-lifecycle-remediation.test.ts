@@ -82,14 +82,53 @@ function makeMinimalAssets(): LoadedR2Assets {
   };
 }
 
+function createStatefulRenderStatsMock(opts?: {
+  readonly drawCallsPerRender?: number;
+  readonly trianglesPerRender?: number;
+  readonly shouldEmitDraws?: () => boolean;
+}) {
+  const drawCallsPerRender = opts?.drawCallsPerRender ?? 1;
+  const trianglesPerRender = opts?.trianglesPerRender ?? 12;
+  const shouldEmitDraws = opts?.shouldEmitDraws ?? (() => true);
+  const renderCounts = { calls: 0, drawCalls: 0, triangles: 0 };
+  const reset = vi.fn(() => {
+    renderCounts.calls = 0;
+    renderCounts.drawCalls = 0;
+    renderCounts.triangles = 0;
+  });
+  const recordRenderPass = (): void => {
+    if (!shouldEmitDraws()) {
+      return;
+    }
+    renderCounts.calls += drawCallsPerRender;
+    renderCounts.drawCalls += drawCallsPerRender;
+    renderCounts.triangles += trianglesPerRender;
+  };
+  return {
+    info: {
+      render: renderCounts,
+      reset,
+    },
+    recordRenderPass,
+  };
+}
+
 function makeMockWebGpuRenderer(opts?: {
   maxTextureDimension2D?: number;
   renderAsyncImpl?: () => Promise<void>;
+  drawCallsPerRender?: number;
+  trianglesPerRender?: number;
+  shouldEmitDraws?: () => boolean;
 }) {
   const events: string[] = [];
   let pixelRatio = 1;
   let width = 1280;
   let height = 720;
+  const statsMock = createStatefulRenderStatsMock({
+    drawCallsPerRender: opts?.drawCallsPerRender ?? 1,
+    trianglesPerRender: opts?.trianglesPerRender ?? 12,
+    ...(opts?.shouldEmitDraws ? { shouldEmitDraws: opts.shouldEmitDraws } : {}),
+  });
   const gpuDevice = {
     limits: { maxTextureDimension2D: opts?.maxTextureDimension2D ?? 8192 },
     destroy: vi.fn(() => {
@@ -123,7 +162,7 @@ function makeMockWebGpuRenderer(opts?: {
     toneMappingExposure: 1,
     outputColorSpace: THREE.SRGBColorSpace,
     domElement: { width: 1280, height: 720, parentNode: null },
-    info: { render: { drawCalls: 1, triangles: 12 }, reset: vi.fn() },
+    info: statsMock.info,
     init: vi.fn(async () => undefined),
     getClearColor: (out: THREE.Color) => out.copy(clearColor),
     getClearAlpha: () => clearAlpha,
@@ -151,11 +190,14 @@ function makeMockWebGpuRenderer(opts?: {
       renderer.domElement.height = Math.max(1, Math.floor(h * pixelRatio));
     }),
     getSize: vi.fn((out: THREE.Vector2) => out.set(width, height)),
-    render: vi.fn(),
+    render: vi.fn(() => {
+      statsMock.recordRenderPass();
+    }),
     renderAsync: vi.fn(async () => {
       if (opts?.renderAsyncImpl) {
         await opts.renderAsyncImpl();
       }
+      statsMock.recordRenderPass();
     }),
     resolveTimestampsAsync: vi.fn(async () => 0.8),
     dispose: vi.fn(() => {
@@ -1114,6 +1156,10 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
       const webglCompileAsyncSpy = vi.fn(async () => {
         throw new Error('WebGLBackend.compileAsync must not be called');
       });
+      const webglStatsMock = createStatefulRenderStatsMock({
+        drawCallsPerRender: 4,
+        trianglesPerRender: 24,
+      });
       const webglRenderer: any = {
         isWebGPURenderer: true,
         backend: { isWebGPUBackend: false, isWebGLBackend: true },
@@ -1122,13 +1168,18 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
         toneMapping: THREE.ACESFilmicToneMapping,
         outputColorSpace: THREE.SRGBColorSpace,
         domElement: { width: 640, height: 360, parentNode: null },
-        info: { render: { drawCalls: 4, triangles: 24 }, reset: vi.fn() },
+        info: webglStatsMock.info,
         init: vi.fn(async () => undefined),
         compileAsync: webglCompileAsyncSpy,
         setPixelRatio: vi.fn(),
         setSize: vi.fn(),
         getSize: vi.fn((out: THREE.Vector2) => out.set(640, 360)),
-        render: vi.fn(),
+        render: vi.fn(() => {
+          webglStatsMock.recordRenderPass();
+        }),
+        renderAsync: vi.fn(async () => {
+          webglStatsMock.recordRenderPass();
+        }),
         dispose: vi.fn(),
       };
 
@@ -1167,6 +1218,22 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
       await glPrecompilePromise;
       expect(glPrecompileDone).toBe(true);
       expect(webglCompileAsyncSpy).not.toHaveBeenCalled();
+      expect(webglRenderer.info.render.calls).toBe(0);
+      expect(webglRenderer.info.render.drawCalls).toBe(0);
+
+      const glFirstFrame = await webglEngine.renderFrame(null, 0);
+      expect(webglRenderer.info.reset).toHaveBeenCalledTimes(1);
+      expect(webglRenderer.renderAsync).toHaveBeenCalledTimes(1);
+      expect(glFirstFrame.drawCalls).toBe(4);
+      expect(glFirstFrame.triangles).toBe(24);
+      expect(webglRenderer.info.render.calls).toBe(4);
+
+      const glSyncFrame = webglEngine.renderPreparedFrameSync(null, { force: true });
+      expect(glSyncFrame).not.toBeNull();
+      expect(webglRenderer.info.reset).toHaveBeenCalledTimes(2);
+      expect(webglRenderer.render).toHaveBeenCalledTimes(1);
+      expect(glSyncFrame!.drawCalls).toBe(4);
+      expect(glSyncFrame!.triangles).toBe(24);
 
       webglEngine.dispose();
       await webglEngine.getPendingDisposePromise();
@@ -1198,11 +1265,14 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
     const renderDeferred = createDeferred<void>();
     const { renderer } = makeMockWebGpuRenderer({
       renderAsyncImpl: () => renderDeferred.promise,
+      drawCallsPerRender: 7,
+      trianglesPerRender: 420,
     });
     renderer._initialized = true;
     renderer.hasInitialized = () => renderer._initialized;
-    renderer.info.render.drawCalls = 7;
-    renderer.info.render.triangles = 420;
+    expect(renderer.info.render.calls).toBe(0);
+    expect(renderer.info.render.drawCalls).toBe(0);
+    expect(renderer.info.render.triangles).toBe(0);
 
     const assets = makeMinimalAssets();
     const engine = await createRendererEngine({
@@ -1253,6 +1323,7 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
 
     renderer.render.mockClear();
     renderer.renderAsync.mockClear();
+    renderer.info.reset.mockClear();
 
     const syncStats = engine.renderPreparedFrameSync(
       { frameSeq: 12, simTime: 0.25, core, extension: ext },
@@ -1262,8 +1333,11 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
     expect(syncStats!.frameSeq).toBe(12);
     expect(syncStats!.simTime).toBeCloseTo(0.25, 6);
     expect(syncStats!.drawCalls).toBe(7);
+    expect(syncStats!.triangles).toBe(420);
+    expect(renderer.info.reset).toHaveBeenCalledTimes(1);
+    expect(renderer.info.render.calls).toBe(7);
     expect(carApplyFrameSpy).toHaveBeenCalledTimes(1);
-    expect(renderer.render).toHaveBeenCalled();
+    expect(renderer.render).toHaveBeenCalledTimes(1);
     expect(renderer.renderAsync).not.toHaveBeenCalled();
 
     renderer._initialized = false;
@@ -1272,13 +1346,22 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
 
     const inFlight = engine.renderFrame(null, 1 / 60);
     await Promise.resolve();
+    expect(renderer.info.reset).toHaveBeenCalledTimes(2);
+    expect(renderer.info.render.calls).toBe(0);
+    expect(renderer.info.render.drawCalls).toBe(0);
     expect(engine.renderPreparedFrameSync(null)).toBeNull();
     renderDeferred.resolve();
-    await inFlight;
+    const inFlightStats = await inFlight;
+    expect(inFlightStats.drawCalls).toBe(7);
+    expect(inFlightStats.triangles).toBe(420);
+    expect(renderer.info.render.calls).toBe(7);
 
     const afterDrain = engine.renderPreparedFrameSync(null);
     expect(afterDrain).not.toBeNull();
+    expect(renderer.info.reset).toHaveBeenCalledTimes(3);
     expect(afterDrain!.drawCalls).toBe(7);
+    expect(afterDrain!.triangles).toBe(420);
+    expect(renderer.info.render.calls).toBe(7);
 
     engine.dispose();
     await engine.getPendingDisposePromise();
@@ -1351,16 +1434,23 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
         }),
       };
 
+      const glStatsMock = createStatefulRenderStatsMock({
+        drawCallsPerRender: 5,
+        trianglesPerRender: 100,
+        shouldEmitDraws: () => !gl.isContextLost(),
+      });
       const glRenderer: any = {
         backend: { isWebGPUBackend: false, isWebGLBackend: true, gl },
         domElement,
         shadowMap: { enabled: false },
-        info: { render: { drawCalls: 5, triangles: 100 }, reset: vi.fn() },
+        info: glStatsMock.info,
         onDeviceLost: vi.fn(),
         init: vi.fn(async () => undefined),
         setPixelRatio: vi.fn(),
         setSize: vi.fn(),
-        render: vi.fn(),
+        render: vi.fn(() => {
+          glStatsMock.recordRenderPass();
+        }),
         dispose: vi.fn(),
       };
 
@@ -1374,10 +1464,16 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
         rendererFactory: { create: () => glRenderer },
       });
 
+      expect(glRenderer.info.render.calls).toBe(0);
+      expect(glRenderer.info.render.drawCalls).toBe(0);
       expect(await glEngine.waitForGpuFrameFence()).toBe(false);
       expect(gl.fenceSync).not.toHaveBeenCalled();
 
-      await glEngine.renderFrame(null, 0);
+      const glFrame1 = await glEngine.renderFrame(null, 0);
+      expect(glFrame1.drawCalls).toBe(5);
+      expect(glFrame1.triangles).toBe(100);
+      expect(glRenderer.info.reset).toHaveBeenCalledTimes(1);
+      expect(glRenderer.render).toHaveBeenCalledTimes(1);
       setTimeoutSpy.mockClear();
 
       const ok = await glEngine.waitForGpuFrameFence();
@@ -1391,12 +1487,20 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
       expect(rafSpy).not.toHaveBeenCalled();
       expect(setTimeoutSpy).not.toHaveBeenCalled();
 
+      const glFrame2 = await glEngine.renderFrame(null, 0);
+      expect(glFrame2.drawCalls).toBe(5);
+      expect(glRenderer.info.reset).toHaveBeenCalledTimes(2);
+      expect(glRenderer.render).toHaveBeenCalledTimes(2);
       pollMode = 'wait-failed';
       pollCalls = 0;
       gl.deleteSync.mockClear();
       expect(await glEngine.waitForGpuFrameFence()).toBe(false);
       expect(gl.deleteSync).toHaveBeenCalledWith(syncToken);
 
+      const glFrame3 = await glEngine.renderFrame(null, 0);
+      expect(glFrame3.drawCalls).toBe(5);
+      expect(glRenderer.info.reset).toHaveBeenCalledTimes(3);
+      expect(glRenderer.render).toHaveBeenCalledTimes(3);
       pollMode = 'lose-context-on-2';
       pollCalls = 0;
       gl.deleteSync.mockClear();
@@ -1407,11 +1511,13 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
       await glEngine.getPendingDisposePromise();
 
       const workDoneDeferred = createDeferred<undefined>();
-      const { renderer: gpuRenderer, gpuDevice } = makeMockWebGpuRenderer();
+      const { renderer: gpuRenderer, gpuDevice } = makeMockWebGpuRenderer({
+        drawCallsPerRender: 4,
+        trianglesPerRender: 80,
+      });
       (gpuDevice as any).queue = {
         onSubmittedWorkDone: vi.fn(() => workDoneDeferred.promise),
       };
-      gpuRenderer.info.render.drawCalls = 4;
 
       const gpuEngine = await createRendererEngine({
         container: {} as HTMLElement,
@@ -1423,13 +1529,23 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
         rendererFactory: { create: () => gpuRenderer },
       });
 
+      expect(gpuRenderer.info.render.calls).toBe(0);
+      expect(gpuRenderer.info.render.drawCalls).toBe(0);
       expect(await gpuEngine.waitForGpuFrameFence()).toBe(false);
-      await gpuEngine.renderFrame(null, 0);
+      const gpuFrame1 = await gpuEngine.renderFrame(null, 0);
+      expect(gpuFrame1.drawCalls).toBe(4);
+      expect(gpuFrame1.triangles).toBe(80);
+      expect(gpuRenderer.info.reset).toHaveBeenCalledTimes(1);
+      expect(gpuRenderer.renderAsync).toHaveBeenCalledTimes(1);
       const gpuFencePromise = gpuEngine.waitForGpuFrameFence();
       workDoneDeferred.resolve(undefined);
       expect(await gpuFencePromise).toBe(true);
       expect((gpuDevice as any).queue.onSubmittedWorkDone).toHaveBeenCalledTimes(1);
 
+      const gpuFrame2 = await gpuEngine.renderFrame(null, 0);
+      expect(gpuFrame2.drawCalls).toBe(4);
+      expect(gpuRenderer.info.reset).toHaveBeenCalledTimes(2);
+      expect(gpuRenderer.renderAsync).toHaveBeenCalledTimes(2);
       const failDeferred = createDeferred<undefined>();
       (gpuDevice as any).queue.onSubmittedWorkDone = vi.fn(() => failDeferred.promise);
       const lostFencePromise = gpuEngine.waitForGpuFrameFence();
@@ -1489,12 +1605,17 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
             fn(ev);
           }
         };
+        const statsMock = createStatefulRenderStatsMock({
+          drawCallsPerRender: 3,
+          trianglesPerRender: 60,
+          shouldEmitDraws: () => !renderer._isDeviceLost,
+        });
         const renderer: any = {
           domElement,
           _isDeviceLost: false,
           backend: { isWebGPUBackend: !isWebGL, isWebGLBackend: isWebGL },
           shadowMap: { enabled: false },
-          info: { render: { drawCalls: 3, triangles: 60 }, reset: vi.fn() },
+          info: statsMock.info,
           onDeviceLost: vi.fn(),
           init: vi.fn(async () => {
             if (failNextInit) {
@@ -1503,7 +1624,9 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
           }),
           setPixelRatio: vi.fn(),
           setSize: vi.fn(),
-          render: vi.fn(),
+          render: vi.fn(() => {
+            statsMock.recordRenderPass();
+          }),
           dispose: vi.fn(),
         };
         created.push({ renderer, dispatch });
@@ -1533,6 +1656,8 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
       });
 
       const first = created[0]!;
+      expect(first.renderer.info.render.calls).toBe(0);
+      expect(first.renderer.info.render.drawCalls).toBe(0);
       first.renderer.onDeviceLost({ api: 'WebGL', message: 'gpu-hang-1', reason: null });
       first.dispatch('webglcontextlost', { preventDefault: vi.fn(), statusMessage: 'gpu-hang-1' });
       expect(events).toEqual([
@@ -1541,8 +1666,12 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
 
       setTimeoutSpy.mockClear();
       first.dispatch('webglcontextrestored');
-      await engine.renderFrame(null, 0);
+      const recoveredGlStats = await engine.renderFrame(null, 0);
       expect(setTimeoutSpy).not.toHaveBeenCalled();
+      expect(recoveredGlStats.drawCalls).toBe(3);
+      expect(recoveredGlStats.triangles).toBe(60);
+      expect(created[1]!.renderer.info.reset).toHaveBeenCalledTimes(1);
+      expect(created[1]!.renderer.render).toHaveBeenCalledTimes(1);
       expect(events).toEqual([
         { kind: 'context-lost', backend: 'webgl2', reason: 'gpu-hang-1' },
         { kind: 'recovery-ready', backend: 'webgl2', recoveryCount: 1 },
@@ -1560,7 +1689,8 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
 
       failNextInit = true;
       second.dispatch('webglcontextrestored');
-      await engine.renderFrame(null, 0);
+      const failedGlStats = await engine.renderFrame(null, 0);
+      expect(failedGlStats.drawCalls).toBe(0);
       expect(events).toEqual([
         { kind: 'context-lost', backend: 'webgl2', reason: 'gpu-hang-1' },
         { kind: 'recovery-ready', backend: 'webgl2', recoveryCount: 1 },
@@ -1615,7 +1745,11 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
           reason: 'unknown',
           message: 'tdr-reset',
         });
-        await gpuEngine.renderFrame(null, 0);
+        const recoveredGpuStats = await gpuEngine.renderFrame(null, 0);
+        expect(recoveredGpuStats.drawCalls).toBe(3);
+        expect(recoveredGpuStats.triangles).toBe(60);
+        expect(created[1]!.renderer.info.reset).toHaveBeenCalledTimes(1);
+        expect(created[1]!.renderer.render).toHaveBeenCalledTimes(1);
         expect(gpuEvents).toEqual([
           { kind: 'context-lost', backend: 'webgpu', reason: 'unknown' },
           { kind: 'recovery-ready', backend: 'webgpu', recoveryCount: 1 },
@@ -1627,7 +1761,8 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
           reason: 'unknown',
           message: 'tdr-fatal',
         });
-        await gpuEngine.renderFrame(null, 0);
+        const failedGpuStats = await gpuEngine.renderFrame(null, 0);
+        expect(failedGpuStats.drawCalls).toBe(0);
         expect(gpuEvents).toEqual([
           { kind: 'context-lost', backend: 'webgpu', reason: 'unknown' },
           { kind: 'recovery-ready', backend: 'webgpu', recoveryCount: 1 },
@@ -1653,6 +1788,180 @@ describe('Stage 2C renderer FX, postprocessing, camera & lifecycle remediation',
       } else {
         delete (globalThis as Record<string, unknown>).document;
       }
+      assets.dispose();
+    }
+  });
+
+  it('PR1-05: stateful info.reset clears stale drawCalls so no-op render / renderSync fails drawCalls > 0 and waitForGpuFrameFence fail-closed', async () => {
+    const assets = makeMinimalAssets();
+    let emitGpuDraws = false;
+    let emitGlDraws = false;
+    const onSubmittedWorkDoneSpy = vi.fn(async () => undefined);
+    const { renderer: gpuRenderer, gpuDevice } = makeMockWebGpuRenderer({
+      drawCallsPerRender: 6,
+      trianglesPerRender: 360,
+      shouldEmitDraws: () => emitGpuDraws,
+    });
+    gpuRenderer._initialized = true;
+    gpuRenderer.hasInitialized = () => gpuRenderer._initialized;
+    (gpuDevice as any).queue = {
+      onSubmittedWorkDone: onSubmittedWorkDoneSpy,
+    };
+
+    const syncToken = { id: 'pr1-05-sync' };
+    const gl: any = {
+      SYNC_GPU_COMMANDS_COMPLETE: 0x9117,
+      SIGNALED: 0x9119,
+      ALREADY_SIGNALED: 0x911a,
+      TIMEOUT_EXPIRED: 0x911b,
+      CONDITION_SATISFIED: 0x911c,
+      WAIT_FAILED: 0x911d,
+      isContextLost: vi.fn(() => false),
+      fenceSync: vi.fn(() => syncToken),
+      flush: vi.fn(),
+      finish: vi.fn(),
+      deleteSync: vi.fn(),
+      clientWaitSync: vi.fn(() => 0x911a),
+    };
+    const glStatsMock = createStatefulRenderStatsMock({
+      drawCallsPerRender: 5,
+      trianglesPerRender: 100,
+      shouldEmitDraws: () => emitGlDraws,
+    });
+    const glRenderer: any = {
+      backend: { isWebGPUBackend: false, isWebGLBackend: true, gl },
+      domElement: {
+        width: 640,
+        height: 360,
+        parentNode: null,
+        addEventListener: vi.fn(),
+        removeEventListener: vi.fn(),
+      },
+      shadowMap: { enabled: false },
+      info: glStatsMock.info,
+      onDeviceLost: vi.fn(),
+      init: vi.fn(async () => undefined),
+      setPixelRatio: vi.fn(),
+      setSize: vi.fn(),
+      render: vi.fn(() => {
+        glStatsMock.recordRenderPass();
+      }),
+      dispose: vi.fn(),
+    };
+
+    const gpuEngine = await createRendererEngine({
+      container: {} as HTMLElement,
+      assets,
+      autoAssemble: false,
+      renderBackend: 'webgpu',
+      qualityPreset: 'performance',
+      width: 640,
+      height: 360,
+      rendererFactory: { create: () => gpuRenderer },
+    });
+    const pp = createPostProcessingPipeline({
+      renderer: gpuRenderer,
+      scene: gpuEngine.scene,
+      camera: gpuEngine.cameraController.camera,
+      preset: 'performance',
+      lifecycle: gpuEngine.lifecycle,
+    });
+    gpuEngine.attachModules({ postProcessing: pp });
+
+    const glEngine = await createRendererEngine({
+      container: {} as HTMLElement,
+      assets,
+      autoAssemble: false,
+      renderBackend: 'webgl2',
+      width: 640,
+      height: 360,
+      rendererFactory: { create: () => glRenderer },
+    });
+
+    try {
+      gpuRenderer.info.render.calls = 9;
+      gpuRenderer.info.render.drawCalls = 9;
+      gpuRenderer.info.render.triangles = 540;
+      const noopAsyncStats = await gpuEngine.renderFrame(null, 0);
+      expect(gpuRenderer.info.reset).toHaveBeenCalledTimes(1);
+      expect(gpuRenderer.info.render.calls).toBe(0);
+      expect(gpuRenderer.info.render.drawCalls).toBe(0);
+      expect(gpuRenderer.info.render.triangles).toBe(0);
+      expect(noopAsyncStats.drawCalls).toBe(0);
+      expect(noopAsyncStats.triangles).toBe(0);
+      onSubmittedWorkDoneSpy.mockClear();
+      expect(await gpuEngine.waitForGpuFrameFence()).toBe(false);
+      expect(onSubmittedWorkDoneSpy).not.toHaveBeenCalled();
+
+      gpuRenderer.info.render.calls = 9;
+      gpuRenderer.info.render.drawCalls = 9;
+      gpuRenderer.info.render.triangles = 540;
+      const noopSyncStats = gpuEngine.renderPreparedFrameSync(null, { force: true });
+      expect(noopSyncStats).not.toBeNull();
+      expect(gpuRenderer.info.reset).toHaveBeenCalledTimes(2);
+      expect(gpuRenderer.info.render.calls).toBe(0);
+      expect(gpuRenderer.info.render.drawCalls).toBe(0);
+      expect(gpuRenderer.info.render.triangles).toBe(0);
+      expect(noopSyncStats!.drawCalls).toBe(0);
+      expect(noopSyncStats!.triangles).toBe(0);
+      onSubmittedWorkDoneSpy.mockClear();
+      expect(await gpuEngine.waitForGpuFrameFence()).toBe(false);
+      expect(onSubmittedWorkDoneSpy).not.toHaveBeenCalled();
+
+      emitGpuDraws = true;
+      const drawnAsyncStats = await gpuEngine.renderFrame(null, 0);
+      expect(drawnAsyncStats.drawCalls).toBe(6);
+      expect(drawnAsyncStats.triangles).toBe(360);
+      expect(gpuRenderer.info.render.calls).toBe(6);
+      onSubmittedWorkDoneSpy.mockClear();
+      expect(await gpuEngine.waitForGpuFrameFence()).toBe(true);
+      expect(onSubmittedWorkDoneSpy).toHaveBeenCalledTimes(1);
+
+      const drawnSyncStats = gpuEngine.renderPreparedFrameSync(null, { force: true });
+      expect(drawnSyncStats).not.toBeNull();
+      expect(drawnSyncStats!.drawCalls).toBe(6);
+      expect(drawnSyncStats!.triangles).toBe(360);
+      expect(gpuRenderer.info.render.calls).toBe(6);
+      onSubmittedWorkDoneSpy.mockClear();
+      expect(await gpuEngine.waitForGpuFrameFence()).toBe(true);
+      expect(onSubmittedWorkDoneSpy).toHaveBeenCalledTimes(1);
+
+      emitGpuDraws = false;
+      const droppedNextFrame = await gpuEngine.renderFrame(null, 0);
+      expect(droppedNextFrame.drawCalls).toBe(0);
+      expect(droppedNextFrame.triangles).toBe(0);
+      expect(gpuRenderer.info.render.calls).toBe(0);
+      onSubmittedWorkDoneSpy.mockClear();
+      expect(await gpuEngine.waitForGpuFrameFence()).toBe(false);
+      expect(onSubmittedWorkDoneSpy).not.toHaveBeenCalled();
+
+      glRenderer.info.render.calls = 5;
+      glRenderer.info.render.drawCalls = 5;
+      glRenderer.info.render.triangles = 100;
+      const noopGlStats = await glEngine.renderFrame(null, 0);
+      expect(glRenderer.info.reset).toHaveBeenCalledTimes(1);
+      expect(glRenderer.info.render.calls).toBe(0);
+      expect(glRenderer.info.render.drawCalls).toBe(0);
+      expect(glRenderer.info.render.triangles).toBe(0);
+      expect(noopGlStats.drawCalls).toBe(0);
+      expect(noopGlStats.triangles).toBe(0);
+      expect(await glEngine.waitForGpuFrameFence()).toBe(false);
+      expect(gl.fenceSync).not.toHaveBeenCalled();
+
+      emitGlDraws = true;
+      const drawnGlStats = await glEngine.renderFrame(null, 0);
+      expect(drawnGlStats.drawCalls).toBe(5);
+      expect(drawnGlStats.triangles).toBe(100);
+      expect(glRenderer.info.render.calls).toBe(5);
+      expect(await glEngine.waitForGpuFrameFence()).toBe(true);
+      expect(gl.fenceSync).toHaveBeenCalledTimes(1);
+    } finally {
+      gpuEngine.dispose();
+      await gpuEngine.getPendingDisposePromise();
+      expect(gpuEngine.lifecycle.getStats().leakCount).toBe(0);
+      glEngine.dispose();
+      await glEngine.getPendingDisposePromise();
+      expect(glEngine.lifecycle.getStats().leakCount).toBe(0);
       assets.dispose();
     }
   });
